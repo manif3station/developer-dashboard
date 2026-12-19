@@ -113,6 +113,22 @@ sub _wait_for_file {
     return -f $path ? 1 : 0;
 }
 
+# Content, never existence, for pid files: they are written
+# non-atomically (open creates the file empty, the print is
+# buffered to close), so an existence poll under load slurps
+# an empty helper-pid and stages nobody (proof 1330, zombie
+# premise helper absent). The arbiter lock file is empty by
+# design, so this is its own wait, never _wait_for_file.
+sub _wait_for_pid_file {
+    my ( $path, $seconds ) = @_;
+    my $tries = int( $seconds / 0.05 );
+    for ( 1 .. $tries ) {
+        return 1 if -f $path && -s $path;
+        select undef, undef, undef, 0.05;
+    }
+    return ( -f $path && -s $path ) ? 1 : 0;
+}
+
 sub _enabled_config {
     return { collectors => [
         { name => 'build', indicator => { macmenu => JSON::XS::true, icon => "\x{2705}" } },
@@ -1285,7 +1301,7 @@ ZCHILD
           $zb_script, $zb_lock, $zb_dir, $zb_result ],
         {},
     );
-    _wait_for_file( File::Spec->catfile( $zb_dir, 'worker-pid' ), 10 );
+    _wait_for_pid_file( File::Spec->catfile( $zb_dir, 'worker-pid' ), 10 );
     my $zb_dead = do {
         my $text = _slurp( File::Spec->catfile( $zb_dir, 'worker-pid' ) );
         $text =~ /([0-9]+)/ ? $1 + 0 : 0;
@@ -2014,7 +2030,7 @@ F5DRIVER
       or die "Unable to write G2 worker '$g2_script': $!";
     close $nfh or die "Unable to close G2 worker '$g2_script': $!";
     $g2_zombie = spawn( [ $^X, $g2_script ], {} );
-    _wait_for_file( File::Spec->catfile( $g2_dir, 'worker-pid' ), 10 );
+    _wait_for_pid_file( File::Spec->catfile( $g2_dir, 'worker-pid' ), 10 );
     select undef, undef, undef, 0.5;
     require Developer::Dashboard::CollectorRunner;
     my $g2_ticks = Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($g2_zombie);
@@ -3314,6 +3330,40 @@ H10CHILD
     _write_lock('');
 }
 
+# M1 deterministic (proof 1330): the ctime race above is
+# intermittent, so stage it. The start snapshot's ctime is
+# set to the pre-rename reading (the mtime, or just before
+# it where the fields already agree), same device, inode,
+# mtime and pid, no writer in between. A stop must still
+# clear its own record; a successor differs by inode or
+# mtime, never ctime alone.
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::GoRoutine::process_table
+      = sub { return { table_absent => 0, rows => [] } };
+    local *Developer::Dashboard::GoRoutine::process_table_capabilities
+      = sub { return { pidfd => 0, token_source => 'none' } };
+    _write_lock('');
+    my $ct_dir = tempdir( CLEANUP => 1 );
+    my $ct = _new_runner($ct_dir);
+    my $ct_pid = eval { $ct->start };
+    my $ct_staged = 0;
+    if ( $ct_pid && $ct->{_instance_record} && $ct->{_instance_record}[2] ) {
+        my @g = split /:/, $ct->{_instance_record}[2];
+        if ( @g == 4 ) {
+            $g[3] = $g[3] eq $g[2] ? $g[2] - 0.002 : $g[2];
+            $ct->{_instance_record}[2] = join ':', @g;
+            $ct_staged = $ct->{_instance_record}[2] ne ( eval { $ct->_record_generation($d_lock) } // '' );
+        }
+    }
+    ok( $ct_staged, 'ctime premise: snapshot differs from standing by ctime alone' );
+    my $ct_stopped = eval { $ct->stop } if $ct_pid;
+    ok( $ct_stopped && _read_lock() eq '',
+        'stop clears its own record where only the snapshot ctime settled late (AC2)' )
+      or diag 'stopped=' . ( $ct_stopped // 'undef' ) . ' record=[' . _read_lock() . ']';
+    _write_lock('');
+}
+
 # Part N - Q review 6362620792 and CodeRabbit review
 # 6362749834 at aa9d8ebc, staged inside the hostile
 # read of Felix's Part M head.
@@ -3895,7 +3945,7 @@ K521WORKER
     my $kw_helper_file = File::Spec->catfile( $kw_dir, 'helper-pid' );
     my $kw_ready = $kw_pid
       && _wait_for_file( File::Spec->catfile( $kw_dir, 'worker-ready' ), 10 )
-      && _wait_for_file( $kw_helper_file, 10 );
+      && _wait_for_pid_file( $kw_helper_file, 10 );
     my ($kw_helper) = _slurp($kw_helper_file) =~ /([0-9]+)/;
     kill 'STOP', $kw_helper if $kw_helper;
     # The premise is load-bearing, not assumed: the helper must
@@ -3941,7 +3991,7 @@ K521WORKER
     my $kc_helper_file = File::Spec->catfile( $kc_dir, 'helper-pid' );
     my $kc_ready = $kc_pid
       && _wait_for_file( File::Spec->catfile( $kc_dir, 'worker-ready' ), 10 )
-      && _wait_for_file( $kc_helper_file, 10 );
+      && _wait_for_pid_file( $kc_helper_file, 10 );
     my ($kc_helper) = _slurp($kc_helper_file) =~ /([0-9]+)/;
     ok( $kc_ready && $kc_helper && process_running($kc_helper),
         'issue 521: a cooperative worker stands with its helper (premise)' );
@@ -4525,9 +4575,9 @@ K479MID
         my $kl_middleman = spawn(
             [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
               $kl_mid, $kl_dir, @{ $k_command->( $kl_dir, 'wedged' ) } ], {} );
-        my $kl_ready = _wait_for_file( File::Spec->catfile( $kl_dir, 'foreign-pid' ), 10 )
+        my $kl_ready = _wait_for_pid_file( File::Spec->catfile( $kl_dir, 'foreign-pid' ), 10 )
           && _wait_for_file( File::Spec->catfile( $kl_dir, 'worker-ready' ), 10 )
-          && _wait_for_file( File::Spec->catfile( $kl_dir, 'helper-pid' ), 10 );
+          && _wait_for_pid_file( File::Spec->catfile( $kl_dir, 'helper-pid' ), 10 );
         my ($kl_foreign) = _slurp( File::Spec->catfile( $kl_dir, 'foreign-pid' ) ) =~ /([0-9]+)/;
         my ($kl_helper)  = _slurp( File::Spec->catfile( $kl_dir, 'helper-pid' ) ) =~ /([0-9]+)/;
         my $kl_row = $kl_helper
@@ -4561,7 +4611,7 @@ K479MID
         my $kp_pid = spawn( $k_command->( $kp_dir, 'wedged' ), {} );
         my $kp_ready = $kp_pid
           && _wait_for_file( File::Spec->catfile( $kp_dir, 'worker-ready' ), 10 )
-          && _wait_for_file( File::Spec->catfile( $kp_dir, 'helper-pid' ), 10 );
+          && _wait_for_pid_file( File::Spec->catfile( $kp_dir, 'helper-pid' ), 10 );
         my ($kp_helper) = _slurp( File::Spec->catfile( $kp_dir, 'helper-pid' ) ) =~ /([0-9]+)/;
         my $kp = _new_runner($kp_dir);
         my ( $kp_family, $kp_family_state ) = $kp_ready
@@ -4629,7 +4679,7 @@ K479ZOMBIE
               $kz_worker, $kz_dir, $k_helper ], {} );
         my $kz_ready = $kz_pid
           && _wait_for_file( File::Spec->catfile( $kz_dir, 'worker-ready' ), 10 )
-          && _wait_for_file( File::Spec->catfile( $kz_dir, 'helper-pid' ), 10 );
+          && _wait_for_pid_file( File::Spec->catfile( $kz_dir, 'helper-pid' ), 10 );
         my ($kz_helper) = _slurp( File::Spec->catfile( $kz_dir, 'helper-pid' ) ) =~ /([0-9]+)/;
         my $kz_live        = $kz_row->($kz_pid);
         my $kz_helper_live = $kz_row->($kz_helper);
@@ -4671,7 +4721,7 @@ K479ZOMBIE
                 . ( $kz_dead ? 'state=' . ( $kz_dead->{state} // q{} ) . ' ppid=' . ( $kz_dead->{ppid} // q{} ) : 'absent' )
                 . '; helper row: '
                 . ( $kz_orphan ? 'state=' . ( $kz_orphan->{state} // q{} ) . ' ppid=' . ( $kz_orphan->{ppid} // q{} ) : 'absent' )
-                . '; worker=' . ( $kz_pid // 'unknown' ) . " test=$$";
+                . '; worker=' . ( $kz_pid // 'unknown' ) . '; helper=' . ( $kz_helper // 'unknown' ) . '; staged=' . ( $kz_staged ? 1 : 0 ) . " test=$$";
         my $kz = _new_runner($kz_dir);
         my ( $kz_family, $kz_family_state ) = $kz_premise
           ? $kz->_close_worker_family($kz_pid)

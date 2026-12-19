@@ -4569,6 +4569,33 @@ HANG
     }
 }
 
+# Proof 1330, macOS 319 root: Darwin waitid(WEXITED|WNOHANG|
+# WNOWAIT) reports CLD_STOPPED for a stopped child even
+# without WSTOPPED, and the XS process_exited judges si_pid
+# alone, never si_code. A stopped own watcher therefore
+# reads exited, _collect_if_exited calls the blocking
+# wait_process, and the bounded stop waits for ever. Linux
+# filters by WEXITED, which is why only the Mac leg hung,
+# twice. A stopped child is not exited, on any platform.
+SKIP: {
+    skip 'stopped child cell needs POSIX', 2 if $^O eq 'MSWin32';
+    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', 'sleep 120' ], {} );
+    kill 'STOP', $pid;
+    my $state = '';
+    for ( 1 .. 200 ) {
+        $state = ( ( eval { Developer::Dashboard::GoRoutine::process_row($pid) } || {} )->{state} || '' );
+        last if $state =~ /\AT/;
+        select undef, undef, undef, 0.05;
+    }
+    ok( $state =~ /\AT/, 'stopped premise: own child actually stopped' )
+      or diag "state=$state pid=$pid";
+    ok( !Developer::Dashboard::GoRoutine::process_exited($pid),
+        'a stopped own child is never exited, so no bounded reap can block on it' );
+    kill 'CONT', $pid;
+    kill 'KILL', $pid;
+    waitpid( $pid, 0 );
+}
+
 done_testing();
 
 __END__
