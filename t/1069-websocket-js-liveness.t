@@ -9,9 +9,13 @@ use warnings;
 # The library tracks the last frame time on the connection
 # and marks it stale through onstate after 45 seconds of
 # silence (three missed 15 second heartbeats, pinned on the
-# wire in t/1068); a frame arriving after the stale mark
-# clears it. The dashboard page originally reflected the
-# state in its indicators area through a dedicated element;
+# wire in t/1068) and, since issue 549, closes that socket
+# in the same tick. A frame arriving late on the stale
+# socket clears nothing and resurrects nothing; the only
+# recovery is the reconnect, subscriptions replayed. This
+# retargets the cell that once pinned the next frame
+# clearing the mark - that contract is gone. The
+# dashboard page originally reflected the state in its indicators area through a dedicated element;
 # issue 256 took that element and its wiring out of the
 # shared header, and the page assertions below are re-pinned
 # to the label's absence. The library half stands as pinned.
@@ -43,8 +47,10 @@ use warnings;
 # EXAMPLES: The driver holds a real connection with no
 # subscriptions for 22 seconds (heartbeat traffic only) and
 # sees open, never stale; over a silent fake transport it
-# sees the stale state land between 43 and 52 seconds, then
-# clear when a frame is delivered.
+# sees the stale state land between 43 and 52 seconds, the
+# stale socket closed, a late frame on it publish no open,
+# and recovery only as stale, close, reconnecting,
+# reconnected with the subscription replayed.
 #
 # EXPECTED STATE: Red at the item 85 head: the library has
 # no stale state and the page no state element, so the stale
@@ -133,10 +139,10 @@ ok( $page !~ /status-ws-state/,
     'dashboard: no part of the page addresses a connection state element (issue 256)' );
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 4 if !$served;
-    skip 'node is not available on this machine', 4 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 4 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 6 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 11 if !$served;
+    skip 'node is not available on this machine', 11 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 11 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 11 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -160,10 +166,28 @@ SKIP: {
     my $pa = $obs{phaseA} || {};
     ok( $pa->{openSeen}, 'liveness: a heartbeat-only connection reports itself open' );
     ok( !$pa->{staleSeen}, 'liveness: heartbeat traffic alone never marks the connection stale' );
+    # Issue 549: open plus no-stale alone would also pass a
+    # connection the server evicted and the library reconnected,
+    # since heartbeat envelopes keep the client clock fresh. The
+    # healthy page is one socket standing: no close, no reconnect.
+    # The driver pongs protocol pings as a browser does.
+    ok( defined $pa->{closeSeen} && !$pa->{closeSeen},
+        'liveness: the healthy heartbeat-only socket is never closed or reconnected (issue 549)' )
+        or diag 'phase A states: ' . join( ',', @{ $pa->{states} || [] } );
+    cmp_ok( $pa->{pingsAnswered} // 0, '>=', 1,
+        'liveness: the server protocol ping really arrived and was ponged (issue 549)' );
     my $pb = $obs{phaseB} || {};
     ok( ( $pb->{staleAt} // -1 ) >= 43 && ( $pb->{staleAt} // 999 ) <= 52,
         'stale: 45 seconds of silence marks the connection stale' );
-    ok( $pb->{recovered}, 'stale: the next frame after the stale mark clears it' );
+    ok( $pb->{subscribedBefore} && $pb->{staleSocketClosed},
+        'stale: the socket a subscription stood on is closed, never left permanent (issue 549)' );
+    ok( defined $pb->{openAfterLateFrame} && !$pb->{openAfterLateFrame},
+        'stale: a frame arriving late on the stale socket publishes no open' );
+    is_deeply( $pb->{states}, [qw(open stale close reconnecting reconnected)],
+        'stale: recovery is the reconnect alone, in order' )
+        or diag 'phase B states: ' . join( ',', @{ $pb->{states} || [] } );
+    ok( $pb->{newSocket} && $pb->{replayed},
+        'stale: the successor socket replays the standing subscription' );
     my $pc = $obs{phaseC} || {};
     ok( !$pc->{heartbeatDelivered} && $pc->{liveAfterHeartbeat},
         'liveness identity: a heartbeat envelope is consumed as a beat only - not delivered, and the subscription stays live' );
@@ -182,7 +206,10 @@ websocket-js-liveness - item 87 acceptance pins, client half: the stale threshol
 =head1 PURPOSE
 
 Pin the library's stale marking (onstate after 45 seconds
-of silence, cleared by the next frame) and, since issue 256
+of silence, the stale socket closed in the same tick since
+issue 549, a late frame on it resurrecting nothing, and
+recovery by reconnect alone with subscriptions replayed)
+and, since issue 256
 removed the dashboard page's reflection of it, the absence
 of any connection state element or state wiring from the
 shared header.
@@ -211,7 +238,9 @@ wire half is pinned in t/1068.
 
 The driver sees open and never stale over heartbeat-only
 traffic, stale land between 43 and 52 seconds over a silent
-transport, and the mark clear when a frame arrives.
+transport, that socket closed, no open from a late frame
+on it, and stale, close, reconnecting, reconnected with
+the subscription replayed on the successor.
 
 =head1 EXPECTED STATE
 
@@ -219,6 +248,9 @@ Red at the item 85 head on the stale and page assertions,
 the open control passing; green whole on the implemented
 head. The driver block skips, naming node, on a machine
 with no node binary. The page assertions were re-pinned
-under issue 256: they now hold the label's absence.
+under issue 256: they now hold the label's absence. The
+stale cell was retargeted under issue 549: it once pinned
+the next frame clearing the mark, and now holds the close
+and the reconnect that replaced that contract.
 
 =cut
