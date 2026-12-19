@@ -302,6 +302,109 @@ if ( !$is_windows ) {
     }
 }
 
+# --- Reserved stem, spaces, then extension: Hugo's PR 684 scan ---
+# Win32 device judgement takes the stem before the first dot and
+# ignores trailing spaces in that stem, so "CON .txt" is CON to a
+# leg that still judges it so, not a near miss. The pattern that
+# refused CON.txt required the dot immediately after the stem and
+# let every shape below save and load whole on POSIX (probed at
+# cdb23acb9). Reserved everywhere covers these too, on save and
+# load, tree unchanged; the legal controls beside them stop a fix
+# that bans a space before a dot, or any name a reserved stem
+# merely begins.
+{
+    my ( $store, $paths ) = new_store();
+    my $sup1 = decode( 'UTF-8', "\xc2\xb9" );
+    my $sup3 = decode( 'UTF-8', "\xc2\xb3" );
+    for my $id (
+        'CON .txt', 'NUL .txt', 'PRN .txt', 'AUX .txt', 'COM1 .txt', 'LPT9 .txt',
+        'CONIN$ .txt', 'CONOUT$ .txt',
+        'CON  .txt', 'COM1  .txt',          # two spaces, not one only
+        'con .txt', 'Con .txt', 'cOm1 .txt',
+        'CON ..txt',                        # stem before the first dot
+        'nav/CON .tt', 'folder661/CON .txt', 'folder661\CON .txt',
+      )
+    {
+        refused_cleanly( $store, $paths, $id, "reserved space-before-extension $id" );
+    }
+    for my $case (
+        [ "COM$sup1 .txt",  'reserved COM superscript one, space, extension' ],
+        [ "LPT$sup3  .txt", 'reserved LPT superscript three, two spaces, extension' ],
+      )
+    {
+        refused_cleanly( $store, $paths, $case->[0], $case->[1] );
+    }
+    # Trailing shapes the older rules already refuse; pinned here so
+    # a stem fix cannot reopen them while closing the ones above.
+    for my $case (
+        [ 'CON .',     'reserved space then trailing dot' ],
+        [ 'CON .txt.', 'reserved space extension then trailing dot' ],
+        [ 'CON  ',     'reserved trailing spaces' ],
+      )
+    {
+        refused_cleanly( $store, $paths, $case->[0], $case->[1] );
+    }
+    # Load is the same refusal in words, never a page and never a
+    # not-found: a tree carried in from a leg that held the shape
+    # must not open it here.
+    for my $case (
+        [ 'CON .txt',          'CON .txt' ],
+        [ 'NUL .txt',          'NUL .txt' ],
+        [ 'COM1  .txt',        'COM1 two spaces .txt' ],
+        [ 'con .txt',          'con .txt' ],
+        [ "COM$sup1 .txt",     'COM superscript one space .txt' ],
+        [ 'nav/CON .tt',       'nav/CON .tt' ],
+        [ 'folder661/CON .txt', 'folder661/CON .txt' ],
+      )
+    {
+        my ( $page, $err ) = try_load( $store, $case->[0] );
+        table_row( "load refusal $case->[1]", $page ? 'loaded' : "refused: $err", $paths, undef );
+        ok( !$page && $err =~ /Invalid page (?:id|path)/,
+            "661 load: $case->[1] is the same refusal, not a page or a not-found" );
+    }
+
+    # A folder component in its own clean store, on purpose: beside
+    # a standing "CON .txt" file the folder road dies on the path
+    # collision, and that refusal would green these cells while the
+    # stem still stood accepted. Clean, both saved whole today.
+    my ( $fstore, $fpaths ) = new_store();
+    for my $id ( 'CON .txt/page661', 'NUL .txt\page661' ) {
+        refused_cleanly( $fstore, $fpaths, $id, "reserved space-before-extension folder $id" );
+        my ( $page, $err ) = try_load( $fstore, $id );
+        table_row( "load refusal $id", $page ? 'loaded' : "refused: $err", $fpaths, undef );
+        ok( !$page && $err =~ /Invalid page (?:id|path)/,
+            "661 load: $id is the same refusal, not a page or a not-found" );
+    }
+
+    # Legal controls beside them: a space before a dot is no fault
+    # in itself, and a reserved stem with more name behind it -
+    # letters, a second digit, or a word after the space - is no
+    # reserved name.
+    my ( $cstore, $cpaths ) = new_store();
+    for my $id ( 'console .txt', 'my page', 'page .txt', 'COM10 .txt', 'CON x.txt', 'COM1 x.txt' ) {
+        my ( $file, $err ) = try_save( $cstore, $id, "control-$id" );
+        my ($page) = $file ? try_load( $cstore, $id ) : (undef);
+        table_row( "control $id", $file ? 'saved' : "refused: $err", $cpaths, $id );
+        ok( $file && body_of($page) eq "control-$id"
+              && scalar( grep { $_ eq $id } tree_names( $cpaths->dashboards_root ) ),
+            "661 control: $id saves whole under its own name and opens again" ) or diag $err;
+    }
+    if ( !$is_windows ) {
+        my $sup4 = decode( 'UTF-8', "\xe2\x81\xb4" );    # U+2074, past three
+        for my $case (
+            [ "COM$sup4 .txt",    'superscript past three, space, extension' ],
+            [ "COM${sup1}x .txt", 'superscript one with more name behind it' ],
+          )
+        {
+            my ( $file, $err ) = try_save( $cstore, $case->[0], 'sup-space-control-661' );
+            my ($page) = $file ? try_load( $cstore, $case->[0] ) : (undef);
+            table_row( "control $case->[1]", $file ? 'saved' : "refused: $err", $cpaths, $case->[0] );
+            ok( $file && body_of($page) eq 'sup-space-control-661',
+                "661 control: $case->[1] still saves and opens" ) or diag $err;
+        }
+    }
+}
+
 # --- Illegal and stripped shapes: refusal, and no overwrite ---
 {
     my ( $store, $paths ) = new_store();
