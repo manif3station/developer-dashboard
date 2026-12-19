@@ -153,20 +153,18 @@ sub _capture {
     my (@cmd) = @_;
     # Bounded without alarm: alarm interrupting a blocking pipe
     # read is unproven on Windows, and broken tools are this
-    # file's expected input. The child writes a temp file; the
-    # parent polls waitpid and kills at the deadline, which works
+    # file's expected input. The parent polls waitpid
+    # and kills at the deadline, which works
     # the same on every leg. The hanging cell below proves it.
     my $bound = ( $ENV{DD_633_CAPTURE_BOUND} // '' ) =~ /\A\d+\z/
       ? $ENV{DD_633_CAPTURE_BOUND} : 20;
-    my ( $tfh, $tfile ) = File::Temp::tempfile( UNLINK => 1 );
-    close $tfh;
-    my $pid = fork();
-    return undef if !defined $pid;
-    if ( !$pid ) {
-        open STDOUT, '>', $tfile or exit 127;
-        exec @cmd;
-        exit 127;
-    }
+    # Sanctioned pipe spawn, never direct fork (t/246; Windows
+    # pseudo-fork is the shape this bound exists to avoid). Poll
+    # before reading: every output here is a version or marker
+    # line, far under a pipe buffer, so a tool that floods the
+    # pipe is killed at the bound and refused, never deadlocked.
+    my $pid = open my $fh, '-|', @cmd;
+    return undef if !$pid;
     require POSIX;
     my $deadline = time() + $bound;
     my $done;
@@ -178,12 +176,13 @@ sub _capture {
     if ( !$done || $done != $pid ) {
         kill 'KILL', $pid;
         waitpid( $pid, 0 );
+        close $fh;
         return undef;
     }
-    return undef if $? != 0;
-    open my $fh, '<', $tfile or return undef;
+    my $status = $?;
     my $out = do { local $/; <$fh> };
     close $fh;
+    return undef if $status != 0;
     $out = '' if !defined $out;
     $out =~ s/\s+\z//;
     return $out;
@@ -276,12 +275,12 @@ for my $file ( sort keys %REGISTER ) {
         'no Jenkins package list provisions Node: Peter legs only' );
     my ($route) = $sh =~ /(JENKINS_PERL_NAME=.*?)\nusage\(\)/s;
     ok( $route && length($route) > 5000, 'the whole install.sh Jenkins route is held' );
-    unlike( $route // '', qr/\b(?:nodejs|npm)\b|node\.js|OpenJS/i,
+    unlike( $route // '', qr/\b(?:nodejs|npm|nvm|fnm|volta|nodesource)\b|node\.js|OpenJS/i,
         'no install.sh Jenkins function provisions Node outside the lists' );
     my $ps1 = _slurp_code( File::Spec->catfile( $ROOT, 'install.ps1' ) );
     my ($win) = $ps1 =~ /(\$JenkinsStrawberryRoot.*?)\nShow-ProgressBoard/s;
     ok( $win && length($win) > 5000, 'the whole install.ps1 Jenkins route is held' );
-    unlike( $win // '', qr/\b(?:nodejs|npm)\b|node\.js|node\.exe|OpenJS/i,
+    unlike( $win // '', qr/\b(?:nodejs|npm|nvm|fnm|volta|nodesource)\b|node\.js|node\.exe|OpenJS/i,
         'the Windows Jenkins route provisions no Node: Peter legs only' );
     # Plain 'node' too: brew/choco/winget/apt install node, node@24
     # and node-v24 carry none of the words above. 'Jenkins test
