@@ -51,9 +51,12 @@
 # The mechanism is the developer's. A mode argument to
 # prepare_page, a gate that prepares only for render, an
 # inert loader at each face, or any shape with these outcomes
-# passes; nothing here reads the source of the product, names
-# a helper, or pins a refusal's exact status beyond 4xx and
-# the two ruled 403s. One warning the cells enforce without
+# passes; nothing here reads the source of the product. The
+# first rounds pinned no refusal's exact status beyond 4xx
+# and the two ruled 403s; the STRICT round below is the
+# exception Ryan ruled, the standing mode contract's exact
+# 400 Invalid mode, because that contract now stands in the
+# delivered code to be read. One warning the cells enforce without
 # naming it: a denylist of edit and source fails the unknown
 # mode cells, and a CODE-only skip fails every T letter.
 #
@@ -97,6 +100,41 @@
 # held to the no-leak bar, every skill entry point rendering
 # with no mode, and the no-editor renders.
 #
+# STRICT round (Ryan ruling, issue 658 comment 7869220622,
+# 19 Dec 2026, on June's hostile evidence at 697f12340ceb):
+# the delivered skill mode=edit editor on render routes, then
+# an unpinned face below, is refused, because the editor
+# carries a Play CODE execution path and no save cures it;
+# and a contradicted or unknown mode through the internal
+# bookmark forward, whose merge lets the body silently win,
+# refuses before execution, skill destination only, the saved
+# render route not silently changed. Exact status from the
+# standing mode contract, read in the code: page_request_mode
+# (Codec) flags unknown and contradicted modes bad and both
+# dispatch faces answer 400, plain Invalid mode and nothing
+# beside it, so edit on a route that does not accept it pins
+# that exact answer, never an invented one. Ordering under
+# no-editor, judged the same way: on a render route the mode
+# judgement stands before the no-editor 403, which answers a
+# mode the route accepted (source), so edit there pins 400
+# under no-editor too - today it answers 403, and that change
+# is named here in the open for Ryan, not buried. The named
+# editor keeps 403, source keeps 403. Red record, run whole
+# at 697f12340ceb plus these pins, perl 5.40.5, prove -b
+# after make: plan 499, 440 green, 59 red, every red a new
+# STRICT cell and all 391 standing tests green. By ground:
+# mode=edit on render routes 30 (15 cells, status and shape,
+# 200 editor handed out, counter +0 - inert, but carrying
+# Play), the forward collapse 20 (query edit, source and
+# unknown over body render each executing A B T E once, the
+# instruction cell the same, render over edit or source and
+# the renderless pairs disclosing; render over unknown and a
+# lone unknown already 400 and green), no-editor 9 (edit 403
+# where 400 pins, and the forward contradiction executing).
+# Controls green in the same run: render once first, forward
+# agreement on source and on render, the named editor, its
+# designed Play once, mode=source inert, every disk unchanged.
+#
 # Named limits and unpinned faces, by the ACs-govern ruling,
 # not widened silently. A ruling is owed if any of these is
 # wanted in scope:
@@ -108,9 +146,13 @@
 #   demanding an editor there could pin a new feature as a
 #   bug fix. The skill render route IS pinned, unknown mode
 #   included, because AC3 makes that route read the mode.
-# - Skill mode=edit on a skill render route (AC3 names
-#   source; the skill editor route itself is pinned), skill
-#   and saved raw URL bookmarks (no CODE of their own to
+#   The STRICT forward cells keep that boundary: skill
+#   destination only, a mode forwarded to a saved render
+#   route unpinned in either direction, and a saved target's
+#   own query mode against an incoming one unpinned too,
+#   incoming-over-saved being the forward's ordinary
+#   precedence and no ruling naming mode an exception.
+# - Skill and saved raw URL bookmarks (no CODE of their own to
 #   execute), provider pages, and custom skill app routes
 #   (they converge on the same dispatcher response the four
 #   pinned skill entry points and the internal bookmark
@@ -168,7 +210,7 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 # An exact plan, never done_testing: a dropped loop or a
 # shrunk matrix reds as a count, it does not shrink silently.
-use Test::More tests => 391;
+use Test::More tests => 499;
 use URI::Escape qw(uri_escape);
 
 use lib "$Bin/../lib";
@@ -397,6 +439,19 @@ my %shape = (
     refusal => sub {
         my ($r) = @_;
         return _no_leak($r);
+    },
+    # The STRICT refusal, exact: the standing mode contract's
+    # plain words and nothing beside them, so no editor field,
+    # no form, no Play marker or button and none of the page can
+    # ride a refusal that merely changed its status. _no_leak
+    # stands in the open beside the equality, never assumed by it.
+    invalid_mode => sub {
+        my ($r) = @_;
+        return $r->[1] =~ m{text/plain}
+          && $r->[2] eq "Invalid mode\n"
+          && index( $r->[2], 'dd_play' ) < 0
+          && index( $r->[2], '<form' ) < 0
+          && _no_leak($r);
     },
     autosave => sub {
         my ($r) = @_;
@@ -1004,6 +1059,173 @@ my $skill_text;
 }
 
 # ----------------------------------------------------------------
+# STRICT ruling (Ryan, 19 Dec 2026, issue 658 comment
+# 7869220622). The delivered skill mode=edit editor on a render
+# route is not accepted: the editor it hands out carries the
+# Play CODE execution path, and no save, the read-only 409s
+# included, cures an execution path nobody pinned. AC3 names
+# source on those routes, never edit, so edit there joins the
+# modes the route does not accept and refuses before prepare,
+# at the standing mode contract's exact answer, 400 and the
+# words Invalid mode alone (page_request_mode's bad flag, as
+# both dispatch faces already answer it) - no editor field, no
+# form, no Play marker or button, and none of the page. The
+# standing NAMED skill editor and its designed Play under AC4
+# are untouched, and mode=source inert under AC3 stands; the
+# controls at the end of this block hold all three in the open,
+# so a fix that refuses edit everywhere, or source with it,
+# reds here and not in some later suite.
+#
+# The forward half is the collapse. An internal bookmark forward
+# merges bookmark, incoming query and body into one parameter
+# hash, body last, and dispatches a bare GET, so a query mode
+# the body contradicts is gone before any mode judgement runs:
+# query mode=edit over body mode=render executes today, source
+# and an unknown mode the same, and the reverses disclose an
+# editor or a source a render query never asked for. A
+# contradicted or unknown mode through the forward refuses 400
+# before execution, in either order, beside an instruction too.
+# Agreement is not contradiction: query and body both source
+# still show source, both render still render once. In-scope
+# destinations only: the destination pinned is the skill page,
+# the route AC3 makes read the mode. The saved render route
+# carrying a mode, direct or forwarded, stays unpinned exactly
+# as the header names it - no cell here changes it silently in
+# either direction, and a ruling is still owed if it is wanted.
+# The saved target's own query mode against an incoming one is
+# likewise unpinned: incoming-over-saved is the forward's
+# ordinary precedence for every parameter, and no ruling names
+# mode an exception.
+# ----------------------------------------------------------------
+{
+    # Premise in this block, not borrowed from above: the skill
+    # fixture renders and each surface executes exactly once,
+    # before any refusal below is believed.
+    _cell( $main, tag => 'skill', want => 1, status => 200, shape => 'render',
+        label => '658 strict premise skill: GET /app/skill658/page658 renders once first',
+        request => { path => '/app/skill658/page658', method => 'GET' } );
+
+    for my $case (
+        [ 'the /app fallback', '/app/skill658/page658', 'mode=edit&probe658=1' ],
+        [ 'the dd_render navigation', '/app/skill658/page658', 'dd_render=1&mode=edit' ],
+        [ 'the /skill route', '/skill/skill658/page658', 'mode=edit&probe658=1' ],
+        [ 'the /skill bookmarks route', '/skill/skill658/bookmarks/page658', 'mode=edit' ],
+        [ 'an internal bookmark forward', '/app/fwd658', 'mode=edit' ],
+      )
+    {
+        my ( $name, $path, $query ) = @{$case};
+        _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
+            label => "658 strict skill: GET mode=edit through $name refused 400 before prepare, no editor and no Play path",
+            request => { path => $path, method => 'GET', query => $query } );
+    }
+
+    for my $case (
+        [ 'the /app fallback', '/app/skill658/page658', '' ],
+        [ 'the /app fallback carrying the dd_render marker', '/app/skill658/page658', 'dd_render=1' ],
+        [ 'the /skill route', '/skill/skill658/page658', '' ],
+        [ 'the /skill bookmarks route', '/skill/skill658/bookmarks/page658', '' ],
+        [ 'an internal bookmark forward', '/app/fwd658', '' ],
+      )
+    {
+        my ( $name, $path, $query ) = @{$case};
+        _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
+            label => "658 strict skill: POST body mode=edit through $name refused 400 before prepare",
+            request => { path => $path, method => 'POST', body => 'mode=edit&probe658=1',
+                ( $query ne '' ? ( query => $query ) : () ) } );
+    }
+
+    # An instruction or an autosave marker beside the edit buys
+    # nothing: the version carried differs from the file's, so a
+    # refusal that stored first reds on the disk read below, and
+    # no dd_play marker stands anywhere here, because the marked
+    # Play save is the named editor's own path, never a render
+    # route. A query edit with a modeless body, and query and
+    # body agreeing on edit, refuse the same: agreement on a
+    # mode the route does not accept is still that mode.
+    my $different = _instruction( $main, tag => 'skill', id => 'skill658/page658', version => 'vstrict' );
+    _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 strict skill: POST mode=edit with a different instruction through the /app fallback',
+        request => { path => '/app/skill658/page658', method => 'POST',
+            body => _form( mode => 'edit', probe658 => 1, instruction => $different ) } );
+    _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 strict skill: POST mode=edit with a different instruction through the /skill route',
+        request => { path => '/skill/skill658/page658', method => 'POST',
+            body => _form( mode => 'edit', instruction => $different ) } );
+    _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 strict skill: POST an autosave marker and mode=edit with a different instruction on the render route',
+        request => { path => '/app/skill658/page658', method => 'POST',
+            body => _form( dd_autosave => 1, mode => 'edit', instruction => $different ) } );
+    is( _read_file($skill_file), $skill_text,
+        '658 strict skill: the skill file is byte for byte unchanged after every refused edit' );
+    _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 strict skill: POST query mode=edit over a modeless body',
+        request => { path => '/app/skill658/page658', method => 'POST',
+            query => 'mode=edit', body => 'probe658=1' } );
+    _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 strict skill: POST query and body agreeing on mode=edit',
+        request => { path => '/app/skill658/page658', method => 'POST',
+            query => 'mode=edit', body => 'mode=edit' } );
+
+    # The forward collapse, both orders. Query edit, source or
+    # unknown over body render executes today, the body winning
+    # the merge; query render over body edit or source discloses
+    # what the query never named; an unknown in the body is the
+    # one order that refuses today and must go on refusing. A
+    # contradicted pair with no render anywhere refuses too, so
+    # the judgement is the disagreement itself, never a denylist
+    # of renders.
+    for my $case (
+        [ 'edit', 'render' ], [ 'source', 'render' ], [ 'bogus658', 'render' ],
+        [ 'render', 'edit' ], [ 'render', 'source' ], [ 'render', 'bogus658' ],
+        [ 'edit', 'source' ], [ 'bogus658', 'source' ],
+      )
+    {
+        my ( $query_mode, $body_mode ) = @{$case};
+        _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
+            label => "658 strict forward: query mode=$query_mode over body mode=$body_mode to the skill page refused 400 before execution",
+            request => { path => '/app/fwd658', method => 'POST',
+                query => "mode=$query_mode", body => "mode=$body_mode&probe658=1" } );
+    }
+    _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 strict forward: a lone unknown body mode to the skill page refuses 400',
+        request => { path => '/app/fwd658', method => 'POST', body => 'mode=bogus658' } );
+    _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 strict forward: query mode=edit over body mode=render beside a different instruction',
+        request => { path => '/app/fwd658', method => 'POST', query => 'mode=edit',
+            body => _form( mode => 'render', instruction => $different ) } );
+    is( _read_file($skill_file), $skill_text,
+        '658 strict forward: the skill file is byte for byte unchanged after every contradiction' );
+
+    # Agreement through the same forward, and the standing faces
+    # the ruling leaves untouched, all in the open: source inert,
+    # render once, the named editor whole, its designed Play
+    # executing the typed page exactly once and writing nothing.
+    _cell( $main, tag => 'skill', want => 0, status => 200, shape => 'source',
+        label => '658 strict control forward: query and body agreeing on source still show source',
+        request => { path => '/app/fwd658', method => 'POST',
+            query => 'mode=source', body => 'mode=source' } );
+    _cell( $main, tag => 'skill', want => 1, status => 200, shape => 'render',
+        label => '658 strict control forward: query and body agreeing on render still render once',
+        request => { path => '/app/fwd658', method => 'POST',
+            query => 'mode=render', body => 'mode=render' } );
+    _cell( $main, tag => 'skill', want => 0, status => 200, shape => 'editor',
+        label => '658 strict control skill: the standing named editor still opens inert',
+        request => { path => '/app/skill658/page658/edit', method => 'GET', query => 'probe658=1' } );
+    _cell( $main, tag => 'skill', want => 0, status => 200, shape => 'source',
+        label => '658 strict control skill: mode=source on the render route still shows source inert',
+        request => { path => '/app/skill658/page658', method => 'GET', query => 'mode=source' } );
+    my $typed = $skill_text;
+    $typed =~ s/body658-skill/body658-typed/;
+    _cell( $main, tag => 'skill', want => 1, status => 200, shape => 'render',
+        marker => 'body658-typed',
+        label => '658 strict control skill: the named editor designed Play still executes the typed page once',
+        request => { path => '/app/skill658/page658/edit', method => 'POST',
+            body => _form( mode => 'render', instruction => $typed ) } );
+    is( _read_file($skill_file), $skill_text,
+        '658 strict control skill: the skill file is byte for byte unchanged after the controls' );
+}
+
+# ----------------------------------------------------------------
 # AC2: a hanging page's editor opens bounded. A separate home,
 # a bounded child per cell, a healthy premise first. The hang
 # appends H before it loops, so a cell that somehow answered
@@ -1190,6 +1412,33 @@ CHILD
             request => { path => $path, method => 'GET', ( $query ne '' ? ( query => $query ) : () ) } );
     }
 
+    # STRICT under no-editor, ordering judged from the code, not
+    # wished: on a render route the mode judgement stands BEFORE
+    # the no-editor answer - an unknown mode there is already
+    # 400 Invalid mode, never 403, the 403 being the page
+    # response's answer to a mode the route accepted (source).
+    # Edit, a mode this route does not accept at all, therefore
+    # refuses 400 under no-editor exactly as it does with the
+    # editor on; source keeps its 403 above, and the NAMED
+    # editor keeps its 403, its route judging no-editor first.
+    # A forward contradiction refuses the same, so no-editor
+    # cannot be the configuration the collapse executes under.
+    for my $case (
+        [ 'the /app fallback', '/app/skill658/page658' ],
+        [ 'the /skill route', '/skill/skill658/page658' ],
+        [ 'an internal bookmark forward', '/app/fwd658' ],
+      )
+    {
+        my ( $name, $path ) = @{$case};
+        _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
+            label => "658 strict no-editor skill: mode=edit through $name is 400 Invalid mode, the mode judged before no-editor",
+            request => { path => $path, method => 'GET', query => 'mode=edit' } );
+    }
+    _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 strict no-editor forward: query mode=edit over body mode=render refused before execution',
+        request => { path => '/app/fwd658', method => 'POST',
+            query => 'mode=edit', body => 'mode=render' } );
+
     _cell( $main, tag => 'saved', want => 1, status => 200, shape => 'render',
         label => '658 no-editor saved: render still',
         request => { path => '/app/pin658', method => 'GET' } );
@@ -1220,7 +1469,7 @@ __END__
 
 =head1 NAME
 
-t/1219-issue658-inert-edit-source.t - edit and source execute nothing, skill mode=source shows source, render and Play execute once
+t/1219-issue658-inert-edit-source.t - edit and source execute nothing, skill mode=source shows source, skill mode=edit on a render route refuses, render and Play execute once
 
 =head1 PURPOSE
 
@@ -1242,7 +1491,15 @@ case or whitespace variant, empty, duplicated, or query and
 body in disagreement - executes nothing and answers a refusal
 leaking no source or the route's own inert shape; every refusal
 in the file, the read-only 409s included, is held to that same
-no-leak bar.
+no-leak bar. The STRICT round (comment 7869220622) pins
+skill mode=edit on every render entry point, GET and POST,
+instruction and autosave beside it included, refused before
+prepare at the standing mode contract's exact 400 Invalid
+mode, no editor and no Play path, 400 under no-editor too
+because the mode judgement stands before the 403 there; and
+a contradicted or unknown mode through the internal bookmark
+forward to the skill page refused 400 before execution in
+either order, agreement on source or render standing.
 
 =head1 WHY IT EXISTS
 
@@ -1278,7 +1535,8 @@ it the file is quick.
 The issue 658 branch and its proof legs. AC5, the security
 scan, is a later gate no cell here stands for. The header
 names the unpinned faces and the rulings owed: a mode on the
-saved render route, skill mode=edit on a render route, raw
+saved render route direct or forwarded, a saved target's own
+query mode, raw
 URL and provider pages, custom skill routes, action,
 ajax and nav, the
 command line faces, and the wire itself.
