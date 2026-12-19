@@ -588,6 +588,218 @@ sub _windows_command_line {
     return join( ' ', @parts );
 }
 
+# _bounded_handle_list(@specs)
+# Builds the bounded handle inheritance one streaming spawn is created
+# with (issue 593). CreateProcessA with bInheritHandles true and no
+# handle list duplicates every inheritable handle in the parent into
+# the child, not only the three standard handles in STARTUPINFO, so a
+# child that outlives its parent keeps the parent's pipes open and a
+# reader waiting on them never sees end of file. The child is therefore
+# spawned through a STARTUPINFOEX whose PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+# (0x00020002) names exactly the de-duplicated standard handles placed
+# in STARTUPINFO, and nothing else. There is no fallback: a list that
+# cannot be sized, allocated, initialised or updated dies with the
+# Windows error named, closes every handle made here, and creates no
+# child. A handle already inheritable is used as it stands; a valid
+# handle that is not is duplicated into an inheritable copy for this
+# spawn only, never mutated in place, because the parent's own handles
+# are process-global state other routines are spawning from; a missing
+# or unusable standard handle, where the spec allows it, opens NUL
+# inheritable. A pipe end this spawn opened itself must describe
+# itself, never silently become NUL. A parent console handle takes
+# NUL explicitly (Ryan's ruling): console handles are not ordinary
+# file or pipe handles and CreateProcess can refuse one named in a
+# handle list, and the child is created with CREATE_NO_WINDOW, with
+# no console of its own to use one through. GetConsoleMode is the
+# test, never the file type alone: NUL and other devices are
+# FILE_TYPE_CHAR just as a console is, and only a console answers
+# GetConsoleMode. That call asks GENERIC_READ, so a console end
+# held with lesser access - write-only, installed as a standard
+# handle - refuses it with ERROR_ACCESS_DENIED (5); that one
+# refusal, on a character device, is a console too. NUL, files
+# and pipes refuse with ERROR_INVALID_HANDLE (6), so they are
+# never taken for one. Only a spec that allows NUL - a parent
+# standard handle - is judged this way, so a pipe this spawn
+# opened is never filtered. Win32::API types: N is the
+# pointer-sized unsigned, so handles, addresses, DWORD_PTR and SIZE_T
+# ride it on both pointer sizes; I is the 32-bit DWORD; P is a string
+# buffer the call reads or fills. The attribute list itself lives on
+# the process heap, because STARTUPINFOEX carries its address as a
+# value and a Perl string has no address this code may promise.
+# Input: three array references, each a handle value (0 when missing),
+# the NUL access for that end, whether NUL may stand in, and the end's
+# name for error messages.
+# Output: the three handles to place in STARTUPINFO, the attribute
+# list address, and a release code reference the caller runs as soon
+# as the spawn attempt returns, success or failure.
+sub _bounded_handle_list {
+    my ( $self, @specs ) = @_;
+    require Win32::API;
+    my $ptrsize = $Config::Config{ptrsize} || 8;
+    my $ptr     = $ptrsize == 8 ? 'Q' : 'L';
+    my %api;
+    for my $import (
+        [ GetLastError   => '',        'I' ],
+        [ GetHandleInformation => 'NP', 'I' ],
+        [ GetConsoleMode       => 'NP', 'I' ],
+        [ GetFileType          => 'N',  'I' ],
+        [ GetCurrentProcess    => '',   'N' ],
+        [ DuplicateHandle      => 'NNNPIII', 'I' ],
+        [ CreateFileA          => 'PIIPIIN', 'N' ],
+        [ CloseHandle          => 'N',  'I' ],
+        [ GetProcessHeap       => '',   'N' ],
+        [ HeapAlloc            => 'NIN', 'N' ],
+        [ HeapFree             => 'NIN', 'I' ],
+        [ InitializeProcThreadAttributeList => 'NIIP',    'I' ],
+        [ UpdateProcThreadAttribute         => 'NINPNNN', 'I' ],
+        [ DeleteProcThreadAttributeList     => 'N',       'V' ],
+      )
+    {
+        my ( $name, $in, $out ) = @{$import};
+        $api{$name} = Win32::API->new( 'kernel32', $name, $in, $out );
+        die "Could not import $name from kernel32\n" if !defined $api{$name};
+    }
+    my $heap       = $api{GetProcessHeap}->Call();
+    my $attributes = 0;
+    my @owned;
+    my $released = 0;
+    my $listed_packed = '';
+    my $release  = sub {
+        return if $released;
+        $released = 1;
+        if ($attributes) {
+            $api{DeleteProcThreadAttributeList}->Call($attributes);
+            $api{HeapFree}->Call( $heap, 0, $attributes );
+            $attributes = 0;
+        }
+        $api{CloseHandle}->Call($_) for @owned;
+        @owned = ();
+        $listed_packed = '';
+        return;
+    };
+    my $fail = sub {
+        my ( $what, $code ) = @_;
+        $release->();
+        die "Cannot bound streaming child handle inheritance: $what"
+          . " (Windows error $code)\n";
+    };
+
+    my @handles;
+    for my $spec (@specs) {
+        my ( $original, $access, $allow_nul, $name ) = @{$spec};
+        $original = 0
+          if !defined $original
+          || $original == -1
+          || $original == 0xFFFFFFFF
+          || $original == ~0;
+        my $handle = 0;
+        if ( $original && $allow_nul ) {
+            # A parent console end takes NUL below, never the list.
+            # The mode itself is not wanted, only whether a console
+            # answers at all - or refuses for want of GENERIC_READ:
+            # ERROR_ACCESS_DENIED (5) on a character device
+            # (FILE_TYPE_CHAR, 2) is a write-only console end, where
+            # NUL, a file and a pipe refuse with
+            # ERROR_INVALID_HANDLE. The error is read before
+            # GetFileType can set one of its own.
+            my $mode_buf = pack( 'L', 0 );
+            if ( $api{GetConsoleMode}->Call( $original, $mode_buf ) ) {
+                $original = 0;
+            }
+            else {
+                my $mode_error = $api{GetLastError}->Call();
+                $original = 0
+                  if $mode_error == 5
+                  && $api{GetFileType}->Call($original) == 2;
+            }
+        }
+        if ($original) {
+            my $flags_buf = pack( 'L', 0 );
+            if ( $api{GetHandleInformation}->Call( $original, $flags_buf ) ) {
+                my $flags = unpack( 'L', $flags_buf );
+                if ( $flags & 1 ) {
+                    $handle = $original;
+                }
+                else {
+                    # HANDLE_FLAG_INHERIT is clear: an inheritable copy
+                    # for this spawn only, DUPLICATE_SAME_ACCESS (2).
+                    my $copy_buf = pack( $ptr, 0 );
+                    my $process  = $api{GetCurrentProcess}->Call();
+                    $fail->( "duplicating streaming $name",
+                        $api{GetLastError}->Call() )
+                      if !$api{DuplicateHandle}
+                      ->Call( $process, $original, $process, $copy_buf,
+                        0, 1, 2 );
+                    $handle = unpack( $ptr, $copy_buf );
+                    push @owned, $handle;
+                }
+            }
+            elsif ( !$allow_nul ) {
+                $fail->( "describing streaming $name",
+                    $api{GetLastError}->Call() );
+            }
+        }
+        if ( !$handle ) {
+            $fail->( "streaming $name is missing", 6 ) if !$allow_nul;
+            # No console, or an unusable standard handle: NUL,
+            # inheritable, shared, OPEN_EXISTING (3). The security
+            # attributes are 24 bytes on 64-bit and 12 on 32-bit.
+            my $sa =
+              $ptrsize == 8
+              ? pack( 'L x4 Q L x4', 24, 0, 1 )
+              : pack( 'L L L',       12, 0, 1 );
+            my $nul = 'NUL';
+            $handle = $api{CreateFileA}->Call( $nul, $access, 3, $sa, 3, 0, 0 );
+            $fail->( "opening NUL for streaming $name",
+                $api{GetLastError}->Call() )
+              if !$handle || $handle == 0xFFFFFFFF || $handle == ~0;
+            push @owned, $handle;
+        }
+        push @handles, $handle;
+    }
+
+    # Exactly those handles, de-duplicated by value, because the list
+    # rejects a value named twice. The packed array stays alive in the
+    # release closure until the spawn attempt is over.
+    my %seen;
+    my @listed = grep { !$seen{$_}++ } @handles;
+    $listed_packed = pack( $ptr x @listed, @listed );
+
+    # The sizing call is expected to fail with
+    # ERROR_INSUFFICIENT_BUFFER (122), and that one failure is success.
+    # Judged in steps: a sizing call that unexpectedly succeeds sets
+    # no last error, so the code read after it is whatever stale
+    # value an earlier call left behind, and naming it would blame
+    # the wrong failure. That outcome, and a 122 that sized nothing,
+    # name ERROR_INVALID_PARAMETER (87) directly; a real failure
+    # names its own code.
+    my $size_buf = pack( $ptr, 0 );
+    my $sized    = $api{InitializeProcThreadAttributeList}->Call( 0, 1, 0, $size_buf );
+    $fail->( 'sizing the attribute list', 87 ) if $sized;
+    my $code = $api{GetLastError}->Call();
+    $fail->( 'sizing the attribute list', $code || 87 ) if $code != 122;
+    my $size = unpack( $ptr, $size_buf );
+    $fail->( 'sizing the attribute list', 87 ) if !$size;
+    $attributes = $api{HeapAlloc}->Call( $heap, 8, $size );
+    # HeapAlloc sets no last error, so reading one here would name
+    # the stale 122 the sizing call left behind, not this failure.
+    # ERROR_NOT_ENOUGH_MEMORY (8) is named directly, as the native
+    # engine names it when its malloc returns NULL.
+    $fail->( 'allocating the attribute list', 8 ) if !$attributes;
+    if ( !$api{InitializeProcThreadAttributeList}->Call( $attributes, 1, 0, $size_buf ) ) {
+        my $error = $api{GetLastError}->Call();
+        $api{HeapFree}->Call( $heap, 0, $attributes );
+        $attributes = 0;
+        $fail->( 'initialising the attribute list', $error );
+    }
+    $fail->( 'listing the standard handles', $api{GetLastError}->Call() )
+      if !$api{UpdateProcThreadAttribute}->Call(
+        $attributes, 0, 0x00020002, $listed_packed,
+        length($listed_packed), 0, 0 );
+
+    return ( \@handles, $attributes, $release );
+}
+
 # _spawn_streaming_child($stdin_read, $stdout_write, $stderr_write, $command)
 # Spawns one streaming child on Windows with its standard handles connected
 # to the given CRT-backed pipe ends, with Win32::API CreateProcessA (R214).
@@ -620,7 +832,7 @@ sub _spawn_streaming_child {
     # made the pipe ends inheritable already, so CreateProcessA with
     # bInheritHandles true duplicates them into the child. In inherit mode
     # the stdin read end is undef and the parent's own STDIN handle is
-    # passed instead, made inheritable first so the child receives it.
+    # passed instead, bounded below without mutating it.
     require Win32API::File;
     require Win32::API;
     my $h_in;
@@ -629,54 +841,88 @@ sub _spawn_streaming_child {
         die "Could not resolve a Win32 HANDLE for streaming stdin\n" if !defined $h_in;
     }
     else {
-        $self->_make_stream_handle_inheritable( \*STDIN )
-          or die "Cannot make the parent STDIN inheritable by the child\n";
-        $h_in = Win32API::File::GetOsFHandle( \*STDIN );
-        die "Could not resolve a Win32 HANDLE for streaming stdin\n" if !defined $h_in;
+        # Inherit mode: the parent's own STDIN, never mutated in place
+        # (issue 593). _bounded_handle_list duplicates it when it is
+        # not inheritable and opens NUL when there is none, so a
+        # missing handle here is 0, not a death.
+        $h_in =
+          defined fileno(STDIN)
+          ? ( Win32API::File::GetOsFHandle( \*STDIN ) // 0 )
+          : 0;
     }
     my $h_out = Win32API::File::GetOsFHandle($stdout_write);
     die "Could not resolve a Win32 HANDLE for streaming stdout\n" if !defined $h_out;
     my $h_err = Win32API::File::GetOsFHandle($stderr_write);
     die "Could not resolve a Win32 HANDLE for streaming stderr\n" if !defined $h_err;
 
-    my $cmdline = $self->_windows_command_line($command);
-
-    # Build the STARTUPINFO struct with the raw pipe HANDLEs, and a blank
-    # PROCESS_INFORMATION struct for CreateProcessA to fill. The handle
-    # fields are the last three pointer-sized fields of STARTUPINFO, so
-    # their offsets depend on the pointer size: 64-bit packs them at 80,
-    # 88 and 96 in a 104-byte struct, 32-bit at 56, 60 and 64 in a
-    # 68-byte struct.
-    my $ptrsize = $Config::Config{ptrsize} || 8;
-    my ( $startup, $procinfo );
-    if ( $ptrsize == 8 ) {
-        $startup = pack( 'L x4 Q Q Q L L L L L L L L S S x4 Q Q Q Q',
-            104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
-            $h_in, $h_out, $h_err );
-        $procinfo = "\0" x 24;
-    }
-    else {
-        $startup = pack( 'L L L L L L L L L L L L S S L L L L',
-            68, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
-            $h_in, $h_out, $h_err );
-        $procinfo = "\0" x 16;
-    }
-
     my $create = Win32::API->new( 'kernel32', 'CreateProcessA', 'PPPPIIPPPP', 'I' );
     die "Could not import CreateProcessA from kernel32\n" if !defined $create;
-    my $close = Win32::API->new( 'kernel32', 'CloseHandle', 'P', 'I' );
+    my $close = Win32::API->new( 'kernel32', 'CloseHandle', 'N', 'I' );
     die "Could not import CloseHandle from kernel32\n" if !defined $close;
 
-    # CREATE_NO_WINDOW (0x08000000), matching GoRoutine's spawn: the
-    # child runs with no console window, and the parent's current
-    # directory is inherited.
-    my $ok = $create->Call( 0, $cmdline, 0, 0, 1, 0x08000000,
-        0, 0, $startup, $procinfo );
-    if ( !$ok ) {
+    # The bounded handle list (issue 593): exactly these standard
+    # handles, made fit for the list without mutating the parent's
+    # own, or the spawn dies before a child exists.
+    my ( $std_handles, $attributes, $release ) = $self->_bounded_handle_list(
+        [ $h_in,  0x80000000, defined $stdin_read ? 0 : 1, 'stdin' ],
+        [ $h_out, 0x40000000, 0, 'stdout' ],
+        [ $h_err, 0x40000000, 0, 'stderr' ],
+    );
+    ( $h_in, $h_out, $h_err ) = @{$std_handles};
+
+    # Everything from here to the spawn attempt stands in one eval
+    # (issue 593): the attribute list is on the heap and the release
+    # closure owns any duplicate or NUL handle, so a death building
+    # the command line or the structs, or importing GetLastError,
+    # must release them before it travels. Stranded duplicates would
+    # keep the pipe ends alive in the parent, the very hold this
+    # ticket removes from children. The error code is read inside,
+    # before releasing makes calls of its own.
+    my $ptrsize = $Config::Config{ptrsize} || 8;
+    my ( $procinfo, $ok, $code );
+    my $attempted = eval {
+        my $cmdline = $self->_windows_command_line($command);
+
+        # Build the STARTUPINFOEX struct with the raw pipe HANDLEs and the
+        # bounded attribute list, and a blank PROCESS_INFORMATION struct
+        # for CreateProcessA to fill. The handle fields are the last three
+        # pointer-sized fields of STARTUPINFO, so their offsets depend on
+        # the pointer size: 64-bit packs them at 80, 88 and 96, the
+        # attribute list address after them at 104 in a 112-byte struct;
+        # 32-bit at 56, 60 and 64, the address at 68 in a 72-byte struct.
+        # cb is the extended size, as EXTENDED_STARTUPINFO_PRESENT expects.
+        my $startup;
+        if ( $ptrsize == 8 ) {
+            $startup = pack( 'L x4 Q Q Q L L L L L L L L S S x4 Q Q Q Q Q',
+                112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
+                $h_in, $h_out, $h_err, $attributes );
+            $procinfo = "\0" x 24;
+        }
+        else {
+            $startup = pack( 'L L L L L L L L L L L L S S L L L L L',
+                72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
+                $h_in, $h_out, $h_err, $attributes );
+            $procinfo = "\0" x 16;
+        }
+
+        # CREATE_NO_WINDOW (0x08000000) with EXTENDED_STARTUPINFO_PRESENT
+        # (0x00080000), matching GoRoutine's spawn: the child runs with no
+        # console window, inherits only the listed handles, and the
+        # parent's current directory is inherited. The error is read
+        # before the list is released, because releasing makes calls of
+        # its own; the list and any copy or NUL handle go on both paths.
         my $get_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
-        my $code = defined $get_error ? $get_error->Call() : 0;
-        die "Cannot spawn a streaming command with CreateProcessA (Windows error $code)\n";
-    }
+        $ok = $create->Call( 0, $cmdline, 0, 0, 1, 0x08080000,
+            0, 0, $startup, $procinfo );
+        $code = !$ok && defined $get_error ? $get_error->Call() : 0;
+        1;
+    };
+    my $death = $@;
+    $release->();
+    die $death || "Streaming spawn died without naming its failure\n"
+      if !$attempted;
+    die "Cannot spawn a streaming command with CreateProcessA (Windows error $code)\n"
+      if !$ok;
 
     # Read the child pid and the two handles out of PROCESS_INFORMATION,
     # register the child with GoRoutine so the wait and termination API
@@ -689,7 +935,13 @@ sub _spawn_streaming_child {
     else {
         ( $h_process, $h_thread, $pid ) = unpack( 'L L L L', $procinfo );
     }
-    die "CreateProcessA returned no child process id\n" if !$pid;
+    if ( !$pid ) {
+        # A success with no pid still handed back handles; close any
+        # that stand before dying, or they leak for the parent's life.
+        $close->Call($h_process) if $h_process;
+        $close->Call($h_thread)  if $h_thread;
+        die "CreateProcessA returned no child process id\n";
+    }
     require Developer::Dashboard::GoRoutine;
     Developer::Dashboard::GoRoutine::_keep_spawn_handle($pid);
     $close->Call($h_process);
@@ -981,6 +1233,24 @@ sub _skill_nav_pages_for_layers {
 
     my @pages;
     for my $entry ( sort keys %route_ids ) {
+        # Issue 655, the skill face of the saved-nav poison:
+        # inventory keeps an untrusted name marked unusable,
+        # but loading it died as not found and an undecodable
+        # name carried broken bytes into every render. Skip
+        # either here, by name with its reason, disk untouched;
+        # one warning per name per dispatcher, not per request.
+        if ( !defined $route_segments{$entry}
+            || ( !utf8::is_utf8($entry) && $entry =~ /[^\x00-\x7f]/
+                && !defined eval { decode( 'UTF-8', $entry, FB_CROAK | LEAVE_SRC ) } ) )
+        {
+            if ( !$self->{_warned_invalid_skill_nav}{ $skill_name . "\0" . $entry }++ ) {
+                my $named = $entry;
+                $named =~ s/([^\x20-\x7e])/sprintf '\\x%02X', ord $1/ge;
+                warn "Skipping invalid skill nav entry $named for $skill_name: "
+                  . "undecodable or invalid page id, file left untouched\n";
+            }
+            next;
+        }
         push @pages, $self->_load_skill_page(
             skill_name => $skill_name,
             route_id   => $route_ids{$entry},
@@ -1473,7 +1743,7 @@ sub _load_skill_page {
     {
         $self->_cache_literal_skill_nav_page(
             $cache_key,
-            $cache_fingerprint,
+            $self->_skill_nav_fingerprint_as_read( $file, $cache_fingerprint, $instruction ),
             $page,
             bytes::length($instruction),
         );
@@ -1511,13 +1781,50 @@ sub _read_skill_page_instruction {
 
 # _skill_nav_fingerprint($stat)
 # Converts a high-resolution stat result into a stable identity for one literal
-# skill-nav cache entry.
+# skill-nav cache entry. Ctime is deliberately left out: reading the file can
+# move it (a relatime or strictatime atime update), so a fingerprint carrying
+# it can miss on the very next load, and under strictatime no stat-read-stat
+# loop ever settles because every read moves it again. Device, inode, mode,
+# uid, gid, size, and high-resolution mtime name every ordinary edit,
+# rewrite, replace, chmod, or chown: ownership is not a read, so dropping
+# ctime must not lose it, and a settled fragment chowned away drops here
+# rather than standing cached. Whole-second timestamps keep the unsettled
+# byte compare in _load_skill_page. What this still cannot see is a
+# same-size rewrite whose mtime is then restored exactly, which ctime could
+# not separate from a read either, and metadata stat does not name at all,
+# such as an ACL or extended attribute change.
 # Input: stat array reference returned while resolving the existing page path.
-# Output: NUL-separated device, inode, mode, size, mtime, and ctime fingerprint.
+# Output: NUL-separated device, inode, mode, uid, gid, size, mtime fingerprint.
 sub _skill_nav_fingerprint {
     my ($stat) = @_;
     return if ref($stat) ne 'ARRAY' || @{$stat} < 11;
-    return join "\0", @{$stat}[ 0, 1, 2, 7, 9, 10 ];
+    return join "\0", @{$stat}[ 0, 1, 2, 4, 5, 7, 9 ];
+}
+
+# _skill_nav_fingerprint_as_read($file, $fingerprint, $instruction)
+# Returns the fingerprint a just-read literal nav page may be cached
+# under. The fingerprint carries no ctime, so a read moving atime
+# leaves it standing, but the file can still move between resolution
+# and the priming read, so it is re-statted after the read. A moved
+# fingerprint is never taken on
+# trust, because the file may have changed in the same window and
+# the page would then stand stale under the new identity: the bytes
+# on disk must first prove themselves the bytes the page was built
+# from, and the fingerprint kept is the one taken before that
+# confirming read, so a change after it still misses next load.
+# Input: resolved file path, pre-read fingerprint, instruction text.
+# Output: fingerprint describing the file as read, or undef when the
+# file cannot be statted or no longer holds the instruction, which
+# the cache store already refuses.
+sub _skill_nav_fingerprint_as_read {
+    my ( $self, $file, $fingerprint, $instruction ) = @_;
+    return if !defined $fingerprint;
+    my @stat = Time::HiRes::stat($file);
+    my $as_read = @stat ? _skill_nav_fingerprint( \@stat ) : undef;
+    return if !defined $as_read;
+    return $as_read if $as_read eq $fingerprint;
+    my $disk = eval { $self->_read_skill_page_instruction($file) };
+    return defined $disk && $disk eq $instruction ? $as_read : undef;
 }
 
 # _skill_nav_stat_is_unsettled($stat)
@@ -2389,17 +2696,34 @@ sub _skill_nav_directory_fingerprint {
     my @stat = Time::HiRes::stat($directory);
     return if !@stat;
     return if !-d $directory;
-    my $identity = join "\0", @stat[ 0, 1, 2, 7, 9, 10 ];
+    # No ctime, as in _skill_nav_fingerprint: listing the directory can
+    # move its atime and so its ctime, and the child names below already
+    # name every add, removal, or rename. Uid and gid stay, as there: a
+    # chown is not a listing.
+    my $identity = join "\0", @stat[ 0, 1, 2, 4, 5, 7, 9 ];
     # Directory timestamps move coarsely on Windows: a file added in the same
     # tick leaves the stat identity unchanged, so the inventory kept serving
     # a stale file list. Fold the sorted child entry names into the
     # fingerprint so an add, removal or rename invalidates it even when the
     # directory timestamp does not move. The inventory only lists file ids,
     # so content changes are the file-level fingerprint's job, not this one.
+    # Each name carries the type the scan would judge it by, directory, file
+    # or other, following symlinks exactly as _relative_files does: names
+    # alone cannot see foo.tt the file becoming foo.tt the directory under a
+    # parent mtime restored exactly, and with no ctime held nothing else in
+    # this fingerprint moves, so the cached inventory kept serving the
+    # obsolete path. A child that vanishes between the listing and its type
+    # check reads other, which differs from any standing type and rescans.
     opendir my $dh, $directory or return $identity;
     my @children = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
     closedir $dh;
-    return $identity . "\0" . join( "\0", @children );
+    return $identity . "\0" . join(
+        "\0",
+        map {
+            my $path = File::Spec->catfile( $directory, $_ );
+            ( -d $path ? 'd' : -f $path ? 'f' : 'o' ) . ':' . $_
+        } @children
+    );
 }
 
 # _skill_nav_inventory($nav_root)
