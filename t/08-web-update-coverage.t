@@ -292,7 +292,7 @@ is( $saved_edit_chrome_count, 0, 'editor page renders no top chrome' );
 my $saved_edit_indicator_count = () = $saved_edit_body =~ /id="status-on-top"/g;
 is( $saved_edit_indicator_count, 0, 'editor page renders no top indicators' );
 like( $saved_edit_body, qr{<form method="post" action="/app/sample/edit" id="instruction-form">}, 'saved edit route posts back to the named bookmark edit path' );
-like( $saved_edit_body, qr{<button type="button" class="chrome-button" id="play-button" data-play-url="/app/sample">Play</button>}, 'saved edit route exposes the play button in the editor topbar' );
+like( $saved_edit_body, qr{<button type="button" class="chrome-button" id="play-button" data-play-url="/app/sample" title="Open the rendered page" aria-label="Open the rendered page">Play</button>}, 'saved edit route exposes the play button in the editor topbar' );
 my ( $saved_edit_post_without_instruction_code, undef, $saved_edit_post_without_instruction_body ) = @{ $app->handle(
     path        => '/app/sample/edit',
     method      => 'POST',
