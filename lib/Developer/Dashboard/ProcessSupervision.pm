@@ -55,6 +55,7 @@ our @EXPORT_OK = qw(
     _powershell_command
     _powershell_single_quote
     _taskkill_command
+    _netstat_command
     _process_exists
     _read_process_env_marker
     _reap_child_process
@@ -487,6 +488,29 @@ sub _taskkill_command {
     my $fallback = File::Spec->catfile( $system_root, 'System32', 'taskkill.exe' );
     return $fallback if -f $fallback;
     return 'taskkill';
+}
+
+# _netstat_command()
+# Issue 618: resolves netstat for the Windows listener
+# scan. A bare name is found by CreateProcess in System32
+# before PATH and a .bat is invisible to it (Jenkins
+# 1343), so resolve through command_in_path, then the
+# SystemRoot System32 file. The PowerShell contract, not
+# taskkill's: where nothing resolves the answer is the
+# empty string exact, never the bare name, so the caller
+# falls through to its PowerShell road instead of dying
+# on a silent 127. No host gate of its own, for the
+# _powershell_command reason: callers stand in their own
+# Windows branch already.
+# Input: none.
+# Output: netstat path string, or the empty string.
+sub _netstat_command {
+    return command_in_path('netstat')     if command_in_path('netstat');
+    return command_in_path('netstat.exe') if command_in_path('netstat.exe');
+    my $system_root = $ENV{SystemRoot} || 'C:\\Windows';
+    my $fallback = File::Spec->catfile( $system_root, 'System32', 'netstat.exe' );
+    return $fallback if -f $fallback;
+    return '';
 }
 
 # _powershell_single_quote($value)

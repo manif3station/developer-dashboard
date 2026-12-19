@@ -33,6 +33,7 @@ use Developer::Dashboard::ProcessSupervision qw(
     _powershell_command
     _powershell_single_quote
     _taskkill_command
+    _netstat_command
     _process_exists
     _read_process_env_marker
     _reap_child_process
@@ -11267,13 +11268,20 @@ sub _listener_pids_for_port_via_netstat {
     # status.
     local $?;
     return () if !$port;
+    # Issue 618: the resolved spelling, never the bare
+    # name CreateProcess answers from System32. Empty
+    # resolution is the tool absent, not unknown: answer
+    # nobody here so the caller's PowerShell fallback can
+    # look, never a refusal over a road that could have.
+    my $netstat = _netstat_command();
+    return () if !length $netstat;
     my ( $stdout, undef, $exit_code ) = capture {
         # Issue 579: no -p. -p tcp is IPv4 only, so any
         # IPv4 listener hid an IPv6 one at the same port
         # whole; the unfiltered table carries both
         # families and the parser takes TCP LISTENING rows
         # alone.
-        _bounded_system 'netstat', '-ano';
+        _bounded_system $netstat, '-ano';
         return $? >> 8;
     };
     _refuse_unknown_stop_scan( $exit_code, 'netstat listener' );
