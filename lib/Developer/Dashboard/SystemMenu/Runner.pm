@@ -1462,6 +1462,17 @@ sub _noted_pid {
 # worker, and it is ours exactly because our watcher was the
 # one starting - a yielded watcher notes none, never starting
 # standing.
+# _note_unreadable($file): a live noted pid whose row cannot
+# be read. Unreadable refuses: never success, never a duplicate.
+sub _note_unreadable {
+    my ($file) = @_;
+    my $note = _watch_state_read($file);
+    return 0 if !defined $note || $note !~ /\A([0-9]+) ([^\s]+)/;
+    my $pid = $1 + 0;
+    return 0 if !process_running($pid);
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return ( !$row || !defined $row->{start_token} ) ? 1 : 0;
+}
 sub _end_own_orphan {
     my ( $self, $file ) = @_;
     my $items = _watch_state_read( $file . '.items' ); chomp $items;
@@ -1641,6 +1652,10 @@ sub monitor_main {
     my $since = Time::HiRes::time();
     while ( _service_alive( $state->{service} ) && !-e $state->{stopping_file} ) {
         my $pid = _noted_pid( $state->{watcher} );
+        if ( !$pid && _note_unreadable( $state->{watcher} ) ) {
+            # unreadable is not dead: no duplicate watcher
+            Time::HiRes::sleep(0.1); next;
+        }
         if ( ( !$pid && -e $state->{watcher} )
             || ( $pid && ( !process_running($pid)
                 || eval { Developer::Dashboard::GoRoutine::process_exited($pid) }
@@ -1830,6 +1845,7 @@ sub _stop_watcher {
         my $r = eval { Developer::Dashboard::GoRoutine::process_row( $watch->{pid} ) };
         $pid = $watch->{pid} if $r && ( $r->{start_token} || '' ) eq $watch->{pid_token};
     }
+    return 0 if !$pid && _note_unreadable( $watch->{watcher} );
     if ( !$pid ) {
         # A token mismatch names nobody: never the bare pid.
         my $note4 = _watch_state_read( $watch->{worker} );
