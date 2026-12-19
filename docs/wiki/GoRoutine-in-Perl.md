@@ -648,19 +648,41 @@ for where GoRoutine sits in the whole, and [Runtime](Runtime) and
 
 The migration is enforced, not merely intended, inside the fence the
 guard actually walks. A source guard test,
-`t/246-no-direct-perl-fork.t`, scans the Perl modules under `lib/` and
-the tests under `t/` - not `share/`, `script/`, `bin/` or the
-integration tree, which it does not open - and fails on the executable
-direct forms its pattern checks, `fork()` and `fork;` (with or
-without `CORE::`), and rejects stale fork-based descriptions
-in the collector supervisor as well. Nor is every concurrent path in
-the product this API: the web server pre-forks its workers through
-Starman off Windows, collector commands run through the platform shell
-under a capture, and ordinary `system` and open3 paths stand in several
-Perl modules. What the guard proves is narrower and still worth having:
-none of those checked forms in the library or its tests - a form
-outside the pattern, `my $pid = fork or die` say, is not caught by
-it, so it does not prove there are no direct forks at all - and the
+`t/246-no-direct-perl-fork.t`, scans every `.pm`, `.pl` and `.t` file
+under `lib/` and `t/` except itself - not `share/`, `script/`, `bin/`
+or the integration tree, which it does not open. It is a token judge,
+not a line pattern: PPI parses the source where PPI already loads, and
+a named sequential lexer is the fallback where it does not, both
+feeding the same judge, so the guard is never absent and PPI is no new
+dependency. Its output names the one engine that ran and the exact
+number of files scanned, and source PPI cannot complete fails loudly
+rather than scanning clean. It fails on a direct `fork` in every
+ordinary spelling - parenthesised or bareword, `my $pid = fork or die`
+included, in a condition, arithmetic, a list or a hash value, the
+`CORE::`, `::` and ampersand forms, and content Perl executes inside a
+literal: a literal string eval, interpolation that runs code, a regex
+`(?{...})` block and a substitution replacement under `/e`. Words that
+are names are not calls: comments, POD, DATA sections and plain
+literals, a method, single-subscript hash key, label or declaration
+spelled `fork`, and a `defined`, `exists` or `undef` question about
+the subroutine.
+Separate assertions still reject stale fork-based descriptions in the
+collector supervisor and its process-backed test fixture. A second
+repository test, `t/1206-issue644-fork-scanner.t`, excluded from the
+release tarball, judges the scanner shape by shape under both engines,
+skipping its structure-only cells by name where PPI does not load. Nor
+is every concurrent path in the product this API: the web server
+pre-forks its workers through Starman off Windows, collector commands
+run through the platform shell under a capture, and ordinary `system`
+and open3 paths stand in several Perl modules. What the guard proves is
+narrower and still worth having: no direct fork in an ordinary spelling
+in the library or its tests. Its named limits are not claimed: string
+eval through a variable or concatenation, a call spelled by
+concatenation or reached through a symbol table at runtime,
+`CORE::GLOBAL::fork` replacement (a test seam, not a call), PPI Unknown
+tokens inside otherwise complete source, and, in the fallback only,
+shapes that need real structure, such as a method arrow split across
+lines. So it does not prove there are no direct forks at all - and the
 supervised
 concurrency - routines, services, stream producers - chosen between a
 routine inside this process and an operating system process of its
