@@ -34,7 +34,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 48;
+use Test::More tests => 50;
 use URI::Escape qw(uri_escape uri_escape_utf8);
 
 use lib "$Bin/../lib";
@@ -645,6 +645,38 @@ for my $case (
         "626 ajax: $label stands exact once beside Chinese" )
       or diag 'answered ' . ( $status // 'none' ) . '; hex '
       . unpack( 'H*', substr( $bytes, 0, 160 ) ) . '; ' . substr( $error // '', 0, 160 );
+}
+
+# Q round 2 (19 Dec 2026): _run_single_block never decoded its
+# source, where the streamed and saved-child roads do. Saved and
+# skill pages and form instructions reach it flagged already, so
+# the reachable face is the transient token: decode_payload hands
+# back gunzip bytes whole. A Chinese or cafe literal in captured
+# token CODE beside flagged text must stand exact, never its
+# bytes upgraded byte by byte.
+for my $case (
+    [ 'token CODE Chinese literal beside flagged text',
+        "CODE0: print 'TOK'.'626=$zh ' . \"\\x{4e2d}\\x{6587}\" . '=END626';",
+        "TOK626=$zh $zh=END626" ],
+    [ 'token CODE cafe literal beside flagged text',
+        "CODE0: print 'TOKC'.'626=$cafe ' . \"\\x{4e2d}\\x{6587}\" . '=END626';",
+        "TOKC626=$cafe $zh=END626" ],
+  )
+{
+    my ( $label, $block, $want ) = @$case;
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    my $instruction = "TITLE: T626\n$sep\n$block\n$sep\nHTML: <p>tok-mk</p>\n";
+    my $token = Developer::Dashboard::Codec::encode_payload($instruction);
+    my ( $response, $error ) = $request->( path => '/',
+        query => 'mode=render&token=' . uri_escape($token) );
+    my $body = $response ? $as_text->( $response->[2] ) : '';
+    ok( $response && $response->[0] == 200 && ( $error // '' ) eq ''
+          && $once->( $body, $want )
+          && $count->( $body, 'Wide character in' ) == 0,
+        "626 code: $label exact once, never mojibake" )
+      or diag 'answered ' . ( $response ? $response->[0] : 'none' )
+      . '; want count ' . $count->( $body, $want )
+      . '; body ' . substr( $body, 0, 300 );
 }
 
 done_testing();
