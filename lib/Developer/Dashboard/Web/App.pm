@@ -171,13 +171,22 @@ sub _browser_source_value {
 # _request_source_is_same_site(%args)
 # Decides whether one Origin or Referer value names this dashboard itself.
 # The serialized authority (host[:port]) must equal the request's own Host
-# header, or the source host must be a trusted local alias — a numeric
+# header whole, or the source host must be a trusted local alias - a numeric
 # loopback literal, the localhost family, or a configured
-# web.ssl_subject_alt_names entry — mirroring the exact alias semantics the
-# loopback-admin trust check applies to Host. The Host comparison also stays
-# correct behind the SSL front-proxy, because that proxy forwards TLS bytes
-# unmodified and the backend therefore sees the browser's own Host header.
-# An opaque "null" origin (sandboxed frame, data: URL) never matches.
+# web.ssl_subject_alt_names entry - on the Host's effective port (issue 630).
+# The name semantics mirror the loopback-admin trust check, but a name alone
+# is never this dashboard: another service on another localhost port is a
+# foreign origin that happens to share a trusted name, and it must neither
+# autosave CODE nor execute a saved handler. An absent source port is the
+# source scheme's default (http 80, https 443), never any port, and an absent
+# Host port is that same default, because a browser omits a port only when it
+# is the default for the scheme it used. Scheme is not judged past its
+# default port, so the SSL front-proxy shape — an https page, the serving port
+# in Host, TLS bytes forwarded unmodified - stands. No Host at all keeps the
+# alias answer: a browser request always carries Host, and a client that can
+# omit Host can omit Origin too, which is the accepted headerless shape, not
+# this hole. An opaque "null" origin (sandboxed frame, data: URL) never
+# matches.
 # Input: source header value (Origin value or full Referer URL) plus the
 # normalized request headers.
 # Output: boolean true when the source is this dashboard's own origin.
@@ -191,7 +200,7 @@ sub _request_source_is_same_site {
     $request_host =~ s/\s+$//;
     return 1 if $request_host ne '' && lc($authority) eq $request_host;
     my $config_has_web_settings = blessed( $self->{config} ) && $self->{config}->can('web_settings');
-    return 1 if $self->{auth}->host_is_local_alias(
+    return 0 if !$self->{auth}->host_is_local_alias(
         host                 => $authority,
         extra_loopback_hosts => (
             $config_has_web_settings
@@ -199,7 +208,33 @@ sub _request_source_is_same_site {
             : []
         ),
     );
-    return 0;
+    return 1 if $request_host eq '';
+    my ($scheme) = ( $args{source} // '' ) =~ /\A\s*([A-Za-z][A-Za-z0-9+.-]*):\/\//s;
+    my %default_port = ( http => 80, ws => 80, https => 443, wss => 443 );
+    my $default = $default_port{ lc( $scheme // '' ) };
+    my $source_port = _effective_authority_port( $authority, $default );
+    my $host_port   = _effective_authority_port( $request_host, $default );
+    return defined $source_port && defined $host_port && $source_port == $host_port ? 1 : 0;
+}
+
+# _effective_authority_port($authority, $default)
+# Reads the port one authority actually names: the explicit port where one
+# stands, the scheme default where a browser omitted it. A malformed port
+# spelling, a port outside 1 to 65535, or an absent port under a scheme with
+# no default here is no port at all, never a guessed one - a crafted
+# authority must not be laundered into the serving port.
+# Input: host[:port] or [v6][:port] authority, default port or undef.
+# Output: port number, or undef when the authority names none cleanly.
+sub _effective_authority_port {
+    my ( $authority, $default ) = @_;
+    return undef if !defined $authority;
+    my $port;
+    if ( $authority =~ /\A\[[^\]]+\](?::([0-9]+))?\z/ ) { $port = $1 }
+    elsif ( $authority =~ /\A[^:\s]+(?::([0-9]+))?\z/ ) { $port = $1 }
+    else { return undef }
+    return $default if !defined $port;
+    $port += 0;
+    return $port >= 1 && $port <= 65535 ? $port : undef;
 }
 
 # _source_authority($value)
@@ -2742,7 +2777,18 @@ function ddBlockBody(text) {
   return ddTrimSectionText([first].concat(lines.slice(1)).join('\n'));
 }
 function ddBlockStateText(text) {
-  return ddBlockBody(text) === '' ? 'Present - empty, first line labels the block' : 'Present - first line labels the block';
+  // A single-line TITLE renders as an input with its directive
+  // prefix stripped, so no label line stands to point at. The
+  // test is the widget choice's own: TITLE on the first line,
+  // and the trimmed body carrying no newline. A multi-line
+  // TITLE keeps its textarea and its visible first line, and
+  // every other block stands as before.
+  const body = ddBlockBody(text);
+  if (ddDirectiveName(String(text || '').split('\n')[0] || '') === 'TITLE'
+    && body.indexOf('\n') === -1) {
+    return body === '' ? 'Present - empty, the title of the page' : 'Present - the title of the page';
+  }
+  return body === '' ? 'Present - empty, first line labels the block' : 'Present - first line labels the block';
 }
 function ddBlockText(block) {
   const input = block.querySelector('.editor-title-input');
@@ -3402,6 +3448,26 @@ function ddAckDestinationStands(ack) {
     });
   });
 }
+function ddAckContentTypeStands(response) {
+  // Issue 630: the acknowledgement is believed only under its
+  // own name. The media type must be application/json whole,
+  // case-insensitive, parameters and whitespace allowed - never
+  // a prefix (application/jsonx, application/json-foo), never
+  // containment (a comma-joined duplicated header in either
+  // order is no single type), and no header at all is no name.
+  // Parameters are judged as parameters, token or quoted, so a
+  // comma smuggled past the semicolon is refused with the rest.
+  let type;
+  try {
+    type = response.headers && response.headers.get('content-type');
+  } catch (e) { return false; }
+  if (typeof type !== 'string') return false;
+  const token = "[!#$%&'*+\\-.^_`|~0-9A-Za-z]+";
+  const parameter = '\\s*;\\s*' + token + '\\s*=\\s*(?:' + token
+    + '|"(?:[^"\\\\]|\\\\.)*")';
+  return new RegExp('^\\s*application/json(?:' + parameter + ')*\\s*$', 'i')
+    .test(type);
+}
 function ddFetchAutosave(force) {
   if (ddAutosavePromise) {
     // Asked for during a flight: remembered, never discarded.
@@ -3464,7 +3530,12 @@ function ddFetchAutosave(force) {
       // and the edit stays unsaved for Play or close to carry.
       let ack = null;
       try { ack = JSON.parse(text); } catch (e) { ack = null; }
-      if (!response.ok || response.redirected || !ack || ack.saved !== 1
+      // A 2xx under the wrong name is an invalid acknowledgement,
+      // never a 4xx refusal: it may have stored the edit whole,
+      // so the failure below is shown, nothing is marked saved,
+      // and the same text blurred again asks again.
+      if (!response.ok || response.redirected || !ddAckContentTypeStands(response)
+          || !ack || ack.saved !== 1
           || typeof ack.id !== 'string' || ack.id === ''
           || typeof ack.play_url !== 'string' || ack.play_url === ''
           || !ddAckDestinationStands(ack)) {
@@ -4599,7 +4670,7 @@ sub _editor_guide_html {
       . $alert
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
-      . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
+      . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2, then CODE3 upward</li></ol>'
       . '<p>Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.</p>'
       . '</aside>';
 }
@@ -4972,6 +5043,16 @@ sub _nav_items_html {
                 };
                 if ( !$nav_entry ) {
                     next if $@ =~ /Instruction document did not contain any sections/;
+                    if ( $@ =~ /\AInvalid (?:page|nav fragment) id/ ) {
+                        # Issue 655: discovery already skips an id no
+                        # page can carry, so this is the race or a
+                        # caller-supplied inventory. One legacy file
+                        # must never re-die into every render.
+                        warn 'Skipping invalid nav entry '
+                          . _loggable_nav_entry($nav_id)
+                          . ": invalid page id, file left untouched\n";
+                        next;
+                    }
                     die $@ if $@;
                     $saved_nav_cacheable = 0;
                     $nav_entry = eval { $self->_load_named_page($nav_id) };
@@ -5311,6 +5392,41 @@ sub _nav_root_for_id {
     return $cached->{root_by_id}{$id};
 }
 
+# _loggable_nav_entry($entry)
+# Spells one discovered nav name for a log line: printable ASCII
+# stands, every other byte becomes \xXX, so an undecodable or
+# control-byte filename is named exactly without putting raw
+# controls or broken UTF-8 into the log.
+# Input: entry name, bytes or text.
+# Output: printable ASCII string.
+sub _loggable_nav_entry {
+    my ($entry) = @_;
+    my $bytes = _utf8_bytes( defined $entry ? $entry : '' );
+    $bytes =~ s/([^\x20-\x7e])/sprintf '\\x%02X', ord $1/ge;
+    return $bytes;
+}
+
+# _nav_id_is_loadable($nav_id)
+# Judges one discovered nav id by the page store's own id rule
+# when the store stands, so discovery and load can never drift:
+# an undecodable Latin-1 name, a control byte, or a spelling
+# whose decode traverses is no page id at all. Without a store
+# the same classes are judged here.
+# Input: nav/<name>.tt id in filename bytes.
+# Output: true when the id may be loaded, false otherwise.
+sub _nav_id_is_loadable {
+    my ( $self, $nav_id ) = @_;
+    my $pages = $self->{pages};
+    if ( blessed($pages) && $pages->can('_validated_page_id') ) {
+        return defined eval { $pages->_validated_page_id($nav_id) } ? 1 : 0;
+    }
+    return 0 if $nav_id =~ /[\x00-\x1f\x7f]/;
+    return 0
+      if $nav_id =~ /[^\x00-\x7f]/
+      && !defined eval { decode( 'UTF-8', $nav_id, FB_CROAK | LEAVE_SRC ) };
+    return 1;
+}
+
 # _scan_nav_directory_ids($dashboards_roots)
 # Scans each available layered nav directory and returns its sorted .tt ids.
 # Input: array reference of dashboard roots in lookup order.
@@ -5339,6 +5455,20 @@ sub _scan_nav_directory_ids {
         $self->_close_nav_directory( $dh, $nav_root );
         for my $entry (@entries) {
             my $nav_id = 'nav/' . $entry;
+            if ( !$self->_nav_id_is_loadable($nav_id) ) {
+                # Issue 655: one legacy Latin-1 or control-byte
+                # file used to be discovered here and re-die in
+                # load, taking down every render. Skip it by
+                # name with its reason, never delete, rename or
+                # rewrite it; valid nav beside it renders as
+                # before. The inventory signature carries the
+                # child names, so the warning repeats only when
+                # the directory changes.
+                warn 'Skipping invalid nav entry '
+                  . _loggable_nav_entry($entry)
+                  . " in $nav_root: undecodable or invalid page id, file left untouched\n";
+                next;
+            }
             if ( !$seen{$nav_id}++ ) {
                 push @nav_ids, $nav_id;
             }
@@ -6034,6 +6164,13 @@ sub _login_redirect_target {
     my ( $self, %args ) = @_;
     my $path = defined $args{path} && $args{path} ne '' ? $args{path} : '/';
     my $query = defined $args{query} && $args{query} ne '' ? '?' . $args{query} : '';
+    # Issue 655: the request path arrives percent-decoded once,
+    # so its bytes are data, not URL syntax: a hash in an id is
+    # no fragment, a question mark no query, a literal percent
+    # no escape. Encode each segment on the way out, separators
+    # literal, query untouched byte for byte. The sanitiser
+    # then judges the encoded target, never re-encodes it.
+    $path = join '/', map { uri_escape($_) } split m{/}, _utf8_bytes($path), -1;
     return $self->_sanitize_redirect_target( $path . $query );
 }
 
@@ -6050,14 +6187,43 @@ sub _login_redirect_target {
 # Output: safe relative redirect target string, or '/' when invalid.
 sub _sanitize_redirect_target {
     my ( $self, $target ) = @_;
-    $target = _trim($target);
+    $target = _trim( _utf8_bytes($target) );
     return '/' if $target eq '';
     return '/' if $target !~ m{\A/};
     return '/' if $target =~ m{\A//};
     return '/' if $target =~ m{\\};
     return '/' if $target =~ m{[\x00-\x1f\x7f]};
-    return '/' if $target =~ m{\A/login(?:\z|[/?#])};
-    return $target;
+
+    # Issue 655: a raw hash or question mark here is URL syntax
+    # (the login target has already encoded the ones that are
+    # data), so path, query and fragment are judged apart. The
+    # path is also judged decoded once, by outcome: an encoded
+    # slash or backslash at the authority seat, an encoded
+    # control anywhere, or an encoded spelling of /login is
+    # the same target the raw checks above refuse, one decode
+    # later. Encoded data deeper in the path - a%23b, a%2500b,
+    # a nested %2F - stands exactly as spelled.
+    my ( $before_fragment, $fragment ) = split /#/, $target, 2;
+    my ( $path, $query ) = split /\?/, $before_fragment, 2;
+    my $decoded = uri_unescape($path);
+    return '/' if $decoded =~ m{\A/[/\\]};
+    return '/' if $decoded =~ m{[\x00-\x1f\x7f]};
+    return '/' if $decoded =~ m{\A/login(?:\z|[/?#])};
+
+    # What leaves is valid header ASCII: standing percent
+    # escapes and path characters keep their spelling, every
+    # other path byte is encoded, and the query and fragment
+    # stay exact apart from bytes no header may carry.
+    $path =~ s{(%[0-9A-Fa-f]{2})|([^A-Za-z0-9\-._~!\$&'()*+,;=:\@/])}
+              { defined $1 ? $1 : sprintf '%%%02X', ord $2 }ge;
+    my $safe = $path;
+    for my $part ( [ '?', $query ], [ '#', $fragment ] ) {
+        next if !defined $part->[1];
+        my $text = $part->[1];
+        $text =~ s/([^\x21-\x7e])/sprintf '%%%02X', ord $1/ge;
+        $safe .= $part->[0] . $text;
+    }
+    return $safe;
 }
 
 # _normalized_saved_page_id($id)
@@ -6149,9 +6315,48 @@ sub _top_chrome_html {
 <script>
 (function() {
   var topRows = [];
+  function escapeTopText(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function escapeTopStatus(value) {
+    // Collector data is text, never markup (issue 544). The
+    // one restoration is the product's own icon shape: an
+    // anchored numeric character reference, decimal or
+    // lowercase-x hex, semicolon required. A character
+    // reference parses as a character, so even a hostile
+    // one cannot become an element or a handler.
+    return escapeTopText(value)
+      .replace(/&amp;(#(?:[0-9]+|x[0-9a-fA-F]+);)/g, '&$1');
+  }
+  function escapeTopAlias(value) {
+    // An alias that is nothing but numeric references, every
+    // one naming a real character, renders as those
+    // characters - the product's whale alias. Anything else
+    // is text, escaped whole.
+    var text = String(value == null ? '' : value);
+    if (/^(?:&#(?:[0-9]+|x[0-9a-fA-F]+);)+$/.test(text)) {
+      var refs = text.match(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/g) || [];
+      var real = refs.every(function(ref) {
+        var m = ref.match(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/);
+        var cp = m[1] ? parseInt(m[1], 16) : parseInt(m[2], 10);
+        return cp >= 1 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+      });
+      if (real) return text;
+    }
+    return escapeTopText(text);
+  }
   function renderTopStatus(items) {
     return (items || []).map(function(row) {
-      return '<span id="status-' + row.prog + '">' + row.status + row.alias + '</span> ';
+      // The id carries the name percent-encoded outside a
+      // plain name's own characters: no quote, space or
+      // equals from data can stand inside the tag at all.
+      var prog = String(row.prog == null ? '' : row.prog)
+        .replace(/[^A-Za-z0-9_.-]/g, function(c) {
+          var h = c.charCodeAt(0).toString(16).toUpperCase();
+          return '%' + (h.length < 2 ? '0' + h : h);
+        });
+      return '<span id="status-' + prog + '">' + escapeTopStatus(row.status) + escapeTopAlias(row.alias) + '</span> ';
     }).join('');
   }
   function paintTopStatus() {
@@ -6436,6 +6641,46 @@ sub _ip_pairs_from_ifconfig {
     return @pairs;
 }
 
+# _escape_top_status($text)
+# Escapes one collector status for the page chrome (issue 544):
+# collector data is text, never markup, with the one restoration
+# being the product's own icon shape - an anchored numeric
+# character reference, decimal or lowercase-x hex, semicolon
+# required. A character reference parses as a character, so even
+# a hostile one cannot become an element or a handler. The header
+# script's escapeTopStatus is the twin of this rule.
+# Input: raw status text, possibly undefined.
+# Output: escaped status string.
+sub _escape_top_status {
+    my ($text) = @_;
+    my $escaped = _escape_html($text);
+    $escaped =~ s/&amp;(#(?:[0-9]+|x[0-9a-fA-F]+);)/&$1/g;
+    return $escaped;
+}
+
+# _escape_top_alias($text)
+# An alias that is nothing but numeric character references,
+# every one naming a real character (1 to 0x10FFFF, surrogates
+# refused), renders as those characters - the product's whale
+# alias. Anything else is text, escaped whole. Twin of the
+# header script's escapeTopAlias.
+# Input: raw alias text, possibly undefined.
+# Output: escaped alias string.
+sub _escape_top_alias {
+    my ($text) = @_;
+    $text = '' if !defined $text;
+    if ( $text =~ /\A(?:&#(?:[0-9]+|x[0-9a-fA-F]+);)+\z/ ) {
+        my @cps;
+        while ( $text =~ /&#(?:x([0-9a-fA-F]+)|([0-9]+));/g ) {
+            push @cps, defined $1 ? hex($1) : $2;
+        }
+        return $text
+          if @cps
+          && !grep { $_ < 1 || $_ > 0x10FFFF || ( $_ >= 0xD800 && $_ <= 0xDFFF ) } @cps;
+    }
+    return _escape_html($text);
+}
+
 # _prompt_summary()
 # Renders the older page-header indicator summary for page chrome without
 # copying the payload array or building a second intermediate list. Reuses the
@@ -6450,7 +6695,9 @@ sub _prompt_summary {
     my $payload = $self->_page_status_payload( \$unchanged, defined $cached_summary ? 1 : 0 );
     return $cached_summary if $unchanged && defined $cached_summary;
 
-    my $summary = join ' ', map { $_->{status} . $_->{alias} } @{ $payload->{array} || [] };
+    my $summary = join ' ',
+      map { _escape_top_status( $_->{status} ) . _escape_top_alias( $_->{alias} ) }
+      @{ $payload->{array} || [] };
     $self->{_prompt_summary_cache} = $summary;
     return $summary;
 }
@@ -6828,10 +7075,21 @@ gate because browsers request it implicitly on every page load.
 Cross-site request forgery defense: every state-changing request (POST, PUT,
 DELETE, PATCH) passes one origin check before any trust-tier dispatch. When
 the request carries an C<Origin> header (or, absent that, a C<Referer>), its
-authority must equal the request's own C<Host> header or name a trusted local
-alias — a numeric loopback literal, the localhost hostname family, or a
-configured C<web.ssl_subject_alt_names> entry, the same alias semantics the
-loopback-admin trust check applies. Anything else, including the opaque
+authority must equal the request's own C<Host> header whole, or name a
+trusted local alias, on C<Host>'s effective port where a C<Host> stands - a
+numeric loopback literal, the localhost hostname family, or a configured
+C<web.ssl_subject_alt_names> entry, the same alias name semantics the
+loopback-admin trust check applies, with the port judged here and not there.
+Where a C<Host> stands a name alone is never this dashboard: another
+service on another localhost port is foreign. An absent port, in the source or in C<Host>, is the source
+scheme's default (80 for C<http> and C<ws>, 443 for C<https> and C<wss>),
+never any port, and on the alias road a malformed port, a port outside 1 to
+65535, or an absent port under a scheme with no default here is refused
+rather than guessed. The scheme is not judged past its default port.
+With no C<Host> at all no port comparison is made and a parseable
+source naming a trusted local alias counts on the name alone, the
+headerless shape; a browser request carries C<Host>.
+Anything else, including the opaque
 C<Origin: null>, is refused with an empty 403 on every tier: the
 loopback-admin shortcut, helper sessions, and the machine API tier alike,
 because browsers attach ambient credentials and loopback reachability to
@@ -6847,9 +7105,10 @@ policy — yet C</ajax/E<lt>fileE<gt>> runs an operator-written saved handler as
 a child process from a plain GET, on a tier that needs no cookie. So the same
 choke point additionally refuses, on B<every> method, any request the browser
 labelled C<Sec-Fetch-Site: cross-site> or C<same-site>, unless the
-accompanying C<Origin>/C<Referer> names this dashboard or a trusted local
-alias (the C<localhost>/C<127.0.0.1> pair is one host to the trust model and
-two sites to the browser). C<Sec-Fetch-Site> is set by the browser itself and
+accompanying C<Origin>/C<Referer> names this dashboard under that same
+rule, a trusted local alias on C<Host>'s effective port included (the
+C<localhost>/C<127.0.0.1> pair on the one serving port is one host to the
+trust model and two sites to the browser). C<Sec-Fetch-Site> is set by the browser itself and
 is a forbidden header name, so page script can neither forge nor suppress it.
 Requests carrying no fetch metadata are unaffected, which keeps machine
 clients and browsers too old to send it working unchanged.
