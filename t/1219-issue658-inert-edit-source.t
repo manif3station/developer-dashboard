@@ -149,8 +149,9 @@
 # once, under no-editor too, so a top-of-dispatch fix that
 # changes saved behaviour reds. (3) No-editor ordering whole:
 # accepted 403, invalid, contradicted, unknown and differing
-# duplicates 400 Invalid mode first, the read-only skill 409s
-# stay 409 never 403, POST faces and byte-unchanged disks
+# duplicates 400 Invalid mode first, the read-only skill 409s are
+# editor-enabled only, no-editor answering 403 (Ryan ruling,
+# 19 Dec 2026), POST faces and byte-unchanged disks
 # included. (4) The real skill dd_play marked POST: typed
 # render once, edit and autosave 409 not 400, contradiction,
 # duplicates, the bookmarks query face, no-editor ordering.
@@ -163,17 +164,16 @@
 # the any-method and every-entry-point claims trued to the named
 # faces actually staged. One conflict named in the open: today
 # every instruction POST answers no-editor before the mode or
-# the read-only page, so the ruled 400-first and 409 cells answer
+# the read-only page, so the ruled 400-first cells answer
 # 403 today; the ruled contract is pinned, not today's ordering.
 # Red record, run whole at 291004f42caad plus these pins, perl
-# 5.40.5, prove -b after make: plan 758, 638 green, 120 red.
-# The 59 STRICT reds stand, and 61 reds are this round: dd_play
+# 5.40.5, prove -b after make: plan 758, 646 green, 112 red.
+# The 59 STRICT reds stand, and 53 reds are this round: dd_play
 # differing duplicates executing 3, duplicates on token, skill,
 # forward and root 28 (the root instruction stored on disk
 # beside them), no-editor edit through dd_render and bookmarks
 # 4, no-editor differing duplicates executing 6, invalid
-# instruction POSTs answering 403 where 400 pins 8, read-only
-# 409s answering 403 8, dd_play contradicted and unknown under
+# instruction POSTs answering 403 where 400 pins 8, dd_play contradicted and unknown under
 # no-editor 4. Every other new cell green in the same run: the
 # three hang render premises killed at their bound with H once,
 # every saved as-today control, dd_play typed Play once with its
@@ -1773,11 +1773,12 @@ CHILD
     # under no-editor is 403; an invalid, contradicted, unknown
     # or differing-duplicate mode is 400 Invalid mode FIRST,
     # before no-editor, nothing executing and nothing saving;
-    # the standing read-only skill 409s stay 409, never 403 and
-    # never 400. Today the render faces already judge the mode
+    # the standing read-only skill 409s are editor-enabled only
+    # (Ryan ruling, 19 Dec 2026): under no-editor those accepted
+    # faces answer 403, never 409 and never 400. Today the render faces already judge the mode
     # first, but every instruction POST face answers no-editor
     # before it reads the mode or the read-only page, so the
-    # unknown, contradicted and 409 cells below answer 403 today
+    # unknown and contradicted cells below answer 403 today
     # and red for exactly that ordering, named in the open. The
     # saved render route stands as today under no-editor too, at
     # the end, so the ordering fix cannot take it with it.
@@ -1850,13 +1851,13 @@ CHILD
             request => { path => '/', method => 'POST', query => 'mode=edit',
                 body => _form( mode => 'render', instruction => $root_diff ) } );
 
-        # The read-only 409s stay 409, 403 today.
-        _cell( $main, tag => 'skill', want => 0, status => 409, shape => 'readonly',
-            label => '658 no-editor skill: a blur autosave is the read-only 409, never 403',
+        # Read-only 409 is editor-enabled only: 403 here.
+        _cell( $main, tag => 'skill', want => 0, status => 403, shape => 'refusal',
+            label => '658 no-editor skill: a blur autosave is 403, the 409 editor-enabled only',
             request => { path => '/app/skill658/page658/edit', method => 'POST',
                 body => _form( dd_autosave => 1, instruction => $skill_diff ) } );
-        _cell( $main, tag => 'skill', want => 0, status => 409, shape => 'readonly',
-            label => '658 no-editor skill: editor POST mode=edit is the read-only 409, never 403',
+        _cell( $main, tag => 'skill', want => 0, status => 403, shape => 'refusal',
+            label => '658 no-editor skill: editor POST mode=edit is 403, the 409 editor-enabled only',
             request => { path => '/app/skill658/page658/edit', method => 'POST',
                 body => _form( mode => 'edit', instruction => $skill_diff ) } );
 
@@ -1865,12 +1866,12 @@ CHILD
             label => '658 no-editor dd_play skill: marked render of the typed page is 403, no Play',
             request => { path => '/app/skill658/page658', method => 'POST', query => 'dd_play=1',
                 body => _form( mode => 'render', instruction => $typed ) } );
-        _cell( $main, tag => 'skill', want => 0, status => 409, shape => 'readonly',
-            label => '658 no-editor dd_play skill: marked mode=edit is the read-only 409, never 403',
+        _cell( $main, tag => 'skill', want => 0, status => 403, shape => 'refusal',
+            label => '658 no-editor dd_play skill: marked mode=edit is 403, the 409 editor-enabled only',
             request => { path => '/app/skill658/page658', method => 'POST', query => 'dd_play=1',
                 body => _form( mode => 'edit', instruction => $skill_diff ) } );
-        _cell( $main, tag => 'skill', want => 0, status => 409, shape => 'readonly',
-            label => '658 no-editor dd_play skill: marked autosave is the read-only 409, never 403',
+        _cell( $main, tag => 'skill', want => 0, status => 403, shape => 'refusal',
+            label => '658 no-editor dd_play skill: marked autosave is 403, the 409 editor-enabled only',
             request => { path => '/app/skill658/page658', method => 'POST', query => 'dd_play=1',
                 body => _form( dd_autosave => 1, instruction => $skill_diff ) } );
         _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
@@ -1967,7 +1968,8 @@ either order, agreement on source or render standing. The
 Amara round adds the load-bearing hang premises, the saved
 render route pinned as today in every mode spelling direct,
 marked and forwarded, the whole no-editor ordering (accepted
-403, invalid 400 first, read-only 409s stay 409), the real
+403, invalid 400 first, read-only 409s editor-enabled
+only and 403 under no-editor), the real
 skill dd_play marked POST, and differing duplicate modes
 refused 400 with identical duplicates accepted. Custom skill
 routes and a skill index are not staged and not claimed.
