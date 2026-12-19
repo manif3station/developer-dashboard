@@ -3092,6 +3092,8 @@ async function scenario(name) {
       else if (name === 'ord627_refused_then_retype') {
         typeText(spec.instruction_b); await blurAndWait(3000); await settle();
       } else { fireBeforeUnload(); closePage(false); await settle(); pageDead = true; timers.clear(); }
+      out.editorValue = editor.value;
+      out.sourceValue = source.value;
     } else if (name === 'ord627_normalisation_echo') {
       // Non-canonical bytes saved, then the page left standing
       // and blurred again with nothing typed: a page dirty
@@ -11566,17 +11568,19 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     # Ryan, 19 Dec 2026: conflict words plain, words a user
     # understands, never a code alone and never the standing
     # generic "the edit could not be saved" either, which says
-    # nothing about why. No exact string: at least three words,
-    # one of them naming the thing that happened - the page
-    # changed, a newer version stands, ordering is missing, or
-    # the way out is to reload.
+    # nothing about why. Narrowing ruling, Ryan 19 Dec 2026: no
+    # exact sentence, at least three words, at least one naming
+    # changed, version or reload (their plain synonyms count:
+    # updated or modified, revision, reopen or refresh).
+    # Conflict, stale or sequence alone name no way out and no
+    # longer pass.
     my $plain627 = sub {
         my ($text) = @_;
         $text //= '';
         $text =~ s/<[^>]*>/ /g;
         my @words = $text =~ /[A-Za-z]{2,}/g;
         return @words >= 3
-          && $text =~ /conflict|changed|updated|modified|newer|older|stale|another|someone|elsewhere|out of date|revision|ordering|sequence|version|reload|reopen/i;
+          && $text =~ /\b(?:chang\w*|updated|modified|version|revision|reload\w*|reopen\w*|refresh\w*)\b/i;
     };
 
     SKIP: {
@@ -11662,14 +11666,19 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         # fetch and beacon records take the real app's status
         # when, and only when, their bytes were bridged.
         my $delivered627 = sub { my ($r) = @_; return $r && ( $r->{answerStatus} // 0 ) > 0 };
-        # A refusal, whole: delivered to the real app, answered
-        # 4xx (never a 500 crash carrying plain words, never a
-        # 200 quietly discarding), and no saved acknowledgement
-        # in the answer body. Exact status beyond 4xx is Ryan's.
+        # A refusal, whole (Ryan narrowing, 19 Dec 2026): every
+        # conflict here - stale, create-create, rename onto a
+        # standing page - is delivered to the real app and
+        # answered exactly 409, never 2xx quietly discarding,
+        # never a 5xx crash, never another 4xx, with plain
+        # words as above in the answer body and no saved
+        # acknowledgement. Judged in every race cell through
+        # this helper, closed-page carriers included, never
+        # the disk alone.
         my $refused627 = sub {
             my ($r) = @_;
             my $status = $r ? ( $r->{answerStatus} // 0 ) : 0;
-            return $r && $status >= 400 && $status < 500
+            return $r && $status == 409 && $plain627->( $r->{answerBody} )
               && ( $r->{answerBody} // '' ) !~ /"saved"\s*:\s*"?1\b/;
         };
         my $acked627 = sub {
@@ -11799,11 +11808,11 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my $late_status = $late ? $late->[0] : 0;
             ok( $submit && ( $submit->{kind} // '' ) eq 'submit'
                   && $carries627->( $submit, 'older-627' ) && $at_seed && $stood
-                  && $late_status >= 400 && $late_status < 500
+                  && $late_status == 409
                   && $plain627->( $late->[2] ) && ( $late->[2] // '' ) !~ /"saved"\s*:\s*"?1\b/
                   && !@{ $f->{errors} || [] }
                   && $holds627->( 'ordsubmit627', 'newer-627', 'older-627' ),
-                '627 submit: a slow Play form submit delivered whole after another tab saved and was acked is refused 4xx in plain words with no saved acknowledgement, never taking the disk back, the navigation lock on its own page no ordering at all' )
+                '627 submit: a slow Play form submit delivered whole after another tab saved and was acked is refused 409 in plain words with no saved acknowledgement, never taking the disk back, the navigation lock on its own page no ordering at all' )
               or diag "$perr $err; at seed $at_seed newer stood $stood late $late_status: "
               . substr( $late ? $late->[2] // '' : '', 0, 160 ) . '; '
               . $summary627->( $f, 'ordsubmit627' );
@@ -12141,10 +12150,10 @@ CHILD627
             my $stood = $holds627->( 'ordprocess627', 'newer-627', 'seed-627' );
             my ( $status, $body, $cerr ) = $submit ? $in_child627->($submit) : ( 0, '', 'no submit' );
             ok( $submit && $carries627->( $submit, 'stale-627' ) && $at_seed && $stood
-                  && $status >= 400 && $status < 500 && $plain627->($body)
+                  && $status == 409 && $plain627->($body)
                   && $body !~ /"saved"\s*:\s*"?1\b/
                   && $holds627->( 'ordprocess627', 'newer-627', 'stale-627' ),
-                '627 cross-process: a stale submit delivered whole to a second process over the same home is refused 4xx in plain words with the acked text standing, the sequence on disk and never in one memory' )
+                '627 cross-process: a stale submit delivered whole to a second process over the same home is refused 409 in plain words with the acked text standing, the sequence on disk and never in one memory' )
               or diag "$perr $cerr; newer stood $stood child answered $status: "
               . substr( $body, 0, 160 )
               . '; disk ' . ( $disk627->('ordprocess627') =~ /stale-627/ ? 'stale' : 'newer' );
@@ -12255,7 +12264,7 @@ CHILD627
         }
         for my $case (
             [ 'ordrefplay627', 'ord627_refused_then_play',
-              '627 Play past a refusal: Play over a refused edit opens nothing as saved, any submit it makes refused 4xx in plain words when delivered, the acked text standing' ],
+              '627 Play past a refusal: Play over a refused edit opens nothing as saved, the refusal shown after that carrier and the refused edit still in the editor, any submit it makes refused 409 in plain words when delivered, the acked text standing' ],
             [ 'ordrefretype627', 'ord627_refused_then_retype',
               '627 retype past a refusal: text typed again in the stale tab never lands and is never acked, the refusal answer adopting no ordering for it, the acked text standing' ],
             [ 'ordrefclose627', 'ord627_refused_then_close',
@@ -12271,12 +12280,19 @@ CHILD627
             my $tried = $refused_carrier627->( $f, 'stale-627' );
             my $road = 1;
             if ( $scenario eq 'ord627_refused_then_play' ) {
-                $road = @{ $f->{navigations} || [] } == ( $f->{navsAtRefusal} // 0 );
+                # Opens nothing as saved, and the refused edit
+                # stays in the editor for the user to keep; the
+                # refusal shown after the stale carrier is the
+                # visible check below, and any Play submit's
+                # 409 plain body is what that navigation shows.
+                $road = @{ $f->{navigations} || [] } == ( $f->{navsAtRefusal} // 0 )
+                  && ( $f->{editorValue} // '' ) =~ /stale-627/;
                 for my $submit ( @{ $f->{submits} || [] } ) {
                     next if ( $submit->{n} // 0 ) <= ( $f->{seqAtRefusal} // 0 );
                     my $answer = $deliver_submit627->($submit);
-                    $road = 0 if !$answer || $answer->[0] < 400 || $answer->[0] >= 500
-                      || !$plain627->( $answer->[2] );
+                    $road = 0 if !$answer || $answer->[0] != 409
+                      || !$plain627->( $answer->[2] )
+                      || ( $answer->[2] // '' ) =~ /"saved"\s*:\s*"?1\b/;
                 }
             }
             elsif ( $scenario eq 'ord627_refused_then_retype' ) {
@@ -12416,11 +12432,11 @@ CHILD627
           && $holds627->( 'ordformstale627', 'moved-627', 'standing-627' );
         my ( $response, $error ) =
           $post_form627->( $action, $fields, $instruction627->( 'ordformstale627', 'stale-627' ) );
-        ok( $stood && $response && $response->[0] >= 400 && $response->[0] < 500
+        ok( $stood && $response && $response->[0] == 409
               && $plain627->( $response->[2] )
               && ( $response->[2] // '' ) !~ /"saved"\s*:\s*"?1\b/
               && $holds627->( 'ordformstale627', 'moved-627', 'stale-627' ),
-            '627 no-script stale form: a form served before the disk moved, posted back whole with no script, is refused 4xx in plain words with the moved text standing, the form ordered and never legacy in silence' )
+            '627 no-script stale form: a form served before the disk moved, posted back whole with no script, is refused 409 in plain words with the moved text standing, the form ordered and never legacy in silence' )
           or diag $response ? "stood $stood answered $response->[0]: "
             . substr( $response->[2] // '', 0, 160 ) : "died: $error";
     }
@@ -12488,11 +12504,11 @@ CHILD627
         my $moved_stood = $moved && $moved->[0] < 400
           && $holds627->( 'orddup627', 'moved-627', 'dup-627' );
         my ($late) = $deliver627->($carrier);
-        ok( $moved_stood && $late && $late->[0] >= 400 && $late->[0] < 500
+        ok( $moved_stood && $late && $late->[0] == 409
               && $plain627->( $late->[2] )
               && ( $late->[2] // '' ) !~ /"saved"\s*:\s*"?1\b/
               && $holds627->( 'orddup627', 'moved-627', 'dup-627' ),
-            '627 duplicate after a move: the same accepted carrier delivered again after a newer save is refused 4xx in plain words with the newer text standing, idempotency never a road back over moved disk' )
+            '627 duplicate after a move: the same accepted carrier delivered again after a newer save is refused 409 in plain words with the newer text standing, idempotency never a road back over moved disk' )
           or diag "moved stood $moved_stood late " . ( $late ? $late->[0] . ': ' . substr( $late->[2] // '', 0, 160 ) : 'none' );
     }
 
@@ -12617,8 +12633,9 @@ RACE627
                 $form_request627->( $a2, $f2, $instruction627->( $id, 'two-627' ) ),
             );
             my @acked   = grep { $answers[$_][0] && $answers[$_][0] < 400 } 0, 1;
-            my @refused = grep { $answers[$_][0] >= 400 && $answers[$_][0] < 500
-                  && $plain627->( $answers[$_][1] ) } 0, 1;
+            my @refused = grep { $answers[$_][0] == 409
+                  && $plain627->( $answers[$_][1] )
+                  && $answers[$_][1] !~ /"saved"\s*:\s*"?1\b/ } 0, 1;
             my $winner = @acked == 1 ? ( $acked[0] ? 'two-627' : 'one-627' ) : '';
             my $loser  = $winner eq 'one-627' ? 'two-627' : 'one-627';
             push @rounds, [ @acked == 1 && @refused == 1
@@ -12628,7 +12645,7 @@ RACE627
                   . ( $disk627->($id) =~ /(one|two|standing)-627/ ? $1 : 'torn' ) ];
         }
         ok( (!grep { !$_->[0] } @rounds),
-            '627 simultaneous writers: two processes off one base released together, three pages, exactly one sequenced and acked with its whole text standing and the other refused 4xx in plain words every time, never both acked, never a torn page or a 500' )
+            '627 simultaneous writers: two processes off one base released together, three pages, exactly one sequenced and acked with its whole text standing and the other refused 409 in plain words every time, never both acked, never a torn page or a 500' )
           or diag join '; ', map { $_->[1] } @rounds;
     }
     {
@@ -12653,13 +12670,16 @@ RACE627
             # arrival alone on a server with no ordering.
             my @answers = $n % 2 ? $race627->( $older, $newer ) : reverse $race627->( $newer, $older );
             push @rounds, [ $stood && $answers[1][0] && $answers[1][0] < 400
-                  && $answers[0][0] && $answers[0][0] < 500
+                  && $answers[0][0]
+                  && ( $answers[0][0] < 400
+                    || ( $answers[0][0] == 409 && $plain627->( $answers[0][1] )
+                      && $answers[0][1] !~ /"saved"\s*:\s*"?1\b/ ) )
                   && $holds627->( $id, 'newer-627', 'older-627' ),
                 "$id stood $stood older $answers[0][0] newer $answers[1][0] disk "
                   . ( $disk627->($id) =~ /(older|newer|standing)-627/ ? $1 : 'torn' ) ];
         }
         ok( (!grep { !$_->[0] } @rounds),
-            '627 last sequenced wins: an older carrier and the carrier sequenced after it released together in two processes, three pages, the newer acked and standing whole every time however they arrive, the older ok as a duplicate or refused stale but never a 500 and never standing last' )
+            '627 last sequenced wins: an older carrier and the carrier sequenced after it released together in two processes, three pages, the newer acked and standing whole every time however they arrive, the older ok as a duplicate or refused 409 stale in plain words but never a 500 and never standing last' )
           or diag join '; ', map { $_->[1] } @rounds;
     }
 
@@ -14006,7 +14026,7 @@ Victor, nothing deleted. Cross-process, his sequence-file
 ruling the same day: the sequence stands in a file on disk,
 judged here by outcome with no file spelling pinned - the real
 page's captured stale submit delivered whole to a second perl
-process over the same home, refused 4xx in plain words, beside
+process over the same home, refused 409 in plain words, beside
 a fresh submit that process saves whole. That subsumes
 memory-only ordering; the restart cells stand beside it because
 a standing page being told plain is theirs to judge.
@@ -14020,7 +14040,8 @@ recalling nothing already on the wire, and the closed page dead
 before the held carrier lands so no timer or client retry can
 rescue a last-to-land server. Restore judges both roads, the
 re-carry fetch and the delayed beacon, each refused. A refusal
-is 4xx with no saved acknowledgement, never a 500 in plain words
+is exactly 409 with plain words and no saved acknowledgement,
+never a 500 in plain words
 or a 200 discarding, its plain signal shown after that carrier
 was answered, a confirm counting for nothing; the slow submit
 judges body and status whole, disk at the seed before it. The
@@ -14039,13 +14060,33 @@ answered ok byte for byte, the same bytes after the disk moved
 refused stale in plain words; two real processes held at a
 barrier and released together, three pages each, exactly one of
 two same-base carriers sequenced and acked whole with the other
-refused 4xx plain, and the carrier sequenced last standing whole
+refused 409 plain, and the carrier sequenced last standing whole
 however it arrives beside the older. Mechanism unpinned; a
 check-then-write without serialisation can break every one of
 those outcomes, though a race cell green once is weaker evidence
 than a sequential red, which is why three pages stand in each.
-Exact status beyond 4xx still stands unruled in commits and
-here. For Hugo, unpinned: ordering is not auth and is guessable
+Ryan's narrowing ruling of 19 Dec 2026 closes the gate here.
+Conflict is exactly 409 - stale, create-create and rename onto
+a standing page alike, never 2xx or 5xx - with a non-ack body
+and at least three plain words naming changed, version or
+reload, their plain synonyms counted, no exact sentence
+pinned; the refusal is judged in every race cell, never the
+disk alone. The simultaneous same-base cell is the one true
+two-process concurrency cell of the gate, three pages inside
+that one cell so one lucky serialisation is not the evidence,
+check and write atomic per page and multi-worker in scope; the
+last-sequenced cell already pinned stays, no elaborate race
+suite and no new family. Carriers are the editor's only -
+fetch, beacon or keepalive, blur, form, Play submit - direct
+posts legacy, advancing the sequence, residual below. Cells
+already pinned stay, the per-page and normalisation-echo
+controls among them. Follow-up or residual, named and not
+this gate: global-sequence shapes beyond the per-page cell,
+normalisation echo beyond its control, ack parsing beyond no
+saved flag on a refusal, restore counters, and the docs regex,
+Tim's TODO. The ticket's stale 98 percent coverage line is
+dead: the coverage percentage gate was removed on 18 Dec 2026.
+For Hugo, unpinned: ordering is not auth and is guessable
 by construction; the check must sit after auth and CSRF or a
 refusal against a missing page is an existence oracle; any new
 field belongs in the param-strip list or it leaks into page
@@ -14068,8 +14109,7 @@ sequence is a guard against races, never against a client that
 opts out. Closing that wants its own ticket and a migration of
 those suites and that road together, never a quiet widening of
 627. Not pinned either way: a direct create of an absent page,
-legacy by the same scoping; the exact status of an editor
-conflict beyond the 4xx the cross-process cell pins; and any
+legacy by the same scoping; and any
 merge or keep-mine road past the refusal, which no cell here
 attempts.
 
