@@ -11699,7 +11699,12 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         my $refused_carrier627 = sub {
             my ( $f, $marker ) = @_;
             my @delivered = grep { $delivered627->($_) } $saves627->( $f, $marker );
-            return @delivered && !grep { !$refused627->($_) } @delivered
+            # Parentheses load bearing: without them grep's list
+            # swallows the ternary, so a refused carrier came
+            # back as plain 1 and $visible627 died on it as a
+            # hash ref - invisible on master, where nothing was
+            # ever refused, fatal the moment the fix greens.
+            return ( @delivered && !( grep { !$refused627->($_) } @delivered ) )
               ? $delivered[0] : undef;
         };
         # Shown after that carrier was answered, in plain words,
