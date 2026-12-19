@@ -2404,6 +2404,7 @@ sub _stop_web_work {
       ? grep { !$proven_listeners->{$_} } @all_listeners
       : ();
     my @dropped_at_term;
+    my $ajax_unclean = 0;
     my $send_checked = sub {
         my ( $signal, $basis, @pids ) = @_;
         return $self->_gated_signal( $signal,
@@ -2437,9 +2438,23 @@ sub _stop_web_work {
         warn "d2 stop: pid $_ dropped unproven at the TERM is still "
           . "standing; record retained\n"
           for @dropped;
-        return 0 if @standing || @holders || @dropped || $companion_error;
+        return 0 if @standing || @holders || @dropped || $companion_error || $ajax_unclean;
         $self->_cleanup_web_files;
         return 1;
+    };
+    # Issue 618, Ryan's ruling: ajax takes the serve
+    # policy. The cash-out's verdict is consumed, never
+    # thrown away: unknown, unproven or standing ajax
+    # refuses by name, the ajax and web records both kept.
+    my $cash_ajax = sub {
+        my $clean = $self->_terminate_recorded_ajax_trees;
+        if ( !$clean ) {
+            $ajax_unclean = 1;
+            warn "d2 stop: recorded ajax unknown, unproven or "
+              . "left standing; ajax and web records retained, "
+              . "refusing to report the stop clean\n";
+        }
+        return $clean;
     };
     if ( !$pid && @listener_pids == 1 ) {
         $pid = $listener_pids[0];
@@ -2696,7 +2711,7 @@ sub _stop_web_work {
         # Windows; micro t/989 proved the child was dead and only the
         # registry entry survived). Mirror the reap here.
         $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids );
-        $self->_terminate_recorded_ajax_trees;
+        $cash_ajax->();
         my $win_clean = $cleanup_unless_standing->(
             $win_snapshot, $pid, @listener_pids, @ajax_worker_pids,
             @legacy_web_pids, @late_escalated_win );
@@ -2947,7 +2962,7 @@ sub _stop_web_work {
     # spawn can land behind the teardown's back, with the
     # validated record reach beside the title and marker
     # finders above.
-    $self->_terminate_recorded_ajax_trees;
+    $cash_ajax->();
 
     # Issue 479: the late escalated generations stand in
     # the cleanup judgement too - a proven late listener
@@ -4481,11 +4496,13 @@ sub _terminate_recorded_ajax_trees {
         local $_SIGNAL_DEADLINE = _signal_burst_deadline();
         my @records = $self->_read_ajax_spawn_records;
         my @live;
+        my @unproven;
         for my $rec (@records) {
             my $pid = $rec->{pid};
             next if !$self->_pid_is_running($pid);
             if ( !$self->_record_proves_pid( $rec, $pid, undef, 'ajax' ) ) {
                 warn "d2 stop: recorded ajax pid $pid is unproven or recycled; left standing\n";
+                push @unproven, $rec;
                 next;
             }
             push @live, $rec;
@@ -4496,7 +4513,12 @@ sub _terminate_recorded_ajax_trees {
                 1;
             };
         }
-        return 1 if $self->{_ajax_escape_cashout} || !@live;
+        return 1 if $self->{_ajax_escape_cashout};
+
+        # Issue 618: a live record no token proves is left
+        # standing and unclean, never a clean cash-out over
+        # it. The escape form above keeps its ruled shape.
+        return @unproven ? 0 : 1 if !@live;
         for ( 1 .. 20 ) {
             last if !grep { $self->_pid_is_running( $_->{pid} ) } @live;
             last if time() >= $_SIGNAL_DEADLINE;
@@ -4524,7 +4546,7 @@ sub _terminate_recorded_ajax_trees {
         # form parsed the ternary into grep's list, so a
         # survivor answered undef, no verdict at all.
         my @survivors = grep { $self->_pid_is_running( $_->{pid} ) } @live;
-        return @survivors ? 0 : 1;
+        return ( @survivors || @unproven ) ? 0 : 1;
     }
     my @records = $self->_read_ajax_spawn_records;
     return 1 if !@records;
@@ -9069,13 +9091,19 @@ sub _listener_pids_for_port {
         }
         my $powershell = _powershell_command;
         return () if !length $powershell;
+
+        # Issue 618: Get-NetTCPConnection errors on no match
+        # under Stop, and a nonzero scan inside a stop is
+        # unknown. The legitimate nobody - ObjectNotFound
+        # alone - exits 0 empty; every other error travels
+        # nonzero and refuses.
         my ( $stdout, undef, $exit_code ) = capture {
             _bounded_system(
                 $powershell,
                 '-NoLogo',
                 '-NoProfile',
                 '-Command',
-                qq{\$ErrorActionPreference = 'Stop'; Get-NetTCPConnection -LocalPort $port -State Listen | Select-Object -ExpandProperty OwningProcess},
+                qq{\$ErrorActionPreference = 'Stop'; try { Get-NetTCPConnection -LocalPort $port -State Listen | Select-Object -ExpandProperty OwningProcess } catch { if (\$_.CategoryInfo.Category -eq 'ObjectNotFound' -or \$_.FullyQualifiedErrorId -match 'NotFound') { exit 0 }; throw }},
             );
             return $? >> 8;
         };
@@ -9095,7 +9123,6 @@ sub _listener_pids_for_port {
         _bounded_system 'ss', '-ltnp', "( sport = :$port )";
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'ss listener' );
     my @pids;
     my $has_stdout = defined $stdout && $stdout ne '';
     if ( $exit_code == 0 && $has_stdout ) {
@@ -9114,6 +9141,13 @@ sub _listener_pids_for_port {
         if ($ss_missing) {
             @pids = $self->_listener_pids_for_port_via_lsof($port);
             @pids = $self->_listener_pids_for_port_via_proc($port) if !@pids;
+        }
+        else {
+
+            # Issue 618: ss standing and failing is unknown,
+            # never nobody; ss absent alone takes the lsof
+            # and proc roads above.
+            _refuse_unknown_stop_scan( $exit_code, 'ss listener' );
         }
     }
     return @pids;
@@ -9426,7 +9460,7 @@ sub _listener_pids_for_port_via_lsof {
         _bounded_system 'lsof', '-nP', "-iTCP:$port", '-sTCP:LISTEN', '-Fp';
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'lsof listener' );
+    _refuse_unknown_stop_scan( $exit_code, 'lsof listener', $stderr );
     return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
     my %seen;
     my @pids;
@@ -9452,11 +9486,11 @@ sub _listener_pids_for_port_via_netstat {
     # status.
     local $?;
     return () if !$port;
-    my ( $stdout, undef, $exit_code ) = capture {
+    my ( $stdout, $stderr, $exit_code ) = capture {
         _bounded_system 'netstat', '-ano', '-p', 'tcp';
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'netstat listener' );
+    _refuse_unknown_stop_scan( $exit_code, 'netstat listener', $stderr );
     return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
     my %seen;
     my @pids;
@@ -10279,14 +10313,14 @@ sub _read_process_title {
         return;
     }
 
-    my ( $stdout, undef, $exit_code ) = capture {
+    my ( $stdout, $stderr, $exit_code ) = capture {
         _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
     # Issue 618: unknown refuses at the per-pid title scan
     # too, as in the collector runner: no answer is never
     # the negative answer that leaves a live holder clean.
-    _refuse_unknown_stop_scan( $exit_code, 'process title' );
+    _refuse_unknown_stop_scan( $exit_code, 'process title', $stderr );
     return if $exit_code != 0;
     $stdout =~ s/\s+$// if defined $stdout;
     return $stdout;

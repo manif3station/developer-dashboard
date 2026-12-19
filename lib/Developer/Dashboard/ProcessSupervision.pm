@@ -541,37 +541,58 @@ sub _charged_sleep {
     return $sleep ? $sleep->($seconds) : sleep $seconds;
 }
 
-# _refuse_unknown_stop_scan($exit_code, $what)
-# Ryan's ruling, issue 618: unknown refuses. A scan ended at
-# its bound answers 124 with no rows, and inside a stop empty
-# must never read as nobody - a hung ss released the port and
-# a hung ps made a burst a clean success over whoever stood.
-# Where a stop deadline stands, a 124 scan dies by name, so
-# the refusal travels to the verdict whichever bound ended
-# the scan, the per-command one included. Outside a stop a
-# query keeps degrading as it always did: no rows, no die,
-# so a slow table read in a readiness poll is not fatal.
-# An ordinary failure is not unknown here and is untouched.
+# _refuse_unknown_stop_scan($exit_code, $what, $nomatch_stderr)
+# Ryan's rulings, issue 618: unknown refuses, and an
+# ordinary nonzero scan inside a stop is unknown too. A
+# scan ended at its bound answers 124, one killed by a
+# signal 128 plus the signal, and ss, ps -eo or a CIM
+# table exiting nonzero has no legitimate nobody shape -
+# they exit 0 on nobody - so empty must never read as
+# nobody: a failed ss released the port and a failed ps
+# made a burst a clean success over whoever stood. Where
+# a stop deadline stands the scan dies by name, so the
+# refusal travels to the verdict whichever bound or
+# failure ended it. Outside a stop a query keeps
+# degrading as it always did: no rows, no die, so a slow
+# or failing table read in a readiness poll is not fatal.
+# The third argument is passed only where the tool itself
+# tells a legitimate nobody apart by silence: lsof and
+# netstat no match, and a per-pid ps or CIM read of a gone
+# pid, exit nonzero empty. There an empty nonzero stays
+# nobody and only the error shape - nonzero with stderr -
+# refuses; the bound's 124 and a signal death refuse
+# either way, since neither is a no-match answer. An
+# error that exits nonzero silent on those roads is
+# byte-identical to no match and cannot be told apart.
 sub _refuse_unknown_stop_scan {
-    my ( $exit_code, $what ) = @_;
+    my ( $exit_code, $what, $nomatch_stderr ) = @_;
     return 0 if !defined $STOP_DEADLINE;
-    return 0 if !defined $exit_code || $exit_code != 124;
-    die "d2 stop: $what scan timed out or the stop deadline "
-      . "is spent; who stands is unknown, refusing to report "
-      . "the stop clean\n";
+    return 0 if !defined $exit_code || $exit_code == 0;
+    if ( $exit_code == 124 ) {
+        die "d2 stop: $what scan timed out or the stop deadline "
+          . "is spent; who stands is unknown, refusing to report "
+          . "the stop clean\n";
+    }
+    return 0
+      if @_ > 2
+      && $exit_code <= 128
+      && !( defined $nomatch_stderr && $nomatch_stderr =~ /\S/ );
+    die "d2 stop: $what scan failed with exit code $exit_code; "
+      . "who stands is unknown, refusing to report the stop clean\n";
 }
 
 # _rethrow_unknown_stop_scan($error)
 # An eval that guards a best-effort read must not swallow
 # the refusal above: swallowed, unknown reads as unproven,
 # and unproven beside a live holder has roads that answer
-# clean. The refusal travels; every other error keeps the
-# eval's own established handling.
+# clean. The refusal travels, timed out or failed alike;
+# every other error keeps the eval's own established
+# handling.
 sub _rethrow_unknown_stop_scan {
     my ($error) = @_;
     die $error
       if defined $error
-      && $error =~ /\Ad2 stop: .* scan timed out or the stop deadline is spent;/s;
+      && $error =~ /\Ad2 stop: .* scan (?:timed out or the stop deadline is spent|failed with exit code \d+);/s;
     return 0;
 }
 
@@ -643,7 +664,17 @@ sub _bounded_system {
     my $nohang = $Config{osname} eq 'MSWin32' ? 1 : POSIX::WNOHANG();
     while (1) {
         my $reaped = waitpid( $pid, $nohang );
-        return $? if $reaped == $pid;
+        if ( $reaped == $pid ) {
+
+            # A signal death is not success: the raw wait
+            # status carries the signal in its low bits, so
+            # "$? >> 8" read 0 for a scan killed mid-listing
+            # and its partial output stood as the whole
+            # table. Answer 128 plus the signal, the shell's
+            # shape, so every caller reads a nonzero exit.
+            $? = ( 128 + ( $? & 127 ) ) << 8 if $? & 127;
+            return $?;
+        }
         if ( $reaped < 0 ) {
 
             # Nobody to wait for and no status read: the
