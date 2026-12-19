@@ -105,7 +105,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 21 if !$started;
+    skip 'server did not start', 24 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -146,6 +146,15 @@ SKIP: {
               && ( $_->{payload} // '' ) eq $unicode_line } @named_envs ),
         'a non-ASCII collector name routes and answers under its own identity' )
       or diag 'identities: ' . join( ' | ', map { encode_utf8( $_->{identity} // '?' ) } @named_envs );
+    # The registry answers under the same identity the
+    # subscriber used (CodeRabbit, PR 566): a character
+    # string, judged while this socket still stands open,
+    # so the idle window cannot reap the producer first.
+    # Red today: the snapshot that crosses from the serving
+    # routine keys it by its UTF-8 bytes, and the character
+    # identity counts no producer while one stands.
+    is( $server->producer_count("ws:collector:$cjk_name"), 1,
+        'producer_count finds a non-ASCII collector under its character identity' );
     close $named;
 
     # Half-open: subscribe, then go silent without closing. The
@@ -169,18 +178,54 @@ SKIP: {
     ok( $fresh, 'the dropped slot takes a fresh client' );
     close $fresh if $fresh;
 
-    # Healthy idle: pong through two bounds and stay connected.
+    # Healthy idle: stay connected through two bounds on
+    # the server's own pings alone (CodeRabbit, PR 566).
+    # Unsolicited pongs every second proved only that any
+    # received frame stamps the clock - a server that never
+    # pinged would pass. This socket sends nothing of its
+    # own: a receive loop answers each actual protocol
+    # ping, and nothing else, for thirteen seconds against
+    # the six second bound. The probe helper's receive
+    # path pongs pings but counts none, so the loop is
+    # spelled here and the pings seen are the premise.
     my ($idle) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $idle, 'ws:collector:ws.unicode' );
     Local::WebSocketProbe::ws_collect_text( $idle, 2 );
-    for ( 1 .. 13 ) {
-        Local::WebSocketProbe::ws_send_frame( $idle, opcode => 10, payload => '' );
-        Time::HiRes::sleep(1);
+    my ( $pings, $idle_buf, $idle_eof ) = ( 0, '', 0 );
+    {
+        require IO::Select;
+        my $sel = IO::Select->new($idle);
+        my $end = Time::HiRes::time() + 13;
+        while ( Time::HiRes::time() < $end && !$idle_eof ) {
+            next if !$sel->can_read(0.2);
+            my $chunk = '';
+            my $n = sysread( $idle, $chunk, 16384 );
+            if ( !defined $n || $n == 0 ) { $idle_eof = 1; last }
+            $idle_buf .= $chunk;
+            while ( length($idle_buf) >= 2 ) {
+                my ( $b1, $b2 ) = unpack( 'CC', substr( $idle_buf, 0, 2 ) );
+                my $len  = $b2 & 0x7F;
+                my $head = 2;
+                if ( $len == 126 ) { last if length($idle_buf) < 4; $len = unpack( 'n', substr( $idle_buf, 2, 2 ) ); $head = 4 }
+                elsif ( $len == 127 ) { last if length($idle_buf) < 10; $len = unpack( 'N', substr( $idle_buf, 6, 4 ) ); $head = 10 }
+                last if length($idle_buf) < $head + $len;
+                my $payload = substr( $idle_buf, $head, $len );
+                substr( $idle_buf, 0, $head + $len ) = '';
+                if ( ( $b1 & 0x0F ) == 9 ) {
+                    $pings++;
+                    Local::WebSocketProbe::ws_send_frame(
+                        $idle, opcode => 10, payload => $payload );
+                }
+            }
+        }
     }
-    Local::WebSocketProbe::ws_send_text( $idle, 'ws:collector:no-such-one' );
+    ok( $pings >= 2 && !$idle_eof,
+        'premise: the server really pinged the idle socket through two bounds' )
+      or diag "pings=$pings eof=$idle_eof";
+    Local::WebSocketProbe::ws_send_text( $idle, 'ws:collector:no-such-idle549' );
     my @after = _payloads( Local::WebSocketProbe::ws_collect_text( $idle, 4 ) );
-    ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-one' } @after ),
-        'a ponging idle socket is never dropped and still answers after two bounds' );
+    ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-idle549' } @after ),
+        'a socket answering only real pings is never dropped and still answers after two bounds' );
     close $idle;
     # Inbound: an invalid UTF-8 text frame closes with 1007, the
     # RFC's invalid payload code; a binary frame is bytes and is
@@ -193,11 +238,23 @@ SKIP: {
         'an invalid inbound text frame closes with 1007' );
     close $bad;
 
+    # Subscription-shaped binary (CodeRabbit, PR 566):
+    # random invalid bytes alone cannot tell a binary frame
+    # left unrouted from one routed and refused somewhere
+    # unheard. A binary frame spelling a whole subscription
+    # must draw no envelope under that identity, the invalid
+    # bytes stay unjudged, and a text subscription under a
+    # different identity is the survival control.
     my ($bin) = Local::WebSocketProbe::ws_handshake($port);
+    Local::WebSocketProbe::ws_send_frame( $bin, opcode => 2,
+        payload => 'ws:collector:no-such-binary549' );
     Local::WebSocketProbe::ws_send_frame( $bin, opcode => 2, payload => "\xFF\xFE\x00\x80" );
-    Local::WebSocketProbe::ws_send_text( $bin, 'ws:collector:no-such-one' );
+    Local::WebSocketProbe::ws_send_text( $bin, 'ws:collector:no-such-text549' );
     my @bin_envs = _payloads( Local::WebSocketProbe::ws_collect_text( $bin, 4 ) );
-    ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-one' } @bin_envs ),
+    ok( !( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-binary549' } @bin_envs ),
+        'a subscription-shaped binary frame is never routed' )
+      or diag 'identities: ' . join( ' | ', map { $_->{identity} // '?' } @bin_envs );
+    ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-text549' } @bin_envs ),
         'a binary frame is never UTF-8 judged and the connection stands' );
     close $bin;
     # Measured: a protocol ping arrives on the beat, and the
@@ -325,6 +382,41 @@ SKIP: {
     ok( !$at->{clients}{549}, 'controlled tick: at the bound the client is dropped' );
 }
 
+{
+    # The recent block's already-settled compare is on the
+    # raw bytes, never the decoded lines (CodeRabbit,
+    # PR 566). A settled log line x+0xFF and a latest
+    # combined x+0xFE both decode to x+U+FFFD, but they
+    # are different runs: comparing decoded suppressed the
+    # newer one and a first subscriber never saw it. A
+    # byte-identical latest run is the control - that one
+    # really is the settled run, delivered once.
+    my $recent = sub {
+        my ($latest) = @_;
+        my $log = File::Spec->catfile( $home, "recent549-$$.log" );
+        my $combined = File::Spec->catfile( $home, "recent549-$$.combined" );
+        open my $lfh, '>', $log or die $!;
+        binmode $lfh;
+        print {$lfh} "=== collector recent549\n[stdout]\nx\xFF\n";
+        close $lfh;
+        open my $cfh, '>', $combined or die $!;
+        binmode $cfh;
+        print {$cfh} $latest;
+        close $cfh;
+        return Developer::Dashboard::WebSocket::_recent_block(
+            { log_file => $log, file => $combined } );
+    };
+    my $different = $recent->("x\xFE\n");
+    ok( @{$different} == 2
+          && !( grep { $_ ne "x\x{FFFD}" } @{$different} ),
+        'recent block: runs differing only in invalid bytes are both delivered' )
+      or diag 'lines: ' . scalar( @{$different} );
+    my $identical = $recent->("x\xFF\n");
+    ok( @{$identical} == 1 && $identical->[0] eq "x\x{FFFD}",
+        'recent block: a byte-identical latest run is still delivered once' )
+      or diag 'lines: ' . scalar( @{$identical} );
+}
+
 # Let the idle window reap the echo commands before stop:
 # stopping with a command steward still standing left it
 # holding the Windows leg after every cell had passed.
@@ -333,14 +425,14 @@ $server->stop if $server && $started;
 
 SKIP: {
     require Developer::Dashboard::Platform;
-    skip 'node is not available', 18
+    skip 'node is not available', 22
       if !Developer::Dashboard::Platform::command_in_path('node');
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
     # exclude it, as every JavaScript driver), but the Perl
     # cells in this file do: in a tarball the client half is
     # a named skip, never five reds on a missing driver.
-    skip 'ws-549-driver.js is not in this tree (tarball shape)', 18
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 22
       if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my $out = '';
@@ -459,6 +551,54 @@ SKIP: {
              eq join( ',', @{ $xp2->{states} // [] } ),
         'watchdog: an explicit D2WS.close() stays closed - armed watchdog and late close open nothing, publish nothing' )
       or diag 'explicit: ' . JSON::PP->new->canonical->encode($x);
+    my $run_mode = sub {
+        my ($mode) = @_;
+        my $mode_out = '';
+        if ( open my $mfh, '-|', 'node', $driver, $lib, $mode ) {
+            local $/;
+            $mode_out = <$mfh> // '';
+            close $mfh;
+        }
+        return eval { JSON::PP->new->decode($mode_out) } // {};
+    };
+    # Late frame on a stale-closing socket (CodeRabbit,
+    # PR 566), its own invocation. Red today: noteFrame
+    # clears stale and fires open for a socket standing in
+    # CLOSING under the watchdog. Whether the frame itself
+    # reaches its handler is left open - dropping frames
+    # on a closing socket is a sound fix too - so only the
+    # published states are judged.
+    my $late = $run_mode->('late-frame')->{late} // {};
+    my $lp   = $late->{premise} // {};
+    ok( ( $lp->{closeCalls} // 0 ) >= 1 && ( $lp->{readyState} // 0 ) == 2
+          && ( $lp->{sockets} // 0 ) == 1
+          && join( ',', @{ $lp->{states} // [] } ) eq 'stale'
+          && ( grep { $_ eq 'before' } @{ $lp->{got} // [] } ),
+        'late frame premise: stale fired, close asked, transport in CLOSING, no successor' )
+      or diag 'late: ' . JSON::PP->new->canonical->encode($late);
+    ok( !( grep { $_ eq 'open' } @{ $late->{states} // [] } )
+          && ( $late->{readyState} // 0 ) == 2,
+        'client half: a late frame on a stale-closing socket publishes no open' )
+      or diag 'late states: ' . join( ',', @{ $late->{states} // [] } );
+    # A resubscribed inactive entry keeps its page
+    # ownership (CodeRabbit, PR 566), its own invocation.
+    # Red today: the inactive unsubscribe cleared the page
+    # handlers, the resubscribe revived the subscription
+    # without restoring them, so the helper timeout sent
+    # the leave and the page heard nothing after it.
+    my $revived = $run_mode->('resubscribed-page')->{revived} // {};
+    my $rp      = $revived->{premise} // {};
+    ok( ( $rp->{firstSettled} // '' ) eq 'resolved:line1'
+          && ( grep { $_ eq 'ws:cmd:revived549:fix549.echo' }
+               @{ $rp->{resubscribed} // [] } )
+          && ( grep { $_ eq 'revived-line' } @{ $rp->{got} // [] } ),
+        'resubscribed premise: the helper completed, the page revived the entry, its handler delivered' )
+      or diag 'revived: ' . JSON::PP->new->canonical->encode($revived);
+    ok( ( $revived->{secondSettled} // '' ) eq 'rejected:timeout'
+          && !( $revived->{leaves} // 1 )
+          && ( grep { $_ eq 'after-timeout' } @{ $revived->{got} // [] } ),
+        'client half: a helper timeout leaves a resubscribed page subscription live and delivering' )
+      or diag 'revived: ' . JSON::PP->new->canonical->encode($revived);
 }
 
 
@@ -615,10 +755,16 @@ SKIP: {
 
     # Wait for named opcodes on named sockets at once, so a
     # close and a concurrent text answer are timed against
-    # each other, never one after the other. Returns a hash
-    # of name to seconds from $t0, absent names never arrived.
+    # each other, never one after the other. A text want
+    # may also name its envelope identity (CodeRabbit,
+    # PR 566): any text at all - a producer's queued args
+    # line, a liveness beat - satisfied the old opcode-only
+    # witness, so the concurrent answer judged here is the
+    # refusal actually asked for. Close wants keep opcode
+    # matching alone. Returns a hash of name to seconds
+    # from $t0, absent names never arrived.
     my $await = sub {
-        my ( $t0, $bound, %want ) = @_;    # name => [sock, opcode]
+        my ( $t0, $bound, %want ) = @_;    # name => [sock, opcode, identity?]
         my ( %buf, %seen );
         my $sel = IO::Select->new( map { $_->[0] } values %want );
         while ( keys %seen < keys %want && Time::HiRes::time() - $t0 < $bound ) {
@@ -640,12 +786,18 @@ SKIP: {
                         $len = unpack( 'N', substr( $buf{"$sock"}, 6, 4 ) ); $head = 10;
                     }
                     last if length( $buf{"$sock"} ) < $head + $len;
+                    my $payload = substr( $buf{"$sock"}, $head, $len );
                     substr( $buf{"$sock"}, 0, $head + $len ) = '';
                     for my $name ( keys %want ) {
-                        $seen{$name} = Time::HiRes::time() - $t0
-                          if $want{$name}[0] == $sock
-                          && ( $b1 & 0x0F ) == $want{$name}[1]
-                          && !exists $seen{$name};
+                        next if exists $seen{$name}
+                          || $want{$name}[0] != $sock
+                          || ( $b1 & 0x0F ) != $want{$name}[1];
+                        if ( defined $want{$name}[2] ) {
+                            my $env = eval { $JSON->decode($payload) };
+                            next if !$env || ref $env ne 'HASH'
+                              || ( $env->{identity} // '' ) ne $want{$name}[2];
+                        }
+                        $seen{$name} = Time::HiRes::time() - $t0;
                     }
                 }
             }
@@ -677,7 +829,8 @@ SKIP: {
         my $t1 = Time::HiRes::time();
         Local::WebSocketProbe::ws_send_close( $socks[-1] );
         Local::WebSocketProbe::ws_send_text( $socks[0], 'ws:collector:no-such-probe549' );
-        my %s = $await->( $t1, 10, close => [ $socks[-1], 8 ], text => [ $socks[0], 1 ] );
+        my %s = $await->( $t1, 10, close => [ $socks[-1], 8 ],
+            text => [ $socks[0], 1, 'ws:collector:no-such-probe549' ] );
         diag 'probe549 idle: last close ' . $fmt->( $s{close} )
           . ', concurrent text ' . $fmt->( $s{text} );
         ok( @socks >= 60 && defined $s{close} && $s{close} < 8,
@@ -724,7 +877,8 @@ SKIP: {
         my $t1 = Time::HiRes::time();
         Local::WebSocketProbe::ws_send_close( $socks[-1] );
         Local::WebSocketProbe::ws_send_text( $socks[0], 'ws:collector:no-such-probe549b' );
-        my %s = $await->( $t1, 10, close => [ $socks[-1], 8 ], text => [ $socks[0], 1 ] );
+        my %s = $await->( $t1, 10, close => [ $socks[-1], 8 ],
+            text => [ $socks[0], 1, 'ws:collector:no-such-probe549b' ] );
         diag 'probe549 producers: close ' . $fmt->( $s{close} )
           . ', concurrent text ' . $fmt->( $s{text} );
         ok( $stood >= 10, 'premise: the command producers actually stood' );

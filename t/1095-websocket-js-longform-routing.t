@@ -43,34 +43,54 @@ my $DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-longform-driver.js' 
 my $LIB_JS = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
 
 sub _find_node {
-    # Both executable names are sought, node first: the suite
-    # also runs natively on Windows, where the executable is
-    # node.exe, so an extensionless probe skipped this file
-    # there while node stood on the PATH. A candidate must be
-    # a regular executable file: a directory named node is
-    # executable to -x and is no interpreter.
+    # The platform's own executable name alone (CodeRabbit,
+    # PR 566): node.exe natively on Windows, where an
+    # extensionless probe skipped this file while node stood
+    # on the PATH, and the native node everywhere else, where
+    # a node.exe on the PATH is a foreign binary no launch
+    # here can run. A candidate must be a regular executable
+    # file: a directory named node is executable to -x and
+    # is no interpreter.
+    my $name = $^O eq 'MSWin32' ? 'node.exe' : 'node';
     for my $dir ( File::Spec->path ) {
         next if !defined $dir || $dir eq '';
         next if $dir eq '.' || File::Spec->canonpath($dir) eq '.';
-        for my $name ( 'node', 'node.exe' ) {
-            my $candidate = File::Spec->catfile( $dir, $name );
-            return $candidate if -f $candidate && -x $candidate;
-        }
+        my $candidate = File::Spec->catfile( $dir, $name );
+        return $candidate if -f $candidate && -x $candidate;
     }
     return undef;
 }
 
 subtest 'node is found by its platform name' => sub {
     my $bindir = tempdir( CLEANUP => 1 );
-    make_path( File::Spec->catdir( $bindir, 'node' ) );
-    my $exe = File::Spec->catfile( $bindir, 'node.exe' );
-    open my $efh, '>', $exe or die "cannot stage node.exe: $!";
-    print {$efh} "staged\n";
-    close $efh;
-    chmod 0755, $exe;
-    my $found = do { local $ENV{PATH} = $bindir; _find_node() };
-    is( $found, $exe,
-        'a PATH carrying only node.exe, and a directory named node, yields the executable' );
+    my $stage = sub {
+        my ($name) = @_;
+        my $file = File::Spec->catfile( $bindir, $name );
+        open my $fh, '>', $file or die "cannot stage $name: $!";
+        print {$fh} "staged\n";
+        close $fh;
+        chmod 0755, $file;
+        return $file;
+    };
+    my $exe = $stage->('node.exe');
+    if ( $^O eq 'MSWin32' ) {
+        make_path( File::Spec->catdir( $bindir, 'node' ) );
+        my $found = do { local $ENV{PATH} = $bindir; _find_node() };
+        is( $found, $exe,
+            'a PATH carrying only node.exe, and a directory named node, yields the executable' );
+    }
+    else {
+        my $foreign = do { local $ENV{PATH} = $bindir; _find_node() };
+        is( $foreign, undef,
+            'a PATH carrying only node.exe yields no node off Windows' );
+        my $native = $stage->('node');
+        my $found = do { local $ENV{PATH} = $bindir; _find_node() };
+        is( $found, $native, 'the native node beside it is the one found' );
+        my $dironly = tempdir( CLEANUP => 1 );
+        make_path( File::Spec->catdir( $dironly, 'node' ) );
+        my $none = do { local $ENV{PATH} = $dironly; _find_node() };
+        is( $none, undef, 'a directory named node is no interpreter' );
+    }
 };
 
 # One driver run: subscribes the given identities in one page and

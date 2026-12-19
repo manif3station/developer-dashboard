@@ -90,6 +90,91 @@ globalThis.WebSocket = FakeWS;
       closeCalls: only.closeCalls } }));
     process.exit(0);
   }
+  // Late frame on a stale-closing socket (CodeRabbit,
+  // PR 566), its own invocation: checkStale has fired
+  // stale and asked the transport to close, and the
+  // transport stands in CLOSING firing nothing. A frame
+  // already in flight then lands on that old socket. It
+  // may still reach its handler, but it must never
+  // publish open: the socket is closing under the
+  // watchdog, and open would tell the page the dead
+  // connection recovered, with no close or reconnect
+  // state until the watchdog completes it.
+  if (process.argv[3] === 'late-frame') {
+    const states = [];
+    globalThis.D2WS.onstate((s) => states.push(s));
+    globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
+    const only = FakeWS.all[0];
+    only.openNow();
+    const got = [];
+    globalThis.D2WS.subscribe('ws:collector:flow549',
+      (f) => got.push(f.raw));
+    only.frame('ws:collector:flow549', 'before');
+    only.closeCalls = 0;
+    only.close = function () {
+      this.closeCalls++;
+      if (!this.closedAt) this.closedAt = realNow();
+      this.closed = true; this.readyState = 2;
+    };
+    const statesAt = states.length;
+    now += 46000;
+    for (let i = 0; i < 30 && !only.closeCalls; i++) { await sleep(100); now += 100; }
+    const premise = { closeCalls: only.closeCalls,
+      readyState: only.readyState, sockets: FakeWS.all.length,
+      states: states.slice(statesAt), got: got.slice() };
+    only.frame('ws:collector:flow549', 'late');
+    await sleep(150); now += 150;
+    console.log(JSON.stringify({ late: { premise,
+      states: states.slice(statesAt), got,
+      sockets: FakeWS.all.length, readyState: only.readyState } }));
+    process.exit(0);
+  }
+  // A resubscribed inactive entry keeps its page ownership
+  // (CodeRabbit, PR 566), its own invocation. A shared
+  // helper completes, so the entry stands inactive with
+  // the page handler retained; the page unsubscribes the
+  // inactive entry and then resubscribes it, which revives
+  // the subscription for that same handler. A helper on
+  // the revived identity then times out: its cleanup must
+  // read the page's interest as standing again and send
+  // no leave, and frames must still reach the page.
+  if (process.argv[3] === 'resubscribed-page') {
+    globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
+    const only = FakeWS.all[0];
+    only.openNow();
+    const identity = 'ws:cmd:revived549:fix549.echo';
+    const got = [];
+    globalThis.D2WS.subscribe(identity, (f) => got.push(f.raw));
+    let firstSettled = 'pending';
+    globalThis.D2WS.runCommand('fix549.echo', { identity: 'revived549' })
+      .then((v) => { firstSettled = 'resolved:' + v; },
+            (e) => { firstSettled = 'rejected:' + (e && e.kind); });
+    only.frame(identity, 'line1');
+    only.frame(identity,
+      "Command 'fix549.echo' finished - stream ended", 'closing');
+    await sleep(50);
+    globalThis.D2WS.unsubscribe(identity);
+    const sentAtResubscribe = only.sent.length;
+    globalThis.D2WS.resubscribe(identity);
+    only.frame(identity, 'revived-line');
+    await sleep(50);
+    const premise = { firstSettled, got: got.slice(),
+      resubscribed: only.sent.slice(sentAtResubscribe) };
+    const sentAtHelper = only.sent.length;
+    let secondSettled = 'pending';
+    globalThis.D2WS.runCommand('fix549.echo',
+      { identity: 'revived549', timeoutMs: 100 })
+      .then(() => { secondSettled = 'resolved'; },
+            (e) => { secondSettled = 'rejected:' + (e && e.kind); });
+    await sleep(400);
+    const helperSent = only.sent.slice(sentAtHelper);
+    only.frame(identity, 'after-timeout');
+    await sleep(50);
+    console.log(JSON.stringify({ revived: { premise, secondSettled,
+      helperSent, leaves: helperSent.filter(
+        (m) => m === 'unsubscribe ' + identity).length, got } }));
+    process.exit(0);
+  }
   const states = [];
   globalThis.D2WS.onstate((s) => states.push(s));
   globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
