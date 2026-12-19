@@ -672,7 +672,17 @@ find(
     qw(lib t),
 );
 
+# Progress inside the loop, proof 1300: the scan printed nothing
+# until it ended and met the no-output failsafe twice with zero
+# not-ok under load. The engine is named before the first file,
+# then a count-based note at least every 10 files - deterministic
+# on any box, and far inside any silence bound even loaded. A
+# single file whose parse alone outlasts a bound would still trip
+# it; that limit stands in the POD.
+note( $have_ppi ? 'engine: PPI' : 'engine: regex fallback' );
+
 my @fork_calls;
+my $done = 0;
 for my $path ( sort @source_files ) {
     open my $source_fh, '<', $path
       or die "Unable to read Perl source '$path': $!";
@@ -682,9 +692,11 @@ for my $path ( sort @source_files ) {
     $source = q{} unless defined $source;
     my $tokens = $have_ppi ? _ppi_tokens( $path, $source ) : _lex( $source, 1 );
     _judge( $tokens, $path, \@fork_calls, 0 );
+    $done++;
+    note("progress: $done of " . scalar(@source_files) . ' files')
+      if $done % 10 == 0 || $done == @source_files;
 }
 
-note( $have_ppi ? 'engine: PPI' : 'engine: regex fallback' );
 note( 'scanned ' . scalar(@source_files) . ' files' );
 
 is_deeply( \@fork_calls, [], 'no direct Perl fork calls remain in lib or tests' )
