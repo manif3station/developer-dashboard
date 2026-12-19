@@ -82,9 +82,10 @@ sub _slurp_code {
 
 sub _resolves_node {
     my ($code) = @_;
-    return $code =~ /command_in_path\(\s*'node'\s*\)/
-      || $code =~ /_find_command\(\s*'node'\s*\)/
-      || $code =~ /_find_node\(\)/
+    return $code =~ /command_in_path\(\s*['"]node['"]\s*\)/
+      || $code =~ /_find_command\(\s*['"]node['"]\s*\)/
+      || $code =~ /_find_node\(\)|_node_binary\(\)/
+      || $code =~ /(?:system|exec|open[^;]*'-\|',)\s*\(?\s*['"]node['"]/
       || $code =~ /command -v node\b/
       || $code =~ /DD_REQUIRE_NODE/;
 }
@@ -98,7 +99,9 @@ sub _require_failures {
     if ( !$node ) {
         return ('DD_REQUIRE_NODE is set and no node is on the agent PATH');
     }
-    my $version = _capture( $node, '--version' );
+    # Bare names, exactly as the files invoke them: a resolved
+    # path can green while bare 'timeout' still reaches System32.
+    my $version = _capture( 'node', '--version' );
     if ( !defined $version || $version !~ /\Av(\d+)\.(\d+)\.(\d+)\s*\z/ ) {
         push @fail,
           "node at $node does not run and name a version (got: "
@@ -110,12 +113,15 @@ sub _require_failures {
             push @fail,
               'DD_REQUIRE_NODE without DD_NODE_MAJOR: the pinned LTS major is unnamed, so any node at all would pass';
         }
+        elsif ( $ENV{DD_NODE_MAJOR} !~ /\A\d+\z/ ) {
+            push @fail, "DD_NODE_MAJOR '$ENV{DD_NODE_MAJOR}' is not a major number";
+        }
         elsif ( $major != $ENV{DD_NODE_MAJOR} ) {
             push @fail,
               "node major $major is not the pinned LTS major $ENV{DD_NODE_MAJOR}";
         }
         # It must execute JavaScript, not merely print a version.
-        my $ran = _capture( $node, '-e', 'process.stdout.write("dd633-"+(6*7))' );
+        my $ran = _capture( 'node', '-e', 'process.stdout.write("dd633-"+(6*7))' );
         push @fail, 'node names a version but does not run JavaScript'
           if !defined $ran || $ran ne 'dd633-42';
     }
@@ -127,7 +133,7 @@ sub _require_failures {
     else {
         # GNU timeout runs the command; Windows timeout.exe sleeps
         # and refuses these arguments. Presence proves nothing.
-        my $ran = _capture( $timeout, '10', $node, '-e',
+        my $ran = _capture( 'timeout', '10', 'node', '-e',
             'process.stdout.write("dd633-timeout")' );
         push @fail,
           "timeout at $timeout does not run a command (not GNU timeout)"
@@ -140,7 +146,17 @@ sub _capture {
     my (@cmd) = @_;
     my $pid = open my $fh, '-|', @cmd;
     return undef if !$pid;
-    my $out = do { local $/; <$fh> };
+    # Bounded: broken tools are this file's expected input. A
+    # hanging node or sleeping timeout must red, never hold a leg.
+    my $out;
+    my $ok = eval {
+        local $SIG{ALRM} = sub { die "dd633-bound\n" };
+        alarm 20;
+        $out = do { local $/; <$fh> };
+        alarm 0;
+        1;
+    };
+    if ( !$ok ) { kill 'KILL', $pid; close $fh; return undef; }
     close $fh;
     return undef if $? != 0;
     $out = '' if !defined $out;
@@ -164,17 +180,29 @@ ok( @suite > 400, 'the census reads the real suite (' . scalar(@suite) . ' files
 
 my %code;
 my @found;
+# Exact non-drivers: t/84 stubs the product node resolver, runs no driver.
+my %NOT_DRIVERS = ( '84-platform-coverage.t' => 1 );
 for my $file (@suite) {
     next if $file eq '1210-issue633-node-census.t';
     my $code = _slurp_code( File::Spec->catfile( $Bin, $file ) );
     $code{$file} = $code;
-    push @found, $file if _resolves_node($code);
+    push @found, $file if _resolves_node($code) && !$NOT_DRIVERS{$file};
 }
 is_deeply(
     \@found,
     [ sort keys %REGISTER ],
     'every file that resolves a node binary is in the register, and no register entry is stale'
 ) or diag 'found: ', join( ', ', @found );
+
+{    # Helpers too: a node resolver in t/lib must not hide a driver.
+    my @helpers;
+    my $walk; $walk = sub { my ($d)=@_; opendir my $h,$d or return;
+        for my $e (readdir $h) { next if $e =~ /\A\./; my $p=File::Spec->catfile($d,$e);
+            if (-d $p) { $walk->($p) } elsif ($e =~ /\.pm\z/) { push @helpers,$p } } closedir $h };
+    $walk->( File::Spec->catdir( $Bin, 'lib' ) );
+    is_deeply( [ grep { _resolves_node( _slurp_code($_) ) } @helpers ], [],
+        'no t/lib helper resolves node outside the register' );
+}
 
 for my $file ( sort keys %REGISTER ) {
     my $class = $REGISTER{$file};
@@ -202,8 +230,8 @@ for my $file ( sort keys %REGISTER ) {
     next if $REGISTER{$file} =~ /\Aexcluded:/;
     my $code = $code{$file} // '';
     my $sees_windows =
-         $code =~ /command_in_path\(\s*'node'\s*\)/
-      || $code =~ /node\.exe/;
+         $code =~ /command_in_path\(\s*['"]node['"]\s*\)/
+      || $code =~ /(?:catfile|candidates?|qw\()[^\n;]*node\.exe/;
     ok( $sees_windows,
         "$file can see node.exe on a provisioned Windows x64 leg" );
     unlike( $code, qr/command -v node\b/,
@@ -220,6 +248,15 @@ for my $file ( sort keys %REGISTER ) {
     ok( @lists >= 4, 'the Jenkins package lists are found (' . scalar(@lists) . ')' );
     unlike( join( "\n", @lists ), qr/\b(?:nodejs|node|npm)\b/i,
         'no Jenkins package list provisions Node: Peter legs only' );
+    my ($route) = $sh =~ /(JENKINS_PERL_NAME=.*?)\nusage\(\)/s;
+    ok( $route && length($route) > 5000, 'the whole install.sh Jenkins route is held' );
+    unlike( $route // '', qr/\b(?:nodejs|npm)\b|node\.js|OpenJS/i,
+        'no install.sh Jenkins function provisions Node outside the lists' );
+    my $ps1 = _slurp_code( File::Spec->catfile( $ROOT, 'install.ps1' ) );
+    my ($win) = $ps1 =~ /(\$JenkinsStrawberryRoot.*?)\nShow-ProgressBoard/s;
+    ok( $win && length($win) > 5000, 'the whole install.ps1 Jenkins route is held' );
+    unlike( $win // '', qr/\b(?:nodejs|npm)\b|node\.js|node\.exe|OpenJS/i,
+        'the Windows Jenkins route provisions no Node: Peter legs only' );
 }
 
 # --- Anti-cheat: the require checks refuse staged lies -----------
@@ -227,7 +264,7 @@ for my $file ( sort keys %REGISTER ) {
 # carrying only what the cell stages. POSIX staging; the checks
 # themselves are platform code and run for real on every leg below.
 SKIP: {
-    skip 'staged PATH children are POSIX-shaped; the real checks run below on every leg', 5
+    skip 'staged PATH children are POSIX-shaped; the real checks run below on every leg', 7
       if $^O eq 'MSWin32';
 
     my $self = File::Spec->catfile( $Bin, '1210-issue633-node-census.t' );
@@ -248,7 +285,10 @@ SKIP: {
         delete local $ENV{DD_NODE_MAJOR} if $opt{no_major};
         my $pid = open my $fh, '-|', $^X, $self;
         return '(no child)' if !$pid;
-        my $out = do { local $/; <$fh> } // '';
+        my $out = '';
+        my $done = eval { local $SIG{ALRM}=sub{die "bound\n"}; alarm 60;
+            $out = do { local $/; <$fh> } // ''; alarm 0; 1 };
+        kill 'KILL', $pid if !$done;
         close $fh;
         return $out . ' exit=' . ( $? >> 8 );
     };
@@ -267,15 +307,24 @@ SKIP: {
     like( $probe->( files => { node => $fake_node }, no_major => 1 ),
         qr/pinned LTS major is unnamed.*exit=[1-9]/s,
         'an unnamed pinned major is refused' );
+    my $good_node = "#!/bin/sh\n"
+      . "if [ \"\$1\" = --version ]; then echo v24.1.0; exit 0; fi\n"
+      . "case \"\$2\" in *dd633-timeout*) printf dd633-timeout;; *) printf dd633-42;; esac\n";
+    my $good_timeout = "#!/bin/sh\nshift; exec \"\$@\"\n";
     like(
-        $probe->(
-            files => {
-                node    => $fake_node,
-                timeout => "#!/bin/sh\nexit 1\n",
-            }
-        ),
+        $probe->( files => { node => $good_node, timeout => "#!/bin/sh\nexit 1\n" } ),
         qr/does not run a command.*exit=[1-9]/s,
-        'a timeout that cannot run a command is refused'
+        'a timeout that cannot run a command is refused, node good beside it'
+    );
+    like(
+        $probe->( files => { node => $good_node, timeout => $good_timeout } ),
+        qr/\AOK\n exit=0\z/,
+        'a faithful good leg answers OK: the checks are not always-failing'
+    );
+    like(
+        $probe->( files => { node => $good_node, timeout => $good_timeout }, major => '24abc' ),
+        qr/not a major number.*exit=[1-9]/s,
+        'a malformed pinned major is refused, never numerified'
     );
 }
 
@@ -283,7 +332,7 @@ SKIP: {
 if ( $ENV{DD_REQUIRE_NODE} ) {
     my @fail = _require_failures();
     is_deeply( \@fail, [],
-        'this named leg can judge every node and node+timeout file in the register' )
+        'this named leg has the capability for the register; zero Node skips is judged by Peter proof skip counts, threaded gap named' )
       or diag join( "\n", @fail );
     diag 'perl threads: '
       . ( $Config::Config{useithreads} ? 'yes' : 'NO - threaded cells still skip, gap must be named per proof' );
