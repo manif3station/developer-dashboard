@@ -328,6 +328,82 @@ ok( issue_for($second,'nfd660') && issue_for($second,'long660') && issue_for($se
   ok( -e "$r2/back\\slash\xe9-660", 'backslash legacy file untouched' );
 }
 
+# Q loop-back (19 Dec 2026): a staging marker that stands but
+# cannot be opened fell through the walk, so legacy files inside a
+# possible staging home were claimed rescuable and renamed on
+# --fix. Listing is read-only; doctor renames, so conservative
+# wins: unreadable marker means do not walk it. Staged honestly in
+# a BOOKMARKS root (outside the runtime permission repair, which
+# would otherwise chmod the marker readable first and mask the
+# fault) by a child that drops root privileges when it has them,
+# so chmod 000 really refuses the open - premise asserted in the
+# child, never assumed. Linux judges; a leg that cannot stage the
+# refusal skips in words, which is not a pass.
+{
+  my $h3 = tempdir( CLEANUP => 1 ); chmod 0777, $h3;
+  my $bm = tempdir( CLEANUP => 1 ); chmod 0777, $bm;
+  my %dirs = (
+    unread  => [ 'unread660', "staging\n", 0000, "hid\xe9-660" ],
+    staging => [ 'staged660', "staging\n", 0644, "pru\xe9-660" ],
+    plain   => [ 'plain660d', "not staging\n", 0644, "wal\xe9-660" ],
+  );
+  for my $v ( values %dirs ) {
+    make_path("$bm/$v->[0]"); chmod 0777, "$bm/$v->[0]";
+    open my $m, '>', "$bm/$v->[0]/.dd-staging-home" or die $!;
+    print {$m} $v->[1]; close $m; chmod $v->[2], "$bm/$v->[0]/.dd-staging-home";
+    open my $f, '>:raw', "$bm/$v->[0]/$v->[3]" or die $!;
+    print {$f} page_text('Marker660'); close $f; chmod 0666, "$bm/$v->[0]/$v->[3]";
+  }
+  my $script = "$h3/child660.pl";
+  open my $sf, '>', $script or die $!;
+  print {$sf} <<'CHILD';
+use strict; use warnings;
+my ( $lib, $home, $marker ) = @ARGV;
+unshift @INC, $lib;
+chdir $home or die $!;
+require Developer::Dashboard::PathRegistry;
+require Developer::Dashboard::Doctor;
+require Developer::Dashboard::PageStore;
+my $d = Developer::Dashboard::Doctor->new(
+    paths => Developer::Dashboard::PathRegistry->new( home => $home ) );
+# Modules loaded first; only then drop privileges, so the walk
+# itself runs as a user the marker mode really refuses.
+if ( $> == 0 ) {
+    my @pw = getpwnam('nobody');
+    my ( $uid, $gid ) = @pw ? @pw[2,3] : ( 65534, 65534 );
+    $) = "$gid $gid"; $( = $gid; $> = $uid; $< = $uid;
+}
+print 'PREMISE_OPEN_FAILS ', ( open( my $x, '<', $marker ) ? 0 : 1 ), "\n";
+# The legacy walk directly (run() integration is pinned above; a
+# privilege-dropped child cannot stage helpers or repair modes).
+for my $stage ( [ AUDIT => 0 ], [ FIX => 1 ] ) {
+    for my $i ( $d->_legacy_page_name_issues( fix => $stage->[1] ) ) {
+        print join( "\t", $stage->[0], $i->{page} // '', $i->{fixed} ? 1 : 0,
+            defined $i->{rescued_name} ? 1 : 0 ), "\n";
+    }
+    print "$stage->[0]_DONE\n";
+}
+CHILD
+  close $sf; chmod 0644, $script;
+  local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $bm;
+  my $out = qx{"$^X" "$script" "$FindBin::Bin/../lib" "$h3" "$bm/unread660/.dd-staging-home" 2>&1};
+  SKIP: {
+    skip 'unreadable marker cannot be staged on this leg (privileges); Linux non-root judges', 5
+      if $out !~ /PREMISE_OPEN_FAILS 1/;
+    ok( $out =~ /AUDIT_DONE/ && $out =~ /FIX_DONE/, 'marker child ran audit and fix whole' ) or diag $out;
+    my @audit_hid = grep { /\AAUDIT\t/ && /hid/ } split /\n/, $out;
+    ok( !scalar( grep { /\t1\z/ } @audit_hid ),
+        'unreadable staging marker: audit never claims the file inside rescuable' ) or diag $out;
+    ok( -e "$bm/unread660/hid\xe9-660" && !-e "$bm/unread660/" . encode( 'UTF-8', "hid\x{e9}-660" ),
+        'unreadable staging marker: legacy file untouched on --fix, no UTF-8 twin' );
+    ok( -e "$bm/staged660/pru\xe9-660" && !-e "$bm/staged660/" . encode( 'UTF-8', "pru\x{e9}-660" ),
+        'control: readable staging marker still pruned whole' );
+    ok( -e "$bm/plain660d/" . encode( 'UTF-8', "wal\x{e9}-660" ),
+        'control: readable non-staging marker still walked and rescued' );
+  }
+  chmod 0644, "$bm/unread660/.dd-staging-home";
+}
+
 done_testing();
 
 __END__
