@@ -88,9 +88,12 @@ do not run before everything in the served stack: the SSL redirect, framework
 
 ## Parameters
 
-`POST /app/<id>` without the editor's own Play marker is neither Play nor
-a save for a stored page: it renders it and ignores an `instruction`
-field. The marked form is the editor save, under the markers below. The
+`POST /app/<id>` without the editor's own Play marker, on the plain
+page shape, is neither Play nor a save for a stored page: it renders it
+and ignores an `instruction` field. The `/source`, `/edit` and
+`/action` POST roads stand before that legacy road and answer as
+themselves. The marked form is the editor save for a saved page, under
+the markers below. The
 other shapes stand: a missing
 single segment is the blank editor, a nested missing page 404, a raw entry
 a 302 or internal forward, and provider and skill pages render. An external
@@ -112,21 +115,32 @@ hash, though merged page state still stands.
 
 The editor's own request markers are internal, not a page interface, and
 a page never sees them: they are deleted from page state and from the
-parameters CODE and templates receive, and stripped from internal
-forwards and redirects, a marker joined by semicolon included, so an
-ordinary pair beside one stands whole. `dd_play` at `1`, carried in the
+parameters CODE and templates receive, and stripped from bookmark and
+skill forwards and from bookmark redirects, a marker joined by
+semicolon included, so an ordinary pair beside one stands whole. That
+stripping is not every redirect's: the login redirect carries its
+query whole. `dd_play` at `1`, carried in the
 query of the address Play posts to, with an `instruction` in the body,
 names that `POST /app/<id>` the editor save for the full id, judged
 before the source, edit and action shapes, so a nested id ending in one
-of those words still saves; an instruction field alone names nothing.
+of those words still saves, for a saved page; an instruction field
+alone names nothing. A skill page is read only there: in render mode it
+is decorated and rendered with nothing stored, and in edit mode it is
+refused 409.
 `dd_render` at `1` on a GET names the full id to render, judged before
 those shapes; where the tail itself spells edit, source or an action,
-only a page standing under that full id takes the render, and with none
-the editor or source the address spells answers whole.
-`dd_autosave` at `1` in the body asks for the structured autosave
-acknowledgement rather than a page - stored, no BOOKMARK to save, or an
-instruction missing - while a skill page is refused plainly, read only,
-never acknowledged as stored. `dd_autosave_token` and
+only a page standing under that full id takes the render. With none
+standing, the edit and source tails (the slash is required; a bare edit
+or source word stays on the render road) answer the editor or source
+they spell, while a GET action tail falls to the legacy page road,
+the action matcher itself being POST only.
+`dd_autosave` at `1` in the body, on the root and editor POST roads
+that judge it, asks for the structured autosave acknowledgement rather
+than a page - stored, no BOOKMARK to save, or an instruction missing -
+while a skill page is refused plainly, read only, never acknowledged as
+stored. It is not universal: an unmarked `POST /app/<id>` on the legacy
+road ignores it, and an editor-disabled or invalid-instruction answer
+is not that structured acknowledgement. `dd_autosave_token` and
 `dd_ack_nonces` are reserved marker names stripped the same way; nothing
 in the program sets either or reads a value from either today, so no
 meaning is claimed for them beyond the reservation. Setting any of the
