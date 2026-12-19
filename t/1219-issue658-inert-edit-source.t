@@ -180,6 +180,36 @@
 # 409s, identical duplicates, case and whitespace 400s, accepted
 # no-editor 403s, and every disk byte for byte.
 #
+# Hostile round (June's hostile read at 571d9c3f8, 19 Dec
+# 2026, Faults 1 and 2). Fault 1, the duplicate mode array
+# leak: the one parser keeps duplicate mode keys whole for the
+# judgement and prepare and the forward collapse them, but
+# Ajax, designed execution outside any mode judgement, was
+# never collapsed, so a handler reached with mode=one&mode=two
+# read QUERY_STRING mode=ARRAY(0x...), a params JSON array
+# and an array in params() where the last-wins string stood
+# before this issue. Pinned as today, like the saved render:
+# a real saved handler, a real skill handler with its own
+# marker, and the transient token code block execute and hand
+# the handler the last value a string in QUERY_STRING, the
+# params JSON and params(), differing and identical
+# duplicates, POST query and POST body, the /ajax/<file> route
+# included, the values one and two so a fix that judges Ajax
+# modes at all reds. Fault 2, the paper, negative pins only:
+# three false universal sentences in docs/wiki/HTTP-API.md
+# must not stand verbatim, no replacement wording pinned.
+# Red record, run whole twice identical at 571d9c3f8 plus
+# these pins, perl 5.40.5, prove -b after make: plan 818,
+# 792 green, 26 red, every red a new cell and all 758 standing
+# tests green. By ground: saved Ajax 15 (differing, identical,
+# POST query, POST body and the file route, QUERY_STRING, JSON
+# and params() each), skill Ajax 6, the transient token block
+# 2, the paper 3. Controls green in the same run: a single
+# mode, duplicate x last-wins, a query and body mode that
+# disagree with the body winning, and every handler marker,
+# so each red is the array itself and never a handler that
+# failed to run.
+#
 # Named limits and unpinned faces, by the ACs-govern ruling,
 # not widened silently. A ruling is owed if any of these is
 # wanted in scope:
@@ -214,12 +244,24 @@
 #   whitespace variant of render is an unknown mode and
 #   refuses under the standing ruling, and a query and body
 #   disagreement executes nothing.
-# - The action route, ajax and nav fragments. The ticket's
-#   possible solution keeps action and ajax executing as
-#   designed, and the action route's prepared state is
-#   load-bearing; this harness configures no action runner,
-#   so an action guard cell could not be staged honestly
-#   here and none is faked. Fixtures keep the counter out of
+# - The action route and nav fragments; Ajax is pinned above,
+#   not a limit any more. The ticket's possible solution keeps
+#   action and Ajax executing as designed, and the action
+#   route's prepared state is load-bearing. Action params,
+#   investigated for the hostile round and not stageable
+#   honestly: this harness configures no action runner, and
+#   the real runner never reads the request params at all -
+#   its builtins answer the page and the paths, its command
+#   kind takes the action's own command, cwd and env - so the
+#   duplicate mode array standing in the params handed to the
+#   action response has no observable face today, and a
+#   capturing fake runner would pin an internal interface, not
+#   a behaviour. What Stefan must audit and collapse to the
+#   last-wins string all the same, so no future runner inherits
+#   the array: the saved page action, the transient POST
+#   /action and the encoded atoken action, and every other
+#   consumer of the one parser outside a mode judgement.
+#   Fixtures keep the counter out of
 #   nav: no nav page stands in either home, so a render delta
 #   of one is the page itself, and nav preparation on render
 #   is neither pinned nor blamed.
@@ -248,7 +290,7 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 # An exact plan, never done_testing: a dropped loop or a
 # shrunk matrix reds as a count, it does not shrink silently.
-use Test::More tests => 758;
+use Test::More tests => 818;
 use URI::Escape qw(uri_escape);
 
 use lib "$Bin/../lib";
@@ -267,6 +309,7 @@ BEGIN {
 }
 
 use Developer::Dashboard::Auth;
+use Developer::Dashboard::Codec qw(encode_payload);
 use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::PageDocument;
@@ -1927,6 +1970,191 @@ CHILD
         request => { path => '/app/skill658/page658', method => 'GET', query => 'mode=source' } );
 }
 
+# ----------------------------------------------------------------
+# Hostile Fault 1 (19 Dec 2026, at 571d9c3f8): the duplicate
+# mode array leak. The one parser now keeps duplicate mode keys
+# whole, an array, for the mode judgement, and prepare and the
+# forward collapse it to the last value - but Ajax is designed
+# execution OUTSIDE any mode judgement, and its boundaries were
+# never collapsed: a handler reached with mode=one&mode=two
+# reads QUERY_STRING mode=ARRAY(0x...), a params JSON whose
+# mode is a JSON array, and params() holding an array where a
+# string stood before this issue. Ajax must stand as today,
+# exactly as the saved render does above: it executes, it
+# refuses nothing for a mode it never reads (the values here
+# are one and two, no mode at all), and every parameter it
+# hands the handler is the last-wins string. The handler is a
+# real saved .pl in the dashboards ajax tree, a real skill one
+# under the skill already standing, and the transient token
+# code block beside them; each prints its own marker, its
+# QUERY_STRING, its params JSON and params() itself, so the
+# marker proves the handler really ran and no cell can green
+# on a refusal, a 404 or a blank stream. Saved and skill
+# markers differ, so the skill cells cannot pass on the saved
+# fallback. Controls in the same run: a single mode, duplicate
+# x last-wins, and a query and body mode that disagree, the
+# body winning whole as it always has.
+# ----------------------------------------------------------------
+{
+    # The handler child loads the product by PERL5LIB alone, and
+    # this file has chdir-ed into its fresh home: absolute paths
+    # to the very lib the parent loaded, never a relative blib a
+    # leg may or may not have put in the environment.
+    local $ENV{PERL5LIB} = join $Config::Config{path_sep},
+      ( map { File::Spec->rel2abs( File::Spec->catdir( $Bin, '..', @{$_} ) ) }
+          [ 'lib' ], [ 'blib', 'lib' ], [ 'blib', 'arch' ] ),
+      ( defined $ENV{PERL5LIB} && $ENV{PERL5LIB} ne '' ? $ENV{PERL5LIB} : () );
+
+    my $echo = <<'PERL';
+my $show = sub {
+    my ($value) = @_;
+    return ( ref($value) || 'scalar' ) . ':'
+      . ( ref($value) eq 'ARRAY' ? join( ',', @{$value} ) : ( $value // '' ) );
+};
+print "MARKER658\n";
+print 'QS=[' . ( $ENV{QUERY_STRING} // '' ) . "]\n";
+print 'PJ=[' . ( $ENV{DEVELOPER_DASHBOARD_AJAX_PARAMS} // '' ) . "]\n";
+print 'PM=[' . $show->( params()->{mode} ) . "]\n";
+print 'PX=[' . $show->( params()->{x} ) . "]\n";
+PERL
+    for my $case (
+        [ 'echo658-saved-ran',
+          File::Spec->catdir( $main->{home}, '.developer-dashboard', 'dashboards', 'ajax' ) ],
+        [ 'echo658-skill-ran',
+          File::Spec->catdir( $main->{home}, '.developer-dashboard', 'skills', 'skill658', 'dashboards', 'ajax' ) ],
+      )
+    {
+        my ( $marker, $dir ) = @{$case};
+        make_path($dir);
+        my $file = File::Spec->catfile( $dir, 'echo658.pl' );
+        my $text = $echo;
+        $text =~ s/MARKER658/$marker/;
+        open my $fh, '>', $file or die "write $file: $!";
+        print {$fh} $text;
+        close $fh or die "close $file: $!";
+    }
+
+    # One Ajax cell, five judgements: status, the handler's own
+    # marker, and the last-wins string in QUERY_STRING, in the
+    # params JSON and in params() - never ARRAY(0x, never a JSON
+    # array, never a reference where a string stood.
+    my $ajax_cell = sub {
+        my (%args) = @_;
+        my ( $r, $err ) = _request( $main, %{ $args{request} } );
+        $r ||= [ 0, '', '', {} ];
+        my $label = $args{label};
+        my ( $key, $want ) = ( $args{key} || 'mode', $args{want} );
+        is( $r->[0], 200, "$label: status 200, Ajax refuses nothing for a mode it never reads" )
+          or diag $err;
+        ok( index( $r->[2], $args{marker} ) >= 0,
+            "$label: the handler really ran, its own marker in the stream" )
+          or diag "body starts: " . substr( $r->[2], 0, 300 );
+        my ($qs) = $r->[2] =~ /^QS=\[(.*)\]$/m;
+        ok( defined $qs && $qs =~ /(?:\A|&)\Q$key\E=\Q$want\E(?:&|\z)/ && $qs !~ /ARRAY/,
+            "$label: QUERY_STRING carries $key=$want, the last value a string, never ARRAY(0x" )
+          or diag "QUERY_STRING was: " . ( $qs // '(none)' );
+        my ($pj) = $r->[2] =~ /PJ=\[(.*?)\n\]\nPM=/s;
+        ok( defined $pj && $pj =~ /"\Q$key\E"\s*:\s*"\Q$want\E"/ && $pj !~ /"\Q$key\E"\s*:\s*\[/,
+            "$label: the params JSON carries $key as the string $want, never a JSON array" )
+          or diag "params JSON was: " . ( $pj // '(none)' );
+        my $field = $key eq 'mode' ? 'PM' : 'PX';
+        ok( index( $r->[2], "$field=\[scalar:$want\]" ) >= 0,
+            "$label: params() holds $key as the last-wins string $want, never a reference" )
+          or diag "body was: " . substr( $r->[2], 0, 300 );
+    };
+    my $saved = 'echo658-saved-ran';
+    my $skill = 'echo658-skill-ran';
+
+    $ajax_cell->( marker => $saved, want => 'one',
+        label => '658 ajax control saved: a single mode=one',
+        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=one' } );
+    $ajax_cell->( marker => $saved, key => 'x', want => 'two',
+        label => '658 ajax control saved: duplicate x, last wins as it always has',
+        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&x=one&x=two' } );
+    $ajax_cell->( marker => $saved, want => 'two',
+        label => '658 ajax control saved: query mode=one under body mode=two, the body wins whole',
+        request => { path => '/ajax', method => 'POST', query => 'file=echo658.pl&mode=one', body => 'mode=two' } );
+
+    $ajax_cell->( marker => $saved, want => 'two',
+        label => '658 ajax saved: differing duplicates mode=one and mode=two in the query',
+        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=one&mode=two' } );
+    $ajax_cell->( marker => $saved, want => 'two',
+        label => '658 ajax saved: identical duplicates mode=two and mode=two',
+        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=two&mode=two' } );
+    $ajax_cell->( marker => $saved, want => 'two',
+        label => '658 ajax saved: a POST whose query carries differing duplicates',
+        request => { path => '/ajax', method => 'POST', query => 'file=echo658.pl&mode=one&mode=two', body => 'probe658=1' } );
+    $ajax_cell->( marker => $saved, want => 'two',
+        label => '658 ajax saved: differing duplicates in the POST body itself',
+        request => { path => '/ajax', method => 'POST', query => 'file=echo658.pl', body => 'mode=one&mode=two' } );
+    $ajax_cell->( marker => $saved, want => 'two',
+        label => '658 ajax saved: the /ajax/<file> route, differing duplicates',
+        request => { path => '/ajax/echo658.pl', method => 'GET', query => 'mode=one&mode=two' } );
+    $ajax_cell->( marker => $skill, want => 'two',
+        label => '658 ajax skill: differing duplicates through the skill handler',
+        request => { path => '/ajax/skill658/echo658.pl', method => 'GET', query => 'mode=one&mode=two' } );
+    $ajax_cell->( marker => $skill, want => 'two',
+        label => '658 ajax skill: identical duplicates through the skill handler',
+        request => { path => '/ajax/skill658/echo658.pl', method => 'GET', query => 'mode=two&mode=two' } );
+
+    # The transient token code block, the other unjudged Ajax
+    # boundary: it runs in process, so params() is the face a
+    # handler reads, and the array stands there today exactly as
+    # in the child. Transient URLs stand allowed in this file's
+    # clean room, as the token loader above already proves.
+    my $code = <<'PERL';
+my $value = params()->{mode};
+print "echo658-token-ran\n";
+print 'PM=[' . ( ref($value) || 'scalar' ) . ':'
+  . ( ref($value) eq 'ARRAY' ? join( ',', @{$value} ) : ( $value // '' ) ) . "]\n";
+PERL
+    my $ajax_token = encode_payload($code);
+    for my $case (
+        [ 'differing duplicates mode=one and mode=two', 'mode=one&mode=two' ],
+        [ 'identical duplicates mode=two and mode=two', 'mode=two&mode=two' ],
+      )
+    {
+        my ( $name, $query ) = @{$case};
+        my ( $r, $err ) = _request( $main, path => '/ajax', method => 'GET',
+            query => "token=$ajax_token&$query" );
+        $r ||= [ 0, '', '', {} ];
+        is( $r->[0], 200, "658 ajax transient: $name, status 200" ) or diag $err;
+        ok( index( $r->[2], 'echo658-token-ran' ) >= 0,
+            "658 ajax transient: $name, the code block really ran" )
+          or diag "body starts: " . substr( $r->[2], 0, 300 );
+        ok( index( $r->[2], 'PM=[scalar:two]' ) >= 0 && $r->[2] !~ /ARRAY/,
+            "658 ajax transient: $name, params() holds mode as the last-wins string two, never a reference" )
+          or diag "body was: " . substr( $r->[2], 0, 300 );
+    }
+}
+
+# Hostile Fault 2, the paper: three universal sentences in
+# docs/wiki/HTTP-API.md are false as they stand - the action
+# route prepares a page beside render, an accepted render
+# under no-editor answers 200 and never 403, and the 400
+# sentence stands without the qualifiers its own faces need.
+# Negative pins only: the false words must not stand verbatim,
+# whitespace judged whole so a rewrap cannot green them, and no
+# replacement wording is pinned - the words are Stefan's and
+# Tim's to choose, any honest truing passes. docs/ does not
+# ship in the distribution, so a tarball run skips these four
+# and nothing else in the file.
+SKIP: {
+    my $doc = File::Spec->catfile( $Bin, '..', 'docs', 'wiki', 'HTTP-API.md' );
+    skip 'docs/wiki does not ship in the distribution', 4 if !-f $doc;
+    my $text = _read_file($doc);
+    $text =~ s/\s+/ /g;
+    ok( length $text && index( $text, 'issue 658' ) >= 0,
+        '658 paper premise: HTTP-API.md stands and carries the issue 658 account judged below' );
+    ok( index( $text, 'only render, Play included, prepares a page' ) < 0,
+        '658 paper: no sentence claims only render prepares a page, the action route prepares one too' );
+    ok( index( $text, 'an accepted mode under no-editor is 403' ) < 0,
+        '658 paper: no sentence claims an accepted mode under no-editor is 403, render there answers 200' );
+    ok( index( $text,
+            'an unknown mode, a query and body mode that disagree, or differing duplicate `mode` keys in one string is 400 `Invalid mode` before anything is saved or executed and before no-editor' ) < 0,
+        '658 paper: the unqualified universal 400 sentence does not stand, its faces carry their qualifiers' );
+}
+
 chdir $Bin or die "chdir back: $!";
 
 __END__
@@ -1971,7 +2199,14 @@ marked and forwarded, the whole no-editor ordering (accepted
 403, invalid 400 first, read-only 409s editor-enabled
 only and 403 under no-editor), the real
 skill dd_play marked POST, and differing duplicate modes
-refused 400 with identical duplicates accepted. Custom skill
+refused 400 with identical duplicates accepted. The hostile
+round pins Ajax as today outside the mode judgement: a real
+saved handler, a real skill handler and the transient token
+code block execute with duplicate mode keys, differing and
+identical, and read the last value a string in QUERY_STRING,
+the params JSON and params(), never an array; and three false
+universal sentences in docs/wiki/HTTP-API.md must not stand
+verbatim, no replacement wording pinned. Custom skill
 routes and a skill index are not staged and not claimed.
 
 =head1 WHY IT EXISTS
@@ -1996,7 +2231,8 @@ Play and autosave saves.
 
   prove -lv t/1219-issue658-inert-edit-source.t
 
-Server only, no Node, no skips. Two fresh homes, the real app
+Server only, no Node; the four paper cells alone skip where
+docs/ does not ship in the distribution. Two fresh homes, the real app
 handle() on loopback with a host header, and bounded children
 for the hanging cells, so the file reds in words where a page
 hangs and never hangs a suite. The three hang render premises
@@ -2011,8 +2247,8 @@ scan, is a later gate no cell here stands for. The header
 names the unpinned faces and the rulings owed: an empty
 duplicate beside a mode, a marked POST naming a forward id,
 raw URL and provider pages, a skill index, custom skill
-routes, action,
-ajax and nav, the
+routes, action params (no runner reads them today, the audit
+named in the header) and nav, the
 command line faces, and the wire itself.
 
 =head1 EXAMPLES
