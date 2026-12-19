@@ -1106,6 +1106,116 @@ SKIP: {
         close $listen;
         close $peer;
     }
+
+    SKIP: {
+        # Handshake bulk accept (Faye pin attack, PR 566,
+        # 19 Dec 2026). _accept_clients drains the listener
+        # in a while loop, so a cap counted once before the
+        # loop admits the whole backlog past it: MAX_CLIENTS
+        # less one stalled, several real connections pending
+        # in one call. The bound must hold inside the loop.
+        # Exactly MAX_CLIENTS afterwards, not merely inside
+        # it: one slot stood free and connections were
+        # pending, so refusing the lot is not a cap either.
+        # Stopping at the cap and dropping the oldest stalled
+        # handshake per newcomer both land on that number.
+        my $listen = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0,
+            Listen => 32, ReuseAddr => 1 );
+        skip 'platform will not stage a listener', 2 if !$listen;
+        $listen->blocking(0);
+        my @peers;
+        for ( 1 .. 8 ) {
+            my $peer = IO::Socket::INET->new(
+                PeerAddr => '127.0.0.1', PeerPort => $listen->sockport );
+            push @peers, $peer if $peer;
+        }
+        my $readable = IO::Select->new($listen)->can_read(5) ? 1 : 0;
+        skip 'platform will not stage eight pending connections', 2
+          if @peers != 8 || !$readable;
+        binmode $_ for @peers;
+        my $state = { clients => {}, producers => {}, listener => $listen,
+            auth => $auth, sans => [], cfg => { liveness_seconds => 6 } };
+        for my $i ( 1 .. $MAX_CLIENTS - 1 ) {
+            my $client = $record->( $devnull->(), 'handshake',
+                accepted_at => time() - $i );
+            $state->{clients}{ $client->{fd} } = $client;
+        }
+        ok( $count->( $state, 'handshake' ) == $MAX_CLIENTS - 1
+              && @peers == 8 && $readable,
+            'bulk handshake premise: MAX_CLIENTS less one stalled, eight real connections pending in one backlog' );
+        Developer::Dashboard::WebSocket::_accept_clients( {}, $state );
+        ok( $count->( $state, 'handshake' ) == $MAX_CLIENTS,
+            'one bulk accept past a near-full handshake table lands the phase exactly on MAX_CLIENTS, never past it' )
+          or diag 'handshake ' . $count->( $state, 'handshake' )
+            . ' cap ' . $MAX_CLIENTS . ' pending staged 8';
+        close $_->{sock} for values %{ $state->{clients} };
+        close $listen;
+        close $_ for @peers;
+    }
+
+    SKIP: {
+        # Draining by the overflow road (Faye pin attack).
+        # _begin_draining_close has two callers: the liveness
+        # eviction above and the overflow flush, close 4002.
+        # A draining cap inside _tick_liveness alone leaves
+        # Hugo's repeated-cycle road itself uncapped, every
+        # overflowing client draining beside a full table.
+        # Arrived at as the eviction cell is, by the real
+        # accept and upgrade, so a total cap at either gate
+        # passes too; the latch is set by _queue_frame itself
+        # on one frame-cap payload, never written in by hand,
+        # and the kernel is full so the drain cannot flush
+        # away and leave the cell vacuous.
+        my ( $listen, $peer, $readable ) = $pending->();
+        skip 'platform will not stage a pending connection', 2
+          if !$listen || !$readable;
+        my $state = { clients => {}, producers => {}, listener => $listen,
+            auth => $auth, sans => [], cfg => { liveness_seconds => 6 } };
+        for my $i ( 1 .. $MAX_CLIENTS ) {
+            my $client = $record->( $devnull->(), 'draining',
+                out => 'D' x 4000, accepted_at => time() - $i,
+                drain_deadline => Time::HiRes::time() + 1000 + $i );
+            $state->{clients}{ $client->{fd} } = $client;
+        }
+        ok( $count->( $state, 'draining' ) == $MAX_CLIENTS
+              && !( grep { !length $_->{out} } values %{ $state->{clients} } )
+              && $readable,
+            'overflow draining premise: MAX_CLIENTS transports draining with bytes pending, one real connection pending' );
+        Developer::Dashboard::WebSocket::_accept_clients( {}, $state );
+        my ($fresh) = grep { $_->{phase} eq 'handshake' }
+          values %{ $state->{clients} };
+        my $admitted = 0;
+        if ($fresh) {
+            $fresh->{in} = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+              . "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+              . "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+            Developer::Dashboard::WebSocket::_answer_handshake( {}, $state, $fresh );
+            $admitted = ( $state->{clients}{ $fresh->{fd} }
+                  && $fresh->{phase} eq 'open' ) ? 1 : 0;
+        }
+        my $latched = 0;
+        if ($admitted) {
+            skip 'platform will not stage a full kernel buffer', 1
+              if !$fill->( $fresh->{sock} );
+            Developer::Dashboard::WebSocket::_queue_frame(
+                $fresh, 1, 'X' x $MAX_FRAME );
+            $latched = $fresh->{overflow} ? 1 : 0;
+            Developer::Dashboard::WebSocket::_flush_client( $state, $fresh );
+        }
+        ok( $count->( $state, 'draining' ) <= $MAX_CLIENTS
+              && $count->( $state, 'open' ) == 0
+              && ( !$admitted || $latched ),
+            'an overflow flush past a full draining table takes the phase no further than MAX_CLIENTS and holds no open slot' )
+          or diag 'draining ' . $count->( $state, 'draining' )
+            . ' open ' . $count->( $state, 'open' )
+            . ' handshake ' . $count->( $state, 'handshake' )
+            . ' admitted ' . $admitted . ' latched ' . $latched
+            . ' cap ' . $MAX_CLIENTS;
+        close $_->{sock} for values %{ $state->{clients} };
+        close $listen;
+        close $peer;
+    }
 }
 
 {
