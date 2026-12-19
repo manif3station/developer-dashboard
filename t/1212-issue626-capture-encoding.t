@@ -133,9 +133,10 @@ my $wire = sub {
     my (%args) = @_;
     my $r = eval { $app->handle( remote_addr => '127.0.0.1',
         headers => { host => '127.0.0.1' }, %args ) };
-    return ( undef, '', $@ ) if !$r;
-    my @chunks; my $stream_err = '';
+    return ( undef, '', $@, '', { streamed => 0, chunks => 0 } ) if !$r;
+    my @chunks; my $stream_err = ''; my $streamed = 0;
     if ( ref( $r->[2] ) eq 'HASH' && ref( $r->[2]{stream} ) eq 'CODE' ) {
+        $streamed = 1;
         eval { $r->[2]{stream}->( sub { push @chunks, $_[0] if defined $_[0] } ) };
         $stream_err = $@;
     } else { @chunks = ( $r->[2] // '' ) }
@@ -144,7 +145,12 @@ my $wire = sub {
     binmode $wfh;
     my $written = eval { syswrite( $wfh, $_ ) for @chunks; 1 };
     my $write_err = $@; close $wfh;
-    return ( $r->[0], $written ? $disk_bytes->($file) : '', $write_err || $stream_err, $r->[1] // '' );
+    # Premise for every streamed cell (Maya, 19 Dec 2026): the
+    # stream route was actually taken and emitted. Observed chunk
+    # boundaries are deliberately not pinned: a correct fix may
+    # buffer a partial sequence and emit it whole.
+    return ( $r->[0], $written ? $disk_bytes->($file) : '', $write_err || $stream_err,
+        $r->[1] // '', { streamed => $streamed, chunks => scalar @chunks } );
 };
 my $saved = sub {
     my ( $name, $code, $query ) = @_;
@@ -296,10 +302,11 @@ for my $case (
   )
 {
     my ( $label, $run, $want ) = @$case;
-    my ( $status, $bytes, $error, $ctype ) = $run->();
+    my ( $status, $bytes, $error, $ctype, $meta ) = $run->();
     my $want_bytes = defined $want ? encode( 'UTF-8', $want )
       : "RAW626=\xe4\xb8\xad\xe6\x96\x87\xff=END626";
-    ok( defined $status && $status == 200 && ( $error // '' ) eq ''
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+          && defined $status && $status == 200 && ( $error // '' ) eq ''
           && ( $ctype // '' ) =~ /charset=utf-8/i
           && $count->( $bytes, $want_bytes ) == 1
           && index( $bytes, encode( 'UTF-8', "\xe4\xb8\xad\xe6\x96\x87" ) ) < 0
@@ -325,8 +332,9 @@ for my $case (
   )
 {
     my ( $label, $run, $want ) = @$case;
-    my ( $status, $bytes, $error, $ctype ) = $run->();
-    ok( defined $status && $status == 200 && ( $error // '' ) eq ''
+    my ( $status, $bytes, $error, $ctype, $meta ) = $run->();
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+          && defined $status && $status == 200 && ( $error // '' ) eq ''
           && ( $ctype // '' ) =~ /charset=utf-8/i
           && $count->( $bytes, encode( 'UTF-8', $want ) ) == 1
           && index( $bytes, encode( 'UTF-8', "\xe4\xb8\xad\xe6\x96\x87" ) ) < 0
@@ -361,10 +369,16 @@ for my $case (
     # gate, so that demand alone is TODO. TODO-pass must be
     # reported, never silent.
     my ( $response, $body ) = $code_page->( 'die626',
-        q{CODE0: print 'D' . '626=' . "\x{4e2d}\x{6587}" . '=END626'; die 'USERDIE626' . chr(10);} );
-    ok( $response && index( $body, 'USERDIE626' ) >= 0
-          && $body !~ /Wide character in/,
-        '626 code: a real die beside Chinese still shows its message, no Wide line' )
+        q{CODE0: print 'D' . '626=' . "\x{4e2d}\x{6587}" . '=END626'; die 'USER' . 'DIE626' . chr(10);} );
+    # Status contract (Maya, 19 Dec 2026): a CODE die is a 200
+    # page carrying one runtime error, probed at this head, never
+    # a 500, a duplicated message or a path leak. Prior stdout
+    # stays the TODO below per Ryan's ruling, not re-gated here.
+    ok( $response && $response->[0] == 200
+          && $count->( $body, 'USERDIE626' ) == 1
+          && $body =~ /class="runtime-error">[^<]*USERDIE626/
+          && $body !~ /Wide character in/ && !$leaks->($body),
+        '626 code: a real die beside Chinese is 200, its message exact once in errors, no Wide or path leak' )
       or diag "answered " . ( $response ? $response->[0] : 'none' )
       . '; die ' . ( index( $body, 'USERDIE626' ) >= 0 ? 1 : 0 )
       . '; wide ' . ( $body =~ /Wide character in/ ? 1 : 0 );
@@ -377,12 +391,14 @@ for my $case (
 }
 my $ajax_ok = sub {
     my ( $label, $run, $want_bytes, $raw ) = @_;
-    my ( $status, $bytes, $error, $ctype ) = $run->();
-    ok( defined $status && $status == 200 && ( $error // '' ) eq ''
+    my ( $status, $bytes, $error, $ctype, $meta ) = $run->();
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+          && defined $status && $status == 200 && ( $error // '' ) eq ''
           && ( $ctype // '' ) =~ /charset=utf-8/i
           && $count->( $bytes, $want_bytes ) == 1
           && index( $bytes, encode( 'UTF-8', "\xe4\xb8\xad\xe6\x96\x87" ) ) < 0
           && $bytes !~ /Wide character in/
+          && index( $bytes, encode( 'UTF-8', "\x{FFFD}" ) ) < 0
           && ( $raw || defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) } ),
         "626 ajax: $label" )
       or diag 'answered ' . ( $status // 'none' ) . '; ctype ' . ( $ctype // '' )
@@ -395,9 +411,10 @@ $ajax_ok->( 'saved plain syswrite',
     sub { $saved->( 'ssys626.pl', q{syswrite( STDOUT, 'SSYS626-ok=END626' );} ) },
     'SSYS626-ok=END626', 0 );
 {
-    my ( $status, $bytes, $error ) = $saved->( 'smix626.pl',
+    my ( $status, $bytes, $error, $ctype, $meta ) = $saved->( 'smix626.pl',
         q{print "SMIX626=\xe4\xb8\xad\xe6\x96\x87\xff=END626";} );
-    ok( defined $status && $status == 200 && ( $error // '' ) eq ''
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+          && defined $status && $status == 200 && ( $error // '' ) eq ''
           && $bytes =~ /SMIX626=\xe4\xb8\xad\xe6\x96\x87.{0,3}=END626/s,
         '626 ajax: saved invalid byte beside valid Chinese keeps both halves' )
       or diag 'hex ' . unpack( 'H*', substr( $bytes, 0, 120 ) );
@@ -425,12 +442,112 @@ $ajax_ok->( 'transient mixed flagged and raw in one print list',
         encode( 'UTF-8', "POST626=$zh=END626" ), 0 );
 }
 
+# Maya round, 19 Dec 2026. Chunk boundaries: a multibyte
+# sequence split inside itself and one ending exactly at a
+# boundary, on every carrier. Raw bytes are the only honest
+# split-inside staging, a flagged Perl character is a unit.
+# Mutant checked: decoding "SP626=\xe4" and "\xb8\xad" per chunk
+# gives ef bf bd three times, so a per-chunk decode fix reds the
+# exact-once and no-FFFD demands below. The raw split cells are
+# green today, regression controls against that fix shape, named
+# as such; the flagged boundary cell reds on the wide death.
+# Staging is the premise (separate prints, a delayed second
+# syswrite, the 8192 sysread straddle); observed output chunks
+# are not pinned, because buffering a partial sequence whole is
+# a correct fix.
+for my $case (
+    [ 'split inside the sequence across prints', 'splitc626',
+        q{CODE0: print 'SC' . "626=\xe4"; print "\xb8\xad\xe6\x96\x87=END" . '626';},
+        "SC626=$zh=END626" ],
+    [ 'character ending exactly at a print boundary', 'boundc626',
+        q{CODE0: print 'BC' . "626=\xe4\xb8\xad\xe6\x96\x87"; print " caf\xc3\xa9=END" . '626';},
+        "BC626=$zh $cafe=END626" ],
+  )
+{
+    my ( $label, $id, $code, $want ) = @$case;
+    my ( $response, $body, $error ) = $code_page->( $id, $code );
+    ok( $response && $response->[0] == 200 && $once->( $body, $want )
+          && index( $body, "\x{FFFD}" ) < 0
+          && $body !~ /Wide character/ && $body !~ /class="runtime-error"/,
+        "626 code chunk boundary: $label, exact once with trailing marker, no FFFD" )
+      or diag $response ? "answered $response->[0]; exact " . ( index( $body, $want ) >= 0 ? 1 : 0 )
+      . '; fffd ' . ( index( $body, "\x{FFFD}" ) >= 0 ? 1 : 0 )
+      : 'died: ' . substr( $error // '', 0, 160 );
+}
+$ajax_ok->( 'transient split inside the sequence across prints, exact once, no FFFD',
+    sub { $token_req->( q{print "SP626=\xe4"; print "\xb8\xad\xe6\x96\x87=END626";} ) },
+    "SP626=\xe4\xb8\xad\xe6\x96\x87=END626", 0 );
+$ajax_ok->( 'transient flagged characters ending at print boundaries',
+    sub { $token_req->(
+        q{print 'BT626=' . ( params()->{q} // '' ); print ' ' . ( params()->{c} // '' ) . '=END626';},
+        $q_zh_cafe ) },
+    encode( 'UTF-8', "BT626=$zh $cafe=END626" ), 0 );
+$ajax_ok->( 'saved split inside the sequence, delayed second syswrite, exact once, no FFFD',
+    sub { $saved->( 'ssplit626.pl',
+        q{syswrite( STDOUT, "SS626=\xe4" ); select( undef, undef, undef, 0.3 );}
+          . q{ syswrite( STDOUT, "\xb8\xad\xe6\x96\x87=END626" );} ) },
+    "SS626=\xe4\xb8\xad\xe6\x96\x87=END626", 0 );
+$ajax_ok->( 'saved character ending exactly at a syswrite boundary',
+    sub { $saved->( 'sbound626.pl',
+        q{syswrite( STDOUT, "SB626=\xe4\xb8\xad\xe6\x96\x87" ); select( undef, undef, undef, 0.3 );}
+          . q{ syswrite( STDOUT, " caf\xc3\xa9=END626" );} ) },
+    "SB626=\xe4\xb8\xad\xe6\x96\x87 caf\xc3\xa9=END626", 0 );
+{
+    # The saved streamer sysreads 8192 bytes. Marker 7 plus 8184
+    # padding puts the first byte of the Chinese sequence at byte
+    # 8192, straddling that read when it fills; exact whole bytes
+    # and exact length are demanded either way, so a shorter pipe
+    # read on another leg cannot false-red it.
+    my $want = 'BIG626=' . ( 'x' x 8184 ) . "\xe4\xb8\xad\xe6\x96\x87=END626";
+    my ( $status, $bytes, $error, $ctype, $meta ) = $saved->( 'sbig626.pl',
+        q{syswrite( STDOUT, 'BIG626=' . ( 'x' x 8184 ) . "\xe4\xb8\xad\xe6\x96\x87=END626" );} );
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+          && defined $status && $status == 200 && ( $error // '' ) eq ''
+          && $bytes eq $want
+          && index( $bytes, encode( 'UTF-8', "\x{FFFD}" ) ) < 0
+          && $bytes !~ /Wide character in/,
+        '626 ajax: saved sequence straddling the 8192 sysread, whole bytes exact, no FFFD' )
+      or diag 'answered ' . ( $status // 'none' ) . '; length ' . length($bytes)
+      . ' want ' . length($want) . '; tail ' . unpack( 'H*', substr( $bytes, -24 ) )
+      . '; ' . substr( $error // '', 0, 160 );
+}
+
+# Die after non-ASCII on the Ajax faces, status contract probed
+# at this head: the stream answers 200 before the code runs, the
+# die message rides the body. Exact once each, prior text exact
+# once, no Wide line, no module or home path, nothing duplicated.
+# Order of stdout against stderr is not pinned on the saved face,
+# select decides it.
+for my $case (
+    [ 'transient die after Chinese',
+        sub { $token_req->( q{print 'TD626=' . ( params()->{q} // '' ) . '=END626'; die "USERDIE626\n";},
+            'q=' . uri_escape_utf8($zh) ) }, "TD626=$zh=END626" ],
+    [ 'saved die after Chinese',
+        sub { $saved->( 'sdie626.pl',
+            q{print 'SD626=' . ( params()->{q} // '' ) . '=END626'; die "USERDIE626\n";},
+            'q=' . uri_escape_utf8($zh) ) }, "SD626=$zh=END626" ],
+  )
+{
+    my ( $label, $run, $want ) = @$case;
+    my ( $status, $bytes, $error, $ctype, $meta ) = $run->();
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+          && defined $status && $status == 200 && ( $error // '' ) eq ''
+          && ( $ctype // '' ) =~ /charset=utf-8/i
+          && $count->( $bytes, encode( 'UTF-8', $want ) ) == 1
+          && $count->( $bytes, 'USERDIE626' ) == 1
+          && $bytes !~ /Wide character in/ && !$leaks->($bytes)
+          && defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) },
+        "626 ajax: $label is 200, text and die message exact once, no Wide or path leak" )
+      or diag 'answered ' . ( $status // 'none' ) . '; hex '
+      . unpack( 'H*', substr( $bytes, 0, 140 ) ) . '; ' . substr( $error // '', 0, 160 );
+}
+
 done_testing();
 
 =head1 RESIDUALS
 
 Named, not pinned: a real socket (file syswrite is the same Perl
-death), browser rendering, child chunk-boundary splits, user
+death), browser rendering, user
 $SIG{__WARN__} and warnings FATAL, Latin-1 handler source on disk,
 transient tied faces seek/binmode/syswrite (refusal words unruled),
 streamed stderr shape, and the exact spelling of an invalid
