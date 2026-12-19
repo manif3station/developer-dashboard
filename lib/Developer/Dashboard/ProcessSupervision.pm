@@ -448,7 +448,14 @@ sub _perl_library_args {
 #         resolves or the host is not Windows. Callers branch on empty and report
 #         which executable was missing.
 sub _powershell_command {
-    return '' if !is_windows();
+
+    # Issue 618: no host gate of its own. Every caller
+    # stands in its own Windows branch already, and a
+    # second judgement here, in this package's spelling,
+    # answered empty to a caller that had rightly taken
+    # that branch - unknown over a PowerShell standing
+    # on PATH. Off Windows nothing resolves in practice:
+    # no PATH spelling and no SystemRoot file.
     return command_in_path('powershell')     if command_in_path('powershell');
     return command_in_path('powershell.exe') if command_in_path('powershell.exe');
     my $system_root = $ENV{SystemRoot} || 'C:\\Windows';
@@ -788,17 +795,24 @@ sub _bounded_system_run {
         $killer = _windows_end_bounded_tree($pid);
     }
     else { kill 'TERM', -$pid }
+    # Issue 618: minus one is down too, in both windows,
+    # exactly as the main wait loop rules it. A child ended
+    # by the tree ender can answer nobody to wait for, and
+    # accepting only the pid itself paid the whole grace
+    # plus reap wait on every hung command. The verdict
+    # stays 124 either way.
+    my $down = sub { my $w = waitpid( $pid, $nohang ); return $w == $pid || $w < 0 };
     my $reaped = 0;
     my $grace  = time() + 0.25;
     while ( time() < $grace ) {
-        if ( waitpid( $pid, $nohang ) == $pid ) { $reaped = 1; last }
+        if ( $down->() ) { $reaped = 1; last }
         sleep 0.005;
     }
     if ( !$reaped ) {
         if ( $Config{osname} ne 'MSWin32' ) { kill 'KILL', -$pid }
         my $reap_bound = time() + 2;
         while ( time() < $reap_bound ) {
-            last if waitpid( $pid, $nohang ) == $pid;
+            last if $down->();
             sleep 0.005;
         }
     }

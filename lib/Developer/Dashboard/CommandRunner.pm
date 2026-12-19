@@ -14,7 +14,7 @@ use Developer::Dashboard::PerlEnv ();
 use File::Spec ();
 use Config qw(%Config);
 use Developer::Dashboard::Platform qw(command_in_path is_windows shell_command_argv);
-use Developer::Dashboard::ProcessSupervision qw(_bounded_system _taskkill_command);
+use Developer::Dashboard::ProcessSupervision qw(_bounded_system _powershell_command _taskkill_command);
 
 # Issue 479: sessions this process has proven its own, by
 # session id. An entry stands only between the moment of proof
@@ -1011,8 +1011,15 @@ sub _live_start_stamp {
             q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { if ($null -ne $_.CreationDate) { [Console]::Out.WriteLine($_.CreationDate.ToUniversalTime().Ticks.ToString()) } }},
             $pid,
         );
+        # Issue 618: the identity read is bounded and
+        # resolved like every other stop leaf. A hung CIM,
+        # a spent deadline or no PowerShell at all is no
+        # stamp, so the send gate fails closed and signals
+        # nobody over an unread identity.
+        my $powershell = _powershell_command;
+        return if !$powershell;
         my ( $stdout, undef, $exit_code ) = capture {
-            system( 'powershell', '-NoLogo', '-NoProfile',
+            _bounded_system( $powershell, '-NoLogo', '-NoProfile',
                 '-NonInteractive', '-Command', $script );
             return $? >> 8;
         };
@@ -1031,7 +1038,7 @@ sub _live_start_stamp {
     }
     my ( $lstart, undef, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
-        system 'ps', '-o', 'lstart=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'lstart=', '-p', $pid;
         return $? >> 8;
     };
     return if ( defined $exit_code && $exit_code != 0 ) || !$lstart;
@@ -1291,9 +1298,15 @@ sub _command_descendants {
 sub _process_census_rows {
     local $?;
     if ( is_windows() ) {
+
+        # Issue 618: resolved, never the bare name. No
+        # PowerShell anywhere is unknown fast, undef,
+        # never a spawn of a decoy or a timeout nobody had.
+        my $powershell = _powershell_command;
+        return if !$powershell;
         my ( $stdout, undef, $exit_code ) = capture {
             _bounded_system(
-                'powershell',
+                $powershell,
                 '-NoLogo',
                 '-NoProfile',
                 '-NonInteractive',
