@@ -2228,7 +2228,7 @@ saved handler, a real skill handler and the transient token
 code block execute with duplicate mode keys, differing and
 identical, and read the last value a string in QUERY_STRING,
 the params JSON and params(), never an array; and three false
-universal sentences in docs/wiki/HTTP-API.md must not stand
+universal sentences in the HTTP API wiki paper must not stand
 verbatim, no replacement wording pinned. Custom skill
 routes and a skill index are not staged and not claimed.
 
