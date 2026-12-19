@@ -660,7 +660,11 @@ Report whether one host value is an explicitly trusted local name for this
 machine: a numeric loopback literal, a configured local-only alias, or a
 well-known localhost hostname. The loopback-admin trust check and the web
 layer's cross-site Origin/Referer defense share this method so both apply
-identical alias semantics.
+identical alias name semantics. This method judges the name only, a numeric
+port stripped before comparison: the web layer's cross-site check adds its own
+port judgement on top, so a trusted name on another port is not this
+dashboard there, while the trust tier pairs the name with the remote
+address instead.
 
 =head2 ip_is_loopback
 
