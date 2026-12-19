@@ -53,6 +53,17 @@ _write( File::Spec->catfile( $root, 't', '153-collector-loop-accumulation.t' ), 
 _write( File::Spec->catfile( $root, 't', 'lib', 'Local', 'CollectorFixture.pm' ), "1;\n" );
 my $fixture = File::Spec->catfile( $root, 't', 'fixture644.t' );
 
+# Forcing the fallback needs no seam in the guard: a shim first in
+# @INC makes PPI unloadable, so every leg judges the regex fallback,
+# and a leg with real PPI judges tier A under both engines. The shim
+# stands outside lib and t, so it never joins the scanned corpus.
+my $shim = File::Spec->catdir( $root, 'shim644' );
+make_path( File::Spec->catdir( $shim, 'PPI' ) );
+_write( File::Spec->catfile( $shim, 'PPI.pm' ),
+    "die 'PPI forced unavailable by t/1206\n';\n" );
+_write( File::Spec->catfile( $shim, 'PPI', 'Document.pm' ),
+    "die 'PPI forced unavailable by t/1206\n';\n" );
+
 # One bounded child, streams in separate files, never a pipe to drain.
 sub _run {
     my $bound = ( @_ && $_[0] =~ /\A\d+\z/ ) ? shift @_ : 30;
@@ -86,39 +97,51 @@ sub _run {
     return ( $status, _slurp($out), _slurp($err) );
 }
 
+sub _scan {
+    my ( $engine, $dir, $bound ) = @_;
+    $dir   //= $root;
+    $bound //= 30;
+    my $cwd = File::Spec->rel2abs( File::Spec->curdir );
+    chdir $dir or die "chdir $dir: $!";
+    my ( $status, $out, $err ) = _run(
+        $bound, $^X,
+        ( $engine eq 'fallback' ? "-I$shim" : () ),
+        File::Spec->catfile( 't', '246-no-direct-perl-' . $F . '.t' )
+    );
+    chdir $cwd or die "chdir back: $!";
+    return ( $status, $out . $err );
+}
+
 sub _verdict {
-    my ($text) = @_;
+    my ( $text, $engine ) = @_;
+    $engine //= 'fallback';
     $text =~ s/__F__/$F/g;
     _write( $fixture, $text );
     my ( $c_status, $c_out, $c_err ) = _run( $^X, '-c', $fixture );
-    my $syntax_ok = ( $c_status eq '0' );
-    my $cwd = File::Spec->rel2abs( File::Spec->curdir );
-    chdir $root or die "chdir $root: $!";
-    my ( $status, $out, $err ) = _run( $^X, File::Spec->catfile( 't', '246-no-direct-perl-' . $F . '.t' ) );
-    chdir $cwd or die "chdir back: $!";
-    my $all = $out . $err;
+    my ( $status, $all ) = _scan($engine);
     my ($caught_line) = $all =~ /fixture644\.t:(\d+)/;
     return {
-        syntax_ok => $syntax_ok,
+        syntax_ok   => ( $c_status eq '0' ),
         syntax_diag => $c_out . $c_err,
-        status => $status,
-        output => $all,
-        caught => ( $caught_line // 0 ),
-        failed => ( $all =~ /^not ok /m ? 1 : 0 ),
-        ran => ( $all =~ /^(?:ok|not ok) /m ? 1 : 0 ),
+        status      => $status,
+        output      => $all,
+        caught      => ( $caught_line // 0 ),
+        failed      => ( $all =~ /^not ok /m ? 1 : 0 ),
+        ran         => ( $all =~ /^(?:ok|not ok) /m ? 1 : 0 ),
     };
 }
 
 sub _cell {
-    my ( $want, $name, $text ) = @_;
-    my $v = _verdict($text);
+    my ( $want, $name, $text, $engine ) = @_;
+    $engine //= 'fallback';
+    my $v = _verdict( $text, $engine );
     # Caught means the guard failed, at the fixture line, with a
     # non-zero exit: naming the file in a passing diag is not a catch.
     my $ok = $v->{syntax_ok} && $v->{ran} && $v->{status} ne 'timeout'
       && ( $want eq 'caught'
         ? ( $v->{caught} && $v->{caught} <= 2 && $v->{failed} && $v->{status} ne '0' )
         : ( !$v->{caught} && !$v->{failed} && $v->{status} eq '0' ) );
-    ok( $ok, "$name is $want" )
+    ok( $ok, "$name is $want ($engine)" )
       or diag "syntax=$v->{syntax_ok} $v->{syntax_diag} status=$v->{status} caught=$v->{caught}\n$v->{output}";
     return $v;
 }
@@ -151,8 +174,14 @@ my @caught_a = (
     [ 'negated control', q~my $c = !__F__();~ . "\n" ],
     [ 'regex code block control', q#"a" =~ /(?{ __F__() })/;# . "\n" ],
     [ 'eval q literal control', q~my $p = eval q{__F__()};~ . "\n" ],
+    [ 'hash in a substitution then a call',
+        q!my $s = 'a'; $s =~ s#a#b#; my $p = __F__();! . "\n" ],
+    [ 'hash in a match then a call',
+        q!my $s = 'a'; $s =~ m#a#; my $p = __F__();! . "\n" ],
+    [ 'substitution with e running a call',
+        q#my $s = 'a'; $s =~ s/a/__F__()/e;# . "\n" ],
+    [ 'bareword as a hash value', q~my $h = { p => __F__ };~ . "\n" ],
 );
-_cell( 'caught', $_->[0], $_->[1] ) for @caught_a;
 
 my @clean_a = (
     [ 'trailing comment', q~my $x = 1; # __F__()~ . "\n" ],
@@ -169,8 +198,27 @@ my @clean_a = (
     [ 'coderef control', q~my $__F__ = sub { 1 }; $__F__->();~ . "\n" ],
     [ 'full line comment control', q~# __F__()~ . "\nmy \$x = 1;\n" ],
     [ 'POD control', "=head1 X\n\n__F__()\n\n=cut\n\nmy \$x = 1;\n" ],
+    [ 'variable interpolation only',
+        q~my $__F__ = 1; my $s = "$__F__() ${__F__}";~ . "\n" ],
+    [ 'block eval holding a method call',
+        q~my $o = bless {}, 'X644'; eval { $o->__F__() };~ . "\n" ],
+    [ 'block eval holding a quoted literal', q~eval { "__F__()" };~ . "\n" ],
+    [ 'escaped interpolation in qx', q~my $s = qx/echo \${__F__()}/;~ . "\n" ],
+    [ 'bareword as a hash key alone', q~my $h = { __F__ => 1 };~ . "\n" ],
 );
-_cell( 'clean', $_->[0], $_->[1] ) for @clean_a;
+# Tier A under the forced fallback on every leg, and again under
+# real PPI where PPI exists: neither engine can ship unjudged.
+for my $engine ('fallback') {
+    _cell( 'caught', $_->[0], $_->[1], $engine ) for @caught_a;
+    _cell( 'clean',  $_->[0], $_->[1], $engine ) for @clean_a;
+}
+SKIP: {
+    skip 'PPI does not load here; tier A under PPI is not claimed',
+      @caught_a + @clean_a
+      if !$ppi_available;
+    _cell( 'caught', $_->[0], $_->[1], 'ppi' ) for @caught_a;
+    _cell( 'clean',  $_->[0], $_->[1], 'ppi' ) for @clean_a;
+}
 
 my @tier_b = (
     [ 'caught', 'call with parentheses on the next line', "my \$p = __F__\n();\n" ],
@@ -179,12 +227,20 @@ my @tier_b = (
     [ 'clean', 'method arrow split across lines', "my \$o = bless {}, 'X644';\n\$o->\n__F__();\n" ],
     [ 'clean', 'regex literal', q#"x" =~ /__F__()/;# . "\n" ],
     [ 'clean', 'substitution replacement', q#my $s = 'a'; $s =~ s/a/__F__()/;# . "\n" ],
+    [ 'caught', 'interpolating heredoc',
+        "my \$s = <<END644;\n\${\\__F__()}\nEND644\n" ],
 );
 SKIP: {
     skip 'PPI does not load here; tier B structure cells are not claimed by the regex fallback',
-      scalar @tier_b
+      scalar(@tier_b) + 1
       if !$ppi_available;
-    _cell( $_->[0], $_->[1], $_->[2] ) for @tier_b;
+    _cell( $_->[0], $_->[1], $_->[2], 'ppi' ) for @tier_b;
+    # Unparseable source under PPI is loud, never a clean scan: the
+    # syntax premise is that this fixture does not compile.
+    my $v = _verdict( "sub broken644 {\n", 'ppi' );
+    ok( !$v->{syntax_ok} && $v->{status} ne '0' && $v->{status} ne 'timeout',
+        'unparseable source under PPI fails loudly, never clean (ppi)' )
+      or diag "status=$v->{status}\n$v->{output}";
 }
 
 TODO: {
@@ -194,41 +250,101 @@ TODO: {
     _cell( 'caught', 'goto alias', q~sub s644 { goto &__F__ }~ . "\n" );
 }
 
-# Road b honesty: the guard names its engine and its denominator, so
-# a leg can never read a fallback or a vacuous scan as the full guard.
+# Scope mutations, under each engine this leg can run: a call planted
+# in a lib module or a script must red, and each stale-claim assertion
+# must still bite, so narrowing the corpus or deleting an assertion
+# cannot green.
 {
-    my $v = _verdict("my \$x = 1;\n");
-    # The named engine must be the engine this leg can run: a PPI leg
-    # claiming the fallback, or a fallback leg claiming PPI, reds.
-    if ($ppi_available) {
-        like( $v->{output}, qr/\bPPI\b/, 'a leg with PPI names PPI as its engine' );
+    my @engines = ( 'fallback', $ppi_available ? 'ppi' : () );
+    my @plants  = (
+        [ 'lib module', File::Spec->catfile( $root, 'lib', 'Developer', 'Dashboard', 'Plant644.pm' ),
+          'Plant644\.pm:1' ],
+        [ 'script', File::Spec->catfile( $root, 't', 'plant644.pl' ), 'plant644\.pl:1' ],
+    );
+    my @stale = (
+        [ File::Spec->catfile( $root, 'lib', 'Developer', 'Dashboard', 'CollectorRunner.pm' ),
+          "# newly ${F}ed collector pid\n1;\n" ],
+        [ File::Spec->catfile( $root, 't', '153-collector-loop-accumulation.t' ),
+          "# start_loop is a plain $F\n1;\n" ],
+        [ File::Spec->catfile( $root, 't', 'lib', 'Local', 'CollectorFixture.pm' ),
+          "# ${F}ed fixture child\n1;\n" ],
+    );
+    for my $engine (@engines) {
+        _write( $fixture, "my \$x = 1;\n" );
+        for my $plant (@plants) {
+            _write( $plant->[1], "my \$p = $F();\n1;\n" );
+            my ( $status, $all ) = _scan($engine);
+            ok( $status ne '0' && $all =~ /^not ok /m && $all =~ /$plant->[2]/,
+                "a call planted in a $plant->[0] is caught by name ($engine)" )
+              or diag "status=$status\n$all";
+            unlink $plant->[1] or die "unlink $plant->[1]: $!";
+        }
+        for my $stale (@stale) {
+            _write( $stale->[0], $stale->[1] );
+            my ( $status, $all ) = _scan($engine);
+            ok( $status ne '0' && $all =~ /^not ok /m,
+                "a stale claim in $stale->[0] still reds ($engine)" )
+              or diag "status=$status\n$all";
+            _write( $stale->[0], "1;\n" );
+        }
     }
-    else {
-        like( $v->{output}, qr/regex fallback/i,
-            'a leg without PPI names the regex fallback, never PPI' );
+    if ( !$ppi_available ) {
+        note 'PPI scope mutations not claimed on this leg';
     }
-    my ($scanned) = $v->{output} =~ /scanned\s+(\d+)\s+files/i;
-    ok( defined $scanned && $scanned >= 4,
-        'the denominator covers the whole staged corpus, not a vacuous count' )
-      or diag 'scanned=' . ( $scanned // 'unnamed' ) . "\n$v->{output}";
-    is( $v->{status}, '0', 'an ordinary clean corpus still passes whole' );
 }
 
-# The real corpus, where it was right, still judged the same: the
-# guard passes over this repository and its denominator is the real
-# file count, so a scanner that quietly scans nothing cannot green.
+# Road b honesty, exact words: the guard prints exactly one of
+# "engine: PPI" or "engine: regex fallback", and "scanned N files"
+# with N the whole corpus. The other engine phrase must be absent.
 {
-    my $cwd = File::Spec->rel2abs( File::Spec->curdir );
-    chdir $repo or die "chdir $repo: $!";
-    my ( $status, $out, $err ) =
-      _run( 300, $^X, File::Spec->catfile( 't', '246-no-direct-perl-' . $F . '.t' ) );
-    chdir $cwd or die "chdir back: $!";
-    is( $status, '0', 'the real repository corpus passes the guard whole' )
-      or diag $out . $err;
-    my ($scanned) = ( $out . $err ) =~ /scanned\s+(\d+)\s+files/i;
-    ok( defined $scanned && $scanned >= 500,
-        'the real denominator is the repository, hundreds of files' )
-      or diag 'scanned=' . ( $scanned // 'unnamed' );
+    my $v = _verdict( "my \$x = 1;\n", 'fallback' );
+    ok( $v->{output} =~ /engine: regex fallback\b/
+          && $v->{output} !~ /engine: PPI\b/,
+        'the forced fallback names exactly the regex fallback engine' )
+      or diag $v->{output};
+    my ($scanned) = $v->{output} =~ /scanned\s+(\d+)\s+files/i;
+    is( $scanned, 4, 'the staged denominator is exactly the four staged files' )
+      or diag $v->{output};
+    is( $v->{status}, '0', 'an ordinary clean corpus still passes whole' );
+    SKIP: {
+        skip 'PPI does not load here; the PPI engine phrase is not claimed', 2
+          if !$ppi_available;
+        my $p = _verdict( "my \$x = 1;\n", 'ppi' );
+        ok( $p->{output} =~ /engine: PPI\b/
+              && $p->{output} !~ /engine: regex fallback\b/,
+            'a PPI leg names exactly the PPI engine' )
+          or diag $p->{output};
+        my ($n) = $p->{output} =~ /scanned\s+(\d+)\s+files/i;
+        is( $n, 4, 'the PPI staged denominator is exactly four' );
+    }
+}
+
+# The real corpus, where it was right, still judged the same, with the
+# denominator derived here independently: every .pm, .pl and .t under
+# lib and t except the scanner itself. Dropping a suffix or a tree reds.
+{
+    require File::Find;
+    my $expected = 0;
+    File::Find::find(
+        {   no_chdir => 1,
+            wanted   => sub {
+                return unless -f $_ && /\.(?:pm|pl|t)\z/;
+                return if /(?:^|[\\\/])246-no-direct-perl-\Q$F\E\.t\z/;
+                ++$expected;
+            },
+        },
+        File::Spec->catdir( $repo, 'lib' ),
+        File::Spec->catdir( $repo, 't' ),
+    );
+    ok( $expected > 500, "the independent real denominator is the repository ($expected files)" );
+    for my $engine ( 'fallback', $ppi_available ? 'ppi' : () ) {
+        my ( $status, $all ) = _scan( $engine, $repo, 300 );
+        is( $status, '0', "the real repository corpus passes the guard whole ($engine)" )
+          or diag $all;
+        my ($scanned) = $all =~ /scanned\s+(\d+)\s+files/i;
+        is( $scanned, $expected, "the real denominator is exact ($engine)" )
+          or diag 'scanned=' . ( $scanned // 'unnamed' ) . " expected=$expected";
+    }
 }
 
 done_testing;
@@ -282,8 +398,15 @@ tier A only and says so in its skip words; that is not a tier B pass.
   prove -lv t/1206-issue644-fork-scanner.t t/246-no-direct-perl-fork.t
 
 Residuals, not gate: deliberate aliases (TODO above), string eval
-through a variable or concatenation, a call spelled by concatenation,
-and PPI Unknown tokens on the real corpus, which the implementation
-must assert rather than skip silently.
+through a variable or concatenation, and a call spelled by
+concatenation. Unparseable source under PPI is pinned loud above;
+PPI Unknown tokens inside otherwise parseable real corpus files are
+a named residual here, not a cell, because no such file can be
+staged honestly without PPI on the writing leg. The Windows child
+shape (open3, WNOHANG, kill 9) is unproven by name until a Windows
+leg runs it; children are bounded, so the worst case is a named
+timeout, never a hang. Road b itself still needs recording in
+issue 644 by Ryan: the ticket body as read on 19 Dec 2026 has no
+regex fallback in it.
 
 =cut
