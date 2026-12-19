@@ -465,6 +465,28 @@ JS
         'specification MD: the issue 624 note keeps multi-line TITLE and every other block unchanged' );
 }
 
+# ----------------------------------------------------------------
+# Group E: the shipped Guide carrier (Ryan ruling, 19 Dec 2026:
+# Pages.pod rides this change). The guide repeats the Tab
+# sequence in prose, so the same ceiling must not stand there
+# the week the panel stops implying it. Whitespace is normalised
+# because POD wraps where it likes; the words are exact. A bare
+# CODE2 legitimately stands elsewhere in the guide (examples),
+# so only the sequence sentence is judged.
+# ----------------------------------------------------------------
+{
+    my $pod = slurp( File::Spec->catfile(
+        $ROOT, 'lib', 'Developer', 'Dashboard', 'Guide', 'Pages.pod' ) );
+    ( my $flat = $pod ) =~ s/\s+/ /g;
+    ok( index( $flat, 'pressing Tab seeds the next section in the sequence' ) >= 0,
+        'Guide Pages.pod: the Tab sequence sentence stands to be judged' );
+    ok( index( $flat,
+            'in the sequence TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2, then CODE3 upward, and Tab never creates a HEAD block' ) >= 0,
+        'Guide Pages.pod: the sequence ends CODE2, then CODE3 upward, Tab never creating HEAD' );
+    ok( index( $flat, 'CODE1, CODE2, and Tab never creates' ) < 0,
+        'Guide Pages.pod: no bare CODE2 ceiling stands in the sequence' );
+}
+
 done_testing();
 
 __END__
@@ -481,7 +503,7 @@ view, that a present single-line TITLE reads "Present - the
 title of the page" filled and "Present - empty, the title of
 the page" empty, that multi-line TITLE and every other block
 keep the first-line wording, and that the conformance
-specification carries the same wording in both its forms.
+specification carries the same wording in both its forms, and that the shipped Guide Pages.pod sequence ends upward too (Ryan ruling, 19 Dec 2026).
 
 =head1 WHY IT EXISTS
 
