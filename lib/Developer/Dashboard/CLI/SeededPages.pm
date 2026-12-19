@@ -213,6 +213,115 @@ or must be preserved.
 
 =for comment FULL-POD-DOC START
 
+=head1 FUNCTIONS
+
+=head2 page_for_id
+
+Takes a seeded bookmark id string. No pages are seeded by the current release,
+so there is no id it can resolve: every call dies with C<Unknown seeded page
+id> and the id it was given. It stands so the seeding call sites keep one
+shape if shipped pages return.
+
+  my $page = eval {
+      Developer::Dashboard::CLI::SeededPages::page_for_id('welcome') };
+  # $page is undef and $@ names the unknown id: nothing is seeded now
+
+=head2 seed_manifest_path
+
+Takes named arguments with a required C<paths> registry, and dies without one.
+Returns the F<seeded-pages.json> file path inside that registry's config root:
+the manifest recording the last shipped md5 written for each
+dashboard-managed seeded page. The manifest file is not created, but this is
+not a read-only lookup: resolving the config root ensures that directory, so
+an absent overlay, configured or runtime config directory (and any missing
+parents) is created on the way through. The permission guarantee stops at the
+supported roots, though, and on Windows it is best effort even there: an
+overlay is hardened owner-only and a directory inside a runtime layer is
+secured, but a Windows ACL update that fails on either is a loud warning, not
+a death, and the path is still returned with whatever ACL it already had, so
+a Windows caller must not read the returned path as proof of owner-only
+permissions. A POSIX chmod failure still dies. A
+C<DEVELOPER_DASHBOARD_CONFIGS> root
+outside every runtime layer is created with a plain C<make_path> and the
+securing step returns without hardening it, so it keeps whatever permissions
+the umask gave it and a caller must not rely on more.
+
+  my $manifest = Developer::Dashboard::CLI::SeededPages::seed_manifest_path(
+      paths => $paths );   # a path, whether or not the file stands
+
+=head2 known_managed_page_md5s
+
+Takes a seeded bookmark id and returns the md5 digests that identify shipped
+dashboard-managed copies of that page. The current release seeds no pages, so
+the list is always empty.
+
+  my @md5s = Developer::Dashboard::CLI::SeededPages::known_managed_page_md5s(
+      'welcome' );   # empty in the current release
+
+=head2 is_known_managed_page_md5
+
+Takes named arguments C<id> and C<md5> and answers whether that digest belongs
+to a shipped dashboard-managed copy that may be refreshed automatically. With
+no seeded pages in the current release it always returns C<0>, an empty digest
+included, so no saved page is ever treated as a managed copy on this evidence.
+
+  my $managed = Developer::Dashboard::CLI::SeededPages::is_known_managed_page_md5(
+      id => 'welcome', md5 => $digest );   # 0 in the current release
+
+=head2 ensure_seeded_page
+
+Takes named arguments C<pages> (the page store), C<paths> (the path
+registry) and C<page>, and dies naming whichever of the three is missing.
+Unless C<page> is exactly a C<Developer::Dashboard::PageDocument>, it is
+passed to that class's C<from_hash> first, so a plain page hash works; a
+page with no id then dies. It returns one of four status strings, decided
+by comparing the md5 of the wanted page's canonical instruction against
+the saved copy, if any:
+
+=over 4
+
+=item C<created>
+
+No saved page under that id: the store's not-found death, and only that
+death, is caught, the page is saved and its md5 recorded in the seed
+manifest. Any other read failure is rethrown.
+
+=item C<current>
+
+The saved copy already has the wanted md5. Nothing is saved, but the
+manifest entry is recorded again, so a copy that matches by luck becomes
+a managed copy from here on.
+
+=item C<updated>
+
+The saved copy differs, but it is still the copy the manifest last
+recorded, or a known managed copy. The wanted page is saved over it and
+the new md5 recorded. In the current release C<is_known_managed_page_md5>
+always answers C<0>, so in practice only the manifest match can open this
+door.
+
+=item C<preserved>
+
+The saved copy differs and neither evidence claims it, so it reads as a
+user edit: nothing is saved and nothing is recorded.
+
+=back
+
+A status is only ever one of those four. A detected save failure, or a
+manifest that cannot be read, decoded as a hash, or written, dies instead
+of returning one. One limit stands: the page store does not check the
+result of writing the page content or of closing its file handle, so a
+write or close failure there may go undetected, the manifest may still be
+recorded, and C<created> or C<updated> is not proof the page bytes reached
+disk.
+
+  my $status = Developer::Dashboard::CLI::SeededPages::ensure_seeded_page(
+      page  => $page,
+      pages => $page_store,
+      paths => $paths,
+  );
+  # 'preserved' means the saved page was left exactly as found.
+
 =head1 PURPOSE
 
 This module manages the manifest and refresh policy for dashboard-managed starter pages that already exist in a runtime.

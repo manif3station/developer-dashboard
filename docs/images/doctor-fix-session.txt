@@ -1,0 +1,45 @@
+$ d2 doctor | d2 jq '$d.issues'
+[
+   {
+      "current_mode" : "0644",
+      "expected_mode" : "0600",
+      "fixed" : 0,
+      "kind" : "file",
+      "path" : "/tmp/d2-doctor/.developer-dashboard/config/config.json"
+   },
+   {
+      "current_mode" : "0755",
+      "expected_mode" : "0700",
+      "fixed" : 0,
+      "kind" : "directory",
+      "path" : "/tmp/d2-doctor/.developer-dashboard/dashboards"
+   }
+]
+
+$ d2 doctor --fix | d2 jq '{fix_applied=>$d->{fix_applied}, issues=>$d->{issues}}'
+{
+   "fix_applied" : 1,
+   "issues" : [
+      {
+         "current_mode" : "0600",
+         "expected_mode" : "0600",
+         "fixed" : 1,
+         "kind" : "file",
+         "path" : "/tmp/d2-doctor/.developer-dashboard/config/config.json"
+      },
+      {
+         "current_mode" : "0700",
+         "expected_mode" : "0700",
+         "fixed" : 1,
+         "kind" : "directory",
+         "path" : "/tmp/d2-doctor/.developer-dashboard/dashboards"
+      }
+   ]
+}
+
+Issue 555 pictures finish, Linux, branch code at 3c9b0476b (master
+413db3b91 code), isolated demo home only, no personal data. Times,
+process ids and demo paths are volatile. A second clean demo home
+(/tmp/d2-doctor); config.json was chmod 0644 and dashboards 0755 to
+stage real drift. The d2 jq picks on the command lines are part of
+the session as run.

@@ -122,18 +122,35 @@ my $prompt = Developer::Dashboard::Prompt->new( indicators => $store, paths => $
 my $ps1_line;
 my $live_record;
 
+# The shell-dependent families in this file - Case 2's after
+# cells, Case 3's refresh family, the four membership status
+# cells and Case 6's round trip - judge a successful-run
+# premise. On Windows that premise stages only where a
+# POSIX-capable shell is present, so those families are
+# gated on the run path's own presence test: the resolution
+# consulted here, in its own terms, over the real PATH and
+# the ruled locations (PR 501's recheck round). Where no
+# shell stands they stand down with the reason named; the
+# run's honest failure on such a machine is t/1155's and
+# t/1158's ground, not this file's. On the POSIX legs the
+# gate never closes.
+my $posix_shell_present = $^O ne 'MSWin32'
+  || defined Developer::Dashboard::CommandRunner::_windows_posix_shell();
+
 # The after cells below are premises of a successful run: the
 # fixture command produces its JSON and the run materializes it.
-# That premise cannot be staged on Windows - the command is a
-# POSIX shell builtin (printf) and the Windows run path offers
-# PowerShell, which cannot resolve it, so the run there records
-# the command's own failure instead (issue 468, builds 869, 874
-# and 917). The cells stand down on that platform only; the
-# stand-down retires when a ticket takes the Windows shell
-# question. The refresh family in Case 3 stands down with them.
+# These cells stood down on Windows under issue 468, when the
+# run path offered PowerShell only and the fixture's printf, a
+# POSIX shell builtin, could not resolve there. Issue 494 took
+# the Windows shell question: where a POSIX-capable shell is
+# present the run travels the POSIX route, the premise stages
+# on Windows as it does on the POSIX legs, and the stand-down
+# is retired - the cells judge live wherever a shell
+# stands. Where none stands they stand down on presence,
+# under the gate above. The refresh family in Case 3 shares
+# the premise and the gate.
 SKIP: {
-    skip 'the successful-run premise cannot be staged on Windows: printf is a POSIX shell builtin the Windows run path cannot resolve (issue 468)', 4
-      if $^O eq 'MSWin32';
+    skip 'no POSIX-capable shell present on this Windows host: the successful-run premise cannot be staged (issue 494)', 4 if !$posix_shell_present;
     my $run = $runner->run_once($cpu_job);
     is( $run->{exit_code}, 0, 'after: the collector run succeeds (premise)' );
     $live_record = $store->get_indicator('cpu.status');
@@ -169,11 +186,11 @@ sub _status_sources {
 }
 
 # The refresh family is staged on the same two successful runs
-# as Case 2's after cells, so it stands down on Windows with
-# them, on the same reason (issue 468).
+# as Case 2's after cells; its Windows stand-down under issue
+# 468 is retired with theirs by issue 494, and it stands down
+# with them on presence where no shell stands.
 SKIP: {
-    skip 'the successful-run premise cannot be staged on Windows: printf is a POSIX shell builtin the Windows run path cannot resolve (issue 468)', 6
-      if $^O eq 'MSWin32';
+    skip 'no POSIX-capable shell present on this Windows host: the successful-run premise cannot be staged (issue 494)', 6 if !$posix_shell_present;
     my $refreshed = Developer::Dashboard::SystemMenu->refresh_summary(
         $at_start, _status_sources(), [ $store->list_indicators ] );
     is( _entry( $refreshed, 'cpu.status' )->{icon}, '7 CPU',
@@ -361,25 +378,23 @@ is( _entry( $cycle1, 'cronout.status' )->{status}, 'paused',
 # Two cells in this case judge the status the staging runs
 # produced, and two more below do the same (the good count after
 # the stop, and the restarted collector's return). The staging
-# runs are printf 'ok' - a POSIX shell builtin the Windows run
-# path cannot resolve - so on Windows the runs record the
-# command's own failure and the statuses read error, not ok
-# (issue 468, builds 869, 874, 917 and 919). Those four cells
-# stand down on that platform only, each in its own block where
-# it stands; the stand-down retires when a ticket takes the
-# Windows shell question. The window, stop and membership cells
-# around them do not read the runs' exit codes and stay live.
+# runs are printf 'ok' - a POSIX shell builtin. These four
+# cells stood down on Windows under issue 468, when the run
+# path could not resolve printf there and the statuses read
+# error, not ok; issue 494 retired the stand-down, and they
+# judge live wherever a shell stands, standing down on
+# presence where none does. The window, stop and membership
+# cells around them do not read the runs' exit codes and
+# stay live throughout.
 SKIP: {
-    skip 'the status its runs produced cannot be staged on Windows: printf is a POSIX shell builtin the Windows run path cannot resolve (issue 468)', 1
-      if $^O eq 'MSWin32';
+    skip 'no POSIX-capable shell present on this Windows host: the successful-run premise cannot be staged (issue 494)', 1 if !$posix_shell_present;
     is( _entry( $cycle1, 'cronin.status' )->{status}, 'ok',
         'membership: a cron collector inside its window keeps the status its runs produced' );
 }
 is( _entry( $cycle1, 'never.status' )->{status}, 'missing',
     'membership: a never-started collector reads missing, distinct from timer pause' );
 SKIP: {
-    skip 'the status its runs produced cannot be staged on Windows: printf is a POSIX shell builtin the Windows run path cannot resolve (issue 468)', 1
-      if $^O eq 'MSWin32';
+    skip 'no POSIX-capable shell present on this Windows host: the successful-run premise cannot be staged (issue 494)', 1 if !$posix_shell_present;
     is( $cycle1->{title}, "\N{U+1F649} ${GREEN}2 ${PAUSE}2",
         'membership: the title counts the two paused apart from the two good' );
 }
@@ -397,8 +412,7 @@ my $life_after_stop = grep { $_->{name} eq 'life.status' } @{ $cycle2->{menu} };
 is( $life_after_stop, 0,
     'membership: a user-stopped collector is removed from the menu on the refresh cycle' );
 SKIP: {
-    skip 'the status its runs produced cannot be staged on Windows: printf is a POSIX shell builtin the Windows run path cannot resolve (issue 468)', 1
-      if $^O eq 'MSWin32';
+    skip 'no POSIX-capable shell present on this Windows host: the successful-run premise cannot be staged (issue 494)', 1 if !$posix_shell_present;
     is( $cycle2->{counts}{good}, 1,
         'membership: a stopped collector is uncounted - the good count drops to the inside-window cron alone' );
 }
@@ -414,8 +428,7 @@ sleep 1;
 $runner3->run_once($life_job);
 my $cycle3 = _refresh3( $cycle2, $config3 );
 SKIP: {
-    skip 'the status its runs produced cannot be staged on Windows: printf is a POSIX shell builtin the Windows run path cannot resolve (issue 468)', 1
-      if $^O eq 'MSWin32';
+    skip 'no POSIX-capable shell present on this Windows host: the successful-run premise cannot be staged (issue 494)', 1 if !$posix_shell_present;
     is( _entry( $cycle3, 'life.status' )->{status}, 'ok',
         'membership: a stop older than a later start is a member again - the restarted collector returns, good' );
 }
@@ -473,42 +486,77 @@ is( $cycle7->{title}, "\N{U+1F64A}",
 # The pin drives the production round trip: run, re-read the stored
 # job, run again against the re-read job - the second run's new value
 # must materialize into the record.
-my $home4 = tempdir( CLEANUP => 1 );
-local $ENV{HOME} = $home4;
-chdir $home4 or die "Unable to chdir to $home4: $!";
-my $paths4 = Developer::Dashboard::PathRegistry->new;
-my $files4 = Developer::Dashboard::FileRegistry->new( paths => $paths4 );
-my $collectors4 = Developer::Dashboard::Collector->new(
-    files => $files4, paths => $paths4 );
-my $store4 = Developer::Dashboard::IndicatorStore->new(
-    files => $files4, paths => $paths4 );
-my $runner4 = Developer::Dashboard::CollectorRunner->new(
-    collectors => $collectors4,
-    files      => $files4,
-    indicators => $store4,
-    paths      => $paths4,
-);
-my $value_file = File::Spec->catfile( $home4, 'value.json' );
-_write_file( $value_file, '{"cpu":{"load":7}}' );
-my $rt_job = {
-    name      => 'rt.status',
-    command   => "cat $value_file",
-    cwd       => $home4,
-    indicator => { macmenu => 1, icon => $TEMPLATE, label => 'RT' },
-};
-$store4->sync_collectors( [$rt_job] );
-my $rt_run1 = $runner4->run_once($rt_job);
-is( $rt_run1->{exit_code}, 0, 'round trip: the first run succeeds (premise)' );
-is( $store4->get_indicator('rt.status')->{icon}, '7 CPU',
-    'round trip: the first run materializes the rendered icon (premise)' );
-my $reread_job = $collectors4->read_job('rt.status');
-ok( $reread_job && $reread_job->{indicator} && ( $reread_job->{indicator}{icon} // '' ) eq $TEMPLATE,
-    'round trip: the stored job still carries its indicator after run_once rewrites it' );
-_write_file( $value_file, '{"cpu":{"load":42}}' );
-my $rt_run2 = $runner4->run_once( $reread_job || $rt_job );
-is( $rt_run2->{exit_code}, 0, 'round trip: the second run succeeds (premise)' );
-is( $store4->get_indicator('rt.status')->{icon}, '42 CPU',
-    'round trip: the second run, against the re-read job, materializes the new value into the record' );
+SKIP: {
+    skip 'no POSIX-capable shell present on this Windows host: the successful-run premise cannot be staged (issue 494)', 5 if !$posix_shell_present;
+    my $home4 = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $home4;
+    chdir $home4 or die "Unable to chdir to $home4: $!";
+    my $paths4 = Developer::Dashboard::PathRegistry->new;
+    my $files4 = Developer::Dashboard::FileRegistry->new( paths => $paths4 );
+    my $collectors4 = Developer::Dashboard::Collector->new(
+        files => $files4, paths => $paths4 );
+    my $store4 = Developer::Dashboard::IndicatorStore->new(
+        files => $files4, paths => $paths4 );
+    my $runner4 = Developer::Dashboard::CollectorRunner->new(
+        collectors => $collectors4,
+        files      => $files4,
+        indicators => $store4,
+        paths      => $paths4,
+    );
+    my $value_file = File::Spec->catfile( $home4, 'value.json' );
+    _write_file( $value_file, '{"cpu":{"load":7}}' );
+    # The job's command is written in the POSIX command language
+    # on every platform - the ground issue 494 takes from issue
+    # 468's premise, and the form build 932 ruled on: on the
+    # POSIX legs that is cat with the path as built. On Windows
+    # the run travels the POSIX route where a shell is present,
+    # so the command takes the shell's own forms there: the path
+    # in slash form with the drive as the shell mounts it, and
+    # the read done by the shell itself, because an external cat
+    # is the ambient route's provision, not the shell's - the
+    # POSIX route on that host carries no cat for the shell to
+    # resolve (build 932: exit 127), and a backslash path is
+    # read by the shell as escapes, not as a path (exit 1). The
+    # read itself is the portable loop, not Bash's $(< file)
+    # form: the resolver takes a PATH sh before bash, and a
+    # resolved sh that is not Bash reads $(< file) as a command
+    # with no name and prints nothing (PR 501's review round).
+    # The loop prints the fixture's bytes unchanged under both
+    # shells. The path is inserted as one quoted shell word:
+    # a temp directory containing a space otherwise breaks the
+    # redirection before a byte is read (PR 501's recheck
+    # round).
+    my $rt_command;
+    if ( $^O eq 'MSWin32' ) {
+        my $shell_path = $value_file;
+        $shell_path =~ s{\\}{/}g;
+        $shell_path =~ s{\A([A-Za-z]):}{ '/' . lc $1 }e;
+        $rt_command =
+          qq{while IFS= read -r line || [ -n "\$line" ]; do printf '%s' "\$line"; done < "$shell_path"};
+    }
+    else {
+        $rt_command = "cat $value_file";
+    }
+    my $rt_job = {
+        name      => 'rt.status',
+        command   => $rt_command,
+        cwd       => $home4,
+        indicator => { macmenu => 1, icon => $TEMPLATE, label => 'RT' },
+    };
+    $store4->sync_collectors( [$rt_job] );
+    my $rt_run1 = $runner4->run_once($rt_job);
+    is( $rt_run1->{exit_code}, 0, 'round trip: the first run succeeds (premise)' );
+    is( $store4->get_indicator('rt.status')->{icon}, '7 CPU',
+        'round trip: the first run materializes the rendered icon (premise)' );
+    my $reread_job = $collectors4->read_job('rt.status');
+    ok( $reread_job && $reread_job->{indicator} && ( $reread_job->{indicator}{icon} // '' ) eq $TEMPLATE,
+        'round trip: the stored job still carries its indicator after run_once rewrites it' );
+    _write_file( $value_file, '{"cpu":{"load":42}}' );
+    my $rt_run2 = $runner4->run_once( $reread_job || $rt_job );
+    is( $rt_run2->{exit_code}, 0, 'round trip: the second run succeeds (premise)' );
+    is( $store4->get_indicator('rt.status')->{icon}, '42 CPU',
+        'round trip: the second run, against the re-read job, materializes the new value into the record' );
+}
 
 # --- Case 7: the stop path reaches configured collectors with no loop -
 # Desktop seam 2: the stop path builds its targets from loop evidence

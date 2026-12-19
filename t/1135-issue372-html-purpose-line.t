@@ -39,6 +39,8 @@ my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -71,6 +73,16 @@ sub _get {
     );
     return ( $r->[0], _drain( $r->[2] ) );
 }
+
+# Fixture hygiene, as t/1131 carries it: an inherited bookmarks
+# directory or runtime layer would stand in for the temporary
+# home's page store, and a saved index there would turn the blank
+# editor into a redirect. The setup deletes both variables; these
+# pins keep the deletions load-bearing wherever they are inherited.
+ok( !exists $ENV{DEVELOPER_DASHBOARD_BOOKMARKS},
+    'the fixture environment carries no inherited bookmarks directory' );
+ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
+    'the fixture environment carries no inherited runtime layers' );
 
 my ( $status, $html ) = _get('/');
 is( $status, 200, 'the blank editor serves at the root route' );
@@ -114,8 +126,8 @@ is( join( ' ', map { $chip{$_} // '' } @order ),
 is( $purpose{ICON} // '', 'An icon for the page.',
     'ICON\'s purpose line stands unchanged' );
 is( $purpose{HEAD} // '',
-    'Browser and search settings - add it here, Tab never creates it',
-    'HEAD\'s purpose line stands unchanged' );
+    'Browser and search settings - click to add it, Tab never creates it',
+    'HEAD\'s purpose line stands at the issue 598 click wording' );
 is( $purpose{BOOKMARK} // '', 'A saved link that appears on the page.',
     'BOOKMARK\'s purpose line stands unchanged' );
 is( $purpose{NOTE} // '', 'A note kept with the page.',

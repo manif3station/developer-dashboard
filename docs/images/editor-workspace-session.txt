@@ -122,3 +122,74 @@ still showed the old sentence whole.
 The body was rendered in a headless Chromium at a 1280-wide
 window and the picture is cropped to the workspace itself at
 1280 x 884.
+
+Replaced again at master 3f0a1b81b in the 17 Dec 2026 weekly
+documentation drift sweep: issue 473 removed the Proposal 1 note
+strip again (6acf67127), and the standing picture still carried
+four rows of that strip at its bottom edge.
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 38,916 bytes - no note strip anywhere in
+  the body, the HEAD card text as issue 433 left it.
+
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the workspace itself at
+1280 x 880.
+
+Replaced again at master c7eb488d6, after issue 510 merged
+(PR 512, "510: Claim the purpose line only for sections not
+on the page yet"), in the issue 513 sweep branch rebased onto
+that master: the sweep capture above still showed the old
+guidance sentence promising every section in the list its own
+purpose line.
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 38,938 bytes - the guidance panel now
+  reads "Each section that is not on this page yet carries
+  its own purpose line in the list on the left, so you can
+  see what it is for before you add it.", the old sentence
+  appearing nowhere in the body, and no note strip anywhere
+  in it.
+
+The body was rendered in a headless Chromium at a 1280-wide
+window and the picture is cropped to the workspace itself at
+1280 x 880.
+
+Replaced again at master f664bcc62 (issue 526 merged, "Welcome
+card names where sections stand"), in the issue 517 features and
+pictures coverage pass: the standing picture still showed the old
+welcome sentence.
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 38,991 bytes - the welcome card now reads
+  "HEAD, HTML and CODE1 are shown below in place, so you can add
+  them in order. ICON, BOOKMARK and NOTE are in the list on the
+  left.", exactly once in the body.
+
+The body was rendered in a headless Chromium at 1280 x 880.
+Username, host and date-time in the status strip are volatile,
+as before.
+
+Replaced again on 18 Dec 2026 from master f3d1fec1a, after issue
+592 merged (PR 594, "Editor wording, five sentences true in every
+view"): the standing picture still showed the old sentences.
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory, in an isolated network
+  namespace so the status strip carries the loopback address only
+  status 200, page body 39,004 bytes - the welcome card now ends
+  "ICON, BOOKMARK and NOTE are in the section list.", the starting
+  point names the missing sections ("ICON, HEAD, BOOKMARK, NOTE,
+  HTML and CODE1 are not created yet."), the HEAD card reads "Most
+  pages can leave it empty.", the HEAD alert ends "add HEAD from
+  the section list.", the purpose lines stand "in the section
+  list", and the CODE1 card ends "as explained under How Tab
+  works." No old sentence appears in the body.
+
+The body was rendered in a headless Chromium at 1280 x 940, a
+little taller than the capture before it so the whole CODE1 block
+stands in frame. Username and date-time in the status strip are
+volatile, as before.

@@ -4,6 +4,9 @@ use strict;
 use warnings;
 
 use Test::More;
+use File::Spec;
+use File::Temp qw(tempdir);
+use POSIX qw(WNOHANG);
 use lib 'lib';
 
 use Developer::Dashboard::ActionRunner;
@@ -69,6 +72,170 @@ sub _stop_detail {
     return ( [ map { $_->[2] } grep { $_->[0] eq 'terminate' } @{$calls} ], [@posix_signals] );
 }
 
+# _invented_pid()
+# Picks a pid that verifiably stands for no process at runtime. The stubs
+# below hand the supervisor an invented child pid, and since issue 520 the
+# POSIX teardown reads getpgrp on that pid for real and signals the group
+# where the child leads it: a fixed invented pid that happened to stand as
+# a real group leader on the box would see its whole group TERMed and
+# KILLed by a stubbed case. The search starts far above ordinary pid
+# ranges and accepts only a pid the platform reads as dead, getpgrp -1 on
+# POSIX, which answers regardless of ownership, existence on Windows,
+# where the tree kill is stubbed in every block anyway.
+# Input: none.
+# Output: a dead pid integer.
+my $_invented_next = 1_000_003;
+sub _invented_pid {
+    while (1) {
+        my $pid = $_invented_next;
+        $_invented_next += 7;
+        return $pid if $^O eq 'MSWin32' ? !kill( 0, $pid ) : getpgrp($pid) == -1;
+    }
+}
+
+# Issue 479: an invented pid is unproven by construction - it is not this
+# supervisor's own unreaped child - so on POSIX the gated teardown signals
+# nobody on its number and only the reap call stands. Windows delegates to
+# CommandRunner's own census gate, stubbed here as before, so its single
+# tree call stands unchanged. Every shape below that asserts the refusal
+# is paired with a real-child positive control further down, so no refusal
+# can pass by doing nothing.
+sub _unproven_stop_calls {
+    return $^O eq 'MSWin32' ? [ 'terminate_tree', 'wait' ] : ['wait'];
+}
+sub _unproven_stop_detail {
+    my ( $calls, $pid ) = @_;
+    return ( [ map { $_->[1] } grep { $_->[0] eq 'terminate_tree' } @{$calls} ], [$pid] )
+      if $^O eq 'MSWin32';
+    return ( [ map { $_->[2] } grep { $_->[0] eq 'terminate' } @{$calls} ], [] );
+}
+
+# _real_child_state($pid)
+# Issue 479, item 61: the one question cleanup may act on, answered by the
+# kernel and by nothing else. A WNOHANG waitpid answering zero is the only
+# proof that the pid still stands as this process's own unreaped child, and
+# an unreaped child's number cannot have been reissued, even where it exits
+# a moment later and stands as a zombie until this process collects it. A
+# waitpid that collects the child here, or answers ECHILD because the
+# fixture's own _died_for_real or the supervisor's identity gate already
+# collected it, ends the proof in the same moment: the number may by then
+# belong to anybody, so nobody is signalled on it. An interrupted wait
+# answered nothing and is asked again; any other answer proves nothing.
+# This test process installs no SIGCHLD disposition and runs no other
+# waiter, so no reaper stands between the proof and a send it permits.
+# Input: pid integer spawned by this process.
+# Output: 'standing', 'collected' or 'unproven'.
+sub _real_child_state {
+    my ($pid) = @_;
+    local $?;
+    for ( 1 .. 100 ) {
+        my $collected   = waitpid( $pid, WNOHANG );
+        my $interrupted = $!{EINTR};
+        my $no_child    = $!{ECHILD};
+        return 'standing'  if $collected == 0;
+        return 'collected' if $collected == $pid;
+        next if $interrupted;
+        return $no_child ? 'collected' : 'unproven';
+    }
+    return 'unproven';
+}
+
+# _cleanup_real_child($pid)
+# Ends one real fixture child without ever signalling a collected number.
+# The grace-exit controls reach here already reaped - _died_for_real
+# collected the child in the act of proving its death, or the supervisor's
+# gate collected the zombie - and the old unconditional KILL then aimed at
+# a bare number a reused pid could hold. Now KILL is sent only where the
+# kernel has just proven the child this process's own and unreaped, and the
+# reap after it is bounded where the old blocking waitpid could hang the
+# file for ever. The child spawns nobody, so the leader alone is the whole
+# cleanup. A child still standing after the bound, or one whose state
+# cannot be proven at all, is a loud fixture failure, never a silent leak
+# and never a signal on a guess.
+# Input: pid integer spawned by this process. Output: none, or dies.
+sub _cleanup_real_child {
+    my ($pid) = @_;
+    my $state = _real_child_state($pid);
+    return if $state eq 'collected';
+    die "real child $pid state could not be proven, so nobody was signalled on its number"
+      if $state ne 'standing';
+    kill 9, $pid;
+    for ( 1 .. 500 ) {
+        $state = _real_child_state($pid);
+        return if $state eq 'collected';
+        die "real child $pid state could not be proven after KILL" if $state ne 'standing';
+        select undef, undef, undef, 0.01;
+    }
+    die "real child $pid still standing unreaped 5 seconds after KILL";
+}
+
+# _real_child_shape($ignore_term, $poll, $timeout_ms)
+# The positive control: one real child of this process, spawned for real
+# through GoRoutine and ready (its TERM disposition set) before the
+# supervisor sees it, so the identity gate - never stubbed - judges a
+# genuine own unreaped child. Only the evidence and leaf seams are
+# replaced: process_exited answers from $poll (which, for a child that
+# must die in the grace, waits for the real death), and terminate_process
+# records the call and then delivers the signal for real, so a stubborn
+# child really ignores TERM and a plain one really dies on it.
+# Input: boolean, poll code reference given (poll count, pid), timeout.
+# Output: (supervisor status, recorded calls array reference, pid).
+my $_real_spawn = \&Developer::Dashboard::GoRoutine::spawn;
+sub _real_child_shape {
+    my ( $ignore_term, $poll, $timeout_ms ) = @_;
+    my $dir   = tempdir( CLEANUP => 1 );
+    my $ready = File::Spec->catfile( $dir, 'ready' );
+    my $source = q{
+        my ( $ignore, $ready ) = @ARGV;
+        $SIG{TERM} = 'IGNORE' if $ignore;
+        open my $fh, '>', $ready or die $!;
+        close $fh;
+        select undef, undef, undef, 60;
+    };
+    my $pid = $_real_spawn->( [ $^X, '-e', $source, $ignore_term ? 1 : 0, $ready ],
+        { process_group => 1 } );
+    die "real child spawn failed" if !$pid;
+    for ( 1 .. 500 ) { last if -e $ready; select undef, undef, undef, 0.01 }
+    die "real child never became ready" if !-e $ready;
+    my @calls;
+    my $polls = 0;
+    my $status;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::spawn          = sub { return $pid };
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return $poll->( ++$polls, $pid ) };
+        local *Developer::Dashboard::GoRoutine::terminate_process = sub {
+            push @calls, [ terminate => @_ ];
+            kill $_[1], $_[0];
+            return 1;
+        };
+        local *Developer::Dashboard::CommandRunner::terminate_command_process =
+          sub { push @calls, [ terminate_tree => @_ ]; return 1 };
+        local *Developer::Dashboard::GoRoutine::wait_process = sub { push @calls, [ wait => @_ ]; return 0 };
+        $status = $run->($timeout_ms);
+    }
+    _cleanup_real_child($pid);
+    return ( $status, \@calls, $pid );
+}
+
+# _died_for_real($pid)
+# Waits, bounded, until the real child has really died, reaping it in the
+# act - what a process_exited answer of true claims. The kernel's wait
+# answer is the whole of it: no existence probe stands beside it, because
+# a probe of a number already collected reads whoever holds the number
+# now, not this child. A state that cannot be proven claims no death.
+# Output: boolean.
+sub _died_for_real {
+    my ($pid) = @_;
+    for ( 1 .. 500 ) {
+        my $state = _real_child_state($pid);
+        return 1 if $state eq 'collected';
+        return 0 if $state ne 'standing';
+        select undef, undef, undef, 0.01;
+    }
+    return 0;
+}
+
 for my $payload (
     '[]',
     json_encode({}),
@@ -85,7 +252,8 @@ for my $payload (
     no warnings 'redefine';
     my @calls;
     my $polls = 0;
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4204 };
+    my $pid = _invented_pid();
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $pid };
     local *Developer::Dashboard::GoRoutine::process_exited = sub {
         ++$polls;
         select undef, undef, undef, 1.1 if $polls == 1;
@@ -95,18 +263,19 @@ for my $payload (
     local *Developer::Dashboard::CommandRunner::terminate_command_process = sub { push @calls, [ terminate_tree => @_ ]; return 1 };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { push @calls, [ wait => @_ ]; return 0 };
     is( $run->(1), 124, 'supervisor reports timeout when the child ignores TERM' );
-    is_deeply( [ map { $_->[0] } @calls ], _stop_calls( 'terminate', 'terminate', 'wait' ),
-        'timeout escalates from TERM to KILL before reaping a child that remains alive' );
-    is_deeply( _stop_detail( \@calls, 4204, 'TERM', 'KILL' ),
-        'a child that remains alive after TERM receives KILL' );
+    is_deeply( [ map { $_->[0] } @calls ], _unproven_stop_calls(),
+        'timeout on an unproven pid signals nobody, stubborn or not' );
+    is_deeply( _unproven_stop_detail( \@calls, $pid ),
+        'no TERM and no KILL reach a pid nobody proved this supervisor own child' );
 }
 
 {
     no warnings 'redefine';
     my @calls;
+    my $pid = _invented_pid();
     local *Developer::Dashboard::GoRoutine::spawn = sub {
         push @calls, [ spawn => $_[0], $_[1] ];
-        return 4201;
+        return $pid;
     };
     local *Developer::Dashboard::GoRoutine::process_exited = sub { return 1 };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { push @calls, [ wait => $_[0] ]; return 7 };
@@ -118,7 +287,8 @@ for my $payload (
 {
     no warnings 'redefine';
     my $polls = 0;
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4206 };
+    my $pid = _invented_pid();
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $pid };
     local *Developer::Dashboard::GoRoutine::process_exited = sub { return ++$polls > 1 };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { return 11 };
     is( $run->(5000), 11, 'supervisor waits for a child that exits before its deadline' );
@@ -129,7 +299,8 @@ for my $payload (
     no warnings 'redefine';
     my @calls;
     my $polls = 0;
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4202 };
+    my $pid = _invented_pid();
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $pid };
     local *Developer::Dashboard::GoRoutine::process_exited = sub {
         ++$polls;
         select undef, undef, undef, 1.1 if $polls == 1;
@@ -139,17 +310,18 @@ for my $payload (
     local *Developer::Dashboard::CommandRunner::terminate_command_process = sub { push @calls, [ terminate_tree => @_ ]; return 1 };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { push @calls, [ wait => @_ ]; return 0 };
     is( $run->(1), 124, 'supervisor returns timeout status after its deadline' );
-    is_deeply( [ map { $_->[0] } @calls ], _stop_calls( 'terminate', 'wait' ),
-        'timeout sends TERM and reaps a child that exits during the grace period' );
-    is_deeply( _stop_detail( \@calls, 4202, 'TERM' ),
-        'the timeout path does not send KILL after the child exits during grace' );
+    is_deeply( [ map { $_->[0] } @calls ], _unproven_stop_calls(),
+        'timeout on an unproven pid sends no TERM even where the holder would exit in the grace' );
+    is_deeply( _unproven_stop_detail( \@calls, $pid ),
+        'the grace shape signals nobody unproven' );
 }
 
 {
     no warnings 'redefine';
     my @calls;
     my $first_poll = 1;
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4203 };
+    my $pid = _invented_pid();
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $pid };
     local *Developer::Dashboard::GoRoutine::process_exited = sub {
         if ($first_poll) {
             $first_poll = 0;
@@ -162,15 +334,16 @@ for my $payload (
     local *Developer::Dashboard::CommandRunner::terminate_command_process = sub { push @calls, [ terminate_tree => @_ ]; return 1 };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { push @calls, [ wait => @_ ]; return 0 };
     is( $run->(0), 0, 'supervisor stops on a forwarded TERM request' );
-    is_deeply( [ map { $_->[0] } @calls ], _stop_calls( 'terminate', 'wait' ),
-        'signal handling terminates then reaps the command child' );
+    is_deeply( [ map { $_->[0] } @calls ], _unproven_stop_calls(),
+        'a forwarded TERM signals nobody on an unproven pid' );
 }
 
 {
     no warnings 'redefine';
     my @calls;
     my $first_poll = 1;
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4208 };
+    my $pid = _invented_pid();
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $pid };
     local *Developer::Dashboard::GoRoutine::process_exited = sub {
         if ($first_poll) {
             $first_poll = 0;
@@ -182,17 +355,18 @@ for my $payload (
     local *Developer::Dashboard::CommandRunner::terminate_command_process = sub { push @calls, [ terminate_tree => @_ ]; return 1 };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { push @calls, [ wait => @_ ]; return 0 };
     is( $run->(0), 0, 'supervisor stops on TERM when the command child ignores termination' );
-    is_deeply( [ map { $_->[0] } @calls ], _stop_calls( 'terminate', 'terminate', 'wait' ),
-        'signal handling escalates to KILL before reaping a child that remains alive' );
-    is_deeply( _stop_detail( \@calls, 4208, 'TERM', 'KILL' ),
-        'signal shutdown sends KILL only after the TERM grace period expires' );
+    is_deeply( [ map { $_->[0] } @calls ], _unproven_stop_calls(),
+        'a forwarded TERM never escalates against an unproven pid that remains alive' );
+    is_deeply( _unproven_stop_detail( \@calls, $pid ),
+        'signal shutdown sends neither TERM nor KILL unproven' );
 }
 
 {
     no warnings 'redefine';
     my @calls;
     my $first_poll = 1;
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4205 };
+    my $pid = _invented_pid();
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $pid };
     local *Developer::Dashboard::GoRoutine::process_exited = sub {
         if ($first_poll) {
             $first_poll = 0;
@@ -205,15 +379,71 @@ for my $payload (
     local *Developer::Dashboard::CommandRunner::terminate_command_process = sub { push @calls, [ terminate_tree => @_ ]; return 1 };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { push @calls, [ wait => @_ ]; return 0 };
     is( $run->(0), 0, 'supervisor stops on a forwarded INT request' );
-    is_deeply( [ map { $_->[0] } @calls ], _stop_calls( 'terminate', 'wait' ),
-        'INT handling terminates then reaps the command child' );
+    is_deeply( [ map { $_->[0] } @calls ], _unproven_stop_calls(),
+        'a forwarded INT signals nobody on an unproven pid' );
 }
 
 {
     no warnings 'redefine';
     local *Developer::Dashboard::GoRoutine::process_exited = sub { return 1 };
-    ok( Developer::Dashboard::ActionRunner::_wait_background_child_exit( 4207, 0 ),
+    ok( Developer::Dashboard::ActionRunner::_wait_background_child_exit( _invented_pid(), 0 ),
         'bounded child wait reports an exit detected at its final poll' );
+}
+
+
+# Positive controls, one per refused shape above (issue 479): the same
+# supervisor road with a real own unreaped child IS signalled, TERM first,
+# KILL only where the child really stands through the grace. POSIX only:
+# the Windows road delegates to CommandRunner's census gate, covered
+# there, and its stubbed tree call already stands in every block above.
+SKIP: {
+    skip 'real-child gate controls are the POSIX road', 11 if $^O eq 'MSWin32';
+    my ( undef, $calls, $pid ) = _real_child_shape( 1,
+        sub { select undef, undef, undef, 1.1 if $_[0] == 1; return 0 }, 1 );
+    is_deeply( [ map { $_->[0] } @{$calls} ], [ 'terminate', 'terminate', 'wait' ],
+        'control: timeout escalates from TERM to KILL before reaping a proven child that remains alive' );
+    is_deeply( _stop_detail( $calls, $pid, 'TERM', 'KILL' ),
+        'control: a proven child that remains alive after TERM receives KILL' );
+    ( undef, $calls, $pid ) = _real_child_shape( 0,
+        sub { my ( $n, $p ) = @_; select undef, undef, undef, 1.1 if $n == 1; return $n > 1 ? _died_for_real($p) : 0 }, 1 );
+    is_deeply( [ map { $_->[0] } @{$calls} ], [ 'terminate', 'wait' ],
+        'control: timeout sends TERM and reaps a proven child that exits during the grace period' );
+    is_deeply( _stop_detail( $calls, $pid, 'TERM' ),
+        'control: no KILL after the proven child exits during grace' );
+    ( undef, $calls, $pid ) = _real_child_shape( 0,
+        sub { my ( $n, $p ) = @_; if ( $n == 1 ) { _deliver_stop_signal('TERM'); return 0 } return _died_for_real($p) }, 0 );
+    is_deeply( [ map { $_->[0] } @{$calls} ], [ 'terminate', 'wait' ],
+        'control: signal handling terminates then reaps the proven command child' );
+    ( undef, $calls, $pid ) = _real_child_shape( 1,
+        sub { _deliver_stop_signal('TERM') if $_[0] == 1; return 0 }, 0 );
+    is_deeply( [ map { $_->[0] } @{$calls} ], [ 'terminate', 'terminate', 'wait' ],
+        'control: signal handling escalates to KILL before reaping a proven child that remains alive' );
+    is_deeply( _stop_detail( $calls, $pid, 'TERM', 'KILL' ),
+        'control: signal shutdown sends KILL only after the TERM grace period expires' );
+    ( undef, $calls, $pid ) = _real_child_shape( 0,
+        sub { my ( $n, $p ) = @_; if ( $n == 1 ) { _deliver_stop_signal('INT'); return 0 } return _died_for_real($p) }, 0 );
+    is_deeply( [ map { $_->[0] } @{$calls} ], [ 'terminate', 'wait' ],
+        'control: INT handling terminates then reaps the proven command child' );
+
+    # Item 61 cleanup controls. In every control above the child reaches
+    # cleanup already collected or a zombie the first wait collects, so
+    # the standing road - the backstop that matters exactly where the
+    # supervisor left its child alive - is proven here on a child nobody
+    # has signalled: cleanup KILLs it while the kernel still holds it this
+    # process's own unreaped child and reaps it, leaving no zombie. The
+    # second run is the collected road the grace-exit controls take; what
+    # a test can prove of it is the return, the no-signal half standing on
+    # the state gate above, since no test can force a pid reissue to watch.
+    my $standing = $_real_spawn->( [ $^X, '-e', 'select undef, undef, undef, 60' ],
+        { process_group => 1 } );
+    die "cleanup control spawn failed" if !$standing;
+    is( _real_child_state($standing), 'standing',
+        'control: an unsignalled fixture child stands as this process own unreaped child' );
+    _cleanup_real_child($standing);
+    is( _real_child_state($standing), 'collected',
+        'control: cleanup KILLs and reaps a proven standing child, leaving no zombie' );
+    ok( eval { _cleanup_real_child($standing); 1 },
+        'control: cleanup on an already collected child returns on the state gate alone' );
 }
 
 done_testing;

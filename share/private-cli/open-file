@@ -20,11 +20,13 @@ __END__
 
 =head1 NAME
 
-open-file - private open-file helper for Developer Dashboard
+open-file - long-form d2 open-file helper for opening files by path, search or module name
 
 =head1 SYNOPSIS
 
-  d2 open-file [--print] [--line N] [--editor CMD] <file|scope> [pattern...]
+  d2 open-file [--print] [--line N] [--editor CMD] [--online] <file|scope> [pattern...]
+  d2 open-file [--print] grep <grep-args...>
+  d2 open-file [--print] rg <rg-args...>
 
 =head1 DESCRIPTION
 

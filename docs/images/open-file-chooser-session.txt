@@ -1,0 +1,12 @@
+1: ./t/report.t
+2: ./lib/Report.pm
+3: ./docs/report-guide.md
+4: ./lib/ReportBuilder.pm
+5: ./lib/MonthlyReport.pm
+>
+
+Issue 555 pictures finish, Linux, branch code at 3c9b0476b (master
+413db3b91 code), isolated demo home only, no personal data. Times,
+process ids and demo paths are volatile. Interactive d2 of .
+report in /tmp/d2-demo/projects/demo-app, five report files staged,
+captured at the chooser prompt in a tmux pane, then interrupted.

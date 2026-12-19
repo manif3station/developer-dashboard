@@ -72,6 +72,9 @@ the same "small helper reimplemented per file instead of shared" pattern
 this project already fixed in C<Developer::Dashboard::DirEntries> (DD-762)
 and C<Developer::Dashboard::TextUtils> (DD-891).
 
+It is internal and unstable, and its precision is one second: no fractional
+part is ever emitted, and the local offset is whole minutes.
+
 =head1 PURPOSE
 
 Give every module that needs the current timestamp in ISO-8601 form one
@@ -96,7 +99,7 @@ format.
 
 Any module in this codebase that needs the current timestamp in ISO-8601
 form should C<use> this module rather than writing a private
-C<_now_iso8601>, choosing C<tz => 'utc'> or C<tz => 'local'> to match
+C<_now_iso8601>, choosing C<< tz => 'utc' >> or C<< tz => 'local' >> to match
 whichever of the two formats its own output already needs.
 
 =head1 HOW TO USE
@@ -112,8 +115,8 @@ which format it needs.
 =head1 WHAT USES IT
 
 C<Developer::Dashboard::ActionRunner>, C<SessionStore>, C<Housekeeper>,
-C<RuntimeManager>, and C<Auth> (all C<tz => 'utc'>); C<Collector> and
-C<CollectorRunner> (both C<tz => 'local'>) - the 7 call sites the DD-894
+C<RuntimeManager>, and C<Auth> (all C<< tz => 'utc' >>); C<Collector> and
+C<CollectorRunner> (both C<< tz => 'local' >>) - the 7 call sites the DD-894
 extraction migrated.
 
 =head1 EXAMPLES

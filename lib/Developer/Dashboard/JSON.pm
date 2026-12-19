@@ -5,6 +5,7 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Encode qw(encode);
 use Exporter 'import';
 use JSON::PP ();
 use JSON::XS ();
@@ -265,7 +266,13 @@ sub json_encode_with_options {
 # Input: JSON text string.
 # Output: decoded Perl value.
 sub json_decode {
-    return _json_decoder()->decode( $_[0] );
+    # The utf8 decoder reads bytes: text standing in a decoded
+    # instruction or request is encoded here, at the one JSON
+    # boundary, never a wide-character death in one caller and
+    # mojibake in another. Bytes stand as they arrived.
+    my ($json) = @_;
+    $json = encode( 'UTF-8', $json ) if defined $json && utf8::is_utf8($json);
+    return _json_decoder()->decode($json);
 }
 
 # _json_decoder()
@@ -291,7 +298,7 @@ sub json_decode_state {
     my ($json) = @_;
     return undef if !defined $json;
     return undef if $json !~ /\S/;
-    my $decoded = eval { _json_decoder()->decode($json) };
+    my $decoded = eval { json_decode($json) };
     return $decoded if !$@;
     return undef;
 }
@@ -342,6 +349,16 @@ presents as a boolean (a known boolean class, or a blessed object with
 boolean behaviour) to the canonical boolean class, so its JSON type
 survives as true or false. Any other blessed value is refused with an
 error naming the path to the value and its class, never the value.
+
+=head2 json_decode_state
+
+  my $state = json_decode_state($json);
+
+The forgiving decode, for state files a torn or half-written run may have
+left behind. Takes one JSON string and returns the decoded value, or undef
+when the argument is undefined, holds no non-space character, or does not
+parse. It never dies on bad input, which is the whole difference from
+json_decode: a caller that must tell absent from corrupt uses that one.
 
 =for comment FULL-POD-DOC START
 
