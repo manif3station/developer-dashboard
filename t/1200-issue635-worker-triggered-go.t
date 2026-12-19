@@ -64,6 +64,22 @@ use Developer::Dashboard::GoRoutine qw(go wait_all channel context);
 # the wait and vacate the attempt. Worker status, age and error reads are stale-clone
 # reads and are out of scope here, named so nobody reads this file
 # as judging them.
+#
+# Options are judged as first read (Ryan's ruling, 18 Dec 2026,
+# on the CodeRabbit tied-hash rounds). Classification, IO
+# validation and registration must all read one snapshot taken at
+# the top of go(), so they cannot disagree by construction. The
+# lying-hash cells below tell the truth on the first read of a key
+# and lie on every later one: a valid pipe that then vanishes must
+# stay a readiness trigger (not fire immediately, and fire when
+# data arrives), a pipe that turns to nonsense must not die in
+# registration leaving a pending record that hangs the END drain,
+# and a timer whose value drops to 0 must keep its first deadline.
+# No stable caller can reach any of this and it is not a sandbox;
+# the snapshot simply makes the classification claim true. Each
+# shape is its own bounded helper, so the pending-record hang reds
+# its deadline cell instead of hanging a leg. IO shapes are POSIX
+# only (Windows IO is sockets); the timer shape judges everywhere.
 
 my $HELPER_DEADLINE = 30;
 
@@ -138,6 +154,40 @@ sub _receive_within {
         sleep 0.01;
     }
     return undef;
+}
+
+# A tied options hash that tells the truth on the first read of a
+# key and then walks its sequence, the last value repeating.
+# Iteration is provided too, so a snapshot taken by copying the
+# whole hash sees the same first reads as one taken key by key.
+{
+    package Issue635LyingOpts;
+    sub TIEHASH {
+        my ( $class, $seq ) = @_;
+        return bless { seq => $seq, keys => [ sort keys %$seq ] }, $class;
+    }
+    sub FETCH {
+        my ( $self, $key ) = @_;
+        my $seq = $self->{seq}{$key} or return undef;
+        return @$seq > 1 ? shift @$seq : $seq->[0];
+    }
+    sub EXISTS { return exists $_[0]{seq}{ $_[1] } }
+    sub FIRSTKEY {
+        my ($self) = @_;
+        $self->{at} = 0;
+        return $self->NEXTKEY;
+    }
+    sub NEXTKEY {
+        my ($self) = @_;
+        return $self->{keys}[ $self->{at}++ ];
+    }
+    sub SCALAR { return scalar @{ $_[0]{keys} } }
+}
+
+sub _lying_opts {
+    my ($seq) = @_;
+    tie my %opts, 'Issue635LyingOpts', $seq;
+    return \%opts;
 }
 
 sub _run_helper {
@@ -502,6 +552,76 @@ sub _run_helper {
         return;
     }
 
+    if ( $mode eq 'snapio' ) {
+
+        # Valid pipe on the first read, absent on every later one.
+        # Unsnapped, classification says triggered, registration
+        # finds no trigger and installs an immediate timer, so a
+        # readiness callback runs with no data anywhere.
+        pipe( my $reader, my $writer ) or die "pipe: $!";
+        my $fired = 0;
+        my $h = go sub { $fired++ },
+          _lying_opts( { readable => [ fileno($reader), undef ] } );
+        Developer::Dashboard::GoRoutine::pump(0.6);
+        my $before = $fired;
+        print {$writer} "x";
+        close $writer;
+        _pump_until( 3, sub { $fired } );
+        _log_line( $log,
+            "SNAPIO before=$before after=$fired status=" . $h->status );
+        return;
+    }
+
+    if ( $mode eq 'snappending' ) {
+
+        # Valid pipe first, absent at validation, nonsense at
+        # registration. Unsnapped this dies after the record is
+        # inserted, and the pending record with no triggers hangs
+        # the END drain; the helper deadline is what judges that.
+        pipe( my $reader, my $writer ) or die "pipe: $!";
+        my $h = eval {
+            go sub { 1 },
+              _lying_opts(
+                { readable => [ fileno($reader), undef, 'nonsense' ] } );
+        };
+        my $err = $@ // '';
+        $err =~ s/\s+/ /g;
+        _log_line( $log,
+            "SNAPPENDING died=" . ( $err ? 1 : 0 )
+              . " handle=" . ( defined $h ? 1 : 0 ) . " error=$err" );
+        if ($h) {
+            $h->kill;
+            _log_line( $log, "SNAPPENDING-KILLED status=" . $h->status );
+        }
+        return;
+    }
+
+    if ( $mode eq 'snapafter' ) {
+
+        # The value, not just the presence: 2.5 on the first read,
+        # 0 on every later one. Unsnapped the timer is installed at
+        # now and fires in the first window.
+        my $fired = 0;
+        my $h = go sub { $fired++ },
+          _lying_opts( { after => [ 2.5, 0 ] } );
+        Developer::Dashboard::GoRoutine::pump(0.7);
+        my $before = $fired;
+        _pump_until( 6, sub { $fired } );
+        _log_line( $log,
+            "SNAPAFTER before=$before after=$fired status=" . $h->status );
+
+        # The snapshot stands in front of the worker guard too: a
+        # triggered first read is refused however plain the hash
+        # claims to be afterwards.
+        my ( $ran, $result ) = _worker_attempt(
+            'snapworker',
+            sub { go sub { 1 }, _lying_opts( { after => [ 0.2, undef ] } ) }
+        );
+        _log_line( $log, $ran );
+        _log_line( $log, $result );
+        return;
+    }
+
     if ( $mode eq 'mainonly' ) {
 
         # Threadless: no worker can exist, so what stands to judge
@@ -522,7 +642,8 @@ sub _run_helper {
 }
 
 sub _run_mode {
-    my ($mode) = @_;
+    my ( $mode, $deadline ) = @_;
+    $deadline //= $HELPER_DEADLINE;
     my $dir    = tempdir( CLEANUP => 1 );
     my $log    = File::Spec->catfile( $dir, 'helper.log' );
     my $script = File::Spec->rel2abs($0);
@@ -531,7 +652,7 @@ sub _run_mode {
     my $pid = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, ( map { "-I$_" } @inc ), $script, 'helper', $mode, $log ], {} );
     my $exited = 0;
-    while ( time() < $started + $HELPER_DEADLINE ) {
+    while ( time() < $started + $deadline ) {
         if ( Developer::Dashboard::GoRoutine::process_exited($pid) ) {
             $exited = 1;
             last;
@@ -721,6 +842,40 @@ for my $mode (qw(kill timeout)) {
         'main kill() and timeout() are unchanged by the worker guard' );
 }
 
+{
+    my ( $exited, $log ) = _run_mode('snapafter');
+    ok( $exited, 'snapshot timer helper completed inside its deadline' );
+    like( $log, qr/SNAPAFTER before=0 /,
+        'options as first read: a timer that later claims 0 does not fire immediately' );
+    like( $log, qr/SNAPAFTER before=\d+ after=1 status=done/,
+        'the same timer still fires at its first-read deadline' );
+    like( $log, qr/^ran snapworker$/m, 'premise: snapshot worker ran' );
+    _refused( $log, 'snapworker', 'worker triggered first read',
+        qr/trigger|main/i );
+}
+
+SKIP: {
+    skip 'Windows IO is sockets, no pipe staged', 6 if $^O eq 'MSWin32';
+
+    my ( $exited, $log ) = _run_mode('snapio');
+    ok( $exited, 'snapshot pipe helper completed inside its deadline' );
+    like( $log, qr/SNAPIO before=0 /,
+        'a valid pipe that then vanishes does not fire with no data' );
+    like( $log, qr/SNAPIO before=\d+ after=1 status=done/,
+        'the same pipe fires when data actually arrives' );
+
+    # A shorter deadline: healthy this helper is seconds, and the
+    # pending-record shape hangs the END drain for ever, so the
+    # deadline itself is the judgement and need not be generous.
+    ( $exited, $log ) = _run_mode( 'snappending', 15 );
+    ok( $exited,
+        'pending-record helper completed inside its deadline, no END drain hang' );
+    like( $log, qr/SNAPPENDING died=0 handle=1/,
+        'a pipe that turns to nonsense does not die in registration' );
+    like( $log, qr/SNAPPENDING-KILLED status=killed/,
+        'the routine it returned is a real one, killable by its handle' );
+}
+
 done_testing();
 
 __END__
@@ -737,7 +892,11 @@ and timeout() die the same way, main scheduling is never
 affected, and main and plain forms are unchanged. Worker
 context(cancel) and context(after) stay in: the locked registry
 by name and a plain watcher on named channels, pinned by effect
-and identity, stop included.
+and identity, stop included. Options are judged as first read:
+one snapshot for classification, validation and registration, so
+a lying hash can neither fire a readiness callback with no data,
+strand a pending record that hangs the END drain, nor move a
+timer deadline.
 
 =head1 WHY IT EXISTS
 
@@ -776,6 +935,8 @@ timeout cells, with baselines green, worker context(cancel) and
 context(after) among them: designed cross-routine cancellation
 in the locked C registry and a plain watcher on named channels,
 not corruption. Those cells red under a guard that refuses the
-watcher and must stay green once it does not. All green
-once the worker guard lands. A skip is never a pass; the
+watcher and must stay green once it does not. The snapshot cells red at
+the guarded head (immediate pipe, pending-record hang, moved
+timer) and green once options are snapshotted once. All green
+once the worker guard and the snapshot land. A skip is never a pass; the
 threadless shape is a different, named judgement, not a skip.
