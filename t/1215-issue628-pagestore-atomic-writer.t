@@ -215,7 +215,7 @@ my $store = Developer::Dashboard::PageStore->new(
 my $sep = ':' . ( '-' x 80 ) . ':';
 my $tell = sub {
     my ($text) = @_;
-    open my $fh, '>', $report or die "report $report: $!";
+    open my $fh, '>:raw', $report or die "report $report: $!";
     print {$fh} $text;
     close $fh or die "close $report: $!";
     chmod 0644, $report;
@@ -496,7 +496,7 @@ SKIP: {
         # the staging file itself, after it the page directory
         # itself. A global sync() or syncfs in the right order
         # satisfies best effort either side, stated plainly.
-        my @lines = split /\n/, _slurp($trace);
+        my @lines = split /\r?\n/, _slurp($trace);
         my ( %fd_path, @events );
         for my $line (@lines) {
             if ( $line =~ /\bopen(?:at)?\((?:AT_FDCWD, )?"([^"]+)".*\) = (\d+)\s*\z/ ) { $fd_path{$2} = $1 }
@@ -670,7 +670,7 @@ SKIP: {
         my ( $base, $root ) = _layout();
         my $report = File::Spec->catfile( $child_dir, 'exdev628' );
         my ( $out, $exit ) = _run_child( $root, 'exdev', $report, 'folder628/exdev628', 'exdev-628', '' );
-        my @froms = grep { /\S/ } split /\n/, _slurp($report);
+        my @froms = grep { /\S/ } split /\r?\n/, _slurp($report);
         my $page_dir = File::Spec->catdir( $root, 'folder628' );
         my $retry_home = @froms >= 2 ? dirname( dirname( $froms[1] ) ) : '';
         ok( $exit == 0 && @froms >= 2
@@ -866,7 +866,7 @@ package Win32::API;
 use strict;
 use warnings;
 sub _record {
-    open my $fh, '>>', $ENV{PIN628_API_REPORT} or die "report: $!";
+    open my $fh, '>>:raw', $ENV{PIN628_API_REPORT} or die "report: $!";
     print {$fh} join( "\t", @_ ), "\n";
     close $fh or die "close report: $!";
 }
@@ -924,7 +924,10 @@ PROBE
             system( $^X, "-I$fake", "-I$Bin/../lib", "-I$Bin/../blib/lib",
                 "-I$Bin/../blib/arch", $probe, $ptrsize, $page );
         };
-        my @lines = grep { length } split /\n/, _slurp($report);
+        # Line endings only: a Windows text-mode report carries
+        # CRLF and _slurp reads raw, so the CR would ride on the
+        # last field (proof 1338). Fields below stay exact.
+        my @lines = grep { length } split /\r?\n/, _slurp($report);
         my @new   = grep { /\Anew\t/ } @lines;
         my @call  = grep { /\Acall\t/ } @lines;
         ok( $exit == 0 && $out =~ /ptrsize=$ptrsize count=2\b/
