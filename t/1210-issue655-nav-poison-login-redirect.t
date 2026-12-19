@@ -229,7 +229,7 @@ _save( "nav/$CAFE.tt", 'UTF8NAV-655' );
         is( $slurp->("$nav_dir/$nfd_name"), $content,
             '661 NFD nav: bytes whole and unchanged on disk' );
         ok( !-e "$nav_dir/$nfc_name", '661 NFD nav: not renamed or migrated to the NFC name' );
-        ok( !grep( { /661/ } map { ref $_ eq 'HASH' ? ( $_->{id} // '' ) : $_ } $store->list_saved_pages ),
+        ok( !grep( { /661/ } $store->list_saved_pages ),
             '661 NFD nav: the listing never offers it' );
 
         unlink "$nav_dir/$nfd_name";
@@ -339,7 +339,7 @@ for my $case (@cases) {
     my $loaded = eval { $store->load_saved_page('a?b'); 1 };
     ok( !$loaded && $@ =~ /Invalid page id/,
         'question-mark id: loading it is the same refusal, not not-found' );
-    ok( !grep( { $_ eq 'a?b' } map { ref $_ eq 'HASH' ? ( $_->{id} // '' ) : $_ } $store->list_saved_pages ),
+    ok( !grep( { $_ eq 'a?b' } $store->list_saved_pages ),
         'question-mark id: the listing never offers it' );
     my ($r) = _request( path => '/app/a?b' );
     is( $r->[0], 400, 'question-mark id: the route answers exactly 400, never a death, 500, 401 or 200' )

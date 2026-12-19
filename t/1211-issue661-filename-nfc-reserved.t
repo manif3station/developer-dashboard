@@ -660,6 +660,86 @@ if ( !$is_windows ) {
     }
 }
 
+# --- CodeRabbit 19 Dec 2026, judged by run: twins and Unicode edges ---
+# Twins REAL: standing NFC+NFD, listing offered both (the NFD entry
+# validates onto the NFC file, opens it, then lists under its own
+# disk spelling). Unicode White_Space edges REAL: byte-level \s in
+# validation never sees U+2003/U+3000, but the app trims flagged
+# text with Unicode-aware \s when it builds a saved-page href
+# (TextUtils _trim via _normalized_saved_page_id), so an accepted
+# edge name is offered a URL naming a different page. U+00A0 is
+# refused today already; interior Unicode space is trimmed nowhere
+# and stands. FEFF is no Perl White_Space, named, not pinned.
+if ( !$is_windows ) {
+    my $distinct = 0;
+    {
+        my $probe = tempdir( CLEANUP => 1 );
+        for my $n ( $nfd_bytes, $nfc_bytes ) {
+            open my $fh, '>', "$probe/$n" or last;
+            print {$fh} "x\n"; close $fh;
+        }
+        if ( opendir my $dh, $probe ) {
+            my %seen = map { $_ => 1 } readdir $dh; closedir $dh;
+            $distinct = $seen{$nfd_bytes} && $seen{$nfc_bytes} ? 1 : 0;
+        }
+    }
+    SKIP: {
+        skip 'this filesystem cannot hold NFC and NFD page names distinctly byte-exact; owed on a leg that can, not a pass', 5
+          if !$distinct;
+        my ( $store, $paths ) = new_store();
+        my ( $file, $err ) = try_save( $store, $nfc_text, 'nfc-twin-661' );
+        ok( $file, '661 twins premise: the NFC page saved' ) or diag $err;
+        my $content = encode( 'UTF-8',
+            Developer::Dashboard::PageDocument->new(
+                id => 'x661', title => 'T661', layout => { body => 'nfd-twin-661' } )
+              ->canonical_instruction );
+        my $nfd_path = File::Spec->catfile( $paths->dashboards_root, $nfd_bytes );
+        open my $fh, '>:raw', $nfd_path or die $!;
+        print {$fh} $content; close $fh;
+        is_deeply( [ $store->list_saved_pages ], [$nfc_bytes],
+            '661 twins: the listing offers the one NFC id, never the NFD twin beside it' );
+        my ($page) = try_load( $store, $nfd_text );
+        is( body_of($page), 'nfc-twin-661',
+            '661 twins: either spelling opens the NFC page, never the NFD file' );
+        open my $rfh, '<:raw', $nfd_path or die $!;
+        my $raw = do { local $/; <$rfh> }; close $rfh;
+        is( $raw, $content, '661 twins: the NFD bytes stand whole, never deleted or mutated' );
+        ok( scalar( grep { $_ eq $nfd_bytes } tree_names( $paths->dashboards_root ) ),
+            '661 twins: the NFD file still stands under its own name' );
+    }
+
+    my ( $store, $paths ) = new_store();
+    my ( $file, $err ) = try_save( $store, 'page661', 'original-661' );
+    ok( $file, '661 Unicode edge premise: the standing page saved' ) or diag $err;
+    for my $case (
+        [ "page661\x{2003}",  'trailing U+2003' ],
+        [ "\x{2003}page661",  'leading U+2003' ],
+        [ "page661\x{3000}",  'trailing U+3000' ],
+        [ "page661\x{202F}",  'trailing U+202F' ],
+        [ "\x{1680}page661",  'leading U+1680' ],
+        [ "page661\x{2028}",  'trailing U+2028' ],
+        [ "page661\x{00A0}",  'trailing U+00A0' ],
+        [ "/app/\x{2003}page661", 'U+2003 behind a stripped prefix' ],
+        [ "CON\x{2003}",      'reserved stem, Unicode space edge' ],
+      )
+    {
+        refused_cleanly( $store, $paths, $case->[0], $case->[1] );
+    }
+    my ( undef, $lerr ) = try_load( $store, "page661\x{2003}" );
+    ok( $lerr =~ /Invalid page (?:id|path)/,
+        '661 Unicode edge: loading a trailing U+2003 id is the same refusal' );
+    my ($standing) = try_load( $store, 'page661' );
+    is( body_of($standing), 'original-661',
+        '661 Unicode edge: no edge spelling overwrote the standing page' );
+    my $interior = "my\x{2003}page661";
+    my ( $ifile, $ierr ) = try_save( $store, $interior, 'interior-661' );
+    my ($ipage) = $ifile ? try_load( $store, $interior ) : (undef);
+    ok( $ifile && body_of($ipage) eq 'interior-661'
+          && scalar( grep { $_ eq encode( 'UTF-8', $interior ) } $store->list_saved_pages ),
+        '661 Unicode edge control: an interior U+2003 saves, lists and opens whole' )
+      or diag $ierr;
+}
+
 done_testing();
 
 __END__
