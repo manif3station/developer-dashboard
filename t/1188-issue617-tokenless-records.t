@@ -1857,6 +1857,72 @@ SKIP: {
     unlink $fifo;
 }
 
+# Re-hostile. Incomparable is not mismatched either: a
+# ticks-only record whose live token can now be read only as
+# an epoch (the listing gone, the epoch fallback standing)
+# has no comparable token on both sides. No evidence either
+# way is retained, never legacy; only a positive mismatch
+# on a comparable token may pass.
+{
+    my $h617 = tempdir( CLEANUP => 1 );
+    my ( $manager, undef, $files ) = _manager($h617);
+    my %identity = $manager->_record_identity_fields( $innocent, 'serve' );
+    SKIP: {
+        skip 'no ticks token readable on this leg; incomparable owed', 2
+          if !defined $identity{startticks};
+        delete $identity{starttime};
+        _write_raw( $files->web_state,
+            { pid => $innocent, port => 1, status => 'running', %identity } );
+        my $proven = eval { $manager->_proven_own_pid( $innocent, kind => 'serve' ) };
+        ok( $proven, '617 re-hostile premise: the ticks-only holder is proven while comparable' );
+        my ( $ok, $error );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::_identity_rows  = sub { undef };
+            local *Developer::Dashboard::RuntimeManager::_identity_token =
+              sub { +{ started => '1234567890' } };
+            ( $ok, $error ) = _captured617(
+                sub { $manager->_refuse_start_over_standing_record } );
+        }
+        ok( $proven && !$ok && $error =~ /retained|standing|unreadable|incomparable/i
+              && kill( 0, $innocent ),
+            '617 re-hostile: an incomparable token still refuses, never legacy without a positive mismatch' )
+          or diag "ok=" . ( $ok // 'undef' ) . " error=$error";
+    }
+    unlink $files->web_state;
+}
+
+# A bogus ticks beside a valid epoch is not complete: the
+# gate judges ticks first where both sides carry them, so
+# banana ticks make the record positively disagree for ever
+# and its own holder unprovable. Invalid fields are dropped
+# field by field, as the loop writer already does.
+{
+    eval { $manager->_write_web_state(
+        { pid => $innocent, port => 1, status => 'running',
+          startticks => 'banana', starttime => '1234567890' } ) };
+    $werr617 = $@;
+    my $rec = _read617( sub { $manager->web_state } );
+    ok( $werr617 eq '' && !$rec->{died}
+          && ( !defined $rec->{startticks}
+            || ( $rec->{startticks} =~ /\A\d+\z/ && $rec->{startticks} > 0 ) ),
+        '617 re-hostile: the web writer drops bogus ticks beside a valid epoch' )
+      or diag "error=$werr617 startticks=" . ( $rec->{startticks} // 'undef' );
+    unlink $files->web_state;
+    my $ajax = File::Spec->catfile( $home, 'i617-ajax-bogus.record' );
+    unlink $ajax;
+    eval { $manager->_write_ajax_spawn_record(
+        { file => $ajax, pid => $innocent,
+          startticks => 'banana', starttime => '1234567890' } ) };
+    $werr617 = $@;
+    my $body = '';
+    if ( open my $fh, '<', $ajax ) { local $/; $body = <$fh> // ''; CORE::close $fh }
+    ok( $werr617 eq '' && $body !~ /banana/,
+        '617 re-hostile: the ajax writer drops bogus ticks beside a valid epoch' )
+      or diag "error=$werr617 body=$body";
+    unlink $ajax;
+}
+
 # kill(0) never proved unsignalled: the innocent recorded
 # every trappable signal through the whole file.
 {
