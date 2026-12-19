@@ -9698,6 +9698,31 @@ sub _port_listeners_contending {
     return @contending;
 }
 
+# _listeners_on_judged_host($port, $host, @pids)
+# Issue 620 seat 5: the listeners that could be the one a
+# connect to the judged host reaches. A listener whose read
+# bound addresses are only other specific addresses is not
+# that listener, however proven its pid, so it never reads
+# ready on a stranger's answer nor reaches adoption. Its
+# own address and a wildcard still are. A wildcard host is
+# judged on the loopback the probe actually asks, not as a
+# bind conflict, so a listener bound only elsewhere does
+# not pass on a loopback answer either. Where the address
+# cannot be read at all, or the host form cannot be compared
+# (IPv6 table hex, a hostname), the standing port-only
+# judgement stands: the address read is procfs, so refusing
+# the unread would refuse every macOS and Windows serve.
+# Input: port, host string, listener pids.
+# Output: list of pids that could answer the judged host.
+sub _listeners_on_judged_host {
+    my ( $self, $port, $host, @pids ) = @_;
+    return @pids if !@pids || !defined $host || $host eq '';
+    $host = $1 if $host =~ /^\[(.+)\]$/;
+    $host = '127.0.0.1'
+      if $host eq '0.0.0.0' || $host eq '*' || lc $host eq 'localhost';
+    return $self->_port_listeners_contending( $port, $host, @pids );
+}
+
 # _listener_socket_inodes_for_port($port)
 # Reads /proc TCP tables and returns listener socket inodes for one port.
 # Input: TCP port integer.
@@ -9967,7 +9992,8 @@ sub _web_runtime_ready {
             # is the ~45s it was designed to be; a live listener netstat
             # cannot see is still found once the port accepts, and the
             # required connect below judges the same host.
-            my @listener_pids = $self->_listener_pids_for_port( $port, 1, $host );
+            my @listener_pids = $self->_listeners_on_judged_host(
+                $port, $host, $self->_listener_pids_for_port( $port, 1, $host ) );
             # The POSIX branch below adopts the real listener pid once
             # Starman replaces the startup wrapper; the Windows branch
             # never did, so the adopted pid was never persisted and the
@@ -10024,7 +10050,10 @@ sub _web_runtime_ready {
         $listener_port = $port if $port;
         $listener_port = $running->{port} if !$listener_port && $running && $running->{port};
         if ($listener_port) {
-            my @listener_pids = grep { $self->_same_pid_namespace($_) } $self->_listener_pids_for_port($listener_port);
+            my @listener_pids = $self->_listeners_on_judged_host(
+                $listener_port, $host,
+                grep { $self->_same_pid_namespace($_) }
+                  $self->_listener_pids_for_port($listener_port) );
             if (@listener_pids) {
 
                 # Issue 479 F-A: as the Windows branch - only
