@@ -970,11 +970,26 @@ sub _shutdown_worker {
         my $proven = sub { $self->_identity_state( $pid, $self->{menu_pid_token} ) eq 'stands' };
         my $identity = $self->_identity_state( $pid, $self->{menu_pid_token} );
         if ( $identity eq 'moved' ) {
-            # Our worker is gone and the pid is a stranger's.
-            $self->{menu_pid} = $self->{menu_pid_token} = undef;
-            $self->{_closed_teardown} = undef;
-            if ( defined $self->{items_file} ) { unlink $self->{items_file}; $self->{items_file} = undef }
-            return 1;
+            # Our worker is gone and the pid is a stranger's,
+            # never signalled. A retained family is still ours
+            # by token, though: success beside a standing
+            # member is the 521 orphan again (proof 1282), so
+            # the retained teardown below judges the members,
+            # the root already collected. An unclosed family
+            # stays unconfirmed, its members unnamed.
+            return 0
+              if $self->{_unconfirmed_pid} && $self->{_unconfirmed_pid} == $pid;
+            if ( $self->{_closed_teardown}
+                && $self->{_closed_teardown}{pid} == $pid )
+            {
+                $self->{_closed_teardown}{collected} = 1;
+            }
+            else {
+                $self->{menu_pid} = $self->{menu_pid_token} = undef;
+                $self->{_closed_teardown} = undef;
+                if ( defined $self->{items_file} ) { unlink $self->{items_file}; $self->{items_file} = undef }
+                return 1;
+            }
         }
         return 0 if $identity eq 'unproven' && !_process_zombie($pid);
         if ( $self->{_unconfirmed_pid} && $self->{_unconfirmed_pid} == $pid ) {
