@@ -260,22 +260,47 @@ case "$FAKE618_MODE" in
   notoken) printf '618001\t1\t\n' ;;
   netnomatch) case "$0" in *netstat*) exit 1 ;; esac ;;
   neterr) case "$0" in *netstat*) echo "netstat: access denied" >&2; exit 1 ;; esac ;;
-  treehang|treeok|treeerr|treerecycled|treedirect)
+  treehang|treeok|treeerr|treerecycled|treedirect|treechildrecycled)
+    # One CIM table, told apart by pid and by the shape the
+    # script asks for, as the real table answers: the root
+    # worker and its plain child carry their own creation
+    # ticks on every road, identity read and row alike, and
+    # a pid the table does not name answers nobody. The old
+    # fake answered the root's identity and ticks to every
+    # filtered read, so when master's live-holder gate
+    # re-read the descendant at the send it rightly refused
+    # a child no real table would have described that way.
+    # treechildrecycled is the race by time, not by query
+    # shape: the first listing names the child in its listed
+    # generation, and from then on every road - filtered or
+    # a listing read again - names another holder's ticks.
+    r=123456; c=123457
+    if [ "$FAKE618_MODE" = treerecycled ]; then r=999999; c=1000000; fi
+    if [ "$FAKE618_MODE" = treechildrecycled ] && [ -n "$FAKE618_STATE" ] && [ -f "$FAKE618_STATE" ]; then c=999999; fi
     case "$*" in
       *"/PID"*) ;;
-      *"-Filter"*)
+      *"ProcessId = 618002"*|*"ProcessId=618002"*)
+        case "$*" in
+          *CommandLine*) printf 'perl child618.pl\t%s\n' "$c" ;;
+          *) printf '618002\t618001\t%s\n' "$c" ;;
+        esac ;;
+      *"ProcessId = 618001"*|*"ProcessId=618001"*)
         # treedirect: the listing below agrees with the
         # captured generation whole, so the road reaches
         # the leaf proof; only this direct identity read
         # refuses, the right worker argv and scope under
         # another generation's ticks.
-        d=123456; if [ "$FAKE618_MODE" = treedirect ]; then d=999999; fi
-        printf 'collector-worker-foreground --name x618 --loop-pid 618000 --runtime key618\t%s\n' "$d" ;;
+        d=$r; if [ "$FAKE618_MODE" = treedirect ]; then d=999999; fi
+        case "$*" in
+          *CommandLine*) printf 'collector-worker-foreground --name x618 --loop-pid 618000 --runtime key618\t%s\n' "$d" ;;
+          *) printf '618001\t618000\t%s\n' "$d" ;;
+        esac ;;
+      *"-Filter"*) ;;
       *) if [ "$FAKE618_MODE" = treehang ]; then exec sleep 20; fi
          if [ "$FAKE618_MODE" = treeerr ]; then echo "CIM: access denied" >&2; exit 1; fi
-         if [ "$FAKE618_MODE" = treerecycled ]; then
-           printf '618001\t618000\t999999\n618002\t618001\t1000000\n'
-         else printf '618001\t618000\t123456\n618002\t618001\t123457\n'; fi ;;
+         printf '618001\t618000\t%s\n618002\t618001\t%s\n' "$r" "$c"
+         if [ "$FAKE618_MODE" = treechildrecycled ] && [ -n "$FAKE618_STATE" ]; then
+           printf 'listed' > "$FAKE618_STATE"; fi ;;
     esac ;;
 esac
 exit 0
@@ -3770,7 +3795,7 @@ for my $case (
 # gated roads, judging a recorded pid from a file, may never
 # carry /T.
 SKIP: {
-    skip 'Ruth B argv and real-gate fake: batch cannot discriminate the script', 29
+    skip 'Ruth B argv and real-gate fake: batch cannot discriminate the script', 32
       if $win;
     # Every logged line judged, never only the canonical
     # shape (Ruth re-check, item 5): the old extractor kept
@@ -3903,6 +3928,30 @@ SKIP: {
         [ '/PID 618002 /F', '/PID 618001 /F' ],
         'real-proof leaf argv: descendant then root, /PID <pid> /F each, no /T' )
       or diag _evidence($t);
+
+    # The control's own negative, so its premise carries
+    # weight: the same listing, root and child alike, but
+    # the child ends in the window after it and its number
+    # is reissued, so every later CIM road names another
+    # holder's ticks. Only the live holder read at the send
+    # can tell the two cells apart - a road that signals on
+    # the saved row alone taskkills the stranger here and
+    # reds on verdict and argv, and a fake that never staged
+    # the race reds on the premise. The root, still proven
+    # whole, is sent either way.
+    unlink $state, "$state.childgone";
+    my $y = _run( 'coltree', FAKE618_MODE => 'treechildrecycled',
+        FAKE618_DEADLINE => 30, FAKE618_STATE => $state );
+    ok( ( grep { /Win32_Process/ && !/-Filter/ } split /\n/, $y->{invoked} )
+          && -f $state,
+        'real-proof leaf child recycled premise: the listing really ran and the race was staged after it' )
+      or diag _evidence($y);
+    is( $y->{result}, '0/618002/-',
+        'real-proof leaf child recycled: descendant refused by name, root clean' )
+      or diag _evidence($y);
+    is_deeply( $nonread_argv->($y), ['/PID 618001 /F'],
+        'real-proof leaf child recycled: the stranger unsignalled, root alone sent' )
+      or diag _evidence($y);
     my $x = _run( 'coltree', FAKE618_MODE => 'treerecycled',
         FAKE618_DEADLINE => 30 );
     like( $x->{result} || '', qr/\A1\//,
