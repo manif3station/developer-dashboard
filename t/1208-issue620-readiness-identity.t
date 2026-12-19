@@ -1034,10 +1034,15 @@ SKIP: {
 # real table hex. The answering socket is real throughout,
 # the identity ground is the standing seam, and the hostname
 # is this box's own, resolved by the real resolver, never a
-# word the code hard-codes. Named limit: Windows IPv6
-# discovery (netstat -p tcp names no tcpv6 listener) is not
-# claimed here; IPv6 is judged on the lsof and proc roads,
-# family both ways on proc. The shims are Perl scripts on
+# word the code hard-codes. Ryan's rulings on the visitor
+# attack (19 Dec 2026): wildcards are family-strict without
+# dual-stack evidence in the table (0.0.0.0 never proves
+# ::1, :: never proves 127.0.0.1, lsof * takes its family
+# from the t field), the ss road is judged in its real
+# shape beside proc, PowerShell ::1 is in (netstat -p tcp
+# names no tcpv6, so the fallback carries it), a single
+# ConvertTo-Json listener is a bare object, and one pid
+# holding two listeners is judged whole, never last-wins. The shims are Perl scripts on
 # PATH, so a real MSWin32 leg skips these cells named, as
 # the fallback cells above; the forced legs judge them.
 
@@ -1063,26 +1068,31 @@ _write_shim( $lsof_dir, 'lsof', <<'SHIM' );
 use strict;
 use warnings;
 my $port = $ENV{DD620_PORT} || 0;
-my @rows = map { [ split /\|/, $_, 2 ] } split /;/, ( $ENV{DD620_ROWS} || '' );
+my @rows = map { [ split /\|/, $_, 3 ] } split /;/, ( $ENV{DD620_ROWS} || '' );
 my $fields;
 for my $arg (@ARGV) {
     $fields = ( $fields // '' ) . $1 if $arg =~ /^-F([A-Za-z]*)$/;
 }
 if ( !defined $fields ) {
     print "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n";
+    my $fd = 9;
     for my $row (@rows) {
-        my ( $pid, $addr ) = @{$row};
+        my ( $pid, $addr, $type ) = @{$row};
+        $fd++;
+        $type ||= defined $addr && $addr =~ /:/ ? 'IPv6' : 'IPv4';
         my $name = defined $addr && length $addr ? "$addr:$port (LISTEN)" : 'TCP';
-        print "perl $pid user 10u IPv4 0x1 0t0 TCP $name\n";
+        print "perl $pid user ${fd}u $type 0x1 0t0 TCP $name\n";
     }
     exit 0;
 }
 $fields = 'pfn' if $fields eq '';
+my $fd = 9;
 for my $row (@rows) {
-    my ( $pid, $addr ) = @{$row};
+    my ( $pid, $addr, $type ) = @{$row};
+    $fd++;
     print "p$pid\n" if $fields =~ /p/;
-    print "f10\n"   if $fields =~ /f/;
-    print 't' . ( defined $addr && $addr =~ /:/ ? 'IPv6' : 'IPv4' ) . "\n"
+    print "f$fd\n"  if $fields =~ /f/;
+    print 't' . ( $type || ( defined $addr && $addr =~ /:/ ? 'IPv6' : 'IPv4' ) ) . "\n"
       if $fields =~ /t/;
     print "n$addr:$port\n"
       if $fields =~ /n/ && defined $addr && length $addr;
@@ -1110,11 +1120,11 @@ if ( $command !~ /LocalAddress/ ) {
     print "$_->[0]\n" for @rows;
 }
 elsif ( $command =~ /ConvertTo-Json/ ) {
-    print '['
-      . join( ',',
-        map { qq{{"LocalAddress":"$_->[1]","LocalPort":$port,"State":"Listen","OwningProcess":$_->[0]}} }
-          @rows )
-      . "]\n";
+    my @json = map { qq{{"LocalAddress":"$_->[1]","LocalPort":$port,"State":"Listen","OwningProcess":$_->[0]}} } @rows;
+    # Real ConvertTo-Json: one listener is a bare object,
+    # an array only where -AsArray or @() asks for one.
+    if ( @json == 1 && $command !~ /-AsArray|\@\s*\(/ ) { print "$json[0]\n" }
+    else { print '[' . join( ',', @json ) . "]\n" }
 }
 elsif ( $command =~ /ConvertTo-Csv/ ) {
     print qq{"LocalAddress","LocalPort","State","OwningProcess"\n};
@@ -1124,6 +1134,20 @@ else {
     print "LocalAddress LocalPort State  OwningProcess\n";
     print "------------ --------- -----  -------------\n";
     print "$_->[1] $port Listen $_->[0]\n" for @rows;
+}
+SHIM
+
+my $ss_dir = File::Spec->catdir( $home, 'shim-ss' );
+_write_shim( $ss_dir, 'ss', <<'SHIM' );
+use strict;
+use warnings;
+my $port = $ENV{DD620_PORT} || 0;
+print "State  Recv-Q Send-Q Local Address:Port  Peer Address:PortProcess\n";
+my $fd = 9;
+for my $row ( map { [ split /\|/, $_, 3 ] } split /;/, ( $ENV{DD620_ROWS} || '' ) ) {
+    $fd++;
+    my $peer = $row->[1] =~ /:/ ? '[::]:*' : '0.0.0.0:*';
+    print qq{LISTEN 0      4096       $row->[1]:$port      $peer    users:(("perl",pid=$row->[0],fd=$fd))\n};
 }
 SHIM
 
@@ -1172,10 +1196,10 @@ sub _table_ready {
     return ( $answer, $adoptions );
 }
 
-sub _rows { return join ';', map { "$_->[0]|$_->[1]" } @_ }
+sub _rows { return join ';', map { join '|', @{$_} } @_ }
 
 SKIP: {
-    skip 'the table shims are Perl scripts on PATH, so the forced legs judge the lsof road, never a real MSWin32 leg', 6
+    skip 'the table shims are Perl scripts on PATH, so the forced legs judge the lsof road, never a real MSWin32 leg', 9
       if $^O eq 'MSWin32';
 
     my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
@@ -1193,17 +1217,31 @@ SKIP: {
         { %base, rows => _rows( [ $staged, '127.0.0.1' ], [ $foreign, '127.0.0.2' ] ) } );
     is( $own, 1,
         'control (lsof readiness): the own proven listener on the judged address still reads ready beside a foreign neighbour' );
-    my ($wild) = _table_ready( { %base, rows => _rows( [ $staged, '*' ] ) } );
+    my ($wild) = _table_ready( { %base, rows => _rows( [ $staged, '*', 'IPv4' ] ) } );
     is( $wild, 1,
         'control (lsof readiness): an own proven wildcard listener, lsof naming it *, reads ready' );
     my ($unread) = _table_ready( { %base, rows => _rows( [ $staged, '' ] ) } );
     is( $unread, 1,
         '620 (lsof readiness, the narrow case): a proven pid the table names with no address at all keeps the port-only judgement, and only that case does' );
+    # One pid, two listeners, judged whole in either order:
+    # a last-address-wins or first-wins parser reds one way.
+    my ($joined_first) = _table_ready( { %base,
+        rows => _rows( [ $staged, '127.0.0.1' ], [ $staged, '127.0.0.2' ], [ $foreign, '127.0.0.3' ] ) } );
+    is( $joined_first, 1,
+        'control (lsof joined): an own pid holding the judged address and another, judged row first, reads ready' );
+    my ($joined_last) = _table_ready( { %base,
+        rows => _rows( [ $staged, '127.0.0.2' ], [ $staged, '127.0.0.1' ], [ $foreign, '127.0.0.3' ] ) } );
+    is( $joined_last, 1,
+        'control (lsof joined): and with the judged row last, row order never decides' );
+    my ($joined_none) = _table_ready( { %base,
+        rows => _rows( [ $staged, '127.0.0.2' ], [ $staged, '127.0.0.3' ], [ $foreign, '127.0.0.1' ] ) } );
+    is( $joined_none, 0,
+        '620 (lsof joined): an own pid holding two other specific addresses never reads ready on the foreign judged answer' );
     close $socket;
 }
 
 SKIP: {
-    skip 'the table shims are Perl scripts on PATH, so the forced legs judge the Windows tables, never a real MSWin32 leg', 6
+    skip 'the table shims are Perl scripts on PATH, so the forced legs judge the Windows tables, never a real MSWin32 leg', 8
       if $^O eq 'MSWin32';
 
     my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
@@ -1234,6 +1272,15 @@ SKIP: {
             rows => _rows( [ $staged, '127.0.0.1' ], [ $foreign, '127.0.0.2' ] ) } );
     is( $ps_own, 1,
         'control (PowerShell readiness): the own proven listener on the judged address still reads ready through the fallback' );
+    my ($ps_single) = _table_ready(
+        { %base, nobody => 1, powershell => $powershell_table,
+            rows => _rows( [ $staged, '127.0.0.1' ] ) } );
+    is( $ps_single, 1,
+        'control (PowerShell single): the ordinary single own serve reads ready, ConvertTo-Json answering a bare object for one listener, never an array unasked' );
+    my ($net_joined) = _table_ready( { %base,
+        rows => _rows( [ $staged, '127.0.0.1' ], [ $staged, '127.0.0.2' ], [ $foreign, '127.0.0.3' ] ) } );
+    is( $net_joined, 1,
+        'control (netstat joined): an own pid holding the judged address and another reads ready, no last row wins' );
     close $socket;
 }
 
@@ -1288,7 +1335,7 @@ sub _proc_table {
             $hex, $port, '0' x length $hex, $inode );
         my $fd_dir = File::Spec->catdir( $dir, $pid, 'fd' );
         File::Path::make_path($fd_dir);
-        my $fd = File::Spec->catfile( $fd_dir, '3' );
+        my $fd = File::Spec->catfile( $fd_dir, 3 + scalar @fds );
         symlink "socket:[$inode]", $fd or die "cannot link $fd: $!";
         push @fds, $fd;
     }
@@ -1305,9 +1352,40 @@ sub _proc_table {
 }
 
 SKIP: {
-    skip 'the table shims and proc fd links are POSIX staging, so the forced legs judge the IPv6 tables, never a real MSWin32 leg', 8
+    skip 'the table shims and proc fd links are POSIX staging, so the forced legs judge the ss road, never a real MSWin32 leg', 4
       if $^O eq 'MSWin32';
-    skip $v6_skip, 8
+    my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
+    my $port = $socket->sockport;
+    ok( _accepts( '127.0.0.1', $port ),
+        'premise (ss readiness): the foreign acceptor answers the judged 127.0.0.1' );
+    # Linux in its real shape: ss is primary discovery and
+    # proc stands beside it, both tables naming the same
+    # addresses. Either honest read passes; a dispatch that
+    # lets ss presence drop the address read, or discards
+    # the ss column it took instead, reds the refusal.
+    my %base = ( windows => 0, port => $port, host => '127.0.0.1', path => $ss_dir );
+    my ($ready) = _table_ready( { %base,
+        rows => _rows( [ $staged, '127.0.0.2' ], [ $foreign, '127.0.0.1' ] ),
+        proc => _proc_table( $port, [ $staged, 'tcp', '0200007F' ], [ $foreign, 'tcp', '0100007F' ] ) } );
+    is( $ready, 0,
+        '620 (ss readiness): a proven listener bound to 127.0.0.2 never reads ready on a foreign 127.0.0.1 answer through ss discovery' );
+    my ($own) = _table_ready( { %base,
+        rows => _rows( [ $staged, '127.0.0.1' ], [ $foreign, '127.0.0.2' ] ),
+        proc => _proc_table( $port, [ $staged, 'tcp', '0100007F' ], [ $foreign, 'tcp', '0200007F' ] ) } );
+    is( $own, 1,
+        'control (ss readiness): the own proven listener on the judged address still reads ready' );
+    my ($joined) = _table_ready( { %base,
+        rows => _rows( [ $staged, '127.0.0.1' ], [ $staged, '127.0.0.2' ] ),
+        proc => _proc_table( $port, [ $staged, 'tcp', '0100007F' ], [ $staged, 'tcp', '0200007F' ] ) } );
+    is( $joined, 1,
+        'control (ss joined): an own pid holding two listeners, two fds, reads ready on the judged one' );
+    close $socket;
+}
+
+SKIP: {
+    skip 'the table shims and proc fd links are POSIX staging, so the forced legs judge the IPv6 tables, never a real MSWin32 leg', 19
+      if $^O eq 'MSWin32';
+    skip $v6_skip, 19
       if !$v6_bindable;
 
     my ( $socket, $v4_socket, $port );
@@ -1358,6 +1436,57 @@ SKIP: {
         proc => _proc_table( $port, [ $staged, 'tcp6', $h1 ], [ $foreign, 'tcp', '0100007F' ] ) } );
     is( $family_back, 0,
         '620 (proc family): and a proven ::1 listener never reads ready on a foreign 127.0.0.1 answer either' );
+    # Wildcards family-strict, no dual-stack evidence in
+    # the table, either direction, with own-family controls.
+    my ($w4_on6) = _table_ready( { %proc,
+        proc => _proc_table( $port, [ $staged, 'tcp', '00000000' ], [ $foreign, 'tcp6', $h1 ] ) } );
+    is( $w4_on6, 0,
+        '620 (wildcard family): a proven 0.0.0.0 listener never proves a foreign ::1 answer' );
+    my ($w6_on4) = _table_ready( { %proc, host => '127.0.0.1',
+        proc => _proc_table( $port, [ $staged, 'tcp6', $hw ], [ $foreign, 'tcp', '0100007F' ] ) } );
+    is( $w6_on4, 0,
+        '620 (wildcard family): a proven :: listener never proves 127.0.0.1 without dual-stack evidence in the table' );
+    my ($w4_own) = _table_ready( { %proc, host => '127.0.0.1',
+        proc => _proc_table( $port, [ $staged, 'tcp', '00000000' ] ) } );
+    is( $w4_own, 1,
+        'control (wildcard family): an own 0.0.0.0 listener still reads ready on 127.0.0.1' );
+    my ($star4_on6) = _table_ready(
+        { %lsof, rows => _rows( [ $staged, '*', 'IPv4' ], [ $foreign, '[::1]' ] ) } );
+    is( $star4_on6, 0,
+        '620 (lsof star family): lsof * with t IPv4 never proves ::1, the family comes from the t field' );
+    my ($star6) = _table_ready(
+        { %lsof, rows => _rows( [ $staged, '*', 'IPv6' ] ) } );
+    is( $star6, 1,
+        'control (lsof star family): lsof * with t IPv6 reads ready on ::1' );
+    my ($star6_on4) = _table_ready(
+        { %lsof, host => '127.0.0.1', rows => _rows( [ $staged, '*', 'IPv6' ], [ $foreign, '127.0.0.1' ] ) } );
+    is( $star6_on4, 0,
+        '620 (lsof star family): and t IPv6 * never proves 127.0.0.1' );
+    # Windows ::1 through the fallback that can name it.
+    my %win6 = ( windows => 1, port => $port, host => '::1', path => $windows_dir,
+        nobody => 1, powershell => $powershell_table );
+    my ($ps6) = _table_ready(
+        { %win6, rows => _rows( [ $staged, '::2' ], [ $foreign, '::1' ] ) } );
+    is( $ps6, 0,
+        '620 (PowerShell IPv6): a proven listener Get-NetTCPConnection binds to ::2 never reads ready on a foreign ::1 answer' );
+    my ($ps6_own) = _table_ready(
+        { %win6, rows => _rows( [ $staged, '::1' ], [ $foreign, '::2' ] ) } );
+    is( $ps6_own, 1,
+        'control (PowerShell IPv6): the own proven ::1 listener reads ready on Windows through the fallback' );
+    # Host spellings judge as the address, never the string.
+    my $expanded = '0000:0000:0000:0000:0000:0000:0000:0001';
+    my ($exp_bad) = _table_ready(
+        { %lsof, host => $expanded, rows => _rows( [ $staged, '[::2]' ], [ $foreign, '[::1]' ] ) } );
+    is( $exp_bad, 0,
+        '620 (IPv6 spellings): an expanded configured ::1 is still bound by the table, never port-only for its spelling' );
+    my ($exp_own) = _table_ready(
+        { %lsof, host => $expanded, rows => _rows( [ $staged, '[::1]' ] ) } );
+    is( $exp_own, 1,
+        'control (IPv6 spellings): the expanded host reads ready on its own ::1 listener, no string equality' );
+    my ($bracket) = _table_ready(
+        { %lsof, host => '[::1]', rows => _rows( [ $staged, '[::1]' ] ) } );
+    is( $bracket, 1,
+        'control (IPv6 spellings): a bracketed configured [::1] reads ready on its own listener' );
     close $socket;
     close $v4_socket;
 }
