@@ -175,13 +175,28 @@ carrying a session bound to the old epoch and born dead, while a
 storage failure beside the record still standing readable is warned and
 the proven login stands. A modern record already carrying its
 epoch takes no login write, so every login that would mint a
-session is judged once more at the end, whole and exact, against
+session is judged once more at the end, whole and exact apart
+from the username written inside it, against
 the effective record as it stands then: changed, vanished, a
 nearer copy appearing, or storage that can no longer judge it all
 refuse the login, never a born-dead success. That final re-read
 is lockless, as every reader is, and it is the judgement point -
 an incident landing after it cuts the new session on its first
 request, exactly as one landing just after the redirect would.
+The name an account record was read from is its identity, and the
+username written inside it carries none: a hand-edited record
+naming another helper, or none, logs in as its own name on its own
+password, mints no session for the other helper and none born
+dead, and lists under its own name. No read repairs the file; it
+stands as edited until a write already replacing the record - a
+legacy rehash, an epoch backfill, a rotation - writes its own
+name, revocation preserving it but for the epoch. Writing the
+users directory already means writing the hash, epoch and role,
+so this grants a file writer nothing new, and the password is
+still verified against that record's own hash; copying another
+helper's modern record under a new name therefore makes that
+password log in under the new name, as any file writer could
+arrange directly.
 The write-seat re-read stands inside the one
 account lock the account writers in the same chain normally take, so
 no writer holding that lock lands between it and the rename; the
@@ -287,7 +302,8 @@ by username, expiry and the first 8 characters of the session id and no
 more, and a standing sessions root it cannot open or read is a loud
 failure, never a clean empty list, and a corrupt record is loud likewise;
 C<list-users> is the same over a corrupt governing account or a standing
-root it cannot open. An absent root is quiet in both. Discovery for the
+root it cannot open; a mismatched or missing username inside a
+record is not that corruption, the filename governs above. An absent root is quiet in both. Discovery for the
 account and session roots is strict, the C<--all> reachable-roots
 fallback above the one exception, and only there: a layer, or the
 C<.git> a project outside the home is found through, that storage cannot

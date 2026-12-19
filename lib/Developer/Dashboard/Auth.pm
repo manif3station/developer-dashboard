@@ -10,7 +10,7 @@ use Errno qw(ENOENT);
 use Fcntl qw(:mode :flock);
 use Digest::SHA qw(sha256_hex hmac_sha256);
 use Encode qw(encode);
-use File::Basename qw(dirname);
+use File::Basename qw(basename dirname);
 use File::Spec;
 use Socket qw(AF_INET AF_INET6 SOCK_STREAM getaddrinfo inet_ntoa inet_ntop unpack_sockaddr_in unpack_sockaddr_in6);
 use String::Compare::ConstantTime ();
@@ -241,7 +241,10 @@ sub verify_user {
     # answered a success whose cookie was dead on its first request.
     # The record that would mint the session is therefore judged,
     # whole and exact, against the effective record as it stands
-    # now, the very lookup the session check governs by: changed,
+    # now, the very lookup the session check governs by - whole
+    # apart from the username written inside it, which no read
+    # trusts (cell 81 below), so an inner-name-only edit moves
+    # nothing that governs: changed,
     # vanished, a nearer copy appearing, or storage that can no
     # longer judge it all refuse the login, never a born-dead
     # success. Whole, not the epoch alone, so a password or role
@@ -443,6 +446,36 @@ sub _account_write_locks {
     return ( \@locks, \@copies, \@inside, $new_file );
 }
 
+# _record_named_by_file($record, $file)
+# Issue 573, cell 81: the name an account record was read from is
+# its identity, the exact mirror of the session record's own word
+# (cell 80). The username written inside it carries none: a record
+# for A naming B inside minted, on A's own correct password, a
+# session for B carrying A's epoch - born dead on its first
+# request - and a missing or empty inner name died unhandled in
+# session creation, while the listing showed B twice or no name at
+# all. Every read therefore canonicalises the name in memory to
+# the file stem - never the presented string, whose sanitised
+# aliases all resolve to the one file - and no read rewrites the
+# file: it stands as edited until a write already authorised to
+# replace the record (a legacy rehash, an epoch backfill, a
+# rotation) writes the stem; revocation preserves the record but
+# for its epoch. A non-hash record passes through unchanged, so
+# the existing shape checks judge it as they stood. This is an
+# operator hand-edit case: writing the users directory already
+# means writing the hash, epoch and role, and the password is
+# still verified against that record's own hash.
+# Input: decoded record or anything else, record file path.
+# Output: the same record, a hash named by its file.
+sub _record_named_by_file {
+    my ( $record, $file ) = @_;
+    return $record if ref $record ne 'HASH';
+    my $name = basename($file);
+    $name =~ s/\.json\z//;
+    $record->{username} = $name;
+    return $record;
+}
+
 # _record_still_stands($user, $file)
 # Re-reads one account record just before a login write built from an
 # earlier read (issue 573, Hugo L1): the derivation between the read
@@ -451,7 +484,10 @@ sub _account_write_locks {
 # recreated by the stale record - the old password standing again, a
 # removed account returning, a revoked epoch resurrecting. Only the
 # exact record that was verified, still present as a regular file and
-# decoding to the same canonical record, may be written over; changed,
+# decoding to the same canonical record - the inner username
+# canonicalised to the filename on both sides, cell 81, so a
+# mismatched or missing inner name is never permanently stale - may
+# be written over; changed,
 # vanished, corrupt or unjudgeable all refuse the stale write, and the
 # login then holds no live session against the record as it stands.
 # The re-read stands inside the home-end account lock (issue
@@ -469,7 +505,7 @@ sub _record_still_stands {
         open my $fh, '<:raw', $file or die "Unable to read $file: $!";
         my $content = do { local $/; scalar <$fh> };
         close $fh;
-        json_decode($content);
+        _record_named_by_file( json_decode($content), $file );
     };
     return 0 if !$standing || ref $standing ne 'HASH';
     return json_encode($standing) eq json_encode($user) ? 1 : 0;
@@ -589,7 +625,7 @@ sub _load_user {
         local $/;
         my $content = scalar <$fh>;
         close $fh;
-        return ( json_decode($content), $file );
+        return ( _record_named_by_file( json_decode($content), $file ), $file );
     }
     return;
 }
@@ -877,7 +913,9 @@ sub _ensure_session_epoch {
 # (issue 573), called by every surface that admits a session: the account
 # must exist in the effective lookup order (layered roots included) and the
 # epoch copied into the session at issue must match the account epoch in
-# constant time. Anything missing, corrupt or malformed fails closed - a
+# constant time. A missing account or epoch, or a corrupt or malformed
+# record, fails closed - the username written inside the record is no
+# part of it, the filename governs, cell 81 - a
 # legacy session without an epoch, a removed account, a rotated or reissued
 # username, a revoked user and an unreadable record all read the same: the
 # session does not stand. Never dies, so a corrupt record is an invalid
@@ -1474,7 +1512,7 @@ Issue 573 session revocation. Every account record written since issue 573
 carries an unpredictable session epoch, minted fresh on every C<add_user>
 and backfilled into a legacy record at its next successful login, the login
 refused if that write fails, and copied into each session at issue; C<session_stands> judges a session against the account as it
-stands now and fails closed on anything missing or corrupt, so rotation,
+stands now and fails closed on a missing account or epoch or a corrupt record - the name the record was read from is its identity, the username written inside it ignored on every read and repaired by none, so a hand-edited record naming another helper, or none, logs in as its own name on its own password and never mints a session born dead - so rotation,
 removal and username reuse cut issued sessions on their next request.
 C<revoke_sessions> cuts one user by bumping every visible layered copy of
 the account in place, each with its own fresh epoch and the password
