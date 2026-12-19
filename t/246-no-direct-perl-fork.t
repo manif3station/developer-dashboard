@@ -121,6 +121,69 @@ sub _pattern_code {
 # stands, so nothing inside one can be mistaken for code and no
 # masking step can eat code that follows it.
 
+# A close brace ends a statement only where its opening brace
+# opened one: a control or subroutine block, an else, a bare
+# block. A subscript, a hashref, and a do, eval, grep, map or
+# sort block are expressions, so a slash after one is division.
+sub _statement_close {
+    my ($tokens) = @_;
+    my $close = $tokens->[-1];
+    return $close->{_statement} if defined $close->{_statement};
+    my $depth = 0;
+    my $open;
+    for ( my $i = $#{$tokens} ; $i >= 0 ; --$i ) {
+        my $content = $tokens->[$i]{content};
+        if    ( $content eq '}' ) { ++$depth }
+        elsif ( $content eq '{' ) { $open = $i, last if --$depth == 0 }
+    }
+    my $statement = 0;
+    if ( defined $open ) {
+        my $before = $open > 0 ? $tokens->[ $open - 1 ] : undef;
+        if ( !$before || $before->{content} =~ /\A[;{}]\z/ ) {
+            $statement = 1;
+        }
+        elsif ( $before->{type} eq 'word'
+            && $before->{content} !~ /\A(?:do|eval|grep|map|sort)\z/ )
+        {
+            $statement = 1 if $before->{content} =~ /\A(?:else|try|finally)\z/;
+            for ( my $i = $open - 1 ; $i >= 0 && !$statement ; --$i ) {
+                last if $tokens->[$i]{content} =~ /\A[;{}]\z/;
+                $statement = 1
+                  if $tokens->[$i]{type} eq 'word' && $tokens->[$i]{content} eq 'sub';
+            }
+        }
+        elsif ( $before->{content} eq ')' ) {
+            my $parens = 0;
+            my $start;
+            for ( my $i = $open - 1 ; $i >= 0 ; --$i ) {
+                my $content = $tokens->[$i]{content};
+                if    ( $content eq ')' ) { ++$parens }
+                elsif ( $content eq '(' ) { $start = $i, last if --$parens == 0 }
+            }
+            for ( my $i = ( $start // 0 ) - 1 ; $i >= 0 && !$statement ; --$i ) {
+                last if $tokens->[$i]{content} =~ /\A[;{}]\z/;
+                $statement = 1
+                  if $tokens->[$i]{type} eq 'word'
+                  && $tokens->[$i]{content}
+                  =~ /\A(?:if|elsif|unless|while|until|for|foreach|given|when|sub)\z/;
+            }
+        }
+    }
+    return $close->{_statement} = $statement;
+}
+
+sub _expect_term {
+    my ($tokens) = @_;
+    my $p = @{$tokens} ? $tokens->[-1] : undef;
+    return 1 if !$p;
+    return 1 if $p->{type} eq 'op';
+    return _statement_close($tokens) if $p->{type} eq 'struct' && $p->{content} eq '}';
+    return 1 if $p->{type} eq 'struct' && $p->{content} =~ /\A[(\[{;,]\z/;
+    return 1 if $p->{type} eq 'word'
+      && ( $EXPECT_TERM_WORD{ $p->{content} } || $p->{content} =~ /\A(?:CORE::|::)?eval\z/ );
+    return 0;
+}
+
 sub _lex {
     my ( $text, $line ) = @_;
     $line //= 1;
@@ -130,14 +193,8 @@ sub _lex {
 
     my $emit = sub { push @tokens, { type => $_[0], content => $_[1], line => $_[2], %{ $_[3] || {} } } };
     my $prev = sub { @tokens ? $tokens[-1] : undef };
-    my $expect_term = sub {
-        my $p = $prev->();
-        return 1 if !$p;
-        return 1 if $p->{type} eq 'op';
-        return 1 if $p->{type} eq 'struct' && $p->{content} =~ /\A[(\[{;,]\z/;
-        return 1 if $p->{type} eq 'word' && $EXPECT_TERM_WORD{ $p->{content} };
-        return 0;
-    };
+
+    my $expect_term = sub { _expect_term( \@tokens ) };
     my $consume_to = sub {
         my ($end) = @_;
         my $chunk = substr( $text, pos($text), $end - pos($text) );
@@ -279,9 +336,14 @@ sub _lex {
             my $word = $1;
             my $p    = $prev->();
             my $d    = substr( $text, pos($text), 1 );
+            # Perl takes any punctuation as a quote delimiter, equals,
+            # semicolon, comma and the closing shapes included. The
+            # one spelling that is not a delimiter is the fat comma
+            # after a bareword key: {q=>1} names a key, it quotes nothing.
             if (   $word =~ /\A(?:q|qq|qx|qw|qr|m|s|tr|y)\z/
                 && length $d
-                && index( "#/({[<!|:~^%&*+-.?\@\$\"'`\\", $d ) >= 0
+                && index( "#/({[<!|:~^%&*+-.?\@\$\"'`\\=;,)\]}>", $d ) >= 0
+                && !( $d eq '=' && substr( $text, pos($text) + 1, 1 ) eq '>' )
                 && !( $p && $p->{content} eq '->' )
                 && !( $p && $p->{type} eq 'word' && $p->{content} =~ /\A(?:sub|package|goto)\z/ )
                 && ( $expect_term->() || ( $p && $p->{type} eq 'word' ) ) )
@@ -409,10 +471,44 @@ sub _ppi_tokens {
     die "PPI could not complete '$path': unparseable source is never a clean scan\n"
       if grep { !$_->complete } @{$structures};
     my @tokens;
+    my @line_start = (0);
+    push @line_start, pos($source) while $source =~ /\n/g;
+    my $offset_of = sub {
+        my $location = $_[0]->location or return undef;
+        return $line_start[ $location->[0] - 1 ] + $location->[1] - 1;
+    };
+    my $skip_until = 0;
     for my $t ( $doc->tokens ) {
+        if ($skip_until) {
+            my $at = $offset_of->($t);
+            next if defined $at && $at < $skip_until;
+            $skip_until = 0;
+        }
         my $class = ref $t;
         next if $class =~ /::(?:Whitespace|Comment|Pod|Data|End|Separator)\z/;
         my $content = $t->content;
+
+        # PPI reads a regex standing after a statement block as
+        # division: if (1) { } /fork()/; arrives as operators and a
+        # word. A slash where a term stands is a regex in Perl, so it
+        # is re-read from the source at its own offset by the same
+        # lexer rules, and the PPI tokens inside it are skipped. A
+        # slash after a subscript or an expression block is division
+        # and never reaches this.
+        if ( $class eq 'PPI::Token::Operator' && $content eq '/' && _expect_term( \@tokens ) ) {
+            my $at = $offset_of->($t);
+            if ( defined $at && substr( $source, $at, 1 ) eq '/' ) {
+                my $line  = $t->location->[0];
+                my $lexed = _lex( substr( $source, $at ), $line );
+                if ( @{$lexed} && $lexed->[0]{type} eq 'literal' && $lexed->[0]{kind} eq 'regex' ) {
+                    my $end = $at + 2 + length $lexed->[0]{body};
+                    $end += length $1 if substr( $source, $end ) =~ /\A([a-z]*)/;
+                    $skip_until = $end;
+                    push @tokens, $lexed->[0];
+                    next;
+                }
+            }
+        }
         my $line    = $content =~ /fork|eval/ ? ( $t->location ? $t->location->[0] : 1 ) : 1;
         if ( $class eq 'PPI::Token::HereDoc' ) {
             my $body = join q{}, $t->heredoc;
@@ -469,9 +565,10 @@ sub _judge {
 
         # A literal string eval runs its body as code. A block eval is
         # ordinary code already, and a variable eval is a named residual.
-        if ( $t->{type} eq 'word' && $t->{content} eq 'eval' ) {
+        if ( $t->{type} eq 'word' && $t->{content} =~ /\A(?:CORE::|::)?eval\z/ ) {
             my $j = $i + 1;
-            ++$j if $j <= $#{$tokens} && $tokens->[$j]{content} eq '(';
+            ++$j
+              while $j <= $#{$tokens} && $tokens->[$j]{content} =~ /\A[(+]\z/;
             if ( $j <= $#{$tokens}
                 && $tokens->[$j]{type} eq 'literal'
                 && $tokens->[$j]{kind} =~ /\A(?:string|heredoc)\z/ )
@@ -516,8 +613,11 @@ sub _judge {
         next if $prev && $prev->{type} eq 'word'
           && $prev->{content} =~ /\A(?:sub|package|goto|last|next|redo)\z/;
         next if $next && $next->{content} eq '=>';
+        # A label stands where a statement stands, after a block
+        # close included; a ternary colon always has its question
+        # mark before the bareword, never a statement boundary.
         next if $next && $next->{content} eq ':'
-          && ( !$prev || $prev->{content} =~ /\A[;{]\z/ );
+          && ( !$prev || $prev->{content} =~ /\A[;{}]\z/ );
         if ( $prev && $prev->{content} eq '{' && $next && $next->{content} eq '}' ) {
             my $before = $i > 1 ? $tokens->[ $i - 2 ] : undef;
             next if $before
@@ -651,11 +751,14 @@ test fixture.
 Named limits, not claimed: string eval through a variable or
 concatenation, a call spelled by concatenation or reached through a symbol
 table at runtime, C<CORE::GLOBAL::fork> replacement (a test seam, not a
-call), hash slice keys after the first, and, in the fallback only, shapes
-that need real structure such as a method arrow split across lines or a
-regex literal standing where a term cannot be told from division. PPI
-Unknown tokens inside otherwise complete source are not judged. Parsing
-the whole corpus with PPI takes minutes, not seconds; the fallback is fast.
+call), and, in the fallback only, shapes that need real structure such
+as a method arrow split across lines or a regex literal standing where
+a term cannot be told from division. A bareword in a hash slice is not
+a key: C<@h{fork,other}> and C<@h{other,fork}> both carry a real fork
+op in Perl's own optree, so both are calls here; only the single
+subscript C<$h{fork}> autoquotes. PPI Unknown tokens inside otherwise
+complete source are not judged. Parsing the whole corpus with PPI
+takes minutes, not seconds; the fallback is fast.
 
 =head1 WHAT USES IT
 
