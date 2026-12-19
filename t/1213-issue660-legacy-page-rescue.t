@@ -239,6 +239,21 @@ my $trail_i = issue_for($fix,'trail660');
 ok( $trail_i && flat($trail_i) =~ /invalid|not a valid|trailing|whitespace|space/i, 'invalid target named with its reason' );
 ok( !(grep { $_ eq encode('UTF-8',"trail660\x{e9} ") || $_ eq encode('UTF-8',"trail660\x{e9}") } @$after),
     'neither trailing-space nor trimmed UTF-8 target forked' );
+# rescued_name means rescuable: it is the proxy the unreadable-marker
+# cell below judges, so a refusal must never carry one. Q found it
+# assigned before the too-long, invalid and collision checks.
+{
+    my $cafe_i = issue_for( $audit, 'caf' );
+    is( $cafe_i && $cafe_i->{rescued_name}, "caf\x{e9}-660",
+        'control: a rescuable audit issue carries its exact rescued_name' );
+    for my $pair ( [ $audit, 'audit' ], [ $fix, 'fix' ] ) {
+        for my $stem (qw(coll nfd660 long660 trail660)) {
+            my $i = issue_for( $pair->[0], $stem );
+            ok( $i && !defined $i->{rescued_name},
+                "$pair->[1]: refused $stem issue carries no rescued_name" );
+        }
+    }
+}
 ok( -e "$root/.dd-staging-660/stg\xe9-660" && !-e "$root/.dd-staging-660/".encode('UTF-8',"stg\x{e9}-660"),
     'marked staging home pruned whole: legacy page inside never rescued' );
 my $served_after = $app->static_file_response( type => 'others', file => $static_name );
