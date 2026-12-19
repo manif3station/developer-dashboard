@@ -117,15 +117,63 @@ my $disk_bytes = sub {
     open my $fh, '<', $_[0] or return '';
     binmode $fh; local $/; return <$fh> // '';
 };
+# Issue 651, merged on master a93b6612b0f8 (PR 679) after these
+# pins were written: a saved page named in the blank editor and
+# Played direct no longer renders at the root. The contract, read
+# from the merged code and its t/1191 cells, not invented here:
+# the root road saves whole, then answers 303 exact (the landing
+# a GET whatever posted, never a 307 or 308 re-posting the
+# instruction) to the stored id under /app/ with the render
+# marker, ?dd_render=1, and the redirect stands before any
+# preparation, so CODE runs once on the GET that lands, never on
+# the POST and never twice. Every id here is flat ASCII, so the
+# exact Location is a literal, no encoding formula copied from
+# the product. So every CODE cell below judges the whole road,
+# not just the page at the end of it: 303 and the exact Location,
+# a counter in CODE0 proving zero runs on the POST and exactly
+# one on the landing GET, then the encoding demand unchanged on
+# the page the GET serves. The counter rides the CODE0 line
+# itself, so no line number moves under the warning-discipline
+# cells, and it names its file through $ENV{HOME}, so no home
+# path is spelled in a page whose leak demand must stay honest.
+# A POST that is not that 303 to that Location is handed back
+# unfollowed and the cell stands red on it; no other redirect is
+# ever followed, and the GET is issued to the Location actually
+# served, not to an address composed here.
 my $code_page = sub {
     my ( $id, @blocks ) = @_;
+    my $count_file = File::Spec->catfile( $home, "dd626-count-$id" );
+    unlink $count_file;
+    my $runs = sub {
+        my $bytes = $disk_bytes->($count_file);
+        my $n = 0;
+        $n++ while $bytes =~ /\n/g;
+        return $n;
+    };
+    my $counter = q~{ open my $cf626, '>>', $ENV{HOME} . '/dd626-count-~ . $id
+      . q~' or die "count626: $!"; print {$cf626} "1\n"; close $cf626 or die "count626: $!"; } ~;
+    $blocks[0] =~ s/\A(CODE\d+: )/$1$counter/
+      or die "626 fixture: first block for $id is no CODE block";
     my $instruction = "TITLE: T626\n$sep\nBOOKMARK: $id\n$sep\n"
       . join( "$sep\n", map { "$_\n" } @blocks )
       . "$sep\nHTML: <p>$id-mk</p>\n";
-    my ( $response, $error ) = $request->(
+    my ( $posted, $error ) = $request->(
         path => '/', method => 'POST',
         body => 'mode=render&instruction=' . uri_escape_utf8($instruction) );
-    return ( $response, $response ? $as_text->( $response->[2] ) : '', $error );
+    my $post_runs = $runs->();
+    my $want_location = "/app/$id?dd_render=1";
+    my $location = $posted ? ( $posted->[3]{Location} // '' ) : '';
+    my $landing = 'POST ' . ( $posted ? $posted->[0] : 'none' )
+      . " Location $location want $want_location; CODE runs on POST $post_runs";
+    return ( $posted, $posted ? $as_text->( $posted->[2] ) : '', $error, 0, $landing )
+      if !$posted || $posted->[0] != 303 || $location ne $want_location;
+    my ( $path, $query ) = split /\?/, $location, 2;
+    my ( $response, $get_error ) = $request->(
+        path => $path, ( defined $query ? ( query => $query ) : () ) );
+    my $get_runs = $runs->();
+    $landing .= "; CODE runs after landing GET $get_runs";
+    return ( $response, $response ? $as_text->( $response->[2] ) : '', $get_error,
+        ( $post_runs == 0 && $get_runs == 1 ) ? 1 : 0, $landing );
 };
 # Wire bytes through a real syswrite to a file, as t/1191: a wide
 # chunk dies here as it dies on a socket, named as such.
@@ -188,33 +236,28 @@ for my $case (
   )
 {
     my ( $label, $id, $code, $want ) = @$case;
-    my ( $response, $body, $error ) = $code_page->( $id, $code );
-    ok( $response && $response->[0] == 200 && $once->( $body, $want )
+    my ( $response, $body, $error, $landed, $landing ) = $code_page->( $id, $code );
+    ok( $landed && $response && $response->[0] == 200 && $once->( $body, $want )
           && $body !~ /Wide character/ && $body !~ /class="runtime-error"/
           && !$leaks->($body),
-        "626 code: $label exact once, no Wide line, no runtime error, no module line" )
-      or diag $response ? "answered $response->[0]; exact " . ( index( $body, $want ) >= 0 ? 1 : 0 )
+        "626 code: $label exact once on the 651 landing, 303 exact Location, CODE inert on the POST and once on the GET, no Wide line, no runtime error, no module line" )
+      or diag $response ? "$landing; answered $response->[0]; exact " . ( index( $body, $want ) >= 0 ? 1 : 0 )
       . '; wide ' . ( $body =~ /Wide character/ ? 1 : 0 )
       . '; runtime ' . ( $body =~ /class="runtime-error"/ ? 1 : 0 )
       : 'died: ' . substr( $error // '', 0, 160 );
 }
 {
-    my ( $response, $error ) = $request->(
-        path => '/', method => 'POST',
-        body => 'mode=render&instruction=' . uri_escape_utf8(
-            "TITLE: T626\n$sep\nBOOKMARK: ajaxsaved626\n$sep\n"
-              . "CODE0: Ajax(jvar => 'window.x626', code => 'print 1', file => 'h626.pl', "
-              . "singleton => '$zh', type => '$zh');\n"
-              . "$sep\nHTML: <p>ajaxsaved626-mk</p>\n" ) );
-    my $body = $response ? $as_text->( $response->[2] ) : '';
-    ok( $response && $response->[0] == 200
+    my ( $response, $body, $error, $landed, $landing ) = $code_page->( 'ajaxsaved626',
+        "CODE0: Ajax(jvar => 'window.x626', code => 'print 1', file => 'h626.pl', "
+          . "singleton => '$zh', type => '$zh');" );
+    ok( $landed && $response && $response->[0] == 200
           && ( index( $body, "dashboard_ajax_singleton_cleanup('$zh')" ) >= 0
             || $body =~ /dashboard_ajax_singleton_cleanup\('(?:\\u4e2d\\u6587)'\)/i )
           && ( () = $body =~ /%E4%B8%AD%E6%96%87/gi ) >= 2
           && $body !~ /%25E4%25B8%25AD/i
           && $body !~ /Wide character/ && $body !~ /class="runtime-error"/ && !$leaks->($body),
-        '626 code: saved Ajax cleanup name exact, no Wide runtime error or module line' )
-      or diag $response ? "answered $response->[0]; wide " . ( $body =~ /Wide character/ ? 1 : 0 )
+        '626 code: saved Ajax cleanup name exact on the 651 landing, 303 exact Location, CODE inert on the POST and once on the GET, no Wide runtime error or module line' )
+      or diag $response ? "$landing; answered $response->[0]; wide " . ( $body =~ /Wide character/ ? 1 : 0 )
       : 'died: ' . substr( $error // '', 0, 160 );
 }
 # Controls that must stay green: raw bytes once, syswrite, invalid beside valid
@@ -226,21 +269,21 @@ for my $case (
   )
 {
     my ( $label, $id, $code, $want ) = @$case;
-    my ( $response, $body ) = $code_page->( $id, $code,
+    my ( $response, $body, $error, $landed, $landing ) = $code_page->( $id, $code,
         $id eq 'sys626' ? q{CODE1: print 'LATER626-ok';} : () );
-    ok( $response && $response->[0] == 200 && $once->( $body, $want )
+    ok( $landed && $response && $response->[0] == 200 && $once->( $body, $want )
           && ( $id ne 'sys626' || index( $body, 'LATER626-ok' ) >= 0 )
           && $body !~ /class="runtime-error"/,
-        "626 code control: $label" )
-      or diag "answered " . ( $response ? $response->[0] : 'none' );
+        "626 code control: $label, on the 651 landing with CODE inert on the POST and once on the GET" )
+      or diag "$landing; answered " . ( $response ? $response->[0] : 'none' );
 }
 {
-    my ( $response, $body ) = $code_page->( 'mix626',
+    my ( $response, $body, $error, $landed, $landing ) = $code_page->( 'mix626',
         q{CODE0: print "MIX626=\xe4\xb8\xad\xe6\x96\x87\xff=END626";} );
-    ok( $response && $response->[0] == 200 && $body =~ /MIX626=\Q$zh\E.{0,2}=END626/s
+    ok( $landed && $response && $response->[0] == 200 && $body =~ /MIX626=\Q$zh\E.{0,2}=END626/s
           && $body !~ /class="runtime-error"/,
-        '626 code: an invalid byte beside valid Chinese never loses the valid text or raises an error' )
-      or diag "answered " . ( $response ? $response->[0] : 'none' );
+        '626 code: an invalid byte beside valid Chinese never loses the valid text or raises an error, on the 651 landing with CODE inert on the POST and once on the GET' )
+      or diag "$landing; answered " . ( $response ? $response->[0] : 'none' );
 }
 
 # G2 CODE stderr and warning discipline
@@ -257,23 +300,23 @@ for my $case (
   )
 {
     my ( $label, $id, $code, $want ) = @$case;
-    my ( $response, $body, $error ) = $code_page->( $id, $code );
-    ok( $response && $response->[0] == 200
+    my ( $response, $body, $error, $landed, $landing ) = $code_page->( $id, $code );
+    ok( $landed && $response && $response->[0] == 200
           && $body =~ /class="runtime-error">[^<]*\Q$want\E/
           && index( $body, 'ok626' ) >= 0
           && $body !~ /class="runtime-error">[^<]*ok626/
           && $body !~ /Wide character/ && !$leaks->($body),
-        "626 code: $label exact in errors, no Wide or module line" )
-      or diag $response ? "answered $response->[0]; exact " . ( index( $body, $want ) >= 0 ? 1 : 0 )
+        "626 code: $label exact in errors on the 651 landing, CODE inert on the POST and once on the GET, no Wide or module line" )
+      or diag $response ? "$landing; answered $response->[0]; exact " . ( index( $body, $want ) >= 0 ? 1 : 0 )
       . '; wide ' . ( $body =~ /Wide character/ ? 1 : 0 ) : 'died: ' . substr( $error // '', 0, 160 );
 }
 {
-    my ( $response, $body ) = $code_page->( 'warn626',
+    my ( $response, $body, $error, $landed, $landing ) = $code_page->( 'warn626',
         q{CODE0: print 'W' . '626=' . "\x{4e2d}\x{6587}" . '=END626'; warn 'USER'.'626-warning' . chr(10);} );
-    ok( $response && $response->[0] == 200 && index( $body, "W626=$zh=END626" ) >= 0 && index( $body, 'USER626-warning' ) >= 0
+    ok( $landed && $response && $response->[0] == 200 && index( $body, "W626=$zh=END626" ) >= 0 && index( $body, 'USER626-warning' ) >= 0
           && $body !~ /Wide character/,
-        '626 code: a genuine user warning still shows beside Chinese output, only the Wide line is disciplined' )
-      or diag "answered " . ( $response ? $response->[0] : 'none' )
+        '626 code: a genuine user warning still shows beside Chinese output on the 651 landing, CODE inert on the POST and once on the GET, only the Wide line is disciplined' )
+      or diag "$landing; answered " . ( $response ? $response->[0] : 'none' )
       . '; user ' . ( index( $body, "W626=$zh=END626" ) >= 0 && index( $body, 'USER626-warning' ) >= 0 ? 1 : 0 )
       . '; wide ' . ( $body =~ /Wide character/ ? 1 : 0 );
 }
@@ -354,11 +397,11 @@ for my $case (
   )
 {
     my ( $label, $id, $code ) = @$case;
-    my ( $response, $body ) = $code_page->( $id, $code );
-    ok( $response && $response->[0] == 200
+    my ( $response, $body, $error, $landed, $landing ) = $code_page->( $id, $code );
+    ok( $landed && $response && $response->[0] == 200
           && index( $body, 'Wide character is my own text 626' ) >= 0,
-        "626 code: $label exact, discipline never deletes user text" )
-      or diag "answered " . ( $response ? $response->[0] : 'none' );
+        "626 code: $label exact on the 651 landing, CODE inert on the POST and once on the GET, discipline never deletes user text" )
+      or diag "$landing; answered " . ( $response ? $response->[0] : 'none' );
 }
 {
     # Split per Amara's fault and Ryan 19 Dec 2026, ticket 626
@@ -368,18 +411,21 @@ for my $case (
     # discarded on die is outside 626; stdout is not a separate
     # gate, so that demand alone is TODO. TODO-pass must be
     # reported, never silent.
-    my ( $response, $body ) = $code_page->( 'die626',
+    my ( $response, $body, $error, $landed, $landing ) = $code_page->( 'die626',
         q{CODE0: print 'D' . '626=' . "\x{4e2d}\x{6587}" . '=END626'; die 'USER' . 'DIE626' . chr(10);} );
     # Status contract (Maya, 19 Dec 2026): a CODE die is a 200
     # page carrying one runtime error, probed at this head, never
     # a 500, a duplicated message or a path leak. Prior stdout
     # stays the TODO below per Ryan's ruling, not re-gated here.
-    ok( $response && $response->[0] == 200
+    # The landing demand stands in this gating cell alone: the
+    # TODO below judges only the unruled stdout half, so a TODO
+    # can never mask a broken road.
+    ok( $landed && $response && $response->[0] == 200
           && $count->( $body, 'USERDIE626' ) == 1
           && $body =~ /class="runtime-error">[^<]*USERDIE626/
           && $body !~ /Wide character in/ && !$leaks->($body),
-        '626 code: a real die beside Chinese is 200, its message exact once in errors, no Wide or path leak' )
-      or diag "answered " . ( $response ? $response->[0] : 'none' )
+        '626 code: a real die beside Chinese is 200 on the 651 landing, CODE inert on the POST and once on the GET, its message exact once in errors, no Wide or path leak' )
+      or diag "$landing; answered " . ( $response ? $response->[0] : 'none' )
       . '; die ' . ( index( $body, 'USERDIE626' ) >= 0 ? 1 : 0 )
       . '; wide ' . ( $body =~ /Wide character in/ ? 1 : 0 );
     {
@@ -465,12 +511,12 @@ for my $case (
   )
 {
     my ( $label, $id, $code, $want ) = @$case;
-    my ( $response, $body, $error ) = $code_page->( $id, $code );
-    ok( $response && $response->[0] == 200 && $once->( $body, $want )
+    my ( $response, $body, $error, $landed, $landing ) = $code_page->( $id, $code );
+    ok( $landed && $response && $response->[0] == 200 && $once->( $body, $want )
           && index( $body, "\x{FFFD}" ) < 0
           && $body !~ /Wide character/ && $body !~ /class="runtime-error"/,
-        "626 code chunk boundary: $label, exact once with trailing marker, no FFFD" )
-      or diag $response ? "answered $response->[0]; exact " . ( index( $body, $want ) >= 0 ? 1 : 0 )
+        "626 code chunk boundary: $label, exact once with trailing marker on the 651 landing, CODE inert on the POST and once on the GET, no FFFD" )
+      or diag $response ? "$landing; answered $response->[0]; exact " . ( index( $body, $want ) >= 0 ? 1 : 0 )
       . '; fffd ' . ( index( $body, "\x{FFFD}" ) >= 0 ? 1 : 0 )
       : 'died: ' . substr( $error // '', 0, 160 );
 }
@@ -568,14 +614,14 @@ for my $case (
   )
 {
     my ( $label, $id, $warn, $phrase ) = @$case;
-    my ( $response, $body ) = $code_page->( $id,
+    my ( $response, $body, $error, $landed, $landing ) = $code_page->( $id,
         q{CODE0: print 'Q' . '626=' . "\x{4e2d}\x{6587}" . '=END626'; } . $warn );
-    ok( $response && $response->[0] == 200
+    ok( $landed && $response && $response->[0] == 200
           && index( $body, "Q626=$zh=END626" ) >= 0
           && $count->( $body, $phrase ) == 1
           && $count->( $body, 'Wide character in' ) == 1,
-        "626 code: $label stands exact once, Perl's own Wide line still disciplined" )
-      or diag 'answered ' . ( $response ? $response->[0] : 'none' )
+        "626 code: $label stands exact once on the 651 landing, CODE inert on the POST and once on the GET, Perl's own Wide line still disciplined" )
+      or diag "$landing; answered " . ( $response ? $response->[0] : 'none' )
       . '; phrase ' . $count->( $body, $phrase )
       . '; wide lines ' . $count->( $body, 'Wide character in' );
 }
@@ -618,6 +664,17 @@ Q round 19 Dec 2026 at 6b26768c3: plan 48, cells 1-43 as
 passed (27 failing TODO), new cells 44-48 red exactly: the
 user warn vanished on CODE, transient and saved faces while
 the Chinese stood, exit 5.
+
+651 composition 19 Dec 2026: branch b42c57bae673 plain-merged
+with master a93b6612b0f8, tree 3812a9bb4951, the CODE cells
+re-seated on the 651 landing as the helper comment states, no
+encoding demand moved. Whole file local perlbrew Perl 5.40.5:
+plan 48, 47 ok, cell 27 failing TODO, 0 real reds, 0 skips,
+exit 0. The landing gate is load-bearing, observed: a first
+staging whose counter never wrote red all 21 CODE cells with
+the encoding exact beside it. Master had moved on past
+a93b6612b0f8 by the end of the run; the named heads stand as
+judged, and the next composition re-judges.
 
 =head1 RESIDUALS
 
