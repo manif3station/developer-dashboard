@@ -1274,7 +1274,7 @@ like($body1, qr/<textarea[^>]*name="instruction"/, 'root route renders editable 
 unlike($body1, qr/Saved pages live under/, 'root route no longer renders landing list');
 unlike($body1, qr/>Update</, 'root route does not render manual update button');
 like($body1, qr/class="editor-blocks" id="instruction-blocks"/, 'root route renders a split-block instruction editor container');
-like($body1, qr/ddForm\.addEventListener\('focusout', function\(\) \{/s, 'root route auto-submits when focus leaves the whole editor form');
+like($body1, qr/ddForm\.addEventListener\('focusout', function\(event\) \{/s, 'root route auto-submits when focus leaves the whole editor form');
 like($body1, qr/function ddApplyDirectiveAssist\(editor\)/, 'root route editor script includes directive assist helper for one editor block');
 like($body1, qr/function ddSplitInstruction\(\w+\)/, 'root route editor script can split bookmark source into visible blocks');
 like($body1, qr/function ddComposeInstruction\(\)/, 'root route editor script recomposes visible blocks back into the hidden bookmark source');
@@ -1481,7 +1481,7 @@ is($code1b, 200, 'posted instruction route ok');
 like($body1b, qr/posted body/, 'posted instruction renders through the root route');
 unlike($body1b, qr/"instruction"\s*:/, 'posted instruction text is not folded back into stash');
 unlike($body1b, qr/"request_host"\s*:/, 'posted instruction does not persist request metadata into stash');
-my ($play_url) = $body1b =~ m{<button type="button" class="chrome-button" id="play-button" data-play-url="([^"]+)">Play</button>};
+my ($play_url) = $body1b =~ m{<button type="button" class="chrome-button" id="play-button" data-play-url="([^"]+)" title="Open the rendered page" aria-label="Open the rendered page">Play</button>};
 ok($play_url, 'play url extracted from root editor response');
 $play_url = decoded_attr_value($play_url);
 unlike($body1b, qr/id="view-source-url"/, 'edit mode does not render view source link');
@@ -1646,7 +1646,7 @@ my ($code1d_tt_source, $type1d_tt_source, $body1d_tt_source) = @{ $app->handle(
 is($code1d_tt_source, 200, 'saved TT bookmark source route ok');
 like($type1d_tt_source, qr/text\/plain/, 'saved TT bookmark source route returns plain text');
 like($body1d_tt_source, qr/^HTML:\s+<h1>\[% title %\]<\/h1> \[% stash\.foo %\]$/m, 'saved TT bookmark source route preserves raw TT placeholders');
-my ($play_url_tt) = $body1d_tt =~ m{<button type="button" class="chrome-button" id="play-button" data-play-url="([^"]+)">Play</button>};
+my ($play_url_tt) = $body1d_tt =~ m{<button type="button" class="chrome-button" id="play-button" data-play-url="([^"]+)" title="Open the rendered page" aria-label="Open the rendered page">Play</button>};
 ok($play_url_tt, 'TT bookmark play url extracted');
 is($play_url_tt, '/app/index', 'saved TT bookmark play url stays on the named saved route');
 my ($code1d_tt_render, undef, $body1d_tt_render) = @{ $app->handle(
