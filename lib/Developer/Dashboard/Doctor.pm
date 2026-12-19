@@ -695,7 +695,6 @@ sub _legacy_page_issue {
     }
     $text = NFC($text);
     my $target = encode( 'UTF-8', $text );
-    $issue->{rescued_name} = $text;
     if ( length($target) > 255 ) {
         $issue->{problem} = 'UTF-8 name too long, exceeds the 255 byte component limit; refused, file untouched';
         return $issue;
@@ -717,6 +716,7 @@ sub _legacy_page_issue {
         $issue->{problem} = 'collision: a standing UTF-8 twin already holds this name after normalisation; refused, both files untouched';
         return $issue;
     }
+    $issue->{rescued_name} = $text;
     $issue->{problem} = 'legacy Latin-1/CP1252 page name, invisible in listing until rescued';
     return $issue if !$fix;
     if ( !link "$dir/$name", "$dir/$target" ) {
