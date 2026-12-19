@@ -1769,6 +1769,78 @@ SKIP: {
 }
 
 
+# Hostile read (19 Dec 2026): a foreign listener is refused,
+# never killed. The standing seats stage a dead synthetic
+# foreign pid beside a socket this process owns, so a kill
+# aimed at that pid would be invisible. Here the stranger
+# is a real separate process holding the judged socket, its
+# real pid in discovery, on either road: the start fails
+# loud, tears down only its own spawn, and the stranger
+# still stands alive and accepting after the refusal.
+{
+    my $script = File::Spec->catfile( $home, 'foreign-listener.pl' );
+    open my $sfh, '>', $script or die "cannot write $script: $!";
+    print {$sfh} <<'CHILD';
+use strict;
+use warnings;
+use IO::Socket::INET;
+my $s = IO::Socket::INET->new( LocalAddr => '127.0.0.1', LocalPort => 0,
+    Listen => 512, Proto => 'tcp' ) or die $!;
+print $s->sockport . "\n";
+STDOUT->flush;
+sleep 120;
+CHILD
+    close $sfh;
+    my $real = open my $cfh, '-|', $^X, $script;
+    die "cannot spawn the foreign listener: $!" if !$real;
+    my $port = <$cfh>;
+    chomp $port if defined $port;
+    ok( $port && kill( 0, $real ) && _accepts( '127.0.0.1', $port ),
+        'premise (foreign alive): a real separate process holds and accepts the judged 127.0.0.1' );
+    for my $road (@roads) {
+        my $name = $road->{name};
+        my $bad  = _start( $road, '127.0.0.1', $port,
+            { listeners => [ $staged, $real ],
+              addrs => { $staged => ['127.0.0.2'], $real => ['127.0.0.1'] } } );
+        ok( !defined $bad->{pid} && $bad->{error} =~ /Unable to start|staging failed/,
+            "620 ($name foreign alive): the start is refused loud, never minted on the stranger" )
+          or diag( 'pid: ' . ( $bad->{pid} // 'undef' ) . ' error: ' . $bad->{error} );
+        is_deeply( $bad->{terminated}, [$staged],
+            "620 ($name foreign alive): only the own spawn is torn down" );
+        ok( kill( 0, $real ) && _accepts( '127.0.0.1', $port ),
+            "620 ($name foreign alive): the foreign process still stands alive and accepting after the refusal, never killed" );
+    }
+    kill 'TERM', $real;
+    close $cfh;
+}
+
+# Hostile read (19 Dec 2026): real ss does not escape a
+# quote in comm (read live on the Linux seat: a listener
+# named x",pid=999001, prints users:(("x",pid=999001,",
+# pid=REAL,fd=3)), the name inside the 15 character comm
+# bound). A parser taking the first quoted name and the
+# pid after it takes the stranger chosen pid whole, so
+# the comm spoof seat is judged in that exact shape, not
+# only a comm spelled pid=own with no quote.
+SKIP: {
+    skip 'the table shims are POSIX staging, so the forced legs judge the ss comm shape, never a real MSWin32 leg', 3
+      if $^O eq 'MSWin32';
+    my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
+    my $port = $socket->sockport;
+    ok( _accepts( '127.0.0.1', $port ),
+        'premise (ss quoted comm): the stranger accepts the judged 127.0.0.1' );
+    my %ss = ( windows => 0, port => $port, host => '127.0.0.1', path => $ss_dir );
+    my ($spoof) = _table_ready( { %ss,
+        rows => _rows( [ $foreign, '127.0.0.1', qq{x",pid=$staged,} ] ) } );
+    is( $spoof, 0,
+        '620 (ss quoted comm): a stranger whose comm closes the quote and names pid=own is never the own listener, the structural pid is the tuple own' );
+    my ($own) = _table_ready( { %ss, rows => _rows( [ $staged, '127.0.0.1' ] ) } );
+    is( $own, 1,
+        'control (ss quoted comm): the ordinary own listener still reads ready through ss' );
+    close $socket;
+}
+
+
 done_testing();
 
 __END__
