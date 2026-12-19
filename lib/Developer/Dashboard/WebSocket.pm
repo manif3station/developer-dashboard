@@ -167,7 +167,6 @@ sub start {
         my $cfg = {
             paths        => $self->{paths},
             host         => $host,
-            wide_open    => $host eq '0.0.0.0' ? 1 : 0,
             windows      => is_windows() ? 1 : 0,
             idle_seconds => $self->{idle_seconds},
             handshake_seconds => $self->{handshake_seconds},
@@ -1337,8 +1336,9 @@ sub _accept_clients {
             peer        => $peer,
             # The one peer decision for this connection, taken at
             # accept time from the kernel-supplied address through
-            # Auth's IP semantics: the command-subscription gate
-            # consults it, and send inherits its standing from the
+            # Auth's IP semantics, never the bind host: the
+            # subscription gate consults it for every kind, and
+            # send inherits its standing from the
             # subscription the decision admitted. An address that
             # could not be obtained is not loopback (fail closed).
             peer_is_loopback => $state->{auth}->ip_is_loopback($peer) ? 1 : 0,
@@ -2122,7 +2122,8 @@ sub _drop_revoked_client {
 # serving loop and before the producer tick, so a connection admitted once
 # keeps neither output nor send past rotation, removal, logout, revoke or
 # expiry, well inside the pinned 10-second bound. Session-bound clients
-# only: a loopback-exempt or ungated connection is never swept, and the
+# only: a loopback-exempt connection, and one no subscription has
+# admitted yet, is never swept, and the
 # judgement is per client, so another user, and a second session of the
 # same user, stream on untouched.
 # Input: configuration and serving state.
@@ -2208,12 +2209,15 @@ sub _leave_subscriptions {
 # malformed subscription, a failed security gate, an unknown
 # collector or an unknown command; otherwise the client joins the
 # identity's producer (created on first subscription). The security
-# gate: it is entered for a command subscription on every bind and
-# for every subscription under a 0.0.0.0 bind, and inside it a
-# loopback peer is exempt for every kind (the exemption follows
-# the peer, decided once at accept time), while a non-loopback
-# peer must present the helper-login session; a non-command
-# subscription on a loopback bind never enters the gate at all.
+# gate (issue 573, cell 85): the peer decides, never the bind host
+# and never the kind. A loopback peer is exempt for every kind on
+# every bind (the exemption follows the peer, decided once at
+# accept time from the kernel-supplied address), and a
+# non-loopback peer must present the helper-login session for
+# every subscription on every bind - a specific LAN address, a
+# 0.0.0.0 wide bind and any other spelling alike, collector and
+# all-collectors streams included, so revocation can cut every
+# stream a non-loopback peer holds.
 # Input: configuration, serving state, client record, the raw
 #        subscription string, and the worker-side helpers.
 # Output: nothing.
@@ -2338,34 +2342,43 @@ sub _route_subscription {
     }
     # The built-in status command's identity is canonicalised in
     # _cmd_identity, so the parse here already carries it.
-    if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' || $parsed->{kind} eq 'attach' ) {
-        # The loopback exemption (item 92, completed by item 109):
-        # a subscription of any kind from a loopback peer needs no
-        # helper-login session, on either bind - the exemption
-        # follows the peer, not the kind, the decision taken once
-        # at accept time and carried on the client record. Every
-        # other gated case (a non-loopback peer of any kind under
-        # a wide bind, and a non-loopback command peer on either
-        # bind) goes through the session check exactly as before.
-        my $exempt = $client->{peer_is_loopback};
-        if ( !$exempt ) {
-            my $session = $sessions->from_cookie(
-                $client->{cookie},
-                remote_addr => $client->{peer},
-            );
-            # Issue 573: the account as it stands now must hold the epoch
-            # copied into the session at issue, judged by the one shared
-            # Auth check; admission keeps the standing named refusal exactly,
-            # so a revoked session is never told apart from no session.
-            if ( !$session || !$state->{auth}->session_stands($session) ) {
-                _queue_subscription_refusal( $client, $raw,
-                    'Subscription refused: the helper login is required before this subscription is accepted' );
-                _flush_client( $state, $client );
-                return;
-            }
-            $client->{session_bound}          = 1;
-            $client->{session_bound_identity} = $raw;
+    # The loopback exemption (item 92, completed by item 109, and
+    # issue 573 cell 85): a subscription of any kind from a
+    # loopback peer needs no helper-login session, on any bind -
+    # the exemption follows the peer, not the kind, the decision
+    # taken once at accept time from the kernel-supplied address
+    # through Auth's IP semantics (127.0.0.0/8, ::1 and an
+    # IPv4-mapped address as the IPv4 address it is) and carried
+    # on the client record. The bind host is no part of it: this
+    # gate once called only 0.0.0.0 wide open, so bound to one
+    # specific LAN address a non-loopback peer streamed a
+    # collector log and the all-collectors snapshot with no
+    # session at all, and revocation could not cut what was never
+    # admitted by session. Every non-loopback peer now goes
+    # through the one session check for every kind on every bind,
+    # and admission binds the connection to that login, so the
+    # sweep cuts a collector stream exactly as a command one. An
+    # address that could not be obtained is not loopback, so it
+    # is gated, never exempt. The gate stands before any producer
+    # lookup or creation, so a refused peer is told no collector
+    # name, run or snapshot beside the refusal.
+    if ( !$client->{peer_is_loopback} ) {
+        my $session = $sessions->from_cookie(
+            $client->{cookie},
+            remote_addr => $client->{peer},
+        );
+        # Issue 573: the account as it stands now must hold the epoch
+        # copied into the session at issue, judged by the one shared
+        # Auth check; admission keeps the standing named refusal exactly,
+        # so a revoked session is never told apart from no session.
+        if ( !$session || !$state->{auth}->session_stands($session) ) {
+            _queue_subscription_refusal( $client, $raw,
+                'Subscription refused: the helper login is required before this subscription is accepted' );
+            _flush_client( $state, $client );
+            return;
         }
+        $client->{session_bound}          = 1;
+        $client->{session_bound_identity} = $raw;
     }
     my $identity = $parsed->{identity};
     if ( $parsed->{kind} eq 'attach' ) {
@@ -4709,14 +4722,17 @@ The websocket port is a web setting: Config's web_settings reports
 websocket_port (7531 when unset), read through the same accessors as
 the other web settings. The bind follows the web host setting:
 127.0.0.1 by default. The helper login (the web's own session,
-presented as the dashboard_session cookie) is required before a
-command subscription or an attach from a non-loopback peer is
-accepted, on every bind, and before any subscription from a non-loopback peer under a
-0.0.0.0 bind; a subscription of any kind from a loopback peer is
-accepted with no session on either bind (the exemption follows the
-peer, decided once at accept time through Auth's IP loopback
-semantics), and a collector or status subscription on a loopback bind runs
-without it.
+presented as the dashboard_session cookie) is required before any
+subscription from a non-loopback peer is accepted, on every bind -
+command, attach, collector and all-collectors alike, a specific LAN
+address exactly as a 0.0.0.0 wide bind; a subscription of any kind
+from a loopback peer is accepted with no session on any bind (the
+exemption follows the peer, never the bind host, decided once at
+accept time from the kernel-supplied address through Auth's IP
+loopback semantics: 127.0.0.0/8, ::1, and an IPv4-mapped address as
+the IPv4 address it is; an address that could not be obtained is
+not loopback). The gate stands before any producer lookup, so a
+refused peer is told no collector name or snapshot beside it.
 
 Issue 573: the session is judged against the account as it stands
 now, not only at admission, where a revoked session keeps the
@@ -4740,8 +4756,9 @@ branch: it tests C<refusal_kind> only for C<send>, so an envelope
 that arrives takes the ordinary subscription-refusal road, that
 subscription not live unless the stale-unsubscribe shield consumes
 it, with no redirect, and the reconnect replays what still stands
-live into the gate. Loopback-exempt and ungated connections are never
-swept, and other users stream on untouched.
+live into the gate. A loopback-exempt connection, and one no
+subscription has admitted yet, is never swept, and other users
+stream on untouched.
 
 Subscriptions arrive as one text frame after the handshake.
 Refusals are named where the socket can carry them: a malformed
@@ -4902,8 +4919,9 @@ connection from anywhere else keeps the session requirement, and
 sending input to a command inherits that gate, because a connection can
 send only to a subscription it holds; collector
 subscriptions and the all-collectors status subscription are
-gated on that check for a non-loopback peer under a non-loopback
-bind. Admission is not the last judgement: a connection the gate
+gated on that same check for a non-loopback peer on every bind, a
+specific LAN address included - the peer decides, never the bind
+host. Admission is not the last judgement: a connection the gate
 admitted is session-bound, swept about once a second and rechecked
 before every send, and ended inside 10 seconds of the login being
 cut or expiring, the named C<session_revoked> refusal best effort

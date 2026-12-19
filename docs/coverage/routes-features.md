@@ -182,12 +182,11 @@ collectors and internal producers), an ended command and a full queue. The cooki
 subscription from a non-exempt peer, which binds the connection to that
 login; a session-bound connection is rechecked about once a second by
 the sweep and synchronously before every send, unsubscribe alone never
-rechecked, and a loopback-exempt or ungated connection never swept;
-collector kinds are gated only on an
-exact `0.0.0.0` bind, a specific non-loopback bind leaving them ungated,
-flagged for ruling; the command kind and, separately named in the gate,
-the attach kind are gated on every bind; a loopback peer needs
-no session; handshake 403 for an untrusted Host or a foreign browser
+rechecked, and a loopback-exempt connection, or one no subscription
+has admitted yet, never swept; every kind is gated for a non-loopback
+peer on every bind, collector and all-collectors on a specific LAN
+address included, the peer deciding and never the bind host; a
+loopback peer needs no session; handshake 403 for an untrusted Host or a foreign browser
 source, Origin winning over Referer where both stand, so a foreign
 Referer beside a same-site Origin refuses nothing, 400 for a missing
 key or upgrade.

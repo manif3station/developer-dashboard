@@ -186,7 +186,7 @@ repository; no single summed feature number is claimed.
 | WebSocket wire | Binary frames routed as text, ping and pong, fragmentation, a reserved opcode, any RSV bit, an unmasked frame and a non-zero 64-bit length high word each a silent drop with no close frame, as the frame cap is; six application outbound shapes, plus handshake 101, 400 and 403, pong and close; 4,194,304 byte cap on the declared frame and the reassembled message | [WebSocket](WebSocket) |
 | Liveness | A frame at least every 15 seconds on a quiet connection; stale after 45 | [WebSocket](WebSocket) |
 | Sharing and the idle rule | One producer per identity; no listener for 30 seconds terminates it and frees the identity | [WebSocket](WebSocket) |
-| Stream access gate | The web's helper session, with the loopback-peer exemption; the command and attach kinds gated on every bind, collector kinds only on an exact `0.0.0.0` bind, flagged | [WebSocket](WebSocket) |
+| Stream access gate | The web's helper session, with the loopback-peer exemption; every kind gated for a non-loopback peer on every bind, collector streams on a specific LAN address included, the peer deciding and never the bind host | [WebSocket](WebSocket) |
 
 ## Skills
 

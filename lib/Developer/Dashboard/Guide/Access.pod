@@ -165,17 +165,25 @@ machine Ajax route (where a refused session falls through to the API key
 check, unchanged) and at WebSocket admission, layered roots included.
 Adding a helper again never resurrects a cut session, the last-helper case
 included, and a session record from before epochs existed fails closed, so
-everyone logs in again at upgrade; a legacy account mints its epoch on that
-login, and the login is refused with a named C<500> if the write fails. That
+everyone logs in again at upgrade; a legacy account, and any record
+whose epoch is missing, empty or a reference, mints its epoch on that
+login. Where storage alone refuses that write and the record stands
+exact, the login is refused with the named C<500> - a storage fault
+named for the correct-credential holder alone, a wrong password never
+reaching the write and drawing the generic refused login. That
 login write re-reads the record first: a rotation, revocation or removal
-landing during the derivation refuses the stale write, and the raced
-login holds no live session; a legacy password upgrade refused
+landing during the derivation refuses the stale write and the login
+whole, the ordinary generic C<401>, never the stale record
+authenticated and never a named epoch-storage refusal for an account
+that no longer stands; a legacy password upgrade refused
 stale the same way refuses the login whole, never a success
 carrying a session bound to the old epoch and born dead, while a
-storage failure beside the record still standing readable is warned and
-the proven login stands. A modern record already carrying its
-epoch takes no login write, so every login that would mint a
-session is judged once more at the end, whole and exact apart
+storage failure in that rehash alone, beside the record still
+standing readable, is warned and the proven login stands where an
+epoch stands or lands. A modern record already carrying its
+epoch takes no login write, so every login - one that would mint a
+session and a backfill storage refused alike - is judged once more
+at the end, whole and exact apart
 from the username written inside it, against
 the effective record as it stands then: changed, vanished, a
 nearer copy appearing, or storage that can no longer judge it all
@@ -298,7 +306,7 @@ unsearchable ancestor, a dead mount - fails a session check closed, never
 lets a login fall through to a deeper old password, and makes a revoke, a
 removal and C<--all> exit non-zero in words rather than certifying a copy
 they never saw; only a record that is confirmed absent is skipped, and a
-failed directory enumeration is never an empty root. A record whose epoch is not a valid string is repaired at login where the guarded backfill lands; where that backfill fails or the record went stale under it, the login is refused with a named C<500>, never a redirect carrying a session born dead; a legacy password upgrade refused stale is the plain refused login above. C<d2 auth list-sessions> lists the standing sessions
+failed directory enumeration is never an empty root. A record with no valid epoch - missing, empty or a reference, a plain number standing as one - is repaired at login where the guarded backfill lands; where storage alone refuses that backfill and the record stands exact at the final whole-record judgement, the login is refused with the named C<500>, and where the record went stale under it, changed, vanished or unjudgeable, it is the plain generic C<401>, never a redirect carrying a session born dead and never the stale record authenticated; a legacy password upgrade refused stale is the plain refused login above. C<d2 auth list-sessions> lists the standing sessions
 by username, expiry and the first 8 characters of the session id and no
 more, and a standing sessions root it cannot open or read is a loud
 failure, never a clean empty list, and a corrupt record is loud likewise;

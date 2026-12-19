@@ -230,10 +230,27 @@ sub verify_user {
     # the old epoch and born dead.
     return if !$verified;
     my $ready = $self->_ensure_session_epoch( $verified, $user_file );
-    # No valid epoch is the login route's named refusal - a backfill
-    # that failed or went stale mints nothing, so it is not re-judged
-    # here into a plain refused password.
-    return $ready if !_valid_session_epoch( $ready->{session_epoch} );
+    # Issue 573, cell 84: no record back from the backfill is the
+    # same stale refusal as the legacy upgrade above - the record
+    # a missing or invalid epoch would have been repaired in
+    # changed or vanished in the derivation window, so nobody is
+    # authenticated, never the stale record whole for a caller to
+    # trust and never a named epoch-storage refusal for an account
+    # that no longer stands. A record back without a valid epoch
+    # is storage alone refusing the write, and it is NOT returned
+    # here either: it takes the whole-record judgement below like
+    # every other record, so an incident landing beside that
+    # refusal - after the write seat's own re-read, or where the
+    # lock itself would not stand and that re-read never ran - is
+    # still no user, and only a record standing exact reaches the
+    # login route's named 500. That bound is what keeps the 500
+    # honest: unraced, the password right and the account standing
+    # exact, a storage fault is named, never hidden behind the
+    # generic password words; raced or gone, the answer is the
+    # ordinary refused login. A wrong password never reaches any
+    # of this, so the named refusal tells nobody but the
+    # correct-credential holder anything.
+    return if !$ready;
     # Issue 573: a modern record already carrying its epoch takes
     # no login write at all, so neither write seat's re-read stands
     # between the derivation and the session minted from the record
@@ -885,9 +902,17 @@ sub _store_user_record {
 # write is best-effort here, as the legacy password upgrade is: a storage
 # failure is warned and the original record returned without an epoch, and
 # the login route then refuses to issue a session that could never
-# validate, rather than minting a born-invalid one.
+# validate, rather than minting a born-invalid one. A stale record is
+# no storage failure (issue 573, cell 84), exactly as in the legacy
+# upgrade: a removal, rotation or revocation landing in the derivation
+# window means the password was proven against a record that no longer
+# stands, so nothing is returned and the caller authenticates nobody -
+# the invalid epoch never carries the stale record past the final
+# whole-record judgement the modern path always took.
 # Input: verified user hash reference, the record file it was read from.
-# Output: user hash reference, carrying an epoch when the write landed.
+# Output: user hash reference, carrying an epoch when the write landed,
+#         the original on a storage failure, or undef where the record
+#         no longer stands as verified.
 sub _ensure_session_epoch {
     my ( $self, $user, $file ) = @_;
     return $user if _valid_session_epoch( $user->{session_epoch} );
@@ -900,7 +925,7 @@ sub _ensure_session_epoch {
           ? $self->_store_user_record( $record, $file )
           : do { $stale = 1; undef };
     };
-    return $user if $stale;
+    return if $stale;
     if ( !$stored ) {
         my $error = $@ || 'unknown error';
         chomp $error;
@@ -1325,6 +1350,17 @@ sub _resolve_host_ips {
 
 # _canonical_ip($value)
 # Normalizes one IPv4/IPv6 literal into a comparable canonical string.
+# An IPv4-mapped IPv6 address (::ffff:127.0.0.1, in whatever spelling
+# the operating system hands a dual-stack peer back) is that IPv4
+# address, judged from the packed bytes - ten zero bytes, two 0xff
+# bytes, then the address - never from a spelling one platform's
+# inet_ntop chooses and another does not (issue 573, cell 85: the
+# peer judgement must read a mapped loopback peer as loopback and a
+# mapped LAN peer as the LAN address it is, on every leg). The
+# deprecated IPv4-compatible form is not mapped and is left as the
+# IPv6 address it spells, so nothing but the one mapped prefix is
+# widened. ::1 in any spelling canonicalises through inet_pton and
+# inet_ntop alike.
 # Input: raw IP string.
 # Output: canonical IP string or the original value when it is not an IP literal.
 sub _canonical_ip {
@@ -1338,7 +1374,11 @@ sub _canonical_ip {
     }
     if ( $value =~ /:/ ) {
         my $packed = Socket::inet_pton( AF_INET6, $value );
-        return defined $packed ? lc( inet_ntop( AF_INET6, $packed ) ) : lc $value;
+        return lc $value if !defined $packed;
+        return inet_ntoa( substr( $packed, 12 ) )
+          if length($packed) == 16
+          && substr( $packed, 0, 12 ) eq ( "\0" x 10 ) . "\xff\xff";
+        return lc( inet_ntop( AF_INET6, $packed ) );
     }
     return lc $value;
 }
@@ -1472,8 +1512,11 @@ are still accepted, so tightening the scheme never locks out an established
 helper user; when the owner of such a record next logs in successfully, the stretched rehash is attempted under the account lock after a re-read; that upgrade is best effort where storage alone refuses, a storage failure leaving the original standing, warned, to upgrade on a later login; a record changed or vanished in the derivation window refuses that login whole, never a success carrying a session bound to the old epoch, and a fresh login judges the record as it stands. The record is re-read just
 before that write, and before an epoch backfill alike: a rotation,
 revocation or removal landing during the derivation refuses the stale
-write. A modern record already carrying its epoch takes no login
-write, so every login that would mint a session is judged once more
+write and the login whole, no user authenticated, a missing or
+invalid epoch carrying nothing past it. A modern record already
+carrying its epoch takes no login
+write, so every login - one that would mint a session and a backfill
+storage refused alike - is judged once more
 at the end, whole and exact apart from the username written inside
 it, against the effective record as it stands then: changed,
 vanished, a nearer copy appearing, or storage that can no longer
@@ -1554,8 +1597,11 @@ old password, and makes a revoke, a removal and C<--all> loud rather than
 certifying a copy a file test skipped; a failed directory enumeration is
 never an empty root, and an epoch that is no epoch at all - missing,
 empty, or a reference a hand edit or a torn write left - is backfilled
-at login, the login refused if that write fails, rather than minting
-a session born dead; a plain number is a standing epoch like any
+at login: storage alone refusing that write beside the record
+standing exact is the login route's named 500, a record changed,
+vanished or unjudgeable in the window is no user and the generic
+refused login, rather than minting
+a session born dead or authenticating the stale record; a plain number is a standing epoch like any
 other defined non-empty plain value, left as it stands and judged
 like one. Layer discovery for the account and
 session roots is no bypass and bricks nothing else: a layer or project

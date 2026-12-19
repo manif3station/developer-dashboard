@@ -1,5 +1,4 @@
 <!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
-<!-- partial pass at master 7ef67dbab30035a5a73d90f3f4f1f64bd7666dae: the legacy page names clause in the Doctor sentence only; the page stamp above, and the verified-at claim in the note below it, stand for the rest of this page, which was not re-verified in that pass. -->
 # Architecture
 
 > Authored in the repository under docs/wiki. Verified from the code
@@ -37,6 +36,11 @@ layers in places, staged helpers always live in the home runtime, and
 some state lives in hashed roots. Read the lookup you care about in
 `PathRegistry`; [Namespacing](Namespacing), [EnvFiles](EnvFiles),
 [Skills](Skills) and [Collectors](Collectors) cover their own chains.
+Existence is judged, not assumed: a layer name storage cannot
+judge is skipped by tolerant ordinary discovery, not absent; the
+auth and session roads are strict and loud over it,
+`revoke-sessions --all` alone attempting the reachable roots
+beside the collected failure.
 
 **Code layers** below are a reading aid, not a partition and not a
 dependency order. They do not call cleanly downwards. The enumerated
@@ -130,8 +134,9 @@ different wording -
 `PageRuntime` requiring nothing, and `SkillManager` inventing a
 registry it was not given. The enumerated snapshot names them.
 
-The composition root is `share/private-cli/_dashboard-core`, and it
-does not always reach the wiring: help and `complete` are answered
+The composition root is `share/private-cli/_dashboard-core`, the
+private core, staged where managed and shipped through the
+interpreter where not, and it does not always reach the wiring: help and `complete` are answered
 and exit first. Then, in order: paths, files, indicators, collectors
 and their runner, config with file aliases registered back, pages,
 page runtime, auth, actions, resolver, Docker, doctor, housekeeper,
@@ -159,21 +164,41 @@ paths: its skill test builds a `SkillManager` in-process, and what it
 shells to is the bare `d2` found on `PATH`. Helpers are staged under
 the home runtime's `cli/dd/` - `~/.d2` where only that exists - and
 core stubs exec `_dashboard-core`; many commands have no `CLI::*`
-module at all.
+module at all. A canonical built-in is terminal at its
+exact path (managed, shipped through the interpreter, or loud;
+never shadow or sibling), and only an unclaimed name resolves
+layered custom or skill.
 
 Registries, config, env. `Config` merges global, skill fragments and
 repo configuration: hashes recursively, collectors, providers and
 indicators by identity, other arrays and scalars replaced wholesale.
 `PathRegistry` lazily reaches `Platform`; `Folder` compile-loads
 `Config`, `FileRegistry` and `PathRegistry`, which is one of the
-cycles; `EnvLoader` uses the JSON helper.
+cycles; `EnvLoader` uses the JSON helper. Discovery is tolerant
+everywhere except the auth seat: the users and sessions roots are
+strict, dying loud over a layer or project marker storage cannot
+judge, with one exception - bulk revoke collects that failure and
+attempts the reachable roots, still exiting non-zero, reusing no
+tolerant snapshot, and read-only resolution ensures nothing, so a
+session recheck stays a read and an unstageable home bricks no
+unrelated command.
 
 Stores. Not every store simply takes paths: `IndicatorStore::Watch`
 takes an optional backend and may return undef, and `Auth` needs the
 file registry too. `WriteSequence`, the standing write counter the
 collector and indicator stores share, belongs here; an earlier table
 omitted it from every layer and put several other modules in two.
-The enumerated list is the exhaustive one.
+The enumerated list at the end of this page is a dated snapshot,
+not a live exhaustive inventory: it is true at its verified commit
+only, and the source has moved since, as the caveat beside that block
+states. Every account
+writer in a chain is normally serialised by one home-end
+`.accounts.lock`, readers never, bulk revoke falling back per copy
+where that lock cannot be taken and an add, rotation or removal
+degrading to each standing layer's own lock where that lock open is
+refused, or the home auth directory never stood and cannot be made,
+with no copy in the refused layer, a layered account still loud
+whole.
 
 Pages and actions. `PageResolver` requires an actions object, stores
 it and never uses it: a dead dependency, not wiring. `ActionRunner`
@@ -181,8 +206,7 @@ reaches `CommandRunner` only for Windows background termination; its
 foreground path is its own system call with an alarm.
 
 Collectors and lifecycle. `Doctor` covers permissions, helper drift,
-shell bootstrap, SSL, hook results and legacy Latin-1/CP1252 page
-names, and `Housekeeper` more than
+shell bootstrap, SSL and hook results, and `Housekeeper` more than
 stale temp state; read their POD for scope. `CollectorRunner` loads
 `InternalCLI` and never calls it, and so does `RuntimeManager` - the
 scanned edges at the end of this page mark both load-only. The server
@@ -238,7 +262,24 @@ and `Zipper` builds a `SkillDispatcher`.
 ## A few flows, end to end
 
 **A command.** Built-ins are resolved before custom commands, so a
-deeper custom command never shadows a built-in of the same name. On
+deeper custom command never shadows a built-in of the same name. A canonical built-in is
+terminal and its exact path only: the managed helper staged if the home can
+take one, a stripped managed bit repaired, the shipped asset through the
+interpreter beside an unstageable home or a non-regular or unmarked staged
+helper or core - a non-empty user-owned file at either name never answers as the
+built-in and stands untouched, an empty unmarked file and a dangling or looped name restaged over - or a
+loud refusal - never a project shadow, an extension sibling or an unknown
+answer. The supervised seats judge the core the same way: the web
+listener and the collector supervisor, loop and worker spawn the staged
+core only where staging judges it managed, otherwise the shipped core
+or a loud refusal naming the core - an absent staged name, or a managed
+core not advertising itself, keeping the staged-path fallback where no
+shipped core advertises either, a spawn failure never a judged refusal;
+the SSL backend and system menu
+worker builders judge the core beside whatever the inherited
+running-helper variable names through one shared judge the same way,
+the variable earning an unmarked standing core nothing. Only a name no built-in claims resolves as a custom or skill command
+from the deepest child layer back to home, extension expansion included. On
 Windows the resolved command is run, not exec'd. Hook output is not
 uniformly streamed: per-command doctor hooks are not streamed, so
 doctor JSON stays clean from those, but main-gate hooks always
@@ -290,8 +331,18 @@ on a restart tried three times running; if that setup keeps failing
 the supervisor stops, and no outside watchdog restarts it. Public
 start and stop exist on the server
 object. Binary and fragmented frames are accepted, and some protocol
-errors close silently, so refusals are not always named. See
-[WebSocket](WebSocket).
+errors close silently, so refusals are not always named.
+Session-bound connections are rejudged about once a second, before
+the producer tick: one whose helper login no longer stands -
+rotation, removal, logout of that session, an explicit revoke,
+expiry or a corrupt record - is dropped, with one best-effort
+`session_revoked` refusal envelope where an identity stands and
+the socket can carry it behind any backlog, so a backed-up or
+non-reading client may see only the close; no command output is
+queued behind it. Every subscription kind is session-gated for a
+non-loopback peer on every bind, the peer deciding and never the
+bind host; a loopback-exempt connection, and one no subscription
+has admitted yet, is never swept. See [WebSocket](WebSocket).
 
 **A skill command.** Lookup merges per command across layers, so a
 shallower layer's command can be the one that runs; deepest-skill
