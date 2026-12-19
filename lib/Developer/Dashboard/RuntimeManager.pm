@@ -1551,6 +1551,36 @@ sub _record_proves_pid {
     return 0;
 }
 
+# _record_pid_recycled($rec, $pid, $rows, $kind)
+# Issue 618: proven gone, told apart from merely unproven.
+# A holder whose token is readable, comparable with the
+# record's own and different is positively not the process
+# the record names, so a stop may consume that record
+# clean and never signal the stranger. Everything short
+# of that - no record token, no readable holder token, no
+# field both carry, a record out of scope or of another
+# kind - is unproven, never recycled: unknown still
+# refuses. The field judged is the one _record_proves_pid
+# judges, ticks in preference, so the two verdicts can
+# never both stand.
+# Input: record, pid, optional listing, optional kind.
+# Output: boolean.
+sub _record_pid_recycled {
+    my ( $self, $rec, $pid, $rows, $kind ) = @_;
+    return 0 if !$rec || !defined $rec->{pid} || $rec->{pid} !~ /^\d+$/ || $rec->{pid} != $pid;
+    return 0
+      if defined $kind && defined $rec->{kind} && $rec->{kind} ne ''
+      && $rec->{kind} ne $kind;
+    return 0 if !$self->_record_in_scope($rec);
+    return 0 if !defined $rec->{startticks} && !defined $rec->{starttime};
+    my $token = $self->_identity_token( $pid, $rows ) or return 0;
+    return "$rec->{startticks}" eq $token->{ticks} ? 0 : 1
+      if defined $rec->{startticks} && defined $token->{ticks};
+    return "$rec->{starttime}" eq $token->{started} ? 0 : 1
+      if defined $rec->{starttime} && defined $token->{started};
+    return 0;
+}
+
 # _started_not_before($child_row, $parent_row)
 # Issue 479 F5: whether one listing row started not before
 # another, on the finest token both rows carry (ticks in
@@ -4501,7 +4531,21 @@ sub _terminate_recorded_ajax_trees {
             my $pid = $rec->{pid};
             next if !$self->_pid_is_running($pid);
             if ( !$self->_record_proves_pid( $rec, $pid, undef, 'ajax' ) ) {
-                warn "d2 stop: recorded ajax pid $pid is unproven or recycled; left standing\n";
+
+                # Issue 618: a readable different token is
+                # proven gone, not unclean for ever. The
+                # record is consumed and the stranger never
+                # signalled; a record carrying retained
+                # pairs is not consumed here, because those
+                # pairs name pids no listing has cleared.
+                # No readable token stays unproven below.
+                if ( !@{ $rec->{stored_pairs} || [] }
+                    && $self->_record_pid_recycled( $rec, $pid, undef, 'ajax' ) )
+                {
+                    unlink $rec->{file};
+                    next;
+                }
+                warn "d2 stop: recorded ajax pid $pid is unproven; left standing\n";
                 push @unproven, $rec;
                 next;
             }
@@ -4524,6 +4568,7 @@ sub _terminate_recorded_ajax_trees {
             last if time() >= $_SIGNAL_DEADLINE;
             _charged_sleep 0.1;
         }
+        my %proven_gone;
         for my $rec (@live) {
             my $pid = $rec->{pid};
             if ( $self->_pid_is_running($pid) ) {
@@ -4536,6 +4581,16 @@ sub _terminate_recorded_ajax_trees {
                         1;
                     };
                 }
+                elsif ( !@{ $rec->{stored_pairs} || [] }
+                    && $self->_record_pid_recycled( $rec, $pid, undef, 'ajax' ) )
+                {
+
+                    # The worker ended in the grace and a
+                    # stranger holds the pid now: proven
+                    # gone, consumed, never a survivor.
+                    $proven_gone{ $rec->{file} } = 1;
+                    unlink $rec->{file};
+                }
                 else {
                     warn "d2 stop: recorded ajax pid $pid changed generation during the grace; left standing\n";
                 }
@@ -4545,7 +4600,9 @@ sub _terminate_recorded_ajax_trees {
         # Issue 618: the verdict in the open. The one-line
         # form parsed the ternary into grep's list, so a
         # survivor answered undef, no verdict at all.
-        my @survivors = grep { $self->_pid_is_running( $_->{pid} ) } @live;
+        my @survivors = grep {
+            !$proven_gone{ $_->{file} } && $self->_pid_is_running( $_->{pid} )
+        } @live;
         return ( @survivors || @unproven ) ? 0 : 1;
     }
     my @records = $self->_read_ajax_spawn_records;
@@ -4566,10 +4623,31 @@ sub _terminate_recorded_ajax_trees {
     # above, but a cash-out no listing could judge is not
     # clean - on a host without procfs the recorded reach
     # does not exist, and saying so is the truthful answer.
-    # The stop callers keep their own judgements; consuming
-    # this verdict whole needs that census first, or every
-    # stale record there is unclean for ever.
-    return 0 if !defined $rows;
+    # A live holder there still needs that census; a dead
+    # record carrying nothing retained does not.
+    if ( !defined $rows ) {
+
+        # Issue 618: one record no listing is needed to
+        # judge. A pid not running, carrying no retained
+        # pairs, names nobody standing, so it is consumed
+        # clean instead of unclean for ever on a host with
+        # no procfs. A live holder under the unreadable
+        # listing, and a dead worker whose retained pairs
+        # name pids no listing has cleared, still refuse
+        # with their records preserved.
+        my $unknown = 0;
+        for my $rec (@records) {
+            if ( !$self->_pid_is_running( $rec->{pid} )
+                && !@{ $rec->{stored_pairs} || [] } )
+            {
+                unlink $rec->{file};
+            }
+            else {
+                $unknown = 1;
+            }
+        }
+        return $unknown ? 0 : 1;
+    }
     my @active;
     for my $rec (@records) {
         # A record whose worker's pid stands recycled is
@@ -9131,23 +9209,36 @@ sub _listener_pids_for_port {
         @pids = $self->_listener_pids_with_proc_holders( \@pids, $port ) if @pids;
     }
     else {
-        my $ss_missing = 0;
-        if ( $exit_code == 127 || $exit_code == 255 ) {
-            $ss_missing = 1;
+        # Issue 618: inside a stop, ss absent is the
+        # bounded road's own 127 Can't exec shape, exactly.
+        # Exit 255 with "Cannot open netlink socket: No
+        # such file or directory" is ss standing and
+        # failing - neither the code nor the words are
+        # absence - and it refuses, the lsof and proc roads
+        # giving nobody never laundering a scan that never
+        # answered. Outside a stop a query keeps its old
+        # degradation whole: 127, 255 or a missing-tool
+        # stderr takes those roads, any other failure
+        # answers nobody, never fatal.
+        my $ss_missing;
+        if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ) {
+            $ss_missing =
+                 $exit_code == 127
+              && defined $stderr
+              && $stderr =~ /Can't exec/ ? 1 : 0;
+            _refuse_unknown_stop_scan( $exit_code, 'ss listener' )
+              if !$ss_missing;
         }
-        elsif ( defined $stderr && $stderr =~ /(?:not found|No such file or directory|Can't exec)/i ) {
-            $ss_missing = 1;
+        else {
+            $ss_missing =
+              ( $exit_code == 127 || $exit_code == 255 )
+              || ( defined $stderr
+                && $stderr =~ /(?:not found|No such file or directory|Can't exec)/i )
+              ? 1 : 0;
         }
         if ($ss_missing) {
             @pids = $self->_listener_pids_for_port_via_lsof($port);
             @pids = $self->_listener_pids_for_port_via_proc($port) if !@pids;
-        }
-        else {
-
-            # Issue 618: ss standing and failing is unknown,
-            # never nobody; ss absent alone takes the lsof
-            # and proc roads above.
-            _refuse_unknown_stop_scan( $exit_code, 'ss listener' );
         }
     }
     return @pids;
@@ -9460,7 +9551,7 @@ sub _listener_pids_for_port_via_lsof {
         _bounded_system 'lsof', '-nP', "-iTCP:$port", '-sTCP:LISTEN', '-Fp';
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'lsof listener', $stderr );
+    _refuse_unknown_stop_scan( $exit_code, 'lsof listener', $stderr, 1 );
     return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
     my %seen;
     my @pids;
@@ -9490,7 +9581,7 @@ sub _listener_pids_for_port_via_netstat {
         _bounded_system 'netstat', '-ano', '-p', 'tcp';
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'netstat listener', $stderr );
+    _refuse_unknown_stop_scan( $exit_code, 'netstat listener', $stderr, 1 );
     return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
     my %seen;
     my @pids;
