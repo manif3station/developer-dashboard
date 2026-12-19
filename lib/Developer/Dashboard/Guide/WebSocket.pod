@@ -573,20 +573,34 @@ does every supported frame draw an answer: an accepted
 C<unsubscribe> of an identity the connection holds, and an
 accepted C<send>, are silent.
 
-The wire layer, for a hand-rolled client: a binary frame is
-routed to the subscription router exactly as a text frame is, and one
+The wire layer, for a hand-rolled client: a text message is decoded once,
+strictly, and routed to the subscription router; invalid UTF-8 is closed
+with code 1007 and never routed. A binary message is received and left at
+that - bytes, never UTF-8 judged, no binary verb exists - and one
 connection can hold many subscriptions; fragmentation and continuation
 frames are assembled, a lone continuation is accepted, and a new data
-frame discards a partial message; a ping is answered with a pong and a
-pong is ignored; a close is answered best-effort with an empty close
-frame, its status and reason not echoed - one flush attempt, then the
-socket drops, so a blocked or partial write can leave that answer unsent;
-a reserved opcode, any RSV bit, an unmasked client frame and a non-zero
-64-bit length high word are each a silent drop, no close frame sent and
-no error named on the wire, exactly as a frame beyond the 4,194,304 byte
-cap on both the declared frame payload and the reassembled message is.
-The only close frame the server sends is the empty answer to a client's
-own close, above. The handshake accepts any path on
+frame discards a partial message; a ping is answered with a pong, and a
+pong stamps the received clock, which is its whole job; a close is answered
+best-effort with an empty close frame, its status and reason not echoed -
+one flush attempt, then the socket drops, so a blocked or partial write can
+leave that answer unsent; a reserved opcode, any RSV bit, an unmasked
+client frame and a non-zero 64-bit length high word are each a silent drop,
+no close frame sent and no error named on the wire, exactly as a frame
+beyond the 4,194,304 byte cap on both the declared frame payload and the
+reassembled message is. Control frames are at most 125 bytes and never
+fragmented. The close frames the server sends are that empty answer, the
+1007 close for invalid UTF-8 text (each one flush, then the drop), and the
+two loud bounded closes under L<Connection Liveness>: 4001 for liveness
+eviction and 4002 for output overflow, which drain behind whole buffered
+frames instead. Files, logs and command lines are decoded once at the
+boundary; invalid sequences become U+FFFD with valid text around them
+intact, and a character split across a tail read is held as bytes until it
+decodes whole. A valid non-ASCII collector name roundtrips and routes, and
+an unknown name gets the standing refusal correctly encoded. Command input
+is not raw wire bytes: the send verb is a text frame decoded once at the
+frame boundary, then re-encoded to UTF-8 bytes plus a newline for the
+command, the queue bound counting those bytes. Raw bytes inside the
+all-collectors status payload, built elsewhere, are outside this boundary. The handshake accepts any path on
 the WebSocket port and answers 101, 400 for a missing key or upgrade, and
 403 for an untrusted Host or a foreign browser source, Origin winning
 over Referer where both stand, so a foreign Referer beside a same-site
@@ -627,29 +641,56 @@ supplied, and an C<AbortSignal> is honoured.
 
 =head1 Connection Liveness
 
-The server keeps every connection speaking. On an open connection
-with no queued text of its own, a liveness frame is queued when 15
-whole seconds have passed since the last queued text frame, enveloped
-like every other frame under the reserved identity C<ws:liveness>, its
-payload an object carrying a rising sequence number. Only a queued text
-frame stamps that clock: pong and close frames go unstamped, and inbound
-frames never stamp it, so an inbound-only or pinging connection still
-receives beats, and a connection busy with text receives none. Queued is
-not arrived, either: the clock is whole seconds and the flush may not
-move the frame at once. The heartbeat is a floor under queued text, not a
-fixed stream and not an arrival promise. The reserved identity is not subscribable;
-asking for it is refused.
+The server keeps every connection speaking, and reclaims one that has
+stopped. The bound is 45 seconds in production, with a beat at a third of
+it, 15 seconds. It is a constructor seam only, C<liveness_seconds> in
+L<Developer::Dashboard::WebSocket>: no configuration key sets it, the
+production server always runs 45, and 0 disables the drop, the protocol
+ping and the heartbeat together.
 
-The bridge tracks when the connection last carried a frame
-and reports the connection stale through the state hooks
-after 45 seconds of silence, three missed beats; a frame
-arriving after the stale mark clears it. The state is the
-page's to use through those hooks: the shared header does
-not display it. The stale mark is the page's own view: it
-means this page has seen nothing for 45 seconds, and under
-heavy congestion a live connection can read stale while the
-server counts it healthy; the three-beat threshold is what
-absorbs ordinary bursts.
+Two clocks stand. The sent clock: on an open connection, a liveness frame
+is queued when 15 whole seconds have passed since the last queued text
+frame, enveloped like every other frame under the reserved identity
+C<ws:liveness>, its payload an object carrying a rising sequence number.
+Only a queued text frame stamps that clock, so an inbound-only connection
+still receives beats and a connection busy with text receives none.
+Queued is not arrived: the clock is whole seconds, up to one second early,
+and the flush may not move the frame at once. The reserved identity is not
+subscribable; asking for it is refused. Browser JavaScript cannot see a
+protocol ping, so this envelope alone holds off the page stale clock.
+
+The received clock is stamped at accept, at handshake open and on every
+frame, pong included. After a beat of received silence the server sends a
+protocol ping, at most once per beat; a browser pongs it itself. No frame
+for the bound evicts the client inside the bound plus one loop tick: its
+subscriptions leave their producers, empty producers take the idle stamp,
+and the slot returns at once, while the transport drains its whole-frame
+backlog and a close frame with application code 4001 and reason
+C<d2-liveness> inside one further bound. A pong-answering idle client
+stands past 45 seconds, and a busy client is never pinged into a drop.
+Output overflow takes the same draining road with code 4002 and reason
+C<d2-overflow>: a frame that would carry queued output past the ceiling is
+refused whole and latches that close behind the prior whole frames, so a
+single producer line over the bound ends the connection loudly rather than
+delivering or leaving a silent hole. Handshake, open and draining phases
+are each bounded by the client cap; past the draining cap the oldest
+draining transport is dropped for the new one.
+
+The bridge tracks when the connection last carried a frame and reports it
+stale through the state hooks after 45 seconds of silence, then closes an
+open socket in the same tick rather than leaving it permanent; a later
+frame does not clear that close. A close event withheld by the transport
+is completed locally once per socket at five seconds. The standing close
+path reconnects on its fixed 1 second timer; the states run stale, close,
+reconnecting, reconnected. There is no lengthening backoff and no
+disconnected display in this shape. A short-form command entry standing at
+a stale close, a 4001 eviction or a 4002 overflow ends there, its handlers
+kept, so no side-effect command repeats unasked; the exact read-only
+C<ws:cmd@d2.ws.status> alone replays, named attach and collector entries
+replay as before, and an ordinary drop retires nothing. Only a fresh page
+declaration sends a retired short form again. Under heavy congestion a
+live connection can read stale while the server counts it healthy; the
+three-beat threshold is what absorbs ordinary bursts.
 
 =head1 Sharing: One Producer Per Identity
 

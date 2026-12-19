@@ -4422,8 +4422,8 @@ Developer::Dashboard::WebSocket - the dashboard's WebSocket server (item 80)
 =head1 DESCRIPTION
 
 One server object on its own listener. C<new> requires the paths registry and dies
-without it, and takes optional C<idle_seconds>, C<handshake_seconds> and
-C<setup_seconds>, each a non-negative number; nothing listens until C<start>.
+without it, and takes optional C<idle_seconds>, C<handshake_seconds>,
+C<setup_seconds> and C<liveness_seconds>, each a non-negative number; nothing listens until C<start>.
 C<start> binds before anything is served and either returns with the serving
 routine under way and the listener owned, or dies with the listener closed and
 nothing held, so a server that is not running never leaves a bound port behind.
@@ -4459,8 +4459,16 @@ handshake GUID.
       paths => $paths, %args );
 
 Builds a websocket server over the required paths registry, dying without
-one. Idle_seconds and handshake_seconds default to 30 and setup_seconds to
-5; each must be a non-negative number or the constructor dies naming it.
+one. Idle_seconds and handshake_seconds default to 30, setup_seconds to 5 and
+liveness_seconds to 45; each must be a non-negative number or the
+constructor dies naming it. Liveness_seconds is how long an open
+connection may receive nothing before it is evicted with close code 4001
+and its slot and producers reclaimed, with the protocol ping and the
+C<ws:liveness> heartbeat at a third of it; 0 disables drop, ping and
+heartbeat together, though an overflow close 4002 still drains inside 45
+seconds. It is a constructor seam only: the production server is built
+with the paths registry alone, so production always runs 45, and no
+configuration key sets it.
 Returns the server, not running and holding no listener; host and port come
 from the web settings at start, not from here.
 
@@ -4556,6 +4564,7 @@ tools that need a server bound to a fixture home's web settings.
       idle_seconds      => 30,    # optional; 30 is the production default
       handshake_seconds => 30,    # optional; 30 is the production default
       setup_seconds     => 5,     # optional; 5 is the production default
+      liveness_seconds  => 45,    # optional; 45 is the production default
   );
   $server->start;            # binds web_settings' websocket_port
   my $port  = $server->port;
@@ -4564,7 +4573,8 @@ tools that need a server bound to a fixture home's web settings.
   $server->stop;             # releases the listener
 
 Construction requires the paths registry and dies without it;
-idle_seconds, handshake_seconds and setup_seconds are optional
+idle_seconds, handshake_seconds, setup_seconds and liveness_seconds are
+optional
 and must each be a non-negative number. start binds the listener
 before anything is served, and a bind failure dies there,
 synchronously, rather than leaving a half-started server behind.
