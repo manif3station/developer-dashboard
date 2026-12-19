@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Config ();
+use Encode qw(decode FB_CROAK FB_DEFAULT LEAVE_SRC);
 use Developer::Dashboard::DirEntries qw(sorted_dir_entries);
 use IPC::Open3 qw(open3);
 use File::Spec;
@@ -27,6 +28,7 @@ use Developer::Dashboard::PathRegistry ();
 use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::Runtime::Result;
 use Developer::Dashboard::SkillManager;
+use Developer::Dashboard::Codec qw(strip_editor_markers);
 use Developer::Dashboard::Platform qw(command_argv_for_path is_runnable_file resolve_runnable_file);
 our $MODULE_SOURCE_PATH = File::Spec->rel2abs(__FILE__);
 
@@ -1338,20 +1340,38 @@ sub _skill_page_response {
 sub _merge_saved_url_query {
     my ( $target, $params ) = @_;
     my $uri = URI->new($target);
+    # Key identity is bytes, one spelling: the saved URL names
+    # its keys in unescaped bytes, the request in decoded text,
+    # and standing apart both copies survived the merge. Decoded
+    # text is UTF-8 exactly once, a byte string stands untouched,
+    # so the incoming value wins and escaping takes bytes too.
+    require Encode;
+    my $bytes = sub { utf8::is_utf8( $_[0] ) ? Encode::encode( 'UTF-8', $_[0] ) : $_[0] };
+    # The saved query through the one marker strip first: split
+    # on the ampersand alone, a semicolon marker took the pair
+    # beside it down or leaked inside its value.
     my %merged;
-    for my $pair ( split /&/, scalar( $uri->query // '' ) ) {
+    for my $pair ( split /&/, strip_editor_markers( scalar( $uri->query // '' ) ) ) {
         next if $pair eq '';
         my ( $key, $value ) = split /=/, $pair, 2;
-        $merged{ uri_unescape($key) } = uri_unescape( defined $value ? $value : '' );
+        $merged{ $bytes->( uri_unescape($key) ) } = uri_unescape( defined $value ? $value : '' );
     }
+    # The editor's own markers never leave in a redirect,
+    # saved target or incoming alike.
+    delete @merged{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces)};
     for my $key ( keys %{ $params || {} } ) {
-        next if $key eq 'splat';
+        next if $key eq 'splat'
+          || $key =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token|dd_ack_nonces)\z/;
         my $value = $params->{$key};
         $value = $value->[ -1 ] if ref($value) eq 'ARRAY';
-        $merged{$key} = defined $value ? $value : '';
+        $merged{ $bytes->($key) } = defined $value ? $value : '';
     }
-    $uri->query( join '&', map { uri_escape($_) . '=' . uri_escape( $merged{$_} ) } sort keys %merged )
-      if %merged;
+    # The merged query stands whole even where it is empty: a
+    # saved query that was the editor marker alone, stripped to
+    # nothing, left untouched leaked the marker outside.
+    $uri->query( %merged
+        ? join '&', map { uri_escape( $bytes->($_) ) . '=' . uri_escape( $bytes->( $merged{$_} ) ) } sort keys %merged
+        : undef );
     return $uri->as_string;
 }
 
@@ -1474,7 +1494,19 @@ sub _read_skill_page_instruction {
     my $instruction = <$fh>;
     my $closed = ref($close_callback) eq 'CODE' ? $close_callback->($fh) : close $fh;
     die "Unable to close $file: $!" if !$closed;
-    return $instruction;
+    return $instruction if !defined $instruction;
+    # Text inside, bytes only at the disk, skill pages exactly
+    # as saved ones: read as bytes, a Chinese static page stood
+    # whole only until captured CODE output decoded to text
+    # beside it - plain ASCII capture included - and the join
+    # promoted the static UTF-8 bytes byte by byte into
+    # mojibake. One decode at this read, the saved-page shape:
+    # valid UTF-8 exact, older-invalid bytes the replacement a
+    # UTF-8 page can honestly show. The cache comparison and
+    # raw_instruction both take this same text, so they still
+    # meet each other whole.
+    return eval { decode( 'UTF-8', $instruction, FB_CROAK | LEAVE_SRC ) }
+      // decode( 'UTF-8', $instruction, FB_DEFAULT );
 }
 
 # _skill_nav_fingerprint($stat)
