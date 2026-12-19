@@ -517,6 +517,193 @@ SKIP: {
     close $peer2;
 }
 
+SKIP: {
+    # The output-overflow drop is loud and bounded, never
+    # silent (Ryan ruling, 19 Dec 2026). _queue_frame sets
+    # the overflow latch once queued output passes
+    # MAX_OUT_BUFFER and refuses further queueing, and
+    # _flush_client then drops the client whole: no close
+    # frame, so the page sees 1006, an ordinary drop, and
+    # replays standing short-form commands, restarting one
+    # that finished while its output was being discarded -
+    # the same harm the 4001 eviction close above exists to
+    # stop, through the one drop path left silent. Contract
+    # pinned: application close code 4002, reason
+    # d2-overflow (4002 stands on no other wire in the
+    # product or the tests - the only 4002s in the tree are
+    # process ids), distinct from 4001 because the cause is
+    # a discarded stream, not silence. The logical slot and
+    # subscriptions are reclaimed the slice the overflow is
+    # met, nothing further is routed, and the transport
+    # drains on the existing serving slices (_flush_pending
+    # and _tick_liveness, driven here; the serving state
+    # carries cfg, so the flush path knows the bound) inside
+    # a drain deadline following the same liveness_seconds
+    # bound as the eviction drain, never longer. What a
+    # resumed reader is owed is a parseable stream ending
+    # on 4002, whole frames only - not one named mechanism:
+    # draining the whole buffered backlog behind the close
+    # (the eviction shape) passes, and so would truncating
+    # at a frame boundary, since the stream past the latch
+    # is already discarded and the connection is ending
+    # either way. Discarding the buffer blind fails, as it
+    # should: the kernel can end mid-frame, and close bytes
+    # behind a truncated frame parse as its payload, never
+    # as a close. The under-cap slow client is not re-pinned
+    # here: t/1052 finding 1 holds it, still subscribed and
+    # delivering after a pause.
+    require IO::Socket::INET;
+    require Socket;
+    my $real  = \&Time::HiRes::time;
+    my $clock = $real->();
+    local *Time::HiRes::time = sub { $clock };
+    my $pair = sub {
+        my $listen = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0,
+            Listen => 1, ReuseAddr => 1 ) or return;
+        my $peer = IO::Socket::INET->new(
+            PeerAddr => '127.0.0.1', PeerPort => $listen->sockport ) or return;
+        my $sock = $listen->accept or return;
+        close $listen;
+        for my $h ( $sock, $peer ) { binmode $h; $h->blocking(0) }
+        setsockopt( $sock, Socket::SOL_SOCKET(), Socket::SO_SNDBUF(), 65536 );
+        setsockopt( $peer, Socket::SOL_SOCKET(), Socket::SO_RCVBUF(), 65536 );
+        # 64k buffers, not the eviction arm's 4k: the drain
+        # below carries over a megabyte, and through 4k
+        # buffers it judged TCP timers for 27 seconds on the
+        # throwaway mutant, against 10 milliseconds here.
+        # Fill the kernel with whole text frames until it
+        # refuses, keeping the unsent remainder as the head
+        # of the queued output. The frames are large against
+        # the buffers so the kernel ordinarily ends mid-frame
+        # (8k frames landed it on a boundary, where a blind
+        # discard would have parsed by luck),
+        # exactly as a partial syswrite leaves it. Raw filler
+        # would make a parseable stream impossible to judge.
+        my ( $pending, $full, $seq ) = ( '', 0, 0 );
+        for ( 1 .. 4000 ) {
+            $pending .= Developer::Dashboard::WebSocket::_frame_bytes(
+                1, 'FILL549-' . ++$seq . '-' . ( 'K' x 50000 ) )
+              if length $pending < 51000;
+            my $w = syswrite( $sock, $pending );
+            if ( !defined $w ) { $full = 1; last }
+            substr( $pending, 0, $w ) = '' if $w;
+        }
+        return $full ? ( $sock, $peer, $pending ) : ();
+    };
+    my $stage = sub {
+        my ( $s, $pending ) = @_;
+        my $fd = fileno $s;
+        my $client = { fd => $fd, phase => 'open', sock => $s,
+            subs => { 'ws:cmd@fix549.overflow' => 1 },
+            out => $pending, liveness_seq => 0,
+            last_received_at => $clock, last_sent_at => time() };
+        my $state = { clients => { $fd => $client },
+            cfg => { liveness_seconds => 6 },
+            producers => { 'ws:cmd@fix549.overflow' =>
+                { subscribers => { $fd => $client } } } };
+        # Through the product queue path, so the latch is the
+        # product's own, set on genuinely queued output.
+        for my $i ( 1 .. 500 ) {
+            last if $client->{overflow};
+            Developer::Dashboard::WebSocket::_queue_text(
+                $client, "OVER549-$i-" . ( 'O' x 16000 ) );
+        }
+        return ( $state, $client );
+    };
+    my $slices = sub {
+        my ($state) = @_;
+        Developer::Dashboard::WebSocket::_flush_pending($state);
+        Developer::Dashboard::WebSocket::_tick_liveness(
+            { liveness_seconds => 6 }, $state );
+    };
+    my ( $sock, $peer, $pending ) = $pair->();
+    skip 'platform will not stage a full kernel buffer', 5 if !$sock;
+    my ( $state, $client ) = $stage->( $sock, $pending );
+    my $latched = length $client->{out};
+    Developer::Dashboard::WebSocket::_queue_text( $client, 'AFTER-LATCH549' );
+    ok( $client->{overflow}
+          && $latched > Developer::Dashboard::WebSocket::MAX_OUT_BUFFER()
+          && length( $client->{out} ) == $latched
+          && $client->{phase} eq 'open'
+          && keys %{ $state->{producers}{'ws:cmd@fix549.overflow'}{subscribers} },
+        'overflow premise: kernel full, latch set past MAX_OUT_BUFFER, queueing refused, subscription standing' )
+      or diag 'queued ' . $latched . ' overflow ' . ( $client->{overflow} // 0 );
+    # The frozen clock is set to the real one at the trigger,
+    # so a deadline stamped on either clock is judged alike.
+    $clock = $real->();
+    $client->{last_received_at} = $clock;
+    $slices->($state);
+    ok( !( grep { ( $_->{phase} // '' ) eq 'open' } values %{ $state->{clients} } )
+          && !keys %{ $state->{producers}{'ws:cmd@fix549.overflow'}{subscribers} },
+        'overflow reclaims the slot and subscriptions at once, drain or not' );
+    Developer::Dashboard::WebSocket::_queue_text( $client, 'AFTER-OVERFLOW549' );
+    my ( $got, $eof ) = ( '', 0 );
+    my $until = $real->() + 30;
+    while ( !$eof && $real->() < $until ) {
+        $slices->($state);
+        my $moved = 0;
+        while (1) {
+            my $n = sysread( $peer, my $chunk, 65536 );
+            last if !defined $n;
+            if ( !$n ) { $eof = 1; last }
+            $got .= $chunk;
+            $moved = 1;
+        }
+        Time::HiRes::sleep(0.005) if !$moved && !$eof;
+    }
+    my @frames;
+    my $rest = $got;
+    while ( length $rest >= 2 ) {
+        my ( $b1, $b2 ) = unpack( 'CC', substr( $rest, 0, 2 ) );
+        my $len  = $b2 & 0x7F;
+        my $head = 2;
+        if ( $len == 126 ) { last if length($rest) < 4; $len = unpack( 'n', substr( $rest, 2, 2 ) ); $head = 4 }
+        elsif ( $len == 127 ) { last if length($rest) < 10; $len = unpack( 'N', substr( $rest, 6, 4 ) ); $head = 10 }
+        last if ( $b2 & 0x80 ) || length($rest) < $head + $len;
+        push @frames, [ $b1 & 0x0F, substr( $rest, $head, $len ) ];
+        substr( $rest, 0, $head + $len ) = '';
+    }
+    my $last_frame = @frames ? $frames[-1] : [ -1, '' ];
+    ok( $eof && !length($rest) && @frames >= 2
+          && !( grep { $_->[0] != 1 } @frames[ 0 .. $#frames - 1 ] )
+          && $last_frame->[0] == 8
+          && $last_frame->[1] eq pack( 'n', 4002 ) . 'd2-overflow',
+        'a resumed reader gets a parseable whole-frame stream ending on 4002 d2-overflow, never 1006' )
+      or diag 'bytes ' . length($got) . ' eof ' . $eof . ' frames ' . scalar(@frames)
+        . ' leftover ' . length($rest)
+        . ' last opcode ' . $last_frame->[0]
+        . ' tail ' . unpack( 'H*', substr( $got, -24 ) );
+    ok( length($got) > 0 && index( $got, 'AFTER-LATCH549' ) < 0
+          && index( $got, 'AFTER-OVERFLOW549' ) < 0,
+        'nothing is routed past the latch or to the closing transport' );
+    close $peer;
+
+    my ( $sock2, $peer2, $pending2 ) = $pair->();
+    skip 'second full buffer would not stage', 1 if !$sock2;
+    my ( $state2, $client2 ) = $stage->( $sock2, $pending2 );
+    my $staged2 = $client2->{overflow}
+      && length( $client2->{out} )
+         > Developer::Dashboard::WebSocket::MAX_OUT_BUFFER();
+    $clock = $real->();
+    $client2->{last_received_at} = $clock;
+    $slices->($state2);
+    # The six second bound plus one serving slice of
+    # allowance: a deadline longer than the bound stands
+    # here with the transport still held.
+    $clock += 6.25;
+    $slices->($state2) for 1 .. 3;
+    my $closed = 0;
+    for ( 1 .. 400 ) {
+        my $n = sysread( $peer2, my $chunk, 65536 );
+        if ( defined $n && $n == 0 ) { $closed = 1; last }
+        Time::HiRes::sleep(0.02) if !defined $n;
+    }
+    ok( $staged2 && $closed,
+        'an overflowing peer that never reads loses the transport inside the liveness bound' );
+    close $peer2;
+}
+
 {
     # The recent block's already-settled compare is on the
     # raw bytes, never the decoded lines (CodeRabbit,
@@ -573,13 +760,13 @@ SKIP: {
             if ( -f $candidate && -x $candidate ) { $node = $candidate; last }
         }
     }
-    skip 'node is not available', 39 if !$node;
+    skip 'node is not available', 42 if !$node;
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
     # exclude it, as every JavaScript driver), but the Perl
     # cells in this file do: in a tarball the client half is
     # a named skip, never five reds on a missing driver.
-    skip 'ws-549-driver.js is not in this tree (tarball shape)', 39
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 42
       if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     # One checked launch for every mode (CodeRabbit, PR
@@ -918,6 +1105,41 @@ SKIP: {
         'client half: a fresh declaration after eviction sends, and an ordinary 1006 drop keeps the documented replay' )
       or diag 'eviction fresh/ordinary: ' . join( ' | ', @{ $ev->{freshSent} // [] } )
         . ' // ' . join( ' | ', @{ $ev->{replayOrdinary} // [] } );
+    # Server output overflow, client half (Ryan ruling,
+    # 19 Dec 2026): close 4002 d2-overflow ends short-form
+    # commands standing at the close exactly as 4001 does,
+    # the read-only ws:cmd@d2.ws.status alone excepted, a
+    # lookalike not, named and collector entries replaying
+    # as controls. The driver runs the eviction arm itself
+    # under the other code, so the two are judged on one
+    # staging. Red today: 4002 is an ordinary drop to the
+    # client, and every short form replays.
+    my $of  = $run_mode->('server-overflow')->{eviction} // {};
+    my $ofp = $of->{premise} // {};
+    ok( ( grep { $_ eq 'ws:cmd@fix549.evict?side' } @{ $ofp->{sent} // [] } )
+          && ( grep { $_ eq 'ws:cmd@fix549.other' } @{ $ofp->{sent} // [] } )
+          && ( grep { $_ eq 'ws:cmd@d2.ws.statusx' } @{ $ofp->{sent} // [] } )
+          && ( grep { $_ eq 'ws:cmd@d2.ws.status' } @{ $ofp->{sent} // [] } )
+          && ( grep { $_ eq 'before-eviction' } @{ $ofp->{got} // [] } )
+          && ( grep { $_ eq 'status-before' } @{ $ofp->{statusGot} // [] } ),
+        'overflow premise: short commands, lookalike and status all stood and delivered' )
+      or diag 'overflow: ' . JSON::PP->new->canonical->encode($of);
+    ok( !( grep { $_ eq 'ws:cmd@fix549.evict?side' } @{ $of->{replay} // [] } )
+          && !( grep { $_ eq 'ws:cmd@fix549.other' } @{ $of->{replay} // [] } )
+          && !( grep { $_ eq 'ws:cmd@d2.ws.statusx' } @{ $of->{replay} // [] } )
+          && ( grep { $_ eq 'ws:cmd@d2.ws.status' } @{ $of->{replay} // [] } )
+          && ( grep { $_ eq 'status-after-eviction' } @{ $of->{statusGot} // [] } )
+          && ( grep { $_ eq 'ws:attach:named549:fix549.echo' } @{ $of->{replay} // [] } )
+          && ( grep { $_ eq 'ws:collector:flow549' } @{ $of->{replay} // [] } ),
+        'client half: a 4002 overflow replays no short command, read-only status alone replays and delivers' )
+      or diag 'overflow replay sent: ' . join( ' | ', @{ $of->{replay} // [] } );
+    ok( ( grep { $_ eq 'ws:cmd@fix549.evict?side' } @{ $of->{freshSent} // [] } )
+          && ( grep { $_ eq 'after-fresh' } @{ $of->{got} // [] } )
+          && ( grep { $_ eq 'ws:cmd@fix549.evict?side' } @{ $of->{replayOrdinary} // [] } )
+          && ( grep { $_ eq 'ws:cmd@d2.ws.status' } @{ $of->{replayOrdinary} // [] } ),
+        'client half: a fresh declaration after overflow sends, and an ordinary 1006 drop keeps the documented replay' )
+      or diag 'overflow fresh/ordinary: ' . join( ' | ', @{ $of->{freshSent} // [] } )
+        . ' // ' . join( ' | ', @{ $of->{replayOrdinary} // [] } );
 
 }
 

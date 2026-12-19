@@ -515,7 +515,17 @@ globalThis.WebSocket = FakeWS;
   // ordinary drop (1006, no close frame) keeps the
   // documented replay, so the code is what distinguishes,
   // never every close.
-  if (process.argv[3] === 'server-eviction') {
+  // The same arm under server-overflow (Ryan ruling,
+  // 19 Dec 2026): the output-overflow drop carries 4002
+  // d2-overflow, and the client owes it the same ending -
+  // the loud code exists so a command that finished while
+  // its output was discarded is never restarted. Only the
+  // code and reason differ; every entry, control and wait
+  // is the eviction arm's own, so the two codes cannot
+  // drift apart in what they are judged on.
+  if (process.argv[3] === 'server-eviction'
+      || process.argv[3] === 'server-overflow') {
+    const overflow = process.argv[3] === 'server-overflow';
     const states = [];
     globalThis.D2WS.onstate((s) => states.push(s));
     globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
@@ -543,7 +553,9 @@ globalThis.WebSocket = FakeWS;
       return ws;
     }
     first.readyState = 3;
-    first._fire('close', { code: 4001, reason: 'd2-liveness' });
+    first._fire('close', overflow
+      ? { code: 4002, reason: 'd2-overflow' }
+      : { code: 4001, reason: 'd2-liveness' });
     const second = await successor(2);
     const replay = second ? second.sent.slice() : [];
     let freshSent = [], replayOrdinary = [];
