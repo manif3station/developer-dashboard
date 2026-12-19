@@ -804,6 +804,9 @@ async function scenario(name) {
         ack_type_missing: null,
         ack_type_jsonx: 'application/jsonx; charset=utf-8',
         ack_type_textjson: 'text/json; charset=utf-8',
+        ack_type_jsonfoo: 'application/json-foo; charset=utf-8',
+        ack_type_commajson: 'application/json, text/html',
+        ack_type_commahtml: 'text/html, application/json',
         ack_type_case: 'Application/JSON ; charset=utf-8',
         ack_type_bare: 'application/json' };
       if (Object.prototype.hasOwnProperty.call(ackTypes630, outcome)) {
@@ -2031,6 +2034,9 @@ async function scenario(name) {
       ack_type_missing_then_play: 'ack_type_missing',
       ack_type_jsonx_then_play: 'ack_type_jsonx',
       ack_type_textjson_then_play: 'ack_type_textjson',
+      ack_type_jsonfoo_then_play: 'ack_type_jsonfoo',
+      ack_type_commajson_then_play: 'ack_type_commajson',
+      ack_type_commahtml_then_play: 'ack_type_commahtml',
       ack_type_missing_then_close: 'ack_type_missing',
       ack_type_html_blur_again: 'ack_type_html',
       ack_type_case_then_play: 'ack_type_case',
@@ -11467,7 +11473,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
 # so every cell number the POD above cites stands where it stood.
 {
     SKIP: {
-        skip 'node is not available on this machine', 16 if !command_in_path('node');
+        skip 'node is not available on this machine', 22 if !command_in_path('node');
 
         my $sep630 = ':' . ( '-' x 80 ) . ':';
         $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
@@ -11499,7 +11505,9 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             scenarios    => [ qw(
                 ack_type_html_then_play ack_type_plain_then_play
                 ack_type_missing_then_play ack_type_jsonx_then_play
-                ack_type_textjson_then_play ack_type_missing_then_close
+                ack_type_textjson_then_play ack_type_jsonfoo_then_play
+                ack_type_commajson_then_play ack_type_commahtml_then_play
+                ack_type_missing_then_close
                 ack_type_html_blur_again ack_type_genuine_then_play
                 ack_type_case_then_play ack_type_bare_then_play ) ],
             has_play_url => $play_url630 ne '' ? 1 : 0,
@@ -11570,6 +11578,15 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 'relabelled application/jsonx, the right prefix and the wrong type whole' ],
             [ 'ack_type_textjson_then_play', 'ack_type_textjson',
                 'text/json; charset=utf-8', 'relabelled text/json' ],
+            [ 'ack_type_jsonfoo_then_play', 'ack_type_jsonfoo',
+                'application/json-foo; charset=utf-8',
+                'relabelled application/json-foo, a word-boundary prefix match no media type' ],
+            [ 'ack_type_commajson_then_play', 'ack_type_commajson',
+                'application/json, text/html',
+                'comma-joined application/json first, a duplicated header no single type' ],
+            [ 'ack_type_commahtml_then_play', 'ack_type_commahtml',
+                'text/html, application/json',
+                'comma-joined application/json second, containment no media type' ],
           )
         {
             my ( $name, $outcome, $type, $label ) = @$case;

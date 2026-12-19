@@ -621,7 +621,7 @@ my $admin_control_code;
     ok( !$auth->host_is_local_alias( host => undef ), 'an undefined host is not a local alias' );
     ok( !$auth->host_is_local_alias( host => '   ' ), 'a blank host is not a local alias' );
     ok( $auth->host_is_local_alias( host => '[::1]:7890' ), 'a bracketed IPv6 loopback with port is a local alias' );
-    ok( $auth->host_is_local_alias( host => 'LOCALHOST:80' ), 'localhost name matching is case-insensitive; the port is judged at the source classifier (issue 630, t/1209)' );
+    ok( $auth->host_is_local_alias( host => 'LOCALHOST:80' ), 'localhost name matching is case-insensitive; the port is judged at the source classifier (issue 630, t/1214)' );
     ok(
         $auth->host_is_local_alias(
             host                 => 'mybox.local:7890',

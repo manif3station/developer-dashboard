@@ -26,6 +26,7 @@ use Developer::Dashboard::Auth;
 use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::IndicatorStore;
+use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageRuntime;
 use Developer::Dashboard::PageStore;
 use Developer::Dashboard::PathRegistry;
@@ -249,6 +250,9 @@ sub autosave {
         [ 'cross-site', 'http://[::1]:9999',          'another IPv6 loopback port' ],
         [ 'cross-site', 'http://localhost',           'the http default port against a 7890 Host' ],
         [ 'cross-site', 'https://localhost',          'the https default port against a 7890 Host' ],
+        [ 'cross-site', 'http://localhost.localdomain:9999', 'another port on localhost.localdomain' ],
+        [ 'cross-site', 'http://localhost6:9999',     'another port on localhost6' ],
+        [ 'cross-site', 'http://localhost6.localdomain6:9999', 'another port on localhost6.localdomain6' ],
         )
     {
         my ( $site, $origin, $label ) = @$case;
@@ -308,6 +312,18 @@ sub autosave {
         [ 'http://localhost:9999/app/x', '127.0.0.1:7890', 0, 'a Referer from another port is foreign' ],
         [ 'http://localhost:7890x', '127.0.0.1:7890', 0, 'a malformed port spelling is no alias' ],
         [ 'http://evil.example:7890', '127.0.0.1:7890', 0, 'the serving port alone trusts nobody' ],
+        # The whole trusted name family Auth accepts, not only
+        # localhost: each name same port, another port, default.
+        [ 'http://localhost.localdomain:7890', '127.0.0.1:7890', 1, 'localhost.localdomain, same port' ],
+        [ 'http://localhost.localdomain:9999', '127.0.0.1:7890', 0, 'localhost.localdomain, another port' ],
+        [ 'http://localhost.localdomain',      '127.0.0.1:7890', 0, 'localhost.localdomain, absent port is 80' ],
+        [ 'http://localhost6:7890',            '127.0.0.1:7890', 1, 'localhost6, same port' ],
+        [ 'http://localhost6:9999',            '127.0.0.1:7890', 0, 'localhost6, another port' ],
+        [ 'http://localhost6',                 '127.0.0.1:7890', 0, 'localhost6, absent port is 80' ],
+        [ 'http://localhost6.localdomain6:7890', '127.0.0.1:7890', 1, 'localhost6.localdomain6, same port' ],
+        [ 'http://localhost6.localdomain6:9999', '127.0.0.1:7890', 0, 'localhost6.localdomain6, another port' ],
+        [ 'http://localhost6.localdomain6',      '127.0.0.1:7890', 0, 'localhost6.localdomain6, absent port is 80' ],
+        [ 'http://LOCALHOST6.LOCALDOMAIN6:9999', '127.0.0.1:7890', 0, 'the family in another case, another port' ],
     );
     for my $row (@rows) {
         my ( $source, $host, $want, $label ) = @$row;
@@ -342,6 +358,30 @@ sub autosave {
     };
 }
 
+# ---------------------------------------------------------------------------
+# 5. A CODE page render, the read that executes. Another port must
+#    not run it by GET either; the same-port alias still does.
+# ---------------------------------------------------------------------------
+{
+    my $code_marker = File::Spec->catfile( $home, "dd630-code-$$.txt" );
+    ( my $quoted = $code_marker ) =~ s/([\\'])/\\$1/g;
+    my $code = "open my \$f, '>', '$quoted'; print \$f qq(ran\\n); close \$f;";
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        "TITLE: C630\n$sep\nBOOKMARK: code630\n$sep\nCODE0: $code\n$sep\nHTML: <p>c</p>\n" ) );
+
+    my ($own) = request( path => '/app/code630', host => $ADMIN_HOST,
+        fetch_site => 'cross-site', origin => 'http://localhost:7890' );
+    is( $own, 200, 'control: a same-port alias GET renders the CODE page' );
+    is( -f $code_marker ? 1 : 0, 1, 'control: that render executed the CODE' );
+
+    unlink $code_marker;
+    my ( $hostile, $body ) = request( path => '/app/code630', host => $ADMIN_HOST,
+        fetch_site => 'cross-site', origin => 'http://localhost:9999' );
+    is( $hostile, 403, 'another localhost port GET of a CODE page is refused' );
+    is( ref($body) ? 'ref' : ( $body // '' ), '', 'that CODE refusal body is empty' );
+    is( -f $code_marker ? 1 : 0, 0, 'the CODE never executed for another port' );
+}
+
 done_testing();
 
 __END__
@@ -352,7 +392,7 @@ __END__
 
 =head1 NAME
 
-t/1209-issue630-port-aware-alias.t - another localhost port is a foreign origin
+t/1214-issue630-port-aware-alias.t - another localhost port is a foreign origin
 
 =head1 PURPOSE
 
@@ -429,7 +469,7 @@ Auth, the SSL front-proxy, or any route that executes code.
 
 =head1 HOW TO USE
 
-    prove -lv t/1209-issue630-port-aware-alias.t
+    prove -lv t/1214-issue630-port-aware-alias.t
 
 =head1 WHAT USES IT
 
