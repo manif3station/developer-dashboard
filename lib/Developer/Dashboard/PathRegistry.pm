@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Digest::MD5 qw(md5_hex);
+use Encode qw(encode);
 use Errno qw(ENOENT);
 use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
@@ -2089,6 +2090,12 @@ sub secure_path_permissions {
 sub atomic_write_secure {
     my ( $self, $tmp, $file, $content, %opts ) = @_;
     my $mode = $opts{executable} ? 0700 : 0600;
+    # The disk takes bytes: flagged text is UTF-8 exactly once,
+    # a byte string stands untouched. Text printed raw warned
+    # Wide character, path and all, and spelled every character
+    # past ASCII and under 256 a lone Latin-1 byte.
+    $content = encode( 'UTF-8', $content )
+      if defined $content && utf8::is_utf8($content);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
     print {$fh} $content or die "Unable to write $tmp: $!";
     close $fh or die "Unable to close $tmp: $!";

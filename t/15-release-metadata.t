@@ -304,6 +304,7 @@ like(
     qr/^skip = \^\(\?:Inline\|MCE::Map\|SPVM\|SPVM::Digest::SHA\)\$$/m,
     'dist.ini keeps optional Problem 48 benchmark engines out of required install prerequisites',
 );
+    like( $dist, qr/^skip = \^PPI\(\?:::\.\*\)\?\$$/m, 'dist.ini skips optional PPI from generated prereqs: t/246 uses PPI only where it already loads, with a named fallback, so road b adds no test dependency (issue 644)' );
     like( $dist, qr/^exclude_filename = LICENSE$/m, 'dist.ini excludes the tracked LICENSE so dzil does not build duplicate LICENSE files' );
     like( $dist, qr/^exclude_match = \^cover_db\(\?:\[-_\]\[\^\/\]\+\)\?\(\?:\/\|\$\)$/m, 'dist.ini excludes root coverage databases and their contents from release tarballs' );
     like( $dist, qr/^package = env$/m, 'dist.ini prevents the env helper package from being advertised as a standalone module' );
@@ -587,7 +588,10 @@ my @operator_local_files = qw(
         t/lib/Local/ws-longform-driver.js
         t/1125-websocket-js-run-command.t
         t/1124-design-conformance-editor-workspace.t
+        t/1206-issue644-fork-scanner.t
         t/lib/Local/conformance-render-driver.js
+        t/1191-issue612-play-after-typing.t
+        t/1170-issue544-top-status-xss.t
         updates/2026-01-01-migrate.pl
         script/coverage-gate
         integration/blank-env/run-integration.pl
