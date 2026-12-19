@@ -462,6 +462,7 @@ async function scenario(name) {
     form._contains = editor;
     form.contains = el => el === form || el === editor || el === source || el === blocks || el === block;
   }
+  const bodyEl = new El('body');
   const play = new El('play-button');
   if (spec.has_play_url) { play.dataset.playUrl = PLAY_URL; play.attrs['data-play-url'] = PLAY_URL; }
   // Issue 625: a cell may carry the served form and Play
@@ -469,7 +470,7 @@ async function scenario(name) {
   // element reaches the script exactly as the browser hands it
   // over, attrs and dataset alike. Cells that name none keep
   // the standing stubs untouched.
-  for (const [el, attrs] of [[form, spec.form_attrs], [play, spec.play_attrs]]) {
+  for (const [el, attrs] of [[form, spec.form_attrs], [play, spec.play_attrs], [bodyEl, spec.body_attrs], [source, spec.source_attrs]]) {
     for (const [k, v] of Object.entries(attrs || {})) {
       el.attrs[k] = String(v);
       if (k.startsWith('data-'))
@@ -483,6 +484,8 @@ async function scenario(name) {
   for (const input of (spec.inputs || [])) {
     const el = new El(input.id || '');
     el.name = input.name || ''; el.value = input.value || ''; el.type = input.type || '';
+    for (const [k, v] of Object.entries(input.attrs || {})) { el.attrs[k] = String(v);
+      if (k.startsWith('data-')) el.dataset[k.slice(5).replace(/-([a-z])/g, (m, c) => c.toUpperCase())] = String(v); }
     form.appendChild(el);
     if (input.id) byId[input.id] = el;
   }
@@ -503,7 +506,7 @@ async function scenario(name) {
   // Every id the real served page carries, so a status element
   // the page ships stands here too; no id is invented.
   for (const id of (spec.page_ids || [])) if (!byId[id]) byId[id] = new El(id);
-  const document = { activeElement: null, body: new El('body'), listeners: {},
+  const document = { activeElement: null, body: bodyEl, listeners: {},
     visibilityState: 'visible', hidden: false,
     getElementById: id => byId[id] || null,
     createElement: () => new El(''),
@@ -3591,11 +3594,19 @@ SKIP: {
             my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
             my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            # Issue 625 attack: every served attribute spelling
+            # (boolean, single-quoted, unquoted) on form, Play,
+            # body and source, nameless inputs included, so a
+            # saved-page signal is never lost by the harness.
+            my $all_attrs = sub { my %o; while ( ( $_[0] // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
+            my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
-            while ( $form_html =~ /<input([^>]*)>/g ) {
-                my $attrs = $1;
-                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
-                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $a = $all_attrs->($1);
+                my %input = ( map { $_ => $a->{$_} // '' } qw(id name value type) );
+                $input{attrs} = $a;
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && ( $input{name} ne '' || $input{id} ne '' );
             }
 
             my $dir = tempdir( CLEANUP => 1 );
@@ -3613,6 +3624,8 @@ SKIP: {
                 play_url     => $decoded_attr->($play_url),
                 form_action  => $decoded_attr->($form_action),
                 inputs       => \@inputs,
+                form_attrs => $all_attrs->($form_attrs), play_attrs => $all_attrs->($play_attrs),
+                body_attrs => $all_attrs->($body_attrs), source_attrs => $all_attrs->($source_attrs),
                 instruction  => $instruction_for->( $id, $marker ),
             };
             my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, $spec );
@@ -4013,11 +4026,19 @@ CHILD
             my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
             my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            # Issue 625 attack: every served attribute spelling
+            # (boolean, single-quoted, unquoted) on form, Play,
+            # body and source, nameless inputs included, so a
+            # saved-page signal is never lost by the harness.
+            my $all_attrs = sub { my %o; while ( ( $_[0] // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
+            my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
-            while ( $form_html =~ /<input([^>]*)>/g ) {
-                my $attrs = $1;
-                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
-                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $a = $all_attrs->($1);
+                my %input = ( map { $_ => $a->{$_} // '' } qw(id name value type) );
+                $input{attrs} = $a;
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && ( $input{name} ne '' || $input{id} ne '' );
             }
 
             my $dir = tempdir( CLEANUP => 1 );
@@ -4035,6 +4056,8 @@ CHILD
                 play_url     => $decoded_attr->($play_url),
                 form_action  => $decoded_attr->($form_action),
                 inputs       => \@inputs,
+                form_attrs => $all_attrs->($form_attrs), play_attrs => $all_attrs->($play_attrs),
+                body_attrs => $all_attrs->($body_attrs), source_attrs => $all_attrs->($source_attrs),
                 instruction  => $instruction_for->( $id, $marker ),
             };
             my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, $spec );
@@ -5295,11 +5318,19 @@ CHILD
             my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
             my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            # Issue 625 attack: every served attribute spelling
+            # (boolean, single-quoted, unquoted) on form, Play,
+            # body and source, nameless inputs included, so a
+            # saved-page signal is never lost by the harness.
+            my $all_attrs = sub { my %o; while ( ( $_[0] // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
+            my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
-            while ( $form_html =~ /<input([^>]*)>/g ) {
-                my $attrs = $1;
-                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
-                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $a = $all_attrs->($1);
+                my %input = ( map { $_ => $a->{$_} // '' } qw(id name value type) );
+                $input{attrs} = $a;
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && ( $input{name} ne '' || $input{id} ne '' );
             }
             my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
                 scenarios    => [$scenario],
@@ -5307,6 +5338,8 @@ CHILD
                 play_url     => $decoded_attr->($play_url),
                 form_action  => $decoded_attr->($form_action),
                 inputs       => \@inputs,
+                form_attrs => $all_attrs->($form_attrs), play_attrs => $all_attrs->($play_attrs),
+                body_attrs => $all_attrs->($body_attrs), source_attrs => $all_attrs->($source_attrs),
                 %{ $extra || {} },
             } );
             my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
@@ -5649,11 +5682,19 @@ CHILD
             my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
             my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            # Issue 625 attack: every served attribute spelling
+            # (boolean, single-quoted, unquoted) on form, Play,
+            # body and source, nameless inputs included, so a
+            # saved-page signal is never lost by the harness.
+            my $all_attrs = sub { my %o; while ( ( $_[0] // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
+            my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
-            while ( $form_html =~ /<input([^>]*)>/g ) {
-                my $attrs = $1;
-                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
-                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $a = $all_attrs->($1);
+                my %input = ( map { $_ => $a->{$_} // '' } qw(id name value type) );
+                $input{attrs} = $a;
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && ( $input{name} ne '' || $input{id} ne '' );
             }
             my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
                 scenarios    => [$scenario],
@@ -5661,6 +5702,8 @@ CHILD
                 play_url     => $decoded_attr->($play_url),
                 form_action  => $decoded_attr->($form_action),
                 inputs       => \@inputs,
+                form_attrs => $all_attrs->($form_attrs), play_attrs => $all_attrs->($play_attrs),
+                body_attrs => $all_attrs->($body_attrs), source_attrs => $all_attrs->($source_attrs),
                 %{ $extra || {} },
             } );
             my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
@@ -6016,7 +6059,7 @@ CHILD
           . "FUTURE612: keep-me-612\n$sep\nHTML: <p>cleanplay-612</p>\n";
         $stand->( 'cleanplay612', $cleanplay_text );
         my ( $cleanplay, $cleanplay_err ) = $capture->( 'cleanplay612', 'clean_play_unknown',
-            { loaded_instruction => $cleanplay_text } );
+            { loaded_instruction => $cleanplay_text, real_blocks => 1 } );
         $replay_submits->($cleanplay);
         # Issue 625: standing live, no longer TODO.
         ok( $opened->($cleanplay)
@@ -11654,45 +11697,50 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     {
         $stand625->( 'a b out625', 'https://example.test/out625' );
         my ( $response, $error ) = $jump625->(
-            'jumpq625', '/app/a%20b%20out625?keep625=1&dd_play=1',
+            'jumpq625', '/app/a%20b%20out625?keep625=%E4%B8%AD%2520&dd_play=1',
             'incoming625=2&dd_render=1' );
         my $location = $response ? ( $response->[3]{Location} // '' ) : '';
         ok( $response && $response->[0] == 302
               && $location =~ m{\Ahttps://example\.test/out625\?}
-              && $location =~ /[?&]keep625=1(?:&|\z)/
+              && $location =~ /[?&]keep625=%E4%B8%AD%2520(?:&|\z)/
               && $location =~ /[?&]incoming625=2(?:&|\z)/
               && $location !~ /dd_play|dd_render/,
             '625 bookmark: an encoded target carrying its own query forwards with that query and the incoming pair both whole and the editor markers stripped, the decode never re-decoding the query beside it' )
           or diag "location $location $error";
     }
     {
-        $stand625->( 'chainb625x', '/app/a%20b%20target625' );
-        my ( $response, $error ) = $jump625->( 'chaina625x', '/app/chainb625x' );
+        $stand625->( 'chain b625x', '/app/a%20b%20target625' );
+        my ( $response, $error ) = $jump625->( 'chaina625x', '/app/chain%20b625x' );
         ok( $renders625->( $response, 'space-mk625' ),
-            '625 bookmark: a chain of two internal bookmarks ending at an encoded space id renders the target whole, each forward decoding its own stored URL once' )
+            '625 bookmark: a chain of two internal bookmarks, both hops encoded, ending at an encoded space id renders the target whole, each forward decoding its own stored URL once' )
           or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
     }
-    for my $case (
-        [ 'a double-encoded space spelling', 'jumpdbl625', '/app/a%2520b%2520target625',
-            'space-mk625', 'names the literal percent id after exactly one decode and never renders the space target' ],
-        [ 'a malformed percent spelling', 'jumpzz625', '/app/%zz625',
-            'space-mk625', 'is answered without a 500, a death or a leaked path' ],
-        [ 'a truncated UTF-8 spelling', 'jumptrunc625', '/app/%E4%B8625',
-            'zh-mk625', 'is answered without a 500, a death or a leaked path' ],
-      )
     {
-        my ( $label, $id, $target, $marker, $judged ) = @$case;
-        my ( $response, $error ) = $jump625->( $id, $target );
-        ok( $response && $response->[0] < 500
-              && !$renders625->( $response, $marker )
-              && !$leaks625->( $response->[2] ),
-            "625 bookmark negative: $label $judged" )
+        # Literal-percent pages stand, so exactly one decode is
+        # judged by which page renders, never by a blank 200.
+        $stand625->( 'a%20b%20target625', $instr625->( 'a%20b%20target625', 'literal-mk625' ) );
+        my ( $response, $error ) = $jump625->( 'jumpdbl625', '/app/a%2520b%2520target625' );
+        ok( $renders625->( $response, 'literal-mk625' )
+              && index( $text625->( $response->[2] ), 'space-mk625' ) < 0,
+            '625 bookmark negative: a double-encoded space spelling renders the standing literal percent page after exactly one decode, never the space target and never a blank editor' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+        $stand625->( '%zz625', $instr625->( '%zz625', 'zz-mk625' ) );
+        ( $response, $error ) = $jump625->( 'jumpzz625', '/app/%zz625' );
+        ok( $response && !$leaks625->( $response->[2] )
+              && ( $renders625->( $response, 'zz-mk625' )
+                || ( $response->[0] >= 400 && $response->[0] < 500 && $text625->( $response->[2] ) =~ /[A-Za-z]{3,}/ ) ),
+            '625 bookmark negative: a malformed percent spelling renders its standing literal page or is refused 4xx in words, never a blank 200, a 500 or a leaked path' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+        ( $response, $error ) = $jump625->( 'jumptrunc625', '/app/%E4%B8625' );
+        ok( $response && $response->[0] >= 400 && $response->[0] < 500
+              && $text625->( $response->[2] ) =~ /[A-Za-z]{3,}/ && !$leaks625->( $response->[2] ),
+            '625 bookmark negative: a truncated UTF-8 spelling is refused 4xx in words, never a blank 200, a 500 or a leaked path' )
           or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
     }
     for my $case (
-        [ 'an encoded dot segment with an encoded slash', 'jumpdot625', '/app/%2e%2e%2fplain625' ],
-        [ 'an encoded dot segment before a real slash',   'jumpdotb625', '/app/%2e%2e/plain625' ],
-        [ 'an encoded NUL behind a standing page',        'jumpnul625', '/app/plain625%00junk625' ],
+        [ 'an encoded dot segment with an encoded slash, a standing 400 control', 'jumpdot625', '/app/%2e%2e%2fplain625' ],
+        [ 'an encoded dot segment before a real slash, a standing 400 control',   'jumpdotb625', '/app/%2e%2e/plain625' ],
+        [ 'an encoded NUL behind a standing page, the real defect here',        'jumpnul625', '/app/plain625%00junk625' ],
       )
     {
         my ( $label, $id, $target ) = @$case;
@@ -11743,7 +11791,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     # navigation to the render destination that renders whole
     # when followed, and the disk byte for byte after replay.
     SKIP: {
-        skip 'node is not available on this machine, the 625 clean Play cells cannot run and their skip is not a pass', 7
+        skip 'node is not available on this machine, the 625 clean Play cells cannot run and their skip is not a pass', 8
           if !command_in_path('node');
         my $decoded625 = sub {
             my ($value) = @_;
@@ -11758,8 +11806,8 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         my $attrs625 = sub {
             my ($attrs) = @_;
             my %out;
-            while ( ( $attrs // '' ) =~ /([\w-]+)="([^"]*)"/g ) {
-                $out{$1} = $decoded625->($2);
+            while ( ( $attrs // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) {
+                $out{$1} = $decoded625->( $2 // $3 // $4 // '' );
             }
             return \%out;
         };
@@ -11769,18 +11817,23 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my $html = $edit ? $text625->( $edit->[2] ) : '';
             my ($script) = grep { /ddPlayButton/ } ( $html =~ /<script>(.*?)<\/script>/gs );
             $script //= '';
-            $script =~ s/^ddSource\.value = .*;$//m;
-            $script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            if ( !( $extra || {} )->{real_blocks} ) {
+                $script =~ s/^ddSource\.value = .*;$//m;
+                $script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            }
             my ( $form_attrs, $form_html ) =
               $html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+            my ($body_attrs625) = $html =~ /<body([^>]*)>/;
+            my ($source_attrs625) = $html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my ($play_attrs) = $html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my $form = $attrs625->($form_attrs);
             my $play = $attrs625->($play_attrs);
             my @inputs;
             while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
                 my $input = $attrs625->($1);
-                push @inputs, { map { $_ => $input->{$_} // '' } qw(id name value type) }
-                  if ( $input->{id} // '' ) ne 'instruction-mode' && ( $input->{name} // '' ) ne '';
+                push @inputs, { ( map { $_ => $input->{$_} // '' } qw(id name value type) ), attrs => $input }
+                  if ( $input->{id} // '' ) ne 'instruction-mode'
+                  && ( ( $input->{name} // '' ) ne '' || ( $input->{id} // '' ) ne '' );
             }
             my %seen625;
             my @page_ids = grep { !$seen625{$_}++ } ( $html =~ /\bid="([\w-]+)"/g );
@@ -11791,13 +11844,15 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 form_action  => $form->{action} // '',
                 form_attrs   => $form,
                 play_attrs   => $play,
+                body_attrs => $attrs625->($body_attrs625), source_attrs => $attrs625->($source_attrs625),
                 inputs       => \@inputs,
                 page_ids     => \@page_ids,
                 %{ $extra || {} },
             } );
             my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
             return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err",
-                $edit && $script ne '' && ( $play->{'data-play-url'} // '' ) ne '' ? 1 : 0 );
+                $edit && $script ne '' && defined $play_attrs ? 1 : 0,
+                ( $play->{'data-play-url'} // '' ) ne '' ? 1 : 0 );
         };
         my $carriers625 = sub {
             my ($f) = @_;
@@ -11805,11 +11860,12 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         };
         my $replay625 = sub {
             my ($f) = @_;
+            my $last;
             for my $submit ( @{ $f->{submits} || [] } ) {
                 my $destination = $submit->{action} // '';
                 $destination =~ s{\Ahttps?://[^/]+}{};
                 my ( $path, $query ) = split /\?/, $destination, 2;
-                $request625->(
+                ($last) = $request625->(
                     path => $path,
                     ( defined $query ? ( query => $query ) : () ),
                     method => 'POST',
@@ -11818,10 +11874,11 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                       sort keys %{ $submit->{fields} || {} },
                 );
             }
+            return $last;
         };
         my $summary625 = sub {
             my ($f) = @_;
-            return 'carriers ' . scalar( $carriers625->($f) )
+            return 'carriers ' . scalar @{ [ $carriers625->($f) ] }
               . ' submits ' . scalar @{ $f->{submits} || [] }
               . ' navigations ' . join( ',', @{ $f->{navigations} || [] } )
               . ' alerts ' . scalar @{ $f->{alerts} || [] }
@@ -11851,12 +11908,12 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         {
             my ( $label, $id, $content, $marker ) = @$case;
             $stand625->( $id, $content );
-            my ( $f, $err, $stood ) = $capture625->(
-                'clean_play_unknown', { loaded_instruction => $content },
+            my ( $f, $err, $stood, $has_url ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
                 path => "/app/$id/edit" );
             $replay625->($f);
             my ( $followed, $path ) = $follow625->($f);
-            ok( $stood && !$carriers625->($f)
+            ok( $stood && $has_url && !@{ [ $carriers625->($f) ] }
                   && $path eq "/app/$id"
                   && $renders625->( $followed, $marker )
                   && ( $disk625->($id) // '' ) eq $content
@@ -11869,15 +11926,31 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
               . "FUTURE625: keep-me-625\n$sep625\nHTML: <p>close-mk625</p>\n";
             $stand625->( 'cleanclose625', $content );
             my ( $f, $err, $stood ) = $capture625->(
-                'clean_play_close625', { loaded_instruction => $content },
+                'clean_play_close625', { loaded_instruction => $content, real_blocks => 1 },
                 path => '/app/cleanclose625/edit' );
             $replay625->($f);
             my @warned = grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' }
               @{ $f->{beforeunload} || [] };
-            ok( $stood && @{ $f->{navigations} || [] } && !$carriers625->($f)
+            ok( $stood && @{ $f->{navigations} || [] } && !@{ [ $carriers625->($f) ] }
                   && !@warned && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
                   && ( $disk625->('cleanclose625') // '' ) eq $content,
                 '625 clean: a clean Play then beforeunload and close leaves no late carrier, no warning and no alert, the disk byte for byte, the bare GET never believed unsaved' )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            my $id = $zh625 . 'clean625';
+            my $content = "TITLE: $zh625 Pin625\n$sep625\nBOOKMARK: $id\n$sep625\n"
+              . "FUTURE625: keep-me-625\n$sep625\nHTML: <p>$zh625 zhclean-mk625</p>\n";
+            $stand625->( $id, $content );
+            my ( $f, $err, $stood, $has_url ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
+                path => '/app/' . encode( 'UTF-8', $id ) . '/edit' );
+            $replay625->($f);
+            my ($followed) = $follow625->($f);
+            ok( $stood && $has_url && !@{ [ $carriers625->($f) ] }
+                  && $renders625->( $followed, 'zhclean-mk625' )
+                  && ( $disk625->($id) // '' ) eq $content && !@{ $f->{errors} || [] },
+                '625 clean: Play over a real Chinese page loaded through its own ddSource and blocks goes by bare GET, renders whole, posts no carrier of any kind and leaves the disk byte for byte' )
               or diag "$err; " . $summary625->($f);
         }
         {
@@ -11902,9 +11975,11 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         {
             my $content = $instr625->( 'transplay625', 'trans-play-625' );
             my ( $f, $err, $stood ) = $capture625->(
-                'clean_play_unknown', { loaded_instruction => $content },
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
                 path => '/', query => 'instruction=' . uri_escape_utf8($content) );
-            ok( $stood && @{ $f->{submits} || [] } == 1
+            my $answered = $replay625->($f);
+            ok( $stood && @{ $f->{submits} || [] } == 1 && $answered && $answered->[0] < 500
+                  && index( $text625->( $answered->[2] ), 'trans-play-625' ) >= 0
                   && ( $f->{submits}[0]{mode} // '' ) eq 'render'
                   && !@{ $f->{errors} || [] },
                 '625 clean control: an untouched transient editor keeps today submit in render mode, no disk page standing behind a bare GET' )
@@ -11912,13 +11987,15 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         }
         {
             my ( $f, $err, $stood ) = $capture625->(
-                'clean_play_unknown', { loaded_instruction => $instr625->( 'blank625x', 'blank-625' ) },
+                'clean_play_unknown', { real_blocks => 1 },
                 path => '/app/blank625x/edit' );
-            ok( $stood && !defined $disk625->('blank625x')
+            my $answered = $replay625->($f);
+            ok( $stood && $answered && $answered->[0] < 500
+                  && !@{ $f->{navigations} || [] }
                   && @{ $f->{submits} || [] } == 1
                   && ( $f->{submits}[0]{mode} // '' ) eq 'render'
                   && !@{ $f->{errors} || [] },
-                '625 clean control: a blank editor for an id that does not stand keeps today submit, never a bare GET of a page nobody saved' )
+                '625 clean control: a real blank editor, scaffold and all, for an id that did not stand keeps today submit replayed to the real app, never a bare GET of a page nobody saved' )
               or diag "$err; " . $summary625->($f);
         }
         {
@@ -11931,12 +12008,13 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             print {$fh} $content;
             close $fh or die "close $file: $!";
             my ( $f, $err, $stood ) = $capture625->(
-                'clean_play_unknown', { loaded_instruction => $content },
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
                 path => '/app/skill625/page625/edit' );
+            my $answered = $replay625->($f);
             my $after = do { open my $d, '<', $file; local $/; my $t = <$d>; close $d; $t };
             ok( $stood && @{ $f->{submits} || [] } == 1
                   && ( $f->{submits}[0]{mode} // '' ) eq 'render'
-                  && $after eq $content && !@{ $f->{errors} || [] },
+                  && $answered && $answered->[0] < 500 && $after eq $content && !@{ $f->{errors} || [] },
                 '625 clean control: an untouched read-only skill page keeps today render submit and its file stands byte for byte, the refused-save face never turned into a bare GET' )
               or diag "$err; " . $summary625->($f);
         }
