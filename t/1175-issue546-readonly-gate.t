@@ -2773,7 +2773,18 @@ CHILD
 # the bystander never leaves). The release wait is the
 # real helper: a stop that has killed everything of its
 # own must stop polling, not burn the whole bound against
-# the bystander. Both branches run on every leg.
+# the bystander. Native branch only (Ryan ruling 19 Dec
+# 2026, proof 1322): is_windows was stubbed while the
+# identity gate stayed real platform, so the simulated
+# branch starved of every token road - Windows branch on
+# a Mac has no procfs or CIM and _identity_token closes
+# the ps epoch where is_windows; posix branch on Windows
+# has no procfs or ps and the stub kept CIM out. Linux
+# passed only because procfs is read first. Never stub
+# the identity seam to stage it: off-platform cells are
+# honestly skipped by name, and each branch is proven
+# native on its own leg - posix on Linux and macOS,
+# windows on Windows, over that leg real table.
 {
     my $manager = Developer::Dashboard::RuntimeManager->new(
         app_builder => sub { die "app_builder must not be reached\n" },
@@ -2787,13 +2798,19 @@ CHILD
             [ $^X, '-e', 'while (1) { sleep 1 }' ], {} )
     } 1 .. 3;
     my ( $own, $late, $bystander ) = @spawned;
+    my $native_windows = $^O eq 'MSWin32' ? 1 : 0;
     for my $branch ( [ 'posix', 0 ], [ 'windows', 1 ] ) {
         my ( $name, $windows ) = @{$branch};
+        if ( $windows != $native_windows ) {
+            SKIP: {
+                skip "stop $name: native-only cell - the identity gate reads the real platform table, so the $name branch cannot be staged on $^O without stubbing the identity seam; proven native on its own leg",
+                  3;
+            }
+            next;
+        }
         my @signals;
         my ( $own_gone, $late_gone, $polls_after_late ) = ( 0, 0, 0 );
         no warnings 'redefine';
-        local *Developer::Dashboard::RuntimeManager::is_windows =
-          sub { return $windows };
         local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion =
           sub { return 1 };
         local *Developer::Dashboard::RuntimeManager::running_web =
