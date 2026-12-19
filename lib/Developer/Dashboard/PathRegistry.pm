@@ -3064,20 +3064,28 @@ storage inside it.
 Two orders run through this registry and they are not interchangeable. Lookup
 order is deepest layer first, which is how a reader finds the value that wins.
 Inheritance order is home first, which is how a reader lays values over one
-another. None of these takes an argument; each returns a list of directory
-paths, and except where said the returned child directories are not created,
-so a layer that carries no such directory still names where it would be. That
-is not the same as writing nothing. Apart from C<workspace_roots> and
-C<project_roots>, which only answer what this registry was configured with,
-these discover the runtime layers or the config roots on the way, or ensure
-an explicit root where one is set, and layer discovery ensures the selected
-home runtime directory, creating it when missing and applying its hardening.
-C<auth_roots> and C<users_roots> go through the config roots, which ensure
-the configured replacement root when
-C<DEVELOPER_DASHBOARD_CONFIGS> is set, and ensure the overlay root when
-C<DEVELOPER_DASHBOARD_CONFIG_OVERLAY> is set. So, the two configured search
-roots apart, none of these is a read-only lookup a caller that must not write
-can reach for.
+another. Most of these take no argument. C<sessions_roots>, C<auth_roots>
+and C<users_roots> take named arguments: discovery under them is always
+strict, whatever the caller passes, so a layer or project marker storage
+cannot judge is loud there, and C<< read_only => 1 >> names the roots
+without ensuring or writing anything, which is how the per-client session
+recheck and the account reads stay reads. Read-only is not silent -
+strict discovery still dies over a layer nobody could judge. Each returns
+a list of directory paths, and except where said the returned child
+directories are not created, so a layer that carries no such directory
+still names where it would be. That is not the same as writing nothing.
+Apart from C<workspace_roots> and C<project_roots>, which only answer what
+this registry was configured with, and apart from the three read-only
+forms above, these discover the runtime layers or the config roots on the
+way, or ensure an explicit root where one is set, and layer discovery
+ensures the selected home runtime directory, creating it when missing and
+applying its hardening. C<auth_roots> and C<users_roots>, called without
+C<read_only>, go through the config roots, which ensure the configured
+replacement root when C<DEVELOPER_DASHBOARD_CONFIGS> is set, and ensure
+the overlay root when C<DEVELOPER_DASHBOARD_CONFIG_OVERLAY> is set. So a
+caller that must not write reaches for the configured search roots, or
+for C<sessions_roots>, C<auth_roots> or C<users_roots> with
+C<< read_only => 1 >>, and for nothing else here.
 
 =over 4
 
@@ -3094,8 +3102,14 @@ The F<cli> extension roots in lookup and inheritance order.
 =item C<collectors_roots>, C<indicators_roots>, C<sessions_roots>
 
 The collector, indicator and session state roots of every layer in lookup
-order. These do create: each layer's state directory is ensured owner-only on
-the way past, so a reader sweeping every layer leaves the directories standing.
+order. Called plainly, these do create: each layer's hashed state root is
+created and hardened with its F<runtime.json> written, and the child
+directory ensured owner-only on the way past, so a reader sweeping every
+layer leaves the directories standing. C<sessions_roots> is the exception
+a caller can ask for: with C<< read_only => 1 >> it ensures nothing and
+writes no state metadata, naming each root from the state base path and
+the layer key alone, under the same strict discovery either way.
+C<collectors_roots> and C<indicators_roots> have no read-only form.
 
 =item C<auth_roots>, C<users_roots>
 

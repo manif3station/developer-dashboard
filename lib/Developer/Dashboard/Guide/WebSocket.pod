@@ -608,8 +608,14 @@ the WebSocket port and answers 101, 400 for a missing key or upgrade, and
 403 for an untrusted Host or a foreign browser source, Origin winning
 over Referer where both stand, so a foreign Referer beside a same-site
 Origin refuses nothing and Referer is read only where no Origin stands. The cookie is
-captured at the handshake and checked per subscription, never re-checked
-for send or unsubscribe. Current as-built limit, flagged for ruling and not
+captured at the handshake. It is checked at every gated subscription
+from a non-exempt peer, which binds the connection to that login; a
+session-bound connection is then rechecked about once a second by the
+sweep and again synchronously before every send, so input after a
+revocation never reaches the command. Unsubscribe alone is never
+rechecked: leaving creates nothing and stays possible on an expired
+session, though the sweep may close a session-bound connection first. A
+loopback-exempt or ungated connection is never swept. Current as-built limit, flagged for ruling and not
 a promise: collector kinds are session-gated only on an exact C<0.0.0.0>
 bind, so a specific non-loopback bind leaves them ungated, while the
 command kind and, separately named in the gate, the attach kind are gated

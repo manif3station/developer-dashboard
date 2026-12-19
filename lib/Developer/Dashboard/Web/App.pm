@@ -9150,10 +9150,16 @@ C<login_response> executes the helper login submission. The adapter calls it
 without authorisation, since a login cannot require a session, so the cross-site
 rejection runs here directly: a foreign page must not be able to log a victim
 into an attacker-chosen helper account. C<logout_response> carries the same
-guard, its route being reachable by a plain GET, and it does more than expire
-the session: when the session's role is helper and it names a user, that helper
-account is removed before the session is deleted, so the same account is not
-there to log in again. C<authorized_login_redirect_response> answers a request
+guard, its route being reachable by a plain GET, and ends the presented
+session only: it deletes that one session record - by the presented id
+where the record stands but cannot be read, a live record bound to
+another address excepted - and expires the cookie, answering 500 by name
+where storage refuses the deletion rather than a clean redirect beside a
+live session. The helper account is kept and the user's other sessions
+stand until expiry or revoke, and no standing account is required, so a
+revoked, legacy or gone-account session can still end its own record and
+the same account can log in again. The redirect is to the dashboard home
+route for the loopback-admin tier and to C</login> otherwise. C<authorized_login_redirect_response> answers a request
 that reaches C</login> already authorised, with nothing left to log in to, by
 redirecting it to the dashboard home route rather than dead-ending the
 loopback-admin tier on a 404. Its arguments are unused; the target is fixed.
