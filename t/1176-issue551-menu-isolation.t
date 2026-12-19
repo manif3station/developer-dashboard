@@ -3718,7 +3718,7 @@ SKIP: {
 # legitimate wedged teardown still confirms, and crash cells
 # assert their premises before judging.
 SKIP: {
-    skip 'ruling cells need POSIX', 16 if $^O eq 'MSWin32';
+    skip 'ruling cells need POSIX', 18 if $^O eq 'MSWin32';
     my $spawn = sub { my ($dir)=@_;
         my $ready=File::Spec->catfile($dir,'ready');
         open my $pipe,'-|','/bin/sh','-c','"$0" -e "$1" "$2" & echo $!',$^X,
@@ -3981,6 +3981,27 @@ LOOP
             't/1144 prove root: proven-at-spawn wedged worker teardown confirmed' )
           or diag "gone=", $gone//'undef', " err=[$err]";
         kill 'KILL',$pid if $pid;
+    }
+    {   # Moved root, retained family (proof 1282): our worker
+        # is gone and its pid is a stranger's, but the retained
+        # members are still ours by token. Success beside a
+        # standing member is the 521 orphan again.
+        my $dir=tempdir(CLEANUP=>1);
+        my $stranger=Developer::Dashboard::GoRoutine::spawn([ $^X,'-e','sleep 60' ],{});
+        my $child=Developer::Dashboard::GoRoutine::spawn([ $^X,'-e','sleep 60' ],{});
+        my $crow=eval { Developer::Dashboard::GoRoutine::process_row($child) };
+        my ($command)=_worker_command($dir,'standing');
+        my $r=_runner($command);
+        $r->{menu_pid}=$stranger; $r->{menu_pid_token}='the-old-worker-token';
+        $r->{_closed_teardown}={ pid=>$stranger, collected=>1,
+          family=>[ { pid=>$child, start_token=>$crow->{start_token} } ] };
+        ok( $stranger && $child && $crow && $crow->{start_token},
+            'moved root premise: stranger and retained member standing' );
+        my $gone=eval { $r->_shutdown_worker }; my $err=$@;
+        ok( !$err && $gone && _all_gone($child) && kill(0,$stranger),
+            'moved root: retained member ended, stranger never signalled, never success standing' )
+          or diag "gone=", $gone//'undef', " err=[$err] child=", kill(0,$child)?'standing':'gone';
+        kill 'KILL',$_ for grep { $_ } $stranger,$child;
     }
 }
 

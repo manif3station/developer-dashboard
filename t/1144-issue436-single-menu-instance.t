@@ -3931,6 +3931,11 @@ close $fh or die $!;
 sleep 1 while 1;
 K521DEAF
     close $ksf or die "Unable to close 521 deaf worker: $!";
+    # Issue 551: the root is proven at spawn, so a mocked
+    # table must carry the worker's real captured token.
+    # A fabricated token reads moved and the census never
+    # runs, which stages nothing the cells claim.
+    my $ks_token;
     my $ks_start = sub {
         my $dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
         _write_lock('');
@@ -3938,7 +3943,8 @@ K521DEAF
         my $pid = eval { $runner->start };
         my $ready = $pid
           && _wait_for_file( File::Spec->catfile( $dir, 'worker-ready' ), 10 );
-        return ( $runner, $pid, $ready );
+        $ks_token = $runner->{menu_pid_token};
+        return ( $runner, $pid, $ready && defined $ks_token && $ks_token ne '' );
     };
 
     # Absent table: the family is unseen, so gone is unproven.
@@ -3971,15 +3977,16 @@ K521DEAF
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 $reads++;
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $foreign, ppid => $pid, state => 'S',
                       start_token => ( $reads == 1 ? 'OLD' : 'NEW' ) },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
+                return { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token } if $want == $pid;
                 return { pid => $want, ppid => $pid, state => 'T',
-                         start_token => ( $want == $foreign ? 'NEW' : 'W1' ) };
+                         start_token => ( $want == $foreign ? 'NEW' : $ks_token ) };
             };
             eval { $runner->stop } if $ready;
         }
@@ -4012,16 +4019,17 @@ K521DEAF
                 $reads++;
                 my $shown = $reads < @sleepers ? $reads : scalar @sleepers;
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     map { { pid => $sleepers[$_], ppid => $pid, state => 'S',
                             start_token => "S$_" } } 0 .. $shown - 1,
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
+                return { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token } if $want == $pid;
                 my ($i) = grep { $sleepers[$_] == $want } 0 .. $#sleepers;
                 return { pid => $want, ppid => $pid, state => 'T',
-                         start_token => ( defined $i ? "S$i" : 'W1' ) };
+                         start_token => ( defined $i ? "S$i" : $ks_token ) };
             };
             $stopped = $ready ? eval { $runner->stop } : undef;
         }
@@ -4071,15 +4079,16 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $zombie, ppid => $pid, state => 'Z', start_token => 'Z1' },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
+                return { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token } if $want == $pid;
                 return { pid => $want, ppid => $pid,
                          state => ( $want == $zombie ? 'Z' : 'T' ),
-                         start_token => ( $want == $zombie ? 'Z1' : 'W1' ) };
+                         start_token => ( $want == $zombie ? 'Z1' : $ks_token ) };
             };
             $stopped = $ready ? eval { $runner->stop } : undef;
         }
@@ -4100,14 +4109,14 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $foreign, ppid => $pid, state => 'S', start_token => 'F1' },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
                 return $want == $pid
-                  ? { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' }
+                  ? { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token }
                   : undef;
             };
             $unreadable_stopped = $ready ? eval { $runner->stop } : undef;
@@ -4140,16 +4149,16 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
-                return { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' } if $want == $pid;
+                return { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token } if $want == $pid;
                 return undef if !$reads_work;
                 return { pid => $want, ppid => $pid, state => 'T',
-                         start_token => ( $want == $child ? 'C1' : 'W1' ) };
+                         start_token => ( $want == $child ? 'C1' : $ks_token ) };
             };
             $first = $ready ? eval { $runner->stop } : undef;
             $reads_work = 1;
@@ -4179,14 +4188,14 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
                 return $want == $pid
-                  ? { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' }
+                  ? { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token }
                   : undef;
             };
             $first = $ready ? eval { $runner->stop } : undef;
@@ -4218,14 +4227,14 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
                 return $want == $pid
-                  ? { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' }
+                  ? { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token }
                   : undef;
             };
             $stopped = $ready ? eval { $runner->stop } : undef;
@@ -4252,16 +4261,16 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
-                return { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' } if $want == $pid;
+                return { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token } if $want == $pid;
                 return undef if !$reads_work;
                 return { pid => $want, ppid => $pid, state => 'T',
-                         start_token => ( $want == $child ? 'C1' : 'W1' ) };
+                         start_token => ( $want == $child ? 'C1' : $ks_token ) };
             };
             $first = $ready ? eval { $runner->stop } : undef;
             $reads_work = 1;
@@ -4299,12 +4308,12 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
-                return { pid => $want, ppid => $$, state => 'S', start_token => 'W1' };
+                return { pid => $want, ppid => $$, state => 'S', start_token => $ks_token };
             };
             $stopped = $ready ? eval { $runner->stop } : undef;
         }
