@@ -3550,10 +3550,26 @@ sub _write_loop_state {
     {
         delete @state{qw(startticks starttime)};
     }
+    # Issue 617: empty, zero or bogus is tokenless.
+    delete $state{$_}
+      for grep { defined $state{$_}
+        && !( $state{$_} =~ /\A\d+\z/ && $state{$_} > 0 ) }
+      qw(startticks starttime);
     if ( ( $state{pid} || 0 ) == $$
         && !defined $state{startticks} && !defined $state{starttime} )
     {
         %state = ( %state, $self->_loop_identity_fields($$) );
+    }
+    # Issue 617: a live pid is published only with its
+    # token. Self was stamped above from self-knowledge;
+    # another live pid with none is dropped, never minted
+    # proven own from a stranger's token, and a failed self
+    # read drops the pid too - never tokenless.
+    if ( defined $state{pid} && $state{pid} =~ /^\d+$/ && $state{pid} > 0
+        && !defined $state{startticks} && !defined $state{starttime}
+        && kill( 0, $state{pid} ) )
+    {
+        delete $state{pid};
     }
     if (   defined $started_at_fallback
         && !defined $existing->{started_at}
