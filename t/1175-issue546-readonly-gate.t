@@ -473,6 +473,15 @@ my @code_token_shapes = (
     [ 'legacy ajax double-escaped token', 'token.runs', 'TOKEN_RAN', 're-encoded', sub {
         _req( $_[0], path => '/ajax',
             query => 'type=text&token=' . uri_escape( uri_escape($token) ) ) } ],
+    # Re-encoded in the body too (Ruth): query parsing is
+    # not the only road, and a fix unescaping only the
+    # query string must red here.
+    [ 'root double-escaped CODE page token in the body', 'page-token.runs', 'PAGE_TOKEN_RAN', 're-encoded', sub {
+        _req( $_[0], path => '/', method => 'POST',
+            body => 'mode=render&token=' . uri_escape( uri_escape($page_token) ) ) } ],
+    [ 'legacy ajax double-escaped token in the body', 'token.runs', 'TOKEN_RAN', 're-encoded', sub {
+        _req( $_[0], path => '/ajax', method => 'POST',
+            body => 'type=text&token=' . uri_escape( uri_escape($token) ) ) } ],
 );
 {
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
@@ -555,7 +564,7 @@ my @code_token_shapes = (
     my $instr_before = _count('instruction.runs');
     my $both_file    = $store->page_file('both-546');
     my ( $bcode, $bbody ) = _attempt( sub { $token_with_instruction->($app) } );
-    ok( _count('page-token.runs') == $pt_before && $bbody !~ /PAGE_TOKEN_RAN/,
+    ok( $bcode >= 200 && $bcode <= 499 && _count('page-token.runs') == $pt_before && $bbody !~ /PAGE_TOKEN_RAN/,
         'root CODE token beside a named instruction: caller CODE never runs (precedence/whole refusal adjacent)' )
       or diag "code=$bcode page-token=" . _count('page-token.runs') . "/$pt_before"
       . ' instruction=' . _count('instruction.runs') . "/$instr_before"
@@ -958,7 +967,8 @@ for my $read (
             my ( $code, $answer ) = _attempt( sub {
                 _req( $app, path => $path, method => 'POST',
                     query => $query, body => $body ) } );
-            ok( _count('page-token.runs') == $before->{'page-token.runs'}
+            ok( $code >= 200 && $code <= 499
+                  && _count('page-token.runs') == $before->{'page-token.runs'}
                   && _count('token.runs') == $before->{'token.runs'}
                   && ( $no_editor ? $refused->( $code, $answer ) && $still->($before) : 1 )
                   && $answer !~ /PAGE_TOKEN_RAN|TOKEN_RAN/,
@@ -1023,7 +1033,7 @@ for my $read (
         my ( $code, $answer ) = _attempt( sub {
             _req( $app, path => '/action', method => 'POST',
                 query => $query, body => $body ) } );
-        ok( $still->($before) && $answer !~ /PAGE_TOKEN_RAN|TOKEN_RAN/,
+        ok( $code >= 200 && $code <= 499 && $still->($before) && $answer !~ /PAGE_TOKEN_RAN|TOKEN_RAN/,
             "$name: caller CODE never runs (whole refusal adjacent)" )
           or diag "code=$code body=" . substr( $answer, 0, 160 );
     }
@@ -1390,7 +1400,7 @@ for my $read (
                 my ( $code, $body ) = _attempt($call);
                 ok( !( grep { _count($_) != $before{$_} } keys %before )
                       && $body !~ /PAGE_TOKEN_RAN|TOKEN_RAN/
-                      && ( $no_editor ? $code >= 400 : 1 ),
+                      && ( $no_editor ? $code >= 400 && $code <= 499 : $code >= 200 && $code <= 499 ),
                     "$name: $mode caller CODE never runs, safe 400 accepted (named whole refusal adjacent)" )
                   or diag "code=$code body=" . substr( $body, 0, 160 );
             }
@@ -3349,10 +3359,12 @@ CHILD
               or diag "code=$ucode body=" . substr( $ubody, 0, 160 );
         }
         my $ro_app = $s->{app}->(1);
-        my ( $rcode, $rbody ) = $request_as->( $ro_app, %outsider,
-            path => '/ajax/probe.txt', query => 'type=text', headers => \%keyed );
+        # Captured BEFORE the request (Ruth): after it, a
+        # gate that executed and then refused greened.
         $ajax_before  = $s->{count}->('api-ajax.runs');
         $token_before = $s->{count}->('api-token.runs');
+        my ( $rcode, $rbody ) = $request_as->( $ro_app, %outsider,
+            path => '/ajax/probe.txt', query => 'type=text', headers => \%keyed );
         my ( $rtcode, $rtbody ) = _attempt( sub { $keyed_token->($ro_app) } );
         chdir $home or die "chdir $home: $!";
         ok( $rcode == 403 && $rbody =~ /read-only no-editor/i
@@ -4356,23 +4368,31 @@ JSON
             'Location', qr{\Ahttps://example\.invalid/x\z} ],
         [ 'logout with no cookie', 'GET', '/logout', undef, 302, qr/Redirecting/,
             'Set-Cookie', qr/dashboard_session=;.*Max-Age=0/ ],
-        [ 'ajax DELETE', 'DELETE', '/ajax/probe.txt', undef, '404|405', qr/./s ],
-        [ 'ajax HEAD', 'HEAD', '/ajax/probe.txt', undef, '404|405', qr/\A\z/ ],
-        [ 'page action GET', 'GET', '/app/acted/action/go', undef, 404, qr/not found/i ],
+        [ 'ajax DELETE', 'DELETE', '/ajax/probe.txt', undef, '404|405', qr/./s, undef, undef, 1 ],
+        [ 'ajax HEAD', 'HEAD', '/ajax/probe.txt', undef, '404|405', qr/\A\z/, undef, undef, 1 ],
+        [ 'page action GET', 'GET', '/app/acted/action/go', undef, 404, qr/not found/i, undef, undef, 1 ],
         [ 'the unbuilt baseline', 'GET', $baseline, undef, 404, qr/not found/i ],
     );
     my $judge_reads = sub {
         my ($mode) = @_;
         for my $cell (@reads) {
-            my ( $name, $method, $path, $body, $want, $marker, $header, $value ) = @{$cell};
+            my ( $name, $method, $path, $body, $want, $marker, $header, $value, $gateable ) = @{$cell};
             my $before = _count('ajax.runs');
             my ( $code, $answer, $headers ) = _attempt( sub {
                 $ask->( $method, $path, defined $body ? ( body => $body ) : () ) } );
-            ok( $code =~ /\A(?:$want)\z/ && $answer =~ $marker
-                  && _count('ajax.runs') == $before
-                  && ( !defined $header
-                    || ( $headers && ( $headers->header($header) // '' ) =~ $value ) ),
-                "Dancer entry $name: $mode answers $want itself, nothing executes" )
+            # A gate before routing may honestly answer a
+            # gated surface with the named read-only 403
+            # instead of the router's 404/405 (Ruth); HEAD
+            # carries no body to name it in. Normal mode
+            # and true reads keep their exact answers.
+            my $gated_answer = $gateable && $mode eq 'read-only' && $code == 403
+              && ( $method eq 'HEAD' ? $answer eq '' : $answer =~ /read-only no-editor/i );
+            ok( ( $gated_answer
+                    || ( $code =~ /\A(?:$want)\z/ && $answer =~ $marker
+                      && ( !defined $header
+                        || ( $headers && ( $headers->header($header) // '' ) =~ $value ) ) ) )
+                  && _count('ajax.runs') == $before,
+                "Dancer entry $name: $mode answers $want or the named gate itself, nothing executes" )
               or diag "code=$code body=" . substr( $answer, 0, 160 )
               . ( defined $header
                 ? " $header=" . ( $headers ? ( $headers->header($header) // 'none' ) : 'none' )
@@ -4551,12 +4571,17 @@ JSON
                 my $before = _count('ajax.runs');
                 my ( $code, $body ) = _attempt( sub { $ask->( $method, $path ) } );
                 # 404 and 405 are both defensible answers for
-                # a method no route registers; the pin is that
+                # a method no route registers, and in
+                # read-only a gate before routing may answer
+                # the named 403 instead (Ruth; HEAD has no
+                # body to name it in); the pin is that
                 # nothing executes and no editor is served.
-                ok( ( $code == 404 || $code == 405 )
+                ok( ( $code == 404 || $code == 405
+                        || ( $mode eq 'read-only' && $code == 403
+                          && ( $method eq 'HEAD' ? $body eq '' : $body =~ /read-only no-editor/i ) ) )
                       && _count('ajax.runs') == $before
                       && $body !~ /instruction-form|AJAX_RAN/,
-                    "method gap $name: $mode answers 404 or 405, nothing executes" )
+                    "method gap $name: $mode answers 404, 405 or the named gate, nothing executes" )
                   or diag "code=$code body=" . substr( $body, 0, 160 );
             }
         };
@@ -4653,15 +4678,20 @@ JSON
           or diag "login=$lcode logout=$ocode user=$csrf_user after=$acode";
 
         $config->save_global_web_settings( no_editor => 1 );
-        # AC ordering: auth/CSRF before the read-only gate.
-        # Outsiders must not get the named read-only 403.
+        # Host/CSRF beside read-only. Precedence between
+        # auth, CSRF and the mode gate is not in the ACs
+        # and is unruled (Ruth), so either refusal passes;
+        # the hard fact is refused, nothing runs, no page
+        # or editor served. Login/logout below stay hard:
+        # no cookie minted, account and session standing.
         for my $path ( '/ajax/probe.txt?type=text', '/app/welcome', '/' ) {
             my $before = _count('ajax.runs');
             my ( $code, $body ) = _attempt( sub {
                 $ask->( 'GET', $path, headers => { Host => 'evil.example' } ) } );
-            ok( $code == 401 && _count('ajax.runs') == $before
-                  && $body !~ /read-only no-editor|AJAX_RAN|welcome body/i,
-                "read-only Host rebinding $path: 401 auth first, no mode sentence" )
+            ok( ( $code == 401 || ( $code == 403 && $body =~ /read-only no-editor/i ) )
+                  && _count('ajax.runs') == $before
+                  && $body !~ /AJAX_RAN|welcome body|instruction-form/,
+                "read-only Host rebinding $path: refused either way, nothing runs or is served" )
               or diag "code=$code body=" . substr( $body, 0, 160 );
         }
         {
@@ -4669,9 +4699,9 @@ JSON
             my ( $code, $body ) = _attempt( sub {
                 $ask->( 'GET', '/ajax/probe.txt?type=text',
                     headers => { 'Sec-Fetch-Site' => 'cross-site' } ) } );
-            ok( $code == 403 && $body !~ /read-only no-editor|AJAX_RAN/i
+            ok( $code == 403 && $body !~ /AJAX_RAN/
                   && _count('ajax.runs') == $before,
-                'read-only cross-site ajax: CSRF refusal first, nothing runs' )
+                'read-only cross-site ajax: refused either way, nothing runs' )
               or diag "code=$code body=" . substr( $body, 0, 160 );
             my ( $fc, $fb, $fh ) = $ask->( 'POST', '/login', base => $helper_base,
                 headers => { Origin => 'https://evil.example' },
@@ -4778,8 +4808,9 @@ JSON
     }
     {
         my ( $code, $body ) = $ask->( 'GET', '/app/no-such-546' );
-        ok( $code == 404 && $body !~ /instruction-form/,
-            'Dancer entry missing page: read-only serves no blank template' )
+        ok( ( $code == 404 || ( $code == 403 && $body =~ /read-only no-editor/i ) )
+              && $body !~ /instruction-form/,
+            'Dancer entry missing page: read-only 404 or named gate, no blank template' )
           or diag "code=$code body=" . substr( $body, 0, 160 );
         my $standing = _bytes( $store->page_file('editable') );
         ( $code, $body ) = $ask->( 'POST', '/app/editable/edit',
