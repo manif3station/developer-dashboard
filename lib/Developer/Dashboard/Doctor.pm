@@ -613,18 +613,18 @@ sub _legacy_page_name_issues {
     my @issues;
     for my $root ( $self->{paths}->dashboards_roots ) {
         next if !$root || $seen{$root}++ || !-d $root;
-        $self->_legacy_walk( $root, $root, '', $fix, \@issues );
+        $self->_legacy_walk( $root, '', $fix, \@issues );
     }
     return @issues;
 }
 
-# _legacy_walk($root, $dir, $prefix, $fix, $issues)
+# _legacy_walk($dir, $prefix, $fix, $issues)
 # Walks one dashboards root in raw byte names, pruning the static
 # public tree at the root, marked staging homes and symlinks.
-# Input: root, directory, relative prefix, fix boolean, issue list.
+# Input: directory, relative prefix, fix boolean, issue list.
 # Output: none; issues are pushed onto the list.
 sub _legacy_walk {
-    my ( $self, $root, $dir, $prefix, $fix, $issues ) = @_;
+    my ( $self, $dir, $prefix, $fix, $issues ) = @_;
     opendir my $dh, $dir or return;
     my @entries = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
     closedir $dh;
@@ -635,13 +635,17 @@ sub _legacy_walk {
         if ( -d $path ) {
             next if $prefix eq '' && $name eq 'public';
             my $marker = "$path/.dd-staging-home";
-            if ( -f $marker && open my $mfh, '<', $marker ) {
+            if ( -f $marker ) {
+                # A marker that stands but cannot be opened may be a
+                # staging home, and doctor renames, so conservative
+                # wins: do not walk it at all.
+                next if !open my $mfh, '<', $marker;
                 local $/;
                 my $content = <$mfh> // '';
                 close $mfh;
                 next if $content eq "staging\n";
             }
-            $self->_legacy_walk( $root, $path, $rel, $fix, $issues );
+            $self->_legacy_walk( $path, $rel, $fix, $issues );
             next;
         }
         next if !-f $path;
