@@ -180,7 +180,13 @@ my $fixture_cwd = File::Spec->catdir( $fixture_home, 'work' );
 # 3. Spaces in the home path.
 {
     my ( $base, $home, $cwd ) = _fresh_home('space home');
-    _renders( 'space home', $home, $cwd, '--mode', 'compact' );
+    my $out = _renders( 'space home', $home, $cwd, '--mode', 'compact' );
+    # Visitor attack (Iris/Priya): a timestamp over an empty home
+    # greens a HOME truncated at the space. The cwd folded to
+    # ~/work and state created under the exact home prove it read.
+    like( $out, qr{~/work}, 'space home: cwd folded against the exact home' );
+    ok( -d File::Spec->catdir( $home, '.developer-dashboard' ),
+        'space home: dashboard tree created under the exact path' );
 }
 
 # 4. Non-ASCII in the home path, as UTF-8 bytes on disk.
@@ -188,7 +194,20 @@ my $fixture_cwd = File::Spec->catdir( $fixture_home, 'work' );
     my $leaf = "caf\x{e9}-home";
     utf8::encode($leaf);
     my ( $base, $home, $cwd ) = _fresh_home($leaf);
-    _renders( 'non-ASCII home', $home, $cwd, '--mode', 'compact' );
+    my $out = _renders( 'non-ASCII home', $home, $cwd, '--mode', 'compact' );
+    # Folded or exact: probed 19 Dec the engine renders the exact
+    # cafe path unfolded - cosmetic, named, not this crash ticket.
+    # Either proves the bytes were not mangled or truncated.
+    my $bytes = $out; utf8::encode($bytes) if utf8::is_utf8($bytes);
+    like( $bytes, qr(~/work|caf.{1,4}-home/work), 'non-ASCII home: exact home on the line, bytes whole' );
+    ok( -d File::Spec->catdir( $home, '.developer-dashboard' ),
+        'non-ASCII home: dashboard tree created under the exact path' );
+    my $cleaf = "caf\x{e9}-work585";
+    utf8::encode($cleaf);
+    my $ccwd = File::Spec->catdir( $home, $cleaf );
+    make_path($ccwd);
+    my $cout = _renders( 'non-ASCII cwd', $home, $ccwd, '--mode', 'compact' );
+    like( $cout, qr/work585/, 'non-ASCII cwd: the directory stands on the line' );
 }
 
 # 5. Malformed config JSON: loud and named, never empty success.
@@ -218,7 +237,7 @@ my $fixture_cwd = File::Spec->catdir( $fixture_home, 'work' );
     make_path( File::Spec->catdir( $home, '.developer-dashboard', 'config', 'config.json' ) );
     my ( $rc, $sig, $out, $err ) = _run_ps1( $home, $cwd, '--mode', 'compact' );
     is( $sig, 0, 'directory as config: no signal' );
-    ok( ( $rc == 0 && $out =~ $STAMP ) || ( $rc != 0 && $err ne '' ),
+    ok( ( $rc == 0 && $out =~ $STAMP ) || ( $rc != 0 && $err =~ /config/i ),
         'directory as config: correct render or loud named error, never a crash' )
       or diag "rc=$rc out=[$out] err=[$err]";
     ok( !( $rc == 0 && $out eq '' ), 'directory as config: never empty success' );
@@ -316,6 +335,21 @@ sub _tmpdir_cell {
         _tmpdir_cell( 'posix file TMPDIR rejected like File::Spec',
             { TMPDIR => $file }, '/tmp', [] );
     }
+    # Writable arm (visitor attack): dropping access(W_OK) greens
+    # every cell above. POSIX staged where the leg can; root and
+    # Windows named skips, never passes - Win32 unwritable staging
+    # needs ACL hands this file does not claim.
+  SKIP: {
+        skip 'unwritable TMPDIR: Windows ACL staging unjudged by name', 1 if $^O eq 'MSWin32';
+        my $ro = File::Spec->catdir( $t, 'readonly' );
+        make_path($ro);
+        chmod 0555, $ro;
+        skip 'unwritable TMPDIR: running as root, access cannot fail', 1 if -w $ro;
+        ok( !-w $ro, 'premise: TMPDIR really unwritable' );
+        _tmpdir_cell( 'posix unwritable TMPDIR rejected like File::Spec',
+            { TMPDIR => $ro }, '/tmp', [$ro] );
+        chmod 0755, $ro;
+    }
 }
 
 # 11. Environment leakage: poisoned inherited variables must not
@@ -347,11 +381,11 @@ sub _tmpdir_cell {
         local $/;
         my $src = <$fh>;
         $engine = $src if $f =~ /Ps1Engine/;
-        $src =~ s{/\*.*?\*/}{}gs;
+        $src =~ s{/\*.*?\*/}{ }gs;
         $src =~ s{//[^\n]*}{}g;
         $stat_t += () = $src =~ /\bStat_t\b/g;
         $calls  += () = $src =~ /\b(?:stat|lstat)\s*\(/g;
-        push @bad, "$f plain struct stat" if $src =~ /\bstruct\s+stat\b/;
+        push @bad, "$f plain struct stat" if $src =~ /\bstruct\s+_?stat\d*\b|\b_?(?:f?stat)64\s*\(/;
         push @bad, "$f fstat"             if $src =~ /\bfstat\s*\(/;
     }
     cmp_ok( $stat_t, '>=', 8, 'census: Stat_t buffers present' );
