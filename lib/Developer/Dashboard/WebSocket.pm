@@ -3173,7 +3173,10 @@ sub _collect_ended_producer {
 # cannot be read - the pid already reaped elsewhere, no kept
 # handle, not yet waitable - stands unknown, both fields
 # null: no code is ever invented, and unknown is an error,
-# never a success (Ryan's ruling, 17 Dec 2026).
+# never a success (Ryan's ruling, 17 Dec 2026). Only a known
+# status is cached on the record: unknown is never final, on
+# either platform, so a guarded tick retrying after a die
+# between capture and forget reads the status again.
 # Input: producer record.
 # Output: hash reference { exit_code, signal }, numeric or
 #         undef each, also stored on the record.
@@ -3202,7 +3205,8 @@ sub _capture_command_status {
             }
         }
     }
-    $producer->{exit_status} = $status;
+    $producer->{exit_status} = $status
+      if defined $status->{exit_code} || defined $status->{signal};
     return $status;
 }
 
