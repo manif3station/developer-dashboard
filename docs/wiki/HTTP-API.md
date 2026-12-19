@@ -110,10 +110,22 @@ hash, though merged page state still stands.
 
 On `/`, `instruction` in the query does not simply render: the default mode
 is edit, an unnamed transient document is 403 while transient URLs are
-disabled, and no-editor is 403. `mode=source` stands only with an instruction
-or token; a POST edit with no instruction ignores mode; query mode beats body
-mode; an unrecognised mode falls to edit, except a read-only token request,
-which is 403. A saved index makes `/` a 302 to `/app/index`; with no index
+disabled, and no-editor is 403. Edit and source execute nothing (issue 658):
+only render, Play included, prepares a page, so its CODE blocks and
+templates never run on the way to an editor or a source view, and a page
+whose CODE hangs still opens for the edit that fixes it. The modes are
+`edit`, `source` and `render` spelled exactly. On an instruction, a token,
+an editor POST carrying an instruction (a blur autosave included) and a
+skill page route, an unknown mode, or a query and body mode that disagree,
+is 400 before anything is saved or executed, and the refusal carries none
+of the page. The named `/edit` and `/source` routes govern whatever mode
+or marker rides beside them, a POST edit with no instruction included.
+A skill page route reads the mode: `mode=source` shows the source and
+`mode=edit` the editor, both inert and both 403 under no-editor, no mode
+renders, and a raw-URL skill bookmark still 302s. A saved `/app/<id>`
+render does not read a mode and renders as it always has; action and Ajax
+execute as designed. A read-only token source is 403 and a read-only token
+edit renders. A saved index makes `/` a 302 to `/app/index`; with no index
 and no editor it is 403, not a blank editor. `token` on `/` is query-only.
 
 ## Pages and the editor

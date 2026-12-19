@@ -27,7 +27,7 @@ use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageRuntime;
-use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers separate_editor_markers);
+use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers separate_editor_markers page_request_mode);
 use Developer::Dashboard::Zipper ();
 use Developer::Dashboard::SkillDispatcher ();
 use Developer::Dashboard::Auth ();
@@ -1037,6 +1037,16 @@ sub _invalid_instruction_response {
         "Invalid instruction: no sections, nothing was saved\n" ];
 }
 
+# _invalid_mode_response()
+# Issue 658: an unknown mode, or a query and body mode that
+# disagree, refuses before anything is saved or prepared. The
+# words name no page and carry none of it, so the refusal can
+# never be the disclosure the mode was reaching for.
+# Input: none. Output: 400 plain-text response.
+sub _invalid_mode_response {
+    return [ 400, 'text/plain; charset=utf-8', "Invalid mode\n" ];
+}
+
 sub _saved_page_error_response {
     my ( $self, $error ) = @_;
     return if !defined $error || $error !~ /Invalid page (?:id|path)/;
@@ -1262,6 +1272,12 @@ sub root_response {
     }
     if ( exists $body_params->{instruction} || exists $params->{instruction} ) {
         return _no_editor_response() if $self->_editor_disabled;
+        # Issue 658: the mode is judged before the instruction
+        # is parsed, saved or prepared, autosave included, so a
+        # bad mode stores nothing and runs nothing.
+        my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
+        return _invalid_mode_response() if $bad_mode;
+        $mode ||= 'edit';
         my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
         my $page = _instruction_page_or_undef($instruction);
         return _invalid_instruction_response() if !$page;
@@ -1286,7 +1302,6 @@ sub root_response {
               : $self->_autosave_ack_response( 409, undef, 'no BOOKMARK to save' );
         }
         $page->{meta}{source_kind} = $source_kind;
-        my $mode = $params->{mode} || $body_params->{mode} || 'edit';
         $page = $self->_page_with_runtime_state(
             $page,
             query_params => $params,
@@ -1295,21 +1310,33 @@ sub root_response {
             remote_addr  => $args{remote_addr},
             headers      => $headers,
         );
+        # Issue 658: only render prepares the page. Preparation
+        # runs the CODE blocks and the templates, EVAL_PERL and
+        # the eval helper included, so an editor or a source
+        # view that prepared first was a parameterised execution
+        # face, and hanging CODE made the editor unopenable.
         $page = $self->{runtime}->prepare_page(
             page            => $page,
             source          => $source_kind,
             runtime_context => { params => { %{$params}, %{$body_params} } },
-        );
+          )
+          if $mode eq 'render';
         return $self->_page_response( $page, $mode );
     }
 
     if ( my $token = $params->{token} ) {
         return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
-        my $page = $self->{pages}->load_transient_page($token);
-        $page->{meta}{raw_instruction} = $page->canonical_instruction;
-        my $mode = $params->{mode} || 'edit';
+        # Issue 658: judged before the page is even loaded, the
+        # body beside the query, so an unknown or contradicted
+        # mode refuses without executing first, no-editor
+        # included; source under no-editor keeps its 403.
+        my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
+        return _invalid_mode_response() if $bad_mode;
+        $mode ||= 'edit';
         return _no_editor_response() if $self->_editor_disabled && $mode eq 'source';
         $mode = 'render' if $self->_editor_disabled && $mode eq 'edit';
+        my $page = $self->{pages}->load_transient_page($token);
+        $page->{meta}{raw_instruction} = $page->canonical_instruction;
         $page = $self->_page_with_runtime_state(
             $page,
             query_params => $params,
@@ -1322,7 +1349,8 @@ sub root_response {
             page            => $page,
             source          => 'transient',
             runtime_context => { params => { %{$params}, %{$body_params} } },
-        );
+          )
+          if $mode eq 'render';
         return $self->_page_response( $page, $mode );
     }
 
@@ -1787,12 +1815,10 @@ sub page_source_response {
         remote_addr  => $args{remote_addr},
         headers      => $args{headers} || {},
     );
-    $page = $self->{runtime}->prepare_page(
-        page            => $page,
-        source          => $page->{meta}{source_kind} || 'saved',
-        runtime_context => { params => { %{$params}, %{$body_params} } },
-    );
-    # raw_instruction was forced non-empty above and prepare_page preserves it.
+    # Issue 658: the named source route governs, whatever mode
+    # or marker rides beside it, and it prepares nothing: the
+    # raw text forced non-empty above is the whole answer, so
+    # no CODE and no template runs on the way to it.
     return [ 200, 'text/plain; charset=utf-8', $page->{meta}{raw_instruction} ];
 }
 
@@ -1847,6 +1873,15 @@ sub page_edit_post_response {
     return $self->_autosave_ack_response( 400, undef, 'instruction missing' )
       if ( $body_params->{dd_autosave} // '' ) eq '1' && !defined $instruction;
     if ( defined $instruction ) {
+        # Issue 658: the mode is judged before the page is
+        # loaded, saved, refused read-only or prepared, the
+        # autosave and the marked Play save included, so a bad
+        # or contradicted mode stores nothing and runs nothing.
+        # A lone render beside the instruction is Play and
+        # stands; a render contradicted by an edit is bad whole.
+        my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
+        return _invalid_mode_response() if $bad_mode;
+        $mode ||= 'edit';
         my $existing_page = $self->_load_editable_named_page( $args{id} );
         my $page = _instruction_page_or_undef($instruction);
         return _invalid_instruction_response() if !$page;
@@ -1863,7 +1898,7 @@ sub page_edit_post_response {
             # instruction itself instead of rendering stale.
             return [ 409, 'text/plain; charset=utf-8', "Skill pages are read only, not saved\n" ]
               if ( $body_params->{dd_autosave} // '' ) eq '1'
-              || ( $params->{mode} || $body_params->{mode} || 'edit' ) eq 'edit';
+              || $mode eq 'edit';
             $self->_decorate_skill_page_routes($page);
         }
         else {
@@ -1877,7 +1912,6 @@ sub page_edit_post_response {
         }
         return $self->_autosave_ack_response( 200, $page->id, undef )
           if ( $body_params->{dd_autosave} // '' ) eq '1';
-        my $mode = $params->{mode} || $body_params->{mode} || 'edit';
         my $request_path = $args{path} ? $args{path} : '/app/' . $args{id} . '/edit';
         $request_path = '/app/' . $args{id} if $mode eq 'render' && $source_kind eq 'skill';
         $page = $self->_page_with_runtime_state(
@@ -1888,11 +1922,15 @@ sub page_edit_post_response {
             remote_addr  => $args{remote_addr},
             headers      => $args{headers} || {},
         );
+        # Issue 658: Play renders the typed page once; answered
+        # in edit or source the same handler is a save, never an
+        # execution.
         $page = $self->{runtime}->prepare_page(
             page            => $page,
             source          => $source_kind,
             runtime_context => { params => { %{$params}, %{$body_params} } },
-        );
+          )
+          if $mode eq 'render';
         return $self->_page_response( $page, $mode );
     }
     return $self->page_edit_response(%args);
@@ -1917,11 +1955,10 @@ sub page_edit_response {
         remote_addr  => $args{remote_addr},
         headers      => $args{headers} || {},
     );
-    $page = $self->{runtime}->prepare_page(
-        page            => $page,
-        source          => $page->{meta}{source_kind} || 'saved',
-        runtime_context => { params => { %{$params}, %{$body_params} } },
-    );
+    # Issue 658: the named editor governs, whatever mode or
+    # marker rides beside it, and it prepares nothing, so a
+    # page whose CODE or template hangs still opens for the
+    # edit that fixes it.
     return [ 200, 'text/html; charset=utf-8', $self->_edit_html($page) ];
 }
 
@@ -2111,6 +2148,9 @@ sub _page_route_urls {
 
 # _page_response($page, $mode)
 # Builds a page response for edit, render, or source mode.
+# Issue 658: callers judge the mode through page_request_mode
+# and prepare the page only for render, so the edit and source
+# shapes here are built from the raw instruction alone.
 # Input: page document object and mode string.
 # Output: response array reference.
 sub _page_response {
