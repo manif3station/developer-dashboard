@@ -585,8 +585,8 @@ for my $case (
       or diag "answered $status leak=" . _leaks($body) . ' ' . _short($body);
 
   SKIP: {
-        skip 'python3 is not in PATH on this machine, the Python traceback cell cannot run', 1
-          if $windows || !command_in_path('python3');
+        skip 'neither python3 nor python is in PATH on this machine, the Python traceback cell cannot run and a skip is not a pass', 1
+          if !command_in_path('python3') && !command_in_path('python');
         _write( "$ajax/boom656.py",
             "import sys\nprint('PYERR656 ' + __file__, file=sys.stderr)\nsys.exit(3)\n" );
         my ( $code, $answer ) = _admin('/ajax/boom656.py');
@@ -848,6 +848,55 @@ for my $case (
             '656 AC3: a symlink inside the saved ajax tree pointing outside it never executes, resolved containment as pages and static have it' )
           or diag "answered $code counter=" . _count('linktarget') . ' ' . _short($answer);
     }
+}
+
+# -------------------------------------------------------------------
+# Hugo medium, PR674 a88b77bd: the ordinary buffered road held
+# every stdout chunk uncapped, writer always true, so a large or
+# input-amplifiable handler grew server memory without bound per
+# concurrent request and a gone client was never noticed. Safety
+# gates. The cap VALUE is Ryan/Yusuf product choice; this pin only
+# demands a hard ceiling below 64 MiB (8-16 MiB recommended, the
+# stderr cap is 256K and a 1 MiB ordinary answer must still work),
+# failure status, small body, and the child stopped rather than
+# buffered whole then discarded - its finished counter proves it.
+# A wall-clock/liveness limit for a silent or slow handler needs a
+# ruled value (the browser client aborts at 30s, no server timeout
+# stands) and is named owed, not invented here.
+# -------------------------------------------------------------------
+{
+    _write( "$ajax/bigok656.pl",
+        q{print 'x' x 1_048_576; print qq{BIGOK656\n};} . "\n" );
+    my ( $status, $body ) = _admin('/ajax/bigok656.pl');
+    ok( $status == 200 && index( $body, 'BIGOK656' ) >= 1_048_576,
+        '656 control: a 1 MiB ordinary handler answer still succeeds whole, the stdout ceiling is not a tiny one' )
+      or diag "answered $status bytes=" . length $body;
+
+    _write( "$ajax/huge656.pl",
+        q{$| = 1; my $chunk = 'y' x 65_536; print $chunk for 1 .. 1024;}
+          . "open my \$c656, '>>', '" . _counter_path('hugefinished') . "' or die \$!;\n"
+          . q{print {$c656} qq{x\n}; close $c656; print qq{HUGEEND656\n};} . "\n" );
+    ( $status, $body ) = _admin('/ajax/huge656.pl');
+    diag "656 huge ordinary handler: answered $status bytes=" . length($body)
+      . " finished=" . _count('hugefinished');
+    ok( $status >= 400 && length($body) < 1_048_576 && _leaks($body) eq '',
+        '656 safety: an ordinary handler printing 64 MiB answers a failure status with a small body and no absolute path, never the whole output held and served' )
+      or diag "answered $status bytes=" . length($body) . ' leak=' . _leaks($body);
+    ok( _count('hugefinished') == 0,
+        '656 safety: the over-ceiling child is stopped at the ceiling, not run to completion and discarded after buffering whole' )
+      or diag "finished counter=" . _count('hugefinished');
+
+    # Yusuf proof flag: Wide character in setenv. A Chinese handler
+    # request must encode its environment once, silently.
+    my @warned;
+    my ( $wstatus, $wbody );
+    {
+        local $SIG{__WARN__} = sub { push @warned, $_[0] };
+        ( $wstatus, $wbody ) = _admin("/ajax/${zhurl}seed656.pl");
+    }
+    ok( $wstatus == 200 && !grep( {/Wide character/} @warned ),
+        '656: a Chinese handler runs with no Wide character warning from environment encoding' )
+      or diag "answered $wstatus warnings=@warned";
 }
 
 # -------------------------------------------------------------------
@@ -1128,7 +1177,6 @@ follow-up, not pinned here. The token cells
 never require token code to run, so they stand either side of issue
 546. Unpinned: stderr on a zero exit, page CODE error bodies, the
 Dancer adapter raw exception 500, and whether a literal percent
-handler name must run rather than be refused cleanly. Hugo clean,
-AC6, is a scan gate, not a test cell.
+handler name must run rather than be refused cleanly. Hugo's uncapped-buffer medium is pinned at a ceiling below 64 MiB; a ruled wall-clock or liveness limit for a silent handler is owed, no server timeout standing today.
 
 =cut
