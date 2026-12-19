@@ -11451,11 +11451,13 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
 # unpinned. R2: exactly one percent-decode at the bookmark
 # forward, the 656 rule, never two: a double-encoded spelling
 # must not reach the target, and a decoded dot segment or NUL
-# is refused in words. A %2F nested spelling is deliberately
-# not pinned: one decode makes it a real separator, which is a
-# product decision about what a stored bookmark may name, and
-# it stays Ryan's word. R3: ddSource exact for saved and
-# transient editors, script breakout held; invalid UTF-8 on
+# is refused in words. A %2F nested spelling is ruled (Ryan,
+# 19 Dec 2026, fault 7): a single %2F is the server's one
+# decode, so it is a real separator and the nested page is
+# legitimate, the same as 656; a double %252F never reaches
+# the nested page. No more than that is pinned. R3: ddSource
+# exact for saved and transient editors, script breakout
+# held; invalid UTF-8 on
 # disk and Latin-1 standing names stay 660. R5: the clean Play
 # cells need Node and skip named without it, DD_REQUIRE_NODE
 # bailing whole above; a skip is not a pass. No coverage
@@ -11736,6 +11738,40 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
               && $text625->( $response->[2] ) =~ /[A-Za-z]{3,}/ && !$leaks625->( $response->[2] ),
             '625 bookmark negative: a truncated UTF-8 spelling is refused 4xx in words, never a blank 200, a 500 or a leaked path' )
           or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        # Fault 7, ruled by Ryan 19 Dec 2026: a single %2F is
+        # the server's one decode, so the nested page it names
+        # is legitimate, the same as 656; a double %252F never
+        # reaches the nested page. Both pages stand, so exactly
+        # one decode is judged by which page renders: no decode
+        # leaves the single spelling on the literal page, two
+        # decodes put the double spelling on the nested one.
+        # The dot segment controls below still stand: a
+        # legitimate separator never legitimises a dot segment.
+        $stand625->( 'nest625/inner625', $instr625->( 'nest625/inner625', 'nested-mk625' ) );
+        $stand625->( 'nest625%2Finner625',
+            $instr625->( 'nest625%2Finner625', 'literal-slash-mk625' ) );
+        my ($direct_nested625) = $request625->(
+            path => '/app/nest625/inner625', query => 'dd_render=1' );
+        my $stood625 = $renders625->( $direct_nested625, 'nested-mk625' )
+          && index( $disk625->('nest625%2Finner625') // '', 'literal-slash-mk625' ) >= 0;
+        my ( $response, $error ) = $jump625->( 'jumpslash625', '/app/nest625%2Finner625' );
+        ok( $stood625 && $renders625->( $response, 'nested-mk625' )
+              && index( $text625->( $response->[2] ), 'literal-slash-mk625' ) < 0,
+            '625 bookmark: a single %2F spelling renders the nested page whole after the one decode, a real separator and legitimate, never the literal percent page beside it or a blank editor' )
+          or diag $response ? "answered $response->[0], premise "
+          . ( $stood625 ? 'stood' : 'did not stand' ) . ', literal marker '
+          . ( index( $text625->( $response->[2] ), 'literal-slash-mk625' ) >= 0 ? 'seen' : 'absent' )
+          : 'died: ' . substr( $error // '', 0, 160 );
+        ( $response, $error ) = $jump625->( 'jumpdblslash625', '/app/nest625%252Finner625' );
+        ok( $stood625 && $renders625->( $response, 'literal-slash-mk625' )
+              && index( $text625->( $response->[2] ), 'nested-mk625' ) < 0,
+            '625 bookmark negative: a double %252F spelling renders the standing literal percent page after exactly one decode, never the nested page and never a blank editor' )
+          or diag $response ? "answered $response->[0], premise "
+          . ( $stood625 ? 'stood' : 'did not stand' ) . ', nested marker '
+          . ( index( $text625->( $response->[2] ), 'nested-mk625' ) >= 0 ? 'seen' : 'absent' )
+          : 'died: ' . substr( $error // '', 0, 160 );
     }
     for my $case (
         [ 'an encoded dot segment with an encoded slash, a standing 400 control', 'jumpdot625', '/app/%2e%2e%2fplain625' ],
@@ -13398,10 +13434,13 @@ query, chain, negatives and external controls; and clean Play
 by bare GET only for a saved page with a play URL, transient,
 blank and skill pages keeping today's submit. No preview button
 is served at this head, so a premise cell pins that shape. A %2F
-nested bookmark spelling is not pinned; it stays Ryan's product
-decision. The clean Play cells need Node and skip named without
-it. At master 98da9183f the file reds exactly the 18 defect
-cells and no other, Node shown.
+nested bookmark spelling is ruled by Ryan, 19 Dec 2026: a single
+%2F is the server's one decode, so the nested page is legitimate;
+a double %252F never reaches the nested page. Both stand pinned
+with the nested and literal pages standing beside each other.
+The clean Play cells need Node and skip named without it. At
+master 98da9183f the file reds exactly the 23 defect cells and
+no other, Node shown.
 
 =head1 WHY IT EXISTS
 
