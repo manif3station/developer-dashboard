@@ -2253,7 +2253,15 @@ is( $m->_serve_static_file_at_path( 'js', 'x', undef )->[0], 404, 'serve at an u
 }
 
 # ---- root instruction with a mode in the body (417 non-default operand) ----
-is( $app->handle( path => '/', method => 'POST', body => 'mode=render&instruction=' . uri_escape("TITLE: M417\n$SEP\nBOOKMARK: m417\n$SEP\nHTML: b\n"), remote_addr => '127.0.0.1', headers => H() )->[0], 200, 'root instruction with a body mode (417 operand true)' );
+# Issue 651: a blank editor direct Play lands where the page was
+# written, so the body render mode answers 303 to the saved page,
+# never 200 in place at the root. An edit-mode answer would still
+# be 200, so the operand stays load-bearing.
+{
+    my $m417651 = $app->handle( path => '/', method => 'POST', body => 'mode=render&instruction=' . uri_escape("TITLE: M417\n$SEP\nBOOKMARK: m417\n$SEP\nHTML: b\n"), remote_addr => '127.0.0.1', headers => H() );
+    is( $m417651->[0], 303, 'root instruction with a body mode (417 operand true)' );
+    is( ( $m417651->[3] || {} )->{Location}, '/app/m417?dd_render=1', 'root body-mode Play lands on the page written (651)' );
+}
 
 # ---- read-only transient render mode reaches both editor guards false-sides (440 l&&!r) ----
 {
