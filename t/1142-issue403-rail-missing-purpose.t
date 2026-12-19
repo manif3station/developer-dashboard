@@ -69,7 +69,7 @@ sub rail_purposes {
     is( $no_code->{CODE1}, 'First code block, then CODE2, CODE3, CODE4 upward',
         'guard: missing CODE1 line unchanged' );
     is( $no_code->{HTML}, 'The visible page content.',
-        'guard: missing HTML line unchanged' );
+        'guard: missing HTML line as ruled on issue 372' );
 
     my $empty_stash = rail_purposes("TITLE: My Page\n:-----:\nSTASH:\n");
     is( $empty_stash->{STASH}, 'Already on this page, empty',
