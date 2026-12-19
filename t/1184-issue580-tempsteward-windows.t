@@ -60,6 +60,20 @@ use Time::HiRes ();
 # exercise the denied branch; that branch then rests on the
 # hostile read, named here, never claimed as proven.
 #
+# Fixture names are the writer's own scheme (479 in master,
+# pre-cut 19 Dec 2026 before recompose): a release judges
+# _validated_temp_path, which refuses any entry not named
+# e-<md5_hex(path)>-<pid> for exactly its recorded path and
+# owner, own user, the directory a direct child of the temp
+# root the registry stands in - which every fixture here
+# already is. Hand-written e-issue580-* names would red
+# every release cell after a clean merge. The sweep block
+# carries the forged twin: scheme-shaped, correct digest,
+# wrong pid in the name. That cell is RED on this branch
+# alone, which never validated, and greens only with
+# master's validated release in the compose - by design,
+# so losing the validation in the merge cannot green.
+#
 # Maya's attack round: a live-owner control must prove the
 # steward actually polled (a sleep proves only elapsed time),
 # a releasable owner's ready file is asserted, a collected
@@ -126,11 +140,26 @@ sub _stop {
     return $confirmed;
 }
 
+# The writer scheme exactly, as _entry_file names a real
+# registration and master's _validated_temp_path judges it:
+# the digest of the recorded path string itself, never a
+# canonicalised twin, and the recorded owner pid.
+sub _entry_name {
+    my ( $dir, $pid ) = @_;
+    require Digest::MD5;
+    return 'e-' . Digest::MD5::md5_hex($dir) . "-$pid";
+}
+
+sub _entry_path {
+    my ( $reg, $dir, $pid ) = @_;
+    return File::Spec->catfile( $reg, _entry_name( $dir, $pid ) );
+}
+
 sub _write_entry {
     my ( $dir, $pid ) = @_;
     my $reg = $TS->registry_root;
     make_path($reg);
-    my $file = File::Spec->catfile( $reg, "e-issue580-$pid-" . int( rand 1e9 ) );
+    my $file = _entry_path( $reg, $dir, $pid );
     open my $fh, '>', $file or die "entry: $!";
     # The product's own percent-1 encoder: a raw path under
     # the format marker would decode a %HH sequence in the
@@ -203,7 +232,10 @@ sub _absent_pid {
 }
 
 sub _torn_record {
-    my ($file) = @_;
+    my ($reg) = @_;
+    # A real partial write stands under the writer's own
+    # name; what is torn is the content, no pid line at all.
+    my $file = _entry_path( $reg, '/torn', 999999 );
     open my $fh, '>', $file or die "torn $file: $!";
     print {$fh} "format=percent-1\npath=/torn\n";
     close $fh;
@@ -364,7 +396,7 @@ if ( $^O eq 'MSWin32' ) {
         my $reg   = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
         make_path($dir);
         make_path($reg);
-        _write_entry_at( File::Spec->catfile( $reg, "e-issue580-$owner" ), $dir, $owner );
+        _write_entry_at( _entry_path( $reg, $dir, $owner ), $dir, $owner );
         my $log = File::Spec->catfile( $root, "$name-steward.log" );
         my $pid = _spawn_tracked(
             [ $^X, ( defined $extra_inc ? "-I$extra_inc" : () ), @child_inc,
@@ -705,13 +737,12 @@ PROBE
     make_path($reg);
     make_path($standing);
     make_path($fresh);
-    my $gone_record = _write_entry_at(
-        File::Spec->catfile( $reg, 'e-issue580-gone' ),
-        File::Spec->catdir( $stage, 'already-removed-dir' ), 999999 );
-    my $standing_record = _write_entry_at(
-        File::Spec->catfile( $reg, 'e-issue580-standing' ), $standing, 999998 );
-    my $torn_record =
-      _torn_record( File::Spec->catfile( $reg, 'e-issue580-torn' ) );
+    my $gone_dir = File::Spec->catdir( $stage, 'already-removed-dir' );
+    my $gone_record =
+      _write_entry_at( _entry_path( $reg, $gone_dir, 999999 ), $gone_dir, 999999 );
+    my $standing_record =
+      _write_entry_at( _entry_path( $reg, $standing, 999998 ), $standing, 999998 );
+    my $torn_record = _torn_record($reg);
 
     my $script = File::Spec->catfile( $root, 'blind-register.pl' );
     open my $sfh, '>', $script or die "script: $!";
@@ -915,27 +946,37 @@ CHILD
         my $reg        = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
         my $dead_dir   = File::Spec->catdir( $stage, 'dead-dir' );
         my $living_dir = File::Spec->catdir( $stage, 'living-dir' );
+        my $forged_dir = File::Spec->catdir( $stage, 'forged-dir' );
         make_path($reg);
         make_path($dead_dir);
         make_path($living_dir);
+        make_path($forged_dir);
         my $dead_record = _write_entry_at(
-            File::Spec->catfile( $reg, 'e-issue580-dead' ), $dead_dir, $dead,
+            _entry_path( $reg, $dead_dir, $dead ), $dead_dir, $dead,
             $dead_start );
         my $living_record = _write_entry_at(
-            File::Spec->catfile( $reg, 'e-issue580-living' ), $living_dir, $$ );
+            _entry_path( $reg, $living_dir, $$ ), $living_dir, $$ );
+        my $gone_dir = File::Spec->catdir( $stage, 'already-removed-dir' );
         my $gone_record = _write_entry_at(
-            File::Spec->catfile( $reg, 'e-issue580-gone' ),
-            File::Spec->catdir( $stage, 'already-removed-dir' ), $dead,
+            _entry_path( $reg, $gone_dir, $dead ), $gone_dir, $dead,
             $dead_start );
-        my $torn_record =
-          _torn_record( File::Spec->catfile( $reg, 'e-issue580-torn' ) );
+        # The forged twin (479's validated release): the same
+        # dead owner and a direct child of the same root, so
+        # only the name can save it - scheme-shaped with the
+        # true digest but another pid, which a shape regex
+        # would wave through and the exact writer name refuses.
+        # Red on this branch alone, which never validated.
+        my $forged_record = _write_entry_at(
+            _entry_path( $reg, $forged_dir, $dead + 1 ), $forged_dir, $dead,
+            $dead_start );
+        my $torn_record = _torn_record($reg);
         my $err_log = File::Spec->catfile( $reg, "steward-$err_pid.err" );
         open my $efh, '>', $err_log or die $!;
         print {$efh} "dead\n";
         close $efh;
 
-        is( scalar _record_files($reg), 4,
-            "premise: four records stand under $label, counted by directory reading" );
+        is( scalar _record_files($reg), 5,
+            "premise: five records stand under $label, counted by directory reading" );
         my $tag = $name =~ s/\W+/-/gr;
         my $child = _spawn_tracked(
             [   $^X, @child_inc,
@@ -957,6 +998,8 @@ CHILD
         ok( !-e $err_log,      "under $label a dead steward error log is dropped" );
         ok( -d $living_dir && -e $living_record,
             "control: under $label the living owner directory and record stand" );
+        ok( -d $forged_dir && -e $forged_record,
+            "under $label a forged entry name is refused whole, directory and record standing" );
     }
 
     # The END entry drop under a space, the scan the sweep
