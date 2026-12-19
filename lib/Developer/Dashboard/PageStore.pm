@@ -6,13 +6,13 @@ use warnings;
 our $VERSION = '6.59';
 use utf8;
 
-use Encode qw(decode FB_CROAK FB_DEFAULT);
+use Encode qw(decode encode FB_CROAK FB_DEFAULT LEAVE_SRC);
 use Cwd qw(abs_path);
 use Fcntl qw(:DEFAULT :mode);
 use File::Find ();
 use File::Spec;
 use File::Basename qw(basename dirname);
-use URI::Escape qw(uri_escape);
+use URI::Escape qw(uri_escape uri_unescape);
 use Time::HiRes ();
 use bytes ();
 
@@ -65,16 +65,146 @@ sub save_page {
         $page = Developer::Dashboard::PageDocument->from_hash($page);
     }
 
-    my $id = $page->as_hash->{id} || die 'Saved pages require an id';
-    my $file = $self->page_file($id);
-    my $fh = $self->_open_saved_page_for_write(
+    my $id = $page->as_hash->{id};
+    die 'Saved pages require an id' if !defined $id || $id eq '';
+    return $self->_write_saved_page(
         $self->{paths}->dashboards_root,
         $self->_validated_page_id($id),
-        create_dirs => 1,
+        $page->canonical_instruction,
     );
-    print {$fh} $page->canonical_instruction;
-    close $fh;
-    $self->{paths}->secure_file_permissions($file);
+}
+
+# _write_saved_page($root, $id, $content)
+# Replaces one saved page only with content already written whole
+# beside it. Issue 612: opening the bookmark itself with O_TRUNC
+# and checking neither print nor close meant a write that failed
+# part way - a full disk, a file size limit - returned the pathname
+# as success over a truncated file, and Play rendered the in-memory
+# page as if it stood saved. The staging file takes the same
+# containment and no-follow open as the page, in the page's own
+# directory; a failed write or close dies with the staging file
+# removed and the previous bookmark untouched, and only a whole
+# staging file is renamed into place. A symlinked leaf is refused
+# outright, as the no-follow open refused it before. The staging
+# basename is short and carries none of the bookmark id, so a
+# valid long id that saved directly still saves under a component
+# length limit. It stands in a staging directory beside the
+# dashboards root, outside every scanned tree: a staging file,
+# whole at the rename moment or left by a terminated writer,
+# never surfaces as a saved page, and no id master accepted is
+# invalidated or hidden either, because the staging home is not
+# a spelling inside the tree at all. Beside the root keeps the
+# rename on the one filesystem in any ordinary layout.
+# Input: dashboards root, validated relative page id, content string.
+# Output: written page file path.
+my $_saved_page_staging_seq = 0;
+
+sub _write_saved_page {
+    my ( $self, $root, $id, $content ) = @_;
+    $content = encode( 'UTF-8', $content ) if defined $content && utf8::is_utf8($content);
+    my $file = File::Spec->catfile( $root, $id );
+    # The whole path, not only its components: legal components
+    # can still stand past what the filesystem holds, and the
+    # mkdir that met that died carrying the absolute path whole
+    # to the browser. The platform limit where it names one
+    # (4096 on Linux, 1024 on macOS), a plain bound where it
+    # does not, judged before anything is stat-ed or created.
+    # Windows names 260 there while long paths stand enabled on
+    # the machines here, so it takes the plain bound instead.
+    my $path_limit = is_windows() ? 1024
+      : ( eval { require POSIX; POSIX::PATH_MAX() } || 1024 );
+    die 'Invalid page path'
+      if ( is_windows() ? length($file) : bytes::length($file) ) >= $path_limit;
+    $self->_assert_page_path_contained( $file, root => $root, for_write => 1 );
+    die 'Invalid page path' if -l $file || -d $file;
+
+    # A path the tree cannot hold is a refusal in words, never a
+    # death carrying a filesystem path: a component past the 255
+    # the filesystems here allow (bytes on POSIX, characters on
+    # Windows), or a standing page file where a folder would have
+    # to stand. Judged before anything is created, so the previous
+    # bookmark and the tree stand whole.
+    my @components = split m{[/\\]}, $id;
+    die 'Invalid page path'
+      if grep { ( is_windows() ? length($_) : bytes::length($_) ) > 255 } @components;
+    my $ancestor = $root;
+    for my $component ( @components[ 0 .. $#components - 1 ] ) {
+        $ancestor = File::Spec->catdir( $ancestor, $component );
+        die 'Invalid page path' if ( -e $ancestor || -l $ancestor ) && !-d $ancestor;
+    }
+
+    $self->{paths}->ensure_dir( dirname($file) );
+
+    # The staging home is derived from the root as it stands on
+    # disk, never from its spelling: a root written with a
+    # trailing dot or slash is the same directory, and a name
+    # built from the root basename would overflow beside a long
+    # root and die beside a file already standing at that one
+    # fixed name. Each write takes its own short sibling
+    # directory, claimed by mkdir alone, outside every scanned
+    # tree, and removed once the rename lands.
+    my $real_root = abs_path($root) || $root;
+    my @old = stat $file;
+    # Sibling first; a read-only parent or a crossed device
+    # (EXDEV) falls back to staging in the page's own directory,
+    # the same filesystem by construction, so no layout kills a
+    # save the direct write made. Each claim is mkdir alone and
+    # chmodded past any umask; any failure removes what it claimed.
+    my $attempt = sub {
+        my ($home) = @_;
+        my $staging_root;
+        for ( 1 .. 100 ) {
+            $staging_root = File::Spec->catdir( $home,
+                sprintf '.dd-staging-%s-%s-%s', $$, time, ++$_saved_page_staging_seq );
+            last if mkdir( $staging_root, 0700 );
+            $staging_root = undef;
+        }
+        return ( 0, "Unable to stage saved page: $!\n" ) if !$staging_root;
+        chmod 0700, $staging_root;
+        # A marker names this a staging home, never its spelling:
+        # discovery prunes a marked directory whole (the fallback
+        # home stands inside the scanned tree), while a valid page
+        # id that merely resembles a staging name carries no
+        # marker and lists as it always did.
+        my $marker = File::Spec->catfile( $staging_root, '.dd-staging-home' );
+        if ( open my $mfh, '>', $marker ) { print {$mfh} "staging\n"; close $mfh; }
+        my $staging = File::Spec->catfile( $staging_root, 'pending' );
+        my $cleanup = sub { unlink $staging; unlink $marker; rmdir $staging_root; };
+        my $done = eval {
+            my $fh = $self->_open_saved_page_at(
+                root => $staging_root, id => 'pending',
+                flags => O_WRONLY | O_CREAT | O_EXCL, mode => 0600,
+                create_dirs => 1, staging => 1,
+            );
+            print {$fh} $content or die "Unable to write saved page: $!\n";
+            close $fh or die "Unable to write saved page: $!\n";
+            1;
+        };
+        if ( !$done ) { my $e = $@; $cleanup->(); return ( 0, $e ); }
+        # Mode settled before the rename, never after: a crash in
+        # that window must leave the bookmark readable, whatever
+        # umask the writer carried. A shared page keeps its mode
+        # and group; a new page stands owner-only.
+        if (@old) { chmod( ( $old[2] & 07777 ) | 0400, $staging ); chown -1, $old[5], $staging; }
+        else { chmod 0600, $staging; }
+        if ( !rename $staging, $file ) {
+            my $e = "$!"; my $exdev = $!{EXDEV} ? 1 : 0;
+            $cleanup->();
+            return ( 0, "Unable to write saved page: $e\n", $exdev );
+        }
+        unlink $marker; rmdir $staging_root;
+        return (1);
+    };
+    my ( $ok, $error, $exdev ) = $attempt->( dirname($real_root) );
+    ( $ok, $error ) = $attempt->( dirname($file) ) if !$ok;
+    die $error if !$ok;
+    if (@old) {
+        # A shared page keeps its mode and group across the rename.
+        # Owner read always: a 0000 or 0200 page never saves unreadable.
+        chmod( ( $old[2] & 07777 ) | 0400, $file );
+        chown -1, $old[5], $file;
+    }
+    else { $self->{paths}->secure_file_permissions($file); }
     return $file;
 }
 
@@ -88,7 +218,7 @@ sub load_saved_page {
     die "Page '$id' not found" if !$file;
     my $instruction = $self->_read_saved_instruction( $file, root => $root, id => $id );
     my $page = $self->_load_page_instruction( $instruction, id => $id );
-    $page->{id} ||= $id;
+    $page->{id} = $id if !defined $page->{id} || $page->{id} eq '';
     $page->{meta}{source_kind} = 'saved';
     $page->{meta}{raw_instruction} = $instruction;
     return $page;
@@ -145,7 +275,7 @@ sub _nav_fragment_disk_body {
     close $fh;
     return if !$read || !defined $raw;
     return if bytes::length($raw) > 262144;
-    my $text = eval { decode( 'UTF-8', $raw, FB_CROAK ) } || decode( 'UTF-8', $raw, FB_DEFAULT );
+    my $text = eval { decode( 'UTF-8', $raw, FB_CROAK | LEAVE_SRC ) } || decode( 'UTF-8', $raw, FB_DEFAULT );
     return $self->_normalize_legacy_icon_markup($text);
 }
 
@@ -406,11 +536,7 @@ sub migrate_legacy_json_pages {
         $page->{id} = $id;
         my $normalized_id = eval { $self->_validated_page_id($id) };
         next if !defined $normalized_id;
-        my $target = File::Spec->catfile( $root, $normalized_id );
-        my $out = $self->_open_saved_page_for_write( $root, $normalized_id, create_dirs => 1 );
-        print {$out} $page->canonical_instruction;
-        close $out;
-        $self->{paths}->secure_file_permissions($target);
+        my $target = $self->_write_saved_page( $root, $normalized_id, $page->canonical_instruction );
         unlink $file or die "Unable to remove $file: $!";
         push @migrated, { from => $entry, id => $id, file => $target };
     }
@@ -461,10 +587,44 @@ sub _validated_page_id {
       if defined $id && !ref($id)
       && $id =~ m{\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\z};
 
+    # One on-disk spelling, whatever boundary the id crossed:
+    # a form carries UTF-8 bytes, PATH_INFO and a decoded file
+    # carry text, and the two must name the one file. Text leaves
+    # as its UTF-8 bytes; bytes past ASCII that are no UTF-8 at
+    # all - a lone Latin-1 byte - name no page any browser path
+    # can spell, and are refused in words. LEAVE_SRC stands on
+    # every probe: a bare FB_CROAK decode consumes its source in
+    # place, so the id that just proved itself valid UTF-8 stood
+    # empty and every non-ASCII page, standing files included,
+    # was refused as no id at all.
+    $id = encode( 'UTF-8', $id ) if defined $id && utf8::is_utf8($id);
+    die 'Invalid page id'
+      if defined $id && $id =~ /[^\x00-\x7f]/
+      && !defined eval { decode( 'UTF-8', $id, FB_CROAK | LEAVE_SRC ) };
     my $normalized = $self->_normalized_page_id($id);
+    # An id is valid only if the filesystem can hold it whole and
+    # the page it names can be opened again. A control character
+    # does neither: a NUL truncates the path at the filesystem,
+    # so the write lands on a standing page under a lying name,
+    # and a newline meets no route line at the destination. The
+    # dispatcher also judges the id decoded once more than
+    # PATH_INFO, so a spelling that decode rejects - %2F alone,
+    # %2e%2e - is refused here in words, never acknowledged and
+    # then dead; a literal percent that decode leaves valid,
+    # a%20b, stands as it always did.
     die 'Invalid page id' if $normalized eq '';
-    die 'Invalid page id' if $normalized =~ /\A[A-Za-z]:/;
-    die 'Invalid page id' if grep { $_ eq '' || $_ eq '.' || $_ eq '..' } split m{[\\/]}, $normalized, -1;
+    die 'Invalid page id' if $normalized =~ /[\x00-\x1f\x7f]/;
+    # The decoded spelling is judged for path structure only -
+    # traversal, empty components, a drive - never for controls:
+    # a standing file spelled a%0A or a%7F, percent literal in
+    # the name, holds no control on disk and no route line meets
+    # one, so refusing it vanished a page that stands whole.
+    for my $spelling ( $normalized, uri_unescape($normalized) ) {
+        die 'Invalid page id' if $spelling eq '';
+        die 'Invalid page id' if $spelling =~ /\A[A-Za-z]:/;
+        die 'Invalid page id'
+          if grep { $_ eq '' || $_ eq '.' || $_ eq '..' } split m{[\\/]}, $spelling, -1;
+    }
     return $normalized;
 }
 
@@ -513,6 +673,12 @@ sub _assert_page_path_contained {
         my $probe = $file;
         if ( $args{for_write} && !-e $probe && !-l $probe ) {
             while ( !-e $probe && !-l $probe ) {
+                # Win32 dirname can answer its own argument for ever
+                # (a space-colon component settles on ' C:.', which
+                # does not exist); a fixpoint has no existing
+                # ancestor, so the walk stops there and the path
+                # is judged below, never a spin.
+                last if dirname($probe) eq $probe;
                 $probe = dirname($probe);
             }
         }
@@ -568,7 +734,10 @@ sub _open_saved_page_for_write {
 sub _open_saved_page_at {
     my ( $self, %args ) = @_;
     my $root = $args{root} || die 'Invalid page path';
-    my $id = $self->_validated_page_id( $args{id} );
+    # A staging id is built here, never handed in: a generated
+    # basename in the staging directory beside the root.
+    # Containment below still judges it whole.
+    my $id = $args{staging} ? $args{id} : $self->_validated_page_id( $args{id} );
 
     my $file = File::Spec->catfile( $root, $id );
     $self->_assert_page_path_contained( $file, root => $root, for_write => ( $args{flags} & O_WRONLY ? 1 : 0 ) );
@@ -634,7 +803,7 @@ sub _load_page_file {
 # Output: Developer::Dashboard::PageDocument object.
 sub _load_page_instruction {
     my ( $self, $instruction, %args ) = @_;
-    my $id = $args{id} || '';
+    my $id = $args{id} // '';
     my $is_nav_fragment = $id =~ m{\Anav/.+\.tt\z};
     my $looks_like_nav_fragment = $is_nav_fragment && $self->_looks_like_raw_nav_fragment($instruction);
     if ($looks_like_nav_fragment) {
@@ -701,7 +870,7 @@ sub _read_saved_instruction {
     local $/;
     my $raw = <$fh>;
     close $fh or die "Unable to close $file: $!";
-    my $text = eval { decode( 'UTF-8', $raw, FB_CROAK ) } || decode( 'UTF-8', $raw, FB_DEFAULT );
+    my $text = eval { decode( 'UTF-8', $raw, FB_CROAK | LEAVE_SRC ) } || decode( 'UTF-8', $raw, FB_DEFAULT );
     return $self->_normalize_legacy_icon_markup($text);
 }
 
@@ -733,6 +902,22 @@ sub _saved_page_entries_for_root {
         {
             no_chdir => 1,
             wanted   => sub {
+                if ( -d $_ && $File::Find::name ne $root ) {
+                    # A staging home by its marker content, never
+                    # the name alone: a real bookmark named as the
+                    # marker carries an instruction, lists whole,
+                    # and hides no tree.
+                    my $marker = File::Spec->catfile( $File::Find::name, '.dd-staging-home' );
+                    if ( -f $marker && open my $mfh, '<', $marker ) {
+                        local $/;
+                        my $content = <$mfh> // '';
+                        close $mfh;
+                        if ( $content eq "staging\n" ) {
+                            $File::Find::prune = 1;
+                            return;
+                        }
+                    }
+                }
                 return if !-f $_;
                 return if -l $File::Find::name;
                 return if !eval { $self->_assert_page_path_contained( $File::Find::name, root => $root ); 1 };
