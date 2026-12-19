@@ -3370,10 +3370,12 @@ Not exported. Signals one process only when it is the very
 process a captured start token names (issue 325 Stage 2): the
 process's fresh start token is read and compared first, and a
 mismatch is a refusal - the pid has been recycled to an
-unrelated process, which is never signalled. On Linux, where
-the kernel offers pidfd, the signal travels through the
-entry's pidfd, so the validation and the signal are one
-atomic step.
+unrelated process. On Linux, where the kernel offers pidfd,
+the signal travels through a pidfd opened after the
+comparison, which pins whoever holds the pid at open. That
+is narrower than compare-then-kill, not atomic: a pid
+recycled between the comparison and the open still receives
+the signal (issue 479).
 
 Takes: a process id, a start token and a signal number.
 
