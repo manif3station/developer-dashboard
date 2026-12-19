@@ -11,7 +11,7 @@ use Config ();
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Local::WebSocketProbe;
 
-use Developer::Dashboard::Platform qw(command_in_path);
+use Developer::Dashboard::Platform qw(command_in_path_direct);
 
 # Issue 362: the one-shot command helper on the browser bridge.
 # The pins drive the real share/public/js/websocket.js in Node
@@ -43,7 +43,7 @@ use Developer::Dashboard::Platform qw(command_in_path);
 # every cell here on a provisioned Windows x64 leg. The driver
 # below already spawns as a list, so no shell spelling stands
 # between the detector and node.exe.
-my $NODE   = command_in_path('node');
+my $NODE   = command_in_path_direct('node');
 my $DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-bridge-driver.js' );
 my $LIB_JS = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
 
@@ -397,7 +397,8 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 77 if !$NODE || !$started;
+    skip 'node is not available', 77 if !$NODE;
+    skip 'the WebSocket server did not start', 77 if !$started;
 
     my $obs = _run_driver();
 

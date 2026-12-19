@@ -47,7 +47,7 @@ use FindBin qw($Bin);
 use Test::More;
 
 use lib "$Bin/../lib";
-use Developer::Dashboard::Platform qw(command_in_path);
+use Developer::Dashboard::Platform qw(command_in_path command_in_path_direct);
 
 my $ROOT = File::Spec->catdir( $Bin, '..' );
 
@@ -83,7 +83,7 @@ sub _slurp_code {
 
 sub _resolves_node {
     my ($code) = @_;
-    return $code =~ /command_in_path\(\s*['"]node['"]\s*\)/
+    return $code =~ /command_in_path(?:_direct)?\(\s*['"]node['"]\s*\)/
       || $code =~ /_find_command\(\s*['"]node['"]\s*\)/
       || $code =~ /_find_node\(\)|_node_binary\(\)/
       || $code =~ /(?:system|exec|open[^;]*'-\|',)\s*\(?\s*['"]node['"]/
@@ -95,7 +95,24 @@ sub _resolves_node {
       || $code =~ /\bqx\s*[\(\{\[\<\/\|\!\~\#]\s*(?:timeout\s+\S+\s+)?node(?:\.exe)?\b/
       || $code =~ /`\s*(?:timeout\s+\S+\s+)?node(?:\.exe)?\b/
       || $code =~ /command -v node\b/
+      # Ordinary shapes the next driver could be written in
+      # (Nora, 19 Dec): a shell string, qw, and which. Variable,
+      # nodejs and npx stay named residuals, not the minimum.
+      || $code =~ /(?:system|exec)\s*\(\s*['"]\s*(?:[^'";]*?(?:&&|;)\s*)?(?:env\s+(?:\w+=\S+\s+)*|timeout\s+\S+\s+)?node(?:\.exe)?(?:\s|['"])/
+      || $code =~ /\bqw\s*[\(\{\[\<\/\|\!\~\#]\s*(?:timeout\s+\S+\s+)?node(?:\.exe)?\b/
+      || $code =~ /\bwhich\s+node(?:\.exe)?\b/
       || $code =~ /DD_REQUIRE_NODE/;
+}
+
+# A stub assertion is not a driver: t/84 stages a fake node on
+# PATH and asserts the product resolver's answer. Exempt that
+# shape, never the file - a driver added beside the stub must
+# still red the census (Nora, 19 Dec).
+sub _without_node_stubs {
+    my ($code) = @_;
+    $code =~ s/^\s*is\(\s*Developer::Dashboard::Platform::_node_binary\(\)[^\n]*\n?//gm;
+    $code =~ s/^\s*only_commands\(\s*'node'\s*\);[^\n]*\n?//gm;
+    return $code;
 }
 
 # The require checks, factored so the anti-cheat children below run
@@ -103,7 +120,7 @@ sub _resolves_node {
 # Returns a list of failure strings; empty means the leg can judge.
 sub _require_failures {
     my @fail;
-    my $node = command_in_path('node');
+    my $node = command_in_path_direct('node');    # extensionless Windows node cannot spawn
     if ( !$node ) {
         return ('DD_REQUIRE_NODE is set and no node is on the agent PATH');
     }
@@ -205,13 +222,11 @@ ok( @suite > 400, 'the census reads the real suite (' . scalar(@suite) . ' files
 
 my %code;
 my @found;
-# Exact non-drivers: t/84 stubs the product node resolver, runs no driver.
-my %NOT_DRIVERS = ( '84-platform-coverage.t' => 1 );
 for my $file (@suite) {
-    next if $file eq '1210-issue633-node-census.t';
+    next if $file eq '1218-issue633-node-census.t';
     my $code = _slurp_code( File::Spec->catfile( $Bin, $file ) );
     $code{$file} = $code;
-    push @found, $file if _resolves_node($code) && !$NOT_DRIVERS{$file};
+    push @found, $file if _resolves_node( _without_node_stubs($code) );
 }
 is_deeply(
     \@found,
@@ -225,7 +240,7 @@ is_deeply(
         for my $e (readdir $h) { next if $e =~ /\A\./; my $p=File::Spec->catfile($d,$e);
             if (-d $p) { $walk->($p) } elsif (-f $p) { push @helpers,$p } } closedir $h };
     $walk->( File::Spec->catdir( $Bin, 'lib' ) );
-    is_deeply( [ grep { _resolves_node( _slurp_code($_) ) } @helpers ], [],
+    is_deeply( [ grep { _resolves_node( _without_node_stubs( _slurp_code($_) ) ) } @helpers ], [],
         'no t/lib helper resolves node outside the register' );
 }
 
@@ -256,7 +271,7 @@ for my $file ( sort keys %REGISTER ) {
     my $code = $code{$file} // '';
     ( my $bare = $code ) =~ s/#.*$//gm;    # inline comments credit nothing
     my $sees_windows =
-         $bare =~ /command_in_path\(\s*['"]node['"]\s*\)/
+         $bare =~ /command_in_path(?:_direct)?\(\s*['"]node['"]\s*\)/
       || $bare =~ /(?:catfile|candidates?|qw\()[^\n;]*node\.exe/;
     ok( $sees_windows,
         "$file can see node.exe on a provisioned Windows x64 leg" );
@@ -300,6 +315,25 @@ for my $file ( sort keys %REGISTER ) {
     }
 }
 
+# The census shapes themselves, so widening is judged not claimed.
+{
+    my @shapes = (
+        q{system('node driver.js')},
+        q{system("node $d")},
+        q{system(qw(node driver.js))},
+        q{system(qw(timeout 60 node driver.js))},
+        q{command_in_path_direct('node')},
+        q{my $n = `which node`;},
+    );
+    ok( _resolves_node($_), "census sees ordinary shape: $_" ) for @shapes;
+    my $stub = "    only_commands('node');\n"
+      . "    is( Developer::Dashboard::Platform::_node_binary(), 'node', 'x' );\n";
+    ok( !_resolves_node( _without_node_stubs($stub) ),
+        'the t/84 stub shape alone is no driver' );
+    ok( _resolves_node( _without_node_stubs( $stub . q{system('node d.js')} ) ),
+        'a driver added beside the stub still reds the census' );
+}
+
 # --- Anti-cheat: the require checks refuse staged lies -----------
 # Children run this file's own _require_failures against a PATH
 # carrying only what the cell stages. POSIX staging; the checks
@@ -308,7 +342,7 @@ SKIP: {
     skip 'staged PATH children are POSIX-shaped; the real checks run below on every leg', 7
       if $^O eq 'MSWin32';
 
-    my $self = File::Spec->catfile( $Bin, '1210-issue633-node-census.t' );
+    my $self = File::Spec->catfile( $Bin, '1218-issue633-node-census.t' );
     my $probe = sub {
         my (%opt) = @_;
         my $dir = tempdir( CLEANUP => 1 );
@@ -388,8 +422,8 @@ if ( $ENV{DD_REQUIRE_NODE} ) {
       or diag join( "\n", @fail );
     diag 'perl threads: '
       . ( $Config::Config{useithreads} ? 'yes' : 'NO - threaded cells still skip, gap must be named per proof' );
-    diag 'node: ' . ( command_in_path('node') // 'absent' ) . ' '
-      . ( _capture( command_in_path('node') // 'node', '--version' ) // '?' );
+    diag 'node: ' . ( command_in_path_direct('node') // 'absent' ) . ' '
+      . ( _capture( command_in_path_direct('node') // 'node', '--version' ) // '?' );
 }
 else {
     pass('DD_REQUIRE_NODE unset: census judged, no leg claimed');
@@ -401,7 +435,7 @@ __END__
 
 =head1 NAME
 
-t/1210-issue633-node-census.t - the suite node census and the named-leg gate
+t/1218-issue633-node-census.t - the suite node census and the named-leg gate
 
 =head1 PURPOSE
 
@@ -429,7 +463,7 @@ provisioning a Jenkins leg, or moving the pinned LTS major.
 
 =head1 HOW TO USE
 
-prove -Ilib t/1210-issue633-node-census.t
+prove -Ilib t/1218-issue633-node-census.t
 
 On a named leg Peter sets DD_REQUIRE_NODE=1 and DD_NODE_MAJOR to
 the pinned LTS major in the agent environment; this file then

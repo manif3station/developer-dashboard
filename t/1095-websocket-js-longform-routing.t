@@ -37,12 +37,12 @@ use lib File::Spec->catdir( $Bin, 'lib' );
 use Local::WebSocketProbe;
 
 use Developer::Dashboard::JSON qw(json_decode);
-use Developer::Dashboard::Platform qw(command_in_path);
+use Developer::Dashboard::Platform qw(command_in_path_direct);
 
 # Issue 633: the shared resolver carries the Windows candidates;
 # a hand-rolled search for a file named exactly 'node' skipped
 # every cell here on a provisioned Windows x64 leg.
-my $NODE = command_in_path('node');
+my $NODE = command_in_path_direct('node');
 my $DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-longform-driver.js' );
 my $LIB_JS = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
 
@@ -102,7 +102,8 @@ my @OTHER = ( map { "other $_" } 1 .. 12 );
 my $DONE_OTHER = "Command 'wsfixture.otherlines' finished - stream ended";
 
 SKIP: {
-    skip 'node is not available', 5 if !$NODE || !$started;
+    skip 'node is not available', 5 if !$NODE;
+    skip 'the WebSocket server did not start', 5 if !$started;
 
     subtest 'the long form with the name equal to the command delivers' => sub {
         my $got = _run_driver( $port, $WAIT_MS,

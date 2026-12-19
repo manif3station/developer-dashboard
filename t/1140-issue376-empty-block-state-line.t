@@ -25,7 +25,7 @@ use JSON::XS ();
 use Capture::Tiny qw(capture);
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
-use Developer::Dashboard::Platform qw(command_in_path);
+use Developer::Dashboard::Platform qw(command_in_path_direct);
 
 my $ROOT = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
 
@@ -72,7 +72,7 @@ sub slurp {
 # command builtin and no /dev/null, so a provisioned Windows
 # x64 leg skipped these cells with node.exe on PATH. The
 # shared resolver carries the Windows candidates.
-my $NODE = command_in_path('node');
+my $NODE = command_in_path_direct('node');
 SKIP: {
   skip 'node is not available', 7 unless $NODE;
 
