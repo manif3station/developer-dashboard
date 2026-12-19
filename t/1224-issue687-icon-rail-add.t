@@ -126,7 +126,12 @@ sub by_name { my ( $html, $n ) = @_; my ($e) = grep { ( $_->{name} // '' ) eq $n
     my @order = $out =~ /^([A-Z]+\d*):/mg;
     is_deeply( [ grep { /^(TITLE|ICON|HEAD|HTML)$/ } @order ], [qw(TITLE ICON HEAD HTML)],
         'typed ICON re-emits in emit order' );
-    is( $doc->as_hash->{icon}, 'star-icon', 'icon reaches template data as icon' );
+    # Ryan ruling 19 Dec: meta.icon is the one disk truth, no
+    # top-level as_hash/canonical_json shape change; the render
+    # outcome is judged on the served page below.
+    my $cj = JSON::PP->new->decode( $doc->canonical_json );
+    is( $cj->{meta}{icon}, 'star-icon', 'canonical_json keeps meta.icon' );
+    ok( !exists $cj->{icon}, 'canonical_json gains no top-level icon key' );
     my $empty = Developer::Dashboard::PageDocument->from_instruction(
         "TITLE: T\n$sep\nICON:\n$sep\nHTML: <p>x</p>\n" );
     unlike( $empty->canonical_instruction, qr/^ICON:/m,
@@ -187,12 +192,21 @@ my ( $fresh, $existing_html );
     ok( index( $h3, 'ICONVAL:star-icon' ) >= 0, 'render: template receives icon exactly' )
       or diag "render status $s3: " . substr( $h3, 0, 400 );
     unlike( $html, qr/rel="icon"[^>]*star/, 'no favicon road invented' );
+    $store->save_page( Developer::Dashboard::PageDocument->new(
+        id => 'noiconrender', title => 'N', description => 'n',
+        layout => { body => '<p>ICONVAL:[% icon %]:END</p>' }, state => {},
+        meta => { codes => [] } ) );
+    my @warn;
+    my ( $s4, $h4 ) = do { local $SIG{__WARN__} = sub { push @warn, $_[0] }; $get->('/app/noiconrender') };
+    ok( $s4 == 200 && index( $h4, 'ICONVAL::END' ) >= 0 && !@warn,
+        'absent ICON renders empty, no error or warning' )
+      or diag "status $s4 warnings @warn";
     chdir $cwd or die "chdir back: $!";
 }
 
 # --- Click and count in node, served code and served onclick ---
 SKIP: {
-    skip 'node is not available on this machine', 9 if !command_in_path_direct('node');
+    skip 'node is not available on this machine', 12 if !command_in_path_direct('node');
     my ($onclick) = ( by_name( $existing_html, 'ICON' )->{attrs} // '' ) =~ /onclick="([^"]*)"/;
     my ($head_onclick) = ( by_name( $existing_html, 'HEAD' )->{attrs} // '' ) =~ /onclick="([^"]*)"/;
     my $extract = sub {
@@ -250,7 +264,7 @@ stage(['TITLE','HEAD','HTML']);
 out.clicked = click(spec.onclick);
 out.once = { count: count('ICON'), order: order(), focused, source: ddSource.value };
 click(spec.onclick);
-out.twice = count('ICON');
+out.twice = count('ICON'); out.twice_source = ddSource.value;
 stage(['TITLE','HTML']);
 click(spec.onclick);
 out.nohead = order();
@@ -260,6 +274,11 @@ out.navigating = count('ICON');
 stage(['TITLE','HTML']);
 click(spec.head);
 out.head = { count: count('HEAD'), order: order() };
+click(spec.head);
+out.head_twice = count('HEAD');
+stage(['TITLE','HTML','CODE1']);
+ddAddSection('CODE2');
+out.code2 = { c1: count('CODE1'), c2: count('CODE2') };
 out.tab = ['TITLE: x','BOOKMARK: x','NOTE: x','STASH: x','HTML: x','CODE1: x']
   .map(t => ddNextDirectiveForContext(t, t));
 console.log(JSON.stringify(out));
@@ -290,6 +309,10 @@ JS
     is_deeply( $r->{nohead}, [qw(TITLE ICON HTML)], 'no HEAD: ICON after TITLE' );
     ok( $onclick && ($r->{navigating} // 1) == 0, 'navigating guard: click adds nothing' );
     is_deeply( $r->{head}{order}, [qw(TITLE HEAD HTML)], 'control: HEAD click unchanged' );
+    is( scalar( () = ( $r->{twice_source} // '' ) =~ /^ICON:/mg ), 1,
+        'second click: composed instruction carries ICON once' );
+    is( $r->{head_twice}, 1, 'HEAD second click: one exact-name guard, no duplicate' );
+    is_deeply( $r->{code2}, { c1 => 1, c2 => 1 }, 'exact name only: CODE1 never blocks CODE2' );
     ok( !( grep { /^(ICON|HEAD):/ } @{ $r->{tab} || [] } ),
         'Tab sequence code never seeds ICON or HEAD' );
 }
@@ -300,7 +323,7 @@ __END__
 
 =head1 NAME
 
-t/1219-issue687-icon-rail-add.t - missing ICON is clickable
+t/1224-issue687-icon-rail-add.t - missing ICON is clickable
 
 =head1 PURPOSE
 
@@ -319,7 +342,7 @@ ddAddSection or section order.
 
 =head1 HOW TO USE
 
-prove -Ilib t/1219-issue687-icon-rail-add.t (node for click
+prove -Ilib t/1224-issue687-icon-rail-add.t (node for click
 cells; DD_REQUIRE_NODE makes its absence fatal).
 
 =head1 WHAT USES IT
