@@ -1036,10 +1036,15 @@ SKIP: {
     $stage695->( serve => $serve_pid );
     $real_leaf = 1;
     ( $returned, $error, $warnings ) = $stop695->();
-    my $tk = do {
+    # A missing log is a red premise cell, never a fatal:
+    # this is a bare block, so return would die outside a
+    # subroutine. The reader sub yields '' as a value.
+    my $read_tk = sub {
         open my $f, '<', $tk_log or return '';
-        local $/; <$f>;
-    } // '';
+        local $/;
+        return <$f> // '';
+    };
+    my $tk = $read_tk->();
     ok( $tk =~ m{/PID \Q$serve_pid\E\b[^\n]*/F},
         'issue 695 premise: the forced KILL really reached taskkill for the proven serve' )
       or diag "taskkill log=$tk";
@@ -1049,11 +1054,8 @@ SKIP: {
       or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups error=$error warnings=@$warnings";
     my $tk_before = length $tk;
     ( $returned, $error, $warnings ) = $stop695->();
-    my $tk_after = do {
-        open my $f, '<', $tk_log or return '';
-        local $/; <$f>;
-    } // '';
-    my $tk_fresh = substr( $tk_after, $tk_before );
+    my $tk_after = $read_tk->();
+    my $tk_fresh = length $tk_after > $tk_before ? substr( $tk_after, $tk_before ) : '';
     ok( !$error && defined $returned && !$returned && !$cleanups
           && grep( { /\b$serve_pid\b/ } @$warnings )
           && $tk_fresh =~ m{/PID \Q$serve_pid\E\b[^\n]*/F},
@@ -1129,7 +1131,6 @@ $nap->() while time() < $end;
 FIXTURE
     close $ffh or die "fixture: $!";
 
-    my @stop_files;
     my $end_fixture = sub {
         my ( $stop, @pids ) = @_;
         open my $sf, '>', $stop; close $sf if $sf;
