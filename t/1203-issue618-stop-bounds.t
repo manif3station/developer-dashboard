@@ -369,6 +369,53 @@ sub _mark618 {
     return;
 }
 BEGIN { _mark618('boot') }
+# Reap -1 staging (hostile read, item 1): installed before
+# any product module compiles, and only in the reap cells,
+# so no other cell rides it. The override is keyed on the
+# product's own ending signal, never on a clock: until that
+# signal the real waitpid answers (0, the hung child
+# standing, so the main loop cannot leave early on -1), the
+# real kill is sent first so nothing leaks, and from then
+# waitpid answers -1, nobody to wait for - the shape a
+# Windows child ended by taskkill can answer. In the reap
+# shape TERM alone holds waitpid at 0 through the grace and
+# only KILL turns it -1, so the grace and reap loops are
+# judged on their own lines. Every -1 is counted: a loop
+# treating -1 as down looks once, a loop burning its whole
+# window looks hundreds of times, whatever the load does
+# to the clock.
+our %WAIT618;
+BEGIN {
+    if ( $ENV{FAKE618_WAITPID618} ) {
+        *CORE::GLOBAL::kill = sub (@) {
+            my ( $sig, @pids ) = @_;
+            my $sent = CORE::kill( $sig, @pids );
+            if ( defined $sig && $sig ne '0' && $sig ne '' ) {
+                for my $pid (@pids) {
+                    my $abs = abs $pid;
+                    $main::WAIT618{seen}{$abs}++;
+                    if ( $ENV{FAKE618_WAITPID618} eq 'grace'
+                        || $sig eq 'KILL' || $sig eq '9' )
+                    {
+                        $main::WAIT618{down}{$abs} = 1;
+                    }
+                    else { $main::WAIT618{termed}{$abs} = 1 }
+                }
+            }
+            return $sent;
+        };
+        *CORE::GLOBAL::waitpid = sub {
+            my ( $pid, $flags ) = @_;
+            if ( $pid && $main::WAIT618{down}{$pid} ) {
+                $main::WAIT618{minus}++;
+                $? = -1;
+                return -1;
+            }
+            return 0 if $pid && $main::WAIT618{termed}{$pid};
+            return CORE::waitpid( $pid, $flags || 0 );
+        };
+    }
+}
 use Time::HiRes qw(time);
 # Poll witness (Ruth re-check, item 1): the seam each wait
 # loop judges records every look with its clock, so a
@@ -1732,6 +1779,48 @@ my $result = eval {
             { kind => 'descendant',
               rows => [ { pid => 618001,
                           started => $cell eq 'stampwin' ? '123456' : '0' } ] } ) }
+    elsif ( $cell eq 'reap618' ) {
+        # The real bounded road whole. On Windows its tree
+        # ender is the one stub, sending the real kill the
+        # waitpid staging keys on instead of System32
+        # taskkill over a fake; POSIX never calls it and
+        # ends the group itself. The grace and reap loops
+        # judged are the product's own on both.
+        *Developer::Dashboard::ProcessSupervision::_windows_end_bounded_tree =
+          sub { kill 9, $_[0]; undef };
+        my $status =
+          Developer::Dashboard::ProcessSupervision::_bounded_system($fake);
+        sprintf '%d/%d/%d', $status >> 8, $WAIT618{minus} || 0,
+          scalar keys %{ $WAIT618{seen} || {} } }
+    elsif ( $cell eq 'censusresolver' ) {
+        # Hostile read, item 2: the census hands the bare
+        # name 'powershell' to the bounded road, so a .bat
+        # fake is invisible to CreateProcess and a host with
+        # PowerShell off PATH reads undef although the
+        # resolver knows the SystemRoot install. PATH here
+        # names no powershell at all, so only the resolver
+        # seam, stubbed in both namespaces a fix could call
+        # it through, can reach the fake; empty is the
+        # resolver knowing nobody, which must stay unknown.
+        my $resolved = ( $ENV{FAKE618_RESOLVER} || '' ) eq 'empty'
+          ? '' : $fake;
+        *Developer::Dashboard::CommandRunner::_powershell_command =
+          sub { $resolved };
+        *Developer::Dashboard::ProcessSupervision::_powershell_command =
+          sub { $resolved };
+        *Developer::Dashboard::CommandRunner::is_windows = sub { 1 };
+        # Empty resolution rides the opposite staging: a
+        # bare powershell decoy standing on PATH, so a fix
+        # falling back to the bare name runs it and reds,
+        # where a cleaned PATH would hide that fallback.
+        my $dir = $fake =~ s{/[^/]+\z}{}r;
+        local $ENV{PATH} = $resolved eq '' ? $dir : '/nonexistent618';
+        my $bare = -e "$ENV{PATH}/powershell" ? 1 : 0;
+        my $rows =
+          Developer::Dashboard::CommandRunner::_process_census_rows();
+        !$rows ? "$bare/undef"
+          : sprintf '%d/%d/%d/%d/%s', $bare, scalar @{$rows},
+            $rows->[0]{pid}, $rows->[0]{ppid}, $rows->[0]{started} }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -4223,6 +4312,114 @@ SKIP: {
         FAKE618_EMIT => 'Thu Jan 01 00:00:00 1970', FAKE618_DEADLINE => 4 );
     is( $c->{result}, 1, 'stampps control: exact live stamp still sends' )
       or diag _evidence($c);
+}
+
+# Hostile read f0f12dea5, item 1: waitpid answering -1 after
+# the bound still burns the whole grace and reap windows.
+# The main loop already treats -1 as nobody; the grace loop
+# and the reap loop accept only the pid itself, so a child
+# ended by taskkill and answering -1 pays 0.25 plus 2
+# seconds over its bound on every hung command. Staged by
+# the driver override above, keyed on the product's own
+# ending signal. The -1 count is the load-proof judge (once
+# for down, hundreds for a burnt window); the coarse clock
+# beside it still discriminates 2.25 burnt seconds. The
+# controls ride the identical road with no override: a hung
+# command reaped for real, and a fast command, so treating
+# every wait as down or refusing the road reds.
+{
+    my $g = _run( 'reap618', FAKE618_MODE => 'hang',
+        FAKE618_DEADLINE => 2, FAKE618_WAITPID618 => 'grace' );
+    my ( $code, $minus, $seen ) = split m{/}, $g->{result} || '';
+    ok( ( $minus || 0 ) >= 1 && ( $seen || 0 ) >= 1,
+        'reap -1 grace premise: the ending signal was sent and waitpid really answered -1' )
+      or diag _evidence($g);
+    is( $code, 124, 'reap -1 grace: truthful timeout verdict, never success' )
+      or diag _evidence($g);
+    ok( defined $minus && $minus <= 3,
+        'reap -1 grace: -1 is down at once, the windows are not polled out' )
+      or diag _evidence($g);
+    ok( $g->{finished} && defined $g->{inside} && $g->{inside} < 2.8,
+        'reap -1 grace: answers inside the bound plus grace allowance, not bound plus 2.25' )
+      or diag _evidence($g);
+    _no_logged_pid_live( $g, 'reap -1 grace' );
+}
+SKIP: {
+    skip 'reap -1 reap shape: Windows sends one tree end, no TERM then KILL pair to stage it', 5
+      if $win;
+    my $r = _run( 'reap618', FAKE618_MODE => 'hang',
+        FAKE618_DEADLINE => 2, FAKE618_WAITPID618 => 'reap' );
+    my ( $code, $minus, $seen ) = split m{/}, $r->{result} || '';
+    ok( ( $minus || 0 ) >= 1 && ( $seen || 0 ) >= 1,
+        'reap -1 reap premise: KILL was sent and waitpid really answered -1' )
+      or diag _evidence($r);
+    is( $code, 124, 'reap -1 reap: truthful timeout verdict' )
+      or diag _evidence($r);
+    ok( defined $minus && $minus <= 3,
+        'reap -1 reap: -1 ends the reap wait at once, not after its 2 seconds' )
+      or diag _evidence($r);
+    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 3.0,
+        'reap -1 reap: bound plus the 0.25 grace alone, never plus the reap window' )
+      or diag _evidence($r);
+    _no_logged_pid_live( $r, 'reap -1 reap' );
+}
+{
+    my $c = _run( 'reap618', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
+    my ($code) = split m{/}, $c->{result} || '';
+    is( $code, 124,
+        'reap control: a hung command reaped for real still answers 124' )
+      or diag _evidence($c);
+    # Timing POSIX only: this cell stubs the Windows tree
+    # ender to a bare kill, and Jenkins 1291 proved that
+    # kill alone may never land a real reap there, so a
+    # Windows clock here would judge the stub, not the road.
+    # The 124 above and the override cells stand on both.
+    SKIP: {
+        skip 'reap control clock: stubbed Windows tree end, POSIX decides', 1
+          if $win;
+        ok( $c->{finished} && defined $c->{inside} && $c->{inside} < 3.0,
+            'reap control: the real reap lands inside bound plus grace' )
+          or diag _evidence($c);
+    }
+    my $f = _run( 'reap618', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 4 );
+    my ($fast) = split m{/}, $f->{result} || '';
+    is( $fast, 0, 'reap control: a fast command still answers its own success' )
+      or diag _evidence($f);
+}
+
+# Hostile read f0f12dea5, item 2: the Windows census must
+# reach PowerShell through the resolver, never the bare
+# name. Simulated Windows on POSIX, as the argv cells are:
+# on a real Windows leg an empty PATH still leaves
+# CreateProcess its system directories, so the bare name
+# could find a real PowerShell and the cell would judge
+# the leg, not the spelling. A skip is not a pass; the
+# real leg's own census stands in slice B.
+SKIP: {
+    skip 'census resolver: real Windows CreateProcess searches system directories, the simulated leg decides the spelling', 6
+      if $win;
+    my $r = _run( 'censusresolver', FAKE618_MODE => 'rows',
+        FAKE618_DEADLINE => 4 );
+    like( $r->{result} || '', qr{\A0/},
+        'census resolver premise: no bare powershell stands on PATH' )
+      or diag _evidence($r);
+    is( $r->{result}, '0/1/618001/1/123456',
+        'census resolver: the resolved PowerShell answers the exact census row' )
+      or diag _evidence($r);
+    like( $r->{invoked}, qr/Get-CimInstance/,
+        'census resolver: the resolved fake really ran the CIM listing' )
+      or diag _evidence($r);
+    my $e = _run( 'censusresolver', FAKE618_MODE => 'rows',
+        FAKE618_DEADLINE => 4, FAKE618_RESOLVER => 'empty' );
+    is( $e->{result}, '1/undef',
+        'census resolver empty: no resolved PowerShell is unknown over a bare decoy, never nobody' )
+      or diag _evidence($e);
+    is( $e->{invoked}, '',
+        'census resolver empty: nothing was run over an empty resolution' )
+      or diag _evidence($e);
+    ok( $e->{finished} && defined $e->{inside} && $e->{inside} < 2,
+        'census resolver empty: unknown answers fast, no wait burnt' )
+      or diag _evidence($e);
 }
 
 done_testing();
