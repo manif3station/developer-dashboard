@@ -13,11 +13,19 @@ use warnings;
 # master-dead own workers are reclaimed proven or the
 # limit is loud. Cells are staged by the t/09 seams (fake
 # pids, signal leaf recorded, nothing real signalled), so
-# they judge the procfs road only: where procfs is absent
-# (macOS) the tree cells skip BY NAME in the run, never a
-# green fiction, and the real Mac road is owed. Windows is
-# Standalone, not Starman; its discarded ajax verdict and
-# refused descendant are owed in the skip reason below.
+# the tree cells judge the procfs road: where it is absent
+# (macOS, Windows) the tree cells skip BY NAME in the run,
+# never a green fiction, and the real Mac road is owed.
+# Windows is Standalone, not Starman, but a blanket skip
+# there also stopped every seam cell Windows Perl can
+# drive (Ryan ruling 19 Dec, proof 1326): the Windows leg
+# now runs the master-dead roads including the Windows
+# start, the Windows ajax cash-out and the no-procfs
+# staging abort, and skips only the POSIX roads by name -
+# the procfs tree, and the POSIX ajax cash-out, whose
+# getpgrp Windows Perl does not implement. The one real
+# seat no seam drives, a refused descendant in a live
+# Standalone stop, is skipped by name on that leg.
 # Bounds named: the escape cash-out is bounded and must
 # exit (TERM sweep only, KILL deferred to next cash-out),
 # and a child born after the final census is outside any
@@ -35,10 +43,6 @@ use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::RuntimeManager;
-
-plan skip_all =>
-  'issue 619 OWED on Windows (Standalone): discarded ajax verdict, refused descendant, master-dead loud limit - skipped, not passed'
-  if $^O eq 'MSWin32';
 
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
@@ -75,7 +79,7 @@ sub _marker_reader {
 }
 
 SKIP: {
-    skip 'issue 619 OWED without procfs (macOS): tree cells need procfs rows and env markers macOS cannot read - skipped, not passed', 21 if $^O ne 'linux';
+    skip 'issue 619 OWED without procfs (macOS, Windows): POSIX tree cells need procfs rows and env markers this platform cannot read - skipped, not passed', 21 if $^O ne 'linux';
     # The stop_web POSIX road over the t/09 seams. The tree
     # and the live set are read live, so a cell can birth a
     # child inside the TERM burst exactly as a master
@@ -401,7 +405,8 @@ SKIP: {
         'issue 619 control: a clean stop still returns its stopped pid and cleans up' );
 }
 
-{
+SKIP: {
+    skip 'issue 619 POSIX ajax cash-out owed on Windows: the POSIX road calls getpgrp, which Windows Perl does not implement; the Windows cash-out cells below run native - skipped, not passed', 4 if $^O eq 'MSWin32';
     # Unlisted trees, live premise staged (Ruth 3): records
     # for a LIVE pid, no listing at all - the macOS shape.
     # Nothing judged may read finished, the record file
@@ -529,8 +534,9 @@ SKIP: {
 }
 
 {
-    # Hostile read, Windows shape by seam (the real leg is
-    # still owed above): a live recorded ajax pid no token
+    # Hostile read, Windows cash-out by seam (runs on the
+    # real Windows leg too; CIM rows staged, nothing real
+    # signalled): a live recorded ajax pid no token
     # proves is warned, then dropped from the verdict, so
     # the cash-out reads clean and the stop finishes over
     # it. Named-but-finished is the shape 619 exists to end.
@@ -580,7 +586,8 @@ SKIP: {
       or diag "verdict=" . ( $verdict // 'undef' ) . " file=" . ( -e $file ? 1 : 0 );
 }
 
-{
+SKIP: {
+    skip 'issue 619 POSIX ajax listing-lost owed on Windows: the POSIX road calls getpgrp, which Windows Perl does not implement; the Windows listing-lost verdict is in the Windows cash-out road - skipped, not passed', 2 if $^O eq 'MSWin32';
     # Hostile read: a listing that fails mid-escalation.
     # The worker is dead, its retained descendant stands,
     # and the table then cannot be read - in the wait, or
@@ -654,6 +661,15 @@ SKIP: {
     ok( @terminated == 1 && $terminated[0] == $MASTER,
         'issue 619 hostile control: the abort still ends the child itself, nobody else on suspicion' );
 }
+SKIP: {
+    # The one seat no seam in this file drives: a descendant
+    # refusing signals inside a live Standalone stop_web,
+    # real CIM table and real Job Object. Named owed on the
+    # leg that could stage it natively, never a green
+    # fiction; the seam cells above judge the verdicts.
+    skip 'issue 619 OWED native Windows: refused descendant in a live Standalone stop, real CIM and Job Object - skipped, not passed', 1
+      if $^O eq 'MSWin32';
+}
 done_testing();
 
 __END__
@@ -690,8 +706,9 @@ Run it against the checkout, in the same environment as the suite:
   prove -blv t/1207-family-completeness.t
 
 Cells are staged by the t/09 seams with fake pids, so nothing real is
-signalled. Real Mac and Windows legs are owed and named; a skip is not
-a pass.
+signalled. The Windows leg runs every seam cell it can drive and skips
+only the POSIX roads and the live Standalone refused descendant, each by
+name; the real Mac tree road is owed and named. A skip is not a pass.
 
 =head1 WHAT USES IT
 
