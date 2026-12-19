@@ -11882,6 +11882,149 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
       . ( $root_play651 ? "$root_play651->[0] $root_play651->[1]" : "died: $root_land_err651" );
     like( eval { $store->read_saved_entry('root651/my page#1') } // '', qr/root-new-651/,
         '651 rename: the blank editor bookmark stands on disk whole with the typed content, only the landing in question' );
+
+    # The refusals the recovery above left plain, found on the
+    # hostile read of the landing fix. One: the default config,
+    # transient token URLs off, a page typed into the blank editor
+    # with no BOOKMARK yet - the first thing a new user types -
+    # answered Play and Save alike with a plain 403, no form, no
+    # alert, not one typed word in the answer, the only copy gone
+    # with the editor it replaced. Two: an explicit Save on a
+    # typed skill page answered a plain 409 the same way, where
+    # its Play already renders in memory in the cells above. A
+    # refusal is a refusal at every route: the editor standing,
+    # the words announced, the typed text whole and marked
+    # unsaved, so a second Play never believes what loaded and
+    # bare-GETs over it. The status is the refusal's own or the
+    # 400 the standing recovery answers, never a 200 over nothing
+    # stored; the autosave beside each stays the plain machine
+    # answer the script reads. Outcome only, small server posts,
+    # no node, own fixtures throughout.
+    my $refused_editor651 = sub {
+        my ( $response, $typed, @statuses ) = @_;
+        return $response
+          && ( grep { $response->[0] == $_ } @statuses )
+          && ( $response->[1] // '' ) =~ m{text/html}
+          && $response->[2] =~ /id="instruction-form"/
+          && $response->[2] =~ /role="alert">\s*\S[^<]*</
+          && $response->[2] =~ /\Q$typed\E/
+          && $response->[2] =~ /ddLoadedInstruction = null;\s*<\/script>/;
+    };
+    my $dashboards651 = sub {
+        my $root = File::Spec->catdir( $home, '.developer-dashboard', 'dashboards' );
+        my @found;
+        my $walk;
+        $walk = sub {
+            my ($dir) = @_;
+            opendir my $dh, $dir or return;
+            for my $name ( sort grep { $_ ne '.' && $_ ne '..' } readdir $dh ) {
+                my $path = File::Spec->catfile( $dir, $name );
+                if    ( -d $path ) { $walk->($path) }
+                else {
+                    open my $fh, '<', $path or next;
+                    local $/;
+                    push @found, substr( $path, length $root ) . "\0" . ( <$fh> // '' );
+                    close $fh;
+                }
+            }
+            closedir $dh;
+        };
+        $walk->($root) if -d $root;
+        return join "\0\0", @found;
+    };
+    {
+        # The default config said out loud, never inherited from
+        # whatever an earlier cell or the machine left standing.
+        delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+        my $unnamed651 = sub {
+            my ($marker) = @_;
+            return "TITLE: Pin651 unnamed\n$sep651\nHTML: <p>$marker</p>\n";
+        };
+        my $disk_before651 = $dashboards651->();
+        my ($transient_play651) = $post651->( '/', $unnamed651->('transient-play-651'), mode => 'render' );
+        ok( $refused_editor651->( $transient_play651, 'transient-play-651', 403, 400 ),
+            '651 transient: direct Play on an unnamed page in the default config is refused into the editor standing, the refusal announced in words, the typed text whole and marked unsaved, never a plain 403 over the only copy' )
+          or diag 'answered ' . ( $transient_play651 ? "$transient_play651->[0] $transient_play651->[1]" : 'nothing' );
+        my ($transient_save651) = $post651->( '/', $unnamed651->('transient-save-651'), mode => 'edit' );
+        ok( $refused_editor651->( $transient_save651, 'transient-save-651', 403, 400 ),
+            '651 transient: an explicit Save on an unnamed page in the default config meets the same editor standing, words, typed text and unsaved mark, never the plain line Play earned' )
+          or diag 'answered ' . ( $transient_save651 ? "$transient_save651->[0] $transient_save651->[1]" : 'nothing' );
+        my ($transient_auto651) = $post651->( '/', $unnamed651->('transient-auto-651'), dd_autosave => 1 );
+        ok( $transient_auto651 && $transient_auto651->[0] == 403
+              && ( $transient_auto651->[1] // '' ) =~ m{text/plain}
+              && $transient_auto651->[2] !~ /id="instruction-form"/,
+            '651 transient: the unnamed autosave beside them stays a plain 403 machine answer, the editor for form saves alone' )
+          or diag 'answered ' . ( $transient_auto651 ? "$transient_auto651->[0] $transient_auto651->[1]" : 'nothing' );
+        is( $dashboards651->(), $disk_before651,
+            '651 transient: nothing reached the dashboards folder under any of the three refusals, no page invented for a page with no name' );
+
+        # The control: tokens allowed, the same unnamed page is
+        # no refusal at all, so the cells above judge the default
+        # deny and never a page nobody could render.
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        my ($transient_ok651) = $post651->( '/', $unnamed651->('transient-ok-651'), mode => 'render' );
+        ok( $rendered651->( $transient_ok651, 'transient-ok-651' ),
+            '651 control: with transient token URLs allowed the same unnamed direct Play renders the typed page whole' )
+          or diag 'answered ' . ( $transient_ok651 ? "$transient_ok651->[0] $transient_ok651->[1]" : 'nothing' );
+    }
+
+    # The skill Save, staged as the standing cells stage a skill:
+    # an installed skill shipping its own dashboards folder. Own
+    # fixture, since the script cells' skill stands inside the
+    # node skip and these posts run on every machine.
+    my $skill_dir_rec651 = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'skillrec651', 'dashboards' );
+    make_path($skill_dir_rec651);
+    my $skill_file_rec651 = File::Spec->catfile( $skill_dir_rec651, 'page651' );
+    open my $sfh_rec651, '>', $skill_file_rec651 or die "write $skill_file_rec651: $!";
+    print {$sfh_rec651} $instruction651->( 'skillrec651/page651', 'skill-rec-old-651' );
+    close $sfh_rec651;
+    my ( $skill_rec_edit651, $skill_rec_err651 ) = $request651->( path => '/app/skillrec651/page651/edit' );
+    is( $skill_rec_edit651 && $skill_rec_edit651->[0], 200,
+        '651 setup: the skill page to Save serves its editor whole' )
+      or diag $skill_rec_err651;
+    my ($skill_save651) = $post651->( '/app/skillrec651/page651/edit',
+        $instruction651->( 'skillrec651/page651', 'skill-rec-typed-651' ), mode => 'edit' );
+    ok( $refused_editor651->( $skill_save651, 'skill-rec-typed-651', 409, 400 ),
+        '651 skill: an explicit Save on a typed skill page is refused into the editor standing, read only announced in words, the typed text whole and marked unsaved, never a plain 409 over the only copy' )
+      or diag 'answered ' . ( $skill_save651 ? "$skill_save651->[0] $skill_save651->[1]" : 'nothing' );
+    my $skill_rec_disk651 = do {
+        open my $dfh, '<', $skill_file_rec651 or die "read $skill_file_rec651: $!";
+        local $/; <$dfh> // '';
+    };
+    ok( $skill_rec_disk651 =~ /skill-rec-old-651/ && $skill_rec_disk651 !~ /skill-rec-typed-651/,
+        '651 skill: the skill file stands old whole under the refused Save, nothing persisted behind the editor' );
+    my ($skill_auto651) = $post651->( '/app/skillrec651/page651/edit',
+        $instruction651->( 'skillrec651/page651', 'skill-rec-auto-651' ), dd_autosave => 1 );
+    ok( $skill_auto651 && $skill_auto651->[0] == 409
+          && ( $skill_auto651->[1] // '' ) =~ m{text/plain}
+          && $skill_auto651->[2] !~ /id="instruction-form"/,
+        '651 skill: the skill autosave beside it stays a plain 409 machine answer, so the script still shows the failure itself' )
+      or diag 'answered ' . ( $skill_auto651 ? "$skill_auto651->[0] $skill_auto651->[1]" : 'nothing' );
+
+    # The redirect status exact, unpinned until now: the landing
+    # helper follows 301, 302, 303, 307 and 308 alike and always
+    # as a GET, so a 307 or 308 would stand green here while a
+    # real browser re-posted the whole instruction at the new
+    # address, CODE and all, and a 301 or 308 could be cached
+    # past the next rename. 303 is the one status that says the
+    # landing is a GET whatever posted, judged at the first hop
+    # of the rename and the root alike.
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        $instruction651->( 'redir651', 'redir-old-651' ) ) );
+    my ($redir_rename651) = $post651->( '/app/redir651/edit',
+        $instruction651->( 'redirnew651', 'redir-new-651' ), mode => 'render' );
+    ok( $redir_rename651 && $redir_rename651->[0] == 303
+          && $path651->( $redir_rename651->[3]{Location} // '' ) eq '/app/redirnew651',
+        '651 rename: the direct Play rename redirects 303 exact to the new address, the landing a GET whatever posted, never a 307 or 308 re-posting the instruction there' )
+      or diag 'answered ' . ( $redir_rename651
+          ? "$redir_rename651->[0] " . ( $redir_rename651->[3]{Location} // 'no Location' ) : 'nothing' );
+    my ($redir_root651) = $post651->( '/',
+        $instruction651->( 'rootredir651', 'root-redir-651' ), mode => 'render' );
+    ok( $redir_root651 && $redir_root651->[0] == 303
+          && $path651->( $redir_root651->[3]{Location} // '' ) eq '/app/rootredir651',
+        '651 rename: the blank editor direct Play redirects 303 exact to where the page was written, the same GET landing at the root as at the rename' )
+      or diag 'answered ' . ( $redir_root651
+          ? "$redir_root651->[0] " . ( $redir_root651->[3]{Location} // 'no Location' ) : 'nothing' );
 }
 
 done_testing();
@@ -13188,6 +13331,21 @@ ticket's gate; and for Hugo's scan, the blank editor's
 data-play-url still spells a transient token URL, a token riding
 served HTML and any history it reaches, whether or not the route
 honours it - his to judge, no red smuggled in here.
+
+The hostile read of that landing fix adds the refusals the
+recovery left plain. In the default config, transient token URLs
+off, a page typed into the blank editor with no BOOKMARK yet
+answered Play and Save alike with a plain 403 carrying not one
+typed word; an explicit Save on a typed skill page answered a
+plain 409 the same way. Each is pinned into the editor standing,
+the refusal announced, the typed text whole and marked unsaved,
+at the refusal's own status or the 400 the standing recovery
+answers, with the plain autosave beside it, nothing on disk, the
+skill file old, and the tokens-allowed render as control. The
+redirect status is pinned 303 exact at the first hop of the
+rename and the root: the landing helper follows every 30x as a
+GET, so a 307 or 308 stood green here while a real browser
+re-posted the instruction, CODE and all, at the new address.
 
 =head1 RESIDUALS
 
