@@ -12,7 +12,8 @@ use warnings;
 # entry's own onclick is run in node against the served
 # ddAddSection/insert/compose code and ICON blocks are counted,
 # so a dead entry can never pass. The DOM around those functions
-# is stubbed (block creation, labels, focus recording); real
+# is stubbed in the real blocks' shape (no data-section on
+# present blocks, placeholders only, stripped TITLE input); real
 # DOM wiring stands in t/1191 and rendered desktop/phone at
 # least 99 percent is Ada's eyeball at the final head, not
 # faked here. Helper tier uses this same editor renderer; the
@@ -191,7 +192,7 @@ my ( $fresh, $existing_html );
     my ( $s3, $h3 ) = $get->('/app/iconpage');
     ok( index( $h3, 'ICONVAL:star-icon' ) >= 0, 'render: template receives icon exactly' )
       or diag "render status $s3: " . substr( $h3, 0, 400 );
-    unlike( $html, qr/rel="icon"[^>]*star/, 'no favicon road invented' );
+    unlike( $h3, qr/<link\b[^>]*star-icon/, 'saved icon invents no favicon link' );
     $store->save_page( Developer::Dashboard::PageDocument->new(
         id => 'noiconrender', title => 'N', description => 'n',
         layout => { body => '<p>ICONVAL:[% icon %]:END</p>' }, state => {},
@@ -222,47 +223,85 @@ SKIP: {
         }
         die "unbalanced $name";
     };
-    my $code = join "\n", map { $extract->($_) }
-      qw(ddTrimSectionText ddBlockText ddRemovePlaceholder ddInsertBlockInOrder
-         ddComposeInstruction ddDirectiveName ddHighestCodeDirective
-         ddNextDirectiveForContext ddSectionRank ddAddSection);
+    # Dynamic closure, never a fixed list: every dd* function
+    # declaration the seeds call, and theirs in turn, is extracted
+    # from the served script, so a new helper in ddAddSection runs
+    # here instead of ReferenceErroring. Only the DOM-building and
+    # layout leaves are stubbed below, in the real blocks' shape.
+    my %stubbed = map { $_ => 1 } qw(ddCreateEditorBlock ddSyncBlock);
+    my %taken; my @queue = qw(ddAddSection ddNextDirectiveForContext ddBlockText ddBlockLabel);
+    my @code;
+    while ( my $name = shift @queue ) {
+        next if $taken{$name}++ || $stubbed{$name};
+        next if index( $existing_html, "function $name(" ) < 0;
+        my $body = $extract->($name);
+        push @code, $body;
+        push @queue, $body =~ /\b(dd[A-Z]\w*)\s*\(/g;
+    }
+    my $code = join "\n", @code;
     my ($sep) = $existing_html =~ /ddLegacySep = '([^']+)'/;
     my $driver = <<'JS';
 const spec = JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8'));
 let ddNavigating = false, focused = null;
 const ddLegacySep = spec.sep;
 const ddSource = { value: '' };
-function makeBlock(name, text) {
-  const editor = { value: text, blockName: name };
-  return { name, editor,
-    getAttribute: (a) => a === 'data-section' ? name : '',
-    querySelector: (s) => s === '.instruction-block-editor' ? editor : null,
-    remove() { ddBlocks.children = ddBlocks.children.filter(c => c !== this); } };
+// Real shape (ddCreateEditorBlock / _editor_addables_html): a
+// present block carries NO data-section - only missing
+// placeholders do - identity stands in its text and label span,
+// and a single-line TITLE is a stripped title input. A guard
+// reading data-section off present blocks therefore fails here
+// exactly as it would never fire in the browser.
+function makeBlock(text) {
+  const directive = ddDirectiveName(String(text).split('\n')[0] || '');
+  const nameSpan = { textContent: ddBlockLabel(text, 0) };
+  const stateSpan = { textContent: '' };
+  let editor = null, titleInput = null;
+  if (directive === 'TITLE') { titleInput = { value: ddBlockBody(text) }; }
+  else editor = { value: text, focus() { focused = this; }, setSelectionRange() {} };
+  const block = { className: 'editor-block', dataset: {},
+    classList: { contains: c => c === 'editor-block' },
+    getAttribute: () => null,
+    querySelector: (sel) => sel === '.instruction-block-editor' ? editor
+      : sel === '.editor-title-input' ? titleInput
+      : sel === '.editor-block-name' ? nameSpan
+      : sel === '.editor-block-state' ? stateSpan : null,
+    remove() { ddBlocks.children = ddBlocks.children.filter(c => c !== block); } };
+  return block;
+}
+function makePlaceholder(name) {
+  const nameSpan = { textContent: name };
+  const block = { className: 'editor-block editor-block-missing', missing: true,
+    dataset: { section: name },
+    classList: { contains: c => c === 'editor-block' || c === 'editor-block-missing' },
+    getAttribute: (a) => a === 'data-section' ? name : null,
+    querySelector: (sel) => sel === '.editor-block-name' ? nameSpan : null,
+    remove() { ddBlocks.children = ddBlocks.children.filter(c => c !== block); } };
+  return block;
 }
 const ddBlocks = { children: [],
-  querySelectorAll() { return this.children.filter(c => !c.missing); },
-  querySelector(s) { const m = s.match(/data-section="([^"]+)"/); return this.children.find(c => c.missing && c.name === (m||[])[1]) || null; },
+  querySelectorAll(sel) { return sel.includes(':not(.editor-block-missing)') ? this.children.filter(c => !c.missing)
+    : sel.includes('editor-block-missing') ? this.children.filter(c => c.missing) : this.children.slice(); },
+  querySelector(sel) { const m = sel.match(/data-section="([^"]+)"/);
+    return m ? (this.children.find(c => c.getAttribute('data-section') === m[1]) || null) : null; },
   insertBefore(b, ref) { this.children.splice(this.children.indexOf(ref), 0, b); },
   appendChild(b) { this.children.push(b); } };
-function ddCreateEditorBlock(text) { const n = (String(text).match(/^([A-Za-z]+\d*):/)||[])[1] || ''; return makeBlock(n.toUpperCase(), text); }
+function ddCreateEditorBlock(text) { return makeBlock(text); }
 function ddSyncBlock() {}
-function ddRefreshBlockLabels() {}
-function ddBlockLabel(text) { return ((String(text).match(/^([A-Za-z]+\d*):/)||[])[1]||'').toUpperCase(); }
-function ddFocusBlock(editor) { focused = editor ? editor.blockName : null; }
 JS
     $driver .= $code . <<'JS';
 
 function stage(names) {
-  ddBlocks.children = names.map(n => makeBlock(n, n + ': x'));
+  ddBlocks.children = names.map(n => n[0] === '!' ? makePlaceholder(n.slice(1)) : makeBlock(n + ': x'));
   ddSource.value = ''; focused = null; ddNavigating = false;
 }
 function click(onclick) { if (!onclick) return false; eval('(function(){' + onclick + '})()'); return true; }
-const count = n => ddBlocks.children.filter(c => c.name === n && !c.missing).length;
-const order = () => ddBlocks.children.filter(c => !c.missing).map(c => c.name);
+const blockName = c => ddDirectiveName(ddBlockText(c).split('\n')[0] || '');
+const count = n => ddBlocks.children.filter(c => !c.missing && blockName(c) === n).length;
+const order = () => ddBlocks.children.filter(c => !c.missing).map(blockName);
 const out = {};
 stage(['TITLE','HEAD','HTML']);
 out.clicked = click(spec.onclick);
-out.once = { count: count('ICON'), order: order(), focused, source: ddSource.value };
+out.once = { count: count('ICON'), order: order(), focused: focused ? ddDirectiveName(focused.value.split('\n')[0]) : null, source: ddSource.value };
 click(spec.onclick);
 out.twice = count('ICON'); out.twice_source = ddSource.value;
 stage(['TITLE','HTML']);
@@ -271,7 +310,7 @@ out.nohead = order();
 stage(['TITLE','HTML']); ddNavigating = true;
 click(spec.onclick);
 out.navigating = count('ICON');
-stage(['TITLE','HTML']);
+stage(['TITLE','!HEAD','HTML']);
 click(spec.head);
 out.head = { count: count('HEAD'), order: order() };
 click(spec.head);
@@ -279,7 +318,7 @@ out.head_twice = count('HEAD');
 stage(['TITLE','HTML','CODE1']);
 ddAddSection('CODE2');
 out.code2 = { c1: count('CODE1'), c2: count('CODE2') };
-out.tab = ['TITLE: x','BOOKMARK: x','NOTE: x','STASH: x','HTML: x','CODE1: x']
+out.tab = ['TITLE: x','BOOKMARK: x','NOTE: x','STASH: x','HTML: x','CODE1: x','ICON: x','HEAD: x']
   .map(t => ddNextDirectiveForContext(t, t));
 console.log(JSON.stringify(out));
 JS
@@ -313,8 +352,9 @@ JS
         'second click: composed instruction carries ICON once' );
     is( $r->{head_twice}, 1, 'HEAD second click: one exact-name guard, no duplicate' );
     is_deeply( $r->{code2}, { c1 => 1, c2 => 1 }, 'exact name only: CODE1 never blocks CODE2' );
-    ok( !( grep { /^(ICON|HEAD):/ } @{ $r->{tab} || [] } ),
-        'Tab sequence code never seeds ICON or HEAD' );
+    is_deeply( $r->{tab},
+        [ 'BOOKMARK: ', 'NOTE: ', 'HTML: ', 'HTML: ', 'CODE1: ', 'CODE2: ', '', '' ],
+        'Tab code exact next directives, ICON and HEAD never seeded' );
 }
 
 done_testing();
@@ -323,7 +363,7 @@ __END__
 
 =head1 NAME
 
-t/1224-issue687-icon-rail-add.t - missing ICON is clickable
+t/1225-issue687-icon-rail-add.t - missing ICON is clickable
 
 =head1 PURPOSE
 
@@ -342,7 +382,7 @@ ddAddSection or section order.
 
 =head1 HOW TO USE
 
-prove -Ilib t/1224-issue687-icon-rail-add.t (node for click
+prove -Ilib t/1225-issue687-icon-rail-add.t (node for click
 cells; DD_REQUIRE_NODE makes its absence fatal).
 
 =head1 WHAT USES IT
