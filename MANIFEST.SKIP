@@ -30,6 +30,8 @@
 ^t/lib/Local/conformance-render-driver\.js$
 ^t/1125-websocket-js-run-command\.t$
 ^t/1191-issue612-play-after-typing\.t$
+^t/1206-issue644-fork-scanner\.t$
 ^node_modules/
 ^package\.json$
 ^package-lock\.json$
+^t/1170-issue544-top-status-xss\.t$

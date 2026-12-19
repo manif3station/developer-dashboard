@@ -1234,7 +1234,14 @@ adding and narrowing nothing, with the same C<-t>, C<-f>,
 C<--tail> and C<-n> flags. Plain C<d2 log collector> dies saying it is
 no longer supported, while an options-first form such as C<d2 log -t
 collector [name]> still runs; C<d2 collector log [name]> is the
-spelling to use.
+spelling to use. The C<logs> compatibility alias goes through the
+same parser with the same scopes and flags, so C<d2 logs all> is the
+combined default spelled out and C<d2 logs web> reads the web log
+alone, while plain C<d2 logs collector> dies with the same no longer
+supported refusal as the C<log> spelling, an options-first form still
+running. C<d2 collector logs [name]> is likewise an accepted spelling
+of C<d2 collector log [name]>, with the same C<-t>, C<-f>, C<--tail>
+and C<-n> flags; the singular spellings are the ones to use.
 
 Per-command hooks live in F<cli/E<lt>cmdE<gt>/> or
 F<cli/E<lt>cmdE<gt>.d/>, home layer first to deepest, the opposite
