@@ -2753,7 +2753,18 @@ function ddBlockBody(text) {
   return ddTrimSectionText([first].concat(lines.slice(1)).join('\n'));
 }
 function ddBlockStateText(text) {
-  return ddBlockBody(text) === '' ? 'Present - empty, first line labels the block' : 'Present - first line labels the block';
+  // A single-line TITLE renders as an input with its directive
+  // prefix stripped, so no label line stands to point at. The
+  // test is the widget choice's own: TITLE on the first line,
+  // and the trimmed body carrying no newline. A multi-line
+  // TITLE keeps its textarea and its visible first line, and
+  // every other block stands as before.
+  const body = ddBlockBody(text);
+  if (ddDirectiveName(String(text || '').split('\n')[0] || '') === 'TITLE'
+    && body.indexOf('\n') === -1) {
+    return body === '' ? 'Present - empty, the title of the page' : 'Present - the title of the page';
+  }
+  return body === '' ? 'Present - empty, first line labels the block' : 'Present - first line labels the block';
 }
 function ddBlockText(block) {
   const input = block.querySelector('.editor-title-input');
@@ -4610,7 +4621,7 @@ sub _editor_guide_html {
       . $alert
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
-      . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
+      . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2, then CODE3 upward</li></ol>'
       . '<p>Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.</p>'
       . '</aside>';
 }
