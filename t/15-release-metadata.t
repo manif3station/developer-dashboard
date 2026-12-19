@@ -591,6 +591,7 @@ my @operator_local_files = qw(
         t/1206-issue644-fork-scanner.t
         t/lib/Local/conformance-render-driver.js
         t/1191-issue612-play-after-typing.t
+        t/1178-issue555-documentation-coverage-gate.t
         updates/2026-01-01-migrate.pl
         script/coverage-gate
         integration/blank-env/run-integration.pl

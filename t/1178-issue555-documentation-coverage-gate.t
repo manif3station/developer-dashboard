@@ -1956,7 +1956,7 @@ sub _public_subs {
           . 'and the visible paragraph after an unknown =comment do' );
     is_deeply( \@shape, [], 'modules: every module carries NAME, SYNOPSIS and DESCRIPTION' )
       or diag join "\n  ", '', @shape;
-    _judge( 'public subs', $units, [ sort @missing ], 658 );
+    _judge( 'public subs', $units, [ sort @missing ], 660 );
 }
 
 # Literals compared with one of the named variables, eq or ne (a
@@ -3650,7 +3650,7 @@ is_deeply(
     is_deeply( \@stale, [], 'configuration keys: no stale exclusion' )
       or diag join "\n  ", '', map { s/\0/ /r } @stale;
     my ( $units, $missing ) = _config_key_verdict( \%keys, \%excluded, \%corpus_words );
-    _judge( 'configuration keys', $units, $missing, 110 );
+    _judge( 'configuration keys', $units, $missing, 116 );
 }
 
 # ---- 6. Environment variables ---------------------------------------
@@ -4993,7 +4993,7 @@ is_deeply(
     my @units = grep { !$excluded{$_} } sort keys %variables;
     my @missing = map { "$_ (read in " . join( ', ', sort keys %{ $variables{$_} } ) . ')' }
       grep { !$corpus_code_words{$_} } @units;
-    _judge( 'environment variables', scalar @units, \@missing, 121 );
+    _judge( 'environment variables', scalar @units, \@missing, 123 );
 }
 
 # ---- 7. Routes -------------------------------------------------------
@@ -5363,7 +5363,7 @@ is_deeply(
               if !_sub_documented( $name, $pod );
         }
     }
-    _judge( 'exported names', $units, [ sort @missing ], 140 );
+    _judge( 'exported names', $units, [ sort @missing ], 142 );
 }
 
 # ---- 9. Documentation images -----------------------------------------
