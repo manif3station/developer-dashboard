@@ -188,12 +188,54 @@ for my $name (qw(ps netstat lsof powershell ss)) {
     open my $in, '<', $fake or die $!; local $/; my $body = <$in>; close $in;
     _write( $path, $body ); chmod 0755, $path;
 }
+# Real-process staging helper, spawned by open3, never a
+# direct fork (t/246): a sleeper, an immediate exit, a
+# session leader that exits with nobody in its group, and a
+# session leader that spawns its child, names it in a file
+# and exits, leaving a true orphan (or, the child exiting
+# too, a group truly gone). POSIX cells only, as the cells
+# that spawn it are. A setsid that fails exits nonzero and
+# writes no child file, so staging failure names itself and
+# can never stand as a premise.
+my $helper = File::Spec->catfile( $tmp, 'helper618.pl' );
+_write( $helper, <<'HELPER' );
+use strict;
+use warnings;
+use IPC::Open3 qw(open3);
+my ( $mode, $childfile ) = @ARGV;
+if ( $mode eq 'sleep' ) { sleep 20; exit 0 }
+if ( $mode eq 'exit' )  { exit 0 }
+require POSIX;
+if ( $mode eq 'session-exit' ) {
+    POSIX::setsid() > 0 or exit 2;
+    exit 0;
+}
+if ( $mode =~ /\Aleader-(sleep|exit)\z/ ) {
+    POSIX::setsid() > 0 or exit 2;
+    my $c = open3( my $in, my $out, my $err, $^X, $0, $1 );
+    close $in;
+    open my $cf, '>', $childfile or exit 3;
+    print {$cf} $c;
+    close $cf;
+    exit 0;
+}
+exit 4;
+HELPER
 my $driver = File::Spec->catfile( $tmp, 'driver.pl' );
 _write( $driver, <<'PERL' );
 use strict;
 use warnings;
 use Time::HiRes qw(time);
+use IPC::Open3 qw(open3);
 my ( $cell, $fake ) = @ARGV;
+my @spawn618_handles;
+my $spawn618 = sub {
+    my $pid = open3( my $in, my $out, my $err,
+        $^X, $ENV{FAKE618_HELPER}, @_ );
+    close $in;
+    push @spawn618_handles, $out, $err;
+    $pid;
+};
 require Developer::Dashboard::RuntimeManager;
 require Developer::Dashboard::CollectorRunner;
 require Developer::Dashboard::CommandRunner;
@@ -616,9 +658,7 @@ my $result = eval {
         # session 0 still gives the child a real sid to be
         # censused under.
         require POSIX; POSIX::setsid();
-        my $child = fork();
-        die "fork: $!" if !defined $child;
-        if ( !$child ) { sleep 20; exit 0 }
+        my $child = $spawn618->('sleep');
         $ENV{FAKE618_EMIT} = $child;
         my $sid = Developer::Dashboard::CommandRunner::_own_session();
         my $v = $sid && $sid > 1
@@ -835,7 +875,7 @@ my $result = eval {
           ? "$out/$signalled" : $out }
     elsif ( $cell =~ /\Aajaxgroup(standing|gone|pgidone|pgidthird)\z/ ) {
         # A real process group, not a staged listing: the
-        # leader setsid's, forks the child and exits, so the
+        # leader setsid's, spawns the child and exits, so the
         # recorded pid is truly dead and (standing) a live
         # child truly stands in its group, or (gone) the
         # whole group is truly gone. No procfs, as macOS
@@ -853,25 +893,20 @@ my $result = eval {
         open my $rf, '>', $record or die $!;
         print {$rf} '{"pid":0}'; close $rf;
         my $childfile = "$dir/child618.pid";
-        my $leader = fork();
-        die "fork: $!" if !defined $leader;
-        if ( !$leader ) {
-            POSIX::setsid();
-            my $c = fork();
-            POSIX::_exit(2) if !defined $c;
-            if ( !$c ) {
-                sleep 20 if $shape ne 'gone';
-                POSIX::_exit(0);
-            }
-            open my $cf, '>', $childfile or POSIX::_exit(3);
-            print {$cf} $c; close $cf;
-            POSIX::_exit(0);
-        }
+        unlink $childfile;
+        my $leader = $spawn618->(
+            $shape eq 'gone' ? 'leader-exit' : 'leader-sleep',
+            $childfile );
         waitpid( $leader, 0 );
-        open my $cfh, '<', $childfile or die $!;
+        open my $cfh, '<', $childfile
+          or die "leader staging wrote no child file: $!";
         my $child = <$cfh>; close $cfh; $child =~ s/\D//g;
         if ( $shape eq 'gone' ) {
-            my $until = time() + 3;
+            # The spawned child exits after its own perl
+            # startup, so the staging wait covers a cold
+            # one; the premise below still demands the
+            # group truly gone, exact.
+            my $until = time() + 10;
             sleep 0.05 while kill( 0, -$leader ) && time() < $until;
         }
         my $third;
@@ -880,11 +915,9 @@ my $result = eval {
             # setsid's and exits with nobody in it, so the
             # corrupt field names a group that answers
             # nobody, never the orphan's own.
-            $third = fork();
-            die "fork: $!" if !defined $third;
-            if ( !$third ) { POSIX::setsid(); POSIX::_exit(0) }
+            $third = $spawn618->('session-exit');
             waitpid( $third, 0 );
-            my $until = time() + 3;
+            my $until = time() + 10;
             sleep 0.05 while kill( 0, -$third ) && time() < $until;
         }
         my $premise =
@@ -1227,6 +1260,7 @@ sub _run {
     $ENV{FAKE618_LOG}   = $log;
     $ENV{FAKE618_OUT}   = $out;
     $ENV{FAKE618_PROOF} = 1;
+    $ENV{FAKE618_HELPER} = $helper;
     $ENV{PATH} = join( $win ? ';' : ':', $fakebin, $ENV{PATH} || '' );
     delete $ENV{FAKE618_DEADLINE};
     $ENV{$_} = $env{$_} for keys %env;
@@ -1235,8 +1269,20 @@ sub _run {
     my $pid = open3( my $in, $ofh, $ofh, $^X, '-Ilib', $driver, $cell, $fake );
     push @drivers, $pid;
     close $in;
+    # 40 seconds, not 12 (Jenkins 1281, Windows): the first
+    # control's driver wrote nothing inside 12, cold perl and
+    # module startup on that leg eating the whole parent
+    # bound before the cell even stood. Nothing judged is
+    # weakened: the driver's inside timer starts after its
+    # requires, so every inside bound (< 2 controls, < 4
+    # bounded, < 11 group cells) still judges the cell alone,
+    # and a 20 second fake hang left unbounded answers
+    # inside about 20, red on its inside bound and on the
+    # success it wrongly reports, or is killed here with
+    # finished 0 when hangs stack. The parent bound only
+    # stops startup and a hang hanging the leg.
     my $finished = 0;
-    while ( time() - $started < 12 ) {
+    while ( time() - $started < 40 ) {
         my $r = waitpid( $pid, WNOHANG );
         if ( $r == $pid || $r == -1 ) { $finished = 1; last }
         sleep 0.05;
@@ -1256,28 +1302,69 @@ sub _run {
              err => $err || '', text => $text, invoked => $invoked, inside => $inside };
 }
 
+sub _evidence {
+    my ($r) = @_;
+    sprintf 'finished=%s elapsed=%.2f inside=%s fake=%s text=[%s] invoked=[%s]',
+      $r->{finished}, $r->{elapsed},
+      defined $r->{inside} ? $r->{inside} : 'undef',
+      $fake, $r->{text}, $r->{invoked};
+}
+
 sub _bounded {
     my ( $r, $name ) = @_;
     ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 4,
         "$name: returns inside the shared deadline plus grace" )
-      or diag "finished=$r->{finished} elapsed=$r->{elapsed} text=$r->{text}";
+      or diag _evidence($r);
+}
+
+# The fake seam itself, named on its own before any cell
+# rides it: list-form spawn of the absolute fake path, the
+# asynchronous system form the bounded road uses on Windows,
+# so a .bat that road cannot run reds here by name and never
+# stands disguised as a product or startup failure below.
+{
+    unlink $log;
+    local %ENV = %ENV;
+    $ENV{FAKE618_LOG}  = $log;
+    $ENV{FAKE618_MODE} = 'ok';
+    my $status;
+    if ($win) {
+        my $pid = system 1, $fake, '/PID', '618001', '/F';
+        if ( defined $pid && $pid > 0 ) { waitpid( $pid, 0 ); $status = $? }
+        else { $status = -1 }
+    }
+    else { $status = system $fake, '/PID', '618001', '/F' }
+    my $invoked = '';
+    if ( open my $fh, '<', $log ) { local $/; $invoked = <$fh> || '' }
+    is( $status, 0, "fake seam premise: list-form spawn of $fake exits clean" )
+      or diag "status=$status invoked=[$invoked]";
+    like( $invoked, qr/618001/,
+        'fake seam premise: the fake really ran and logged its argv' )
+      or diag "status=$status invoked=[$invoked]";
+    unlink $log;
 }
 
 # Controls first: a normal command still works and is fast, so
 # refusing or abandoning everything cannot pass.
 for my $cell (qw(send collector command)) {
     my $r = _run( $cell, FAKE618_MODE => 'ok' );
-    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 2, "$cell control: normal stop fast" );
-    is( $r->{result}, 1, "$cell control: send reported" );
-    like( $r->{invoked}, qr/618001/, "$cell control: taskkill really invoked" );
+    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 2, "$cell control: normal stop fast" )
+      or diag _evidence($r);
+    is( $r->{result}, 1, "$cell control: send reported" )
+      or diag _evidence($r);
+    like( $r->{invoked}, qr/618001/, "$cell control: taskkill really invoked" )
+      or diag _evidence($r);
 }
 {
     my $r = _run( 'exact', FAKE618_MODE => 'ok' );
-    is( $r->{result}, 8, 'exact control: eight pids ended' );
+    is( $r->{result}, 8, 'exact control: eight pids ended' )
+      or diag _evidence($r);
     my $t = _run( 'tree', FAKE618_MODE => 'rows' );
-    is( $t->{result}, 1, 'tree control: listing read' );
+    is( $t->{result}, 1, 'tree control: listing read' )
+      or diag _evidence($t);
     my $s = _run( 'send', FAKE618_MODE => 'slow', FAKE618_DEADLINE => 4 );
-    is( $s->{result}, 1, 'boundary: a command finishing before the deadline succeeds' );
+    is( $s->{result}, 1, 'boundary: a command finishing before the deadline succeeds' )
+      or diag _evidence($s);
 }
 
 # Hung taskkill at every leaf.
