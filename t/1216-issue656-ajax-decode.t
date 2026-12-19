@@ -1158,10 +1158,40 @@ for my $case (
         kill 'KILL', $dpid if $dpid;
     }
 
-    # Road 2: singleton stderr-only, client already gone. Limit
-    # shape pinned: bounded at injected scale - stderr alone not
-    # resetting idle, or a client-liveness check, both pass; a
-    # total ceiling far past the idle does not. Ryan rules which.
+    # Road 2, as ruled by Ryan 19 Dec 2026 (option a): stderr
+    # alone does NOT reset singleton idle, only delivered stdout
+    # or the start; no total, no liveness mechanism. Pinned with
+    # a PRESENT client so a liveness-only fix cannot pass: a
+    # stderr-only singleton ends at idle either way, 504 before
+    # first byte, stream ended after a committed 200. Cost named
+    # in the ruling: long work must emit stdout progress or the
+    # operator raises the singleton idle env.
+    _write( "$ajax/singerrlive656.pl",
+        q{for (1 .. 30) { print STDERR qq{SINGERRLIVE656\n}; sleep 2; }} . "\n"
+          . $finish->('singerrlivefinished') . q{print qq{SINGERRLIVEEND656\n};} . "\n" );
+    ( $elapsed, $status, $body ) =
+      $timed->( sub { _admin('/ajax/singerrlive656.pl?singleton=SINGERRLIVE656') } );
+    diag "656 singleton stderr present client: answered $status elapsed=$elapsed finished="
+      . _count('singerrlivefinished');
+    ok( $status == 504 && $elapsed < 36 && _count('singerrlivefinished') == 0
+          && index( $body, 'SINGERRLIVEEND656' ) < 0 && _leaks($body) eq '',
+        '656 safety: a stderr-only singleton with a present client still ends at its idle with 504 before first byte, held stderr alone never resets singleton idle' )
+      or diag "answered $status elapsed=$elapsed " . _short($body);
+
+    _write( "$ajax/singerrlate656.pl",
+        q{$| = 1; print qq{SINGERRFIRST656\n}; for (1 .. 30) { print STDERR qq{SINGERRLATE656\n}; sleep 2; }} . "\n"
+          . $finish->('singerrlatefinished') . q{print qq{SINGERRLATEEND656\n};} . "\n" );
+    ( $elapsed, $status, $body ) =
+      $timed->( sub { _admin('/ajax/singerrlate656.pl?singleton=SINGERRLATE656') } );
+    diag "656 singleton stderr after stdout: answered $status elapsed=$elapsed finished="
+      . _count('singerrlatefinished');
+    ok( $status == 200 && index( $body, 'SINGERRFIRST656' ) >= 0
+          && index( $body, 'SINGERRLATEEND656' ) < 0 && $elapsed < 36
+          && _count('singerrlatefinished') == 0,
+        '656 safety: stderr after a committed singleton 200 does not reset the idle, the stream ends and worker and child are freed with the first byte kept' )
+      or diag "answered $status elapsed=$elapsed " . _short($body);
+
+    # Gone client, same ruling.
     {
         _write( "$ajax/singerr656.pl",
             q{for (1 .. 30) { print STDERR qq{SINGERR656\n}; sleep 2; }} . "\n"
