@@ -5065,6 +5065,8 @@ sub _m7_parse_windows_command_line {
     # real modules run. Both streams are drained, with a
     # timeout and without one.
     my %M7_FAKE_FH_FOR_HANDLE;
+    my $M7_FAKE_LAST_ERROR = 0;
+    my $M7_FAKE_HEAP_NEXT  = 0x60000;
     my $M7_FIONREAD = $^O eq 'darwin' ? 0x4004667F : 0x541B;
     if ( !$IS_WINDOWS ) {
         $INC{'Win32/API.pm'}     = 'fake-t1011';
@@ -5083,6 +5085,12 @@ sub _m7_parse_windows_command_line {
             return bless {}, 'M7::FakeCloseHandle' if $name eq 'CloseHandle';
             return bless {}, 'M7::FakeGetLastError' if $name eq 'GetLastError';
             return bless {}, 'M7::FakeSetHandle' if $name eq 'SetHandleInformation';
+            # Issue 593: the bounded handle list imports. The fake
+            # below answers each as kernel32 would for the real fds
+            # the handles name here, so the product list building
+            # runs whole on Linux instead of reading the peek fake.
+            return bless { name => $name }, 'M7::FakeBounded'
+              if $name =~ /\A(?:GetHandleInformation|GetCurrentProcess|DuplicateHandle|CreateFileA|GetProcessHeap|HeapAlloc|HeapFree|InitializeProcThreadAttributeList|UpdateProcThreadAttribute|DeleteProcThreadAttributeList)\z/;
             return bless {}, 'M7::FakePeek';
         };
         *M7::FakePeek::Call = sub {
@@ -5105,7 +5113,58 @@ sub _m7_parse_windows_command_line {
         };
         *M7::FakeSetHandle::Call = sub { return 1; };
         *M7::FakeCloseHandle::Call = sub { return 1; };
-        *M7::FakeGetLastError::Call = sub { return 0; };
+        *M7::FakeGetLastError::Call = sub { return $M7_FAKE_LAST_ERROR; };
+        *M7::FakeBounded::Call = sub {
+            my $name = $_[0]{name};
+            my $ptr  = ( $Config::Config{ptrsize} || 8 ) == 8 ? 'Q' : 'L';
+            if ( $name eq 'GetHandleInformation' ) {
+
+                # The caller made its pipe ends inheritable before the
+                # spawn, so HANDLE_FLAG_INHERIT (1) stands.
+                $_[2] = pack 'L', 1;
+                return 1;
+            }
+            return $$ if $name eq 'GetCurrentProcess';
+            if ( $name eq 'DuplicateHandle' ) {
+                require POSIX;
+                my $copy = POSIX::dup( $_[2] );
+                return 0 if !defined $copy;
+                $_[4] = pack $ptr, $copy;
+                return 1;
+            }
+            if ( $name eq 'CreateFileA' ) {
+
+                # NUL: a real devnull fd in the asked direction, kept
+                # alive in the handle table so open3 can dup it. This
+                # arm is live here, not decoration: inherit mode hands
+                # the product STDIN, whose fileno 0 reads as missing.
+                my $mode = $_[2] == 0x80000000 ? '<' : '>';
+                open my $nul, $mode, File::Spec->devnull() or return 0;
+                $M7_FAKE_FH_FOR_HANDLE{ fileno($nul) } = $nul;
+                return fileno($nul);
+            }
+            return 0x50000 if $name eq 'GetProcessHeap';
+            if ( $name eq 'HeapAlloc' ) { return $M7_FAKE_HEAP_NEXT += 0x100; }
+            return 1 if $name eq 'HeapFree';
+            if ( $name eq 'InitializeProcThreadAttributeList' ) {
+                if ( !$_[1] ) {
+
+                    # The sizing call: fail with ERROR_INSUFFICIENT_BUFFER
+                    # (122) and the size written, as kernel32 does.
+                    $_[4] = pack $ptr, 64;
+                    $M7_FAKE_LAST_ERROR = 122;
+                    return 0;
+                }
+                $M7_FAKE_LAST_ERROR = 0;
+                return 1;
+            }
+            if ( $name eq 'UpdateProcThreadAttribute' ) {
+
+                # Only the handle list attribute, with a non-empty list.
+                return ( $_[3] == 0x00020002 && $_[5] ) ? 1 : 0;
+            }
+            return 1;    # DeleteProcThreadAttributeList
+        };
         *M7::FakeCreateProcess::Call = sub {
             # The command line is $_[2], STARTUPINFO is $_[9] and
             # PROCESS_INFORMATION is $_[10]. Read the handles from the
