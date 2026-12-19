@@ -91,10 +91,15 @@ sub _run {
         # failsafe's 3 minutes of silence with zero not-ok, because
         # its output stands in files and this parent said nothing.
         # A heartbeat while waiting is honest output: it names the
-        # wait and its clock, never a verdict.
+        # wait and its clock, never a verdict. Proof 1304: it must
+        # be a real test result, never a TAP comment - the proof
+        # formatter on Unix legs strips every comment and plan line
+        # (Windows alone showed them), so note() progress was
+        # invisible to the failsafe and 1304 died silent again with
+        # zero not-ok. The cell asserts the child still runs.
         if ( time >= $beat ) {
-            note 'waiting for a bounded scanner child, '
-              . ( time - $started ) . " seconds of $bound";
+            ok( $done == 0, 'bounded scanner child still running, '
+                  . ( time - $started ) . " seconds of $bound" );
             $beat = time + 15;
         }
         select undef, undef, undef, 0.05;
@@ -428,7 +433,13 @@ TODO: {
 # 3-minute silence even loaded, where 623 files took over 318
 # seconds. Content and order are what a captured child can prove;
 # that the notes stand inside the scan loop, not printed at the
-# end, is the hostile read's to verify. Test::More notes flush.
+# end, is the hostile read's to verify. Proof 1304: notes were not
+# enough. The Unix proof formatter strips TAP comments and plans
+# whole (every # line in that console is Windows), so the VM met
+# both failsafes again, zero not-ok, progress printing unseen.
+# Engine and progress must therefore be real ok results, the one
+# shape every formatter passes. Count varies with the corpus;
+# done_testing carries it.
 {
     my $proot = tempdir( CLEANUP => 1 );
     for my $dir ( [ 'lib', 'Developer', 'Dashboard' ], ['t'], [ 't', 'lib', 'Local' ] ) {
@@ -444,16 +455,16 @@ TODO: {
     }
     for my $engine ( 'fallback', $ppi_available ? 'ppi' : () ) {
         my ( $status, $all ) = _scan( $engine, $proot, 120 );
-        my @progress = $all =~ /progress:\s*(\d+)\s+of\s+63\s+files/g;
+        my @progress = $all =~ /^ok \d+ - progress:\s*(\d+)\s+of\s+63\s+files/gm;
         my $gaps_ok = @progress >= 6 && $progress[0] <= 10;
         for my $i ( 1 .. $#progress ) {
             $gaps_ok = 0 if $progress[$i] <= $progress[ $i - 1 ]
               || $progress[$i] - $progress[ $i - 1 ] > 10;
         }
         ok( $status eq '0' && $gaps_ok,
-            "the scan names progress at least every 10 files ($engine)" )
+            "the scan names progress as real results at least every 10 files ($engine)" )
           or diag "status=$status progress=[@progress]\n$all";
-        my $engine_at   = index( $all, 'engine:' );
+        my $engine_at   = $all =~ /^ok \d+ - engine:/m ? $-[0] : -1;
         my $progress_at = index( $all, 'progress:' );
         ok( $engine_at >= 0 && $progress_at > $engine_at
               && $all =~ /scanned\s+63\s+files/,
