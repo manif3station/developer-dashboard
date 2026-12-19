@@ -605,6 +605,7 @@ sub _record_generation {
 #         spawning marker.
 sub _read_instance_record {
     my ( $self, $lock_path ) = @_;
+    return ( undef, undef, 0 ) if !-f $lock_path;
     open my $fh, '<', $lock_path or return ( undef, undef, 0 );
     my $buffer = '';
     my $read   = read( $fh, $buffer, 256 );
@@ -1879,6 +1880,21 @@ sub watcher_main {
 # confirmed. Restoration stands down first, so the stop never
 # respawns what it ends. The caller's $? is the caller's.
 # Output: true when the worker shutdown confirmed.
+# A bare wait on a live own child has no bound (551): poll
+# completion briefly, collect only the exited, leave the
+# living (unproven or standing) unsignalled and unwaited.
+sub _bounded_reap {
+    my ( $self, $pid ) = @_;
+    return if !$pid;
+    require Time::HiRes;
+    my $until = Time::HiRes::time() + 2;
+    while (1) {
+        return if eval { $self->_collect_if_exited($pid) };
+        return if Time::HiRes::time() >= $until;
+        Time::HiRes::sleep(0.05);
+    }
+}
+
 sub _stop_watcher {
     my ( $self, $watch ) = @_;
     local $?;
@@ -1954,7 +1970,7 @@ sub _stop_watcher {
                 unlink $self->_instance_lock_path if $record && $record == $1;
             }
         }
-        eval { wait_process($pid) };
+        $self->_bounded_reap($pid);
     }
     if ( $monitor_proven->() ) {
         # Never an unbounded wait: a stopped monitor cannot
@@ -1966,9 +1982,9 @@ sub _stop_watcher {
           && Time::HiRes::time() < $until;
         kill 'KILL', $watch->{monitor}
           if $monitor_proven->() && !_process_zombie( $watch->{monitor} );
-        eval { wait_process( $watch->{monitor} ) };
+        $self->_bounded_reap( $watch->{monitor} );
     }
-    eval { wait_process( $watch->{pid} ) } if $pid && $watch->{pid} && $watch->{pid} != $pid;
+    $self->_bounded_reap( $watch->{pid} ) if $pid && $watch->{pid} && $watch->{pid} != $pid;
     # Refusal retains note and state for retry, never success.
     return 0 if $orphan_refused;
     unlink $watch->{state}, $watch->{verdict}, $watch->{worker},
