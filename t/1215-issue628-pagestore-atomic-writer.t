@@ -1087,14 +1087,36 @@ MAKE
         my ($module) = @_;
         return grep { $module =~ /$_/ } @skips;
     };
+    # The standing set is every module [Prereqs] names, read from
+    # its declaration lines, never one example: a skip of :: would
+    # match both Windows modules and miss Dancer2 while swallowing
+    # JSON::XS and nearly all of the :: runtime (Ruth, 19 Dec).
+    my @standing = ( $section{'Prereqs'} // '' ) =~ /^([A-Za-z][\w:]*)\s*=/mg;
+    my @swallowed = grep { $skipped->($_) } @standing;
     ok( $skipped->('Win32::API') && $skipped->('Win32API::File')
-          && !$skipped->('Dancer2'),
-        '628 declaration: dist.ini AutoPrereqs skips both Windows modules by patterns that really match them, so the lib require never lands unconditional in META, and no skip swallows the standing runtime set' )
-      or diag "skips=[@skips]";
-    ok( !( grep { /\A\s*(?:OSPrereqs|DynamicPrereqs)\b/ } keys %section ),
-        '628 declaration: dist.ini carries no OSPrereqs or DynamicPrereqs section, which need a MakeMaker-generated Makefile.PL this hand dist does not have and would be fatal or no-op at release time' )
+          && @standing >= 5
+          && ( grep { $_ eq 'Dancer2' } @standing )
+          && !@swallowed,
+        '628 declaration: dist.ini AutoPrereqs skips both Windows modules by patterns that really match them, so the lib require never lands unconditional in META, and no skip matches any module named in Prereqs' )
+      or diag "skips=[@skips] standing=[@standing] swallowed=[@swallowed]";
+    # A section names its plugin short, or full class behind an
+    # equals sign ([=Dist::Zilla::Plugin::OSPrereqs] is a real
+    # Dist::Zilla form), with an optional instance name after a
+    # slash. Judge the plugin's own last name, so neither spelling
+    # escapes and MetaProvides::Package is never read as a hit.
+    my $plugin = sub {
+        my ($name) = @_;
+        $name =~ s{\s*/.*\z}{};
+        $name =~ s/\A\s*=?\s*//;
+        $name =~ s/\s+\z//;
+        $name =~ s/.*:://;
+        return $name;
+    };
+    ok( !( grep { $plugin->($_) =~ /\A(?:OSPrereqs|DynamicPrereqs)\z/ } keys %section ),
+        '628 declaration: dist.ini carries no OSPrereqs or DynamicPrereqs section in short or full-class form, which need a MakeMaker-generated Makefile.PL this hand dist does not have and would be fatal or no-op at release time' )
       or diag "sections=[@{[ sort keys %section ]}]";
-    ok( !( grep { /\A\s*Prereqs\b/ && $section{$_} =~ /Win32(?:::API|API::File)/ }
+    ok( !( grep { $plugin->($_) eq 'Prereqs'
+            && $section{$_} =~ /^Win32(?:::API|API::File)\s*=/m }
           keys %section ),
         '628 declaration control: dist.ini declares neither Windows module unconditional in any Prereqs section' );
 
