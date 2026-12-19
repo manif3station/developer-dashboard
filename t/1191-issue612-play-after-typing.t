@@ -298,7 +298,9 @@ const FORM_ACTION = spec.form_action || '';
 const MARKER = 'typed-marker-612';
 
 async function scenario(name) {
-  const out = { submits: [], fetches: [], beacons: [], navigations: [], alerts: [], texts: [], errors: [], beforeunload: [], locked: 0 };
+  const out = { submits: [], fetches: [], beacons: [], navigations: [], alerts: [], texts: [], signals: [], errors: [], beforeunload: [], locked: 0 };
+  let lastAnswered = 0;   // carrier n last answered by the real app, so a signal can be judged after its carrier
+  let pageDead = false;   // 627: a closed page sends nothing more, however a held carrier answers
   let now = 0, seq = 0, carrierSeq = 0;
   const bridgePending = new Set();
   // The real server, over the loopback bridge: this exact request
@@ -382,7 +384,7 @@ async function scenario(name) {
       this.classList = { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c), toggle: c => classes.has(c) ? classes.delete(c) : classes.add(c) };
     }
     get textContent() { return this._text; }
-    set textContent(v) { this._text = String(v); if (this._text) out.texts.push(this._text); }
+    set textContent(v) { this._text = String(v); if (this._text) { out.texts.push(this._text); out.signals.push({ text: this._text, kind: 'text', after: lastAnswered, seq: carrierSeq }); } }
     get innerText() { return this._text; }
     set innerText(v) { this.textContent = v; }
     get innerHTML() { return this._text; }
@@ -437,7 +439,7 @@ async function scenario(name) {
   // A cell may stage the page as it loaded, the disk bytes the
   // block loading lines would have put here; the rest keep the
   // standing fixture text.
-  editor.value = spec.loaded_instruction || 'TITLE: Pin612';
+  editor.value = spec.loaded_instruction != null ? spec.loaded_instruction : 'TITLE: Pin612';
   const block = new El('');
   // Real-blocks cells keep the served ddSource and ddLoadBlocks
   // lines and no stub block at all: the script builds the title
@@ -474,9 +476,23 @@ async function scenario(name) {
     form.appendChild(el);
     if (input.id) byId[input.id] = el;
   }
+  // Every named field the form would post, in order, duplicates
+  // kept, dynamically added hidden inputs included however they
+  // were named (property or attribute) and wherever under the
+  // form they stand: an ordering field added that way must never
+  // be silently dropped by the harness (627).
+  function formPairs() {
+    const pairs = [ [ 'mode', mode.value ], [ 'instruction', source.value ] ];
+    const walk = el => { for (const child of el.children) {
+      const nm = child.name || child.attrs.name;
+      if (nm) pairs.push([ nm, String(child.value ? child.value : (child.attrs.value || '')) ]);
+      walk(child); } };
+    walk(form);
+    return pairs;
+  }
   function formFields() {
-    const fields = { mode: mode.value, instruction: source.value };
-    for (const el of form.children) if (el.name) fields[el.name] = String(el.value == null ? '' : el.value);
+    const fields = {};
+    for (const [k, v] of formPairs()) fields[k] = v;
     return fields;
   }
   form.querySelector = sel => {
@@ -485,7 +501,11 @@ async function scenario(name) {
     const id = (sel.match(/#([\w-]+)/) || [])[1];
     return id ? (byId[id] || null) : null;
   };
-  form.submit = () => out.submits.push({ n: ++carrierSeq, action: String(form.action), mode: mode.value, instruction: source.value, fields: formFields() });
+  form.submit = () => { const pairs = formPairs();
+    out.submits.push({ n: ++carrierSeq, kind: 'submit', action: String(form.action), mode: mode.value,
+      instruction: source.value, fields: formFields(), pairs,
+      body: new URLSearchParams(pairs).toString(),
+      contentType: 'application/x-www-form-urlencoded' }); };
   form.requestSubmit = () => { const ev = dispatch(form, 'submit', {}); if (!ev.defaultPrevented) form.submit(); };
 
   // Every id the real served page carries, so a status element
@@ -515,7 +535,7 @@ async function scenario(name) {
   class FormDataStub {
     constructor(from) {
       this.pairs = [];
-      if (from === form) for (const [k, v] of Object.entries(formFields())) this.pairs.push([k, String(v)]);
+      if (from === form) for (const [k, v] of formPairs()) this.pairs.push([k, String(v)]);
     }
     append(k, v) { this.pairs.push([String(k), String(v)]); }
     set(k, v) { this.delete(k); this.append(k, v); }
@@ -628,10 +648,12 @@ async function scenario(name) {
   const fetchStub = (url, opts) => {
     const wire = wireEncode(opts && opts.body, opts && opts.headers);
     const bytes = Buffer.byteLength(wire.body, 'utf8');
-    const record = { n: ++carrierSeq, url: String(url), method: (opts && opts.method) || 'GET', body: capped(wire.body), bytes,
+    const record = { n: ++carrierSeq, kind: 'fetch', url: String(url), method: (opts && opts.method) || 'GET', body: capped(wire.body), bytes,
       keepalive: !!(opts && opts.keepalive), accepted: 1, outcome: 'held',
       contentType: wire.contentType, mode: mode.value, instruction: capped(source.value), fields: cappedFields() };
     out.fetches.push(record);
+    if (pageDead) { record.accepted = 0; record.outcome = 'page-dead';
+      const gone = Promise.reject(new TypeError('page closed')); gone.catch(() => {}); return gone; }
     if (record.keepalive && keepaliveInFlight + bytes > 65536) {
       record.accepted = 0; record.outcome = 'keepalive-quota';
       const refused = Promise.reject(new TypeError('keepalive bodies over the cumulative 64KiB quota'));
@@ -796,6 +818,7 @@ async function scenario(name) {
         bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
           record.answerStatus = a.status;
           record.answerBody = capped(a.body);
+          lastAnswered = Math.max(lastAnswered, record.n);
           record.accepted = a.status >= 200 && a.status < 300 ? 1 : 0;
           resolve({ ok: a.status >= 200 && a.status < 300, status: a.status,
             url: a.url || String(url), redirected: !!a.redirected,
@@ -891,12 +914,16 @@ async function scenario(name) {
     };
     return new Promise((resolve, reject) => {
       const signal = opts && opts.signal;
-      if (signal) {
+      const heldHere = holdFetches || (holdPlan && holdPlan(wire.body));
+      // 627: bytes already on the wire cannot be recalled by an
+      // abort on close; a held ordering carrier is delivered
+      // when the cell releases it, or the race was never staged.
+      if (signal && !(heldHere && name.indexOf('ord627_') === 0)) {
         if (signal.aborted) { settleFetch('aborted', resolve, reject); return; }
         if (typeof signal.addEventListener === 'function')
           signal.addEventListener('abort', () => settleFetch('aborted', resolve, reject));
       }
-      if (holdFetches || (holdPlan && holdPlan(wire.body))) heldFetches.push(override => settleFetch(override || planned, resolve, reject));
+      if (heldHere) heldFetches.push(override => settleFetch(override || planned, resolve, reject));
       else settleFetch(planned, resolve, reject);
     });
   };
@@ -905,15 +932,15 @@ async function scenario(name) {
     const bytes = Buffer.byteLength(wire.body, 'utf8');
     const accepted = keepaliveInFlight + bytes <= 65536 ? 1 : 0;
     if (accepted) keepaliveInFlight += bytes;
-    const record = { n: ++carrierSeq, url: String(url), method: 'POST', body: capped(wire.body), bytes, accepted,
+    const record = { n: ++carrierSeq, kind: 'beacon', url: String(url), method: 'POST', body: capped(wire.body), bytes, accepted: pageDead ? 0 : accepted,
       contentType: wire.contentType,
       mode: mode.value, instruction: capped(source.value), fields: cappedFields() };
     out.beacons.push(record);
     // A queued beacon reaches the real app too, exact bytes, so
     // the disk after a close is the server's doing, not a claim.
-    if (accepted) {
+    if (accepted && !pageDead) {
       const deliver = () => bridgeRequest('POST', url, wire.body, wire.contentType)
-        .then(a => { record.answerStatus = a.status; record.answerBody = capped(a.body); }, () => {});
+        .then(a => { record.answerStatus = a.status; record.answerBody = capped(a.body); lastAnswered = Math.max(lastAnswered, record.n); }, e => { record.outcome = 'bridge-error'; });
       if (holdBeacons) heldBeacons.push(deliver); else deliver();
     }
     return !!accepted;
@@ -921,8 +948,9 @@ async function scenario(name) {
   const window = { setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub, listeners: {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
     removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(f => f !== fn); },
     setInterval: setIntervalStub, clearInterval: clearTimeoutStub,
-    location, document, navigator, fetch: fetchStub, alert: m => out.alerts.push(String(m)),
-    confirm: m => { out.alerts.push(String(m)); return true; } };
+    location, document, navigator, fetch: fetchStub,
+    alert: m => { out.alerts.push(String(m)); out.signals.push({ text: String(m), kind: 'alert', after: lastAnswered, seq: carrierSeq }); },
+    confirm: m => { out.alerts.push(String(m)); out.signals.push({ text: String(m), kind: 'confirm', after: lastAnswered, seq: carrierSeq }); return true; } };
   const ctx = { document, window, location, console, fetch: fetchStub, FormData: FormDataStub,
     Blob: BlobStub, Headers: HeadersStub,
     setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub,
@@ -2989,9 +3017,10 @@ async function scenario(name) {
       holdFetches = false;
       typeText(spec.instruction_b);
       fireBeforeUnload();
-      closePage(false); await settle(); await advance(1000); await settle();
+      closePage(false); await settle();
       out.seqAfterClose = carrierSeq;
-      releaseFetches(); await settle(); await advance(1000); await settle();
+      pageDead = true; timers.clear();   // closed: no timer or retry can rescue the disk
+      releaseFetches(); await settle();
     } else if (name === 'ord627_late_beacon') {
       // A closed into the cache, its beacon delayed on the wire,
       // the page restored, B typed and acked for real, and only
@@ -3005,6 +3034,7 @@ async function scenario(name) {
       await advance(1000); await settle();
       typeText(spec.instruction_b); await blurAndWait(3000); await settle();
       out.seqAfterClose = carrierSeq;
+      pageDead = true; timers.clear();
       await releaseBeacons(); await settle();
     } else if (name === 'ord627_tab_play') {
       // One tab Playing: its form submit is a navigation the
@@ -3025,7 +3055,7 @@ async function scenario(name) {
     } else if (name === 'ord627_tab_close') {
       typeText(spec.instruction_a);
       fireBeforeUnload();
-      closePage(false); await settle(); await advance(1000); await settle();
+      closePage(false); await settle(); pageDead = true; timers.clear();
     } else if (name === 'ord627_tab_sequential') {
       typeText(spec.instruction_a); await blurAndWait(3000); await settle();
       typeText(spec.instruction_b); await blurAndWait(3000); await settle();
@@ -3048,7 +3078,27 @@ async function scenario(name) {
       await blurAndWait(3000); await settle();
       out.alertsBeforeBeacon = out.alerts.length;
       out.textsBeforeBeacon = out.texts.length;
+      out.seqBeforeBeacon = carrierSeq;
+      pageDead = true; timers.clear();
       await releaseBeacons(); await settle();
+    } else if (name.indexOf('ord627_refused_then_') === 0) {
+      // The stale save first, answered for real; only then the
+      // road under test, its carriers counted from there.
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+      out.seqAtRefusal = carrierSeq;
+      out.navsAtRefusal = out.navigations.length;
+      out.submitsAtRefusal = out.submits.length;
+      if (name === 'ord627_refused_then_play') { await pointerPlay(); await settle(); }
+      else if (name === 'ord627_refused_then_retype') {
+        typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+      } else { fireBeforeUnload(); closePage(false); await settle(); pageDead = true; timers.clear(); }
+    } else if (name === 'ord627_normalisation_echo') {
+      // Non-canonical bytes saved, then the page left standing
+      // and blurred again with nothing typed: a page dirty
+      // against its own snapshot re-carries and meets itself.
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+      out.seqAfterSave = carrierSeq;
+      await blurAndWait(3000); await advance(3000); await settle();
     }
   }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
@@ -11530,7 +11580,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     };
 
     SKIP: {
-        skip 'node is not available on this machine', 19 if !command_in_path('node');
+        skip 'node is not available on this machine', 27 if !command_in_path('node');
 
         my $decoded627 = sub {
             my ($value) = @_;
@@ -11566,7 +11616,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my @ids = $html =~ /\bid="([^"]+)"/g;
             return { script => $page_script, form_action => $decoded627->($form_action),
                 play_url => $decoded627->($play_url), inputs => \@inputs, page_ids => \@ids,
-                loaded => $path627 ? '' : $disk627->($id) };
+                html => $html, loaded => $path627 ? '' : $disk627->($id) };
         };
         my $run627 = sub {
             my ( $tab, $scenario, $extra ) = @_;
@@ -11596,17 +11646,83 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         };
         my $carries627 = sub {
             my ( $record, $marker ) = @_;
-            return ( $record->{instruction} // '' ) =~ /\Q$marker\E/
-              || ( $record->{body} // '' ) =~ /\Q$marker\E/;
+            # Wire bytes only, never the DOM copy recorded beside
+            # them: a fetch whose body never carried the text is
+            # no carrier of it, whatever stood in the editor.
+            return ( $record->{body} // '' ) =~ /\Q$marker\E/;
         };
         # Shown, and shown plain: an alert or a line on the page
         # that passes $plain627. Any alert at all no longer
         # counts, because the generic save-failed alert would
         # satisfy it while telling the user nothing.
+        # Delivery is a premise, never a claim: a carrier the
+        # harness held, refused at quota or lost on the bridge
+        # carries no answer status, and a disk judged after one
+        # would green an ordering that was never asked. Both
+        # fetch and beacon records take the real app's status
+        # when, and only when, their bytes were bridged.
+        my $delivered627 = sub { my ($r) = @_; return $r && ( $r->{answerStatus} // 0 ) > 0 };
+        # A refusal, whole: delivered to the real app, answered
+        # 4xx (never a 500 crash carrying plain words, never a
+        # 200 quietly discarding), and no saved acknowledgement
+        # in the answer body. Exact status beyond 4xx is Ryan's.
+        my $refused627 = sub {
+            my ($r) = @_;
+            my $status = $r ? ( $r->{answerStatus} // 0 ) : 0;
+            return $r && $status >= 400 && $status < 500
+              && ( $r->{answerBody} // '' ) !~ /"saved"\s*:\s*"?1\b/;
+        };
+        my $acked627 = sub {
+            my ($r) = @_;
+            my $status = $r ? ( $r->{answerStatus} // 0 ) : 0;
+            return $r && $status >= 200 && $status < 300;
+        };
+        # Save carriers only: a POST whose wire bytes carry the
+        # text, never a refill or a GET that happened to answer.
+        my $saves627 = sub {
+            my ( $f, $marker ) = @_;
+            return grep { ( $_->{method} // '' ) eq 'POST' && $carries627->( $_, $marker ) }
+              $carriers627->($f);
+        };
+        # The refused carrier, or nothing: at least one delivered
+        # save carrier of the text, and every delivered one
+        # refused as above, so a retry that lands or crashes reds.
+        my $refused_carrier627 = sub {
+            my ( $f, $marker ) = @_;
+            my @delivered = grep { $delivered627->($_) } $saves627->( $f, $marker );
+            return @delivered && !grep { !$refused627->($_) } @delivered
+              ? $delivered[0] : undef;
+        };
+        # Shown after that carrier was answered, in plain words,
+        # an alert or a line on the page; a confirm, or words
+        # standing from earlier in the scenario, count for nothing.
         my $visible627 = sub {
-            my ($f) = @_;
-            return grep { $plain627->($_) }
-              ( @{ $f->{alerts} || [] }, @{ $f->{texts} || [] } );
+            my ( $f, $carrier ) = @_;
+            return $carrier && grep { ( $_->{kind} // '' ) ne 'confirm'
+                  && ( $_->{after} // 0 ) >= ( $carrier->{n} // 0 )
+                  && $plain627->( $_->{text} ) } @{ $f->{signals} || [] };
+        };
+        # A captured submit delivered as captured: its own wire
+        # body, duplicates and all, under its own content type.
+        my $deliver_submit627 = sub {
+            my ($submit) = @_;
+            my $destination = $submit->{action} // '';
+            $destination =~ s{\Ahttps?://[^/]+}{};
+            my ( $path, $query ) = split /\?/, $destination, 2;
+            my ($response) = $request627->(
+                path => $path, ( defined $query ? ( query => $query ) : () ),
+                method => 'POST', body => $submit->{body} // '',
+                headers => { host => '127.0.0.1',
+                    'content-type' => $submit->{contentType} // 'application/x-www-form-urlencoded',
+                    'Content-Type' => $submit->{contentType} // 'application/x-www-form-urlencoded' },
+            );
+            return $response;
+        };
+        my $next_load627 = sub {
+            my ( $id, $want, $not ) = @_;
+            my $tab = $load627->($id);
+            return ( $tab->{html} // '' ) =~ /\Q$want\E/
+              && ( $tab->{html} // '' ) !~ /\Q$not\E/;
         };
         my $summary627 = sub {
             my ( $f, $id ) = @_;
@@ -11639,11 +11755,12 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 instruction_a => $instruction627->( $target, 'older-627' ),
                 instruction_b => $instruction627->( $target, 'newer-627' ),
             } );
-            my ($a) = grep { $carries627->( $_, 'older-627' ) } $carriers627->($f);
-            my @b = grep { $a && ( $_->{n} // 0 ) > ( $a->{n} // 0 )
-                  && $carries627->( $_, 'newer-627' ) && $_->{accepted} } $carriers627->($f);
-            ok( $a && @b && !@{ $f->{errors} || [] }
-                  && $holds627->( $target, 'newer-627', 'older-627' ), $label )
+            my ($a) = grep { ( $_->{kind} // '' ) eq 'fetch' } $saves627->( $f, 'older-627' );
+            my @b = grep { $a && ( $_->{n} // 0 ) > ( $a->{n} // 0 ) && $acked627->($_) }
+              $saves627->( $f, 'newer-627' );
+            ok( $refused627->($a) && @b && !@{ $f->{errors} || [] }
+                  && $holds627->( $target, 'newer-627', 'older-627' )
+                  && $next_load627->( $target, 'newer-627', 'older-627' ), $label )
               or diag "$err; " . $summary627->( $f, $target );
         }
 
@@ -11653,11 +11770,9 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 instruction_a => $instruction627->( 'ordbeacon627', 'older-627' ),
                 instruction_b => $instruction627->( 'ordbeacon627', 'newer-627' ),
             } );
-            my ($beacon) = grep { $carries627->( $_, 'older-627' ) } @{ $f->{beacons} || [] };
-            my @b = grep { $carries627->( $_, 'newer-627' ) && $_->{accepted}
-                  && ( $_->{answerStatus} // 0 ) >= 200 && ( $_->{answerStatus} // 0 ) < 300 }
-              $carriers627->($f);
-            ok( $beacon && @b && !@{ $f->{errors} || [] }
+            my ($beacon) = grep { ( $_->{kind} // '' ) eq 'beacon' } $saves627->( $f, 'older-627' );
+            my @b = grep { $acked627->($_) } $saves627->( $f, 'newer-627' );
+            ok( $refused627->($beacon) && @b && !@{ $f->{errors} || [] }
                   && $holds627->( 'ordbeacon627', 'newer-627', 'older-627' ),
                 '627 beacon: a closing beacon delayed past a newer acked save, delivered with no input after it, never takes the disk back' )
               or diag "$err; " . $summary627->( $f, 'ordbeacon627' );
@@ -11676,29 +11791,21 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my ( $played, $perr ) = $run627->( $play_tab, 'ord627_tab_play',
                 { instruction_a => $instruction627->( 'ordsubmit627', 'older-627' ) } );
             my ($submit) = @{ $played->{submits} || [] };
+            my $at_seed = $holds627->( 'ordsubmit627', 'seed-627', 'older-627' );
             my ( $f, $err ) = $run627->( $other_tab, 'ord627_tab_save',
                 { instruction_a => $instruction627->( 'ordsubmit627', 'newer-627' ) } );
             my $stood = $holds627->( 'ordsubmit627', 'newer-627', 'seed-627' );
-            my $late_status = 0;
-            if ($submit) {
-                my $destination = $submit->{action} // '';
-                $destination =~ s{\Ahttps?://[^/]+}{};
-                my ( $path, $query ) = split /\?/, $destination, 2;
-                my ($late) = $request627->(
-                    path   => $path,
-                    ( defined $query ? ( query => $query ) : () ),
-                    method => 'POST',
-                    body   => join '&',
-                    map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
-                      sort keys %{ $submit->{fields} || {} },
-                );
-                $late_status = $late ? $late->[0] : 0;
-            }
-            ok( $submit && $carries627->( $submit, 'older-627' ) && $stood
-                  && $late_status && !@{ $f->{errors} || [] }
+            my $late = $submit ? $deliver_submit627->($submit) : undef;
+            my $late_status = $late ? $late->[0] : 0;
+            ok( $submit && ( $submit->{kind} // '' ) eq 'submit'
+                  && $carries627->( $submit, 'older-627' ) && $at_seed && $stood
+                  && $late_status >= 400 && $late_status < 500
+                  && $plain627->( $late->[2] ) && ( $late->[2] // '' ) !~ /"saved"\s*:\s*"?1\b/
+                  && !@{ $f->{errors} || [] }
                   && $holds627->( 'ordsubmit627', 'newer-627', 'older-627' ),
-                '627 submit: a slow Play form submit delivered whole after another tab saved and was acked never takes the disk back, the navigation lock on its own page no ordering at all' )
-              or diag "$perr $err; newer stood $stood late $late_status; "
+                '627 submit: a slow Play form submit delivered whole after another tab saved and was acked is refused 4xx in plain words with no saved acknowledgement, never taking the disk back, the navigation lock on its own page no ordering at all' )
+              or diag "$perr $err; at seed $at_seed newer stood $stood late $late_status: "
+              . substr( $late ? $late->[2] // '' : '', 0, 160 ) . '; '
               . $summary627->( $f, 'ordsubmit627' );
         }
 
@@ -11715,10 +11822,10 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my $stood = $holds627->( 'ordtabs627', 'first-627', 'seed-627' );
             my ( $f, $err ) = $run627->( $stale_tab, 'ord627_tab_save',
                 { instruction_a => $instruction627->( 'ordtabs627', 'stale-627' ) } );
-            my @tried = grep { $carries627->( $_, 'stale-627' ) } $carriers627->($f);
-            ok( $stood && @tried && !@{ $f->{errors} || [] }
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            ok( $stood && $tried && !@{ $f->{errors} || [] }
                   && $holds627->( 'ordtabs627', 'first-627', 'stale-627' )
-                  && $visible627->($f),
+                  && $visible627->( $f, $tried ),
                 '627 two tabs: a tab loaded before another tab saved, blurring its own text over the moved disk, is refused with the acked text standing and the refusal shown on the page, never last to land in silence' )
               or diag "$ferr $err; first stood $stood; " . $summary627->( $f, 'ordtabs627' )
               . '; texts [' . join( '; ', @{ $f->{texts} || [] } ) . ']';
@@ -11734,8 +11841,8 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my $stood = $holds627->( 'ordtabclose627', 'first-627', 'seed-627' );
             my ( $f, $err ) = $run627->( $stale_tab, 'ord627_tab_close',
                 { instruction_a => $instruction627->( 'ordtabclose627', 'stale-627' ) } );
-            my @tried = grep { $carries627->( $_, 'stale-627' ) } $carriers627->($f);
-            ok( $stood && @tried && !@{ $f->{errors} || [] }
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            ok( $stood && $tried && !@{ $f->{errors} || [] }
                   && $holds627->( 'ordtabclose627', 'first-627', 'stale-627' ),
                 '627 two tabs: a stale tab closing over a moved disk leaves the acked text standing, its beacon or keepalive never the silent winner' )
               or diag "$err; first stood $stood; " . $summary627->( $f, 'ordtabclose627' );
@@ -11752,10 +11859,13 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my $stood = $holds627->( 'ordrestore627', 'moved-627', 'seed-627' );
             my ( $f, $err ) = $run627->( $restored_tab, 'ord627_stale_restore',
                 { instruction_a => $instruction627->( 'ordrestore627', 'owed-627' ) } );
-            my @tried = grep { $carries627->( $_, 'owed-627' ) } $carriers627->($f);
-            ok( $stood && @tried && !@{ $f->{errors} || [] }
+            my $tried = $refused_carrier627->( $f, 'owed-627' );
+            my @roads = grep { $refused627->($_) } $saves627->( $f, 'owed-627' );
+            my $both = ( grep { ( $_->{kind} // '' ) eq 'fetch' } @roads )
+              && ( grep { ( $_->{kind} // '' ) eq 'beacon' } @roads );
+            ok( $stood && $tried && $both && !@{ $f->{errors} || [] }
                   && $holds627->( 'ordrestore627', 'moved-627', 'owed-627' )
-                  && $visible627->($f),
+                  && $visible627->( $f, $tried ),
                 '627 restore: owed text restored from the back-forward cache after the disk moved on never takes the disk back by re-carry or by its delayed beacon, and the standing page is told' )
               or diag "$err; moved stood $stood; " . $summary627->( $f, 'ordrestore627' )
               . '; texts [' . join( '; ', @{ $f->{texts} || [] } ) . ']';
@@ -11776,10 +11886,10 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my $stood = $holds627->( 'ordcreate627', 'first-627', 'stale-627' );
             my ( $f, $err ) = $run627->( $second_tab, 'ord627_tab_save',
                 { instruction_a => $instruction627->( 'ordcreate627', 'stale-627' ) } );
-            my @tried = grep { $carries627->( $_, 'stale-627' ) } $carriers627->($f);
-            ok( $absent && $stood && @tried && !@{ $f->{errors} || [] }
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            ok( $absent && $stood && $tried && !@{ $f->{errors} || [] }
                   && $holds627->( 'ordcreate627', 'first-627', 'stale-627' )
-                  && $visible627->($f),
+                  && $visible627->( $f, $tried ),
                 '627 create-create: two blank editors naming the same new BOOKMARK, the second save refused loud with the created page standing, never a silent overwrite' )
               or diag "$ferr $err; absent $absent first stood $stood; " . $summary627->( $f, 'ordcreate627' )
               . '; texts [' . join( '; ', @{ $f->{texts} || [] } ) . ']';
@@ -11789,7 +11899,8 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my $absent = $disk627->('ordnew627') eq '';
             my ( $f, $err ) = $run627->( $tab, 'ord627_tab_save',
                 { instruction_a => $instruction627->( 'ordnew627', 'fresh-627' ) } );
-            ok( $absent && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+            ok( $absent && ( grep { $acked627->($_) } $saves627->( $f, 'fresh-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
                   && $holds627->( 'ordnew627', 'fresh-627', 'seed-627' ),
                 '627 control: one blank editor creating a new BOOKMARK saves whole with no alert, no false conflict on a true create' )
               or diag "$err; absent $absent; " . $summary627->( $f, 'ordnew627' );
@@ -11805,7 +11916,11 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 instruction_a => $instruction627->( 'ordinorder627', 'older-627' ),
                 instruction_b => $instruction627->( 'ordinorder627', 'newer-627' ),
             } );
-            ok( !@{ $f->{errors} || [] }
+            my ($first_carrier) = grep { $acked627->($_) } $saves627->( $f, 'older-627' );
+            ok( $first_carrier
+                  && ( grep { $acked627->($_) && ( $_->{n} // 0 ) > ( $first_carrier->{n} // 0 ) }
+                      $saves627->( $f, 'newer-627' ) )
+                  && !@{ $f->{errors} || [] }
                   && $holds627->( 'ordinorder627', 'newer-627', 'older-627' ),
                 '627 control: the pending autosave delivered before the close, the order the page meant, ends at the newer edit whole' )
               or diag "$err; " . $summary627->( $f, 'ordinorder627' );
@@ -11818,7 +11933,8 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my $fresh_tab = $load627->('ordfresh627');
             my ( $f, $err ) = $run627->( $fresh_tab, 'ord627_tab_save',
                 { instruction_a => $instruction627->( 'ordfresh627', 'fresh-627' ) } );
-            ok( $stood && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+            ok( $stood && ( grep { $acked627->($_) } $saves627->( $f, 'fresh-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
                   && $holds627->( 'ordfresh627', 'fresh-627', 'first-627' ),
                 '627 control: a tab served after the save it follows saves over it whole with no alert, no false conflict on the ordinary road' )
               or diag "$err; first stood $stood; " . $summary627->( $f, 'ordfresh627' );
@@ -11833,9 +11949,10 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 instruction_a => $instruction627->( 'ordseq627', 'older-627' ) . "\n\n\n",
                 instruction_b => $instruction627->( 'ordseq627', 'newer-627' ),
             } );
-            my @acked = grep { ( $_->{answerStatus} // 0 ) >= 200 && ( $_->{answerStatus} // 0 ) < 300 }
-              $carriers627->($f);
-            ok( @acked >= 2 && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+            my ($one) = grep { $acked627->($_) } $saves627->( $f, 'older-627' );
+            ok( $one && ( grep { $acked627->($_) && ( $_->{n} // 0 ) > ( $one->{n} // 0 ) }
+                      $saves627->( $f, 'newer-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
                   && $holds627->( 'ordseq627', 'newer-627', 'older-627' ),
                 '627 control: one tab saving twice in sequence, the first in bytes the server normalises, is acked twice and ends at the newer edit, whatever ordering it carries advancing with it' )
               or diag "$err; " . $summary627->( $f, 'ordseq627' );
@@ -11846,9 +11963,12 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 instruction_a => $instruction627->( 'ordrevert627', 'older-627' ),
                 instruction_b => $instruction627->( 'ordrevert627', 'newer-627' ),
             } );
-            my @acked = grep { ( $_->{answerStatus} // 0 ) >= 200 && ( $_->{answerStatus} // 0 ) < 300 }
-              $carriers627->($f);
-            ok( @acked >= 3 && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+            my ($one) = grep { $acked627->($_) } $saves627->( $f, 'older-627' );
+            my ($two) = $one ? grep { $acked627->($_) && ( $_->{n} // 0 ) > ( $one->{n} // 0 ) }
+              $saves627->( $f, 'newer-627' ) : ();
+            ok( $two && ( grep { $acked627->($_) && ( $_->{n} // 0 ) > ( $two->{n} // 0 ) }
+                      $saves627->( $f, 'older-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
                   && $holds627->( 'ordrevert627', 'older-627', 'newer-627' ),
                 '627 control: text typed back byte for byte over a current base saves whole, ordering judged by what a save follows, never by whether its content was seen before' )
               or diag "$err; " . $summary627->( $f, 'ordrevert627' );
@@ -11868,11 +11988,11 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my $stood = $holds627->( 'ordtarget627', 'target-627', 'typed-627' );
             my ( $f, $err ) = $run627->( $tab, 'ord627_tab_save',
                 { instruction_a => $instruction627->( 'ordtarget627', 'typed-627' ) } );
-            my @tried = grep { $carries627->( $_, 'typed-627' ) } $carriers627->($f);
-            ok( $stood && @tried && !@{ $f->{errors} || [] }
+            my $tried = $refused_carrier627->( $f, 'typed-627' );
+            ok( $stood && $tried && !@{ $f->{errors} || [] }
                   && $holds627->( 'ordtarget627', 'target-627', 'typed-627' )
                   && $holds627->( 'ordroute627', 'seed-627', 'typed-627' )
-                  && $visible627->($f),
+                  && $visible627->( $f, $tried ),
                 '627 rename target: a BOOKMARK typed over a page already standing is refused loud in plain words with both pages standing whole, never the other id saved over in silence' )
               or diag "$err; target stood $stood; " . $summary627->( $f, 'ordtarget627' )
               . '; alerts [' . join( '; ', @{ $f->{alerts} || [] } ) . ']';
@@ -11906,10 +12026,10 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my ( $f, $err ) = $run627->( $stale_tab, 'ord627_tab_save',
                 { instruction_a => $instruction627->( 'ordrestart627', 'stale-627' ) } );
             $bridge_app = undef;
-            my @tried = grep { $carries627->( $_, 'stale-627' ) } $carriers627->($f);
-            ok( $stood && @tried && !@{ $f->{errors} || [] }
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            ok( $stood && $tried && !@{ $f->{errors} || [] }
                   && $holds627->( 'ordrestart627', 'first-627', 'stale-627' )
-                  && $visible627->($f),
+                  && $visible627->( $f, $tried ),
                 '627 restart: a tab stale before the restart, saving to fresh objects whole over the same home, is refused in plain words with the acked text standing, ordering never held in memory alone' )
               or diag "$err; first stood $stood; " . $summary627->( $f, 'ordrestart627' )
               . '; alerts [' . join( '; ', @{ $f->{alerts} || [] } ) . ']';
@@ -11920,7 +12040,8 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my ( $f, $err ) = $run627->( $tab, 'ord627_tab_save',
                 { instruction_a => $instruction627->( 'ordrestart627', 'after-627' ) } );
             $bridge_app = undef;
-            ok( !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+            ok( ( grep { $acked627->($_) } $saves627->( $f, 'after-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
                   && $holds627->( 'ordrestart627', 'after-627', 'stale-627' ),
                 '627 control: a tab served by the restarted app itself saves over the standing text whole with no alert, the restart refusal never a brick on the ordinary road' )
               or diag "$err; " . $summary627->( $f, 'ordrestart627' );
@@ -11974,7 +12095,9 @@ my $r = $app->handle(
     path => $ask->{path},
     ( defined $ask->{query} ? ( query => $ask->{query} ) : () ),
     method => 'POST', body => decode_base64( $ask->{body_b64} ),
-    remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' },
+    remote_addr => '127.0.0.1',
+    headers => { host => '127.0.0.1', 'content-type' => $ask->{contentType} // '',
+        'Content-Type' => $ask->{contentType} // '' },
 );
 my $body = $r->[2];
 if ( ref($body) eq 'HASH' && ref( $body->{stream} ) eq 'CODE' ) {
@@ -11993,9 +12116,8 @@ CHILD627
             open my $jfh, '>', $request_path or die "write $request_path: $!";
             print {$jfh} JSON::PP->new->encode( {
                 path => $path, ( defined $query ? ( query => $query ) : () ),
-                body_b64 => encode_base64(
-                    join( '&', map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
-                          sort keys %{ $submit->{fields} || {} } ), '' ),
+                contentType => $submit->{contentType} // 'application/x-www-form-urlencoded',
+                body_b64 => encode_base64( $submit->{body} // '', '' ),
             } );
             close $jfh or die "close $request_path: $!";
             my ( $out, $err, $exit ) = capture {
@@ -12013,12 +12135,14 @@ CHILD627
             my ( $played, $perr ) = $run627->( $play_tab, 'ord627_tab_play',
                 { instruction_a => $instruction627->( 'ordprocess627', 'stale-627' ) } );
             my ($submit) = @{ $played->{submits} || [] };
+            my $at_seed = $holds627->( 'ordprocess627', 'seed-627', 'stale-627' );
             $run627->( $other_tab, 'ord627_tab_save',
                 { instruction_a => $instruction627->( 'ordprocess627', 'newer-627' ) } );
             my $stood = $holds627->( 'ordprocess627', 'newer-627', 'seed-627' );
             my ( $status, $body, $cerr ) = $submit ? $in_child627->($submit) : ( 0, '', 'no submit' );
-            ok( $submit && $carries627->( $submit, 'stale-627' ) && $stood
+            ok( $submit && $carries627->( $submit, 'stale-627' ) && $at_seed && $stood
                   && $status >= 400 && $status < 500 && $plain627->($body)
+                  && $body !~ /"saved"\s*:\s*"?1\b/
                   && $holds627->( 'ordprocess627', 'newer-627', 'stale-627' ),
                 '627 cross-process: a stale submit delivered whole to a second process over the same home is refused 4xx in plain words with the acked text standing, the sequence on disk and never in one memory' )
               or diag "$perr $cerr; newer stood $stood child answered $status: "
@@ -12055,12 +12179,130 @@ CHILD627
               && $holds627->( 'ordlegacymove627', 'direct-627', 'seed-627' );
             my ( $f, $err ) = $run627->( $tab, 'ord627_tab_save',
                 { instruction_a => $instruction627->( 'ordlegacymove627', 'stale-627' ) } );
-            my @tried = grep { $carries627->( $_, 'stale-627' ) } $carriers627->($f);
-            ok( $stood && @tried && !@{ $f->{errors} || [] }
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            ok( $stood && $tried && !@{ $f->{errors} || [] }
                   && $holds627->( 'ordlegacymove627', 'direct-627', 'stale-627' )
-                  && $visible627->($f),
+                  && $visible627->( $f, $tried ),
                 '627 legacy move: a tab served before a direct legacy post moved the disk is refused in plain words with the direct text standing, a legacy save advancing what the editor is judged against' )
               or diag "$err; direct stood $stood; " . $summary627->( $f, 'ordlegacymove627' );
+        }
+
+        # Scope, wedge and the roads past a refusal (Maya, second
+        # tester). Ordering is per page, a create or rename can be
+        # kept editing, a refusal wedges nothing once the page is
+        # loaded again, and no road past a refusal - Play, retype,
+        # close - quietly adopts what the refusal told it.
+        my $stage_stale627 = sub {
+            my ($id) = @_;
+            my $first_tab = $seed627->($id);
+            my $stale_tab = $load627->($id);
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( $id, 'first-627' ) } );
+            return ( $stale_tab, $holds627->( $id, 'first-627', 'seed-627' ) );
+        };
+        {
+            my $tab_x = $seed627->('ordpagex627');
+            my $tab_y = $seed627->('ordpagey627');
+            $run627->( $tab_y, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordpagey627', 'moved-627' ) } );
+            my $stood = $holds627->( 'ordpagey627', 'moved-627', 'seed-627' );
+            my ( $f, $err ) = $run627->( $tab_x, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordpagex627', 'fresh-627' ) } );
+            ok( $stood && ( grep { $acked627->($_) } $saves627->( $f, 'fresh-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordpagex627', 'fresh-627', 'seed-627' ),
+                '627 per page: a tab held open while another page saves still saves its own page whole with no alert, ordering never one sequence for the whole home' )
+              or diag "$err; other page stood $stood; " . $summary627->( $f, 'ordpagex627' );
+        }
+        for my $case (
+            [ 'ordkeepnew627', undef, 'ordkeepnew627',
+              '627 create then keep editing: a blank editor creating a page and saving it again is acked twice with no alert, never a false conflict on its own page' ],
+            [ 'ordkeeproute627', 'ordkeeproute627', 'ordkeepname627',
+              '627 rename then keep editing: an editor renaming to an absent name and saving again is acked twice with no alert and the route page standing, never a false conflict on its own page' ],
+          )
+        {
+            my ( $id, $seed_id, $target, $label ) = @$case;
+            my $tab = $seed_id ? $seed627->($seed_id) : $load627->( $id, '/' );
+            my $absent = $disk627->($target) eq '';
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_sequential', {
+                instruction_a => $instruction627->( $target, 'older-627' ),
+                instruction_b => $instruction627->( $target, 'newer-627' ),
+            } );
+            my ($one) = grep { $acked627->($_) } $saves627->( $f, 'older-627' );
+            ok( $absent && $one
+                  && ( grep { $acked627->($_) && ( $_->{n} // 0 ) > ( $one->{n} // 0 ) }
+                      $saves627->( $f, 'newer-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( $target, 'newer-627', 'older-627' )
+                  && ( !$seed_id || $holds627->( $seed_id, 'seed-627', 'newer-627' ) ), $label )
+              or diag "$err; absent $absent; " . $summary627->( $f, $target );
+        }
+        {
+            my ( $stale_tab, $stood ) = $stage_stale627->('ordreload627');
+            my ( $f, $err ) = $run627->( $stale_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordreload627', 'stale-627' ) } );
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            my $shown = $next_load627->( 'ordreload627', 'first-627', 'stale-627' );
+            my $fresh_tab = $load627->('ordreload627');
+            my ( $g, $gerr ) = $run627->( $fresh_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordreload627', 'after-627' ) } );
+            ok( $stood && $tried && $visible627->( $f, $tried ) && $shown
+                  && ( grep { $acked627->($_) } $saves627->( $g, 'after-627' ) )
+                  && !@{ $g->{alerts} || [] }
+                  && $holds627->( 'ordreload627', 'after-627', 'stale-627' ),
+                '627 reload after refusal: the next load through the app shows the standing text, and saving from it lands whole, a refusal never a wedge' )
+              or diag "$err $gerr; stood $stood shown $shown; " . $summary627->( $g, 'ordreload627' );
+        }
+        for my $case (
+            [ 'ordrefplay627', 'ord627_refused_then_play',
+              '627 Play past a refusal: Play over a refused edit opens nothing as saved, any submit it makes refused 4xx in plain words when delivered, the acked text standing' ],
+            [ 'ordrefretype627', 'ord627_refused_then_retype',
+              '627 retype past a refusal: text typed again in the stale tab never lands and is never acked, the refusal answer adopting no ordering for it, the acked text standing' ],
+            [ 'ordrefclose627', 'ord627_refused_then_close',
+              '627 close past a refusal: closing the stale tab lands nothing, every delivered carrier of its text refused, the acked text standing' ],
+          )
+        {
+            my ( $id, $scenario, $label ) = @$case;
+            my ( $stale_tab, $stood ) = $stage_stale627->($id);
+            my ( $f, $err ) = $run627->( $stale_tab, $scenario, {
+                instruction_a => $instruction627->( $id, 'stale-627' ),
+                instruction_b => $instruction627->( $id, 'retyped-627' ),
+            } );
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            my $road = 1;
+            if ( $scenario eq 'ord627_refused_then_play' ) {
+                $road = @{ $f->{navigations} || [] } == ( $f->{navsAtRefusal} // 0 );
+                for my $submit ( @{ $f->{submits} || [] } ) {
+                    next if ( $submit->{n} // 0 ) <= ( $f->{seqAtRefusal} // 0 );
+                    my $answer = $deliver_submit627->($submit);
+                    $road = 0 if !$answer || $answer->[0] < 400 || $answer->[0] >= 500
+                      || !$plain627->( $answer->[2] );
+                }
+            }
+            elsif ( $scenario eq 'ord627_refused_then_retype' ) {
+                $road = !grep { $delivered627->($_) && !$refused627->($_) }
+                  $saves627->( $f, 'retyped-627' );
+            }
+            ok( $stood && $tried && $visible627->( $f, $tried ) && $road
+                  && !@{ $f->{errors} || [] }
+                  && $holds627->( $id, 'first-627', 'stale-627' )
+                  && $disk627->($id) !~ /retyped-627/, $label )
+              or diag "$err; stood $stood road $road; " . $summary627->( $f, $id )
+              . '; navs [' . join( ',', @{ $f->{navigations} || [] } ) . ']';
+        }
+        {
+            my $tab = $seed627->('ordecho627');
+            my $typed = $instruction627->( 'ordecho627', 'echo-627' ) . "\n\n\n";
+            my ( $f, $err ) = $run627->( $tab, 'ord627_normalisation_echo',
+                { instruction_a => $typed } );
+            my @delivered = grep { $delivered627->($_) } $saves627->( $f, 'echo-627' );
+            my $clean = @delivered && !grep { !$acked627->($_) } @delivered;
+            ok( $clean
+                  && $disk627->('ordecho627') ne $typed
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordecho627', 'echo-627', 'seed-627' ),
+                '627 normalisation echo: bytes the server normalises, the page blurred again with nothing typed, meet no refusal and no alert, never dirty against its own snapshot' )
+              or diag "$err; " . $summary627->( $f, 'ordecho627' );
         }
     }
 
@@ -12108,16 +12350,15 @@ CHILD627
             . '; disk ' . ( $disk627->($id) =~ /direct-627/ ? 'direct' : 'standing' )
           : "died: $error";
     }
-    {
-        # The ordered road beside the refusals, no script at all:
-        # the editor as served, every field its form carries
-        # posted back whole with a newer instruction. Whatever
-        # ordering the server wants from a form must be on the
-        # form it served, or the no-script Save falls out of the
-        # editor contract into the legacy road in silence.
-        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
-            $instruction627->( 'ordform627', 'standing-627' ) ) );
-        my ($edit) = $request627->( path => '/app/ordform627/edit' );
+    # The ordered road beside the refusals, no script at all:
+    # the editor as served, every field its form carries, in
+    # order and duplicates kept, posted back under the form
+    # content type. Fresh it saves; served before the disk moved
+    # it is refused, which is the twin that tells an ordered form
+    # from the legacy road - a fresh save alone cannot.
+    my $served_form627 = sub {
+        my ($id) = @_;
+        my ($edit) = $request627->( path => "/app/$id/edit" );
         my $html = $edit ? $edit->[2] : '';
         my ( $attrs, $form_html ) =
           $html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
@@ -12135,18 +12376,73 @@ CHILD627
             $value =~ s/&lt;/</g;   $value =~ s/&gt;/>/g; $value =~ s/&amp;/&/g;
             push @fields, [ $name, $name eq 'mode' ? 'edit' : $value ];
         }
-        push @fields, [ instruction => $instruction627->( 'ordform627', 'form-627' ) ];
+        return ( $action, \@fields );
+    };
+    my $post_form627 = sub {
+        my ( $action, $fields, $instruction ) = @_;
+        return ( undef, 'no form served' ) if $action eq '';
+        my @all = ( @$fields, [ instruction => $instruction ] );
         my ( $path, $query ) = split /\?/, $action, 2;
-        my ( $response, $error ) = $action ne '' ? $request627->(
+        return $request627->(
             path => $path, ( defined $query ? ( query => $query ) : () ),
             method => 'POST',
-            body => join '&', map { uri_escape( $_->[0] ) . '=' . uri_escape( $_->[1] ) } @fields,
-        ) : ( undef, 'no form served' );
+            headers => { host => '127.0.0.1',
+                'content-type' => 'application/x-www-form-urlencoded',
+                'Content-Type' => 'application/x-www-form-urlencoded' },
+            body => join '&', map { uri_escape( $_->[0] ) . '=' . uri_escape( $_->[1] ) } @all,
+        );
+    };
+    {
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction627->( 'ordform627', 'standing-627' ) ) );
+        my ( $action, $fields ) = $served_form627->('ordform627');
+        my ( $response, $error ) =
+          $post_form627->( $action, $fields, $instruction627->( 'ordform627', 'form-627' ) );
         ok( $response && $response->[0] < 400
               && $holds627->( 'ordform627', 'form-627', 'standing-627' ),
             '627 control: the served editor form posted back whole, every field it carried, saves over the standing text with no script, the ordered road working beside the legacy road' )
           or diag $response ? "answered $response->[0] fields ["
-            . join( ',', map { $_->[0] } @fields ) . ']' : "died: $error";
+            . join( ',', map { $_->[0] } @$fields ) . ']' : "died: $error";
+    }
+    {
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction627->( 'ordformstale627', 'standing-627' ) ) );
+        my ( $action, $fields ) = $served_form627->('ordformstale627');
+        my ($moved) = $request627->(
+            path => '/app/ordformstale627/edit', method => 'POST',
+            body => 'mode=edit&instruction='
+              . uri_escape( $instruction627->( 'ordformstale627', 'moved-627' ) ) );
+        my $stood = $moved && $moved->[0] < 400
+          && $holds627->( 'ordformstale627', 'moved-627', 'standing-627' );
+        my ( $response, $error ) =
+          $post_form627->( $action, $fields, $instruction627->( 'ordformstale627', 'stale-627' ) );
+        ok( $stood && $response && $response->[0] >= 400 && $response->[0] < 500
+              && $plain627->( $response->[2] )
+              && ( $response->[2] // '' ) !~ /"saved"\s*:\s*"?1\b/
+              && $holds627->( 'ordformstale627', 'moved-627', 'stale-627' ),
+            '627 no-script stale form: a form served before the disk moved, posted back whole with no script, is refused 4xx in plain words with the moved text standing, the form ordered and never legacy in silence' )
+          or diag $response ? "stood $stood answered $response->[0]: "
+            . substr( $response->[2] // '', 0, 160 ) : "died: $error";
+    }
+
+    # Rulings owed, no gate guessed (Maya, second tester; Ryan
+    # to rule in writing, on the ticket). Duplicate delivery of
+    # an accepted carrier - beacon beside keepalive, an owed
+    # re-carry, a lost response - strict ordering makes a false
+    # conflict against your own text, and no cell here says
+    # whether that is refused, acked again or acked as standing.
+    # Simultaneous writers likewise: sequential cross-process
+    # passes an unlocked check-then-write that races live under
+    # several workers, and whether the lock is in 627 or the
+    # scope is serial in writing is Ryan's, against the config
+    # surface, never a tester residual.
+    {
+        local $TODO = 'Ryan ruling owed: duplicate-carrier idempotency, no outcome guessed here';
+        ok( 0, '627 duplicate delivery: an accepted carrier delivered again has a ruled outcome, never a false conflict by accident' );
+    }
+    {
+        local $TODO = 'Ryan ruling owed in writing: simultaneous writers, the lock and multi-worker scope';
+        ok( 0, '627 simultaneous writers: two processes inside one save at once have a ruled outcome, lock or serial scope in writing' );
     }
 
     # The ack contract documented, judged where the guide stands
@@ -13423,8 +13719,8 @@ the fix, and no standing cell moved.
 The sequence ruling RESIDUALS named, taken up as issue 627 with
 the concrete cell off CodeRabbit on PR 613: autosave A pending, a
 newer B closed over it without waiting, A committing after B and
-the next load showing A. Twenty-four cells at the end of this
-file, nineteen of them node, in this harness because the carriers must be
+the next load showing A. Thirty-five cells at the end of this
+file, twenty-seven of them node, in this harness because the carriers must be
 the real page's own wire bytes: a second copy of a driver this
 size would drift, and a server-only file would have to spell the
 ordering field it claims not to pin.
@@ -13500,6 +13796,40 @@ Simultaneous writers, two processes inside one save at once and
 the lock between them, are not staged: the cells are sequential
 across processes, so a sequence file read and written without a
 lock would pass here and still race live.
+
+Maya's pin attack, both rounds, applied as far as ruled.
+Delivery is a premise judged on wire bytes only, never the DOM
+copy beside them: every race carrier is delivered to the real
+app, its kind and answer status asserted, an abort on close
+recalling nothing already on the wire, and the closed page dead
+before the held carrier lands so no timer or client retry can
+rescue a last-to-land server. Restore judges both roads, the
+re-carry fetch and the delayed beacon, each refused. A refusal
+is 4xx with no saved acknowledgement, never a 500 in plain words
+or a 200 discarding, its plain signal shown after that carrier
+was answered, a confirm counting for nothing; the slow submit
+judges body and status whole, disk at the seed before it. The
+no-script form has its stale twin. Scope and wedge: per page,
+create and rename kept editing, the next load through the app
+and a save from it after a refusal. Past a refusal, Play,
+retype and close land nothing. Controls count save carriers
+only, in order; captured submits keep duplicate fields, their
+content type and dynamically added hidden inputs however named;
+blank editors are blank; normalisation echo stands. Ack parsing
+beyond no saved flag on a refusal is not pinned, no field
+spelling guessed. Two rulings owed stand as TODO cells, no gate
+guessed: duplicate delivery of an accepted carrier, and
+simultaneous writers with the lock and multi-worker scope, both
+Ryan's in writing on the ticket, with the sequence, legacy and
+exact-status-beyond-4xx rulings that today stand in commits and
+here. For Hugo, unpinned: ordering is not auth and is guessable
+by construction; the check must sit after auth and CSRF or a
+refusal against a missing page is an existence oracle; any new
+field belongs in the param-strip list or it leaks into page
+state; a lock across CODE execution, unbounded entries, a
+forged future value wedging a page under a greater-or-equal
+compare, and a missing value reading as zero in a Perl numeric
+compare all want his scan.
 
 The legacy residual, named and priced. The direct post is a
 standing road in the suites if not in the guide: t/03, t/08,
