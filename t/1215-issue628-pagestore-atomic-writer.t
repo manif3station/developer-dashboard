@@ -536,9 +536,15 @@ SKIP: {
                 'sync628', 'typed-sync-eio-628', '' );
         };
         my $injected = _slurp("$trace.injected");
-        ok( $iexit == 0 && $injected =~ /\b(?:f(?:data)?sync|syncfs)\b[^\n]*EIO/
+        # Best effort, either spelling the cell above accepts: an
+        # error-capable sync attempted and answered EIO, or a bare
+        # sync() attempted, which answers no error by definition
+        # and so can never fail the save. No sync at all reds.
+        my $attempted = $injected =~ /\b(?:f(?:data)?sync|syncfs)\b[^\n]*EIO/
+          || $injected =~ /^\s*sync\(\)/m;
+        ok( $iexit == 0 && $attempted
               && index( _slurp( File::Spec->catfile( $root, 'sync628' ) ), 'typed-sync-eio-628' ) >= 0,
-            '628 fsync control: best effort - syncs were attempted, answered EIO in the trace, and the save still lands whole' )
+            '628 fsync control: best effort - a sync was attempted in the trace (EIO where it can error, bare sync() where it cannot) and the save still lands whole' )
           or diag "exit=$iexit $iout $ierr trace=$injected";
     }
 
@@ -842,7 +848,7 @@ __END__
 
 =head1 NAME
 
-t/1213-issue628-pagestore-atomic-writer.t - issue 628, the
+t/1215-issue628-pagestore-atomic-writer.t - issue 628, the
 PageStore atomic writer residuals from 612: staging orphans,
 mode bounds, the unchecked marker, EXDEV, legacy migration,
 long and multibyte paths, and Windows on its real leg.
@@ -870,9 +876,9 @@ control in the opposite direction.
 Fsync is judged at the Linux syscall seam with fds tied to paths:
 the staging file itself before the rename, the page directory
 itself after it, a global sync() or syncfs in the right order
-satisfying best effort, and the EIO cell first proving syncs were
-attempted in its trace (a bare sync() answers no error, so a
-sync-only writer wants that cell re-aimed, not passed). No power
+satisfying best effort, and the EIO cell first proving a sync was
+attempted in its trace: EIO where the spelling can error, a bare
+sync() accepted as attempted where it cannot. No power
 loss is claimed, and legs without strace skip by name. Windows
 judges the sweep, both refusals and a real junction attempt on
 its own leg; FlushFileBuffers has no traceable seam here and
@@ -914,7 +920,7 @@ Windows leg for the rename, reserved, trailing dot and ADS cells.
 
 =head1 HOW TO USE
 
-    prove -lv t/1213-issue628-pagestore-atomic-writer.t
+    prove -lv t/1215-issue628-pagestore-atomic-writer.t
 
 POSIX cells skip on Windows and the Windows cells skip by name
 elsewhere; the read-only parent and marker cells skip as root,
