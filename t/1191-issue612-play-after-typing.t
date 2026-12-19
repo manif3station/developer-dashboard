@@ -11282,6 +11282,92 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             '612 login: a standing record hashed from a flagged Latin-1 cafe password as master hashed it still verifies that password and migrates, never locked out by the UTF-8 credential bytes' )
           or diag 'record stood ' . $stood . '; verified ' . ( $user ? 1 : 0 );
     }
+    # The two gaps named on PR 613 at 450bdb32, pinned by name.
+    # Legacy single-round SHA-256: a record master wrote from
+    # UTF-8 password bytes (CLI shape), met over the web where
+    # the shared parser now hands over flagged text. Wrong
+    # password first, so a 302 cannot be vacuous; then the real
+    # one, the record upgraded to PBKDF2 on disk, and a second
+    # login proving the upgraded record verifies the same text.
+    for my $case (
+        [ 'cafe',    'legcafe613', encode( 'UTF-8', "caf\x{e9}-pass-123" ) ],
+        [ 'Chinese', 'legzh613',   encode( 'UTF-8', $zh613 . '-password-123' ) ],
+      )
+    {
+        my ( $label, $user, $password ) = @$case;
+        require Digest::SHA;
+        $auth->add_user( username => $user, password => 'password-123', role => 'helper' );
+        my ($file) = grep { -f $_ }
+          map { File::Spec->catfile( $_, "$user.json" ) } $paths->users_roots;
+        my $stood = 0;
+        if ($file) {
+            open my $fh, '>', $file or die "rewrite $file: $!";
+            print {$fh} JSON::PP->new->encode( {
+                username      => $user,
+                role          => 'helper',
+                salt          => 'salt613',
+                password_hash => Digest::SHA::sha256_hex( join ':', 'salt613', $user, $password ),
+            } );
+            close $fh;
+            $stood = 1;
+        }
+        my $login = sub {
+            my ($candidate) = @_;
+            my ($response) = $request613->(
+                path => '/login', method => 'POST', remote_addr => '203.0.113.7',
+                body => "username=$user&password=" . uri_escape($candidate) );
+            return $response ? $response->[0] : 0;
+        };
+        my $wrong = $login->( $password . 'x' );
+        my $first = $login->($password);
+        my $record = $file && -f $file ? do {
+            open my $rfh, '<', $file; local $/; my $t = <$rfh>; close $rfh;
+            eval { JSON::PP->new->decode($t) } || {};
+        } : {};
+        my $second = $login->($password);
+        ok( $stood && $wrong == 401 && $first == 302
+              && ( $record->{password_scheme} // '' ) eq 'pbkdf2-hmac-sha256'
+              && $second == 302,
+            "612 login: a legacy single-round SHA-256 record with a $label UTF-8 password refuses a wrong password 401, logs the real one in 302 over the web, upgrades to PBKDF2 on disk and logs in again, never locked out by the decoded parser" )
+          or diag "stood $stood wrong $wrong first $first scheme "
+          . ( $record->{password_scheme} // 'none' ) . " second $second";
+    }
+
+    # Skill 409 by name: the status spelling itself, both doors
+    # (autosave and edit-mode Save), disk untouched, with the
+    # render door beside them proving Play still renders typed.
+    {
+        my $dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
+            'stat613', 'dashboards' );
+        make_path($dir);
+        my $file = File::Spec->catfile( $dir, 'page613' );
+        open my $fh, '>', $file or die "seed stat613: $!";
+        print {$fh} "TITLE: T613\n$sep613\nBOOKMARK: stat613/page613\n$sep613\nHTML: <p>stat-old-613</p>\n";
+        close $fh;
+        my $typed = "TITLE: T613\n$sep613\nBOOKMARK: stat613/page613\n$sep613\nHTML: <p>stat-new-613</p>\n";
+        my $disk = sub { open my $d, '<', $file; local $/; my $t = <$d>; close $d; $t };
+        for my $case (
+            [ 'autosave', 'mode=edit&dd_autosave=1&instruction=' ],
+            [ 'edit-mode Save', 'mode=edit&instruction=' ],
+          )
+        {
+            my ( $response, $error ) = $request613->(
+                path => '/app/stat613/page613/edit', method => 'POST',
+                body => $case->[1] . uri_escape($typed) );
+            ok( $response && $response->[0] == 409
+                  && $response->[2] =~ /read only, not saved/
+                  && $disk->() =~ /stat-old-613/ && $disk->() !~ /stat-new-613/,
+                "612 skill: a skill page $case->[0] answers exactly 409 in words with the skill file untouched, never a 200 ack for nothing stored" )
+              or diag $response ? "answered $response->[0]: " . substr( $response->[2], 0, 120 ) : "died: $error";
+        }
+        my ( $render, $rerr ) = $request613->(
+            path => '/app/stat613/page613/edit', method => 'POST',
+            body => 'mode=render&instruction=' . uri_escape($typed) );
+        ok( $render && $render->[0] == 200 && $render->[2] =~ /stat-new-613/
+              && $disk->() =~ /stat-old-613/,
+            '612 skill: the render door beside the 409s renders the typed page 200 with the skill file still old, Play never refused with the save' )
+          or diag $render ? "answered $render->[0]" : "died: $rerr";
+    }
 }
 
 done_testing();
