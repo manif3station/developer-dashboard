@@ -990,6 +990,26 @@ SKIP: {
 
 $server->stop if $started;
 
+# Q 19 Dec: an unknown Windows read must not be cached as final.
+# Normal closing calls this once and forgets the producer, but
+# the producer tick is guarded: a die after capture leaves the
+# record standing for a later tick, whose retry must read again.
+{
+    my @answers = ( undef, 7 );
+    my $reads = 0;
+    no warnings 'redefine';
+    local *Developer::Dashboard::WebSocket::is_windows = sub { 1 };
+    local *Developer::Dashboard::GoRoutine::child_exit_code = sub { $reads++; shift @answers };
+    my $producer = { pid => 424242 };
+    my $first = Developer::Dashboard::WebSocket::_capture_command_status($producer);
+    ok( !defined $first->{exit_code} && !defined $first->{signal},
+        'unknown Windows exit read stands unknown, no code invented' );
+    my $second = Developer::Dashboard::WebSocket::_capture_command_status($producer);
+    is( $second->{exit_code}, 7,
+        'a later retry reads the Windows exit code again, unknown was not cached final' );
+    cmp_ok( $reads, '>=', 2, 'the native exit read really ran on the retry' );
+}
+
 done_testing();
 
 __END__
