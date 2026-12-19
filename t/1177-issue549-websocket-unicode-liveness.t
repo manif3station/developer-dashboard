@@ -425,14 +425,14 @@ $server->stop if $server && $started;
 
 SKIP: {
     require Developer::Dashboard::Platform;
-    skip 'node is not available', 26
+    skip 'node is not available', 29
       if !Developer::Dashboard::Platform::command_in_path('node');
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
     # exclude it, as every JavaScript driver), but the Perl
     # cells in this file do: in a tarball the client half is
     # a named skip, never five reds on a missing driver.
-    skip 'ws-549-driver.js is not in this tree (tarball shape)', 26
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 29
       if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my $out = '';
@@ -639,6 +639,35 @@ SKIP: {
           && ( grep { $_ eq 'ws:attach:named549:fix549.echo' } @{ $sr->{replay2} // [] } ),
         'client half: a second stale close replays no short form either, freshly declared ones included' )
       or diag 'short replay2 sent: ' . join( ' | ', @{ $sr->{replay2} // [] } );
+    # The declared-after-stale mark must not outlive its
+    # socket (hostile read, 19 Dec 2026): stale socket in
+    # CLOSING, fresh short-form declaration inside the
+    # window, explicit D2WS.close() before the watchdog
+    # bound so that socket's close path never runs,
+    # reconnect where the entry legitimately stands and
+    # delivers, then a second stale close with no fresh
+    # declaration since. A leaked mark leaves the entry
+    # live at the second close and the next reconnect
+    # sends the short form unasked.
+    my $rl  = $run_mode->('stale-retire-leak')->{retireLeak} // {};
+    my $rla = $rl->{armed}    // {};
+    my $rld = $rl->{declared} // {};
+    ok( ( $rla->{closeCalls} // 0 ) >= 1 && ( $rla->{readyState} // 0 ) == 2
+          && ( $rla->{sockets} // 0 ) == 1
+          && ( grep { $_ eq 'stale' } @{ $rla->{states} // [] } )
+          && ( $rld->{sockets} // 0 ) == 1
+          && !( grep { /\Aws:cmd\@/ } @{ $rld->{firstSent} // [] } ),
+        'retire leak premise: stale socket in CLOSING, fresh short form declared inside the window and sent nowhere yet' )
+      or diag 'retire: ' . JSON::PP->new->canonical->encode($rl);
+    ok( ( grep { $_ eq 'ws:cmd@fix549.retire' } @{ $rl->{stoodSent} // [] } )
+          && ( grep { $_ eq 'stood-line' } @{ $rl->{got} // [] } )
+          && $rl->{staleClosed2},
+        'retire leak premise: after explicit close and reconnect the entry stood and delivered, then that socket went stale' )
+      or diag 'retire stood: ' . join( ' | ', @{ $rl->{stoodSent} // [] } );
+    ok( !( grep { /\Aws:cmd\@/ } @{ $rl->{replay} // [] } )
+          && ( grep { $_ eq 'ws:collector:flow549' } @{ $rl->{replay} // [] } ),
+        'client half: an explicit close inside the stale window leaks no fresh-declaration mark - the next stale close replays no short form' )
+      or diag 'retire replay sent: ' . join( ' | ', @{ $rl->{replay} // [] } );
 }
 
 

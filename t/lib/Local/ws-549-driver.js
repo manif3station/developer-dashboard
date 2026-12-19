@@ -254,6 +254,73 @@ globalThis.WebSocket = FakeWS;
       sockets: FakeWS.all.length, states } }));
     process.exit(0);
   }
+  // The declared-after-stale mark must not outlive its
+  // socket (hostile read, 19 Dec 2026). Five steps: a
+  // socket goes stale and stands in CLOSING under the
+  // watchdog; the page freshly declares a short form
+  // inside that window, earning the fresh-declaration
+  // mark; before the bound the page closes the library
+  // itself, so that socket's close path - the one place
+  // the mark was cleared - never runs; the page connects
+  // again and the entry legitimately travels and stands,
+  // delivering; that successor then goes stale with no
+  // fresh declaration since. A leaked mark reads the old
+  // declaration as fresh for this second close too,
+  // leaves the entry live, and the next reconnect sends
+  // the short form unasked - the side-effect repeat the
+  // ruling forbids. The collector control proves the
+  // final replay ran, so an empty successor cannot pass.
+  if (process.argv[3] === 'stale-retire-leak') {
+    const states = [];
+    globalThis.D2WS.onstate((s) => states.push(s));
+    globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
+    const first = FakeWS.all[0];
+    first.openNow();
+    const short = 'ws:cmd@fix549.retire';
+    const got = [];
+    globalThis.D2WS.subscribe('ws:collector:flow549', () => {});
+    first.closeCalls = 0;
+    first.close = function () {
+      this.closeCalls++;
+      if (!this.closedAt) this.closedAt = realNow();
+      this.closed = true; this.readyState = 2;
+    };
+    now += 46000;
+    for (let i = 0; i < 30 && !first.closeCalls; i++) { await sleep(100); now += 100; }
+    const armed = { closeCalls: first.closeCalls,
+      readyState: first.readyState, sockets: FakeWS.all.length,
+      states: states.slice() };
+    // Fresh page declaration inside the stale-closing
+    // window, then explicit close before the five second
+    // watchdog bound.
+    globalThis.D2WS.subscribe(short, (f) => got.push(f.raw));
+    const declared = { sockets: FakeWS.all.length,
+      firstSent: first.sent.slice() };
+    globalThis.D2WS.close();
+    await sleep(100); now += 100;
+    globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
+    const second = FakeWS.all[1];
+    let stoodSent = [], staleClosed2 = false, replay = [];
+    if (second) {
+      second.openNow(); await sleep(300); now += 300;
+      stoodSent = second.sent.slice();
+      second.frame(short, 'stood-line');
+      await sleep(100); now += 100;
+      // Second stale close, no fresh declaration since the
+      // run that stood on this socket.
+      now += 46000;
+      for (let i = 0; i < 40 && !second.closed; i++) { await sleep(100); now += 100; }
+      staleClosed2 = second.closed;
+      for (let i = 0; i < 40 && FakeWS.all.length < 3; i++) { await sleep(250); now += 250; }
+      const third = FakeWS.all[2];
+      if (third) { third.openNow(); await sleep(400); now += 400;
+        replay = third.sent.slice(); }
+    }
+    console.log(JSON.stringify({ retireLeak: { armed, declared,
+      stoodSent, got, staleClosed2, replay,
+      sockets: FakeWS.all.length, states } }));
+    process.exit(0);
+  }
   const states = [];
   globalThis.D2WS.onstate((s) => states.push(s));
   globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
