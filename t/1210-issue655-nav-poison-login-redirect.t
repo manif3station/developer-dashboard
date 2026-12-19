@@ -533,6 +533,50 @@ CHILD
     if ( !$reaped ) { kill 'KILL', $pid; waitpid( $pid, 0 ) }
 }
 
+# --- Hostile: the skill nav twin -----------------------------------
+# Saved nav was the ticket evidence; a skill's dashboards/nav is
+# discovered into the same renders, nested included. Invalid
+# names there must skip by name exactly as saved ones do, valid
+# ASCII, nested and UTF-8 skill fragments unchanged.
+{
+    my $sk = $paths->skills_root . '/skill655/dashboards/nav';
+    make_path("$sk/sub");
+    my $staged = 0;
+    for my $f (
+        [ 'good.tt',          'SKILLGOOD-655' ],
+        [ 'sub/ok.tt',        'SKILLNESTOK-655' ],
+        [ "caf\xC3\xA9.tt",   'SKILLUTF8-655' ],
+        [ "caf\xE9.tt",       'SKILLLEGACY-655' ],
+        [ "ctl\x01.tt",       'SKILLCTL-655' ],
+        [ "sub/caf\xE9.tt",   'SKILLNESTBAD-655' ],
+    ) {
+        if ( $^O ne 'MSWin32' && open my $fh, '>', "$sk/$f->[0]" ) {
+            print {$fh} "<div>$f->[1]</div>\n";
+            close $fh;
+        }
+    }
+    if ( opendir my $dh, $sk ) {
+        $staged = grep { $_ eq "caf\xE9.tt" } readdir $dh;
+        closedir $dh;
+    }
+    SKIP: {
+        skip 'this filesystem cannot hold an invalid-UTF-8 skill nav filename; this skip is not a pass', 5
+          if !$staged;
+        my ( $r, $warnings ) = _request( path => '/app/index' );
+        is( $r->[0], 200, 'skill twin: invalid skill nav names do not take down a render' )
+          or diag "render answered $r->[0]: " . substr( $r->[2] // '', 0, 300 );
+        ok( $r->[2] =~ /SKILLGOOD-655/ && $r->[2] =~ /SKILLNESTOK-655/ && $r->[2] =~ /SKILLUTF8-655/,
+            'skill twin: valid ASCII, nested and UTF-8 skill nav render unchanged' );
+        ok( $r->[2] !~ /SKILLLEGACY-655|SKILLCTL-655|SKILLNESTBAD-655/,
+            'skill twin: no invalid skill fragment reaches the page' );
+        my $log = join '', @{$warnings};
+        ok( $log =~ /caf/ && $log =~ /skill655/,
+            'skill twin: the invalid skill entry is named with its skill, not swallowed' )
+          or diag "warnings were: $log";
+        ok( -f "$sk/caf\xE9.tt", 'skill twin: disk truth preserved' );
+    }
+}
+
 done_testing;
 
 __END__
