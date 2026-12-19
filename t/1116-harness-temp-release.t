@@ -39,6 +39,13 @@ plan skip_all => 'these pins stage POSIX process deaths'
 
 my $SCRATCH = tempdir( CLEANUP => 1 );
 
+# The holder scan exists on exactly two shapes of leg: /proc
+# (Linux) and darwin lsof (issue 587). Pins that stage holders
+# through the real scan gate on this, so a POSIX leg with no
+# scan at all skips with the reason named instead of redging
+# as if a holder had survived a scan that never ran.
+my $HAS_HOLDER_SCAN = -d '/proc' || $^O eq 'darwin';
+
 my @leaked_dirs;
 my @child_pids;
 END {
@@ -57,8 +64,13 @@ sub _alive {
         my $stat = <$fh>;
         close $fh;
         return 0 if $stat && $stat =~ /^\d+ \(.*\) Z /;
+        return 1;
     }
-    return 1;
+    # No /proc (macOS): kill(0) alone reads a zombie alive, so
+    # the state comes from ps. Z is not alive; no line is gone.
+    my $state = qx(ps -o state= -p $pid 2>/dev/null);
+    return 0 if !defined $state || $state !~ /\S/;
+    return $state =~ /Z/ ? 0 : 1;
 }
 
 sub _wait_until {
@@ -255,6 +267,17 @@ sub _child_results {
             $held = 1
               if $target =~ /^\Q$home\E\/.* \(deleted\)\z/;
         }
+    }
+    elsif ( $home && $grand_pid && _alive($grand_pid) ) {
+        # No /proc to scan (macOS); the staged holder itself is
+        # the judgement, and standing is enough: by construction
+        # it holds its log open in a loop and never closes it, so
+        # a holder still alive after the release holds the
+        # deleted space. Asking lsof to name the home would be
+        # weaker - lsof spells the canonical path (/private/var
+        # where the home said /var) and a deleted name its own
+        # way, so a missed string would green a standing holder.
+        $held = 1;
     }
     ok( !$held,
         'standing: no process holds a deleted file under the released home' );
@@ -458,7 +481,9 @@ sub _child_results {
 # scan - killed only if it still holds the directory (Q round 2
 # claim 1). The child stages two TERM-resistant victims under an
 # undef capture: one holding the directory, one not.
-{
+SKIP: {
+    skip 'holder scan needs /proc or darwin lsof', 3
+      if !$HAS_HOLDER_SCAN;
     my $stage = File::Spec->catdir( $SCRATCH, 'c8-stage' );
     my $code  = join( "\n",
         'use File::Path qw(make_path);',
@@ -467,13 +492,17 @@ sub _child_results {
         'open my $hf, ">", "$dir/held.txt" or die $!; print {$hf} "x"; close $hf;',
         'my $sleeper = q{',
         '    $SIG{TERM} = "IGNORE";',
-        '    open my $fh, "<", $ENV{HELD} if $ENV{HELD};',
-        '    my $end = time() + 30;',
+        '    my $fh;',
+        '    if ( $ENV{HELD} ) { open $fh, "<", $ENV{HELD} or die $!; }',
+        '    open my $rf, ">", $ENV{READY} or die $!;',
+        '    print {$rf} "ready\n"; close $rf;',
+        '    my $end = time() + 60;',
         '    while ( time() < $end ) { select undef, undef, undef, 0.1; }',
         '};',
-        'my $v_free = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, HELD => "" }, stdout => "$ENV{STAGE}/v1.out", stderr => "$ENV{STAGE}/v1.err" } );',
-        'my $v_hold = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, HELD => "$dir/held.txt" }, stdout => "$ENV{STAGE}/v2.out", stderr => "$ENV{STAGE}/v2.err" } );',
-        'select undef, undef, undef, 0.5;',
+        'my $v_free = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, HELD => "", READY => "$ENV{STAGE}/v1.ready" }, stdout => "$ENV{STAGE}/v1.out", stderr => "$ENV{STAGE}/v1.err" } );',
+        'my $v_hold = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, HELD => "$dir/held.txt", READY => "$ENV{STAGE}/v2.ready" }, stdout => "$ENV{STAGE}/v2.out", stderr => "$ENV{STAGE}/v2.err" } );',
+        'my $ready = 0;',
+        'for ( 1 .. 300 ) { $ready = ( -e "$ENV{STAGE}/v1.ready" && -e "$ENV{STAGE}/v2.ready" ) ? 1 : 0; last if $ready; select undef, undef, undef, 0.1; }',
         'my $orig = \&Local::TempSteward::_holders;',
         'my $calls = 0;',
         'no warnings "redefine";',
@@ -490,18 +519,26 @@ sub _child_results {
         '            my @f = split " ", substr( $stat, $idx + 1 );',
         '            $alive = 1 if ( $f[0] // "Z" ) ne "Z";',
         '        }',
+        '        else {',
+        '            my $st = qx(ps -o state= -p $pid 2>/dev/null);',
+        '            $alive = 1 if defined $st && $st =~ /\\S/ && $st !~ /Z/;',
+        '        }',
         '    }',
         '    $state{$name} = $alive;',
-        '    kill "KILL", $pid if $alive;',
+        '    kill "KILL", $pid;',
         '}',
-        'open my $rf, ">", $ENV{RDV} or die $!;',
-        'print {$rf} "free_alive=$state{free}\n";',
-        'print {$rf} "hold_alive=$state{hold}\n";',
+        # Atomic rendezvous: _child_results returns on the
+        # first name=value it sees, so a file written in place
+        # can be read half-written. Write beside, rename over.
+        'open my $rf, ">", "$ENV{RDV}.tmp" or die $!;',
+        'print {$rf} "ready=$ready\nfree_alive=$state{free}\nhold_alive=$state{hold}\n";',
         'close $rf;',
+        'rename "$ENV{RDV}.tmp", $ENV{RDV} or die $!;',
     );
     my ( $pid, $rdv ) = _spawn_steward_child( 'rescan', $stage, $code );
-    my $r = _child_results( $rdv, 30 );
+    my $r = _child_results( $rdv, 60 );
     _reap($pid);
+    ok( $r->{ready}, 'kill-step rescan premise: both victims ready, TERM disposition set and file held, before the release' );
     ok( $r->{free_alive}, 'kill-step rescan: a holder with no captured start time that no longer holds the directory is left alone' );
     ok( defined $r->{hold_alive} && !$r->{hold_alive}, 'kill-step rescan: a holder with no captured start time that still holds the directory is killed' );
 }
@@ -600,6 +637,413 @@ sub _child_results {
     ok( !-f $bogus, 'ambient RDV: the ambient path is never written' );
     kill 'TERM', $pid if $pid;
     _reap($pid);
+}
+
+# Pin 12: EPERM is evidence a pid exists, never evidence it is
+# the owner (CodeRabbit, PR 569, on the 547 steward copy this
+# branch carries). A dead owner's pid recycled to another uid's
+# process answers kill(0) with EPERM while /proc still exposes a
+# start time that is not the recorded one; returning alive before
+# the identity comparison retains the dead owner's directory in
+# every sweep, and a steward whose watch meets it never exits.
+# The other-uid process cannot be staged from a suite that may
+# run as root or alone on its box, so the child fakes exactly the
+# syscall boundary - CORE::GLOBAL::kill answering signal 0 with
+# a named errno, installed before the module is required - and
+# everything past it is real: the module's own _owner_alive, a
+# real live process, its real /proc start time. Where the start
+# time cannot be had (none recorded, or /proc unreadable as
+# under hidepid) denied still reads alive, so a live owner that
+# changed credentials is never released under itself.
+# Split for macOS, where no start time can be had: the portable
+# truth runs everywhere (signallable alive, denied alive, no such
+# process dead) and only the start-time identity cells skip.
+{
+    my $has_start = -d '/proc' && -f "/proc/$$/stat";
+    my $rdv    = File::Spec->catfile( $SCRATCH, 'eperm.rdv' );
+    my $stdout = File::Spec->catfile( $SCRATCH, 'eperm.out' );
+    my $stderr = File::Spec->catfile( $SCRATCH, 'eperm.err' );
+    my $code   = <<'CHILD';
+use Errno qw(EPERM ESRCH);
+our $FAKE_ERRNO;
+BEGIN {
+    *CORE::GLOBAL::kill = sub (@) {
+        my ( $signal, @pids ) = @_;
+        if ( defined $main::FAKE_ERRNO && $signal eq '0' ) {
+            $! = $main::FAKE_ERRNO;
+            return 0;
+        }
+        return CORE::kill( $signal, @pids );
+    };
+}
+require Local::TempSteward;
+my $starttime = Local::TempSteward::_starttime($$);
+my $gone;
+for my $candidate ( 4194303, 4000000, 999999, 888888, 777777 ) {
+    if ( !kill( 0, $candidate ) && $! == ESRCH ) { $gone = $candidate; last }
+}
+my %r;
+$r{starttime} = defined $starttime && $starttime =~ /\A\d+\z/ ? 1 : 0;
+$r{normal_true} = Local::TempSteward::_owner_alive( $$, $starttime );
+$r{normal_mismatch} = defined $starttime
+  ? Local::TempSteward::_owner_alive( $$, $starttime + 999999 ) : -1;
+$FAKE_ERRNO = EPERM;
+$r{eperm_mismatch} = defined $starttime
+  ? Local::TempSteward::_owner_alive( $$, $starttime + 999999 ) : -1;
+$r{eperm_true}  = Local::TempSteward::_owner_alive( $$, $starttime );
+$r{eperm_undef} = Local::TempSteward::_owner_alive( $$, undef );
+$r{eperm_noproc}
+  = defined $gone ? Local::TempSteward::_owner_alive( $gone, 12345 ) : -1;
+$FAKE_ERRNO = ESRCH;
+$r{esrch} = Local::TempSteward::_owner_alive( $$, $starttime );
+open my $rf, '>', $ENV{RDV} or die $!;
+print {$rf} "$_=$r{$_}\n" for sort keys %r;
+close $rf;
+CHILD
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, "-I$Bin/lib", '-e', $code ],
+        {   cwd    => $Bin,
+            env    => { %ENV, RDV => $rdv },
+            stdout => $stdout,
+            stderr => $stderr,
+        } );
+    push @child_pids, $pid;
+    my $r = _child_results( $rdv, 30 );
+    _reap($pid);
+    SKIP: {
+        skip 'start-time identity needs /proc', 1 if !$has_start;
+        ok( $r->{starttime},
+            'EPERM identity premise: the staged process carries a real /proc start time' );
+    }
+    is( $r->{normal_true}, 1,
+        'EPERM identity guard: a signallable process with the recorded start time is the owner' );
+    SKIP: {
+        skip 'start-time identity needs /proc', 1 if !$has_start;
+        is( $r->{normal_mismatch}, 0,
+            'EPERM identity guard: a signallable process with another start time is a recycled pid, not the owner' );
+    }
+    SKIP: {
+        skip 'start-time identity needs /proc', 1 if !$has_start;
+        is( $r->{eperm_mismatch}, 0,
+            'EPERM identity: a pid this uid may not signal, carrying another start time, is a recycled pid and reads dead' );
+    }
+    SKIP: {
+        skip 'start-time identity needs /proc', 1 if !$has_start;
+        is( $r->{eperm_true}, 1,
+            'EPERM identity: a pid this uid may not signal, carrying the recorded start time, is the live owner' );
+    }
+    is( $r->{eperm_undef}, 1,
+        'EPERM identity: denied with no recorded start time reads alive, never a guessed death' );
+    is( $r->{eperm_noproc}, 1,
+        'EPERM identity: denied with no readable /proc start time reads alive, never a guessed death' );
+    is( $r->{esrch}, 0,
+        'EPERM identity guard: no such process reads dead whatever start time was recorded' );
+}
+
+# Pin 13: a working directory is not a held descriptor (issue
+# 587, Hugo L1). lsof +D names a process merely chdir'd into
+# the tree where the Linux /proc fd scan never sees cwd, so on
+# macOS the release would TERM and KILL a bystander whose only
+# tie to the directory is its cwd - a process Linux removes
+# the tree under and leaves standing. The contract is the
+# Linux one on every leg: release ends processes holding
+# files open under the directory, leaves a cwd-only process
+# alone, and still removes the tree. The cwd victim carries
+# the default TERM disposition on purpose: a TERM-resistant
+# victim would let a fix that spares cwd only at the kill step
+# pass while a real bystander died at the TERM. The real scan
+# is driven whole here, nothing faked: a cwd-only child, a
+# TERM-resistant descriptor holder beside it, one release.
+SKIP: {
+    skip 'holder scan needs /proc or darwin lsof', 4
+      if !$HAS_HOLDER_SCAN;
+    my $stage = File::Spec->catdir( $SCRATCH, 'c13-stage' );
+    my $code  = join( "\n",
+        'use File::Path qw(make_path);',
+        'require Developer::Dashboard::GoRoutine;',
+        'my $dir = "$ENV{STAGE}/cwd-dir"; make_path($dir);',
+        'open my $hf, ">", "$dir/held.txt" or die $!; print {$hf} "x"; close $hf;',
+        'my $sleeper = q{',
+        '    $SIG{TERM} = "IGNORE" if $ENV{RESIST};',
+        '    if ( $ENV{CHDIR_TO} ) { chdir $ENV{CHDIR_TO} or die $!; }',
+        '    my $fh;',
+        '    if ( $ENV{HELD} ) { open $fh, "<", $ENV{HELD} or die $!; }',
+        '    open my $rf, ">", $ENV{READY} or die $!;',
+        '    print {$rf} "ready\n"; close $rf;',
+        '    my $end = time() + 60;',
+        '    while ( time() < $end ) { select undef, undef, undef, 0.1; }',
+        '};',
+        'my @victims;',
+        'END { kill "KILL", @victims if @victims; }',
+        'my $v_cwd = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, RESIST => "", HELD => "", CHDIR_TO => $dir, READY => "$ENV{STAGE}/cwd.ready" }, stdout => "$ENV{STAGE}/cwd.out", stderr => "$ENV{STAGE}/cwd.err" } );',
+        'my $v_hold = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, RESIST => 1, HELD => "$dir/held.txt", CHDIR_TO => "", READY => "$ENV{STAGE}/hold.ready" }, stdout => "$ENV{STAGE}/hold.out", stderr => "$ENV{STAGE}/hold.err" } );',
+        '@victims = ( $v_cwd, $v_hold );',
+        'my $ready = 0;',
+        'for ( 1 .. 300 ) { $ready = ( -e "$ENV{STAGE}/cwd.ready" && -e "$ENV{STAGE}/hold.ready" ) ? 1 : 0; last if $ready; select undef, undef, undef, 0.1; }',
+        'Local::TempSteward::_release($dir);',
+        'my %state;',
+        'for my $pair ( [ cwd => $v_cwd ], [ hold => $v_hold ] ) {',
+        '    my ( $name, $pid ) = @$pair;',
+        '    my $alive = 0;',
+        '    if ( kill 0, $pid ) {',
+        '        if ( open my $sf, "<", "/proc/$pid/stat" ) {',
+        '            my $stat = <$sf>; close $sf;',
+        '            my $idx = rindex( $stat, ")" );',
+        '            my @f = split " ", substr( $stat, $idx + 1 );',
+        '            $alive = 1 if ( $f[0] // "Z" ) ne "Z";',
+        '        }',
+        '        else {',
+        '            my $st = qx(ps -o state= -p $pid 2>/dev/null);',
+        '            $alive = 1 if defined $st && $st =~ /\\S/ && $st !~ /Z/;',
+        '        }',
+        '    }',
+        '    $state{$name} = $alive;',
+        '}',
+        'my $dir_gone = -d $dir ? 0 : 1;',
+        'kill "KILL", @victims;',
+        'open my $rf, ">", "$ENV{RDV}.tmp" or die $!;',
+        'print {$rf} "ready=$ready\ncwd_alive=$state{cwd}\nhold_alive=$state{hold}\ndir_gone=$dir_gone\n";',
+        'close $rf;',
+        'rename "$ENV{RDV}.tmp", $ENV{RDV} or die $!;',
+    );
+    my ( $pid, $rdv ) = _spawn_steward_child( 'cwdholder', $stage, $code );
+    my $r = _child_results( $rdv, 60 );
+    _reap($pid);
+    ok( $r->{ready},
+        'cwd holder premise: the cwd-only child stands in the directory and the descriptor holder holds its file, both ready before the release' );
+    ok( $r->{cwd_alive},
+        'cwd holder: a process whose only tie to the directory is its working directory is left alone by the release' );
+    ok( defined $r->{hold_alive} && !$r->{hold_alive},
+        'cwd holder guard: the TERM-resistant descriptor holder beside it is still killed' );
+    ok( $r->{dir_gone},
+        'cwd holder: the tree is still removed under the standing cwd-only process' );
+}
+
+# Pin 14: the steward gate itself, on every leg with a scan
+# (issue 587, Ruth). Pin 13 drives the release; steward_main
+# has its own 381 gate in front of it - a directory still held
+# when its owner dies is left standing - and that gate had no
+# cell where the scan is lsof: t/1130's holder cases skip
+# without /proc. Before the cwd refusal, a macOS directory
+# whose only tie was a bystander's working directory read held
+# at the gate and stood for ever; a descriptor-held directory
+# must still stand. Staged whole, nothing faked: a real owner
+# registers both directories and dies, a real steward_main
+# judges them, and its return is the rendezvous.
+SKIP: {
+    skip 'holder scan needs /proc or darwin lsof', 7
+      if !$HAS_HOLDER_SCAN;
+    my $stage = File::Spec->catdir( $SCRATCH, 'c14-stage' );
+    my $code  = join( "\n",
+        'use File::Path qw(make_path);',
+        'require Developer::Dashboard::GoRoutine;',
+        'make_path($ENV{STAGE});',
+        'my $cwd_dir = "$ENV{STAGE}/cwd-only"; make_path($cwd_dir);',
+        'my $held_dir = "$ENV{STAGE}/held"; make_path($held_dir);',
+        'open my $hf, ">", "$held_dir/held.txt" or die $!; print {$hf} "x"; close $hf;',
+        'my $ts_lib = $INC{"Local/TempSteward.pm"}; $ts_lib =~ s{/Local/TempSteward\\.pm\\z}{};',
+        'my $sleeper = q{',
+        '    $SIG{TERM} = "IGNORE" if $ENV{RESIST};',
+        '    if ( $ENV{CHDIR_TO} ) { chdir $ENV{CHDIR_TO} or die $!; }',
+        '    my $fh;',
+        '    if ( $ENV{HELD} ) { open $fh, "<", $ENV{HELD} or die $!; }',
+        '    open my $rf, ">", $ENV{READY} or die $!;',
+        '    print {$rf} "ready\n"; close $rf;',
+        '    my $end = time() + 60;',
+        '    while ( time() < $end ) { select undef, undef, undef, 0.1; }',
+        '};',
+        'my @victims;',
+        'END { kill "KILL", @victims if @victims; }',
+        # The cwd victim keeps the default TERM disposition, as
+        # pin 13: left alone whole, not merely spared a KILL.
+        'my $v_cwd = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, RESIST => "", HELD => "", CHDIR_TO => $cwd_dir, READY => "$ENV{STAGE}/cwd.ready" }, stdout => "$ENV{STAGE}/cwd.out", stderr => "$ENV{STAGE}/cwd.err" } );',
+        'my $v_hold = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, RESIST => 1, HELD => "$held_dir/held.txt", CHDIR_TO => "", READY => "$ENV{STAGE}/hold.ready" }, stdout => "$ENV{STAGE}/hold.out", stderr => "$ENV{STAGE}/hold.err" } );',
+        '@victims = ( $v_cwd, $v_hold );',
+        'my $ready = 0;',
+        'for ( 1 .. 300 ) { $ready = ( -e "$ENV{STAGE}/cwd.ready" && -e "$ENV{STAGE}/hold.ready" ) ? 1 : 0; last if $ready; select undef, undef, undef, 0.1; }',
+        # A real owner: registers both directories under its own
+        # pid and exits. Its own steward is suppressed so the
+        # one steward under judgement is the one staged below,
+        # after the owner is provably dead.
+        'my $owner = Developer::Dashboard::GoRoutine::spawn(',
+        '    [ $^X, "-I$ts_lib", "-MLocal::TempSteward", "-e",',
+        '      q{ Local::TempSteward::register($ENV{CWD_DIR}); Local::TempSteward::register($ENV{HELD_DIR}); open my $fh, ">", $ENV{OWNER_TXT} or die $!; print {$fh} ( Local::TempSteward::_starttime($$) // "" ); close $fh; } ],',
+        '    { env => { %ENV, TMPDIR => $ENV{STAGE}, DD_HARNESS_STEWARD_CHILD => 1, CWD_DIR => $cwd_dir, HELD_DIR => $held_dir, OWNER_TXT => "$ENV{STAGE}/owner.txt" }, stdout => "$ENV{STAGE}/owner.out", stderr => "$ENV{STAGE}/owner.err" } );',
+        'my $owner_ready = 0;',
+        'for ( 1 .. 300 ) { $owner_ready = -e "$ENV{STAGE}/owner.txt" ? 1 : 0; last if $owner_ready; select undef, undef, undef, 0.1; }',
+        'eval { Developer::Dashboard::GoRoutine::wait_process($owner) };',
+        'my $starttime = "";',
+        'if ( open my $of, "<", "$ENV{STAGE}/owner.txt" ) { local $/; $starttime = <$of> // ""; close $of; }',
+        'chomp $starttime;',
+        # Both records verified through the steward's own
+        # validated reader before it starts (CodeRabbit,
+        # PR 569): register() can no-op silently, and a
+        # held directory that never reaches the steward
+        # stands trivially, greening both guard cells.
+        'my @mine = grep { $_->[1]{pid} == $owner } Local::TempSteward::_entries();',
+        'my %by_path = map { $_->[1]{path} => $_->[1] } @mine;',
+        'my $registered = ( @mine == 2 && $by_path{$cwd_dir} && $by_path{$held_dir} ) ? 1 : 0;',
+        'my $steward = Developer::Dashboard::GoRoutine::spawn(',
+        '    [ $^X, "-I$ts_lib", "-MLocal::TempSteward", "-e",',
+        '      q{ Local::TempSteward::steward_main(); open my $fh, ">", $ENV{DONE_TXT} or exit 3; print {$fh} "done\n"; close $fh; } ],',
+        '    { env => { %ENV, TMPDIR => $ENV{STAGE}, DD_HARNESS_STEWARD_CHILD => 1, STEWARD_OWNER_PID => $owner, STEWARD_OWNER_STARTTIME => $starttime, DONE_TXT => "$ENV{STAGE}/done.txt" }, stdout => "$ENV{STAGE}/steward.out", stderr => "$ENV{STAGE}/steward.err" } );',
+        'push @victims, $steward;',
+        'my $done = 0;',
+        'for ( 1 .. 300 ) { $done = -e "$ENV{STAGE}/done.txt" ? 1 : 0; last if $done; select undef, undef, undef, 0.1; }',
+        'my %state;',
+        'for my $pair ( [ cwd => $v_cwd ], [ hold => $v_hold ] ) {',
+        '    my ( $name, $pid ) = @$pair;',
+        '    my $alive = 0;',
+        '    if ( kill 0, $pid ) {',
+        '        if ( open my $sf, "<", "/proc/$pid/stat" ) {',
+        '            my $stat = <$sf>; close $sf;',
+        '            my $idx = rindex( $stat, ")" );',
+        '            my @f = split " ", substr( $stat, $idx + 1 );',
+        '            $alive = 1 if ( $f[0] // "Z" ) ne "Z";',
+        '        }',
+        '        else {',
+        '            my $st = qx(ps -o state= -p $pid 2>/dev/null);',
+        '            $alive = 1 if defined $st && $st =~ /\\S/ && $st !~ /Z/;',
+        '        }',
+        '    }',
+        '    $state{$name} = $alive;',
+        '}',
+        'my $cwd_gone = -d $cwd_dir ? 0 : 1;',
+        'my $held_stands = -d $held_dir ? 1 : 0;',
+        'kill "KILL", @victims;',
+        'open my $rf, ">", "$ENV{RDV}.tmp" or die $!;',
+        'print {$rf} "ready=$ready\nowner_ready=$owner_ready\ndone=$done\nregistered=$registered\ncwd_gone=$cwd_gone\ncwd_alive=$state{cwd}\nheld_stands=$held_stands\nhold_alive=$state{hold}\n";',
+        'close $rf;',
+        'rename "$ENV{RDV}.tmp", $ENV{RDV} or die $!;',
+    );
+    my ( $pid, $rdv ) = _spawn_steward_child( 'stewardgate', $stage, $code );
+    my $r = _child_results( $rdv, 90 );
+    _reap($pid);
+    ok( $r->{ready} && $r->{owner_ready},
+        'steward gate premise: both victims ready and the owner registered both directories before dying' );
+    ok( $r->{registered},
+        'steward gate premise: both registry records stand under the dead owner, read through the steward validated reader before it starts' );
+    ok( $r->{done},
+        'steward gate: the real steward judged the dead owner and returned' );
+    ok( $r->{cwd_gone},
+        'steward gate: a dead owner directory whose only tie is a working directory is released by the steward' );
+    ok( $r->{cwd_alive},
+        'steward gate: the cwd-only process is left alive by the steward' );
+    ok( $r->{held_stands},
+        'steward gate guard: a descriptor-held directory is left standing, the suite living work in it' );
+    ok( $r->{hold_alive},
+        'steward gate guard: the descriptor holder is left alive by the steward' );
+}
+
+# Pin 15: a path lsof has to escape is still a held path
+# (issue 587, CodeRabbit Minor on PR 569). lsof -F prints a
+# newline in a name as the two characters \n, a carriage
+# return as \r, a tab as \t and a literal backslash doubled -
+# all four probed against real lsof, 18 Dec 2026, so the
+# reviewer's "a literal backslash prints unchanged" is wrong
+# and a fix mapping only newline and carriage return would
+# still miss tab and backslash directories. The darwin scan
+# compared lsof's escaped name against the raw path, so a
+# holder under any such directory was omitted and the release
+# removed the tree under a standing process; the registry
+# encodes newline and carriage return, so these paths are
+# reachable, not hypothetical. The contract is the Linux one
+# on every leg: the holder is ended whatever the directory is
+# called. The literal backslash-n directory stands beside the
+# newline one as the collision guard: escaping that conflates
+# the two names would end its holder when the newline tree is
+# released, and that must not happen.
+SKIP: {
+    skip 'holder scan needs /proc or darwin lsof', 7
+      if !$HAS_HOLDER_SCAN;
+    my $stage = File::Spec->catdir( $SCRATCH, 'c15-stage' );
+    my $code  = <<'CHILD';
+use File::Path qw(make_path);
+require Developer::Dashboard::GoRoutine;
+make_path($ENV{STAGE});
+my %names = (
+    nl  => "dir\nname",
+    cr  => "dir\rname",
+    tab => "dir\tname",
+    bsn => 'dir\nname',
+);
+my $sleeper = q{
+    $SIG{TERM} = "IGNORE";
+    my %names = ( nl => "dir\nname", cr => "dir\rname",
+        tab => "dir\tname", bsn => 'dir\nname' );
+    my $dir = "$ENV{STAGE}/" . $names{ $ENV{TAG} };
+    open my $fh, "<", "$dir/held.txt" or die $!;
+    open my $rf, ">", $ENV{READY} or die $!;
+    print {$rf} "ready\n"; close $rf;
+    my $end = time() + 90;
+    while ( time() < $end ) { select undef, undef, undef, 0.1; }
+};
+my ( %victims, @pids );
+END { kill "KILL", @pids if @pids; }
+for my $tag ( sort keys %names ) {
+    my $dir = "$ENV{STAGE}/" . $names{$tag};
+    make_path($dir);
+    open my $hf, ">", "$dir/held.txt" or die $!;
+    print {$hf} "x"; close $hf;
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, "-e", $sleeper ],
+        {   env => { %ENV, TAG => $tag, READY => "$ENV{STAGE}/$tag.ready" },
+            stdout => "$ENV{STAGE}/$tag.out",
+            stderr => "$ENV{STAGE}/$tag.err",
+        } );
+    $victims{$tag} = $pid;
+    push @pids, $pid;
+}
+my $ready = 0;
+for ( 1 .. 300 ) {
+    $ready = ( grep { -e "$ENV{STAGE}/$_.ready" } keys %names ) == 4 ? 1 : 0;
+    last if $ready;
+    select undef, undef, undef, 0.1;
+}
+my $alive = sub {
+    my ($pid) = @_;
+    return 0 if !kill 0, $pid;
+    if ( open my $sf, "<", "/proc/$pid/stat" ) {
+        my $stat = <$sf>; close $sf;
+        my $idx = rindex( $stat, ")" );
+        my @f = split " ", substr( $stat, $idx + 1 );
+        return ( $f[0] // "Z" ) ne "Z" ? 1 : 0;
+    }
+    my $st = qx(ps -o state= -p $pid 2>/dev/null);
+    return defined $st && $st =~ /\S/ && $st !~ /Z/ ? 1 : 0;
+};
+my %r = ( ready => $ready );
+Local::TempSteward::_release( "$ENV{STAGE}/" . $names{nl} );
+$r{nl_alive}       = $alive->( $victims{nl} );
+$r{bsn_bystander}  = $alive->( $victims{bsn} );
+for my $tag (qw(cr tab bsn)) {
+    Local::TempSteward::_release( "$ENV{STAGE}/" . $names{$tag} );
+    $r{"${tag}_alive"} = $alive->( $victims{$tag} );
+}
+$r{trees_gone} = ( grep { -d "$ENV{STAGE}/" . $names{$_} } keys %names ) ? 0 : 1;
+kill "KILL", @pids;
+open my $rf, ">", "$ENV{RDV}.tmp" or die $!;
+print {$rf} "$_=$r{$_}\n" for sort keys %r;
+close $rf;
+rename "$ENV{RDV}.tmp", $ENV{RDV} or die $!;
+CHILD
+    my ( $pid, $rdv ) = _spawn_steward_child( 'escapedpath', $stage, $code );
+    my $r = _child_results( $rdv, 90 );
+    _reap($pid);
+    ok( $r->{ready},
+        'escaped path premise: a TERM-resistant holder stands under each of the newline, carriage return, tab and literal backslash-n directories' );
+    ok( defined $r->{nl_alive} && !$r->{nl_alive},
+        'escaped path: the holder under a directory whose name carries a newline is ended by the release' );
+    ok( $r->{bsn_bystander},
+        'escaped path collision guard: releasing the newline tree leaves the literal backslash-n holder alive' );
+    ok( defined $r->{cr_alive} && !$r->{cr_alive},
+        'escaped path: the holder under a carriage return directory is ended' );
+    ok( defined $r->{tab_alive} && !$r->{tab_alive},
+        'escaped path: the holder under a tab directory is ended' );
+    ok( defined $r->{bsn_alive} && !$r->{bsn_alive},
+        'escaped path: the holder under a literal backslash directory is ended' );
+    ok( $r->{trees_gone},
+        'escaped path: every escaped-name tree is removed' );
 }
 
 done_testing;
