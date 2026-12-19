@@ -188,24 +188,97 @@ use Developer::Dashboard::SystemMenu::Runner;
 
 my $repo = getcwd();
 my @own;
+my %own_token;
 my @instances;
-# A death mid-cell must leak nothing: every instance's
-# recorded helpers (strangers excluded inside the cleanup)
-# and every child this file spawned, on die and on TERM or
-# INT too, since a default signal death runs no END block.
+my @strangers;
+
+# Cleanup signals own spawned processes only, proven
+# (Ryan, 19 Dec 2026). A bare pid is never proof, in this
+# file least of all: a recorded helper may be tokenless,
+# stale or recycled to a stranger, and the records under
+# judgement are exactly the ones that cannot be trusted,
+# so no cleanup road reads one. Every process this file
+# spawns is registered with the start token captured at
+# spawn; cleanup signals it only while that token still
+# proves it, through validate_and_signal, plus the
+# descendants standing in the same table snapshot as a
+# proven root, each by its own token from that snapshot.
+# A helper already detached from a dead root is not
+# signalled here: the product stop roads in the cells and
+# the lifetime pid are its bound, named rather than
+# guessed at. On Windows no table token stands; the spawn
+# layer holds a handle per child until it is collected, so
+# an own spawned child not yet exited cannot have had its
+# pid reissued, and that is the only tokenless signal here.
+sub _row617 {
+    my ($pid) = @_;
+    return undef if !$pid || $pid !~ /\A\d+\z/;
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return ( !$@ && ref $row eq 'HASH' ) ? $row : undef;
+}
+
+sub _register_own {
+    my ($pid) = @_;
+    return $pid if !$pid || exists $own_token{$pid};
+    my $token;
+    my $d = time() + ( $^O eq 'MSWin32' ? 0 : 2 );
+    while (1) {
+        my $row = _row617($pid);
+        $token = $row->{start_token} if $row;
+        last if defined $token || time() >= $d
+          || Developer::Dashboard::GoRoutine::process_exited($pid);
+        sleep 0.05;
+    }
+    $own_token{$pid} = $token;
+    push @own, $pid;
+    return $pid;
+}
+
+sub _signal_proven {
+    my ( $pid, $token ) = @_;
+    return 0 if !$pid || $pid == $$;
+    if ( defined $token && $token ne '' ) {
+        my $v = eval {
+            Developer::Dashboard::GoRoutine::validate_and_signal( $pid, $token, 9 );
+        };
+        return ( !$@ && ref $v eq 'HASH' && $v->{signalled} ) ? 1 : 0;
+    }
+    return 0 if $^O ne 'MSWin32' || !exists $own_token{$pid};
+    return Developer::Dashboard::GoRoutine::process_exited($pid)
+      ? 0 : ( kill( 9, $pid ) ? 1 : 0 );
+}
+
+# One proven own root and its tree, descendants first so
+# none is reparented out of the snapshot by the root death.
+sub _kill_own_tree {
+    my ($root) = @_;
+    return if !$root || !exists $own_token{$root};
+    my $token = $own_token{$root};
+    my $table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+    my @rows  = @{ $table->{rows} || [] };
+    my ($row) = grep { ( $_->{pid} // 0 ) == $root } @rows;
+    if ( $row && defined $token && ( $row->{start_token} // '' ) eq $token ) {
+        my %by = map { $_->{pid} => $_ } @rows;
+        my $desc = eval {
+            Developer::Dashboard::GoRoutine::descendants_of( \@rows, $root );
+        } || [];
+        my %stranger = map { $_ => 1 } @strangers;
+        for my $pid ( map { ref $_ ? $_->{pid} : $_ } @$desc ) {
+            next if !$pid || $stranger{$pid} || !$by{$pid};
+            _signal_proven( $pid, $by{$pid}{start_token} );
+        }
+    }
+    _signal_proven( $root, $token );
+}
+
+# A death mid-cell must leak no own child: every process
+# this file spawned, proven as above, on die and on TERM
+# or INT too, since a default signal death runs no END.
 END {
-    _cleanup_instance( $_, undef ) for @instances;
-    # Live only: a pid dead since its cell may have recycled
-    # to a stranger, and cleanup must never be the road
-    # that signals one. Then reap bounded, so tempdir
-    # cleanup never races a child still writing.
-    my %seen;
-    my @live = grep { $_ && $_ != $$ && !$seen{$_}++
-        && !Developer::Dashboard::GoRoutine::process_exited($_) } @own;
-    kill 9, @live;
+    _kill_own_tree($_) for @own;
     my $d = time() + 5;
     sleep 0.1 while time() < $d
-      && grep { !Developer::Dashboard::GoRoutine::process_exited($_) } @live;
+      && grep { !Developer::Dashboard::GoRoutine::process_exited($_) } @own;
 }
 $SIG{TERM} = $SIG{INT} = sub { exit 2 };
 
@@ -226,7 +299,6 @@ sub _manager {
 }
 
 our $signal_file;
-my @strangers;
 my $sleeper_count = 0;
 sub _sleeper {
     # kill(0) proves alive, never unsignalled (Ruth): the
@@ -241,7 +313,7 @@ sub _sleeper {
             open my $r, '>', $ARGV[1]; close $r;
             while (1) { sleep 1 }
           }, $signal_file, $ready ], {} );
-    push @own, $pid;
+    _register_own($pid);
     push @strangers, $pid;
     my $d = time() + 10;
     sleep 0.05 while time() < $d && !-e $ready;
@@ -285,7 +357,7 @@ sub _spawn_held_starter {
               '--host', '127.0.0.1', '--port', $port ],
             { stdout => "$home/out", stderr => "$home/err" } );
     }
-    push @own, $starter;
+    _register_own($starter);
     my $deadline = time() + 90;
     sleep 0.1 while time() < $deadline && !-e "$hold.held"
       && !Developer::Dashboard::GoRoutine::process_exited($starter);
@@ -403,18 +475,11 @@ sub _no_helper_once {
 
 sub _cleanup_instance {
     my ( $manager, $starter ) = @_;
-    my @records = eval { $manager->_identity_records };
-    my %stranger = map { $_ => 1 } @strangers;
-    my @pids = ( $starter, map { $_->{pid} } @records );
-    if ($starter) {
-        my $table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
-        my $desc = eval { Developer::Dashboard::GoRoutine::descendants_of(
-            $table->{rows} || [], $starter ) } || [];
-        push @pids, map { ref $_ ? $_->{pid} : $_ } @$desc;
-    }
-    my %seen;
-    kill 'KILL', grep { $_ && $_ =~ /\A\d+\z/ && $_ != $$ && !$stranger{$_}
-        && !$seen{$_}++ && kill( 0, $_ ) } @pids;
+    # The manager's records name nobody for cleanup: they
+    # are the artefacts under judgement, tokenless and
+    # stale shapes included. Only the proven own root this
+    # cell spawned, and its snapshot tree, is signalled.
+    _kill_own_tree($starter) if $starter;
 }
 
 # Real d2 stop in one isolated home, bounded. Returns
@@ -441,12 +506,12 @@ sub _real_d2_stop {
             [ $^X, "-I$repo/lib", "$repo/bin/d2", 'stop', '-o', 'json' ],
             { stdout => "$stop_home/stop-out-$tag", stderr => "$stop_home/stop-err-$tag" } );
     }
-    push @own, $stop;
+    _register_own($stop);
     my $deadline = time() + 120;
     sleep 0.25 while time() < $deadline
       && !Developer::Dashboard::GoRoutine::process_exited($stop);
     my $exited = Developer::Dashboard::GoRoutine::process_exited($stop) ? 1 : 0;
-    kill 'KILL', $stop;
+    _kill_own_tree($stop);
     my $reap = time() + 10;
     sleep 0.1 while time() < $reap
       && !Developer::Dashboard::GoRoutine::process_exited($stop);
@@ -547,7 +612,7 @@ sub _real_foreground_serve {
               '--host', '127.0.0.1', '--port', $port ],
             { stdout => "$h/out-$tag", stderr => "$h/err-$tag" } );
     }
-    push @own, $serve;
+    _register_own($serve);
     my $deadline = time() + 90;
     my $served = 0;
     while ( time() < $deadline ) {
@@ -1143,7 +1208,7 @@ SKIP: {
         '617 road: the tokenless web legacy is named by its pid in the sequence, never silently clobbered' )
       or diag "sequence output: $all";
     ok( kill( 0, $innocent ), '617 road: the stranger stands through start and stop' );
-    kill 'KILL', $serve;
+    _kill_own_tree($serve);
     my $port2 = _free_port();
     my ( $serve2, $served2 ) = _real_foreground_serve( $h, $port2, 'web-second' );
     ok( $served && $served2 && _own_record617( $m, $port2, $innocent ),
@@ -1157,7 +1222,7 @@ SKIP: {
           && _listener_gone_within($port2),
         '617 road: the second serve stops bounded and is gone' );
     ok( kill( 0, $innocent ), '617 road: the stranger stands through the whole home' );
-    kill 'KILL', $serve2;
+    _kill_own_tree($serve2);
     _cleanup_instance( $m, $serve2 );
 }
 
@@ -1298,7 +1363,7 @@ SKIP: {
             "617 legacy start: the $kind legacy is named by its own pid in the sequence, never silently clobbered" )
           or diag "sequence output: $all";
         ok( kill( 0, $stranger ), "617 legacy start: the $kind stranger stands through start and stop" );
-        kill 'KILL', $serve;
+        _kill_own_tree($serve);
         # Each home driven again: a fix that names the legacy
         # once and leaves a record, or its own final, that the
         # next start refuses or adopts cannot pass on one drive.
@@ -1316,7 +1381,7 @@ SKIP: {
               && Developer::Dashboard::GoRoutine::process_exited($serve2)
               && _listener_gone_within($port2) && kill( 0, $stranger ),
             "617 legacy start: the second $kind serve stops gone and the stranger stands" );
-        kill 'KILL', $serve2;
+        _kill_own_tree($serve2);
         _cleanup_instance( $m, $serve2 );
     }
 
@@ -1346,7 +1411,7 @@ SKIP: {
         '617 mismatched sequence: the mismatched record is named by pid in the sequence' )
       or diag "sequence output: $all";
     ok( kill( 0, $innocent ), '617 mismatched sequence: the stranger stands after the first stop' );
-    kill 'KILL', $serve;
+    _kill_own_tree($serve);
 
     my $port2 = _free_port();
     my ( $serve2, $served2 ) = _real_foreground_serve( $h, $port2, 'second' );
@@ -1361,7 +1426,7 @@ SKIP: {
           && _listener_gone_within($port2),
         '617 mismatched sequence: the second serve stops bounded and is gone' );
     ok( kill( 0, $innocent ), '617 mismatched sequence: the stranger stands through the whole sequence' );
-    kill 'KILL', $serve2;
+    _kill_own_tree($serve2);
     _cleanup_instance( $m, $serve2 );
 }
 
@@ -1383,7 +1448,7 @@ SKIP: {
               '--host', '127.0.0.1', '--port', $port ],
             { stdout => "$h/out", stderr => "$h/err" } );
     }
-    push @own, $starter;
+    _register_own($starter);
     ok( _listens_within( $port, 120 ) && !-e "$h/hold.held",
         '617 seam: without DD_TEST_MODE the hold variable is ignored and the road serves' );
     my ($m) = _manager($h);
@@ -1507,7 +1572,12 @@ SKIP: {
                     my ($chunk) = @_;
                     if ( defined $chunk && $chunk =~ /worker=(\d+)/ && !$worker ) {
                         $worker = $1 + 0;
-                        push @own, $worker;
+                        # Own only if the table proves it
+                        # this process's child; a pid in
+                        # output alone names nobody.
+                        my $wrow = _row617($worker);
+                        _register_own($worker)
+                          if $wrow && ( $wrow->{ppid} // 0 ) == $$;
                         # A record mid-write is not a record:
                         # judge only a body stable across two
                         # reads, never the first non-empty breath.
@@ -1546,7 +1616,7 @@ SKIP: {
     my $v2 = _gate617( $m2, [$stranger], kind => 'ajax' );
     ok( !$v2->{$stranger} && kill( 0, $stranger ),
         '617 real: the tokenless ajax legacy beside it was neither adopted nor signalled' );
-    kill 'KILL', $worker if $worker;
+    _kill_own_tree($worker) if $worker;
 }
 
 # Writer token-minting (hostile): a writer handed a live pid
@@ -1683,3 +1753,86 @@ SKIP: {
 
 
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1188-issue617-tokenless-records.t - pins tokenless records and the serve workers starter (issue 617)
+
+=head1 PURPOSE
+
+Pins issue 617, the 479 follow-up, tester first on merged
+master. The serve workers starter must mint a complete
+proven record of itself before any helper stands, so its
+own stop can end it and a neighbour's stop leaves it; the
+test-mode hold seam Ryan ruled on 19 Dec 2026 (option A,
+with safeguards: a loud warning stating the effective
+bound, DD_TEST_MODE truthy only, a bound override capped
+at the 600 second default, an invalid bound ignored, the
+hold variable without test mode ignored, no signal
+authority) is what stages that pre-helper moment for
+real. A starter whose own token cannot be read proceeds
+with no record and a loud warning. Every identity-record
+writer writes a complete proven record or none, never
+mints proof for a tokenless stranger, and a dying writer
+or gate reds loud rather than greening. Tokenless,
+stopped-recycled, pid-only and mismatched legacy records
+naming live strangers are named by pid and word on one
+line, never signalled and never adopted, and no longer
+deadlock a start a stop cannot clear; real supervisor,
+housekeeper loop and ajax roads mint token-exact records
+of the right kind and own scope beside them.
+
+=head1 WHY IT EXISTS
+
+Merged 479 proved identity: only a recorded pid plus its
+start token plus own scope, rechecked, may be signalled.
+That left the other half standing. The workers starter
+was tokenless before its helper, so no stop could prove
+it; the base writers still published pids with no token
+when a token read failed; and the start guard judged a
+recorded pid's liveness alone, so a tokenless record
+whose pid had recycled refused every start for ever
+while a stop correctly refused to signal the unproven
+holder. Start blocked, stop unable to clear it: the
+deadlock this ticket exists to close, without re-widening
+any sweep 479 refused.
+
+=head1 WHEN TO USE
+
+Run it when changing identity records or their writers,
+the start guard, serve workers, the hold seam, or the
+stop roads. Run it beside t/09 and t/1123. Windows and
+macOS legs are owed named; a skip is never a pass.
+
+=head1 HOW TO USE
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1188-issue617-tokenless-records.t
+
+Real serves, stops and streams run in isolated homes on
+free ports. Innocent sleepers record every trappable
+signal and must still stand at the end, since KILL is
+untrappable and silence alone proves nothing. Cleanup
+signals own spawned processes only, proven by the start
+token captured at spawn and the descendants in the same
+table snapshot as a proven root; the records under
+judgement name nobody for cleanup.
+
+=head1 WHAT USES IT
+
+The issue 617 TDD cycle: these pins first, a cross-pair
+pin attack, then the implementation only on Ryan's word,
+with the branch proof carrying this file and its
+neighbours.
+
+=head1 EXAMPLES
+
+A tokenless web record naming a live stranger refuses
+every start on the code this file was written against,
+and the stranger is never named. Owed: the start
+completes, the record is named by the stranger's pid,
+the stranger stands unsignalled through start and stop,
+and a second drive of the same home works too.
+
+=cut
