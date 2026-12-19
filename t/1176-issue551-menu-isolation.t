@@ -4276,6 +4276,125 @@ WAIT
     }
 }
 
+# Hang orphan (hostile at 9b86d6a): _end_own_orphan itself is
+# bounded at every seat, but the stop around it ends three
+# roads in a bare wait_process, and a blocking wait on a live
+# own child has no bound at all. A watcher whose identity
+# moved while stopped is rightly never KILLed, then waited
+# for ever; an original watcher still standing beside its
+# noted replacement is waited for ever; a monitor whose
+# identity moves between the proven check and the KILL is
+# waited for ever. The instance record is the fourth seat:
+# _watch_state_read judges regular files only, the record
+# read beside it still opens a pipe blocking. Each road runs
+# in its own child so a hang reds inside a bound.
+SKIP: {
+    skip 'hang orphan cells need POSIX', 8 if $^O eq 'MSWin32';
+    require POSIX;
+    my $script_text = <<'HANG';
+use strict; use warnings;
+my ($mode,$dir)=@ARGV;
+require Developer::Dashboard::SystemMenu::Runner;
+require File::Spec;
+my $f=sub { File::Spec->catfile($dir,$_[0]) };
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK}=$f->('menu.lock');
+my $write=sub { open my $h,'>',$_[0] or die $!; print {$h} $_[1]; close $h };
+my $runner=Developer::Dashboard::SystemMenu::Runner->new(
+  config=>{collectors=>[]}, platform=>'macos',
+  worker_command=>[ $^X,'-e','1' ],
+  store=>Developer::Dashboard::SystemMenu::Runner::SnapshotStore->new([]));
+my $spawn=sub { Developer::Dashboard::GoRoutine::spawn(@_) };
+my $sleeper=sub { $spawn->([ $^X,'-e','sleep 120' ],{}) };
+my $ignorer=sub {
+  my $ready=$f->('ready');
+  my $pid=$spawn->([ $^X,'-e',
+    '$SIG{TERM}=q{IGNORE}; open my $h,q{>},$ARGV[0] or die $!; print {$h} qq{1\n}; close $h; sleep 120',
+    $ready ],{});
+  my $until=time+30;
+  select undef,undef,undef,0.05 while !-e $ready && time<$until;
+  return $pid;
+};
+my $w={ dir=>$dir, monitor=>undef, pid=>undef,
+  map { $_=>$f->($_) } qw(state verdict worker watcher shutdown) };
+$w->{stopping_file}=$f->('stopping');
+$write->($w->{worker},"\n"); $write->($w->{watcher},"\n");
+my @pids;
+if ($mode eq 'moved-stopped') {
+  my $pid=$ignorer->(); push @pids,$pid;
+  Developer::Dashboard::SystemMenu::Runner::_note_pid($w->{watcher},$pid);
+  $w->{pid}=$pid;
+  $w->{pid_token}=Developer::Dashboard::GoRoutine::process_row($pid)->{start_token};
+  kill 'STOP',$pid;
+  my $real=\&Developer::Dashboard::GoRoutine::process_row; my $calls=0;
+  no warnings qw(redefine prototype);
+  *Developer::Dashboard::GoRoutine::process_row=sub {
+    if ($_[0] && $_[0]==$pid && ++$calls>2) {
+      return { pid=>$pid, state=>'T', start_token=>'moved-token' };
+    }
+    return $real->(@_);
+  };
+} elsif ($mode eq 'original-standing') {
+  my $original=$sleeper->(); my $noted=$sleeper->();
+  push @pids,$original,$noted;
+  $w->{pid}=$original;
+  $w->{pid_token}=Developer::Dashboard::GoRoutine::process_row($original)->{start_token};
+  Developer::Dashboard::SystemMenu::Runner::_note_pid($w->{watcher},$noted);
+} elsif ($mode eq 'monitor-moved') {
+  my $pid=$ignorer->(); push @pids,$pid;
+  $w->{monitor}=$pid; $w->{monitor_token}='a-token';
+  my $calls=0;
+  no warnings 'redefine';
+  *Developer::Dashboard::SystemMenu::Runner::_identity_state=
+    sub { ++$calls<=2 ? 'stands' : 'moved' };
+} elsif ($mode eq 'record-pipe') {
+  my $dead=$sleeper->(); kill 'KILL',$dead;
+  select undef,undef,undef,0.05
+    while Developer::Dashboard::GoRoutine::process_running($dead)
+      && ((eval { Developer::Dashboard::GoRoutine::process_row($dead) }||{})->{state}||'') !~ /\AZ/;
+  $write->($w->{worker},"$dead oldtoken\n");
+  require POSIX; POSIX::mkfifo($f->('menu.lock'),0600) or die "mkfifo: $!";
+  push @pids,$dead;
+}
+$write->($f->('pids'), join(' ',@pids)."\n");
+my $ret=eval { $runner->_stop_watcher($w) }; my $err=$@;
+$write->($f->('returned'), 'ret='.($ret//'undef')." err=[$err]\n");
+HANG
+    for my $cell (
+        [ 'moved-stopped',
+          'hang: stopped watcher identity moved, stop bounded, never waited for ever' ],
+        [ 'original-standing',
+          'hang: original watcher standing beside replacement, stop bounded' ],
+        [ 'monitor-moved',
+          'hang: monitor identity moved before KILL, stop bounded' ],
+        [ 'record-pipe',
+          'hang: pipe at the instance record never blocks the orphan stop' ],
+    ) {
+        my ( $mode, $name ) = @{$cell};
+        my $dir = tempdir( CLEANUP => 1 );
+        my $script = _write( File::Spec->catfile( $dir, 'hang.pl' ), $script_text );
+        my @inc = map { "-I$_" } grep { !ref && length } @INC;
+        my $child = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, @inc, $script, $mode, $dir ],
+            {   stdout => File::Spec->catfile( $dir, 'out' ),
+                stderr => File::Spec->catfile( $dir, 'err' ) } );
+        my $pids_file = File::Spec->catfile( $dir, 'pids' );
+        my $until = time + 30;
+        select undef, undef, undef, 0.05
+          while !-e $pids_file && time < $until;
+        my @pids = grep { /^[0-9]+$/ } split /\s+/, _slurp($pids_file);
+        ok( @pids && kill( 0, $child ),
+            "hang premise $mode: child entered the stop" )
+          or diag "pids=[@pids] err=", _slurp( File::Spec->catfile( $dir, 'err' ) );
+        my $ended = _gone_inside( 12, $child );
+        my $returned = _slurp( File::Spec->catfile( $dir, 'returned' ) );
+        ok( $ended && $returned =~ /\Aret=/, $name )
+          or diag "ended=$ended returned=[$returned] pids=[@pids] err=",
+          _slurp( File::Spec->catfile( $dir, 'err' ) );
+        kill 'CONT', $_ for @pids;
+        kill 'KILL', $_ for $child, @pids;
+    }
+}
+
 done_testing();
 
 __END__
