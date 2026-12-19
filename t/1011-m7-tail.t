@@ -1256,8 +1256,12 @@ sub _m7_tokened_rows {
 
 # --- _managed_ajax_processes (lines 660-666) ----------------------------
 # The first loop needs a process with no runtime-root marker: a
-# plain sleep child, matched by a fabricated prefix row, whose
-# /proc environ carries no marker. The second loop needs processes
+# plain sleep child, named by a fabricated prefix row, whose
+# environ carries no marker. Issue 479: a title is not identity
+# on any platform, so the prefix alone claims nobody - with
+# procfs and without it alike (the old no-procfs expectation of
+# one match was the pre-479 title road, and red the Windows leg
+# of proofs 1301 and 1302 at test 98). The second loop needs processes
 # with both markers set: their titles are stubbed to undef and to
 # the empty string, because a live process always has a readable
 # command line - the stub stands in for the race where the process
@@ -1271,8 +1275,8 @@ sub _m7_tokened_rows {
     my $plain = _m7_spawn_sleep();
     my @matches = $M7_MANAGER->_managed_ajax_processes(
         [ { pid => $plain, uid => $<, args => 'd2 ajax: singleton' } ] );
-    is( scalar(@matches), $M7_MANAGER->_procfs_available ? 0 : 1,
-        'ajax processes: a process with no marker is skipped where procfs reads it' );
+    is( scalar(@matches), 0,
+        'ajax processes: a prefix title with no marker proves nobody on any platform' );
     _m7_kill_child($plain);
 
     my $root = $M7_MANAGER->{paths}->state_root;
