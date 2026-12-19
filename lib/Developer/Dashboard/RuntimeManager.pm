@@ -160,7 +160,7 @@ sub start_web {
         # Judged before anything is closed, built or bound;
         # this process itself is the serve being started,
         # never the standing holder it refuses over.
-        $self->_refuse_start_over_standing_record( self_is_serve => 1 );
+        $self->_refuse_start_over_standing_record( self_is_serve => 1, port => $port );
         $self->_close_inherited_fds( preserve_harness => 1 );
         local $ENV{DEVELOPER_DASHBOARD_WEB_SERVICE} = 1;
         local $ENV{DEVELOPER_DASHBOARD_WEB_HOST}    = $host;
@@ -457,7 +457,14 @@ sub _stop_companion_before_web_end {
         # (issue 343, record arm) end in this same web-end
         # sequence: a web process whose companion never
         # started still holds spawns the stop must reach.
-        $self->_terminate_recorded_ajax_trees;
+        # Issue 619: their verdict is this ending's too - a
+        # recorded tree left standing dies loud here, its
+        # record retained, never a clean end over it. The
+        # escape above stays the bounded exit: it cashes
+        # out TERM only and exits whatever stands.
+        die "d2 web end: recorded ajax trees still standing; "
+          . "their records are retained for a later cash-out\n"
+          if !$self->_terminate_recorded_ajax_trees;
         return 1;
     }
     # Issue 479: a companion not proven stopped does not
@@ -477,8 +484,12 @@ sub _stop_companion_before_web_end {
     # handlers, so a direct signal to a foreground serve
     # terminates them through the serve's own teardown and
     # not only through a control side's stop.
-    $self->_terminate_recorded_ajax_trees;
+    my $trees_clean = $self->_terminate_recorded_ajax_trees;
     die $companion_error if defined $companion_error;
+    die "d2 web end: recorded ajax trees still standing after "
+      . "the companion stop; their records are retained for a "
+      . "later cash-out\n"
+      if !$trees_clean;
     return 1;
 }
 
@@ -572,11 +583,17 @@ sub _terminate_spawned_web_child {
     # this recheck and KILLd whatever held the number. An
     # anchor was offered, so the direct-child road is not
     # available: nobody is signalled, and the start names
-    # its failure without waiting on a stranger.
-    return undef
-      if ref $anchor eq 'HASH'
-      && !defined $anchor->{ticks}
-      && !defined $anchor->{started};
+    # its failure without waiting on a stranger. Issue 619:
+    # nobody signalled is an incomplete family reach, and
+    # it is said here, not left as a silent teardown - the
+    # child and any worker it forked may stand on the ports.
+    if ( ref $anchor eq 'HASH'
+        && !defined $anchor->{ticks}
+        && !defined $anchor->{started} )
+    {
+        warn "Dashboard web staging cleanup incomplete: the spawned child's token was never captured, so neither it nor its family could be proven or ended; a worker may still stand\n";
+        return undef;
+    }
     my $root_proof = $self->_checked_proof(
         ref $anchor eq 'HASH' ? 'spawn-anchor' : 'unreaped-direct-child',
         $pid );
@@ -591,8 +608,10 @@ sub _terminate_spawned_web_child {
             $judged = "$anchor->{$key}" eq "$now->{$key}" ? 1 : 0;
             last;
         }
-        return Developer::Dashboard::GoRoutine::wait_process($pid)
-          if !$judged;
+        if ( !$judged ) {
+            warn "Dashboard web staging cleanup incomplete: the spawned child's holder could not be proven its own generation, so its family was not censused or ended; a worker it forked may still stand\n";
+            return Developer::Dashboard::GoRoutine::wait_process($pid);
+        }
     }
     my @family = ($pid);
     my %ticks;
@@ -623,6 +642,15 @@ sub _terminate_spawned_web_child {
                     # family, and is never STOPped or KILLd.
                     next if !$row_of{$p} || !$row_of{$kid}
                       || !_started_not_before( $row_of{$kid}, $row_of{$p} );
+
+                    # Issue 619 hostile two: bound descent is
+                    # not ownership over a neighbour. Another
+                    # runtime's marked process launched from
+                    # this spawn's worker breaks the family
+                    # there, as the late watch already holds -
+                    # never STOPped, never KILLd, and no block
+                    # on the census closing.
+                    next if $self->_positively_foreign_pid($kid);
                     push @queue, $kid;
                     push @new, $kid if !$known{$kid}++;
                 }
@@ -648,13 +676,36 @@ sub _terminate_spawned_web_child {
         warn "Dashboard web staging cleanup incomplete: the spawned child's family did not close inside the census bound, so a late worker may still stand\n"
           if $quiet < 2;
     }
+    else {
+        # Issue 619 hostile: without procfs (macOS, Windows)
+        # the abort took the child alone and said nothing,
+        # while workers the child already forked may stand
+        # on the ports - the census-bound expiry above warns
+        # in exactly this shape. No listing this teardown can
+        # stop a family from is a loud limit, never a silent
+        # complete; the child itself still ends below, and
+        # nobody else is touched on suspicion.
+        warn "Dashboard web staging cleanup incomplete: no procfs family census on this platform, so only the spawned child itself is ended and a worker it already forked may still stand\n";
+    }
     for my $member ( reverse @family ) {
-        next
-          if $member != $pid
-          && !( defined $ticks{$member}
-            && $last{$member}
-            && defined $last{$member}{ticks}
-            && $last{$member}{ticks} == $ticks{$member} );
+        if ( $member != $pid
+            && !( defined $ticks{$member}
+                && $last{$member}
+                && defined $last{$member}{ticks}
+                && $last{$member}{ticks} == $ticks{$member} ) )
+        {
+
+            # A member still listed live whose ticks were
+            # never readable is unprovable, not gone: named,
+            # never KILLd by bare pid. A changed token is a
+            # new process and a vanished row is dead; neither
+            # is this spawn's survivor.
+            warn "Dashboard web staging cleanup incomplete: family pid $member stands with no readable start token, so it was named and never signalled by bare pid\n"
+              if $last{$member}
+              && ( $last{$member}{state} || '' ) ne 'Z'
+              && !( defined $ticks{$member} && defined $last{$member}{ticks} );
+            next;
+        }
         $self->_gated_terminate(
             $member == $pid
             ? $root_proof
@@ -680,6 +731,30 @@ sub _terminate_spawned_web_child {
           for @standing;
         sleep 0.05;
     }
+    if ( @family > 1 ) {
+
+        # Issue 619: the verify bound expiring, or its
+        # listing failing, is not the family dead. One last
+        # listing names a ticks-exact survivor by pid; no
+        # listing names the limit. Either way the start that
+        # dies above this teardown is told its cleanup was
+        # incomplete, in the same shape as every twin.
+        my $rows = $self->_proc_tree_rows;
+        if ( !defined $rows ) {
+            warn "Dashboard web staging cleanup incomplete: the family verify listing failed, so a worker may still stand unjudged\n";
+        }
+        else {
+            my %row_of = map { $_->{pid} => $_ } @{$rows};
+            warn "Dashboard web staging cleanup incomplete: family pid $_ still standing after KILL inside the verify bound\n"
+              for grep {
+                $row_of{$_}
+                  && defined $ticks{$_}
+                  && defined $row_of{$_}{ticks}
+                  && $row_of{$_}{ticks} == $ticks{$_}
+                  && $row_of{$_}{state} ne 'Z'
+              } @family[ 1 .. $#family ];
+        }
+    }
     return $status;
 }
 
@@ -704,11 +779,24 @@ sub _refuse_start_over_standing_record {
 
         # A listing that stands and does not name the pid is
         # that generation gone, whatever a liveness read said.
+        # Issue 619 hostile two: so is a holder the record's
+        # own token positively mismatches, and one another
+        # runtime's marker proves a neighbour - the recorded
+        # generation is gone on positive evidence, and
+        # refusing every start until a stranger dies is the
+        # availability loss inverted. Neither releases the
+        # port judgement below: a worker of this runtime may
+        # still hold the recorded port behind a recycled
+        # master, and an unprovable holder there still
+        # refuses. A tokenless, unreadable or incomparable
+        # holder is unprovable, never recycled, and stands.
         my $rows = eval { $self->_identity_rows };
         die "Dashboard web service record retained: recorded pid $pid is still "
           . "standing, so its record is not cleaned away and no second serve "
           . "is spawned beside it; stop it first\n"
-          if !defined $rows || grep { $_->{pid} == $pid } @$rows;
+          if ( !defined $rows || grep { $_->{pid} == $pid } @$rows )
+          && !$self->_positively_foreign_pid($pid)
+          && !$self->_record_holder_recycled( $state, $pid, $rows );
     }
 
     # Issue 479 hostile eight: the recorded master is not
@@ -719,9 +807,8 @@ sub _refuse_start_over_standing_record {
     # survivor, because this guard judged the master alone.
     # A listener the central gate proves this runtime's
     # serve retains the record exactly as a standing
-    # master does; an unproven listener is a stranger on a
-    # number, never this runtime's to retain a record for,
-    # and nothing on the port keeps the clean start.
+    # master does; an unproven one is judged below, and
+    # nothing on the port keeps the clean start.
     my $port = $state->{port};
     return 1 if !defined $port || $port !~ /^\d+$/ || $port < 1;
     my @listeners = grep {
@@ -733,11 +820,61 @@ sub _refuse_start_over_standing_record {
     my $proven = eval { $self->_identity_gate( \@listeners, kind => 'serve' ) }
       || {};
     my @standing = grep { $proven->{$_} } @listeners;
-    return 1 if !@standing;
     die "Dashboard web service record retained: proven listener pid(s) "
       . join( ', ', @standing )
       . " still hold recorded port $port, so its record is not cleaned "
-      . "away and no second serve is spawned beside it; stop it first\n";
+      . "away and no second serve is spawned beside it; stop it first\n"
+      if @standing;
+
+    # Issue 619, Ryan ruling: master-dead is a loud limit,
+    # no worker records. A listener on the recorded port
+    # the gate cannot prove may be this runtime's own
+    # orphaned worker, and cleaning the record away to
+    # spawn beside it threw away the only identity standing
+    # and read as a start over remains nobody had named.
+    # Listed is not judged: no process table at all (the
+    # macOS shape), a holder the table does not name, and
+    # a listed holder the gate refuses - on Windows the
+    # CIM listing always names it and no marker can be read
+    # there, on Linux an env-cleared or unreadable worker
+    # is listed the same way - are one shape, because a
+    # gate refusal says unprovable, not stranger, and the
+    # same port cannot be bound either way. A same-port
+    # start therefore refuses on every road through here
+    # (background, foreground, Windows), naming pid and
+    # port, the record retained and nothing signalled on
+    # suspicion; the manual step is the operator's, stated
+    # in the death. A different requested port is not
+    # blocked by the old recorded one; no record retains
+    # nothing, and a holder with no record behind it stays
+    # the staging foreign check's to name. No port asked
+    # (the restart cleanup judgement) judges the recorded
+    # port itself, so unprovable remains keep it.
+    return 1
+      if defined $opts{port}
+      && ( $opts{port} !~ /^\d+$/ || $opts{port} != $port );
+    return 1 if !defined $state->{pid};
+    # Hostile two: a gate refusal says unprovable, another
+    # runtime's readable marker says neighbour. The
+    # neighbour retains no record of this runtime's - the
+    # staging foreign check is what names a held port, on
+    # the start that actually tries to bind it - while
+    # every merely unprovable holder above still refuses,
+    # a holder the master's record mismatches included:
+    # that mismatch releases the master's claim, never the
+    # port's, since an orphaned worker reusing the number
+    # reads exactly the same.
+    my @unprovable = grep {
+        !$proven->{$_} && !$self->_positively_foreign_pid($_)
+    } @listeners;
+    return 1 if !@unprovable;
+    die "Dashboard web service record retained: the recorded master "
+      . "is dead and unprovable listener pid(s) "
+      . join( ', ', @unprovable )
+      . " still hold recorded port $port - possibly this runtime's "
+      . "own orphaned workers nothing can prove, so they are "
+      . "named, never signalled, and no second serve is spawned "
+      . "beside them; end them by hand or start on another port\n";
 }
 
 
@@ -753,7 +890,7 @@ sub _start_web_background {
     my $workers = defined $args{workers} ? $args{workers} : 1;
     my $ssl = $args{ssl} ? 1 : 0;
 
-    $self->_refuse_start_over_standing_record;
+    $self->_refuse_start_over_standing_record( port => $port );
     $self->_cleanup_web_files;
     my @command = $self->_background_web_command(
         host    => $host,
@@ -988,7 +1125,7 @@ sub _start_web_windows_background {
     my $workers = defined $args{workers} ? $args{workers} : 1;
     my $ssl = $args{ssl} ? 1 : 0;
 
-    $self->_refuse_start_over_standing_record;
+    $self->_refuse_start_over_standing_record( port => $port );
     $self->_cleanup_web_files;
 
     local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} =
@@ -1649,6 +1786,74 @@ sub _record_proves_pid {
     return "$rec->{starttime}" eq $token->{started} ? 1 : 0
       if defined $rec->{starttime} && defined $token->{started};
     return 0;
+}
+
+# _positively_foreign_pid($pid)
+# Issue 619 hostile two: positive evidence is not missing
+# evidence. Another runtime's readable state-root marker
+# proves a neighbour, where a gate refusal alone says only
+# unprovable - env cleared, unreadable, tokenless and a
+# stranger read alike there. A positively foreign process
+# is never signalled and never blocks this runtime's own
+# verdict; an unprovable one still stands named and
+# retained. A title or a pattern is neither.
+# Input: pid. Output: boolean.
+sub _positively_foreign_pid {
+    my ( $self, $pid ) = @_;
+    return 0 if !defined $pid || $pid !~ /^\d+$/;
+    my $marker = $self->_runtime_marker_judgement( { pid => $pid } );
+    return defined $marker && !$marker ? 1 : 0;
+}
+
+# _token_positively_mismatches($ticks, $started, $token)
+# Whether a live token positively disagrees with a recorded
+# generation: ticks decide alone where both sides carry
+# them (C1), the epoch is the fallback, and nothing
+# comparable - no listing, an unlisted holder, a tokenless
+# record - is no evidence either way, never a recycling.
+# Input: recorded ticks, recorded epoch, live token hash.
+# Output: boolean.
+sub _token_positively_mismatches {
+    my ( $ticks, $started, $token ) = @_;
+    return 0 if !$token;
+    for my $pair ( [ $ticks, $token->{ticks} ], [ $started, $token->{started} ] ) {
+        next if !defined $pair->[0] || !defined $pair->[1];
+        return "$pair->[0]" eq "$pair->[1]" ? 0 : 1;
+    }
+    return 0;
+}
+
+# _record_holder_recycled($rec, $pid, $rows)
+# Issue 619 hostile two: the record's own generation is
+# gone on positive evidence - a comparable token on both
+# sides, and not the same. That releases exactly the claim
+# the record makes (its worker, its master); it says
+# nothing about a holder some other route found standing
+# on a port or in a group, who stays unprovable there.
+# Input: record, pid, optional listing. Output: boolean.
+sub _record_holder_recycled {
+    my ( $self, $rec, $pid, $rows ) = @_;
+    return 0 if !$rec || !$self->_record_in_scope($rec);
+    my $token = @_ > 3 && defined $rows
+      ? $self->_identity_token( $pid, $rows )
+      : eval { $self->_identity_token($pid) };
+    return _token_positively_mismatches( $rec->{startticks},
+        $rec->{starttime}, $token );
+}
+
+# _pair_holder_recycled($pair, $rows)
+# The retained pair's twin of _record_holder_recycled: a
+# pair is [pid, epoch, ticks], and only a comparable
+# mismatch releases it.
+# Input: pair array reference, optional listing.
+# Output: boolean.
+sub _pair_holder_recycled {
+    my ( $self, $pair, $rows ) = @_;
+    return 0 if !$pair || !defined $pair->[0];
+    my $token = @_ > 2 && defined $rows
+      ? $self->_identity_token( $pair->[0], $rows )
+      : eval { $self->_identity_token( $pair->[0] ) };
+    return _token_positively_mismatches( $pair->[2], $pair->[1], $token );
 }
 
 # _started_not_before($child_row, $parent_row)
@@ -2385,6 +2590,153 @@ sub _escalate_proven_pids {
     return @own;
 }
 
+# _complete_serve_family(\@roots, $snapshot, \@known)
+# Issue 619: the teardown signalled the generations it
+# could name - record, listeners, titled, legacy - and a
+# proven member none of those routes listed was forgotten
+# as finished: a worker forked inside the TERM burst, one
+# orphaned to init by the master's TERM death, a
+# TERM-ignoring or refused descendant. This censuses the
+# stopped generations' family whole, bounded rounds so a
+# child born inside one round's TERM is seen by the next:
+# descent by ppid from a stopped root (the root itself
+# may be gone; its number still names the chain), and
+# members of a group a root led - a pgid is its leader's
+# pid by construction, so an orphan that kept the group
+# is found without assuming the root ever led one.
+# Candidacy is never proof: every candidate stands at the
+# central gate under the serve kind before any signal,
+# and the escalation is the established ladder - TERM,
+# teardown bound, token-exact KILL - exact pids only, no
+# group send. A neighbour, an unrecorded bystander, or a
+# descendant no marker or record proves takes no signal.
+# Issue 619 hostile: no signal is not no verdict. Descent
+# and group are discovery, and a candidate discovery found
+# standing that the gate refuses - tokenless, env-cleared,
+# wrong role, unreadable - is returned beside the proven
+# set for the cleanup judgement to name and retain, never
+# dropped into a silent clean; its census token rides the
+# snapshot, so only a positively reissued pid releases
+# it. Every candidate, proven or not, also becomes a
+# discovery root for the next round: an orphan's own child
+# chains to the orphan, not to the stopped root, and a
+# child born beside a standing tokenless member is still
+# inside the bounded rounds. Discovery widens, proof never
+# does.
+# Bounds named: a child born after the final census, one
+# that left the group and the chain before any census,
+# and a family no listing exists for (macOS) are outside
+# this reach; the last is warned loud rather than read as
+# a family judged whole, and what stands through the
+# ladder, proven or unprovable, is returned for the
+# cleanup judgement to name and retain.
+# Issue 619 hostile two: positively foreign is not
+# unprovable, and a listing lost is not a listing that
+# never stood. A neighbour runtime's own marked process
+# in the chain or the group is refused on positive
+# evidence: never signalled, and no block on a clean
+# stop for as long as the neighbour lives. No listing at
+# the first census, where this stop never had one (the
+# macOS shape), keeps its loud limit and no standing
+# verdict, or every Mac stop is unfinished for ever; a
+# listing lost after one that worked - in this census, or
+# earlier in this stop, which the caller names - has
+# judged nothing whole, and neither has a census bound
+# that expires without a quiet round, so both return
+# incomplete for the cleanup judgement to retain.
+# Input: stopped root pids, the stop's generation
+# snapshot (mutated with captures), pids already judged,
+# and whether this stop has already read a listing.
+# Output: proven family pids escalated, unprovable family
+# pids found standing, as two array references, and an
+# incomplete-census flag.
+sub _complete_serve_family {
+    my ( $self, $roots, $snapshot, $known, $had_listing ) = @_;
+    my %root = map { $_ => 1 }
+      grep { defined $_ && /^\d+$/ && $_ > 1 } @{ $roots || [] };
+    return ( [], [], 0 ) if !%root;
+    my %known = map { $_ => 1 } grep { defined $_ } @{ $known || [] };
+    $known{$_} = 1 for keys %root;
+    my ( @members, @unprovable );
+    my $incomplete = 0;
+    my $quiet      = 0;
+    for ( 1 .. 3 ) {
+        my $rows = eval { $self->_identity_rows };
+        if ( !defined $rows ) {
+            if ($had_listing) {
+                warn "d2 stop: process listing lost mid-census, so the stopped serve's family was not judged whole - a worker born inside the teardown may still stand; record retained\n";
+                $incomplete = 1;
+            }
+            else {
+                warn "d2 stop: no process listing could census the stopped serve's family, so family cleanup is incomplete - a worker no route named may still stand\n";
+            }
+            last;
+        }
+        $had_listing = 1;
+        my %by_pid = map { $_->{pid} => $_ } @$rows;
+        my @candidates;
+        for my $row (@$rows) {
+            my $candidate = $row->{pid};
+            next
+              if !defined $candidate || $candidate <= 1
+              || $candidate == $$ || $known{$candidate}
+              || ( $row->{state} || '' ) eq 'Z'
+              || !$self->_pid_is_running($candidate);
+            my $family =
+              ( defined $row->{pgid} && $root{ $row->{pgid} } ) ? 1 : 0;
+            my %seen;
+            my $walk = $row;
+            while ( !$family && $walk && defined $walk->{ppid}
+                && !$seen{ $walk->{ppid} }++ )
+            {
+                $family = 1 if $root{ $walk->{ppid} };
+                $walk = $by_pid{ $walk->{ppid} };
+            }
+            push @candidates, $candidate if $family;
+        }
+
+        # The neighbour is not a candidate at all: its own
+        # marker proves it another runtime's, so it takes
+        # no signal, stands in no verdict, and a round that
+        # found only neighbours is a quiet round. What
+        # stands below it in the chain or the group is
+        # discovered on its own row and judged on its own
+        # evidence, never released or taken with it.
+        @candidates =
+          grep { !$self->_positively_foreign_pid($_) } @candidates;
+        if ( !@candidates ) { $quiet = 1; last; }
+        my @own = $self->_escalate_proven_pids( \@candidates, $snapshot, [] );
+        my %own = map { $_ => 1 } @own;
+        for my $candidate ( grep { !$own{$_} } @candidates ) {
+            my $row = $by_pid{$candidate};
+            $snapshot->{$candidate} = $row->{ticks} // $row->{started}
+              if $row && !exists $snapshot->{$candidate};
+            push @unprovable, $candidate;
+        }
+        # Judged once per stop, proven or not: an unproven
+        # candidate re-gated every round buys nothing, and
+        # a proven one already took the whole ladder. Both
+        # stay discovery roots, and a round that found only
+        # unprovable members does not end the census - what
+        # stands beside them is the next round's to see.
+        $known{$_} = 1 for @candidates;
+        $root{$_}  = 1 for @candidates;
+        push @members, @own;
+    }
+    if ( $had_listing && !$quiet && !$incomplete ) {
+
+        # The bound expired on a round that was still
+        # finding members: a child born inside that round's
+        # TERM was never censused, so this is the staging
+        # census-bound expiry in the stop's shape - named
+        # incomplete and retained, never a family judged
+        # whole. The next stop censuses it again.
+        warn "d2 stop: the family census did not close inside its bound, so a late worker may still stand unjudged; record retained\n";
+        $incomplete = 1;
+    }
+    return ( \@members, \@unprovable, $incomplete );
+}
+
 # stop_web()
 # Stops the managed web service, including older compatible process shapes.
 # Input: none.
@@ -2501,6 +2853,9 @@ sub stop_web {
       ? grep { !$proven_listeners->{$_} } @all_listeners
       : ();
     my @dropped_at_term;
+    my @unprovable_family;
+    my $family_incomplete   = 0;
+    my $ajax_trees_standing = 0;
     my $send_checked = sub {
         my ( $signal, $basis, @pids ) = @_;
         return $self->_gated_signal( $signal,
@@ -2520,8 +2875,19 @@ sub stop_web {
         warn "d2 stop: proven pid $_ still standing after TERM and KILL; "
           . "record retained, not cleaned away\n"
           for @standing;
-        my @holders =
-          grep { $self->_pid_is_running($_) } @unproven_recorded;
+        # Issue 619 hostile two, every dropped and unproven
+        # set alike: a holder another runtime's marker
+        # proves a neighbour is not this stop's survivor,
+        # however it was discovered - listener on the
+        # recorded port, dropped at the TERM, titled
+        # generation, late listener, family member. Only
+        # the unprovable stand here; a proven generation
+        # above is judged by its token, never released by
+        # a marker its own generation carries.
+        my @holders = grep {
+            $self->_pid_is_running($_)
+              && !$self->_positively_foreign_pid($_)
+        } @unproven_recorded;
         warn "d2 stop: unproven listener pid $_ on port "
           . ( defined $port ? $port : '?' )
           . " still holds the recorded port; record retained\n"
@@ -2529,12 +2895,48 @@ sub stop_web {
         # Dropped at the TERM is left standing, and standing
         # retains: cleaning the record away here forgot the
         # very holder the drop had just named.
-        my @dropped = grep { !$seen{$_}++ && $self->_pid_is_running($_) }
-          @dropped_at_term;
+        my @dropped = grep {
+            !$seen{$_}++ && $self->_pid_is_running($_)
+              && !$self->_positively_foreign_pid($_)
+        } @dropped_at_term;
         warn "d2 stop: pid $_ dropped unproven at the TERM is still "
           . "standing; record retained\n"
           for @dropped;
-        return 0 if @standing || @holders || @dropped || $companion_error;
+
+        # Issue 619 hostile: a family member the census
+        # found and the gate refused was never signalled,
+        # and standing here it is named and retained exactly
+        # as a proven survivor is - judged at this cleanup,
+        # after the recorded trees, so a member those trees
+        # ended reads gone, and released only by death or a
+        # positively reissued pid.
+        my @family_standing = grep {
+            !$seen{$_}++ && $self->_pid_is_running($_)
+              && !$self->_positively_foreign_pid($_)
+              && $self->_generation_state( $snapshot, $_ ) ne 'changed'
+        } @unprovable_family;
+        warn "d2 stop: unprovable family pid $_ still standing, "
+          . "never signalled on descent or group alone; record retained\n"
+          for @family_standing;
+        # Issue 619: a recorded ajax tree left standing is
+        # this stop's survivor too - its verdict was
+        # discarded beside a clean cleanup.
+        warn "d2 stop: recorded ajax trees still standing; "
+          . "record retained, not cleaned away\n"
+          if $ajax_trees_standing;
+        # A census that never judged the family whole -
+        # listing lost after one that worked, or a bound
+        # that expired still finding members - is standing
+        # with nobody to name: named-but-finished was the
+        # fault, and the record is what a later stop
+        # censuses from.
+        warn "d2 stop: family census incomplete; record retained, "
+          . "not cleaned away\n"
+          if $family_incomplete;
+        return 0
+          if @standing || @holders || @dropped || @family_standing
+          || $family_incomplete || $companion_error
+          || $ajax_trees_standing;
         $self->_cleanup_web_files;
         return 1;
     };
@@ -2653,10 +3055,17 @@ sub stop_web {
             if ( defined $candidate && $live{$candidate}
                 && !$proven->{$candidate} )
             {
-                warn "d2 stop: pid $candidate is unproven at the TERM "
-                  . "(recycled or never proven in this stop's scans); "
-                  . "left standing\n";
-                push @dropped_at_term, $candidate;
+                if ( $self->_positively_foreign_pid($candidate) ) {
+                    warn "d2 stop: pid $candidate is another runtime's "
+                      . "own process; left alone, no verdict of this "
+                      . "stop rides it\n";
+                }
+                else {
+                    warn "d2 stop: pid $candidate is unproven at the TERM "
+                      . "(recycled or never proven in this stop's scans); "
+                      . "left standing\n";
+                    push @dropped_at_term, $candidate;
+                }
 
                 # The first place is the stop's pid: dropped, it
                 # stays undef, never the next listener's number.
@@ -2784,6 +3193,26 @@ sub stop_web {
                 $self->_wait_for_windows_proven_port_release( $port, $host );
             }
         }
+        # Issue 619: the family census is this branch's too,
+        # not POSIX alone. The CIM listing carries no group,
+        # but a Windows child keeps naming its parent after
+        # the parent ends, so descent still finds a refused
+        # or tokenless descendant; proven members take the
+        # same exact-pid ladder, unprovable ones stand in
+        # the cleanup judgement named and retained.
+        my ( $win_family, $win_unprovable, $win_incomplete ) =
+          $self->_complete_serve_family(
+            [ $pid, @listener_pids, @legacy_web_pids, @late_escalated_win ],
+            $win_snapshot,
+            [ $pid, @listener_pids, @ajax_worker_pids, @legacy_web_pids,
+              @late_escalated_win ],
+
+            # A token in the snapshot is a CIM listing this
+            # stop already read, so a census listing that
+            # fails now was lost, never absent by platform.
+            ( grep { defined $_ } values %{$win_snapshot} ) ? 1 : 0 );
+        @unprovable_family = @{$win_unprovable};
+        $family_incomplete = $win_incomplete;
         # The POSIX branch below reaps the stopped children so a later
         # liveness check sees them gone; the Windows branch never did.
         # On Windows an exited GoRoutine child stays in the spawn
@@ -2792,11 +3221,11 @@ sub stop_web {
         # running after stop_web (build #261 failed t/09 test 348 on
         # Windows; micro t/989 proved the child was dead and only the
         # registry entry survived). Mirror the reap here.
-        $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids );
-        $self->_terminate_recorded_ajax_trees;
+        $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids, @{$win_family} );
+        $ajax_trees_standing = !$self->_terminate_recorded_ajax_trees;
         my $win_clean = $cleanup_unless_standing->(
             $win_snapshot, $pid, @listener_pids, @ajax_worker_pids,
-            @legacy_web_pids, @late_escalated_win );
+            @legacy_web_pids, @late_escalated_win, @{$win_family} );
         $self->_progress_emit(
             $progress,
             {
@@ -2892,10 +3321,32 @@ sub stop_web {
                 # silently left - a titled generation on
                 # this port with no own marker and no
                 # validated record is this stop's survivor.
-                warn "d2 stop: titled pid $proc->{pid} on port "
-                  . "$sweep_port is unproven (no own marker, no "
-                  . "validated record); left standing\n"
-                  if $self->_titled_web_candidate_for_port( $proc, $sweep_port );
+                # Issue 619: named is not finished either.
+                # On a port the record named it stands in
+                # the cleanup judgement with every other
+                # dropped holder, record retained; a
+                # configuration-only port keeps the warning
+                # alone, as its unproven listeners do.
+                if ( $self->_titled_web_candidate_for_port( $proc, $sweep_port ) ) {
+
+                    # Hostile two: the titled twin of the
+                    # family judgement. A neighbour's titled
+                    # generation on this port is proven
+                    # foreign by its marker, not unproven by
+                    # its title, and blocks nothing.
+                    if ( $self->_positively_foreign_pid( $proc->{pid} ) ) {
+                        warn "d2 stop: titled pid $proc->{pid} on port "
+                          . "$sweep_port is another runtime's own "
+                          . "process; left alone\n";
+                    }
+                    else {
+                        warn "d2 stop: titled pid $proc->{pid} on port "
+                          . "$sweep_port is unproven (no own marker, no "
+                          . "validated record); left standing\n";
+                        push @dropped_at_term, $proc->{pid}
+                          if $port_from_record;
+                    }
+                }
                 next;
             }
             next
@@ -3031,7 +3482,8 @@ sub stop_web {
       grep { defined $_ }
       ( $pid, @listener_pids, @titled_web_pids, @legacy_web_pids, @late_escalated );
     my $watch_generations =
-      $self->_stop_web_late_generations( $port, \@term_seeds, $in_transition ) || {};
+      $self->_stop_web_late_generations( $port, \@term_seeds, $in_transition,
+        $term_rows ? 1 : 0 ) || {};
     $watch_generations = {} if ref $watch_generations ne 'HASH';
     for my $watch_pid ( keys %{$watch_generations} ) {
         $term_ticks{$watch_pid} = $watch_generations->{$watch_pid}
@@ -3039,19 +3491,48 @@ sub stop_web {
           || !exists $term_ticks{$watch_pid};
     }
 
+    # Issue 619: the stopped generations' family whole,
+    # after the watch so a late generation's members stand
+    # in the same census - late-born, orphaned,
+    # TERM-ignoring and refused proven members reached on
+    # the established ladder, or named by the cleanup
+    # judgement below with the record retained.
+    my ( $family_members, $family_unprovable, $census_incomplete ) =
+      $self->_complete_serve_family(
+        [ $pid, @listener_pids, @titled_web_pids, @legacy_web_pids,
+          @late_escalated, keys %{$watch_generations} ],
+        \%term_ticks,
+        [ $pid, @listener_pids, @titled_web_pids, @ajax_worker_pids,
+          @legacy_web_pids, @late_escalated, keys %{$watch_generations} ],
+
+        # The TERM listing is this stop's own proof a
+        # listing stood: one that fails at the census after
+        # it was lost mid-operation, and only a stop that
+        # never had one keeps the macOS loud limit.
+        $term_rows ? 1 : 0 );
+    my @family_members = @{$family_members};
+    @unprovable_family = @{$family_unprovable};
+    $family_incomplete =
+      $census_incomplete || $self->{_late_watch_listing_lost} ? 1 : 0;
+    warn "d2 stop: process listing lost in the late-generation watch, "
+      . "so a generation staging behind the teardown was never judged; "
+      . "record retained\n"
+      if $self->{_late_watch_listing_lost};
+
     # Issue 343, record arm: the recorded Ajax trees are
     # terminated here, after the web pid is down so no new
     # spawn can land behind the teardown's back, with the
     # validated record reach beside the title and marker
     # finders above.
-    $self->_terminate_recorded_ajax_trees;
+    $ajax_trees_standing = !$self->_terminate_recorded_ajax_trees;
 
     # Issue 479: the late escalated generations stand in
     # the cleanup judgement too - a proven late listener
     # standing through TERM and KILL retains its record.
     my $clean = $cleanup_unless_standing->( \%term_ticks,
         $pid, @listener_pids, @titled_web_pids, @ajax_worker_pids,
-        @legacy_web_pids, @late_escalated, keys %{$watch_generations} );
+        @legacy_web_pids, @late_escalated, keys %{$watch_generations},
+        @family_members );
     $self->_progress_emit(
         $progress,
         {
@@ -3386,7 +3867,8 @@ sub _web_start_processes_for_port {
 # read showed a serve in transition.
 # Output: true value.
 sub _stop_web_late_generations {
-    my ( $self, $port, $already_termed, $in_transition ) = @_;
+    my ( $self, $port, $already_termed, $in_transition, $had_listing ) = @_;
+    $self->{_late_watch_listing_lost} = 0;
     return {} if !defined $port || $port !~ /^\d+$/;
     my %watch_seen;
     my $waited       = 0;
@@ -3462,6 +3944,22 @@ sub _stop_web_late_generations {
         my @standing  = $self->_proven_serve_listeners( $port, \@listeners );
         my @starters  = map { $_->{pid} } $self->_web_start_processes_for_port($port);
         my $rows      = $self->_proc_tree_rows;
+
+        # Issue 619: a poll that cannot list, where this stop
+        # or this watch already read a listing, is no clear
+        # poll - a generation staging behind it was never
+        # judged. A later listing that stands judges the
+        # port whole again and clears the loss; no listing
+        # from the first read keeps the platform limit. The
+        # stop carries a loss still standing at the end into
+        # its cleanup judgement.
+        if ( defined $rows ) {
+            $had_listing = 1;
+            $self->{_late_watch_listing_lost} = 0;
+        }
+        elsif ($had_listing) {
+            $self->{_late_watch_listing_lost} = 1;
+        }
         my %ticks_of;
         if ($rows) {
             %ticks_of = map { $_->{pid} => $_->{ticks} } @{$rows};
@@ -4197,9 +4695,18 @@ sub _ajax_record_targets {
 # Output: true when a live group member stands.
 sub _ajax_record_group_standing {
     my ( $self, $rows, $rec ) = @_;
+
+    # Issue 619 hostile two: group membership is discovery,
+    # and a member another runtime's marker proves a
+    # neighbour is not this record's survivor, however
+    # young it stands in the group. The worker's own row is
+    # judged by its record token beside this, never
+    # released here on a marker.
     return grep {
         $_->{pgid} == $rec->{pgid} && $_->{state} ne 'Z'
           && $self->_ajax_row_not_older_than_worker( $_, $rec )
+          && ( $_->{pid} == $rec->{pid}
+            || !$self->_positively_foreign_pid( $_->{pid} ) )
     } @$rows;
 }
 
@@ -4583,14 +5090,84 @@ sub _terminate_recorded_ajax_trees {
         # second deadline for the burst.
         local $_SIGNAL_DEADLINE = time() + 15;
         my @records = $self->_read_ajax_spawn_records;
+        return 1 if !@records;
+
+        # Issue 619 hostile two: positively recycled is not
+        # unproven, on this road as on POSIX. The record
+        # carries its token and the CIM row for the live
+        # holder a different one, so the worker is gone on
+        # positive evidence; Windows pids are reissued fast,
+        # and counting the stranger standing left every stop
+        # unfinished and the record retained until that
+        # stranger died. One judgement per record, worker
+        # and retained pairs alike, at entry and again at
+        # the end: dead, positively recycled, or another
+        # runtime's marked holder releases exactly that
+        # claim and consumes a record with nothing else
+        # standing; tokenless, unreadable, unlisted and
+        # incomparable stand named and retained, and nobody
+        # unproven is ever signalled. A listing this cash-out
+        # read and then lost judged nothing whole, as the
+        # POSIX twins hold; no listing from the first read
+        # keeps the live-unjudged discipline alone.
+        my $entry_rows  = eval { $self->_identity_rows };
+        my $had_listing = defined $entry_rows ? 1 : 0;
+        my $record_standing = sub {
+            my ( $rec, $rows ) = @_;
+            my @who;
+            for my $pair ( @{ $rec->{stored_pairs} || [] } ) {
+                next if !$self->_pid_is_running( $pair->[0] );
+                next
+                  if defined $rows
+                  && $self->_pair_holder_recycled( $pair, $rows );
+                push @who, $pair->[0];
+            }
+            my $pid = $rec->{pid};
+            if ( $self->_pid_is_running($pid) ) {
+                my $recycled = defined $rows
+                  && $self->_record_holder_recycled( $rec, $pid, $rows );
+                my $proven = defined $rows
+                  && $self->_record_proves_pid( $rec, $pid, $rows, 'ajax' );
+                push @who, $pid
+                  if !$recycled
+                  && ( $proven || !$self->_positively_foreign_pid($pid) );
+            }
+            my %seen;
+            return grep { !$seen{$_}++ } @who;
+        };
+        my $listing_lost = sub {
+            warn "d2 stop: process listing lost mid-escalation; "
+              . "recorded ajax trees unjudged whole, records retained\n";
+            return 0;
+        };
+        my $finish = sub {
+            my $rows = eval { $self->_identity_rows };
+            return $listing_lost->() if $had_listing && !defined $rows;
+            my $standing = 0;
+            for my $rec (@records) {
+                my @who = $record_standing->( $rec, $rows );
+                if (@who) {
+                    $standing = 1;
+                    warn "d2 stop: recorded ajax pid $_ still standing; "
+                      . "record retained, nothing signalled on suspicion\n"
+                      for @who;
+                }
+                else {
+                    unlink $rec->{file} if $rec->{file};
+                }
+            }
+            return $standing ? 0 : 1;
+        };
         my @live;
         for my $rec (@records) {
             my $pid = $rec->{pid};
             next if !$self->_pid_is_running($pid);
-            if ( !$self->_record_proves_pid( $rec, $pid, undef, 'ajax' ) ) {
-                warn "d2 stop: recorded ajax pid $pid is unproven or recycled; left standing\n";
+            if ( !$self->_record_proves_pid( $rec, $pid, $entry_rows, 'ajax' ) ) {
+                warn "d2 stop: recorded ajax pid $pid is unproven; left standing\n"
+                  if $record_standing->( $rec, $entry_rows );
                 next;
             }
+            $had_listing = 1;
             push @live, $rec;
             eval {
                 $self->_gated_signal( 'TERM',
@@ -4599,34 +5176,43 @@ sub _terminate_recorded_ajax_trees {
                 1;
             };
         }
-        return 1 if $self->{_ajax_escape_cashout} || !@live;
+
+        # The escape stays the bounded TERM sweep and its
+        # caller exits whatever stands; the verdict it hands
+        # back is still the honest one, and a record with
+        # nothing standing is consumed on either road.
+        return $finish->() if $self->{_ajax_escape_cashout} || !@live;
         for ( 1 .. 20 ) {
             last if !grep { $self->_pid_is_running( $_->{pid} ) } @live;
             last if time() >= $_SIGNAL_DEADLINE;
             sleep 0.1;
         }
+        my $kill_rows = eval { $self->_identity_rows };
+        return $listing_lost->() if $had_listing && !defined $kill_rows;
         for my $rec (@live) {
             my $pid = $rec->{pid};
-            if ( $self->_pid_is_running($pid) ) {
-                if ( $self->_record_proves_pid( $rec, $pid, undef, 'ajax' ) ) {
-                    eval {
-                        $self->_gated_signal( 'KILL',
-                            $self->_checked_proof(
-                                'ajax-record-token-exact', $pid ),
-                            $pid );
-                        1;
-                    };
-                }
-                else {
-                    warn "d2 stop: recorded ajax pid $pid changed generation during the grace; left standing\n";
-                }
+            next if !$self->_pid_is_running($pid);
+            if ( $self->_record_proves_pid( $rec, $pid, $kill_rows, 'ajax' ) ) {
+                eval {
+                    $self->_gated_signal( 'KILL',
+                        $self->_checked_proof(
+                            'ajax-record-token-exact', $pid ),
+                        $pid );
+                    1;
+                };
             }
-            unlink $rec->{file} if !$self->_pid_is_running($pid);
+            elsif ( !( defined $kill_rows
+                    && $self->_record_holder_recycled( $rec, $pid, $kill_rows ) ) )
+            {
+
+                # A generation positively reissued inside the
+                # grace is gone, not a survivor; only a holder
+                # nothing can judge is named standing here.
+                warn "d2 stop: recorded ajax pid $pid could not be proven "
+                  . "its recorded generation during the grace; left standing\n";
+            }
         }
-        # Parenthesised whole: unparenthesised, grep takes
-        # the ternary as its list and this returned the
-        # grep of 0 or 1, never whether a record stands.
-        return ( grep { $self->_pid_is_running( $_->{pid} ) } @live ) ? 0 : 1;
+        return $finish->();
     }
     my @records = $self->_read_ajax_spawn_records;
     return 1 if !@records;
@@ -4641,7 +5227,29 @@ sub _terminate_recorded_ajax_trees {
     # a listing that fails mid-escalation stops the
     # escalation where it stands and preserves the records.
     my $rows = $self->_proc_tree_rows;
-    return 1 if !defined $rows;
+    if ( !defined $rows ) {
+
+        # Issue 619: nothing judged is not finished. A live
+        # recorded pid or retained pair no listing could
+        # judge - the macOS shape - keeps its file and
+        # returns standing, named and never signalled on
+        # suspicion; it may be a reused stranger, so the
+        # record reads unfinished until that pid dies. Every
+        # named pid dead is clean, or a stale record would
+        # be unfinished for ever.
+        # Hostile two: no listing judges no token, but a
+        # readable marker of another runtime still proves a
+        # neighbour, and a neighbour retains no record here.
+        my @live = grep {
+            $self->_pid_is_running($_)
+              && !$self->_positively_foreign_pid($_)
+        } map { ( $_->{pid}, map { $_->[0] } @{ $_->{stored_pairs} || [] } ) }
+          @records;
+        warn "d2 stop: recorded ajax pid $_ is live and no listing "
+          . "could judge it; record retained, nothing signalled\n"
+          for @live;
+        return @live ? 0 : 1;
+    }
     my @active;
     for my $rec (@records) {
         # A record whose worker's pid stands recycled is
@@ -4660,6 +5268,38 @@ sub _terminate_recorded_ajax_trees {
     }
     return 1 if !@active;
     my %seen_record_file = map { $_->{file} => 1 } @records;
+
+    # Issue 619 hostile: one verdict for a listing lost at
+    # any point after the entry census - in the wait, at an
+    # admit, at the re-read after the wait, after the fresh
+    # grace, in the settle, in the escape's one re-read.
+    # The twins used to disagree: the wait judged the worker
+    # pid alone over a standing descendant, the re-reads
+    # returned clean outright, the settle alone stood. A
+    # cash-out that can no longer list has judged nothing
+    # whole - not the last-known set, not a child born
+    # inside the window, not records waiting to be admitted
+    # - so it is standing, every record retained, the
+    # last-known live pids named; the next cash-out that can
+    # list judges it whole. The entry reading keeps its own
+    # discipline above, where every named pid dead is clean.
+    my $listing_lost = sub {
+        my %seen;
+        my @live = grep { !$seen{$_}++ && $self->_pid_is_running($_) }
+          map {
+            ( $_->{pid},
+              ( map { $_->[0] } @{ $_->{stored_pairs} || [] } ),
+              ( map { $_->[0] } @{ $_->{targets}      || [] } ),
+              keys %{ $_->{roots} || {} } )
+          } @active;
+        warn "d2 stop: process listing lost mid-escalation with "
+          . "recorded ajax pid $_ last known standing; record retained\n"
+          for @live;
+        warn "d2 stop: process listing lost mid-escalation; "
+          . "recorded ajax trees unjudged whole, records retained\n"
+          if !@live;
+        return 0;
+    };
 
     # The census's discoveries are written back into each
     # record before anything is signalled, so the retained
@@ -4685,14 +5325,21 @@ sub _terminate_recorded_ajax_trees {
         # record, its KILL step deferred to the next
         # cash-out of the same record. No window, no KILL:
         # the exit this call precedes is the escape's
-        # immediate one.
+        # immediate one. The exit is the caller's whatever
+        # stands; the verdict handed back is still honest -
+        # standing or unjudged is never clean (issue 619).
         $rows = $self->_proc_tree_rows;
-        return 1 if !defined $rows;
+        return $listing_lost->() if !defined $rows;
+        my $escape_standing = 0;
         for my $rec (@active) {
-            unlink $rec->{file}
-              if !$self->_ajax_record_anything_standing( $rows, $rec );
+            if ( $self->_ajax_record_anything_standing( $rows, $rec ) ) {
+                $escape_standing = 1;
+            }
+            else {
+                unlink $rec->{file};
+            }
         }
-        return 1;
+        return $escape_standing ? 0 : 1;
     }
 
     my $listing_failed = 0;
@@ -4738,14 +5385,14 @@ sub _terminate_recorded_ajax_trees {
         }
     }
 
-    return 1 if $listing_failed;
+    return $listing_lost->() if $listing_failed;
 
     $rows = $self->_proc_tree_rows;
-    return 1 if !defined $rows;
+    return $listing_lost->() if !defined $rows;
     my ( $admitted, $admit_rows, $admit_failed ) =
       $self->_admit_ajax_records_published_since( \%seen_record_file,
         $own_group );
-    return 1 if $admit_failed;
+    return $listing_lost->() if $admit_failed;
     if ($admit_rows) {
         $rows = $admit_rows;
         push @active, @$admitted;
@@ -4828,7 +5475,7 @@ sub _terminate_recorded_ajax_trees {
                 $grace += $self->_runtime_poll_interval;
             }
             $rows = $self->_proc_tree_rows;
-            return 1 if !defined $rows;
+            return $listing_lost->() if !defined $rows;
             %by_pid = map { $_->{pid} => $_ } @$rows;
             for my $rec (@active) {
                 my $carried = delete $rec->{_kill_generations};
@@ -4861,11 +5508,38 @@ sub _terminate_recorded_ajax_trees {
         }
     }
 
-    return 0 if !defined $rows;
+    return $listing_lost->() if !defined $rows;
     my $standing = 0;
     for my $rec (@active) {
         if ( $self->_ajax_record_anything_standing( $rows, $rec ) ) {
             $standing = 1;
+
+            # Issue 619: standing is named, pid by pid, not a
+            # bare false - the tokenless group member no gate
+            # proved and no signal touched stands in this list
+            # beside a proven survivor, so the operator is told
+            # who holds the record, never only that something
+            # does.
+            my %by_pid = map { $_->{pid} => $_ } @$rows;
+            my %seen;
+            my $rec_state = $self->_ajax_record_state( $rows, $rec );
+            my @who = grep { !$seen{$_}++ && $by_pid{$_} && $by_pid{$_}{state} ne 'Z' }
+              ( ( $rec_state eq 'live' ? $rec->{pid} : () ),
+                ( $self->_ajax_record_state( $rows, $rec ) eq 'recycled' ? ()
+                  : map { $_->{pid} }
+                    grep { defined $rec->{pgid} && $_->{pgid} == $rec->{pgid}
+                      && $self->_ajax_row_not_older_than_worker( $_, $rec )
+                      && ( $_->{pid} == $rec->{pid}
+                        || !$self->_positively_foreign_pid( $_->{pid} ) ) }
+                    @$rows ),
+                ( map { $_->[0] }
+                    @{ $self->_ajax_record_retained_standing( $rows, $rec ) } ),
+                keys %{ $self->_ajax_record_roots( $rows, $rec ) },
+                ( map { $_->[0] } @{ $self->_ajax_record_targets( $rows, $rec ) } ) );
+            @who = ( $rec->{pid} ) if !@who;
+            warn "d2 stop: recorded ajax pid $_ still standing; "
+              . "record retained\n"
+              for @who;
         }
         else {
             unlink $rec->{file};
@@ -7132,10 +7806,22 @@ sub _stop_web_pid_as_its_watcher {
     # has dropped the web pid from the known members.
     my $root_started = $root->{started};
     my ( %refused, %dropped, %refused_descendant );
+    my $listing_lost = 0;
     for my $look ( 1 .. $looks ) {
         if ( $look > 1 ) {
             $rows = $self->_windows_process_tree_rows;
-            last if !$rows;
+            if ( !$rows ) {
+
+                # Issue 619: the first listing stood and the
+                # tree was ended from it, so a later look
+                # that cannot list has judged no child born
+                # in between. The web going is not this stop
+                # a success over a tree never rejudged whole;
+                # a tree no first listing could name keeps
+                # its ruled proven-pid-alone road above.
+                $listing_lost = 1;
+                last;
+            }
 
             # Issue 479: a known member anchors the walk
             # only while the fresh listing still shows that
@@ -7167,7 +7853,8 @@ sub _stop_web_pid_as_its_watcher {
         for my $line ( @{$refused} ) {
             $refused_descendant{$1} = 1 if $line =~ /\A(\d+):/;
         }
-        my @targets = map { $_->[0] } @{$found};
+        my @targets = grep { !$self->_positively_foreign_pid($_) }
+          map { $_->[0] } @{$found};
         if ( $look == 1 ) {
             push @targets, $pid;
         }
@@ -7176,7 +7863,8 @@ sub _stop_web_pid_as_its_watcher {
               map { $_->{pid} }
               grep { exists $known{ $_->{pid} } && defined $_->{started} && $_->{started} eq $known{ $_->{pid} } } @{$rows};
         }
-        $known{ $_->[0] } = $_->[1] for @{$found};
+        $known{ $_->[0] } = $_->[1]
+          for grep { !$self->_positively_foreign_pid( $_->[0] ) } @{$found};
         last if !@targets;
         $self->_gated_exact_kill(
             $self->_checked_proof(
@@ -7189,7 +7877,11 @@ sub _stop_web_pid_as_its_watcher {
     # A refused descendant still standing is remembered:
     # the web going does not make this stop a success over
     # a tree member it named and left.
+    $self->_log_web_lifetime_owner_event( $log_path,
+        "web tree listing lost: $prefix the process tree of web pid $pid could not be listed again after its first look, so a descendant born in between was never judged and this stop is not a success" )
+      if $listing_lost;
     my $refused_standing = sub {
+        return 1 if $listing_lost;
         return grep { $self->_pid_is_running($_) } keys %refused_descendant;
     };
     for ( 1 .. 30 ) {
@@ -7957,13 +8649,27 @@ sub _terminate_serve_children_before_exit {
     }
     return 1 if !%child;
     my $fresh = $self->_proc_tree_rows;
-    return 1 if !$fresh;
+    if ( !$fresh ) {
+
+        # Issue 619: a listing lost after the one that found
+        # the children is not the children gone. This exit
+        # cannot retain a verdict, so it names the limit
+        # loud instead of ending in silence over them.
+        warn "d2 web end: process listing lost before the serve's "
+          . "children could be rejudged, so a child may still stand "
+          . "unended and unsignalled on suspicion\n";
+        return 1;
+    }
     my %standing = map { $_->{pid} => $_ } @{$fresh};
     for my $pid ( sort { $a <=> $b } keys %child ) {
         my $row = $standing{$pid} or next;
         next if $row->{ppid} != $$;
         next if $row->{state} eq 'Z';
         next if $row->{ticks} != $child{$pid};
+
+        # A direct child another runtime's marker proves a
+        # neighbour is that runtime's, ticks exact or not.
+        next if $self->_positively_foreign_pid($pid);
         $self->_gated_kill( 'KILL',
             $self->_checked_proof( 'own-child-ticks-exact', $pid ), $pid );
     }
