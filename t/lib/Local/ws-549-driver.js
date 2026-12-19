@@ -129,6 +129,67 @@ globalThis.WebSocket = FakeWS;
       sockets: FakeWS.all.length, readyState: only.readyState } }));
     process.exit(0);
   }
+  // Old-socket frame and the successor stale clock
+  // (Amazon Q, PR 566 at 2e10e9cb, mechanism trued): a
+  // frame landing on the CLOSING socket before the
+  // successor opens cannot delay anything, because
+  // onopen stamps lastFrameAt itself. The standing hole
+  // is later: onmessage is never detached and noteFrame
+  // knows no socket identity, so a frame already in
+  // flight on the old socket, delivered after the
+  // successor stands open and silent, advances the
+  // successor clock. One such frame at 44 seconds of
+  // successor silence must not buy that connection a
+  // fresh 45: at 46 seconds since the successor opened,
+  // with no frame on the successor itself, stale must
+  // fire on it. Whether the old frame reaches its
+  // handler is left open, as in the late-frame arm.
+  if (process.argv[3] === 'old-socket-clock') {
+    const states = [];
+    globalThis.D2WS.onstate((s) => states.push(s));
+    globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
+    const old = FakeWS.all[0];
+    old.openNow();
+    globalThis.D2WS.subscribe('ws:collector:flow549', () => {});
+    old.frame('ws:collector:flow549', 'before');
+    const stuck = (ws) => {
+      ws.closeCalls = 0;
+      ws.close = function () {
+        this.closeCalls++;
+        if (!this.closedAt) this.closedAt = realNow();
+        this.closed = true; this.readyState = 2;
+      };
+    };
+    stuck(old);
+    now += 46000;
+    for (let i = 0; i < 120 && FakeWS.all.length < 2; i++) {
+      await sleep(100); now += 100;
+    }
+    const next = FakeWS.all[1];
+    let premise = { sockets: FakeWS.all.length,
+      oldReadyState: old.readyState, oldCloseCalls: old.closeCalls,
+      states: states.slice() };
+    if (next) {
+      stuck(next);
+      next.openNow();
+      premise = { ...premise, nextReadyState: next.readyState,
+        nextCloseCalls: next.closeCalls, states: states.slice() };
+      // Synchronous on purpose: no stale tick may run
+      // between the 44 second advance and the old frame.
+      now += 44000;
+      old.frame('ws:collector:flow549', 'old-late');
+      now += 2000;
+      for (let i = 0; i < 30 && !next.closeCalls; i++) {
+        await sleep(100); now += 100;
+      }
+    }
+    console.log(JSON.stringify({ oldClock: { premise,
+      sockets: FakeWS.all.length,
+      nextCloseCalls: next ? next.closeCalls : null,
+      nextReadyState: next ? next.readyState : null,
+      states } }));
+    process.exit(0);
+  }
   // A resubscribed inactive entry keeps its page ownership
   // (CodeRabbit, PR 566), its own invocation. A shared
   // helper completes, so the entry stands inactive with

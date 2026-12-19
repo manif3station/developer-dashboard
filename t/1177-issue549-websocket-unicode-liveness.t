@@ -425,14 +425,14 @@ $server->stop if $server && $started;
 
 SKIP: {
     require Developer::Dashboard::Platform;
-    skip 'node is not available', 29
+    skip 'node is not available', 31
       if !Developer::Dashboard::Platform::command_in_path('node');
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
     # exclude it, as every JavaScript driver), but the Perl
     # cells in this file do: in a tarball the client half is
     # a named skip, never five reds on a missing driver.
-    skip 'ws-549-driver.js is not in this tree (tarball shape)', 29
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 31
       if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my $out = '';
@@ -580,6 +580,26 @@ SKIP: {
           && ( $late->{readyState} // 0 ) == 2,
         'client half: a late frame on a stale-closing socket publishes no open' )
       or diag 'late states: ' . join( ',', @{ $late->{states} // [] } );
+    # Old-socket frame and the successor stale clock
+    # (Amazon Q, PR 566 at 2e10e9cb, mechanism trued in
+    # the driver): onopen stamps the clock, so a closing
+    # frame before the successor opens delays nothing;
+    # an in-flight frame on the old socket after the
+    # successor stands open and silent must not advance
+    # the successor clock either. Delivery left open.
+    my $old_clock = $run_mode->('old-socket-clock')->{oldClock} // {};
+    my $op        = $old_clock->{premise} // {};
+    ok( ( $op->{sockets} // 0 ) == 2 && ( $op->{oldReadyState} // 0 ) == 2
+          && ( $op->{oldCloseCalls} // 0 ) >= 1
+          && ( $op->{nextReadyState} // 0 ) == 1
+          && !( $op->{nextCloseCalls} // 1 )
+          && ( grep { $_ eq 'reconnected' } @{ $op->{states} // [] } ),
+        'old clock premise: watchdog successor stands open and silent, old socket still CLOSING' )
+      or diag 'old clock: ' . JSON::PP->new->canonical->encode($old_clock);
+    ok( ( $old_clock->{nextCloseCalls} // 0 ) >= 1
+          && 2 == grep { $_ eq 'stale' } @{ $old_clock->{states} // [] },
+        'client half: an old socket frame does not advance the successor stale clock' )
+      or diag 'old clock: ' . JSON::PP->new->canonical->encode($old_clock);
     # A resubscribed inactive entry keeps its page
     # ownership (CodeRabbit, PR 566), its own invocation.
     # Red today: the inactive unsubscribe cleared the page
