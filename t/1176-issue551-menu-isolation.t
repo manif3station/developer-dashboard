@@ -4289,7 +4289,7 @@ WAIT
 # read beside it still opens a pipe blocking. Each road runs
 # in its own child so a hang reds inside a bound.
 SKIP: {
-    skip 'hang orphan cells need POSIX', 22 if $^O eq 'MSWin32';
+    skip 'hang orphan cells need POSIX', 34 if $^O eq 'MSWin32';
     require POSIX;
     my $script_text = <<'HANG';
 use strict; use warnings;
@@ -4373,6 +4373,46 @@ if ($mode eq 'moved-stopped') {
     return undef if $_[0] && $_[0]==$pid && ++$calls>1;
     return $real->(@_);
   };
+
+} elsif ($mode eq 'original-mismatched-noted') {
+  # Noted replacement pid recycled: stranger live, token
+  # mismatch names nobody. The proven original must still be
+  # judged, never skipped because the raw note is live.
+  my $original=$sleeper->(); my $stranger=$sleeper->();
+  push @pids,$original,$stranger;
+  $w->{pid}=$original;
+  $w->{pid_token}=Developer::Dashboard::GoRoutine::process_row($original)->{start_token};
+  $write->($w->{watcher},"$stranger oldtoken\n");
+} elsif ($mode eq 'verdict2-worker') {
+  # Watcher ends on TERM writing shutdown 2 (worker
+  # unconfirmed) with the proven worker standing. A verdict
+  # read must not skip orphan cleanup and erase the notes.
+  my $worker=$sleeper->();
+  my $watcher=$spawn->([ $^X,'-e',
+    '$SIG{TERM}=sub { open my $h,q{>},$ARGV[0] or die $!; print {$h} qq{2\n}; close $h; exit 2 };'
+    . ' open my $r,q{>},$ARGV[1] or die $!; print {$r} qq{1\n}; close $r; sleep 120',
+    $w->{shutdown}, $f->('ready') ],{});
+  my $until=time+30;
+  select undef,undef,undef,0.05 while !-e $f->('ready') && time<$until;
+  push @pids,$worker,$watcher;
+  Developer::Dashboard::SystemMenu::Runner::_note_pid($w->{worker},$worker);
+  Developer::Dashboard::SystemMenu::Runner::_note_pid($w->{watcher},$watcher);
+} elsif ($mode eq 'retry-refusal') {
+  # First stop refuses beside an unproven monitor; once it
+  # is gone the retry must succeed and clean everything.
+  my $pid=$sleeper->(); push @pids,$pid;
+  $w->{monitor}=$pid; $w->{monitor_token}='a-token';
+  no warnings 'redefine';
+  *Developer::Dashboard::SystemMenu::Runner::_identity_state=sub { 'unproven' };
+  my $first=$runner->_stop_watcher($w);
+  $write->($f->('first'), 'ret='.($first//'undef')
+    .' stopping='.(-e $w->{stopping_file} ? 1 : 0)."\n");
+  kill 'KILL',$pid;
+  my $until=time+30;
+  select undef,undef,undef,0.05
+    while Developer::Dashboard::GoRoutine::process_running($pid)
+      && ((eval { Developer::Dashboard::GoRoutine::process_row($pid) }||{})->{state}||'') !~ /\AZ/
+      && time<$until;
 } elsif ($mode eq 'record-pipe') {
   my $dead=$sleeper->(); kill 'KILL',$dead;
   select undef,undef,undef,0.05
@@ -4399,6 +4439,12 @@ HANG
           'hang: proven original standing with no noted watcher, stop bounded' ],
         [ 'main-unreadable',
           'hang: noted watcher unreadable after the note, stop bounded' ],
+        [ 'original-mismatched-noted',
+          'hang: proven original beside a live mismatched note, stop bounded' ],
+        [ 'verdict2-worker',
+          'hang: watcher verdict 2 with worker standing, stop bounded' ],
+        [ 'retry-refusal',
+          'hang: retry after refusal bounded' ],
         [ 'record-pipe',
           'hang: pipe at the instance record never blocks the orphan stop' ],
     ) {
@@ -4424,7 +4470,8 @@ HANG
           or diag "ended=$ended returned=[$returned] pids=[@pids] err=",
           _slurp( File::Spec->catfile( $dir, 'err' ) );
         if ( $mode eq 'original-standing' || $mode eq 'monitor-unproven'
-            || $mode eq 'original-no-noted' || $mode eq 'main-unreadable' ) {
+            || $mode eq 'original-no-noted' || $mode eq 'main-unreadable'
+            || $mode eq 'original-mismatched-noted' || $mode eq 'verdict2-worker' ) {
             my $standing = @pids && kill( 0, $pids[0] )
               && ( ( eval { Developer::Dashboard::GoRoutine::process_row( $pids[0] ) } || {} )->{state} || '' ) !~ /\AZ/;
             my $stopping = -e File::Spec->catfile( $dir, 'stopping' ) ? 1 : 0;
@@ -4434,6 +4481,21 @@ HANG
             ok( !$standing || $stopping,
                 "hang verdict $mode: stopping file retained while it stands, no restoration" )
               or diag "standing=$standing returned=[$returned] stopping=$stopping";
+
+            if ( $mode eq 'verdict2-worker' ) {
+                ok( !$standing || -e File::Spec->catfile( $dir, 'worker' ),
+                    'hang verdict verdict2-worker: worker ended, or its note retained for retry' )
+                  or diag "standing=$standing returned=[$returned] stopping=$stopping";
+            }
+        }
+
+        if ( $mode eq 'retry-refusal' ) {
+            my $first = _slurp( File::Spec->catfile( $dir, 'first' ) );
+            ok( $first =~ /\Aret=0 stopping=1/ && $returned =~ /\Aret=1\b/
+                  && !-e File::Spec->catfile( $dir, 'stopping' ),
+                'hang verdict retry-refusal: refusal retained, retry succeeds and cleans' )
+              or diag "first=[$first] returned=[$returned] err=",
+              _slurp( File::Spec->catfile( $dir, 'err' ) );
         }
         kill 'CONT', $_ for @pids;
         kill 'KILL', $_ for $child, @pids;
