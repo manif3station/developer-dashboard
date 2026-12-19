@@ -75,7 +75,7 @@ sub _marker_reader {
 }
 
 SKIP: {
-    skip 'issue 619 OWED without procfs (macOS): tree cells need procfs rows and env markers macOS cannot read - skipped, not passed', 13 if $^O ne 'linux';
+    skip 'issue 619 OWED without procfs (macOS): tree cells need procfs rows and env markers macOS cannot read - skipped, not passed', 15 if $^O ne 'linux';
     # The stop_web POSIX road over the t/09 seams. The tree
     # and the live set are read live, so a cell can birth a
     # child inside the TERM burst exactly as a master
@@ -182,16 +182,28 @@ SKIP: {
         $refuse_child = $opt{refuse} ? 1 : 0;
     };
     $stage->();
+    # Signal semantics judged at delivery (Ruth re-check):
+    # only pids live when the signal lands can receive it,
+    # a group signal reaching live members only. The child
+    # is forked AFTER the TERM is applied, so that TERM -
+    # exact or group - can never be the one that kills it;
+    # reaching it needs a later census and a later signal.
+    # The was-live premise is inside the cell, so a road
+    # that never births it cannot green unjudged.
+    my ( $born, $child_was_live ) = ( 0, 0 );
     $on_signal = sub {
         my ( $signal, @pids ) = @_;
-        if ( $signal eq 'TERM' && $hits->( $MASTER, @pids ) && !$live{$CHILD} ) {
+        my $child_hit  = $live{$CHILD}  && $hits->( $CHILD,  @pids );
+        my $master_hit = $live{$MASTER} && $hits->( $MASTER, @pids );
+        delete $live{$CHILD}  if $child_hit;
+        delete $live{$MASTER} if $signal eq 'KILL' && $master_hit;
+        if ( $signal eq 'TERM' && $master_hit && !$born ) {
+            $born = 1; $child_was_live = 1;
             $tree = [ $master_row, $child_row, @controls ]; $live{$CHILD} = 1;
         }
-        delete $live{$MASTER} if $signal eq 'KILL' && $hits->( $MASTER, @pids );
-        delete $live{$CHILD}  if $hits->( $CHILD, @pids ) && !( $signal eq 'TERM' && grep { $_ == $MASTER } @pids && !grep { $_ == $CHILD || $_ == -$MASTER } @pids );
     };
     my ( $returned, $error ) = $stop->();
-    ok( $honest->( $CHILD, $returned, $error ),
+    ok( $child_was_live && $honest->( $CHILD, $returned, $error ),
         'issue 619 late-born: proven child born during TERM is dead, or named and not finished and record retained' )
       or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups live_child=" . ( $live{$CHILD} // 0 ) . " warnings=@warnings error=$error";
     ok( !$signalled->($NEIGHBOUR) && !$signalled->($BYSTANDER),
@@ -203,15 +215,24 @@ SKIP: {
     # ps rows are live, so a ps re-census fix is not false-red.
     $stage->();
     my $orphan = { %$child_row, ppid => 1 };
+    # Same delivery semantics, $hits not exact pids: a
+    # group TERM births the child too (after delivery, so
+    # it does not receive it), and a later group signal
+    # honestly reaches it - its pgid is still the master's.
+    ( $born, $child_was_live ) = ( 0, 0 );
     $on_signal = sub {
         my ( $signal, @pids ) = @_;
-        if ( $signal eq 'TERM' && grep { $_ == $MASTER } @pids ) {
+        my $child_hit  = $live{$CHILD}  && $hits->( $CHILD,  @pids );
+        my $master_hit = $live{$MASTER} && $hits->( $MASTER, @pids );
+        delete $live{$CHILD} if $child_hit;
+        if ( $signal eq 'TERM' && $master_hit && !$born ) {
+            $born = 1; $child_was_live = 1;
             $tree = [ $orphan, @controls ]; $live{$CHILD} = 1; delete $live{$MASTER};
         }
-        delete $live{$CHILD} if grep { $_ == $CHILD } @pids;
+        elsif ($master_hit) { delete $live{$MASTER} }
     };
     ( $returned, $error ) = $stop->();
-    ok( $honest->( $CHILD, $returned, $error ),
+    ok( $child_was_live && $honest->( $CHILD, $returned, $error ),
         'issue 619 reparented: late child orphaned to 1 by a TERM death is dead, or named and not finished and retained' )
       or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups warnings=@warnings";
     ok( !$signalled->($NEIGHBOUR) && !$signalled->($BYSTANDER),
@@ -265,6 +286,21 @@ SKIP: {
         'issue 619 serve-side: standing recorded trees are loud in the web-end sequence, never discarded' )
       or diag "error=$companion_error";
 
+    # Companion-present twin (Ruth re-check 3): the branch
+    # after a clean companion stop discards the same verdict
+    # today. Standing trees must be loud there too, and a
+    # clean cash-out there still ends clean.
+    $manager->{websocket_server} = 1;
+    $ajax_verdict = 0;
+    $companion_error = eval { $manager->_stop_companion_before_web_end; 1 } ? '' : $@;
+    ok( $companion_error =~ /ajax|standing|record/i,
+        'issue 619 serve-side companion present: standing trees after the companion stop are loud, never discarded' )
+      or diag "error=$companion_error";
+    $ajax_verdict = 1;
+    ok( eval { $manager->_stop_companion_before_web_end } && !$@,
+        'issue 619 serve-side control: companion present and trees clean still ends clean' );
+    delete $manager->{websocket_server};
+
     # Control: everything proven dies, trees cash out clean,
     # stop returns its pid and cleanup does run.
     $stage->();
@@ -279,7 +315,10 @@ SKIP: {
     # for a LIVE pid, no listing at all - the macOS shape.
     # Nothing judged may read finished, the record file
     # stays; but a DEAD record is clean, or every Mac stop
-    # with a stale record is unfinished for ever.
+    # with a stale record is unfinished for ever. Limit
+    # named: a live unlisted pid may be a reused stranger,
+    # so the record reads unfinished until that pid dies -
+    # named and retained, never signalled on suspicion.
     my ( @records, @signals, %running );
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
@@ -299,7 +338,9 @@ SKIP: {
         local $SIG{__WARN__} = sub { push @warnings, $_[0] };
         $verdict = $manager->_terminate_recorded_ajax_trees; 1;
     } ? '' : $@;
-    ok( ( $error || !$verdict ) && -e $file,
+    # A false verdict, or a death naming the pid or its
+    # record - an unrelated crash greens nothing (Ruth 2).
+    ok( ( ( defined $verdict && !$verdict ) || $error =~ /\b$CHILD\b|ajax\.json/ ) && -e $file,
         'issue 619 unlisted trees: a live record no listing could judge is never finished and its file is retained' )
       or diag "verdict=" . ( $verdict // 'undef' ) . " warnings=@warnings";
     ok( !@signals, 'issue 619 unlisted control: nothing unjudged was signalled either' );
