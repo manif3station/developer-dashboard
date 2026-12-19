@@ -172,3 +172,24 @@ welcome sentence.
 The body was rendered in a headless Chromium at 1280 x 880.
 Username, host and date-time in the status strip are volatile,
 as before.
+
+Replaced again on 18 Dec 2026 from master f3d1fec1a, after issue
+592 merged (PR 594, "Editor wording, five sentences true in every
+view"): the standing picture still showed the old sentences.
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory, in an isolated network
+  namespace so the status strip carries the loopback address only
+  status 200, page body 39,004 bytes - the welcome card now ends
+  "ICON, BOOKMARK and NOTE are in the section list.", the starting
+  point names the missing sections ("ICON, HEAD, BOOKMARK, NOTE,
+  HTML and CODE1 are not created yet."), the HEAD card reads "Most
+  pages can leave it empty.", the HEAD alert ends "add HEAD from
+  the section list.", the purpose lines stand "in the section
+  list", and the CODE1 card ends "as explained under How Tab
+  works." No old sentence appears in the body.
+
+The body was rendered in a headless Chromium at 1280 x 940, a
+little taller than the capture before it so the whole CODE1 block
+stands in frame. Username and date-time in the status strip are
+volatile, as before.

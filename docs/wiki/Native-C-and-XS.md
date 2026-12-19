@@ -10,8 +10,8 @@
 > not measured, this page does not print one.
 
 Developer Dashboard is a Perl product with a C engine room, and the
-engine room is not a garnish. **12,872 lines of native source in 15
-files** - 10,047 lines under `xlib/` compiled into one XS extension,
+engine room is not a garnish. **12,914 lines of native source in 15
+files** - 10,089 lines under `xlib/` compiled into one XS extension,
 2,825 lines of desktop helper under `native/` - carrying **67
 XSUBs** across six `.xs` files and six C headers. The whole shell
 prompt is C. The concurrency engine is C. Process spawning, process
@@ -28,7 +28,10 @@ pid is still the process a start token was captured for, and
 speak to the kernel in its own language. The native process table shells
 out to no `ps` - a narrower claim than this page used to make, because
 Perl paths outside that table still run `ps` for a pid's arguments, state
-or start time, and for a pid list where procfs does not stand. No
+or start time, for a pid list where procfs does not stand, and in one
+place unconditionally: a full-table `ps -eo pid=,uid=,args=` on POSIX,
+procfs or not, with further `ps` calls in the runtime, command, collector,
+action and menu paths. No
 `git branch` in the prompt. No thread module loaded by your code.
 One compiled extension, loaded once, about 200 KB on x86_64 Linux
 (204,848 bytes as built at the verified commit).
@@ -44,12 +47,12 @@ the comments carry the reasoning, and there are a lot of them.
 | GoRoutine engine and event loop | `xlib/GoRoutineEngine.h`, `xlib/GoRoutineEvent.h`, `xlib/GoRoutine012.xs` | 2,968 | 34 | Operating system threads, cloned interpreters, channels, wait groups, contexts, timers, IO readiness |
 | Process layer | `xlib/GoRoutineProcessNative.h`, `xlib/GoRoutineProcess.xs` | 1,790 | 15 | Spawn, stdin pipes, job objects, process tables, identity-checked signalling |
 | Crypto and file watching | `xlib/Native.h`, `xlib/Native.xs` | 444 | 9 | OpenSSL PBKDF2-HMAC-SHA256, Linux inotify, Windows change notifications |
-| System menu bridge | `xlib/SystemMenu.xs`, `xlib/SystemMenuNative.h` | 426 | 5 | Starts the desktop helper beside the extension, speaks JSON to it over pipes |
+| System menu bridge | `xlib/SystemMenu.xs`, `xlib/SystemMenuNative.h` | 468 | 5 | Starts the desktop helper beside the extension, speaks JSON to it over pipes |
 | HTML escaping | `xlib/HtmlEscape.xs` | 222 | 3 | One-pass and chunked escapers; also the root of the single translation unit |
 | macOS menu helper | `native/system_menu_helper_mac.m` | 867 | - | Objective-C, AppKit status item: the one supported system menu |
 | Linux menu helper source | `native/system_menu_helper_linux.c` | 863 | - | GTK 3 and Ayatana AppIndicator; ships, built only where its packages stand, not a supported menu |
 | Windows menu helper source | `native/system_menu_helper_win.c` | 1,095 | - | Win32 tray icon and owner-drawn popups; ships and builds, not a supported menu |
-| **Total** | **15 files** | **12,872** | **67** | |
+| **Total** | **15 files** | **12,914** | **67** | |
 
 That table is exhaustive for this distribution's own native code:
 there is no other `.xs`, `.c`, `.h`, `.m`, C++ or assembly in the
@@ -185,9 +188,11 @@ long before it was dispatched.
 
 ## 3. The process layer: spawn like you mean it
 
-The spawns this layer owns - native child processes, stream producers,
-the menu helper - go through it without a shell unless the work itself is
-a shell command. Not everything does, and this page used to say it did:
+The spawns this layer owns - native child processes and stream
+producers - go through it without a shell unless the work itself is a
+shell command. The menu helper does not: its XS bridge carries its own
+spawn, `CreateProcessW` on Windows and `posix_spawn` on POSIX, separate
+from this layer's. Not everything does, and this page used to say it did:
 saved Ajax workers and some streaming children are `IPC::Open3` children,
 collector commands run through the platform shell by design, and ordinary
 `system` calls stand in several Perl paths. The native layer is the
@@ -320,8 +325,10 @@ a lock.
 
 The Linux and Windows helper sources still stand in the tree. The Windows
 one builds; the Linux one is skipped, with the reason printed, where
-`pkg-config` or the GTK and AppIndicator development packages are absent,
-and no installer manifest brings them. They are a
+`pkg-config` or the GTK and AppIndicator development packages are absent.
+The installer manifests do bring `pkg-config` itself; what none brings is
+the GTK 3 or Ayatana development packages, as the longer account below
+says. They are a
 GTK 3 and Ayatana AppIndicator program and a Win32 tray program with
 owner-drawn popups and `TaskbarCreated` handling, each carrying its
 own small JSON parser - and this page counts their lines because
@@ -357,7 +364,7 @@ and `JSON::XS`, `YAML::XS`, `HTML::Parser`, `HTTP::Parser::XS`,
 `XML::Parser` over expat, `Digest::SHA` and `Digest::MD5`,
 `Compress::Raw::Zlib`, `Storable`, `Socket`, `POSIX`,
 `Time::HiRes`, `Crypt::URandom`, `String::Compare::ConstantTime`,
-and `Mac::FSEvents` where installed. The 12,872 lines above count
+and `Mac::FSEvents` where installed. The 12,914 lines above count
 none of them. A Perl product standing on CPAN's C as well as its
 own is not a weakness in the story; it is the story of the whole
 language.

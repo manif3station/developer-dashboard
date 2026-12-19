@@ -92,6 +92,11 @@ What does exist in the product:
   runtime layer the current directory resolves to: collector loops are
   recorded per layer, so a stop run from home leaves the loops a project
   layer started still running, and step 1 below stops each layer in turn.
+  It signals only proven identity - never a title, port or pid file number
+  alone - so an unrecorded, tokenless or neighbouring process is warned by
+  name and left standing, and a survivor keeps its record rather than the
+  stop reporting clean over it. Stop a foreground serve on an unrecorded,
+  unconfigured port where you started it.
 
 There is no service to deregister on any platform. Neither installer nor
 any command writes a launch agent, a systemd or other service unit, a
@@ -297,7 +302,7 @@ is not put back: where the installer set it to `RemoteSigned` it stays
 
 The installers install into a user-local Perl tree, `~/perl5` by default
 on every platform (`DD_INSTALL_ROOT` can name another on Windows; the
-Unix installer always uses `~/perl5`), contained, so the distribution and
+Unix installer always uses `~/perl5`), so the distribution and
 its CPAN dependencies sit there beside anything else you installed into
 the same tree. Do not delete `~/perl5` wholesale unless the dashboard is
 the only thing that ever used it.
@@ -532,7 +537,7 @@ trimming it is yours.
 | --- | --- |
 | `d2 version` | What is installed. |
 | `d2 serve logs`, `d2 log web` | The web-service log. `-t` prefixes UTC timestamps, `--tail N` or `-n N` limits the start, `-f` follows. |
-| `d2 log`, `d2 logs` | Web log plus collector logs combined, same flags: `d2 logs -f -t --tail 50`. `--tail=0` prints no lines; negative or non-integer counts are rejected with usage. |
+| `d2 log`, `d2 logs`, `d2 log all` | Web log plus collector logs combined (`all` is the default scope spelled out, adding and narrowing nothing), same flags: `d2 logs -f -t --tail 50`. `--tail=0` prints no lines; negative or non-integer counts are rejected with usage. |
 | `d2 collector list` | Every collector, its schedule as the runner resolves it, and the running loop's uptime. A collector with no running loop shows no uptime figure. |
 | `d2 collector status <name>` | One collector, including watchdog metadata: `watchdog_restart_count`, `watchdog_last_unexpected_stop_at`, `watchdog_last_restart_at` and `watchdog_attention_required`, so repeated crashes are visible instead of looking like silent disappearance. |
 | `d2 collector log [name]` | One transcript where a name is given, and every collector transcript joined where none is - not a list of known streams. A configured collector that has not run yet prints an explicit no-log message, not blank output. |
@@ -574,7 +579,7 @@ Reading the failures:
   own. A dying block stops the blocks after it; a failed template leaves
   that body empty.
 
-The messages themselves - every error and warning verbatim, the HTTP error
+The messages themselves - the counted error and warning classes verbatim, the known but uncounted returned and variable-built texts named as such, the HTTP error
 responses, and the exit codes a script can rely on, including the cases
 where 0 is not success - are in [Errors, Warnings and Exit Codes](Errors).
 This page is the diagnostic commands; that page is what they say. [FAQ](FAQ)

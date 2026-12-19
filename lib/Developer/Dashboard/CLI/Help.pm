@@ -85,7 +85,7 @@ my %COMMANDS = (
         description => 'Resolve Docker Compose configuration and manage service enablement. Example: d2 docker list, which prints a JSON list, empty when no service is detected; d2 docker compose --dry-run prints the resolved Compose configuration as JSON without running Docker.',
         actions => {
             compose     => [ 'd2 docker compose [selectors] <compose-arguments...>', 'Resolve layered Compose files and execute Docker Compose; supports --addon, --mode, --service, --project, and --dry-run, and --dry-run needs no Compose arguments.' ],
-            list        => [ 'd2 docker list [--enabled|--disabled]', 'List detected Docker services.' ],
+            list        => [ 'd2 docker list [--enabled|--disabled]', 'List detected Docker services as JSON, every service by default. --enabled keeps only enabled services and --disabled only disabled ones; the two are independent negatable switches, both off by default, so --no-enabled and --no-disabled merely switch that filter off again. Alone, or together, the negations list everything, exactly as the bare command does: --no-enabled is not the disabled-only filter and --no-disabled is not the enabled-only one. Where a switch stands more than once its last spelling wins, so --enabled --no-enabled lists everything and --enabled --disabled --no-enabled lists the disabled services; usage dies only where both filters are still on after parsing, or a positional argument remains. There is no such filter on d2 skills list, which takes only -o/--output.' ],
             enable      => [ 'd2 docker enable <service> [service ...]', 'Enable one or more services; no options are parsed, and a service that does not exist still gets a marker.' ],
             disable     => [ 'd2 docker disable <service> [service ...]', 'Disable one or more services; no options are parsed, and a service that does not exist still gets a marker.' ],
             development => [ 'd2 docker development <enable|disable> <service> [service ...]', 'Enable or disable a service development overlay.' ],
@@ -284,6 +284,7 @@ my %OPTIONS = (
     stop                      => [qw(--output -o --host --port --workers --ssl --no-ssl)],
     'log web'                 => [qw(-t -f -n --tail)],
     log                       => [qw(-t -f -n --tail)],
+    'collector list'          => [qw(--output -o)],
     'collector log'           => [qw(-t -f -n --tail)],
     'collector stop'          => [qw(--output -o --host --port --workers --ssl --no-ssl)],
     'collector restart'       => [qw(--output -o --host --port --workers --ssl --no-ssl)],
@@ -304,7 +305,6 @@ my %OPTIONS = (
     'open-file'               => [qw(--print --no-print --line --editor --online --no-online)],
     cpan                      => [],
     'docker development'      => [],
-    'serve workers'           => [qw(--host --port)],
 );
 
 # command_names()
@@ -615,10 +615,9 @@ Plain functions over one command catalogue, no object and no exports. The
 catalogue is the one place a built-in command's usage, purpose, actions and
 catalogued options are written down for help and completion, so those two
 cannot describe two different command lines. The parsers themselves still
-own what is accepted, and they can drift from the catalogue: collector list
--o/--output is accepted by its parser and missing from the options table,
-so completion never offers it (issue 583). Nothing here runs a command or
-touches the filesystem.
+own what is accepted, and they can drift from the catalogue, so a parser
+option missing from the options table is one completion never offers.
+Nothing here runs a command or touches the filesystem.
 
 =head1 FUNCTIONS
 
@@ -657,8 +656,7 @@ actions, returns an empty list rather than dying.
 
 Takes a command name and an optional action name, and returns the option
 tokens the catalogue carries for that form, always ending with -h and
---help; that is not a promise the parser accepts no others, collector list
--o/--output being the named gap (issue 583). An undefined or
+--help; that is not a promise the parser accepts no others. An undefined or
 empty command returns an empty list; an unknown form still returns just the
 two help tokens, since the catalogue lookup simply finds nothing.
 

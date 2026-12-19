@@ -86,7 +86,13 @@ Example 2:
   d2 docker list --disabled
 
 Show only isolated service folders that are currently disabled by the effective
-layered marker state.
+layered marker state. C<--enabled> is the enabled-only view. The two
+filters are independent negatable switches, both off by default, so
+C<--no-enabled> and C<--no-disabled> only switch that filter off
+again: alone, or together, they list every service, never the
+opposite view. Where a switch stands more than once its last
+spelling wins, and the usage error fires only where both filters
+are still on after parsing, or a positional argument remains.
 
 Example 3:
 

@@ -193,9 +193,8 @@ NOTE, STASH, HTML, CODE1, CODE2, and Tab never creates a
 HEAD block. The panel calls HEAD out as easy to miss: if
 the page needs a browser title or meta tags, it says, add
 HEAD from the section list. And it notes that each section
-that is not on this page yet carries its own purpose line
-in the rail, so what it is for can be seen before it is
-added.
+that is not on this page yet carries a purpose line in the
+section list; long runs of code blocks share one.
 
 A saved page opens in the same workspace, with its own blocks
 in the centre and their true states in the rail. At 900px

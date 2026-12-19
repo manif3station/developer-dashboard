@@ -15,15 +15,19 @@
 
 Here is the claim, stated exactly as far as the code supports it:
 
-**Developer Dashboard adds live, bidirectional WebSocket streaming of
-real commands and logs to a synchronous Perl web application -
+**On a Perl built with interpreter threads (ithreads), Developer
+Dashboard adds live, bidirectional WebSocket streaming of real
+commands and logs to a synchronous Perl web application -
 Starman pre-forking its workers off Windows where more than the
 default one worker is asked for, Standalone on Windows - with the
-stream companion in the web's master process, not in a worker, with
-no extra CPAN event loop, no
-CPAN WebSocket module, no second service to deploy, and with the
+stream companion in the web's master process, not in a worker, its
+own code loading no extra CPAN event loop and no
+CPAN WebSocket module (what a dependency tree loads is not
+claimed), no second service to deploy, and with the
 process-tree supervision, identity and reconnect semantics built in
-rather than left to you.**
+rather than left to you. Without ithreads the companion, a plain
+`go` Perl callback, fails to start and pages serve with no live
+streams.**
 
 Other Perl stacks do WebSockets very well, and a later section says
 so plainly. What none of them hands you off the shelf is that
@@ -64,13 +68,19 @@ read, the control-frame rules beyond ping, pong and close are not
 enforced, no extension is negotiated, and a binary frame is routed
 as text. A general-purpose WebSocket library does those; this
 companion speaks to its own bridge and to raw clients that stay
-inside that shape, and the page should not imply more. Every piece
-of concurrency comes from the GoRoutine family:
+inside that shape, and the page should not imply more. The
+companion's own concurrency comes from the GoRoutine family - the
+web server around it still pre-forks Starman workers off Windows
+where asked:
 `go` for the companion, named channels for state crossing between
 interpreters, a context for cancellation, a waitgroup for shutdown,
-and `spawn` plus the native process API for commands. No direct
-`fork`, no Perl `threads`, no CPAN WebSocket or event-loop module is
-loaded by the server.
+and `spawn` plus the native process API for commands. The
+companion's own code makes no direct `fork` and loads no Perl
+`threads` module and no CPAN WebSocket or event-loop module; what a
+dependency tree loads is not claimed here. Not loading `threads` is not
+threadless: the companion is a plain `go` Perl callback, so it needs
+a Perl built with interpreter threads (ithreads), and without them
+it fails to start while pages serve with no live streams.
 
 ## One companion routine, on purpose
 
@@ -95,8 +105,9 @@ including its named limits, is in [Live Streams over
 WebSocket](WebSocket).
 
 Because one routine owns every client, every producer and every
-identity, there are no locks, no shared variables and no cross-thread
-races over stream state. Replacement, attach, idle reaping and
+identity, there are no locks over stream state (the C registries
+underneath keep their own), no shared variables and no cross-thread
+races over that state. Replacement, attach, idle reaping and
 fan-out are ordinary sequential Perl over ordinary hashes. That is
 the quiet superpower of the foundation: GoRoutine supplies the
 parallelism at the boundary - companion beside web process, commands
@@ -117,10 +128,11 @@ current state. Shutdown is a context cancellation drained by a
 waitgroup, with a fresh context per generation so a restarted server
 never inherits the previous run's cancellation.
 
-Lifecycle follows the web. Starting the web service starts the
-stream server on its companion port (7531 by default, the web's host
-setting, loopback by default); stopping the web releases the
-listener. There is no separate daemon, unit file, port to babysit in
+Lifecycle follows the web, on an ithreads Perl. Starting the web
+service starts the stream server on its companion port (7531 by
+default, the web's host setting, loopback by default); stopping the
+web releases the listener. Without ithreads there is no companion
+to start: the failure is a warning, pages serve, streams do not. There is no separate daemon, unit file, port to babysit in
 another tool, or version skew between the page server and the stream
 server.
 
@@ -262,9 +274,12 @@ envelope, as above, not with that bare error. A frame-layer error is a
 different thing and drops the connection whole: a reserved opcode,
 any RSV bit, an unmasked client frame, or a payload - declared or
 reassembled from fragments - past the cap. Liveness is a floor, not chatter: a connection with no
-traffic of its own gets a beat at least every 15 seconds, any frame
-resets the clock, and the bridge reports a connection stale after 45
-seconds of silence.
+queued text of its own gets a beat queued when 15 whole seconds have
+passed since the last queued text frame. Only a queued text frame stamps
+that clock: pong and close frames go unstamped and inbound frames never
+stamp it, so an inbound-only or pinging connection still gets beats. A
+beat queued is not a beat arrived - the flush may not move it at once -
+and the bridge reports a connection stale after 45 seconds of silence.
 
 ## Backpressure and edges, with numbers
 
@@ -286,7 +301,13 @@ Bounds are in the code, not in a roadmap:
 - **Stalled handshake:** a connection that has not completed its
   handshake within 30 seconds is dropped; the handshake itself is
   capped at 16 KiB and a frame payload at 4 MiB.
-- **Connection count:** 64 open clients. That is a deliberate local
+- **Connection count:** 64 open clients, with a Windows qualification
+  this page will not hide: the server's own `IO::Select` holds the
+  listener plus every client, unchunked, so 64 clients is already 65
+  sockets in the read set and the 64th is not promised service on
+  Windows, where Winsock drops an `fd_set` past 64. Accepts are uncapped
+  before upgrade, too. That is an open defect at this commit, to be
+  rewritten from the landed fix, not before it. The cap itself is a deliberate local
   scale, not an internet fan-out tier, and it is the honest boundary
   of the design: one routine, select slices and file-tailed producers
   are built for a developer's machine and team, not for a hundred
@@ -407,7 +428,7 @@ lives where the state lives.
 | AnyEvent, with a WebSocket module | A long-lived, fast event-loop abstraction with a large ecosystem, condition variables, and RFC 6455 server and client modules | You adopt the loop and write in callbacks, keep connection objects alive yourself, and build everything above the message: subscriptions, sharing, reconnect semantics, supervision, lifecycle |
 | IO::Async, with Net::Async::WebSocket | A principled design - notifiers, futures, streams, child processes, timers and signals in one coherent model, with adapters to other loops | The same adoption cost in a different idiom: the loop owns the program's shape, and the dashboard layer above the socket is still yours |
 | Perl threads | Core, genuinely parallel, no extra distribution | Interpreter cloning and shared-variable discipline, plus every other layer from framing to supervision. Parallelism alone is the smallest part of this problem |
-| GoRoutine companion | Live streaming embedded in a synchronous Perl application without taking over the process, no extra CPAN event loop or WebSocket module, one state owner, channels and contexts at the boundaries, and supervision integrated with the product's own process API | Local scale by design (64 clients, one routine, select slices), plain sockets on the companion port with the web's bind and session shape, no command-output replay, and the GoRoutine XS engine ships with the product rather than being core Perl |
+| GoRoutine companion | Live streaming embedded in a synchronous Perl application without taking over the process, its own code loading no extra CPAN event loop or WebSocket module, one state owner, channels and contexts at the boundaries, and supervision integrated with the product's own process API | Local scale by design (64 clients, one routine, select slices), plain sockets on the companion port with the web's bind and session shape, no command-output replay, and an ithreads Perl is required for the companion, and the GoRoutine XS engine ships with the product rather than being core Perl |
 
 So the proud claim is also the narrow one. This is not a faster
 Mojolicious and does not try to be; at internet scale, or for a
@@ -415,15 +436,17 @@ green-field real-time service, choose the framework built for that.
 The win is embedding. An existing synchronous Perl application - the
 kind most teams actually have, with blocking code, a worker model it
 already chose and no appetite for a rewrite around an event loop -
-gains a live streaming companion in its master process, and the parts that are usually
+gains, on an ithreads Perl, a live streaming companion in its master process, and the parts that are usually
 the long tail of the project (who owns a run, what a reconnect means,
 when work may be killed, how a daemonised grandchild is found, why a
 log line cannot end a stream) arrive already decided, bounded and
 tested.
 
-That is what a foundation is for. `go` put the companion beside the
-web process without a fork or a thread in application code. Channels
-moved state between interpreters without shared memory. A context and
+That is what a foundation is for. On an ithreads Perl, `go` put the
+companion beside the web application with no fork and no thread
+object in application code - a native thread and a cloned
+interpreter underneath, owned by the C engine. Channels moved state
+between interpreters by value, with no shared Perl variables. A context and
 a waitgroup made shutdown a protocol instead of a hope. `spawn` and
 the process API made commands first-class, supervisable citizens on
 three operating systems. The WebSocket server is the proof that those
