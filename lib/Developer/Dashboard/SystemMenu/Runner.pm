@@ -1690,7 +1690,9 @@ sub monitor_main {
               . "restoring the menu under a new watcher\n";
             if ( !( $self->_end_own_orphan( $state->{worker} ) // 1 ) ) {
                 # Refusal: unreadable worker standing, never a duplicate.
-                Time::HiRes::sleep($backoff);
+                my $until = Time::HiRes::time() + $backoff;
+                Time::HiRes::sleep(0.05)
+                  while Time::HiRes::time() < $until && !-e $state->{stopping_file};
                 next;
             }
             unlink $1 if _watch_state_read( $state->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
@@ -1768,7 +1770,14 @@ sub watcher_main {
     while ( !( $self->_end_own_orphan( $state->{worker} ) // 1 ) ) {
         # Refusal: never start a duplicate beside the unreadable worker.
         _watch_state_write( $state->{verdict}, "none\n" );
-        exit 0 if $stopping || $service_gone->();
+        if ( $stopping || $service_gone->()
+            || ( $state->{stopping_file} && -e $state->{stopping_file} ) )
+        {
+            # Bounded even when no TERM can be proven: the
+            # unreadable worker and its note stand, unconfirmed.
+            _watch_state_write( $state->{shutdown}, "2\n" ) if $state->{shutdown};
+            exit 2;
+        }
         Time::HiRes::sleep(0.2);
     }
     unlink $1 if _watch_state_read( $state->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
