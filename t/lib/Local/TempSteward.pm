@@ -4,6 +4,7 @@ use strict;
 use warnings;
 
 use File::Path qw(remove_tree);
+use Errno qw(EPERM);
 use File::Spec;
 use Time::HiRes ();
 
@@ -168,9 +169,125 @@ sub _starttime {
     return $fields[19];
 }
 
+# Issue 547: the Windows owner watch. A bare kill(0) there is
+# process-object existence, not life: GoRoutine::spawn keeps
+# one handle open per child until it is collected, and prove
+# holds its test's handle while it waits for pipe EOF, so an
+# exited owner read alive for as long as anyone held a handle.
+# The steward, holding the inherited pipe, never saw the
+# death and never exited; the harness waiting on the pipe
+# waited for a process waiting on it. Circular, bounded by
+# nothing, three Windows legs running.
+#
+# The check is the discipline this tree already carries in
+# Local::DockerGuard and ProcessSupervision: OpenProcess for
+# QUERY_LIMITED_INFORMATION on the exact pid, GetProcessId
+# required to return that pid and no other, and
+# GetExitCodeProcess required to answer STILL_ACTIVE.
+# Existence is never life, and a live process that cannot be
+# signalled - the System process is the staged case - still
+# reads alive.
+#
+# It stands self-contained here, not imported: the steward is
+# spawned with only this library directory in its path, so the
+# product modules and the GoRoutine XS are not its to require,
+# and DockerGuard would drag its capture machinery into every
+# steward. Win32::API is loaded lazily, once; Unix legs never
+# pay for it.
+my $_WINDOWS_PROCESS_API;
+my $_WINDOWS_PROCESS_API_FAILED;
+my $_WINDOWS_STILL_ACTIVE              = 259;
+my $_WINDOWS_QUERY_LIMITED_INFORMATION = 0x1000;
+my $_WINDOWS_ERROR_ACCESS_DENIED       = 5;
+
+sub _windows_process_api {
+    return $_WINDOWS_PROCESS_API if defined $_WINDOWS_PROCESS_API;
+    return undef if $_WINDOWS_PROCESS_API_FAILED;
+    my $api = eval {
+        require Win32::API;
+        my $open_process = Win32::API->new( 'kernel32', 'OpenProcess', 'NIN', 'Q' );
+        die "OpenProcess import failed\n" if !defined $open_process;
+        my $get_exit_code = Win32::API->new( 'kernel32', 'GetExitCodeProcess', 'QP', 'I' );
+        die "GetExitCodeProcess import failed\n" if !defined $get_exit_code;
+        my $get_process_id = Win32::API->new( 'kernel32', 'GetProcessId', 'Q', 'N' );
+        die "GetProcessId import failed\n" if !defined $get_process_id;
+        my $close_handle = Win32::API->new( 'kernel32', 'CloseHandle', 'Q', 'I' );
+        die "CloseHandle import failed\n" if !defined $close_handle;
+        # Imported up front, never after a failed open: the
+        # error is read in the next call, with no import
+        # machinery between the failure and its reading.
+        my $get_last_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
+        die "GetLastError import failed\n" if !defined $get_last_error;
+        {
+            open_process   => $open_process,
+            get_exit_code  => $get_exit_code,
+            get_process_id => $get_process_id,
+            close_handle   => $close_handle,
+            get_last_error => $get_last_error,
+        };
+    };
+    if ( !$api ) {
+        $_WINDOWS_PROCESS_API_FAILED = 1;
+        return undef;
+    }
+    $_WINDOWS_PROCESS_API = $api;
+    return $api;
+}
+
+sub _owner_alive_windows {
+    my ($pid) = @_;
+    my $api = _windows_process_api();
+    if ( !$api ) {
+
+        # No Win32 query, no death proof, and never a bare
+        # kill(0): that answer is the hang this check replaced,
+        # and a guessed death would release a living owner's
+        # directories. The owner stands until a leg that can
+        # judge it says otherwise; t/1179 names a leg in this
+        # state in its first cells, so it cannot pass in silence.
+        return 1;
+    }
+    my $handle = $api->{open_process}->Call( $_WINDOWS_QUERY_LIMITED_INFORMATION, 0, $pid );
+    if ( !$handle ) {
+
+        # A failed open is not one answer (CodeRabbit, PR 557;
+        # the GoRoutine XS process_running discipline, t/1145):
+        # ERROR_ACCESS_DENIED means the process stands and
+        # this user may not open it, and a live owner the watch
+        # merely may not open must never read dead, or its
+        # directories are released under it.
+        # Confirmed absence - ERROR_INVALID_PARAMETER for a
+        # pid that does not stand - and every other failure
+        # read dead, as the XS answers.
+        my $error = $api->{get_last_error}->Call();
+        return defined $error && $error == $_WINDOWS_ERROR_ACCESS_DENIED ? 1 : 0;
+    }
+    my $real_pid = $api->{get_process_id}->Call($handle);
+    my $code_buf = pack 'L', 0;
+    my $ok = $api->{get_exit_code}->Call( $handle, $code_buf );
+    my $code = $ok ? unpack( 'L', $code_buf ) : undef;
+
+    # Closed on every path once opened, and closed before the
+    # verdict: a handle this watch held open would itself keep
+    # the exited owner's object standing.
+    $api->{close_handle}->Call($handle);
+    return 0 if !defined $real_pid || $real_pid != $pid;
+    return 0 if !defined $code;
+    return $code == $_WINDOWS_STILL_ACTIVE ? 1 : 0;
+}
+
 sub _owner_alive {
     my ( $pid, $starttime ) = @_;
-    return 0 if !$pid || !kill( 0, $pid );
+    return 0 if !$pid || $pid !~ /\A\d+\z/;
+    return _owner_alive_windows($pid) if $^O eq 'MSWin32';
+    if ( !kill( 0, $pid ) ) {
+
+        # EPERM proves a process stands, not that it is the
+        # owner: a recycled pid under another uid must meet
+        # the start-time comparison below, or its directory
+        # is retained in every sweep. Anything else is death.
+        return 0 if $! != EPERM;
+    }
     return 1 if !defined $starttime;
     my $now = _starttime($pid);
     return 1 if !defined $now;    # cannot read /proc: kill 0 is the evidence
@@ -180,6 +297,7 @@ sub _owner_alive {
 sub _holders {
     my ($dir) = @_;
     my %holders;
+    return _holders_darwin($dir) if $^O eq 'darwin';
     return () if !-d '/proc';
     for my $fd ( glob('/proc/[0-9]*/fd/*') ) {
         my $target = readlink $fd;
@@ -192,6 +310,53 @@ sub _holders {
         # scanned (Q claim 8, PR 336).
         $holders{$1} = _starttime($1) if $fd =~ m{/proc/(\d+)/fd/};
     }
+    delete $holders{$$};
+    return %holders;
+}
+
+# _holders_darwin($dir)
+# macOS has no /proc, so the holder scan reads lsof: every
+# process with a file open under the directory, by descriptor
+# name, excluding this process. No start time can be had, so
+# identity rides the fresh-rescan property the release already
+# relies on: a pid is killed only if a fresh scan still shows
+# it holding the directory, which a recycle cannot fake.
+# The directory is canonicalised first, because lsof names the
+# real path (/private/tmp where the caller said /tmp).
+# Input: directory path.
+# Output: hash of holder pid to undef (no captured start time).
+sub _holders_darwin {
+    my ($dir) = @_;
+    require Cwd;
+    my $real = Cwd::abs_path($dir);
+    $real = $dir if !defined $real || $real eq '';
+    return () if !-d $real;
+    my $lsof = -x '/usr/sbin/lsof' ? '/usr/sbin/lsof' : 'lsof';
+    my $fh;
+    return () if !open $fh, '-|', $lsof, '-nP', '-Fpfn', '+D', $real;
+    my ( %holders, $pid, $fd );
+    while ( my $line = <$fh> ) {
+        chomp $line;
+        if ( $line =~ /\Ap(\d+)\z/ ) { $pid = $1; $fd = undef; next }
+        if ( $line =~ /\Af(.+)\z/ )  { $fd  = $1; next }
+
+        # A holder holds a descriptor. cwd, txt and the other
+        # named entries are not descriptors: the Linux fd scan
+        # never sees them, and a bystander merely chdir'd into
+        # the tree must not be ended for it (Hugo L1).
+        next if !defined $pid || !defined $fd || $fd !~ /\A\d/;
+        next if $line !~ /\An(.+)\z/;
+        my $name = $1;
+
+        # lsof -F escapes names: newline, carriage return and
+        # tab as backslash letters, a literal backslash doubled.
+        # One left-to-right pass unescapes, so a literal
+        # backslash-n never conflates with a newline.
+        $name =~ s/\\(\\|n|r|t)/$1 eq 'n' ? "\n" : $1 eq 'r' ? "\r" : $1 eq 't' ? "\t" : '\\'/ge;
+        $holders{$pid} = undef
+          if $name eq $real || $name =~ /^\Q$real\E\//;
+    }
+    close $fh;
     delete $holders{$$};
     return %holders;
 }
@@ -298,7 +463,7 @@ sub _sweep {
     }
     # Steward error logs of dead stewards are dropped with them.
     for my $err ( glob( File::Spec->catfile( registry_root(), 'steward-*.err' ) ) ) {
-        if ( $err =~ /steward-(\d+)\.err\z/ && !kill( 0, $1 ) ) {
+        if ( $err =~ /steward-(\d+)\.err\z/ && !_owner_alive( $1, undef ) ) {
             unlink $err;
         }
     }
