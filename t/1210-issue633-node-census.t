@@ -86,6 +86,10 @@ sub _resolves_node {
       || $code =~ /_find_command\(\s*['"]node['"]\s*\)/
       || $code =~ /_find_node\(\)|_node_binary\(\)/
       || $code =~ /(?:system|exec|open[^;]*'-\|',)\s*\(?\s*['"]node['"]/
+      # Timeout-first, the suite's own shape: system('timeout',
+      # '60', 'node', ...) with no detector at all must not hide.
+      || $code =~ /(?:system|exec)\s*\([^;]*['"]node(?:\.exe)?['"]/
+      || $code =~ /open[^;]*'-\|'[^;]*['"]node(?:\.exe)?['"]/
       || $code =~ /command -v node\b/
       || $code =~ /DD_REQUIRE_NODE/;
 }
@@ -144,21 +148,39 @@ sub _require_failures {
 
 sub _capture {
     my (@cmd) = @_;
-    my $pid = open my $fh, '-|', @cmd;
-    return undef if !$pid;
-    # Bounded: broken tools are this file's expected input. A
-    # hanging node or sleeping timeout must red, never hold a leg.
-    my $out;
-    my $ok = eval {
-        local $SIG{ALRM} = sub { die "dd633-bound\n" };
-        alarm 20;
-        $out = do { local $/; <$fh> };
-        alarm 0;
-        1;
-    };
-    if ( !$ok ) { kill 'KILL', $pid; close $fh; return undef; }
-    close $fh;
+    # Bounded without alarm: alarm interrupting a blocking pipe
+    # read is unproven on Windows, and broken tools are this
+    # file's expected input. The child writes a temp file; the
+    # parent polls waitpid and kills at the deadline, which works
+    # the same on every leg. The hanging cell below proves it.
+    my $bound = ( $ENV{DD_633_CAPTURE_BOUND} // '' ) =~ /\A\d+\z/
+      ? $ENV{DD_633_CAPTURE_BOUND} : 20;
+    my ( $tfh, $tfile ) = File::Temp::tempfile( UNLINK => 1 );
+    close $tfh;
+    my $pid = fork();
+    return undef if !defined $pid;
+    if ( !$pid ) {
+        open STDOUT, '>', $tfile or exit 127;
+        exec @cmd;
+        exit 127;
+    }
+    require POSIX;
+    my $deadline = time() + $bound;
+    my $done;
+    while ( time() <= $deadline ) {
+        $done = waitpid( $pid, POSIX::WNOHANG() );
+        last if $done == $pid;
+        select undef, undef, undef, 0.05;
+    }
+    if ( !$done || $done != $pid ) {
+        kill 'KILL', $pid;
+        waitpid( $pid, 0 );
+        return undef;
+    }
     return undef if $? != 0;
+    open my $fh, '<', $tfile or return undef;
+    my $out = do { local $/; <$fh> };
+    close $fh;
     $out = '' if !defined $out;
     $out =~ s/\s+\z//;
     return $out;
@@ -257,6 +279,21 @@ for my $file ( sort keys %REGISTER ) {
     ok( $win && length($win) > 5000, 'the whole install.ps1 Jenkins route is held' );
     unlike( $win // '', qr/\b(?:nodejs|npm)\b|node\.js|node\.exe|OpenJS/i,
         'the Windows Jenkins route provisions no Node: Peter legs only' );
+    # Plain 'node' too: brew/choco/winget/apt install node, node@24
+    # and node-v24 carry none of the words above. 'Jenkins test
+    # node' prose is legitimate, so judge provisioning lines and
+    # versioned names, never the bare word.
+    for my $pair ( [ 'install.sh', $route ], [ 'install.ps1', $win ] ) {
+        my @bad = grep {
+            /\bnode\@\d|\bnode-v?\d+\.\d/i
+              || ( /\b(?:apt|apt-get|brew|winget|choco(?:latey)?|dnf|yum|apk|pacman|scoop|msiexec|tar|curl|wget|install|Install-\w+|Invoke-\w+)\b/i
+                && /\bnode\b/i
+                && !/test node|node settings/i )
+        } split /\n/, $pair->[1] // '';
+        is_deeply( \@bad, [],
+            "no $pair->[0] Jenkins line provisions plain node" )
+          or diag join( "\n", @bad );
+    }
 }
 
 # --- Anti-cheat: the require checks refuse staged lies -----------
@@ -326,6 +363,17 @@ SKIP: {
         qr/not a major number.*exit=[1-9]/s,
         'a malformed pinned major is refused, never numerified'
     );
+}
+
+# The bound itself, on every leg: a hanging tool reds fast.
+{
+    local $ENV{DD_633_CAPTURE_BOUND} = 2;
+    my $t0 = time();
+    is( _capture( $^X, '-e', 'sleep 60' ), undef,
+        'a hanging tool is refused by the capture bound' );
+    ok( time() - $t0 < 15, 'the bound held without alarm (' . ( time() - $t0 ) . 's)' );
+    is( _capture( $^X, '-e', 'print q(dd633-ok)' ), 'dd633-ok',
+        'a good tool still captures whole' );
 }
 
 # --- The leg itself -----------------------------------------------
