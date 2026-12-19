@@ -7192,7 +7192,12 @@ CHILD
                   . "singleton => '$zh612', type => '$zh612');\n"
                   . "$sep\nHTML: <p>ajaxsaved612-mk</p>\n" ) );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
+        # Issue 626 disposition, Ryan ruling 19 Dec 2026 on issue
+        # 626 comment 7866091661: the seven capture cells in this
+        # family (saved Ajax, plain CODE, transient and saved
+        # streamed, overload, both literal twins) are un-TODOed in
+        # the 626 tester branch and red until the middle shape
+        # lands; t/1212 pins the wider contract. No TODO-pass.
         ok( $response && $response->[0] == 200
               && ( () = $body =~ /%E4%B8%AD%E6%96%87/gi ) >= 2
               && ( index( $body, "dashboard_ajax_singleton_cleanup('$zh612')" ) >= 0
@@ -7213,7 +7218,6 @@ CHILD
                   . "CODE0: print 'OUT612=$zh612 $cafe612=END612';\n"
                   . "$sep\nHTML: <p>codeout612-mk</p>\n" ) );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $response && $response->[0] == 200
               && index( $body, "OUT612=$zh612 $cafe612=END612" ) >= 0
               && index( $body, "\x{e4}\x{b8}\x{ad}" ) < 0
@@ -7291,7 +7295,6 @@ CHILD
             path  => '/ajax',
             query => 'token=' . uri_escape($token)
               . '&q=' . uri_escape_utf8($zh612) . '&c=' . uri_escape_utf8($cafe612) );
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( defined $status && $status == 200
               && index( $bytes, encode( 'UTF-8', "P612=$zh612 $cafe612=END612" ) ) >= 0
               && defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) }
@@ -7307,7 +7310,6 @@ CHILD
         my ( $status, $bytes, $error ) = $wire_stream->(
             path  => '/ajax/child612.pl',
             query => 'q=' . uri_escape_utf8($zh612) . '&c=' . uri_escape_utf8($cafe612) );
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( defined $status && $status == 200
               && index( $bytes, encode( 'UTF-8', "P612=$zh612 $cafe612=END612" ) ) >= 0
               && defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) }
@@ -7446,7 +7448,6 @@ CHILD
             'overload612',
             q{CODE0: { package Ov612; use overload q{""} => sub { "\x{4e2d}\x{6587}" . 'OV'.'612' }; } }
               . q{print 'OVL'.'612=', bless( {}, 'Ov612' ), '=END'.'612';} );
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $response && $response->[0] == 200
               && index( $body, "OVL612=${zh612}OV612=END612" ) >= 0
               && $body !~ /Wide character/ && $body !~ /class="runtime-error"/
@@ -7458,6 +7459,10 @@ CHILD
           . '; leaks ' . ( $leaks->($body) ? 1 : 0 )
           : 'died: ' . substr( $error // '', 0, 160 );
     }
+    # Binmode table ruled out of issue 626 (Ryan, 19 Dec 2026,
+    # issue 626 comment 7866091661): these two cells were green
+    # on master and stand as 612 regression only, no new 626
+    # binmode requirement and no further table pinned.
     for my $case (
         [ 'UTF-16LE', 'utf16612.pl', ':encoding(UTF-16LE)',
             q{print 'U'.'612Z';}, encode( 'UTF-16LE', 'U612Z' ) ],
@@ -7479,7 +7484,7 @@ CHILD
         my ( $response, $body, $error ) = $code_page612->(
             'probe612',
             q{CODE0: my $s612 = seek( STDOUT, 0, 1 ); my $e612 = eof(STDOUT); print 'PROBE'.'612-ok';} );
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
+        local $TODO = 'Ryan ruling 19 Dec 2026 issue 626 comment 7866091661: probe612 seek/eof explicitly ruled out of 626, plain Perl handle/layer semantics not this capture defect; a TODO pass is to be reported, never accepted silently';
         ok( $response && $response->[0] == 200
               && index( $body, 'PROBE612-ok' ) >= 0
               && $body !~ /class="runtime-error"/ && $body !~ /locate object method/,
@@ -7631,7 +7636,7 @@ CHILD
             $result612->('scalar612.txt')
               . q{my $s612 = ''; my $o612 = open STDOUT, '>', \$s612; }
               . q{if ($o612) { print 'SCA'.'612-ok'; } res612($s612);} );
-        { local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
+        { local $TODO = 'Ryan ruling 19 Dec 2026 issue 626 comment 7866091661: openscalar612 explicitly ruled out of 626, plain Perl handle/layer semantics not this capture defect; a TODO pass is to be reported, never accepted silently';
         ok( $disk_bytes->("$hdir612/scalar612.txt") eq 'SCA612-ok',
             '612 handle: an open onto a scalar reference captures the print whole in that scalar, no descriptor invented for it' )
           or diag 'scalar [' . $disk_bytes->("$hdir612/scalar612.txt") . ']'; }
@@ -7640,7 +7645,7 @@ CHILD
             $result612->('enc612.txt')
               . "my \$o612 = eval { open STDOUT, '>:encoding(UTF-16LE)', '$hdir612/enc-out612.bin' }; "
               . q{if ( !$o612 ) { res612('REFUSED612'); } else { print 'U'.'612Z'; close STDOUT; res612('WROTE612'); }} );
-        { local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
+        { local $TODO = 'Ryan ruling 19 Dec 2026 issue 626 comment 7866091661: openenc612 UTF-16LE explicitly ruled out of 626, plain Perl handle/layer semantics not this capture defect; a TODO pass is to be reported, never accepted silently';
         ok( $disk_bytes->("$hdir612/enc-out612.bin") eq encode( 'UTF-16LE', 'U612Z' ),
             '612 handle: an open carrying an encoding layer spells that encoding on disk whole, as a real handle does, never raw bytes under a layer the caller asked for or a refusal for a count' )
           or diag 'verdict [' . $disk_bytes->("$hdir612/enc612.txt") . ']; bytes hex '
@@ -7746,7 +7751,7 @@ CHILD
 
         my ( $pf_status612, $pf_bytes612 ) = $hcode612->( 'printfmix612.pl',
             q{printf 'PF'.'612=%s|%s=END'.'612', "\x{4e2d}\x{6587}", "\xe4\xb8\xad\xe6\x96\x87";} );
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
+        local $TODO = 'Ryan ruling 19 Dec 2026 issue 626 comment 7866091661: printfmix612 explicitly ruled out of 626, plain Perl handle/layer semantics not this capture defect; a TODO pass is to be reported, never accepted silently';
         ok( defined $pf_status612 && $pf_status612 == 200
               && index( $pf_bytes612, encode( 'UTF-8', "PF612=$zh612|$zh612=END612" ) ) >= 0,
             '612 handle: printf over flagged text beside raw UTF-8 bytes spells both exact on the wire, each part judged alone, never the bytes upgraded in sprintf to mojibake' )
@@ -7771,8 +7776,7 @@ CHILD
         close $lfh612;
         my ( $status, $bytes, $error ) = $wire_stream->(
             path => '/ajax/lit612.pl', query => 'q=' . uri_escape_utf8($zh612) );
-        # Both literal twins in this block stand under the ruling.
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
+        # Both literal twins in this block are issue 626 cells, un-TODOed per comment 7866091661.
         ok( defined $status && $status == 200
               && index( $bytes, encode( 'UTF-8', "LIT612=$zh612 $zh612=END612" ) ) >= 0,
             '612 ajax: a saved handler concatenating a Chinese literal with a Chinese parameter spells both exact, never the literal upgraded to mojibake' )
@@ -12757,6 +12761,17 @@ editor script and drives it in Node's vm with DOM stubs and a
 virtual clock in browser event order. No browser automation ships.
 It skips where node is not available; a skip is not a pass, and
 DD_REQUIRE_NODE=1 bails out instead. See RESIDUALS.
+
+Issue 626 update, 19 Dec 2026: Ryan's ruling on issue 626
+comment 7866091661 dispositions the eleven capture TODO cells
+above. Seven capture cells are un-TODOed and red until the
+middle shape lands (t/1212 pins the wider contract); probe612,
+openscalar612, openenc612 UTF-16LE and printfmix612 are
+explicitly ruled out in writing, their TODO words citing the
+ruling; the binmode table is ruled out, its two green cells
+standing as 612 regression only. Semicolon and reserved names
+stay 657, error bodies 656. No TODO-pass accepted silently.
+The counts above are of their round.
 
 =head1 WHAT USES IT
 

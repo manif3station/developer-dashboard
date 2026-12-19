@@ -1,17 +1,20 @@
 # Issue 626 pins, middle shape (Ryan, 19 Dec 2026): real handles
 # kept, Wide character warning discipline for product-run code,
 # flag-aware streamed encoding, valid UTF-8 source decoded.
-# Named here so silence is never a claim, disposition numbers
-# still owed on issue 626 by Ryan (ground 1 of the pin attack;
-# no number invented here): openscalar, openenc UTF-16LE and
+# Named here so silence is never a claim, dispositioned by
+# Ryan 19 Dec 2026 on issue 626 comment 7866091661 (ground 1
+# closed): probe612, openscalar612, openenc612, printfmix612
+# and the binmode table explicitly ruled out in writing: openscalar, openenc UTF-16LE and
 # probe eof (unprobed on real handles either way), printfmix
 # (sprintf upgrades raw bytes before any handle), the binmode table,
 # semicolon and reserved parameter names (657), the narrow UTF-8
 # layer (ruled out: it double-encodes raw bytes and kills
-# syswrite), and a full tied handle. t/1191 stands untouched; its
-# green descriptor set is the regression contract, run not copied,
-# and its 626 TODO cells are dispositioned by these cells plus the
-# exclusions above in the tester round once Ryan numbers them; No coverage percentage gate
+# syswrite), and a full tied handle. t/1191 TODOs dispositioned here; its
+# green descriptor set is the regression contract, run not copied;
+# its seven 626 capture TODO cells are un-TODOed in this branch
+# and the four ruled-out cells reworded citing comment
+# 7866091661, binmode green cells 612 regression only. No
+# TODO-pass accepted silently. No coverage percentage gate
 # (Michael, 18 Dec 2026). No 6.59 place claimed.
 # Binary contract, narrower reading: an invalid byte must never
 # lose the valid text beside it or raise a runtime error; whether
