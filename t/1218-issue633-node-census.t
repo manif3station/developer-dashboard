@@ -77,6 +77,7 @@ my %REGISTER = (
     '1140-issue376-empty-block-state-line.t'    => 'node',
     '1152-websocket-error-armed-settlement.t'   => 'node+timeout',
     '1170-issue544-top-status-xss.t'            => 'node',
+    '1177-issue549-websocket-unicode-liveness.t' => 'node',
     '1191-issue612-play-after-typing.t'         => 'node',
     '1196-issue624-editor-wording.t'           => 'node',
     '1221-issue631-client-robustness.t'         => 'node',
@@ -114,6 +115,12 @@ sub _resolves_node {
       || $code =~ /(?:system|exec)\s*\(\s*['"]\s*(?:[^'";]*?(?:&&|;)\s*)?(?:env\s+(?:\w+=\S+\s+)*|timeout\s+\S+\s+)?node(?:\.exe)?(?:\s|['"])/
       || $code =~ /\bqw\s*[\(\{\[\<\/\|\!\~\#]\s*(?:timeout\s+\S+\s+)?node(?:\.exe)?\b/
       || $code =~ /\bwhich\s+node(?:\.exe)?\b/
+      # 549's platform-name road (t/1177, t/1095, t/1125): the
+      # name is chosen by $^O and joined by variable, so no
+      # quoted node ever stands in a spawn or resolver call.
+      # The census greened exact over t/1177's 42 node cells
+      # until this shape stood (19 Dec 2026 recompose).
+      || $code =~ /\$\^O\s+eq\s+['"]MSWin32['"]\s*\?\s*['"]node\.exe['"]\s*:\s*['"]node['"]/
       || $code =~ /DD_REQUIRE_NODE/;
 }
 
@@ -243,6 +250,14 @@ sub _sees_windows_node {
     return 1
       if $bare =~ /Developer::Dashboard::Platform::command_in_path(?:_direct)?\(\s*['"]node['"]\s*\)/;
     return 1 if $bare =~ /(?:catfile|candidates?|qw\()[^\n;]*node\.exe/;
+    # 549's platform-name road, credited whole or not at all:
+    # the $^O ternary alone is a string, not a search. It must
+    # stand with the variable join and a regular-file test, the
+    # shape t/1177, t/1095 and t/1125 actually run.
+    return 1
+      if $bare =~ /\$\^O\s+eq\s+['"]MSWin32['"]\s*\?\s*['"]node\.exe['"]\s*:\s*['"]node['"]/
+      && $bare =~ /catfile\(\s*\$dir\s*,\s*\$name\s*\)/
+      && $bare =~ /-f\s+\$candidate/;
     return 0 if $bare =~ /\bsub\s+command_in_path(?:_direct)?\b/;
     my ($import) = $bare =~ /use\s+Developer::Dashboard::Platform\b(.*?);/s;
     return 0 if !defined $import;
@@ -396,6 +411,14 @@ for my $file ( sort keys %REGISTER ) {
         'a local sub shadowing the import credits nothing' );
     ok( _sees_windows_node(q{my @candidates = qw(node node.exe);}),
         'a hand-rolled candidate road naming node.exe still sees Windows' );
+    my $ternary = q{my $name = $^O eq 'MSWin32' ? 'node.exe' : 'node';} . "\n";
+    ok( _resolves_node($ternary),
+        'census sees the platform-name ternary road' );
+    ok( !_sees_windows_node($ternary),
+        'the ternary alone, no search, credits no Windows leg' );
+    ok( _sees_windows_node( $ternary
+          . q{my $candidate = File::Spec->catfile( $dir, $name ); return $candidate if -f $candidate && -x $candidate;} ),
+        'the whole platform-name search sees node.exe' );
 }
 
 # --- Anti-cheat: the require checks refuse staged lies -----------
