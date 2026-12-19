@@ -3311,7 +3311,7 @@ SKIP: {
 # the t/1144 root: 521's teardown family is proven, its worker
 # pid never was.
 SKIP: {
-    skip 'KILL seat cells need POSIX', 6 if $^O eq 'MSWin32';
+    skip 'KILL seat cells need POSIX', 12 if $^O eq 'MSWin32';
     my $sleeper = sub {
         my ($code) = @_;
         open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" & echo $!',
@@ -3353,7 +3353,10 @@ SKIP: {
         my $pid = $sleeper->('sleep 300');
         kill 'STOP', $pid; select undef, undef, undef, 0.3;
         my $w = $watch_of->($dir); $w->{monitor} = $pid;
-        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_stop_watcher($w) };
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        my $cell_ok = eval { $r->_stop_watcher($w); 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         ok( $alive->($pid),
             'KILL seats: an unproven monitor pid is never KILLed' );
         kill 'KILL', $pid;
@@ -3367,7 +3370,10 @@ SKIP: {
         no warnings 'redefine';
         local *Developer::Dashboard::GoRoutine::process_row =
           $moved_row->( $pid, 'oldtoken' );
-        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_end_own_orphan($file) };
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        my $cell_ok = eval { $r->_end_own_orphan($file); 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         kill 'CONT', $pid; select undef, undef, undef, 0.3;
         ok( $alive->($pid),
             'KILL seats: orphan worker identity moved, never KILLed' );
@@ -3385,7 +3391,10 @@ SKIP: {
         no warnings 'redefine';
         local *Developer::Dashboard::GoRoutine::process_row =
           $moved_row->( $saved, 'oldtoken' );
-        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_end_own_orphan($file) };
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        my $cell_ok = eval { $r->_end_own_orphan($file); 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         ok( $alive->($saved),
             'KILL seats: saved family identity moved in the wait, never KILLed' );
         kill 'KILL', $worker, $saved;
@@ -3394,7 +3403,9 @@ SKIP: {
         my $pid = $sleeper->('$SIG{TERM}="IGNORE"; sleep 300');
         select undef, undef, undef, 0.3;
         my $r = _runner( [ $^X, '-e', '1' ] ); $r->{menu_pid} = $pid;
-        eval { $r->_shutdown_worker };
+        my $cell_ok = eval { $r->_shutdown_worker; 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         kill 'CONT', $pid; select undef, undef, undef, 0.3;
         ok( $alive->($pid),
             'KILL seats: an unproven worker pid is never KILLed at shutdown' );
@@ -3405,7 +3416,9 @@ SKIP: {
         select undef, undef, undef, 0.3;
         my $r = _runner( [ $^X, '-e', '1' ] ); $r->{menu_pid} = $pid;
         $r->{_closed_teardown} = { pid => $pid, family => [], collected => 0 };
-        eval { $r->_shutdown_worker };
+        my $cell_ok = eval { $r->_shutdown_worker; 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         ok( $alive->($pid),
             'KILL seats: an unproven worker pid is never KILLed on retry' );
         kill 'KILL', $pid;
@@ -3419,7 +3432,10 @@ SKIP: {
         no warnings 'redefine';
         local *Developer::Dashboard::GoRoutine::process_row =
           $moved_row->( $pid, 'oldtoken' );
-        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_stop_watcher($w) };
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        my $cell_ok = eval { $r->_stop_watcher($w); 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         ok( $alive->($pid),
             'KILL seats: timeout KILL rechecks identity, stranger stands' );
         kill 'KILL', $pid;
@@ -3438,7 +3454,7 @@ SKIP: {
 # stop over a dying row lookup and empty state files must
 # return bounded, never die, and signal nobody.
 SKIP: {
-    skip 'TERM seat cells need POSIX', 8 if $^O eq 'MSWin32';
+    skip 'TERM seat cells need POSIX', 12 if $^O eq 'MSWin32';
     my $recorder = sub {
         my ($dir) = @_;
         my $sig = File::Spec->catfile( $dir, 'signals' );
@@ -3478,7 +3494,10 @@ SKIP: {
         my $dir = tempdir( CLEANUP => 1 );
         my ( $pid, $sig ) = $recorder->($dir);
         my $w = $watch_of->($dir); $w->{monitor} = $pid;
-        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_stop_watcher($w) };
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        my $cell_ok = eval { $r->_stop_watcher($w); 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         select undef, undef, undef, 0.3;
         is( $signals->($sig), '',
             'TERM seats: an unproven monitor pid takes no signal' );
@@ -3488,7 +3507,9 @@ SKIP: {
         my $dir = tempdir( CLEANUP => 1 );
         my ( $pid, $sig ) = $recorder->($dir);
         my $r = _runner( [ $^X, '-e', '1' ] ); $r->{menu_pid} = $pid;
-        eval { $r->_shutdown_worker };
+        my $cell_ok = eval { $r->_shutdown_worker; 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         kill 'CONT', $pid; select undef, undef, undef, 0.3;
         is( $signals->($sig), '',
             'TERM seats: an unproven worker pid takes no TERM at shutdown' );
@@ -3502,7 +3523,10 @@ SKIP: {
         no warnings 'redefine';
         local *Developer::Dashboard::GoRoutine::process_row =
           $moved_row->( $pid, 'oldtoken' );
-        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_end_own_orphan($file) };
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        my $cell_ok = eval { $r->_end_own_orphan($file); 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         kill 'CONT', $pid; select undef, undef, undef, 0.3;
         ok( kill(0, $pid) && $signals->($sig) eq '',
             'TERM seats: orphan identity moved, stranger alive and unsignalled' );
@@ -3519,7 +3543,9 @@ SKIP: {
         my $r = _runner( [ $^X, '-e', '1' ] );
         # Bounded in a child of the clock: today the stop may
         # spend its 40 seconds; that is the product bound.
-        eval { $r->_stop_watcher($w) };
+        my $cell_ok = eval { $r->_stop_watcher($w); 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         kill 'CONT', $pid; select undef, undef, undef, 0.3;
         is( $signals->($sig), '',
             'TERM seats: watcher identity moved, stop sends no TERM' );
@@ -3590,7 +3616,7 @@ SKIP: {
 # (unreadable never stopped), a checked seat; RuntimeManager
 # STOP seats are 479 ground, not this branch.
 SKIP: {
-    skip 'STOP seats are POSIX', 5 if $^O eq 'MSWin32';
+    skip 'STOP seats are POSIX', 9 if $^O eq 'MSWin32';
     my $real_row = \&Developer::Dashboard::GoRoutine::process_row;
     my $state = sub { my $r = eval { $real_row->( $_[0] ) };
         return $r ? ( $r->{state} // '?' ) : 'gone' };
@@ -3620,7 +3646,9 @@ SKIP: {
         my $dir = tempdir( CLEANUP => 1 );
         my ( $pid, $sig ) = $spawn->($dir);
         my $r = _runner( [ $^X, '-e', '1' ] ); $r->{menu_pid} = $pid;
-        eval { $r->_shutdown_worker };
+        my $cell_ok = eval { $r->_shutdown_worker; 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         ok( $unharmed->( $pid, $sig ),
             'STOP seats: unproven worker never stopped, state judged' )
           or diag "state=", $state->($pid), " signals=", $signals->($sig);
@@ -3630,7 +3658,9 @@ SKIP: {
         my $dir = tempdir( CLEANUP => 1 );
         my ( $pid, $sig, $child ) = $spawn->( $dir, 1 );
         my $r = _runner( [ $^X, '-e', '1' ] ); $r->{menu_pid} = $pid;
-        eval { $r->_shutdown_worker };
+        my $cell_ok = eval { $r->_shutdown_worker; 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         ok( $child && $unharmed->($child),
             'STOP seats: unproven root child never stopped or killed' )
           or diag "child=$child state=", $child ? $state->($child) : '-';
@@ -3652,7 +3682,10 @@ SKIP: {
             }
             return $real_row->(@_);
         };
-        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_end_own_orphan($file) };
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        my $cell_ok = eval { $r->_end_own_orphan($file); 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         ok( $unharmed->( $pid, $sig ),
             'STOP seats: orphan identity moved, root never stopped' )
           or diag "state=", $state->($pid);
@@ -3669,7 +3702,9 @@ SKIP: {
         local *Developer::Dashboard::GoRoutine::process_row =
           sub { die "table unreadable\n" };
         my $r = _runner( [ $^X, '-e', '1' ] ); $r->{menu_pid} = $pid;
-        eval { $r->_shutdown_worker };
+        my $cell_ok = eval { $r->_shutdown_worker; 1 }; my $cell_err = $@;
+        ok( $cell_ok && !$cell_err, 'crash: the road returns, never dies before judging' )
+          or diag "err=[$cell_err]";
         ok( $unharmed->( $pid, $sig ),
             'STOP seats: unreadable identity, worker never stopped' )
           or diag "state=", $state->($pid), " signals=", $signals->($sig);
@@ -3697,10 +3732,12 @@ SKIP: {
         no warnings 'redefine';
         local *Developer::Dashboard::GoRoutine::process_row = sub { die "unreadable\n" };
         my $r=_runner([$^X,'-e','1']); $r->{menu_pid}=$pid;
-        my $gone=eval { $r->_shutdown_worker };
-        ok( !$gone && $r->{menu_pid} && $r->{menu_pid}==$pid,
-            'unreadable refuses: shutdown unconfirmed, pid retained' )
-          or diag "gone=$gone pid=", $r->{menu_pid}//'undef';
+        my $gone=eval { $r->_shutdown_worker }; my $err=$@;
+        # A crash also leaves gone undef and the pid retained:
+        # refusal must be a return, never a death.
+        ok( !$err && !$gone && $r->{menu_pid} && $r->{menu_pid}==$pid,
+            'unreadable refuses: shutdown unconfirmed, pid retained, never dies' )
+          or diag "gone=", $gone//'undef', " err=[$err] pid=", $r->{menu_pid}//'undef';
         kill 'CONT',$pid; kill 'KILL',$pid;
     }
     {   # crash stop: premises asserted, refusal not success
@@ -3715,15 +3752,16 @@ SKIP: {
         no warnings 'redefine';
         local *Developer::Dashboard::GoRoutine::process_row = sub { die "unreadable\n" };
         my $r=_runner([$^X,'-e','1']); my $t=time;
-        my $stopped=eval { $r->_stop_watcher(\%w) }; my $err=$@;
+        my $stopped=eval { $r->_stop_watcher(\%w) }; my $err=$@; my $elapsed=time-$t;
+        select undef,undef,undef,0.3;   # a pending signal handler must land before unsignalled is judged
         my $sig = -e "$ready.signals" ? do { open my $h,'<',"$ready.signals"; local $/; <$h>//'' } : '';
-        ok( !$err && time-$t < 50, 'crash: bounded, never dies' )
-          or diag "err=$err elapsed=", time-$t, " pid=$pid signals=[$sig]";
+        ok( !$err && $elapsed < 50, 'crash: bounded, never dies' )
+          or diag "err=[$err] elapsed=$elapsed pid=$pid signals=[$sig]";
         # Refusal alone passed a stop that died (undef) or
         # signalled the stranger before refusing.
         ok( !$err && !$stopped && $sig eq '' && kill(0,$pid),
             'unreadable refuses: stop never success, stranger unsignalled and standing' )
-          or diag "stopped=", $stopped//'undef', " err=$err signals=[$sig] elapsed=", time-$t;
+          or diag "stopped=", $stopped//'undef', " err=[$err] signals=[$sig] elapsed=$elapsed";
         kill 'CONT',$pid; kill 'KILL',$pid;
     }
     {   # Behaviour, never source (Sana): the real monitor and
@@ -3743,7 +3781,7 @@ my $append = sub { open my $h, '>>', $record or die $!; print {$h} $_[0]; close 
 # Ended is not clean: a child that crashed after recording
 # its waits passed ended plus exact record. The mains exit,
 # never return, so the exit status is recorded from END.
-END { $append->("exit=$?\n") }
+END { my $status=$?; eval { $append->("exit=$status\n") }; $?=$status }
 no warnings 'redefine';
 if ( $mode ne 'unreadable' ) {
     *Time::HiRes::time = sub { $now };
@@ -3826,8 +3864,8 @@ LOOP
             for my $name (qw(out err)) {
                 my $f = File::Spec->catfile( $dir, $name );
                 my $c = -e $f ? do { open my $h, '<', $f; local $/; <$h> // '' } : '-';
-                $c = length($c) > 600 ? substr( $c, -600 ) : $c;  # tail: a crash stands at the end
-                $text .= " $name=[$c]";
+                my $size = length($c); $c = $size > 600 ? substr( $c, -600 ) : $c;  # tail: a crash stands at the end
+                $text .= " $name($size)=[$c]";
             }
             return $text;
         };
@@ -3865,7 +3903,7 @@ LOOP
                 'unreadable refuses: monitor spawns no duplicate watcher' )
               or diag "polling=$polling ended=$ended watcher=",
                 ( kill( 0, $watcher ) ? 1 : 0 ),
-                " record=@record note=[$note]", $child_diag->($dir);
+                " lookups=", scalar(grep { $_ eq 'lookup' } @record), " spawned=", scalar(grep { $_ eq 'spawned' } @record), " exit=", (grep { /\Aexit=/ } @record)[0]//'none', " note=[$note]", $child_diag->($dir);
             kill 'KILL', $watcher, $monitor;
         }
         {   # monitor restoration backoff, executed waits
@@ -3928,19 +3966,20 @@ LOOP
         my $dir=tempdir(CLEANUP=>1);
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK}=File::Spec->catfile($dir,'menu.lock');
         my ($command,$entries)=_worker_command($dir,'term-ignore');
-        my $r=_runner($command); my $pid=eval { $r->start };
-        ok( $pid && _wait_entries($entries,1,20),
-            't/1144 root premise: real worker spawned and entered' );
+        my $r=_runner($command); my $pid=eval { $r->start }; my $start_err=$@;
+        ok( !$start_err && $pid && _wait_entries($entries,1,20),
+            't/1144 root premise: real worker spawned and entered' )
+          or diag "pid=", $pid//'undef', " err=[$start_err]";
         my ($rpid,$rtoken)=$r->_read_instance_record($ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK});
         my $row=eval { Developer::Dashboard::GoRoutine::process_row($pid) };
         ok( $rpid && $rpid==$pid && $rtoken && $row
               && $rtoken eq ($row->{start_token}//''),
             't/1144 prove root: spawn record carries pid and exact token' )
           or diag "record=", $rpid//'-', " token=", $rtoken//'-';
-        my $gone=eval { $r->_shutdown_worker };
-        ok( $gone && _all_gone($pid),
+        my $gone=eval { $r->_shutdown_worker }; my $err=$@;
+        ok( !$err && $gone && _all_gone($pid),
             't/1144 prove root: proven-at-spawn wedged worker teardown confirmed' )
-          or diag "gone=$gone err=$@";
+          or diag "gone=", $gone//'undef', " err=[$err]";
         kill 'KILL',$pid if $pid;
     }
 }
