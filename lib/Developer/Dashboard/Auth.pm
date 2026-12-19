@@ -229,7 +229,35 @@ sub verify_user {
     # is refused whole, never a success carrying a session bound to
     # the old epoch and born dead.
     return if !$verified;
-    return $self->_ensure_session_epoch( $verified, $user_file );
+    my $ready = $self->_ensure_session_epoch( $verified, $user_file );
+    # No valid epoch is the login route's named refusal - a backfill
+    # that failed or went stale mints nothing, so it is not re-judged
+    # here into a plain refused password.
+    return $ready if !_valid_session_epoch( $ready->{session_epoch} );
+    # Issue 573: a modern record already carrying its epoch takes
+    # no login write at all, so neither write seat's re-read stands
+    # between the derivation and the session minted from the record
+    # as it was - a rotation, revocation or removal in that window
+    # answered a success whose cookie was dead on its first request.
+    # The record that would mint the session is therefore judged,
+    # whole and exact, against the effective record as it stands
+    # now, the very lookup the session check governs by: changed,
+    # vanished, a nearer copy appearing, or storage that can no
+    # longer judge it all refuse the login, never a born-dead
+    # success. Whole, not the epoch alone, so a password or role
+    # changed without an epoch bump is no ground either; the
+    # effective copy alone, so a deeper copy that does not govern
+    # this context locks nobody out. Lockless, as every reader here
+    # is - a strict lock would brick a modern login beside a
+    # refused home end, and one released before the session is
+    # minted closes almost nothing. HONEST LIMIT: this re-read is
+    # the judgement point; an incident landing after it cuts the
+    # new session on its first request, exactly as one landing
+    # just after the redirect would.
+    my ($standing) = eval { $self->_load_user($username) };
+    return if !$standing || ref $standing ne 'HASH'
+      || json_encode($standing) ne json_encode($ready);
+    return $ready;
 }
 
 # _account_lock($users_root)

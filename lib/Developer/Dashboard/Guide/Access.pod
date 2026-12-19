@@ -172,8 +172,17 @@ landing during the derivation refuses the stale write, and the raced
 login holds no live session; a legacy password upgrade refused
 stale the same way refuses the login whole, never a success
 carrying a session bound to the old epoch and born dead, while a
-storage failure beside the record still standing is warned and
-the proven login stands. The re-read stands inside the one
+storage failure beside the record still standing readable is warned and
+the proven login stands. A modern record already carrying its
+epoch takes no login write, so every login that would mint a
+session is judged once more at the end, whole and exact, against
+the effective record as it stands then: changed, vanished, a
+nearer copy appearing, or storage that can no longer judge it all
+refuse the login, never a born-dead success. That final re-read
+is lockless, as every reader is, and it is the judgement point -
+an incident landing after it cuts the new session on its first
+request, exactly as one landing just after the redirect would.
+The write-seat re-read stands inside the one
 account lock the account writers in the same chain normally take, so
 no writer holding that lock lands between it and the rename; the
 bulk per-copy fallback below, and a degraded add, rotation or
@@ -365,7 +374,14 @@ live record bound to an address other than the one presented, none
 presented included, stands, so another address cannot end a live
 session by presenting its cookie; an expired record is ended either
 way, and a deletion storage refuses there is the same named C<500>,
-never a clean redirect swallowing the error.
+never a clean redirect swallowing the error. The presented id
+governs everywhere, never the id written inside a record, so a
+record naming another session deletes no victim and never logs
+out clean beside itself still live; and an expiry naming no real
+moment - malformed, a month of thirteen, a day the month has not
+got - is dead on the request, at logout, in the sweep and in the
+listing alike, never an unhandled death and never the healthy
+records with it.
 
 C<d2 auth list-users> takes no arguments and prints the helper logins as
 JSON, sorted by username, so it is how you see who has a helper login at
