@@ -906,7 +906,7 @@ sub _start_web_background {
                 \@listener_pids, anchors => [$anchor], kind => 'serve' );
             @own_listeners = grep { $proven->{$_} } @listener_pids;
         }
-        if (@own_listeners && $self->_port_accepting_connections($port)) {
+        if (@own_listeners && $self->_port_accepting_connections( $port, $host )) {
             # The recorded pid is the one stop_web signals first, so it
             # must be the serve's master: every worker also holds the
             # listen socket, and an enumeration may list a worker first.
@@ -1010,7 +1010,7 @@ sub _start_web_windows_background {
         # runs at most once, for a live listener netstat cannot see
         # (build #98). The flag changes nothing when the port already
         # accepts, and nothing when netstat sees the listener.
-        my @listener_pids = $self->_listener_pids_for_port( $port, 1 );
+        my @listener_pids = $self->_listener_pids_for_port( $port, 1, $host );
 
         # Issue 479 F-B: as the POSIX start, at the central
         # gate anchored on the spawn. Any listener the port
@@ -1037,7 +1037,7 @@ sub _start_web_windows_background {
                 workers      => $workers + 0,
                 ssl          => $ssl + 0,
             };
-            if ( $self->_port_accepting_connections($port) ) {
+            if ( $self->_port_accepting_connections( $port, $host ) ) {
 
                 # Issue 479, PR 582 review: as the POSIX
                 # start. The descendant's generation stands
@@ -2431,6 +2431,11 @@ sub stop_web {
     }
     my $port = $state->{port};
     my $port_from_record = defined $port;
+    # Issue 620: the waits below ask the host this serve
+    # was recorded or configured on, never loopback by
+    # assumption, or a specific-address listener netstat
+    # cannot see reads released while it stands.
+    my $host = $self->_resolved_web_host( $state->{host} );
     # Issue 479: a pidfile or listener synthesis naming a
     # positively foreign process (a python stranger, nginx)
     # is never signalled; the number alone is not identity.
@@ -2696,7 +2701,7 @@ sub stop_web {
         # pid, so the companion teardown the TERM triggered
         # inside the web process gets its bound first.
         my $shutdown_waited = 0;
-        while ( $self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids, !$port_from_record ) ) {
+        while ( $self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids, !$port_from_record, $host ) ) {
             last if $shutdown_waited >= 10;
             sleep $self->_runtime_poll_interval;
             $shutdown_waited += $self->_runtime_poll_interval;
@@ -2716,8 +2721,8 @@ sub stop_web {
         # established port wait stands.
         my @late_escalated_win;
         my $port_released = !$port ? 1
-          : $port_from_record ? $self->_wait_for_port_release($port)
-          : $self->_wait_for_windows_proven_port_release($port);
+          : $port_from_record ? $self->_wait_for_port_release( $port, $host )
+          : $self->_wait_for_windows_proven_port_release( $port, $host );
         if ( $port && !$port_released ) {
             my @late_listeners = grep { kill 0, $_ } $self->_listener_pids_for_port($port);
             # Issue 384, third CodeRabbit round, finding
@@ -2739,10 +2744,10 @@ sub stop_web {
                   grep { !$own{$_} } @late_listeners;
             }
             if ($port_from_record) {
-                $self->_wait_for_port_release($port);
+                $self->_wait_for_port_release( $port, $host );
             }
             else {
-                $self->_wait_for_windows_proven_port_release($port);
+                $self->_wait_for_windows_proven_port_release( $port, $host );
             }
         }
         # The POSIX branch below reaps the stopped children so a later
@@ -2934,7 +2939,7 @@ sub stop_web {
     $send_checked->( 'KILL', 'token-exact-unchanged', $unchanged->( 'serve', grep { $self->_pid_is_running($_) } @legacy_web_pids ) );
     $send_checked->( 'KILL', 'token-exact-unchanged', $unchanged->( 'serve', grep { $self->_pid_is_running($_) } @titled_web_pids ) );
     sleep $self->_runtime_poll_interval;
-    my $released = $self->_wait_for_port_release($port);
+    my $released = $self->_wait_for_port_release( $port, $host );
     my @late_escalated;
     if ( !$released && $port ) {
         my @late_listeners = grep { kill 0, $_ } $self->_listener_pids_for_port($port);
@@ -2956,7 +2961,7 @@ sub stop_web {
             [ $pid, @listener_pids, @titled_web_pids, @ajax_worker_pids,
               @legacy_web_pids ] );
         $self->_reap_child_processes(@late_listeners);
-        $self->_wait_for_port_release($port);
+        $self->_wait_for_port_release( $port, $host );
     }
     $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids, @titled_web_pids );
 
@@ -4910,14 +4915,15 @@ sub _reap_any_child_processes {
     return $count;
 }
 
-# _wait_for_windows_web_shutdown($pid, $port, $listener_pids)
+# _wait_for_windows_web_shutdown($pid, $port, $listener_pids, $proven_only, $host)
 # Checks whether the Windows-managed web process and its listener port have
 # both gone away after shutdown signals were sent.
 # Input: optional saved pid, optional listen port, and array reference of
 # listener pids discovered from persisted state.
 # Output: boolean true while the web runtime still appears alive.
 sub _wait_for_windows_web_shutdown {
-    my ( $self, $pid, $port, $listener_pids, $proven_only ) = @_;
+    my ( $self, $pid, $port, $listener_pids, $proven_only, $host ) = @_;
+    $host = $self->_resolved_web_host($host);
     my @listener_pids = ref($listener_pids) eq 'ARRAY' ? @{$listener_pids} : ();
     return 1 if $pid && kill 0, $pid;
     return 1 if grep { kill 0, $_ } @listener_pids;
@@ -4937,7 +4943,7 @@ sub _wait_for_windows_web_shutdown {
     # wait out. On a port the record named, the port's own
     # listeners are the serve's by the record, as before.
     if ($port) {
-        my @standing = $self->_listener_pids_for_port( $port, 1 );
+        my @standing = $self->_listener_pids_for_port( $port, 1, $host );
         @standing = $self->_proven_serve_listeners( $port, \@standing )
           if $proven_only;
         return 1 if scalar @standing;
@@ -4961,7 +4967,7 @@ sub _wait_for_windows_web_shutdown {
     return 0;
 }
 
-# _wait_for_windows_proven_port_release($port)
+# _wait_for_windows_proven_port_release($port, $host)
 # The Windows branch's port-release wait on a port taken
 # from the configuration alone (finding 4912894298): the
 # same polling shape as _wait_for_port_release, judged on
@@ -4971,20 +4977,21 @@ sub _wait_for_windows_web_shutdown {
 # Input: TCP port integer.
 # Output: true when no proven listener stands on the port.
 sub _wait_for_windows_proven_port_release {
-    my ( $self, $port ) = @_;
+    my ( $self, $port, $host ) = @_;
     return 1 if !$port;
+    $host = $self->_resolved_web_host($host);
     # Finding 4915492859, as in the shutdown wait above:
     # the port is not released while a positively
     # identified start for it is still in flight, even
     # where no proven listener stands yet.
     for ( 1 .. 50 ) {
-        my @standing = $self->_listener_pids_for_port( $port, 1 );
+        my @standing = $self->_listener_pids_for_port( $port, 1, $host );
         return 1
           if !scalar $self->_proven_serve_listeners( $port, \@standing )
           && !$self->_web_start_processes_for_port($port);
         sleep 0.1;
     }
-    my @standing = $self->_listener_pids_for_port( $port, 1 );
+    my @standing = $self->_listener_pids_for_port( $port, 1, $host );
     return !scalar $self->_proven_serve_listeners( $port, \@standing )
       && !$self->_web_start_processes_for_port($port);
 }
@@ -9129,7 +9136,7 @@ sub _managed_listener_pids_for_port {
     return grep { $self->_is_managed_web($_) } $self->_listener_pids_for_port($port);
 }
 
-# _listener_pids_for_port($port, $fallback_when_accepting)
+# _listener_pids_for_port($port, $fallback_when_accepting, $host)
 # Returns TCP listener process ids bound to one port.
 # Input: TCP port integer and optional flag: when true, the Windows
 # PowerShell fallback runs only while the port accepts connections (a
@@ -9137,7 +9144,7 @@ sub _managed_listener_pids_for_port {
 # pre-bind poll for a listener that cannot exist yet).
 # Output: list of process ids.
 sub _listener_pids_for_port {
-    my ( $self, $port, $fallback_when_accepting ) = @_;
+    my ( $self, $port, $fallback_when_accepting, $host ) = @_;
 
     # DD-597: system() below mutates the caller's global $? as a side effect;
     # without this guard that stays set in the caller's process after this
@@ -9166,7 +9173,7 @@ sub _listener_pids_for_port {
         # waits pass the flag too (R290): while the port is free there is
         # no live listener for the fallback to find, so returning () is
         # correct and saves the ~5s per poll that stalled proof 263.
-        if ( $fallback_when_accepting && !$self->_port_accepting_connections($port) ) {
+        if ( $fallback_when_accepting && !$self->_port_accepting_connections( $port, $host ) ) {
             return ();
         }
         my $powershell = _powershell_command;
@@ -9757,13 +9764,14 @@ sub _process_fd_paths {
     return glob '/proc/[0-9]*/fd/*';
 }
 
-# _wait_for_port_release($port)
+# _wait_for_port_release($port, $host)
 # Waits for a TCP port listener set to disappear after shutdown signals are sent.
 # Input: TCP port integer.
 # Output: true when the port is no longer listening.
 sub _wait_for_port_release {
-    my ( $self, $port ) = @_;
+    my ( $self, $port, $host ) = @_;
     return 1 if !$port;
+    $host = $self->_resolved_web_host($host);
     # R290: gate the PowerShell fallback on the port accepting, as the
     # readiness waits already do. Without the flag every poll while the
     # port is free pays the ~5s Get-NetTCPConnection fallback, and this
@@ -9773,10 +9781,10 @@ sub _wait_for_port_release {
     # poll; a live listener netstat cannot see is still found once the
     # port accepts.
     for ( 1 .. 50 ) {
-        return 1 if !scalar $self->_listener_pids_for_port( $port, 1 );
+        return 1 if !scalar $self->_listener_pids_for_port( $port, 1, $host );
         sleep 0.1;
     }
-    return !scalar $self->_listener_pids_for_port( $port, 1 );
+    return !scalar $self->_listener_pids_for_port( $port, 1, $host );
 }
 
 # _restart_time_budget()
@@ -9844,7 +9852,7 @@ sub _restart_web_with_retry {
         my $pid = eval { $self->start_web( host => $host, port => $port, workers => $workers, ssl => $ssl ) };
         my $error = $@;
         if ( defined $pid ) {
-            if ( $self->_web_runtime_ready( $pid, $port ) ) {
+            if ( $self->_web_runtime_ready( $pid, $port, $host ) ) {
                 $self->_progress_emit(
                     $progress,
                     {
@@ -9906,18 +9914,23 @@ sub _progress_emit {
     return 1;
 }
 
-# _web_runtime_ready($pid, $port)
+# _web_runtime_ready($pid, $port, $host)
 # Confirms that one reported web pid is still the active managed web process
 # and that the configured listen port is actually bound, then keeps checking
 # only long enough to catch an immediate post-ready crash.
 # Input: process id integer and configured TCP port integer.
 # Output: boolean true when the runtime exposed its listener and survived the
 # short confirmation window afterwards.
-# Named residual (issue 479 register, at the signal seam):
-# readiness is host-blind - the port answering on loopback
-# is not the configured host proven bound.
+# Issue 620: readiness is the identity gate plus a
+# host-correct connect, never either alone. A bare TCP
+# answer where discovery proved no listener is a stranger
+# as easily as a lagging table, and a proven listener that
+# stopped accepting, or answers only on another address,
+# is not ready. The host is the caller's where given, else
+# the running record's, else the configured host, else
+# loopback.
 sub _web_runtime_ready {
-    my ( $self, $pid, $port ) = @_;
+    my ( $self, $pid, $port, $given_host ) = @_;
     $pid = $self->_normalized_process_id($pid);
     return 0 if !defined $pid;
     return 0 if $pid !~ /^\d+$/;
@@ -9941,6 +9954,8 @@ sub _web_runtime_ready {
             # (build #258 failed t/09 test 237 on Windows because the
             # listener was checked first and never saw the disappearance).
             my $running = $self->running_web;
+            my $host = $self->_resolved_web_host(
+                $given_host, $running ? $running->{host} : undef );
             # Gate the PowerShell fallback on the port accepting, as
             # _start_web_windows_background already does: without the flag
             # every poll while the listener is absent pays the ~5s
@@ -9951,8 +9966,8 @@ sub _web_runtime_ready {
             # listener costs one fast netstat probe per poll and the budget
             # is the ~45s it was designed to be; a live listener netstat
             # cannot see is still found once the port accepts, and the
-            # _port_accepting_connections check below covers the rest.
-            my @listener_pids = $self->_listener_pids_for_port( $port, 1 );
+            # required connect below judges the same host.
+            my @listener_pids = $self->_listener_pids_for_port( $port, 1, $host );
             # The POSIX branch below adopts the real listener pid once
             # Starman replaces the startup wrapper; the Windows branch
             # never did, so the adopted pid was never persisted and the
@@ -9964,24 +9979,19 @@ sub _web_runtime_ready {
             my $listener_pid = @listener_pids
               ? $self->_proven_ready_listener( $running, $pid, @listener_pids, { discovery_proven => 1 } )
               : undef;
-            if ( defined $listener_pid && $running
+            # Issue 479 F-A and issue 620: only a gate-proven
+            # listener accepting on the judged host is this
+            # runtime ready, and only it is adopted. No bare
+            # connect stands in for a listener discovery
+            # could not prove.
+            my $listening = defined $listener_pid
+              && $self->_port_accepting_connections( $port, $host ) ? 1 : 0;
+            if ( $listening && $running
                 && ( $matches_runtime || $self->_same_pid_namespace($pid) ) )
             {
                 $self->_adopt_ready_listener( $listener_pid, $running );
                 $running->{pid} = $listener_pid;
             }
-
-            # Issue 479 F-A: readiness is a gate road. An
-            # enumerated listener nobody proved, and its TCP
-            # answer, never read as this runtime ready. The
-            # TCP probe stands only where discovery named no
-            # listener at all and the gated running record
-            # matches this startup - a lagging socket table,
-            # not an identity.
-            my $listening = defined $listener_pid ? 1 : 0;
-            $listening = 1
-              if !$listening && !@listener_pids && $matches_runtime
-              && $self->_port_accepting_connections($port);
             if ($listening) {
                 $ready_polls++;
                 return 1 if $ready_polls >= $self->_runtime_confirmation_polls;
@@ -10002,6 +10012,8 @@ sub _web_runtime_ready {
         # $self->{_restart_deadline} while a restart is running.
         return 0 if defined $self->{_restart_deadline} && time() >= $self->{_restart_deadline};
         my $running = $self->running_web;
+        my $host = $self->_resolved_web_host(
+            $given_host, $running ? $running->{host} : undef );
         my $listening = 0;
         my $matches_runtime = 0;
         my $listener_pid;
@@ -10021,7 +10033,9 @@ sub _web_runtime_ready {
                 # the record a later stop would prove.
                 $listener_pid =
                   $self->_proven_ready_listener( $running, $pid, @listener_pids, { discovery_proven => 1 } );
-                if ( defined $listener_pid ) {
+                if ( defined $listener_pid
+                    && $self->_port_accepting_connections( $listener_port, $host ) )
+                {
                     $listening = 1;
                     if ( $running
                         && ( $matches_runtime || $self->_same_pid_namespace($pid) ) )
@@ -10032,9 +10046,8 @@ sub _web_runtime_ready {
                     }
                 }
             }
-            else {
-                $listening = 1 if $matches_runtime && $self->_port_accepting_connections($listener_port);
-            }
+            # Issue 620: discovery naming nobody is not
+            # readiness, whatever answers the port.
         }
         if ($listening) {
             $ready_polls++;
@@ -10314,15 +10327,49 @@ sub _runtime_poll_interval {
     return 0.1;
 }
 
-# _port_accepting_connections($port)
-# Checks whether one TCP port is currently accepting local connections.
-# Input: TCP port integer.
-# Output: boolean true when a local TCP connection succeeds.
+# _resolved_web_host(@candidates)
+# Issue 620: the host a probe or wait must ask - the first
+# candidate standing (an explicit argument, then a record),
+# else the configured web host, else loopback. Never
+# loopback by assumption where a host was named anywhere.
+# Input: candidate host strings or undefs.
+# Output: host string.
+sub _resolved_web_host {
+    my ( $self, @candidates ) = @_;
+    for my $candidate (@candidates) {
+        return $candidate if defined $candidate && $candidate ne '';
+    }
+    my $configured = $self->_configured_web_host;
+    return defined $configured && $configured ne '' ? $configured : '127.0.0.1';
+}
+
+# _port_accepting_connections($port, $host)
+# Checks whether one TCP port is currently accepting
+# connections on the host judged (issue 620), loopback
+# only where no host was given. A wildcard is asked on its
+# own family's loopback, since a literal wildcard connect
+# is routed there on some boxes and refused on others; a
+# name is resolved as given, in the case given. An IPv6
+# host is asked in its own family where IO::Socket::IP
+# loads - optional, never a compile-time demand, and where
+# it does not load the answer is no connect, never a
+# loopback stand-in.
+# Input: TCP port integer and optional host string.
+# Output: boolean true when a TCP connection succeeds.
 sub _port_accepting_connections {
-    my ( $self, $port ) = @_;
+    my ( $self, $port, $host ) = @_;
     return 0 if !defined $port || $port !~ /^\d+$/ || $port < 1;
-    my $socket = IO::Socket::INET->new(
-        PeerAddr => '127.0.0.1',
+    $host = '127.0.0.1' if !defined $host || $host eq '';
+    $host = $1 if $host =~ /^\[(.+)\]$/;
+    $host = '127.0.0.1' if $host eq '0.0.0.0' || $host eq '*';
+    $host = '::1' if $host eq '::';
+    my $class = 'IO::Socket::INET';
+    if ( $host =~ /:/ ) {
+        return 0 if !eval { require IO::Socket::IP; 1 };
+        $class = 'IO::Socket::IP';
+    }
+    my $socket = $class->new(
+        PeerAddr => $host,
         PeerPort => $port,
         Proto    => 'tcp',
         Timeout  => 1,
