@@ -84,6 +84,16 @@ if ($win) {
         'if "%FAKE618_MODE%"=="listener" echo LISTEN 0 5 127.0.0.1:61987 pid=618001',
         'if "%FAKE618_MODE%"=="pids" echo 618001',
         'if "%FAKE618_MODE%"=="emit" echo %FAKE618_EMIT%',
+        'if "%FAKE618_MODE%"=="netlink" if "%~n0"=="ss" echo Cannot open netlink socket: No such file or directory 1>&2',
+        'if "%FAKE618_MODE%"=="netlink" if "%~n0"=="ss" exit /b 255',
+        'if "%FAKE618_MODE%"=="ssgone" if "%~n0"=="ss" echo Can\'t exec ss: No such file or directory 1>&2',
+        'if "%FAKE618_MODE%"=="ssgone" if "%~n0"=="ss" exit /b 127',
+        'if "%FAKE618_MODE%"=="lsofgone" if "%~n0"=="lsof" echo Can\'t exec lsof: No such file or directory 1>&2',
+        'if "%FAKE618_MODE%"=="lsofgone" if "%~n0"=="lsof" exit /b 127',
+        'if "%FAKE618_MODE%"=="lsof127" if "%~n0"=="lsof" exit /b 127',
+        'if "%FAKE618_MODE%"=="net127" if "%~n0"=="netstat" exit /b 127',
+        "if \"%FAKE618_MODE%\"==\"recycled\" echo 618001\t1\t999999",
+        "if \"%FAKE618_MODE%\"==\"notoken\" echo 618001\t1\t",
         'exit /b 0', '' );
 }
 else {
@@ -100,6 +110,13 @@ case "$FAKE618_MODE" in
   emit) printf '%s\n' "$FAKE618_EMIT" ;;
   sigdie) printf 'partial618\n'; kill -TERM $$ ;;
   nomatch) exit 1 ;;
+  netlink) case "${0##*/}" in ss) echo "Cannot open netlink socket: No such file or directory" >&2; exit 255 ;; esac ;;
+  ssgone) case "${0##*/}" in ss) echo "Can't exec \"ss\": No such file or directory" >&2; exit 127 ;; esac ;;
+  lsofgone) case "${0##*/}" in lsof) echo "Can't exec \"lsof\": No such file or directory" >&2; exit 127 ;; esac ;;
+  lsof127) case "${0##*/}" in lsof) exit 127 ;; esac ;;
+  net127) case "${0##*/}" in netstat) exit 127 ;; esac ;;
+  recycled) printf '618001\t1\t999999\n' ;;
+  notoken) printf '618001\t1\t\n' ;;
   netnomatch) case "$0" in *netstat*) exit 1 ;; esac ;;
   neterr) case "$0" in *netstat*) echo "netstat: access denied" >&2; exit 1 ;; esac ;;
   treehang|treeok|treeerr)
@@ -141,6 +158,8 @@ my $real_col_proof =
   \&Developer::Dashboard::CollectorRunner::_signal_proof_holds;
 my $real_ajax =
   \&Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees;
+my $real_proc_rows =
+  \&Developer::Dashboard::RuntimeManager::_proc_tree_rows;
 my $proof = $ENV{FAKE618_PROOF} ? 1 : 0;
 *Developer::Dashboard::CollectorRunner::_signal_proof_holds = sub { $proof };
 *Developer::Dashboard::CommandRunner::_signal_proof_holds = sub { $proof };
@@ -372,7 +391,8 @@ my $result = eval {
               if $cell ne 'portscanwinall';
         }
         if ( $cell eq 'listenerwin' ) {
-            scalar $rt->_listener_pids_for_port(61987)
+            my @pids = $rt->_listener_pids_for_port(61987);
+            scalar @pids
         }
         else { my $v = $rt->_wait_for_port_release(61987); $v ? 1 : 0 } }
     elsif ( $cell =~ /\Apkillscan/ ) {
@@ -590,7 +610,27 @@ my $result = eval {
         *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
           sub { 1 };
         scalar $rt->_listener_pids_for_port(61987) }
-    elsif ( $cell =~ /\Aajaxweb(gone|unknown|unproven|proven)\z/ ) {
+    elsif ( $cell eq 'ssscan' || $cell eq 'lsofproc' ) {
+        # ss standing but failing, and lsof absent: the
+        # fallback roads are staged, never the judgement.
+        # ssscan's proc road gives nobody, so only ss's own
+        # shape can refuse; lsofproc's proc road answers a
+        # holder, so dying over an absent lsof is seen.
+        *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+        if ( $cell eq 'lsofproc' ) {
+            *Developer::Dashboard::RuntimeManager::command_in_path =
+              sub { $_[0] eq 'ss' ? undef : 1 };
+            *Developer::Dashboard::RuntimeManager::_listener_pids_for_port_via_proc =
+              sub { (618001) };
+            my @pids = $rt->_listener_pids_for_port(61987);
+            scalar @pids
+        }
+        else {
+            *Developer::Dashboard::RuntimeManager::_listener_pids_for_port_via_proc =
+              sub { () };
+            $rt->_wait_for_port_release(61987) ? 1 : 0
+        } }
+    elsif ( $cell =~ /\Aajaxweb(gone|unknown|unproven|proven|dead|recycled|notoken|tokenexact)\z/ ) {
         # The real recorded-ajax cash-out inside the real
         # stop_web, both branches; only the surroundings
         # are staged, as in the direct-entry cells. The
@@ -603,10 +643,23 @@ my $result = eval {
         open my $rf, '>', $record or die $!;
         print {$rf} '{"pid":618001}'; close $rf;
         my $cleaned = 0;
-        if ( $shape eq 'gone' || $shape eq 'unknown' ) {
+        my $signalled = 0;
+        if ( $shape eq 'gone' || $shape eq 'unknown' || $shape eq 'dead' ) {
             $setup_web->();
             *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
               sub { undef } if $shape eq 'unknown';
+            if ( $shape eq 'dead' ) {
+                # The real listing road on a host with no
+                # procfs, not a staged undef: a census that
+                # learns to answer there and a dead-pid check
+                # are judged alike, by the verdict alone.
+                *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+                  $real_proc_rows;
+                *Developer::Dashboard::RuntimeManager::_procfs_available =
+                  sub { 0 };
+                *Developer::Dashboard::RuntimeManager::_pid_is_running =
+                  sub { 0 };
+            }
             *Developer::Dashboard::RuntimeManager::_ajax_record_targets =
               sub { [] };
             *Developer::Dashboard::RuntimeManager::_ajax_record_roots =
@@ -642,22 +695,39 @@ my $result = eval {
             my $live = 1;
             *Developer::Dashboard::RuntimeManager::_pid_is_running =
               sub { defined $_[1] && $_[1] == 618001 ? $live : 0 };
-            *Developer::Dashboard::RuntimeManager::_gated_signal =
-              sub { $live = 0 if grep { defined $_ && !ref $_ && $_ eq '618001' } @_; 1 };
-            *Developer::Dashboard::RuntimeManager::_record_proves_pid =
-              sub { $shape eq 'proven' ? 1 : 0 };
+            *Developer::Dashboard::RuntimeManager::_gated_signal = sub {
+                if ( grep { defined $_ && !ref $_ && $_ eq '618001' } @_ ) {
+                    $signalled++; $live = 0;
+                }
+                1 };
+            if ( $shape eq 'proven' || $shape eq 'unproven' ) {
+                *Developer::Dashboard::RuntimeManager::_record_proves_pid =
+                  sub { $shape eq 'proven' ? 1 : 0 };
+            }
+            else {
+                # The real record proof: no procfs, as Windows
+                # stands, so the holder's token is the CIM
+                # row the fake answers - readable and
+                # different, listed with no token, or exact.
+                *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+                  sub { undef };
+            }
         }
         *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees =
           $real_ajax;
         *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records =
-          sub { ( { pid => 618001, file => $record } ) };
+          sub { ( { pid => 618001, file => $record, pgid => 618001,
+                    starttime => '123456', startticks => '123456',
+                    stored_pairs => [] } ) };
         *Developer::Dashboard::RuntimeManager::_cleanup_web_files =
           sub { $cleaned = 1; 1 };
         my $v = eval { $rt->stop_web };
         my $died = $@; push @warnings, $died if $died;
-        sprintf '%s/%d/%d',
+        my $out = sprintf '%s/%d/%d',
           $died ? 'die' : !defined $v ? 'undef' : $v,
-          -f $record ? 1 : 0, $cleaned }
+          -f $record ? 1 : 0, $cleaned;
+        $shape =~ /\A(?:recycled|notoken|tokenexact)\z/
+          ? "$out/$signalled" : $out }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -1339,6 +1409,117 @@ sub _ajax_refuses {
     _ajax_refuses( $u, 'ajax unknown, POSIX listing unreadable' );
     my $n = _run( 'ajaxwebunproven', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
     _ajax_refuses( $n, 'ajax unproven, Windows live record no token proves' );
+}
+
+# True blast faults beside the rulings above (hostile audit,
+# faults 1, 2, 7, 8 and 10). Not pinned here, for Ryan's
+# scope ruling: a failed KILL collector road that stays
+# fatal, the watcher ceiling, and the wait-group road -
+# none is cheap and clear at these seams, and a contrived
+# pin would judge the staging, not the product.
+#
+# Fault 1: no procfs, dead ajax worker. The listing road
+# answers undef for ever on such a host, so unknown-refuses
+# made one stale record unclean for ever, though the pid it
+# names is not running and the record carries no retained
+# pairs. No census is prescribed: the real listing road
+# runs with procfs absent, so a census that learns to
+# answer there and a dead-pid check pass alike - only the
+# verdict is judged, clean with the record consumed. The
+# live unknown cell above is the control beside it: a
+# holder still running under an unreadable listing refuses
+# and keeps both records. Named bound: a dead worker whose
+# record carries retained pairs is not judged clean here;
+# those pairs name pids no listing has cleared.
+{
+    my $d = _run( 'ajaxwebdead', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $d->{result}, 'undef/0/1',
+        'ajax dead, no procfs: a pid not running, no retained pairs, stops clean and the record is consumed, never unclean for ever' )
+      or diag "text=$d->{text}";
+    ok( $d->{finished} && defined $d->{inside} && $d->{inside} < 2,
+        'ajax dead, no procfs: fast' );
+}
+
+# Fault 2: Windows recycled ajax, the serve policy. A
+# holder whose token is readable and different is proven
+# gone - the worker the record names is not that process -
+# yet unproven-or-recycled stood as one unclean verdict, so
+# the record was unclean for ever and never unlinked. The
+# real record proof runs: the CIM row is the only token
+# evidence, exact beside it so refusing or consuming every
+# record cannot pass, and a holder listed with no readable
+# token still refuses, records kept, nobody signalled on
+# either unknown or the stranger.
+{
+    my $x = _run( 'ajaxwebtokenexact', FAKE618_MODE => 'rows',
+        FAKE618_DEADLINE => 30 );
+    is( $x->{result}, 'undef/0/1/1',
+        'ajax control, Windows token exact: the real proof lets the TERM through, clean, record consumed' )
+      or diag "text=$x->{text}";
+    like( $x->{invoked}, qr/Win32_Process/,
+        'ajax control premise: the CIM token read really ran' );
+    my $r = _run( 'ajaxwebrecycled', FAKE618_MODE => 'recycled',
+        FAKE618_DEADLINE => 30 );
+    is( $r->{result}, 'undef/0/1/0',
+        'ajax recycled, Windows: readable different token is proven gone, clean, record unlinked, stranger never signalled' )
+      or diag "text=$r->{text}";
+    like( $r->{invoked}, qr/Win32_Process/,
+        'ajax recycled premise: the CIM token read really ran' );
+    my $n = _run( 'ajaxwebnotoken', FAKE618_MODE => 'notoken',
+        FAKE618_DEADLINE => 30 );
+    ok( $n->{finished} && ( $n->{result} || '' ) =~ /\A(?:die|0)\/1\/0\/0\z/,
+        'ajax unreadable, Windows: no readable token still refuses, records kept, nobody signalled' )
+      or diag "text=$n->{text}";
+    ok( $n->{text} =~ /ajax/i
+          && $n->{text} =~ /unknown|unproven|standing|not proven|refus|listing|left|token/i,
+        'ajax unreadable, Windows: the refusal names ajax and why' )
+      or diag "text=$n->{text}";
+}
+
+# Fault 7: ss standing, netlink gone. Exit 255 with
+# "Cannot open netlink socket: No such file or directory"
+# was read as ss missing - 255 itself, and the words - so
+# inside a stop the lsof and proc fallback giving nobody
+# released the port over a scan that never answered. ss
+# absent is the 127 Can't exec shape the bounded road
+# itself writes, and that control still falls through
+# clean, so refusing every fallback cannot pass. Fault 8:
+# the same Can't exec shape from an absent lsof died as an
+# unknown scan although the proc road beside it answers a
+# holder; absent is not unknown where another road stands.
+# Fault 10, pinned by shape: a fork or spawn failure in the
+# bounded road answers 127 silent, and lsof and netstat
+# read any silent nonzero as their no match - but no match
+# is exit 1, never 127, and 127 silent is byte-identical
+# to the spawn that never ran, so it refuses where the
+# Can't exec absence falls through.
+{
+    my $g = _run( 'ssscan', FAKE618_MODE => 'ssgone', FAKE618_DEADLINE => 30 );
+    is( $g->{result}, 1,
+        'ss control: absent, 127 Cant exec, fallback nobody still released' )
+      or diag "text=$g->{text}";
+    my $r = _run( 'ssscan', FAKE618_MODE => 'netlink', FAKE618_DEADLINE => 30 );
+    _refuses( $r, 'unknown refuses: ss 255 netlink, lsof and proc nobody never launder it clean' );
+    like( $r->{invoked}, qr/-ltnp/,
+        'unknown refuses: ss netlink premise, ss really ran' );
+    my $c = _run( 'lsofproc', FAKE618_MODE => 'nomatch', FAKE618_DEADLINE => 30 );
+    is( $c->{result}, 1,
+        'lsof control: no match, the proc holder still read' )
+      or diag "text=$c->{text}";
+    my $a = _run( 'lsofproc', FAKE618_MODE => 'lsofgone', FAKE618_DEADLINE => 30 );
+    is( $a->{result}, 1,
+        'lsof absent: 127 Cant exec with the proc road answering does not die, the holder is read' )
+      or diag "text=$a->{text}";
+    is( $a->{err}, '', 'lsof absent: reported by the proc road, not fatal' );
+    my $l = _run( 'lsofscan', FAKE618_MODE => 'lsof127', FAKE618_DEADLINE => 30 );
+    _refuses( $l, 'unknown refuses: lsof 127 silent, a spawn that never ran, never its no match' );
+    like( $l->{invoked}, qr/PID=/,
+        'unknown refuses: lsof 127 premise, the road really ran' );
+    my $n = _run( 'portscanwinall', FAKE618_MODE => 'net127',
+        FAKE618_DEADLINE => 30 );
+    _refuses( $n, 'unknown refuses: netstat 127 silent, never no match laundered by an empty fallback' );
+    like( $n->{invoked}, qr/-ano/,
+        'unknown refuses: netstat 127 premise, netstat really ran' );
 }
 
 done_testing();
