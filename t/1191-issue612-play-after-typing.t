@@ -300,6 +300,14 @@ const MARKER = 'typed-marker-612';
 async function scenario(name) {
   const out = { submits: [], fetches: [], beacons: [], navigations: [], alerts: [], texts: [], errors: [], beforeunload: [], locked: 0 };
   let now = 0, seq = 0, carrierSeq = 0;
+  // Issue 634: confirm cell-controlled. A fresh copy of the
+  // spec answers per scenario, consumed in order, yes where
+  // none stands or the list is spent - the default every
+  // standing cell relies on. One stub for bare confirm() and
+  // window.confirm alike; the words stand in alerts either way.
+  const confirmAnswers = (spec.confirm_answers || []).slice();
+  const confirmStub = m => { out.alerts.push(String(m));
+    return confirmAnswers.length ? !!confirmAnswers.shift() : true; };
   const bridgePending = new Set();
   // The real server, over the loopback bridge: this exact request
   // in, the app's own status and body bytes out. Nothing here
@@ -398,8 +406,30 @@ async function scenario(name) {
       this.children.splice(i, 0, c); c.parentNode = this; return c; }
     remove() { if (this.parentNode) this.parentNode.children =
       this.parentNode.children.filter(child => child !== this); }
-    focus() { document.activeElement = this; }
-    blur() {}
+    // Issue 634: focus order produced by the model, not hand-
+    // spelled by cells. Browser order on the target alone (no
+    // bubbling, ruled out of 634): blur then focusout on the old
+    // element, focus then focusin on the new, relatedTarget the
+    // other element, activeElement already the new element while
+    // focus fires. Body is where focus rests, never an event
+    // target: focus from body fires only focus and focusin, and
+    // body.focus() itself is not modelled (HARNESS LIMITS).
+    focus() {
+      if (this === document.body || document.activeElement === this) return;
+      const old = document.activeElement && document.activeElement !== document.body
+        ? document.activeElement : null;
+      if (old) { dispatch(old, 'blur', { relatedTarget: this });
+                 dispatch(old, 'focusout', { relatedTarget: this }); }
+      document.activeElement = this;
+      dispatch(this, 'focus', { relatedTarget: old });
+      dispatch(this, 'focusin', { relatedTarget: old });
+    }
+    blur() {
+      if (document.activeElement !== this) return;
+      document.activeElement = document.body;
+      dispatch(this, 'blur', { relatedTarget: null });
+      dispatch(this, 'focusout', { relatedTarget: null });
+    }
     contains(el) { return el === this || this._contains === el || this.children.includes(el); }
     setSelectionRange() {}
     // Descendants by class token, so a block the real script
@@ -953,13 +983,13 @@ async function scenario(name) {
     removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(f => f !== fn); },
     setInterval: setIntervalStub, clearInterval: clearTimeoutStub,
     location, document, navigator, fetch: fetchStub, alert: m => out.alerts.push(String(m)),
-    confirm: m => { out.alerts.push(String(m)); return true; } };
+    confirm: confirmStub };
   const ctx = { document, window, location, console, fetch: fetchStub, FormData: FormDataStub,
     Blob: BlobStub, Headers: HeadersStub,
     setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub,
     setInterval: setIntervalStub, clearInterval: clearTimeoutStub,
     Date: VirtualDate612, performance: { now: () => now },
-    requestAnimationFrame: fn => setTimeoutStub(fn, 16), alert: window.alert, URL, URLSearchParams, navigator,
+    requestAnimationFrame: fn => setTimeoutStub(fn, 16), alert: window.alert, confirm: confirmStub, URL, URLSearchParams, navigator,
     AbortController: AbortControllerStub };
   window.window = window;
   vm.createContext(ctx);
