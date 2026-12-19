@@ -6,9 +6,9 @@ use warnings;
 # deadlock a start/stop road. Pins first stacked on the
 # 479 head 79ef3224e (18 Dec 2026), re-verified whole at
 # merged master b2eb8ee0 (19 Dec 2026, 479 PR 582 and 372
-# in): 141 tests, 67 designed reds, every control and
-# standing premise green (45, 46, 50, 52 are the held
-# premises, red by design while no seam stands). Merged
+# in), then hardened: 154 tests, 75 designed reds, 79
+# green at bb9421092, every control green (the held
+# premises red by design while no seam stands). Merged
 # 479 already closed, so not re-pinned as faults: the
 # proven gate and strangers never signalled, token-exact
 # standing and stopped controls, the serve starting
@@ -77,7 +77,7 @@ use warnings;
 # for the implementer: in the serve workers road, service
 # not running, after minting the complete starter record
 # and before serve_all spawns any helper, when DD_TEST_MODE
-# stands and DD_TEST_HOLD_SERVE_WORKERS names a path, write
+# is truthy and DD_TEST_HOLD_SERVE_WORKERS names a path, write
 # "<path>.held" carrying exactly the starter pid and one
 # newline, nothing else, and wait until "<path>.release"
 # stands or the bound expires, then proceed with the serve
@@ -91,8 +91,8 @@ use warnings;
 # can still hold a start bounded - DD_TEST_MODE is an
 # environment switch, not a security boundary, and the
 # earlier no-production-hold claim was an overclaim. The
-# exact 600 second default is not judged (a suite cannot
-# wait it); what is judged is that the hold sustains
+# 600 second default is judged from the loud warning's
+# effective bound, never waited; the hold also sustains
 # through every cell and still stands at the pre-stop
 # re-premise, so a 15 second hold cannot green. Timing
 # floors alone are backwards under load - a slow startup
@@ -156,9 +156,10 @@ use warnings;
 # listener is the discriminator, never bare TCP alone.
 # Still unruled: what 'set aside safely' means on disk
 # (these pins require only named, not signalled, and the
-# road completes), the naming channel, and which port a
+# road completes), and which port a
 # workers starter record names on the defaults.
 
+use Config ();
 use Cwd qw(getcwd);
 use File::Path qw(make_path);
 use File::Spec;
@@ -166,6 +167,12 @@ use File::Temp qw(tempdir);
 use IO::Socket::INET;
 use Test::More;
 use Time::HiRes qw(sleep time);
+
+# Ambient env is not staging: a CI or operator DD_TEST_* or
+# DEVELOPER_DASHBOARD_* (state root, menu lock, web port,
+# hold bound above all) must never leak into a module load,
+# a cell or a spawned child. Cells set exactly what they need.
+BEGIN { delete @ENV{ grep { /\A(?:DD_TEST_|DEVELOPER_DASHBOARD_)/ } keys %ENV } }
 
 use lib 'lib';
 use Developer::Dashboard::Collector;
@@ -178,6 +185,7 @@ use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::RuntimeManager;
 use Developer::Dashboard::SystemMenu::Runner;
 
+
 my $repo = getcwd();
 my @own;
 my @instances;
@@ -187,7 +195,17 @@ my @instances;
 # INT too, since a default signal death runs no END block.
 END {
     _cleanup_instance( $_, undef ) for @instances;
-    kill 9, grep { $_ && $_ != $$ } @own;
+    # Live only: a pid dead since its cell may have recycled
+    # to a stranger, and cleanup must never be the road
+    # that signals one. Then reap bounded, so tempdir
+    # cleanup never races a child still writing.
+    my %seen;
+    my @live = grep { $_ && $_ != $$ && !$seen{$_}++
+        && !Developer::Dashboard::GoRoutine::process_exited($_) } @own;
+    kill 9, @live;
+    my $d = time() + 5;
+    sleep 0.1 while time() < $d
+      && grep { !Developer::Dashboard::GoRoutine::process_exited($_) } @live;
 }
 $SIG{TERM} = $SIG{INT} = sub { exit 2 };
 
@@ -258,7 +276,7 @@ sub _spawn_held_starter {
         local $ENV{DD_TEST_HOLD_SERVE_WORKERS} = $hold;
         local $ENV{DD_TEST_HOLD_SERVE_WORKERS_BOUND} = $bound;
         delete $ENV{DD_TEST_HOLD_SERVE_WORKERS_BOUND} if !defined $bound;
-        local $ENV{PERL5LIB} = join ':',
+        local $ENV{PERL5LIB} = join $Config::Config{path_sep},
           grep { defined && $_ ne '' }
           ( File::Spec->catdir( $repo, 'blib', 'arch' ),
             File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
@@ -394,7 +412,9 @@ sub _cleanup_instance {
             $table->{rows} || [], $starter ) } || [];
         push @pids, map { ref $_ ? $_->{pid} : $_ } @$desc;
     }
-    kill 'KILL', grep { $_ && $_ =~ /\A\d+\z/ && $_ != $$ && !$stranger{$_} } @pids;
+    my %seen;
+    kill 'KILL', grep { $_ && $_ =~ /\A\d+\z/ && $_ != $$ && !$stranger{$_}
+        && !$seen{$_}++ && kill( 0, $_ ) } @pids;
 }
 
 # Real d2 stop in one isolated home, bounded. Returns
@@ -519,7 +539,7 @@ sub _real_foreground_serve {
         local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
         local $ENV{DD_TEST_MODE}; delete $ENV{DD_TEST_MODE};
         local $ENV{DD_TEST_HOLD_SERVE_WORKERS}; delete $ENV{DD_TEST_HOLD_SERVE_WORKERS};
-        local $ENV{PERL5LIB} = join ':', grep { defined && $_ ne '' }
+        local $ENV{PERL5LIB} = join $Config::Config{path_sep}, grep { defined && $_ ne '' }
           ( File::Spec->catdir( $repo, 'blib', 'arch' ),
             File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
         $serve = Developer::Dashboard::GoRoutine::spawn(
@@ -1355,7 +1375,7 @@ SKIP: {
         local $ENV{HOME} = $h; local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
         local $ENV{DD_TEST_MODE}; delete $ENV{DD_TEST_MODE};
         local $ENV{DD_TEST_HOLD_SERVE_WORKERS} = "$h/hold";
-        local $ENV{PERL5LIB} = join ':', grep { defined && $_ ne '' }
+        local $ENV{PERL5LIB} = join $Config::Config{path_sep}, grep { defined && $_ ne '' }
           ( File::Spec->catdir( $repo, 'blib', 'arch' ),
             File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
         $starter = Developer::Dashboard::GoRoutine::spawn(
@@ -1475,7 +1495,7 @@ SKIP: {
     my ( $worker, $record_body, $proved, $stream_err ) = ( undef, '', 0, '' );
     {
         local $ENV{HOME} = $h2;
-        local $ENV{PERL5LIB} = join ':', grep { defined && $_ ne '' }
+        local $ENV{PERL5LIB} = join $Config::Config{path_sep}, grep { defined && $_ ne '' }
           ( File::Spec->catdir( $repo, 'blib', 'arch' ),
             File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
         my $runtime = Developer::Dashboard::PageRuntime->new( paths => $pp2 );
