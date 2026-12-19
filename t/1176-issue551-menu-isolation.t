@@ -4289,7 +4289,7 @@ WAIT
 # read beside it still opens a pipe blocking. Each road runs
 # in its own child so a hang reds inside a bound.
 SKIP: {
-    skip 'hang orphan cells need POSIX', 8 if $^O eq 'MSWin32';
+    skip 'hang orphan cells need POSIX', 14 if $^O eq 'MSWin32';
     require POSIX;
     my $script_text = <<'HANG';
 use strict; use warnings;
@@ -4346,6 +4346,11 @@ if ($mode eq 'moved-stopped') {
   no warnings 'redefine';
   *Developer::Dashboard::SystemMenu::Runner::_identity_state=
     sub { ++$calls<=2 ? 'stands' : 'moved' };
+} elsif ($mode eq 'monitor-unproven') {
+  my $pid=$ignorer->(); push @pids,$pid;
+  $w->{monitor}=$pid; $w->{monitor_token}='a-token';
+  no warnings 'redefine';
+  *Developer::Dashboard::SystemMenu::Runner::_identity_state=sub { 'unproven' };
 } elsif ($mode eq 'record-pipe') {
   my $dead=$sleeper->(); kill 'KILL',$dead;
   select undef,undef,undef,0.05
@@ -4366,6 +4371,8 @@ HANG
           'hang: original watcher standing beside replacement, stop bounded' ],
         [ 'monitor-moved',
           'hang: monitor identity moved before KILL, stop bounded' ],
+        [ 'monitor-unproven',
+          'hang: unproven monitor stop bounded' ],
         [ 'record-pipe',
           'hang: pipe at the instance record never blocks the orphan stop' ],
     ) {
@@ -4390,6 +4397,17 @@ HANG
         ok( $ended && $returned =~ /\Aret=/, $name )
           or diag "ended=$ended returned=[$returned] pids=[@pids] err=",
           _slurp( File::Spec->catfile( $dir, 'err' ) );
+        if ( $mode eq 'original-standing' || $mode eq 'monitor-unproven' ) {
+            my $standing = @pids && kill( 0, $pids[0] )
+              && ( ( eval { Developer::Dashboard::GoRoutine::process_row( $pids[0] ) } || {} )->{state} || '' ) !~ /\AZ/;
+            my $stopping = -e File::Spec->catfile( $dir, 'stopping' );
+            ok( !( $standing && $returned =~ /\Aret=1\b/ ),
+                "hang verdict $mode: never success beside a standing own process" )
+              or diag "standing=$standing returned=[$returned] stopping=$stopping";
+            ok( !$standing || $stopping,
+                "hang verdict $mode: stopping file retained while it stands, no restoration" )
+              or diag "standing=$standing returned=[$returned] stopping=$stopping";
+        }
         kill 'CONT', $_ for @pids;
         kill 'KILL', $_ for $child, @pids;
     }
