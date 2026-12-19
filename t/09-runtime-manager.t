@@ -9072,11 +9072,17 @@ SKIP: {
         my ( $tag, $mode ) = @_;
         my $pidfile = File::Spec->catfile( $home, "i479h7-$tag.pid" );
         my $termed  = File::Spec->catfile( $home, "i479h7-$tag.term" );
-        unlink $pidfile, $termed;
+        my $ready   = File::Spec->catfile( $home, "i479h7-$tag.ready" );
+        unlink $pidfile, $termed, $ready;
         my $desc = $mode eq 'zombie'
           ? q{exit 0}
-          : qq{\$SIG{TERM} = sub { open my \$m, '>', '$termed'; close \$m; exit 0 }; while (1) { sleep 0.1 }};
+          : qq{\$SIG{TERM} = sub { open my \$m, '>', '$termed'; close \$m; exit 0 }; open my \$r, '>', '$ready'; close \$r; while (1) { sleep 0.1 }};
         my $ignore = $mode eq 'zombie' ? '' : q{$SIG{CHLD} = 'IGNORE';};
+        # Proof 1340: a worker that dies on TERM at once ends
+        # the grace loop at once, so the KILL census can beat
+        # the child's TERM handler under load. The grace mode
+        # worker ignores TERM, holding the grace open.
+        $ignore .= q{$SIG{TERM} = 'IGNORE';} if $mode eq 'grace';
         my $worker = _spawn_perl_fixture(
             qq{use POSIX qw(setsid); setsid(); $ignore}
           . qq{ my \$d = open my \$fh, '-|', \$^X, '-e', q{$desc}; die \$! if !\$d;}
@@ -9089,7 +9095,10 @@ SKIP: {
             sleep 0.1;
         }
         die "family $tag never reported its child\n" if !$child;
-        sleep 0.3;
+        if ( $mode ne 'zombie' ) {
+            for ( 1 .. 300 ) { last if -f $ready; sleep 0.1; }
+            die "family $tag child never armed its TERM handler\n" if !-f $ready;
+        }
         return ( $worker, $child + 0, $termed );
     };
     my $rows_for = sub {
@@ -9116,9 +9125,10 @@ SKIP: {
         'issue 479 collector group TERM: an older stranger in the verified worker group takes no bare group TERM' );
     $cleanup->( $worker, $child );
 
-    ( $worker, $child, $termed ) = $family->( 'own', 'live' );
+    ( $worker, $child, $termed ) = $family->( 'own', 'grace' );
     $census = $rows_for->( $worker, $child, $worker, 222 );
     { local $SIG{__WARN__} = sub { };
+      local *Developer::Dashboard::CollectorRunner::sleep = sub { Time::HiRes::sleep(0.25) };
       $cr->_terminate_loop_workers( { $worker => 1 }, $identity ); }
     for ( 1 .. 30 ) { last if -f $termed; sleep 0.1; }
     ok( -f $termed,

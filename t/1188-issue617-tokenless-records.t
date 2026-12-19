@@ -1962,9 +1962,16 @@ for my $shape (qw(kind runtime)) {
     my $signals = '';
     if ( open my $fh, '<', $signal_file ) { local $/; $signals = <$fh> // ''; CORE::close $fh }
     is( $signals, '', '617: no stranger received a trappable signal in any cell' );
-    ok( @strangers >= 5 && @strangers == scalar( grep { kill( 0, $_ ) } @strangers ),
+    # Proof 1340: Windows stages only the innocent (the
+    # other sleepers stand in POSIX-skipped roads), so a
+    # five-stranger premise redded a living stranger. The
+    # count judges what this leg staged; every staged
+    # stranger must still stand, by pid in the diag.
+    my $staged617 = $^O eq 'MSWin32' ? 1 : 5;
+    my @standing617 = grep { kill( 0, $_ ) } @strangers;
+    ok( @strangers >= $staged617 && @strangers == @standing617,
         '617: every stranger still stands at the end, KILL is untrappable and silence alone proves nothing' )
-      or diag "strangers=@strangers";
+      or diag "strangers=@strangers standing=@standing617 staged>=$staged617";
 }
 
 
