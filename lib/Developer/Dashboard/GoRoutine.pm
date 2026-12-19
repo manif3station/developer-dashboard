@@ -2526,6 +2526,19 @@ exits clean. A compile-time use is unchanged, the filter and the
 prototypes exactly as before, including a use inside a file that
 is itself required at runtime, and a use inside an eval string.
 
+=head2 import
+
+Called by C<use>, or explicitly after a C<require>. While the caller's
+file is still compiling it registers the source filter that rewrites
+the named-call form of C<go> and then copies the requested exported
+names into the caller's package. Called at runtime, after the caller's
+file has compiled, it copies the names alone and registers no filter,
+because there is no source left to rewrite; every function then works
+under its imported name in its plain call form. The paragraphs above
+state the whole compile-time and runtime behaviour, including a use
+inside a file that is itself required at runtime and a use inside an
+eval string.
+
 =head2 go
 
 Exported. Starts a routine: a Perl callback on the C engine. A
