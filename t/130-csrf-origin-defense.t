@@ -218,7 +218,7 @@ my $admin_control_code;
         host        => $ADMIN_HOST,
         origin      => 'http://localhost:9999',
     );
-    is( $code, $admin_control_code, 'a localhost-family origin is a permitted local alias even on another port' );
+    is( $code, 403, 'a localhost-family origin on another port is foreign (issue 630: the alias is port-aware)' );
 
     ($code) = request(
         path        => '/',
@@ -611,7 +611,7 @@ my $admin_control_code;
         );
         ok(
             $bare_app->_request_source_is_same_site(
-                source  => 'http://localhost',
+                source  => 'http://localhost:7890',
                 headers => { host => 'external.example:7890' },
             ),
             'the localhost family stays a permitted alias without web settings',
@@ -621,7 +621,7 @@ my $admin_control_code;
     ok( !$auth->host_is_local_alias( host => undef ), 'an undefined host is not a local alias' );
     ok( !$auth->host_is_local_alias( host => '   ' ), 'a blank host is not a local alias' );
     ok( $auth->host_is_local_alias( host => '[::1]:7890' ), 'a bracketed IPv6 loopback with port is a local alias' );
-    ok( $auth->host_is_local_alias( host => 'LOCALHOST:80' ), 'localhost matching is case-insensitive and port-blind' );
+    ok( $auth->host_is_local_alias( host => 'LOCALHOST:80' ), 'localhost name matching is case-insensitive; the port is judged at the source classifier (issue 630, t/1214)' );
     ok(
         $auth->host_is_local_alias(
             host                 => 'mybox.local:7890',
