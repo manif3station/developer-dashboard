@@ -795,13 +795,37 @@ SKIP: {
     ok( !$runner->_state_confirms_managed_loop( $dname, $dchild ),
         'a tokenless record cannot make start_loop adopt a holder' );
     _proven_loop_state( $runner, $dname, $dchild );
+    # Issue 618: count the collector loop helper spawn alone, as
+    # t/46 counts the supervisor helper. Adoption rechecks the
+    # record's start token, and where no procfs stands (macOS)
+    # that read runs ps through _bounded_system, which spawns
+    # through GoRoutine: a stub answering every spawn with the
+    # fixture pid counted the ps reads as duplicate loops, gave
+    # the token read a pid no wait can reap, and so refused the
+    # very adoption under test. Any other spawn runs for real.
+    # The helper is the exact argv word the product's own loop
+    # command carries (_windows_background_loop_command, every
+    # platform); if that word ever leaves the command this dies
+    # here, rather than delegating a real duplicate loop past a
+    # counter that no longer recognises it.
+    die "collector loop command no longer carries collector-loop-foreground; "
+      . "the spawn counter below would miss a duplicate loop"
+      if !grep { defined $_ && !ref $_ && $_ eq 'collector-loop-foreground' }
+        $runner->_windows_background_loop_command($dname);
     my $spawned = 0;
     my $ret;
     {
         no warnings qw(redefine once);
         local *Developer::Dashboard::CollectorRunner::_read_process_title      = sub { return undef };
         local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return undef };
-        local *Developer::Dashboard::GoRoutine::spawn = sub { $spawned++; return 4000000001; };
+        my $real_spawn = \&Developer::Dashboard::GoRoutine::spawn;
+        local *Developer::Dashboard::GoRoutine::spawn = sub {
+            return $real_spawn->(@_)
+              if !grep { defined $_ && !ref $_ && $_ eq 'collector-loop-foreground' }
+                  @{ $_[0] };
+            $spawned++;
+            return 4000000001;
+        };
         $ret = $runner->start_loop( { name => $dname, command => 'true', cwd => $home, interval => 1 } );
     }
     is( $ret,    $dchild, 'start_loop returns the existing loop pid when it is state-confirmed on a proc-blind host' );

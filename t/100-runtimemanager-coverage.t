@@ -3169,7 +3169,16 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return undef };
     require Developer::Dashboard::GoRoutine;
     my ( $spawned_command, $spawned_options );
+    # Issue 618: capture the supervisor helper spawn alone. The
+    # identity read after the spawn runs ps through _bounded_system,
+    # which spawns through GoRoutine where no procfs stands
+    # (macOS); that spawn must run for real, never overwrite the
+    # helper capture or answer it with the fixture pid.
+    my $real_spawn = \&Developer::Dashboard::GoRoutine::spawn;
     local *Developer::Dashboard::GoRoutine::spawn = sub {
+        return $real_spawn->(@_)
+          if !grep { defined $_ && !ref $_ && /collector-supervisor-foreground|_dashboard-core/ }
+              @{ $_[0] };
         ( $spawned_command, $spawned_options ) = @_;
         return 9876;
     };
@@ -3197,7 +3206,16 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_dashboard_core_helper_path = sub { return "C:/dd/$_[1]" };
     require Developer::Dashboard::GoRoutine;
     my ( $spawned_command, $spawned_options );
+    # Issue 618: capture the supervisor helper spawn alone, as
+    # the Unix twin does. Any other spawn the start reaches (the
+    # post-spawn identity read runs its external command through
+    # _bounded_system and GoRoutine on POSIX) must run for real,
+    # never overwrite the capture or take the fixture pid.
+    my $real_spawn = \&Developer::Dashboard::GoRoutine::spawn;
     local *Developer::Dashboard::GoRoutine::spawn = sub {
+        return $real_spawn->(@_)
+          if !grep { defined $_ && !ref $_ && /collector-supervisor-foreground|_dashboard-core/ }
+              @{ $_[0] };
         ( $spawned_command, $spawned_options ) = @_;
         return 5566;
     };

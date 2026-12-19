@@ -234,9 +234,75 @@ my $driver = File::Spec->catfile( $tmp, 'driver.pl' );
 _write( $driver, <<'PERL' );
 use strict;
 use warnings;
+# Self-naming marks (Jenkins 1287, Windows): a driver hung
+# the full 40 second parent bound with text=[] invoked=[],
+# and nothing said where it stood. Arithmetic alone proved
+# the block was before the cell or in Capture::Tiny/system 1
+# before the .bat ever ran (the 15 second product bound
+# would have answered), but a leg should name its own block,
+# never leave it to arithmetic. Each mark is append-and-close
+# at once, so the last mark standing when the parent kills a
+# hung driver is the last thing the driver truly reached:
+# boot in BEGIN, before any other module loads, then
+# compiled, each product require, stubs, and the cell edges.
+sub _mark618 {
+    my ($name) = @_;
+    my $path = $ENV{FAKE618_MARK};
+    return if !defined $path || $path eq '';
+    if ( open my $fh, '>>', $path ) { print {$fh} "$name\n"; close $fh }
+    return;
+}
+BEGIN { _mark618('boot') }
 use Time::HiRes qw(time);
 use IPC::Open3 qw(open3);
+_mark618('compiled');
 my ( $cell, $fake ) = @ARGV;
+sub _finish618 {
+    my ( $t0, $result, $err, $warnings ) = @_;
+    $err = defined $err ? $err : '';
+    $err =~ s/\s+/ /g;
+    open my $ofh, '>>', $ENV{FAKE618_OUT} or die $!;
+    print {$ofh} "ELAPSED=", sprintf("%.2f", time()-$t0), " RESULT=", ( defined $result ? $result : 'undef' ), " ERR=$err WARN=@{$warnings}\n";
+    close $ofh;
+    return;
+}
+# Premise cells, answered before any product module loads,
+# so staging can never stand disguised as a product hang:
+# boot618 is this driver, its stdio and its out file alone;
+# capturefake adds exactly the road Jenkins 1287 left in
+# doubt, Capture::Tiny around the asynchronous system 1
+# spawn of the .bat fake on Windows (the plain list system
+# on POSIX), still with no product code in the process. A
+# red here names the staging; green here and a hung control
+# below names a product require or the cell, and the marks
+# say which.
+if ( $cell eq 'boot618' || $cell eq 'capturefake' ) {
+    my $t0 = time();
+    _mark618('before-cell');
+    my $result = eval {
+        if ( $cell eq 'boot618' ) { 1 }
+        else {
+            require Capture::Tiny;
+            _mark618('loaded-Capture-Tiny');
+            my $status = -1;
+            Capture::Tiny::capture( sub {
+                if ( $^O eq 'MSWin32' ) {
+                    my $pid = system 1, $fake, '/PID', '618001', '/F';
+                    _mark618('capture-spawned');
+                    if ( defined $pid && $pid > 0 ) { waitpid( $pid, 0 ); $status = $? }
+                }
+                else { $status = system $fake, '/PID', '618001', '/F' }
+                return;
+            } );
+            _mark618('capture-done');
+            defined $status && $status == 0 ? 1 : 0;
+        }
+    };
+    my $err = $@ || '';
+    _mark618('after-cell');
+    _finish618( $t0, $result, $err, [] );
+    exit 0;
+}
 my @spawn618_handles;
 my $spawn618 = sub {
     my $pid = open3( my $in, my $out, my $err,
@@ -246,9 +312,13 @@ my $spawn618 = sub {
     $pid;
 };
 require Developer::Dashboard::RuntimeManager;
+_mark618('loaded-RuntimeManager');
 require Developer::Dashboard::CollectorRunner;
+_mark618('loaded-CollectorRunner');
 require Developer::Dashboard::CommandRunner;
+_mark618('loaded-CommandRunner');
 require Developer::Dashboard::ProcessSupervision;
+_mark618('loaded-ProcessSupervision');
 no warnings 'redefine';
 my $real_pid_running =
   \&Developer::Dashboard::RuntimeManager::_pid_is_running;
@@ -279,6 +349,7 @@ my @warnings;
 $SIG{__WARN__} = sub { push @warnings, @_ };
 my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
 my $cr = bless {}, 'Developer::Dashboard::CollectorRunner';
+_mark618('stubs');
 { package Fake618Store;
   sub mark_stopped { $_[0]->{marked} = 1; 1 }
   sub append_log_entry { 1 }
@@ -363,6 +434,7 @@ my $encode = sub {
       $same_seen->() ? 1 : 0, $after_ok ? 1 : 0, $extra ? 1 : 0;
 };
 my $t0 = time();
+_mark618('before-cell');
 my $result = eval {
     if ( $cell eq 'send' ) { $rt->_send_signal( 'KILL', 618001 ) }
     elsif ( $cell eq 'exact' ) { $rt->_kill_exact_pids( 618001 .. 618008 ) }
@@ -1273,10 +1345,8 @@ my $result = eval {
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
-$err =~ s/\s+/ /g;
-open my $ofh, '>>', $ENV{FAKE618_OUT} or die $!;
-print {$ofh} "ELAPSED=", sprintf("%.2f", time()-$t0), " RESULT=", ( defined $result ? $result : 'undef' ), " ERR=$err WARN=@warnings\n";
-close $ofh;
+_mark618('after-cell');
+_finish618( $t0, $result, $err, \@warnings );
 PERL
 
 my @drivers;
@@ -1287,19 +1357,53 @@ sub _run {
     unlink $log;
     my $out = File::Spec->catfile( $tmp, 'out.txt' );
     unlink $out;
+    my $marks_file = File::Spec->catfile( $tmp, 'marks.txt' );
+    unlink $marks_file;
+    my $driver_log = File::Spec->catfile( $tmp, 'driver.log' );
+    unlink $driver_log;
     local %ENV = %ENV;
     $ENV{FAKE618_LOG}   = $log;
     $ENV{FAKE618_OUT}   = $out;
+    $ENV{FAKE618_MARK}  = $marks_file;
     $ENV{FAKE618_PROOF} = 1;
     $ENV{FAKE618_HELPER} = $helper;
     $ENV{PATH} = join( $win ? ';' : ':', $fakebin, $ENV{PATH} || '' );
     delete $ENV{FAKE618_DEADLINE};
     $ENV{$_} = $env{$_} for keys %env;
-    open my $ofh, '>', File::Spec->devnull or die $!;
+    # Real file handles, dup form only (Jenkins 1287,
+    # Windows, the root staging bug): this used to pass a
+    # pre-opened devnull handle bare, open3(my $in, $ofh,
+    # $ofh, ...), and IPC::Open3 honours a standing handle
+    # only as the '>&fd' dup string (the t/1011 precedent);
+    # a bare handle is reopened as a pipe nobody ever reads.
+    # So the driver stood on pipes for all of its stdio, its
+    # stdin a pipe that never reached EOF on MSWin32, and
+    # under Capture::Tiny plus the asynchronous system 1
+    # spawn of the cmd .bat fake it hung the full 40 seconds
+    # with text=[] invoked=[] - a staging pipe, not the
+    # product, whose 15 second bound would have answered.
+    # Now stdin is devnull itself (EOF at once, every
+    # platform) and stdout and stderr are one real log file,
+    # the identical dup string twice so open3 makes stderr a
+    # dup of stdout, never a second pipe; what the driver
+    # printed or died saying stands in the evidence instead
+    # of a devnull nobody can read back. The driver's @INC
+    # is this process's own, absolutised, not a bare -Ilib
+    # that left every other road to PERL5LIB and the working
+    # directory standing where the parent happened to stand.
+    open my $nullfh, '<', File::Spec->devnull or die $!;
+    open my $logfh, '>', $driver_log or die $!;
+    my @inc = map { '-I' . File::Spec->rel2abs($_) }
+      grep { defined $_ && !ref $_ && length $_ } @INC;
+    my $out_dup = '>&' . fileno($logfh);
     my $started = time();
-    my $pid = open3( my $in, $ofh, $ofh, $^X, '-Ilib', $driver, $cell, $fake );
+    my $pid = open3( '<&' . fileno($nullfh), $out_dup, $out_dup,
+        $^X, @inc, $driver, $cell, $fake );
     push @drivers, $pid;
-    close $in;
+    # open3 gives a dup stdin away entire and closes the
+    # parent copy of its fd; drop the handle now, before any
+    # later open can reuse that fd under it.
+    close $nullfh;
     # 40 seconds, not 12 (Jenkins 1281, Windows): the first
     # control's driver wrote nothing inside 12, cold perl and
     # module startup on that leg eating the whole parent
@@ -1321,24 +1425,32 @@ sub _run {
     my $elapsed = time() - $started;
     if ( !$finished ) { kill 9, $pid; waitpid( $pid, 0 ) }
     @drivers = grep { $_ != $pid } @drivers;
-    close $ofh;
+    close $logfh;
     my $text = '';
     if ( open my $fh, '<', $out ) { local $/; $text = <$fh> || '' }
     my $invoked = '';
     if ( open my $fh, '<', $log ) { local $/; $invoked = <$fh> || '' }
+    my $marks = '';
+    if ( open my $fh, '<', $marks_file ) {
+        $marks = join ',', map { s/\s+\z//r } grep { /\S/ } <$fh>;
+    }
+    my $stdio = '';
+    if ( open my $fh, '<', $driver_log ) { local $/; $stdio = <$fh> || '' }
+    $stdio = substr( $stdio, 0, 500 ) if length $stdio > 500;
     my ($result) = $text =~ /RESULT=(\S+)/;
     my ($inside) = $text =~ /ELAPSED=([0-9.]+)/;
     my ($err)    = $text =~ /ERR=(.*?) WARN=/s;
     return { finished => $finished, elapsed => $elapsed, result => $result,
-             err => $err || '', text => $text, invoked => $invoked, inside => $inside };
+             err => $err || '', text => $text, invoked => $invoked, inside => $inside,
+             marks => $marks, stdio => $stdio };
 }
 
 sub _evidence {
     my ($r) = @_;
-    sprintf 'finished=%s elapsed=%.2f inside=%s fake=%s text=[%s] invoked=[%s]',
+    sprintf 'finished=%s elapsed=%.2f inside=%s fake=%s marks=[%s] stdio=[%s] text=[%s] invoked=[%s]',
       $r->{finished}, $r->{elapsed},
       defined $r->{inside} ? $r->{inside} : 'undef',
-      $fake, $r->{text}, $r->{invoked};
+      $fake, $r->{marks} || '', $r->{stdio} || '', $r->{text}, $r->{invoked};
 }
 
 sub _bounded {
@@ -1373,6 +1485,35 @@ sub _bounded {
         'fake seam premise: the fake really ran and logged its argv' )
       or diag "status=$status invoked=[$invoked]";
     unlink $log;
+}
+
+# The driver road itself, before any control rides it
+# (Jenkins 1287): boot618 loads no product at all, and
+# capturefake adds only Capture::Tiny around the fake spawn
+# the product road makes, asynchronous system 1 of the .bat
+# on Windows. Either red names the staging on its own line,
+# with the marks saying how far the driver truly got; both
+# green and a control hung below is a product require or the
+# cell, never the pipes again.
+{
+    my $b = _run( 'boot618', FAKE618_MODE => 'ok' );
+    ok( $b->{finished} && defined $b->{inside} && $b->{inside} < 2,
+        'boot618 premise: driver boots, answers and exits fast, no product loaded' )
+      or diag _evidence($b);
+    is( $b->{result}, 1, 'boot618 premise: result reported' )
+      or diag _evidence($b);
+    is( $b->{marks}, 'boot,compiled,before-cell,after-cell',
+        'boot618 premise: the marks road itself stands, boot to after-cell' )
+      or diag _evidence($b);
+    my $c = _run( 'capturefake', FAKE618_MODE => 'ok' );
+    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < 4,
+        'capturefake premise: Capture::Tiny around the fake spawn answers fast, no product loaded' )
+      or diag _evidence($c);
+    is( $c->{result}, 1, 'capturefake premise: the fake exited clean under capture' )
+      or diag _evidence($c);
+    like( $c->{invoked}, qr/618001/,
+        'capturefake premise: the fake really ran under capture and logged its argv' )
+      or diag _evidence($c);
 }
 
 # Controls first: a normal command still works and is fast, so
