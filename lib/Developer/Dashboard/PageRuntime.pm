@@ -66,11 +66,34 @@ sub _captured_text {
 # leaked into pages - never rides the output. Only that line:
 # a genuine user warning, and user text spelling the same words,
 # stand exact. A handler the code installs itself is its own.
+# The line is told from a user warning spelling its shape by the
+# warning's own location, never by its opening words alone:
+# Perl's line is exactly "Wide character in OP at FILE line N."
+# (with the input-handle note Perl adds while a handle stands
+# read), where FILE and N are the place the warning was raised,
+# which is this handler's caller, and OP is one Perl operation
+# name carrying no " at " of its own. A user warn naming its own
+# function, or spelling "print at line 5", either ends without
+# that exact location or puts its own words between the operation
+# and the location Perl appends, so it stands. Named limit: a
+# user warn forging Perl's exact format at its own actual
+# location is indistinguishable from Perl's own line in a text
+# handler, and is disciplined with it.
 # Output: a $SIG{__WARN__} handler.
 sub _warning_discipline {
     my $previous = $SIG{__WARN__};
     return sub {
-        return if defined $_[0] && $_[0] =~ /\AWide character in \w+ at /;
+        my ($message) = @_;
+        if ( defined $message && $message =~ /\AWide character in / ) {
+            my ( undef, $file, $line ) = caller(0);
+            if (   defined $file
+                && defined $line
+                && $message =~ /\AWide character in ([A-Za-z][A-Za-z0-9_ ]*?) at \Q$file\E line $line(?:, <[^>\n]*> line [0-9]+)?\.\r?\n\z/
+                && $1 !~ / at / )
+            {
+                return;
+            }
+        }
         return $previous->(@_) if $previous;
         print STDERR @_;
     };
