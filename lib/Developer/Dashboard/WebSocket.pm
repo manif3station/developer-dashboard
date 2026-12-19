@@ -3967,8 +3967,10 @@ C<port> is the bound port, or undef before C<start>. C<producer_count> counts th
 standing producers, or, given a subscription string, answers C<1> when a
 producer runs for that identity and C<0> otherwise, reading the newest registry
 snapshot the serving routine published. C<stop>
-cancels the serving context, waits for the routine through the waitgroup and
-closes the listener, so the port refuses connections once it returns.
+cancels the serving context, waits for the routine through the waitgroup,
+judges the teardown failures the routine reported and closes the listener,
+dying by name where a stop was not proven rather than returning success
+over it.
 
 The bounds are constants rather than settings, because a subscriber must not be
 able to raise them. C<MAX_CLIENTS> caps the open clients, C<MAX_HANDSHAKE_BYTES>
@@ -4017,9 +4019,17 @@ the cancellation, and a setup that never returns keeps its waitgroup count.
   $server->stop;
 
 Cancels the running generation, waits for the serving routine to finish,
-closes the listener and forgets the producers. Returns 1, a server that is
-not running included, so stop is safe to call twice. The bound port stays
-readable through port until the next start.
+and closes the listener. The routine is the only witness to whether its
+producers stopped, so its teardown failures travel back over the
+generation's own internal stop channel, C<chan_stop> in the serving
+configuration: per generation, never a setting and never named by a
+caller, a try-send so the routine never blocks its ending on a caller who
+may not be stopping it. With no failure standing there and the listener
+closed, the producers are forgotten and stop returns 1. With one, stop
+dies naming what was not proven stopped, the record is retained, and a
+second stop repeats that verdict instead of reading not-running as
+stopped; a server that never ran, or stopped cleanly, returns 1. The
+bound port stays readable through port until the next start.
 
 =head2 port
 

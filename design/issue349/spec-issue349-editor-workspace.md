@@ -87,7 +87,7 @@ Role: the page blocks themselves. Mock selector: .main. It is column 2 of the la
 - Block head: flex, space-between, padding 10px 14px, background #edf2f7, bottom border 1px solid #d5dde5, font size 13px. The section name is in Consolas, monospace; the state text is #5a6d82.
 - Block field: full width, no border, padding 12px 14px, Consolas, monospace, 13px, colour #e6edf3, transparent background, line height 1.55. Exception: the TITLE input is Arial, Helvetica, sans-serif, 15px, colour #1c2733.
 - The blocks in detail:
-  - TITLE, head state text "Present - first line labels the block". Field: an input with the value "Developer Dashboard".
+  - TITLE, head state text "Present - the title of the page". Field: an input with the value "Developer Dashboard".
   - HEAD, head state text "Missing - never seeded by Tab, add it from the list". Field: placeholder text "Add a HEAD block here for the browser title and meta information. Most pages can leave it empty."
   - STASH, head state text "Present - empty, first line labels the block". Field: a textarea of 2 rows with the placeholder "This block is already here and empty."
   - HTML, head state text "Missing - needed for a first page". Field: placeholder text "Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page."
@@ -107,7 +107,7 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
   3. The warning box (.alert): background #fdf0ef, border 1px solid #e0b4b0, padding 10px 12px, 13px, line height 1.5. Text: "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list."
   4. h3: "How Tab works".
   5. A paragraph: "Tab seeds the next block in this sequence:"
-  6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2.
+  6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and "CODE2, then CODE3 upward".
   7. A paragraph: "Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one."
 
 ## Page-level properties
@@ -148,3 +148,5 @@ Update, issue 526 (17 Dec 2026): updated to the approved after mock of design pa
 Update, issue 592 (17 Dec 2026): Ada passes 17 to 21, composed after mock design/issue592-after-mock. The HEAD card reads "Most pages can leave it empty." in both views; the CODE1 card points to How Tab works by heading, not a direction; no left or right direction stands in the editor, the section list being named instead, since under 900px the rail sits below the centre; the fresh summary names the computed missing sections ("ICON, HEAD, BOOKMARK, NOTE, HTML and CODE1 are not created yet.") with singular, plural and none forms correct; and the existing-page intro says the section list carries the state of every section, on the page or not. Earlier update notes above are history and keep the sentences they recorded.
 
 Update, issues 598 and 611 (18 Dec 2026): the missing HEAD entry reads click to add it and carries the pointer and underline affordance; CODE gaps are listed, long runs collapsed, CODE9999 the named maximum; the guidance closing sentence reads that each section not on the page yet carries a purpose line in the section list and long runs of code blocks share one, and the existing-page intro bounds its every-section claim at CODE9999. Earlier notes are history.
+
+Update, issue 624 (18 Dec 2026): updated to Ada passes 25 and 26 (branch design/issue624-after-mock). The How Tab works ordered list ends "CODE2, then CODE3 upward" in both views, Tab seeding CODE3 upward rather than stopping at a bare CODE2. The present single-line TITLE, an input with its prefix stripped, reads "Present - the title of the page", and empty "Present - empty, the title of the page"; multi-line TITLE and every other block keep the first-line wording unchanged. Earlier notes are history and keep the sentences they recorded.

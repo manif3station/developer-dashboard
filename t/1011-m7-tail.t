@@ -1256,8 +1256,12 @@ sub _m7_tokened_rows {
 
 # --- _managed_ajax_processes (lines 660-666) ----------------------------
 # The first loop needs a process with no runtime-root marker: a
-# plain sleep child, matched by a fabricated prefix row, whose
-# /proc environ carries no marker. The second loop needs processes
+# plain sleep child, named by a fabricated prefix row, whose
+# environ carries no marker. Issue 479: a title is not identity
+# on any platform, so the prefix alone claims nobody - with
+# procfs and without it alike (the old no-procfs expectation of
+# one match was the pre-479 title road, and red the Windows leg
+# of proofs 1301 and 1302 at test 98). The second loop needs processes
 # with both markers set: their titles are stubbed to undef and to
 # the empty string, because a live process always has a readable
 # command line - the stub stands in for the race where the process
@@ -1271,8 +1275,8 @@ sub _m7_tokened_rows {
     my $plain = _m7_spawn_sleep();
     my @matches = $M7_MANAGER->_managed_ajax_processes(
         [ { pid => $plain, uid => $<, args => 'd2 ajax: singleton' } ] );
-    is( scalar(@matches), $M7_MANAGER->_procfs_available ? 0 : 1,
-        'ajax processes: a process with no marker is skipped where procfs reads it' );
+    is( scalar(@matches), 0,
+        'ajax processes: a prefix title with no marker proves nobody on any platform' );
     _m7_kill_child($plain);
 
     my $root = $M7_MANAGER->{paths}->state_root;
@@ -3059,6 +3063,56 @@ sub _m7_restore_handles {
 sub _m7_fake_taskkill_dir {
     my ($mode) = @_;
     my $dir = tempdir( CLEANUP => 1 );
+    if ( $^O eq 'MSWin32' ) {
+
+        # Issue 650, proof 1306: the shell fake below can never run
+        # on a real Windows leg, and worse, command_in_path finds
+        # the extensionless file first, so the product's taskkill
+        # send fails outright and the 479 seam then withholds TERM
+        # and KILL over a refused root. The Windows fake is a .bat
+        # (the only taskkill in the directory, so PATHEXT finds it)
+        # delegating to a Perl helper that counts invocations and
+        # kills through the real System32 taskkill by full path.
+        my $helper = File::Spec->catfile( $dir, 'taskkill-helper.pl' );
+        open my $hfh, '>', $helper or die "Unable to write $helper: $!";
+        print {$hfh} "use strict;\nuse warnings;\n";
+        print {$hfh} "my \$mode = '$mode';\n";
+        print {$hfh} <<'HELPER';
+my $dir = __FILE__;
+$dir =~ s{[\\/][^\\/]+\z}{};
+my $pid;
+for my $i ( 0 .. $#ARGV - 1 ) {
+    $pid = $ARGV[ $i + 1 ] if uc( $ARGV[$i] ) eq '/PID';
+}
+exit 0 if !defined $pid || $pid !~ /\A\d+\z/;
+if ( $mode eq 'second' ) {
+    my $count_file = $dir . '/count';
+    my $count = 0;
+    if ( open my $in, '<', $count_file ) {
+        $count = <$in> || 0;
+        close $in;
+        $count =~ s/\D//g;
+        $count = $count eq '' ? 0 : $count;
+    }
+    $count++;
+    open my $out, '>', $count_file or die "count: $!";
+    print {$out} $count;
+    close $out;
+    exit 0 if $count < 2;
+}
+my $root = $ENV{SystemRoot} || 'C:\Windows';
+my $status = system( $root . '\System32\taskkill.exe', '/PID', $pid, '/F' );
+exit( $status < 0 ? 1 : $status >> 8 );
+HELPER
+        close $hfh or die "Unable to close $helper: $!";
+        my $bat = File::Spec->catfile( $dir, 'taskkill.bat' );
+        open my $bfh, '>', $bat or die "Unable to write $bat: $!";
+        print {$bfh} "\@echo off\r\n";
+        print {$bfh} '"' . $^X . '" "' . $helper . "\" %*\r\n";
+        print {$bfh} "exit /b %ERRORLEVEL%\r\n";
+        close $bfh or die "Unable to close $bat: $!";
+        return $dir;
+    }
     my $script = File::Spec->catfile( $dir, 'taskkill' );
     open my $fh, '>', $script or die "Unable to write $script: $!";
     print {$fh} "#!/bin/sh\n";
@@ -3249,6 +3303,20 @@ sub _m7_fake_powershell_dir {
             $m7_created, '638000000000000000' );
     };
     my $m7_identity = { name => 'm7w', loop_pid => $$, recorded_at => time() };
+    # Issue 650, proof 1306: the CIM identity above is stood in
+    # for, so the tree listing must be too. Left real, a Windows
+    # leg lists the worker under its true creation ticks, the
+    # 479 root check reads another generation against the
+    # staged token, refuses the worker whole, and TERM and KILL
+    # are withheld over it - tests 224-225 red on a fixture
+    # disagreeing with itself, not on the product. One row, the
+    # staged generation, no descendants invented.
+    my $m7_tree_for = sub {
+        my ($pid) = @_;
+        return sub {
+            return [ { pid => $pid + 0, ppid => $$, started => '638000000000000000' } ];
+        };
+    };
     my $bin_always = _m7_fake_taskkill_dir('always');
     my $victim = _m7_spawn_sleep();
     {
@@ -3265,6 +3333,8 @@ sub _m7_fake_powershell_dir {
             'terminate_loop_workers: the withheld worker is named' );
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+          $m7_tree_for->($victim);
         $runner->_terminate_loop_workers(
             { $victim => { ticks => '638000000000000001', started => "$m7_created" } },
             $m7_identity );
@@ -3285,6 +3355,8 @@ sub _m7_fake_powershell_dir {
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+          $m7_tree_for->($stubborn);
         is( $runner->_terminate_loop_workers( { $stubborn => $m7_token }, $m7_identity ), 1,
             'terminate_loop_workers: a TERM-ignoring worker stops at the escalation kill' );
     }
@@ -4993,6 +5065,8 @@ sub _m7_parse_windows_command_line {
     # real modules run. Both streams are drained, with a
     # timeout and without one.
     my %M7_FAKE_FH_FOR_HANDLE;
+    my $M7_FAKE_LAST_ERROR = 0;
+    my $M7_FAKE_HEAP_NEXT  = 0x60000;
     my $M7_FIONREAD = $^O eq 'darwin' ? 0x4004667F : 0x541B;
     if ( !$IS_WINDOWS ) {
         $INC{'Win32/API.pm'}     = 'fake-t1011';
@@ -5011,6 +5085,12 @@ sub _m7_parse_windows_command_line {
             return bless {}, 'M7::FakeCloseHandle' if $name eq 'CloseHandle';
             return bless {}, 'M7::FakeGetLastError' if $name eq 'GetLastError';
             return bless {}, 'M7::FakeSetHandle' if $name eq 'SetHandleInformation';
+            # Issue 593: the bounded handle list imports. The fake
+            # below answers each as kernel32 would for the real fds
+            # the handles name here, so the product list building
+            # runs whole on Linux instead of reading the peek fake.
+            return bless { name => $name }, 'M7::FakeBounded'
+              if $name =~ /\A(?:GetHandleInformation|GetCurrentProcess|DuplicateHandle|CreateFileA|GetProcessHeap|HeapAlloc|HeapFree|InitializeProcThreadAttributeList|UpdateProcThreadAttribute|DeleteProcThreadAttributeList)\z/;
             return bless {}, 'M7::FakePeek';
         };
         *M7::FakePeek::Call = sub {
@@ -5033,7 +5113,58 @@ sub _m7_parse_windows_command_line {
         };
         *M7::FakeSetHandle::Call = sub { return 1; };
         *M7::FakeCloseHandle::Call = sub { return 1; };
-        *M7::FakeGetLastError::Call = sub { return 0; };
+        *M7::FakeGetLastError::Call = sub { return $M7_FAKE_LAST_ERROR; };
+        *M7::FakeBounded::Call = sub {
+            my $name = $_[0]{name};
+            my $ptr  = ( $Config::Config{ptrsize} || 8 ) == 8 ? 'Q' : 'L';
+            if ( $name eq 'GetHandleInformation' ) {
+
+                # The caller made its pipe ends inheritable before the
+                # spawn, so HANDLE_FLAG_INHERIT (1) stands.
+                $_[2] = pack 'L', 1;
+                return 1;
+            }
+            return $$ if $name eq 'GetCurrentProcess';
+            if ( $name eq 'DuplicateHandle' ) {
+                require POSIX;
+                my $copy = POSIX::dup( $_[2] );
+                return 0 if !defined $copy;
+                $_[4] = pack $ptr, $copy;
+                return 1;
+            }
+            if ( $name eq 'CreateFileA' ) {
+
+                # NUL: a real devnull fd in the asked direction, kept
+                # alive in the handle table so open3 can dup it. This
+                # arm is live here, not decoration: inherit mode hands
+                # the product STDIN, whose fileno 0 reads as missing.
+                my $mode = $_[2] == 0x80000000 ? '<' : '>';
+                open my $nul, $mode, File::Spec->devnull() or return 0;
+                $M7_FAKE_FH_FOR_HANDLE{ fileno($nul) } = $nul;
+                return fileno($nul);
+            }
+            return 0x50000 if $name eq 'GetProcessHeap';
+            if ( $name eq 'HeapAlloc' ) { return $M7_FAKE_HEAP_NEXT += 0x100; }
+            return 1 if $name eq 'HeapFree';
+            if ( $name eq 'InitializeProcThreadAttributeList' ) {
+                if ( !$_[1] ) {
+
+                    # The sizing call: fail with ERROR_INSUFFICIENT_BUFFER
+                    # (122) and the size written, as kernel32 does.
+                    $_[4] = pack $ptr, 64;
+                    $M7_FAKE_LAST_ERROR = 122;
+                    return 0;
+                }
+                $M7_FAKE_LAST_ERROR = 0;
+                return 1;
+            }
+            if ( $name eq 'UpdateProcThreadAttribute' ) {
+
+                # Only the handle list attribute, with a non-empty list.
+                return ( $_[3] == 0x00020002 && $_[5] ) ? 1 : 0;
+            }
+            return 1;    # DeleteProcThreadAttributeList
+        };
         *M7::FakeCreateProcess::Call = sub {
             # The command line is $_[2], STARTUPINFO is $_[9] and
             # PROCESS_INFORMATION is $_[10]. Read the handles from the
@@ -6188,6 +6319,14 @@ my $M7_SD_ARGS = {
     cache_literal_nav        => 1,
     validated_route_segments => [ 'nav', 'file.tt' ],
 };
+# Issue 623: drop cells need the fixture unsettled. Its mtime
+# is set a day ahead before each, so the real unsettled
+# predicate (mtime + 2 > time) holds however long execution
+# pauses between the touch, the prime and the judged load -
+# touching to now left a one to two second window load could
+# settle inside the cell. The predicate's own timestamp
+# behaviour is judged separately above.
+my $m7_sd_touch = sub { my $t = time() + 86400; utime( $t, $t, $M7_SD_FILE ) or die "utime $M7_SD_FILE: $!" };
 {
     my $m7_sd_disp = Developer::Dashboard::SkillDispatcher->new( paths => $M7_PATHS );
     my $m7_sd_page1 = $m7_sd_disp->_load_skill_page(%$M7_SD_ARGS);
@@ -6213,6 +6352,7 @@ my $M7_SD_ARGS = {
     }
 }
 {
+    $m7_sd_touch->();
     $Local::M7SkillDispatcherReadDie::M7_READ_COUNT = 0;
     my $m7_sd_disp = Local::M7SkillDispatcherReadDie->new( paths => $M7_PATHS );
     my $m7_sd_page1 = $m7_sd_disp->_load_skill_page(%$M7_SD_ARGS);
@@ -6226,6 +6366,7 @@ my $M7_SD_ARGS = {
     is( $m7_sd_page2->{meta}{raw_instruction}, "M7 literal nav fragment\n", 'section 9: the dropped page reloads from disk' );
 }
 {
+    $m7_sd_touch->();
     my $m7_sd_disp = Developer::Dashboard::SkillDispatcher->new( paths => $M7_PATHS );
     my ( $m7_sd_file, undef, $m7_sd_stat ) = $m7_sd_disp->_page_location(
         'm7skill', 'nav/file.tt',
@@ -6253,6 +6394,7 @@ my $M7_SD_ARGS = {
     is( $m7_sd_page2->{meta}{raw_instruction}, "M7 literal nav fragment\n", 'section 9: the differing disk reloads from disk' );
 }
 {
+    $m7_sd_touch->();
     my $m7_sd_disp = Developer::Dashboard::SkillDispatcher->new( paths => $M7_PATHS );
     my ( $m7_sd_file, undef, $m7_sd_stat ) = $m7_sd_disp->_page_location(
         'm7skill', 'nav/file.tt',
