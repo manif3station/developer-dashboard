@@ -21,7 +21,7 @@ use Time::HiRes ();
 use bytes ();
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
 
-use Developer::Dashboard::JSON qw(json_encode);
+use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
 use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
@@ -2143,6 +2143,17 @@ sub _edit_html {
 
     my $urls = $self->_page_route_urls($page);
     my $form_action = $urls->{form_action};
+    # Issue 625: the client may open a clean saved page with a
+    # bare GET only when a disk page truly stands behind the
+    # source served. Saved kind alone is not enough: the blank
+    # scaffold carries it too, and a just-posted editor can
+    # differ from the canonical disk. Exact disk equality is
+    # the signal; everything else keeps today's submit.
+    my $page_id = $page->id // '';
+    my $disk_source = ( $page->{meta}{source_kind} || '' ) eq 'saved' && $page_id ne ''
+      ? eval { $self->{pages}->read_saved_entry($page_id) } : undef;
+    my $saved_page_attr = defined $disk_source && $disk_source eq $raw_source
+      ? ' data-dd-saved-page="1"' : '';
 
     my $title = $page->as_hash->{title};
     $title =~ s/&/&amp;/g;
@@ -2517,7 +2528,7 @@ sub _edit_html {
   <form method="post" action="__FORM_ACTION__" id="instruction-form">
     <input type="hidden" name="mode" id="instruction-mode" value="edit">
     __INTRO_HTML__
-    <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">__SOURCE__</textarea>
+    <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"__SAVED_PAGE_ATTR__>__SOURCE__</textarea>
     <div class="editor-blocks" id="instruction-blocks">__ADDABLES_HTML__</div>
   </form>
   __GUIDE_HTML__
@@ -3128,6 +3139,7 @@ let ddPostedKeepalive = true;
 let ddPostedBytes = 0;
 let ddKeepaliveHeldBytes = 0;
 let ddLoadedInstruction = null;
+const ddLoadedSavedPage = !!(ddSource.getAttribute && ddSource.getAttribute('data-dd-saved-page') === '1');
 let ddClosingCarrier = false;
 let ddClosingInstruction = null;
 let ddRenderOwedText = null;
@@ -3764,6 +3776,24 @@ function ddSubmitEditor(mode, action, explicit) {
   }
   if (explicit && mode !== 'render' && ddUnsavedInstruction() === null) return;
   const instruction = ddComposeInstruction();
+  if (explicit && mode === 'render' && action && ddLoadedSavedPage
+      && !ddAutosavePromise && ddSavedInstruction === null
+      && ddDoubtedInstruction === null && ddRefusedInstruction !== instruction
+      && ddLoadedInstruction !== null && instruction === ddLoadedInstruction
+      && ddUnsavedInstruction() === null) {
+    // Issue 625: Play over a saved page nobody touched posts
+    // no carrier at all. The disk already stands exact, so a
+    // bare GET renders it; submitting the canonical compose
+    // dropped sections the parser never knew.
+    ddCancelAutosaveTimer();
+    ddCancelReleaseTimer();
+    const destination = action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '');
+    ddBeginNavigation('render');
+    ddSubmittedInstruction = null; ddSubmittedMode = null;
+    window.location.href = destination
+      + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
+    return;
+  }
   if (explicit && (ddAutosavePromise
       || (ddSavedInstruction !== null && instruction === ddSavedInstruction))) {
     // The edit stands posted, or saved, already: this action
@@ -4155,6 +4185,7 @@ HTML
         SOURCE      => $source,
         SOURCE_JSON => _json_for_inline_script($raw_source),
         FORM_ACTION => _escape_html_attr($form_action),
+        SAVED_PAGE_ATTR => $saved_page_attr,
     );
     $html =~ s/__([A-Z_]+)__/exists $template{$1} ? $template{$1} : "__$1__"/ge;
     return $html;
@@ -4639,7 +4670,13 @@ sub _editor_addables_html {
 # Output: JSON string literal safe for inclusion inside a <script> block.
 sub _json_for_inline_script {
     my ($text) = @_;
-    my $json = json_encode( defined $text ? $text : '' );
+    # An ASCII literal, never UTF-8 bytes: json_encode returns
+    # bytes, and bytes spliced into the character HTML upgrade
+    # as Latin-1, the ddSource mojibake of issue 625. ascii
+    # escapes every non-ASCII codepoint, U+2028 and U+2029
+    # included, so the literal is encoding-invariant.
+    my $json = json_encode_with_options( _utf8_text( defined $text ? $text : '' ),
+        ascii => 1, pretty => 1 );
     $json =~ s/</\\u003c/g;
     $json =~ s/>/\\u003e/g;
     $json =~ s/&/\\u0026/g;
@@ -5568,6 +5605,16 @@ sub _legacy_app_response {
     }
     my $path = $uri->path;
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark target\n" ] if !defined $path || $path eq '';
+    # Issue 625: the one decode the server gives PATH_INFO,
+    # supplied here because an internal forward never meets
+    # the server. Path only, exactly once: the query beside
+    # it keeps its own spellings, a double-encoded spelling
+    # lands on the literal percent page, a malformed percent
+    # stands literal, and bytes that are no UTF-8 or carry a
+    # control are refused in fixed words, never dispatched.
+    $path = eval { decode( 'UTF-8', uri_unescape($path), FB_CROAK | LEAVE_SRC ) };
+    return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark target\n" ]
+      if !defined $path || $path =~ /[\x00-\x1f\x7f]/;
     my %bookmark_params = _parse_query( _strip_editor_markers( scalar( $uri->query // '' ) ) );
     # The raw query, markers stripped before it is parsed: parsed
     # first, a semicolon marker is already swallowed into a value
