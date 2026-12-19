@@ -2354,6 +2354,19 @@ SKIP: {
         no warnings qw(redefine);
         local *Developer::Dashboard::RuntimeManager::running_web = sub { undef };
         local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { (999999) };
+        # Issue 620: readiness is the gate plus the
+        # host-correct connect, so the proven listener here
+        # accepts on loopback and its port, judged on host
+        # and port alike and never on argument order; no
+        # record stands, so loopback is the host asked, and
+        # no real probe to whatever holds 54321 decides it.
+        local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
+            my @args = grep { defined $_ && !ref $_ } @_[ 1 .. $#_ ];
+            my ($port) = grep { /^\d+$/ } @args;
+            my ($host) = grep { !/^\d+$/ } @args;
+            $host = '127.0.0.1' if !defined $host;
+            return defined $port && $port == 54321 && $host eq '127.0.0.1' ? 1 : 0;
+        };
         local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 0 };
         my $own_marker = 0;
         local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {

@@ -37,6 +37,25 @@ use warnings;
 #    case the fallback was written for - reads as own serve
 #    ready. The ticket: readiness proves the own instance,
 #    never port occupancy or bare TCP; failure loud, bounded.
+# 3. Readiness is the gate alone (Ryan's ruling on the
+#    second-tester re-check: the accepting check is required,
+#    gate plus host-correct connect, never the gate alone).
+#    A proven listener that stopped accepting, and a proven
+#    record on one address while only another address
+#    answers, both read ready at master in either branch, so
+#    deleting the accepting check from a fix must red here.
+#    The restart caller behind readiness is judged too: a
+#    proven listener that never accepts fails loud, naming
+#    the endpoint, inside its bounded attempts.
+# 4. The port-release fallback seat. The Windows release and
+#    shutdown waits ask the PowerShell fallback only once
+#    127.0.0.1 accepts, so a standing listener bound only to
+#    its configured specific address, invisible to netstat,
+#    reads released while it stands. Pinned in 620, not left
+#    to 579: it is the same host-blind fallback gate as
+#    seat 1c, judged from the stop side. The host stands in
+#    the record, the configuration and the wait's arguments
+#    alike, so no one signature for threading it is dictated.
 #
 # 579 boundary, narrowed when Windows was ruled into 620:
 # the Windows start and readiness host and bare-TCP seats
@@ -48,10 +67,19 @@ use warnings;
 # No CIM read is driven either: the process tree is a staged
 # seam, as t/09 stages it. 545 owns WebSocket authorisation
 # on a LAN bind; no socket here speaks WebSocket or HTTP.
-# Named residual: an IPv6 configured host (::1, ::) is not
-# pinned - the probe is an IPv4 socket and the contending
-# read keeps its port-only judgement there, so that seat
-# needs its own ruling, not a guess in this file.
+# Host forms: localhost on both roads, LOCALHOST beside it
+# (the contending read knows only the exact lowercase word,
+# so the uppercase name keeps the port-only judgement and
+# the probe must still resolve the name it was given), and
+# an IPv6 ::1 serve where the box honestly binds it - the
+# master probe is an IPv4 socket, so those cells demand a
+# probe that can ask the configured family, and a box with
+# no ::1 skips them named. An empty host is not a serve
+# input at all: the web settings read it as 127.0.0.1 and
+# saving one dies, judged below instead of pinning an
+# impossible start. Named residuals: the IPv6 wildcard ::
+# and a hostname resolving to a LAN address, neither of
+# which a proof leg can promise safely.
 #
 # Staging, named plainly: the spawn, the process listing,
 # listener discovery and the listeners' bound addresses are
@@ -84,8 +112,11 @@ use warnings;
 # command, listing, discovery and teardown are all seams
 # here, as they are in the unguarded t/09 start cells, and
 # nothing POSIX-only stands between them. The one real-
-# MSWin32 skip is the fallback cell, whose staged PowerShell
-# is a POSIX shell script; the forced-Windows legs judge it.
+# MSWin32 skip is the fallback shape, start and release
+# alike, whose staged PowerShell is a POSIX shell script:
+# the Windows leg never judges the fallback real, the
+# forced-Windows legs only, named here so nobody reads the
+# forced judgement as a real-leg one.
 # The non-127.0.0.1 seat is 127.0.0.2, a specific address
 # the loopback probe cannot reach; a true LAN address is
 # not driven, because no proof leg can promise one safely,
@@ -97,6 +128,7 @@ use warnings;
 use File::Temp qw(tempdir);
 use File::Spec;
 use IO::Socket::INET;
+use IO::Socket::IP ();
 use Test::More;
 
 use lib 'lib';
@@ -140,13 +172,18 @@ $foreign++ while kill 0, $foreign;
 
 # _listen($addr)
 # A real listener on one specific address, an ephemeral port.
+# The backlog is wide on purpose: nothing here accepts, and
+# the release waits alone probe a standing listener over a
+# hundred times, so a narrow backlog would start refusing
+# the probe and judge the fixture, never the product.
 # Input: address string. Output: socket or undef.
 sub _listen {
     my ($addr) = @_;
-    return IO::Socket::INET->new(
+    my $class = $addr =~ /:/ ? 'IO::Socket::IP' : 'IO::Socket::INET';
+    return $class->new(
         LocalAddr => $addr,
         LocalPort => 0,
-        Listen    => 16,
+        Listen    => 512,
         Proto     => 'tcp',
         ReuseAddr => 0,
     );
@@ -158,7 +195,8 @@ sub _listen {
 # Input: address and port. Output: boolean.
 sub _accepts {
     my ( $addr, $port ) = @_;
-    my $socket = IO::Socket::INET->new(
+    my $class  = $addr =~ /:/ ? 'IO::Socket::IP' : 'IO::Socket::INET';
+    my $socket = $class->new(
         PeerAddr => $addr,
         PeerPort => $port,
         Proto    => 'tcp',
@@ -167,6 +205,23 @@ sub _accepts {
     return 0 if !$socket;
     close $socket;
     return 1;
+}
+
+# _closed_port($addr)
+# A port nothing accepts on, guarded against ephemeral
+# reuse: bind one, close it, and ask the wire; a port
+# somebody else took inside that interval answers, so it
+# is dropped and another drawn, bounded.
+# Input: address string. Output: port integer.
+sub _closed_port {
+    my ($addr) = @_;
+    for ( 1 .. 10 ) {
+        my $socket = _listen($addr) or die "cannot bind $addr: $!";
+        my $port = $socket->sockport;
+        close $socket;
+        return $port if !_accepts( $addr, $port );
+    }
+    die "no closed port stood still on $addr\n";
 }
 
 # _with_staged(\%opts, $code)
@@ -204,6 +259,11 @@ sub _with_staged {
     local *Developer::Dashboard::RuntimeManager::_runtime_confirmation_polls = sub { 2 };
     local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval      = sub { 0 };
     local *Developer::Dashboard::RuntimeManager::_configured_websocket_port  = sub { return undef };
+    # The configured host stands beside the record and the
+    # explicit argument, as it does on a real box, so a fix
+    # reading any of the three is judged on its verdict.
+    local *Developer::Dashboard::RuntimeManager::_configured_web_host =
+      sub { return $opts->{config_host} };
     local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port = sub {
         return { map { $_ => [ @{ $addrs->{$_} } ] } keys %{$addrs} };
     };
@@ -260,8 +320,9 @@ sub _start {
     my ( $result, $terminated ) = _with_staged(
         {
             windows   => $road->{windows},
-            listeners => [$staged],
-            addrs     => { $staged => [ $host eq 'localhost' ? '127.0.0.1' : $host ] },
+            listeners   => [$staged],
+            config_host => $host,
+            addrs       => { $staged => [ lc $host eq 'localhost' ? '127.0.0.1' : $host ] },
             %{ $extra || {} },
         },
         sub {
@@ -452,25 +513,91 @@ for my $road (@roads) {
     }
 }
 
-# The localhost control, POSIX road, where the contending
-# read already reads localhost as 127.0.0.1: a host-correct
-# probe must not lose the name on the way. Skipped named
-# where this box's localhost does not reach a 127.0.0.1
-# listener at all, which is a resolver fact, not a verdict.
-SKIP: {
-    my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
-    my $port = $socket->sockport;
-    if ( !_accepts( 'localhost', $port ) ) {
+# The name controls, both roads. localhost is the word the
+# contending read already knows; LOCALHOST is not, so it
+# keeps the port-only contending judgement and only the
+# probe can lose it - a host-correct probe must resolve the
+# name it was given, in the case it was given, on the
+# Windows road as much as the POSIX one. Skipped named
+# where this box's resolver does not reach a 127.0.0.1
+# listener by that name at all, which is a resolver fact,
+# not a verdict.
+for my $name_host ( 'localhost', 'LOCALHOST' ) {
+    SKIP: {
+        my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
+        my $port = $socket->sockport;
+        if ( !_accepts( $name_host, $port ) ) {
+            close $socket;
+            skip "$name_host does not reach a 127.0.0.1 listener on this box, so the name control is judged where it does", 6;
+        }
         close $socket;
-        skip 'localhost does not reach a 127.0.0.1 listener on this box, so the name control is judged where it does', 3;
+        for my $road (@roads) {
+            my $name = $road->{name};
+            my $listener = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
+            my $listener_port = $listener->sockport;
+            ok( _accepts( $name_host, $listener_port ),
+                "premise ($name): $name_host reaches the loopback listener" );
+            my $result = _start( $road, $name_host, $listener_port );
+            is( $result->{pid}, $staged,
+                "control ($name): an own proven serve configured to $name_host still starts" )
+              or diag( 'error: ' . $result->{error} );
+            _record_is( $result, $name_host, $listener_port,
+                "control ($name): and its record keeps the configured name $name_host" );
+            close $listener;
+        }
     }
-    ok( _accepts( 'localhost', $port ), 'premise: localhost reaches the loopback listener' );
-    my $result = _start( $roads[0], 'localhost', $port );
-    is( $result->{pid}, $staged, 'control: an own proven serve configured to localhost still starts' )
-      or diag( 'error: ' . $result->{error} );
-    _record_is( $result, 'localhost', $port,
-        'control: and its record keeps the configured name' );
-    close $socket;
+}
+
+# An empty host is no serve input, judged at the config
+# that refuses it rather than pinned as an impossible
+# start: the settings read falls back to loopback, and
+# saving one dies by name.
+is( $config->web_settings( merged_config => { web => { host => '' } } )->{host},
+    '127.0.0.1',
+    'control: an empty configured host reads as 127.0.0.1, never reaches a start' );
+ok( !eval { $config->save_global_web_settings( host => '' ); 1 } && $@ =~ /Host cannot be empty/,
+    'control: and saving an empty host dies by name' );
+
+# The IPv6 seat, where the box honestly binds ::1. The
+# contending read keeps its port-only judgement there by
+# design, so what is judged is the probe: an own proven
+# ::1 listener, nothing on 127.0.0.1 at that port, must
+# start and read ready on either road. At master the probe
+# is an IPv4 socket asking 127.0.0.1, so the starts tear
+# their own serve down; the readiness cells hold the same
+# ground against a fix whose required connect cannot ask
+# the configured family.
+my $v6_probe = _listen('::1');
+my $v6_bindable = $v6_probe ? 1 : 0;
+close $v6_probe if $v6_probe;
+
+SKIP: {
+    skip 'this box will not bind ::1, so the IPv6 seat is judged on the legs that do, never passed here', 10
+      if !$v6_bindable;
+
+    for my $road (@roads) {
+        my $name = $road->{name};
+        my ( $socket, $port );
+        for ( 1 .. 10 ) {
+            $socket = _listen('::1') or die "cannot bind ::1: $!";
+            $port = $socket->sockport;
+            last if !_accepts( '127.0.0.1', $port );
+            close $socket;
+            $socket = undef;
+        }
+        die "no ::1 port stood alone\n" if !$socket;
+        ok( _accepts( '::1', $port ), "premise ($name IPv6): the own listener accepts on ::1:$port" );
+        ok( !_accepts( '127.0.0.1', $port ), "premise ($name IPv6): nothing accepts on 127.0.0.1 at that port" );
+        my $result = _start( $road, '::1', $port );
+        is( $result->{pid}, $staged,
+            "620 ($name IPv6): an own proven serve bound to ::1 starts" )
+          or diag( 'error: ' . $result->{error} );
+        _record_is( $result, '::1', $port,
+            "620 ($name IPv6): and the record written names its pid, ::1 and port, pidfile included" );
+        is_deeply( $result->{terminated}, [],
+            "620 ($name IPv6): and its working child is never torn down for the probe asking the wrong family" );
+        close $socket;
+    }
 }
 
 # Seat 2: bare TCP readiness, both branches. Discovery names
@@ -483,8 +610,9 @@ sub _ready {
     my ( $road, $listeners, $port, $host ) = @_;
     my ($answer) = _with_staged(
         {
-            windows   => $road->{windows},
-            listeners => $listeners,
+            windows     => $road->{windows},
+            config_host => $host,
+            listeners   => $listeners,
             addrs     => { map { $_ => [$host] } @{$listeners} },
         },
         sub {
@@ -510,7 +638,7 @@ for my $road (@roads) {
     is( _ready( $road, [$staged], $port, '127.0.0.1' ), 1,
         "control ($name readiness): the proven listener discovery names still reads ready, so refusing everything cannot pass" );
     close $socket;
-    is( _ready( $road, [], $port, '127.0.0.1' ), 0,
+    is( _ready( $road, [], _closed_port('127.0.0.1'), '127.0.0.1' ), 0,
         "control ($name readiness): nobody discovered and nothing accepting is not ready either" );
 }
 
@@ -537,6 +665,201 @@ SKIP: {
     }
 }
 
+# Seat 3: gate plus host-correct connect, never the gate
+# alone. Discovery proves the listener and the record
+# matches, but the listener stopped accepting - a hung or
+# half-dead serve the socket table still names. At master
+# that reads ready in either branch; deleting the accepting
+# check from a fix reds here, which is the point.
+for my $road (@roads) {
+    my $name = $road->{name};
+    my $port = _closed_port('127.0.0.1');
+    ok( !_accepts( '127.0.0.1', $port ),
+        "premise ($name readiness): nothing accepts on the proven listener port" );
+    is( _ready( $road, [$staged], $port, '127.0.0.1' ), 0,
+        "620 ($name readiness): a proven listener that stopped accepting never reads ready" );
+}
+
+SKIP: {
+    skip "this box will not bind $other, so the wrong-address readiness seat is judged on the Linux and Windows legs", 6
+      if !$other_bindable;
+
+    # The wrong-address form: the record and the
+    # configuration name the specific address, discovery
+    # proves the listener, and the only socket answering is
+    # on 127.0.0.1. A required connect that asks loopback
+    # whatever was configured, and no connect at all, both
+    # read ready here; only the configured host refused
+    # tells the truth.
+    for my $road (@roads) {
+        my $name = $road->{name};
+        my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
+        my $port = $socket->sockport;
+        ok( _accepts( '127.0.0.1', $port ), "premise ($name readiness): a socket answers on 127.0.0.1" );
+        ok( !_accepts( $other, $port ), "premise ($name readiness): nothing accepts on the recorded $other" );
+        is( _ready( $road, [$staged], $port, $other ), 0,
+            "620 ($name readiness): a proven record on $other never reads ready on a 127.0.0.1 answer" );
+        close $socket;
+    }
+}
+
+SKIP: {
+    skip 'this box will not bind ::1, so the IPv6 readiness seat is judged on the legs that do', 4
+      if !$v6_bindable;
+
+    for my $road (@roads) {
+        my $name = $road->{name};
+        my ( $socket, $port );
+        for ( 1 .. 10 ) {
+            $socket = _listen('::1') or die "cannot bind ::1: $!";
+            $port = $socket->sockport;
+            last if !_accepts( '127.0.0.1', $port );
+            close $socket;
+            $socket = undef;
+        }
+        die "no ::1 port stood alone\n" if !$socket;
+        ok( _accepts( '::1', $port ) && !_accepts( '127.0.0.1', $port ),
+            "premise ($name readiness IPv6): own listener on ::1 only" );
+        is( _ready( $road, [$staged], $port, '::1' ), 1,
+            "620 ($name readiness IPv6): an own proven ::1 serve reads ready, its required connect asking ::1" );
+        close $socket;
+    }
+}
+
+# Readiness loudness at the caller, both branches: the
+# restart loop behind _web_runtime_ready, the spawn a seam
+# (the start seats above judge the spawn itself), discovery
+# proving a listener that never accepts, the poll sleep a
+# seam so the bound judged is attempts, never the clock. At
+# master the gate alone confirms it and the restart returns
+# success; a correct readiness makes the caller fail loud,
+# naming the endpoint, inside its bounded attempts.
+for my $road (@roads) {
+    my $name = $road->{name};
+    my $port = _closed_port('127.0.0.1');
+    ok( !_accepts( '127.0.0.1', $port ),
+        "premise ($name loudness): the proven listener accepts nothing" );
+    $manager->_cleanup_web_files;
+    my $attempts = 0;
+    my ($error) = _with_staged(
+        {
+            windows     => $road->{windows},
+            config_host => '127.0.0.1',
+            listeners   => [$staged],
+            addrs       => { $staged => ['127.0.0.1'] },
+        },
+        sub {
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+            local *Developer::Dashboard::RuntimeManager::start_web = sub {
+                $attempts++;
+                return $staged;
+            };
+            local *Developer::Dashboard::RuntimeManager::running_web = sub {
+                return { pid => $staged, port => $port, host => '127.0.0.1', status => 'running' };
+            };
+            my $pid = eval {
+                $manager->_restart_web_with_retry(
+                    host => '127.0.0.1', port => $port, workers => 1 );
+            };
+            return defined $pid ? "returned $pid" : ( $@ || 'no error' );
+        },
+    );
+    $manager->_cleanup_web_files;
+    like( $error, qr/Unable to confirm dashboard web service stayed running on 127\.0\.0\.1:$port|exceeded its \d+s time budget on 127\.0\.0\.1:$port/,
+        "620 ($name loudness): a proven listener that never accepts fails the restart loud, naming the endpoint" );
+    ok( $attempts >= 1 && $attempts <= 20,
+        "620 ($name loudness): and the failure is bounded, $attempts attempts and no more" );
+}
+
+SKIP: {
+    skip 'the Windows release cell stages PowerShell as a POSIX shell script, so the forced-Windows legs judge it, never a real MSWin32 leg', 7
+      if $^O eq 'MSWin32';
+    skip "this box will not bind $other, so the Windows release seat is judged on the Linux legs", 7
+      if !$other_bindable;
+
+    # Seat 4: the release side of the fallback gate,
+    # discovery real. Netstat names nobody, the PowerShell
+    # fallback would name the standing listener bound only
+    # to its configured specific address, and the host
+    # stands in the record, the configuration and the waits'
+    # arguments alike. At master the fallback is asked only
+    # once 127.0.0.1 accepts, which it never does, so the
+    # standing listener reads released and the shutdown
+    # complete. The proven-only wait stages the proof alone
+    # (the gate is 479 ground) so what is judged is the same
+    # fallback gate; the poll sleep is a seam, the poll count
+    # is the product's own.
+    my $powershell = File::Spec->catfile( $home, 'staged-powershell-release' );
+    open my $fh, '>', $powershell or die "cannot write $powershell: $!";
+    print {$fh} "#!/bin/sh\necho $staged\n";
+    close $fh;
+    chmod 0755, $powershell or die "cannot chmod $powershell: $!";
+
+    my $socket = _listen($other) or die "cannot bind $other: $!";
+    my $port = $socket->sockport;
+    ok( _accepts( $other, $port ), "premise (Windows release): the listener stands on $other:$port" );
+    ok( !_accepts( '127.0.0.1', $port ), 'premise (Windows release): nothing accepts on 127.0.0.1 at that port' );
+    $manager->_write_web_state(
+        { pid => $staged, host => $other, port => $port, status => 'running' } );
+    my ($verdicts) = _with_staged(
+        {
+            windows        => 1,
+            config_host    => $other,
+            real_discovery => 1,
+            powershell     => $powershell,
+        },
+        sub {
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+            my $shutdown = $manager->_wait_for_windows_web_shutdown( undef, $port, [], 0, $other );
+            my $released = $manager->_wait_for_port_release( $port, $other );
+            my $proven_released;
+            {
+                local *Developer::Dashboard::RuntimeManager::_proven_serve_listeners =
+                  sub { return @{ $_[2] || [] } };
+                local *Developer::Dashboard::RuntimeManager::_web_start_processes_for_port =
+                  sub { return () };
+                $proven_released = $manager->_wait_for_windows_proven_port_release( $port, $other );
+            }
+            return [ $shutdown ? 1 : 0, $released ? 1 : 0, $proven_released ? 1 : 0 ];
+        },
+    );
+    is( $verdicts->[0], 1,
+        '620 (Windows release): the shutdown wait still sees a standing listener bound only to its configured address' );
+    is( $verdicts->[1], 0,
+        '620 (Windows release): a standing specific-address listener netstat cannot see never reads released' );
+    is( $verdicts->[2], 0,
+        '620 (Windows release): and the proven-only release wait refuses it the same way' );
+    close $socket;
+    ok( !_accepts( $other, $port ), 'premise (Windows release): the listener is gone' );
+    # The fallback tells the truth after the close too: a
+    # real Get-NetTCPConnection names nobody for a gone
+    # listener, so the control stages that, not the standing
+    # answer kept past its world.
+    my $nobody = File::Spec->catfile( $home, 'staged-powershell-nobody' );
+    open my $nfh, '>', $nobody or die "cannot write $nobody: $!";
+    print {$nfh} "#!/bin/sh\nexit 0\n";
+    close $nfh;
+    chmod 0755, $nobody or die "cannot chmod $nobody: $!";
+    my ($free) = _with_staged(
+        {
+            windows        => 1,
+            config_host    => $other,
+            real_discovery => 1,
+            powershell     => $nobody,
+        },
+        sub {
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+            return $manager->_wait_for_port_release( $port, $other ) ? 1 : 0;
+        },
+    );
+    $manager->_cleanup_web_files;
+    is( $free, 1,
+        'control (Windows release): the same port, listener gone, still reads released' );
+}
+
 done_testing();
 
 __END__
@@ -553,19 +876,24 @@ prove -Ilib -Iblib/lib -Iblib/arch t/1205-issue620-readiness-identity.t
 
 A proven listener bound only to its configured specific address,
 a bare foreign 127.0.0.1 acceptor beside an empty configured
-address, the Windows listener fallback behind the same probe,
-loopback, wildcard and localhost controls, and bare TCP
-readiness where discovery proved nobody - the POSIX and
-Windows starts and both readiness branches alike, the record
-written judged whole on every start. Real sockets throughout
+address, the Windows listener fallback behind the same probe
+from the start side and the release side alike, loopback,
+wildcard, localhost, LOCALHOST, empty-host and ::1 cells, bare
+TCP readiness where discovery proved nobody, a proven listener
+that stopped accepting, a proven record answered only on the
+wrong address, and the restart caller failing loud and bounded
+behind readiness - the POSIX and Windows starts and both
+readiness branches alike, the record written judged whole on
+every start. Real sockets throughout
 and the accepting probe never stubbed; spawn, listing,
 discovery and bound addresses are the 479 seams t/09 stages,
 staged per cell so no judgement passes by accident.
 
 =head1 PURPOSE
 
-Pin issue 620: the configured host is the host judged, and a bare
-TCP answer is never the own instance.
+Pin issue 620: the configured host is the host judged, readiness
+is the identity gate plus a host-correct connect and never either
+alone, and a bare TCP answer is never the own instance.
 
 =head1 WHY IT EXISTS
 
@@ -574,8 +902,10 @@ host was configured, so an own LAN-bound serve is torn down by
 its own start on either road, a foreign loopback acceptor can
 stage a serve configured elsewhere, the Windows PowerShell
 fallback is never asked for a listener bound only to its
-configured address, and readiness takes a bare connect as own
-where discovery named nobody.
+configured address, so the same standing listener reads released
+at stop, readiness takes a bare connect as own where discovery
+named nobody, and a proven listener that stopped accepting still
+reads ready on the gate alone.
 
 =head1 WHEN TO USE
 
@@ -589,10 +919,11 @@ forced and staged as t/09 forces them, so every leg judges
 them, and the POSIX roads force is_windows off the same way.
 What stays issue 579 is netstat address filtering, unproven
 PID adoption and generation handoff, none of them pinned here.
-A box that will not bind 127.0.0.2 skips the specific-address
-cells named, a real MSWin32 leg skips the shell-script fallback
-cell named, and a skip is not a pass. An IPv6 configured host
-is a named residual in the file header.
+A box that will not bind 127.0.0.2 or ::1 skips those cells
+named, a real MSWin32 leg skips the shell-script fallback cells
+named (the fallback is judged on the forced legs only, never
+real), and a skip is not a pass. The IPv6 wildcard and a
+LAN-resolving hostname are named residuals in the file header.
 
 =head1 WHAT USES IT
 
@@ -602,6 +933,8 @@ The issue 620 TDD cycle.
 
 A serve configured to 127.0.0.2 with its listener there starts
 and is recorded on either road; the same start with only a
-foreign 127.0.0.1 acceptor fails loud and records nothing.
+foreign 127.0.0.1 acceptor fails loud and records nothing; a
+proven listener that stopped accepting is not ready, and the
+restart behind it dies naming the endpoint.
 
 =cut
