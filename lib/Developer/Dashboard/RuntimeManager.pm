@@ -685,6 +685,15 @@ sub _terminate_spawned_web_child {
 }
 
 
+# _valid_start_token($value)
+# Issue 617: a start token is a positive integer ticks or
+# epoch. Empty, zero or bogus is tokenless, never proof.
+# Input: value. Output: boolean.
+sub _valid_start_token {
+    my ($value) = @_;
+    return defined $value && $value =~ /\A\d+\z/ && $value > 0 ? 1 : 0;
+}
+
 # _complete_record_or_no_pid($data, $kind)
 # Issue 617: a live pid is published only with its start
 # token. Only self-knowledge may mint that token: a writer
@@ -703,8 +712,8 @@ sub _complete_record_or_no_pid {
     my $pid = $data->{pid};
     return $data if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
     return $data
-      if ( defined $data->{startticks} && $data->{startticks} ne '' )
-      || ( defined $data->{starttime} && $data->{starttime} ne '' );
+      if _valid_start_token( $data->{startticks} )
+      || _valid_start_token( $data->{starttime} );
     return $data if !eval { $self->_pid_is_running($pid) };
     $data = { %$data };
     delete @{$data}{qw(startticks starttime)};
@@ -740,7 +749,9 @@ sub _name_unproven_identity_records {
         my $dir = eval { $self->{files}->ajax_spawn_records_dir };
         if ( defined $dir && -d $dir && opendir( my $dh, $dir ) ) {
             for my $name ( sort grep { /\A\d+(?:-\d+)?\.record\z/ } readdir $dh ) {
-                open my $fh, '<', File::Spec->catfile( $dir, $name ) or next;
+                my $path = File::Spec->catfile( $dir, $name );
+                next if !-f $path;
+                open my $fh, '<', $path or next;
                 my %rec = ( kind => 'ajax' );
                 while ( my $line = <$fh> ) {
                     chomp $line;
@@ -768,7 +779,8 @@ sub _name_unproven_identity_records {
         next if $self->{_617_named}{$key}++;
         my $proven = eval { $self->_proven_own_pid( $pid, kind => $kind ) };
         next if $proven;
-        my $word = ( defined $rec->{startticks} || defined $rec->{starttime} )
+        my $word = ( _valid_start_token( $rec->{startticks} )
+              || _valid_start_token( $rec->{starttime} ) )
           ? 'unproven mismatched legacy' : 'tokenless legacy unproven';
         warn "d2: $word $kind record naming pid $pid is left standing, "
           . "never signalled and never adopted\n";
@@ -853,13 +865,26 @@ sub _refuse_start_over_standing_record {
     if ( defined $pid && $self->_pid_is_running($pid)
         && !eval { $self->_proven_own_pid( $pid, kind => 'serve' ) } )
     {
+        if ( ( _valid_start_token( $state->{startticks} )
+                || _valid_start_token( $state->{starttime} ) )
+            && !eval { $self->_identity_token($pid) } )
+        {
+            # Unreadable is not mismatched: a token-carrying
+            # holder whose live token cannot be read now is
+            # retained, never legacy by blindness. Only
+            # tokenless or positively judged records pass.
+            die "Dashboard web service record retained: recorded pid $pid is still "
+              . "standing and its identity is unreadable, so its record is not "
+              . "cleaned away and no second serve is spawned beside it; stop it first\n";
+        }
         # Issue 617: liveness alone refused every start for
         # ever over a tokenless or mismatched record, while
         # a stop correctly refused to signal the unproven
         # holder - the deadlock. Named, never signalled,
         # and the start proceeds over it. A proven holder,
         # stopped status and all, still refuses below.
-        my $word = ( defined $state->{startticks} || defined $state->{starttime} )
+        my $word = ( _valid_start_token( $state->{startticks} )
+              || _valid_start_token( $state->{starttime} ) )
           ? 'unproven mismatched legacy' : 'tokenless legacy unproven';
         warn "d2: $word serve record naming pid $pid is left standing, "
           . "never signalled and never adopted\n";
@@ -1726,6 +1751,7 @@ sub _identity_records {
             if ( ref $rec ne 'HASH' && defined $root ) {
                 my $file = File::Spec->catfile( $root, $name, 'loop.json' );
                 $rec = eval {
+                    die "not a regular file\n" if !-f $file;
                     open my $fh, '<', $file or die $!;
                     local $/;
                     my $payload = scalar <$fh>;
@@ -4009,6 +4035,7 @@ sub _read_ajax_spawn_records {
     my @records;
     for my $name (@names) {
         my $path = File::Spec->catfile( $dir, $name );
+        next if !-f $path;
         open my $fh, '<', $path or next;
         my %rec;
         my @stored_pairs;
@@ -4061,10 +4088,10 @@ sub _write_ajax_spawn_record {
     # mint a token; another pid with none, or a failed self
     # read, publishes nothing, never an empty starttime and
     # never a stranger as proven own.
-    if ( !defined $rec->{starttime} || $rec->{starttime} !~ /^\d+$/ ) {
+    if ( !_valid_start_token( $rec->{starttime} ) ) {
         $rec = { %$rec };
         delete $rec->{starttime};
-        if ( defined $rec->{startticks} && $rec->{startticks} =~ /^\d+$/ ) {
+        if ( _valid_start_token( $rec->{startticks} ) ) {
             $rec->{starttime} = $rec->{startticks};
         }
         elsif ( defined $rec->{pid} && $rec->{pid} =~ /^\d+$/
@@ -4077,7 +4104,7 @@ sub _write_ajax_spawn_record {
               qw(startticks starttime runtime home kind);
             $rec->{starttime} //= $rec->{startticks};
         }
-        return 0 if !defined $rec->{starttime} || $rec->{starttime} !~ /^\d+$/;
+        return 0 if !_valid_start_token( $rec->{starttime} );
     }
     $rec->{pgid} //= $rec->{pid};
     # Merge before replacing (fifth CodeRabbit round,

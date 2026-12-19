@@ -3550,6 +3550,11 @@ sub _write_loop_state {
     {
         delete @state{qw(startticks starttime)};
     }
+    # Issue 617: empty, zero or bogus is tokenless.
+    delete $state{$_}
+      for grep { defined $state{$_}
+        && !( $state{$_} =~ /\A\d+\z/ && $state{$_} > 0 ) }
+      qw(startticks starttime);
     if ( ( $state{pid} || 0 ) == $$
         && !defined $state{startticks} && !defined $state{starttime} )
     {
