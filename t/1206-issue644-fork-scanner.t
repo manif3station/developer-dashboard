@@ -80,11 +80,23 @@ sub _run {
     my $pid = IPC::Open3::open3(
         '<&' . fileno($in_fh), '>&' . fileno($out_fh), '>&' . fileno($err_fh), @argv );
     my $status;
-    my $deadline = time + $bound;
+    my $started  = time;
+    my $deadline = $started + $bound;
+    my $beat     = $started + 15;
     while ( time < $deadline ) {
         my $done = waitpid( $pid, WNOHANG );
         if ( $done == $pid ) { $status = $?; last }
         if ( $done == -1 ) { $status = -1; last }
+        # Proof 1300: the real PPI corpus child ran past the proof
+        # failsafe's 3 minutes of silence with zero not-ok, because
+        # its output stands in files and this parent said nothing.
+        # A heartbeat while waiting is honest output: it names the
+        # wait and its clock, never a verdict.
+        if ( time >= $beat ) {
+            note 'waiting for a bounded scanner child, '
+              . ( time - $started ) . " seconds of $bound";
+            $beat = time + 15;
+        }
         select undef, undef, undef, 0.05;
     }
     if ( !defined $status ) {
@@ -369,8 +381,12 @@ TODO: {
         File::Spec->catdir( $repo, 't' ),
     );
     ok( $expected > 500, "the independent real denominator is the repository ($expected files)" );
+    # 900, not 300: proof 1300 had the PPI corpus still scanning at
+    # 318 seconds under load 15. The bound exists to name a hang,
+    # never to race a loaded box; the heartbeat above keeps the
+    # no-output failsafe fed meanwhile.
     for my $engine ( 'fallback', $ppi_available ? 'ppi' : () ) {
-        my ( $status, $all ) = _scan( $engine, $repo, 300 );
+        my ( $status, $all ) = _scan( $engine, $repo, 900 );
         is( $status, '0', "the real repository corpus passes the guard whole ($engine)" )
           or diag $all;
         my ($scanned) = $all =~ /scanned\s+(\d+)\s+files/i;
@@ -398,6 +414,54 @@ TODO: {
     }
     if ( !$ppi_available ) {
         note 'PPI exact-location cells not claimed on this leg';
+    }
+}
+
+# Progress, proof 1300. t/246 printed nothing until the whole scan
+# ended: on the VM leg the PPI corpus met the 3-minute no-output
+# failsafe inside t/1206 and the 5-minute startup failsafe alone,
+# zero not-ok both times, load 15. The contract pinned here: the
+# engine is named before the scan, then a progress note at least
+# every 10 files ("progress: <done> of <total> files"), then the
+# exact final denominator. Count based, never clock based, so the
+# cell is deterministic on any box; 10 files is far inside a
+# 3-minute silence even loaded, where 623 files took over 318
+# seconds. Content and order are what a captured child can prove;
+# that the notes stand inside the scan loop, not printed at the
+# end, is the hostile read's to verify. Test::More notes flush.
+{
+    my $proot = tempdir( CLEANUP => 1 );
+    for my $dir ( [ 'lib', 'Developer', 'Dashboard' ], ['t'], [ 't', 'lib', 'Local' ] ) {
+        make_path( File::Spec->catdir( $proot, @{$dir} ) );
+    }
+    _write( File::Spec->catfile( $proot, 't', '246-no-direct-perl-' . $F . '.t' ), _slurp($scanner_src) );
+    _write( File::Spec->catfile( $proot, 'lib', 'Developer', 'Dashboard', 'CollectorRunner.pm' ), "1;\n" );
+    _write( File::Spec->catfile( $proot, 't', '153-collector-loop-accumulation.t' ), "1;\n" );
+    _write( File::Spec->catfile( $proot, 't', 'lib', 'Local', 'CollectorFixture.pm' ), "1;\n" );
+    for my $n ( 1 .. 60 ) {
+        _write( File::Spec->catfile( $proot, 't', sprintf( 'ordinary644-%02d.t', $n ) ),
+            "my \$x$n = $n;\n" );
+    }
+    for my $engine ( 'fallback', $ppi_available ? 'ppi' : () ) {
+        my ( $status, $all ) = _scan( $engine, $proot, 120 );
+        my @progress = $all =~ /progress:\s*(\d+)\s+of\s+63\s+files/g;
+        my $gaps_ok = @progress >= 6 && $progress[0] <= 10;
+        for my $i ( 1 .. $#progress ) {
+            $gaps_ok = 0 if $progress[$i] <= $progress[ $i - 1 ]
+              || $progress[$i] - $progress[ $i - 1 ] > 10;
+        }
+        ok( $status eq '0' && $gaps_ok,
+            "the scan names progress at least every 10 files ($engine)" )
+          or diag "status=$status progress=[@progress]\n$all";
+        my $engine_at   = index( $all, 'engine:' );
+        my $progress_at = index( $all, 'progress:' );
+        ok( $engine_at >= 0 && $progress_at > $engine_at
+              && $all =~ /scanned\s+63\s+files/,
+            "the engine is named before progress and the denominator stays exact ($engine)" )
+          or diag $all;
+    }
+    if ( !$ppi_available ) {
+        note 'PPI progress cells not claimed on this leg';
     }
 }
 
@@ -462,12 +526,11 @@ leg runs it; children are bounded, so the worst case is a named
 timeout, never a hang. Road b itself still needs recording in
 issue 644 by Ryan: the ticket body as read on 19 Dec 2026 has no
 regex fallback in it. Hostile residuals: a format body and a
-shadowed constant are still read as calls by the fallback. Cost is a proof risk, not a
-cell here: the fallback over the real corpus took about 14
-seconds against about 0.8 before, t/246 prints nothing until
-the scan ends, and its own POD says PPI over the whole corpus
-takes minutes, so a PPI leg may meet a no-output failsafe.
-Pre-filtering on the literal word, with both counts asserted,
-is the sound shape if a leg trips.
+shadowed constant are still read as calls by the fallback. Cost met the failsafe in proof
+1300, zero not-ok, so progress is a cell above now and this
+file heartbeats while a corpus child runs. A single file whose
+PPI parse alone outlasts a no-output bound would still trip
+it; pre-filtering on the literal word, with both counts
+asserted, is the sound shape if that day comes.
 
 =cut
