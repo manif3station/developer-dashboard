@@ -835,7 +835,11 @@ sub stream_saved_ajax_file {
             };
         };
         $stdout_writer = $note->($stdout_writer);
-        $stderr_writer = $note->($stderr_writer);
+
+        # Ryan ruling (option a): held stderr alone never resets
+        # a singleton idle, only delivered stdout or the start.
+        # Ordinary stderr is still liveness (its total bounds it).
+        $stderr_writer = $note->($stderr_writer) if $singleton eq '';
     }
     my $deadline_expired = sub {
         my $now = Time::HiRes::time();
@@ -895,6 +899,7 @@ sub stream_saved_ajax_file {
                             stdout        => $stdout,
                             stdout_writer => $stdout_writer,
                             stderr_writer => $stderr_writer,
+                            deadline_expired => $has_deadline ? $deadline_expired : undef,
                         );
                         if ( !$continued ) {
                             $disconnected = 1;
@@ -1142,6 +1147,14 @@ sub _stream_saved_ajax_windows {
                         stdout        => $stdout,
                         stdout_writer => $stdout_writer,
                         stderr_writer => $stderr_writer,
+                        deadline_expired => $deadline_expired,
+                        ready_handles => sub {
+                            my (@handles) = @_;
+                            return grep {
+                                my $avail = $self->_saved_ajax_windows_pipe_available( $peek, $_ );
+                                !defined $avail || $avail > 0;
+                            } @handles;
+                        },
                     );
                 };
                 if ($@) {
@@ -1459,12 +1472,45 @@ sub _sweep_saved_ajax_spawn_records {
 sub _drain_saved_ajax_post_exit_handles {
     my ( $self, %args ) = @_;
     my $select = $args{select} || die 'Missing select set';
-    my @handles = $select->can('handles') ? $select->handles : ();
-    for my $fh (@handles) {
-        while ( defined $fh && defined fileno($fh) ) {
+    my @handles = grep { defined $_ && defined fileno($_) }
+      ( $select->can('handles') ? $select->handles : () );
+
+    # Issue 656, Hugo road 1: the leader is reaped, so only
+    # bytes already in the pipes are its answer. A descendant
+    # that inherited a pipe is unproven, takes no signal, and
+    # must not pin the worker: drain ready handles only, give
+    # up after a short quiet poll, and never past the caller's
+    # deadline or a five second post-exit ceiling (a flooding
+    # descendant resetting idle cannot extend it).
+    my $deadline_expired =
+      ref( $args{deadline_expired} ) eq 'CODE' ? $args{deadline_expired} : undef;
+    my $ceiling = Time::HiRes::time() + 5;
+    while (@handles) {
+        last if Time::HiRes::time() >= $ceiling;
+        last if $deadline_expired && $deadline_expired->();
+        my @ready;
+        if ( ref( $args{ready_handles} ) eq 'CODE' ) {
+            @ready = $args{ready_handles}->(@handles);
+            if ( !@ready ) {
+                Time::HiRes::sleep(0.25);
+                @ready = $args{ready_handles}->(@handles);
+            }
+        }
+        else {
+            my $rin = '';
+            vec( $rin, fileno($_), 1 ) = 1 for @handles;
+            my $found = select( my $rout = $rin, undef, undef, 0.25 );
+            @ready = $found && $found > 0
+              ? grep { vec( $rout, fileno($_), 1 ) } @handles
+              : ();
+        }
+        last if !@ready;
+        for my $fh (@ready) {
+            next if !defined fileno($fh);
             my $continued = $self->_drain_saved_ajax_ready_handle(%args, fh => $fh);
             return 0 if !$continued;
         }
+        @handles = grep { defined fileno($_) } @handles;
     }
     return 1;
 }
