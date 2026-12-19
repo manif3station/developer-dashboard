@@ -1131,11 +1131,23 @@ sub Call {
     my ( $self, @args ) = @_;
     my $mode = $ENV{PIN628_MODE} // 'ok';
     if ( $self->{fn} eq 'GetFileInformationByHandle' ) {
-        return 0 if $mode eq 'callfail';
-        substr( $_[2], 40, 4 ) = pack( 'V', 2 );
+        return 0 if $mode eq 'callfail' || $mode eq 'linkfail';
+        substr( $_[2], 40, 4 ) = pack( 'V', $ENV{PIN628_LINKS} // 2 );
         return 1;
     }
     return 0xFFFFFFFF if $mode eq 'callfail';
+    if ( $mode eq 'longfail' ) {
+        require Encode;
+        my $text = Encode::decode( 'UTF-16LE', $args[0] );
+        $text =~ s/\0+\z//;
+        my $extended = $text =~ m{\A\\\\\?\\} ? 1 : 0;
+        if ( my $log = $ENV{PIN628_LOG} ) {
+            open my $fh, '>>:raw', $log or die $!;
+            print {$fh} "extended=$extended\n";
+            close $fh;
+        }
+        return $extended ? 0x10 : 0xFFFFFFFF;
+    }
     return $ENV{PIN628_ATTRS} // 0x10;
 }
 1;
@@ -1206,6 +1218,132 @@ UNREAD
           && !( $junction->{error} // '' ) && !( $plain->{error} // '' ),
         '628 unread control: attributes read whole judge junction and plain apart and say nothing' )
       or diag "junction=$junction->{result}/$junction->{warnings} plain=$plain->{result}/$plain->{warnings}";
+    # Hugo re-scan L1 (19 Dec 2026): warning-only is not enough
+    # for reparse. An existing ancestor whose attributes are
+    # unread must refuse the save in words, every occurrence
+    # (warn-once per process left later junction saves silent),
+    # while link-count unread may stay a warning (rename never
+    # writes through a hardlink) and a not-yet-existing ancestor
+    # is not judged at all. Driven through real save_page in a
+    # child with Windows simulated at the product's own seam and
+    # the fake Win32 modules above; on real Windows the same road.
+    # Long path: plain UTF-16LE without the extended prefix can
+    # answer unread past 260; the cell stages exactly that and
+    # accepts either honest road - refused in words, or saved
+    # because the attributes call really carried the prefix -
+    # never a silent save on an unread answer.
+    my $save_probe = $write->( File::Spec->catfile( $stage, 'save628.pl' ), <<'SAVE' );
+use strict;
+use warnings;
+my ( $root, $id, $marker, $times ) = @ARGV;
+require Developer::Dashboard::Platform;
+$Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+require Developer::Dashboard::PageStore;
+require Developer::Dashboard::PageDocument;
+require Developer::Dashboard::PathRegistry;
+require File::Temp;
+local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+my $store = Developer::Dashboard::PageStore->new( paths =>
+    Developer::Dashboard::PathRegistry->new( home => File::Temp::tempdir( CLEANUP => 1 ) ) );
+my $sep = ':' . ( '-' x 80 ) . ':';
+for my $n ( 1 .. $times ) {
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+    my $ok = eval {
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            "TITLE: Pin628\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n" ) );
+        1;
+    };
+    my $error = $@ // '';
+    s/\s+/ /g for $error, @warnings;
+    print "attempt$n=", ( $ok ? 'saved' : 'refused' ), "\n";
+    print "error$n=$error\n";
+    print "warnings$n=", join( ' | ', @warnings ), "\n";
+}
+SAVE
+    my $drive_save = sub {
+        my ( $mode, $root, $id, $times, $attrs, $links ) = @_;
+        local $ENV{PIN628_MODE}  = $mode;
+        local $ENV{PIN628_ATTRS} = $attrs // 0x10;
+        local $ENV{PIN628_LINKS} = $links // 1;
+        my $log = File::Spec->catfile( $stage, "log628-$$.txt" );
+        unlink $log;
+        local $ENV{PIN628_LOG} = $log;
+        my ( $out, $err, $exit ) = capture {
+            system( $^X, "-I$fake", "-I$Bin/../lib", "-I$Bin/../blib/lib",
+                "-I$Bin/../blib/arch", $save_probe, $root, $id, 'typed-628', $times // 1 );
+        };
+        my %got = $out =~ /^(\w+)=(.*)$/gm;
+        $got{exit} = $exit;
+        $got{err}  = $err;
+        $got{log}  = _slurp($log);
+        return \%got;
+    };
+    my $fresh_root = sub {
+        my $root = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'root' );
+        make_path( File::Spec->catdir( $root, 'sub628' ) );
+        return $root;
+    };
+    my $refusal = qr/reparse|junction|attributes/i;
+    for my $mode (qw(callfail absent)) {
+        my $root = $fresh_root->();
+        my $got  = $drive_save->( $mode, $root, 'sub628/page628', 2 );
+        ok( $got->{exit} == 0
+              && ( $got->{attempt1} // '' ) eq 'refused'
+              && ( $got->{attempt2} // '' ) eq 'refused'
+              && ( $got->{error1} // '' ) =~ $refusal
+              && ( $got->{error2} // '' ) =~ $refusal
+              && !-e File::Spec->catfile( $root, 'sub628', 'page628' ),
+            "628 fail closed: reparse unread ($mode) for an existing ancestor refuses the save in words every occurrence in one process, never warn-once then silent, and nothing lands" )
+          or diag "exit=$got->{exit} a1=$got->{attempt1} e1=[$got->{error1}] a2=$got->{attempt2} e2=[$got->{error2}] w2=[$got->{warnings2}] err=$got->{err}";
+    }
+    {
+        my $root = $fresh_root->();
+        my $got  = $drive_save->( 'ok', $root, 'sub628/page628', 1, 0x10 );
+        ok( ( $got->{attempt1} // '' ) eq 'saved'
+              && _slurp( File::Spec->catfile( $root, 'sub628', 'page628' ) ) =~ /typed-628/,
+            '628 fail closed control: attributes read plain save whole' )
+          or diag "a=$got->{attempt1} e=[$got->{error1}] err=$got->{err}";
+        my $jroot = $fresh_root->();
+        my $j = $drive_save->( 'ok', $jroot, 'sub628/page628', 1, 0x400 );
+        ok( ( $j->{attempt1} // '' ) eq 'refused'
+              && !-e File::Spec->catfile( $jroot, 'sub628', 'page628' ),
+            '628 fail closed control: a junction ancestor read whole is still refused' )
+          or diag "a=$j->{attempt1} e=[$j->{error1}]";
+        my $nroot = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'root' );
+        make_path($nroot);
+        my $n = $drive_save->( 'callfail', $nroot, 'new628/page628', 1 );
+        ok( ( $n->{attempt1} // '' ) eq 'saved',
+            '628 fail closed control: a not-yet-existing ancestor is not judged, unread never bricks a new folder' )
+          or diag "a=$n->{attempt1} e=[$n->{error1}] err=$n->{err}";
+    }
+    {
+        my $root = $fresh_root->();
+        $write->( File::Spec->catfile( $root, 'sub628', 'page628' ), 'standing-628' );
+        my $got = $drive_save->( 'linkfail', $root, 'sub628/page628', 1 );
+        ok( ( $got->{attempt1} // '' ) eq 'saved'
+              && ( $got->{warnings1} // '' ) =~ /link/i,
+            '628 fail closed boundary: link-count unread stays a named warning and the save lands, rename never writes through a hardlink' )
+          or diag "a=$got->{attempt1} e=[$got->{error1}] w=[$got->{warnings1}]";
+    }
+    {
+        my $base = tempdir( CLEANUP => 1 );
+        my $root = File::Spec->catdir( $base, 'root' );
+        my @parts = ('d' x 60) x 5;
+        make_path( File::Spec->catdir( $root, @parts ) );
+        my $ancestor = File::Spec->catdir( $root, @parts );
+        my $got = $drive_save->( 'longfail', $root, join( '/', @parts, 'page628' ), 1 );
+        my $landed = -e File::Spec->catfile( $ancestor, 'page628' );
+        ok( length($ancestor) > 260
+              && ( ( ( $got->{attempt1} // '' ) eq 'refused'
+                     && ( $got->{error1} // '' ) =~ $refusal && !$landed )
+                || ( ( $got->{attempt1} // '' ) eq 'saved' && $landed
+                     && ( $got->{log} // '' ) =~ /extended=1/
+                     && ( $got->{log} // '' ) !~ /extended=0/ ) ),
+            '628 fail closed long path: past 260 a plain-path unread answer refuses in words, or the save lands only because every attributes call carried the extended prefix, never silent on unread' )
+          or diag "len=" . length($ancestor) . " a=$got->{attempt1} e=[$got->{error1}] w=[$got->{warnings1}] log=[$got->{log}] landed=$landed err=$got->{err}";
+    }
 }
 
 
