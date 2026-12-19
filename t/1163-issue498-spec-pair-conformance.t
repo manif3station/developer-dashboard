@@ -254,7 +254,38 @@ sub _judge_pair {
     # strings would let a merged item pass with the
     # boundaries removed (PR 503's recheck).
     my ($md_items_line) = $md =~ /^  6\. An ordered list of seven items: (.+)\.$/m;
-    my @md_items = defined $md_items_line ? split( /,\s*/, $md_items_line ) : ();
+    # Issue 694: the ruled final item is quoted and
+    # contains a comma, joined with "and" (624). Parse
+    # quoted items whole; boundaries stay an array.
+    my $parse_items = sub {
+        my ($line) = @_;
+        return () if !defined $line;
+        my @items;
+        while ( $line =~ /\G\s*(?:,\s*|and\s+)?(?:"([^"]*)"|([^,"]+?)(?=\s*(?:,|and\s+")|\z))/gc ) {
+            my $item = defined $1 ? $1 : $2;
+            $item =~ s/\A\s+|\s+\z//g;
+            push @items, $item if length $item;
+            last if pos($line) >= length $line;
+        }
+        return @items;
+    };
+    my @md_items = $parse_items->($md_items_line);
+    # Mutation controls (694): the parser must not let a
+    # changed, dropped, reordered, extra or merged item
+    # read as the spec list.
+    {
+        my $same = sub { join( "\x00", @_ ) eq join( "\x00", @{ $g[5]{items} } ) };
+        ok( !$same->( $parse_items->('TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and "CODE2, then CODE4 upward"') ),
+            '694 control: a changed quoted final item does not read as the spec' );
+        ok( !$same->( $parse_items->('TITLE, BOOKMARK, STASH, HTML, CODE1 and "CODE2, then CODE3 upward"') ),
+            '694 control: a dropped item does not read as the spec' );
+        ok( !$same->( $parse_items->('BOOKMARK, TITLE, NOTE, STASH, HTML, CODE1 and "CODE2, then CODE3 upward"') ),
+            '694 control: reordered items do not read as the spec' );
+        ok( !$same->( $parse_items->('TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, EXTRA and "CODE2, then CODE3 upward"') ),
+            '694 control: an extra item does not read as the spec' );
+        ok( !$same->( $parse_items->('TITLE, BOOKMARK, NOTE, STASH, HTML CODE1 and "CODE2, then CODE3 upward"') ),
+            '694 control: merged items do not read as the spec' );
+    }
     is_deeply( \@md_items, $g[5]{items},
         'guidance Tab sequence: the two spec forms agree' );
     my ($served_ol) = $html =~ /<ol\b[^>]*>(.*?)<\/ol>/s;
