@@ -260,6 +260,14 @@ Construct and drive one progress board.
 
 =for comment FULL-POD-DOC START
 
+=head2 add_tasks
+
+Takes an array reference of task hashes, each with an C<id> and an optional
+C<label>, and appends the ones not already registered to the rendered board,
+leaving the status and order of existing tasks untouched. A non-array
+argument, an empty list, a non-hash entry, an entry with no id and an id
+already on the board are all ignored. Always returns true.
+
 =head1 PURPOSE
 
 This module turns runtime lifecycle events into a visible task list on the terminal so restart and stop do not leave the user staring at a blank prompt while the runtime waits through managed stability windows.

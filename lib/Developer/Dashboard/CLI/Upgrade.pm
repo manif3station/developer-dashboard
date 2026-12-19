@@ -199,6 +199,22 @@ bootstrap installer for the active platform, validates that the response has
 the expected Developer Dashboard installer shape, writes it to a private
 temporary file, and executes it using an argv list.
 
+=head1 FUNCTIONS
+
+=head2 run_upgrade
+
+  my $code = Developer::Dashboard::CLI::Upgrade::run_upgrade( args => \@argv );
+
+Runs d2 upgrade. Args is a required array reference, and the only argument
+accepted is a lone --dry-run; anything else dies with the usage text. A dry
+run prints the platform, installer address and command that would run, to
+the optional out filehandle or STDOUT, and returns 0. A real run downloads
+that platform's installer, refuses a failed, oversized or unrecognised
+download by dying, writes it to a private temporary file, and returns the
+exit code of running it with sh, or PowerShell on Windows. The platform, ua
+and runner arguments exist so tests can stand in for detection, the download
+and the run; a platform other than unix or windows dies.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE

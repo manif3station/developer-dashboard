@@ -148,6 +148,14 @@ come from the live runtime instead of a hardcoded shell list, so built-in
 commands, layered custom CLI commands, and installed dotted skill commands
 all show up in suggestions.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/shell-completion.png" alt="Interactive bash completion: d2 collector and Tab offers inspect, job, list, log, output, restart, run, start, status, stop and write-result from the live runtime." /></p>
+
+=end html
+
+Tab completion in bash, candidates coming from the live runtime.
+
 For bash, the generated helper captures
 completion payloads first instead of relying on process substitution, which
 keeps completion responsive on macOS and inside packaged install-test shells.
@@ -185,9 +193,10 @@ The repository-only Windows verification assets follow the same layered
 approach: fast forced-Windows unit coverage in C<t/>, a real Strawberry Perl
 host smoke in the source checkout, and a host-side rerun helper that delegates
 to the QEMU launcher for release-grade Windows compatibility claims. The
-supported baseline on Windows is PowerShell plus Strawberry Perl. Git Bash is
-optional. Scoop is optional. They are setup helpers, not runtime requirements
-for the installed C<d2> command.
+supported baseline on Windows is PowerShell plus Strawberry Perl. Git is
+brought by the installer and is not merely a setup helper: where its C<sh>
+is found, that shell takes every collector command-mode run on the machine,
+before PowerShell. No Scoop code stands in the product.
 
 In the Dockur-backed path, the launcher
 stages the Strawberry Perl MSI from the Linux host into the OEM bundle and can

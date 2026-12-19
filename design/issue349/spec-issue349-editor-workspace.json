@@ -174,7 +174,7 @@
           "tag": "missing"
         },
         {
-          "description": "Browser and search settings - add it here, Tab never creates it",
+          "description": "Browser and search settings - click to add it, Tab never creates it",
           "name": "HEAD",
           "order": 3,
           "state": "normal",
@@ -203,7 +203,7 @@
           "tag": "present and empty"
         },
         {
-          "description": "Not on this page yet - the visible page content",
+          "description": "The visible page content.",
           "name": "HTML",
           "order": 7,
           "state": "normal",
@@ -254,7 +254,7 @@
         },
         "paragraph": {
           "element": "p",
-          "text": "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the list on the left.",
+          "text": "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.",
           "font_size": "14px",
           "line_height": "1.55",
           "color": "#435468",
@@ -306,7 +306,7 @@
           "order": 1,
           "name": "TITLE",
           "state": "present",
-          "head_state_text": "Present - first line labels the block",
+          "head_state_text": "Present - the title of the page",
           "field": {
             "element": "input",
             "value": "Developer Dashboard"
@@ -319,7 +319,7 @@
           "head_state_text": "Missing - never seeded by Tab, add it from the list",
           "field": {
             "element": "placeholder",
-            "text": "Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty."
+            "text": "Add a HEAD block here for the browser title and meta information. Most pages can leave it empty."
           }
         },
         {
@@ -350,7 +350,7 @@
           "head_state_text": "Missing - optional, then CODE2 upward",
           "field": {
             "element": "placeholder",
-            "text": "Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right."
+            "text": "Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained under How Tab works."
           }
         }
       ],
@@ -419,7 +419,7 @@
             "line_height": "1.5",
             "margin_bottom": "12px"
           },
-          "text": "Your starting point: 2 blocks present (TITLE and STASH), the rest are not created yet.",
+          "text": "Your starting point: 2 blocks present (TITLE and STASH). ICON, HEAD, BOOKMARK, NOTE, HTML and CODE1 are not created yet.",
           "existing_page_text": "On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet."
         },
         {
@@ -432,7 +432,7 @@
             "font_size": "13px",
             "line_height": "1.5"
           },
-          "text": "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left."
+          "text": "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list."
         },
         {
           "order": 4,
@@ -454,13 +454,13 @@
             "STASH",
             "HTML",
             "CODE1",
-            "CODE2"
+            "CODE2, then CODE3 upward"
           ]
         },
         {
           "order": 7,
           "element": "p",
-          "text": "Each section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it."
+          "text": "Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one."
         }
       ]
     }
@@ -482,6 +482,9 @@
     "composition_note": "Composition, 14 Dec 2026: this specification is the composed form of the issue 349 harness specification over the issue 373 master. Under the composition arbitration the top_bar, left_rail and right_guidance_panel regions take the master form, while region_order, note_strip and centre_column keep the branch form. This specification therefore RETAINS the note_strip region: the issue 368 update note above records that design pass, but its removal of the note strip does not stand in this composed specification, and the page's note strip assembly stands with it. Update, issue 473 (16 Dec 2026): the note_strip region and its region_order entry are removed from this specification, restoring the issue 368 position; the retention recorded in this note does not stand.",
     "issue_378_update": "Updated under issue 378 (15 Dec 2026) to the approved after mock of the design loop pass 10 (design/issue378/after.html, branch design/issue378-after-mock). The welcome card's middle sentence names the missing sections in emit order under their true names - HEAD, HTML and CODE1 - where it named them out of order and called CODE1 by the name CODE. Nothing else in the paragraph or the specification changes.",
     "issue_510_update": "Updated under issue 510 (17 Dec 2026) to the approved after design of the design autopilot pass 15. The guidance panel's Tab paragraph closing sentence reads \"Each section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it.\" - the issue 393 sentence claimed a purpose line for every section, and present sections say only \"Already on this page\", so the claim now names only the sections not on the page yet. Both views carry the one sentence; nothing else in the panel or the specification changes.",
-    "issue_526_update": "Updated under issue 526 (17 Dec 2026) to the approved after mock of design pass 16 (design/issue526/after.html, branch design/issue526-after-mock): the welcome card paragraph closes with \"HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the list on the left.\" - the issue 375 sentence claimed the missing sections are shown below in place, but the centre stages placeholders for HEAD, HTML and CODE1 only, and ICON, BOOKMARK and NOTE are missing too and stand in the rail only. The fresh install facts ahead of it stand untouched."
+    "issue_526_update": "Updated under issue 526 (17 Dec 2026) to the approved after mock of design pass 16 (design/issue526/after.html, branch design/issue526-after-mock): the welcome card paragraph closes with \"HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the list on the left.\" - the issue 375 sentence claimed the missing sections are shown below in place, but the centre stages placeholders for HEAD, HTML and CODE1 only, and ICON, BOOKMARK and NOTE are missing too and stand in the rail only. The fresh install facts ahead of it stand untouched.",
+    "issue_592_update": "Updated under issue 592 (17 Dec 2026): Ada passes 17 to 21, composed after mock design/issue592-after-mock. The HEAD card reads \"Most pages can leave it empty.\" in both views; the CODE1 card points to How Tab works by heading, not a direction; no left or right direction stands in the editor, the section list being named instead, since under 900px the rail sits below the centre; the fresh summary names the computed missing sections with singular, plural and none forms correct; and the existing-page intro says the section list carries the state of every section, on the page or not. Earlier update notes are history and keep the sentences they recorded.",
+    "issue_611_update": "Updated under issues 598 and 611 (18 Dec 2026): the missing HEAD entry reads click to add it and carries the pointer and underline affordance; CODE gaps are listed, long runs collapsed, CODE9999 the named maximum; the guidance closing sentence reads that each section not on the page yet carries a purpose line in the section list and long runs of code blocks share one, and the existing-page intro bounds its every-section claim at CODE9999. Earlier notes are history.",
+    "issue_624_update": "Updated under issue 624 (18 Dec 2026) to Ada passes 25 and 26 (branch design/issue624-after-mock): the How Tab works ordered list ends \"CODE2, then CODE3 upward\" in both views, Tab seeding CODE3 upward rather than stopping at a bare CODE2. The present single-line TITLE, an input with its prefix stripped, reads \"Present - the title of the page\", and empty \"Present - empty, the title of the page\"; multi-line TITLE and every other block keep the first-line wording unchanged. Earlier notes are history and keep the sentences they recorded."
   }
 }

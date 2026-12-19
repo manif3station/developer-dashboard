@@ -44,6 +44,17 @@ Provides C<require_paths_arg>, the single home for a guard that used to be
 written out identically (or near-identically) in seven modules' own
 C<new()>.
 
+=head1 FUNCTIONS
+
+=head2 require_paths_arg
+
+  my $paths = require_paths_arg(%args);
+
+Takes a constructor's argument hash and returns its paths registry, dying
+with Missing paths registry when the key is absent or false. One shared
+refusal, so every object that needs a registry refuses the same way and in
+the same words. It checks presence only, not that the value is a registry.
+
 =head1 PURPOSE
 
 This module exists to give the codebase one place to check that a

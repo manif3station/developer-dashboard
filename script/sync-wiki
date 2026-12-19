@@ -423,11 +423,13 @@ sub generated_page {
 # in the map deliberately instead of vanishing from the wiki. A table
 # entry whose POD has gone dies too.
 my %guide_excluded = (
-    # 17 Dec 2026 ruling: the wiki is user and technical documentation
-    # only. The maintainer guide is internal release and CI process, and
-    # its Jenkins claims are unverified, so it stays out. Links to it in
-    # other POD keep their MetaCPAN target.
-    Maintainer => 'internal maintainer and CI process, unverified claims',
+    # 17 Dec 2026, reversed the same day for operator reference: the
+    # maintainer and CI topic is in, as the authored Operator-Reference
+    # page, checked against the tree. This guide is still not generated
+    # verbatim, because parts claim live machinery no definition in the
+    # tree proves and parts have gone stale; that page links it and names
+    # which is which. Links to it in other POD keep their MetaCPAN target.
+    Maintainer => 'linked and tree-checked on Operator-Reference, not generated verbatim: live claims unproven, parts stale',
 );
 
 # name, section, title, one-line map note. Order here is map order.
@@ -445,6 +447,7 @@ my @guide_meta = (
     [ 'WebSocket',   'Integrations',  'Live Streams over WebSocket',   '' ],
     [ 'Embedding',   'Integrations',  'Embedding in Perl Code',        '' ],
     [ 'FAQ',         'Help',          'Frequently Asked Questions',    'the common questions' ],
+    [ 'Errors',      'Help',          'Errors, Warnings and Exit Codes', 'every message verbatim, and the exit codes' ],
 );
 
 my $guide_dir = "$tree/lib/Developer/Dashboard/Guide";
@@ -636,13 +639,24 @@ sub cli_commands_markdown {
               . '<path...>` and `d2 of rg <rg-options> <pattern> <path...>`; '
               . 'a leading `--print` prints the matching files instead of '
               . 'opening them. Arguments after `grep` or `rg` belong to '
-              . 'that search tool, including its own `--help`.',
+              . 'that search tool, with one narrow help seam: only the '
+              . 'exact `--help` after `of grep` is delegated, `-h` there '
+              . 'is grep no-filename and not a working search (with a '
+              . 'system grep it suppresses the filename the result '
+              . 'decoder needs, so the decoder cannot identify the '
+              . 'file from an ordinary matching line and dies unable '
+              . 'to identify the file in the grep output; the built-in '
+              . 'parser reports `-h` as unsupported), a literal `help` '
+              . 'word is the pattern, and `of rg --help` dies unknown '
+              . 'action.',
             'lib/Developer/Dashboard/CLI/OpenFile.pm',
             q{$argv[0] eq 'rg'},
         ],
         'open-file' => [
             'The same implementation as `d2 of`, so the `grep` and `rg` '
-              . 'content search forms described there work here too.',
+              . 'content search forms described there work here too, '
+              . 'except that no help form delegates: `open-file grep '
+              . '--help` and `open-file rg help` die unknown action.',
             'share/private-cli/open-file',
             'run_open_file_command',
         ],
@@ -717,9 +731,16 @@ sub cli_commands_markdown {
             [qw(api auth)],
         ],
         [   'Docker',
-            'See [Docker Compose](Docker). Arguments after the Dashboard '
-              . 'selectors in `docker compose` belong to Docker Compose '
-              . 'itself, including its own `--help`.',
+            'See [Docker Compose](Docker). The Dashboard selectors in '
+              . '`docker compose` permute in a normal environment and are '
+              . 'consumed wherever they stand before a `--`, after the '
+              . 'operation word included, so `up --dry-run` is the '
+              . 'Dashboard dry run there. With `POSIXLY_CORRECT` set, '
+              . 'parsing stops at `up`: the Dashboard does not consume '
+              . '`--dry-run` and prints no dry-run JSON, and the word '
+              . 'stays in the operation arguments handed to Compose. '
+              . 'The operation arguments belong to Compose, inside a '
+              . 'materialised command.',
             [qw(docker)],
         ],
         [   'Skills and assistants',
@@ -811,8 +832,19 @@ sub cli_commands_markdown {
             '`d2 help`, `d2 --help` and `d2 -h` - print a concise index '
               . 'of public built-in commands. `d2 help <command> '
               . '[action...]` prints the catalogue entry for one command '
-              . 'or action. Root commands and actions also accept '
-              . '`--help`, `-h`, or a trailing `help`.'
+              . 'or action. Root commands and catalogue actions also '
+              . 'accept `--help`, `-h`, or a trailing `help`, but a help '
+              . 'flag whose first leading positional is not a catalogue '
+              . 'action dies unknown action. A recognised action first '
+              . 'still works with a later ordinary positional: '
+              . '`d2 collector run mycollector --help` prints the run '
+              . 'help, while putting the flag before `run` prints the '
+              . 'collector root help, so use `d2 collector run --help` '
+              . 'for action help or the global form. Example: '
+              . '`d2 help path` prints the path usage, actions, '
+              . 'example and exit notes; help is catalogue-only, so an '
+              . 'unknown name and a real custom or skill command both '
+              . 'die non-zero.'
         ],
         [   '_custom_command_path',
             '`d2 <custom-subcommand> [args...]` - a command from your own '
@@ -866,6 +898,21 @@ sub cli_commands_markdown {
               . '%d compatibility aliases.',
             scalar @commands, $action_count, scalar keys %{$aliases}
         ), '',
+        'Every command below carries a working example, its defaults '
+          . 'and the exit behaviour that differs from the shared '
+          . 'contract: a completed command exits 0; no command or an '
+          . 'unknown top-level command prints the synopsis and exits '
+          . '1; an unhandled error dies with its message on standard '
+          . 'error and a non-zero code that is not fixed (the system '
+          . 'error number, the last child status or 255), so scripts '
+          . 'test for non-zero, never one particular number. An '
+          . 'unknown action after `config`, `indicator`, `auth`, '
+          . '`page` or `action` is a silent no-op exiting 0, reports '
+          . 'such as `d2 doctor` exit 0 with the bad news in the JSON, '
+          . 'and idempotent stops and removals stay 0. Read the '
+          . 'output, not only the exit code. Forms the switchboard '
+          . 'does not run are not exhibited on this page at all; the '
+          . 'manual names them as dead.', '',
         '## Command line forms', '',
         @form_lines, '',
         @body,
@@ -905,6 +952,10 @@ my @authored_meta = (
     [ 'Dictionary',                 'Start',     'Dictionary',                 'every domain term, defined' ],
     [ 'Architecture',               'Technical', 'Architecture',               'layers, modules and how they call each other' ],
     [ 'Perl-Modules',               'Technical', 'Perl Modules',               'using Developer::Dashboard modules from Perl' ],
+    [ 'What-Makes-It-Different',    'Technical', 'What Makes It Different',    'the standouts, with evidence' ],
+    [ 'GoRoutine-in-Perl',          'Technical', 'GoRoutine in Perl',          'the Go routine model ported to Perl' ],
+    [ 'WebSocket-on-GoRoutine',     'Technical', 'WebSocket on GoRoutine',     'live streaming on that foundation' ],
+    [ 'Native-C-and-XS',            'Technical', 'Native C and XS',            'every native component and why' ],
     [ 'Upgrading-and-Diagnostics',  'Help',      'Upgrading and Diagnostics',  'upgrade, doctor and reading failures' ],
     [ 'Configuration-Reference',    'Reference', 'Configuration Reference',    'every config key and file' ],
     [ 'Environment-Variables',      'Reference', 'Environment Variables',      '' ],
@@ -913,6 +964,7 @@ my @authored_meta = (
     [ 'HTTP-API',                   'Reference', 'HTTP and API',               'routes and the machine API' ],
     [ 'Prompt-Modes',               'Reference', 'Prompt Modes',               'ps1 compact, extended and options' ],
     [ 'Platform-Differences',       'Reference', 'Platform Differences',       'macOS, Linux and Windows' ],
+    [ 'Operator-Reference',         'Project',   'Operator Reference',         'maintainer and operator reference, from the tree' ],
 );
 
 my $wiki_dir = "$tree/docs/wiki";
@@ -1082,10 +1134,11 @@ $header = rewrite_repo_paths( rewrite_links($header) );
 $header =~ s/\s+\z//;
 
 my $help_note = <<'NOTE';
-There is no standalone troubleshooting document in the repository. What
-exists: the frequently asked questions above, `d2 doctor` for auditing
-and repairing the runtime, described in [Runtime Lifecycle](Runtime)
-and [First Run](First-Run), and each guide's own error presentations.
+When something is wrong: [Errors, Warnings and Exit Codes](Errors) carries
+every message verbatim with the exit codes, the frequently asked questions
+above cover the common cases, and `d2 doctor` audits and repairs the
+runtime, described in [Runtime Lifecycle](Runtime) and
+[First Run](First-Run).
 NOTE
 
 add_page(

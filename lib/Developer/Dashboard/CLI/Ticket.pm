@@ -127,8 +127,9 @@ sub resolve_workspace_request {
 
 # resolve_ticket_request(%args)
 # Compatibility wrapper for the older ticket terminology.
-# Input: same as resolve_workspace_request.
-# Output: workspace/session name string.
+# Input: args array reference plus optional env_ticket value. Unlike
+#        resolve_workspace_request it never reads the process environment.
+# Output: workspace/session name string; dies when no name is available.
 sub resolve_ticket_request {
     my (%args) = @_;
     my $argv = $args{args} || [];
@@ -807,7 +808,9 @@ sub build_ticket_plan {
 # Input: args array reference plus optional cwd/env_ticket/env_workspace values,
 #        tmux and attach runners, directory resolver, directory-change runner,
 #        and Docker Compose runner.
-# Output: local workspace plan or Docker-flow result hash reference.
+# Output: Docker-flow result hash reference, or the local workspace plan when
+#        an injected attach or tmux runner returns. A real local attach never
+#        returns on success: the process is replaced, or exits with tmux.
 sub run_workspace_command {
     my (%args) = @_;
     my $tmux = $args{tmux} || \&tmux_command;
@@ -924,8 +927,10 @@ sub run_workspace_command {
 
 # run_ticket_command(%args)
 # Compatibility wrapper for the older ticket terminology.
-# Input: same as run_workspace_command.
-# Output: workspace plan hash reference.
+# Input: same as run_workspace_command, whose workspace resolution and Docker
+#        options apply unchanged.
+# Output: same as run_workspace_command, including the real local attach
+#        never returning on success.
 sub run_ticket_command {
     return run_workspace_command(@_);
 }
@@ -950,6 +955,310 @@ under F<~/.developer-dashboard/cli/dd/> so C<dashboard ticket> can stay part of
 the dashboard toolchain without installing a public top-level executable.
 
 =for comment FULL-POD-DOC START
+
+=head1 FUNCTIONS
+
+=head2 split_workspace_change_dir_args
+
+Takes an array reference of workspace command arguments, and dies on anything
+else. It separates the directory and Docker options (C<-c>, C<-C>, C<-d> and
+C<--docker>, wherever and however often they appear) from the remaining
+arguments so the options can appear before or after the workspace name:
+uppercase C<-C> means change directory and build a stopped Docker workspace,
+lowercase C<-c> does not build. Returns a four-element list of the cleaned
+argument array reference, the change-directory flag, the Docker-mode flag and
+the explicit Docker-build flag.
+
+  my ( $clean, $change_dir, $docker, $build ) =
+    split_workspace_change_dir_args( [ 'foobar', '-d', '-C' ] );
+  # $clean is ['foobar']; all three flags are 1
+
+=head2 registered_workspace_dir
+
+Takes a workspace name and resolves it the way the shell's C<cdr> does, through
+configured path aliases first and skill folder methods only when no alias
+matches. Returns the registered directory path, or an empty string when the
+name is not registered. A resolution failure that is not a plain unknown name
+is rethrown rather than read as absent. The returned path is not checked here:
+callers that need a directory test it themselves.
+
+  my $dir = registered_workspace_dir('foobar');
+  print "foobar is not a registered alias\n" if $dir eq '';
+
+=head2 resolve_workspace_request
+
+Takes named arguments: an C<args> array reference (empty by default, and a
+non-array dies) and optional C<env_workspace> and C<env_ticket> values. The
+first non-empty of the first argument, C<env_workspace>, C<env_ticket>,
+C<$ENV{WORKSPACE_REF}> and C<$ENV{TICKET_REF}> wins, in that order. Returns
+that workspace or session name, and dies asking for a workspace name when
+none is available.
+
+  my $name = resolve_workspace_request(
+      args          => [],
+      env_workspace => 'parent.child.work',
+      env_ticket    => 'DD-123',
+  );
+  # 'parent.child.work': env_workspace is read before env_ticket
+
+=head2 resolve_ticket_request
+
+The narrower older-ticket resolution: the first entry of the C<args> array
+reference, then C<env_ticket>, and nothing else. Unlike
+C<resolve_workspace_request> it never reads the process environment, so a
+caller that wants C<$ENV{TICKET_REF}> honoured must pass it in. Returns the
+name, or dies asking for a ticket name; a non-array C<args> also dies.
+
+  my $ticket = resolve_ticket_request(
+      args       => ['DD-123'],
+      env_ticket => 'DD-999',
+  );
+  # 'DD-123'
+
+=head2 workspace_environment
+
+Takes a non-empty workspace name, and dies without one, plus an optional C<cwd>
+defaulting to the current directory. Returns a hash reference of the tmux
+environment variables that travel with that session: the workspace and ticket
+references, the short C<B> binding and its C<OB> origin form, and the tmux
+status flag. The layered plain F<.env> values resolved at that directory are
+laid over those defaults, so an F<.env> entry of the same name wins, and
+C<DEVELOPER_DASHBOARD_WORKSPACE_ENV_KEYS> is set last to the colon-joined
+sorted layered key list a later refresh uses to unset dropped keys.
+
+  my $env = workspace_environment( 'parent.child.work', cwd => '/srv/foobar' );
+  my @layered_keys =
+    split /:/, $env->{DEVELOPER_DASHBOARD_WORKSPACE_ENV_KEYS};
+
+=head2 ticket_environment
+
+The older-terminology form of C<workspace_environment>, taking the same name
+and optional C<cwd>: the same hash with C<WORKSPACE_REF> and the layered
+key-list entry removed. Dies without a name.
+
+  my $env = ticket_environment( 'DD-123', cwd => '/srv/dd-123' );
+  # exists $env->{WORKSPACE_REF} is false; TICKET_REF, B and OB remain
+
+=head2 tmux_command
+
+Takes an optional C<args> array reference for C<tmux>, empty by default, and
+dies when a truthy supplied value is not an array reference. It runs that one tmux
+command, capturing its output, and returns a hash reference with C<stdout>,
+C<stderr> and C<exit_code>; a non-zero tmux exit is reported in that hash,
+not thrown. The caller's C<$?> is left as it was found. This is the default
+runner the other functions here accept an injection for.
+
+  my $result = tmux_command( args => [ 'list-sessions', '-F', '#S' ] );
+  print $result->{stdout} if $result->{exit_code} == 0;
+
+=head2 exec_workspace_attach
+
+Takes an C<args> array reference for C<tmux> and hands this process over to
+tmux for the attach, so no Perl parent is left waiting behind an interactive
+session: on Unix the exec replaces the process image, and on Windows tmux is
+run and this process exits with tmux's own status. The arguments are
+required, with no default: a bare tmux is not an attach. It never returns on
+a successful handoff, and dies when the handoff itself fails. It is not
+exported, so callers outside this module name it in full.
+
+  Developer::Dashboard::CLI::Ticket::exec_workspace_attach(
+      args => [ 'attach-session', '-t', 'parent_child_work' ] );
+  # no code after this call runs on success; a failed handoff dies
+
+=head2 resolve_attach_runner
+
+Takes optional C<attach> and C<tmux> code references and returns the one that
+performs the attach: an explicitly supplied attach runner, otherwise an
+injected tmux runner, otherwise the real C<exec_workspace_attach> handoff. The
+tmux fallback is deliberate. A caller that injects a tmux runner is observing
+this command instead of running it, and an observer handed a real exec would
+have its process replaced mid-test; routing the attach to the same injected
+runner makes that impossible by construction.
+
+  my $observed = sub { return { exit_code => 0 } };
+  my $attach   = resolve_attach_runner( tmux => $observed );
+  # $observed, never the real exec handoff
+
+=head2 apply_workspace_environment
+
+Takes a C<session> name, an C<env> hash reference (empty by default, which
+unsets every layered key the session still carries and sets nothing) and an
+optional C<tmux> runner, and refreshes that session's tmux environment so a
+resumed session picks up the current layered env values and dropped keys are
+unset. A missing session or a non-hash environment dies, as does a tmux
+refusal. Returns C<1>.
+
+  apply_workspace_environment(
+      session => 'parent_child_work',
+      env     => workspace_environment( 'parent.child.work', cwd => '/srv/foobar' ),
+  );
+
+=head2 apply_workspace_status
+
+The workspace-named entry to C<apply_ticket_status>, taking and returning
+exactly what that function does, global tmux defaults and all: the name does
+not make the status rows session-scoped.
+
+  my @argv;
+  apply_workspace_status(
+      session => 'foobar',
+      tmux    => sub {
+          my (%call) = @_;
+          push @argv, $call{args};
+          return { stdout => '', stderr => '', exit_code => 0 };
+      },
+  );
+  # every recorded command is global (-g); none carries -t
+
+=head2 apply_ticket_status
+
+Takes a C<session> name and optional C<tmux> and C<dashboard> command
+overrides, and configures the tmux status bar to show the dashboard indicator
+on top. Despite the session argument, which is required but used only in
+error messages, nothing here is session-scoped: every option is read and
+written with C<-g> and no C<-t>, so it sets the server-wide defaults for
+C<status-position>, a two-row C<status>, the refresh interval and
+C<status-format[0]> (the indicator), and unsets C<status-format[2]>. Any
+other session that inherits those global options changes with it; only a
+session carrying its own session-level options is unaffected.
+
+One global default row is preserved, not each session's previous row, which
+is never read. When C<@dd_ticket_status_default> is unset or empty, the
+current global C<status-format[0]> is saved under that name if it is
+non-empty, and later calls reuse that saved row rather than recapturing one.
+The saved row is written back as the global C<status-format[1]>, below the
+indicator; when no default row is available at all, C<status-format[1]> is
+left as it stands. The C<dashboard> override names the command the indicator
+row runs, defaulting to the resolved C<d2> entrypoint. Returns C<1>, and dies
+on a missing session or a tmux configuration error.
+
+  apply_ticket_status( session => 'DD-123', dashboard => '/opt/d2/bin/d2' );
+  # DD-123 is not singled out: the tmux server's global rows change
+
+=head2 session_exists
+
+Takes a C<session> name and an optional C<tmux> runner, and asks tmux about
+the normalised name, with periods mapped to underscores. Returns C<1> when
+that session exists and C<0> when tmux exits C<1> to say it does not; a
+missing session name or any other tmux failure dies rather than reading as
+absent.
+
+  print "already there\n" if session_exists( session => 'parent.child.work' );
+  # tmux was asked about parent_child_work
+
+=head2 list_sessions
+
+Takes an optional C<tmux> runner and lists the session names tmux reports,
+in tmux's own order and normalised spelling, so a dotted workspace appears
+with underscores. Returns that list of non-empty names, an empty list when
+tmux exits C<1>, as it does when no server is running, and dies on any
+other tmux failure rather than reporting an empty server.
+
+  my @sessions = list_sessions();
+  my $has_dd   = grep { $_ eq 'DD-123' } @sessions;
+
+=head2 build_workspace_plan
+
+Takes an C<args> array reference, optional C<cwd>, C<env_workspace> and
+C<env_ticket> values and an optional C<tmux> runner, and builds the create or
+attach plan for one workspace request. It queries tmux for whether the
+session exists, but creates and attaches nothing. Returns a hash reference
+with the logical C<session>, the normalised C<tmux_session>, C<cwd>, the
+session C<env>, the C<exists> and C<create> flags, and the C<create_argv>
+and C<attach_argv> tmux argument lists, both built whether or not creation
+is needed.
+
+  my $plan = build_workspace_plan(
+      args => ['parent.child.work'],
+      cwd  => '/srv/foobar',
+  );
+  # $plan->{tmux_session} is 'parent_child_work';
+  # $plan->{create} is 1 only when that session is absent
+
+=head2 build_ticket_plan
+
+The older-terminology name for C<build_workspace_plan>, argument for argument
+and behaviour for behaviour. It is a plain alias, so the workspace name
+resolution applies, C<env_workspace> and process-environment fallbacks
+included, not the narrower C<resolve_ticket_request>.
+
+  my $plan = build_ticket_plan(
+      args       => [],
+      env_ticket => 'DD-123',
+      cwd        => '/srv/dd-123',
+  );
+  # $plan->{session} is 'DD-123'
+
+=head2 run_workspace_command
+
+Takes an C<args> array reference plus optional C<cwd>, C<env_workspace> and
+C<env_ticket> values, C<tmux> and C<attach> runners, a C<resolve_dir>
+directory resolver, a C<change_directory> runner and a C<docker_compose>
+runner. The directory and Docker options are split out of C<args> first and
+the workspace name is resolved, then the resolver is asked about that name on
+every run, with or without a directory option.
+
+Registration decides the directory, not the option alone. A registered alias
+changes directory into its target even without C<-c>, and the plan's C<cwd>
+becomes that target; C<-c> or C<-C> only adds the refusal when there is no
+alias to change into. So an unregistered name such as C<DD-123> without C<-c>
+is a perfectly valid local workspace: no directory change happens and the
+plan keeps the supplied C<cwd>, or the current directory, while the same name
+with C<-c> dies naming the missing registration. A registered target that
+is not a directory, and a directory change that fails, die in both forms.
+The other refusals are explicit too: C<-C> without Docker mode, Docker mode
+without C<-c> or C<-C>, and Docker mode given an absolute path instead of a
+registered alias all die naming the problem. The absolute-path refusal is
+Docker's alone.
+
+Locally it creates the tmux session when absent, checks an existing
+session's workspace identity, refreshes the session environment, applies
+the global status defaults described under C<apply_ticket_status>, and
+attaches. What comes back depends on the runners. With no injected C<attach>
+or C<tmux> runner the attach is the real C<exec_workspace_attach> handoff,
+which never returns on success (the process is replaced on Unix, and exits
+with tmux's status on Windows) and dies when the handoff fails, so a real
+local run hands its caller no plan at all. The local plan hash reference,
+as built by C<build_workspace_plan>, is returned only when an injected
+attach or tmux runner returns successfully; a runner that returns nothing,
+or no C<exit_code>, counts as success, and a non-zero C<exit_code> dies.
+
+Docker mode is separate and does return. It starts or reuses the configured
+Compose C<workspace> service, registers the alias inside it and launches the
+same workspace command there, dying at the first failed stage. On success it
+returns a hash reference with C<docker> set to C<1>, the C<workspace> alias,
+the host target as C<cwd>, C<reused> saying whether the service was already
+running, and C<stages>, the stage names actually run, which carry C<start>
+only when the service had to be started.
+
+  my $plan = run_workspace_command(
+      args        => ['DD-123'],
+      resolve_dir => sub { return '' },
+      tmux        => sub { return { stdout => '', stderr => '', exit_code => 0 } },
+  );
+  # unregistered and no -c, so no directory change; the injected
+  # runner is the only reason a local plan comes back at all
+
+  my $docker = run_workspace_command(
+      args           => [ 'foobar', '-c', '-d' ],
+      resolve_dir    => sub { return '.' },
+      docker_compose => sub { return { stdout => "workspace\n", exit_code => 0 } },
+  );
+  # $docker->{reused} is 1 and $docker->{stages} is
+  # ['register_alias', 'start_workspace']
+
+=head2 run_ticket_command
+
+The older-terminology name for C<run_workspace_command>, and a plain alias
+for it: the same named arguments, the same C<-c>, C<-C> and Docker options
+in C<args>, the same registered-alias directory change with or without
+C<-c>, the same refusals, and the same results. In particular a real local
+run does not return a plan, because the attach handoff replaces or exits the
+process; a plan comes back only from an injected runner, and Docker mode
+returns its own result hash reference.
+
+  run_ticket_command( args => ['DD-123'] );
+  # a successful local attach never returns to this line's caller
 
 =head1 PURPOSE
 

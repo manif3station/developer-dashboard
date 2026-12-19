@@ -1,0 +1,2094 @@
+=head1 NAME
+
+Developer::Dashboard::Guide::Errors - errors, warnings and exit codes
+
+=encoding UTF-8
+
+=head1 DESCRIPTION
+
+What Developer Dashboard says when something is wrong: the exit codes a
+script can rely on, the warnings verbatim, the HTTP error responses, and
+the error messages themselves grouped by area, so a message in a terminal,
+a log or a browser can be searched for here. Exactly which classes are
+counted whole, which are hand-read, and which are known but not counted -
+so what a fruitless search here does and does not prove - is stated under
+How to read a message, below. This guide does not promise every error
+text in the product.
+
+This guide is part of the L<Developer::Dashboard> manual. The main page is
+the front door for the whole set. For the diagnostic commands themselves -
+C<d2 doctor>, the housekeeper, logs and status surfaces - see the
+upgrading and diagnostics page in the wiki and
+L<Developer::Dashboard::Guide::Runtime>; this guide is the messages those
+commands and everything else produce.
+
+=head1 How to read a message
+
+Messages below are verbatim, with the parts that vary shown as
+C<< <value> >> (a name, path, port, count or the other tool's own output)
+and C<< <system error> >> (the operating system's own text, such as
+C<Permission denied> or C<No such file or directory>). Search for the
+fixed words around those parts.
+
+Three shapes cover most of the catalogue. A usage line usually means the
+command was refused before any work started, so nothing changed. The
+exceptions are C<d2 skills uninstall>, C<enable> and C<disable> with an
+output format other than json or table: the format is checked only after
+the action has run, so a bad C<-o> value prints the usage line with the
+change already made - an installed skill uninstalled that way has been
+removed, directory and registration alike, whatever the usage line
+suggests. A message ending
+in a system error names the resource first and the operating system's
+reason after the colon: fix the permission, the missing file or the full
+disk, not the product. A C<Missing> or C<must be> message from a Perl
+module is an argument error in the calling code, raised as an exception
+the caller can catch with C<eval>.
+
+An uncaught error on the command line is printed to standard error. Where
+the message does not end with a newline of its own, Perl appends the file
+and line that raised it, in the form C<at ... line ...>; that tail is
+diagnostic, not part of the message, and is the first thing to quote in a
+bug report along with the command you ran.
+
+There is no error code registry and no numbered errors. The message text
+is the identifier, which is why the counted classes are written down
+here in full, and the uncounted one is named rather than passed over.
+
+What this catalogue covers, as enumerated from the code at master
+C<f3d1fec1>, re-enumerated
+independently under the written rule after a first count at
+C<cdf579729>. The instrument that counted it is not in the tree, so the
+numbers are a dated enumeration at that commit rather than a re-runnable
+claim; a maintained coverage gate is issue 596 (the classes and counts,
+counting rule, what the scan did and did not cover, limits and exclusions
+stand in
+C<docs/coverage/errors.md>): 1,549 product Perl sites, the generated Perl
+programs the product runs included - 1,492 C<die>, 44
+C<warn> and 13 direct prints to standard error, with 2 further prints in a
+quoted generated producer program named in the coverage record - of which 8
+are internal sentinels and 1,541 can reach a terminal, a log, a JSON field
+or an API caller, with 959 distinct normalised literal texts (the same text
+raised from several areas is listed once per area below), 107 literal error,
+message, detail and problem field sites (104 in the library, 3 in the
+private command core), the compiled
+engine (93 XS C<croak> sites, one of them an internal exit sentinel, 18
+C<ps1_die> call sites, one of them the forwarding call inside
+C<ps1_die_errno>, and 23 C<ps1_die_errno> call sites, their two definitions
+excluded,
+17 C<fprintf> to standard error), the 11 HTTP statuses the product
+returns (101, 200, 204, 302, 307, 400, 401, 403, 404, 500 and 501), the
+two WebSocket refusal kinds with the handshake refusal, the protocol
+errors, the three closing lines and the silent-drop rules, the browser
+JavaScript (six C<D2WS.runCommand> rejection kinds and 11 distinct texts in
+all),
+the user install routes (the C<install.sh> failure texts and
+unknown-argument refusal, and the C<install.ps1> thrown texts; those
+classes are hand-read, so no exact total is quoted for them), and the
+exit codes C<0>, C<1>, C<2>, C<3>, C<111>, C<124>, C<127>, C<128 + signal>,
+C<255>, C<-1> in a result field, and the child's own code. Named and
+excluded, in the coverage list rather than here: maintainer and CI
+machinery (the C<script/> tools, C<bin/sync-readme-from-pod>, the
+maintainer gates with their own exit codes, and the test-node routes of
+both installers), test-only hooks, internal sentinel tokens caught before
+any user sees them, propagation re-dies that carry no new text, vendored
+jQuery, and success messages, which are not errors. No product command
+exits 4 or 5; those codes belong to maintainer gates - the audit gate, and
+the coverage gate and checker beside it.
+
+What it does not cover whole, named so the promise above is read no wider
+than it is. Returned and variable-built error strings - a text a
+subroutine returns, pushes onto an error list, stores for a caller, or
+builds in a variable across statements - are in no mechanical count: the
+scan counted die, warn, literal fields and standard-error prints at the
+site that raises them, and a returned text is none of those where its
+words stand. A hostile re-read hand-found at least 18 literal returned
+or pushed sites, with variable-built texts beside them; those texts
+stand below under Returned and variable-built messages, but the class
+has no denominator, so a text of that shape can reach you and stand
+nowhere here. That is a gap in this catalogue, not proof the message is
+not the product's. Counting the class, with tests, is issue 596. The
+hand-read classes above carry the same limit in smaller form: read from
+source, not mechanically counted, and no exact total where none is
+quoted. The counts are also a dated enumeration at the commit named: a
+later commit can add a message this page has not caught up with, as one
+did between the first count and this one.
+
+=head1 Exit codes
+
+=over 4
+
+=item C<0> - success, and a few things that are not
+
+The command did its work. Read the output as well as the code in three
+cases. C<d2 doctor> exits 0 whether or not the audit is clean: the report
+itself carries C<ok> 1 or 0 and the issue count. An unrecognised
+sub-action under some commands, for example under C<indicator>, C<config>,
+C<auth>, C<page> or C<action>, falls through and exits 0 with no output at
+all, so a silent 0 from a mistyped action is not proof anything happened.
+And extra arguments are ignored by some commands rather than refused. The
+macOS system menu helper always exits 0 and prints nothing of its own, so
+a menu failure there is read from the heartbeat and instance records, not
+from a code or a message.
+
+=item C<1> - refused before work, or a hook said stop
+
+C<d2> with no command, and an unknown top-level command, print the name
+and synopsis and exit 1; the unknown command also gets, on standard error,
+C<< Unknown d2 command '<value>'. >> with a C<Did you mean:> list where a
+close name exists. A main-gate hook printing the literal C<[[STOP]]>
+marker on standard error refuses the invocation with exit 1 and the hook's
+own words visible. A dotted skill command whose dispatch returns an error
+prints it to standard error and exits 1. C<d2 skills uninstall> reports an
+error result differently: uninstalling a skill that is not installed exits
+1 without printing the reason to standard error, the default table on
+standard output shows only the status C<error>, and C<-o json> puts the
+detailed C<error> field on standard output, so a script that needs the
+reason asks for json and reads standard output. C<install.sh> failures
+exit 1.
+
+=item C<2> - a usage error in skills install, a partial Docker failure, a bad installer argument
+
+C<d2 skills install> with options it cannot accept prints its usage line
+to standard error and exits 2. C<d2 docker enable>, C<disable> and
+C<development enable|disable> toggle each service independently, print
+every result including a per-service error field, and exit 2 if any one
+service failed and 0 if none did: 2 there means read the results, some of
+the work may well have been done. C<install.sh> with an unknown argument
+prints C<< install.sh: unknown argument: <value> >> and its usage, and
+exits 2 before installing anything. The native system menu helpers use 2
+for a helper that cannot start or cannot go on: on Linux a GTK session it
+cannot connect to, a stdin encoding setup failure, or an indicator icon
+directory or icon it cannot create or save (each with its warning below),
+and on Windows, silently, window class registration failing.
+
+=item C<3> - the Windows system menu helper could not create its host window
+
+Silent: the Windows helper prints nothing at all, so 3 in a helper record
+means its hidden host window was not created and no menu stood. (Exit
+codes 4 and 5 are not product codes; they belong to the maintainer
+audit gate, named in the coverage list.)
+
+=item C<111> - the Linux system menu helper ran out of memory
+
+Silent, from the helper's allocation calls. Nothing is printed and no
+menu stands; free memory and start the menu again.
+
+=item C<124> - a collector, action or command timed out
+
+Recorded as the collector's exit code, not usually the exit code of a
+command you ran. A collector that runs past its timeout is ended, its
+status and log carry 124, and a configured indicator reports the status
+C<error>, not the numeric code. The code alone is not proof of a deadline,
+because the collector command can itself exit 124 before its timeout: the
+runner sets the C<timed_out> flag in the collector's status, shown as
+C<timed_out=1> in the log, only where it enforced the deadline, so check
+that flag first. Where the flag stands, raise the timeout or make the
+collector faster; a collector timing out every run is not collecting.
+124 is not collector-only: a page action that runs past its timeout is
+ended and reported at 124 - with its C<timed_out> field set in the
+foreground, and as the background supervisor's own return where the
+action ran in the background - and the bounded
+command runner returns 124 for a command it had to terminate at its
+deadline, on POSIX and on Windows. Where a flag stands beside the code, the flag, not the code alone, says
+the product enforced a deadline.
+
+=item C<127> - a WebSocket command wrapper could not duplicate standard error
+
+Silent. The wrapper that runs a command for a WebSocket stream first
+duplicates standard error onto standard output, so the stream carries
+both; where that duplication fails it exits 127 before the command runs,
+and the stream ends with no command output. A 127 recorded for a command
+you ran in a terminal is usually the shell's own command-not-found, which
+is the child's code below, not this one.
+
+=item C<-1> - no process exit to report, in a result field
+
+Not a process exit code: a value a result field can carry. A streaming
+command under C<d2 skills install> that hits its timeout reports exit -1
+beside its C<timed_out> flag, never a manufactured success, and a backend
+or search command that could not be spawned at all is -1 internally
+before the command turns it into the named error below. Script against
+the flag and the message, not -1 alone.
+
+=item C<128 + signal> - a child was killed by a signal
+
+Where the product reports a child process it ran - a collector command,
+a streaming command under C<d2 skills install>, the installer under
+C<d2 upgrade> - a signal death is reported as 128 plus
+the signal number, so 137 is SIGKILL, 139 is SIGSEGV and 143 is SIGTERM,
+never as a success or a bare small number. For a streaming command the
+signal is the low seven bits of the wait status, so the core-dump bit
+beside it never inflates the number; its timeout stays -1 above, an
+ordinary exit reads its own byte unchanged (the no-child ending named 255
+included), and the Windows path is untouched, there being no signal death
+to name there. Where the product itself was told to stop a command it was
+supervising, it ends the same way rather than reporting a child: on POSIX
+it re-raises the signal against itself, and on Windows it exits 128 plus
+the signal number.
+
+=item C<255> - an uncaught error, usually
+
+The ordinary failure code, with one Perl-shaped caveat. A fatal error in
+the compiled prompt engine (C<d2 ps1> prints the message and exits 255,
+including C<Out of memory>) and a collector run that died, could not be
+started, or whose indicator could not be materialised, stand at 255 by
+the product's own hand, as do a collector loop worker that died (its error
+stands in the collector's status first) and a Perl command run in-process
+by the WebSocket wrapper that died or could not be loaded, whose error
+text is printed into the stream before the wrapper exits 255. An uncaught Perl C<die> anywhere in a command is
+usually 255 too, but Perl, not the product, chooses that code: where a
+system error is standing it exits with that error number, and where a
+child process failed earlier it can exit with the child's code - an
+installer that cannot be started under C<d2 upgrade>, for example, dies
+with the no-such-file error standing, so it exits 2, not 255. Script
+against non-zero plus the message, never against 255 alone. The message
+on standard error, or in the collector's status and log, is the
+diagnosis; the code alone only says it failed.
+
+=item The child's own code
+
+Commands that run something else and hand you its result exit with that
+thing's code: C<d2 docker compose> with Docker Compose's, C<d2 upgrade>
+with the installer's, a custom command or skill command with its own, and
+the grep, ripgrep, editor and tmux forms with theirs. A non-zero code
+there is that tool's verdict, and its output stands beside it.
+
+=back
+
+Two limits worth knowing before scripting against this. Option parsing is
+not uniform: where a command checks its parser, a rejected option prints
+the parser's own warning first - C<< Unknown option: <value> >> is only
+one shape, beside a missing argument or an invalid value - and the
+command then fails, some commands printing their usage and others a
+command-specific error with no usage at all, as C<d2 ask> does with
+C<Unable to parse ask options>; where a command does not check, the
+parser's warning is printed and the
+command carries on with the options it did understand. C<d2 ps1> has
+its own compiled parser, whose option messages are in the warnings below,
+and it likewise renders a prompt from what it understood rather than
+leaving your shell without one. And the Windows installer is PowerShell:
+a failure is a thrown error with the message below, and the exit code is
+PowerShell's, not a product table.
+
+=head1 Computed messages
+
+A few messages are built rather than written in one place. The suggestion
+messages:
+
+  - Unknown d2 command '<value>'.
+  - Skill '<value>' not found.
+  - Command '<value>' not found in skill '<value>'.
+
+each followed by a C<Did you mean:> list of C<d2> commands where a close
+name exists. An installed skill that is disabled is not a suggestion
+case and carries no such list; its message is the name, a blank line and
+the way to enable it:
+
+  Skill '<value>' is disabled.
+
+  Enable it with:
+    d2 skills enable <value>
+
+The usage lines for the lifecycle, log, which and upgrade
+commands:
+
+  - Usage: d2 <value> [web|collector [name]] [-o json|table]
+    [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]
+  - Usage: d2 log[s] [-t] [-f] [web|collector [name]]
+    [--tail <lines>|--tail=<lines>] [-n <lines>]
+  - Usage: d2 which [--edit] <cmd>|<skill>.<cmd>|<skill>.<sub-skill>.<cmd>
+  - Usage: d2 upgrade [--dry-run]
+
+The first two usage lines are wider than the dispatch: a leading
+C<collector> scope on C<d2 stop>, C<d2 restart> or C<d2 log> is rejected
+by the command itself, whatever the usage line offers. Use
+C<d2 collector stop>, C<d2 collector restart> and C<d2 collector log>.
+
+A missing ask backend says C<< `<value>` CLI not found; <value>. >> where
+the second part names the package to install, and a missing ripgrep says
+C<ripgrep is not installed: d2 of rg needs the rg executable on PATH>,
+because there is deliberately no fallback to the wrong search tool. A
+collector that has not run yet is not an error: its log reads
+C<< No log entries are available yet for collector '<value>'. >>
+
+A WebSocket handshake refusal is an HTTP 403 whose body is
+C<< Handshake refused: <value> >>, the cause being an untrusted Host or a
+cross-site Origin or Referer. A failed login re-renders the login page at
+401 with C<Invalid username or password.> and says no more than that.
+
+=head1 Warnings, verbatim
+
+A warning is printed to standard error and the work usually carries on, in a reduced form: a filesystem watcher disabled means changes are picked up by polling or on restart instead of at once, a companion that did not start means live streams are absent while pages still serve, and an owner-only warning on Windows means the file stands with wider permissions than intended and is yours to tighten. Two messages in and beside this list do not carry on. C<websocket serving: setup failed three times running; serving is down> is the last word of the WebSocket serving loop: after three failed restart setups the loop ends and live streams stay down, whatever the pages still do. And C<Out of memory> from the compiled prompt engine is no warning at all, so it stands in the exit codes above rather than in this list: it is printed to standard error and the prompt process exits 255. None of these is silent, and none should be read as success without the reduction it names. Where the watcher itself kept no error text, the tail of a watcher warning is a fixed fallback rather than a value: C<unknown watcher error> on a watch setup failure and C<unknown close failure> on a watcher close failure, in the saved-nav and skill-nav warnings alike. The Linux system menu helper likewise ends its icon directory and icon save warnings with C<unknown error> where the desktop library gave it no message.
+
+  - Auth: unable to upgrade legacy password record for <value> (<value>);
+    record left unchanged
+  - Can't exec "<value>": <system error>
+  - Can't exec "tmux": <system error>
+  - Config snapshot watch disabled: <value>
+  - Dashboard ajax spawn record <value> could not be updated with the
+    census's retained pairs; they are carried in memory for this stop only
+  - Dashboard web close hook did not run cleanly: <value>
+  - Dashboard web staging cleanup incomplete: the spawned child's family
+    did not close inside the census bound, so a late worker may still
+    stand
+  - Dashboard websocket companion did not start: <value>
+  - Dashboard websocket companion did not stop cleanly: <value>
+  - Developer::Dashboard::System::Menu: click '<value>' failed: <value>
+  - Developer::Dashboard::System::Menu: click '<value>' update failed:
+    <value>
+  - Developer::Dashboard::System::Menu: GTK could not connect to the
+    Ubuntu desktop session. A graphical session with AppIndicator support
+    is required.
+  - Developer::Dashboard::System::Menu: invalid helper event
+  - Developer::Dashboard::System::Menu: shutdown cleanup failed: <value>
+  - IndicatorStore optional filesystem watcher disabled: <value>
+  - '<value>' was not found locally; pass --online to search Maven Central.
+  - Option <value> does not support negation
+  - Option <value> does not take an argument
+  - Option <value> is ambiguous (several options match)
+  - Option <value> requires an argument
+  - reading a child handle failed: <system error>
+  - reading a ready child handle failed: <system error>
+  - Saved nav snapshot watch disabled: <value>
+  - Saved nav snapshot watch setup failed: unknown watcher error
+  - Saved nav snapshot watcher close failed: <value>
+  - Saved nav snapshot watcher close failed: unknown close failure
+  - Skill nav snapshot watch disabled: <value>
+  - Skill nav snapshot watch setup failed: <value>
+  - Skill nav snapshot watch setup failed: unknown watcher error
+  - Skill nav snapshot watcher close failed: <value>
+  - Skill nav snapshot watcher close failed: unknown close failure
+  - Skill nav snapshot watcher shutdown failed: <value>
+  - System::Menu: stdin encoding setup failed: <value>
+  - System::Menu: unable to create indicator icon directory: <value>
+  - System::Menu: unable to create Ubuntu AppIndicator
+  - System::Menu: unable to remove icon directory '<value>': <value>
+  - System::Menu: unable to remove indicator icon '<value>': <value>
+  - System::Menu: unable to remove stale indicator icon '<value>': <value>
+  - System::Menu: unable to save indicator icon: <value>
+  - Unable to remove <value>: <value>
+  - Unable to restore stderr after capture: <system error>
+  - Unable to restore stdout after capture: <system error>
+  - Unknown option: <value>
+  - Value "<value>" invalid for option <value> (number expected)
+  - Warning: file could not be locked to owner-only: <value> (<value>)
+  - Warning: folder could not be locked to owner-only: <value> (<value>)
+  - Warning: streaming command process group <value> still has a
+    descendant standing that cannot be signalled (EPERM); teardown left it
+    standing
+  - websocket producer <value>: the recorded process has exited but output
+    is still arriving, so the command's work has escaped supervision and
+    its shutdown cannot be confirmed
+  - websocket producer <value>: its output can no longer be read
+  - websocket serving loop failed: <value>
+  - websocket serving loop failed: setup failed (retry <value> of 3):
+    <value>
+  - websocket serving: <value> step failed and was contained: <value>
+  - websocket serving: setup failed three times running; serving is down
+  - websocket status payload failed: <value>
+  - websocket termination: the process table is absent, so the descendant
+    census is unavailable and this termination covers the process group
+    signal only
+
+=head1 HTTP error responses
+
+The status and the body, verbatim. An empty 401 means no helper user exists yet, so outsider access is disabled and there is no login page to show; an empty 403 on a state-changing request is the cross-site defence, deliberately saying nothing. A 400 or 403 carrying error text carries the same message the command line would have printed. A 500 from a page or route carries the error text, while a static file the operating system refused unexpectedly answers the bare C<Internal Server Error>. Missing, unreadable and permission-denied static paths are 404, not 500. A page whose code dies still answers 200 with a runtime-error block on the page.
+
+  - 400 (empty body) - a WebSocket handshake missing its Sec-WebSocket-Key
+    or its Upgrade header
+  - 400 <value>
+  - 400 Bad Request
+  - 400 Invalid bookmark query
+  - 400 Invalid bookmark target
+  - 400 Invalid page id
+  - 400 Invalid skill name
+  - 400 Invalid skill route
+  - 400 missing token
+  - 400 Unsupported bookmark URL scheme
+  - 401 (empty body)
+  - 401 (the login page, no message) - a helper route asked for without a
+    session, where a helper user exists
+  - 403 (empty body)
+  - 403 <value>
+  - 403 Dashboard serve is running in read-only no-editor mode.
+  - 403 Handshake refused: <value>
+  - 403 {
+           "status" : "forbidden"
+        }
+  - 403 Transient token URLs are disabled. Save the page as a bookmark file or set DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.
+  - 404 Action not found
+  - 404 Ajax handler not found
+  - 404 Not Found
+  - 404 Not found
+  - 404 Skill '<value>' does not provide dashboards
+  - 404 Skill '<value>' not found
+  - 404 Skill bookmark '<value>' not found
+  - 500 <value>
+  - 500 Internal Server Error
+  - 501 Action runner is not configured
+
+Those are all the error statuses the product itself returns: no 409,
+413, 422, 429, 502 or 503 stands anywhere in it, and no 405 either.
+The served stack can still answer one status the product table does
+not own: a framework 405, where the method name is outside the
+framework's supported set. PUT, DELETE, PATCH, OPTIONS and QUERY get
+the framework 404 instead, unless a skill route registers that
+method. So a 405 in a log is the framework refusing the method name,
+never a dashboard handler. The non-error statuses, so a log line is
+never a mystery: 101 Switching Protocols answers a WebSocket handshake,
+200 is the ordinary page, file and JSON answer (a page whose code died
+included, below), 204 with an empty body answers the ajax
+singleton stop request, which has nothing to say, 302 redirects (to the home route, after
+a login or logout, and C<Redirecting> with the saved or skill URL and the
+request query appended), and 307 C<Redirecting to HTTPS> sends a plain
+HTTP request to the HTTPS listener where one stands.
+
+A page whose code dies answers 200, not 500: each runtime error stands on
+the page itself in its own escaped C<< <pre class="runtime-error"> >>
+block, and the rest of the page still serves. Page code that calls
+C<stop($message)> dies with exactly that message (or with no text at all
+where none was given), so the block carries the page author's own words,
+not a product message.
+
+=head1 Browser and JavaScript errors
+
+The page-side WebSocket client is C<D2WS>. Its one-shot helper,
+C<D2WS.runCommand>, returns a promise; every rejection is an C<Error> a
+caller can switch on, carrying C<err.kind> and C<err.output>, the output
+collected before the outcome. There are exactly six kinds:
+
+=over 4
+
+=item C<invalid>
+
+C<D2WS.runCommand: a command string is required> - no command string, or
+an empty one. Nothing was subscribed and nothing ran.
+
+=item C<cancelled>
+
+C<D2WS.runCommand: the call was cancelled before it subscribed>, or
+C<D2WS.runCommand: the call was cancelled> where the cancellation landed
+after the subscription stood.
+
+=item C<refused>
+
+C<< D2WS.runCommand: <value> >>, where the value is the server's own
+refusal line, one of the C<Subscription refused> and C<Send refused>
+messages below, carried whole.
+
+=item C<error>
+
+C<< D2WS.runCommand: <value> >>, where the value is the run's
+output-could-not-be-read closing line below. A command that merely exits
+non-zero is not this kind; a run that reaches its ordinary closing line
+resolves with its output, whatever the command's own exit was.
+
+=item C<connection>
+
+C<D2WS.runCommand: the page closed the connection while the command was
+pending>, or C<D2WS.runCommand: the connection closed while the command
+was pending> where the close came from the other end. The command may
+still have run; C<err.output> is what arrived before the close, and the
+records, not the rejection, say what finished.
+
+=item C<timeout>
+
+C<< D2WS.runCommand: no closing line within <value> ms >> - the caller's
+own timeout passed with no closing line. That is the wait giving up, not
+proof the command stopped.
+
+=back
+
+Two handler failures go to the browser console and no further, so a page
+whose own handler throws keeps its connection: C<< D2WS: a connection
+state handler threw for state <value>: >> and C<< D2WS: a subscription
+handler threw for <value>: >>, each followed by the thrown error itself.
+C<D2WS.send> where the socket is not open is an outcome with no text at
+all: it returns false and nothing was sent, so check the return value.
+
+The page data helpers reject with C<< Request failed with status <value> >>
+where the HTTP answer was not a success (a fetched value and a streamed
+request alike), and with C<Stream request failed> where the streamed
+request failed without a status to name. The status is one of the HTTP
+statuses above; the body is not carried into the rejection.
+
+=head1 Error messages by area
+
+Every message the code can raise, return in an error field, or send as a refusal, grouped by the part of the product that raises it. The same text raised from several places is listed once per area.
+
+=head2 Command line and dispatch
+
+Fix the command, action or arguments and run it again; C<d2 help> and the usage line in the message name the accepted shape. A usage message is usually a refusal before work starts, so nothing was changed by that invocation - except C<d2 skills uninstall>, C<enable> and C<disable> with a bad C<-o> output format, where the action runs first and the usage line follows it, as set out at the top of this guide.
+
+  - API command arguments must be an array reference
+  - API key '<value>' does not exist yet; add --secret or --maybe-secret
+    first
+  - Array index '<value>' is invalid
+  - close <value>: <system error>
+  - Collector name is required after '<value> collector'
+  - Command '<value>' not found
+  - Command arguments must be an array reference
+  - Completion words must be an array reference
+  - d2 <value> collector is no longer supported; use d2 collector log
+    [name]
+  - d2 complete should have exited before runtime bootstrap
+  - d2 restart collector is no longer supported; use d2 collector restart
+    [name]
+  - d2 stop collector is no longer supported; use d2 collector stop [name]
+  - Failed to install runtime Perl modules with cpanm: <value>
+  - FindBin did not resolve a helper directory
+  - Help arguments must be an array reference
+  - HOME is not set
+  - Invalid module name '<value>'
+  - Missing API command arguments
+  - Missing built-in d2 command
+  - Missing collector store
+  - Missing command
+  - Missing command arguments
+  - Missing command name
+  - Missing completion index
+  - Missing completion words
+  - Missing helper name
+  - Missing helper target
+  - Missing page store
+  - Missing path segment '<value>'
+  - Missing paths registry
+  - Missing retired helper name
+  - Missing runtime config
+  - Missing runtime control argv
+  - Missing runtime control command
+  - Missing runtime manager
+  - Missing seeded page
+  - Missing seeded page id
+  - Missing seeded page manifest hash
+  - Missing seeded page md5
+  - No modules provided
+  - No valid modules provided
+  - open <value>: <system error>
+  - Path '<value>' does not resolve through a nested structure
+  - print <value>: <system error>
+  - Progress task missing id
+  - Progress tasks must be an array reference
+  - Query expression '<value>' failed: <value>
+  - Route must begin with /ajax/
+  - Runtime control argv must be an array reference
+  - Seed manifest at <value> must decode to a hash
+  - system-menu-foreground cannot open the instance arbiter: <system
+    error>
+  - system-menu-foreground cannot publish its instance record: <value>
+  - system-menu-foreground cannot read its own start token
+  - system-menu-foreground cannot take the instance arbiter: <system
+    error>
+  - system-menu-foreground cannot write its instance record: <system
+    error>
+  - system-menu-foreground cannot write its instance record: <value>
+  - system-menu-foreground requires a menu items array
+  - system-menu-foreground requires menu items JSON on stdin
+  - system-menu-foreground service pid must be a process id
+  - Unable to append <value>: <system error>
+  - Unable to close <value>: <system error>
+  - Unable to exec <value> for <value>: <system error>
+  - Unable to exec collector command: <system error>
+  - Unable to exec <value>: <system error>
+  - Unable to open <value> for hook stdin: <system error>
+  - Unable to read <value>: <system error>
+  - Unable to remove <value> before Windows helper replace retry: <system
+    error>
+  - Unable to remove legacy managed helper <value>: <system error>
+  - Unable to remove retired helper <value>: <system error>
+  - Unable to rename <value> to <value>: <system error>
+  - Unable to rename <value> to <value>: <value>
+  - Unable to restore <value> after Windows helper lock probe: <system
+    error>
+  - Unable to run command '<value>': <system error>
+  - Unable to write <value>: <system error>
+  - Unknown action '<value>'
+  - Unknown action '<value>' for d2 command '<value>'
+  - Unknown api action: <value>
+    Usage: d2 api [ls|add|rm]
+  - Unknown API key '<value>'
+  - Unknown collector '<value>'
+  - Unknown d2 command '<value>'
+  - Unknown docker subcommand '<value>'. Run 'd2 docker --help' for usage.
+  - Unknown help target '<value>' for '<value>'
+  - Unknown seeded page id '<value>'
+  - Unsupported built-in d2 command '<value>'
+  - Unsupported data query command '<value>'
+  - Unsupported helper command '<value>'
+  - Unsupported runtime control command '<value>'
+  - Unsupported shell '<value>'
+  - Usage: d2 action run <page_id> <action_id>
+  - Usage: d2 api [ls] [--key <name>] [-o json|table]
+  - Usage: d2 api add --key <name> [--secret <raw>|--maybe-secret <raw>]
+    [--route /ajax/... ]... [-o json|table]
+  - Usage: d2 api rm --key <name> [--route /ajax/... ] [-o json|table]
+  - Usage: d2 auth add-user <username> <password>
+  - Usage: d2 auth remove-user <username>
+  - Usage: d2 collector <value> [name] [-o json|table] [--host <host>]
+    [--port <port>] [--workers <count>] [--ssl|--no-ssl]
+  - Usage: d2 collector inspect <name>
+  - Usage: d2 collector job <name>
+  - Usage: d2 collector list [-o json|table|csv]
+  - Usage: d2 collector log [name] [-t] [-f] [--tail <lines>] [-n <lines>]
+  - Usage: d2 collector output <name>
+  - Usage: d2 collector restart [name] [-o json|table] [--host <host>]
+    [--port <port>] [--workers <count>] [--ssl|--no-ssl]
+  - Usage: d2 collector run <name>
+  - Usage: d2 collector start <name>
+  - Usage: d2 collector status <name>
+  - Usage: d2 collector stop [name] [-o json|table] [--host <host>]
+    [--port <port>] [--workers <count>] [--ssl|--no-ssl]
+  - Usage: d2 collector write-result <name> <exit_code>
+  - Usage: d2 collector-loop-foreground --name NAME
+  - Usage: d2 collector-worker-foreground --name NAME --loop-pid PID
+  - Usage: d2 complete <index> <word0> <word1> ...
+  - Usage: d2 docker <value> <service> [service...]
+  - Usage: d2 docker development {enable|disable} <service> [service...]
+  - Usage: d2 docker list [--enabled|--disabled]
+  - Usage: d2 indicator set <name> <label> <icon> <status>
+  - Usage: d2 page save <id>
+  - Usage: d2 page show <id>
+  - Usage: d2 page source <id|token>
+  - Usage: d2 page urls <id>
+  - Usage: d2 system-menu-foreground [items-file service-pid]
+  - Usage: d2 web-foreground [--host HOST] [--port PORT] [--workers N]
+    [--ssl|--no-ssl]
+  - Usage: d2 web-ssl-backend-foreground --host HOST --port PORT
+    [--workers N]
+  - Use either --secret or --maybe-secret, not both
+  - XML element payload must be an array reference
+  - XML tree must be an array reference
+
+=head2 Paths, files and aliases
+
+Check the name exists in the layer you are standing in, that the target is the kind of thing the command expects, and that you can read or write it. C<d2 path> and C<d2 file> list what is registered.
+
+  - --docker requires -c or -C and a registered directory alias
+  - -C requires -d/--docker and a registered directory alias
+  - _path_identity requires an explicit empty_fallback => 1|0 parameter
+  - _same_or_descendant_path requires an explicit empty_fallback => 1|0
+    parameter
+  - cdr args must be an array reference
+  - cdr completion include roots must be an array reference
+  - cdr completion terms must be an array reference
+  - cdr completion words must be an array reference
+  - Command arguments must be an array reference
+  - Config overlay directory is not owned by the current user: <value>
+  - Config overlay must not be a symbolic link: <value>
+  - Could not import PeekNamedPipe from kernel32
+  - Docker Compose args must be an array reference
+  - Docker Compose runner must return an exit code for '<value>'
+  - Docker Compose runner must return an exit code for 'check_running'
+  - Docker workspaces require a registered directory alias, not an
+    absolute path
+  - file contains invalid characters
+  - file contains invalid parent traversal
+  - file is required
+  - file is required for saved bookmark Ajax when transient URL tokens are
+    disabled
+  - file must be relative
+  - Folder entries must be an array reference
+  - Folder entries must contain hash references
+  - Folder-><value> in '<value>' must return a non-empty path string
+  - Folder->__list__ in '<value>' listed '<value>' but Folder-><value> is
+    not available
+  - Folder->__list__ in '<value>' must return a list of alias names, not
+    an array reference
+  - Folder->__list__ in '<value>' returned an invalid alias name
+  - grep args must be an array reference
+  - grep failed with exit code <value>
+  - grep failed: <value>: <system error>
+  - grep failed: <value>: Is a directory
+  - grep failed: <value>: No such file or directory
+  - grep failed: invalid search pattern: <value>
+  - grep failed: no search pattern given
+  - grep failed: option '--<value>' does not take a value
+  - grep failed: option '--binary-files' requires a value
+  - grep failed: option '--directories' requires a value
+  - grep failed: option '--extended-regexp' does not take a value
+  - grep failed: option '--fixed-strings' does not take a value
+  - grep failed: option '--ignore-case' does not take a value
+  - grep failed: option '--invert-match' does not take a value
+  - grep failed: option '--line-regexp' does not take a value
+  - grep failed: option '--no-messages' does not take a value
+  - grep failed: option '--recursive' does not take a value
+  - grep failed: option '--regexp' requires a pattern
+  - grep failed: option '--text' does not take a value
+  - grep failed: option '--word-regexp' does not take a value
+  - grep failed: option '-d' requires a value
+  - grep failed: option '-e' requires a pattern
+  - grep failed: unsupported --binary-files mode '<value>'
+  - grep failed: unsupported --directories mode '<value>'
+  - grep failed: unsupported grep option '--<value>' for the native
+    content search
+  - grep failed: unsupported grep option '-<value>' for the native content
+    search
+  - grep failed: unsupported grep option '<value>' for the native content
+    search
+  - gunzip failed: <value>
+  - gzip failed: <value>
+  - Invalid file selection '<value>'
+  - Invalid regex '<value>': <value>
+  - jvar is required
+  - Missing archive entry
+  - Missing archive path
+  - Missing collector name
+  - Missing command arguments
+  - Missing command name
+  - Missing completion index
+  - Missing completion words
+  - Missing config
+  - Missing file path
+  - Missing home directory
+  - Missing indicator name
+  - Missing memoization builder
+  - Missing memoization key
+  - Missing path name
+  - Missing path registry
+  - Missing paths registry
+  - Missing session name
+  - Missing skill Folder entry
+  - Missing skill Folder.pm path
+  - Missing skill name
+  - Missing workspace alias
+  - Missing workspace name
+  - Missing workspace target directory
+  - No files found
+  - Path identity separator must be a nonempty string
+  - Please specify a ticket name
+  - Please specify a workspace name
+  - Refusing symbolic link for runtime metadata <value>
+  - rg args must be an array reference
+  - rg failed with exit code <value>
+  - Runtime directory is not a lexical descendant of its layer: <value>
+  - Runtime layer parent path is required
+  - Runtime metadata is not a regular file: <value>
+  - Runtime metadata is not owned by the current user: <value>
+  - runtime_root is required
+  - Skill Folder.pm '<value>' did not return a true value
+  - Skill Folder.pm '<value>' resolves outside its skill lib directory
+  - Skill Folder.pm lib directory '<value>' resolves outside its skill
+    root
+  - Ticket args must be an array reference
+  - Ticket name is required
+  - tmux args must be an array reference
+  - tmux cannot write its default socket directory '<value>'; no writable
+    socket directory is available
+  - Tmux session '<value>' belongs to workspace '<value>', not '<value>';
+    tmux normalizes periods to underscores
+  - tmux socket directory writable check must be a code reference
+  - Unable to register workspace alias '<value>' inside Docker service
+    'workspace' (exit <value>). <value>
+  - Unable to start workspace '<value>' inside Docker service 'workspace'
+    (exit <value>). Check the Docker Compose output above. <value>
+  - Unable to append <value>: <system error>
+  - Unable to attach tmux ticket session '<value>': <value>
+  - Unable to change directory to '<value>' for workspace '<value>':
+    <system error>
+  - Unable to change directory to '<value>' for workspace path alias
+    '<value>': <system error>
+  - Unable to chdir to <value>: <system error>
+  - Unable to chmod <value> to 0700: <system error>
+  - Unable to chmod <value> to <value>: <value>
+  - Unable to close <value>: <system error>
+  - Unable to close directory <value>: <system error>
+  - Unable to configure tmux ticket status for '<value>': <value>
+  - Unable to create tmux ticket session '<value>': <value>
+  - Unable to create tmux ticket session '<value>': <value>Session recheck
+    failed: <value>
+  - Unable to determine whether Docker workspace service 'workspace' is
+    running (exit <value>); configure a 'workspace' service before
+    retrying. No rebuild or in-container workspace commands were run.
+    <value>
+  - Unable to exec tmux to attach the workspace session: <system error>
+  - Unable to execute d2 Docker Compose command '<value>': <value>
+  - Unable to execute grep: <system error>
+  - Unable to execute rg: <system error>
+  - Unable to identify file in grep output: <value>
+  - Unable to identify file in rg output: <value>
+  - Unable to initialise Ajax code template renderer
+  - Unable to inspect config overlay directory <value>: <system error>
+  - Unable to inspect runtime directory <value>: <system error>
+  - Unable to inspect runtime metadata <value>: <system error>
+  - Unable to inspect state directory <value>: <system error>
+  - Unable to inspect tmux session '<value>': <value>
+  - Unable to list tmux ticket sessions: <value>
+  - Unable to load skill Folder.pm '<value>': <system error>
+  - Unable to load skill Folder.pm '<value>': <value>
+  - Unable to open <value>: <system error>
+  - Unable to read <value>: <system error>
+  - Unable to record tmux ticket default status for '<value>':
+    <value>
+  - Unable to refresh tmux workspace environment for '<value>':
+    <value>
+  - Unable to rename <value> to <value>: <system error>
+  - Unable to render Ajax code template: <value>
+  - Unable to resolve skill Folder.pm '<value>'
+  - unable to resolve the STDIN operating-system handle
+  - Unable to restore cwd to <value>: <system error>
+  - Unable to run command '<value>': <system error>
+  - Unable to start Docker workspace service 'workspace' (exit <value>).
+    Check the Compose output above; configure a 'workspace' service before
+    retrying. No in-container workspace commands were run. <value>
+  - Unable to touch <value>: <system error>
+  - Unable to verify tmux workspace session '<value>': <value>
+  - Unable to write <value>: <system error>
+  - Unable to write runtime metadata <value>: <system error>
+  - Unknown directory name '<value>'
+  - Unknown file '<value>'
+  - Unknown file name '<value>'
+  - Unknown folder '<value>'
+  - Usage: --create/-c mode must be an octal string like 0777, got
+    '<value>'
+  - Usage: d2 file <resolve|locate|add|del|list> ...
+  - Usage: d2 file add <name> <path>
+  - Usage: d2 file add <name> <path> [-c|--create[=MODE]] [-o json|table]
+  - Usage: d2 file del <name>
+  - Usage: d2 file del <name> [-o json|table]
+  - Usage: d2 file list [-o json|table]
+  - Usage: d2 file locate [-o json|table] [<root-or-alias>] <term...>
+  - Usage: d2 file resolve <name>
+  - Usage: d2 files [-o json|table]
+  - Usage: d2 of grep <grep-options> <pattern> <path...>
+  - Usage: d2 of rg <rg-options> <pattern> <path...>
+  - Usage: d2 path
+    <resolve|locate|cdr|complete-cdr|add|del|rm|project-root|list> ...
+  - Usage: d2 path add <name> <path>
+  - Usage: d2 path add <name> <path> [-c|--create[=MODE]] [-o json|table]
+  - Usage: d2 path del <name>
+  - Usage: d2 path del <name> [-o json|table]
+  - Usage: d2 path list [-o json|table]
+  - Usage: d2 path locate [-o json|table] <term...>
+  - Usage: d2 path resolve <name>
+  - Usage: d2 paths [-o json|table]
+  - Usage: open-file [--print] [--line N] [--editor CMD] [--online]
+    <file|scope> [pattern...]
+  - Workspace '<value>' is not a registered d2 path, so -c has no
+    directory to change into
+  - Workspace '<value>' resolves to '<value>', which is not a directory
+  - Workspace args must be an array reference
+  - Workspace env must be a hash reference
+  - Workspace name is required
+  - Workspace path alias '<value>' resolves to '<value>', which is not a
+    directory
+
+=head2 Configuration, environment and state files
+
+The file named in the message is the one to fix: valid JSON, the right types, owner-only where required, and no symbolic link where the message refuses one. C<d2 config show> shows the effective configuration and C<d2 doctor> audits the runtime. The standing write-sequence counter is the exception to fixing by hand: it is never reset, a counter that cannot be read or does not hold a bare number is left exactly as it stood, and no number is issued, because numbers already carried by records and captures must never be issued again in ordinary running. The two writers take that differently: a collector capture fails with the counter error below, while an indicator record write still lands, carrying its previous sequence and domain where one stood and no new number where none did, so the error reaches you from the capture side.
+
+  - <value> contains an invalid environment key
+  - <value> must contain a JSON array of environment keys
+  - _iso8601_to_epoch requires an explicit on_error => 'die'|'zero'
+    parameter
+  - _iso8601_to_epoch: unrecognized on_error value '<value>' - expected
+    'die' or 'zero'
+  - _now_iso8601 requires an explicit tz => 'utc'|'local' parameter
+  - _now_iso8601: unrecognized tz value '<value>' - expected 'utc' or
+    'local'
+  - Collector '<value>' has unsupported mode '<value>'
+  - Collector '<value>' multiple value must be a positive integer
+  - collectors options must be key/value pairs
+  - DEVELOPER_DASHBOARD_ENV_AUDIT must decode to a hash
+  - Doctor hook RESULT must decode to a hash
+  - Env function <value> failed in <value> line <value>:
+    <value>
+  - Expected JSON object in <value>
+  - Host cannot be empty
+  - Invalid env function in <value> line <value>: <value>
+  - Invalid env key in <value> line <value>: <value>
+  - Invalid env line in <value> line <value>: <value>
+  - LAST_RESULT must decode to a hash
+  - LAST_RESULT state must be a hash
+  - merged_config and skill_config_entries must be supplied together
+  - merged_config must be a hash reference
+  - min_age_seconds must be a non-negative integer
+  - Missing alias name
+  - Missing alias target
+  - Missing audit root label
+  - Missing audit root path
+  - Missing bashrc audit path
+  - Missing env audit key
+  - Missing env audit source file
+  - Missing file alias name
+  - Missing file alias target
+  - Missing file registry
+  - Missing helper audit name
+  - Missing helper audit path
+  - Missing in_block_comment state
+  - Missing path alias name
+  - Missing path alias target
+  - Missing path registry
+  - Missing paths
+  - Missing skill path
+  - Missing skill-depth segments
+  - Missing worker count
+  - nested_skill_entries must be an array reference
+  - nested_skill_entries must contain hash references
+  - path_aliases options must be key/value pairs
+  - Port must be between 1 and 65535
+  - Port must be numeric
+  - RESULT must decode to a hash
+  - RESULT state must be a hash
+  - skill config entries must be an array reference
+  - skill config entries must contain hash references
+  - skill config entries output must be an array reference
+  - skill_config_entries must be an array reference
+  - skill_config_entries must contain hash references
+  - skill_config_entries_out must be an array reference
+  - The standing counter <value> does not hold a number
+  - The standing counter <value> is at its maximum
+  - Unable to chmod RESULT tempfile <value> to 0600: <system error>
+  - Unable to clear close-on-exec for RESULT file descriptor: <system
+    error>
+  - Unable to close <value> after reading: <system error>
+  - Unable to close <value> after writing: <system error>
+  - Unable to close <value> file <value>: <system error>
+  - Unable to close <value>: <system error>
+  - Unable to close result file handle for <value>: <system
+    error>
+  - Unable to encode the value at <value>: it is a blessed value of class
+    '<value>', which the house JSON encoder does not support
+  - Unable to inspect RESULT file descriptor flags: <system error>
+  - Unable to lock <value>: <system error>
+  - Unable to normalize a recursive value at <value>
+  - Unable to open <value>: <system error>
+  - Unable to read <value> file <value>: <system error>
+  - Unable to read <value>: <system error>
+  - Unable to read temp directory <value>: <system error>
+  - Unable to read the standing counter <value>: <system error>
+  - Unable to remove stale <value> <value>
+  - Unable to remove stale <value> <value>: <system error>
+  - Unable to rename <value> to <value>: <system error>
+  - Unable to resolve installed skill path for '<value>'
+  - Unable to rewind <value> file <value>: <system error>
+  - Unable to truncate <value> file <value>: <system error>
+  - Unable to write <value> file <value>: <system error>
+  - Unable to write <value>: <system error>
+  - Unsupported blessed value of class '<value>' at <value>: config-derived data may carry plain values and booleans only
+  - Unsupported collectors option '<value>'
+  - Unsupported ISO-8601 timestamp <value>
+  - Unsupported load_global option '<value>'
+  - Unsupported merged option '<value>'
+  - Unsupported path_aliases option '<value>'
+  - Unsupported reference of type '<value>' at <value>: config-derived data may carry plain values and booleans only
+  - Unsupported runtime environment scope '<value>'
+  - Unsupported web_settings option '<value>'
+  - Unterminated block comment in <value>
+  - web_settings options must be key/value pairs
+  - WebSocket port must be between 1 and 65535
+  - WebSocket port must be numeric
+  - Worker count must be a positive integer
+  - Worker count must be at least 1
+  - Worker count must be numeric
+
+=head2 Doctor findings
+
+C<d2 doctor> exits 0 clean or not, as the exit codes say; these are the
+finding texts its report carries, each beside the path it names. A
+permission finding carries no text at all: it is the fields C<path>,
+C<kind> (file or directory), C<current_mode>, C<expected_mode> (0700 for a
+directory or an executable, 0600 for a plain file) and C<fixed>. A helper
+or shell-bootstrap finding carries its C<problem> text below, and a
+certificate finding its C<detail> and a severity: C<unknown> where
+C<openssl> itself refuses the certificate, C<failure> where it has
+expired, and C<warning> where it expires inside the warning window
+(C<web.ssl_warn_days>, 30 days by default). Two edges are defects, not
+contract: where C<openssl> succeeds but the end date will not parse, the
+check returns nothing at all, which reads as clean - unparseable is not
+always C<unknown> - and the day count is truncated toward zero, so a
+certificate that expired under 24 hours ago reports that it expires in 0
+days, as a warning, not a failure. Only the findings
+that support repair - permission, helper and shell-bootstrap - carry C<fixed>: where
+doctor is asked to fix, it says whether the repair stood, and one of those
+findings returning after a fix means the repair did not hold, so check
+the permissions and ownership outside the product. One guarantee is
+weaker than that reads: on Windows a permission repair whose ACL update
+fails warns and carries on, and doctor reports C<fixed> as 1 without
+rechecking the ACL, so where a warning says a path could not be locked to
+owner-only, C<fixed> is no proof the permissions changed - read the
+warning and verify the permissions yourself. Certificate findings are
+report-only: they carry no C<fixed> field and C<d2 doctor --fix> leaves
+the certificate unchanged, so an expired or expiring certificate is
+reported again on the next audit until the certificate itself is renewed
+or replaced - that is a certificate problem, not a permissions one. An
+unparsable one is not necessarily a certificate problem at all: doctor
+reports it wherever its OpenSSL read of the certificate fails, so a
+missing or broken OpenSSL, or a certificate file it cannot read, draws
+the same finding for a sound certificate. Check OpenSSL is present and
+the file is readable before renewing or replacing anything.
+
+  - certificate at <value> could not be parsed - cannot determine expiry
+  - certificate at <value> expired <value> day(s) ago
+  - certificate at <value> expires in <value> day(s)
+  - dashboard-managed bash bootstrap is hidden behind the non-interactive
+    return guard
+  - missing managed helper
+  - stale managed helper content
+
+=head2 Collectors, indicators and the prompt
+
+Read C<d2 collector status> and C<d2 collector log> for the collector named; a schedule, mode or template message is a config fix. Do not put a non-zero recorded exit down to the collector command before reading the log, because the runner can fail after the command has succeeded: a command that exits 0 with non-empty output its indicator icon template cannot use - plain text where the template requires collector stdout JSON, for example - has the template error appended to its standard error and its recorded exit changed to 255, while a command that already failed keeps its own code beside the appended error. That is a runner and template failure to fix in the collector's configuration, not a command failure. A recorded 124 needs the C<timed_out> flag checked the same way, as the exit codes above set out. Prompt errors come from the compiled ps1 engine and name the file or option it refused.
+
+  - CloseHandle import failed
+  - Collector '<value>' did not stop after TERM and KILL
+  - Collector '<value>' has invalid cron expression: <value>
+  - Collector '<value>' has unsupported mode '<value>'
+  - Collector '<value>' indicator icon template failed: <value>
+  - Collector '<value>' indicator icon template requires collector stdout
+    JSON: <value>
+  - Collector '<value>' missing command or code
+  - Collector '<value>' multiple value must be a positive integer
+  - Collector '<value>' uses manual schedule and should be run on demand
+  - Collector '<value>' write_result requires a defined integer exit_code,
+    got '<value>' (or undef, where no exit code was given)
+  - Collector cwd '<value>' does not exist
+  - Collector indicator candidate requires a collector job hash
+  - Collector indicator candidate requires a collector name
+  - Collector job missing name
+  - Collector job must be a hash
+  - collector rotation <value> for <value> must be a non-negative integer
+  - collector rotation for <value> must be a hash reference
+  - collector rotation key <value> for <value> is not supported
+  - Collector status callback must be a code reference
+  - Collector status callback must return a hash reference
+  - collector_jobs_signature must be a non-empty scalar
+  - Config overlay directory is not owned by the current user: <value>
+  - Config overlay must not be a symbolic link: <value>
+  - Could not import PeekNamedPipe from kernel32
+  - FSEvents did not return a readable event stream
+  - GetExitCodeProcess import failed
+  - GetProcessId import failed
+  - Indicator directory inventory is not an array reference
+  - Indicator roots must be an array reference
+  - lifetime owner pid <value> is gone; loop pid <value> is stopping
+  - macOS FSEvents read bound expired
+  - Missing collector job
+  - Missing collector mode
+  - Missing collector name
+  - Missing collector status callback
+  - Missing collector store
+  - Missing file registry
+  - Missing home directory
+  - Missing indicator icon template
+  - Missing indicator name
+  - Missing indicator payload
+  - Missing indicator store
+  - Missing path registry
+  - OpenProcess import failed
+  - Refusing symbolic link for runtime metadata <value>
+  - run_ps1 expects an array reference of arguments
+  - Runtime directory is not a lexical descendant of its layer: <value>
+  - Runtime metadata is not a regular file: <value>
+  - Runtime metadata is not owned by the current user: <value>
+  - SIG<value> received by pid <value>
+  - SIGTERM received by pid <value>
+  - Skipped recorded worker pid <value>: process identity not verified as
+    a worker of loop pid <value>
+  - Unable to <value> <value>: <system error> (the compiled prompt engine's
+    one shape for a failed filesystem call: the first value is the operation
+    - create directory, inspect runtime directory, inspect state directory,
+    write, inspect runtime metadata, inspect config overlay directory, read,
+    open, lock or remove retired built-in Docker indicator - and the second
+    is the path)
+  - Unable to append <value>: <system error>
+  - Unable to chdir to <value>: <system error>
+  - Unable to chmod <value> to 0700: <value>
+  - Unable to chmod <value> to <value>: <value>
+  - Unable to close <value>: <system error>
+  - Unable to close collector command pid file <value>: <system error>
+  - Unable to close indicator directory '<value>': <system error>
+  - Unable to create directory <value>: <system error>
+  - Unable to decode <value>
+  - Unable to decode repo config
+  - Unable to inspect config overlay directory <value>: <system error>
+  - Unable to inspect indicator file <value>: <system error>
+  - Unable to inspect runtime directory <value>: <system error>
+  - Unable to inspect runtime metadata <value>: <system error>
+  - Unable to inspect state directory <value>: <system error>
+  - Unable to launch collector '<value>' on Windows
+  - Unable to launch detached collector process
+  - Unable to load the Developer::Dashboard XS extension
+  - Unable to lock <value>: <system error>
+  - Unable to open <value>: <system error>
+  - Unable to parse collector log timestamp for <value>
+  - Unable to read <value>: <system error>
+  - Unable to remove <value> before Windows replace retry: <system error>
+  - Unable to remove retired built-in Docker indicator <value>: <system
+    error>
+  - Unable to rename <value> to <value>: <value>
+  - Unable to restore <value> after movability probe: <system error>
+  - Unable to restore cwd to <value>: <system error>
+  - Unable to set binmode on <value>: <system error>
+  - Unable to spawn collector command '<value>': <system error>
+  - Unable to wait for collector command process <value>: <system error>
+  - Unable to wrap inotify descriptor <value>: <system error>
+  - Unable to write <value>: <system error>
+  - Unable to write collector command pid file <value>: <system error>
+  - Unable to write the POSIX command script: no command given
+  - Unknown collector mode '<value>'
+  - Unsupported collector log timestamp <value>
+  - Watcher backend is missing '<value>'
+  - Watcher backend must be a hash reference
+  - Watcher inventory signature must be a non-reference string
+  - Watcher paths must be an array reference
+
+=head2 Pages, actions and the web service
+
+Check the page or action exists, its source parses, and the port and runtime are yours to use. Page code that dies is shown on the page as a runtime error rather than taking the service down; service start and stop messages name the port, process or log to look at. The HTTPS frontend collects two errors into its state rather than raising them, so they stand in its records and not in a terminal: C<unknown client error>, where a client routine died with no text, and C<< Unable to close SSL frontend client: <system error> >>.
+
+  - Action '<value>' is not trusted for source '<value>'
+  - Action cwd '<value>' does not exist
+  - Action payload must be a hash
+  - asset file is required
+  - asset type is required
+  - Backend app does not implement <value> or handle
+  - Backend app does not implement authorize_request for skill routes
+  - Background action supervisor is missing <value>
+  - Background action supervisor payload must be a hash
+  - Cached legacy STASH snapshot did not decode to a hash reference
+  - cannot close <value>: <system error>
+  - cannot rename <value> to <value>: <system error>
+  - cannot write <value>: <system error>
+  - Certificate file not created
+  - Certificate file not found: <value>
+  - Collector '<value>' did not stop after TERM and KILL
+  - Collector '<value>' is disabled
+  - Command actions cannot be executed through an encoded action token
+  - Config snapshot skill entries must be an array reference
+  - Config snapshot skill-entry output must be an array reference
+  - Config snapshot watch paths must be an array reference
+  - Could not import PeekNamedPipe from kernel32
+  - Dancer request environment must be a hash reference
+  - Dashboard web service restart exceeded its <value>s time budget on
+    <value>:<value>; the listener was not ready in time
+  - Dashboard web service staging failed on <value>:<value>: the port is
+    held by process(es) <value> that are not part of this serve - a previous
+    serve's processes still hold it
+  - Dashboard web service staging failed on <value>:<value>: the realtime
+    port <value> could not be bound by this serve's companion - another
+    process holds it
+  - Dashboard web service staging failed on <value>:<value>: the realtime
+    port <value> is held by process(es) <value> that are not part of this
+    serve - this serve's companion does not hold it
+  - Failed to generate SSL certificate: <value>
+  - Failed to inspect SSL certificate <value>: <value>
+  - Failed to keep collector '<value>' running after startup
+  - Failed to start collector '<value>': <value>
+  - Failed to stop collector '<value>': <value>
+  - Failed to stop Windows process ids <value>: <value>
+  - Generated certificate is missing the required dashboard HTTPS server
+    profile
+  - Instruction document did not contain any sections
+  - Invalid ajax singleton name
+  - Invalid nav fragment id
+  - Invalid nav fragment root
+  - Invalid page id
+  - Invalid page path
+  - Invalid username or password.
+  - Key file not created
+  - Key file not found: <value>
+  - Line count must be a non-negative integer
+  - Missing action
+  - Missing action runner
+  - Missing app builder
+  - Missing app id
+  - Missing auth store
+  - Missing backend web app
+  - Missing collector name
+  - Missing collector runner
+  - Missing command
+  - Missing config
+  - Missing daemon descriptor
+  - Missing Dancer backend callback
+  - Missing Dancer2 request context
+  - Missing delayed response writer
+  - Missing file registry
+  - Missing frontend client socket
+  - Missing log file
+  - Missing page
+  - Missing page id
+  - Missing page store
+  - Missing path registry
+  - Missing private Dashboard helper for SSL backend process
+  - Missing raw nav fragment id
+  - Missing ready handle
+  - Missing sandpit package
+  - Missing saved ajax command
+  - Missing saved ajax file path
+  - Missing saved ajax Perl file path
+  - Missing saved ajax process id
+  - Missing saved ajax stderr handle
+  - Missing saved ajax stdout handle
+  - Missing saved ajax worker pid
+  - Missing select set
+  - Missing session store
+  - Missing signal name
+  - Missing skill route list
+  - Missing SSL backend host
+  - Missing SSL backend port
+  - Missing SSL frontend daemon descriptor
+  - Missing stdout handle
+  - Missing web app
+  - Missing worker count
+  - no input - C<stash()> in page CODE or saved-Ajax code called with no
+    defined input; pass a hash reference to merge, or a key to read back
+  - Page '<value>' not found
+  - Page action must be a hash
+  - Page document must be a hash reference
+  - Saved nav roots must be an array reference
+  - Saved nav snapshot HTML must be a scalar
+  - Saved pages require an id
+  - Skill Dashboard module '<value>' resolves outside its skill lib
+    directory
+  - SSL backend command builder must return an argv array reference
+  - SSL backend exited before becoming ready (status <value>)
+  - SSL backend port must be a positive integer
+  - SSL frontend client handler failed: <value>
+  - the web lifetime owner watcher never serves
+  - Timed out waiting for SSL backend listener readiness
+  - Unable to bind SSL frontend on <value>:<value>: <system error>
+  - Unable to chdir to <value>: <system error>
+  - Unable to close <value>: <system error>
+  - Unable to close collector supervisor pidfile <value>: <system error>
+  - Unable to close config snapshot file '<value>': <system error>
+  - Unable to close OpenSSL config <value>: <system error>
+  - Unable to close reserved internal SSL backend socket: <system error>
+  - Unable to close reserved listen socket: <system error>
+  - Unable to close saved ajax temp file <value>: <system error>
+  - Unable to close saved navigation directory '<value>': <system error>
+  - Unable to close SSL backend readiness probe: <system error>
+  - Unable to close startup pipe: <system error>
+  - Unable to connect to internal SSL backend: <system error>
+  - Unable to create <value>: <system error>
+  - Unable to detach dashboard web service: <system error>
+  - Unable to exec saved ajax command <value>: <system error>
+  - Unable to find bundled public asset <value>/<value>
+  - Unable to find the DeveloperDashboard Dancer2 application for skill
+    routes
+  - Unable to inspect config snapshot directory '<value>': <system error>
+  - Unable to inspect config snapshot file '<value>': <system error>
+  - Unable to inspect saved navigation directory '<value>': <system error>
+  - Unable to isolate saved ajax process <value>: <system error>
+  - Unable to launch background action supervisor: <value>
+  - Unable to launch dashboard web service process
+  - Unable to launch detached collector supervisor process
+  - Unable to launch detached Windows web process: <value>
+  - Unable to launch detached Windows web process: powershell is
+    unavailable
+  - Unable to load skill Dashboard module '<value>': <value>
+  - Unable to open updates directory <value>: <system error>
+  - Unable to proxy SSL frontend bytes: <system error>
+  - Unable to read <value>: <system error>
+  - Unable to read config snapshot file '<value>': <system error>
+  - Unable to read saved ajax file <value>: <system error>
+  - Unable to read saved navigation directory '<value>': <system error>
+  - Unable to remove <value>: <system error>
+  - Unable to remove saved ajax temp file <value>: <system error>
+  - Unable to reserve internal SSL backend port: <system error>
+  - Unable to resolve skill Dashboard module '<value>'
+  - Unable to restore cwd to <value>: <system error>
+  - Unable to seek <value>: <system error>
+  - Unable to setup sandpit <value>
+  - Unable to start dashboard web service on <value>:<value> (child
+    <value> exited with status <value>); see <value> and <value>.stderr
+  - Unable to start dashboard web service on Windows
+  - Unable to start server on <value>:<value>: <system error>
+  - Unable to write <value>: <system error>
+  - Unable to write collector supervisor pid to <value>: <value>
+  - Unable to write OpenSSL config <value>: <system error>
+  - Unable to write startup pipe: <system error>
+  - Unknown collector '<value>'
+  - Unsupported action kind '<value>'
+  - Unsupported builtin action '<value>'
+  - Unsupported signal name: <value>
+  - Worker count must be a positive integer
+
+=head2 Access, accounts and sessions
+
+These are refusals, not faults to retry blindly: log in, use a helper account that exists, or make the request from loopback or with a registered API key, as the access guide describes.
+
+  - Missing file registry
+  - Missing password
+  - Missing path registry
+  - Missing username
+  - Password must be at least 8 characters long
+  - Unable to read <value>: <system error>
+  - Unable to read sessions root <value>: <system error>
+  - Username contains unsupported characters
+
+=head2 Skills
+
+Check the source, branch and name, that the skill is installed and enabled, and read the child tool output the message carries - a clone, package or dependency failure is that tool failing, reported with its own words. Where the tool said nothing, the tail is a fixed fallback: C<git clone failed without output>, C<git could not report the current branch>, and, for a tree removal that reported no reason, C<unknown remove_tree failure> or C<unknown error> beside the path it could not remove.
+
+  - <value> <value> entry '<value>' aliases must be an array
+  - <value> <value> entry '<value>' aliases must start with /
+  - <value> <value> entry '<value>' must be a JSON object
+  - <value> <value> entry '<value>' path is required
+  - <value> <value> entry '<value>' path must start with /
+  - <value> <value> entry '<value>' type must be a scalar
+  - <value> <value> entry '<value>' type must not be empty
+  - <value> <value> must be a JSON object
+  - <value> app entry '<value>' must not declare type
+  - <value> contains unsupported top-level keys: <value>
+  - <value> flat routes must use absolute custom-path keys
+  - <value> must contain a JSON object
+  - <value> must not mix flat custom-path routes with typed route sections
+  - <value> route path '<value>' contains unsupported keys: <value>
+  - <value> route path '<value>' does not allow type for /app targets
+  - <value> route path '<value>' does not allow type for /css targets
+  - <value> route path '<value>' does not allow type for /js targets
+  - <value> route path '<value>' must map to /ajax/, /app/, /js/, /css/,
+    or /others/
+  - <value> route path '<value>' must map to a non-empty route target
+  - <value> route path '<value>' must map to a string or JSON object
+  - <value> route path '<value>' must start with /
+  - <value> route path '<value>' target must not be empty
+  - <value> route path '<value>' type must be a scalar
+  - <value> route path '<value>' type must not be empty
+  - <value> version must be 1
+  - Aggregate skill layers must be an array reference
+  - Aggregate skill roots must be an array reference
+  - Aggregate skill-nav pages must be an array reference
+  - branch '<value>': <value>
+  - branch '<value>': Timed out cloning skill branch '<value>' from
+    <value> after <value>ms
+  - Cannot make a streaming <value> pipe: <system error>
+  - Cannot make a streaming pipe inheritable by the child
+  - Cannot make the parent STDIN inheritable by the child
+  - Cannot open a streaming <value> pipe: <system error>
+  - Cannot pipe streaming stderr: <system error>
+  - Cannot pipe streaming stdin: <system error>
+  - Cannot pipe streaming stdout: <system error>
+  - Cannot spawn a streaming command with CreateProcessA (Windows error
+    <value>)
+  - Command arguments must be an array reference
+  - Could not import CloseHandle from kernel32
+  - Could not import CreateProcessA from kernel32
+  - Could not import SetHandleInformation from kernel32
+  - Could not resolve a Win32 HANDLE for a streaming pipe
+  - Could not resolve a Win32 HANDLE for streaming stderr
+  - Could not resolve a Win32 HANDLE for streaming stdin
+  - Could not resolve a Win32 HANDLE for streaming stdout
+  - CreateProcessA returned no child process id
+  - Duplicate <value> route path '<value>' in skill '<value>'
+  - Duplicate <value> route target '/<value>/<value>' in <value>
+  - Failed to build Docker image for <value>: <value>
+  - Failed to clone <value>: <value>
+  - git clone failed without output
+  - git could not report the current branch
+  - Failed to install dependent skills for <value> via <value>: <value>
+  - Failed to install skill apk dependencies for <value>: <value>
+  - Failed to install skill apt dependencies for <value>: <value>
+  - Failed to install skill brew dependencies for <value>: <value>
+  - Failed to install skill dependencies for <value>: <value>
+  - Failed to install skill dnf dependencies for <value>: <value>
+  - Failed to install skill local dependencies for <value>: <value>
+  - Failed to install skill Node dependencies for <value>: <value>
+  - Failed to install skill Python dependencies for <value>: <value>
+  - Failed to install skill source <value>: <value>
+  - Failed to install skill winget dependencies for <value>: <value>
+  - Failed to merge skill Node dependencies into <value> for <value>:
+    <value>
+  - Failed to replace existing skill at <value>: <value>
+  - Failed to run skill Makefile target '<value>' for <value>: <value>
+  - Failed to sync local skill source <value> without rsync: <value>
+  - Failed to sync local skill source <value>: <value>
+  - Failed to uninstall skill: <value>
+  - Failed to update skill: <value>
+  - Invalid installed skill entry for nav discovery
+  - Invalid JSON in <value>: <value>
+  - Invalid runtime root in skill-nav paths signature
+  - Invalid skill branch '<value>': <value>
+  - Local skill source '<value>' is missing a .env file with VERSION
+  - Local skill source '<value>' is missing a .git directory
+  - Malformed aggregate skill-nav inventory cache
+  - Malformed aggregate skill-nav inventory directories
+  - Malformed aggregate skill-nav page cache
+  - Malformed aggregate skill-nav page cache signature
+  - Malformed literal skill-nav cache byte count
+  - Malformed literal skill-nav cache entry size
+  - Malformed literal skill-nav cache order
+  - Malformed page in literal skill-nav snapshot
+  - Malformed rendered skill-nav HTML cache
+  - Malformed route id in literal skill-nav snapshot
+  - Malformed skill-nav inventory cache
+  - Malformed skill-nav inventory directories
+  - Malformed skill-nav inventory directory fingerprint
+  - Malformed skill-nav inventory directory fingerprint width
+  - Malformed skill-nav inventory entries
+  - Malformed skill-nav inventory entry
+  - Malformed skill-nav inventory files
+  - Malformed skill-nav inventory order
+  - Malformed skill-nav inventory segment entry
+  - Malformed skill-nav inventory segments
+  - Missing command arguments
+  - Missing command for streaming execution
+  - Missing command name
+  - Missing home directory
+  - Missing kind
+  - Missing local skill source path
+  - Missing local skill target path
+  - Missing remote skill branch
+  - Missing remote skill source
+  - Missing remote skill target path
+  - Missing repo name
+  - Missing route id
+  - Missing routes_file
+  - Missing skill name
+  - Missing skill path
+  - Missing skill source
+  - Missing skills root
+  - Missing skills root for <value>
+  - Missing source tree for copy
+  - Missing target
+  - Missing target tree for copy
+  - No ddfile or ddfile.local found under <value>
+  - No root ddfile found under <value>; install a skill first or pass a
+    skill source
+  - Refusing to install dependency '<value>' from <value>: dependency
+    names starting with '-' are never real npm package names and would be
+    misread as an npm CLI flag
+  - Refusing to install skill outside skills root: '<value>' does not
+    resolve inside '<value>'
+  - Refusing to install skill outside skills root: '<value>' resolves to
+    the unsafe skill name '<value>'
+  - Refusing to uninstall path outside skills root: <value>
+  - Refusing to use a skill-local skills root outside its owner: '<value>'
+  - Refusing to use a symlinked skill-local skills root: '<value>'
+  - Refusing to use an owning skill outside its skills root: '<value>'
+  - Refusing to use dependency skill outside its owning skill: '<value>'
+  - Root ddfile <value> does not list any skills to install
+  - Skill '<value>' not found
+  - Skill bookmark '<value>' not found
+  - Skill paths are required for nav discovery
+  - Skill-nav attribute escaper must be a code reference
+  - Skill-nav attribute escaper returned a non-scalar value
+  - Source tree <value> does not exist
+  - Streaming command env must be a hash reference
+  - Streaming command must be an array reference
+  - The -b/--branch option applies only to remote Git skill sources
+  - Timed out installing skill Node dependencies for <value> after
+    <value>ms
+  - Timed out installing skill Python dependencies for <value> after
+    <value>ms
+  - Timed out running skill Makefile target '<value>' for <value> after
+    <value>ms
+  - Unable to chdir back to <value> after <value> dependency install:
+    <system error>
+  - Unable to chdir back to <value> after command launch: <value>
+  - Unable to chdir to <value> for <value> dependency install: <system
+    error>
+  - Unable to chdir to <value> for command launch: <system error>
+  - Unable to chdir to <value> for package.json dependency install: No such
+    file or directory
+  - Unable to close <value>: <system error>
+  - Unable to close home gitignore <value>: <system error>
+  - Unable to copy <value> to <value>: <system error>
+  - Unable to detect current branch for installed skill at <value>:
+    <value>
+  - Unable to exec <value>: <value>
+  - Unable to extract dependency skill name from <value> in <value>
+  - Unable to extract repo name from <value>
+  - Unable to open <value> for streaming skill hook stdin: <system error>
+  - Unable to parse <value>: <value>
+  - Unable to read <value>: <system error>
+  - Unable to read home gitignore <value>: <system error>
+  - Unable to read root ddfile <value>: <system error>
+  - Unable to remove disabled marker for skill '<value>': <system error>
+  - Unable to retry skill clone after branch '<value>' failed:
+    <value>
+  - Unable to update home gitignore <value>: <system error>
+  - Unable to update root ddfile <value>: <system error>
+  - Unable to write <value>: <system error>
+  - Unable to write disabled marker for skill '<value>': <system error>
+  - Unknown skills action: <value>
+    Usage: d2 skills [install|uninstall|enable|disable|list|usage]
+  - Usage: d2 <skill-name>.<command> [args...]
+  - Usage: d2 skills disable <repo-name>
+  - Usage: d2 skills disable <repo-name> [-o json|table]
+  - Usage: d2 skills enable <repo-name>
+  - Usage: d2 skills enable <repo-name> [-o json|table]
+  - Usage: d2 skills install [--notest] [-b branch] [-o json|table]
+    [<git-url-or-local-dir> ...]
+  - Usage: d2 skills install [--notest] [-b branch] [-o json|table]
+    [<git-url-or-local-dir> ...]
+    Usage: d2 skill install [--notest] [-b branch] [-o json|table]
+    [<git-url-or-local-dir> ...]
+    Usage: d2 skills install --ddfile [--notest] [-o json|table]
+  - Usage: d2 skills install [--notest] [-o json|table]
+    [<git-url-or-local-dir> ...]
+  - Usage: d2 skills list [-o json|table]
+  - Usage: d2 skills uninstall <repo-name>
+  - Usage: d2 skills uninstall <repo-name> [-o json|table]
+  - Usage: d2 skills usage <repo-name> [-o json|table]
+
+=head2 Docker Compose
+
+Check the declared services, addons and modes against your compose files, and that Docker itself is installed and running; C<d2 docker compose --dry-run> prints the resolved shape without running it.
+
+  - Compose base files must be an array reference
+  - Docker Compose --file requires a path
+  - Docker Compose --project-directory requires a path
+  - Docker Compose <value> requires a path
+  - Docker Compose <value> requires a value
+  - Docker Compose argument <value> is undefined
+  - Local Compose file '<value>' has an invalid service name
+  - Local Compose file '<value>' must contain a mapping
+  - Local Compose file '<value>' services must be a mapping
+  - Missing config
+  - Missing path registry
+  - Missing service
+  - Missing service marker name
+  - Refusing service name that escapes the docker config root: <value>
+  - Resolved base docker compose config must contain a mapping
+  - Resolved base docker compose contains an invalid service name
+    '<value>'
+  - Resolved base docker compose services must be a mapping
+  - Unable to chdir to <value>: <system error>
+  - Unable to close <value>: <system error>
+  - Unable to close local Compose file '<value>': <system error>
+  - Unable to create temporary merged Compose file: <value>
+  - Unable to execute Docker Compose: <system error>
+  - Unable to materialize merged docker compose config (<value>): <value>
+  - Unable to parse local Compose file '<value>': <value>
+  - Unable to parse resolved base docker compose config: <value>
+  - Unable to read local Compose file '<value>': <system error>
+  - Unable to remove <value>: <system error>
+  - Unable to restore cwd to <value>: <system error>
+  - Unable to set raw mode for <value>: <system error>
+  - Unable to write <value>: <system error>
+  - Unsupported service marker '<value>'
+  - Usage: d2 docker development disable <service>
+  - Usage: d2 docker development enable <service>
+  - Usage: d2 docker disable <service>
+  - Usage: d2 docker enable <service>
+  - Usage: d2 docker list [--enabled|--disabled]
+
+=head2 WebSocket streams
+
+A refusal frame names the grammar, login or subscription problem and the connection usually stays open; a protocol error is a frame the server does not speak. Fix the subscription string or log in first. There are exactly two refusal kinds on the wire, C<subscription> and C<send>, beside the handshake refusal and the protocol error, and there are no WebSocket close codes: the close frame is sent empty, never 1000 to 1011, so a client that wants a reason reads the frames before the close.
+
+A run ends with one of three closing lines, identified by the frame's kind and not by reading the output text: C<< Collector '<value>' stopped - stream ended >>, C<< Command '<value>' finished - stream ended >>, and C<< Command '<value>' finished - output could not be read, stream ended >>, the last being the one C<D2WS.runCommand> rejects as kind C<error> above.
+
+Six things are dropped silently, with no message and no close code, because the peer has already broken the protocol or a cap and there is nothing safe to say to it: a handshake that runs past 16,384 bytes without finishing, a client that takes the open count past 64, a frame past 4,194,304 bytes, carrying a reserved RSV bit, or unmasked, a fragmented message that grows past the same frame cap, a reserved opcode (3 to 7 or 11 to 15), and a client whose unsent output grows past 1,048,576 bytes. A stream that ends with no closing line and no refusal is one of these, or the connection itself going away.
+
+  - Handshake refused: <value>
+  - handshake_seconds must be a non-negative number
+  - idle_seconds must be a non-negative number
+  - Protocol error: invalid frame - '<value>' is not a supported operation
+  - Protocol error: invalid frame - a send frame must name an identity
+  - Send refused: '<value>' takes no input
+  - Send refused: the command for '<value>' has ended
+  - Send refused: the input queue for '<value>' is full
+  - Send refused: this connection does not hold a subscription to
+    '<value>'
+  - setup_seconds must be a non-negative number
+  - Subscription refused: an attach takes no arguments - it names the id
+    and claims none
+  - Subscription refused: collector subscriptions take no arguments
+  - Subscription refused: command '<value>' could not be started
+  - Subscription refused: malformed subscription
+  - Subscription refused: malformed subscription (a cmd subscription needs
+    a command)
+  - Subscription refused: malformed subscription (a cmd subscription needs
+    a name and a command)
+  - Subscription refused: malformed subscription (a collector subscription
+    needs a collector name)
+  - Subscription refused: malformed subscription (an attach needs a
+    command)
+  - Subscription refused: malformed subscription (an attach needs a name
+    and a command)
+  - Subscription refused: malformed subscription (expected a ws:
+    subscription)
+  - Subscription refused: the all-collectors status subscription takes no
+    arguments
+  - Subscription refused: the attach for '<value>' found no standing run
+  - Subscription refused: the helper login is required before this
+    subscription is accepted
+  - Subscription refused: the skill environment could not be loaded for
+    command '<value>'
+  - Subscription refused: this connection is not subscribed to '<value>'
+  - Subscription refused: unknown collector '<value>'
+  - Subscription refused: unknown command '<value>'
+  - Subscription refused: unknown subscription kind '<value>'
+  - Unable to adopt the websocket listener: <system error>
+  - Unable to bind the websocket listener on <value>:<value>: <system
+    error>
+  - WebSocket server needs a paths registry
+  - websocket serving setup did not complete within <value> seconds
+
+=head2 System menu
+
+The system menu is macOS only in the product; helper messages name the helper, icon or desktop session that failed. A menu that stops moving is diagnosed from its heartbeat record, described in the diagnostics page.
+
+  - <value> must be 0 or 1
+  - <value> must be a plain scalar
+  - <value> must be an arrayref or hashref
+  - <value> requires items => [...]
+  - <value> System menu shutdown also failed: <value>
+  - <value>: unknown option '<value>'
+  - arbiter flock: <system error>
+  - arbiter: <system error>
+  - cannot locate system_menu_helper next to System::Menu bundle
+  - cannot locate system_menu_helper.exe next to System::Menu bundle
+  - cannot update removed menu item '<value>'
+  - collector '<value>' indicator settings must be a hash reference
+  - collector '<value>' macmenu selector must be boolean
+  - collector configuration entries must be hash references
+  - collector configuration name must be a non-empty string
+  - collectors configuration must be an array reference
+  - command pipe() failed: <system error>
+  - config must be a hash reference
+  - configuration must be a hash reference
+  - CreatePipe() failed: <value>
+  - CreateProcessW() failed: <value>
+  - Developer::Dashboard XS bundle lacks System::Menu support
+  - duplicate indicator configuration name '<value>'
+  - duplicate menu name '<value>'
+  - each menu setting must be a hashref
+  - event pipe() failed: <system error>
+  - foreground callback must be a code reference
+  - icon() takes exactly one value
+  - indicator '<value>' <value> selector must be boolean
+  - indicator '<value>' settings must be a hash reference
+  - indicator configuration entries must be hash references
+  - indicator configuration name must be a non-empty string
+  - indicator records must be an array reference
+  - indicator state entries must be hash references
+  - indicator state icon must be a defined scalar
+  - indicator state name must be a non-empty string
+  - indicators configuration must be an array reference
+  - indicators must be an array reference
+  - invalid System::Menu object
+  - items must be an array reference
+  - menu setting '<value>' cannot have both menu and click
+  - menu setting '<value>' click must be a subref or plain scalar text
+  - menu setting '<value>' menu must be an arrayref or hashref
+  - menu setting requires icon
+  - menu setting requires name
+  - menu setting requires non-empty name
+  - Missing private Dashboard helper for system menu process
+  - payloads() takes exactly two values
+  - platform must be a non-empty string
+  - posix_spawn() failed: <system error>
+  - posix_spawn_file_actions_init() failed: <system error>
+  - remove() requires a non-empty name
+  - run() is already active for this menu
+  - run() requires an arrayref
+  - source records must be an array reference
+  - store must provide list_indicators
+  - summary menu must be an array reference
+  - summary must be a hash reference
+  - system menu helper stop unconfirmed; its collection stands pending
+  - system menu runner is already active
+  - System menu shutdown could not be confirmed for the menu worker
+  - System::Menu helper is not running or command write failed
+  - the menu worker could not be spawned
+  - Unable to close menu items file: <system error>
+  - Unable to confirm the system menu worker shutdown on rollback
+  - Unable to open system menu instance arbiter '<value>': <system error>
+  - Unable to open system menu instance arbiter: <value>
+  - Unable to read this process's start token for the system menu instance
+    record in '<value>'
+  - Unable to record the system menu instance in '<value>': <value>
+  - Unable to replace system menu instance lock '<value>': <value>
+  - Unable to take system menu instance arbiter '<value>': <system error>
+  - Unable to take system menu instance arbiter: <value>
+  - Unable to write menu items file: <system error>
+  - unknown menu setting '<value>'
+  - worker_command must be an array reference
+
+=head2 Ask and external backends
+
+Install the named backend CLI or set the API key, and read the backend or HTTP detail carried in the message; the product reports the other tool's failure, it does not hide it.
+
+  - <value> backend failed: <value>
+  - <value> backend returned no answer.
+  - Ask arguments must be an array reference
+  - Attachment not found: <value>
+  - Choose only one backend flag (--<value>)
+  - Claude API request failed: <value>
+  - Claude API returned no content.
+  - Claude API returned no text.
+  - Claude API tool_use loop exceeded <value> rounds without finishing.
+  - gemini cannot attach files; drop --file or use --claude/--copilot.
+  - Image attachments are not supported with --nova.
+  - Image attachments need an ANTHROPIC_API_KEY; the local claude CLI
+    fallback cannot attach images.
+  - Missing ask arguments
+  - No ANTHROPIC_API_KEY set and no `claude` CLI found. Set the key or
+    install Claude Code.
+  - No NOVA_API_KEY set. Set it to use --nova.
+  - No question provided. (followed by the ask usage text)
+  - Nova API request failed: <value>
+  - Nova API returned no content.
+  - Nova API returned no text.
+  - Unable to parse ask options
+  - Unable to read attachment <value>: <system error>
+
+Six more texts are seen by the model, not printed to you: where C<d2 ask>
+gives the backend its file and search tools, a tool call it cannot honour
+answers the model with one of these, and the answer you read may quote or
+act on it. None of them is a command failure and none changes the exit
+code; a refusal there is the project root doing its job.
+
+  - File not found: <value>
+  - grep_repo requires a pattern.
+  - Invalid regular expression: <value>
+  - Refused: '<value>' resolves outside the project root (<value>).
+  - Unable to read <value>: <value>
+  - Unknown tool: <value>
+
+=head2 Upgrade and installers
+
+Fix the named prerequisite, network or permission problem and run the installer again; it is written to be re-run. C<d2 upgrade --dry-run> shows what would be fetched before anything is downloaded. This list is the user install route of C<install.sh> and C<install.ps1> plus C<d2 upgrade>; the test-node routes of both installers are maintainer machinery, named and excluded in the coverage list, and their messages are not user-guide messages. Two user-route lines are notices, not failures: C<Homebrew openssl@3 was not found; building without OpenSSL 3 flags.> means the build carries on without those flags, and on Windows C<Current PowerShell session already overrides execution policy; kept the saved CurrentUser policy and continued.> means the saved policy was left as it stood.
+
+  - (no argument) install Developer Dashboard for this user
+  - <value> failed with exit code <value>
+  - Activated shell commands failed after installation
+  - curl created an empty file for <value>
+  - Developer Dashboard installed but d2 command is still unavailable on
+    PATH
+  - Developer Dashboard was installed but <value> is not executable
+  - Developer Dashboard was installed but the d2 command could not be
+    located
+  - Downloaded content is not the expected Developer Dashboard <value>
+    installer
+  - Downloaded Developer Dashboard installer exceeds 512000 bytes
+  - Downloaded Developer Dashboard installer is empty
+  - git is required before resolving the default Windows checkout
+    bootstrap target
+  - install.sh: unknown argument: <value>
+  - Installed Windows package did not expose command on PATH: <value>
+    (<value>)
+  - Invoke-WebRequest created an empty file for <value>
+  - Missing manifest: <value>
+  - Missing required command: <value>
+  - Missing required command: cpanm
+  - Missing required Node toolchain: node, npm, and npx must all be
+    available on PATH
+  - Missing upgrade arguments
+  - No official fallback installer is defined for <value> (<value>)
+  - Node.js was installed but npm and npx are still unavailable on PATH
+  - Node.js ZIP fallback at <value> did not extract a runtime directory
+  - Perl <value> or newer is required.
+  - perl local::lib environment sync failed with exit code <value>
+  - perlbrew failed to build <value> under <value>
+  - perlbrew init failed while preparing <value>
+  - perlbrew install-cpanm failed under <value>
+  - perlbrew list failed while checking for <value>
+  - Post-install activation commands failed with exit code <value>
+  - PowerShell startup cache generation failed. Run 'd2 shell ps' to
+    refresh the cache files.
+  - perlbrew did not create <value>
+  - PowerShell startup cache generation failed: <value> is invalid at
+    <value> (<value>). Run 'd2 shell ps' to refresh the cache files.
+  - PowerShell startup cache generation failed: <value> is missing or
+    empty at <value>. Run 'd2 shell ps' to refresh the cache files.
+  - Unable to allocate a temporary checkout for Developer Dashboard under
+    <value>
+  - Unable to allocate a temporary install log under <value>
+  - Unable to bootstrap Homebrew automatically on this macOS host
+  - Unable to chmod bootstrap wrapper <value>
+  - Unable to chmod Homebrew bootstrap script <value>
+  - Unable to clone Developer Dashboard from <value>
+  - Unable to close downloaded Developer Dashboard installer <value>:
+    <system error>
+  - Unable to create <value>
+  - Unable to create download directory for <value>
+  - Unable to create the parent directory for <value>
+  - Unable to download <value>
+  - Unable to download Developer Dashboard installer from <value>: <value>
+    <value>
+  - Unable to install Developer Dashboard from <value>
+  - Unable to install npm from Debian-family repositories. Third-party
+    nodejs repositories can conflict with the distro npm package. Ensure
+    node, npm, and npx are available on PATH, then rerun install.sh.
+  - Unable to prepare bootstrap wrapper for <value>
+  - Unable to resolve a GNU make provider after Strawberry Perl bootstrap
+  - Unable to resolve a Strawberry Perl MSI URL for Windows architecture
+    <value> from the official release feed.
+  - Unable to resolve a supported Node.js LTS package for Windows
+    architecture <value> from the official release index.
+  - Unable to resolve the current user home directory for install.ps1
+  - Unable to resolve the latest Git for Windows installer URL for Windows
+    architecture <value> from the release page.
+  - Unable to secure downloaded Developer Dashboard installer <value>:
+    <system error>
+  - Unable to start Developer Dashboard installer: <system error>
+  - Unable to upgrade on Windows: neither pwsh nor powershell is available
+  - Unknown install.ps1 progress step id: <value>
+  - Unsupported platform '<value>'. Supported platforms are Alpine,
+    Debian, Ubuntu, Fedora, and macOS.
+  - Unsupported platform. Supported platforms are Alpine, Debian, Ubuntu,
+    Fedora, and macOS.
+  - Unsupported upgrade platform '<value>'
+  - Upgrade arguments must be an array reference
+  - WebClient created an empty file for <value>
+  - winget is required to install missing Windows package: <value>
+    (<value>)
+  - <value> failed for <value>: <value>
+
+=head2 Perl modules and the native engine
+
+These reach a Perl caller as exceptions: a missing or wrongly typed argument, an unsupported value, or an operating system failure in the compiled engine. Fix the call, or the resource named after the colon.
+
+  - channel name '<value>' is reserved: a name ending in :done belongs to a
+    context's done channel
+  - channel transport: a crossed code snapshot does not rebuild: <value>
+  - channel transport: a crossed code snapshot is malformed
+  - channel transport: a crossed handle cannot be materialised in this build
+  - channel transport: a crossed handle cannot be materialised (registry code
+    <value>)
+  - channel transport: a crossed value of kind '<value>' cannot be
+    materialised
+  - channel transport: a handle cannot cross in this build
+  - channel transport: a value of type <value> cannot cross
+  - channel transport: cannot open a crossed handle in any mode
+  - channel transport: cannot open a crossed handle: <system error>
+  - channel transport: cannot read a handle's flags: <system error>
+  - channel transport: cannot set a crossed handle binary: <system error>
+  - channel transport: cannot synchronise a handle with its descriptor:
+    <system error>
+  - channel transport: DBI proxy deadlock - <value> on handle <value> would
+    wait on an interpreter already blocked in this call chain
+  - channel transport: handle registration failed for descriptor <value>
+  - channel transport: this code reference cannot be deparsed for its
+    snapshot
+  - channel transport: this code reference cannot be snapshotted
+  - channel transport: this code reference has no Perl body to snapshot (an
+    XSUB cannot cross)
+  - channel() capacity must be a non-negative integer
+  - channel() close failed for channel '<value>'
+  - channel() receive failed for channel '<value>'
+  - channel() send failed for channel '<value>'
+  - channel() slot failed for channel '<value>'
+  - channel() slot must be a non-negative integer
+  - channel() slot must not be negative
+  - channel(close) needs a channel name
+  - channel(receive) needs a channel name
+  - channel(send) needs a channel name
+  - channel(slot) needs a channel name
+  - choose() case needs a receive, send or default key
+  - choose() cases must be hash references
+  - choose() needs at least one case
+  - choose() receive case needs an into scalar reference
+  - choose() send case must be [name, value]
+  - close of closed channel
+  - context() needs a verb
+  - context() unknown verb '<value>'
+  - context(<value>) failed for '<value>'
+  - context(<value>) needs a name
+  - context(after) could not start its watcher
+  - context(after) needs a name and a code reference
+  - context(cancel) failed for '<value>'
+  - context(cancel) needs a name
+  - context(cause) needs a name
+  - context(deadline) needs a name
+  - context(err) needs a name
+  - context(get) needs a name and a key
+  - context(set) failed for '<value>'
+  - context(set) needs a name
+  - context(with_deadline) needs at
+  - context(with_timeout) needs seconds
+  - Could not re-exec the serve entry under the fork-safety guard: <system
+    error>
+  - Could not re-exec the serve entry under the fork-safety guard:
+    DEVELOPER_DASHBOARD_RUNNING_HELPER is not set
+  - d2 <value> <value> failed (exit <value>): <value>
+  - Developer::Dashboard XS bundle is not loaded; GoRoutine requires its
+    native extension
+  - FindBin did not resolve a helper directory
+  - go named-call target is not a CODE reference
+  - go() <value> trigger needs a filehandle or a file descriptor
+  - go() could not start an engine thread (this perl may have been built
+    without interpreter threads)
+  - go() expects a code reference
+  - go() options must be a hash reference
+  - go_ev_now: clock_gettime failed
+  - GoRoutine argv array is too large
+  - GoRoutine argv[<value>] contains a NUL byte
+  - GoRoutine argv[<value>] must be a defined scalar
+  - GoRoutine child environment keys must be non-empty and contain no '='
+    or NUL
+  - GoRoutine child environment values must be defined scalars
+  - GoRoutine child environment values must not contain NUL
+  - GoRoutine command line is too large
+  - GoRoutine process option '<value>' contains a NUL byte
+  - GoRoutine process option '<value>' must be a scalar
+  - GoRoutine process option 'env' must be a hash reference
+  - GoRoutine pump recursion too deep: more than 100 nested pump() calls,
+    a callback is pumping without returning
+  - GoRoutine spawn options 'stdin' and 'stdin_pipe' are alternatives;
+    give only one
+  - GoRoutine spawn requires a non-empty argv array
+  - GoRoutine: out of memory registering a process trigger
+  - GoRoutine: out of memory registering a timer trigger
+  - GoRoutine: out of memory registering an IO trigger
+  - HTML attribute input is too large to escape safely
+  - HTML input is too large to escape safely
+  - inotify path must be a defined scalar
+  - inotify path must not contain a null byte
+  - invalid channel handle
+  - invalid go routine handle
+  - invalid GoRoutine child process identifier
+  - javac failed for <value> with exit code <value>
+  - Missing Go source path
+  - Missing Java source path
+  - Missing path for Windows owner-only ACL
+  - Missing shell command
+  - Missing subcommand
+  - mvn compile failed for <value> with exit code <value>
+  - mvn dependency:build-classpath failed for <value> with exit code
+    <value>
+  - Native HTML attribute escaping accepts only scalar values
+  - Native HTML escaping accepts only scalar values
+  - OpenSSL PKCS5_PBKDF2_HMAC failed
+  - out of memory building GoRoutine argv
+  - out of memory building GoRoutine command line
+  - out of memory copying child environment
+  - out of memory preparing child environment override
+  - out of memory preparing GoRoutine child working directory
+  - out of memory reading the process table
+  - out of memory registering a GoRoutine stdin pipe
+  - PBKDF2 iterations are outside the supported range
+  - PBKDF2 password and salt must be defined scalars
+  - PBKDF2 password or salt is too large
+  - send on closed channel
+  - timeout() requires a non-negative number of seconds
+  - transport codec: a database handle cannot be serialised
+  - transport codec: a value of type <value> cannot be serialised
+  - transport codec: freeze needs a reference
+  - transport codec: malformed count
+  - transport codec: malformed length prefix
+  - transport codec: malformed number
+  - transport codec: malformed UTF-8 string
+  - transport codec: thaw needs bytes
+  - transport codec: trailing bytes after the value
+  - transport codec: truncated data
+  - transport codec: truncated string
+  - transport codec: unknown back-reference <value>
+  - transport codec: unrecognised tag '<value>'
+  - unable to assign GoRoutine child process to its job object (Windows
+    error <value>)
+  - Unable to close <value>: <system error>
+  - unable to configure GoRoutine child file actions: <system error>
+  - unable to configure GoRoutine child process group: <system error>
+  - unable to connect GoRoutine child stdin pipe (Windows error <value>)
+  - unable to create GoRoutine child process (Windows error <value>)
+  - unable to create GoRoutine child stdin pipe (Windows error <value>)
+  - unable to create GoRoutine child stdin pipe: <system error>
+  - Unable to determine the current Windows user for owner-only ACL on
+    <value>
+  - unable to draw randomness for the GoRoutine child stdin pipe name
+  - Unable to exec go run for <value>: <system error>
+  - Unable to exec java for <value>: <system error>
+  - Unable to find runnable file for <value>
+  - unable to format the GoRoutine child stdin pipe name
+  - unable to initialise GoRoutine process actions: <system error>
+  - unable to inspect GoRoutine child process (Windows error <value>)
+  - unable to inspect GoRoutine child process: <system error>
+  - unable to inspect GoRoutine process: <system error>
+  - Unable to load the Developer::Dashboard XS extension
+  - Unable to open capture file <value>: <system error>
+  - unable to open GoRoutine child process (Windows error <value>)
+  - unable to open GoRoutine child process <value>
+  - unable to open GoRoutine child stderr (Windows error <value>)
+  - unable to open GoRoutine child stdin (Windows error <value>)
+  - unable to open GoRoutine child stdin pipe read end (Windows error
+    <value>)
+  - unable to open GoRoutine child stdout (Windows error <value>)
+  - unable to raise GoRoutine child stdin pipe descriptor: <system error>
+  - Unable to read <value>: <system error>
+  - Unable to read resolved classpath <value>: <system error>
+  - Unable to redirect stderr for capture: <system error>
+  - Unable to redirect stdout for capture: <system error>
+  - unable to register GoRoutine child process job object
+  - Unable to resolve Java main class for <value>
+  - Unable to save stderr for capture: <system error>
+  - Unable to save stdout for capture: <system error>
+  - unable to seek GoRoutine child stderr
+  - unable to seek GoRoutine child stdout
+  - unable to set GoRoutine child stdin pipe close-on-exec: <system error>
+  - unable to set GoRoutine child stdin pipe non-blocking: <system error>
+  - unable to set GoRoutine child working directory: <system error>
+  - Unable to set owner-only ACL on <value>: icacls exited <value>:
+    <value>
+  - unable to spawn GoRoutine child process: <system error>
+  - Unable to stage Java source <value> as <value>: <system error>
+  - unable to terminate GoRoutine child process: <system error>
+  - unable to wait for GoRoutine child process (Windows error <value>)
+  - unable to wait for GoRoutine child process: <system error>
+  - unsupported GoRoutine termination signal '<value>'
+  - Unsupported shell '<value>'
+  - unterminated go <value>(...) call
+  - waitgroup counter '<value>' went below zero
+  - waitgroup() needs a counter name
+  - waitgroup() needs a verb (add, done or wait)
+  - waitgroup() unknown verb '<value>'
+  - waitgroup(add) count must be an integer
+  - waitgroup(add) failed for counter '<value>'
+  - waitgroup(done) failed for counter '<value>'
+  - waitgroup(wait) failed for counter '<value>'
+  - Windows notification path is too large
+  - Windows notification path must be a defined scalar
+
+=head1 Returned and variable-built messages
+
+The known but uncounted class named at the top: texts returned to a
+caller, pushed onto an error list, stored as the last error, or built in
+a variable, hand-found at the commit this guide was enumerated against.
+These are the ones found, never a total; the class has no denominator
+until issue 596 counts it. Watch texts surface through the watcher
+warnings, overwrite and PowerShell texts folded into the state-file
+failure that raised them, and the web service texts as the start failure
+itself.
+
+  - Can't exec "<value>": No such file or directory
+  - FindCloseChangeNotification failed (GetLastError=<value>)
+  - FindFirstChangeNotificationW failed for '<value>' (GetLastError=<value>)
+  - FindNextChangeNotification failed (GetLastError=<value>)
+  - FSEvents watch handle is malformed
+  - FSEvents watch handle is malformed during close
+  - Loop state file <value> was empty
+  - No existing directories were provided to FSEvents
+  - No existing directories were provided to Windows notifications
+  - Unable to close filesystem watch descriptor
+  - Unable to close filesystem watch descriptor: <system error>
+  - Unable to close SSL frontend listener: <system error>
+  - Unable to configure macOS FSEvents: <value>
+  - Unable to confirm dashboard web service stayed running on <value> (pid <value>)
+  - Unable to open <value> for in-place overwrite: <system error>
+  - Unable to read <value> for in-place overwrite: <system error>
+  - Unable to read macOS FSEvents: <value>
+  - Unable to resolve a PowerShell executable for the dashboard runtime
+  - Unable to resolve a PowerShell executable for Windows state-file replacement
+  - Unable to restart dashboard web service on <value>
+  - Unable to stop macOS FSEvents: <value>
+  - Unable to watch directory '<value>'
+  - Unable to write <value> during in-place overwrite: <system error>
+  - WaitForSingleObject failed (GetLastError=<value>)
+  - WaitForSingleObject returned unexpected status <value>
+  - Windows notification handle set is malformed
+  - Windows notification handle set is malformed during close
+
+=head1 Messages that are not the product's words
+
+Some text you will see is passed through, not written here: the standard
+error of a collector command, a hook, a skill command, Docker Compose,
+git, grep, ripgrep, tmux, your editor, a package manager, cpanm, or an
+ask backend; the operating system text after the colon in a message
+ending C<< <system error> >>; JSON, template and Perl syntax errors,
+which name the file and line in their own words; and a page's own code
+dying, shown as it died. Those are diagnosed with that tool, and the
+product's part is the wrapper message, the recorded exit code, and the
+log it kept.
+
+=head1 SEE ALSO
+
+L<Developer::Dashboard>, L<Developer::Dashboard::Guide::FAQ>,
+L<Developer::Dashboard::Guide::Runtime>,
+L<Developer::Dashboard::Guide::Access>,
+L<Developer::Dashboard::Guide::Collectors>
+
+=cut

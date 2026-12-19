@@ -13,7 +13,7 @@ PREINIT:
     HANDLE parent_stdin_write = NULL;
     HANDLE parent_stdout_read = NULL;
     HANDLE child_stdout_write = NULL;
-    STARTUPINFOW si;
+    STARTUPINFOEXW si;
     PROCESS_INFORMATION pi;
     wchar_t helper_path[32768];
     wchar_t command_line[32768 + 4];
@@ -31,9 +31,19 @@ PREINIT:
 #endif
 CODE:
     lock_helper();
-    if (helper_is_running_unlocked()) {
-        ok = 1;
+#ifndef _WIN32
+    if (pending_pid > 0) {
+        pid_t rc = waitpid(pending_pid, NULL, WNOHANG);
+        if (rc == pending_pid || (rc < 0 && errno == ECHILD)) pending_pid = -1;
     }
+    if (pending_pid > 0) {
+        /* Pending collection is not a started menu, and no
+           second helper spawns beside it. */
+        ok = 0;
+    }
+    else
+#endif
+    if (helper_is_running_unlocked()) ok = 1;
     else {
 #ifdef _WIN32
         ZeroMemory(&sa, sizeof(sa));
@@ -57,34 +67,99 @@ CODE:
             croak("CreatePipe() failed: %lu", (unsigned long)GetLastError());
         }
 
-        ZeroMemory(&si, sizeof(si));
-        ZeroMemory(&pi, sizeof(pi));
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = child_stdin_read;
-        si.hStdOutput = child_stdout_write;
-        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        /* The bounded handle list (issue 593): exactly the
+           standard handles placed in STARTUPINFO, de-duplicated
+           by value. The two pipe ends are this spawn's own and
+           must describe themselves; the unredirected standard
+           error may be missing or unusable with no console, and
+           takes NUL or an inheritable copy instead. A list that
+           cannot be built fails the spawn before a helper
+           exists, with the Windows error named; there is no
+           inherit-everything path. */
+        {
+            HANDLE std_handles[3] = { NULL, NULL, NULL };
+            HANDLE owned_handles[3] = { NULL, NULL, NULL };
+            HANDLE listed_handles[3];
+            int listed_count = 0;
+            DWORD list_error = ERROR_SUCCESS;
+            LPPROC_THREAD_ATTRIBUTE_LIST attributes = NULL;
+            BOOL created;
+            DWORD err;
+            int i, j;
+            std_handles[0] = menu_inheritable_handle(
+                child_stdin_read, GENERIC_READ, 0,
+                &owned_handles[0], &list_error);
+            if (std_handles[0] != NULL)
+                std_handles[1] = menu_inheritable_handle(
+                    child_stdout_write, GENERIC_WRITE, 0,
+                    &owned_handles[1], &list_error);
+            if (std_handles[0] != NULL && std_handles[1] != NULL)
+                std_handles[2] = menu_inheritable_handle(
+                    GetStdHandle(STD_ERROR_HANDLE), GENERIC_WRITE, 1,
+                    &owned_handles[2], &list_error);
+            if (std_handles[0] != NULL && std_handles[1] != NULL
+                && std_handles[2] != NULL) {
+                for (i = 0; i < 3; i++) {
+                    int seen = 0;
+                    for (j = 0; j < listed_count; j++)
+                        if (listed_handles[j] == std_handles[i]) seen = 1;
+                    if (!seen) listed_handles[listed_count++] = std_handles[i];
+                }
+                attributes = menu_handle_attribute_list(listed_handles,
+                                                        listed_count,
+                                                        &list_error);
+            }
+            if (attributes == NULL) {
+                for (i = 0; i < 3; i++)
+                    if (owned_handles[i] != NULL) CloseHandle(owned_handles[i]);
+                CloseHandle(child_stdin_read);
+                CloseHandle(parent_stdin_write);
+                CloseHandle(parent_stdout_read);
+                CloseHandle(child_stdout_write);
+                unlock_helper();
+                croak("unable to bound system menu helper handle inheritance (Windows error %lu)", (unsigned long)list_error);
+            }
 
-        swprintf(command_line, sizeof(command_line)/sizeof(command_line[0]), L"\"%ls\"", helper_path);
+            ZeroMemory(&si, sizeof(si));
+            ZeroMemory(&pi, sizeof(pi));
+            si.StartupInfo.cb = sizeof(si);
+            si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            si.StartupInfo.hStdInput = std_handles[0];
+            si.StartupInfo.hStdOutput = std_handles[1];
+            si.StartupInfo.hStdError = std_handles[2];
+            si.lpAttributeList = attributes;
 
-        if (!CreateProcessW(
-                helper_path,
-                command_line,
-                NULL,
-                NULL,
-                TRUE,
-                CREATE_NO_WINDOW,
-                NULL,
-                NULL,
-                &si,
-                &pi)) {
-            DWORD err = GetLastError();
-            CloseHandle(child_stdin_read);
-            CloseHandle(parent_stdin_write);
-            CloseHandle(parent_stdout_read);
-            CloseHandle(child_stdout_write);
-            unlock_helper();
-            croak("CreateProcessW() failed: %lu", (unsigned long)err);
+            swprintf(command_line, sizeof(command_line)/sizeof(command_line[0]), L"\"%ls\"", helper_path);
+
+            /* EXTENDED_STARTUPINFO_PRESENT (0x00080000) beside
+               CREATE_NO_WINDOW. The list and any copy or NUL
+               handle are released as soon as the attempt returns,
+               success or failure: a created helper holds its own
+               duplicates by then. */
+            created = CreateProcessW(
+                    helper_path,
+                    command_line,
+                    NULL,
+                    NULL,
+                    TRUE,
+                    CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                    NULL,
+                    NULL,
+                    &si.StartupInfo,
+                    &pi);
+            err = created ? ERROR_SUCCESS : GetLastError();
+            DeleteProcThreadAttributeList(attributes);
+            free(attributes);
+            for (i = 0; i < 3; i++)
+                if (owned_handles[i] != NULL) CloseHandle(owned_handles[i]);
+            if (!created) {
+                CloseHandle(child_stdin_read);
+                CloseHandle(parent_stdin_write);
+                CloseHandle(parent_stdout_read);
+                CloseHandle(child_stdout_write);
+                unlock_helper();
+                croak("CreateProcessW() failed: %lu", (unsigned long)err);
+            }
         }
 
         CloseHandle(pi.hThread);
@@ -223,6 +298,7 @@ int
 _stop()
 PREINIT:
     const char *json = "{\"op\":\"stop\"}\n";
+    int stopped = 1;
 #ifdef _WIN32
     HANDLE process = NULL;
 #else
@@ -247,6 +323,9 @@ CODE:
     }
     else {
         close_helper_state_unlocked();
+#ifndef _WIN32
+        if (pending_pid > 0) { pid = pending_pid; pending_pid = -1; }
+#endif
     }
     unlock_helper();
 #ifdef _WIN32
@@ -257,9 +336,36 @@ CODE:
     }
 #else
     if (pid > 0) {
-        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) { }
+        int reaped = 0;
+        for (int tries = 0; tries < 50; tries++) {
+            pid_t rc = waitpid(pid, NULL, WNOHANG);
+            if (rc == pid || (rc < 0 && errno == ECHILD)) {
+                reaped = 1;
+                break;
+            }
+            usleep(100000);
+        }
+        if (!reaped) {
+            kill(pid, SIGKILL);
+            for (int tries = 0; tries < 50; tries++) {
+                pid_t rc = waitpid(pid, NULL, WNOHANG);
+                if (rc == pid || (rc < 0 && errno == ECHILD)) {
+                    reaped = 1;
+                    break;
+                }
+                usleep(100000);
+            }
+            if (!reaped) {
+                /* A reap that times out is not success: the
+                   pid stands remembered for a later stop. */
+                lock_helper();
+                pending_pid = pid;
+                unlock_helper();
+                stopped = 0;
+            }
+        }
     }
 #endif
-    RETVAL = 1;
+    RETVAL = stopped;
 OUTPUT:
     RETVAL

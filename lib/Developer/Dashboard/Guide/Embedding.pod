@@ -22,8 +22,7 @@ scoped to the current working directory:
     my $foo = d2->paths->{foo};                    # in-process, no subprocess
     my $out = d2->doctor->();                       # shells to `d2 doctor`
     my $lst = d2->collector->list->();               # shells to `d2 collector list`
-    my $res = d2->run( 'tira.ticket.show', '--ref', 'DD-726' );
-                                                      # run() takes words separately
+    my $res = d2->run( 'paths', '-o', 'json' );   # run() takes words separately
 
 C<< d2->paths >> resolves in-process, the same table C<d2 paths>
 prints. Any other bareword method name starts a B<lazy chain> that mirrors
@@ -49,6 +48,13 @@ otherwise returned as plain text; a failing subcommand raises an exception
 with its error output attached rather than returning silently as if it had
 succeeded.
 
+C<foo> there is a path alias added with C<d2 path add>; an alias nobody
+added is absent from the table, not an error. C<< d2->run(...) >> takes a
+dotted skill command the same way, as one word followed by its flags as
+separate words, where that skill is installed; a command nothing
+dispatches dies with the switchboard's own error rather than returning
+quietly.
+
 C<use Developer::Dashboard> also makes C<env-E<gt>include(...)> available, the
 C<.env.pl> counterpart to the C<# include E<lt>skill.pathE<gt>> comment
 directive a plain C<.env> file can use. It pulls one named skill's own
@@ -61,6 +67,20 @@ a bare C<$ENV{BOB}>:
 
     env->include('foo.bar');      # foo's nested bar sub-skill only
     env->include('foo.bar.*');    # foo.bar, plus every sub-skill nested under it
+
+That example assumes a skill C<foo> with a nested C<bar> is installed.
+The return is always an array reference, the env files loaded in order:
+a name no layer has installed is not an error, it loads nothing and
+returns an empty array reference - which is true, so a plain truth
+check on it detects nothing - and an installed skill with no env files
+returns the same empty reference. Dereference it to see whether any
+file loaded, and where installation itself must be checked, look for
+the nested directory itself - C<foo/skills/bar> under one of the
+skills roots C<Developer::Dashboard::PathRegistry>'s C<skills_roots>
+returns, which is exactly where the include looks - rather than
+reading anything into this return. C<Developer::Dashboard::SkillManager>'s
+C<get_skill_path> and C<list> inventory top-level skills only, so they
+can confirm C<foo> but never C<foo.bar>.
 
 Unlike C<d2>, C<env> cannot be a plain exported sub: Perl resolves a bareword
 immediately before C<-E<gt>> as a literal package name at parse time

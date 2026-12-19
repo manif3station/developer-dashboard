@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
+use Encode qw(decode encode LEAVE_SRC);
 use Developer::Dashboard::DataHelper qw(j je);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -26,6 +27,25 @@ use Template;
 use Template::Config;
 use Template::Document;
 use Developer::Dashboard::Zipper qw(Ajax acmdx zip unzip);
+
+# _captured_text($bytes)
+# Decodes one captured CODE stream back to the text the page is.
+# The capture itself stands exactly as master ran it - real
+# handles, no tie (Ryan, 18 Dec 2026); the one change is this
+# decode, or UTF-8 bytes joined to a character page stood
+# mojibake. Bytes that are no
+# UTF-8 beside valid text - a subprocess printing Chinese and
+# one invalid byte - cost the valid half its spelling when the
+# whole capture stood undecoded: mojibake on the join to a
+# character page. Valid sequences decode exact and an invalid
+# byte stands as the replacement character a UTF-8 page can
+# honestly show, never the valid text dropped with it.
+# Input: captured byte string. Output: text.
+sub _captured_text {
+    my ($bytes) = @_;
+    return $bytes if !defined $bytes || utf8::is_utf8($bytes);
+    return decode( 'UTF-8', $bytes, LEAVE_SRC );
+}
 
 my $SANDPIT_SEQ = 0;
 
@@ -65,6 +85,14 @@ sub prepare_page {
     my $page   = $args{page} || die 'Missing page';
     my $source = $args{source} || 'saved';
     my $runtime_context = $args{runtime_context} || {};
+    # The editor's own markers are no page input: CODE params()
+    # and templates see the ordinary pairs whole, never dd_render
+    # or an autosave token beside them.
+    if ( ref( $runtime_context->{params} ) eq 'HASH' ) {
+        my %params = %{ $runtime_context->{params} };
+        delete @params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces)};
+        $runtime_context = { %{$runtime_context}, params => \%params };
+    }
 
     my $runtime = $self->run_code_blocks(
         page            => $page,
@@ -604,8 +632,8 @@ sub _run_single_block {
     $self->_destroy_sandpit($sandpit) if $destroy_sandpit;
 
     return {
-        stdout  => $stdout,
-        stderr  => $stderr,
+        stdout  => _captured_text($stdout),
+        stderr  => _captured_text($stderr),
         returns => \@returns,
         merge   => $state,
     };
@@ -669,7 +697,9 @@ sub stream_code_block {
     if ( ref( $args{return_writer} ) eq 'CODE' ) {
         for my $value (@returns) {
             next if ref($value) ne 'HASH' && ref($value) ne 'ARRAY';
-            $args{return_writer}->( $self->_runtime_value_text($value) );
+            my $text = $self->_runtime_value_text($value);
+            $args{return_writer}->(
+                utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text );
         }
     }
 
@@ -701,7 +731,9 @@ sub stream_saved_ajax_file {
     my $stdout_writer = $args{stdout_writer} || \&_noop_writer;
     my $stderr_writer = $args{stderr_writer} || \&_noop_writer;
     my $singleton     = $self->_normalize_saved_ajax_singleton( $params->{singleton} );
-    $self->_kill_saved_ajax_singleton($singleton) if $singleton ne '';
+    warn "d2 saved ajax: singleton $singleton replacement starts "
+      . "over a survivor the stop could not prove down\n"
+      if $singleton ne '' && !$self->_kill_saved_ajax_singleton($singleton);
     my @command       = $self->_saved_ajax_command( path => $path );
     my %env           = $self->_saved_ajax_env(
         path      => $path,
@@ -802,13 +834,18 @@ sub stream_saved_ajax_file {
 
     $self->_close_saved_ajax_streams( $select, $stdout, $stderr );
     my $fatal_error = '';
+    my $stop_failed = 0;
     if ($disconnected) {
-        $self->_terminate_saved_ajax_process( $pid, $process_group, \$terminated_status )
-          if !$terminated_by_streamer;
+        $stop_failed = 1
+          if !$terminated_by_streamer
+          && !$self->_terminate_saved_ajax_process( $pid, $process_group,
+            \$terminated_status );
     }
     elsif ( $stream_error ne '' ) {
-        $self->_terminate_saved_ajax_process( $pid, $process_group, \$terminated_status )
-          if !$terminated_by_streamer;
+        $stop_failed = 1
+          if !$terminated_by_streamer
+          && !$self->_terminate_saved_ajax_process( $pid, $process_group,
+            \$terminated_status );
         $fatal_error = $stream_error if !$self->_looks_like_stream_disconnect_error($stream_error);
     }
     my $status;
@@ -817,6 +854,15 @@ sub stream_saved_ajax_file {
     }
     elsif ( defined $terminated_status ) {
         $status = $terminated_status;
+    }
+    elsif ($stop_failed) {
+
+        # Issue 479: the stop verdict was false and no status
+        # was collected, so a blocking waitpid would hang on
+        # the survivor and a clean code would invent one.
+        # The documented 255 unknown, the survivor already
+        # named by the terminate itself.
+        $status = 255 << 8;
     }
     else {
         waitpid( $pid, 0 );
@@ -998,14 +1044,21 @@ sub _stream_saved_ajax_windows {
         $fatal_error = $@;
     };
     if ( $disconnected || $stream_error ne '' ) {
-        $self->_terminate_saved_ajax_process( $pid, undef, \$terminated_status );
-        $terminated = 1;
+        # Issue 479: terminated is the stop's own verdict,
+        # never a constant - a false one leaves the caller
+        # free to stop the survivor itself.
+        $terminated =
+          $self->_terminate_saved_ajax_process( $pid, undef,
+            \$terminated_status ) ? 1 : 0;
     }
     if ( defined $fatal_error && !$terminated ) {
         # The stream died mid-flight: terminate the worker so its pipes
         # close instead of leaving a live child behind.
-        eval { $self->_terminate_saved_ajax_process( $pid, undef, \$terminated_status ); 1 };
-        $terminated = 1;
+        my $stopped = eval {
+            $self->_terminate_saved_ajax_process( $pid, undef,
+                \$terminated_status ) ? 1 : 0;
+        };
+        $terminated = $stopped ? 1 : 0;
     }
     die $fatal_error if defined $fatal_error;
 
@@ -1122,14 +1175,28 @@ sub _saved_ajax_start_ticks {
 # Output: true value.
 sub _record_saved_ajax_spawn {
     my ( $self, %args ) = @_;
-    return 1 if is_windows();
     my $pid = $args{pid};
     return 1 if !defined $pid || $pid !~ /^\d+$/;
     my $paths = $self->{paths} or return 1;
     eval {
-        my $token = _saved_ajax_start_token($pid);
+        # Issue 479: Windows records too - CreationDate UTC
+        # ticks for the one pid, no process group, and the
+        # stop rechecks the ticks before TERM and KILL with
+        # no unchecked tree kill. No readable token is no
+        # record, never a guessed one.
+        my ( $token, $ticks );
+        if ( is_windows() ) {
+            require Developer::Dashboard::RuntimeManager;
+            my $identity =
+              Developer::Dashboard::RuntimeManager->_identity_token($pid);
+            $ticks = $identity ? $identity->{ticks} : undef;
+            $token = $ticks;
+        }
+        else {
+            $token = _saved_ajax_start_token($pid);
+            $ticks = _saved_ajax_start_ticks($pid);
+        }
         return 1 if !defined $token || $token !~ /^\d+$/;
-        my $ticks = _saved_ajax_start_ticks($pid);
         require Developer::Dashboard::FileRegistry;
         my $files = $self->{files}
           || Developer::Dashboard::FileRegistry->new( paths => $paths );
@@ -1138,16 +1205,19 @@ sub _record_saved_ajax_spawn {
             require File::Path;
             File::Path::make_path($dir);
         }
-        $self->_sweep_saved_ajax_spawn_records($dir);
+        $self->_sweep_saved_ajax_spawn_records($dir) if !is_windows();
         my $singleton = defined $args{singleton} ? $args{singleton} : '';
         $singleton =~ s/[\r\n]//g;
         my $record = join( "\n",
             "pid=$pid",
-            'pgid=' . ( $args{process_group} || $pid ),
+            ( is_windows() ? () : ( 'pgid=' . ( $args{process_group} || $pid ) ) ),
             "starttime=$token",
             ( defined $ticks ? ("startticks=$ticks") : () ),
             "root=$pid",
             "singleton=$singleton",
+            'runtime=' . $paths->state_root,
+            'home=' . $paths->home,
+            'kind=ajax',
             '' );
         my $final = File::Spec->catfile( $dir, "$pid.record" );
         # Issue 384, third CodeRabbit round, finding
@@ -1171,7 +1241,7 @@ sub _record_saved_ajax_spawn {
                 }
                 close $existing;
             }
-            if ( defined $owner_token && $owner_token != $token ) {
+            if ( defined $owner_token && "$owner_token" ne "$token" ) {
                 $final = File::Spec->catfile( $dir, "$pid-$ticks.record" );
             }
         }
@@ -1307,15 +1377,33 @@ sub _saved_ajax_child_exited {
         # releases that table's handle and yields the worker's real wait
         # status - the same collection the POSIX branch below performs.
         # The reap runs only after the confirmation, and non-blocking, so
-        # the poll loops around this sub keep their shape. A pid the child
-        # table no longer holds (a GoRoutine spawn child, which waitpid
-        # cannot reap on Windows) falls through to wait_process, whose
-        # registry keeps that process object alive until the wait.
+        # the poll loops around this sub keep their shape. Issue 479,
+        # hostile eight: collection then follows the table that holds
+        # the child, never the bare number. The child table reaps its
+        # own and yields the real status; a child table answer of zero
+        # means our child still stands there whatever the native check
+        # read, so the poll simply goes round again; wait_process is
+        # asked only about a spawn-registry entry, whose kept handle
+        # holds that process object until the wait - asked about any
+        # other number it would wait on, and close the job of, a
+        # process nobody proved ours. A number in neither table whose
+        # exit was confirmed is a worker reaped by another waiter or a
+        # stranger: either way no own child stands, the poll must not
+        # hang on it, and its status is the documented 255 unknown,
+        # never a fabricated clean exit. What this cannot close: a
+        # live number is still read not-exited on the native check
+        # alone, because the only child table query Perl offers is a
+        # waitpid, and a waitpid before the exit confirmation is the
+        # collection t/1030 forbids; no signal rides on that answer,
+        # the gated seam re-proves the child in its table first.
         require Developer::Dashboard::GoRoutine;
         return ( 0, undef )
           if !Developer::Dashboard::GoRoutine::process_exited($pid);
         my $waited = waitpid( $pid, WNOHANG );
         return ( 1, $? ) if $waited == $pid;
+        return ( 0, undef ) if $waited == 0;
+        return ( 1, 255 << 8 )
+          if !Developer::Dashboard::GoRoutine::is_spawn_child($pid);
         my $code = Developer::Dashboard::GoRoutine::wait_process($pid);
         return ( 1, $code << 8 );
     }
@@ -1391,61 +1479,514 @@ sub _close_saved_ajax_streams {
     return 1;
 }
 
+# _saved_ajax_own_child_state($pid, $status_ref)
+# Issue 479, hostile reads seven and eight: the only proof
+# a bare pid is this process's worker is that it is still
+# this process's unreaped child, and there are exactly two
+# places such a child can be held - the same two proofs
+# CommandRunner's _own_unreaped_child judges, kept in this
+# tri-state shape here because this caller also needs the
+# reaped child's real status and must tell gone from
+# not-own, which that boolean cannot hand back. One: a
+# GoRoutine spawn-registry entry on Windows, whose kept
+# handle pins the number, judged standing or gone by the
+# native completion check. Two: Perl's own child table,
+# where the saved-Ajax worker actually sits - it is an
+# open3 child, never a registry entry - and where a
+# non-blocking waitpid answers zero for exactly that
+# unreaped standing child and nothing else, on Windows as
+# on POSIX. Hostile eight found the Windows branch asking
+# process_exited alone, which answers completion for any
+# number at all, so a live stranger read as this process's
+# running worker and took the terminate. Completion is
+# now only ever asked about a child one of the two tables
+# already proved own. A child table child that has exited
+# is reaped by the check itself and its real status handed
+# back; a reaped, recycled or foreign number is in neither
+# table and can never pass, and this process is never its
+# own worker. Named limit, shared with the registry
+# itself: the native spawn closes its handle and the
+# registry reopens the bare pid, so a number reissued
+# inside that window, or an open that failed and left the
+# entry unpinned, pins nobody - a native change to close,
+# and no saved-Ajax worker travels that road.
+# Input: worker pid and an optional status scalar reference.
+# Output: 'running', 'gone' or 'not-own'.
+sub _saved_ajax_own_child_state {
+    my ( $self, $pid, $status_ref ) = @_;
+    local $?;
+    return 'not-own'
+      if !defined $pid || $pid !~ /^\d+$/ || $pid < 1 || $pid == $$;
+    if ( is_windows() ) {
+        require Developer::Dashboard::GoRoutine;
+        return Developer::Dashboard::GoRoutine::process_exited($pid)
+          ? 'gone' : 'running'
+          if Developer::Dashboard::GoRoutine::is_spawn_child($pid);
+    }
+    my $waited = waitpid( $pid, WNOHANG );
+    return 'running' if $waited == 0;
+    if ( $waited == $pid ) {
+        ${$status_ref} = $? if ref($status_ref) eq 'SCALAR';
+        return 'gone';
+    }
+    return 'not-own';
+}
+
+# _saved_ajax_census_rows()
+# Issue 479: the process table the group census walks,
+# with parent, group, state and start identity per row:
+# the runtime manager's procfs listing where procfs reads
+# (raw ticks beside the epoch), else the ps table (macOS),
+# its start time read and parsed exactly as the
+# collector's portable start token reads one pid's, so a
+# census row and a later token compare like for like.
+# Input: none.
+# Output: array reference of rows, or undef where no table
+# could be listed - never an empty listing passed off as
+# nobody standing.
+sub _saved_ajax_census_rows {
+    my ($self) = @_;
+    local $?;
+    my $rows =
+      eval { Developer::Dashboard::RuntimeManager->_proc_tree_rows };
+    return $rows if $rows && @{$rows};
+    my ( $table, undef, $exit_code ) = capture {
+        local $ENV{TZ} = 'UTC';
+        system 'ps', '-eo', 'pid=,ppid=,pgid=,stat=,lstart=';
+        return $? >> 8;
+    };
+    return undef if ( defined $exit_code && $exit_code != 0 ) || !$table;
+    my @rows;
+    for my $line ( split /\n/, $table ) {
+        next
+          if $line !~
+          /\A\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*\S)\s*\z/;
+        my ( $pid, $ppid, $pgid, $state, $lstart ) =
+          ( $1, $2, $3, $4, $5 );
+        $lstart =~ s/\s+/ /g;
+        my $piece = eval {
+            require Time::Piece;
+            Time::Piece->strptime( $lstart, '%a %b %d %H:%M:%S %Y' );
+        };
+        push @rows, {
+            pid     => $pid + 0,
+            ppid    => $ppid + 0,
+            pgid    => $pgid + 0,
+            state   => substr( $state, 0, 1 ),
+            started => $piece ? $piece->epoch : undef,
+            ticks   => undef,
+        };
+    }
+    return @rows ? \@rows : undef;
+}
+
+# _saved_ajax_census_family($pid, $group, $rows)
+# Issue 479: proves which processes a group cleanup may
+# signal, from one census taken while the leader is still
+# this process's unreaped child. Descent is the proof,
+# never the group number and never age: the leader row
+# must stand in the group the caller named, and the proven
+# set is its transitive descendants carrying a start
+# identity (a descendant that left the group is still the
+# worker's own; a stranger standing in the group is not,
+# however young). Zombies are already dead and stand in
+# neither set.
+# Input: leader pid, named process group and census rows.
+# Output: proven and unproven-standing proof array
+# references, or an empty list where the leader row is
+# missing or leads no such group.
+sub _saved_ajax_census_family {
+    my ( $self, $pid, $group, $rows ) = @_;
+    my %by_pid = map { $_->{pid} => $_ } @{$rows};
+    my $leader = $by_pid{$pid};
+    return () if !$leader || $leader->{pgid} != $group;
+    my %children;
+    push @{ $children{ $_->{ppid} } }, $_ for @{$rows};
+    my %descendant;
+    my @queue = @{ $children{$pid} || [] };
+    while ( my $row = shift @queue ) {
+        next if $descendant{ $row->{pid} }++;
+        push @queue, @{ $children{ $row->{pid} } || [] };
+    }
+    my ( @proven, @unproven );
+    for my $row ( @{$rows} ) {
+        next if $row->{pid} == $pid || $row->{state} eq 'Z';
+        my $proof = {
+            pid     => $row->{pid},
+            ticks   => $row->{ticks},
+            started => $row->{started},
+        };
+        if ( $descendant{ $row->{pid} } ) {
+            push @{ defined $row->{ticks} || defined $row->{started}
+                  ? \@proven : \@unproven }, $proof;
+        }
+        elsif ( $row->{pgid} == $group ) {
+            push @unproven, $proof;
+        }
+    }
+    return ( \@proven, \@unproven );
+}
+
+# _saved_ajax_process_state($pid)
+# Reads one process's state letter, so a zombie - dead,
+# awaiting its parent's reap - never reads as standing
+# through a signal it cannot take.
+# Input: process id integer.
+# Output: state letter, or undef where it cannot be read.
+sub _saved_ajax_process_state {
+    my ( $self, $pid ) = @_;
+    local $?;
+    if ( open my $fh, '<', "/proc/$pid/stat" ) {
+        my $stat = do { local $/; <$fh> };
+        close $fh;
+        my $rp = defined $stat ? rindex( $stat, ')' ) : -1;
+        return substr( $stat, $rp + 2, 1 ) if $rp >= 0;
+    }
+    my ( $state, undef, $exit_code ) = capture {
+        system 'ps', '-o', 'stat=', '-p', $pid;
+        return $? >> 8;
+    };
+    return undef if ( defined $exit_code && $exit_code != 0 ) || !$state;
+    $state =~ s/\A\s+//;
+    return $state eq '' ? undef : substr( $state, 0, 1 );
+}
+
+# _saved_ajax_member_state($proof)
+# Issue 479: whether one census-proven member still stands
+# under the identity the census captured. The raw ticks
+# decide where both sides carry them, the start epoch
+# otherwise; a number now held by another generation is
+# the member gone, and a standing number whose identity
+# stops reading is unproven - never signalled, and never
+# counted as success either.
+# Input: proof hash with pid, ticks and started keys.
+# Output: 'standing', 'gone' or 'unproven'.
+sub _saved_ajax_member_state {
+    my ( $self, $proof ) = @_;
+    my $pid = $proof->{pid};
+    if ( !kill 0, $pid ) {
+        return 'gone' if !$!{EPERM};
+    }
+    my $matched = 0;
+    if ( defined $proof->{ticks} ) {
+        my $ticks = _saved_ajax_start_ticks($pid);
+        if ( defined $ticks ) {
+            return 'gone' if $ticks != $proof->{ticks};
+            $matched = 1;
+        }
+    }
+    if ( !$matched && defined $proof->{started} ) {
+        my $token = _saved_ajax_start_token($pid);
+        if ( defined $token ) {
+            return 'gone' if $token != $proof->{started};
+            $matched = 1;
+        }
+    }
+    return 'unproven' if !$matched;
+    my $state = $self->_saved_ajax_process_state($pid);
+    return defined $state && $state eq 'Z' ? 'gone' : 'standing';
+}
+
+# _signal_saved_ajax_proven($signal, $proof)
+# Issue 479: the one gated seam every signal in this
+# module goes through. There is no bare group signal and
+# no bare pid signal anywhere else: a target is either
+# this process's own unreaped child, re-proved in the
+# table that holds it in the moment before the signal
+# (the Windows spawn registry, or Perl's own child table
+# by a non-blocking waitpid), or a census descendant
+# whose captured identity still matches in that same
+# moment. Anything else - dead, reaped, recycled,
+# unreadable, foreign - takes no signal at all.
+# Input: 'TERM' or 'KILL', and a proof hash (own_child
+# with optional status and gone references, or a census
+# member proof).
+# Output: true only where the leaf itself reported the
+# send, false where the proof did not hold or the leaf
+# failed - a failed terminate, or a kill delivered to
+# nobody, is never a signal sent.
+sub _signal_saved_ajax_proven {
+    my ( $self, $signal, $proof ) = @_;
+    return 0 if $signal ne 'TERM' && $signal ne 'KILL';
+    my $pid = $proof->{pid};
+    return 0
+      if !defined $pid || $pid !~ /^\d+$/ || $pid < 1 || $pid == $$;
+    if ( $proof->{own_child} ) {
+        my $state =
+          $self->_saved_ajax_own_child_state( $pid, $proof->{status_ref} );
+        if ( $state ne 'running' ) {
+            ${ $proof->{gone_ref} } = 1
+              if $state eq 'gone' && ref( $proof->{gone_ref} ) eq 'SCALAR';
+            return 0;
+        }
+        if ( is_windows() ) {
+
+            # Perl kill TERM never reaches a CreateProcess
+            # child (it has no console to deliver the event
+            # to), so terminate through the native process
+            # API, which maps both signals onto native
+            # termination.
+            require Developer::Dashboard::GoRoutine;
+            return Developer::Dashboard::GoRoutine::terminate_process(
+                $pid, $signal ) ? 1 : 0;
+        }
+    }
+    else {
+        return 0 if is_windows();
+        return 0 if $self->_saved_ajax_member_state($proof) ne 'standing';
+    }
+    return kill( $signal eq 'TERM' ? 15 : 9, $pid ) ? 1 : 0;
+}
+
+# _saved_ajax_pid_standing($pid)
+# Whether a bare number (or, negative, a group) is live:
+# kill 0 delivered, or refused for permission - EPERM is a
+# process standing, never one gone, so !kill 0 alone read
+# another user's survivor as stopped. Existence only,
+# never identity; it gates no signal.
+# Input: pid, or negative group id. Output: boolean.
+sub _saved_ajax_pid_standing {
+    my ( $self, $pid ) = @_;
+    return 1 if kill 0, $pid;
+    return $!{EPERM} ? 1 : 0;
+}
+
+# _saved_ajax_leader_dead($pid, $gone, $status_ref)
+# Whether the worker itself is dead. On POSIX without
+# reaping it: a reap the caller still owes must keep the
+# worker's real status, so a zombie counts dead here and
+# stays collectable there. Issue 479, hostile eight, on
+# Windows the verdict follows the table that holds the
+# child instead of the native completion check alone,
+# which answers for any number: a registry entry is judged
+# by that check, a live number is never dead success
+# whoever holds it, and a confirmed exit is proven own
+# only by the child table reaping it, its real status
+# handed back so the collection loses nothing. A number
+# in neither table, exit confirmed, is the worker this
+# cleanup proved own at its start reaped by another
+# waiter: gone, with no status invented for it.
+# Input: worker pid, the already-reaped flag, and an
+# optional status scalar reference.
+# Output: boolean.
+sub _saved_ajax_leader_dead {
+    my ( $self, $pid, $gone, $status_ref ) = @_;
+    local $?;
+    return 1 if $gone || !$self->_saved_ajax_pid_standing($pid);
+    if ( is_windows() ) {
+        require Developer::Dashboard::GoRoutine;
+        my $exited =
+          Developer::Dashboard::GoRoutine::process_exited($pid) ? 1 : 0;
+        return $exited
+          if Developer::Dashboard::GoRoutine::is_spawn_child($pid);
+        return 0 if !$exited;
+        my $waited = waitpid( $pid, WNOHANG );
+        return 0 if $waited == 0;
+        ${$status_ref} = $?
+          if $waited == $pid && ref($status_ref) eq 'SCALAR';
+        return 1;
+    }
+    my $state = $self->_saved_ajax_process_state($pid);
+    return defined $state && $state eq 'Z' ? 1 : 0;
+}
+
+# _await_saved_ajax_killed($pid, $gone_ref, $proven, $status_ref)
+# Waits a bounded moment for a KILL escalation to land, so
+# the verdict that follows reads the processes as they
+# stand after it, never the signal's own sending.
+# Input: worker pid, reaped-flag reference, proven member
+# proofs and an optional status scalar reference.
+# Output: true where the worker and every proven member
+# are gone inside the bound, false otherwise.
+sub _await_saved_ajax_killed {
+    my ( $self, $pid, $gone_ref, $proven, $status_ref ) = @_;
+    my $deadline = Time::HiRes::time() + 1;
+    while (1) {
+        return 1
+          if $self->_saved_ajax_leader_dead( $pid, ${$gone_ref},
+            $status_ref )
+          && !grep { $self->_saved_ajax_member_state($_) ne 'gone' }
+          @{$proven};
+        return 0 if Time::HiRes::time() >= $deadline;
+        Time::HiRes::sleep($SAVED_AJAX_TERM_POLL_SECONDS);
+    }
+}
+
 # _terminate_saved_ajax_process($pid, $process_group, $status_ref)
-# Stops one saved-Ajax worker and its owned POSIX process group after stream
-# cancellation or writer failure, retaining direct-pid behavior on Windows.
+# Stops one saved-Ajax worker and, on POSIX, the descendants
+# a census proves are its own, after stream cancellation or
+# writer failure, retaining direct-pid behavior on Windows.
+# Issue 479, hostile read seven: no group signal is ever
+# sent, on the number alone or at all. The census runs
+# while the leader is still this process's unreaped child
+# and descent names the members; once the leader is dead
+# or reaped that proof can no longer be made here - a
+# standing group under its number may be a group it never
+# led - so nothing is signalled, the standing group is
+# named, and the spawn record's cash-out in the runtime
+# manager owns whatever its records can still prove. The
+# verdict is the processes as they stand at the end: an
+# unproven member left standing, a proven member standing
+# through its KILL, or a group no census could prove is
+# false, never success.
 # Input: child process id integer, optional positive POSIX process-group id, and
 # an optional scalar reference that receives the worker wait status when the
 # worker exited inside the grace window.
-# Output: true value.
+# Output: true only where the worker and everything the
+# cleanup owned are gone, false where something stands or
+# could not be proven. Named residual: with no group - the
+# Windows road, and a POSIX caller naming none - this owns
+# the worker alone and censuses no descendant, so true
+# there is the worker down, never a subtree proven clean;
+# the recorded cash-out owns what its records can prove.
+# Named out of scope likewise: a session member
+# reparented to a subreaper, whose parent is neither the
+# leader nor init, and the spawn-registry handle race (see
+# _saved_ajax_own_child_state).
 sub _terminate_saved_ajax_process {
     my ( $self, $pid, $process_group, $status_ref ) = @_;
     return 1 if !$pid;
-    my $owns_group = !is_windows() && defined $process_group && $process_group =~ /^\d+$/ && $process_group > 0;
-    return 1 if !$owns_group && !kill 0, $pid;
-    kill 15, -$process_group if $owns_group;
-    if ( is_windows() ) {
-        # Perl kill TERM never reaches a CreateProcess child (it has no
-        # console to deliver the event to), so terminate through the native
-        # process API, which maps TERM onto native termination. The
-        # escalation below does the same for KILL.
-        require Developer::Dashboard::GoRoutine;
-        Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' );
-    }
-    else {
-        kill 15, $pid;
-    }
-    my $drained = $self->_await_saved_ajax_exit( $pid, ( $owns_group ? $process_group : undef ), $status_ref );
-    kill 9, -$process_group if $owns_group && !$drained;
+    my $group =
+        !is_windows()
+      && defined $process_group
+      && $process_group =~ /^\d+$/
+      && $process_group > 0 ? $process_group : undef;
+    return 1 if !$group && !$self->_saved_ajax_pid_standing($pid);
 
-    # Only signal the worker again when the window really expired: a drained
-    # wait has already reaped it, and a reaped pid can be reissued by the OS.
-    if ( !$drained && kill 0, $pid ) {
-        if ( is_windows() ) {
-            require Developer::Dashboard::GoRoutine;
-            Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
+    my $state = $self->_saved_ajax_own_child_state( $pid, $status_ref );
+    if ( $state ne 'running' ) {
+        if ($group) {
+            return 1
+              if !$self->_saved_ajax_pid_standing($pid)
+              && !$self->_saved_ajax_pid_standing( -$group );
+            warn "d2 saved ajax: leader pid $pid is dead, reaped or not "
+              . "this process's unreaped child, so process group $group "
+              . "is unproven; no group signal sent, and standing members "
+              . "are left for the recorded ajax cash-out\n";
+            return 0;
+        }
+        return 1 if $state eq 'gone' || !$self->_saved_ajax_pid_standing($pid);
+        warn "d2 saved ajax: pid $pid is not this process's unreaped "
+          . "child; left standing, no signal sent\n";
+        return 0;
+    }
+
+    my ( @proven, @unproven, $group_unproven );
+    if ($group) {
+        my $rows = $self->_saved_ajax_census_rows;
+        my ( $family, $refused ) =
+          $rows ? $self->_saved_ajax_census_family( $pid, $group, $rows )
+          : ();
+        if ($family) {
+            @proven   = @{$family};
+            @unproven = @{$refused};
         }
         else {
-            kill 9, $pid;
+            $group_unproven = 1;
+            warn "d2 saved ajax: no census could prove process group "
+              . "$group as the own group of leader pid $pid; the worker alone is "
+              . "stopped and the group is left for the recorded ajax "
+              . "cash-out\n";
         }
+    }
+    my $pid_gone = 0;
+    my $child    = {
+        pid        => $pid,
+        own_child  => 1,
+        status_ref => $status_ref,
+        gone_ref   => \$pid_gone,
+    };
+    $self->_signal_saved_ajax_proven( 'TERM', $_ ) for @proven;
+    $self->_signal_saved_ajax_proven( 'TERM', $child );
+    my $drained = $self->_await_saved_ajax_exit(
+        $pid,
+        ( $group && !$group_unproven ? $group : undef ),
+        $status_ref, \$pid_gone,
+        ( $group && !$group_unproven ? \@proven : undef ),
+    );
+    if ( !$drained ) {
+
+        # A descendant spawned inside the grace is in no
+        # captured set; while the leader still stands as
+        # this process's unreaped child a fresh census can
+        # still prove it, so the KILL step censuses again
+        # before it signals anyone.
+        if ( $group && !$group_unproven && !$pid_gone ) {
+            my $rows = $self->_saved_ajax_census_rows;
+            my ( $family, $refused ) =
+              $rows
+              ? $self->_saved_ajax_census_family( $pid, $group, $rows )
+              : ();
+            if ($family) {
+                my %known = map { $_->{pid} => 1 } @proven, @unproven;
+                push @proven, grep { !$known{ $_->{pid} } } @{$family};
+                push @unproven,
+                  grep { !$known{ $_->{pid} } } @{$refused};
+            }
+        }
+        $self->_signal_saved_ajax_proven( 'KILL', $_ ) for @proven;
+        $self->_signal_saved_ajax_proven( 'KILL', $child ) if !$pid_gone;
+        $self->_await_saved_ajax_killed( $pid, \$pid_gone, \@proven,
+            $status_ref );
+    }
+
+    return 0 if $group_unproven;
+    if ($group) {
+        my $rows = $self->_saved_ajax_census_rows;
+        if ( !$rows ) {
+            warn "d2 saved ajax: no fresh census could judge process "
+              . "group $group after cleanup; uncensused is unknown, "
+              . "never stopped\n";
+            return 0;
+        }
+        my @standing = grep {
+            $_->{pgid} == $group && $_->{state} ne 'Z'
+        } @{$rows};
+        if (@standing) {
+            warn "d2 saved ajax: process group $group still holds "
+              . "standing pid(s) "
+              . join( ', ', map { $_->{pid} } @standing )
+              . " after cleanup; unproven members take no signal "
+              . "and standing is not success\n";
+            return 0;
+        }
+    }
+    # Unproven too: a descendant with no start identity, or
+    # one that left the group, is in no group census at the
+    # end, and standing unproven is not success either.
+    my @standing =
+      grep { $self->_saved_ajax_member_state($_) ne 'gone' }
+      @proven, @unproven;
+    if ( @standing
+        || !$self->_saved_ajax_leader_dead( $pid, $pid_gone, $status_ref ) )
+    {
+        warn "d2 saved ajax: worker pid $pid cleanup left proven "
+          . "process(es) standing after TERM and KILL\n";
+        return 0;
     }
     return 1;
 }
 
-# _await_saved_ajax_exit($pid, $process_group, $status_ref)
+# _await_saved_ajax_exit($pid, $process_group, $status_ref, $gone_ref, $proven)
 # Waits out the SIGTERM grace window after a saved-Ajax worker was signalled,
 # reaping the worker the moment it exits so its own TERM handler is never cut
 # short and the caller does not block on a second wait. Elapsed wall-clock time
 # bounds the wait, so the escalation is deterministic instead of depending on a
 # fixed number of poll iterations.
 # Input: worker pid, owned POSIX process-group id or undef for direct-pid
-# cleanup, and an optional scalar reference that receives the reaped wait status.
-# Output: true when the worker and any owned group went away inside the window,
-# false when the window expired with something still alive.
+# cleanup, an optional scalar reference that receives the reaped wait status,
+# an optional scalar reference set true the moment the worker is reaped
+# or seen gone (issue 479: from then on its number may be reissued, so the
+# caller never signals it bare again; a true value on entry stands), and
+# the census-proven member proofs where a census ran - the wait then
+# holds for those members under their captured identities, never for
+# whatever a bare group number happens to hold.
+# Output: true when the worker and any proven members went away inside the
+# window, false when the window expired with something still alive.
 sub _await_saved_ajax_exit {
-    my ( $self, $pid, $process_group, $status_ref ) = @_;
+    my ( $self, $pid, $process_group, $status_ref, $gone_ref, $proven ) = @_;
     my $deadline = Time::HiRes::time() + $SAVED_AJAX_TERM_GRACE_SECONDS;
-    my $reaped   = 0;
+    my $reaped   = ref($gone_ref) eq 'SCALAR' && ${$gone_ref} ? 1 : 0;
     while (1) {
         if ( !$reaped ) {
             my ( $exited, $status ) = $self->_saved_ajax_child_exited($pid);
@@ -1455,11 +1996,16 @@ sub _await_saved_ajax_exit {
             }
         }
 
-        # A reaped worker can still have live descendants in the group it led,
-        # and those descendants are exactly what the grace window exists for.
-        my $worker_gone = $reaped || !kill 0, $pid;
-        my $group_alive = defined $process_group && kill 0, -$process_group;
-        return 1 if $worker_gone && !$group_alive;
+        # A reaped worker can still have live descendants, and those
+        # descendants are exactly what the grace window exists for.
+        my $worker_gone = $reaped || !$self->_saved_ajax_pid_standing($pid);
+        ${$gone_ref} = 1 if $worker_gone && ref($gone_ref) eq 'SCALAR';
+        my $members_alive =
+            $proven
+          ? ( grep { $self->_saved_ajax_member_state($_) ne 'gone' }
+              @{$proven} )
+          : ( defined $process_group && $self->_saved_ajax_pid_standing( -$process_group ) );
+        return 1 if $worker_gone && !$members_alive;
         return 0 if Time::HiRes::time() >= $deadline;
         Time::HiRes::sleep($SAVED_AJAX_TERM_POLL_SECONDS);
     }
@@ -1613,13 +2159,35 @@ sub _normalize_saved_ajax_singleton {
 # _kill_saved_ajax_singleton($singleton)
 # Terminates older saved-Ajax Perl workers that share one singleton identifier.
 # Input: validated singleton string.
-# Output: true value.
+# Output: the burst's own verdict - false while a survivor
+# stands, never a constant 1 (issue 479 F3).
 sub _kill_saved_ajax_singleton {
     my ( $self, $singleton ) = @_;
     return 1 if !defined $singleton || $singleton eq '';
     my $pattern = '^d2 ajax: ' . $self->_quote_process_pattern_literal($singleton) . '$';
-    Developer::Dashboard::RuntimeManager->_pkill_perl($pattern);
-    return 1;
+    # Issue 479: explicit scope. A readable marker for
+    # another runtime is never signalled; see _pkill_perl for
+    # the unmarked and Windows residuals the standing pins
+    # still carry. F1: the product wiring builds this
+    # runtime with paths only (Web::App), so the file
+    # registry the recorded road reads is derived from
+    # those paths here, exactly as the spawn record writer
+    # above derives it - a files-undef manager read no
+    # records however green a hand-wired one was.
+    my $files = $self->{files};
+    if ( !$files && $self->{paths} ) {
+        require Developer::Dashboard::FileRegistry;
+        $files = $self->{files} =
+          Developer::Dashboard::FileRegistry->new( paths => $self->{paths} );
+    }
+    my $manager = bless { paths => $self->{paths}, files => $files },
+      'Developer::Dashboard::RuntimeManager';
+    return $manager->_pkill_perl(
+        $pattern, undef,
+        {   runtime_root => $self->{paths} ? $self->{paths}->state_root : '',
+            singleton    => $singleton,
+        },
+    ) ? 1 : 0;
 }
 
 # _quote_process_pattern_literal($text)
@@ -1640,9 +2208,15 @@ sub _query_string_from_params {
     my ($params) = @_;
     return '' if ref($params) ne 'HASH' || !%{$params};
     require URI::Escape;
+    # Percent-escaping takes bytes: params the request boundary
+    # decoded are characters, which died escaping a Chinese
+    # query and spelled cafe with a lone Latin-1 byte. Flagged
+    # text is UTF-8 bytes exactly once; bytes stand untouched.
+    my $bytes = sub { utf8::is_utf8( $_[0] ) ? encode( 'UTF-8', $_[0] ) : $_[0] };
     return join '&',
       map {
-          URI::Escape::uri_escape($_) . '=' . URI::Escape::uri_escape( defined $params->{$_} ? $params->{$_} : '' )
+          URI::Escape::uri_escape( $bytes->($_) ) . '='
+            . URI::Escape::uri_escape( $bytes->( defined $params->{$_} ? $params->{$_} : '' ) )
       } sort keys %{$params};
 }
 
@@ -2063,10 +2637,14 @@ in their child process. Page and Ajax CODE runs execute within the active
 Dancer2 request context, so imported C<var()> can read values set by a skill's
 before hook. On POSIX systems
 each saved Ajax worker runs inside its own process group, and disconnect or
-stream-error cleanup signals that whole group so descendant processes forked by
-the worker terminate with it; Windows keeps direct child-process termination.
+stream-error cleanup censuses that group while the worker is still the runtime's
+unreaped child and signals the descendants descent proves are its own, so
+descendant processes forked by the worker terminate with it and no bare
+group number is ever signalled; Windows keeps direct child-process
+termination.
 Cleanup sends SIGTERM first and then waits a bounded, elapsed-time grace window
-for the worker and its group to exit on their own, so a worker that installs a
+for the worker and its proven descendants to exit on their own, so a worker
+that installs a
 SIGTERM handler can reap its children, remove scratch files, and flush partial
 output before the SIGKILL escalation clears whatever is left.
 
@@ -2158,6 +2736,25 @@ Output: fresh Template::Document, or C<undef> when normal TT processing should
 handle the input.
 
 =for comment FULL-POD-DOC START
+
+=head2 The functions page code is given
+
+C<stash>, C<hide>, C<void>, C<stop> and C<params> are not methods of this module
+and cannot be called on it. They are generated into the two places page code
+runs - the throwaway sandpit package a CODE block is evaluated in, and the
+bootstrap a saved ajax file without a shebang is run under - so they are
+documented here, where they are made, rather than left to be found by reading a
+heredoc.
+
+C<stash> takes a hash reference and merges it into the page stash, returning that
+hash, or takes a key and returns the stashed value; no input at all dies.
+C<hide> stashes a hash the same way and returns the sentinel that tells the
+renderer to omit the value from the output. C<void> stashes what it is given and
+returns nothing, for an update with no display need. C<stop> never returns: in a
+CODE block it aborts that block's evaluation early through the internal stop
+sentinel, carrying an optional message, and in a saved ajax file it dies with
+that message plainly. C<params> returns the current request's parameters as a
+hash reference, empty when none were set.
 
 =head1 PURPOSE
 

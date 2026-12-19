@@ -51,8 +51,10 @@ no WebSocket handshake, so there is no stream, and no stream
 login question, on the web port at all. A connection from anywhere else must present
 the session wherever the gate applies, and a collector or
 status subscription on a loopback bind never reaches the
-gate at all. The security shape is the web's shape, not a
-new one.
+gate at all. Current as-built limit, flagged for ruling: that last part is
+true of any bind that is not exactly 0.0.0.0, a specific non-loopback
+address included, so collector streams there are ungated. Do not read the
+gate as covering every wide bind.
 
 =head1 Lifecycle
 
@@ -137,9 +139,9 @@ the identity refused, its payload naming the cause.
 
   ws:collector:<name>
 
-For example, C<ws:collector:demo.clock> delivers the recent
-lines of that collector's log, then new lines as they are
-written - a tail with follow. If the collector stops, its stream
+For example, C<ws:collector:demo.clock> delivers that collector's log as
+a tail with follow: the first subscriber only gets up to 50 recent lines,
+a joiner gets new lines only, as they are written. If the collector stops, its stream
 ends with a named end frame; if it starts again, a live
 subscription follows and delivery resumes on the same
 subscription. A collector subscription takes no arguments.
@@ -277,9 +279,16 @@ whole - part of a payload is never accepted. When a command
 ends or is terminated, including under the idle rule, its input
 closes with it, and a later send draws the ended refusal.
 
-Sending input works the same on Windows as on Linux and
+Sending input has the same shape on Windows as on Linux and
 macOS: the same per-command queue, the same bound and the
-same refusals, with no platform exception.
+same refusals. One silent exception stands on POSIX, where the
+command's stdin is a per-producer FIFO: where that FIFO cannot
+be set up the producer falls back to the null device. Sends are
+still accepted into the queue, and nothing drains it: the queue
+fills to the 64 KiB bound, and later sends are refused with the
+queue-full message. Streams of any
+kind also need a Perl built with interpreter threads; without
+them the companion does not start and pages serve alone.
 
 =head2 Every collector's status
 
@@ -338,8 +347,9 @@ subscription it carries the command gate: the helper-login
 session is required on every bind, with the loopback exception
 described under Configuring It - a loopback peer needs no
 session for this subscription either. On subscribing it sends a
-snapshot, and then a fresh snapshot every 2 seconds, with no
-client traffic needed. A snapshot is a server summary plus one
+snapshot, and then a fresh snapshot every 2 seconds, the first tick able
+to land almost immediately after the initial one, with no client traffic
+needed. A snapshot is a server summary plus one
 row per live identity:
 
 =over 4
@@ -389,9 +399,9 @@ identity drop at once, and when the last listener for an
 identity has left, by the verb or by disconnecting, the
 producer is handed to the idle rule as usual. An identity the
 connection does not hold is refused by name, and the connection
-stays open. Subscribing again on the same connection re-primes
-the stream: a collector subscription re-sends its recent lines,
-including lines written while unsubscribed.
+stays open. Subscribing again joins the standing producer where one
+stands, and only the first subscriber of a collector producer gets its
+up to 50 recent lines: a joiner, a rejoiner included, gets new lines only.
 
 =head1 The Page Bridge: websocket.js
 
@@ -413,7 +423,7 @@ It defines one global, C<D2WS>, and offers a page this:
 
 =item * C<D2WS.resubscribe(identity)> - subscribes again on the live connection, re-priming the stream as described above.
 
-=item * C<D2WS.send(identity, text)> - sends input to a command subscription the page holds, in the send frame described under Sending Input to a Command; a refusal arrives as a frame at connection level. The call reports its outcome in its return value: true when the frame went on the wire, false when the socket was not open and nothing was sent. A failed send is never queued and never dropped silently; the caller decides what to do with the false.
+=item * C<D2WS.send(identity, text)> - sends input to a command subscription the page holds, in the send frame described under Sending Input to a Command; a refusal arrives enveloped under the identity it answers, so it is delivered to that subscription alone, never as a bare connection-level frame. The boolean is the local socket's C<readyState> and nothing more: true where the socket stood open locally and the frame was handed to it, which is no proof the frame went on the wire, arrived, or was accepted, and true even where the server then refuses the send; false where the socket was not open and nothing was handed over. A failed send is never queued and never dropped silently; the caller decides what to do with the false.
 
 =item * C<D2WS.onstate(callback)> - registers a state hook. The hooks fire as the connection's state changes, across a drop and a reconnect. A hook registered after the connection already has a state is told the current state immediately, so a consumer initialised late is never left waiting for a transition that already happened; a hook registered before the first state hears the states as they come. A user close clears the remembered state, so a hook registered after a close hears nothing until the next state fires.
 
@@ -443,6 +453,14 @@ A page watching a collector's log is the whole pattern:
   D2WS.subscribe('ws:collector:demo.clock', function (line) {
       document.getElementById('log').textContent += line + '\n';
   });
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/websocket-live.png" alt="A served dashboard page subscribed over the stream server: the demo.clock collector log arriving line by line, and d2.ws.status rows for the status, collector tail and collectors producers, each running with its receivers and uptime." /></p>
+
+=end html
+
+That pattern live: a collector log and the stream server's own status rows on one page.
 
 A page running one command to completion is the other. The
 command is one of the setup's own skill commands - the tree
@@ -575,25 +593,86 @@ a pending call was standing on. Live subscriptions resume on
 their own; a refused declaration stays refused until the page
 subscribes it again.
 
-A client frame the protocol does not support - anything that
-is not a subscription, an unsubscribe, a send or another
-supported operation - draws one protocol error frame, a text
-frame beginning C<Protocol error:> and naming the problem.
-The error is its own stable shape, a bare text frame rather
-than an envelope, with no identity and no C<kind>, distinct
-from a subscription refusal; the connection stays open and
-remains fully usable for supported frames afterwards.
+A client frame the protocol does not support - a text frame
+that is neither a C<ws:> frame nor a C<send> or C<unsubscribe>
+verb, and a C<send> frame naming no identity at all - draws one
+protocol error frame, a text frame beginning C<Protocol error:>
+and naming the problem. The error is its own stable shape, a
+bare text frame rather than an envelope, with no identity and
+no C<kind>, distinct from a subscription refusal; the connection
+stays open and remains fully usable for supported frames
+afterwards. A C<ws:> frame that fails the subscription grammar,
+C<ws:bogus> say, is not that case: it draws an enveloped refusal
+under the identity it attempted, minus any arguments part. Nor
+does every supported frame draw an answer: an accepted
+C<unsubscribe> of an identity the connection holds, and an
+accepted C<send>, are silent.
+
+The wire layer, for a hand-rolled client: a binary frame is
+routed to the subscription router exactly as a text frame is, and one
+connection can hold many subscriptions; fragmentation and continuation
+frames are assembled, a lone continuation is accepted, and a new data
+frame discards a partial message; a ping is answered with a pong and a
+pong is ignored; a close is answered best-effort with an empty close
+frame, its status and reason not echoed - one flush attempt, then the
+socket drops, so a blocked or partial write can leave that answer unsent;
+a reserved opcode, any RSV bit, an unmasked client frame and a non-zero
+64-bit length high word are each a silent drop, no close frame sent and
+no error named on the wire, exactly as a frame beyond the 4,194,304 byte
+cap on both the declared frame payload and the reassembled message is.
+The only close frame the server sends is the empty answer to a client's
+own close, above. The handshake accepts any path on
+the WebSocket port and answers 101, 400 for a missing key or upgrade, and
+403 for an untrusted Host or a foreign browser source, Origin winning
+over Referer where both stand, so a foreign Referer beside a same-site
+Origin refuses nothing and Referer is read only where no Origin stands. The cookie is
+captured at the handshake and checked per subscription, never re-checked
+for send or unsubscribe. Current as-built limit, flagged for ruling and not
+a promise: collector kinds are session-gated only on an exact C<0.0.0.0>
+bind, so a specific non-loopback bind leaves them ungated, while the
+command kind and, separately named in the gate, the attach kind are gated
+on every bind and a loopback peer needs no session.
+
+Grammar and stream edges: a collector name may contain colons, taken whole;
+an attach name may be empty, but it can then never match a colon run and is
+always refused with no standing run; C<ws:collectors> with anything
+appended is refused by name; arguments are optional, the identity spells
+a trailing C<?> where one was supplied and the short C<@> form keeps empty
+and absent arguments as separate runs, but the named lookup treats them
+as equal, so the other spelling joins the standing named run under its
+original identity and starts no second run while that run stands - a
+subscription landing in a record's terminating window instead displaces
+the dying record and starts a fresh producer under the identity; and every cmd spelling of C<d2.ws.status> -
+named, or with arguments - canonicalises to the one status producer,
+arguments discarded, while an attach to it is refused, no standing run.
+The first collector subscriber only gets up to 50 recent lines, a joiner
+none. The collectors stream is checked once a second, a changed row pushed
+and a changed set pushing a full snapshot. Status answers at once and then
+every 2 seconds, the first tick able to land almost immediately. An
+unsubscribe is silent where held and refused by name where not. A send
+takes an empty payload, always appends a newline, queues 64 KiB, and
+refuses by name a subscription this connection does not hold, a stream
+that takes no input (a collector, the collectors stream and an internal
+producer), an ended command and a full queue; the bridge's C<send> boolean says
+only that the socket was open locally, true even where the server refuses.
+C<runCommand> success resolves the output string with no kind and a nonzero
+exit is not distinguished; invalid, cancelled, connection, refused, error
+and timeout are rejection kinds only, timeout only where C<timeoutMs> was
+supplied, and an C<AbortSignal> is honoured.
 
 =head1 Connection Liveness
 
-The server keeps every connection speaking. On a connection
-with no traffic of its own, a liveness frame arrives at
-least every 15 seconds, enveloped like every other frame
-under the reserved identity C<ws:liveness>, its payload an
-object carrying a rising sequence number. Any frame on the
-connection resets that clock, so a busy connection receives
-no liveness frames: the heartbeat guarantees a floor, not a
-fixed stream. The reserved identity is not subscribable;
+The server keeps every connection speaking. On an open connection
+with no queued text of its own, a liveness frame is queued when 15
+whole seconds have passed since the last queued text frame, enveloped
+like every other frame under the reserved identity C<ws:liveness>, its
+payload an object carrying a rising sequence number. Only a queued text
+frame stamps that clock: pong and close frames go unstamped, and inbound
+frames never stamp it, so an inbound-only or pinging connection still
+receives beats, and a connection busy with text receives none. Queued is
+not arrived, either: the clock is whole seconds and the flush may not
+move the frame at once. The heartbeat is a floor under queued text, not a
+fixed stream and not an arrival promise. The reserved identity is not subscribable;
 asking for it is refused.
 
 The bridge tracks when the connection last carried a frame

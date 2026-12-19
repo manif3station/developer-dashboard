@@ -71,6 +71,11 @@ C<Developer::Dashboard::DirEntries> (DD-762),
 C<Developer::Dashboard::TextUtils> (DD-891),
 C<Developer::Dashboard::TimeUtils> (DD-894), and others.
 
+It is internal and unstable. The accepted shape is exactly
+C<YYYY-MM-DDTHH:MM:SS> followed by C<Z> or a numeric offset: a date alone,
+fractional seconds, a missing zone or a space in place of the C<T> is
+unparseable and takes the C<on_error> path.
+
 =head1 PURPOSE
 
 Give every module that needs to convert an ISO-8601 timestamp string into

@@ -38,6 +38,17 @@ Developer::Dashboard::DirEntries - shared dot-filtered directory listing helper
 Provides C<sorted_dir_entries>, the single home for a filter that used to be
 written out identically at six call sites across three modules.
 
+=head1 FUNCTIONS
+
+=head2 sorted_dir_entries
+
+  my @names = sorted_dir_entries($dh);
+
+Takes an open directory handle, reads it to the end, and returns its entry
+names sorted, with the dot and dot-dot entries removed. The handle is the
+caller's to open and close; a handle that cannot be read gives whatever
+readdir gives, which is an empty list.
+
 =head1 PURPOSE
 
 This module exists to give the codebase one place to read a directory's

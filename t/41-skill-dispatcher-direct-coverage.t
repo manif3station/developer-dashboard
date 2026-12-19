@@ -11,6 +11,14 @@ use Time::HiRes qw(sleep);
 
 use lib 'lib';
 
+# Issue 390: Platform compiles before the exec shim stands. Its
+# _serve_reexec uses the indirect exec form, which the parser cannot
+# read once a CORE::GLOBAL::exec override is installed. None of these
+# tests exercises Platform's reexec, and the shim still stands before
+# SkillDispatcher compiles, so every dispatcher exec call it exists to
+# cover still routes through it.
+use Developer::Dashboard::Platform ();
+
 BEGIN {
     package Local::ExecShim;
 

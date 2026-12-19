@@ -142,7 +142,7 @@ sub run_once {
             code       => $job->{code},
             mode       => $mode,
             cwd        => $cwd,
-            interval   => $job->{interval},
+            interval   => !defined $job->{interval} ? undef : ( defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} > 0 && $job->{interval} - $job->{interval} == 0 ? $job->{interval} + 0 : 30 ),
             cron       => $job->{cron},
             schedule   => $job->{schedule},
             timeout    => $job->{timeout},
@@ -190,6 +190,7 @@ sub run_once {
     }
 
     my $indicator_payload;
+    my $complete_stdout;
     my ( $stdout, $stderr, $exit_code, $timed_out ) = ( '', '', 255, 0 );
     my $ok = eval {
         ( $stdout, $stderr, $exit_code, $timed_out ) = $self->_run_job(
@@ -198,7 +199,17 @@ sub run_once {
             cwd        => $cwd,
             env        => $effective_env,
             timeout_ms => $timeout_ms,
+            complete_stdout_ref => \$complete_stdout,
         );
+        # Issue 552: templates judge the complete stdout; what
+        # is kept, persisted and returned is capped in both
+        # modes. Command mode caps inside the runner and fills
+        # the complete channel; code mode returns the whole
+        # capture, so it is the complete text and the cap lands
+        # here. Capping capped text is a no-op.
+        $complete_stdout = $stdout if !defined $complete_stdout;
+        $stdout = Developer::Dashboard::CommandRunner::capped_output($stdout);
+        $stderr = Developer::Dashboard::CommandRunner::capped_output($stderr);
 
         if ( $self->{indicators} && ref( $job->{indicator} ) eq 'HASH' ) {
             my $existing_indicator = eval {
@@ -213,7 +224,7 @@ sub run_once {
                 $self->_materialize_indicator_state(
                     job       => $job,
                     indicator => $indicator_payload,
-                    stdout    => $stdout,
+                    stdout    => $complete_stdout,
                 );
             };
             if ( !$materialized ) {
@@ -244,6 +255,9 @@ sub run_once {
     # run; the catch-up writes the indicator only, and the
     # run's release, already counted inside the failed
     # completion, is never decremented a second time here.
+    # Issue 552: an error appended after the first cap cannot
+    # push persisted or returned stderr back over it.
+    $stderr = Developer::Dashboard::CommandRunner::capped_output($stderr);
     my $committed_status;
     my $finished = eval {
         $self->{collectors}->mark_run_finished(
@@ -486,7 +500,7 @@ sub _run_job {
 sub start_loop {
     my ( $self, $job ) = @_;
     my $interval = $self->_effective_interval_seconds($job);
-    my $configured_interval = defined $job->{interval} ? $job->{interval} : 30;
+    my $configured_interval = defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} > 0 && $job->{interval} - $job->{interval} == 0 ? $job->{interval} + 0 : 30;
     my $name = $job->{name} || die 'Collector job missing name';
     my $schedule_mode = $self->_schedule_mode($job);
     die "Collector '$name' uses manual schedule and should be run on demand" if $schedule_mode eq 'manual';
@@ -663,6 +677,9 @@ sub _start_windows_loop_process {
     if ( $schedule_mode eq 'cron' ) {
         delete $stored_job{interval};
     }
+    elsif ( defined $stored_job{interval} ) {
+        $stored_job{interval} = defined $stored_job{interval} && $stored_job{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $stored_job{interval} > 0 && $stored_job{interval} - $stored_job{interval} == 0 ? $stored_job{interval} + 0 : 30;
+    }
     $stored_job{schedule} = $schedule_mode;
     $self->{collectors}->write_job( $name, \%stored_job );
 
@@ -694,7 +711,8 @@ sub _start_windows_loop_process {
     {
         local $ENV{DEVELOPER_DASHBOARD_LOOP_NAME}    = $name;
         local $ENV{DEVELOPER_DASHBOARD_LOOP_RUNTIME} = $runtime_key;
-        $pid = $self->_spawn_windows_background_command( @command, { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runtime_key } } );
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $self->{paths}->state_root;
+        $pid = $self->_spawn_windows_background_command( @command, { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runtime_key, DEVELOPER_DASHBOARD_RUNTIME_ROOT => $self->{paths}->state_root } } );
     }
     die "Unable to launch collector '$name' on Windows\n" if !$pid;
 
@@ -712,6 +730,13 @@ sub _start_windows_loop_process {
             status       => 'starting',
             started_at   => _now_iso8601( tz => "local" ),
             heartbeat_at => _now_iso8601( tz => "local" ),
+
+            # Issue 479: the loop record carries the spawn's
+            # start token and scope; the old generation's
+            # token never rides the merge into this one.
+            startticks => undef,
+            starttime  => undef,
+            $self->_loop_identity_fields($pid),
         }
     );
     open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
@@ -732,7 +757,17 @@ sub _run_loop_child {
     my $name          = $args{name}          || die 'Missing collector name';
     my $title         = $args{title};
     $title = $self->_process_title($name) if !$title;
-    my $interval      = defined $args{interval} ? $args{interval} : 30;
+    # Issue 584: the loop normalises its own interval through
+    # the _effective_interval_seconds rule, before daemonizing.
+    # Zero, negative, non-numeric or undefined falls back to
+    # thirty seconds; the anchored first due time is now, so
+    # single_tick still ticks at once and returns.
+    my $interval = defined $args{interval} && $args{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $args{interval} > 0 && $args{interval} - $args{interval} == 0
+      ? $args{interval} + 0
+      : 30;
+    my $configured_interval = defined $job->{interval}
+      ? ( $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} - $job->{interval} == 0 ? $job->{interval} + 0 : undef )
+      : 30;
     my $schedule_mode = $args{schedule_mode} || 'interval';
     my $daemonize     = exists $args{daemonize} ? $args{daemonize} : 1;
     my $single_tick   = $args{single_tick} ? 1 : 0;
@@ -840,8 +875,39 @@ sub _run_loop_child {
 
             # Count every due time the skip passes, not one per
             # cycle: ticks_due names the beats the schedule owed,
-            # however many a long stall swallowed at once.
-            while ( $next_due <= $cycle_now ) { $ticks_due++; $next_due += $interval }
+            # however many a long stall swallowed at once. The
+            # count is arithmetic, never a loop over the beats
+            # (issues 479 and 584): a tiny interval after a stall
+            # owes beats by the million, and a non-positive
+            # interval - the direct entry tests drive, real
+            # starts floor it - never advances a due time at all,
+            # so the loop form spun forever before the first
+            # state write. A non-positive interval counts the one
+            # beat standing and re-anchors to now, so a single
+            # tick ticks once and returns, with no sleep invented
+            # for it. Inside the positive guard the epsilon
+            # covers float representation only (about 1e-12 on
+            # the ratio), never a beat still microseconds from
+            # its deadline.
+            if ( $interval > 0 ) {
+                my $ratio = ( $cycle_now - $next_due ) / $interval;
+                if ( $ratio - $ratio != 0 ) {
+
+                    # A tiny finite interval overflows the ratio:
+                    # cap the count and re-anchor, never Inf.
+                    $ticks_due += 1000000000000000;
+                    $next_due = $cycle_now + $interval;
+                }
+                else {
+                    my $beats = int( $ratio + 0.0000000001 ) + 1;
+                    $ticks_due += $beats;
+                    $next_due  += $beats * $interval;
+                }
+            }
+            else {
+                $ticks_due++;
+                $next_due = $cycle_now;
+            }
         }
         $self->_write_loop_state(
             $name,
@@ -852,13 +918,14 @@ sub _run_loop_child {
                 command      => $job->{command},
                 cwd          => $job->{cwd},
                 interval     => $interval,
-                ( $interval != ( defined $job->{interval} ? $job->{interval} : 30 ) ? ( configured_interval => ( defined $job->{interval} ? $job->{interval} : 30 ) ) : () ),
+                ( defined $configured_interval && $interval != $configured_interval ? ( configured_interval => $configured_interval ) : () ),
                 schedule     => $schedule_mode,
                 status       => 'running',
                 mode         => $execution_mode,
                 multiple     => $max_parallel,
                 active_runs  => scalar keys %active_workers,
                 active_worker_pids => [ $self->_active_worker_pids( \%active_workers ) ],
+                active_worker_tokens => $self->_active_worker_tokens( \%active_workers ),
                 started_at   => $started_at,
                 ( defined $started_at_fallback ? ( _started_at_fallback => $started_at_fallback ) : () ),
                 heartbeat_at => _now_iso8601( tz => "local" ),
@@ -898,13 +965,14 @@ sub _run_loop_child {
                         command      => $job->{command},
                         cwd          => $job->{cwd},
                         interval     => $interval,
-                        ( $interval != ( defined $job->{interval} ? $job->{interval} : 30 ) ? ( configured_interval => ( defined $job->{interval} ? $job->{interval} : 30 ) ) : () ),
+                        ( defined $configured_interval && $interval != $configured_interval ? ( configured_interval => $configured_interval ) : () ),
                         schedule     => $schedule_mode,
                         status       => 'error',
                         mode         => $execution_mode,
                         multiple     => $max_parallel,
                         active_runs  => scalar keys %active_workers,
                         active_worker_pids => [ $self->_active_worker_pids( \%active_workers ) ],
+                        active_worker_tokens => $self->_active_worker_tokens( \%active_workers ),
                         started_at   => $started_at,
                         ( defined $started_at_fallback ? ( _started_at_fallback => $started_at_fallback ) : () ),
                         heartbeat_at => _now_iso8601( tz => "local" ),
@@ -913,7 +981,15 @@ sub _run_loop_child {
                 );
             }
             elsif ($worker_pid) {
-                $active_workers{$worker_pid} = 1;
+                # Issue 479: the spawn's start token, captured
+                # by the spawner and recorded beside the pid, is
+                # the worker's runtime-scoped record: a recycled
+                # number, even in a neighbour's same-named
+                # worker, never carries it. A failed read keeps
+                # the bare pid, which then stands only on its
+                # scoped title or environ, never on the record.
+                $active_workers{$worker_pid} =
+                  eval { $self->_loop_start_token($worker_pid) } || 1;
                 if ( $schedule_mode eq 'interval' ) {
                     $ticks_fired++;
                     $last_tick_slip_ms = $cycle_slip_ms if defined $cycle_slip_ms;
@@ -923,6 +999,7 @@ sub _run_loop_child {
                     {
                         active_runs        => scalar keys %active_workers,
                         active_worker_pids => [ $self->_active_worker_pids( \%active_workers ) ],
+                        active_worker_tokens => $self->_active_worker_tokens( \%active_workers ),
                         ( $schedule_mode eq 'interval' ? (
                             ticks_due   => $ticks_due,
                             ticks_fired => $ticks_fired,
@@ -931,6 +1008,12 @@ sub _run_loop_child {
                     }
                 );
             }
+        }
+        # Issue 584: single_tick returns after its tick, never
+        # sleeping out the normalised interval first.
+        if ($single_tick) {
+            $self->_settle_single_tick_workers( \%active_workers );
+            return 1;
         }
         if ( $schedule_mode eq 'interval' ) {
 
@@ -954,10 +1037,6 @@ sub _run_loop_child {
                 name           => $name,
                 lifetime_owner => $lifetime_owner,
             );
-        }
-        if ($single_tick) {
-            $self->_settle_single_tick_workers( \%active_workers );
-            return 1;
         }
     }
 }
@@ -988,7 +1067,7 @@ sub _collector_execution_policy {
 sub _effective_interval_seconds {
     my ( $self, $job ) = @_;
     $job ||= {};
-    my $interval = defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)$/ && $job->{interval} > 0
+    my $interval = defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} > 0 && $job->{interval} - $job->{interval} == 0
       ? $job->{interval} + 0
       : 30;
     return $interval if $job->{allow_fast_poll} || $job->{allow_fast_dashboard_poll};
@@ -1036,7 +1115,24 @@ sub _is_dashboard_subcommand_collector {
 sub _start_loop_worker {
     my ( $self, $job, $name, $title ) = @_;
     my @command = $self->_windows_background_worker_command( $name, $$ );
-    return $self->_spawn_windows_background_command(@command);
+
+    # Issue 479: the worker's runtime scope travels in its
+    # INITIAL environ, as the loop's does (localized for the
+    # spawn, and in the env option for Windows), so a worker
+    # whose title cannot be observed still names the one
+    # runtime it belongs to. The worker deletes the marker
+    # from %ENV before its job runs, so no command child
+    # carries it. The helper argv cannot carry --runtime:
+    # collector-worker-foreground accepts --name and
+    # --loop-pid only and dies on anything left over, so the
+    # Windows channel is the spawn token the loop records.
+    my $key  = $self->_runtime_state_key;
+    my $root = $self->{paths}->state_root;
+    local $ENV{DEVELOPER_DASHBOARD_WORKER_RUNTIME} = $key;
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT}   = $root;
+    return $self->_spawn_windows_background_command( @command,
+        { env => { DEVELOPER_DASHBOARD_WORKER_RUNTIME => $key,
+                   DEVELOPER_DASHBOARD_RUNTIME_ROOT   => $root } } );
 }
 
 # _run_loop_worker($job, $name, $title, $loop_pid)
@@ -1046,7 +1142,14 @@ sub _start_loop_worker {
 # Output: never returns in normal operation.
 sub _run_loop_worker {
     my ( $self, $job, $name, $title, $loop_pid ) = @_;
-    $0 = "d2 collector worker: $name";
+    delete $ENV{DEVELOPER_DASHBOARD_WORKER_RUNTIME};
+
+    # Issue 479: the title names this runtime, not only the
+    # collector. Every runtime runs a same-named worker under
+    # the bare title, and on Linux this assignment overwrites
+    # the environ too, so the key in the title is the scope
+    # channel that survives there.
+    $0 = "d2 collector worker: $name --runtime " . $self->_runtime_state_key;
     setsid() if !is_windows();
     # The worker inherits its standard handles from the native spawn layer, and
     # on Windows those handles have no Perl file descriptor behind them, so
@@ -1093,7 +1196,7 @@ sub _run_loop_worker {
                 process_name => $state_title,
                 command      => $job->{command},
                 cwd          => $job->{cwd},
-                interval     => $job->{interval},
+                interval     => $self->_effective_interval_seconds($job),
                 schedule     => $state_schedule,
                 status       => 'error',
                 error        => $error,
@@ -1155,17 +1258,501 @@ sub _waitpid_nonblocking {
     return waitpid( $pid, 1 );
 }
 
-# _terminate_loop_workers($active_workers[, $identity])
+# _signal_proven($signal, $pid, $proof)
+# Issue 479, hostile seven: THE signal seam for this file.
+# Every TERM, KILL and taskkill /F this runner sends - a
+# loop, a worker, a censused group member, a listed
+# Windows descendant - goes through here, and the identity
+# gate sits here, before the leaf, not in each caller
+# where the duplicates kept the holes (a bare group TERM,
+# an age-only census, an unchecked taskkill root).
+# CollectorRunner cannot use RuntimeManager's gate at
+# compile time (RuntimeManager uses this file), so the one
+# seam for collector evidence lives here; the Windows tree
+# listing is still borrowed from RuntimeManager at runtime
+# only. No signal here is ever a process-group signal: a
+# group is censused and its proven members are signalled
+# by exact pid, one call each. The own-command wrappers at
+# the end of this file delegate to CommandRunner for a
+# command this process itself spawned and still holds;
+# they send nothing from this file.
+#
+# A proof is a snapshot, never a flag a caller can mint:
+# the kind, the captured generation token, and the
+# evidence it was judged on (the loop identity, or the
+# whole census or tree listing). The gate re-judges it at
+# the seam - a loop or worker is verified again against
+# its identity, a group member's descent or recorded
+# token is recomputed from the census rows, a Windows
+# descendant's chain and its root are recomputed from the
+# listing - and a tokenless proof signals nobody. A loop
+# or worker token is judged against the live holder here,
+# exact, at every send: digits alone prove nobody, so a
+# token that is not the generation now holding the number
+# - stale, another process's, or a number somebody typed
+# - signals nobody, and an unreadable live token fails
+# closed the same way. The callers still read the
+# generation once before TERM and recheck it at KILL
+# (_generation_at_kill) to decide what a changed holder
+# means for the record; the seam's own read is what makes
+# the proof itself unforgeable, and it stands immediately
+# before the leaf, which is the narrowest window there is.
+# Input: 'TERM', 'KILL' or 'TASKKILL', the exact pid, and
+# the proof hash reference.
+# Output: true only where the gate held and the leaf
+# itself reported the send - a taskkill that exits
+# non-zero, a native termination that answers 0 or
+# throws, or a kill
+# the kernel delivers to nobody is never a signal sent,
+# so no road above cleans a record away over it.
+sub _signal_proven {
+    my ( $self, $signal, $pid, $proof ) = @_;
+    local $?;
+    return 0 if $signal !~ /\A(?:TERM|KILL|TASKKILL)\z/;
+    return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 1 || $pid == $$;
+    return 0 if !$self->_signal_proof_holds( $pid, $proof );
+    return 0 if !$self->_census_row_still_live_holder( $pid, $proof );
+    if ( $signal eq 'TASKKILL' ) {
+        my @taskkill = ( _taskkill_command(), '/PID', $pid, '/F' );
+        my ( $out, $err, $status ) = capture { system @taskkill };
+        return 1 if defined $status && $status == 0;
+
+        # A proven target that ended between the live-holder
+        # read and the send - the ordinary case where a slow
+        # CIM road outlives a short-lived descendant - answers
+        # taskkill's not-found, which is the stop's goal met,
+        # never a refused survivor kept forever (proof 1278:
+        # a descendant refused on exactly this, no left-alone
+        # warning, worker kept). The same reading
+        # _kill_exact_pids already takes. Every other failure
+        # is named with taskkill's own words, so a survivor
+        # warning never stands unexplained again.
+        my $said = join ' ', grep { defined && /\S/ } $out, $err;
+        return 1 if $said =~ /not found/i;
+        $said =~ s/\s+/ /g;
+        warn "d2 stop: taskkill pid $pid failed: $said\n";
+        return 0;
+    }
+    if ( is_windows() ) {
+
+        # Perl kill never reaches a CreateProcess child (it
+        # has no console to deliver the event to); the
+        # native process API maps TERM and KILL onto native
+        # termination. Not every failure is an exception:
+        # the leaf answers 0 where OpenProcess or
+        # TerminateProcess fails and 1 only where the
+        # termination was sent, so its answer is the send,
+        # never the eval merely surviving. A failed leaf,
+        # 0 or thrown alike, is a send that never happened,
+        # never a death this road dies over.
+        require Developer::Dashboard::GoRoutine;
+        my $sent = eval {
+            Developer::Dashboard::GoRoutine::terminate_process( $pid, $signal );
+        };
+        return $sent ? 1 : 0;
+    }
+    return kill( $signal eq 'TERM' ? 15 : 9, $pid ) ? 1 : 0;
+}
+
+# _census_row_still_live_holder($pid, $proof)
+# Issue 479, PR 582 review: a census row is not the process
+# now holding its number. _signal_proof_holds recomputes
+# descent and record from the snapshot as captured, which
+# is all a snapshot can say; between that census and this
+# send stand the root's own stop, a filtered CIM
+# re-verification and one spawn per target already sent,
+# so a descendant that ended in the window - the ordinary
+# case once its root is stopped - and whose number was
+# reissued was signalled on the saved row alone. At the
+# send itself, then, a group member's row token and a
+# Windows descendant's listed CIM creation ticks must read
+# exact against a fresh per-process read of the live
+# holder, the same live judgement the loop and worker
+# kinds already take inside the gate (which is why those
+# kinds pass here untouched). An unreadable or absent live
+# holder fails closed: nobody there to read is nobody
+# proven, never a licence to send on the row. The named
+# residual is the compare-to-send instant after this read;
+# no pidfd or held handle rides the proof.
+# Input: exact pid and proof hash reference.
+# Output: boolean.
+sub _census_row_still_live_holder {
+    my ( $self, $pid, $proof ) = @_;
+    my $kind = $proof->{kind} || '';
+    return 1 if $kind ne 'group-member' && $kind ne 'windows-descendant';
+    return 0 if ref( $proof->{rows} ) ne 'ARRAY';
+    my ($row) = grep { $_->{pid} == $pid } @{ $proof->{rows} };
+    return 0 if !$row;
+    if ( $kind eq 'group-member' ) {
+
+        # The live read comes from the census source itself,
+        # read again at the send, never a different per-process
+        # source: a row and its re-read then carry the same
+        # token shape from the same table (procfs ticks, or the
+        # ps start where procfs is absent), so a proven
+        # descendant still in its censused generation is
+        # signalled and only a number genuinely reissued since
+        # the census - another token in the fresh table, or no
+        # row at all - is refused. Judging the row against a
+        # second source refused the proven descendant whenever
+        # the two sources disagreed on shape or rounding, which
+        # left it standing through TERM and KILL alike.
+        my $fresh = $self->_process_group_census_rows or return 0;
+        my ($live) = grep { $_->{pid} == $pid } @{$fresh};
+        return 0 if !$live;
+        return _tokens_exact(
+            { ticks => $row->{ticks}, started => $row->{started} },
+            { ticks => $live->{ticks}, started => $live->{started} } )
+          ? 1 : 0;
+    }
+    return 0
+      if !defined $row->{started} || $row->{started} !~ /\A\d+\z/;
+
+    # Windows: both live roads read the one CIM field, the
+    # CreationDate ticks of the number's holder - the
+    # filtered per-process identity, and the listing source
+    # read again at the send, one pid through its -Filter,
+    # never a full enumeration. Either road reading the
+    # listed ticks exact proves the holder still stands in
+    # the listed generation, since a reissued number carries
+    # its new holder's ticks on every CIM read alike and
+    # matches neither; an absent or unreadable holder
+    # matches neither either. Identity first, so the
+    # ordinary proven descendant pays one filtered read.
+    my ( undef, undef, $ticks ) = $self->_worker_process_identity($pid);
+    return 1 if defined $ticks && "$ticks" eq "$row->{started}";
+    my $fresh = eval {
+        require Developer::Dashboard::RuntimeManager;
+        Developer::Dashboard::RuntimeManager->_windows_process_tree_rows($pid);
+    };
+    return 0 if !$fresh;
+    my ($live) = grep { $_->{pid} == $pid } @{$fresh};
+    return $live && ( $live->{started} // '' ) eq "$row->{started}" ? 1 : 0;
+}
+
+# _signal_proof_holds($pid, $proof)
+# The gate inside _signal_proven, one rule per kind, each
+# recomputed from the evidence the proof carries. An
+# unknown kind, a missing token and a proof for another
+# pid all fail closed.
+# Input: exact pid and proof hash reference.
+# Output: boolean.
+sub _signal_proof_holds {
+    my ( $self, $pid, $proof ) = @_;
+    return 0 if ref($proof) ne 'HASH';
+    my $kind = $proof->{kind} || '';
+    if ( $kind eq 'collector-worker' ) {
+        return 0 if ref( $proof->{identity} ) ne 'HASH';
+        return 0 if !$self->_worker_pid_is_verified( $pid, $proof->{identity} );
+
+        # The token exact against the live holder, never
+        # digits alone: a verified title beside another
+        # generation's stamp is a holder nobody bound.
+        return 0
+          if !_tokens_exact( $proof->{token}, $self->_loop_start_token($pid) );
+
+        # A taskkill root judged against a listing: where
+        # the listing names the root, its start stamp must
+        # be the captured generation exactly. A root the
+        # listing does not name keeps its own direct proof
+        # (the CIM argv and token above) and lends no proof
+        # to any descendant; see _taskkill_verified_worker.
+        if ( $proof->{rows} ) {
+            my ($root) = grep { $_->{pid} == $pid } @{ $proof->{rows} };
+            return 0
+              if $root
+              && ( $root->{started} // '' ) ne ( $proof->{bound} // '' );
+        }
+        return 1;
+    }
+    if ( $kind eq 'collector' ) {
+        return 0 if !defined $proof->{name} || $proof->{name} eq '';
+        return 0
+          if !$self->_is_managed_loop( $pid, $proof->{name} )
+          && !$self->_state_confirms_managed_loop( $proof->{name}, $pid );
+        return _tokens_exact( $proof->{token},
+            $self->_loop_start_token($pid) ) ? 1 : 0;
+    }
+    if ( $kind eq 'group-member' ) {
+        return $self->_census_member_proven(
+            $proof->{rows},       $proof->{leader},
+            $proof->{generation}, $proof->{recorded}, $pid );
+    }
+    if ( $kind eq 'windows-descendant' ) {
+        return _windows_descendant_proven(
+            $proof->{rows}, $proof->{root}, $proof->{bound}, $pid );
+    }
+    return 0;
+}
+
+# _token_carries_digits($token)
+# Whether a captured generation carries a usable start
+# stamp at all, ticks or epoch. A tokenless spawn, whose
+# token capture failed, proves nobody.
+# Input: token hash reference or undef. Output: boolean.
+sub _token_carries_digits {
+    my ($token) = @_;
+    return 0 if ref($token) ne 'HASH';
+    return ( grep { defined $token->{$_} && $token->{$_} =~ /\A\d+\z/ }
+          qw(ticks started) ) ? 1 : 0;
+}
+
+# _tokens_exact($one, $other)
+# Whether two start tokens name one generation, judged on
+# the finest stamp both sides carry: raw ticks where both
+# have them (a boot-carried epoch can shift under the same
+# ticks), else the whole-second epoch.
+# Input: two token hash references or undef.
+# Output: boolean.
+sub _tokens_exact {
+    my ( $one, $other ) = @_;
+    return 0 if !_token_carries_digits($one) || !_token_carries_digits($other);
+    for my $key (qw(ticks started)) {
+        next if !defined $one->{$key}  || $one->{$key} !~ /\A\d+\z/;
+        next if !defined $other->{$key} || $other->{$key} !~ /\A\d+\z/;
+        return "$one->{$key}" eq "$other->{$key}" ? 1 : 0;
+    }
+    return 0;
+}
+
+# _census_member_proven($rows, $leader, $generation,
+#   $recorded, $pid)
+# Issue 479: whether one censused group member is proven
+# the leader's own. Descent or record, never age alone:
+# an older stranger and a younger unrecorded member
+# parented to nobody here are both refused, however long
+# they have stood in the group. Descent is the ppid chain
+# in this census, every hop started not before its
+# parent, ending at the leader bound to its captured
+# generation. Record is the token the TERM census bound
+# for this pid while descent still read, exact again now:
+# a command child that ignores TERM reparents to init
+# when its worker dies, so at KILL its chain is gone and
+# only the record still names it - that record is what
+# keeps the orphan cleanup without ever admitting a
+# member nobody bound. A standing leader must really lead
+# this group in the captured generation, and the caller's
+# own group proves nobody.
+# Input: census rows, leader pid, its captured generation,
+# the recorded pid-to-token hash or undef, and the member
+# pid. Output: boolean.
+sub _census_member_proven {
+    my ( $self, $rows, $leader, $generation, $recorded, $pid ) = @_;
+    return 0 if !$rows || !_token_carries_digits($generation);
+    return 0 if !defined $leader || $leader !~ /\A\d+\z/ || $pid == $leader;
+    return 0 if $leader == getpgrp();
+    my %by_pid = map { $_->{pid} => $_ } @{$rows};
+    my $row = $by_pid{$pid} or return 0;
+    return 0 if $row->{pgid} != $leader || ( $row->{state} // '' ) eq 'Z';
+    return 0 if $by_pid{$$} && $by_pid{$$}->{pgid} == $leader;
+    if ( my $standing = $by_pid{$leader} ) {
+        return 0 if $standing->{pgid} != $leader;
+        return 0
+          if !_tokens_exact(
+            { ticks => $standing->{ticks}, started => $standing->{started} },
+            $generation );
+    }
+    my $token = { ticks => $row->{ticks}, started => $row->{started} };
+    return 0 if !_token_carries_digits($token);
+    return 1
+      if $recorded && $recorded->{$pid}
+      && _tokens_exact( $token, $recorded->{$pid} );
+    my %seen;
+    my $current = $row;
+    while (1) {
+        return 0 if $seen{ $current->{pid} }++;
+        my $ppid = $current->{ppid};
+        return 0 if !defined $ppid || $ppid !~ /\A\d+\z/;
+        if ( $ppid == $leader ) {
+            my $not_older =
+              _row_not_older_than_generation( $current, $generation );
+            return $not_older ? 1 : 0;
+        }
+        my $parent = $by_pid{$ppid} or return 0;
+        my $not_older = _row_not_older_than_generation(
+            $current,
+            { ticks => $parent->{ticks}, started => $parent->{started} } );
+        return 0 if !$not_older;
+        $current = $parent;
+    }
+}
+
+# _windows_descendant_proven($rows, $root, $bound, $pid)
+# Whether one listed Windows descendant is proven the
+# root's own: the root stands in the listing in the
+# captured generation exactly, and the ppid chain from
+# the descendant ends at that root, every hop started not
+# before its parent. The walk that found the descendant
+# is not the proof; this recomputation at the seam is.
+# Input: tree rows, root pid, the root's captured start
+# stamp, and the descendant pid. Output: boolean.
+sub _windows_descendant_proven {
+    my ( $rows, $root, $bound, $pid ) = @_;
+    return 0 if !$rows || !defined $bound || $bound !~ /\A\d+\z/;
+    return 0 if !defined $root || $root !~ /\A\d+\z/ || $pid == $root;
+    my %by_pid = map { $_->{pid} => $_ } @{$rows};
+    my $root_row = $by_pid{$root} or return 0;
+    return 0 if ( $root_row->{started} // '' ) ne $bound;
+    my $current = $by_pid{$pid} or return 0;
+    my %seen;
+    while (1) {
+        return 0 if $seen{ $current->{pid} }++;
+        return 0
+          if !defined $current->{started}
+          || $current->{started} !~ /\A\d+\z/;
+        my $parent = $by_pid{ $current->{ppid} } or return 0;
+        return 0
+          if !defined $parent->{started}
+          || $parent->{started} !~ /\A\d+\z/
+          || $current->{started} < $parent->{started};
+        return 1 if $parent->{pid} == $root;
+        $current = $parent;
+    }
+}
+
+# _taskkill_verified_worker($pid, $generation, $identity)
+# Issue 479: the Windows worker kill, exact pids only,
+# every one through _signal_proven. taskkill /T killed
+# every descendant of a verified worker unchecked,
+# whatever held those numbers, and the root itself was
+# taskkilled unchecked against the listing. The tree is
+# listed instead: a root the listing names in another
+# generation is refused whole, root and tree alike; a
+# descendant stands only bound to the worker's captured
+# generation, every hop started not before its parent,
+# and a refused one is named, left, and returned, so the
+# road that cleans the record away hears about it.
+# Proven descendants die deepest first, each by its exact
+# pid, then the worker. No listing takes the verified
+# worker alone, never a tree on trust; a listing that
+# does not name the root takes the worker on its own
+# direct proof and refuses every row naming it as parent,
+# since no root in the listing bounds them. No captured
+# generation signals nobody.
+# Input: worker pid, its captured token or undef, and the
+# loop identity.
+# Output: hash reference of refused pids, proven
+# descendant pids sent a taskkill, and whether the root
+# itself was refused.
+sub _taskkill_verified_worker {
+    my ( $self, $pid, $generation, $identity ) = @_;
+    my $verdict = { refused => [], proven => [], root_refused => 0 };
+    my $bound = $generation
+      ? ( $generation->{ticks} // $generation->{started} )
+      : undef;
+    return { %{$verdict}, root_refused => 1 }
+      if !defined $bound || $bound !~ /\A\d+\z/;
+    my $rows = eval {
+        require Developer::Dashboard::RuntimeManager;
+        Developer::Dashboard::RuntimeManager->_windows_process_tree_rows;
+    };
+    my @targets;
+    if ($rows) {
+        my ($root) = grep { $_->{pid} == $pid } @{$rows};
+        if ( $root && ( $root->{started} // '' ) ne $bound ) {
+            warn "d2 stop: worker pid $pid left alone, the tree "
+              . "listing names it in another generation\n";
+            return { %{$verdict}, root_refused => 1 };
+        }
+        if ($root) {
+            my ( $found, $refused ) =
+              Developer::Dashboard::RuntimeManager->_descendant_pids_sparing(
+                $rows, { $pid => $bound }, $$ );
+            warn "d2 stop: worker descendant left alone: under worker "
+              . "pid $pid, pid $_\n"
+              for @{$refused};
+            $verdict->{refused} =
+              [ map { /\A(\d+)/ ? $1 + 0 : () } @{$refused} ];
+            @targets = map { $_->[0] } @{$found};
+        }
+        else {
+            $verdict->{refused} =
+              [ map { $_->{pid} } grep { $_->{ppid} == $pid } @{$rows} ];
+            warn "d2 stop: worker descendant left alone: under worker "
+              . "pid $pid, pid $_, the listing names no root to "
+              . "bound it\n"
+              for @{ $verdict->{refused} };
+        }
+    }
+    my $root_proof = {
+        kind     => 'collector-worker',
+        token    => $generation,
+        identity => $identity,
+        rows     => $rows,
+        bound    => $bound,
+    };
+
+    # The root is judged before any descendant is touched:
+    # a tree whose root no longer proves itself lends no
+    # proof to anything under it.
+    return { %{$verdict}, root_refused => 1 }
+      if !$self->_signal_proof_holds( $pid, $root_proof );
+    for my $target (@targets) {
+        if ( $self->_signal_proven(
+                'TASKKILL', $target,
+                {   kind  => 'windows-descendant',
+                    rows  => $rows,
+                    root  => $pid,
+                    bound => $bound,
+                } ) )
+        {
+            push @{ $verdict->{proven} }, $target;
+        }
+        else {
+            push @{ $verdict->{refused} }, $target;
+        }
+    }
+    my $sent = $self->_signal_proven( 'TASKKILL', $pid, $root_proof );
+    $verdict->{root_refused} = 1 if !$sent;
+    return $verdict;
+}
+
+# _terminate_loop_workers($active_workers, $identity)
 # Stops and reaps all active scheduled collector workers during loop shutdown.
-# Input: hash reference keyed by active worker pid, plus an optional identity
+# Input: hash reference keyed by active worker pid, plus an identity
 # hash reference (name, loop_pid, recorded_at) describing the loop the pids
 # were recorded for. The identity drives the bystander gate below on every
 # platform; the per-platform evidence differs (see _worker_pid_is_verified).
-# Output: true value.
+# Output: true only when no withheld or same-generation
+# worker stands; a survivor stays in the active set.
 sub _terminate_loop_workers {
     my ( $self, $active_workers, $identity ) = @_;
     $active_workers ||= {};
-    if ( $identity && $identity->{loop_pid} ) {
+
+    # Issue 479: no identity, no signals. Every product
+    # caller names the loop its pids belong to (the loop's
+    # own shutdown included), so a bare set is a number
+    # list nobody vouched for - the latent road where any
+    # caller could have any pid group-killed unverified.
+    # It fails closed, named, set kept; an empty set has
+    # nothing to refuse.
+    if ($identity) {
+
+        # Issue 479: spawn tokens the caller itself captured
+        # (the loop's in-memory set) ride the identity, so a
+        # worker proves its scope even where its record was
+        # lost. A bare 1 is no token and lends nothing.
+        $identity = { %{$identity},
+            worker_tokens => { %{ $self->_active_worker_tokens($active_workers) },
+                               %{ $identity->{worker_tokens} || {} } } };
+    }
+    if ( !$identity ) {
+        return 1 if !keys %{$active_workers};
+        warn "d2 stop: collector workers left alone, no loop "
+          . "identity to prove them: pid "
+          . join( ', ', sort { $a <=> $b } grep { /\A\d+\z/ } keys %{$active_workers} )
+          . "\n";
+        return 0;
+    }
+    # Issue 479: the gate keys on the identity alone, never
+    # on a loop pid being readable. A torn or empty pidfile
+    # leaves loop_pid undef, and keying on it disabled the
+    # gate outright, so every recorded worker number was
+    # signalled unverified. Without a loop pid the POSIX
+    # evidence (worker title for this name, creation bound)
+    # still judges, and the Windows evidence, which names
+    # the loop pid in the argv, fails closed.
+    {
         # Bystander gate (item 60, Finding 1): the persisted worker set is
         # read at stop time, and a pid in it can have been reused by an
         # unrelated process spawned after the set was written - the sweep's
@@ -1193,35 +1780,70 @@ sub _terminate_loop_workers {
             delete $active_workers->{$pid};
         }
     }
+    my %generation =
+      map { $_ => $self->_loop_start_token($_) } keys %{$active_workers};
+    my $stopped = 1;
+    my ( %recorded, %tree_refused, %tree_proven );
+    my $worker_proof = sub {
+        my ($pid) = @_;
+        return {
+            kind     => 'collector-worker',
+            token    => $generation{$pid},
+            identity => $identity,
+        };
+    };
+    my $keep_tree_verdict = sub {
+        my ( $pid, $verdict ) = @_;
+        $tree_refused{$pid}{$_} = 1 for @{ $verdict->{refused} };
+        $tree_proven{$pid}{$_}  = 1 for @{ $verdict->{proven} };
+        return $verdict;
+    };
     for my $pid ( keys %{$active_workers} ) {
         next if !$self->_pid_is_running($pid);
-        kill 15, -$pid if !is_windows();
         if ( is_windows() ) {
-            # Tree-kill FIRST, while the worker is still alive. taskkill /T
-            # roots the kill at the worker pid, and a worker already dead
-            # from TERM answers "process not found", so its
-            # powershell/command descendants survive orphaned: probe643
-            # proved stop_loop left the singleton worker's powershell and
-            # long-running perl command running (t/07 643), because the
-            # TERM below killed the worker at once and the tree kill in
-            # the escalation loop below was then skipped as "not running".
-            # A tree kill on the live worker takes the whole subtree down
-            # (probe643 part C). Perl kill TERM never reaches a
-            # CreateProcess child (it has no console to deliver the event
-            # to); terminate through the native process API instead, for
-            # any worker the tree kill leaves behind. taskkill is resolved
-            # through _taskkill_command, the same helper RuntimeManager's
-            # _send_signal uses, so both kill paths find the same program
-            # (a bare name handed to system() only ever finds a .exe).
-            my @taskkill = ( _taskkill_command(), '/PID', $pid, '/T', '/F' );
-            capture { system @taskkill };
-            if ( $self->_pid_is_running($pid) ) {
-                require Developer::Dashboard::GoRoutine;
-                Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' );
-            }
+
+            # The listed tree FIRST, while the worker is
+            # still alive: a worker already dead from TERM
+            # leaves its powershell/command descendants
+            # orphaned with no root to bound them (probe643
+            # proved stop_loop left the singleton worker's
+            # powershell and long-running perl command
+            # running, t/07 643). Exact pids only, root
+            # checked, through the seam; then the native
+            # TERM for any worker the taskkills leave
+            # behind, and nothing at all where the root was
+            # refused. taskkill is resolved through
+            # _taskkill_command, the same helper
+            # RuntimeManager's _send_signal uses, so both
+            # kill paths find the same program (a bare name
+            # handed to system() only ever finds a .exe).
+            my $verdict = $keep_tree_verdict->(
+                $pid,
+                $self->_taskkill_verified_worker(
+                    $pid, $generation{$pid}, $identity ) );
+            $self->_signal_proven( 'TERM', $pid, $worker_proof->($pid) )
+              if !$verdict->{root_refused} && $self->_pid_is_running($pid);
         }
         else {
-            kill 15, $pid;
+
+            # Issue 479: the census before TERM, never a
+            # bare group TERM. The snapshot is taken while
+            # descent still reads, the leader is TERMd
+            # first so it spawns nothing new, then its
+            # proven members by exact pid; a stranger in
+            # the group, older or younger, takes nothing.
+            # The proven tokens are recorded for the KILL
+            # census, where a TERM-ignoring child of a dead
+            # worker has reparented out of every chain.
+            my $census =
+              $self->_census_group_members( $pid, $generation{$pid}, undef );
+            $recorded{$pid} = _recorded_census_tokens($census);
+            if ( $self->_signal_proven( 'TERM', $pid, $worker_proof->($pid) )
+                && $census )
+            {
+                $self->_signal_census_members(
+                    $pid, $generation{$pid}, undef, $census, 'TERM' );
+            }
         }
     }
     for my $pid ( keys %{$active_workers} ) {
@@ -1229,32 +1851,51 @@ sub _terminate_loop_workers {
             last if !$self->_pid_is_running($pid);
             sleep 0.1;
         }
-        # Send the group SIGKILL unconditionally: a command child that ignores
-        # SIGTERM can still be alive in the worker's process group even after
-        # the worker (group leader) has exited, and a running leader is only
-        # signalled directly when it is still alive. kill on an empty group is a
-        # harmless no-op.
-        kill 9, -$pid if !is_windows();
+
+        # A command child that ignores SIGTERM can still be
+        # alive in the worker's process group even after the
+        # worker (group leader) has exited, and a running
+        # leader is only signalled directly when it is still
+        # alive.
+        # Issue 479: the KILL step, tree kill included, is
+        # withheld from a live holder whose token changed
+        # in the grace, and from a recorded worker whose
+        # generation was never proven at all - unreadable
+        # is no proof, not no recycling. 'Gone' is no proof
+        # either: the bare group number after the grace may
+        # be a reused pgid, and pgid == pid was only ever
+        # assumed, so the group is censused again and only
+        # members proven the leader's own, by descent now
+        # or by the TERM record, are KILLd, by exact pid
+        # (see _kill_proven_group_members).
+        my $at_kill  = $self->_generation_at_kill( $generation{$pid}, $pid );
+        my $withheld = $at_kill eq 'recycled' || $at_kill eq 'unproven';
+        my @group_survivors =
+          ( !is_windows() && !$withheld )
+          ? $self->_kill_proven_group_members(
+            $pid, $generation{$pid}, $recorded{$pid} )
+          : ();
         if ( is_windows() ) {
-            if ( $self->_pid_is_running($pid) ) {
-                # The POSIX group SIGKILL has no Windows equivalent, because
-                # the native spawn layer creates no process groups. taskkill
-                # in tree mode is the equivalent: it kills the worker and
-                # every descendant it spawned, so a TERM-ignoring command
-                # child left in a dead worker's subtree does not survive.
-                # Terminate the worker itself directly if the tree kill
-                # leaves it behind.
-                my @taskkill = ( _taskkill_command(), '/PID', $pid, '/T', '/F' );
-                capture { system @taskkill };
-                if ( $self->_pid_is_running($pid) ) {
-                    require Developer::Dashboard::GoRoutine;
-                    Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
-                }
+            if ( $self->_pid_is_running($pid) && !$withheld ) {
+
+                # The POSIX group KILL has no Windows
+                # equivalent, because the native spawn layer
+                # creates no process groups; the listed
+                # exact-pid tree is the equivalent, root
+                # checked again, then the native KILL for a
+                # worker it leaves behind.
+                my $verdict = $keep_tree_verdict->(
+                    $pid,
+                    $self->_taskkill_verified_worker(
+                        $pid, $generation{$pid}, $identity ) );
+                $self->_signal_proven( 'KILL', $pid, $worker_proof->($pid) )
+                  if !$verdict->{root_refused} && $self->_pid_is_running($pid);
             }
         }
-        elsif ( $self->_pid_is_running($pid) ) {
-            kill 9, $pid;
+        elsif ( $self->_pid_is_running($pid) && !$withheld ) {
+            $self->_signal_proven( 'KILL', $pid, $worker_proof->($pid) );
         }
+
         # Wait, bounded, for the kill to take effect and the child to be
         # reapable before the single reap below: signal delivery and
         # process death lag under slow scheduling (qemu user-mode
@@ -1268,9 +1909,331 @@ sub _terminate_loop_workers {
             sleep 0.1;
         }
         $self->_reap_child_process($pid);
+
+        # Issue 479: standing and refused both propagate.
+        # A censused member standing through its KILL, a
+        # refused member or Windows descendant, a proven
+        # descendant still standing, an unlisted group -
+        # each keeps the worker in the active set and this
+        # road returns false, so no caller cleans the
+        # record away over them. A refused descendant is
+        # not re-judged by a liveness read here: it was
+        # standing in the listing that refused it, and
+        # this process has no proof of what became of a
+        # process it could not prove.
+        # Proven descendants get the same bounded wait the
+        # worker got: taskkill returning is not the process
+        # object gone under slow scheduling.
+        for ( 1 .. 20 ) {
+            last if !grep { $self->_pid_is_running($_) }
+              keys %{ $tree_proven{$pid} || {} };
+            sleep 0.1;
+        }
+        @group_survivors =
+          grep { !/\A\d+\z/ || kill 0, $_ } @group_survivors;
+        my @tree_survivors = (
+            sort { $a <=> $b } keys %{ $tree_refused{$pid} || {} },
+            grep { $self->_pid_is_running($_) }
+              keys %{ $tree_proven{$pid} || {} },
+        );
+        if ( @group_survivors || @tree_survivors ) {
+            warn "d2 stop: collector worker pid $pid kept, "
+              . "survivors refused or standing: "
+              . join( ', ', @group_survivors, @tree_survivors ) . "\n";
+            $stopped = 0;
+        }
+
+        # Issue 479: a withheld worker standing - or the same
+        # generation standing through its KILL - is never
+        # success and never forgotten. It stays in the active
+        # set, named, and this road returns false so no
+        # caller cleans its record away. A recycled number is
+        # the worker gone.
+        if ( $self->_pid_is_running($pid)
+            && $at_kill ne 'recycled'
+            && ( $withheld || $at_kill eq 'exact' ) )
+        {
+            warn "d2 stop: collector worker pid $pid still standing "
+              . ( $withheld
+                ? "with its KILL withheld as unproven"
+                : "after TERM and KILL" )
+              . "; kept in the active set, not forgotten\n";
+            $stopped = 0;
+            next;
+        }
+        next if @group_survivors || @tree_survivors;
         delete $active_workers->{$pid};
     }
-    return 1;
+    return $stopped;
+}
+
+# _generation_at_kill($generation, $pid)
+# Issue 479: rechecks one holder against the start token
+# captured before TERM, at the moment KILL is considered.
+# Output: 'gone' when nothing live holds the number (its
+# group still faces the member census, never a bare pgid
+# signal), 'exact' when
+# the token still names this generation, 'recycled' when a
+# readable token positively disagrees, and 'unproven' when
+# either read gave no token - no generation ever read is no
+# proof, never evidence that no recycling happened.
+# Input: token hash reference or undef, and the pid.
+sub _generation_at_kill {
+    my ( $self, $generation, $pid ) = @_;
+    return 'gone'     if !$self->_pid_is_running($pid);
+    return 'unproven' if !$generation;
+    my $now = $self->_loop_start_token($pid);
+    return 'unproven' if !$now;
+    my $changed = defined $generation->{ticks} && defined $now->{ticks}
+      ? $generation->{ticks} ne $now->{ticks}
+      : ( $generation->{started} // '' ) ne ( $now->{started} // '' );
+    return $changed ? 'recycled' : 'exact';
+}
+
+# _census_group_members($pid, $generation, $recorded)
+# Issue 479: one census of a leader's process group,
+# judged member by member. A loop and a worker each
+# setsid, so their own group is the one their pid leads -
+# but that was assumed, never read: the bare pgid took a
+# group TERM before any census and a censused KILL on age
+# alone after it, so an older stranger, a reused pgid and
+# a younger member parented to nobody here all died
+# unchecked. Now the census comes before TERM and again
+# before KILL, a member is proven only by descent in this
+# census or by the record the TERM census bound (see
+# _census_member_proven), and every other live member is
+# refused by name. One refused member no longer withholds
+# the proven ones, and no longer vanishes either: it is
+# returned, and at KILL it is a survivor.
+# Input: leader pid, its captured generation or undef, and
+# the recorded pid-to-token hash or undef.
+# Output: hash reference of the rows, the proven and
+# refused live member rows, and every row the group lists
+# (zombies included, so an unlisted member can be told
+# from a listed dead one), or undef where no table could
+# be listed.
+sub _census_group_members {
+    my ( $self, $pid, $generation, $recorded ) = @_;
+    my $rows = $self->_process_group_census_rows or return undef;
+    my @listed = grep { $_->{pgid} == $pid } @{$rows};
+    my @members =
+      grep { $_->{pid} != $pid && ( $_->{state} // '' ) ne 'Z' } @listed;
+    my ( @proven, @refused );
+    for my $row (@members) {
+        if ( $self->_census_member_proven(
+                $rows, $pid, $generation, $recorded, $row->{pid} ) )
+        {
+            push @proven, $row;
+        }
+        else {
+            push @refused, $row;
+        }
+    }
+    return {
+        rows    => $rows,
+        listed  => \@listed,
+        proven  => \@proven,
+        refused => \@refused,
+    };
+}
+
+# _signal_census_members($pid, $generation, $recorded,
+#   $census, $signal)
+# Sends one signal to every proven member of one census,
+# by exact pid through _signal_proven, which recomputes
+# each member's proof from the census rows before the
+# leaf. A member the seam refuses after all joins the
+# refused set, never the sent one.
+# Input: leader pid, generation, recorded hash or undef,
+# the census, and 'TERM' or 'KILL'.
+# Output: list of member pids the seam refused.
+sub _signal_census_members {
+    my ( $self, $pid, $generation, $recorded, $census, $signal ) = @_;
+    my @refused;
+    for my $row ( @{ $census->{proven} } ) {
+        my $sent = $self->_signal_proven(
+            $signal, $row->{pid},
+            {   kind       => 'group-member',
+                rows       => $census->{rows},
+                leader     => $pid,
+                generation => $generation,
+                recorded   => $recorded,
+            } );
+        push @refused, $row->{pid} if !$sent;
+    }
+    return @refused;
+}
+
+# _recorded_census_tokens($census)
+# The record a TERM census leaves for the KILL census: one
+# token per proven member, bound while descent still
+# read, before the leader's death reparents its children
+# out of every chain.
+# Input: census hash reference or undef.
+# Output: pid-to-token hash reference.
+sub _recorded_census_tokens {
+    my ($census) = @_;
+    return {} if !$census;
+    return {
+        map {
+            $_->{pid} => { ticks => $_->{ticks}, started => $_->{started} }
+        } @{ $census->{proven} }
+    };
+}
+
+# _kill_proven_group_members($pid, $generation, $recorded)
+# Issue 479: the collector group KILL, censused again.
+# Proven members are KILLd by exact pid through the seam
+# and then looked for: a member still standing through
+# its KILL is a survivor, never success, and so is a
+# refused member still standing, and so is a group still
+# standing where no listed row accounts for it - a member
+# the census never listed is not nobody. Unprovable
+# members are withheld and named, never silently left.
+# Input: leader pid, its captured generation or undef, and
+# the TERM census record or undef.
+# Output: survivors (pids, or the group itself where its
+# members could not be listed or one stands unlisted),
+# empty where nothing stands that this group must answer
+# for.
+sub _kill_proven_group_members {
+    my ( $self, $pid, $generation, $recorded ) = @_;
+    return () if !$pid || $pid !~ /\A\d+\z/ || $pid <= 1;
+    my $census = $self->_census_group_members( $pid, $generation, $recorded );
+    if ( !$census ) {
+        return () if !kill 0, -$pid;
+        warn "d2 stop: collector process group $pid still "
+          . "standing but its members cannot be censused; "
+          . "group KILL withheld\n";
+        return ("group $pid");
+    }
+    my @seam_refused = $self->_signal_census_members(
+        $pid, $generation, $recorded, $census, 'KILL' );
+
+    # Bounded, as every other wait here: signal delivery
+    # and process death lag under slow scheduling, so a
+    # member is standing only where the whole window
+    # leaves it standing. The refused are looked for over
+    # the same window, never signalled: a worker born
+    # between the TERM census and its loop's death stands
+    # in the group unrecorded and reparented for the moment
+    # its own startup takes, then dies of its own failing
+    # job, and a stop that dies over that moment has judged
+    # the clock, not the group. One still standing when the
+    # window runs out is the survivor it looks like.
+    for ( 1 .. 30 ) {
+        last
+          if !grep { $self->_pid_is_running( $_->{pid} ) }
+          @{ $census->{proven} }, @{ $census->{refused} };
+        sleep 0.1;
+    }
+    my %survivor = map { $_ => 1 }
+      grep { $self->_pid_is_running($_) }
+      ( ( map { $_->{pid} } @{ $census->{proven} }, @{ $census->{refused} } ),
+        @seam_refused );
+    my @survivors = sort { $a <=> $b } keys %survivor;
+    if ( kill( 0, -$pid )
+        && !grep { kill 0, $_->{pid} } @{ $census->{listed} } )
+    {
+
+        # The group answers and no listed row, zombie or
+        # live, is the one answering: a member born or
+        # moved in after the listing, or missed by it.
+        # Nobody here can name it, so the group itself
+        # stands as the survivor and the record is kept.
+        push @survivors, "group $pid";
+    }
+    warn "d2 stop: collector process group $pid survivors "
+      . "left alone or standing through KILL: @survivors\n"
+      if @survivors;
+    return @survivors;
+}
+
+# _row_not_older_than_generation($row, $generation)
+# Issue 479: whether one census row started not before a
+# captured generation, judged on the finest token both
+# sides carry (raw ticks, else the whole-second epoch).
+# Input: census row and generation token or undef.
+# Output: boolean, or undef where no token compares.
+sub _row_not_older_than_generation {
+    my ( $row, $generation ) = @_;
+    return undef if !$generation;
+    for my $key (qw(ticks started)) {
+        my ( $mine, $bound ) = ( $row->{$key}, $generation->{$key} );
+        next if !defined $mine  || $mine !~ /\A\d+\z/;
+        next if !defined $bound || $bound !~ /\A\d+\z/;
+        return $mine >= $bound ? 1 : 0;
+    }
+    return undef;
+}
+
+# _process_group_census_rows()
+# Issue 479: every process with its group, state and start
+# token, for the group census above: procfs under
+# $PROCFS_ROOT where it reads (raw ticks beside the
+# boot-carried epoch, as the start token carries them),
+# else the ps table where procfs is absent (macOS), its
+# start time read and parsed exactly as
+# _process_creation_epoch_posix reads one pid's, so a row
+# and a token from that platform compare like for like.
+# Input: none.
+# Output: array reference of pid, ppid, pgid, state, started
+# ticks rows, or undef where no table could be listed -
+# never an empty listing passed off as nobody standing.
+sub _process_group_census_rows {
+    my ($self) = @_;
+    local $?;
+    my $boot  = $self->_read_proc_file("$PROCFS_ROOT/stat");
+    my $btime = defined $boot && $boot =~ /^btime (\d+)/m ? $1 : undef;
+    if ( defined $btime && opendir my $dh, $PROCFS_ROOT ) {
+        my @pids = grep { /\A[0-9]+\z/ } readdir $dh;
+        closedir $dh;
+        my $hz = eval { POSIX::sysconf( POSIX::_SC_CLK_TCK() ) };
+        $hz = 100 if !$hz || $hz !~ /^\d+$/;
+        my @rows;
+        for my $pid (@pids) {
+            my $stat = $self->_read_proc_file("$PROCFS_ROOT/$pid/stat");
+            next if !defined $stat;
+            my $rp = rindex( $stat, ')' );
+            next if $rp < 0;
+            my @f = split ' ', substr( $stat, $rp + 2 );
+            next if !defined $f[19] || $f[19] !~ /^\d+$/;
+            push @rows, {
+                pid     => $pid + 0,
+                ppid    => $f[1] + 0,
+                pgid    => $f[2] + 0,
+                state   => $f[0],
+                started => int( $btime + $f[19] / $hz ),
+                ticks   => $f[19] + 0,
+            };
+        }
+        return \@rows if @rows;
+    }
+    my ( $table, undef, $exit_code ) = capture {
+        local $ENV{TZ} = 'UTC';
+        system 'ps', '-eo', 'pid=,ppid=,pgid=,stat=,lstart=';
+        return $? >> 8;
+    };
+    return undef if ( defined $exit_code && $exit_code != 0 ) || !$table;
+    my @rows;
+    for my $line ( split /\n/, $table ) {
+        next if $line !~ /\A\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*\S)\s*\z/;
+        my ( $pid, $ppid, $pgid, $state, $lstart ) = ( $1, $2, $3, $4, $5 );
+        $lstart =~ s/\s+/ /g;
+        my $piece = eval {
+            require Time::Piece;
+            Time::Piece->strptime( $lstart, '%a %b %d %H:%M:%S %Y' );
+        };
+        push @rows, {
+            pid     => $pid + 0,
+            ppid    => $ppid + 0,
+            pgid    => $pgid + 0,
+            state   => substr( $state, 0, 1 ),
+            started => $piece ? $piece->epoch : undef,
+            ticks   => undef,
+        };
+    }
+    return @rows ? \@rows : undef;
 }
 
 # _worker_pid_is_verified($pid, $identity)
@@ -1295,6 +2258,10 @@ sub _worker_pid_is_verified {
     # pid fails this outright.
     return 0 if $cmdline !~ /collector-worker-foreground\b/;
     my $loop_pid = $identity->{loop_pid};
+
+    # No loop pid (a torn pidfile) is nothing the argv can
+    # be matched against, so this evidence fails closed.
+    return 0 if !$loop_pid;
     return 0 if $cmdline !~ /--loop-pid\s+\Q$loop_pid\E(?:\s|$|")/;
     my $name = $identity->{name};
     if ( defined $name && $name ne '' ) {
@@ -1310,7 +2277,12 @@ sub _worker_pid_is_verified {
         return 0 if !defined $created;
         return 0 if $created > $identity->{recorded_at} + 2;
     }
-    return 1;
+
+    # Issue 479: name and loop pid are not scope - a neighbour
+    # runtime's loop can hold a recycled loop number and run
+    # the same-named worker. The runtime scope must prove
+    # itself too (see _worker_scope_proven).
+    return $self->_worker_scope_proven( $pid, $identity, $cmdline );
 }
 
 # _worker_process_identity($pid)
@@ -1327,7 +2299,7 @@ sub _worker_process_identity {
     my $powershell = _powershell_command;
     return ( undef, undef ) if !length $powershell;
     my $script = sprintf(
-        q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq %d } | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($cmd + [char]9 + $t) }},
+        q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($cmd + [char]9 + $t) }},
         $pid,
     );
     my ( $line, undef, $exit_code ) = capture {
@@ -1345,7 +2317,7 @@ sub _worker_process_identity {
         # starts 621355968000000000 ticks in.
         $created = ( $ticks - 621355968000000000 ) / 10000000;
     }
-    return ( $cmdline, $created );
+    return ( $cmdline, $created, ( defined $ticks && $ticks =~ /^\d+$/ ? $ticks : undef ) );
 }
 
 # _worker_pid_is_verified_posix($pid, $identity)
@@ -1362,13 +2334,100 @@ sub _worker_pid_is_verified_posix {
     return 0 if !defined $name || $name eq '';
     my $title = $self->_read_process_title($pid);
     return 0 if !defined $title || $title eq '';
-    return 0 if $title !~ /\Ad2 collector worker: \Q$name\E(?:\s|$)/;
+    my $loop_pid = $identity->{loop_pid};
+    return 0
+      if $title !~ /\Ad2 collector worker: \Q$name\E(?:\s|$)/
+      && !( $title =~ /\bcollector-worker-foreground\b/
+        && $title =~ /--name\s+\Q$name\E(?:\s|$|")/
+        && ( !defined $loop_pid || $loop_pid !~ /\A\d+\z/
+          || $title =~ /--loop-pid\s+\Q$loop_pid\E(?:\s|$|")/ ) );
     if ( defined $identity->{recorded_at} ) {
         my $created = $self->_process_creation_epoch_posix($pid);
         return 0 if !defined $created;
         return 0 if $created > $identity->{recorded_at} + 2;
     }
-    return 1;
+
+    # Issue 479: the bare title is every runtime's title. The
+    # helper argv above is the qemu channel, where the guest
+    # title never reaches the host table; either shape still
+    # needs this runtime's scope proven exactly.
+    return $self->_worker_scope_proven( $pid, $identity, $title );
+}
+
+# _worker_scope_proven($pid, $identity, $text)
+# Issue 479: whether one worker-shaped holder belongs to
+# THIS runtime, exactly. A readable scope naming another
+# runtime refuses outright, whatever else reads. Positive
+# scope is one of: the runtime key in the visible title or
+# argv, the worker marker in the initial
+# environ, the spawn token this caller captured, or the
+# spawn token this runtime's collector record holds for
+# this pid - kind, runtime and home exact, the record's
+# loop the identity's where one is named, and the token
+# exact against the live holder. No scope at all - a bare
+# same-named title, a tokenless record - proves nobody: a
+# recycled pid in a neighbour's worker carries exactly
+# that, and a leftover is visible where a neighbour killed
+# is gone. A real worker always carries one: its title
+# names the runtime, its environ does where the title
+# cannot be seen, and its spawner records its token, the
+# Windows channel, where neither is readable.
+# Input: pid, identity hash reference, title or argv text.
+# Output: boolean.
+sub _worker_scope_proven {
+    my ( $self, $pid, $identity, $text ) = @_;
+    return 0 if !$self->{paths};
+    my $key  = $self->_runtime_state_key;
+    my $root = $self->{paths}->state_root;
+    # A readable scope is a runtime key - 32 hex digits -
+    # never any text after the word. On Windows the visible
+    # command line is the launch argv, which can carry the
+    # worker's own code, and a literal --runtime followed by
+    # source text is not a scope naming another runtime:
+    # judging it one refused a verified worker before its
+    # spawn token, the real Windows channel, was ever read,
+    # and the stop reported clean over it standing (proof
+    # 1239). Every key-shaped value judges, so this runtime's
+    # key first and a foreign key later still refuses.
+    return 0
+      if grep { lc($_) ne $key }
+      $text =~ /--runtime\s+([0-9a-fA-F]{32})(?![0-9a-fA-F])/g;
+    my $marker =
+      $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_WORKER_RUNTIME' );
+    return 0 if defined $marker && $marker ne '' && $marker ne $key;
+    my $env_root =
+      $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' );
+    return 0 if defined $env_root && $env_root ne '' && $env_root ne $root;
+    return 1 if $text =~ /--runtime\s+\Q$key\E(?:\s|$|")/;
+    return 1 if defined $marker && $marker eq $key;
+    my $live  = $self->_loop_start_token($pid);
+    my $bound = ( $identity->{worker_tokens} || {} )->{$pid};
+    return 1 if $bound && _tokens_exact( $bound, $live );
+    return 0 if !defined $identity->{name} || $identity->{name} eq '';
+    my $state = eval { $self->loop_state( $identity->{name} ) };
+    return 0 if ref($state) ne 'HASH' || ( $state->{kind} || '' ) ne 'collector';
+    return 0 if ( $state->{runtime} || '' ) ne $root;
+    return 0 if ( $state->{home}    || '' ) ne $self->{paths}->home;
+    return 0 if ( $state->{name}    || '' ) ne ( $identity->{name} || '' );
+    my $loop_pid = $identity->{loop_pid};
+    return 0
+      if defined $loop_pid && $loop_pid =~ /\A\d+\z/
+      && ( $state->{pid} || 0 ) != $loop_pid;
+    my $recorded = ( $state->{active_worker_tokens} || {} )->{$pid};
+    return ( $recorded && _tokens_exact( $recorded, $live ) ) ? 1 : 0;
+}
+
+# _active_worker_tokens($active_workers)
+# The spawn tokens an active set holds, pid to token, for
+# the loop record and the stop identity. A bare pid whose
+# token read failed carries none.
+# Input: hash reference keyed by worker pid.
+# Output: pid-to-token hash reference.
+sub _active_worker_tokens {
+    my ( $self, $active_workers ) = @_;
+    return { map { $_ => $active_workers->{$_} }
+          grep { /\A\d+\z/ && _token_carries_digits( $active_workers->{$_} ) }
+          keys %{ $active_workers || {} } };
 }
 
 # _process_creation_epoch_posix($pid)
@@ -1474,7 +2533,7 @@ sub _log_worker_sweep_skip {
             $name,
             happened_at => _now_iso8601( tz => "local" ),
             source      => 'loop worker sweep',
-            error       => "Skipped recorded worker pid $pid: process identity not verified as a worker of loop pid $identity->{loop_pid}",
+            error       => "Skipped recorded worker pid $pid: process identity not verified as a worker of loop pid " . ( $identity->{loop_pid} // 'unknown' ),
         );
     };
     return 1;
@@ -1584,12 +2643,40 @@ sub stop_loop {
     # A missing pidfile does not mean nothing is running. Returning here - which
     # this did - is how a stop reported success while supervisor loops kept
     # firing every interval, and it is the same wrong assumption start_loop made.
+    # Issue 479: a state file that stands but cannot be
+    # read is not an absent collector. Every reader below
+    # eval-swallows loop_state - discovery reads no loop,
+    # the worker set reads empty, identity reads unproven -
+    # so a torn record let this stop kill what the pidfile
+    # named, or nothing at all, then mark stopped and clean
+    # both files away over workers nobody had even listed.
+    # The record is judged once, here, before any signal:
+    # unreadable dies loudly with the record retained.
+    # No state file is the absent case and stays quiet.
+    if ( -f $self->_statefile($name) ) {
+        my $readable = eval { $self->loop_state($name); 1 };
+        if ( !$readable ) {
+            my $error = $@ || 'unknown error';
+            chomp $error;
+            die "Collector '$name' loop state cannot be read, so its "
+              . "loop and workers cannot be proven stopped; record "
+              . "retained: $error\n";
+        }
+    }
     my $pid;
+    my $recorded_pid;
     if ( -f $pidfile ) {
         $pid = slurp_file($pidfile);
         chomp $pid;
+        $recorded_pid = $pid;
+
+        # An empty or torn pidfile names nobody, exactly as
+        # a missing one does: discovery below, never a stop
+        # that sweeps workers and cleans the record away
+        # while the loop the state confirms keeps firing.
+        $pid = undef if $pid !~ /\A[1-9][0-9]*\z/;
     }
-    else {
+    if ( !defined $pid ) {
         $pid = $self->_find_running_loop($name);
         if ( !defined $pid ) {
             # The process-table scan is procfs-only: on Windows opendir
@@ -1603,9 +2690,10 @@ sub stop_loop {
             # direct runs of t/153 whose stop_loop returned without
             # signalling. Fall back to the launcher-written state, the
             # same channel _adopt_existing_loop_if_running already
-            # trusts, validated the same way. The eval keeps a torn
-            # state file from turning a "nothing found" into a die,
-            # which is stop_loop's contract for an absent collector.
+            # trusts, validated the same way. A torn state file
+            # never reaches here: it died loudly at entry, above,
+            # so this eval covers only a record that went away
+            # or turned unreadable between that read and this one.
             my $state = eval { $self->loop_state($name) };
             my $state_pid = ref($state) eq 'HASH' ? $state->{pid} : undef;
             $pid = $state_pid
@@ -1613,7 +2701,14 @@ sub stop_loop {
               && "$state_pid" =~ /\A[1-9][0-9]*\z/
               && $self->_state_confirms_managed_loop( $name, $state_pid );
         }
-        return if !defined $pid;
+        # No loop found is still not nothing standing: the
+        # state may record workers of a loop already gone
+        # (or of one discovery cannot confirm), and returning
+        # here reported success over exactly those orphans.
+        # Fall through: the else road below sweeps the
+        # recorded workers and dies where any refuse or stand,
+        # and a truly absent collector - no pid, no workers,
+        # no files - still returns undef through it.
     }
     my @state_worker_pids = $self->_state_active_worker_pids($name);
     my $already_reaped = $pid ? $self->_reap_child_process($pid) : 0;
@@ -1625,19 +2720,33 @@ sub stop_loop {
         && ( $self->_is_managed_loop( $pid, $name ) || $self->_state_confirms_managed_loop( $name, $pid ) )
       )
     {
-        # Kill the loop FIRST so it stops spawning new workers and its own
-        # SIGTERM handler can terminate its accurate in-memory worker set. Scale
-        # the grace to the recorded worker count so the loop is not KILL-9'd
-        # mid-cleanup (its handler may spend up to ~2s per stubborn worker).
-        if ( is_windows() ) {
-            # Perl kill TERM never reaches a CreateProcess child (it has no
-            # console to deliver the event to); terminate through the native
-            # process API instead, which maps TERM onto native termination.
-            require Developer::Dashboard::GoRoutine;
-            Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' );
-        }
-        else {
-            kill 15, $pid;
+        my $generation = $self->_loop_start_token($pid);
+        my $loop_proof = {
+            kind  => 'collector',
+            token => $generation,
+            name  => $name,
+        };
+
+        # Issue 479: the census before TERM, as for a
+        # worker, so the KILL census holds a record for a
+        # member the loop's death reparents out of every
+        # chain. Then the loop FIRST, through the seam -
+        # tokenless signals nobody, here as everywhere -
+        # so it stops spawning new workers and its own
+        # SIGTERM handler can terminate its accurate
+        # in-memory worker set, then its proven group
+        # members by exact pid. Scale the grace to the
+        # recorded worker count so the loop is not KILL-9'd
+        # mid-cleanup (its handler may spend up to ~2s per
+        # stubborn worker).
+        my $census = is_windows()
+          ? undef
+          : $self->_census_group_members( $pid, $generation, undef );
+        my $recorded = _recorded_census_tokens($census);
+        my $term_sent = $self->_signal_proven( 'TERM', $pid, $loop_proof );
+        if ( $term_sent && $census ) {
+            $self->_signal_census_members(
+                $pid, $generation, undef, $census, 'TERM' );
         }
         my $grace = 20 + 20 * scalar(@state_worker_pids);
         for ( 1 .. $grace ) {
@@ -1649,7 +2758,10 @@ sub stop_loop {
         # that distinguishes 'told to stop' from 'crashed' would never be
         # written. The stopper records it here, in the same words the handler
         # uses on Unix, so the collector log keeps the same meaning.
-        if ( is_windows() ) {
+        # Only where the seam reported the TERM sent: a refused
+        # gate or a native leaf answering 0 received nothing,
+        # and the log must never say it did.
+        if ( is_windows() && $term_sent ) {
             eval {
                 $self->{collectors}->append_log_entry(
                     $name,
@@ -1659,16 +2771,30 @@ sub stop_loop {
                 );
             };
         }
-        kill 9, -$pid if !is_windows();
-        if ( is_windows() ) {
-            if ( $self->_pid_is_running($pid) ) {
-                require Developer::Dashboard::GoRoutine;
-                Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
-            }
-        }
-        elsif ( $self->_pid_is_running($pid) ) {
-            kill 9, $pid;
-        }
+        # Issue 479: the whole KILL step - group, tree and
+        # direct alike - is withheld from a live holder
+        # whose token changed in the grace, and from one
+        # whose generation was never proven: unreadable is
+        # no proof, not no recycling. Withholding the group
+        # KILL and then KILLing the same holder directly was
+        # the road this closes. A holder already gone is no
+        # proof for its bare pgid either: the group is
+        # censused and only members proven the loop's own
+        # are KILLd, by exact pid (see
+        # _kill_proven_group_members), by descent now or by
+        # the TERM record. Only a positively
+        # recycled number ends the stop quietly below; an
+        # unproven live holder, or group survivors withheld
+        # as unproven, still fail the stop loudly, record
+        # retained, rather than being cleaned away.
+        my $at_kill  = $self->_generation_at_kill( $generation, $pid );
+        my $withheld = $at_kill eq 'recycled' || $at_kill eq 'unproven';
+        my @group_survivors =
+          ( !is_windows() && !$withheld )
+          ? $self->_kill_proven_group_members( $pid, $generation, $recorded )
+          : ();
+        $self->_signal_proven( 'KILL', $pid, $loop_proof )
+          if $self->_pid_is_running($pid) && !$withheld;
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
             sleep 0.1;
@@ -1677,21 +2803,32 @@ sub stop_loop {
         # reap (the KILL escalation path skips its handler). Fix A keeps the
         # persisted set complete, and the sweep kills each worker's process
         # group so command subtrees are reaped too.
-        $self->_terminate_loop_workers(
+        my $workers_stopped = $self->_terminate_loop_workers(
             { map { $_ => 1 } $self->_state_active_worker_pids($name) },
             { name => $name, loop_pid => $pid, recorded_at => $self->_state_recorded_at($name) },
         );
         $self->_reap_child_process($pid);
-        die "Collector '$name' did not stop after TERM and KILL\n" if $self->_pid_is_running($pid);
+        die "Collector '$name' did not stop after TERM and KILL\n" if $self->_pid_is_running($pid) && $at_kill ne 'recycled';
+        die "Collector '$name' workers did not stop; record retained\n"
+          if !$workers_stopped;
+        @group_survivors =
+          grep { !/\A\d+\z/ || kill 0, $_ } @group_survivors;
+        die "Collector '$name' process group survivors withheld "
+          . "as unproven (@group_survivors); record retained\n"
+          if @group_survivors;
     }
     else {
         # The loop is not signalable here (already dead/crashed, foreign
         # namespace, or unrecognized): still sweep any workers recorded in state
         # so a crashed loop does not leave orphaned worker subtrees behind.
-        $self->_terminate_loop_workers(
-            { map { $_ => 1 } @state_worker_pids },
-            { name => $name, loop_pid => $pid, recorded_at => $self->_state_recorded_at($name) },
-        ) if @state_worker_pids;
+        if (@state_worker_pids) {
+            my $workers_stopped = $self->_terminate_loop_workers(
+                { map { $_ => 1 } @state_worker_pids },
+                { name => $name, loop_pid => $pid, recorded_at => $self->_state_recorded_at($name) },
+            );
+            die "Collector '$name' workers did not stop; record retained\n"
+              if !$workers_stopped;
+        }
     }
     $self->{collectors}->mark_stopped($name);
     if ( $pid && !$same_namespace ) {
@@ -1699,7 +2836,11 @@ sub stop_loop {
         return $pid;
     }
     $self->_cleanup_loop_files($name);
-    return $pid;
+
+    # Nobody found returns what the pidfile recorded (a zero
+    # or torn entry, or undef where no pidfile stood): the
+    # discovery above is what changed, not the answer's shape.
+    return defined $pid ? $pid : $recorded_pid;
 }
 
 # running_loops()
@@ -1857,74 +2998,157 @@ sub _process_title {
 
 # _is_managed_loop($pid, $name)
 # Checks whether a pid belongs to a managed collector loop.
+# Issue 479 F-C: one proven-identity gate for the runner,
+# the web gate's principle in collector evidence. A bare
+# collector title, the loop-name environ flag alone and a
+# Windows pidfile number were the old proofs, and every
+# runtime's loop - or any process that sets the title -
+# carries them, so a stop signalled strangers and
+# neighbours. A holder is this loop only on (a) its initial
+# environ naming this loop AND this runtime, (b) its launch
+# argv naming this loop with this runtime's key, the
+# Windows CIM and qemu channel, where the environ and the
+# title are both unreadable, or (c) the loop record's start
+# token exact in this scope (_state_confirms_managed_loop),
+# the Linux channel, where the loop's own $0 assignment has
+# overwritten environ and cmdline. Another runtime's
+# readable marker refuses outright. A real loop always
+# carries at least one: its spawner records the token, the
+# loop stamps its own when the record has none, and its
+# argv carries the runtime key where argv survives.
 # Input: process id integer and collector name string.
 # Output: boolean managed flag.
 sub _is_managed_loop {
     my ( $self, $pid, $name ) = @_;
     return 0 if !$pid || !kill 0, $pid;
+    return $self->_is_managed_loop_in_scope(
+        $pid, $name,
+        {   key    => $self->_runtime_state_key,
+            root   => sub { $self->{paths} ? $self->{paths}->state_root : undef },
+            record => sub { $self->_state_confirms_managed_loop( $name, $pid ) },
+        } );
+}
+
+# _is_managed_loop_in_state_root($pid, $name, $dir)
+# Issue 479, PR 582 review: liveness of a collector in a
+# SCANNED state root, judged read-only in that root's own
+# scope, for housekeeping only - nothing is ever signalled
+# on this answer, and signalling keeps the strict current
+# scope of _is_managed_loop above. Housekeeping used to ask
+# the current runtime's gate about every aged root, so a
+# neighbour's living loop was refused for correctly naming
+# the neighbour - another runtime's readable marker, an
+# argv key that is not the current key, a record read from
+# the wrong root - and an aged root with no readable
+# metadata was removed from under it; the current runtime's
+# own collector, named by a stale pidfile in the scanned
+# root, was accepted just as wrongly. A state root's
+# directory name is its runtime key (the 32-hex hash of its
+# runtime root), so the scanned scope is that key where the
+# name carries one, the directory itself, and that
+# directory's own loop record, token exact against the
+# live holder - on Linux the only proof a running loop
+# still carries, its environ and cmdline overwritten by
+# its own $0 assignment. No path here creates or rewrites
+# anything in the scanned root: state_root is never called
+# for it, and a missing or unreadable record proves
+# nothing rather than dying.
+# Input: process id, collector name and state root path.
+# Output: boolean managed flag.
+sub _is_managed_loop_in_state_root {
+    my ( $self, $pid, $name, $dir ) = @_;
+    return 0 if !defined $dir || $dir eq '';
+    $dir =~ s{[/\\]+\z}{} if length $dir > 1;
+    my ($key) = $dir =~ m{(?:\A|[/\\])([0-9a-fA-F]{32})\z};
+    return $self->_is_managed_loop_in_scope(
+        $pid, $name,
+        {   key    => $key,
+            root   => $dir,
+            record => sub {
+                $self->_scanned_record_confirms_loop( $dir, $name, $pid );
+            },
+        } );
+}
+
+# _scanned_record_confirms_loop($dir, $name, $pid)
+# The scanned root's own loop record, read where it stands
+# and judged by the one record rule, in the scanned scope:
+# its runtime, where the record names one, must be this
+# directory, and no home is asked for, because the scanned
+# runtime's home is not this process's to know. The name
+# comes from a pidfile entry, so a name that is no plain
+# directory entry reads no record at all.
+# Input: state root path, collector name and pid.
+# Output: boolean.
+sub _scanned_record_confirms_loop {
+    my ( $self, $dir, $name, $pid ) = @_;
+    return 0
+      if !defined $name || $name eq '' || $name =~ m{[/\\\0]}
+      || $name eq '.' || $name eq '..';
+    my $file = File::Spec->catfile( $dir, 'collectors', $name, 'loop.json' );
+    return 0 if !-f $file;
+    my $state = eval {
+        open my $fh, '<', $file or die "Unable to read $file: $!";
+        local $/;
+        my $payload = scalar <$fh>;
+        close $fh;
+        json_decode( $payload // '' );
+    };
+    return $self->_loop_record_confirms( $state, $name, $pid, $dir, undef );
+}
+
+# _is_managed_loop_in_scope($pid, $name, $scope)
+# The one loop identity gate, in a named scope: the runtime
+# key (where one is known), the state root, and the record
+# judgement for that scope. See _is_managed_loop for the
+# channels; a readable marker naming another key or root
+# refuses outright in every scope.
+# Input: pid, collector name and scope hash reference.
+# Output: boolean managed flag.
+sub _is_managed_loop_in_scope {
+    my ( $self, $pid, $name, $scope ) = @_;
+    return 0 if !$pid || !kill 0, $pid;
     return 0 if !$self->_same_pid_namespace($pid);
+    my $key     = $scope->{key};
+    my $runtime = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_LOOP_RUNTIME' );
+    return 0
+      if defined $runtime && $runtime ne ''
+      && ( !defined $key || $runtime ne $key );
+    my $root = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' );
+
+    # The scope root is resolved only where a readable root
+    # marker asks for it: the current scope's state_root
+    # rewrites its own metadata, which a probe of a dead or
+    # markerless holder never used to do.
+    my $scope_root = defined $root
+      ? ( ref( $scope->{root} ) eq 'CODE' ? $scope->{root}->() : $scope->{root} )
+      : undef;
+    return 0
+      if defined $root && $root ne '' && defined $scope_root
+      && $root ne $scope_root;
     my $marker = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_LOOP_NAME' );
-    return 1 if defined $marker && $marker eq $name;
+    return 1
+      if defined $marker && $marker eq $name
+      && ( ( defined $runtime && defined $key && $runtime eq $key )
+        || ( defined $root && defined $scope_root && $root eq $scope_root ) );
+    # Issue 479: the token-exact record is judged before the title.
+    # Both prove the same loop, but on Windows the title is a
+    # PowerShell CIM query and the record's token is another, so a
+    # proven loop paid both on every probe - running_loops over two
+    # loops took about 17 seconds under load in proof 1246, long
+    # enough for a short-lived loop to end inside its own listing.
+    # A record that proves nothing (missing, tokenless, another
+    # holder) returns without a token query wherever it can, and
+    # the launch-argv road below is unchanged for loops with no
+    # proving record.
+    return 1 if $scope->{record}->();
+    return 0 if !defined $key;
     my $title = $self->_read_process_title($pid);
-    return 1 if defined $title && $title ne '' && $title eq $self->_process_title($name);
-    # A non-matching title NO LONGER ends the check. On Windows /proc and ps
-    # are both unavailable, so a loop's title is never observable - and under
-    # qemu user-mode emulation the title IS observable but wrong, because the
-    # guest's $0 write never reaches the host's /proc and the cmdline still
-    # shows the emulator-prefixed spawn argv. Both are the same situation:
-    # the title cannot confirm the loop, so fall through to the persisted
-    # loop state, which requires pid+name+process_name to match and still
-    # answers 0 for a foreign pid.
-    return 1 if $self->_state_confirms_managed_loop( $name, $pid );
-    # Windows-only fallback: the env marker and the process title are both
-    # unobservable there (no /proc, no ps), and loop.json lands slowly
-    # through the atomic replace, so a live loop can have a pidfile but no
-    # confirming state yet - or a torn read mid-replace. A live pid that
-    # matches the pidfile we wrote for this name is a loop we started;
-    # refusing to recognise it makes running_loops delete the pidfile and
-    # the state, orphaning the live loop permanently (no /proc scan on
-    # Windows can ever recover it), and stop_loop then never signals it.
-    # The pid-reuse risk (a stale pidfile pid reassigned to a foreign
-    # process) is negligible next to that certain orphaning, and the stop
-    # fallback already targets from the pidfile alone.
-    #
-    # A title or marker that POSITIVELY disagrees vetoes this fallback
-    # (t/07 645): a live foreign process whose command line says something
-    # else is not our loop, even when a pidfile names its pid - without
-    # the veto, stop_loop('foreign') signalled the test process itself.
-    # Only an unavailable title/marker (undef or empty - the process
-    # table has no entry for the pid), a title showing our own
-    # loop-helper argv (collector-loop-foreground --name <name> --runtime
-    # <key>, the shape a real Windows loop child's CIM command line
-    # always has, since $0 never rewrites it), or a title carrying our
-    # own loop title as a token (a manual child spawned with $0 set to
-    # 'd2 collector: <name>', t/07 635, whose -e code carries the title
-    # inside the launch command line) leaves the fallback in place for
-    # the slow / torn loop.json replace it was added for. The shape
-    # alone is not enough: a loop from another runtime has the same
-    # helper shape with a different --runtime token, and confirming it
-    # here would let stop_loop signal another runtime's loop.
-    if ( $^O eq 'MSWin32' ) {
-        my $runtime_key = $self->_runtime_state_key;
-        # The loop title is hoisted out of the match: a method call inside
-        # a regex never runs (Perl interpolates only the $self variable,
-        # stringified, and treats ->_process_title(...) as literal text),
-        # so matching against it inline can never agree with any title.
-        my $loop_title = $self->_process_title($name);
-        my $title_disagrees = defined $title && $title ne ''
-          && !( $title =~ /\bcollector-loop-foreground\b/
-            && $title =~ /--name\s+\Q$name\E(?:\s|\z)/
-            && $title =~ /--runtime\s+\Q$runtime_key\E\b/ )
-          && !( $title =~ /\b\Q$loop_title\E\b/ );
-        my $marker_disagrees = defined $marker && $marker ne $name;
-        if ( !$title_disagrees && !$marker_disagrees ) {
-            my $recorded = eval { slurp_file( $self->_pidfile($name) ) };
-            if ( !$@ && defined $recorded ) {
-                chomp $recorded;
-                return 1 if $recorded =~ /^\d+$/ && $recorded == $pid;
-            }
-        }
-    }
+    return 1
+      if defined $title
+      && $title =~ /\bcollector-loop-foreground\b/
+      && $title =~ /--name\s+\Q$name\E(?:\s|\z|")/
+      && $title =~ /--runtime\s+\Q$key\E\b/;
     return 0;
 }
 
@@ -2025,6 +3249,52 @@ sub _find_running_loop {
     return;
 }
 
+# _loop_start_token($pid)
+# Issue 479: one process's start token, the same evidence
+# the web gate reads - Linux procfs ticks, Windows CIM
+# creation ticks as a digit string, and the whole-second
+# creation epoch where that is all the platform gives
+# (macOS, with its stated same-second weakness).
+# Input: pid. Output: hash reference with ticks and/or
+# started, or undef.
+sub _loop_start_token {
+    my ( $self, $pid ) = @_;
+    return undef if !defined $pid || $pid !~ /^\d+$/;
+    if ( is_windows() ) {
+        my ( undef, $created, $ticks ) = $self->_worker_process_identity($pid);
+        my %token;
+        $token{ticks}   = "$ticks"        if defined $ticks;
+        $token{started} = int($created) . '' if defined $created;
+        return %token ? \%token : undef;
+    }
+    my %token;
+    my $ticks = $self->_process_start_ticks_posix($pid);
+    $token{ticks} = "$ticks" if defined $ticks;
+    my $epoch = $self->_process_creation_epoch_posix($pid);
+    $token{started} = int($epoch) . '' if defined $epoch;
+    return %token ? \%token : undef;
+}
+
+# _loop_identity_fields($pid)
+# The token and scope fields a loop record carries, read at
+# spawn by the spawner or by the loop itself - never minted
+# for a holder somebody merely found.
+# Input: pid. Output: hash of record fields.
+sub _loop_identity_fields {
+    my ( $self, $pid ) = @_;
+    my %fields = ( kind => 'collector' );
+    if ( $self->{paths} ) {
+        $fields{runtime} = $self->{paths}->state_root;
+        $fields{home}    = $self->{paths}->home;
+    }
+    my $token = eval { $self->_loop_start_token($pid) };
+    if ($token) {
+        $fields{startticks} = $token->{ticks}   if defined $token->{ticks};
+        $fields{starttime}  = $token->{started} if defined $token->{started};
+    }
+    return %fields;
+}
+
 # _state_confirms_managed_loop($name, $pid)
 # Confirms a managed collector loop from persisted loop-state metadata when the
 # process marker or title is not observable yet.
@@ -2035,15 +3305,60 @@ sub _state_confirms_managed_loop {
     return 0 if !defined $name || $name eq '';
     return 0 if !$pid || !kill 0, $pid;
     my $state = eval { $self->loop_state($name) };
+    return $self->_loop_record_confirms(
+        $state, $name, $pid,
+        $self->{paths} ? $self->{paths}->state_root : undef,
+        $self->{paths} ? $self->{paths}->home       : undef );
+}
+
+# _loop_record_confirms($state, $name, $pid, $root, $home)
+# The one loop-record rule, for the current runtime's record
+# and a scanned root's alike: pid, name, title and kind exact,
+# the runtime and home the scope knows exact where the record
+# names them, and the start token exact against the live
+# holder. A scope that knows no home (a scanned root) asks
+# for none.
+# Input: record hash or undef, name, pid, state root or undef,
+# home or undef. Output: boolean.
+sub _loop_record_confirms {
+    my ( $self, $state, $name, $pid, $root, $home ) = @_;
+    return 0 if !defined $name || $name eq '';
+    return 0 if !$pid || !kill 0, $pid;
     return 0 if !$state || ref($state) ne 'HASH';
     return 0 if ( $state->{pid} || 0 ) != $pid;
     return 0 if ( $state->{name} || '' ) ne $name;
     return 0 if ( $state->{process_name} || '' ) ne $self->_process_title($name);
-    # The recorded pid+name+process-title identity is strong evidence we own
-    # this loop even when /proc and ps are unavailable (Windows), so recognize
-    # any live recorded loop except one that has already marked itself stopped.
     return 0 if ( $state->{status} || '' ) eq 'stopped';
-    return 1;
+
+    # Issue 479 F-C: pid, name and title in a file are a
+    # claim, not identity - a stale tokenless state naming
+    # a stranger signalled that stranger. The record proves
+    # the holder only in this runtime/home scope with its
+    # start token rechecked exact against the live process,
+    # the web gate's record rule in the runner's own record.
+    # A record with no token (an older version's loop) is
+    # discovery only; the loop's own next state write stamps
+    # its token, so a living loop proves itself again.
+    return 0
+      if defined $root && defined $state->{runtime}
+      && $state->{runtime} ne $root;
+    return 0
+      if defined $home && defined $state->{home}
+      && $state->{home} ne $home;
+    # Kind is read, not assumed from the file the record
+    # sits in: a serve, supervisor or ajax record copied
+    # into a collector state proves no collector, token
+    # exact and all. Every token a loop record carries was
+    # stamped beside its kind, so a token with no collector
+    # kind is no loop record either.
+    return 0 if ( $state->{kind} || '' ) ne 'collector';
+    return 0 if !defined $state->{startticks} && !defined $state->{starttime};
+    my $token = $self->_loop_start_token($pid) or return 0;
+    return "$state->{startticks}" eq $token->{ticks} ? 1 : 0
+      if defined $state->{startticks} && defined $token->{ticks};
+    return "$state->{starttime}" eq $token->{started} ? 1 : 0
+      if defined $state->{starttime} && defined $token->{started};
+    return 0;
 }
 
 
@@ -2084,8 +3399,10 @@ sub _read_process_title {
         # token at its end is followed by a closing quote. Token
         # matches must therefore accept any non-word terminator (a word
         # boundary), not just whitespace or end of string.
-        # The Where-Object filter keeps this to the one
-        # pid instead of scanning the whole table, and the command line
+        # The CIM -Filter keeps this to the one pid at the
+        # provider; a Where-Object pipeline enumerated the whole
+        # process table first and filtered afterwards (issue 479,
+        # proof 1246). The command line
         # is flattened to one line first, mirroring _ps_processes, so a
         # child spawned with a multi-line -e script cannot split the
         # output. A pid the table no longer lists is simply unknown.
@@ -2100,7 +3417,7 @@ sub _read_process_title {
         # concatenation inside it would silently become part of the
         # script text instead of Perl code.
         my $script = sprintf(
-            q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq %d } | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; [Console]::Out.WriteLine($cmd) }},
+            q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; [Console]::Out.WriteLine($cmd) }},
             $pid,
         );
         my ( $title, undef, $exit_code ) = capture {
@@ -2219,6 +3536,25 @@ sub _write_loop_state {
         %data,
         name => $name,
     );
+
+    # Issue 479: a token belongs to one generation. A write
+    # naming a different pid than the record held, carrying
+    # no token of its own, drops the old generation's token
+    # instead of merging it onto the new pid; and a loop
+    # writing its own state stamps its own token when the
+    # record has none - self-knowledge, the backstop for a
+    # failed spawn read or a record lost while it lived.
+    if ( defined $data{pid} && defined $existing->{pid}
+        && $data{pid} != $existing->{pid}
+        && !exists $data{startticks} && !exists $data{starttime} )
+    {
+        delete @state{qw(startticks starttime)};
+    }
+    if ( ( $state{pid} || 0 ) == $$
+        && !defined $state{startticks} && !defined $state{starttime} )
+    {
+        %state = ( %state, $self->_loop_identity_fields($$) );
+    }
     if (   defined $started_at_fallback
         && !defined $existing->{started_at}
         && defined $state{started_at} )
@@ -2513,7 +3849,11 @@ sub _run_code {
     my $timed_out = 0;
     my ( $stdout, $stderr, $exit_code ) = capture {
         local $SIG{ALRM} = sub { die "__COLLECTOR_TIMEOUT__\n" };
-        alarm( int( ( $timeout_ms + 999 ) / 1000 ) );
+        # Issue 552: code mode keeps the millisecond promise;
+        # Time::HiRes::alarm is unimplemented on Windows, where
+        # the whole-second alarm is the route.
+        if ( $^O eq 'MSWin32' ) { alarm( int( ( $timeout_ms + 999 ) / 1000 ) ) }
+        else { Time::HiRes::alarm( $timeout_ms / 1000 ) }
         my $result = eval $code;
         if ($@) {
             if ( $@ =~ /__COLLECTOR_TIMEOUT__/ ) {
@@ -2540,10 +3880,27 @@ sub _run_code {
 # Output: never returns.
 sub _shutdown_loop {
     my ( $self, $name, $status, $active_workers ) = @_;
-    $self->_terminate_loop_workers(
+    my $workers_stopped = ref($active_workers) ne 'HASH'
+      || $self->_terminate_loop_workers(
         $active_workers,
         { name => $name, loop_pid => $$, recorded_at => undef },
-    ) if ref($active_workers) eq 'HASH';
+      );
+
+    # Issue 479: the verdict is honoured. Workers refused
+    # or still standing keep the loop record exactly as it
+    # stands - pidfile, running state, recorded worker set
+    # and all - so the stopper's sweep still has something
+    # true to work from. Writing stopped and cleaning both
+    # files away over workers just reported standing was
+    # the road this closes. The loop still exits: it was
+    # told to stop, and its record, not its life, is what
+    # the survivors need kept.
+    if ( !$workers_stopped ) {
+        warn "d2 stop: collector '$name' workers refused or "
+          . "still standing; loop record retained, not stopped "
+          . "and cleaned away\n";
+        exit 0;
+    }
     $self->_write_loop_state(
         $name,
         {

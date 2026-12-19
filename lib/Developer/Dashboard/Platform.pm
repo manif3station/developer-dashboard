@@ -564,8 +564,9 @@ sub shell_command_argv {
 
 # command_in_path($name)
 # Resolves a command name from PATH using PATHEXT semantics on Windows when needed.
+# A candidate counts when it is a regular file; the execute bit is never tested.
 # Input: bare command name.
-# Output: absolute executable path string or undef when not found.
+# Output: matched file path string or undef when not found.
 sub command_in_path {
     my ($name) = @_;
     return if !defined $name || $name eq '';
@@ -604,16 +605,18 @@ sub command_in_path {
 }
 
 # command_in_path_direct($name)
-# Resolves a bare command name from PATH to a file the native process spawn
-# can execute directly. On Windows only .exe/.com/.bat/.cmd candidates
-# count: an extensionless POSIX script is NOT returned, even though it is
-# a file on PATH, because neither CreateProcess nor cmd can execute it -
-# handing it to a bare system() call fails with rc 65280 (t/05 tests
-# 694/696: the fake vim). A bare name carrying a path separator is not a
-# PATH lookup at all and returns undef. On Unix this is command_in_path:
-# any executable file on PATH runs.
+# Resolves a bare command name from PATH to the first matching file meant
+# for a direct native process spawn. On Windows only .exe/.com/.bat/.cmd
+# candidates count: an extensionless POSIX script is NOT returned, even
+# though it is a file on PATH, because neither CreateProcess nor cmd can
+# execute it - handing it to a bare system() call fails with rc 65280
+# (t/05 tests 694/696: the fake vim). A bare name carrying a path
+# separator is not a PATH lookup at all and returns undef. On Unix this
+# is command_in_path unchanged, which tests -f and never -x, so a
+# non-executable file earlier in PATH wins over an executable one later
+# and the result may not be executable at all.
 # Input: bare command name.
-# Output: absolute executable path string or undef when not found.
+# Output: matched file path string or undef when not found.
 sub command_in_path_direct {
     my ($name) = @_;
     return if !defined $name || $name eq '';
@@ -1272,6 +1275,39 @@ instead of the meaningless stat bits. On Unix the mode helper is the stat mode
 unchanged.
 
 =for comment FULL-POD-DOC START
+
+=head2 serve_platform
+
+Takes no arguments and returns the platform the serve fork-safety guard acts on,
+which in the product is C<$^O>. It is a step of its own so a suite can stand the
+platform down through the seam instead of faking the interpreter.
+
+=head2 windows_acl_can_set_owner_only
+
+Takes no arguments and answers whether this environment can set owner-only
+ACLs, the single capability the ACL-dependent tests need, so a host that cannot
+skips with a reason instead of failing. In list context it returns the verdict
+and the reason; in scalar context the verdict alone. The reason is undef when
+the environment is capable, and otherwise names the missing capability and
+C<icacls>. A non-Windows host is capable, since chmod carries the lock there.
+Test mode is checked first and outranks the C<DD_TEST_WINDOWS_ACL> simulation
+hook: with C<DD_TEST_MODE> set the lock is not applied at all, so the probe
+reports that the step will not block, in words that never claim the environment
+itself can set ACLs. The verdict never consults the CPU architecture.
+
+=head2 command_in_path_direct
+
+Takes a bare command name and resolves it from C<PATH> to the first matching
+file meant for a direct native process spawn, or undef. On Windows only
+C<.exe>, C<.com>, C<.bat> and C<.cmd> candidates count: an extensionless POSIX
+script on PATH is not returned, because neither CreateProcess nor cmd can
+execute it and handing it to a bare C<system> call fails. A name carrying a
+path separator is not a PATH lookup at all and returns undef. On Unix it is
+C<command_in_path> unchanged, and that lookup tests only that a candidate is a
+regular file, never that it is executable. A non-executable file earlier in
+C<PATH> therefore wins over an executable one later in C<PATH>, and the result
+is not a promise that a native spawn can execute what came back; a caller that
+needs that promise has to test the execute bit itself.
 
 =head1 PURPOSE
 

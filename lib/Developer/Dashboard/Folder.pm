@@ -312,6 +312,42 @@ code that expects a C<Folder> package.
 
 Configure and resolve compatibility folders.
 
+=head2 AUTOLOAD
+
+Any other bareword method name is resolved as a named folder, so
+C<< Developer::Dashboard::Folder->some_alias >> returns a directory path string
+rather than calling a declared subroutine. Resolution starts before any
+alias table: a name that is already an absolute path, or a directory that
+exists as spelled relative to the current directory, is returned as it
+stands, so an existing F<./notes> shadows a configured C<notes> alias.
+Three older names are not
+subroutines at all: C<runtime_root> (C<dd>), C<bookmarks_root>
+(C<bookmarks>) and C<config_root> (C<configs>). After those come the fixed
+accessors C<home>, C<tmp>, C<dd>, C<bookmarks>, C<configs> and C<postman>,
+aliases given to C<configure>, configured path aliases, and a non-empty
+C<DEVELOPER_DASHBOARD_PATH_E<lt>NAMEE<gt>> environment variable, with the
+name upper-cased. A resolved absolute path that does not exist yet is created
+as a side effect. One configured form is not a path at all: an alias stored
+for lazy creation (C<create =E<gt> 1>, with or without a mode) stands in the
+configuration as a metadata hash, and that hash reference is what comes back
+here, uncreated - this compatibility layer never unpacks it, so a caller must
+not treat the return as a directory path without checking for a reference
+first. The path registry, not this layer, owns lazy creation. C<DESTROY>
+returns quietly; an unknown name dies with
+C<Unknown folder 'name'>. The set follows configuration and the environment,
+so it is an open set.
+
+=head2 postman
+
+  my $dir = Developer::Dashboard::Folder->postman;
+
+Takes no argument and returns the postman directory under the configs
+directory, creating it first when it does not exist. Existence is all that
+is checked: a directory already standing without write permission is
+returned unchanged, so the caller still handles its own write failures.
+It is a declared method,
+so AUTOLOAD never sees the name.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE

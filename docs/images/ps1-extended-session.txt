@@ -1,0 +1,11 @@
+$ d2 ps1 --mode extended
+(2026-12-17 17:35:03) 🚨DBackups ✅BBuilds ✅TTest suite [Home: /tmp/d2ac2home2]
+> 
+$ d2 ps1
+(2026-12-17 17:35:04) 🚨D ✅B ✅T [Home: /tmp/d2ac2home2]
+> 
+
+Master 413db3b91 code, isolated Linux demo home, indicators set with
+d2 indicator set (builds ok, tests ok, backups error). Real command
+output above, rendered in headless Chromium so the status glyphs
+stand; the demo home path and times are volatile.

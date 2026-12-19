@@ -583,6 +583,94 @@ __END__
 
 Developer::Dashboard::IndicatorStore::Watch - optional filesystem event adapter
 
+=head1 SYNOPSIS
+
+  my $watch = Developer::Dashboard::IndicatorStore::Watch->new;
+  if ($watch) {
+      $watch->configure( $signature, \@directories );
+      my $fresh = $watch->unchanged($signature);
+      my $why   = $watch->last_error;
+      $watch->close;
+  }
+
+=head1 DESCRIPTION
+
+An optional, nonblocking filesystem event watcher, and optional is the contract:
+C<new> returns undef where no native backend is available, and the caller falls
+back to its portable metadata and content validator instead of losing snapshot
+reuse. Linux uses inotify through the distribution's XS extension, macOS
+optionally FSEvents, and Windows wide-character directory notification through
+the same extension; the native entry points are private and this Perl face is all
+a caller sees. A backend hash may be injected instead, which is how the contract
+is tested deterministically, and a backend missing a callback its shape requires
+dies at construction. Failures in a backend that is available stay visible
+through C<last_error> rather than reading as an unchanged tree.
+
+Two constants name the bounds. C<EVENT_MASK> is the inotify mask observed, and
+C<MACOS_EVENT_READ_BOUND_US> is how long, in microseconds, one macOS poll may wait
+for events after the stream has signalled: far inside any caller's patience, and
+spent only on a signal whose events never arrive, since a delivered batch returns
+at once.
+
+=head1 METHODS
+
+=head2 event_mask
+
+Returns C<EVENT_MASK>, the unsigned inotify bit mask covering writes, attribute
+changes, creation, deletion and renames - the mutations that can invalidate a
+snapshot, and no others.
+
+  my $mask = $watch->event_mask;   # 0x00000fce
+
+=head2 last_error
+
+Returns the diagnostic for the most recent watcher setup or read failure, or
+undef when the watcher is healthy or merely observed an ordinary filesystem
+event. An event is not an error, and this is how a caller tells them apart.
+
+=head2 close
+
+Releases the active watcher descriptor and clears the inventory identity it was
+configured with, so a later C<configure> starts from nothing rather than from a
+stale signature. Returns true when no descriptor remained or it closed cleanly,
+and false, with C<last_error> populated, when the backend's closure failed.
+
+=head2 new
+
+  my $watch = Developer::Dashboard::IndicatorStore::Watch->new(%args);
+
+Builds a filesystem watcher over the native backend for this platform, or
+over the backend hash reference given, which is how tests stand in for one.
+Returns undef when the platform has no native backend, so the caller falls
+back to polling rather than failing. A backend that is not a hash reference,
+or that lacks a code reference its shape requires - configure_paths,
+unchanged and close, or initialize, add_watch and close - dies naming the
+missing piece. Nothing is watched until configure.
+
+=head2 configure
+
+  my $ok = $watch->configure( $signature, \@paths );
+
+Points the watcher at one inventory: a signature string naming that
+inventory and an array reference of directory paths, duplicates and empty or
+reference values dropped. A reference or undefined signature, or paths that
+are not an array reference, dies. Configuring the same signature over the
+same paths again is a no-op returning 1. Otherwise the old watch is closed
+and the new one built; returns 1 when it stands, and 0 with last_error set
+when the backend cannot initialise or watch a directory, the watcher left
+disabled rather than half watching.
+
+=head2 unchanged
+
+  my $same = $watch->unchanged($signature);
+
+Polls the active watch without blocking. Returns 1 only when a watch stands,
+the signature given is the one configured, and no filesystem event is queued.
+Any event, a different or missing signature, and no standing watch all
+return 0, which is the caller's signal to run its portable signature check.
+A backend error, a closed descriptor or a backend that answers nothing
+disables the watcher, records last_error and returns 0.
+
 =head1 PURPOSE
 
 Provides a small, nonblocking event watcher used to validate stable indicator
@@ -632,6 +720,21 @@ Developer::Dashboard::IndicatorStore may use the adapter for its stable
 collector synchronization. The repository tests use an injected backend to
 exercise event and error handling without relying on a particular operating
 system.
+
+=head1 CONSTANTS
+
+=head2 EVENT_MASK
+
+C<0x00000fce>, the inotify event mask used to observe write and namespace
+mutations. Callable as
+C<Developer::Dashboard::IndicatorStore::Watch::EVENT_MASK()>.
+
+=head2 MACOS_EVENT_READ_BOUND_US
+
+C<200_000> microseconds: how long one macOS poll may wait for FSEvents events
+after the stream's handle has signalled before the poll stops waiting. A
+delivered batch returns at once, so the bound is only ever spent on a signal
+whose events never arrive.
 
 =head1 EXAMPLES
 

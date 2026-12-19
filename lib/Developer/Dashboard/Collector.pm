@@ -964,9 +964,76 @@ C<< __PACKAGE__->new_from_all_folders->read_output($alias) >> for a caller
 that wants one collector's latest output without holding onto the collector
 object itself. Still returns the object as its fourth value.
 
-Construct and manage collector storage.
-
 =for comment FULL-POD-DOC START
+
+=head2 update_status
+
+Takes a collector name and a code reference. Under an exclusive lock on the
+collector's status lock file it reads the current status, calls the callback
+with that hash reference, and writes what the callback returns atomically,
+with C<name> and C<updated_at_epoch> stamped over it unconditionally: a
+callback that sets either key itself has it overwritten, the name with the
+collector's and the epoch with the time of the write. The returned hash is the
+whole new status, not a patch: a callback that means to keep a field carries it
+forward itself, which is what the lifecycle methods below do, and the lock is
+what stops concurrent workers losing each other's active-run counters. A missing name, a callback
+that is not code, or a callback that does not return a hash reference dies.
+Returns the written status file path.
+
+  $collector->update_status( 'build', sub {
+      my ($current) = @_;
+      return { %{$current}, note => 'queued' };  # the whole new status
+  } );
+
+=head2 mark_run_started
+
+Takes a collector name and an optional partial status hash reference, and
+records one execution start through C<update_status>, raising the active-run
+count by one so singleton and bounded-multiple loop modes stay accurate.
+Returns the written status file path.
+
+  $collector->mark_run_started('build');
+
+=head2 mark_run_finished
+
+Takes a collector name and named result fields such as C<exit_code>, C<stdout>
+and C<stderr>, writes the result, and lowers the active-run count under the
+same lock, so an overlapping run finishing cannot clear another live worker.
+C<exit_code> is required and must be a defined integer, so a run of unknown
+outcome can never be recorded as a success. Returns the written status file
+path.
+
+  $collector->mark_run_finished( 'build',
+      exit_code => 0, stdout => $out, stderr => $err );
+
+=head2 mark_stopped
+
+Takes a collector name and resets its consumer-facing status so a stopped loop
+is no longer reported as running: the live-run counters are cleared, the other
+recorded fields are kept, and the stop time is recorded. A collector with no
+status file yet is left alone and the call returns undef; the command layer,
+which must record a user stop even for a never-run collector, uses
+C<record_stopped> instead. Otherwise returns the written status file path.
+
+  my $path = $collector->mark_stopped('build');  # undef if never recorded
+
+=head2 record_stopped
+
+Takes a collector name and makes the same field updates as C<mark_stopped>,
+except that a collector with no status file yet gains one carrying the stop,
+so a user stop of a never-run collector is recorded exactly like any other.
+Returns the written status file path.
+
+  $collector->record_stopped('build');
+
+=head2 new_from_all_folders
+
+  my $collector = Developer::Dashboard::Collector->new_from_all_folders;
+
+Class method, no arguments. Builds the path registry from the public folder
+inventory and returns a collector store over it, for callers that hold no
+registry of their own. Everything new would refuse, this refuses the same
+way.
 
 =head1 PURPOSE
 

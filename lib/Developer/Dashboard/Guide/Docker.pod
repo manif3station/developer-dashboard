@@ -50,7 +50,7 @@ The resolver also supports isolated service folders without adding entries to
 dashboard JSON config. If
 C<./.developer-dashboard/config/docker/green/compose.yml> exists in the current
 project it wins; otherwise the resolver falls back to
-C<~/.developer-dashboard/config/docker/green/compose.yml>. C<d2 docker compose config> and operational commands first resolve the
+the home layer's C<config/docker/green/compose.yml> (C<~/.developer-dashboard/> where it exists or nothing does yet, C<~/.d2/> where only that name stands; the long name alone is wrong on a short-name machine). C<d2 docker compose config> and operational commands first resolve the
 base Compose config, including configured non-service project/addon/mode
 files, and read its resulting C<services:> map.
 
@@ -97,6 +97,23 @@ use C<d2 docker list>.
 Add C<--disabled> to show only disabled
 services or C<--enabled> to show only enabled services.
 
+The two filters are independent negatable switches, both off by
+default, so their negations do not mean the opposite filter.
+C<--no-enabled> and C<--no-disabled> merely switch that filter off
+again: alone, or together, they list every service, exactly as the
+bare C<d2 docker list> does. C<--no-enabled> is not the
+disabled-only view (that is C<--disabled>) and C<--no-disabled> is
+not the enabled-only view (that is C<--enabled>). Their one real
+use is undoing a switch earlier on the line, for example one a
+wrapper supplied: where a switch stands more than once its last
+spelling wins, so C<d2 docker list --enabled --no-enabled> lists
+everything and C<d2 docker list --enabled --disabled
+--no-enabled> lists the disabled services. The usage error fires
+only where both filters are still on after parsing, or a positional
+argument remains. No other list command carries these switches;
+C<d2 skills list> in particular takes only C<-o>/C<--output> and
+always lists enabled and disabled skills together.
+
 If the invocation directory contains C<compose.yml>, C<compose.yaml>,
 C<docker-compose.yml>, or C<docker-compose.yaml>, those local files are the
 base stack and the Compose command runs from that directory. For execution,
@@ -117,6 +134,14 @@ no local base or explicit Compose file exists but isolated runtime service
 files do, the enabled files seed the first config pass to preserve
 ecosystem-wide auto-discovery; Compose's resulting service map still controls
 the final stack.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/docker-dry-run.png" alt="The whole d2 docker compose --dry-run config document for a two-service stack: the base compose file, the db and web service files layered after it, the command that would run, layers, precedence and the services db and web. Docker was not invoked." /></p>
+
+=end html
+
+A dry run in full: every layered file and the command that would run, with Docker never invoked.
 
 For operational actions such as C<build>, C<up>, and C<down>, layered files are
 first materialised into a temporary Compose file. The final Compose invocation
@@ -194,6 +219,22 @@ matching skill env while preserving all-service operations. When C<--dry-run> is
 terminal sees the normal streaming output from C<docker compose> itself
 instead of a dashboard JSON wrapper.
 
+One rewrite stands inside the wrapper: C<d2 docker compose
+exec E<lt>serviceE<gt> dashboard ...> is rewritten to run C<d2>
+inside the container, so C<dashboard> there names this product,
+not a binary the image must carry. Service names are also
+inferred from the compose arguments where they stand there,
+which is how a plain C<up foo> scopes its environment. The
+inference is by value, not position: every non-flag argument
+that names a known service counts, wherever it stands, with no
+check on what part of the command it is. So in a stack carrying
+services named C<up> and C<foo>, a plain C<up foo> selects both
+for environment resolution and can load the unrelated C<up>
+skill environment too, and a service name standing as a flag value or
+a container command word counts the same way. Naming the
+services outright with C<--service> is what stops the inference
+for environment resolution where that matters.
+
 =head2 Addons, modes and configured files
 
 An addon and a mode are not files the resolver discovers by name: both are
@@ -236,50 +277,58 @@ visible, and a container already running is reused rather than
 replaced - so reattaching to a workspace does not quietly throw away
 the container the work is standing in.
 
-=head2 Publishing Docker Hub images
+=head2 The Dockerfiles in this tree
 
-The repository's master-push workflow publishes a runnable Docker image from
-the latest C<master> checkout. It first runs the repository C<install.sh> to
-install the platform tools and Perl environment, then builds a fresh
-Dist::Zilla archive from that checked-out source and installs that archive
-into the image with C<cpanm --notest>.
+No workflow in this tree publishes a Docker image. F<.github/> carries
+F<.github/docker/Dockerfile> and no F<workflows/> directory at all, so
+nothing here runs on a push to C<master>, accepts a manual dispatch, reads
+Docker Hub secrets, pushes a versioned tag or C<latest>, or gates a publish
+on the test and coverage suites. An earlier version of this page described
+all of that as standing; it does not, and whether any image stands on a
+registry is not something this tree establishes. What stands is a product Dockerfile
+you can build yourself, one of three Dockerfiles in the tree: the other
+two, F<.clusterfuzzlite/Dockerfile> and F<integration/blank-env/Dockerfile>,
+are test harnesses, not product images.
 
-This final local-archive install deliberately
-replaces the version that the bootstrap installer may have fetched from
-MetaCPAN, so the image contains the current repository code.
+The Dockerfile pins its Ubuntu 24.04 base by digest - what kind of digest
+that is, a multi-platform manifest or a single image, is not established
+by anything in this tree -
+and takes one build argument, C<DIST_VERSION>, with no default: the build
+stops unless it equals the C<version> in F<dist.ini>. It copies the checkout
+to F</workspace>, installs the GTK and appindicator headers the XS bundle's
+tray helper needs, then runs the repository F<install.sh> with
+C<DD_INSTALL_CPAN_TARGET=Developer::Dashboard> - the published distribution,
+to bootstrap the runtime - installs Dist::Zilla and the plugins F<dist.ini>
+names, builds this checkout's tarball with C<dzil build>, and reinstalls that
+exact archive with C<cpanm --notest --reinstall> before deleting
+F</workspace>. So the final payload is the checkout, not the published
+release, but the build needs the network throughout - apt, the installer and
+CPAN - and runs no test suite: a comment in the Dockerfile says the full suite
+and coverage gate run before packaging, and a comment is not a gate, since
+nothing in this tree runs them for you. The platform is the builder's choice
+too; the Dockerfile's comment names C<linux/amd64> and C<linux/arm64> and
+notes Docker publishes no macOS-kernel image, Apple Silicon running the Linux
+arm64 variant through Docker Desktop's Linux VM, but no file here selects or
+builds both.
 
-The regular container/release gates run the full test and coverage suites
-before publishing. The multi-platform image build skips rerunning those suites
-under QEMU for each target architecture; the tarball itself is still installed
-and its install is verified separately in a blank Docker environment.
+  docker build -f .github/docker/Dockerfile \
+    --build-arg DIST_VERSION=<the version in dist.ini> -t developer-dashboard .
 
-The workflow selects the GitHub Actions environment C<release>, whose
-secrets C<DOCKER_HUB_USER> and C<DOCKER_HUB_TOKEN> provide the Docker Hub
-credentials. It pushes two tags under C<DOCKER_HUB_USER/developer-dashboard>:
-the distribution version read from C<dist.ini> (for example C<5.88>) and
-C<latest>.
-
-A manual workflow dispatch also builds the current C<master>
-branch. The image targets C<linux/amd64> and
-C<linux/arm64>; Docker does not support a macOS-kernel image platform, while
-Apple Silicon can run the Linux arm64 image using Docker Desktop's Linux VM.
-
-The Ubuntu Linux base image is pinned by its multi-platform manifest digest,
-and every GitHub Action dependency is pinned to a full commit SHA.
-
-For example, pull the moving tag or a pinned version:
-
-  docker pull YOUR_DOCKER_HUB_USER/developer-dashboard:latest
-  docker pull YOUR_DOCKER_HUB_USER/developer-dashboard:5.88
-
-The container entrypoint is C<d2>, its working directory is F</root>, and it
-exposes port 7890 - publishing that port is still yours to do, and the web
-service binds loopback unless a host is explicitly configured, so a
-container you mean to reach from outside needs both. There are no image
-options beyond the tag: no build argument a user sets, no volume declared,
-and no environment variable the image itself reads; runtime state lives in
-the container's home unless you mount your own. The versioned tag is intended for selecting
-a known image build; C<latest> follows successful master builds.
+The image entrypoint is C<d2>, its working directory is F</root>, it exposes
+port 7890, and it sets C<PERL_LOCAL_LIB_ROOT>, C<PERL5LIB> and C<PATH> for the
+F</root/perl5> install. No volume is declared, so runtime state lives in the
+container's home unless you mount your own. Exposing the port publishes
+nothing: that is still yours to do, and on a fresh runtime C<d2 serve> binds
+C<127.0.0.1:7890>, which a published port cannot reach, while saved settings
+win over that default on later starts. One command breaks the loopback
+default and is a defect, in a container as anywhere: C<d2 serve workers N> on
+a stopped dashboard starts it on C<0.0.0.0:7890>, ignoring the
+saved host and port, C<--host> and C<--port> each changing its half of the address independently
+- C<--host> alone leaves port 7890, C<--port> alone leaves C<0.0.0.0> -
+and neither changing SSL, which the background child reloads from saved settings. Do not use it to start anything. A container you mean
+to reach from outside needs the port published and an explicit wide bind
+given to C<d2 serve> itself, with a helper login standing first, because a
+wide bind is a dashboard other people can reach.
 
 =begin html
 

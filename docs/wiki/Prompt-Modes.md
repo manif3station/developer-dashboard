@@ -1,4 +1,4 @@
-<!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
 # Prompt and ps1 Modes
 
 `d2 ps1` prints the prompt the shell integration draws. This page is the
@@ -6,7 +6,8 @@ mode and option reference; [Prompt](Prompt) covers the shell bootstrap,
 `cdr`, completion and the branch marker in full.
 
 ```sh
-d2 ps1 [--jobs N] [--cwd PATH] [--mode MODE] [--color]
+d2 ps1 [--jobs N] [--cwd PATH] [--mode MODE] [--color|--no-color]
+       [--max-age N] [--width N] [--no-indicators]
 ```
 
 The shape is fixed: a `(YYYY-MM-DD HH:MM:SS)` timestamp prefix, dashboard
@@ -24,19 +25,26 @@ symlinked refs are not followed, and a detached HEAD shows the matching
 | --- | --- |
 | `compact` (the default) | Status glyph, then the icon where one stands, and only the label's first character where none does. The full label never stands on the compact line. |
 | `extended` | Status glyph, icon, and a real label in full. |
-| `tmux-status` | Not a prompt at all: the indicator strip alone, in compact form, with a clock timestamp last. With `--width N` the parts that do not fit the first line overflow to a second; without a width, or where everything fits, one line. No working directory, jobs suffix or branch marker. |
+| `tmux-status` | Not a prompt at all: the indicator strip alone, in compact form, with a clock timestamp last. With `--width N` each part in turn goes to the second line where adding it would pass the width, and stays on the first where it fits - so a later small part can land back on top after a larger one overflowed, and the first part never overflows however wide it is. Without a width, one line. No working directory, jobs suffix or branch marker. |
 | `tmux-status-top` | The first of those two lines only. |
 | `tmux-status-bottom` | The overflow line only, empty where nothing overflowed. |
 
 In every mode the indicator name is an identity key, never display text: an
 omitted label, and a label equal to the indicator name, count as no label at
-all. A successful check carries the ok glyph, a failing or not-yet-run check
-the alarm, and a paused collector - a timer-controlled collector outside its
-window - the pause glyph; the alarm belongs to error states only, on every
-surface. A collector with no indicator hash shows nowhere. On macOS a
+all. The glyph is chosen from the status word, case-insensitively, and
+the sets are wider than ok and error. The ok check: `yes`, `running`,
+`secure`, `ok`, `clean` - so a running collector carries the check, not
+a collecting glyph of its own here. The alarm: `wrong`, `stopped`,
+`insecure`, `reloading`, `missing`, `error`, `dirty`, `down` - missing,
+stopped and dirty included, so the alarm does not belong to error states
+only. `paused` - a timer-controlled collector outside its window - takes
+the pause glyph. Any other word has no glyph of its own and the
+indicator's icon stands in that place. A collector with no indicator hash shows nowhere. On macOS a
 `macmenu` collector leaves the prompt line for the menu bar; on every other
 platform it stays exactly as if it had not opted in. See
 [Collectors](Collectors) and [Platform Differences](Platform-Differences).
+
+![A terminal session: d2 ps1 --mode extended shows the timestamp, the alarm glyph with D Backups in full, green checks with B Builds and T Test suite in full, and the home directory; plain d2 ps1 below shows the same indicators compact, glyph and icon only.](https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/ps1-extended.png)
 
 ## Options
 
@@ -51,20 +59,24 @@ the indicators. `--color=1` is refused the same way.
 | --- | --- |
 | `--jobs N` | The shell's job count, shown as a suffix when non-zero. The generated adapters supply it per shell: Bash uses its jobs escape, Zsh refreshes `PS1` through a `precmd` hook, POSIX `sh` uses a prompt command without bash escapes, PowerShell uses a `prompt` function. |
 | `--cwd PATH` | Render for that working directory instead of the current one. The ordinary lookup uses the operating system's own `getcwd`; a distinct logical `$PWD` is preserved only after both paths are confirmed to identify the same directory. |
-| `--mode` | `compact` or `extended`, above. |
-| `--color` / `--no-color` | Colour the indicator fragments by status: green for ok, red for missing, error and down states, yellow when stale, cyan otherwise. |
-| `--max-age N` | The staleness threshold, in seconds, for indicator state. |
-| `--width N` | Terminal width in cells, used by the tmux status strip to split over one or two lines. |
+| `--mode` | One of the five modes above: `compact`, `extended`, `tmux-status`, `tmux-status-top`, `tmux-status-bottom`. |
+| `--color` / `--no-color` | Colour the indicator fragments by status. Stale wins over everything, yellow, an ok collector included; then green for `ok` and `clean`, red for `missing`, `error`, `dirty` and `down`, cyan for every other word, `running` and `paused` included. The colour test is case-sensitive where the glyph test is not, so a capitalised word keeps its glyph and falls to cyan. |
+| `--max-age N` | The staleness threshold, in seconds, for indicator state. Default 300. A record already marked stale counts as stale whatever its age. |
+| `--width N` | The tmux status strip's line width, counted in Unicode code points, not terminal cells: a wide glyph, an emoji with a variation selector and a combining mark each count by their code points, so the split can sit a few cells out from what the terminal draws. Colour escapes are stripped before the count. |
 | `--no-indicators` | Suppress the inline indicator fragments. The generated bootstrap uses this inside a dashboard tmux session, where indicators move to the status block instead. |
 
-Workspace context: if `WORKSPACE_REF`, or the older `TICKET_REF`, was seeded
-into the current tmux session, `d2 ps1` reads it from tmux when the shell
-environment does not already export it, and skips that probe entirely outside
-tmux. In a `d2 workspace` session with `DEVELOPER_DASHBOARD_TMUX_STATUS=1`,
+Workspace context: `WORKSPACE_REF` in the shell environment wins, and the
+older `TICKET_REF` stands where it is absent. Only `TICKET_REF` is ever
+probed from tmux: inside tmux, with no `TICKET_REF` exported, `d2 ps1` asks
+the session environment for that one name, and skips the probe entirely
+outside tmux and on Windows. A `WORKSPACE_REF` seeded into the tmux session
+alone, never exported to the shell, is not read. In a `d2 workspace` session with `DEVELOPER_DASHBOARD_TMUX_STATUS=1`,
 indicators appear on the first row of the two-line bottom status block and
 the second row keeps tmux's session and window list; ordinary tmux sessions
 keep the normal inline prompt, your tmux config file is not edited, and the
-managed sessions refresh the block every 15 seconds.
+managed sessions refresh the block every 15 seconds. The status options
+are set globally on that tmux server, not session-locally, so another
+session inheriting them picks up the same block - a defect, named as one.
 
 The three tmux modes are what a dashboard workspace session puts in its
 status block, and they are ordinary modes you can run yourself - to see
@@ -72,6 +84,19 @@ exactly what the strip will say, or to feed a status line of your own.
 An unrecognised mode name is not an error: it renders the ordinary prompt
 with compact indicator fragments, since only `extended` widens them and
 only the three tmux names leave the prompt shape.
+
+![A tmux workspace session named demo: the d2 prompt with timestamp, the demo workspace marker, the project directory and the main branch, d2 version answering 6.59 and git status showing main, and below, cropped to it, the status block's first row with the clock and disk indicators healthy and the time.](https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/tmux-workspace.png)
+
+A `d2 workspace demo` session: the prompt carries the workspace, the
+directory and the branch, and the indicators stand on the status block's
+first row instead of the prompt line. Source: a real workspace session on
+Linux against a fresh demo home with two demo collectors serving, the
+shell wired with the installer's own `d2 shell bash` bootstrap, captured
+from the tmux pane 17 December 2026 and cropped to the prompt and the
+indicator row; the pane text stands beside the picture as
+`tmux-workspace-session.txt`. The demo home's tmux config set only a
+status-right clock, so no machine name stands in the picture; the
+dashboard itself edits no tmux config.
 
 ## The core project and Git indicators
 

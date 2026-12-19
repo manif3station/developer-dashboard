@@ -1050,15 +1050,19 @@ conversation transcript is stored.
 
 Call C<run_ask(args =E<gt> \@ARGV)> from the staged helper. The parser accepts a
 single backend flag (C<--claude>, the default, or C<--codex>, C<--copilot>,
-C<--gemini>), an optional C<--model>, repeatable C<--file> attachments, C<--new>
-to start a fresh conversation, and C<--no-memory> to skip the transcript for one
-turn. The chosen backend becomes sticky for the workspace. The claude backend
-prefers the Anthropic API when a key resolves from C<ANTHROPIC_API_KEY> or the
-C<claude> config domain, and otherwise falls back to the local C<claude> CLI. The
-transcript is stored under the runtime state root keyed by C<WORKSPACE_REF> (or
-the active project root) and secured to owner-only permissions. On the
-direct-API path, a question the model cannot answer from the prompt alone
-triggers the C<tool_use> loop automatically -- there is no separate flag to
+C<--gemini>, C<--nova>), an optional C<--model>, repeatable C<--file>
+attachments, C<--new> to start a fresh conversation, and C<--no-memory> to skip
+the transcript for one turn; C<--docs> prints the curated onboarding context
+and C<--help> the usage text, each returning before any backend work. The chosen
+backend becomes sticky for the workspace. The claude backend prefers the
+Anthropic API when a key resolves from C<ANTHROPIC_API_KEY> or the C<claude>
+config domain, and otherwise falls back to the local C<claude> CLI. The nova
+backend calls the Amazon Nova REST endpoint directly, requires
+C<NOVA_API_KEY>, and rejects image attachments, though text files still inline.
+The transcript is stored under the runtime state root keyed by
+C<WORKSPACE_REF> (or the active project root) and secured to owner-only
+permissions. On the claude direct-API path, a question the model cannot
+answer from the prompt alone triggers the C<tool_use> loop automatically -- there is no separate flag to
 opt in, and a plain question that needs no repo search is unaffected.
 
 =head1 WHAT USES IT
@@ -1331,13 +1335,13 @@ Renders C<PS1> output from cached indicator state in compact or extended
 mode, with optional color and stale-state marking, so prompt redraws stay
 cheap and do not rerun expensive health checks.
 
-=item C<dashboard>
+=item C<d2>
 
 Canonical command-line entrypoint for runtime, page, collector, prompt, and
-user CLI extension operations. It is the only public executable the
-distribution installs into the global PATH, so generic helper names stay
-inside the dashboard runtime instead of leaking into the wider shell
-ecosystem.
+user CLI extension operations. C<bin/d2> is the only public executable the
+distribution installs (it is the sole C<EXE_FILES> entry; there is no
+C<dashboard> executable), so generic helper names stay inside the dashboard
+runtime instead of leaking into the wider shell ecosystem.
 
 =item C<d2 of> / C<d2 open-file>
 

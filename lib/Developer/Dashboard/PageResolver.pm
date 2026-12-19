@@ -276,6 +276,16 @@ Resolve saved and generated pages.
 
 =for comment FULL-POD-DOC START
 
+=head2 resolution_report
+
+Takes a page id, resolves it exactly as C<load_named_page> does, and returns
+what the resolver already knew and used to discard: a hash reference with
+C<resolved> as C<0> or C<1>, C<steps> as an array reference of the sources
+consulted in order, each with its source, outcome and any detail, and C<error>
+when resolution failed. It does not die on a missing page, which is the point:
+a mistyped or renamed id gets the paths that were tried, as Perl's own loader
+answers, instead of a bare not-found.
+
 =head1 PURPOSE
 
 This module resolves which page object should answer a browser request. It decides whether a request targets a saved bookmark, a config-backed provider page, or another page source, and it hands the resulting page object to the rest of the web stack in a normalized shape.

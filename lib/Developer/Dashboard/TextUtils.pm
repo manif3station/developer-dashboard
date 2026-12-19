@@ -42,6 +42,9 @@ C<Developer::Dashboard::Web::App> (DD-891) - the same "small helper
 reimplemented per file instead of shared" pattern this project already
 fixed once in C<Developer::Dashboard::DirEntries> (DD-762).
 
+It is internal and unstable. Whitespace here is Perl's C<\s> at the two ends
+only; internal spacing and every other character are left alone.
+
 =head1 PURPOSE
 
 Give every module that needs to strip leading/trailing whitespace from a

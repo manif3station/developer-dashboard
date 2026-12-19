@@ -594,6 +594,20 @@ uses the time it is read. C<-f> follows newly appended lines in web, collector,
 or combined scope; when combined, it polls both sources without blocking on one.
 Follow output places the web stream first, then collector streams alphabetically.
 
+=head1 FUNCTIONS
+
+=head2 run_runtime_command
+
+  my $code = Developer::Dashboard::CLI::RuntimeControl::run_runtime_command(
+      command => $name, args => \@argv,
+      runtime => $runtime, config => $config, collectors => $collectors );
+
+Dispatches the runtime control commands. Every argument named above is
+required, args must be an array reference, and a missing or mistyped one
+dies naming it. Log and logs go to the log command, restart and stop to the
+scoped lifecycle command, and the chosen command's numeric exit code is
+returned. Any other command name dies as unsupported.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE

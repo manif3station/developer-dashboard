@@ -986,6 +986,12 @@ SIGNAL_PERL
             return 1;
         };
         local *Developer::Dashboard::Web::Server::_wait_for_ssl_backend_ready = sub { return 1 };
+
+        # Issue 527: the fixture pid is a mock, but the group
+        # check reads the host process table - a real same-user
+        # group at that id would take real signals past the
+        # mocked terminate. Stubbed to no group, as in t/88.
+        local *Developer::Dashboard::Web::Server::_ssl_backend_group = sub { return 0 };
         local *IO::Socket::INET::new = sub {
             return Local::FrontendListener->new;
         };
@@ -1005,9 +1011,15 @@ SIGNAL_PERL
             'backend process receives explicit executable arguments and its internal endpoint' );
         is( $spawned[0][1]{process_group}, 1, 'backend process is isolated in a managed process group' );
         is( $spawned[1][0][0], $^X, 'backend watchdog runs under the same perl' );
-        is( $spawned[1][0][-4], '-e', 'backend watchdog runs an inline program' );
-        is( $spawned[1][0][-2], $$, 'backend watchdog watches the frontend process' );
-        is( $spawned[1][0][-1], 4243, 'backend watchdog watches the spawned backend process' );
+        # Positions are named from the -e marker, never counted
+        # from the end: issue 527 added the recorded start ticks
+        # after the backend pid, and the next argument must not
+        # break these cells again.
+        my @watchdog_argv = @{ $spawned[1][0] };
+        my ($e_at) = grep { $watchdog_argv[$_] eq '-e' } 0 .. $#watchdog_argv;
+        ok( defined $e_at, 'backend watchdog runs an inline program' );
+        is( $watchdog_argv[ $e_at + 2 ], $$, 'backend watchdog watches the frontend process' );
+        is( $watchdog_argv[ $e_at + 3 ], 4243, 'backend watchdog watches the spawned backend process' );
         is_deeply( $spawned[1][1], {}, 'backend watchdog is spawned without process-group isolation' );
         is_deeply( $terminated[0], [ 4243, 'TERM' ], 'frontend shutdown terminates the managed backend process' );
     }
@@ -1053,6 +1065,8 @@ SIGNAL_PERL
     {
         no warnings 'redefine';
         local *Developer::Dashboard::GoRoutine::spawn = sub { return 4244 };
+        local *Developer::Dashboard::Web::Server::_ssl_backend_group = sub { return 0 };
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 1 };
         local *Developer::Dashboard::GoRoutine::process_running = sub { return 1 };
         local *Developer::Dashboard::GoRoutine::terminate_process = sub {
             push @stopped, [@_];

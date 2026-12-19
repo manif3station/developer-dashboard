@@ -258,8 +258,12 @@ sub _state_root_has_live_collectors {
         # forever. Reuse CollectorRunner's already-established identity check
         # (pid namespace + env marker/process-title match) instead of
         # duplicating it, keyed off the collector name the pidfile is named for.
+        # Issue 479: judged in the SCANNED root's own scope, read-only -
+        # the current runtime's gate refused a neighbour's living loop
+        # for naming the neighbour, and accepted the current runtime's
+        # own collector named by a stale pidfile here.
         my ($name) = $entry =~ /\A(.*)\.pid\z/;
-        if ( $name ne '' && $self->_collector_runner->_is_managed_loop( $pid, $name ) ) {
+        if ( $name ne '' && $self->_collector_runner->_is_managed_loop_in_state_root( $pid, $name, $dir ) ) {
             closedir $dh;
             return 1;
         }
@@ -402,6 +406,31 @@ typical Windows one both hid the real temp files and produced relative patterns
 that resolved against the process working directory. A temp directory that is
 absent yields an empty scan; one that exists and cannot be read raises an error
 rather than reporting an empty scan.
+
+=head1 METHODS
+
+=head2 new
+
+  my $keeper = Developer::Dashboard::Housekeeper->new( paths => $paths );
+
+Takes the required paths registry and returns the housekeeper over it. A
+missing registry dies.
+
+=head2 run
+
+  my $summary = $keeper->run(%args);
+
+Removes stale dashboard temp state and dashboard-owned temp files, rotates
+collector logs and sweeps expired sessions. Min_age_seconds is how old a
+thing must be before it is removed, 3600 by default, and anything that is
+not a non-negative integer dies. Now_epoch fixes the clock for the log
+rotation, and a true dry_run reports what a real run would scan, remove and
+rotate without removing a cleanup target, rotating log contents or deleting
+a session record. That is the whole guarantee: the lookups on the way can
+still create state directories and runtime records, and log rotation opens
+its lock file before the dry-run check, so a dry run is not disk-silent. Returns a hash
+reference: ok, happened_at, the age and dry-run flag used, scanned counts by
+kind, the removed items and their count.
 
 =for comment FULL-POD-DOC START
 

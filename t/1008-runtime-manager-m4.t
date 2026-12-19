@@ -369,6 +369,13 @@ my $powershell_log = File::Spec->catfile( $fakebin, 'powershell-log.txt' );
 # can find it. Skip the whole block where /proc is not available,
 # the same shape as the looks-loop skip. The block holds six
 # checks: the found case asserts both the count and the pid.
+# Issue 479: every staged worker also carries AJAX_FILE, the
+# ajax kind word PageRuntime::_saved_ajax_env sets beside the
+# singleton and the root in a real worker - only that kind's
+# word, no other - so the found worker is a whole ajax
+# holder, and each refused twin is refused for the marker
+# its cell names, never for a missing kind word. The plain
+# process stays bare: no marker at all is its point.
 SKIP: {
     skip 'the ajax second loop needs /proc (procfs)', 6
       unless $manager->_procfs_available;
@@ -376,6 +383,7 @@ SKIP: {
     my $root = $paths->state_root;
     my $ajax = _spawn_sleep(
         env => {
+            DEVELOPER_DASHBOARD_AJAX_FILE      => '/staged/ajax.pl',
             DEVELOPER_DASHBOARD_AJAX_SINGLETON => '1',
             DEVELOPER_DASHBOARD_RUNTIME_ROOT   => $root,
         },
@@ -395,6 +403,7 @@ SKIP: {
 
     my $wrong_root = _spawn_sleep(
         env => {
+            DEVELOPER_DASHBOARD_AJAX_FILE      => '/staged/ajax.pl',
             DEVELOPER_DASHBOARD_AJAX_SINGLETON => '1',
             DEVELOPER_DASHBOARD_RUNTIME_ROOT   => '/somewhere/else',
         },
@@ -406,6 +415,7 @@ SKIP: {
 
     my $empty_singleton = _spawn_sleep(
         env => {
+            DEVELOPER_DASHBOARD_AJAX_FILE      => '/staged/ajax.pl',
             DEVELOPER_DASHBOARD_AJAX_SINGLETON => '',
             DEVELOPER_DASHBOARD_RUNTIME_ROOT   => $root,
         },
@@ -417,6 +427,7 @@ SKIP: {
 
     my $empty_marker = _spawn_sleep(
         env => {
+            DEVELOPER_DASHBOARD_AJAX_FILE      => '/staged/ajax.pl',
             DEVELOPER_DASHBOARD_AJAX_SINGLETON => '1',
             DEVELOPER_DASHBOARD_RUNTIME_ROOT   => '',
         },
@@ -694,11 +705,39 @@ SKIP: {
     # _is_managed_web to return 0, which it does everywhere for
     # an unmarked pid or a pid with no process behind it.
     SKIP: {
-        skip 'the watcher fallback needs /proc (procfs) to recognise a managed web', 6
+        skip 'the watcher fallback needs /proc (procfs) to recognise a managed web', 8
           unless $manager->_procfs_available;
 
-        my $web = _spawn_sleep(
+        # Issue 479 controls: the old WEB_SERVICE flag alone, and
+        # another runtime root, prove nobody. Kind-proven markers
+        # (hostile eleven): the root alone proves no kind either,
+        # so a staged serve carries WEB_SERVICE 1, the word its
+        # real spawner sets beside this runtime's root, and only
+        # that kind's word; the foreign twin carries the same
+        # word, so it is refused for its root, never for a
+        # missing word. The flag alone stays flag alone: a kind
+        # word with no root is its point. The children are real,
+        # so their start token reads from procfs for real, the
+        # simulated-Windows fallback included (_identity_rows
+        # reads the proc tree first). Gate never stubbed.
+        my $flagged = _spawn_sleep(
             env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+        is( $manager->_stop_web_pid_as_its_watcher( $flagged, $log_path, '' ), undef,
+            'issue 479: the WEB_SERVICE flag alone is left alone' );
+        _kill_child($flagged);
+        my $neighbour = _spawn_sleep(
+            env => {
+                DEVELOPER_DASHBOARD_WEB_SERVICE  => '1',
+                DEVELOPER_DASHBOARD_RUNTIME_ROOT => '/some/other/runtime',
+            } );
+        is( $manager->_stop_web_pid_as_its_watcher( $neighbour, $log_path, '' ), undef,
+            'issue 479: another runtime root marker is left alone' );
+        _kill_child($neighbour);
+        my $web = _spawn_sleep(
+            env => {
+                DEVELOPER_DASHBOARD_WEB_SERVICE  => '1',
+                DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root,
+            } );
         is( $manager->_stop_web_pid_as_its_watcher( $web, $log_path, '' ), $web,
             'the ordinary stop ends a managed web at runtime $OS_NAME' );
         # The stop has already waited for the web to go, but the reap
@@ -714,7 +753,10 @@ SKIP: {
         ok( $gone, 'the web is gone after the ordinary stop' );
 
         my $spared = _spawn_sleep(
-            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+            env => {
+                DEVELOPER_DASHBOARD_WEB_SERVICE  => '1',
+                DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root,
+            } );
         {
             local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
             is( $manager->_stop_web_pid_as_its_watcher( $spared, $log_path, '' ), $spared,
@@ -722,11 +764,11 @@ SKIP: {
         }
         is( $manager->_pid_is_running($spared), 1,
             'the web is still alive: the fake taskkill ends nothing' );
-        # Issue 343's ruled sequence: the TERM send carries /T
-        # only, and /F joins only on the KILL send for the pids
-        # still standing (the t/1123 pins state the same rule).
-        is( _read_file($taskkill_args), "/PID $spared /T\n/PID $spared /T /F\n",
-            'the fallback TERMd then KILLd the web through the fake taskkill' );
+        # Issue 479 supersedes 343 here: no send carries /T - a tree
+        # flag signals children no identity check ever saw. Exact pid
+        # only, /F on the KILL send alone.
+        is( _read_file($taskkill_args), "/PID $spared\n/PID $spared /F\n",
+            'the fallback TERMd then KILLd the exact proven pid, no /T anywhere' );
         like( _read_file($log_path), qr/web tree not listed: the process tree of web pid $spared/,
             'the fallback logs that the web tree was not listed' );
         _kill_child($spared);
@@ -1054,31 +1096,63 @@ CHILD
     my $root = $paths->state_root;
     # The ajax worker is found by the markers alone: a title would
     # need $0, and $0 loses the /proc environ view the markers are
-    # read from.
+    # read from. Issue 479: AJAX_FILE rides beside the singleton,
+    # as PageRuntime::_saved_ajax_env sets it in a real worker.
+    # The singleton scan is candidacy; stop_web regates every
+    # ajax pid at the TERM under kind ajax, and the root plus
+    # singleton without the kind word proves no kind there, so
+    # a singleton-only fixture was dropped at the TERM and
+    # never reached the taskkill list below. Only the ajax
+    # word stands - no WEB_SERVICE, so no ambient word is
+    # needed for the specific one to name the role.
     my $ajax = _spawn_sleep(
         env => {
+            DEVELOPER_DASHBOARD_AJAX_FILE      => '/staged/ajax.pl',
             DEVELOPER_DASHBOARD_AJAX_SINGLETON => '1',
             DEVELOPER_DASHBOARD_RUNTIME_ROOT   => $root,
         },
     );
     my $legacy = _spawn_sleep( title => 'd2 serve' );
     select undef, undef, undef, 0.3;
+    # Issue 479: the title is candidacy only. This runtime record,
+    # token captured as its spawner captures it, is the identity;
+    # a titled stranger with no record is pinned refused in t/46/t/09.
+    $manager->_write_web_state( {
+        pid => $legacy, status => 'running',
+        port => $manager->_configured_web_port,
+        $manager->_record_identity_fields( $legacy, 'serve' ),
+    } );
 
     my $rc = $manager->stop_web();
-    # There is no web state, but running_web finds the live legacy
-    # web in the process table, so stop_web returns its pid.
+    # Issue 479: the return is the verdict. The fake taskkill in
+    # this section records its args and exits 0 without ending
+    # anything - by design, so the lingering checks below see live
+    # processes, and both workers are asserted still alive at the
+    # end of the block. The children are not TERM/KILL-resistant:
+    # probed live, the same child shape survives the fake untouched
+    # and dies to one real TERM. No signal is ever delivered here,
+    # so a proven generation stands through the TERM and KILL
+    # rounds and stop_web owes 0, never the pid: returning it
+    # reported a stopped serve over a live one. The record is
+    # retained with it, so a later stop still holds the identity.
+    # The delivering-taskkill control at the end of this block
+    # proves the same stop returns the pid where the signal really
+    # lands, so 0 here is not refuse-everybody.
     # On Windows the legacy worker is found only by its $0 title
     # 'd2 serve', and $0 does not change the process CommandLine
-    # there, so the real process table has no 'd2 serve' row and
-    # stop_web returns undef. Skip this check there; the call above
-    # still runs. This block localises $OS_NAME to MSWin32, so
-    # is_windows() reads true here on every leg. Guard on $^O, the
-    # real OS, so the skip fires only on real Windows. $^O is never
-    # localised in this file.
+    # there, so the real process table has no 'd2 serve' row.
+    # Skip these checks there; the call above still runs. This
+    # block localises $OS_NAME to MSWin32, so is_windows() reads
+    # true here on every leg. Guard on $^O, the real OS, so the
+    # skip fires only on real Windows. $^O is never localised in
+    # this file.
     SKIP: {
-        skip 'the legacy worker is found only by its $0 title, which does not read back on Windows', 1
+        skip 'the legacy worker is found only by its $0 title, which does not read back on Windows', 2
           if $^O eq 'MSWin32';
-        is( $rc, $legacy, 'stop_web with a live legacy web and no web state returns the web pid' );
+        is( $rc, 0,
+            'stop_web returns 0, not the pid, where the proven legacy web stands through undelivered TERM and KILL' );
+        is( ( $manager->web_state || {} )->{pid}, $legacy,
+            'the standing generation keeps its record, not cleaned away' );
     }
     # The Windows branch TERMs the web pid first, then the ajax and
     # legacy workers, then KILLs the web pid and the lingering
@@ -1092,13 +1166,12 @@ CHILD
     # assertion, so the file still has 107 checks.
     my $kills_text = _read_file($taskkill_args) // '';
     my @kills = split /\n/, $kills_text;
-    # Issue 343's ruled sequence: the TERM round's sends carry
-    # /T only; /F joins only on the KILL round, for the pids
-    # still standing (the t/1123 pins state the same rule).
+    # Issue 479: exact pids only, no /T on any send; /F joins only
+    # on the KILL round, for the pids still standing.
     my ( $term_a, $term_b )
-        = sort "/PID $ajax /T", "/PID $legacy /T";
+        = sort "/PID $ajax", "/PID $legacy";
     my ( $kill_a, $kill_b )
-        = sort "/PID $ajax /T /F", "/PID $legacy /T /F";
+        = sort "/PID $ajax /F", "/PID $legacy /F";
     if ( scalar(@kills) == 6 ) {
         $kills_text = join( "\n",
             $kills[0],
@@ -1114,7 +1187,7 @@ CHILD
         skip 'the stop_web kills need the ajax worker found through /proc', 1
           unless $manager->_procfs_available;
         is( $kills_text,
-            "/PID $legacy /T\n$term_a\n$term_b\n/PID $legacy /T /F\n$kill_a\n$kill_b\n",
+            "/PID $legacy\n$term_a\n$term_b\n/PID $legacy /F\n$kill_a\n$kill_b\n",
             'stop_web TERMs the web, the ajax and legacy workers, then KILLs the lingering ones' );
     }
     # On Windows the fake powershell IS found on PATH, but it is a
@@ -1135,6 +1208,48 @@ CHILD
         'the legacy worker is still alive: the fake taskkill ends nothing' );
     _kill_child($ajax);
     _kill_child($legacy);
+
+    # Positive control (issue 479): the identical staging with a
+    # taskkill that really delivers - TERM without /F, KILL with
+    # it, exact pid as handed in - stops the proven legacy web,
+    # returns its pid and cleans the record away. Without this,
+    # the 0 above would also pass a stop that refuses everybody.
+    # Unix shell script, so skipped on real Windows like the
+    # other fakes; the real taskkill road runs there in t/09.
+    SKIP: {
+        skip 'the delivering fake taskkill is a Unix shell script', 4
+          if $^O eq 'MSWin32';
+        my $live_bin  = tempdir( CLEANUP => 1 );
+        my $live_args = File::Spec->catfile( $live_bin, 'taskkill-args.txt' );
+        {
+            open my $fh, '>', File::Spec->catfile( $live_bin, 'taskkill' )
+              or die "Unable to write delivering taskkill: $!";
+            print {$fh} "#!/bin/sh\n";
+            print {$fh} "echo \"\$@\" >> '$live_args'\n";
+            print {$fh} "case \" \$* \" in *\" /F \"*) kill -9 \"\$2\" 2>/dev/null ;;\n";
+            print {$fh} "  *) kill -TERM \"\$2\" 2>/dev/null ;; esac\n";
+            print {$fh} "exit 0\n";
+            close $fh or die "Unable to close delivering taskkill: $!";
+            chmod 0755, File::Spec->catfile( $live_bin, 'taskkill' )
+              or die "Unable to chmod delivering taskkill: $!";
+        }
+        local $ENV{PATH} = "$live_bin$Config{path_sep}$ENV{PATH}";
+        my $stopped = _spawn_sleep( title => 'd2 serve' );
+        $manager->_write_web_state( {
+            pid => $stopped, status => 'running',
+            port => $manager->_configured_web_port,
+            $manager->_record_identity_fields( $stopped, 'serve' ),
+        } );
+        is( $manager->stop_web(), $stopped,
+            'stop_web returns the web pid where the signal really lands' );
+        is( $manager->_pid_is_running($stopped), 0,
+            'the proven legacy web is really gone after the delivering stop' );
+        ok( !-f $web_state_file,
+            'the clean stop cleans the record away' );
+        like( _read_file($live_args) // '', qr{^/PID \Q$stopped\E(?: /F)?$}m,
+            'the delivering taskkill was handed the exact proven pid' );
+        _kill_child($stopped);
+    }
 }
 
 # --- _stop_web_pid_as_its_watcher, looks loop (lines 2369-2394) -----------
@@ -1227,7 +1342,10 @@ CHILD
     # Write web state before the stop: on Windows this is the only
     # proof _is_managed_web can use (no /proc marker, no title),
     # and the state names this pid as running on its listener port.
-    $manager->_write_web_state( { pid => $web, status => 'running', port => $port } );
+    # Issue 479: listener plus number proves nobody on Windows either;
+    # the record carries the spawner-captured start token.
+    $manager->_write_web_state( { pid => $web, status => 'running', port => $port,
+        $manager->_record_identity_fields( $web, 'serve' ) } );
     select undef, undef, undef, 0.3;
     is( $manager->_stop_web_pid_as_its_watcher( $web, undef, '' ), $web,
         'the looks loop ends the web through its tree' );
@@ -1259,14 +1377,15 @@ CHILD
       if !defined $port2 || $port2 !~ /^\d+$/ || $port2 < 1;
     # Fresh state for the second child: the file still names the
     # first (now dead) web, so _is_managed_web would not match.
-    $manager->_write_web_state( { pid => $web2, status => 'running', port => $port2 } );
+    $manager->_write_web_state( { pid => $web2, status => 'running', port => $port2,
+        $manager->_record_identity_fields( $web2, 'serve' ) } );
     select undef, undef, undef, 0.3;
     {
         no warnings 'redefine';
         local *Developer::Dashboard::RuntimeManager::_pid_is_running =
           sub { return 1 };
         is( $manager->_stop_web_pid_as_its_watcher( $web2, undef, '' ), $web2,
-            'the wait loop returns the pid after the final kill' );
+            'the wait loop returns the pid; the final kill rechecks the generation and a gone holder takes none' );
     }
     ok( !$manager->_pid_is_running($web2), 'the web is really gone even though liveness was stubbed' );
     _kill_child($web2);

@@ -62,6 +62,22 @@ Provides C<slurp_file>, the single home for the open/read-whole-file idiom
 that used to be written out independently, and had already drifted, at
 three call sites across three modules.
 
+=head1 FUNCTIONS
+
+=head2 slurp_file
+
+  my $text = slurp_file( $path, %opts );
+
+Reads one file whole and returns its contents. By default a file that cannot
+be opened dies naming the path and the error; on_missing set to empty
+returns the empty string instead when the path is not a file, and
+missing_message is a sprintf format given the path and the error for a
+caller's own wording. Raw reads bytes with no translation layer.
+An ordinary empty file returns a defined empty string on the one slurp-mode
+read this makes, with or without normalize_undef. Normalize_undef covers the
+other case: an undefined read result, such as a read failure on an
+already-open handle, becomes the empty string instead of undef.
+
 =head1 PURPOSE
 
 This module exists to give the codebase one place to read a whole file into

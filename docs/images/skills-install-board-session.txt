@@ -1,0 +1,16 @@
+d2 skills install progress
+[OK] Fetch skill source from /tmp/demo-skill
+[OK] Prepare skill layout
+-> Install Makefile dependencies from /tmp/d2-demo/.developer-dashboard/skills/demo-skill/Makefile
+   Running make default for demo-skill from /tmp/d2-demo/.developer-dashboard/skills/demo-skill/Makefile
+   building demo-skill assets
+   compiling templates
+   bundling static files
+
+Issue 555 pictures finish, Linux, branch code at 3c9b0476b (master
+413db3b91 code), isolated demo home only, no personal data. Times,
+process ids and demo paths are volatile. Interactive d2 skills
+install /tmp/demo-skill in a tmux pane; the demo skill is a local git
+repo with cli/hello and a Makefile whose default target prints build
+lines with sleeps, so the board was captured mid-run with the blue
+detail window standing. The install then finished normally.

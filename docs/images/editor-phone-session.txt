@@ -5,3 +5,14 @@ master f664bcc62 (status 200, 38,991 bytes), rendered in a headless
 Chromium at 430 x 1200, below the 900px stacking point: one column,
 the editing column first, the rail and guidance below it rather than
 folded away. Username, host and date-time are volatile.
+
+Replaced on 18 Dec 2026 from the same fresh-home blank editor body
+as editor-workspace.png at master f3d1fec1a (status 200, 39,004
+bytes, isolated network namespace so the status strip carries the
+loopback address only), after issue 592 merged: the standing
+picture still showed the old sentences. Rendered in a headless
+Chromium at 430 x 1200, below the 900px stacking point: one
+column, the page blocks first ("ICON, BOOKMARK and NOTE are in the
+section list.", "Most pages can leave it empty.", "as explained
+under How Tab works."), the section list below them. Username and
+date-time are volatile.

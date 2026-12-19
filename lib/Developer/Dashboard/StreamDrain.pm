@@ -246,6 +246,31 @@ __END__
 
 Developer::Dashboard::StreamDrain - the one place a ready handle is read
 
+=head1 SYNOPSIS
+
+  use Developer::Dashboard::StreamDrain qw(_drain_ready_handle);
+
+  while ( my @ready = $selector->can_read ) {
+      for my $handle (@ready) {
+          my $chunk_ref = $self->_drain_ready_handle( $selector, $handle )
+              or next;
+          # route ${$chunk_ref} wherever this caller sends it
+      }
+  }
+
+=head1 DESCRIPTION
+
+No public API: two underscore-named helpers, exported only on request, arriving
+as methods on the importing class. C<_drain_ready_handle> takes a select object
+and a handle it reported ready, reads up to 8192 bytes, and returns a reference to
+them; undef means the handle is finished and has already been removed from the
+select set and closed, so a caller never closes it twice.
+C<_drain_child_streams_windows> is the whole-loop form for Windows, where select
+cannot see pipes at all and a can-read loop over pipe handles returns at once with
+nothing ready, silently losing the child's output: it takes the two pipe handles,
+a callback given each chunk and which stream it came from, and an optional
+deadline, and polls each pipe in the main thread instead.
+
 =head1 PURPOSE
 
 Provide the single inner drain step shared by the dashboard's inline

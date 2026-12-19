@@ -113,8 +113,7 @@ my $new_sentence = 'There is no HEAD, HTML or CODE1 block yet.';
 my $old_sentence = 'There is no HTML, HEAD or CODE block yet.';
 my $closing =
     'HEAD, HTML and CODE1 are shown below in place, so you can '
-  . 'add them in order. ICON, BOOKMARK and NOTE are in the list '
-  . 'on the left.';
+  . 'add them in order. ICON, BOOKMARK and NOTE are in the section list.';
 my $old_closing =
   'The missing sections are shown below in place, so you can add them in order.';
 my $paragraph_text =

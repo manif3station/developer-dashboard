@@ -3,7 +3,7 @@
 # Pre-Build Security Validation Protocol
 
 **Role:** AI Security Auditor
-**Objective:** Execute 3-tier security validation before running `dzil build`.
+**Objective:** Execute the four numbered security sections below before running `dzil build`.
 **Mandate:** If any critical check fails, the build must be aborted.
 
 ## 1. OpenSSF Scorecard
@@ -21,18 +21,39 @@ bash -ic "scorecard --repo=github.com/manif3station/developer-dashboard"
 * Record every failing or unknown check after the local repo gates, commit, and push are complete.
 * Fail the delivery loop immediately for repo-side security regressions such as `Dangerous-Workflow`, `Pinned-Dependencies`, or other newly introduced workflow and dependency issues.
 * Treat `Branch-Protection`, `Code-Review`, `CI-Tests`, `Signed-Releases`, and `CII-Best-Practices` as real Scorecard checks, but distinguish checkout-fixable items from GitHub settings, merge history, release history, or external badge enrollment.
-* `Signed-Releases` in this repository is backed by the tag-triggered GitHub workflow at `.github/workflows/release-github.yml`; push a `vX.XX` tag when the signed GitHub release needs to exist for Scorecard to observe it.
+* `Signed-Releases` is not backed by anything in this tree. There is no
+  tag-triggered GitHub workflow here: `.github/` holds only
+  `docker/Dockerfile`, and `t/34-scorecard-guardrails.t` pins
+  `release-github.yml` (with the other retired workflows) absent. Pushing a
+  `vX.XX` tag therefore publishes nothing from this repository on its own.
+  Record `Signed-Releases` as unbacked by the checkout, in the same way as
+  the other release-history checks above, until a real signing and
+  publishing process is defined and can be pointed at.
 
-## 2. OWASP ASVS 5.0 Full Gate
+## 2. OWASP ASVS Gate (4.0 chapters listed; 5.0.0 remap owed)
 
 **Tool:** manual audit against the repo security checks plus the shipped
 runtime and release verification suite
 
 **Execution model:**
 
-This repository no longer treats OWASP as a narrow baseline-only spot check.
-The gate is now a full OWASP ASVS 5.0.0 applicability review across every
-chapter:
+This repository does not treat OWASP as a narrow baseline-only spot check.
+The checklist below is an applicability review across the fourteen
+OWASP ASVS 4.0 chapters:
+
+It is not a full OWASP ASVS 5.0.0 review, and must not be recorded as one.
+ASVS 5.0.0 (May 2025) reorganised the standard into seventeen chapters,
+among them V1 Encoding and Sanitization, V6 Authentication, V15 Secure
+Coding and Architecture, V16 Security Logging and Error Handling and
+V17 WebRTC, with the old architecture chapter removed and its content
+spread across the others. The chapter list and the minimum-evidence
+bullets in this file still key off the 4.0 numbers, so moving to 5.0.0 is a
+security remap - deciding where each control and each piece of repo
+evidence lands in the seventeen chapters, and what the new chapters ask
+that this list never did - not a relabel of the heading. That remap is
+owed by the security owner. Until it lands, run the review against the
+chapters as listed, and state in the record that ASVS 5.0.0 coverage is
+not claimed.
 
 * V1 Architecture, Design and Threat Modeling
 * V2 Authentication
@@ -51,7 +72,8 @@ chapter:
 
 **Level policy:**
 
-* Every change must complete a full V1 through V14 applicability review.
+* Every change must complete a full applicability review of the listed
+  4.0 chapters, V1 through V14.
   If one chapter is not relevant to the change, record that explicitly instead
   of silently skipping it.
 * The repository security floor is ASVS Level 2 rigor for release-worthy
@@ -84,10 +106,10 @@ Verify at least these controls and their nearby siblings whenever relevant:
 ```bash
 rg -n "LWP::Simple|HTTP::Tiny|JSON::PP|capture_merged" bin lib t
 # Pre-push scan for credential-shaped strings.
-rg -n "password=|dsn=" bin lib README.md doc t
-rg -n "X-Content-Type-Options|nosniff|Content-Security-Policy|X-Frame-Options|Referrer-Policy|SameSite=Strict|HttpOnly" lib doc SECURITY.md
+rg -n "password=|dsn=" bin lib README.md docs t
+rg -n "X-Content-Type-Options|nosniff|Content-Security-Policy|X-Frame-Options|Referrer-Policy|SameSite=Strict|HttpOnly" lib docs SECURITY.md
 rg -n "Transient token URLs are disabled|_transient_url_tokens_allowed|verify_user|login_response|_session_cookie" lib/Developer/Dashboard/Web lib/Developer/Dashboard/Auth.pm
-rg -n "DBI->connect|\\$dbh->prepare\\(\\$sql\\)|table_info|column_info" bin/dashboard lib t
+rg -n "DBI->connect|\\$dbh->prepare\\(\\$sql\\)|table_info|column_info" bin/d2 lib t
 rg -n "_sanitize_redirect_target|Location|redirect" lib/Developer/Dashboard/Web lib t
 rg -n "\\.\\./|rel2abs|dashboards/public|dashboards/ajax|skills/.+/dashboards" lib/Developer/Dashboard/Web lib t
 rg -n "system\\(|exec\\(|open STDOUT|open STDERR|timeout_ms|alarm\\(" lib/Developer/Dashboard/ActionRunner.pm lib/Developer/Dashboard/CollectorRunner.pm lib/Developer/Dashboard/Web/Server.pm t
@@ -96,7 +118,7 @@ prove -lv t/08-web-update-coverage.t t/web_app_static_files.t t/17-web-server-ss
 
 **AI instructions:**
 
-* Perform the required grep-based audit across `lib/`, `bin/`, `doc/`, and `t/`.
+* Perform the required grep-based audit across `lib/`, `bin/`, `docs/`, and `t/`.
 * Use the shipped tests as evidence for ASVS controls instead of treating the
   docs as self-proving.
 * Fail immediately if raw SQL paths, missing auth gates, unsafe redirects,

@@ -124,6 +124,62 @@ Provides the path-registry builder and the five table-rendering helpers that
 used to be written out identically (or near-identically) in
 C<CLI/Files.pm>, C<CLI/Paths.pm> and C<CLI/Which.pm>.
 
+=head1 FUNCTIONS
+
+=head2 mutation_table
+
+Takes named C<alias>, C<stored>, C<resolved> and C<status> strings, any of them
+omittable, and returns the formatted one-row table text an alias add or update
+prints, with Alias, Stored, Resolved and Status columns.
+
+  print mutation_table(
+      alias => 'notes', stored => '~/notes', resolved => $path,
+      status => 'saved' );
+
+=head2 removal_table
+
+Takes named C<alias> and C<removed> values and returns the formatted one-row
+table text an alias removal prints. A true C<removed> reads C<yes> and
+C<removed>; a false one reads C<no> and C<no-change>, so an idempotent removal
+of an alias that was never there says so instead of claiming a change.
+
+  print removal_table( alias => 'notes', removed => 1 );  # yes, removed
+  print removal_table( alias => 'notes', removed => 0 );  # no, no-change
+
+=head2 build_paths
+
+  my $paths = build_paths();
+
+Takes no argument and returns a fresh path registry for a CLI command: home
+from HOME, the current working directory, and whichever of projects, src and
+work exist under home as both the workspace and project roots.
+
+=head2 aliases_table
+
+  print aliases_table( \%aliases );
+
+Takes a hash reference of alias name to path and returns the two-column
+Alias and Path table string, rows sorted by alias. An undefined argument
+renders the header alone.
+
+=head2 list_table
+
+  print list_table( $label, \@items );
+
+Takes a column label and an array reference of scalars and returns the
+single-column table string under that label, items in the order given. An
+undefined list renders the header alone.
+
+=head2 render_table
+
+  my $text = render_table( \@header, \@rows );
+
+Takes a header array reference and an array reference of row array
+references, and returns the plain-text table: columns padded to their widest
+value, two spaces between them, a dashed rule under the header, and a final
+newline. Undefined cells render empty, and undefined header or rows are
+treated as empty rather than dying.
+
 =head1 PURPOSE
 
 This module exists to give the codebase one place to build the lightweight

@@ -250,6 +250,54 @@ multi-match chooser prompt itself.
 
 =for comment FULL-POD-DOC START
 
+=head1 FUNCTIONS
+
+All five names are exported only on request. They are internal and unstable:
+callable from Perl, but their arguments and behaviour may change with the
+open-file command and carry no compatibility promise.
+
+=head2 _default_editor
+
+C<_default_editor($editor)> returns the first truthy value of the explicit
+argument, C<$ENV{VISUAL}>, C<$ENV{EDITOR}> and C<'vim'>. An empty explicit
+value falls through. It checks neither that the command exists nor splits a
+command carrying its own arguments.
+
+=head2 _editor_supports_tabs
+
+C<_editor_supports_tabs(command =E<gt> \@command)> returns 1 when the first
+element, after any slash or backslash directory part is removed, is exactly
+C<vim>, C<nvim>, C<vi>, C<gvim> or C<view>, case-insensitively, and 0
+otherwise. The match is exact, so a suffixed name such as C<vim.exe> returns 0.
+
+=head2 _stdin_has_pending_input
+
+C<_stdin_has_pending_input($timeout_seconds)> answers whether a chooser read
+should be attempted. A terminal, a handle with no real file descriptor, and
+on Windows a regular file all answer 1 at once; a Windows pipe is polled with
+C<PeekNamedPipe> until data, end of file or the timeout; elsewhere
+L<IO::Select> waits up to the timeout. When the native or select check cannot
+run it answers 1, falling back to an ordinary read. So 1 is not proof that
+data is waiting: it also covers end of file and the fallbacks, and the read
+that follows can still block in those fallback cases.
+
+=head2 _select_open_file_matches
+
+C<_select_open_file_matches(matches =E<gt> \@matches)> deduplicates the list,
+returns nothing for an empty list and the one match without prompting. With
+several it prints a numbered list to standard output, returns all of them if
+no input is pending within five seconds or the read reaches end of file, and
+otherwise parses one line with C<_selection_matches>. An empty line selects
+all; a line that selects nothing dies with C<Invalid file selection>.
+
+=head2 _selection_matches
+
+C<_selection_matches(choices =E<gt> $text, matches =E<gt> \@matches)> parses
+one-based numbers separated by commas or whitespace, and ranges such as
+C<1-3> or C<1 - 3>. Empty choice text returns every match. Any malformed,
+reversed or out-of-range part makes the whole answer an empty list, rather
+than keeping the valid parts. A number given twice appears twice.
+
 =head1 PURPOSE
 
 When C<d2 of> resolves more than one matching file and C<--print> was

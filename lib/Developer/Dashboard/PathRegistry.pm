@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Digest::MD5 qw(md5_hex);
+use Encode qw(encode);
 use Errno qw(ENOENT);
 use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
@@ -320,8 +321,9 @@ sub state_root {
 # Returns the runtime identity key: the 32-hex directory name of this
 # runtime's state root. Two runtimes are the same runtime exactly when
 # their keys match, so this is the identity the collector loop adoption
-# scopes on. Pure: it resolves the key without creating or hardening
-# the directory, unlike state_root.
+# scopes on. It does not create the state directory, unlike state_root,
+# but it is not read-only: resolving the runtime root can run layer
+# discovery, which ensures and hardens the selected home runtime directory.
 # Input: none.
 # Output: 32-hex-character string.
 sub state_root_key {
@@ -1564,7 +1566,8 @@ sub ls {
 # with_dir($name, $code)
 # Temporarily changes into a resolved directory while executing a callback.
 # Input: logical directory name and code reference.
-# Output: callback return value.
+# Output: the callback's return list, the callback always being called in
+# list context; a scalar caller gets that list's first value.
 sub with_dir {
     my ( $self, $name, $code ) = @_;
     my $dir = $self->resolve_dir($name);
@@ -2057,6 +2060,12 @@ sub secure_path_permissions {
 sub atomic_write_secure {
     my ( $self, $tmp, $file, $content, %opts ) = @_;
     my $mode = $opts{executable} ? 0700 : 0600;
+    # The disk takes bytes: flagged text is UTF-8 exactly once,
+    # a byte string stands untouched. Text printed raw warned
+    # Wide character, path and all, and spelled every character
+    # past ASCII and under 256 a lone Latin-1 byte.
+    $content = encode( 'UTF-8', $content )
+      if defined $content && utf8::is_utf8($content);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
     print {$fh} $content or die "Unable to write $tmp: $!";
     close $fh or die "Unable to close $tmp: $!";
@@ -2541,6 +2550,404 @@ rather than a method, because it must return an empty key for a missing or
 unblessed argument instead of dying on a method call. C<Developer::Dashboard::File>
 and C<Developer::Dashboard::Folder> both delegate to it; each previously carried
 its own identical copy of the computation.
+
+=head2 new_from_all_folders
+
+Class method taking no arguments. It builds a registry from the public
+L<Developer::Dashboard::Folder> compatibility inventory, so a caller holding
+that older inventory gets the same registry the runtime resolves, and returns
+it.
+
+  my $paths =
+      Developer::Dashboard::PathRegistry->new_from_all_folders;
+
+=head2 home, app_name
+
+The configured home directory and the runtime application name this registry
+was built with. Neither takes an argument and neither touches the filesystem.
+
+  my $home = $paths->home;
+  my $app  = $paths->app_name;
+
+=head2 register_named_paths, unregister_named_path
+
+C<register_named_paths> takes a hash reference of alias-to-path mappings and
+adds them to the in-memory registry, skipping empty names; a non-hash argument
+changes nothing. C<unregister_named_path> takes one alias name and drops it
+when present. Both return the registry, and neither writes configuration: a
+saved alias is the config module's work.
+
+  $paths->register_named_paths(
+      { work => '/home/example/work' } );
+  $paths->unregister_named_path('work');
+
+=head2 home_runtime_path, project_runtime_root, repo_dashboard_root
+
+Path computations that create nothing, which is why the securing helpers can
+call them without recursing into the ensuring accessors. C<home_runtime_path>
+is the selected home-backed runtime root, whether or not it exists yet.
+C<project_runtime_root> is the active project-local runtime root, and undef
+when there is no project, when the project is the home runtime itself, or when
+the project carries no runtime directory. C<repo_dashboard_root> is that same
+project root under its older name.
+
+  my $home_runtime = $paths->home_runtime_path;
+  my $project      = $paths->project_runtime_root;  # may be undef
+  my $older_name   = $paths->repo_dashboard_root;
+
+=head2 state_root, state_root_key, state_base_root
+
+C<state_root_key> is the runtime identity key: the 32-hex directory name of
+this runtime's state root. Two runtimes are the same runtime exactly when their
+keys match, so it is the identity collector loop adoption scopes on. It does
+not create the state root itself, but it is not read-only either: resolving
+the runtime root can run layer discovery, and that discovery ensures the
+selected home runtime directory, creating it when missing and applying its
+hardening. A caller that must write nothing cannot use it as a pure lookup.
+C<state_base_root> is the stable base those roots live under,
+C<DEVELOPER_DASHBOARD_STATE_ROOT> when set and otherwise a per-user directory
+under the system temporary directory; it creates and hardens that directory
+owner-only. C<state_root> joins the two, creates and hardens the directory and
+writes its runtime metadata before returning it, so asking for it is never a
+read-only act.
+
+  my $key   = $paths->state_root_key;
+  my $base  = $paths->state_base_root;
+  my $state = $paths->state_root;
+
+=head2 Roots that create what they return
+
+Each of these takes no argument, creates its directory when missing, applies
+owner-only hardening inside a runtime layer, and returns the path. That side
+effect is the contract: a caller that only wants to know where something would
+live, or that is running somewhere it must not write, wants a non-creating
+path computation such as C<home_runtime_path> instead, where one exists.
+
+=over 4
+
+=item C<logs_root>
+
+The F<logs> directory of the deepest runtime layer.
+
+=item C<dashboards_root>, C<bookmarks>, C<bookmarks_root>
+
+The saved-page root: C<DEVELOPER_DASHBOARD_BOOKMARKS> when set, otherwise the
+deepest layer's F<dashboards> directory. C<bookmarks> and C<bookmarks_root> are
+the older names for exactly that directory.
+
+=item C<cli_root>
+
+The deepest layer's F<cli> extension directory, where user commands live.
+
+=item C<skills_root>
+
+The writable F<skills> root of the deepest participating layer, so an install
+lands in the layer the caller is standing in.
+
+=item C<collectors_root>, C<indicators_root>, C<sessions_root>
+
+The F<collectors>, F<indicators> and F<sessions> directories under this
+runtime's state root, created owner-only as state directories rather than as
+runtime ones.
+
+=item C<temp_root>
+
+The deepest layer's F<tmp> directory.
+
+=item C<auth_root>, C<users_root>
+
+The F<auth> directory under the config root, and the F<users> helper-user
+storage inside it.
+
+=back
+
+  my $logs       = $paths->logs_root;
+  my $dashboards = $paths->dashboards_root;
+  my $cli        = $paths->cli_root;
+  my $skills     = $paths->skills_root;
+  my $collectors = $paths->collectors_root;
+  my $indicators = $paths->indicators_root;
+  my $sessions   = $paths->sessions_root;
+  my $tmp        = $paths->temp_root;
+  my $auth       = $paths->auth_root;
+  my $users      = $paths->users_root;
+
+=head2 Roots in lookup and inheritance order
+
+Two orders run through this registry and they are not interchangeable. Lookup
+order is deepest layer first, which is how a reader finds the value that wins.
+Inheritance order is home first, which is how a reader lays values over one
+another. None of these takes an argument; each returns a list of directory
+paths, and except where said the returned child directories are not created,
+so a layer that carries no such directory still names where it would be. That
+is not the same as writing nothing. Apart from C<workspace_roots> and
+C<project_roots>, which only answer what this registry was configured with,
+these discover the runtime layers or the config roots on the way, or ensure
+an explicit root where one is set, and layer discovery ensures the selected
+home runtime directory, creating it when missing and applying its hardening.
+C<auth_roots> and C<users_roots> go through the config roots, which ensure
+the configured replacement root when
+C<DEVELOPER_DASHBOARD_CONFIGS> is set, and ensure the overlay root when
+C<DEVELOPER_DASHBOARD_CONFIG_OVERLAY> is set. So, the two configured search
+roots apart, none of these is a read-only lookup a caller that must not write
+can reach for.
+
+=over 4
+
+=item C<dashboards_roots>, C<dashboards_layers>
+
+The saved-page roots in lookup and inheritance order. With
+C<DEVELOPER_DASHBOARD_BOOKMARKS> set both answer that one directory alone,
+created, because an explicit root replaces the layering rather than joining it.
+
+=item C<cli_roots>, C<cli_layers>
+
+The F<cli> extension roots in lookup and inheritance order.
+
+=item C<collectors_roots>, C<indicators_roots>, C<sessions_roots>
+
+The collector, indicator and session state roots of every layer in lookup
+order. These do create: each layer's state directory is ensured owner-only on
+the way past, so a reader sweeping every layer leaves the directories standing.
+
+=item C<auth_roots>, C<users_roots>
+
+The F<auth> roots under every config root in lookup order, and the F<users>
+directory inside each.
+
+=item C<runtime_local_lib_roots>
+
+Every layer's runtime-local Perl library directory in lookup order, deepest
+first, so a project layer's installed modules win over the home layer's.
+
+=item C<workspace_roots>, C<project_roots>
+
+The workspace and project search roots this registry was configured with, in
+the order given. Configuration, not discovery.
+
+=back
+
+  my @dashboards = $paths->dashboards_roots;   # deepest first
+  my @layers     = $paths->dashboards_layers;  # home first
+  my @cli        = $paths->cli_roots;
+  my @collectors = $paths->collectors_roots;
+  my @auth       = $paths->auth_roots;
+  my @libs       = $paths->runtime_local_lib_roots;
+  my @workspaces = $paths->workspace_roots;
+
+=head2 all_path_aliases
+
+Takes no argument and returns the hash reference C<d2 path list> prints: home,
+home runtime, project runtime (undef when the project carries none), runtime,
+state, cache, logs, dashboards, bookmarks, cli, config, collectors and
+indicators, with the named aliases laid over them so a named alias wins a
+shared key. Several of those roots create their directories, so listing the
+inventory is not read-only.
+
+  my $aliases = $paths->all_path_aliases;
+  my $config  = $aliases->{config};
+
+=head2 skill_root, skill_roots_for
+
+C<skill_root> takes a skill name, dies without one, and returns that skill's
+directory under the writable skills root, creating it. It is the install
+target, not a lookup: an uninstalled name still gets a directory.
+C<skill_roots_for> takes a skill name and an optional C<include_disabled> flag
+and returns the roots that skill actually participates from, deepest first -
+C<skill_layers> reversed. It creates no skill directory, only installed ones
+being returned, but it is not read-only: for a valid name the lookup can
+discover the runtime layers, and that discovery ensures the selected home
+runtime directory, creating it when missing and applying its hardening.
+
+  my $target = $paths->skill_root('example');
+  my @roots  = $paths->skill_roots_for('example');
+  my @all    = $paths->skill_roots_for( 'example',
+      include_disabled => 1 );
+
+=head2 nested_skill_dir_chain
+
+Takes an array reference of one or more skill-name segments, such as the two a
+dotted C<foo.bar.something> alias carries, and returns the chain of on-disk
+skill directories they name, in the order given: the first segment resolved the
+normal layered way, deepest participating layer winning, and every later
+segment a single lookup inside the previous skill's own F<skills> directory,
+because a skill nested in a skill is not independently layered - it lives
+wherever its parent's tree put it. An empty list when the segments are missing
+or empty, when a segment is not one valid path segment, or when any segment is
+not an installed directory.
+
+  my @chain = $paths->nested_skill_dir_chain( [ 'foo', 'bar' ] );
+
+=head2 nested_skill_entries
+
+Takes optional C<include_disabled> and C<include_config_write_location> flags
+and recursively discovers every installed skill directory reachable by walking
+F<skills> subdirectories arbitrarily deep, starting from each top-level
+installed root. Returns the entries shallowest first, each a hash reference of
+its C<segments> from the top down and its C<dir>, plus the safe config write
+target derived from that already-discovered chain when asked for, and, under
+C<include_disabled>, which entries are disabled skills or their descendants. It
+is the read-side counterpart of C<nested_skill_dir_chain>, shared so discovery
+never drifts from resolution.
+
+  my @entries = $paths->nested_skill_entries;
+  my @with_targets = $paths->nested_skill_entries(
+      include_config_write_location => 1 );
+
+=head2 skill_config_write_location
+
+Takes an array reference of skill-name segments and answers where that
+skill-depth path's configuration may safely be written. A skill's own
+F<config.json> is never the write target, at any depth and whether or not that
+skill carries a F<.git>: if the alias already exists there it is left alone,
+and the value is saved to the nearest git-free parent instead, overriding the
+skill's own at read time while its file stays untouched. So the walk starts one
+level above the deepest segment and continues past any ancestor carrying a
+F<.git>. Returns a hash reference of kind C<skill> with the stopping parent
+directory and the segments still owed inside its config, or kind C<global> with
+the full segment list when no git-free parent exists, which includes every
+depth-one target by construction. Undef when the segments resolve to no
+installed chain at all.
+
+  my $where =
+      $paths->skill_config_write_location( [ 'foo', 'bar' ] );
+
+=head2 installed_skill_docker_roots, installed_skill_docker_roots_for_runtime
+
+C<installed_skill_docker_roots> returns the F<config/docker> root of every
+installed skill, in the deterministic order the installed roots come in, taking
+the same optional flags they do. C<installed_skill_docker_roots_for_runtime>
+takes one runtime root and returns only the effective skill docker roots
+belonging to that layer, or an empty list for an empty root. Neither checks
+that a skill ships a docker directory; the path is named either way.
+
+  my @docker = $paths->installed_skill_docker_roots;
+  my @here   = $paths->installed_skill_docker_roots_for_runtime(
+      $paths->home_runtime_path );
+
+=head2 ls, with_dir
+
+C<ls> takes a logical directory name, resolves it, and returns the sorted child
+paths under it, dot entries left out, or nothing when the resolved path is not
+a directory; a directory it cannot open dies. C<with_dir> takes a logical name
+and a code reference, changes into the resolved directory, calls the code with
+that directory, and restores the previous directory before returning. The code
+is always called in list context, whatever context C<with_dir> itself was
+called in: a list-context caller gets the whole list it returned, and a scalar
+caller gets that list's first value - undef when the list was empty - not what
+the code would have returned in scalar context. The restore is attempted even
+when the code dies, and that error is then rethrown, so an ordinary failing
+callback does not leave the process standing somewhere else. The guarantee
+ends where the restore itself can fail: if the callback renamed or removed
+the saved working directory and then died, the C<chdir> back fails and
+C<with_dir> dies with the restoration error instead of the callback's, which
+is lost, and the process is left standing in the target directory.
+
+  my @children = $paths->ls('logs_root');
+  my $here = $paths->with_dir( 'logs_root',
+      sub { my ($dir) = @_; return $dir } );
+
+=head2 collector_dir, indicator_dir, ensure_dir
+
+C<collector_dir> and C<indicator_dir> take a name, die without one, and return
+that collector's or indicator's directory under the state root, creating and
+hardening it. C<ensure_dir> takes any directory path and is the public form of
+the ensuring step every root above uses: create it when missing, owner-only
+from birth inside a runtime layer so there is no group-writable window, secure
+it, and return it.
+
+  my $collector = $paths->collector_dir('build');
+  my $indicator = $paths->indicator_dir('build');
+  my $dir = $paths->ensure_dir($wanted_directory);
+
+=head2 is_home_runtime_path, runtime_layer_root_for, is_runtime_layer_path
+
+C<is_home_runtime_path> takes a path and answers whether it lives under either
+home runtime directory, the existing ones and the selected one alike.
+C<runtime_layer_root_for> answers the wider question - which of our runtime
+layers owns a path, home or project-local - returning that layer root, or an
+empty string when none does or the path is empty. It is built from the
+non-creating sources only, never from the ensuring layer accessors, because
+those secure what they create and would call straight back into it.
+C<is_runtime_layer_path> is that answer as a boolean, and it is the predicate
+the securing helpers gate on, so a project-local layer is protected exactly as
+the home layer is. Identity is compared on the filesystem, not on spelling, so
+a symlinked route into a layer is still inside it.
+
+  my $at_home = $paths->is_home_runtime_path($candidate);
+  my $layer   = $paths->runtime_layer_root_for($candidate);
+  my $inside  = $paths->is_runtime_layer_path($candidate);
+
+=head2 named_paths
+
+  my $aliases = $paths->named_paths;
+
+Takes no argument and returns a plain hash reference of the named path
+aliases registered on this registry, name to path, an entry carrying extra
+details reduced to its path. Configured aliases nobody registered are not
+read in here.
+
+=head2 runtime_roots
+
+  my @roots = $paths->runtime_roots;
+
+Takes no argument and returns the runtime layers deepest first, the exact
+reverse of runtime_layers, for lookups where the nearest layer must answer
+first.
+
+=head2 runtime_layers
+
+  my @layers = $paths->runtime_layers;
+
+Takes no argument and returns every runtime layer in inheritance order:
+roots named in the environment, the existing home layers, the home runtime
+root, then the ancestor layers toward the current directory, one entry per
+directory however many spellings reach it. Inside an operation that scoped a
+candidate snapshot the scoped list is returned; an unscoped call resolves
+the filesystem afresh.
+
+=head2 all_paths
+
+  my $inventory = $paths->all_paths;
+
+Takes no argument and returns the full path inventory as one hash reference:
+home, the home, project and deepest runtime roots, state, cache, logs,
+dashboards, bookmarks, cli, collectors, indicators and config roots, the
+current project root, and the named aliases laid over the top, so an alias
+of a standard name wins. The collectors and indicators directories are
+created under the state root if they are missing. The scan behind one call
+is shared inside it and thrown away on return, so the next call sees layers
+created or removed since.
+
+=head2 skills_roots
+
+  my @roots = $paths->skills_roots(%args);
+
+Returns the skills directory under each runtime root, deepest first. A
+runtime_roots array reference may be given to derive them from that list
+instead of this registry's own roots; any other value there is ignored. The
+directories are named, not created, and need not exist.
+
+=head2 installed_skill_roots
+
+  my @roots = $paths->installed_skill_roots(%args);
+
+Returns each installed skill's root directory once, the deepest layer that
+has it answering for the name, in inventory order. A skill carrying a
+.disabled marker is left out unless include_disabled is true, and a name
+already answered for is not reconsidered in a shallower layer, disabled or
+not.
+
+=head2 atomic_write_secure
+
+  my $file = $paths->atomic_write_secure( $tmp, $file, $content, %opts );
+
+Writes content to the staging path given, secures it - 0600, or 0700 when
+the executable option is true - and renames it onto the destination, so a
+reader sees the old file or the whole new one and never a half-written
+state. The staging path is the caller's, on the destination's filesystem if
+the rename is to be atomic. Returns the destination path. A write, close or
+rename that fails dies naming the paths and the error.
 
 =head1 PURPOSE
 

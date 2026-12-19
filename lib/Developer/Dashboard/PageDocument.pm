@@ -89,30 +89,46 @@ sub from_json {
 sub from_instruction {
     my ( $class, $text ) = @_;
     $text = '' if !defined $text;
+    # Whitespace before the first modern header is no content: a
+    # NEL or FEFF standing there made the first header invisible,
+    # so no BOOKMARK was seen at all and the host page was
+    # overwritten whole under an ack believed in silence.
+    $text =~ s/\A(?:\s|\p{Cf})+(?====)//;
 
     my $source_format = 'modern';
-    my %sections;
-    if ( $text =~ /^===\s*[A-Z][A-Z0-9.]*\s*===/m ) {
-        my $current = '';
+    my %parts;
+    # One header shape, every header: whitespace or an invisible
+    # format character (NEL, FEFF, zero-width space, plain spaces)
+    # before a whole valid header line is no content, first header
+    # or fifth - repairing the first alone left a BOOKMARK behind
+    # TITLE invisible and the host overwritten in silence. Equals
+    # signs that are content stay content: only a line that is a
+    # valid header whole, name and closing marks alike, is one.
+    if ( $text =~ /^(?:[^\S\n]|\p{Cf})*===\s*[A-Z][A-Z0-9.]*\s*===/m ) {
+        my $current;
         my @lines = split /\n/, $text, -1;
         for my $line (@lines) {
-            if ( $line =~ /^===\s*([A-Z][A-Z0-9.]*)\s*===\s*$/ ) {
-                $current = $1;
-                $sections{$current} = [];
+            if ( $line =~ /^(?:[^\S\n]|\p{Cf})*===\s*([A-Z][A-Z0-9.]*)\s*===(?:[^\S\n]|\p{Cf})*$/ ) {
+                # Every occurrence stands whole until the one
+                # resolution below judges it: a duplicate header
+                # wiping what came before, empty or not, was a
+                # silent loss under a 200.
+                $current = [];
+                push @{ $parts{$1} }, $current;
                 next;
             }
-            next if $current eq '';
-            push @{ $sections{$current} }, $line;
+            next if !$current;
+            push @$current, $line;
         }
     }
     else {
         $source_format = 'legacy';
-        %sections = _parse_legacy_sections($text);
+        %parts = _parse_legacy_section_parts($text);
     }
 
-    die 'Instruction document did not contain any sections' if !keys %sections;
-
-    my $state = _decode_stash_section( join( "\n", @{ $sections{STASH} || [] } ) );
+    die 'Instruction document did not contain any sections' if !keys %parts;
+    my %sections = _resolve_section_parts( \%parts );
+    my $state = _decode_stash_parts( $parts{STASH} || [] );
 
     my %meta = ();
     $meta{icon} = _trim( join( "\n", @{ $sections{ICON} } ) ) if exists $sections{ICON};
@@ -133,9 +149,11 @@ sub from_instruction {
     }
     $meta{codes} = \@codes if @codes;
 
+    # BOOKMARK 0 is an id, not no id: judged by length, never truth.
+    my $bookmark = _trim( join( "\n", @{ $sections{BOOKMARK} || [] } ) );
     my $page = $class->new(
-        id          => _trim( join( "\n", @{ $sections{BOOKMARK} || [] } ) ) || undef,
-        title       => _trim( join( "\n", @{ $sections{TITLE} || [] } ) ) || 'Untitled',
+        id          => $bookmark ne '' ? $bookmark : undef,
+        title       => do { my $t = _trim( join( "\n", @{ $sections{TITLE} || [] } ) ); $t ne '' ? $t : 'Untitled' },
         description => _trim_trailing_newline( join( "\n", @{ $sections{NOTE} || $sections{DESCRIPTION} || [] } ) ),
         state       => $state,
         layout      => {
@@ -274,10 +292,11 @@ sub legacy_instruction {
 # Output: instruction document string.
 sub instruction_text { return shift->canonical_instruction(@_) }
 
-# render_template($text, %context)
-# Expands simple [% key %] and [% parts.key %] placeholders from page context.
-# Input: template text plus flat and nested context values.
-# Output: rendered text string.
+# render_template(@ignored)
+# Compatibility no-op: renders nothing and ignores every argument after the
+# invocant. Template expansion belongs to Developer::Dashboard::PageRuntime.
+# Input: invocant, plus any text and context the caller still passes.
+# Output: the invocant unchanged.
 sub render_template { return shift; }
 
 # render_html(%opts)
@@ -547,12 +566,23 @@ sub _safe_eval_stash_literal {
 # Output: hash of section name to arrayref of lines.
 sub _parse_legacy_sections {
     my ($text) = @_;
+    my %parts = _parse_legacy_section_parts($text);
+    return _resolve_section_parts( \%parts );
+}
+
+# _parse_legacy_section_parts($text)
+# As _parse_legacy_sections, keeping every occurrence whole.
+# Input: full older bookmark text string.
+# Output: hash of section name to arrayref of line arrayrefs.
+sub _parse_legacy_section_parts {
+    my ($text) = @_;
     return () if !defined $text;
     if ( index( $text, $LEGACY_SEP ) < 0 && $text !~ $LEGACY_MARKDOWN_SEP ) {
-        return _parse_single_legacy_section($text);
+        my %single = _parse_single_legacy_section($text);
+        return map { $_ => [ $single{$_} ] } keys %single;
     }
 
-    my %sections;
+    my %parts;
     my @parts = split /(?:\Q$LEGACY_SEP\E\s*\n?|$LEGACY_MARKDOWN_SEP)/, $text;
     for my $part (@parts) {
         $part =~ s/\A[\r\n\s]+//;
@@ -562,9 +592,57 @@ sub _parse_legacy_sections {
         my ( $name, $body ) = ( uc($1), $2 );
         $body =~ s/\A\s+//;
         next if !$LEGACY_FIXED_KEYS{$name} && $name !~ /^CODE\d+$/;
-        $sections{$name} = [ split /\n/, $body, -1 ];
+        push @{ $parts{$name} }, [ split /\n/, $body, -1 ];
+    }
+    return %parts;
+}
+
+# _resolve_section_parts($parts)
+# The one duplicate judgement, modern and legacy alike. Content
+# continues, so no half is wiped. STASH is decoded part by part
+# by _decode_stash_parts (here it stands as its merged canonical
+# text for line-shaped callers), because lines joined naively
+# want a comma the literal may not carry and one bad join would
+# reject both halves to an empty state. Every other section -
+# identity, scalar, unknown - is the last occurrence that says
+# anything: a second BOOKMARK still names the page, and an empty
+# duplicate, a header this branch learned to recognise, wipes
+# neither a title, an icon nor the bookmark itself.
+# Input: hashref of section name to arrayref of line arrayrefs.
+# Output: hash of section name to arrayref of lines.
+sub _resolve_section_parts {
+    my ($parts) = @_;
+    my %sections;
+    for my $name ( keys %$parts ) {
+        my @occurrences = @{ $parts->{$name} };
+        if ( $name =~ /\A(?:HTML|HEAD|NOTE|DESCRIPTION|CODE\d+)\z/ ) {
+            $sections{$name} = [ map { @$_ } @occurrences ];
+        }
+        elsif ( $name eq 'STASH' && @occurrences > 1 ) {
+            my $text = _legacy_stash_text( _decode_stash_parts( \@occurrences ) );
+            $sections{$name} = $text eq '' ? [] : [ split /\n/, $text, -1 ];
+        }
+        else {
+            my @said = grep { _trim( join( "\n", @$_ ) ) ne '' } @occurrences;
+            $sections{$name} = @said ? $said[-1] : $occurrences[-1];
+        }
     }
     return %sections;
+}
+
+# _decode_stash_parts($occurrences)
+# Decodes each STASH occurrence alone and merges its keys, a
+# later pair winning its own key and no other. An empty or
+# unreadable occurrence contributes nothing and wipes nothing.
+# Input: arrayref of line arrayrefs. Output: state hashref.
+sub _decode_stash_parts {
+    my ($occurrences) = @_;
+    my %state;
+    for my $occurrence (@$occurrences) {
+        my $decoded = _decode_stash_section( join( "\n", @$occurrence ) );
+        $state{$_} = $decoded->{$_} for keys %$decoded;
+    }
+    return \%state;
 }
 
 # _parse_single_legacy_section($text)
@@ -863,6 +941,30 @@ returned by C<as_hash>. Use it when a caller only needs the page identifier.
 C<mode> likewise returns only the stored display mode for renderer decisions.
 
 =for comment FULL-POD-DOC START
+
+=head2 legacy_instruction
+
+Takes no arguments and serialises the document back to the older
+colon-and-separator bookmark syntax: title first, then the icon and head
+metadata when present, then the sections, joined by the separator line and
+ending with a newline. Returns that string. Despite the name this is not a
+second, older format beside a newer one: C<canonical_instruction> is this
+method under its canonical name and returns exactly this text, and
+L<Developer::Dashboard::PageStore>'s C<save_page> writes that result, so a
+page saved today is written in this colon-and-separator form.
+
+  my $text = $page->legacy_instruction;
+
+=head2 render_template
+
+A compatibility no-op. Whatever text and context it is handed, it returns its
+invocant unchanged and renders nothing: template expansion belongs to
+L<Developer::Dashboard::PageRuntime>, which owns the engine, the include roots
+and the runtime context. Callers wanting rendered output must go through the
+runtime, not this method.
+
+  my $same = $page->render_template( $text, $context );
+  # $same is $page, unchanged; nothing was rendered.
 
 =head1 PURPOSE
 

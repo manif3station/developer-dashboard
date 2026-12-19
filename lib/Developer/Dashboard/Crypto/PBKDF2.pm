@@ -64,6 +64,77 @@ __END__
 
 Developer::Dashboard::Crypto::PBKDF2 - native PBKDF2 adapter
 
+=head1 SYNOPSIS
+
+  my $digest = Developer::Dashboard::Crypto::PBKDF2->derive_sha256(
+      password   => $password,
+      salt       => $salt,
+      iterations => 210_000,
+  );
+  $digest = $perl_implementation->() if !defined $digest;
+
+  my $native = Developer::Dashboard::Crypto::PBKDF2->native_available;
+
+=head1 DESCRIPTION
+
+Two class methods over the distribution's shared XS extension, and the Perl face
+is the whole face: the native entry points behind them are private and no caller
+reaches them. C<derive_sha256> returns one 32-byte block as a lowercase 64-character
+hex digest, or undef when the native path cannot serve this call - no compatible
+system crypto library, no built extension, a password or salt that is missing,
+a reference, or not representable as bytes, or an iteration count that is not a
+positive integer within the native range
+- which is the caller's signal to run its own explicit Perl implementation. Undef
+is never a failure swallowed: a library that binds and then fails, or a native
+call that errors, dies where the operator can see it. C<native_available> answers
+the availability question alone, without deriving anything.
+
+=head1 METHODS
+
+=head2 native_available
+
+Class method taking no arguments. Answers C<1> when the shared XS extension is
+loaded, carries the native entry point, and a compatible OpenSSL C<libcrypto>
+is available to it, and C<0> otherwise. The first answer is cached for the
+life of the process, so later calls neither reload the extension nor probe the
+library again, and nothing is derived either way. C<0> covers the extension
+being absent, not every way it can be unavailable: an extension that is
+present but fails to load for any other reason has its loader error rethrown
+by L<Developer::Dashboard::HtmlEscape> on the first probe, so this method -
+and C<derive_sha256>, which probes through it - dies with that error instead
+of answering. The availability answer itself is not cached, because the probe
+dies before it can be stored, but that does not make a later call a fresh
+attempt: Perl keeps the failed C<require> in C<%INC>, so a later probe in the
+same process dies with an attempt-to-reload error without loading the
+extension again, even if it has since been repaired. Only a new process
+probes the repaired extension.
+
+  my $accelerated =
+      Developer::Dashboard::Crypto::PBKDF2->native_available;
+  warn "helper passwords will use the Perl PBKDF2\n" if !$accelerated;
+
+=head2 derive_sha256
+
+Class method taking named arguments C<password>, C<salt> and C<iterations>.
+Returns one 32-byte PBKDF2-HMAC-SHA256 block as a lowercase 64-character hex
+digest. It returns undef, leaving the caller to run its explicit Perl
+implementation, when the native path is unavailable, when the password or salt
+is undefined, a reference, or not representable as bytes, or when the
+iteration count is not a digit-only string naming a positive integer no
+greater than 2,147,483,647: the guard is on the spelling as well as the value,
+so C<'+1'>, C<'1.0'> and a count carrying spaces all return undef although
+each names a number in range, while leading zeros pass. A
+native library that binds and then fails is not folded into that undef: the
+failure dies where the operator can see it.
+
+  my $digest = Developer::Dashboard::Crypto::PBKDF2->derive_sha256(
+      password   => $candidate,
+      salt       => $record->{salt},
+      iterations => $record->{iterations},
+  );
+  $digest = $perl_pbkdf2->( $candidate, $record )
+      if !defined $digest;
+
 =head1 PURPOSE
 
 This module calls OpenSSL's one-shot PBKDF2-HMAC-SHA256 implementation through

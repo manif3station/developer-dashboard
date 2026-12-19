@@ -35,10 +35,11 @@ use Time::HiRes ();
 #   here never breaks the caller's own work. The steward watches
 #   its owner's life: when the owner dies, by any signal or a
 #   plain exit, the steward releases the owner's registered
-#   directories - ending any process still holding a file inside
-#   one (TERM, a short grace, then KILL, with the holder's
-#   identity revalidated before the kill) before removing the
-#   tree, so no deleted space stays held.
+#   directories. No process is ever signalled (issue 479): a
+#   descriptor holder was never spawned here and nothing proves
+#   it the dead owner's own, so a held directory stands with
+#   its entry until no holder does, and only a validated own
+#   temp path is ever removed (see _validated_temp_path).
 # - Registration also sweeps: an entry whose directory is gone is
 #   dropped, and an entry whose owner is dead is released on the
 #   spot - the backstop for the case where a whole process group,
@@ -50,9 +51,9 @@ use Time::HiRes ();
 #   the registry never reap each other's directories. An entry
 #   with no recorded scope predates the scoping and keeps the
 #   standing behaviour: any sweep may reap it. The steward's own
-#   release is gated as the harness steward's is: a directory
-#   still held when its owner dies is left standing for the
-#   owner's own suite's next registration sweep.
+#   release and the sweep alike leave a held directory
+#   standing for the owner's own suite's next registration
+#   sweep to retry once it is unheld.
 #
 # One deliberate difference from the harness steward: there is no
 # file cap. The harness caps fixture logs while a run lives;
@@ -161,7 +162,27 @@ sub _starttime {
 
 sub _owner_alive {
     my ( $pid, $starttime ) = @_;
-    return 0 if !$pid || !kill( 0, $pid );
+    return 0 if !$pid;
+
+    # Issue 479, proof 1239: bare kill(0) on Windows answers
+    # yes for an exited process whose object lingers while a
+    # handle to it is held, so a steward whose owner died
+    # under a parent still holding that handle watched a dead
+    # owner for ever. The native check asks the process
+    # object's signalled state instead; access denied still
+    # reads alive there, and only an unreadable native layer
+    # falls back to kill(0).
+    if ( $^O eq 'MSWin32' ) {
+        my $running = eval {
+            require Developer::Dashboard::GoRoutine;
+            Developer::Dashboard::GoRoutine::process_running($pid);
+        };
+        return 0 if defined $running && !$running;
+        return 0 if !defined $running && !kill( 0, $pid );
+    }
+    elsif ( !kill( 0, $pid ) ) {
+        return 0;
+    }
     return 1 if !defined $starttime;
     my $now = _starttime($pid);
     return 1 if !defined $now;    # cannot read /proc: kill 0 is the evidence
@@ -178,62 +199,110 @@ sub _holders {
         $target =~ s/ \(deleted\)\z//;
         next if $target ne $dir && $target !~ /^\Q$dir\E\//;
         # Each holder is captured with its start time, so the
-        # release can revalidate identity before the kill: a pid
-        # recycled since the scan is not the holder that was
-        # scanned.
+        # answer names the process that was scanned, not a pid
+        # recycled since. Nobody here is ever signalled (see
+        # _release).
         $holders{$1} = _starttime($1) if $fd =~ m{/proc/(\d+)/fd/};
     }
     delete $holders{$$};
     return %holders;
 }
 
+# A canonical form for path comparison only: symlinks resolved
+# (so a symlinked TMPDIR and the directory File::Temp made
+# under it still compare as parent and child), separators
+# unified, and case folded where the filesystem folds it.
+sub _canonical_path {
+    my ($path) = @_;
+    require Cwd;
+    my $abs = Cwd::abs_path($path);
+    return undef if !defined $abs || $abs eq '';
+    $abs =~ s{\\}{/}g;
+    $abs =~ s{/\z}{} if length $abs > 1;
+    return $^O eq 'MSWin32' ? lc $abs : $abs;
+}
+
+# Issue 479: the only directory a release may remove. The
+# registry is shared and its entries are plain files, so an
+# entry is a claim, never proof on its own: the file must be
+# the one the writer scheme names for exactly this path and
+# owner pid (e-<digest of the path>-<pid>), the entry file and
+# the directory must belong to this effective user where the
+# platform reports an owner, the directory must not be a
+# symlink, and canonically it must be a direct child of the
+# temp root the registry itself stands in, never the registry
+# - which is the shape of every directory this steward
+# registers (a File::Temp directory under the temp root; a
+# harness entry outside that shape is the harness steward's
+# to reap, never this one's) and
+# of nothing a forged or corrupt entry can widen it to: a
+# home, a checkout or a nested path named in an entry is
+# refused, entry and tree alike left standing. A same-user
+# writer is not a boundary this can draw - that user could
+# remove its own temp directory directly - so what the gate
+# closes is the confused deputy: another user's entry, an
+# arbitrary path, and (in _release) any signal at all.
+# Input: the entry file and its parsed entry.
+# Output: the canonical directory, or undef when refused.
+sub _validated_temp_path {
+    my ( $file, $entry ) = @_;
+    return undef if !$file || !$entry || $entry->{pid} <= 1;
+    require Digest::MD5;
+    my $name = ( File::Spec->splitpath($file) )[2];
+    return undef
+      if $name ne 'e-' . Digest::MD5::md5_hex( $entry->{path} ) . '-' . $entry->{pid};
+    return undef if -l $entry->{path} || !-d $entry->{path};
+    if ( $^O ne 'MSWin32' ) {
+        my @file_stat = stat $file;
+        my @dir_stat  = stat $entry->{path};
+        return undef
+          if !@file_stat || !@dir_stat
+          || $file_stat[4] != $> || $dir_stat[4] != $>;
+    }
+    my $dir = _canonical_path( $entry->{path} );
+    my $tmp = _canonical_path( File::Spec->tmpdir );
+    return undef if !defined $dir || !defined $tmp;
+    my $prefix = $tmp eq '/' ? '' : $tmp;
+    return undef if $dir !~ m{\A\Q$prefix\E/([^/]+)\z};
+    return $1 eq 'dd-harness-temp-registry' ? undef : $dir;
+}
+
+# Issue 479: a release signals nobody. A process found holding
+# a descriptor inside the directory was never spawned by this
+# steward and no record proves it the dead owner's own - a
+# compiler the owner left, an editor, a tail and a stranger
+# read identically in /proc, and the owner being dead is
+# exactly when parentage can no longer prove it either. So
+# holders are named in the answer, never ended, and a held
+# directory stands with its entry for a later sweep, the same
+# leave-standing rule the steward's own release already kept
+# (issue 381); the sweep no longer escalates where the steward
+# would not. Where /proc offers no holder scan (macOS, Windows)
+# no holder can be named and the validated tree removal is the
+# whole release, as it was. Only the validated entry file goes
+# with the tree, and only once the tree is gone.
+# Input: the entry file and its parsed entry, its owner already
+#        judged dead and its scope already judged the caller's.
+# Output: a hashref naming the outcome - released, refused, or
+#         held with the holder pids.
 sub _release {
-    my ($dir) = @_;
-    return if !defined $dir || $dir eq '';
-    if ( -d $dir ) {
-        my %holders = _holders($dir);
-        if (%holders) {
-            kill 'TERM', keys %holders;
-            my $deadline = Time::HiRes::time() + 1;
-            while ( Time::HiRes::time() < $deadline ) {
-                %holders = map { $_ => $holders{$_} }
-                  grep { kill( 0, $_ ) } keys %holders;
-                last if !%holders;
-                Time::HiRes::sleep(0.05);
-            }
-            # Revalidate before the kill: a survivor whose start
-            # time no longer matches the scan is a recycled pid,
-            # not the holder, and is left alone. Where no start
-            # time could be read at the scan, the pid is
-            # re-checked against a fresh descriptor scan and
-            # killed only if it still holds the directory.
-            my @kill;
-            my %fresh;
-            my $fresh_done;
-            for my $pid ( keys %holders ) {
-                my $captured = $holders{$pid};
-                if ( !defined $captured ) {
-                    if ( !$fresh_done ) {
-                        %fresh      = _holders($dir);
-                        $fresh_done = 1;
-                    }
-                    push @kill, $pid if exists $fresh{$pid};
-                    next;
-                }
-                my $now = _starttime($pid);
-                push @kill, $pid if !defined $now || $now eq $captured;
-            }
-            kill 'KILL', @kill if @kill;
-            Time::HiRes::sleep(0.1) if @kill;
-        }
-        remove_tree($dir);
-        remove_tree($dir) if -d $dir;
+    my ( $file, $entry ) = @_;
+    return { refused => 1 } if !$file || !$entry;
+    if ( !-d $entry->{path} ) {
+        unlink $file;
+        return { released => 1 };
     }
-    for my $file ( glob( File::Spec->catfile( registry_root(), 'e-*' ) ) ) {
-        my $entry = _read_entry($file);
-        unlink $file if $entry && $entry->{path} eq $dir;
-    }
-    return;
+    my $dir = _validated_temp_path( $file, $entry );
+    return { refused => 1 } if !defined $dir;
+    my %holders = _holders($dir);
+    %holders = ( %holders, _holders( $entry->{path} ) )
+      if $entry->{path} ne $dir;
+    return { held => [ sort { $a <=> $b } keys %holders ] } if %holders;
+    remove_tree($dir);
+    remove_tree($dir) if -d $dir;
+    return { held => [] } if -d $dir;
+    unlink $file;
+    return { released => 1 };
 }
 
 # The scope a registration acts for: the calling process's
@@ -275,7 +344,7 @@ sub _sweep {
         # recorded scope keeps the standing behaviour - any
         # sweep may reap it.
         next if defined $entry->{scope} && ( !defined $scope || $entry->{scope} ne $scope );
-        _release( $entry->{path} );
+        _release( $file, $entry );
     }
     # Steward error logs of dead stewards are dropped with them.
     for my $err ( glob( File::Spec->catfile( registry_root(), 'steward-*.err' ) ) ) {
@@ -300,7 +369,12 @@ END {
     if ( -d $root ) {
         for my $file ( glob( File::Spec->catfile( $root, 'e-*' ) ) ) {
             my $entry = _read_entry($file);
-            unlink $file if $entry && $entry->{pid} == $$;
+            next if !$entry || $entry->{pid} != $$;
+            my $mine = _starttime($$);
+            next
+              if defined $mine && defined $entry->{starttime}
+              && $entry->{starttime} ne $mine;
+            unlink $file;
         }
     }
 }
@@ -387,15 +461,22 @@ sub steward_main {
             for my $pair ( _entries() ) {
                 my ( $file, $entry ) = @$pair;
                 next if $entry->{pid} != $owner_pid;
+                # Issue 479: the pid alone is not the owner. Where
+                # both the steward and the entry carry a start
+                # time they must agree, so an entry a recycled
+                # pid registered after the owner's death is never
+                # this steward's to release.
+                next
+                  if defined $owner_starttime && defined $entry->{starttime}
+                  && $entry->{starttime} ne $owner_starttime;
                 # Issue 381, as the harness steward: a directory
                 # still held when its owner dies is the suite's
                 # living work standing in it, not the dead owner's
-                # leftover. The steward leaves a held directory
-                # standing; the owner's own suite's next
-                # registration sweep is its reaper.
-                my %holders = _holders( $entry->{path} );
-                next if %holders;
-                _release( $entry->{path} );
+                # leftover. _release leaves a held directory
+                # standing (and signals nobody, issue 479); the
+                # owner's own suite's next registration sweep
+                # retries it once no holder stands.
+                _release( $file, $entry );
             }
             return;
         }
@@ -412,6 +493,69 @@ __END__
 =head1 NAME
 
 Developer::Dashboard::Platform::TempSteward - the product-side steward for the platform layer's temporary directories
+
+=head1 SYNOPSIS
+
+  use Developer::Dashboard::Platform::TempSteward ();
+
+  my $dir = tempdir( CLEANUP => 1 );
+  Developer::Dashboard::Platform::TempSteward::register($dir);
+
+=head1 DESCRIPTION
+
+Plain functions, nothing exported. C<register> is the call a product process
+makes: it records one temporary directory in the shared registry with the calling
+process's pid, its start time and its suite scope, sweeps its own suite's
+dead-owner entries still standing, and starts that process's one steward. A
+directory that is not there is ignored, and a spawn failure never breaks the
+caller's own work. Normal-exit cleanup is unchanged - the ordinary temporary
+directory removal still happens first, and the steward's later release of the
+same path is a no-op - so registration changes nothing on the normal path and
+everything on the abnormal one.
+
+=head1 FUNCTIONS
+
+=head2 registry_root
+
+Takes no argument and returns the shared registry directory under the system
+temporary directory, the same one the harness steward established and in the same
+entry format, so either steward's sweep reads the other's entries correctly.
+Nothing is created.
+
+  my $root = Developer::Dashboard::Platform::TempSteward::registry_root();
+
+=head2 steward_main
+
+The steward process body, run in the child C<register> spawns and not called by
+product code. It reads its owner's pid and start time from the environment,
+validating both where they are read: a non-digit pid is treated as absent and the
+steward exits without acting, and a non-digit start time falls back to existence
+alone, so a malformed value can never manufacture a death for a live owner. It
+then polls until the owner is gone, releases that owner's registered directories,
+and returns. A directory still held when its owner dies is left standing, being
+the suite's living work rather than the dead owner's leftover; that suite's next
+registration sweep is its reaper.
+
+  # The child register spawns, in shape - product code never calls this
+  # directly; the owner arrives through the environment alone.
+  #   DD_PRODUCT_STEWARD_CHILD=1
+  #   DD_PRODUCT_STEWARD_OWNER_PID=<owner pid>
+  #   DD_PRODUCT_STEWARD_OWNER_STARTTIME=<owner start time>
+  #   perl -MDeveloper::Dashboard::Platform::TempSteward -e
+  #     'Developer::Dashboard::Platform::TempSteward::steward_main()'
+
+=head2 register
+
+  Developer::Dashboard::Platform::TempSteward::register($dir);
+
+Records one temporary directory this process owns, so the steward can
+release it when the process ends abnormally. The entry carries the path,
+this process id, its start time where the platform has one, and the scope,
+and registering also sweeps the scope and makes sure a steward stands.
+Returns nothing. It is best effort by design and never dies on the
+registry's account: an undefined argument, a path that is not a directory, a
+registry root that cannot be created and an entry that cannot be opened all
+simply register nothing.
 
 =head1 PURPOSE
 
@@ -468,9 +612,11 @@ run with steward_main, reading its owner from its environment.
 
 Example: a product process stages a Java source root, is
 killed, and a compiler child is left standing with a file open
-inside the root. The steward sees its owner die, ends the
-holder (TERM, a short grace, then KILL), removes the tree, and
-drops the registry entry - the directory and its space are gone
-within a poll interval of the death.
+inside the root. The steward sees its owner die but signals
+nobody: nothing proves the holder the owner's own, so the
+held root and its entry stand until the holder ends of its own
+accord, and the next registration sweep of the same suite then
+removes the validated tree and drops the entry. An unheld root
+is gone within a poll interval of the death.
 
 =cut

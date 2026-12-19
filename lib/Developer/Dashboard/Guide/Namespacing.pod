@@ -163,22 +163,118 @@ The smart longest-prefix routes remain the
 parent resolvers:
 C</app/example-skill/...>, C</ajax/example-skill/...>,
 C</js/example-skill/...>, C</css/example-skill/...>, and
-C</others/example-skill/...> are always checked first, and any declared custom
-path is checked only after the normal smart route misses.
+C</others/example-skill/...> are always checked first.
 
-Runtime-level custom
-paths from the active C<config/routes.json> layer chain follow the same
-fallback rule against the built-in C</app>, C</ajax>, C</js>, C</css>, and
-C</others> route handlers. If neither the smart route nor the custom path
-resolves, the request falls through to the normal C<404> response.
+A custom path is reached only where no dispatcher pattern matches at
+all, which is stricter than fallback after a miss: a missing smart-route
+target, an exact route and C<POST /action> return their handler result,
+404 included, and never fall through, so a declared custom path under a
+matching pattern is silently dead and C</> is unreachable as one. Two
+schemas stand and one file must not mix them: the flat public-path schema
+above, and a typed C<{version: 1, kind: {target: {path, aliases, type}}}>
+schema with aliases. The typed C<version> is optional and must be 1
+where it stands; a flat file ignores C<version> outright, 99 included.
+An invalid or mixed file, an unknown typed
+top-level key, an unknown field in a flat object entry, a duplicate
+target within one flat file, or a duplicate path or alias among the
+entries kept for one skill and kind dies rather than being skipped.
+Duplicate-target rejection stops at that one flat manifest: where two
+layers of the same skill declare the same target for one kind, the
+first layer in lookup order wins and the later entry is silently
+skipped before its paths are checked, so only the winning definition
+is available and no error is raised. An extra field inside a typed entry is not checked at all: it
+is silently ignored, so a misspelt C<tyep> does not fail and simply
+leaves the configured type unset. Precedence is runtime before
+skills, and the two halves order differently: the runtime list is built
+home to deepest layer, kind by kind, and then reversed whole, so the
+deepest layer comes first but, inside one layer, others stands before
+app and targets stand in reverse sorted order, a runtime others entry
+beating a runtime app entry on the same path. The kind order app, ajax,
+js, css, others is the skills' order only, after skill name; across
+skills the first match wins. A flat skill Ajax entry defaults to C<json> and a typed one has no
+such default; flat refuses C<type> for app, js and css, typed for app only,
+and a typed js or css type is applied to a served skill asset. A configured
+skill type also applies to the direct smart path, not only the alias. A
+missing skill Ajax file under a custom route keeps the configured type on
+the saved fallback, where a missing static asset drops it. A runtime route
+is re-dispatched and that escapes the declared kind, as-built behaviour to
+know and not a design to build on: an app target ending C</edit> or
+C</source>, a POST C<x/action/y>, an ajax C<singleton/stop> and a js
+C<jquery.js> dispatch as those routes, and a skill app target of
+C<bookmarks> returns the JSON bookmark list where entries stand, and
+404 for an unknown skill, no dashboards or no entries.
 
-Ajax custom
-routes default to C<json> when no explicit C<type> is present, and the
-optional C<type> value can also be C<html>,
-C<text>, or an arbitrary raw mime type such as
-C<application/vnd.example+json>. Those saved Ajax handlers run the stored file
-as a real process, defaulting to Perl unless the file starts with a shebang,
-and stream both C<stdout> and C<stderr> back to the browser as they happen.
+Runtime-level custom paths from the active C<config/routes.json> layer
+chain are reached the same way, only where no pattern matches, and there
+the sameness ends. A skill's layers deduplicate a target and claim each
+path and alias, so a duplicate path among the entries kept for one skill
+and kind dies; the runtime chain does neither. It has no target
+deduplication and no path claim at all, every layer's entries stay
+available, and a duplicate runtime path, alias or target never dies: the
+first match in the reversed runtime order above simply wins, silently.
+Do not rely on a runtime duplicate being reported. Where no pattern
+matches and no custom path stands, the answer is the normal plain
+C<404>.
+
+That C<type> takes effect only on a skill-owned route. A flat
+skill-owned Ajax route defaults to C<json> when no explicit C<type> is
+present, a typed one does not, and the value is any scalar: C<html>,
+C<text>, C<json>, C<js>, C<xml>, C<yml>, C<yaml>, C<xslt>, or an arbitrary
+raw mime type such as C<application/vnd.example+json>; a request that carries its own
+C<type> parameter does not get the configured one. That request-level
+override is Ajax only: a static asset never reads a request C<type>. This
+flat schema refuses C<type> for app, js and css targets, so beside Ajax only
+an C</others/> target may declare one, and a served skill C<others> asset
+uses that configured type even where the request carries C<?type=...> - an
+asset configured C<text/html> stays C<text/html> under C<?type=text> - or the
+kind and extension type where none stands. That configured type belongs
+to a served skill asset only: where the skill asset is missing and a
+runtime asset of the same name answers instead, the configured type is
+dropped and the response type is inferred from the runtime asset's kind
+and extension - a C<report.txt> configured C<json> in the skill answers
+C<text/plain> from the fallback. A runtime-level
+route is instead re-dispatched to its smart path, C</ajax/...> and so
+on, without the configured type at all: the C<type> in a runtime
+C<routes.json>, explicit or the C<json> filled in for an Ajax entry, is
+dropped. So a runtime Ajax alias to a normal saved handler answers
+C<text/plain; charset=utf-8> when the request carries no C<type>, and
+only a C<type> on the request can change that - put C<?type=json> on
+the request, not only in the file, where JSON is wanted. The smart
+path still resolves as itself, so a target that lands on a
+skill-local handler is served as that skill route, under the skill's
+own metadata and never the runtime type. A runtime static alias is no
+exception to the static rule either: its dropped configured type cannot be
+replaced from the request, so the smart path's own skill metadata, where it
+lands on a skill asset, or its kind and extension decides. Those saved Ajax
+handlers
+run the stored file
+as a real process, and stream both C<stdout> and C<stderr> back to the
+browser as they happen. Extension precedence is unconditional only for
+C<.pl> (Perl) and C<.py> (Python). C<.ps1>, C<.cmd>, C<.bat>, C<.sh> and
+C<.bash> go to the platform resolver, which checks a shebang before the
+extension: on POSIX a Perl shebang runs under Perl and any other shebang
+is executed as the file itself, so an executable C<test.sh> starting
+C<#!/usr/bin/perl> runs under Perl, not C<sh>; on Windows a Perl shebang
+runs under Perl and a C<sh> or C<bash> shebang through an installed POSIX
+shell - only in the C<#!/usr/bin/env sh> and C<#!/bin/sh> forms, bash
+likewise, any other spelling of a shell shebang going unrecognised - and
+any other shebang falls through to the extension runner.
+With no shebang those extensions take their own runners. Every other
+name, C<.js>, C<.go> and C<.java> included, reaches the resolver only
+where a shebang stands and is Perl with none, so a shebang-less C<.js>
+handler is Perl, never node; on Windows an unrecognised shebang on
+C<.js>, C<.go> or C<.java> does fall through to node, Go or Java, and on
+POSIX a non-Perl shebang executes the file itself, so it needs the
+executable bit. The status is
+always 200 once streaming starts and standard input is closed.
+For those saved handlers C<REQUEST_METHOD> is C<GET> always, whatever
+method the request used: a saved handler is given no skill layers, so no
+skill environment ever reaches it and nothing can override the default.
+The override belongs to a skill Ajax handler alone, the one path given
+skill layers: there the skill environment overlay is applied after that
+default, so a skill C<.env> assignment such as C<REQUEST_METHOD=POST>,
+where the worker inherited no such value, makes the child see C<POST>,
+and without the assignment the child sees C<GET>.
 
 That keeps bookmark Ajax workflows usable even while transient token URLs stay
 disabled by default, and it means bookmark Ajax code can rely on normal
@@ -432,7 +528,12 @@ command instead of only dumping generic help.
 Every dashboard-managed built-in command and its public actions use one help
 catalogue. Request help with C<--help>, C<-h>, or a trailing C<help>, for
 example C<d2 api add --help>, C<d2 api add help>, or the global form
-C<d2 help docker development enable>. That catalogue,
+C<d2 help docker development enable>. The leading positional words before
+the help token are read as an action path, so a flag after an ordinary
+positional, such as C<d2 jq f.json --help>, dies unknown action instead of
+printing help; put the flag first or use the global form. Help is
+catalogue-only: a custom or skill command has no C<d2 help> entry, and only
+the exact C<--help> after C<d2 of grep> is delegated to a search tool. That catalogue,
 C<Developer::Dashboard::CLI::Help>, stays the reference for exact
 usage: this manual explains what the commands are for and where they
 bite, and is deliberately not a second command catalogue kept in step
@@ -576,6 +677,14 @@ C<--editor>, C<VISUAL>, C<EDITOR>, or C<vim> as the final fallback, and
 multiple matches render a numbered prompt. At that prompt you can press Enter
 to open all matches with C<vim -p>, type one number to open one file, type comma-separated
 numbers such as C<1,3>, or use a range such as C<2-5>.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/open-file-chooser.png" alt="The numbered open-file chooser for five report matches, t/report.t, lib/Report.pm, docs/report-guide.md, lib/ReportBuilder.pm and lib/MonthlyReport.pm, waiting at its prompt." /></p>
+
+=end html
+
+Multiple matches render the numbered chooser; one number, a list, a range, or Enter for all.
 
 Scoped searches also
 rank exact helper/script names before broader regex hits, so

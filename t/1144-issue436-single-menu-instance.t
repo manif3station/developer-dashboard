@@ -11,6 +11,16 @@ use lib 'lib';
 
 use Developer::Dashboard::GoRoutine qw(process_exited process_running spawn terminate_process wait_process);
 
+# The system menu is macOS only (Michael, 16 Dec 2026), and
+# this suite stages POSIX shapes throughout: start tokens
+# where Windows stands token mode none, unreaped zombie rows,
+# signals Windows cannot deliver, fifos and /proc. Proof 1005
+# showed the first two; the shape is the whole file, not the
+# cells, so Windows stands down here by name and the POSIX
+# legs carry it.
+plan skip_all => 'system menu is macOS only; this suite stages POSIX tokens, zombies and signals'
+  if $^O eq 'MSWin32';
+
 # Issue 436 pins: the system menu is a singleton per machine.
 #
 # Maya's mapping (the ticket's evidence): the only production
@@ -198,12 +208,18 @@ my $runner = Developer::Dashboard::SystemMenu::Runner->new(
     store          => Local::SystemMenuTestStore->new,
     worker_command => [ $^X, $worker, $worker_dir ],
 );
-$SIG{TERM} = sub { $runner->stop; exit 0; };
 my $pid = $runner->start or die "holder could not start its menu worker";
 open my $hfh, '>', "$state_dir/holding" or die $!;
 print {$hfh} "holding $pid\n";
 close $hfh or die $!;
-while (1) { sleep 1; }
+# The release is a file, never a signal: on Windows a TERM is
+# TerminateProcess and no handler runs, so a handler release
+# leaves the worker alive and the claim correctly standing
+# (proof 991, test 14). The holder stops its own runner.
+while (1) {
+    if ( -e "$state_dir/release" ) { $runner->stop; exit 0; }
+    select undef, undef, undef, 0.05;
+}
 package Local::SystemMenuTestStore;
 sub new { bless {}, shift }
 sub list_indicators {
@@ -232,7 +248,8 @@ HOLDER
         'the cross-process yield spawns no worker that enters' );
     eval { $d->stop };    # at the defective head D holds a worker: never leave it standing
 
-    terminate_process( $child_pid, 'TERM' );
+    open my $rfh, '>', File::Spec->catfile( $child_dir, 'release' ) or die $!;
+    close $rfh or die $!;
     wait_process($child_pid);
     ok( !process_running($child_pid), 'the holding process ends and releases its instance' );
 
@@ -2081,8 +2098,13 @@ F5DRIVER
       or die "Unable to write H3 helper '$h3_helper': $!";
     close $hhf or die "Unable to close H3 helper '$h3_helper': $!";
     my $h3_help_pid = spawn( [ $^X, $h3_helper, $h3_lock, $h3_record ], {} );
-    my ( $h3_pid, $h3_error );
+    my ( $h3_pid, $h3_error, $h3_spawned );
     {
+        no warnings 'redefine';
+        my $real_spawn = Developer::Dashboard::SystemMenu::Runner->can('spawn');
+        local *Developer::Dashboard::SystemMenu::Runner::spawn = sub {
+            my $p = $real_spawn->(@_); $h3_spawned = $p; return $p;
+        };
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $h3_lock;
         my $h3 = _new_runner( $h3_dir, [ $^X, $h3_worker, $h3_dir ] );
         $h3_pid = eval { $h3->start };
@@ -2095,8 +2117,15 @@ F5DRIVER
     my $h3_wpid = _slurp( File::Spec->catfile( $h3_dir, 'worker-pid' ) );
     ok( _slurp($h3_lock) eq $h3_record,
         'the fallback completion leaves a successor claim intact (AC1)' );
-    ok( !$h3_pid && $h3_wpid =~ /([0-9]+)/ && process_exited( $1 + 0 ),
-        'the start whose claim was replaced unwinds its worker and stands nothing (AC1)' );
+    # Cover 48: the correct unwind may kill the worker
+    # before its first act, so worker-pid may legitimately
+    # never be written. Judge the established state: no
+    # pid, no error (unconfirmed shutdown dies), and a
+    # written worker pid exited.
+    ok( !$h3_pid && $h3_error eq q{}
+          && $h3_spawned && process_exited($h3_spawned),
+        q{the start whose claim was replaced unwinds its worker and stands nothing (AC1)} )
+      or diag qq{h3 pid=} . ($h3_pid // q{undef}) . qq{ error=[$h3_error] wpid=[$h3_wpid]};
     if ( $h3_wpid =~ /([0-9]+)/ && !process_exited( $1 + 0 ) ) { terminate_process( $1 + 0, 'KILL' ); wait_process( $1 + 0 ); }
     terminate_process( $h3_holder, 'TERM' ); wait_process($h3_holder);
 }
@@ -2236,12 +2265,26 @@ F5DRIVER
 # the published path judges the worker's life as the
 # fallback path does. The fake worker completes the
 # record in the publish shape and exits at once; it
-# takes its token from the platform table, holds the
-# validation arbiter across the rename so an
-# arbiter-guarded check can only run after its death,
-# and a live publisher stands as the control.
+# takes its token from the platform table and holds
+# the validation arbiter across the rename, and a live
+# publisher stands as the control. The arbiter alone
+# is no death barrier (proof 1270, tests 107-108): it
+# proves the rename is finished, not that the
+# publisher has ended - an exiting publisher can
+# release it in its exit tail, token intact and not
+# yet a zombie, and the ruled behaviour there is that
+# it reads standing and the next contender takes its
+# record over dead. This pin judges the other side of
+# that ruling, the publisher confirmed ended before
+# validation reads it, so the fixture must stage that
+# ordering rather than race the exit tail: a barrier
+# at the table boundary validation cannot skip, in
+# L2's shape below, settles the publisher's row to Z
+# or gone before any read validation makes can
+# observe the window.
 {
     my $h7_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $h7_published = File::Spec->catfile( $h7_dir, 'published' );
     my $h7_worker = File::Spec->catfile( $h7_dir, 'publishes.pl' );
     open my $pwf, '>', $h7_worker or die "Unable to write H7 worker '$h7_worker': $!";
     print {$pwf} "use Fcntl qw(:flock);\n"
@@ -2256,16 +2299,64 @@ F5DRIVER
       . "my \$tmp = \"\$lock.completing-\$\$\";\n"
       . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\n\"; close \$tf or die \$!;\n"
       . "rename \$tmp, \$lock or die \$!;\n"
+      . "open my \$gf, '>', '$h7_published.tmp-' . \$\$ or die \$!; print {\$gf} \$\$; close \$gf or die \$!;\n"
+      . "rename '$h7_published.tmp-' . \$\$, '$h7_published' or die \$!;\n"
       . "exit 0;\n"
       or die "Unable to write H7 worker '$h7_worker': $!";
     close $pwf or die "Unable to close H7 worker '$h7_worker': $!";
     _write_lock('');
     my $h7 = _new_runner( $h7_dir, [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $h7_worker ] );
-    my $h7_pid = eval { $h7->start };
-    my $h7_error = $@ || '';
+    my ( $h7_pid, $h7_error );
+    my $h7_exit_confirmed = 0;
+    {
+        no warnings 'redefine';
+        # The death barrier, keyed on the flag the worker
+        # stands only after its rename, still holding the
+        # arbiter: before the flag every read passes
+        # through untouched, so the barrier can never
+        # wait on a worker blocked on an arbiter this
+        # start holds, and after it the worker's exit is
+        # already its next act, owing nothing to any
+        # lock. A read that finds the publisher still
+        # standing in its exit tail waits, bounded, and
+        # reads again; the snapshot served is always a
+        # real one, its row at Z or the row gone with the
+        # child's own exit or bare absence confirming it
+        # - a missing row alone confirms nothing, since
+        # validation rightly leaves that undecided while
+        # the process stands. Nothing here judges for
+        # the code: the claim, the liveness judgement and
+        # the clear are the product's, on evidence the
+        # platform really gave.
+        my $real_table = \&Developer::Dashboard::GoRoutine::process_table;
+        my $real_exited = \&Developer::Dashboard::GoRoutine::process_exited;
+        local *Developer::Dashboard::GoRoutine::process_table = sub {
+            my $table = $real_table->(@_);
+            return $table if $h7_exit_confirmed || !-e $h7_published;
+            my ($pub_pid) = _slurp($h7_published) =~ /([0-9]+)/;
+            return $table if !$pub_pid;
+            for my $try ( 1 .. 41 ) {
+                my ($row) = grep { $_->{pid} && $_->{pid} == $pub_pid } @{ $table->{rows} || [] };
+                if ( ( $row && ( $row->{state} // '' ) eq 'Z' )
+                    || ( !$row && ( $real_exited->($pub_pid) || !process_running($pub_pid) ) ) )
+                {
+                    $h7_exit_confirmed = 1;
+                    last;
+                }
+                last if $try == 41;
+                select undef, undef, undef, 0.25;
+                $table = $real_table->(@_);
+            }
+            return $table;
+        };
+        $h7_pid = eval { $h7->start };
+        $h7_error = $@ || '';
+    }
     my $h7_note = _slurp( File::Spec->catfile( $h7_dir, 'publisher-note' ) );
     ok( $h7_note =~ /token=\S+/ && $h7_note !~ /UNDEF/,
         'the H7 publisher read its token from the platform table (fixture)' );
+    ok( $h7_exit_confirmed,
+        'the H7 publisher stands confirmed ended, row at Z or gone, before validation reads it (fixture)' );
     ok( !$h7_pid && !$h7_error,
         'a start whose worker publishes and dies inside the grace reports none standing (AC1)' );
     ok( _read_lock() eq '',
@@ -3123,11 +3214,59 @@ H10CHILD
     my $m1_dir = tempdir( CLEANUP => 1 );
     my $m1 = _new_runner($m1_dir);
     my $m1_pid = eval { $m1->start };
-    ok( $m1_pid && _read_lock() =~ /\A[0-9]+\n\z/,
+    my $m1_record_before = _read_lock();
+    ok( $m1_pid && $m1_record_before =~ /\A[0-9]+\n\z/,
         'the tokenless start leaves its completed pid-only record standing (M1 fixture)' );
     my $m1_stopped = eval { $m1->stop } if $m1_pid;
-    ok( $m1_stopped && _read_lock() eq '',
-        'stop clears the record it left on a none-token platform (AC2)' );
+    my $m1_stop_error = $@;
+    my $m1_record_after = _read_lock();
+
+    # The failure names its mechanism (proof 1274, and
+    # the same cell red once before it): the stop
+    # verdict, the record on both sides, the worker's
+    # standing, and the generation the start snapshot
+    # carries against the generation the standing
+    # record reads now. Measured on the Muse VM leg's
+    # btrfs on 19 Dec 2026, the red shape is a clean
+    # stop (verdict true, worker reaped, no unconfirmed
+    # teardown) whose record stands because only the
+    # generation's ctime field moved: a stat taken
+    # within about a millisecond of the publish rename
+    # can still read the pre-rename ctime, the mtime
+    # itself, and the rename's ctime settles after it -
+    # same device, inode and mtime, ctime later by
+    # about a millisecond at most, no writer in
+    # between. The snapshot in start stands exactly
+    # that close to the fallback publish. The assertion is not
+    # weakened for it: a record this stop left standing
+    # is the defect, whichever field moved.
+    my $m1_snapshot = $m1->{_instance_record};
+    my $m1_row = $m1_pid
+      ? eval { Developer::Dashboard::GoRoutine::process_row($m1_pid) }
+      : undef;
+    ok( $m1_stopped && $m1_record_after eq '',
+        'stop clears the record it left on a none-token platform (AC2)' )
+      or diag(
+        'M1 stop verdict: ' . ( defined $m1_stopped ? $m1_stopped : 'undef' )
+        . ', stop error: ' . ( $m1_stop_error || 'none' )
+        . ', worker pid: ' . ( $m1_pid || 'none' )
+        . ', worker running: '
+        . ( $m1_pid && process_running($m1_pid) ? 'yes' : 'no' )
+        . ', worker row state: '
+        . ( $m1_row ? ( $m1_row->{state} // 'unknown' ) : 'no row' )
+        . ', unconfirmed teardown: '
+        . ( $m1->{_unconfirmed_teardown} ? 'yes' : 'no' )
+        . ', record before stop: ['
+        . ( $m1_record_before =~ s/\n/\\n/gr ) . ']'
+        . ', record after stop: ['
+        . ( $m1_record_after =~ s/\n/\\n/gr ) . ']'
+        . ', snapshot record: '
+        . ( $m1_snapshot
+            ? join( ',', map { defined $_ ? $_ : 'undef' } @{$m1_snapshot} )
+            : 'none' )
+        . ', standing generation now: '
+        . ( eval { $m1->_record_generation($d_lock) } // 'undef' )
+        . ' (generation fields: device:inode:mtime:ctime)' );
     _write_lock('');
 }
 
@@ -3177,7 +3316,7 @@ H10CHILD
       . "# hold is sub-millisecond and cannot be the\n"
       . "# signal: a prober watching it continuously saw\n"
       . "# no hold at all across a full staged run.\n"
-      . "for ( 1 .. 4000 ) { last if -e \$ENV{N1_GATE}; select undef, undef, undef, 0.005; }\n"
+      . "for ( 1 .. 4000 ) { last if -e \$ENV{N1_GATE}; select undef, undef, undef, 0.002; }\n"
       . "my \$t = Developer::Dashboard::GoRoutine::process_table();\n"
       . "my ( \$r ) = grep { \$_->{pid} && \$_->{pid} == \$\$ } \@{ \$t->{rows} || [] };\n"
       . "my \$tok = \$r ? \$r->{start_token} : undef;\n"
@@ -3620,6 +3759,1302 @@ SKIP: {
     is( $q2_text, "system-menu-foreground cannot write its instance record: File too large\n",
         'the publish death error carries no source location suffix (AC2)' );
     if ( !$q2_ended ) { terminate_process( $q2_worker, 'KILL' ); wait_process($q2_worker); }
+}
+
+# Issue 521: the KILL step of the menu teardown must not orphan
+# a wedged helper. The worker's TERM handler stops the native
+# helper through the XS _stop, whose POSIX wait was unbounded,
+# so a helper that cannot act on the stop op hangs the worker
+# inside its own handler; the runner then KILLed the worker
+# pid alone, reported the shutdown gone, cleared the claim,
+# and left the helper standing unnamed - the next start free
+# to stand a second menu beside it. Two halves are pinned:
+# the runner's KILL step reaches the worker's children and
+# verifies, judged live against a stopped helper child that
+# can read neither the stop op nor a stdin EOF; and the XS
+# POSIX stop is bounded with a KILL escalation, as the Windows
+# stop already is, read as source in Part B's manner because
+# the native helper cannot run in a test on this platform.
+SKIP: {
+    skip 'the wedged-helper staging needs POSIX signals', 59 if $^O eq 'MSWin32';
+
+    my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
+    open my $khf, '>', $k_helper or die "Unable to write 521 helper: $!";
+    print {$khf} <<'K521HELPER' or die "Unable to write 521 helper: $!";
+use strict;
+use warnings;
+my ($dir) = @ARGV;
+open my $fh, '>', "$dir/helper-pid" or die $!;
+print {$fh} $$;
+close $fh or die $!;
+sleep 1 while 1;
+K521HELPER
+    close $khf or die "Unable to close 521 helper: $!";
+
+    # One worker double in two tempers. Both stand a helper
+    # child through GoRoutine spawn, as the real worker stands
+    # its native helper. The wedged temper ignores TERM, which
+    # is where an unbounded helper wait leaves the real worker;
+    # the cooperative temper ends its helper on TERM and exits,
+    # the clean path that must stay unchanged.
+    my $k_worker = File::Spec->catfile( $k_dir, 'worker.pl' );
+    open my $kwf, '>', $k_worker or die "Unable to write 521 worker: $!";
+    print {$kwf} <<'K521WORKER' or die "Unable to write 521 worker: $!";
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine qw(spawn terminate_process wait_process);
+my ( $dir, $temper, $helper ) = @ARGV;
+my $helper_pid = spawn( [ $^X, $helper, $dir ], {} );
+if ( $temper eq 'wedged' ) {
+    $SIG{TERM} = 'IGNORE';
+}
+else {
+    $SIG{TERM} = sub {
+        terminate_process( $helper_pid, 'TERM' );
+        wait_process($helper_pid);
+        open my $mfh, '>', "$dir/stopped-clean" or die $!;
+        print {$mfh} "clean\n";
+        close $mfh or die $!;
+        exit 0;
+    };
+}
+open my $fh, '>', "$dir/worker-ready" or die $!;
+print {$fh} "ready\n";
+close $fh or die $!;
+sleep 1 while 1;
+K521WORKER
+    close $kwf or die "Unable to close 521 worker: $!";
+
+    my $k_command = sub {
+        my ( $dir, $temper ) = @_;
+        return [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+                 $k_worker, $dir, $temper, $k_helper ];
+    };
+    my $k_gone_within = sub {
+        my ( $pid, $seconds ) = @_;
+        my $tries = int( $seconds / 0.05 );
+        for ( 1 .. $tries ) {
+            return 1 if !process_running($pid);
+            select undef, undef, undef, 0.05;
+        }
+        return !process_running($pid) ? 1 : 0;
+    };
+
+    # The wedged shape: the helper is stopped outright, so no
+    # stop op, no EOF and no TERM can move it - only a KILL
+    # that reaches it ends it.
+    my $kw_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    _write_lock('');
+    my $kw = _new_runner( $kw_dir, $k_command->( $kw_dir, 'wedged' ) );
+    my $kw_pid = eval { $kw->start };
+    my $kw_helper_file = File::Spec->catfile( $kw_dir, 'helper-pid' );
+    my $kw_ready = $kw_pid
+      && _wait_for_file( File::Spec->catfile( $kw_dir, 'worker-ready' ), 10 )
+      && _wait_for_file( $kw_helper_file, 10 );
+    my ($kw_helper) = _slurp($kw_helper_file) =~ /([0-9]+)/;
+    kill 'STOP', $kw_helper if $kw_helper;
+    # The premise is load-bearing, not assumed: the helper must
+    # stand stopped in the process table, state T, still the
+    # worker's own child, before the teardown is judged - a
+    # helper merely running, or already orphaned, stages a
+    # different shape than the one this pin names.
+    my $kw_row;
+    for ( 1 .. 100 ) {
+        my $table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+        ($kw_row) = grep { $_->{pid} && $kw_helper && $_->{pid} == $kw_helper }
+          @{ $table->{rows} || [] };
+        last if $kw_row && ( $kw_row->{state} // '' ) eq 'T';
+        select undef, undef, undef, 0.05;
+    }
+    ok( $kw_ready && $kw_row && ( $kw_row->{state} // '' ) eq 'T'
+          && $kw_row->{ppid} && $kw_row->{ppid} == $kw_pid,
+        'issue 521: the helper stands stopped, state T, still the worker child (premise)' )
+      or diag 'helper row: ' . ( $kw_row ? "state=$kw_row->{state} ppid=$kw_row->{ppid} worker=$kw_pid" : 'absent' );
+    require Time::HiRes;
+    my $kw_started = Time::HiRes::time();
+    my $kw_stopped = eval { $kw->stop };
+    my $kw_took = Time::HiRes::time() - $kw_started;
+    ok( $kw_stopped && $kw_took < 60,
+        'issue 521: the teardown of a wedged worker returns confirmed inside a bound' )
+      or diag "stop returned " . ( defined $kw_stopped ? $kw_stopped : 'undef' )
+            . " in $kw_took seconds";
+    ok( $kw_pid && $k_gone_within->( $kw_pid, 5 ),
+        'issue 521: the wedged worker itself is gone' );
+    ok( $kw_helper && $k_gone_within->( $kw_helper, 5 ),
+        'issue 521: no wedged helper is orphaned by the KILL step' )
+      or diag "helper " . ( $kw_helper // q{unknown} ) . " still stands after the teardown reported gone";
+    if ( $kw_helper && process_running($kw_helper) ) {
+        terminate_process( $kw_helper, 'KILL' );
+    }
+    _write_lock('');
+
+    # The cooperative control: a worker that ends its helper
+    # on TERM stops promptly and whole, exactly as before.
+    my $kc_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $kc = _new_runner( $kc_dir, $k_command->( $kc_dir, 'cooperative' ) );
+    my $kc_pid = eval { $kc->start };
+    my $kc_helper_file = File::Spec->catfile( $kc_dir, 'helper-pid' );
+    my $kc_ready = $kc_pid
+      && _wait_for_file( File::Spec->catfile( $kc_dir, 'worker-ready' ), 10 )
+      && _wait_for_file( $kc_helper_file, 10 );
+    my ($kc_helper) = _slurp($kc_helper_file) =~ /([0-9]+)/;
+    ok( $kc_ready && $kc_helper && process_running($kc_helper),
+        'issue 521: a cooperative worker stands with its helper (premise)' );
+    my $kc_started = Time::HiRes::time();
+    my $kc_stopped = eval { $kc->stop };
+    my $kc_took = Time::HiRes::time() - $kc_started;
+    ok( $kc_stopped && $kc_took < 20,
+        'issue 521: the cooperative stop stays prompt, the marker judging the path' )
+      or diag "cooperative stop took $kc_took seconds";
+    ok( $kc_helper && $k_gone_within->( $kc_helper, 5 ),
+        'issue 521: the cooperative helper ends with its worker' );
+    ok( _slurp( File::Spec->catfile( $kc_dir, 'stopped-clean' ) ) eq "clean\n",
+        'issue 521: the cooperative stop ran the worker TERM handler, not the KILL step' );
+    if ( $kc_helper && process_running($kc_helper) ) {
+        terminate_process( $kc_helper, 'KILL' );
+    }
+    _write_lock('');
+
+    # The fork window, full issue 515 discipline (Ryan, 17 Dec
+    # 2026): one census with no STOP, the family KILLed first
+    # and the worker last, lets a worker still spawning birth
+    # children all through the family KILL that no census ever
+    # named - three probe attempts left 53, 14 and 36 orphans
+    # beside a teardown reported gone. The double bursts
+    # sleepers late in the TERM grace, each pid recorded by the
+    # worker itself, so every child ever born is judged, not
+    # only the censused ones. STOP before the census, members
+    # stopped as found, re-census to quiet, then the closed
+    # family dies whole.
+    my $kf_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $kf_worker = File::Spec->catfile( $kf_dir, 'forking.pl' );
+    open my $kff, '>', $kf_worker or die "Unable to write 521 forking worker: $!";
+    print {$kff} <<'K521FORK' or die "Unable to write 521 forking worker: $!";
+use strict;
+use warnings;
+use Time::HiRes ();
+use Developer::Dashboard::GoRoutine qw(spawn);
+my ($dir) = @ARGV;
+my $term_at;
+$SIG{TERM} = sub { $term_at = Time::HiRes::time() };
+$SIG{CHLD} = 'IGNORE';
+open my $pfh, '>>', "$dir/child-pids" or die $!;
+$pfh->autoflush(1);
+open my $rfh, '>', "$dir/worker-ready" or die $!;
+print {$rfh} "ready\n";
+close $rfh or die $!;
+my $sub_started = 0;
+while (1) {
+    if ( defined $term_at && Time::HiRes::time() - $term_at > 3.5 ) {
+        if ( !$sub_started ) {
+            $sub_started = 1;
+            # A forking child of its own: grandchildren born
+            # inside the window are the census quiet rounds'
+            # ground, members stopped as found or not at all.
+            my $sub = spawn( [ $^X, ( map { "-I$_" } @INC ), '-e',
+                'use Developer::Dashboard::GoRoutine qw(spawn);'
+                . '$SIG{CHLD}="IGNORE"; open my $f, ">>", "$ARGV[0]/child-pids" or exit;'
+                . '$f->autoflush(1); while (1) { my $c = spawn(["/bin/sleep","60"],{});'
+                . 'print {$f} "$c\n" if $c; select undef,undef,undef,0.005 }',
+                $dir ], {} );
+            print {$pfh} "$sub\n" if $sub;
+        }
+        my $child = spawn( [ '/bin/sleep', '60' ], {} );
+        print {$pfh} "$child\n" if $child;
+        select undef, undef, undef, 0.002;
+    }
+    else {
+        select undef, undef, undef, 0.02;
+    }
+}
+K521FORK
+    close $kff or die "Unable to close 521 forking worker: $!";
+    _write_lock('');
+    my $kf = _new_runner( $kf_dir,
+        [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+          $kf_worker, $kf_dir ] );
+    my $kf_pid = eval { $kf->start };
+    my $kf_ready = $kf_pid
+      && _wait_for_file( File::Spec->catfile( $kf_dir, 'worker-ready' ), 10 );
+    my $kf_started = Time::HiRes::time();
+    my $kf_stopped = $kf_ready ? eval { $kf->stop } : undef;
+    my $kf_took = Time::HiRes::time() - $kf_started;
+    select undef, undef, undef, 0.5;
+    my @kf_children = grep { /^[0-9]+$/ }
+      split /\n/, _slurp( File::Spec->catfile( $kf_dir, 'child-pids' ) );
+    ok( $kf_ready && @kf_children >= 50,
+        'issue 521: the worker burst children through the teardown window (premise)' )
+      or diag scalar(@kf_children) . ' children recorded';
+    # The bound cell stands on its own ground: quiet rounds
+    # against a forking family must themselves be bounded, or
+    # the discipline trades orphans for a wedged stop.
+    ok( $kf_stopped && $kf_took < 60,
+        'issue 521: the forking teardown returns confirmed inside a bound' )
+      or diag "stop took $kf_took seconds";
+    my @kf_left;
+    for ( 1 .. 100 ) {
+        @kf_left = grep { process_running($_) } @kf_children;
+        last if !@kf_left;
+        select undef, undef, undef, 0.05;
+    }
+    is_deeply( \@kf_left, [],
+        'issue 521: no child born inside the census window is orphaned' )
+      or diag scalar(@kf_left) . " orphans standing: @kf_left";
+    # Unconditional: whatever the cells judged, no worker and
+    # no child of this shape leaves the block standing.
+    terminate_process( $_, 'KILL' ) for @kf_left;
+    terminate_process( $kf_pid, 'KILL' ) if $kf_pid && process_running($kf_pid);
+    terminate_process( $_, 'KILL' ) for grep { process_running($_) } @kf_children;
+    _write_lock('');
+
+    # Sana's round (17 Dec 2026): a teardown that cannot see
+    # the family must not confirm it gone, a censused pid is
+    # judged by its start token before any KILL, and a census
+    # that runs out of rounds still finding members is
+    # unconfirmed, never gone. The XS blocking reap after
+    # SIGKILL stands as contracted.
+    my $ks_worker = File::Spec->catfile( $k_dir, 'deaf.pl' );
+    open my $ksf, '>', $ks_worker or die "Unable to write 521 deaf worker: $!";
+    print {$ksf} <<'K521DEAF' or die "Unable to write 521 deaf worker: $!";
+use strict;
+use warnings;
+my ($dir) = @ARGV;
+$SIG{TERM} = 'IGNORE';
+open my $fh, '>', "$dir/worker-ready" or die $!;
+print {$fh} "ready\n";
+close $fh or die $!;
+sleep 1 while 1;
+K521DEAF
+    close $ksf or die "Unable to close 521 deaf worker: $!";
+    my $ks_start = sub {
+        my $dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+        _write_lock('');
+        my $runner = _new_runner( $dir, [ $^X, $ks_worker, $dir ] );
+        my $pid = eval { $runner->start };
+        my $ready = $pid
+          && _wait_for_file( File::Spec->catfile( $dir, 'worker-ready' ), 10 );
+        return ( $runner, $pid, $ready );
+    };
+
+    # Absent table: the family is unseen, so gone is unproven.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        my $stopped;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table
+              = sub { return { table_absent => 1, rows => [] } };
+            $stopped = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready, 'issue 521: a TERM-deaf worker stands for the absent table (premise)' );
+        ok( !$stopped,
+            'issue 521: an absent process table never confirms the family gone' );
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # Start-token identity: a censused pid whose token has
+    # moved is a recycled pid, not the worker child, and the
+    # KILL must not touch the foreign process holding it.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my $foreign = spawn( [ '/bin/sleep', '60' ], {} );
+        my $reads = 0;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                $reads++;
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $foreign, ppid => $pid, state => 'S',
+                      start_token => ( $reads == 1 ? 'OLD' : 'NEW' ) },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                return { pid => $want, ppid => $pid, state => 'T',
+                         start_token => ( $want == $foreign ? 'NEW' : 'W1' ) };
+            };
+            eval { $runner->stop } if $ready;
+        }
+        ok( $ready && $foreign && $reads >= 1,
+            'issue 521: a recycled pid stands in the census (premise)' );
+        ok( process_running($foreign),
+            'issue 521: a pid whose start token moved is never KILLed' );
+        my $real_table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+        my ($foreign_row) = grep { $_->{pid} && $_->{pid} == $foreign }
+          @{ $real_table->{rows} || [] };
+        ok( $foreign_row && ( $foreign_row->{state} // '' ) ne 'T',
+            'issue 521: a pid whose start token moved is not stopped either' );
+        terminate_process( $foreign, 'KILL' ) if $foreign && process_running($foreign);
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # Census exhaustion: a table that reveals a new member
+    # every round past the bound leaves the family unclosed,
+    # and an unclosed family is unconfirmed.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my @sleepers = map { spawn( [ '/bin/sleep', '60' ], {} ) } 1 .. 30;
+        my $reads = 0;
+        my $stopped;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                $reads++;
+                my $shown = $reads < @sleepers ? $reads : scalar @sleepers;
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    map { { pid => $sleepers[$_], ppid => $pid, state => 'S',
+                            start_token => "S$_" } } 0 .. $shown - 1,
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                my ($i) = grep { $sleepers[$_] == $want } 0 .. $#sleepers;
+                return { pid => $want, ppid => $pid, state => 'T',
+                         start_token => ( defined $i ? "S$i" : 'W1' ) };
+            };
+            $stopped = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && $reads >= 20,
+            'issue 521: the census kept finding members to its bound (premise)' )
+          or diag "$reads census reads";
+        ok( !$stopped,
+            'issue 521: a census that runs out of rounds is unconfirmed, never gone' );
+        terminate_process( $_, 'KILL' ) for grep { process_running($_) } @sleepers;
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # CodeRabbit round (17 Dec 2026), the verified findings:
+    # an unconfirmed shutdown stays unconfirmed on retry, a
+    # zombie member is gone, and an unreadable identity is
+    # never signalled.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        my ( $first, $second );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table
+              = sub { return { table_absent => 1, rows => [] } };
+            $first  = $ready ? eval { $runner->stop } : undef;
+            $second = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && !$first,
+            'issue 521: the first unseen teardown stands unconfirmed (premise)' );
+        ok( !$second,
+            'issue 521: a retry never confirms a family the first stop could not see' );
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        my $zombie = spawn( [ '/bin/sleep', '0' ], {} );
+        my $z_row;
+        for ( 1 .. 100 ) {
+            my $table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+            ($z_row) = grep { $_->{pid} && $_->{pid} == $zombie } @{ $table->{rows} || [] };
+            last if $z_row && ( $z_row->{state} // '' ) eq 'Z';
+            select undef, undef, undef, 0.05;
+        }
+        my $stopped;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $zombie, ppid => $pid, state => 'Z', start_token => 'Z1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                return { pid => $want, ppid => $pid,
+                         state => ( $want == $zombie ? 'Z' : 'T' ),
+                         start_token => ( $want == $zombie ? 'Z1' : 'W1' ) };
+            };
+            $stopped = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && $z_row && ( $z_row->{state} // '' ) eq 'Z',
+            'issue 521: a zombie member stands in the family (premise)' );
+        ok( $stopped,
+            'issue 521: a zombie helper is gone, not running forever' );
+        waitpid( $zombie, 0 ) if $zombie;
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my $foreign = spawn( [ '/bin/sleep', '60' ], {} );
+        my $unreadable_stopped;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $foreign, ppid => $pid, state => 'S', start_token => 'F1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                return $want == $pid
+                  ? { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' }
+                  : undef;
+            };
+            $unreadable_stopped = $ready ? eval { $runner->stop } : undef;
+        }
+        my $table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+        my ($f_row) = grep { $_->{pid} && $_->{pid} == $foreign } @{ $table->{rows} || [] };
+        ok( $ready && $foreign,
+            'issue 521: an unreadable identity stands in the census (premise)' );
+        ok( $f_row && ( $f_row->{state} // '' ) ne 'T',
+            'issue 521: an unreadable identity is never signalled, stopped or killed' );
+        ok( !$unreadable_stopped,
+            'issue 521: an unreadable identity leaves the teardown unconfirmed' );
+        terminate_process( $foreign, 'KILL' ) if $foreign && process_running($foreign);
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # CodeRabbit major (17 Dec 2026): a transient identity
+    # read failure must not wedge every later retry. The first
+    # stop cannot read the member identity and stands
+    # unconfirmed, the member unsignalled; once reads recover,
+    # a retry judges the retained family and confirms.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my $child = spawn( [ '/bin/sleep', '60' ], {} );
+        my $reads_work = 0;
+        my ( $first, $second );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                return { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' } if $want == $pid;
+                return undef if !$reads_work;
+                return { pid => $want, ppid => $pid, state => 'T',
+                         start_token => ( $want == $child ? 'C1' : 'W1' ) };
+            };
+            $first = $ready ? eval { $runner->stop } : undef;
+            $reads_work = 1;
+            $second = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && !$first,
+            'issue 521: a transient identity failure stands unconfirmed first (premise)' );
+        ok( $second,
+            'issue 521: a retry confirms once identity reads recover' );
+        ok( $k_gone_within->( $child, 5 ),
+            'issue 521: the recovered retry leaves no member standing' );
+        terminate_process( $child, 'KILL' ) if $child && process_running($child);
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # CodeRabbit minor (17 Dec 2026): a recorded member that
+    # has exited is ended, not unreadable forever. The first
+    # stop cannot read its identity; it dies before the retry;
+    # the retry confirms instead of wedging the claim.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my $child = spawn( [ '/bin/sleep', '60' ], {} );
+        my ( $first, $second );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                return $want == $pid
+                  ? { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' }
+                  : undef;
+            };
+            $first = $ready ? eval { $runner->stop } : undef;
+            terminate_process( $child, 'KILL' ) if $child;
+            $k_gone_within->( $child, 5 );
+            $second = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && !$first,
+            'issue 521: the unreadable member stands unconfirmed first (premise)' );
+        ok( $second,
+            'issue 521: a member that exited before the retry is ended, not unreadable forever' );
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # CodeRabbit minor (17 Dec 2026): a member that disappears
+    # before its STOP is confirmed may have forked a descendant
+    # outside the tree, so the census stands unclosed. The
+    # exited-member recovery belongs to contained members on
+    # retry, never to the census itself.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my $child = spawn( [ '/bin/sleep', '60' ], {} );
+        terminate_process( $child, 'KILL' ) if $child;
+        $k_gone_within->( $child, 5 );
+        my $stopped;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                return $want == $pid
+                  ? { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' }
+                  : undef;
+            };
+            $stopped = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && $child && !process_running($child),
+            'issue 521: a censused member vanished before its stop (premise)' );
+        ok( !$stopped,
+            'issue 521: a member gone before STOP confirmation leaves the census unclosed' );
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # Hugo L1 (17 Dec 2026): a reaped worker pid is never
+    # signalled on retry. The pid may stand recycled by a
+    # stranger; the retained members are token-judged, the
+    # worker is collected and done.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my $child = spawn( [ '/bin/sleep', '60' ], {} );
+        my $reads_work = 0;
+        my ( $first, $second, @signalled );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                return { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' } if $want == $pid;
+                return undef if !$reads_work;
+                return { pid => $want, ppid => $pid, state => 'T',
+                         start_token => ( $want == $child ? 'C1' : 'W1' ) };
+            };
+            $first = $ready ? eval { $runner->stop } : undef;
+            $reads_work = 1;
+            local *Developer::Dashboard::SystemMenu::Runner::process_running = sub {
+                my ($want) = @_;
+                return 1 if $want && $want == $pid;
+                return Developer::Dashboard::GoRoutine::process_running($want);
+            };
+            my $real_terminate = \&Developer::Dashboard::GoRoutine::terminate_process;
+            local *Developer::Dashboard::SystemMenu::Runner::terminate_process = sub {
+                push @signalled, [ @_ ];
+                return $real_terminate->(@_);
+            };
+            $second = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && !$first,
+            'issue 521: a retained teardown with a reaped worker stands (premise)' );
+        ok( !( grep { $_->[0] == $pid } @signalled ),
+            'issue 521: the retry never signals the reaped worker pid' );
+        ok( $second,
+            'issue 521: the recycled-worker retry finishes the retained teardown' );
+        ok( $k_gone_within->( $child, 5 ),
+            'issue 521: the retained child ends before cleanup' );
+        terminate_process( $child, 'KILL' ) if $child && process_running($child);
+        _write_lock('');
+    }
+
+    # Lena hostile (17 Dec 2026): the worker STOP is confirmed
+    # like a member's, and an unconfirmed teardown clears
+    # neither claim nor items.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        my $stopped;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                return { pid => $want, ppid => $$, state => 'S', start_token => 'W1' };
+            };
+            $stopped = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready,
+            'issue 521: a worker that never reads stopped stands (premise)' );
+        ok( !$stopped,
+            'issue 521: an unconfirmed worker stop leaves the teardown unconfirmed' );
+        ok( _read_lock() ne '',
+            'issue 521: an unconfirmed teardown does not clear the claim' );
+        ok( $runner->{items_file} && -e $runner->{items_file},
+            'issue 521: an unconfirmed teardown does not clear the items file' );
+        kill 'CONT', $pid if $pid;
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # CodeRabbit PR 582 finding 34: no family is admitted after
+    # proof of the worker is lost. This is not the compare-to-send
+    # instant. The TERM stands proven, then the five-second reap
+    # grace runs; a worker that ends in it and is collected by
+    # another waiter leaves its number free, and a replacement
+    # holding it, children and all, is what _close_worker_family
+    # meets. _signal_worker refuses its STOP, correctly - and the
+    # census then walks the bare numeric pid anyway. The children
+    # tokens match themselves, which proves who they are, never
+    # whose they are, so a foreign family is stopped here and
+    # KILLed by the caller, which signals every standing member
+    # whatever the family state reads. Staged at the close itself,
+    # where the proof is lost: a root this process never spawned,
+    # no token naming it, standing its own helper. A worker still
+    # proven and stopped censuses as always, the control below;
+    # members independently proven in an earlier census stand
+    # recorded on the retained road and are not this shape.
+    {
+        my $kl_state = sub {
+            my ($pid) = @_;
+            my $row = $pid
+              ? eval { Developer::Dashboard::GoRoutine::process_row($pid) }
+              : undef;
+            return $row ? ( $row->{state} // '' ) : '';
+        };
+        my $kl_end = sub {
+            for my $pid (@_) {
+                next if !$pid;
+                kill 'CONT', $pid;
+                terminate_process( $pid, 'KILL' ) if process_running($pid);
+            }
+            return;
+        };
+        # A middleman stands the worker double, so the double is
+        # nobody this process can wait on and no record names it:
+        # the replacement's exact standing.
+        my $kl_mid = File::Spec->catfile( $k_dir, 'middleman.pl' );
+        open my $kmf, '>', $kl_mid or die "Unable to write 479 middleman: $!";
+        print {$kmf} <<'K479MID' or die "Unable to write 479 middleman: $!";
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine qw(spawn);
+my ( $dir, @command ) = @ARGV;
+my $child = spawn( \@command, {} );
+open my $fh, '>', "$dir/foreign-pid" or die $!;
+print {$fh} $child;
+close $fh or die $!;
+sleep 1 while 1;
+K479MID
+        close $kmf or die "Unable to close 479 middleman: $!";
+        my $kl_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+        _write_lock('');
+        my $kl_middleman = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+              $kl_mid, $kl_dir, @{ $k_command->( $kl_dir, 'wedged' ) } ], {} );
+        my $kl_ready = _wait_for_file( File::Spec->catfile( $kl_dir, 'foreign-pid' ), 10 )
+          && _wait_for_file( File::Spec->catfile( $kl_dir, 'worker-ready' ), 10 )
+          && _wait_for_file( File::Spec->catfile( $kl_dir, 'helper-pid' ), 10 );
+        my ($kl_foreign) = _slurp( File::Spec->catfile( $kl_dir, 'foreign-pid' ) ) =~ /([0-9]+)/;
+        my ($kl_helper)  = _slurp( File::Spec->catfile( $kl_dir, 'helper-pid' ) ) =~ /([0-9]+)/;
+        my $kl_row = $kl_helper
+          ? eval { Developer::Dashboard::GoRoutine::process_row($kl_helper) }
+          : undef;
+        my $kl = _new_runner($kl_dir);
+        ok( $kl_ready && $kl_row && $kl_row->{ppid} == $kl_foreign
+              && $kl_state->($kl_helper) ne 'T',
+            'issue 479: a foreign root stands its own helper, running (premise)' );
+        ok( $kl_foreign && !$kl->_signal_worker( $kl_foreign, 'STOP' ),
+            'issue 479: the worker STOP is refused, proof of the worker lost (premise)' );
+        my ( $kl_family, $kl_family_state ) = $kl_foreign
+          ? $kl->_close_worker_family($kl_foreign)
+          : ( undef, undef );
+        is_deeply( $kl_family, [],
+            'issue 479: no family is admitted under a pid whose worker proof was lost' );
+        is( $kl_family_state, 'unclosed',
+            'issue 479: a lost worker leaves the teardown unclosed, never confirmed' );
+        ok( $kl_helper && process_running($kl_helper)
+              && $kl_state->($kl_helper) ne 'T'
+              && $kl_state->($kl_foreign) ne 'T',
+            'issue 479: the foreign family is left untouched, stopped neither root nor helper' );
+        $kl_end->( $kl_helper, $kl_foreign, $kl_middleman );
+        waitpid( $kl_middleman, 0 ) if $kl_middleman;
+        _write_lock('');
+
+        # The control, same double proven: the unreaped worker of this process
+        # stopped at the close, its helper
+        # censused and stopped as found.
+        my $kp_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+        my $kp_pid = spawn( $k_command->( $kp_dir, 'wedged' ), {} );
+        my $kp_ready = $kp_pid
+          && _wait_for_file( File::Spec->catfile( $kp_dir, 'worker-ready' ), 10 )
+          && _wait_for_file( File::Spec->catfile( $kp_dir, 'helper-pid' ), 10 );
+        my ($kp_helper) = _slurp( File::Spec->catfile( $kp_dir, 'helper-pid' ) ) =~ /([0-9]+)/;
+        my $kp = _new_runner($kp_dir);
+        my ( $kp_family, $kp_family_state ) = $kp_ready
+          ? $kp->_close_worker_family($kp_pid)
+          : ( [], undef );
+        ok( $kp_ready && $kp_helper
+              && ( grep { $_->{pid} == $kp_helper } @{$kp_family} ),
+            'issue 479: control, a proven worker family is still censused and named' );
+        ok( ($kp_family_state // '') eq 'closed' && $kl_state->($kp_helper) eq 'T',
+            'issue 479: control, the proven family closes with its helper stopped' );
+        $kl_end->( $kp_helper, $kp_pid );
+        waitpid( $kp_pid, 0 ) if $kp_pid;
+        _write_lock('');
+
+        # The zombie root, the same close one death later. A
+        # proven worker that ends just after the reap bound,
+        # before the family close, stands unreaped at state Z
+        # under this process, its recorded token intact - and
+        # every gate the close makes answers for the corpse:
+        # the STOP is moot for an own zombie, a zombie counts
+        # as a confirmed stop, and kill 0 still answers for
+        # it. The census then walks a ppid chain the death
+        # already emptied, the helper reparented the moment
+        # the worker ended, so two quiet rounds report the
+        # family closed beside the live helper nobody named -
+        # issue 521's orphan, confirmed gone. A worker already
+        # ended can name nobody: the close is unclosed, never
+        # closed on an empty chain. The control is the proven
+        # live family directly above, censused and closed, so
+        # refusing every close fails there, not here. The
+        # record carries the worker's real token, read while
+        # it stood live, so a fix that refuses only a
+        # tokenless zombie cannot pass this.
+        my $kz_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+        my $kz_worker = File::Spec->catfile( $kz_dir, 'dying-worker.pl' );
+        open my $kzf, '>', $kz_worker or die "Unable to write 479 dying worker: $!";
+        print {$kzf} <<'K479ZOMBIE' or die "Unable to write 479 dying worker: $!";
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine qw(spawn);
+my ( $dir, $helper ) = @ARGV;
+spawn( [ $^X, $helper, $dir ], {} );
+open my $fh, '>', "$dir/worker-ready" or die $!;
+print {$fh} "ready\n";
+close $fh or die $!;
+# Stand live, helper and all, until the test has read both
+# tokens and written the record; then end unreaped, leaving
+# the helper standing under whoever inherits it. Bounded, so
+# a test that dies first leaves no worker standing forever.
+for ( 1 .. 2400 ) {
+    last if -e "$dir/end-now";
+    select undef, undef, undef, 0.05;
+}
+exit 0;
+K479ZOMBIE
+        close $kzf or die "Unable to close 479 dying worker: $!";
+        my $kz_row = sub {
+            my ($pid) = @_;
+            return $pid
+              ? eval { Developer::Dashboard::GoRoutine::process_row($pid) }
+              : undef;
+        };
+        my $kz_pid = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+              $kz_worker, $kz_dir, $k_helper ], {} );
+        my $kz_ready = $kz_pid
+          && _wait_for_file( File::Spec->catfile( $kz_dir, 'worker-ready' ), 10 )
+          && _wait_for_file( File::Spec->catfile( $kz_dir, 'helper-pid' ), 10 );
+        my ($kz_helper) = _slurp( File::Spec->catfile( $kz_dir, 'helper-pid' ) ) =~ /([0-9]+)/;
+        my $kz_live        = $kz_row->($kz_pid);
+        my $kz_helper_live = $kz_row->($kz_helper);
+        my $kz_token        = $kz_live        ? $kz_live->{start_token}        : undef;
+        my $kz_helper_token = $kz_helper_live ? $kz_helper_live->{start_token} : undef;
+        my $kz_staged = $kz_ready && $kz_helper
+          && $kz_live && ( $kz_live->{ppid} // 0 ) == $$
+          && ( $kz_live->{state} // '' ) ne 'Z'
+          && defined $kz_token && $kz_token ne ''
+          && $kz_helper_live && ( $kz_helper_live->{ppid} // 0 ) == $kz_pid
+          && defined $kz_helper_token && $kz_helper_token ne '';
+        _write_lock("$kz_pid $kz_token\n") if $kz_staged;
+        open my $kze, '>', File::Spec->catfile( $kz_dir, 'end-now' )
+          or die "Unable to release 479 dying worker: $!";
+        close $kze or die "Unable to close 479 dying worker release: $!";
+        # The premise is read, never assumed, inside a bound:
+        # the worker an unreaped zombie of this process, the
+        # helper already reparented off its chain and still
+        # live, neither stopped nor ended.
+        my ( $kz_dead, $kz_orphan );
+        for ( 1 .. 200 ) {
+            $kz_dead   = $kz_row->($kz_pid);
+            $kz_orphan = $kz_row->($kz_helper);
+            last
+              if $kz_dead && ( $kz_dead->{state} // '' ) eq 'Z'
+              && $kz_orphan && ( $kz_orphan->{ppid} // 0 ) != $kz_pid;
+            select undef, undef, undef, 0.05;
+        }
+        my $kz_premise = $kz_staged
+          && $kz_dead && ( $kz_dead->{state} // '' ) eq 'Z'
+          && ( $kz_dead->{ppid} // 0 ) == $$
+          && $kz_orphan && ( $kz_orphan->{ppid} // 0 ) != $kz_pid
+          && ( $kz_orphan->{state} // '' ) ne 'Z'
+          && ( $kz_orphan->{state} // '' ) ne 'T'
+          && process_running($kz_helper);
+        ok( $kz_premise,
+            'issue 479: the proven worker stands an unreaped zombie, its helper live and reparented (premise)' )
+          or diag 'worker row: '
+                . ( $kz_dead ? 'state=' . ( $kz_dead->{state} // q{} ) . ' ppid=' . ( $kz_dead->{ppid} // q{} ) : 'absent' )
+                . '; helper row: '
+                . ( $kz_orphan ? 'state=' . ( $kz_orphan->{state} // q{} ) . ' ppid=' . ( $kz_orphan->{ppid} // q{} ) : 'absent' )
+                . '; worker=' . ( $kz_pid // 'unknown' ) . " test=$$";
+        my $kz = _new_runner($kz_dir);
+        my ( $kz_family, $kz_family_state ) = $kz_premise
+          ? $kz->_close_worker_family($kz_pid)
+          : ( undef, undef );
+        is( $kz_family_state, 'unclosed',
+            'issue 479: a zombie worker leaves the family unclosed, never closed on the emptied chain' );
+        is_deeply( $kz_family, [],
+            'issue 479: no family is invented under a worker already ended' );
+        my $kz_after = $kz_row->($kz_helper);
+        ok( $kz_helper && process_running($kz_helper) && $kz_after
+              && ( $kz_after->{state} // '' ) ne 'T'
+              && ( $kz_after->{state} // '' ) ne 'Z'
+              && defined $kz_helper_token
+              && ( $kz_after->{start_token} // '' ) eq $kz_helper_token,
+            'issue 479: the helper no census named is left standing, untouched' );
+        # Cleanup by identity, never bare number: the helper
+        # only while its token is still the one read live, the
+        # zombie this process's own child to collect.
+        if ( $kz_after && defined $kz_helper_token
+            && ( $kz_after->{start_token} // '' ) eq $kz_helper_token )
+        {
+            kill 'CONT', $kz_helper;
+            terminate_process( $kz_helper, 'KILL' ) if process_running($kz_helper);
+        }
+        if ($kz_pid) {
+            kill 'CONT', $kz_pid;
+            terminate_process( $kz_pid, 'KILL' ) if process_running($kz_pid);
+            waitpid( $kz_pid, 0 );
+        }
+        _write_lock('');
+    }
+
+    # Issue 479, root token after the table read (19 Dec 2026):
+    # proving a root before process_table and admitting what
+    # the table names under its bare number afterwards proves
+    # nothing about the table's chain. A root that ends inside
+    # the read, is collected, and whose number is reissued
+    # children and all hands the census a replacement family;
+    # each replacement token matches itself, which proves who
+    # a child is, never whose it is. _close_named_family never
+    # re-judges a held root after _named_descendants, and
+    # _close_worker_family asks only _member_gone, which a live
+    # replacement passes. The next round does notice, so both
+    # already answer unclosed - after the replacement child and
+    # grandchild have been STOPped, admitted, and handed to
+    # _finish_teardown to KILL whatever the state reads. The
+    # contract pinned here is the signals and the admission,
+    # not the shape of the fix: re-judging the root token by a
+    # fresh row, against the table's own root row, or by a
+    # proven send again, and discarding one root's chain or
+    # the whole round, all pass; admitting or signalling a
+    # replacement fails. The seam is deterministic: real
+    # sleepers with their real tokens, the table alone scripted
+    # to chain the replacements under the root and to move the
+    # root identity from that read on, per-process rows real
+    # but for the moved root token, and validate_and_signal
+    # delivering only while the root still stands proven, as
+    # the native step does. The worker root is nobody this
+    # process can wait on, so its proof is its recorded token
+    # and never the kernel's unreaped child. The snapshot road
+    # is a guard, not a red: _shutdown_snapshot also asks only
+    # _member_gone after its read, but the TERM proof that
+    # follows refuses a moved root and the family is never
+    # spent, so that cell holds the road shut against a fix
+    # that reorders it. Not staged: a root moving in a later
+    # round beside members already held, and one root of
+    # several moving - the conservative whole-round refusal
+    # is a legitimate fix for the second, so no sibling
+    # admission is demanded here.
+    {
+        local $SIG{CHLD} = 'IGNORE';
+        require POSIX;
+        my $rt_real_row = \&Developer::Dashboard::GoRoutine::process_row;
+        my $rt_state = sub {
+            my ($pid) = @_;
+            my $row = $pid ? eval { $rt_real_row->($pid) } : undef;
+            return $row ? ( $row->{state} // '' ) : '';
+        };
+        my $rt_token = sub {
+            my ($pid) = @_;
+            my $row = $pid ? eval { $rt_real_row->($pid) } : undef;
+            return $row ? $row->{start_token} : undef;
+        };
+        my $rt_moved = sub {
+            my ($token) = @_;
+            return undef if !defined $token;
+            return $token =~ /\A[0-9]+\z/ ? $token + 1_000_000 : "$token-moved";
+        };
+        my $rt_end = sub {
+            for my $pid (@_) {
+                next if !$pid;
+                kill 'CONT', $pid;
+                terminate_process( $pid, 'KILL' ) if process_running($pid);
+            }
+            return;
+        };
+        # A root this process never spawned: a shell stands the
+        # sleeper and ends, so no waitpid can prove it and the
+        # recorded token is the whole proof, the forked serving
+        # process's exact standing.
+        my $rt_orphan = sub {
+            my $dir  = tempdir( CLEANUP => 1, DIR => '/tmp' );
+            my $file = File::Spec->catfile( $dir, 'root-pid' );
+            spawn( [ '/bin/sh', '-c', '/bin/sleep 120 & echo $! > "$1"',
+                     'rt-sh', $file ], {} );
+            _wait_for_file( $file, 10 );
+            my ($pid) = _slurp($file) =~ /([0-9]+)/;
+            return $pid;
+        };
+        my $rt_sleeper = sub { return spawn( [ '/bin/sleep', '120' ], {} ) };
+        # The one seam: the table chains whoever the rows name
+        # under the root, and from that read on the root identity
+        # stands moved where a moved token is given. Rows for
+        # everyone else, and every state, are the real ones, so
+        # a STOP is judged on the real process.
+        my $rt_seam = sub {
+            my (%a) = @_;
+            my $read = 0;
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                $read = 1;
+                return { table_absent => 0, rows => $a{rows} };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                my $real = eval { $rt_real_row->($want) };
+                return $real
+                  if !( $read && defined $a{moved} && $want == $a{root} );
+                return { pid => $want, ppid => $real ? $real->{ppid} : 1,
+                         state => $real ? $real->{state} : 'S',
+                         start_token => $a{moved} };
+            };
+            local *Developer::Dashboard::GoRoutine::validate_and_signal = sub {
+                my ( $pid, $token, $signal ) = @_;
+                return { signalled => 0 }
+                  if $read && defined $a{moved} && $pid == $a{root};
+                kill $signal, $pid;
+                return { signalled => 1 };
+            };
+            return $a{body}->();
+        };
+        my $rt_rows = sub {
+            my ( $root, $root_token, $child, $grand ) = @_;
+            return [
+                { pid => $root,  ppid => 1,      state => 'T',
+                  start_token => $root_token },
+                { pid => $child, ppid => $root,  state => 'S',
+                  start_token => $rt_token->($child) },
+                $grand
+                ? { pid => $grand, ppid => $child, state => 'S',
+                    start_token => $rt_token->($grand) }
+                : (),
+            ];
+        };
+        my $rt_admitted = sub {
+            my ( $family, @pids ) = @_;
+            my %want = map { $_ => 1 } @pids;
+            return [ grep { $want{$_} } map { $_->{pid} } @{ $family || [] } ];
+        };
+
+        # The named close: a snapshot root proven and held, then
+        # moved inside the table read, the table chaining a
+        # replacement child and grandchild under its number.
+        # The finish is the clean grace's own, worker collected,
+        # so the member KILL step is judged as the caller runs it.
+        {
+            my ( $root, $child, $grand )
+              = ( $rt_sleeper->(), $rt_sleeper->(), $rt_sleeper->() );
+            my $token = $rt_token->($root);
+            my $moved = $rt_moved->($token);
+            my $runner = _new_runner( tempdir( CLEANUP => 1, DIR => '/tmp' ) );
+            ok( $root && $child && $grand && defined $token
+                  && defined $rt_token->($child) && defined $rt_token->($grand)
+                  && $rt_state->($child) ne 'T' && $rt_state->($grand) ne 'T',
+                'issue 479: a named root and a replacement family stand running (premise)' );
+            my ( $family, $state, $finished, @stopped ) = $rt_seam->(
+                root => $root, moved => $moved,
+                rows => $rt_rows->( $root, $moved, $child, $grand ),
+                body => sub {
+                    my ( $f, $s ) = $runner->_close_named_family(
+                        [ { pid => $root, start_token => $token } ] );
+                    my @t = grep { $rt_state->($_) eq 'T' } ( $child, $grand );
+                    my $done = $runner->_finish_teardown( $root, $f, $s, 1 );
+                    return ( $f, $s, $done, @t );
+                } );
+            is( $state, 'unclosed',
+                'issue 479: a named root moved inside the table read leaves the family unclosed' );
+            is_deeply( $rt_admitted->( $family, $child, $grand ), [],
+                'issue 479: no replacement descendant is admitted under a moved named root' );
+            is_deeply( \@stopped, [],
+                'issue 479: the replacement family under a moved named root is never STOPped' );
+            ok( !$finished && process_running($child) && process_running($grand),
+                'issue 479: the finish KILLs nobody from a moved named root and confirms nothing' );
+            $rt_end->( $child, $grand, $root );
+        }
+
+        # The named control, root stable through every read: the
+        # same chain is censused, stopped and closed, so refusing
+        # every table fails here.
+        {
+            my ( $root, $child ) = ( $rt_sleeper->(), $rt_sleeper->() );
+            my $token  = $rt_token->($root);
+            my $runner = _new_runner( tempdir( CLEANUP => 1, DIR => '/tmp' ) );
+            my ( $family, $state ) = $rt_seam->(
+                root => $root, moved => undef,
+                rows => $rt_rows->( $root, $token, $child, undef ),
+                body => sub {
+                    return $runner->_close_named_family(
+                        [ { pid => $root, start_token => $token } ] );
+                } );
+            ok( defined $token
+                  && ( grep { $_->{pid} == $child } @{ $family || [] } ),
+                'issue 479: control, a stable named root still names its child' );
+            ok( ( $state // '' ) eq 'closed' && $rt_state->($child) eq 'T',
+                'issue 479: control, the stable named family closes with its child stopped' );
+            $rt_end->( $child, $root );
+        }
+
+        # The worker close: the proven STOP lands, then the worker
+        # ends inside the table read and a live replacement holds
+        # its number, children and all - _member_gone passes it.
+        # The finish runs uncollected, as the caller's does.
+        {
+            my $root = $rt_orphan->();
+            my ( $child, $grand ) = ( $rt_sleeper->(), $rt_sleeper->() );
+            my $token = $rt_token->($root);
+            my $moved = $rt_moved->($token);
+            my $runner = _new_runner( tempdir( CLEANUP => 1, DIR => '/tmp' ) );
+            $runner->{_instance_record} = [ $root, $token ];
+            ok( $root && $child && $grand && defined $token
+                  && waitpid( $root, POSIX::WNOHANG() ) == -1
+                  && $rt_state->($child) ne 'T' && $rt_state->($grand) ne 'T',
+                'issue 479: a token-proven worker nobody here can wait on stands (premise)' );
+            my ( $family, $state, $finished, @stopped ) = $rt_seam->(
+                root => $root, moved => $moved,
+                rows => $rt_rows->( $root, $moved, $child, $grand ),
+                body => sub {
+                    my ( $f, $s ) = $runner->_close_worker_family($root);
+                    my @t = grep { $rt_state->($_) eq 'T' } ( $child, $grand );
+                    my $done = $runner->_finish_teardown( $root, $f, $s, 0 );
+                    return ( $f, $s, $done, @t );
+                } );
+            is( $state, 'unclosed',
+                'issue 479: a worker moved inside the table read leaves the family unclosed' );
+            is_deeply( $rt_admitted->( $family, $child, $grand ), [],
+                'issue 479: no replacement descendant is admitted under a moved worker' );
+            is_deeply( \@stopped, [],
+                'issue 479: the replacement family under a moved worker is never STOPped' );
+            ok( !$finished && process_running($child) && process_running($grand)
+                  && process_running($root),
+                'issue 479: the finish KILLs neither replacement family nor root and confirms nothing' );
+            $rt_end->( $child, $grand, $root );
+        }
+
+        # The worker control, token stable through every read.
+        {
+            my $root  = $rt_orphan->();
+            my $child = $rt_sleeper->();
+            my $token = $rt_token->($root);
+            my $runner = _new_runner( tempdir( CLEANUP => 1, DIR => '/tmp' ) );
+            $runner->{_instance_record} = [ $root, $token ];
+            my ( $family, $state ) = $rt_seam->(
+                root => $root, moved => undef,
+                rows => $rt_rows->( $root, $token, $child, undef ),
+                body => sub { return $runner->_close_worker_family($root) } );
+            ok( defined $token
+                  && ( grep { $_->{pid} == $child } @{ $family || [] } ),
+                'issue 479: control, a stable token-proven worker still names its child' );
+            ok( ( $state // '' ) eq 'closed' && $rt_state->($child) eq 'T',
+                'issue 479: control, the stable worker family closes with its child stopped' );
+            $rt_end->( $child, $root );
+        }
+
+        # The snapshot guard: moved inside its read, the TERM proof
+        # refuses the root, so no replacement is ever handed back
+        # to be spent; stable, the snapshot names the child as
+        # always. Judged on the family alone, never on which
+        # unconfirmed shape carries it.
+        {
+            my $root  = $rt_orphan->();
+            my $child = $rt_sleeper->();
+            my $token = $rt_token->($root);
+            my $moved = $rt_moved->($token);
+            my $runner = _new_runner( tempdir( CLEANUP => 1, DIR => '/tmp' ) );
+            $runner->{_instance_record} = [ $root, $token ];
+            my $snapshot = $rt_seam->(
+                root => $root, moved => $moved,
+                rows => $rt_rows->( $root, $moved, $child, undef ),
+                body => sub { return $runner->_shutdown_snapshot($root) } );
+            ok( $root && $child && defined $token
+                  && !@{ $rt_admitted->(
+                        $snapshot ? $snapshot->{family} : [], $child ) },
+                'issue 479: a snapshot moved inside its read hands back no replacement' );
+            ok( process_running($child) && $rt_state->($child) ne 'T',
+                'issue 479: the snapshot replacement is left running, unsignalled' );
+            $rt_end->( $child, $root );
+        }
+        {
+            my $root  = $rt_orphan->();
+            my $child = $rt_sleeper->();
+            my $token = $rt_token->($root);
+            my $runner = _new_runner( tempdir( CLEANUP => 1, DIR => '/tmp' ) );
+            $runner->{_instance_record} = [ $root, $token ];
+            my $snapshot = $rt_seam->(
+                root => $root, moved => undef,
+                rows => $rt_rows->( $root, $token, $child, undef ),
+                body => sub { return $runner->_shutdown_snapshot($root) } );
+            ok( defined $token && $snapshot && $snapshot->{family}
+                  && ( grep { $_->{pid} == $child } @{ $snapshot->{family} } ),
+                'issue 479: control, a stable snapshot still names the worker child' );
+            $rt_end->( $child, $root );
+        }
+        _write_lock('');
+    }
+
+    # The XS half, as source: the POSIX _stop must carry no
+    # unbounded blocking wait, and must escalate to KILL when
+    # its bound runs out, as the Windows stop does.
+    my $k_xs = _slurp( File::Spec->catfile( $d_repo, 'xlib', 'SystemMenu.xs' ) );
+    my ($k_stop) = $k_xs =~ /\n_stop\(\)\n(.*?)\nOUTPUT:/s;
+    ok( defined $k_stop && $k_stop =~ /WaitForSingleObject\(process, 5000\)/,
+        'issue 521: the XS stop is read whole, Windows bound and all (premise)' );
+    # Mutation-resistant, not keyword-shaped: comments and
+    # strings are stripped first, so a comment naming the fix
+    # cannot pass it, and the cells judge the POSIX tail alone -
+    # the code after the Windows branch - for the actual calls
+    # in their actual order: a WNOHANG wait on the helper pid
+    # inside a bounded loop, then a SIGKILL to that same pid.
+    my $k_code = $k_stop // '';
+    $k_code =~ s{/\*.*?\*/}{}gs;
+    $k_code =~ s{//[^\n]*}{}g;
+    $k_code =~ s{"(?:\\.|[^"\\])*"} {""}gx;
+    my ($k_posix) = $k_code =~ /unlock_helper\(\);.*?\#else\n(.*?)\#endif/s;
+    # The contracted idiom, one shape, through Ryan (17 Dec
+    # 2026). The POSIX stop is written to this shape; a fix in
+    # another shape is a contract change through Ryan first,
+    # never a silent pass or a silent red here:
+    #
+    #     int reaped = 0;
+    #     for (int tries = 0; tries < 50; tries++) {
+    #         pid_t rc = waitpid(pid, NULL, WNOHANG);
+    #         if (rc == pid || (rc < 0 && errno == ECHILD)) {
+    #             reaped = 1;
+    #             break;
+    #         }
+    #         usleep(100000);
+    #     }
+    #     if (!reaped) {
+    #         kill(pid, SIGKILL);
+    #         a bounded WNOHANG poll again, finite tries
+    #     }
+    #
+    # Names and numbers may move; the shape may not. The loop
+    # header carries a comparison against a literal, never a
+    # word; the poll and the pause stand inside the loop's own
+    # braced body, with no loop nested in it; the grace the
+    # numbers make (tries times pause) is judged, so a tight
+    # spin and an absurd bound both red; the KILL stands in the
+    # not-reaped branch after the loop, with a reap after it.
+    # No blocking wait stands anywhere, the reap after SIGKILL
+    # included (Lena, 17 Dec 2026): every waitpid
+    # in the POSIX tail is parsed and convicted unless it
+    # carries WNOHANG, whatever it spells its options as.
+    my $k_tail = $k_posix // '';
+    my $k_braced = sub {
+        my ($open) = @_;
+        my $depth = 0;
+        for my $i ( $open .. length($k_tail) - 1 ) {
+            my $ch = substr( $k_tail, $i, 1 );
+            $depth++ if $ch eq '{';
+            $depth-- if $ch eq '}';
+            if ( $depth == 0 ) {
+                return ( substr( $k_tail, $open, $i - $open + 1 ), $i );
+            }
+        }
+        return ( undef, undef );
+    };
+    my $k_idiom   = 0;
+    my $k_branch  = '';
+    my ( $k_kill_at, $k_branch_end );
+    while (
+        $k_tail =~ /for\s*\(\s*(?:int\s+)?(\w+)\s*=\s*0\s*;\s*\1\s*<\s*(\d+)\s*;\s*(?:\1\+\+|\+\+\1|\1\s*\+=\s*1)\s*\)\s*\{/g
+      )
+    {
+        my $bound = $2;
+        my ( $body, $close ) = $k_braced->( pos($k_tail) - 1 );
+        next if !defined $body;
+        next if $body =~ /\b(?:while|for)\s*\(/;
+        next
+          unless $body =~ /waitpid\(\s*pid\s*,\s*(?:NULL|&\w+)\s*,\s*WNOHANG\s*\)/;
+        my ($pause) = $body =~ /usleep\(\s*(\d+)\s*\)/;
+        next if !defined $pause;
+        my $grace = $bound * $pause / 1_000_000;
+        next unless $grace >= 1 && $grace <= 30;
+        my ($flag) = $body =~ /\b(\w+)\s*=\s*1\s*;/;
+        next if !defined $flag;
+        my $after = substr( $k_tail, $close + 1 );
+        next unless $after =~ /\A\s*if\s*\(\s*!\s*\Q$flag\E\s*\)\s*\{/;
+        my ( $branch, $branch_close ) = $k_braced->( $close + 1 + $+[0] - 1 );
+        next if !defined $branch;
+        next
+          unless $branch =~ /kill\(\s*pid\s*,\s*SIGKILL\s*\)\s*;(.*)/s
+          && $1 =~ /waitpid\(\s*pid\s*,/;
+        $k_idiom   = 1;
+        $k_branch  = $branch;
+        $k_kill_at     = index( $k_tail, 'SIGKILL', $close );
+        $k_branch_end  = $branch_close;
+        last;
+    }
+    ok( $k_idiom,
+        'issue 521: the bounded loop body itself polls and pauses, KILL and reap in the not-reaped branch' );
+    my @k_blocking;
+    pos($k_tail) = 0;
+    while ( $k_tail =~ /\bwaitpid\s*\(([^()]*)\)/g ) {
+        my ( $args, $at ) = ( $1, $-[0] );
+        push @k_blocking, $args if $args !~ /\bWNOHANG\b/;
+    }
+    push @k_blocking, 'bare wait' if $k_tail =~ /\bwait\s*\(/;
+    is_deeply( \@k_blocking, [],
+        'issue 521: no blocking wait in the POSIX stop, the reap after SIGKILL included' );
+    ok( $k_branch !~ /\bwhile\s*\(/
+          && ( $k_branch !~ /\bfor\s*\(/ || $k_branch =~ /\bfor\s*\([^;]*;[^;]*<\s*\d+/ ),
+        'issue 521: the post-KILL reap polls to a finite bound, never while' );
+    ok( $k_code !~ /#endif\s*RETVAL\s*=\s*1\s*;/s
+          || $k_tail =~ /helper_pid\s*=\s*pid/,
+        'issue 521: a reap that times out is never normal success with the pid forgotten' );
+    my ($k_start) = $k_xs =~ /\n_start\(\)\n(.*?)\nOUTPUT:/s;
+    ok( defined $k_start
+          && $k_start !~ /if\s*\(\s*helper_is_running_unlocked\(\)\s*\)\s*\{\s*ok\s*=\s*1\s*;\s*\}/s,
+        'issue 521: a remembered pid with closed fds never reads as a started menu' );
+    my $k_menu = _slurp( File::Spec->catfile( $d_repo, 'lib', 'Developer', 'Dashboard', 'System', 'Menu.pm' ) );
+    ok( $k_menu !~ /_stop\(\)\s+if\s+_running\(\)/,
+        'issue 521: the public stop reaches pending collection, never gated on running' );
+    my ($k_public_stop) = $k_menu =~ /\nsub stop \{(.*?)\n\}/s;
+    ok( defined $k_public_stop && $k_public_stop !~ /^\s*_stop\(\);\s*$/m,
+        'issue 521: an unconfirmed native stop is reported, never discarded' );
 }
 
 done_testing;

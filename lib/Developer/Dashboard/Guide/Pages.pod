@@ -12,7 +12,7 @@ This guide is part of the L<Developer::Dashboard> manual. The main page is the f
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/page.png" alt="A terminal session: a new page is written with d2 page new and stored with d2 page save, which prints the saved path, and d2 page list then shows reading-list alongside the two starter pages." /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/page.png" alt="A terminal session: a new page is written with d2 page new and stored with d2 page save, which prints the saved path, and d2 page list then shows reading-list alongside the two built-in provider pages, which are generated, not seeded files." /></p>
 
 =end html
 
@@ -121,8 +121,25 @@ installed skill index page when the smart route resolves to a skill.
 Saved URL bookmark compatibility is preserved. A saved bookmark whose raw
 content is an HTTP(S) URL returns a C<302> redirect to that URL and appends the
 current query string. A local route is forwarded inside the dashboard instead;
-bookmark parameters are merged with request parameters, and array
-parameters are reduced using C<E<lt>nameE<gt>.selected.pos> before forwarding.
+bookmark parameters are merged with request parameters. A
+scheme-relative C<//host/path> target stands too, and a
+non-HTTP(S) scheme is refused with 400. An external HTTP(S) or
+scheme-relative target redirects even with no path -
+C<http://example.com> is a 302, not a refusal - control
+characters in that target or the appended query being its 400;
+the empty-path 400 belongs to the internal forward alone. A
+local-token target forwards inside instead of
+redirecting, empty-path rule included, only where every condition
+stands on the target itself: the target is HTTP, or scheme-relative
+(read as HTTP for this test, so HTTPS never qualifies); its host -
+the target host, not the request source - is 127.0.0.1; its port
+matches C<_PORT> in the server environment; and its query carries a
+C<token=> parameter. With C<_PORT> unset or empty there is no
+exception at all, and even a 127.0.0.1 target on the serving port
+redirects like any other external target. There is no array-parameter selection:
+the legacy C<E<lt>nameE<gt>.selected.pos> code needs an array
+parameter the shipped query parser never produces, so it is
+dead in the served product and nothing should be built on it.
 
 Template Toolkit includes are skill-aware. A skill bookmark can use
 C<[% INCLUDE "fragment.tt" %]> for a file beside its dashboard, or
@@ -172,13 +189,12 @@ never seeds it, and it can be added from the rail. The
 guidance panel states how block editing works: a block is
 labelled from the directive on its first line, pressing Tab
 seeds the next section in the sequence TITLE, BOOKMARK,
-NOTE, STASH, HTML, CODE1, CODE2, and Tab never creates a
-HEAD block. The panel calls HEAD out as easy to miss: if
-the page needs a browser title or meta tags, it says, add
+NOTE, STASH, HTML, CODE1, CODE2, then CODE3 upward, and Tab
+never creates a HEAD block. The panel calls HEAD out as easy
+to miss: if the page needs a browser title or meta tags, it says, add
 HEAD from the section list. And it notes that each section
-that is not on this page yet carries its own purpose line
-in the rail, so what it is for can be seen before it is
-added.
+that is not on this page yet carries a purpose line in the
+section list; long runs of code blocks share one.
 
 A saved page opens in the same workspace, with its own blocks
 in the centre and their true states in the rail. At 900px
@@ -190,6 +206,69 @@ presentation only: the document model and the save behaviour are
 unchanged, nothing about the workspace is written into the
 saved page, and a page saved from the workspace reopens with
 the same blocks it had.
+
+Play after typing is a state machine, not a timer race. Leaving
+the editor form entirely schedules an autosave of a named saved
+page; moving between blocks inside the form does not. A Play or
+Save press inside that window cancels the pending timer and takes
+the edit itself, so clicking Play from inside a block does not post
+the same edit twice as a blur save and then a render. Both Play
+buttons are named "Open the rendered page", in title and aria-label.
+
+An autosave is a fetch, and only a structured server
+acknowledgement counts as saved: C<saved> exactly 1, a non-empty
+string C<id> naming the page as stored, and a C<play_url> the
+browser judges same-origin under C</app/> before believing it. A
+login page, a redirect, a stale editor page or a malformed
+destination is not a save. An explicit 4xx refusal means nothing
+was stored and the edit stands owed; a network failure, a timeout
+(the fetch is aborted at 30 seconds where the browser supports it)
+or a server error leaves the disk unknown, never assumed saved.
+Failure is shown in an alert, an expired session (401 or 407) in
+its own words with the edit still in the editor. Navigation waits
+for the acknowledgement it depends on, latest intent wins between
+a waiting Save and Play, and a navigation that has not landed in
+60 seconds unlocks with a visible notice rather than standing
+locked for ever. Play is not a no-save preview: a saved page is
+saved before it renders. Closing over an unsaved edit carries it
+where the browser allows - keepalive only within its 64KiB quota -
+and a back/forward-cache restore re-judges what stands rather than
+trusting fired flags.
+
+A skill page autosave, and its edit-mode post, are refused 409 in
+words ("Skill pages are read only, not saved"), never acknowledged
+for a page nothing was stored for; Play posts the typed instruction
+itself rather than rendering stale stored text.
+
+Known limits, not contract. There is no server revision or sequence
+yet: a hung carrier landing after a later one, or two tabs editing
+one page, can still end last-to-land wins with no conflict shown.
+Direct Play recovery is also unfinished: a refusal on that road can
+leave the editor for a plain error page, and a rename can render at
+the old address. An instruction whose C<BOOKMARK> id differs from
+the address saves that other id. Implicit submission, Enter in a
+text field, is the browser's own behaviour and is neither claimed
+nor excluded here.
+View Source links to
+C</edit>, not to C</source>; the raw C</source> address is
+reached by typing it. The provider pages, the two built-ins and any configured provider, render
+and their actions run, but C</edit> opens a blank missing-page editor only
+where no same-id skill page stands and C</source> is 404, read-only edit and
+source being 403, because the editable lookup checks saved then skill only;
+saving that blank editor shadows the provider.
+
+There is no keyboard shortcut beyond plain Tab seeding and the
+':---' separator expansion - no Ctrl-S - and the browser
+surface has no dialog, modal, confirm or prompt; its one alert is
+the save-failure alert above.
+Outside the browser there are two: the macOS collector detail window and
+the terminal open-file chooser.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/source-view.png" alt="The raw source of a saved page as the source route returns it: TITLE Reading List, BOOKMARK reading-list, a NOTE, an empty STASH and the HTML line, separator lines between, no browser chrome." /></p>
+
+=end html
 
 =head1 Page addresses and canonical source
 

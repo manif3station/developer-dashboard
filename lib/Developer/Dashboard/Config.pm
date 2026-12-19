@@ -2069,6 +2069,58 @@ collector C<code> and C<cwd>.
 
 It is used by init flows, path alias commands, auth/session bootstrap, collector refresh, web server settings, and release/integration tests that verify runtime config behavior.
 
+=head1 ALIAS AND SSL METHODS
+
+=head2 file_aliases
+
+C<< my $aliases = $config->file_aliases; >> returns a hash reference of
+expanded file aliases: the merged configuration's C<file_aliases> hash (ignored
+when it is not a hash), with every installed skill's skill-qualified file
+aliases laid over it, so a skill alias wins a name clash.
+
+=head2 save_skill_path_alias
+
+C<< $config->save_skill_path_alias(\@segments, $alias, $path, %opts) >>
+saves one path alias for an installed skill, never in that skill's own
+configuration: the write goes to the nearest git-free parent ancestor's
+configuration, nested under the remaining skill segments, or, where no such
+ancestor stands - a top-level skill included - to the writable global
+configuration under C<skills>. Inspect that file, not the skill's, for what
+was stored.
+C<@segments> names the skill, C<$alias> is the trailing alias name and
+C<$path> the target. C<%opts> may carry C<create> and C<mode> for lazy
+creation; with C<create> the stored leaf is a metadata hash, otherwise a bare
+path string. Returns a hash reference with the fully qualified dotted alias
+name and its expanded stored path, plus C<create> and C<mode> when given.
+Dies on missing segments, alias name or target, or when the installed skill
+path cannot be resolved.
+
+=head2 save_skill_file_alias
+
+The same contract as C<save_skill_path_alias>, the parent-or-global write
+target included, for the skill's C<file_aliases> instead of its
+C<path_aliases>.
+
+  my $saved = $config->save_skill_file_alias(
+      ['foo'], 'notes', '/srv/foo/notes.txt' );
+  # { name => 'foo.notes', path => '/srv/foo/notes.txt' }
+
+=head2 save_global_file_alias
+
+C<< $config->save_global_file_alias($name, $path, %opts) >> saves one
+user-global file alias in the writable global configuration. C<%opts> may
+carry C<create> and C<mode>; with C<create> the stored leaf is
+C<< { path => ..., create => 1, mode => ... } >>, otherwise the bare
+home-normalised path string. Returns a hash reference with C<name>, the
+expanded C<path>, and C<create> and C<mode> when given. Dies on a missing
+name or target.
+
+=head2 ssl_warn_days
+
+C<< my $days = $config->ssl_warn_days; >> returns C<web.ssl_warn_days> from
+the merged configuration as a number. An undefined value, a value that is not
+all digits, or a value below 1 all return the default of 30.
+
 =head1 EXAMPLES
 
 Example 1:

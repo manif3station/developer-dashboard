@@ -72,6 +72,9 @@ the same "small helper reimplemented per file instead of shared" pattern
 this project already fixed in C<Developer::Dashboard::DirEntries> (DD-762)
 and C<Developer::Dashboard::TextUtils> (DD-891).
 
+It is internal and unstable, and its precision is one second: no fractional
+part is ever emitted, and the local offset is whole minutes.
+
 =head1 PURPOSE
 
 Give every module that needs the current timestamp in ISO-8601 form one

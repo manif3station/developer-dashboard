@@ -137,6 +137,11 @@ load errors remain visible. Attribute values use a separate single-pass XS
 loop that handles body metacharacters and both quote characters together. All
 XS paths retain the Perl UTF-8 flag and taint state.
 
+Both are internal and unstable. C<_escape_html> escapes ampersand and angle
+brackets only, so its output is not safe inside a quoted attribute;
+C<_escape_html_attr> also escapes both quote characters. Neither makes a
+value safe as a URL, a script or a style, and neither strips markup.
+
 =head1 PURPOSE
 
 Give every module that needs to escape text for HTML output one canonical

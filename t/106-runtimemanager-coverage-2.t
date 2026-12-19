@@ -130,23 +130,62 @@ for my $case (@env_int_cases) {
 }
 
 # ---------------------------------------------------------------------------
-# _managed_ajax_processes: drive every runtime-root / env-marker / procfs
-# combination so both condition nodes of source lines 386 and 387 are hit,
-# including the previously-missing "runtime root is empty" arms.
+# _managed_ajax_processes: issue 479. A d2 ajax title and a singleton
+# environ name are candidacy, never identity. Only this runtime's own
+# runtime-root marker (or a token-exact ajax record / bound descent,
+# pinned elsewhere) claims a worker; empty, absent and foreign markers
+# claim nobody, an empty runtime root claims nobody, and procfs being
+# unavailable never upgrades a markerless title. The proven own-marker
+# worker beside each refusal is the positive control. Evidence seams
+# only are stubbed (table, environ reads); the identity gate is real.
 # ---------------------------------------------------------------------------
 {
     no warnings 'redefine';
-    my ( @procs, %markers, $procfs, $state_root );
+    my ( @procs, %markers, %singletons, $procfs, $state_root );
     local *Developer::Dashboard::RuntimeManager::_find_processes_by_prefix = sub { return @procs };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker  = sub {
+    local *Developer::Dashboard::RuntimeManager::_ps_processes             = sub { return @procs };
+    local *Developer::Dashboard::RuntimeManager::_proc_owned_by_current_user = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title       = sub { return undef };
+
+    # Issue 479 hostile eleven: the root names the runtime, never the
+    # kind, and the singleton name is candidacy, not a kind word. Every
+    # staged worker therefore carries the ajax word its spawner sets
+    # (AJAX_FILE, and no other kind word) - the empty, absent and
+    # foreign twins included, so each is refused for its root, never
+    # for a missing word - and stands in the listing with a readable
+    # start token, parent 1 so no descent is invented. The earlier
+    # reader answered the root value for every non-singleton key, so
+    # the own holder read as ajax, collector and collector-worker at
+    # once (a conflict) over an empty listing: refused twice over,
+    # neither time for the reason these cells judge. Only the named
+    # keys read now; every other kind word is absent.
+    my $listed_started = time() - 60;
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            map {
+                {   pid     => $_->{pid} + 0,
+                    ppid    => 1,
+                    pgid    => $_->{pid} + 0,
+                    state   => 'S',
+                    ticks   => 1000 + $_->{pid},
+                    started => $listed_started,
+                }
+            } @procs
+        ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( $self, $pid, $key ) = @_;
-        return exists $markers{$pid} ? $markers{$pid} : undef;
+        return '/staged/ajax.pl' if $key eq 'DEVELOPER_DASHBOARD_AJAX_FILE';
+        my $table =
+            $key eq 'DEVELOPER_DASHBOARD_AJAX_SINGLETON' ? \%singletons
+          : $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'   ? \%markers
+          :                                                undef;
+        return undef if !$table;
+        return exists $table->{$pid} ? $table->{$pid} : undef;
     };
     local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return $procfs };
     local *Developer::Dashboard::PathRegistry::state_root          = sub { return $state_root };
 
-    # Runtime root is non-empty: marker matches the root (kept), empty marker
-    # and undef markers belonging to another root are skipped.
     $state_root = '/root';
     $procfs     = 1;
     @procs      = (
@@ -155,38 +194,46 @@ for my $case (@env_int_cases) {
         { pid => 103, args => 'd2 ajax: c' },
         { pid => 104, args => 'd2 ajax: d' },
     );
-    %markers = ( 101 => '', 103 => '/root', 104 => 'other' );
+    %markers    = ( 101 => '', 103 => '/root', 104 => 'other' );
+    %singletons = ( 101 => 'a', 102 => 'b', 103 => 'c', 104 => 'd' );
     is_deeply(
         [ map { $_->{pid} } $manager->_managed_ajax_processes ],
         [103],
-        '_managed_ajax_processes keeps only the marker that matches the active runtime root'
+        'issue 479: _managed_ajax_processes claims only the own-marker worker, never empty, absent or foreign markers'
     );
 
-    # Runtime root is empty: the empty-marker and undef-marker arms fall
-    # through to the keep path (covers the l&&!r cells of lines 386 and 387).
+    # An empty runtime root is no scope at all: no marker can be this
+    # runtime's own, so titled singleton workers stay unproven.
     $state_root = '';
     $procfs     = 1;
     @procs      = (
         { pid => 101, args => 'd2 ajax: a' },
         { pid => 102, args => 'd2 ajax: b' },
     );
-    %markers = ( 101 => '' );
-    is_deeply(
-        [ sort { $a <=> $b } map { $_->{pid} } $manager->_managed_ajax_processes ],
-        [ 101, 102 ],
-        '_managed_ajax_processes keeps every ajax worker when the runtime root is empty'
-    );
-
-    # procfs unavailable with an undef marker: the middle term of line 387 is
-    # false, so the process is kept regardless of runtime root.
-    $state_root = '/root';
-    $procfs     = 0;
-    @procs      = ( { pid => 102, args => 'd2 ajax: b' } );
-    %markers    = ();
+    %markers    = ( 101 => '' );
+    %singletons = ( 101 => 'a', 102 => 'b' );
     is_deeply(
         [ map { $_->{pid} } $manager->_managed_ajax_processes ],
-        [102],
-        '_managed_ajax_processes keeps markerless workers when procfs is unavailable'
+        [],
+        'issue 479 TRUE FAULT: an empty runtime root claims no ajax worker by title or singleton name'
+    );
+
+    # Procfs unavailable: the singleton scan never runs, the
+    # markerless title is still unproven, and the own-marker control
+    # beside it - root, ajax word and listed token - is still claimed
+    # on the title road through the gate.
+    $state_root = '/root';
+    $procfs     = 0;
+    @procs      = (
+        { pid => 102, args => 'd2 ajax: b' },
+        { pid => 103, args => 'd2 ajax: c' },
+    );
+    %markers    = ( 103 => '/root' );
+    %singletons = ( 102 => 'b', 103 => 'c' );
+    is_deeply(
+        [ map { $_->{pid} } $manager->_managed_ajax_processes ],
+        [103],
+        'issue 479: procfs unavailable never claims a markerless ajax title, own-marker control claimed'
     );
 }
 
@@ -197,9 +244,30 @@ for my $case (@env_int_cases) {
 # ---------------------------------------------------------------------------
 {
     no warnings 'redefine';
+    # Issue 479: the supervisor judgement itself is real. A pidfile
+    # number proves nobody; the proven fixture carries this runtime's
+    # own runtime-root marker plus the supervisor shape (its environ
+    # flag, which is also the kind word the gate asks for), and the
+    # non-supervisor control carries the own marker with no supervisor
+    # shape at all. Hostile eleven: the holder stands in the listing
+    # with a readable start token, parent 1 so no descent is invented
+    # - over the earlier empty listing the proven cell was refused
+    # for a missing generation, not judged on its root and flag, and
+    # the root-alone control below is refused for its missing kind
+    # and shape, never for a missing token. This is the flag road
+    # t/46 proves direct, not a title cell: no title stands here.
     my ( $ns, $super ) = ( 1, 1 );
-    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace   = sub { return $ns };
-    local *Developer::Dashboard::RuntimeManager::_is_collector_supervisor = sub { return $super };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return $ns };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows     = sub {
+        return [ { pid => $$, ppid => 1, pgid => $$, state => 'S', ticks => '123456', started => '1000' } ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( $self, $pid, $key ) = @_;
+        return $paths->state_root if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return $super ? '1' : undef if $key eq 'DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR';
+        return undef;
+    };
 
     my $pidfile = $manager->_collector_supervisor_pidfile;
     my $plant   = sub {
@@ -225,11 +293,11 @@ for my $case (@env_int_cases) {
     $ns    = 1;
     $super = 0;
     $plant->("$$");
-    is( $manager->_collector_supervisor_running, undef, 'supervisor running: live same-namespace non-supervisor yields undef' );
+    is( $manager->_collector_supervisor_running, undef, 'issue 479: supervisor running: own marker with no supervisor shape yields undef' );
 
     $super = 1;
     $plant->("$$");
-    is( $manager->_collector_supervisor_running, $$ + 0, 'supervisor running: live managed supervisor pid is returned' );
+    is( $manager->_collector_supervisor_running, $$ + 0, 'issue 479: supervisor running: own-marker supervisor-shaped pid is returned' );
 
     $manager->_cleanup_collector_supervisor_files;
 }
@@ -257,15 +325,43 @@ for my $case (@env_int_cases) {
 }
 
 # ---------------------------------------------------------------------------
-# _start_web_windows_background: reach the state-assembly block (source line
-# 176) with a discovered, accepting listener under a forced Windows profile.
+# _start_web_windows_background: issue 479. The listener is minted only
+# on proven identity - here bound descent from the tokened spawn
+# (listed child, started not before the spawn). A listener on the port
+# that nothing proves is named in the failure, never recorded, and the
+# spawn family alone is torn down.
 # ---------------------------------------------------------------------------
 {
     no warnings 'redefine';
+    my @listeners = (4321);
+    my @terminated;
     local *Developer::Dashboard::RuntimeManager::_windows_background_web_command  = sub { return ('serve') };
     local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 4242 };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port          = sub { return (4321) };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port          = sub { return @listeners };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections      = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker         = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_procfs_available                = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows                  = sub {
+        return [
+            { pid => 4242, ppid => 1,    ticks => 1000, started => 100, state => 'S' },
+            { pid => 4321, ppid => 4242, ticks => 1100, started => 101, state => 'S' },
+            { pid => 4322, ppid => 1,    ticks => 900,  started => 99,  state => 'S' },
+        ];
+    };
+    # Issue 479, PR 582 review: _gated_terminate takes the
+    # exact-pid taskkill backend on Windows and the GoRoutine
+    # leaf on POSIX, so stubbing the leaf alone sent these
+    # synthetic pids to a real taskkill on the Windows leg and
+    # left the recorder blind to the teardown. Both backends
+    # record into the same list; no synthetic pid reaches a
+    # real signal on either platform.
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids = sub {
+        my ( $self, @pids ) = @_;
+        push @terminated, @pids;
+        return scalar @pids;
+    };
+    local *Developer::Dashboard::GoRoutine::wait_process      = sub { return 255 };
 
     my $pid = $manager->_start_web_windows_background(
         host    => '0.0.0.0',
@@ -273,8 +369,18 @@ for my $case (@env_int_cases) {
         workers => 1,
         ssl     => 0,
     );
-    is( $pid, 4321, '_start_web_windows_background returns the confirmed listener pid' );
+    is( $pid, 4321, 'issue 479: _start_web_windows_background returns the listener proven by bound descent from the spawn' );
+    is( $manager->web_state->{startticks}, '1100', 'issue 479: the minted Windows record carries the proven listener start ticks' );
     $manager->_cleanup_web_files;
+
+    @listeners = (4322);
+    my $err = eval {
+        $manager->_start_web_windows_background( host => '0.0.0.0', port => 7890, workers => 1, ssl => 0 );
+        1;
+    } ? '' : $@;
+    like( $err, qr/unproven listener\(s\) 4322/, 'issue 479: an unproven Windows listener is named, never minted as this serve' );
+    is( $manager->web_state, undef, 'issue 479: no web state stands behind the unproven Windows listener' );
+    is_deeply( \@terminated, [4242], 'issue 479: only the spawned child is torn down, the unproven listener takes no signal' );
 }
 
 # ---------------------------------------------------------------------------

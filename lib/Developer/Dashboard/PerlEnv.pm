@@ -374,6 +374,28 @@ Writes the normalized C<PERL5LIB> value back into the target environment hash,
 defaulting to C<%ENV>, and prepends the same paths to C<@INC> so the current
 process can load them too.
 
+=head2 current_perl_bin_dir
+
+Takes no arguments and returns the directory holding the active Perl
+interpreter, canonicalised for the platform, so dashboard-managed children can
+keep an C<env perl> shebang aligned with the current runtime. An empty string
+when the interpreter or its directory cannot be found.
+
+=head2 current_shell_bin_dir
+
+Takes no arguments and returns the directory holding the shell used for
+dashboard-managed shell commands, so PATH repair can keep shell-based collector
+commands runnable when the inherited PATH is broken. On Windows the configured
+Unix shell never exists, so the platform shell, PowerShell or pwsh, is the one
+resolved. An empty string when no shell directory is available.
+
+=head2 dashboard_lib_roots
+
+Class method taking one dashboard library root and expanding it into the
+concrete Perl library paths that may exist inside a checkout or a local-lib
+style installed tree, the root itself first. Returns the ordered list of those
+that exist, or an empty list for an empty root.
+
 =head1 EXAMPLES
 
   my @paths = Developer::Dashboard::PerlEnv->perl5lib_list(

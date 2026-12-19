@@ -640,7 +640,9 @@ sub _disable_indicator_sync_watcher {
 # Checks whether collector-declared indicators differ from persisted state so
 # prompt helpers can skip the full sync path when nothing changed.
 # Input: array reference of collector job hash references.
-# Output: boolean true when sync_collectors would write or delete anything.
+# Output: boolean true when a declared indicator needs writing or a
+# collector-managed indicator belongs to no active job. Not a promise about
+# sync_collectors with no jobs: that returns at once and deletes nothing.
 sub collectors_need_sync {
     my ( $self, $jobs ) = @_;
     $jobs = [] if ref($jobs) ne 'ARRAY';
@@ -1454,27 +1456,100 @@ for core generic indicators.
 
 =head1 METHODS
 
-=head2 new, set_indicator, get_indicator, list_indicators, _sort_indicators, _indicator_sort_order_cmp, collector_indicator_candidate
+=head2 new
 
-Construct and manage the indicator store.
+Takes named arguments with a required C<paths> registry, and dies with
+C<Missing paths registry> without a true one. Returns the store. It only
+keeps the registry: no directory is created and nothing is read until a
+method asks.
 
-C<list_indicators> reads current records from the ordered runtime roots and
-returns them in priority/collector/name order. When at least 32 records are
-present, its private sorter decorates each item with those comparison fields
-once, then sorts the compact tuples to avoid repeated method calls and hash
-lookups in the comparator. The small-list path continues to use the shared
-comparison method. Both paths use the same field defaults and tie rules.
-C<_indicator_sort_order_cmp> compares decorated tuples without object method
-dispatch; direct tests pin each priority, collector-order, and name-fallback
-case.
+  my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
 
-C<sync_collectors> discovers its ordered indicator roots once and shares them
-with all collector comparisons and the final inventory. It also decodes each
-status file at most once during that synchronization. The cache is local to the
-call; writes and deletions invalidate the affected file, and a later sync
-rereads disk so external edits remain visible. Docker regression coverage checks
-root discovery, physical file reads, next-sync freshness, and collector
-retirement.
+=head2 set_indicator
+
+Takes an indicator name and the record's fields as named arguments, and
+writes the whole record as C<status.json> under that name in the active
+indicators root, creating the directory on the way; a false name dies in
+the registry. This is a replacement, not a merge: a field left out of the
+call is gone from the saved record, with one exception, the internal
+C<_preserve_existing_fields> array reference, whose named fields are
+copied back from the existing record, over anything the call supplied,
+where that record has them. C<name> is forced to the name given, and
+C<updated_at> is stamped with the current time only when the call carries
+no such key at all, so a record written back whole keeps its old stamp.
+The write holds the directory's C<.lock> file and lands through the
+registry's secure atomic write from an unpredictable per-writer staging
+path; a lock that cannot be opened or taken dies. Returns the saved
+record as a hash reference.
+
+  my $saved = $store->set_indicator( 'builds', status => 'ok', label => 'Builds' );
+
+=head2 get_indicator
+
+Takes an indicator name and returns the first record found under that
+name, searching the indicator roots in lookup order, or C<undef> when no
+root holds one. Only absence is quiet: a status file that exists but
+cannot be read, or does not decode as JSON, dies.
+
+  my $item = $store->get_indicator('builds');   # undef when never written
+
+=head2 list_indicators
+
+Takes no argument in ordinary use, or an array reference of already
+discovered roots; anything else is read as no argument and the live roots
+are discovered. It reads current records from the ordered runtime roots
+and returns them, as a list, in priority/collector/name order, one record
+per name with the first root holding it winning. A root that is not a
+directory, or cannot be opened, is skipped, and a name whose record
+cannot be read or decoded is left out rather than killing the list,
+unlike C<get_indicator>. When at least 32 records are present, its
+private sorter decorates each item with those comparison fields once,
+then sorts the compact tuples to avoid repeated method calls and hash
+lookups in the comparator. The small-list path continues to use the
+shared comparison method. Both paths use the same field defaults and tie
+rules. C<_indicator_sort_order_cmp> compares decorated tuples without
+object method dispatch; direct tests pin each priority, collector-order,
+and name-fallback case.
+
+  my @items = $store->list_indicators;
+
+=head2 sync_collectors
+
+Takes an array reference of collector job hashes and optional named
+options, and reconciles the collector-managed indicators against them
+without clobbering live status from previous collector runs. A non-array
+argument, or an empty list, syncs nothing and deletes nothing: it returns
+an empty array reference, or, with C<return_indicators>, a hash reference
+holding an empty C<written> and the current C<indicators>. That is why an
+empty-job sync never clears a leftover collector-managed indicator, as
+C<collectors_need_sync> notes.
+
+Otherwise a job that is not a hash, declares no indicator hash, has no
+name, or is disabled takes no part, and each remaining job, in order, has
+its indicator written only when the plan says it needs writing. A
+collector-managed indicator on disk whose C<collector_name> no active job
+claims, a disabled job's included, is then deleted and reported in
+C<written> as a copy of the record with C<deleted> set. The plain return
+is the C<written> array reference. C<return_indicators> returns a hash
+reference of C<written> and the final C<indicators> instead, so a caller
+can render without a second read; C<return_unchanged> adds an C<unchanged>
+flag saying whether the answer came from the validated stable-sync fast
+path, which writes nothing when the jobs, roots, directory inventory and
+status files all still agree; and only with all three of
+C<return_indicators>, C<return_unchanged> and
+C<skip_indicators_if_unchanged> together does that fast path return only
+C<written> and C<unchanged>, no inventory at all. With the first two
+alone, an unchanged sync still returns C<indicators>. An optional C<collector_jobs_signature>, a canonical signature from a
+config snapshot already validated by its watcher, stands in for encoding
+the jobs, and dies unless it is a non-empty scalar.
+
+It discovers its ordered indicator roots once and shares them with all
+collector comparisons and the final inventory. It also decodes each
+status file at most once during that synchronisation. The cache is local
+to the call; writes and deletions invalidate the affected file, and a
+later sync rereads disk so external edits remain visible. Docker
+regression coverage checks root discovery, physical file reads, next-sync
+freshness, and collector retirement.
 
 During a sync, a collector on a cron schedule is shown with the C<paused>
 status in two cases: when the current minute is outside the window its
@@ -1484,21 +1559,156 @@ C<missing> one or none at all. A started collector inside its window keeps
 the status its runs produced. Collectors on any other schedule are never
 forced to C<paused>. The window is evaluated with the pure matcher in
 C<Developer::Dashboard::CronSchedule>, the same parser the firing loop
-uses; the sync reads no firing state. With 50 configured collectors, a byte-identical Docker comparison
-measured 9.203 ms/request before and 2.689 ms/request after (3.42x). NYTProf
-showed status-file reads dropping from 15,000 to 5,000 and root resolutions
-from 15,100 to 100 over 100 requests. This workload-specific gain does not
-establish Problem 48's 50x target for every routine.
+uses; the sync reads no firing state. With 50 configured collectors, a
+byte-identical Docker comparison measured 9.203 ms/request before and
+2.689 ms/request after (3.42x). NYTProf showed status-file reads dropping
+from 15,000 to 5,000 and root resolutions from 15,100 to 100 over 100
+requests. This workload-specific gain does not establish Problem 48's 50x
+target for every routine.
 
-=head2 mark_stale, is_stale, refresh_core_indicators, page_header_items, page_header_payload
+  my $written = $store->sync_collectors($jobs);
+  my $result  = $store->sync_collectors( $jobs, return_indicators => 1 );
 
-Handle stale state and refresh the local project and Git indicators. Docker is
-not a built-in indicator; its status is shown only when a collector is
-configured for Docker. Core refresh also removes persisted records matching
-the retired built-in Docker signature while preserving customized and
-collector-managed records named C<docker>.
+=head2 collector_indicator_candidate
+
+Takes one collector job hash and optional named options, and returns the
+normalised indicator record that job declares, ready to persist. Nothing
+is written here. A job that is not a hash, or has no name, dies; a job
+declaring no indicator hash is read as declaring an empty one, so the
+indicator takes the job's name. The live record it is built over comes
+from the C<existing> option when that is a hash, and otherwise from
+C<get_indicator>, with a failed read read as no record. Config wins over
+that record, and then the collector's own facts win over both:
+C<collector_name>, C<managed_by_collector> true, the name, and a label
+falling back to the name. Status comes from the C<status> option when the
+key is present at all, else from a non-empty live status, else
+C<missing>; C<prompt_visible> defaults true when neither config nor the
+live record sets it. A Template Toolkit icon is kept apart as the
+template, with the live rendered icon preserved only while the template
+is unchanged, and any other icon drops the template. Booleans are
+normalised before the record returns.
+
+  my $candidate = $store->collector_indicator_candidate($job);
+
+=head2 mark_stale
+
+Takes an indicator name and an optional C<status>, and marks the stored
+record stale. A name with no record returns C<undef> and writes nothing.
+Otherwise C<stale> is set true, the status is replaced only when a defined
+one was given, and the whole record is written back, so an existing
+C<updated_at> stamp stands rather than being refreshed: the record stays
+as old as it was. Returns the saved record.
+
+  $store->mark_stale('builds');
+  $store->mark_stale( 'builds', status => 'missing' );
+
+=head2 is_stale
+
+Takes one indicator hash reference and an optional C<max_age> in seconds,
+300 by default, and answers whether it should be treated as stale. Read
+the three answers apart: C<1> when the record carries a true C<stale>
+flag, whatever its age, or when its C<updated_at> is strictly more than
+C<max_age> seconds old; C<0> when a stamped record is no older than that,
+exactly C<max_age> included; and C<undef>, not C<0>, for an argument that
+is not a hash reference or a record with no stamp to judge.
+
+  my $stale = $store->is_stale( $item, max_age => 60 );
+
+=head2 refresh_core_indicators
+
+Takes optional named arguments C<cwd> and C<prompt_only>, and refreshes
+the built-in project and Git indicators. Persisted records matching the
+retired built-in Docker signature are removed first, on every call, while
+customised and collector-managed records named C<docker> are preserved;
+Docker is not a built-in indicator, and its status is shown only when a
+collector is configured for Docker. With C<prompt_only> that removal is
+all that happens and an empty array reference returns. Otherwise the
+directory is C<cwd>, else the current project root, else home, and two
+prompt-hidden records are settled, each written only when it changed and
+otherwise returned as stored: C<project>, C<ok> with the project root as
+its label or C<none> labelled C<(no-project)>, and C<git>, C<none> with
+no project or outside a work tree, else C<clean>, C<dirty>, or C<error>
+when the diff probe exits with anything but the clean and dirty codes.
+The probe runs inside the project and restores the caller's directory
+even when it dies, and a directory that cannot be entered or restored
+dies. The caller's C<$?> is left as found. Returns the two records as an
+array reference.
+
+  my $core = $store->refresh_core_indicators( cwd => $cwd );
+
+=head2 page_header_items
+
+Takes either one array reference of already loaded indicator records, or
+named arguments C<indicators> and C<platform>, and returns the older
+top-of-page items as a list, in the order given. Indicators that are not
+an array reference are loaded with C<list_indicators> instead. A record
+whose C<prompt_visible> key exists and is false is left out, and under
+the C<macos> platform so is a true-C<macmenu> collector that has moved to
+the system menu, unless it stands user-stopped; every other platform
+value, and none, renders it. Each item is a hash of C<prog>, the
+indicator name, C<alias>, and C<status>. The name is never displayed:
+C<alias> falls back from alias to icon to a real label, a label equal to
+the name counting as no label, and to the empty string after that. And
+C<status> is not the status word: it is the resolved page icon, an
+explicit C<page_status_icon> first, then the collector or shared status
+table, then the record's own icon.
+
+  my @items = $store->page_header_items( indicators => $records, platform => 'macos' );
+
+=head2 page_header_payload
+
+Takes the same optional C<indicators> and C<platform> named arguments and
+returns the older C</system/status> payload as a hash reference:
+C<array>, the C<page_header_items> list; C<hash>, copies of those items
+keyed by C<prog>, so a repeated name keeps the last item; and C<status>,
+the shared status icon table itself, not a copy, so a caller must not
+mutate it.
+
+  my $payload = $store->page_header_payload( indicators => $records );
 
 =for comment FULL-POD-DOC START
+
+=head2 collectors_need_sync
+
+Takes an array reference of collector job hashes and answers whether the
+collector-declared indicators differ from the persisted state, so prompt
+helpers can skip the full sync when nothing changed. True when a declared
+indicator needs writing or a collector-managed indicator on disk names a
+collector no active job claims; a non-array argument is read as no jobs. That
+is not exactly what C<sync_collectors> would do: with no jobs at all, or a non-array argument, this
+can still answer true for a leftover collector-managed indicator, while the
+sync returns at once and deletes nothing, so an empty-job sync never clears
+those indicators. Nothing is written here.
+
+  my $jobs = $config->collectors;
+  $store->sync_collectors($jobs) if $store->collectors_need_sync($jobs);
+
+=head2 delete_indicator
+
+Takes an indicator name and an optional array reference of roots, defaulting
+to the indicator roots in lookup order, and makes a best effort to remove that
+indicator's persisted status file and directory under each root where present,
+invalidating matching request-local cache entries during collector
+synchronisation. Best effort is the contract: the C<.lock> file
+C<set_indicator> creates beside the status file is not removed, so the
+directory is normally still occupied and the C<rmdir> leaves it behind, and a
+failed C<unlink> or C<rmdir> is ignored rather than reported. An empty name is
+a no-op. It always returns true, and that true confirms nothing about what was
+actually removed; a caller that needs to know must look.
+
+  $store->delete_indicator('builds');
+  $store->delete_indicator( 'builds', [ $paths->indicators_roots ] );
+
+=head2 prompt_status_icon
+
+Takes one indicator hash reference and returns the plain-text prompt glyph for
+its status. A status neither status map knows falls back to the indicator's own
+icon; the empty string is left for a missing icon, or an argument that is not a
+hash reference.
+
+  my $glyph = $store->prompt_status_icon($indicator);
+  my $own   = $store->prompt_status_icon( { status => 'unknown', icon => 'Z' } );
+  # $own is 'Z': no status map knows the status, so the record's icon stands.
 
 =head1 PURPOSE
 

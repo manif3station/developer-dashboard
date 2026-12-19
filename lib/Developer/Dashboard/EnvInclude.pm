@@ -184,6 +184,20 @@ C<.env> files, and the C<env-E<gt>include(...)> method C<.env.pl> files can
 call directly after C<use Developer::Dashboard;> (see the C<env> package in
 F<lib/Developer/Dashboard.pm>).
 
+=head1 METHODS
+
+=head2 include
+
+  my $loaded = Developer::Dashboard::EnvInclude->include($spec);
+
+Class method taking one dotted skill path, optionally ending in .* for every
+skill nested under it. It resolves the spec against every installed layer,
+home toward the deepest, loads each target's env files namespaced under that
+skill's path, and returns an ordered array reference of the files loaded. A
+missing or empty spec dies. A spec with an invalid segment, or one no layer
+has installed, loads nothing and returns an empty array reference; an env
+file that fails to load propagates its error.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE

@@ -191,6 +191,23 @@ Implements the lightweight C<d2 file> and C<d2 files> commands so
 the public entrypoint can hand off file-related work to an extracted helper
 without loading the heavier dashboard runtime.
 
+=head1 FUNCTIONS
+
+=head2 run_files_command
+
+  run_files_command( command => $command, args => \@argv );
+
+Runs the d2 files and d2 file commands. Command and an args array reference
+are required and die when missing or mistyped. With command files it prints
+the whole file inventory as a table, or JSON under -o json. Otherwise the
+first argument picks resolve, locate, add, del or list: resolve prints one
+named file's path, locate searches under a named root, a directory or the
+current directory for the remaining terms, add saves a file alias (with
+-c/--create and an optional mode), del removes one, and list prints the named
+aliases. Each form accepts -o json|table where its usage line says so,
+prints to STDOUT and returns 1; a bad form, output value or action dies with
+its usage line.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE

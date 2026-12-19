@@ -494,6 +494,14 @@ Return the full prompt string.
 
 =for comment FULL-POD-DOC START
 
+=head2 render_tmux_status
+
+Takes named arguments, all optional: C<color>, C<max_age> in seconds (default
+300), C<width>, C<platform> and the requested C<line>. Returns the tmux
+status-line indicator fragment without the prompt-only details: the top line
+for C<line> C<top>, the bottom line for C<bottom>, and otherwise the non-empty
+lines joined by a newline, so an empty second line leaves no blank row.
+
 =head1 PURPOSE
 
 This module renders the dashboard prompt fragment. It reads indicators, collector status, current cwd, job counts, and ticket context, then turns that state into the compact or extended prompt text used by shell bootstraps and prompt refresh commands.
