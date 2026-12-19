@@ -4,11 +4,14 @@
 > Authored in the repository under docs/wiki. Verified from the code
 > at the verified commit named in the footer of this page: the
 > `Developer::Dashboard::GoRoutine` POD and code, the C and XS engine
-> under `xlib/`. One paragraph is newer than that commit: the source
+> under `xlib/`. Two passages were verified at a newer commit,
+> `59830558c96dc94aa2c64328335ea51a3590b8e3`: the recognised-options
+> snapshot passage below the ithreads table, on each recognised key
+> being read from the caller's hash exactly once, and the source
 > guard paragraph near the end, on the token judge that checks for a
-> direct Perl `fork` in the library and its tests, was verified at
-> commit `59830558c96dc94aa2c64328335ea51a3590b8e3`; the rest of the
-> page was not re-verified there, so the footer commit stands for it.
+> direct Perl `fork` in the library and its tests. The page as a
+> whole was not re-verified there, so no whole-page move of the
+> verified commit is claimed.
 > Every
 > program on this page was run live
 > against that code, and the output shown is the output it printed;
