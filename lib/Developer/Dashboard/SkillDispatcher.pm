@@ -1233,6 +1233,24 @@ sub _skill_nav_pages_for_layers {
 
     my @pages;
     for my $entry ( sort keys %route_ids ) {
+        # Issue 655, the skill face of the saved-nav poison:
+        # inventory keeps an untrusted name marked unusable,
+        # but loading it died as not found and an undecodable
+        # name carried broken bytes into every render. Skip
+        # either here, by name with its reason, disk untouched;
+        # one warning per name per dispatcher, not per request.
+        if ( !defined $route_segments{$entry}
+            || ( !utf8::is_utf8($entry) && $entry =~ /[^\x00-\x7f]/
+                && !defined eval { decode( 'UTF-8', $entry, FB_CROAK | LEAVE_SRC ) } ) )
+        {
+            if ( !$self->{_warned_invalid_skill_nav}{ $skill_name . "\0" . $entry }++ ) {
+                my $named = $entry;
+                $named =~ s/([^\x20-\x7e])/sprintf '\\x%02X', ord $1/ge;
+                warn "Skipping invalid skill nav entry $named for $skill_name: "
+                  . "undecodable or invalid page id, file left untouched\n";
+            }
+            next;
+        }
         push @pages, $self->_load_skill_page(
             skill_name => $skill_name,
             route_id   => $route_ids{$entry},
