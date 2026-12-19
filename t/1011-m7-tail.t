@@ -3063,6 +3063,56 @@ sub _m7_restore_handles {
 sub _m7_fake_taskkill_dir {
     my ($mode) = @_;
     my $dir = tempdir( CLEANUP => 1 );
+    if ( $^O eq 'MSWin32' ) {
+
+        # Issue 650, proof 1306: the shell fake below can never run
+        # on a real Windows leg, and worse, command_in_path finds
+        # the extensionless file first, so the product's taskkill
+        # send fails outright and the 479 seam then withholds TERM
+        # and KILL over a refused root. The Windows fake is a .bat
+        # (the only taskkill in the directory, so PATHEXT finds it)
+        # delegating to a Perl helper that counts invocations and
+        # kills through the real System32 taskkill by full path.
+        my $helper = File::Spec->catfile( $dir, 'taskkill-helper.pl' );
+        open my $hfh, '>', $helper or die "Unable to write $helper: $!";
+        print {$hfh} "use strict;\nuse warnings;\n";
+        print {$hfh} "my \$mode = '$mode';\n";
+        print {$hfh} <<'HELPER';
+my $dir = __FILE__;
+$dir =~ s{[\\/][^\\/]+\z}{};
+my $pid;
+for my $i ( 0 .. $#ARGV - 1 ) {
+    $pid = $ARGV[ $i + 1 ] if uc( $ARGV[$i] ) eq '/PID';
+}
+exit 0 if !defined $pid || $pid !~ /\A\d+\z/;
+if ( $mode eq 'second' ) {
+    my $count_file = $dir . '/count';
+    my $count = 0;
+    if ( open my $in, '<', $count_file ) {
+        $count = <$in> || 0;
+        close $in;
+        $count =~ s/\D//g;
+        $count = $count eq '' ? 0 : $count;
+    }
+    $count++;
+    open my $out, '>', $count_file or die "count: $!";
+    print {$out} $count;
+    close $out;
+    exit 0 if $count < 2;
+}
+my $root = $ENV{SystemRoot} || 'C:\Windows';
+my $status = system( $root . '\System32\taskkill.exe', '/PID', $pid, '/F' );
+exit( $status < 0 ? 1 : $status >> 8 );
+HELPER
+        close $hfh or die "Unable to close $helper: $!";
+        my $bat = File::Spec->catfile( $dir, 'taskkill.bat' );
+        open my $bfh, '>', $bat or die "Unable to write $bat: $!";
+        print {$bfh} "\@echo off\r\n";
+        print {$bfh} '"' . $^X . '" "' . $helper . "\" %*\r\n";
+        print {$bfh} "exit /b %ERRORLEVEL%\r\n";
+        close $bfh or die "Unable to close $bat: $!";
+        return $dir;
+    }
     my $script = File::Spec->catfile( $dir, 'taskkill' );
     open my $fh, '>', $script or die "Unable to write $script: $!";
     print {$fh} "#!/bin/sh\n";
@@ -3253,6 +3303,20 @@ sub _m7_fake_powershell_dir {
             $m7_created, '638000000000000000' );
     };
     my $m7_identity = { name => 'm7w', loop_pid => $$, recorded_at => time() };
+    # Issue 650, proof 1306: the CIM identity above is stood in
+    # for, so the tree listing must be too. Left real, a Windows
+    # leg lists the worker under its true creation ticks, the
+    # 479 root check reads another generation against the
+    # staged token, refuses the worker whole, and TERM and KILL
+    # are withheld over it - tests 224-225 red on a fixture
+    # disagreeing with itself, not on the product. One row, the
+    # staged generation, no descendants invented.
+    my $m7_tree_for = sub {
+        my ($pid) = @_;
+        return sub {
+            return [ { pid => $pid + 0, ppid => $$, started => '638000000000000000' } ];
+        };
+    };
     my $bin_always = _m7_fake_taskkill_dir('always');
     my $victim = _m7_spawn_sleep();
     {
@@ -3269,6 +3333,8 @@ sub _m7_fake_powershell_dir {
             'terminate_loop_workers: the withheld worker is named' );
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+          $m7_tree_for->($victim);
         $runner->_terminate_loop_workers(
             { $victim => { ticks => '638000000000000001', started => "$m7_created" } },
             $m7_identity );
@@ -3289,6 +3355,8 @@ sub _m7_fake_powershell_dir {
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+          $m7_tree_for->($stubborn);
         is( $runner->_terminate_loop_workers( { $stubborn => $m7_token }, $m7_identity ), 1,
             'terminate_loop_workers: a TERM-ignoring worker stops at the escalation kill' );
     }
