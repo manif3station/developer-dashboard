@@ -19,9 +19,12 @@ use warnings;
 #
 # What the census measured at master 98da9183f, and why presence is
 # not enough:
-# - 17 files resolve a node binary (t/1196 landed with 624 after
+# - 18 files resolve a node binary (t/1196 landed with 624 after
 #   the first census, hand-rolled detector and all; recompose
-#   registers it and moves it, with t/1140, to the direct resolver). t/35 also needs npm and t/1124
+#   registers it and moves it, with t/1140, to the direct resolver.
+#   t/1170 landed with 544 by the 5e46d29c recompose: node alone,
+#   shared Platform command_in_path imported unshadowed, list
+#   spawn, 25 cells skip without node, so it registers as found). t/35 also needs npm and t/1124
 #   jsdom; under the node-only ruling they are named exclusions,
 #   never counted as judged by a node leg. t/1124 already fails
 #   loud unstaged; t/35 skips whole.
@@ -68,6 +71,7 @@ my %REGISTER = (
     '1134-websocket-typed-frames.t'             => 'node+timeout',
     '1140-issue376-empty-block-state-line.t'    => 'node',
     '1152-websocket-error-armed-settlement.t'   => 'node+timeout',
+    '1170-issue544-top-status-xss.t'            => 'node',
     '1191-issue612-play-after-typing.t'         => 'node',
     '1196-issue624-editor-wording.t'           => 'node',
     '19-skill-system.t'                         => 'node',
