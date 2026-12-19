@@ -497,6 +497,77 @@ globalThis.WebSocket = FakeWS;
       settled, output, states, sockets: FakeWS.all.length } }));
     process.exit(0);
   }
+
+  // Server liveness eviction (Ryan ruling, 19 Dec 2026):
+  // the server evicting a socket silent on the received
+  // side must not restart commands, exactly as the client
+  // stale close does not. Today the drop is a plain socket
+  // close, so the page sees an abnormal closure identical
+  // to a network drop and replays the short form as an
+  // ordinary subscription - a run that finished during
+  // the silence starts again, side effects and all. The
+  // contract pinned here and on the wire in t/1177: the
+  // eviction close frame carries application code 4001
+  // with reason d2-liveness, and on that code alone the
+  // client ends short-form commands standing at the close.
+  // The one read-only exception is ws:cmd@d2.ws.status,
+  // which replays; a lookalike command does not. An
+  // ordinary drop (1006, no close frame) keeps the
+  // documented replay, so the code is what distinguishes,
+  // never every close.
+  if (process.argv[3] === 'server-eviction') {
+    const states = [];
+    globalThis.D2WS.onstate((s) => states.push(s));
+    globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
+    const first = FakeWS.all[0];
+    first.openNow();
+    const short = 'ws:cmd@fix549.evict?side';
+    const longShort = 'ws:cmd:fix549.other:fix549.other';
+    const lookalike = 'ws:cmd@d2.ws.statusx';
+    const status = 'ws:cmd@d2.ws.status';
+    const got = [], statusGot = [];
+    globalThis.D2WS.subscribe(short, (f) => got.push(f.raw));
+    globalThis.D2WS.subscribe(longShort, () => {});
+    globalThis.D2WS.subscribe(lookalike, () => {});
+    globalThis.D2WS.subscribe(status, (f) => statusGot.push(f.raw));
+    globalThis.D2WS.subscribe('ws:cmd:named549:fix549.echo', () => {});
+    globalThis.D2WS.subscribe('ws:collector:flow549', () => {});
+    first.frame(short, 'before-eviction');
+    first.frame(status, 'status-before');
+    const premise = { sent: first.sent.slice(), got: got.slice(),
+      statusGot: statusGot.slice(), states: states.slice() };
+    async function successor(n) {
+      for (let i = 0; i < 40 && FakeWS.all.length < n; i++) { await sleep(250); now += 250; }
+      const ws = FakeWS.all[n - 1];
+      if (ws) { ws.openNow(); await sleep(400); now += 400; }
+      return ws;
+    }
+    first.readyState = 3;
+    first._fire('close', { code: 4001, reason: 'd2-liveness' });
+    const second = await successor(2);
+    const replay = second ? second.sent.slice() : [];
+    let freshSent = [], replayOrdinary = [];
+    if (second) {
+      second.frame(status, 'status-after-eviction');
+      const at = second.sent.length;
+      globalThis.D2WS.subscribe(short, (f) => got.push(f.raw));
+      await sleep(200); now += 200;
+      freshSent = second.sent.slice(at);
+      second.frame(short, 'after-fresh');
+      await sleep(100); now += 100;
+      // Ordinary drop control: no eviction code, the
+      // documented replay stands for the run the page
+      // itself declared on this socket.
+      second.readyState = 3;
+      second._fire('close', { code: 1006, reason: '' });
+      const third = await successor(3);
+      replayOrdinary = third ? third.sent.slice() : [];
+    }
+    console.log(JSON.stringify({ eviction: { premise, replay,
+      freshSent, replayOrdinary, got, statusGot,
+      sockets: FakeWS.all.length, states } }));
+    process.exit(0);
+  }
   const states = [];
   globalThis.D2WS.onstate((s) => states.push(s));
   globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });

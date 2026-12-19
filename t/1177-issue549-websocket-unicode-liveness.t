@@ -106,7 +106,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 25 if !$started;
+    skip 'server did not start', 26 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -268,7 +268,7 @@ SKIP: {
     # drop lands at the bound, not at once and not for ever.
     my ($raw) = Local::WebSocketProbe::ws_handshake($port);
     my $t0 = Time::HiRes::time();
-    my ( $ping_at, $drop_at, $buf ) = ( undef, undef, '' );
+    my ( $ping_at, $drop_at, $buf, $evict_close ) = ( undef, undef, '', undef );
     require IO::Select;
     my $sel = IO::Select->new($raw);
     while ( Time::HiRes::time() - $t0 < 14 ) {
@@ -285,6 +285,7 @@ SKIP: {
                 elsif ( $len == 127 ) { last if length($buf) < 10; $len = unpack( 'N', substr( $buf, 6, 4 ) ); $head = 10 }
                 last if length($buf) < $head + $len;
                 $ping_at //= Time::HiRes::time() - $t0 if ( $b1 & 0x0F ) == 9;
+                $evict_close //= substr( $buf, $head, $len ) if ( $b1 & 0x0F ) == 8;
                 substr( $buf, 0, $head + $len ) = '';
             }
         }
@@ -297,6 +298,19 @@ SKIP: {
     ok( defined $drop_at && $drop_at >= 5 && $drop_at < 8,
         'the drop lands at the bound, measured, not at once' )
       or diag 'drop_at: ' . ( $drop_at // 'never' );
+    # Server eviction is distinguishable on the wire
+    # (Ryan ruling, 19 Dec 2026): a plain socket close
+    # reads to the page as an ordinary network drop, and
+    # its replay restarts short-form commands that finished
+    # during the silence. The eviction close frame carries
+    # application code 4001, reason d2-liveness, before
+    # the socket goes. Red today: no close frame at all.
+    ok( defined $evict_close && length($evict_close) >= 2
+          && unpack( 'n', substr( $evict_close, 0, 2 ) ) == 4001
+          && substr( $evict_close, 2 ) eq 'd2-liveness',
+        'a liveness eviction closes with 4001 d2-liveness, never a plain drop' )
+      or diag 'evict close: ' . ( defined $evict_close
+        ? unpack( 'H*', $evict_close ) : 'none' );
     close $raw;
     # Stdin: Unicode sent to a command reaches it as the same
     # UTF-8 bytes and echoes back as itself.
@@ -453,13 +467,13 @@ SKIP: {
             if ( -f $candidate && -x $candidate ) { $node = $candidate; last }
         }
     }
-    skip 'node is not available', 36 if !$node;
+    skip 'node is not available', 39 if !$node;
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
     # exclude it, as every JavaScript driver), but the Perl
     # cells in this file do: in a tarball the client half is
     # a named skip, never five reds on a missing driver.
-    skip 'ws-549-driver.js is not in this tree (tarball shape)', 36
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 39
       if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     # One checked launch for every mode (CodeRabbit, PR
@@ -766,6 +780,39 @@ SKIP: {
           && ( $st->{output} // '' ) =~ /stale-partial/,
         'client half: a timeout expiring after the stale mark never replaces the connection outcome' )
       or diag 'stale timeout settled: ' . ( $st->{settled} // '?' );
+    # Server liveness eviction, client half (Ryan ruling,
+    # 19 Dec 2026): on close 4001 d2-liveness no short-form
+    # command standing at the close replays, the read-only
+    # ws:cmd@d2.ws.status alone excepted, a lookalike not.
+    # A fresh page declaration sends again, and an ordinary
+    # 1006 drop keeps the documented replay, so the code
+    # distinguishes and not every close is punished.
+    my $ev  = $run_mode->('server-eviction')->{eviction} // {};
+    my $evp = $ev->{premise} // {};
+    ok( ( grep { $_ eq 'ws:cmd@fix549.evict?side' } @{ $evp->{sent} // [] } )
+          && ( grep { $_ eq 'ws:cmd@fix549.other' } @{ $evp->{sent} // [] } )
+          && ( grep { $_ eq 'ws:cmd@d2.ws.status' } @{ $evp->{sent} // [] } )
+          && ( grep { $_ eq 'before-eviction' } @{ $evp->{got} // [] } )
+          && ( grep { $_ eq 'status-before' } @{ $evp->{statusGot} // [] } ),
+        'eviction premise: short commands, lookalike and status all stood and delivered' )
+      or diag 'eviction: ' . JSON::PP->new->canonical->encode($ev);
+    ok( !( grep { $_ eq 'ws:cmd@fix549.evict?side' } @{ $ev->{replay} // [] } )
+          && !( grep { $_ eq 'ws:cmd@fix549.other' } @{ $ev->{replay} // [] } )
+          && !( grep { $_ eq 'ws:cmd@d2.ws.statusx' } @{ $ev->{replay} // [] } )
+          && ( grep { $_ eq 'ws:cmd@d2.ws.status' } @{ $ev->{replay} // [] } )
+          && ( grep { $_ eq 'status-after-eviction' } @{ $ev->{statusGot} // [] } )
+          && ( grep { $_ eq 'ws:attach:named549:fix549.echo' } @{ $ev->{replay} // [] } )
+          && ( grep { $_ eq 'ws:collector:flow549' } @{ $ev->{replay} // [] } ),
+        'client half: a 4001 eviction replays no short command, read-only status alone replays and delivers' )
+      or diag 'eviction replay sent: ' . join( ' | ', @{ $ev->{replay} // [] } );
+    ok( ( grep { $_ eq 'ws:cmd@fix549.evict?side' } @{ $ev->{freshSent} // [] } )
+          && ( grep { $_ eq 'after-fresh' } @{ $ev->{got} // [] } )
+          && ( grep { $_ eq 'ws:cmd@fix549.evict?side' } @{ $ev->{replayOrdinary} // [] } )
+          && ( grep { $_ eq 'ws:cmd@d2.ws.status' } @{ $ev->{replayOrdinary} // [] } ),
+        'client half: a fresh declaration after eviction sends, and an ordinary 1006 drop keeps the documented replay' )
+      or diag 'eviction fresh/ordinary: ' . join( ' | ', @{ $ev->{freshSent} // [] } )
+        . ' // ' . join( ' | ', @{ $ev->{replayOrdinary} // [] } );
+
 }
 
 
