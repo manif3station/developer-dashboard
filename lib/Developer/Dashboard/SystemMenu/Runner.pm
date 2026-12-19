@@ -1984,9 +1984,40 @@ sub _stop_watcher {
           if $monitor_proven->() && !_process_zombie( $watch->{monitor} );
         $self->_bounded_reap( $watch->{monitor} );
     }
+    # Bounded is not success (issue 551): an own process still
+    # standing at the end refuses, stopping file retained so
+    # nothing restores behind it. A proven original watcher
+    # beside its replacement is stopped for real; an unproven
+    # one is never signalled. A monitor gets a bounded grace
+    # to end on the stopping file itself before refusal.
+    my $live = sub { $_[0] && process_running( $_[0] ) && !_process_zombie( $_[0] ) };
+    my $standing_refused = 0;
+    if ( $pid && $watch->{pid} && $watch->{pid} != $pid && $live->( $watch->{pid} ) ) {
+        my $state = $self->_identity_state( $watch->{pid}, $watch->{pid_token} );
+        if ( $state eq 'stands' ) {
+            kill 'TERM', $watch->{pid};
+            my $until = Time::HiRes::time() + 5;
+            Time::HiRes::sleep(0.05)
+              while $live->( $watch->{pid} ) && Time::HiRes::time() < $until;
+            kill 'KILL', $watch->{pid}
+              if $live->( $watch->{pid} )
+              && $self->_identity_state( $watch->{pid}, $watch->{pid_token} ) eq 'stands';
+        }
+        $standing_refused = 1
+          if $state ne 'moved' && $live->( $watch->{pid} );
+    }
     $self->_bounded_reap( $watch->{pid} ) if $pid && $watch->{pid} && $watch->{pid} != $pid;
+    if ( $live->( $watch->{monitor} ) ) {
+        my $state = $self->_identity_state( $watch->{monitor}, $watch->{monitor_token} );
+        if ( $state ne 'moved' && $state ne 'gone' ) {
+            my $until = Time::HiRes::time() + 3;
+            Time::HiRes::sleep(0.05)
+              while $live->( $watch->{monitor} ) && Time::HiRes::time() < $until;
+            $standing_refused = 1 if $live->( $watch->{monitor} );
+        }
+    }
     # Refusal retains note and state for retry, never success.
-    return 0 if $orphan_refused;
+    return 0 if $orphan_refused || $standing_refused;
     unlink $watch->{state}, $watch->{verdict}, $watch->{worker},
       $watch->{watcher}, $watch->{stopping_file}, $watch->{shutdown},
       $watch->{worker} . '.family', $watch->{worker} . '.items';
