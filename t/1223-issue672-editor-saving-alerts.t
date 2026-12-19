@@ -131,6 +131,14 @@ my $GENERIC = 'Save failed: the edit could not be saved.';
 my $SESSION =
     'Save failed: your session has expired. Sign in again, then '
   . 'Save or Play - the edit is still here.';
+# Issue 631 as merged: a 5xx or a lost answer confirmed
+# nothing either way, so it may claim neither a refusal nor
+# a cause. Only an explicit 4xx refusal keeps the generic
+# words above, and only the exact JSON error draws R4.
+my $UNKNOWN =
+    'Save failed: no answer came back, so the save was not '
+  . 'confirmed and whether the edit was stored is unknown. '
+  . 'The edit is still here - Save or Play to try again.';
 my $SEP = ':' . ( '-' x 80 ) . ':';
 
 my $home = tempdir( CLEANUP => 1 );
@@ -371,7 +379,7 @@ let ddAutosavePromise = null, ddAutosaveQueued = false,
     ddAutosavePlayUrl = null, ddGeneration = 0,
     ddSubmittedInstruction = null, ddSubmittedMode = null,
     ddDoubtedInstruction = null, ddPostedKeepalive = true,
-    ddPostedBytes = 0, ddKeepaliveHeldBytes = 0,
+    ddPostedBytes = 0, ddKeepaliveHolds = [],
     ddClosingCarrier = false, ddClosingInstruction = null,
     ddRenderOwedText = null, ddPendingRender = null,
     ddRefusedInstruction = null, ddSessionExpired = false,
@@ -425,13 +433,20 @@ function reset(text, action) {
   ddAutosavePlayUrl = null; ddGeneration = 0;
   ddSubmittedInstruction = null; ddSubmittedMode = null;
   ddDoubtedInstruction = null; ddPostedBytes = 0;
-  ddKeepaliveHeldBytes = 0; ddClosingCarrier = false;
+  ddKeepaliveHolds = []; ddClosingCarrier = false;
   ddClosingInstruction = null; ddRenderOwedText = null;
   ddPendingRender = null; ddRefusedInstruction = null;
   ddSessionExpired = false; ddEditorFormAction = action || '/';
   window.location.href = '';
 }
 JS
+    # Issue 631's bounds, lifted as served beside the
+    # functions that read them, never restated here: a
+    # missing declaration leaves the driver to red loudly.
+    for my $const (qw(ddAutosaveTimeoutMs ddKeepaliveDecayMs)) {
+        my ($decl) = $editor->[2] =~ /(const \Q$const\E = [0-9]+;)/;
+        print {$fh} "$decl\n" if $decl;
+    }
     print {$fh} "$fn{$_}\n" for grep { $fn{$_} } sort keys %fn;
     print {$fh} <<'JS';
 (async () => {
@@ -515,18 +530,18 @@ JS
         'skill 409 text plain: the generic words, never R4 on 409 alone' );
     is_deeply( $alerts->('invalid'), [$GENERIC],
         'invalid-id BOOKMARK, the named residual: generic, R4 never' );
-    is_deeply( $alerts->('fault_500'), [$GENERIC],
-        'fault injection 500: generic, the BOOKMARK never blamed' );
-    is_deeply( $alerts->('fault_lost'), [$GENERIC],
-        'fault injection lost answer: generic, the BOOKMARK never blamed' );
+    is_deeply( $alerts->('fault_500'), [$UNKNOWN],
+        'fault injection 500: the 631 unknown words exact, never a refusal, the BOOKMARK never blamed' );
+    is_deeply( $alerts->('fault_lost'), [$UNKNOWN],
+        'fault injection lost answer: the 631 unknown words exact, never a refusal, the BOOKMARK never blamed' );
     is_deeply( $alerts->('fault_409_other'), [$GENERIC],
         'fault injection 409, a different JSON error: generic, never R4' );
     is_deeply( $alerts->('fault_401'), [$SESSION],
         'fault injection 401: the session words exactly as they stand' );
-    is_deeply( $alerts->('nb_500'), [$GENERIC],
-        'no BOOKMARK, fault injection 500: generic, client state never blames it' );
-    is_deeply( $alerts->('nb_lost'), [$GENERIC],
-        'no BOOKMARK, lost answer: generic, the cause is not known' );
+    is_deeply( $alerts->('nb_500'), [$UNKNOWN],
+        'no BOOKMARK, fault injection 500: the 631 unknown words exact, client state never blames it' );
+    is_deeply( $alerts->('nb_lost'), [$UNKNOWN],
+        'no BOOKMARK, lost answer: the 631 unknown words exact, the cause is not known' );
     is_deeply( $alerts->('nb_401'), [$SESSION],
         'no BOOKMARK, 401: the session words, never R4' );
     is_deeply( $alerts->('nb_403_other'), [$GENERIC],
@@ -558,9 +573,10 @@ t/1223-issue672-editor-saving-alerts.t - pins for the no-BOOKMARK save refusal w
 
 Pin that a no-BOOKMARK save or autosave refusal shows the exact
 R4 words in both environment states, default install included,
-that skill, invalid-id, 500, lost and differently-refused 409
-failures keep the generic words, that the session-expired words
-stand, and that the refused edit saves without retyping once a
+that skill, invalid-id and differently-refused 409 failures
+keep the generic words, that a 500 or a lost answer keeps
+issue 631's unknown words and never a refusal, that the
+session-expired words stand, and that the refused edit saves without retyping once a
 BOOKMARK joins it.
 
 =head1 WHY IT EXISTS
