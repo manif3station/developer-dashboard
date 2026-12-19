@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 use utf8;
 
+use Config ();
 use Encode qw(decode encode FB_CROAK FB_DEFAULT LEAVE_SRC);
 use Cwd qw(abs_path);
 use Fcntl qw(:DEFAULT :mode);
@@ -14,6 +15,7 @@ use File::Spec;
 use File::Basename qw(basename dirname);
 use URI::Escape qw(uri_escape uri_unescape);
 use Time::HiRes ();
+use IO::Handle ();
 use bytes ();
 
 use Developer::Dashboard::Codec qw(encode_payload decode_payload);
@@ -74,6 +76,133 @@ sub save_page {
     );
 }
 
+# _bounded_page_mode($old_mode)
+# The mode a saved page may carry across the atomic rename: no
+# special bit and no world write ever ride onto the new file,
+# whatever the standing page held, and the owner can always read
+# and write it back. Other sharing bits stand as they were.
+# Input: standing stat mode. Output: bounded mode.
+sub _bounded_page_mode {
+    my ($mode) = @_;
+    return ( $mode & 0777 & ~0002 ) | 0600;
+}
+
+# _sync_best_effort($fh)
+# Flushes one handle to disk where the platform can, never failing
+# the save: a sync answering EIO, or no sync at all, leaves the
+# rename exactly as durable as it was before issue 628.
+# Input: filehandle. Output: none.
+sub _sync_best_effort {
+    my ($fh) = @_;
+    return if !$fh;
+    eval { $fh->sync; 1 };
+    return;
+}
+
+# _windows_link_count($file)
+# Number of names a Windows file holds, from the handle itself:
+# Perl's stat nlink is not that answer on every Windows build.
+# The HANDLE is pointer sized, so the prototype follows ptrsize:
+# Q on 64-bit, N on 32-bit. A hard-coded Q fails the import on
+# 32-bit Windows and the hardlink refusal goes silent; a
+# hard-coded N truncates a 64-bit handle.
+# Input: file path. Output: link count, or undef where unread.
+sub _windows_link_count {
+    my ($file) = @_;
+    my $count = eval {
+        require Win32::API;
+        require Win32API::File;
+        open my $fh, '<:raw', $file or die;
+        my $handle = Win32API::File::GetOsFHandle($fh);
+        my $prototype = ( $Config::Config{ptrsize} || 8 ) == 4 ? 'NP' : 'QP';
+        my $api = Win32::API->new( 'kernel32', 'GetFileInformationByHandle', $prototype, 'I' ) or die;
+        my $info = "\0" x 52;
+        my $ok = $api->Call( $handle, $info );
+        close $fh;
+        die if !$ok;
+        unpack( 'V', substr( $info, 40, 4 ) );
+    };
+    return $count;
+}
+
+# _windows_reparse($path)
+# True where a Windows path is a reparse point (a junction or a
+# symbolic link), judged by its attributes, never its spelling.
+# Input: path. Output: boolean.
+sub _windows_reparse {
+    my ($path) = @_;
+    my $attrs = eval {
+        require Win32::API;
+        my $api = Win32::API->new( 'kernel32', 'GetFileAttributesW', 'P', 'I' ) or die;
+        my $text = utf8::is_utf8($path) ? $path : ( eval { decode( 'UTF-8', $path, FB_CROAK | LEAVE_SRC ) } // $path );
+        $api->Call( encode( 'UTF-16LE', $text ) . "\0\0" );
+    };
+    return defined $attrs && $attrs != 0xFFFFFFFF && ( $attrs & 0x400 ) ? 1 : 0;
+}
+
+# _sweep_staging_orphans($root)
+# Issue 628, Ryan's ruling: at startup, a staging home older than
+# 24 hours is swept, so typed content a terminated writer left is
+# never retained for ever. Marker-bound by the product's own
+# contract: only a directory whose marker carries the writer's
+# exact bytes, holding nothing but the marker and the pending
+# page, owned by this user and aged past the bound on every clock
+# it carries, is claimed. An unmarked or spoofed shape, a young
+# staging and a live writer all stand; a symlinked pending page is
+# unlinked as a link, never followed. Both homes are read: beside
+# the root, and the fallback inside the tree.
+# Input: dashboards root. Output: none.
+sub _sweep_staging_orphans {
+    my ( $self, $root ) = @_;
+    return if !defined $root || !-d $root;
+    my $bound = time - 24 * 60 * 60;
+    my @candidates;
+    my $real_root = abs_path($root) || $root;
+    if ( opendir my $dh, dirname($real_root) ) {
+        push @candidates,
+          map { File::Spec->catdir( dirname($real_root), $_ ) }
+          grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+        closedir $dh;
+    }
+    File::Find::find(
+        {   no_chdir => 1,
+            wanted   => sub {
+                return if !-d $File::Find::name || -l $File::Find::name;
+                push @candidates, $File::Find::name if $File::Find::name ne $root;
+            },
+        },
+        $root );
+    my %seen;
+    for my $dir (@candidates) {
+        next if $seen{$dir}++ || -l $dir || !-d $dir;
+        my $marker  = File::Spec->catfile( $dir, '.dd-staging-home' );
+        my $pending = File::Spec->catfile( $dir, 'pending' );
+        next if -l $marker || !-f $marker;
+        open my $mfh, '<:raw', $marker or next;
+        local $/;
+        my $content = <$mfh> // '';
+        close $mfh;
+        next if $content ne "staging\n";
+        opendir my $dh, $dir or next;
+        my @entries = grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+        closedir $dh;
+        next if grep { $_ ne '.dd-staging-home' && $_ ne 'pending' } @entries;
+        my @dir_stat = lstat $dir;
+        next if !@dir_stat;
+        next if !is_windows() && $dir_stat[4] != $>;
+        my $newest = $dir_stat[9];
+        for my $path ( $marker, $pending ) {
+            my @stat = lstat $path;
+            $newest = $stat[9] if @stat && $stat[9] > $newest;
+        }
+        next if $newest >= $bound;
+        unlink $pending;
+        unlink $marker;
+        rmdir $dir;
+    }
+    return;
+}
+
 # _write_saved_page($root, $id, $content)
 # Replaces one saved page only with content already written whole
 # beside it. Issue 612: opening the bookmark itself with O_TRUNC
@@ -127,10 +256,32 @@ sub _write_saved_page {
     my @components = split m{[/\\]}, $id;
     die 'Invalid page path'
       if grep { ( is_windows() ? length($_) : bytes::length($_) ) > 255 } @components;
+    if ( is_windows() ) {
+        # A spelling Windows would alias or swallow is refused in
+        # words, never renamed over a standing page in silence: a
+        # trailing dot or space, a stream or device colon, the
+        # other reserved characters, and a reserved device name.
+        die 'Invalid page path'
+          if grep { /[:*?"<>|]/ || /[. ]\z/ || /\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\z)/i }
+          @components;
+    }
     my $ancestor = $root;
     for my $component ( @components[ 0 .. $#components - 1 ] ) {
         $ancestor = File::Spec->catdir( $ancestor, $component );
         die 'Invalid page path' if ( -e $ancestor || -l $ancestor ) && !-d $ancestor;
+        die 'Invalid page path'
+          if is_windows() && -e $ancestor && _windows_reparse($ancestor);
+    }
+    # Read-only and hardlinked pages are refused in words before
+    # anything is staged (Ryan, 19 Dec 2026): mode bits, not -w,
+    # so root is refused too, and a page with another name is
+    # never replaced under one name and left stale under the other.
+    if ( my @standing = stat $file ) {
+        die "Saved page is read-only and was not overwritten\n"
+          if !( $standing[2] & 0200 );
+        my $links = is_windows() ? _windows_link_count($file) : $standing[3];
+        die "Saved page is hardlinked under another name and was not overwritten\n"
+          if defined $links && $links > 1;
     }
 
     $self->{paths}->ensure_dir( dirname($file) );
@@ -167,7 +318,17 @@ sub _write_saved_page {
         # id that merely resembles a staging name carries no
         # marker and lists as it always did.
         my $marker = File::Spec->catfile( $staging_root, '.dd-staging-home' );
-        if ( open my $mfh, '>', $marker ) { print {$mfh} "staging\n"; close $mfh; }
+        my $marked = eval {
+            open my $mfh, '>:raw', $marker or die;
+            print {$mfh} "staging\n" or die;
+            close $mfh or die;
+            chmod 0600, $marker;
+            1;
+        };
+        if ( !$marked ) {
+            unlink $marker; rmdir $staging_root;
+            return ( 0, "Unable to stage saved page: staging marker could not be written\n" );
+        }
         my $staging = File::Spec->catfile( $staging_root, 'pending' );
         my $cleanup = sub { unlink $staging; unlink $marker; rmdir $staging_root; };
         my $done = eval {
@@ -177,6 +338,7 @@ sub _write_saved_page {
                 create_dirs => 1, staging => 1,
             );
             print {$fh} $content or die "Unable to write saved page: $!\n";
+            _sync_best_effort($fh);
             close $fh or die "Unable to write saved page: $!\n";
             1;
         };
@@ -185,12 +347,16 @@ sub _write_saved_page {
         # that window must leave the bookmark readable, whatever
         # umask the writer carried. A shared page keeps its mode
         # and group; a new page stands owner-only.
-        if (@old) { chmod( ( $old[2] & 07777 ) | 0400, $staging ); chown -1, $old[5], $staging; }
+        if (@old) { chown -1, $old[5], $staging; chmod( _bounded_page_mode( $old[2] ), $staging ); }
         else { chmod 0600, $staging; }
         if ( !rename $staging, $file ) {
             my $e = "$!"; my $exdev = $!{EXDEV} ? 1 : 0;
             $cleanup->();
             return ( 0, "Unable to write saved page: $e\n", $exdev );
+        }
+        if ( sysopen my $dfh, dirname($file), O_RDONLY ) {
+            _sync_best_effort($dfh);
+            close $dfh;
         }
         unlink $marker; rmdir $staging_root;
         return (1);
@@ -201,8 +367,8 @@ sub _write_saved_page {
     if (@old) {
         # A shared page keeps its mode and group across the rename.
         # Owner read always: a 0000 or 0200 page never saves unreadable.
-        chmod( ( $old[2] & 07777 ) | 0400, $file );
         chown -1, $old[5], $file;
+        chmod( _bounded_page_mode( $old[2] ), $file );
     }
     else { $self->{paths}->secure_file_permissions($file); }
     return $file;
@@ -494,6 +660,8 @@ sub list_saved_pages {
     my ($self) = @_;
     my %ids;
     for my $root ( reverse $self->{paths}->dashboards_roots ) {
+        $self->_sweep_staging_orphans($root)
+          if !$self->{_staging_swept}{$root}++;
         for my $entry ( $self->_saved_page_entries_for_root($root) ) {
             my $id = $entry->{id};
             next if !defined $id || $id eq '';
@@ -537,7 +705,12 @@ sub migrate_legacy_json_pages {
         my $normalized_id = eval { $self->_validated_page_id($id) };
         next if !defined $normalized_id;
         my $target = $self->_write_saved_page( $root, $normalized_id, $page->canonical_instruction );
-        unlink $file or die "Unable to remove $file: $!";
+        # A legacy id naming its own .json file migrated in place:
+        # the target is the source, and unlinking it would delete
+        # the page just written whole.
+        my ( $from, $to ) = map { abs_path($_) || $_ } ( $file, $target );
+        ( $from, $to ) = map { lc } ( $from, $to ) if is_windows();
+        unlink $file or die "Unable to remove $file: $!" if $from ne $to;
         push @migrated, { from => $entry, id => $id, file => $target };
     }
     closedir $dh;
