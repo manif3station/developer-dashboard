@@ -586,6 +586,13 @@ async function scenario(name) {
   let fetchPlan = null;
   let holdPlan = null;
   const heldFetches = [];
+  // Issue 627: a beacon can be held before the bridge too, a
+  // queued beacon the network delivers after a newer save has
+  // already landed. Held only where a cell says so; every
+  // standing cell keeps its beacon bridged at once.
+  let holdBeacons = false;
+  const heldBeacons = [];
+  async function releaseBeacons() { holdBeacons = false; while (heldBeacons.length) await heldBeacons.shift()(); }
   function releaseFetches(override) { holdFetches = false; while (heldFetches.length) heldFetches.shift()(override); }
   function releaseOne(override) { if (heldFetches.length) heldFetches.shift()(override); }
   // Success is never synthesised here (Maya, second tester, NOT
@@ -904,8 +911,11 @@ async function scenario(name) {
     out.beacons.push(record);
     // A queued beacon reaches the real app too, exact bytes, so
     // the disk after a close is the server's doing, not a claim.
-    if (accepted) bridgeRequest('POST', url, wire.body, wire.contentType)
-      .then(a => { record.answerStatus = a.status; record.answerBody = capped(a.body); }, () => {});
+    if (accepted) {
+      const deliver = () => bridgeRequest('POST', url, wire.body, wire.contentType)
+        .then(a => { record.answerStatus = a.status; record.answerBody = capped(a.body); }, () => {});
+      if (holdBeacons) heldBeacons.push(deliver); else deliver();
+    }
     return !!accepted;
   } };
   const window = { setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub, listeners: {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
@@ -2953,6 +2963,92 @@ async function scenario(name) {
       } else {
         await pressSave(); await advance(3000); await settle();
       }
+    }
+  }
+  else if (name.indexOf('ord627_') === 0) {
+    // Issue 627, ordering whole. Every carrier below is the real
+    // page's own, in its own wire bytes, answered by the real
+    // app; the cells only choose the order the network delivers
+    // them in, which no client controls. No revision, sequence,
+    // hash or field spelling is named anywhere: whatever ordering
+    // the page and server agree between themselves rides in these
+    // bytes whole, and the disk after the last delivery, with no
+    // further input to rescue it, is the outcome judged.
+    if (name === 'ord627_close_late_fetch' || name === 'ord627_rename_late_fetch'
+        || name === 'ord627_in_order_close') {
+      // The concrete cell (CodeRabbit, PR 613): autosave A posted
+      // and unanswered, B typed over it, the page closed so B
+      // leaves on its closing carrier without waiting for A, and
+      // only then A delivered. The rename twin types both texts
+      // under a BOOKMARK that is not the route. The control
+      // delivers A before the close, the order the page meant.
+      holdFetches = true;
+      typeText(spec.instruction_a); await blurAndWait(3000);
+      out.seqAfterA = carrierSeq;
+      if (name === 'ord627_in_order_close') { releaseFetches(); await settle(); await advance(1000); await settle(); }
+      holdFetches = false;
+      typeText(spec.instruction_b);
+      fireBeforeUnload();
+      closePage(false); await settle(); await advance(1000); await settle();
+      out.seqAfterClose = carrierSeq;
+      releaseFetches(); await settle(); await advance(1000); await settle();
+    } else if (name === 'ord627_late_beacon') {
+      // A closed into the cache, its beacon delayed on the wire,
+      // the page restored, B typed and acked for real, and only
+      // then the older beacon delivered. No input follows it.
+      holdBeacons = true;
+      typeText(spec.instruction_a);
+      closePage(true); await settle();
+      out.seqAfterA = carrierSeq;
+      document.visibilityState = 'visible'; document.hidden = false;
+      dispatch(window, 'pageshow', { persisted: true });
+      await advance(1000); await settle();
+      typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+      out.seqAfterClose = carrierSeq;
+      await releaseBeacons(); await settle();
+    } else if (name === 'ord627_tab_play') {
+      // One tab Playing: its form submit is a navigation the
+      // bridge never saw, captured whole with every field the
+      // page put on it. The cell delivers it when the network
+      // would, which can be after another tab has saved: the
+      // standing navigation locks this page, never the other tab.
+      typeText(spec.instruction_a); await pointerPlay();
+      await advance(1000); await settle();
+      out.hadSubmit = out.submits.length ? 1 : 0;
+    } else if (name === 'ord627_tab_save') {
+      // One tab, loaded whenever the cell loaded it: a text typed
+      // whole and blurred, the real answer whole. Two-tab cells
+      // load both editors before either saves, so a stale tab is
+      // stale in everything the server served it, not by claim.
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+      await advance(1000); await settle();
+    } else if (name === 'ord627_tab_close') {
+      typeText(spec.instruction_a);
+      fireBeforeUnload();
+      closePage(false); await settle(); await advance(1000); await settle();
+    } else if (name === 'ord627_tab_sequential') {
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+      typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+    } else if (name === 'ord627_tab_revert') {
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+      typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+    } else if (name === 'ord627_stale_restore') {
+      // This editor was loaded before the disk moved on. Its owed
+      // text is closed into the cache, the beacon delayed, the
+      // page restored and blurred so the page itself tries the
+      // owed text again while it stands, and only then the delayed
+      // beacon delivered too. Both roads carry the stale text.
+      holdBeacons = true;
+      typeText(spec.instruction_a);
+      closePage(true); await settle();
+      document.visibilityState = 'visible'; document.hidden = false;
+      dispatch(window, 'pageshow', { persisted: true });
+      await advance(1000); await settle();
+      await blurAndWait(3000); await settle();
+      out.alertsBeforeBeacon = out.alerts.length;
+      out.textsBeforeBeacon = out.texts.length;
+      await releaseBeacons(); await settle();
     }
   }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
@@ -11370,6 +11466,360 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     }
 }
 
+# Issue 627: autosave ordering whole, the 612 residuals' sequence
+# ruling taken up as its own ticket. On master 3cfe43537 the ack
+# is saved, id and play_url alone (App.pm _autosave_ack_response),
+# page_edit_post_response saves whatever instruction arrives with
+# no revision, sequence, hash or lock between carriers, and the
+# guide says it plainly: last to land wins, no conflict shown.
+# These cells pin the outcome the ticket names and no mechanism:
+# an older carrier delivered after a newer save never takes the
+# disk back, a tab loaded before the disk moved on never wins in
+# silence, and a refusal a standing page can be shown is shown.
+# Every carrier is the real page's own wire bytes answered by the
+# real app, so whatever ordering the page and the server agree
+# rides whole; the cells choose only the delivery order, which
+# is the network's, never the client's. The served ddSource line
+# stands in these cells (only block loading is removed, the
+# editor stub loaded with the seed byte for byte), so a base the
+# page reads off its own loaded text is the real one, never an
+# empty harness artefact. What these cells do not rule stands in
+# the POD: a carrier with no ordering at all (a direct post, the
+# CLI), the words of a conflict, and who wins a merge nobody
+# here attempts.
+{
+    my $sep627 = ':' . ( '-' x 80 ) . ':';
+    my $instruction627 = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin627\n$sep627\nBOOKMARK: $id\n$sep627\nHTML: <p>$marker</p>\n";
+    };
+    my $request627 = sub {
+        my (%args) = @_;
+        my $response = eval {
+            my $r = $app->handle(
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+                %args,
+            );
+            [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
+        };
+        return ( $response, $@ );
+    };
+    my $disk627 = sub { my ($id) = @_; return eval { $store->read_saved_entry($id) } // '' };
+    my $holds627 = sub {
+        my ( $id, $want, $not ) = @_;
+        my $disk = $disk627->($id);
+        return $disk =~ /\Q$want\E/ && $disk !~ /\Q$not\E/;
+    };
+
+    SKIP: {
+        skip 'node is not available on this machine', 11 if !command_in_path('node');
+
+        my $decoded627 = sub {
+            my ($value) = @_;
+            return '' if !defined $value;
+            $value =~ s/&lt;/</g;  $value =~ s/&gt;/>/g;
+            $value =~ s/&quot;/"/g; $value =~ s/&#39;/'/g;
+            $value =~ s/&amp;/&/g;
+            return $value;
+        };
+        # Loading and running are two steps, so two tabs can both
+        # be served before either saves: a stale tab is stale in
+        # its script, its inputs and its loaded text alike.
+        my $load627 = sub {
+            my ($id) = @_;
+            my ($edit) = $request627->( path => "/app/$id/edit" );
+            my $html = $edit ? $edit->[2] : '';
+            my ($page_script) = grep { /ddPlayButton/ } ( $html =~ /<script>(.*?)<\/script>/gs );
+            $page_script //= '';
+            $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            my ( $form_attrs, $form_html ) =
+              $html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+            $form_attrs //= ''; $form_html //= '';
+            my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+            my ($play_attrs) = $html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+            my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            my @inputs;
+            while ( $form_html =~ /<input([^>]*)>/g ) {
+                my $attrs = $1;
+                my %input = map { $_ => $decoded627->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            }
+            my @ids = $html =~ /\bid="([^"]+)"/g;
+            return { script => $page_script, form_action => $decoded627->($form_action),
+                play_url => $decoded627->($play_url), inputs => \@inputs, page_ids => \@ids,
+                loaded => $disk627->($id) };
+        };
+        my $run627 = sub {
+            my ( $tab, $scenario, $extra ) = @_;
+            my ( $out, $err, $exit ) = _run_driver( $driver, $tab->{script}, {
+                scenarios          => [$scenario],
+                has_play_url       => $tab->{play_url} ne '' ? 1 : 0,
+                play_url           => $tab->{play_url},
+                form_action        => $tab->{form_action},
+                inputs             => $tab->{inputs},
+                page_ids           => $tab->{page_ids},
+                loaded_instruction => $tab->{loaded},
+                %{ $extra || {} },
+            } );
+            my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+            return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err" );
+        };
+        my $seed627 = sub {
+            my ($id) = @_;
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction627->( $id, 'seed-627' ) ) );
+            return $load627->($id);
+        };
+        my $carriers627 = sub {
+            my ($f) = @_;
+            return sort { ( $a->{n} // 0 ) <=> ( $b->{n} // 0 ) }
+              ( @{ $f->{fetches} || [] }, @{ $f->{beacons} || [] } );
+        };
+        my $carries627 = sub {
+            my ( $record, $marker ) = @_;
+            return ( $record->{instruction} // '' ) =~ /\Q$marker\E/
+              || ( $record->{body} // '' ) =~ /\Q$marker\E/;
+        };
+        my $visible627 = sub {
+            my ($f) = @_;
+            return 1 if @{ $f->{alerts} || [] };
+            return 1 if grep { /conflict|changed|moved|stale|newer|not saved|failed|reload|someone|another/i }
+              @{ $f->{texts} || [] };
+            return 0;
+        };
+        my $summary627 = sub {
+            my ( $f, $id ) = @_;
+            return 'carriers ['
+              . join( ' ', map { ( $_->{n} // '?' ) . ':'
+                    . ( ( $_->{body} // '' ) =~ /([a-z]+-[a-z0-9-]*627)/ ? $1 : '?' )
+                    . ':' . ( $_->{answerStatus} // $_->{outcome} // '?' )
+                    . ':' . ( $_->{accepted} // '?' ) } $carriers627->($f) )
+              . '] submits ' . scalar( @{ $f->{submits} || [] } )
+              . ' alerts ' . scalar( @{ $f->{alerts} || [] } )
+              . ' errors [' . join( '; ', @{ $f->{errors} || [] } ) . '] disk '
+              . ( $disk627->($id) =~ /([a-z]+-[a-z0-9-]*627)/ ? $1 : 'neither' );
+        };
+
+        # The concrete cell off the ticket: A pending, B closed
+        # over it, A delivered last. The premises are load
+        # bearing - A really left, a B carrier really left after
+        # it and was accepted - so the disk is judged only where
+        # the race was really staged.
+        for my $case (
+            [ 'ordclose627', 'ord627_close_late_fetch', 'ordclose627',
+              '627 ordering: an autosave pending while a newer edit closes over it, delivered after the closing carrier, never takes the disk back, the next load shows the newer edit' ],
+            [ 'ordren627', 'ord627_rename_late_fetch', 'ordrennew627',
+              '627 rename: the same race typed under a BOOKMARK that is not the route ends with the renamed page at the newer edit, the older carrier never renaming over it' ],
+          )
+        {
+            my ( $id, $scenario, $target, $label ) = @$case;
+            my $tab = $seed627->($id);
+            my ( $f, $err ) = $run627->( $tab, $scenario, {
+                instruction_a => $instruction627->( $target, 'older-627' ),
+                instruction_b => $instruction627->( $target, 'newer-627' ),
+            } );
+            my ($a) = grep { $carries627->( $_, 'older-627' ) } $carriers627->($f);
+            my @b = grep { $a && ( $_->{n} // 0 ) > ( $a->{n} // 0 )
+                  && $carries627->( $_, 'newer-627' ) && $_->{accepted} } $carriers627->($f);
+            ok( $a && @b && !@{ $f->{errors} || [] }
+                  && $holds627->( $target, 'newer-627', 'older-627' ), $label )
+              or diag "$err; " . $summary627->( $f, $target );
+        }
+
+        {
+            my $tab = $seed627->('ordbeacon627');
+            my ( $f, $err ) = $run627->( $tab, 'ord627_late_beacon', {
+                instruction_a => $instruction627->( 'ordbeacon627', 'older-627' ),
+                instruction_b => $instruction627->( 'ordbeacon627', 'newer-627' ),
+            } );
+            my ($beacon) = grep { $carries627->( $_, 'older-627' ) } @{ $f->{beacons} || [] };
+            my @b = grep { $carries627->( $_, 'newer-627' ) && $_->{accepted}
+                  && ( $_->{answerStatus} // 0 ) >= 200 && ( $_->{answerStatus} // 0 ) < 300 }
+              $carriers627->($f);
+            ok( $beacon && @b && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordbeacon627', 'newer-627', 'older-627' ),
+                '627 beacon: a closing beacon delayed past a newer acked save, delivered with no input after it, never takes the disk back' )
+              or diag "$err; " . $summary627->( $f, 'ordbeacon627' );
+        }
+
+        {
+            # The slow submit across tabs: this page locks under
+            # its own navigation on master, and that lock is no
+            # ordering, because the other tab stands free. Both
+            # served at the seed, one Plays into a submit the
+            # network holds, the other saves and is acked over a
+            # disk still at the seed, and only then the captured
+            # submit is delivered whole, every field as captured.
+            my $play_tab  = $seed627->('ordsubmit627');
+            my $other_tab = $load627->('ordsubmit627');
+            my ( $played, $perr ) = $run627->( $play_tab, 'ord627_tab_play',
+                { instruction_a => $instruction627->( 'ordsubmit627', 'older-627' ) } );
+            my ($submit) = @{ $played->{submits} || [] };
+            my ( $f, $err ) = $run627->( $other_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordsubmit627', 'newer-627' ) } );
+            my $stood = $holds627->( 'ordsubmit627', 'newer-627', 'seed-627' );
+            my $late_status = 0;
+            if ($submit) {
+                my $destination = $submit->{action} // '';
+                $destination =~ s{\Ahttps?://[^/]+}{};
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                my ($late) = $request627->(
+                    path   => $path,
+                    ( defined $query ? ( query => $query ) : () ),
+                    method => 'POST',
+                    body   => join '&',
+                    map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
+                      sort keys %{ $submit->{fields} || {} },
+                );
+                $late_status = $late ? $late->[0] : 0;
+            }
+            ok( $submit && $carries627->( $submit, 'older-627' ) && $stood
+                  && $late_status && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordsubmit627', 'newer-627', 'older-627' ),
+                '627 submit: a slow Play form submit delivered whole after another tab saved and was acked never takes the disk back, the navigation lock on its own page no ordering at all' )
+              or diag "$perr $err; newer stood $stood late $late_status; "
+              . $summary627->( $f, 'ordsubmit627' );
+        }
+
+        # Two tabs, both served before either saves. The first
+        # save is acked for real; the stale tab then tries its
+        # own text over a disk it never saw. No silent loss either
+        # way it is read: the acked text stands, and the page
+        # still standing is told, in an alert or in words on it.
+        {
+            my $first_tab = $seed627->('ordtabs627');
+            my $stale_tab = $load627->('ordtabs627');
+            my ( $first, $ferr ) = $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordtabs627', 'first-627' ) } );
+            my $stood = $holds627->( 'ordtabs627', 'first-627', 'seed-627' );
+            my ( $f, $err ) = $run627->( $stale_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordtabs627', 'stale-627' ) } );
+            my @tried = grep { $carries627->( $_, 'stale-627' ) } $carriers627->($f);
+            ok( $stood && @tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordtabs627', 'first-627', 'stale-627' )
+                  && $visible627->($f),
+                '627 two tabs: a tab loaded before another tab saved, blurring its own text over the moved disk, is refused with the acked text standing and the refusal shown on the page, never last to land in silence' )
+              or diag "$ferr $err; first stood $stood; " . $summary627->( $f, 'ordtabs627' )
+              . '; texts [' . join( '; ', @{ $f->{texts} || [] } ) . ']';
+        }
+
+        # The stale tab closing instead: nobody stands to be
+        # shown anything, so the disk alone is judged.
+        {
+            my $first_tab = $seed627->('ordtabclose627');
+            my $stale_tab = $load627->('ordtabclose627');
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordtabclose627', 'first-627' ) } );
+            my $stood = $holds627->( 'ordtabclose627', 'first-627', 'seed-627' );
+            my ( $f, $err ) = $run627->( $stale_tab, 'ord627_tab_close',
+                { instruction_a => $instruction627->( 'ordtabclose627', 'stale-627' ) } );
+            my @tried = grep { $carries627->( $_, 'stale-627' ) } $carriers627->($f);
+            ok( $stood && @tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordtabclose627', 'first-627', 'stale-627' ),
+                '627 two tabs: a stale tab closing over a moved disk leaves the acked text standing, its beacon or keepalive never the silent winner' )
+              or diag "$err; first stood $stood; " . $summary627->( $f, 'ordtabclose627' );
+        }
+
+        # Stale after restore, named on the ticket: loaded before
+        # the disk moved on, owed text frozen, restored, tried
+        # again by the standing page and by its delayed beacon.
+        {
+            my $restored_tab = $seed627->('ordrestore627');
+            my $other_tab    = $load627->('ordrestore627');
+            $run627->( $other_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordrestore627', 'moved-627' ) } );
+            my $stood = $holds627->( 'ordrestore627', 'moved-627', 'seed-627' );
+            my ( $f, $err ) = $run627->( $restored_tab, 'ord627_stale_restore',
+                { instruction_a => $instruction627->( 'ordrestore627', 'owed-627' ) } );
+            my @tried = grep { $carries627->( $_, 'owed-627' ) } $carriers627->($f);
+            ok( $stood && @tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordrestore627', 'moved-627', 'owed-627' )
+                  && $visible627->($f),
+                '627 restore: owed text restored from the back-forward cache after the disk moved on never takes the disk back by re-carry or by its delayed beacon, and the standing page is told' )
+              or diag "$err; moved stood $stood; " . $summary627->( $f, 'ordrestore627' )
+              . '; texts [' . join( '; ', @{ $f->{texts} || [] } ) . ']';
+        }
+
+        # Controls, so an ordering that refuses everything reds
+        # here: the same close in the order the page meant, a tab
+        # served after the save it follows, and one tab saving
+        # twice in sequence all land whole.
+        {
+            my $tab = $seed627->('ordinorder627');
+            my ( $f, $err ) = $run627->( $tab, 'ord627_in_order_close', {
+                instruction_a => $instruction627->( 'ordinorder627', 'older-627' ),
+                instruction_b => $instruction627->( 'ordinorder627', 'newer-627' ),
+            } );
+            ok( !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordinorder627', 'newer-627', 'older-627' ),
+                '627 control: the pending autosave delivered before the close, the order the page meant, ends at the newer edit whole' )
+              or diag "$err; " . $summary627->( $f, 'ordinorder627' );
+        }
+        {
+            my $first_tab = $seed627->('ordfresh627');
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordfresh627', 'first-627' ) } );
+            my $stood = $holds627->( 'ordfresh627', 'first-627', 'seed-627' );
+            my $fresh_tab = $load627->('ordfresh627');
+            my ( $f, $err ) = $run627->( $fresh_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordfresh627', 'fresh-627' ) } );
+            ok( $stood && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordfresh627', 'fresh-627', 'first-627' ),
+                '627 control: a tab served after the save it follows saves over it whole with no alert, no false conflict on the ordinary road' )
+              or diag "$err; first stood $stood; " . $summary627->( $f, 'ordfresh627' );
+        }
+        {
+            my $tab = $seed627->('ordseq627');
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_sequential', {
+                # Not the canonical bytes: trailing blank lines the
+                # server normalises away, so an ordering judged
+                # against the raw typed snapshot alone meets a disk
+                # that never held those bytes on the second save.
+                instruction_a => $instruction627->( 'ordseq627', 'older-627' ) . "\n\n\n",
+                instruction_b => $instruction627->( 'ordseq627', 'newer-627' ),
+            } );
+            my @acked = grep { ( $_->{answerStatus} // 0 ) >= 200 && ( $_->{answerStatus} // 0 ) < 300 }
+              $carriers627->($f);
+            ok( @acked >= 2 && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordseq627', 'newer-627', 'older-627' ),
+                '627 control: one tab saving twice in sequence, the first in bytes the server normalises, is acked twice and ends at the newer edit, whatever ordering it carries advancing with it' )
+              or diag "$err; " . $summary627->( $f, 'ordseq627' );
+        }
+        {
+            my $tab = $seed627->('ordrevert627');
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_revert', {
+                instruction_a => $instruction627->( 'ordrevert627', 'older-627' ),
+                instruction_b => $instruction627->( 'ordrevert627', 'newer-627' ),
+            } );
+            my @acked = grep { ( $_->{answerStatus} // 0 ) >= 200 && ( $_->{answerStatus} // 0 ) < 300 }
+              $carriers627->($f);
+            ok( @acked >= 3 && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordrevert627', 'older-627', 'newer-627' ),
+                '627 control: text typed back byte for byte over a current base saves whole, ordering judged by what a save follows, never by whether its content was seen before' )
+              or diag "$err; " . $summary627->( $f, 'ordrevert627' );
+        }
+    }
+
+    # The ack contract documented, judged where the guide stands
+    # today: it may not go on claiming last to land wins with no
+    # conflict shown once the cells above hold, and the stale
+    # refusal must be in words somewhere in the same page. No
+    # field spelling is pinned.
+    {
+        my $guide = File::Spec->catfile( $Bin, '..', 'lib', 'Developer',
+            'Dashboard', 'Guide', 'Pages.pod' );
+        my $text = '';
+        if ( open my $fh, '<', $guide ) { local $/; $text = <$fh> // ''; close $fh }
+        $text =~ s/\s+/ /g;
+        ok( $text ne ''
+              && $text !~ /last-to-land wins with no conflict shown/
+              && $text =~ /(?:stale|older|out.of.order|conflict)[^.]{0,200}(?:refus|not saved|shown|told)/i,
+            '627 docs: the guide no longer claims last to land wins in silence, and the stale or out-of-order refusal stands in words beside the save contract' )
+          or diag 'guide bytes ' . length($text);
+    }
+}
+
 done_testing();
 
 __END__
@@ -12615,6 +13065,52 @@ judging the second answer; bridged fetches now carry their own
 answer and only form submits are replayed, the navigation
 followed where Play opened one. Both cells stand green after
 the fix, and no standing cell moved.
+
+=head1 ISSUE 627, ORDERING WHOLE
+
+The sequence ruling RESIDUALS named, taken up as issue 627 with
+the concrete cell off CodeRabbit on PR 613: autosave A pending, a
+newer B closed over it without waiting, A committing after B and
+the next load showing A. Twelve cells at the end of this file,
+eleven of them node, in this harness because the carriers must be
+the real page's own wire bytes: a second copy of a driver this
+size would drift, and a server-only file would have to spell the
+ordering field it claims not to pin.
+
+Outcome only, no mechanism. The cells choose the order the
+network delivers real carriers in and judge the disk with no
+input after the last delivery to rescue it: the pending fetch
+delivered after the closing carrier, the same race under a
+BOOKMARK that is not the route, a beacon delayed past a newer
+acked save, a slow Play submit delivered whole after another tab
+saved (its own page locks under the navigation on master, and
+that lock is no ordering, because the other tab stands free), a
+tab served before another saved blurring and closing over the
+moved disk, and owed text restored from the back-forward cache
+after the disk moved on, tried by re-carry and by its delayed
+beacon. A refusal a standing page can be shown is shown, in an
+alert or in words on the page; a closed page is judged by the
+disk alone. Two tabs are both served before either saves, the
+served ddSource line standing and only block loading removed, so
+a base read off the loaded text is the real one. Controls beside
+them: the same close in the order meant, a tab served after the
+save it follows, one tab twice in sequence with the first in
+bytes the server normalises, and text typed back byte for byte
+over a current base. The guide cell pins the contract in words
+and no field spelling.
+
+On master 3cfe43537 every race cell reds with both carriers
+answered 200 and the older or stale text on disk, the four
+controls green. Rulings still Ryan's, named and not pinned here:
+a carrier carrying no ordering at all, a direct post or the CLI,
+and whether it wins, is refused or is taken as current; what a
+rename's base is, the route page or the target, where the target
+already stands with its own history; the exact words and status
+of a conflict, and any merge or keep-mine road past the refusal,
+which no cell here attempts; a page created in two tabs at once,
+neither served a standing page; and ordering across a server
+restart, which a revision held only in memory would lose and
+these cells, one app object whole, do not stage.
 
 =head1 RESIDUALS
 
