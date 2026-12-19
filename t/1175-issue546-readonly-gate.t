@@ -10451,9 +10451,9 @@ CHILD
           or diag "code=$code body=" . substr( $body, 0, 200 );
         ( $code, $body ) = _req( $app, path => '/', method => 'POST',
             body => 'dd_autosave=1' );
-        ok( $code >= 400 && $code <= 499 && $body !~ /"saved"\s*:\s*1/
+        ok( $code == 400 && $body !~ /"saved"\s*:\s*1/
               && ( _bytes( $store->page_file('seam546') ) // '' ) eq ( $disk // '' ),
-            'dd_autosave root missing instruction: read-only 4xx, never saved, nothing stored (400 ack versus named 403, Ryan judgement owed)' )
+            'dd_autosave root missing instruction: read-only exact 400, never saved, nothing stored' )
           or diag "code=$code body=" . substr( $body, 0, 200 );
         ( $code, $body ) = _req( $app, path => '/app/route-skill/index',
             query => 'dd_render=1' );
