@@ -4418,10 +4418,16 @@ async function runcmdMain() {
     lib.resubscribe('ws:collector:never-held');
     const bAt = b.length;
     lib.resubscribe('ws:collector:flowA');
+    // Proof 1297, Windows: unlike the prime-fed waits above, this
+    // one needs a whole new collector run on each stream (the
+    // standing producer is not fresh, so a resubscribe reprimes
+    // nothing), and ten seconds assumed a cadence a loaded
+    // Windows leg does not keep. The condition is unchanged;
+    // only its bound stops naming the leg's speed.
     await waitFor(
       () => a1.filter((f) => f.raw.indexOf('flowA tick') >= 0).length > a1Ticks
         && b.length > bAt,
-      10000);
+      60000);
     obs({
       check: 'verb_arms',
       openSubscribeTicks: b.filter((f) => f.raw.indexOf('flowB tick') >= 0).length,

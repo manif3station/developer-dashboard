@@ -199,10 +199,45 @@ SKIP: {
     Local::WebSocketProbe::ws_send_text( $slow, 'ws:collector:ws.demo' );
     my @early = payloads_of( 'ws:collector:ws.demo', Local::WebSocketProbe::ws_collect_text( $slow, 1.5 ) );
     ok( ( grep { /^tick \d+$/ } @early ), 'finding 1: the slow client receives its stream' );
+    # Proof 1297, Windows: a fixed three second pause plus a 1.5
+    # second collect assumes the collector's cadence, and on a
+    # loaded Windows leg one run (spawn, collector machinery, the
+    # interval sleep after it) can outlast that whole window, so
+    # no new tick existed to receive and the cell red on the
+    # fixture, producer still registered beside it. The pause
+    # stands, but the judgement waits on its premise: the
+    # combined file really moves to a new run, then the tick is
+    # collected under a bound. A dropped client still reds, as
+    # the run it should have been sent never arrives.
+    my $demo_combined = File::Spec->catfile(
+        $paths->collector_dir('ws.demo'), 'combined' );
+    my $demo_head = sub {
+        open my $fh, '<:raw', $demo_combined or return undef;
+        my $n = read $fh, my $buf, 128;
+        close $fh;
+        return $n ? $buf : undef;
+    };
+    my $demo_before = $demo_head->();
     Time::HiRes::sleep(3);
-    my @later = payloads_of( 'ws:collector:ws.demo', Local::WebSocketProbe::ws_collect_text( $slow, 1.5 ) );
+    my $demo_moved = 0;
+    for ( 1 .. 60 ) {
+        my $head = $demo_head->();
+        if ( defined $head && ( !defined $demo_before || $head ne $demo_before ) ) {
+            $demo_moved = 1;
+            last;
+        }
+        Time::HiRes::sleep(0.5);
+    }
+    my @later;
+    for ( 1 .. 15 ) {
+        push @later, payloads_of( 'ws:collector:ws.demo',
+            Local::WebSocketProbe::ws_collect_text( $slow, 1 ) );
+        last if grep { /^tick \d+$/ } @later;
+    }
     ok( ( grep { /^tick \d+$/ } @later ),
-        'finding 1: a live but slow client is untouched - still subscribed after a pause' );
+        'finding 1: a live but slow client is untouched - still subscribed after a pause' )
+      or diag "slow client: combined moved=$demo_moved frames="
+      . scalar(@later) . ' payloads=' . join( ' | ', @later );
     is( $server->producer_count('ws:collector:ws.demo'), 1,
         'finding 1: the slow client producer is still registered' );
     close $slow;
