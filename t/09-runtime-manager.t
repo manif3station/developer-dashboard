@@ -1782,15 +1782,19 @@ is( $manager->web_log, '', 'web_log returns an empty string when the d2 log file
             stderr => "$home/signal-handler-race.err",
         },
     );
+    # Thirty seconds, not one: at load 18 a fresh child took
+    # longer than a second to reach file setup (617 delta,
+    # tests 133/136), so HUP landed before any handler and
+    # the premise, not the product, red.
     my $ready = '';
-    for ( 1 .. 100 ) {
+    for ( 1 .. 600 ) {
         if ( -f $ready_path ) {
             open my $ready_fh, '<', $ready_path or die "Unable to read $ready_path: $!";
             $ready = <$ready_fh> // '';
             close $ready_fh or die "Unable to close $ready_path: $!";
             last if $ready ne '';
         }
-        sleep 0.01;
+        sleep 0.05;
     }
     is( $ready, "permissions-started\n", '_follow_log_file reaches file permission setup before signal handler installation race check' );
     # Same Windows rule as the HUP block above: HUP croaks in
@@ -1804,10 +1808,10 @@ is( $manager->web_log, '', 'web_log returns an empty string when the d2 log file
     open my $release, '>', $release_path or die "Unable to release race fixture $release_path: $!";
     close $release or die "Unable to close race release marker $release_path: $!";
     my $exited = 0;
-    for ( 1 .. 100 ) {
+    for ( 1 .. 600 ) {
         $exited = Developer::Dashboard::GoRoutine::process_exited($race_pid);
         last if $exited;
-        sleep 0.01;
+        sleep 0.05;
     }
     ok( $exited, '_follow_log_file child exits after handling HUP during file setup' );
     my $race_status = Developer::Dashboard::GoRoutine::wait_process($race_pid);
