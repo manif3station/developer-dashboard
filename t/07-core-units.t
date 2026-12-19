@@ -6897,6 +6897,126 @@ dies_like(
 }
 
 {
+    # Issue 573, live precedence at cleanup: the live roots above
+    # carry no metadata, so under the held rule they would stand
+    # on disk whether or not their loop was ever judged live -
+    # kept there proves nothing about the verdict's order. This
+    # pair makes the loop load-bearing. Both roots are aged,
+    # both are named for a 32-hex runtime key, both record the
+    # same absolute runtime root confirmed absent, and both
+    # carry a housekeeper pidfile naming this live process; the
+    # one difference is that the process identifies itself as
+    # the first root's own loop and proves nothing for the twin.
+    # The metadata alone is stale, so the twin is removed; the
+    # root whose own loop lives is kept outright, neither held
+    # nor removed, which only the live judgement standing
+    # before the metadata judgement can deliver.
+    my $precedence_cwd = getcwd();
+    my $precedence_neutral = tempdir(CLEANUP => 1);
+    chdir $precedence_neutral or die "Unable to chdir to $precedence_neutral: $!";
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = tempdir(CLEANUP => 1);
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+    my $precedence_home   = tempdir(CLEANUP => 1);
+    local $ENV{HOME} = $precedence_home;
+    my $precedence_paths  = Developer::Dashboard::PathRegistry->new( home => $precedence_home );
+    my $precedence_keeper = Developer::Dashboard::Housekeeper->new( paths => $precedence_paths );
+    my $precedence_base   = $precedence_paths->state_base_root;
+    my $precedence_live_key = '5730c011ec7045730c011ec7045730ab';
+    my $precedence_twin_key = '5730deadc011ec705730deadc011ec70';
+    my $precedence_live_dir = File::Spec->catdir( $precedence_base, $precedence_live_key );
+    my $precedence_twin_dir = File::Spec->catdir( $precedence_base, $precedence_twin_key );
+    my $precedence_gone = File::Spec->catdir( $precedence_home, 'gone-runtime', '.developer-dashboard' );
+
+    for my $dir ( $precedence_live_dir, $precedence_twin_dir ) {
+        make_path( File::Spec->catdir( $dir, 'collectors' ) );
+        my $metadata = File::Spec->catfile( $dir, 'runtime.json' );
+        open my $metadata_fh, '>', $metadata or die "Unable to write $metadata: $!";
+        print {$metadata_fh} json_encode(
+            {
+                runtime_root => $precedence_gone,
+                app_name     => $precedence_paths->app_name,
+            }
+        );
+        close $metadata_fh or die "Unable to close $metadata: $!";
+        my $pidfile = File::Spec->catfile( $dir, 'collectors', 'housekeeper.pid' );
+        open my $pid_fh, '>', $pidfile or die "Unable to write $pidfile: $!";
+        print {$pid_fh} "$$\n";
+        close $pid_fh or die "Unable to close $pidfile: $!";
+        utime time - 7200, time - 7200, $dir, File::Spec->catdir( $dir, 'collectors' ), $metadata, $pidfile
+          or die "Unable to age $dir: $!";
+    }
+
+    ok(
+        $precedence_live_key =~ /\A[0-9a-f]{32}\z/ && $precedence_twin_key =~ /\A[0-9a-f]{32}\z/,
+        'issue 573 live precedence: both roots are staged in the 32-hex shape a state root key carries'
+    );
+    ok( !-e $precedence_gone && File::Spec->file_name_is_absolute($precedence_gone),
+        'issue 573 live precedence: the recorded runtime root is absolute and confirmed absent' );
+    is(
+        ( $precedence_keeper->_read_state_metadata($precedence_live_dir) || {} )->{runtime_root},
+        $precedence_gone,
+        'issue 573 live precedence: the live root metadata really records the absent runtime root'
+    );
+    is(
+        ( $precedence_keeper->_read_state_metadata($precedence_twin_dir) || {} )->{runtime_root},
+        $precedence_gone,
+        'issue 573 live precedence: the twin metadata records that same absent runtime root'
+    );
+    ok(
+        $precedence_keeper->_path_is_old_enough( $precedence_live_dir, 60 )
+          && $precedence_keeper->_path_is_old_enough( $precedence_twin_dir, 60 ),
+        'issue 573 live precedence: both roots are old enough for cleanup to judge'
+    );
+
+    {
+        no warnings 'redefine';
+        # A real loop's scoped environ at the reader seam, as
+        # above: this process is the live root's own housekeeper
+        # loop, naming that root's key and directory, so the
+        # same pidfile number in the twin identifies a different
+        # runtime and is no proof there.
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+            my ( undef, $asked, $key ) = @_;
+            return undef if $asked != $$;
+            return 'housekeeper'        if $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME';
+            return $precedence_live_key if $key eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
+            return $precedence_live_dir if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return undef;
+        };
+        ok( $precedence_keeper->_state_root_has_live_collectors($precedence_live_dir),
+            'issue 573 live precedence: the live root own loop is proven live in that root scope' );
+        ok( !$precedence_keeper->_state_root_has_live_collectors($precedence_twin_dir),
+            'issue 573 live precedence: the twin carries no live proof, its pidfile naming another runtime loop' );
+        my ($precedence_live_verdict) = $precedence_keeper->_state_root_verdict( $precedence_live_dir, 60 );
+        is( $precedence_live_verdict, 'kept',
+            'issue 573 live precedence: confirmed-absent metadata under a living own loop is kept, never held or stale' );
+        my ($precedence_twin_verdict) = $precedence_keeper->_state_root_verdict( $precedence_twin_dir, 60 );
+        is( $precedence_twin_verdict, 'stale',
+            'issue 573 live precedence: that same metadata without the live proof is stale' );
+
+        my $precedence_held = [];
+        my @precedence_removed = $precedence_keeper->_cleanup_state_roots(
+            min_age_seconds => 60,
+            scanned         => { state_roots => 0 },
+            held            => $precedence_held,
+        );
+        ok( -d $precedence_live_dir,
+            'issue 573 live precedence: cleanup keeps the aged root whose recorded runtime is gone while its own loop lives' );
+        ok( !( grep { $_->{path} eq $precedence_live_dir } @{$precedence_held} ),
+            'issue 573 live precedence: the live root is not held' );
+        ok( !( grep { $_->{path} eq $precedence_live_dir } @precedence_removed ),
+            'issue 573 live precedence: the live root is not reported removed' );
+        ok( !-d $precedence_twin_dir,
+            'issue 573 live precedence: cleanup removes the twin without live proof' );
+        ok( ( grep { $_->{kind} eq 'state-root' && $_->{path} eq $precedence_twin_dir } @precedence_removed ),
+            'issue 573 live precedence: the twin removal is reported' );
+        ok( !( grep { $_->{path} eq $precedence_twin_dir } @{$precedence_held} ),
+            'issue 573 live precedence: the twin is removed outright, never held' );
+    }
+    chdir $precedence_cwd or die "Unable to chdir back to $precedence_cwd: $!";
+}
+
+{
     my $removal_home = tempdir(CLEANUP => 1);
     my $removal_paths = Developer::Dashboard::PathRegistry->new( home => $removal_home );
     my $removal_keeper = Developer::Dashboard::Housekeeper->new( paths => $removal_paths );

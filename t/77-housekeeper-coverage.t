@@ -410,18 +410,23 @@ my $is_root = ( $> == 0 );
     # duplicating it - that check's own logic is exhaustively unit-tested in
     # t/103-collectorrunner-coverage.t) by mocking it to confirm the pid, and
     # assert Housekeeper passes it the pidfile-basename-derived collector name.
+    # Issue 479: the check Housekeeper calls is the scanned-root one,
+    # _is_managed_loop_in_state_root, never the current runtime's
+    # _is_managed_loop, so the mock stands on that sub and the scanned
+    # directory itself is asserted - a call judged in any other scope,
+    # or in no scope at all, cannot pass this.
     {
         no warnings 'redefine';
         my @seen_args;
-        local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub {
-            my ( undef, $pid, $name ) = @_;
-            push @seen_args, [ $pid, $name ];
+        local *Developer::Dashboard::CollectorRunner::_is_managed_loop_in_state_root = sub {
+            my ( undef, $pid, $name, $dir ) = @_;
+            push @seen_args, [ $pid, $name, $dir ];
             return 1;
         };
         ok( $keeper->_state_root_has_live_collectors($live_root),
             '_state_root_has_live_collectors returns true once identity is confirmed' );
-        is_deeply( \@seen_args, [ [ $$, 'live' ] ],
-            '_state_root_has_live_collectors derives the collector name from the pidfile basename and checks identity via CollectorRunner' );
+        is_deeply( \@seen_args, [ [ $$, 'live', $live_root ] ],
+            '_state_root_has_live_collectors derives the collector name from the pidfile basename and checks identity in the scanned root scope via CollectorRunner' );
     }
 
     my $dead_pid = Developer::Dashboard::GoRoutine::spawn(
