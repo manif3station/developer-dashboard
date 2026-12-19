@@ -191,12 +191,16 @@ sub start {
         # The published path judges the worker's life as the
         # fallback path does, and judges it under the
         # validation arbiter: a publisher holds that arbiter
-        # across its rename, so the check can only run once
-        # the publisher has ended or released it - never in
-        # the window between its publish and its exit, where
-        # a worker that published and died inside the grace
-        # would still read as standing. A worker the check
-        # finds ended is not a standing instance: its claim
+        # across its rename, so taking it proves the rename
+        # is finished - not that the publisher has ended.
+        # An exiting publisher can release the arbiter while
+        # still standing in its exit tail, token intact and
+        # not yet waitable, and no instant check tells that
+        # worker from one that published and runs on; it
+        # reads standing here, and its record is judged
+        # dead and taken over by the next contender once
+        # the exit completes. A worker the check finds
+        # ended is not a standing instance: its claim
         # clears and the start reports none standing. A
         # record that no longer names this worker under the
         # arbiter is a successor's, and the start unwinds.
