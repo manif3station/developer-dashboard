@@ -258,8 +258,12 @@ sub _state_root_has_live_collectors {
         # forever. Reuse CollectorRunner's already-established identity check
         # (pid namespace + env marker/process-title match) instead of
         # duplicating it, keyed off the collector name the pidfile is named for.
+        # Issue 479: judged in the SCANNED root's own scope, read-only -
+        # the current runtime's gate refused a neighbour's living loop
+        # for naming the neighbour, and accepted the current runtime's
+        # own collector named by a stale pidfile here.
         my ($name) = $entry =~ /\A(.*)\.pid\z/;
-        if ( $name ne '' && $self->_collector_runner->_is_managed_loop( $pid, $name ) ) {
+        if ( $name ne '' && $self->_collector_runner->_is_managed_loop_in_state_root( $pid, $name, $dir ) ) {
             closedir $dh;
             return 1;
         }
