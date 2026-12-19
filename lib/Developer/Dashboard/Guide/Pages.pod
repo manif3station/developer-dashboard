@@ -186,8 +186,13 @@ rail only.
 
 HEAD is named in the rail, the rail states that pressing Tab
 never seeds it, and it can be added from the rail. The
-guidance panel states how block editing works: a block is
-labelled from the directive on its first line, pressing Tab
+guidance panel states how block editing works. A block head
+names its section and state: a single-line TITLE stands as an
+input with its directive prefix stripped, so its head reads
+"Present - the title of the page" - "Present - empty, the
+title of the page" where it stands empty - while a multi-line
+TITLE and every other block keep their visible first line and
+read that the first line labels the block. Pressing Tab
 seeds the next section in the sequence TITLE, BOOKMARK,
 NOTE, STASH, HTML, CODE1, CODE2, then CODE3 upward, and Tab
 never creates a HEAD block. The panel calls HEAD out as easy
