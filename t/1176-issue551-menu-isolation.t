@@ -3072,9 +3072,13 @@ SKIP: {
         kill 'STOP', $watcher if $watcher && $watcher != $$;
         my $note = _watch_file( $tmp, 'watcher' );
         if ( open my $pipe, '-|', '/bin/sh', '-c',
-            '"$0" -e "sleep 300" & echo $!', $^X ) {
+            '"$0" -e "sleep 300" >/dev/null 2>&1 & echo $!', $^X ) {
             $watcher = <$pipe>; chomp $watcher; close $pipe;
             kill 'STOP', $watcher if $watcher && $watcher != $$;
+            my $until = time + 10;
+            select undef, undef, undef, 0.05
+              while $watcher && time < $until
+              && ( ( eval { Developer::Dashboard::GoRoutine::process_row($watcher) } || {} )->{state} || '' ) !~ /\AT/;
         }
         if ( $watcher && $note && open my $fh, '>', $note ) {
             print {$fh} "$watcher \n"; close $fh; $staged = $dead ? 1 : 0;
@@ -3082,11 +3086,21 @@ SKIP: {
         return 'served';
     } ) };
     ok( $staged, 'empty token premise: stranger noted bare, monitor dead' );
+    my $srow = $watcher
+      ? eval { Developer::Dashboard::GoRoutine::process_row($watcher) } : undef;
     ok( $watcher && Developer::Dashboard::GoRoutine::process_running($watcher)
-          && ( ( eval { Developer::Dashboard::GoRoutine::process_row($watcher) } || {} )->{state} || '' ) =~ /\AT/,
-        'empty token: a bare pid is never signalled on a token platform' );
+          && $srow && ( $srow->{state} || '' ) =~ /\AT/,
+        'empty token: a bare pid is never signalled on a token platform' )
+      or diag 'stranger=', $watcher // 'undef',
+        ' state=', ( $srow ? ( $srow->{state} // 'undef' ) : 'norow' );
     is( $result, 'served', 'empty token: result stands, bounded' );
-    kill 'KILL', grep { $_ && $_ != $$ } ( _entries($entries), _entry_parents($entries) );
+    # The STOPped stranger dies here, and every detached sleeper
+    # in this file is redirected: left standing on prove's stdout
+    # it prevents EOF for ever, so the fail-safe killed a finished
+    # file as stuck (proof 1317, every leg, test 356 then silence).
+    kill 'CONT', $watcher if $watcher && $watcher != $$;
+    kill 'KILL', grep { $_ && $_ != $$ }
+      ( $watcher, _entries($entries), _entry_parents($entries) );
 }
 
 
@@ -3115,7 +3129,7 @@ SKIP: {
         my $dir = tempdir( CLEANUP => 1 );
         my $innocent;
         if ( open my $pipe, '-|', '/bin/sh', '-c',
-            '"$0" -e "sleep 300" & echo $!', $^X )
+            '"$0" -e "sleep 300" >/dev/null 2>&1 & echo $!', $^X )
         {
             $innocent = <$pipe>; chomp $innocent; close $pipe;
         }
@@ -3215,7 +3229,7 @@ SKIP: {
     skip 'watcher cells need POSIX', 6 if $^O eq 'MSWin32';
     my $sleeper = sub {
         my ($code) = @_;
-        open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" & echo $!',
+        open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" >/dev/null 2>&1 & echo $!',
           $^X, $code or return undef;
         my $pid = <$pipe>; chomp $pid; close $pipe; return $pid;
     };
@@ -3316,7 +3330,7 @@ SKIP: {
     skip 'KILL seat cells need POSIX', 12 if $^O eq 'MSWin32';
     my $sleeper = sub {
         my ($code) = @_;
-        open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" & echo $!',
+        open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" >/dev/null 2>&1 & echo $!',
           $^X, $code or return undef;
         my $pid = <$pipe>; chomp $pid; close $pipe; return $pid;
     };
@@ -3462,7 +3476,7 @@ SKIP: {
         my $sig = File::Spec->catfile( $dir, 'signals' );
         my $ready = File::Spec->catfile( $dir, 'ready' );
         my $code = q{my ($s,$r)=@ARGV; for my $n (qw(TERM INT HUP USR1)) { $SIG{$n}=sub { open my $h,">>",$s; print $h "$n\n"; close $h } } open my $h,">",$r; close $h; sleep 300};
-        open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" "$2" "$3" & echo $!',
+        open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" "$2" "$3" >/dev/null 2>&1 & echo $!',
           $^X, $code, $sig, $ready or return;
         my $pid = <$pipe>; chomp $pid; close $pipe;
         my $until = time + 10;
@@ -3628,7 +3642,7 @@ SKIP: {
         my $ready = File::Spec->catfile( $dir, 'ready' );
         my $code = q{my ($s,$r,$c)=@ARGV; for my $n (qw(TERM INT HUP)) { $SIG{$n}=sub { open my $h,">>",$s; print $h "$n\n"; close $h } } my $keep; if ($c) { my $k=open $keep,"-|",$^X,"-e","sleep 300"; open my $h,">",$r.".child"; print $h $k; close $h } open my $h,">",$r; close $h; sleep 300};
         open my $pipe, '-|', '/bin/sh', '-c',
-          '"$0" -e "$1" "$2" "$3" "$4" & echo $!',
+          '"$0" -e "$1" "$2" "$3" "$4" >/dev/null 2>&1 & echo $!',
           $^X, $code, $sig, $ready, $with_child ? 1 : 0 or return;
         my $pid = <$pipe>; chomp $pid; close $pipe;
         my $until = time + 10;
@@ -3723,7 +3737,7 @@ SKIP: {
     skip 'ruling cells need POSIX', 18 if $^O eq 'MSWin32';
     my $spawn = sub { my ($dir)=@_;
         my $ready=File::Spec->catfile($dir,'ready');
-        open my $pipe,'-|','/bin/sh','-c','"$0" -e "$1" "$2" & echo $!',$^X,
+        open my $pipe,'-|','/bin/sh','-c','"$0" -e "$1" "$2" >/dev/null 2>&1 & echo $!',$^X,
           q{my $s=$ARGV[0].'.signals'; for my $n (qw(TERM INT HUP USR1)) { $SIG{$n}=sub { open my $h,">>",$s; print $h "$n\n"; close $h } } open my $h,">",$ARGV[0]; close $h; sleep 300},$ready or return;
         my $pid=<$pipe>; chomp $pid; close $pipe;
         my $u=time+10; select undef,undef,undef,0.05 while !-e $ready && time<$u;
