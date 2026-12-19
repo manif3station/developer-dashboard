@@ -27,6 +27,7 @@
 use strict;
 use warnings;
 
+use Config ();
 use Encode qw(decode encode FB_CROAK);
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
@@ -49,7 +50,7 @@ use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
 
-$ENV{PERL5LIB} = join( ':', "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch",
+$ENV{PERL5LIB} = join( $Config::Config{path_sep}, "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch",
     grep { length } ( $ENV{PERL5LIB} // '' ) );
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
@@ -352,6 +353,11 @@ for my $case (
       or diag "answered " . ( $response ? $response->[0] : 'none' );
 }
 {
+    # Ryan 19 Dec 2026, ticket 626 comment 7868255822: stdout kept
+    # or discarded on die is outside 626 and unruled; stdout is not
+    # a separate gate beyond Amara's grounds 2-8, so this cell does
+    # not gate 626. TODO-pass must be reported, never silent.
+    local $TODO = 'stdout on die unruled, non-gating for 626 (Ryan 19 Dec 2026)';
     my ( $response, $body ) = $code_page->( 'die626',
         q{CODE0: print 'D' . '626=' . "\x{4e2d}\x{6587}" . '=END626'; die 'USERDIE626' . chr(10);} );
     ok( $response && index( $body, "D626=$zh=END626" ) >= 0
