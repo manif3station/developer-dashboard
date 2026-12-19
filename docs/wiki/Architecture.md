@@ -6,6 +6,8 @@
 > which the wiki sync carries into the generated page footer. The
 > module lists, constructor counts, cycles and reference edges on
 > this page are a dated textual scan of the source at that commit.
+> The source has moved since; that block is true at that commit only,
+> and the prose may describe later behaviour.
 > No enumerator stands in the tree: the snapshot at the end of this
 > page is hand-maintained text between markers now, with the method
 > and its limits stated in words beside it.
@@ -363,7 +365,13 @@ over.
 ## Module lists and reference edges
 
 A dated snapshot from a textual scan at the verified commit,
-cdf579729e1ebc447b4efce60ac4f194222feaa3, not a live inventory.
+cdf579729e1ebc447b4efce60ac4f194222feaa3 (17 December 2026), not a
+live inventory. The source has moved since that commit - modules have
+gained references, and at least one two-module mutual reference stands
+that this block does not list - so read every count, list, cycle and
+edge below as true at that commit only, never as the current graph. The
+prose above is maintained with the code and may describe behaviour later
+than this scan.
 No enumerator stands in the tree and there is no script to run: the
 block between the markers is hand-maintained text now, and the
 method is stated here in words so it can be re-derived rather than

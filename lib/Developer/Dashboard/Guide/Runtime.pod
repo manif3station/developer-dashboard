@@ -640,10 +640,18 @@ works after a C<cpanm> install and not just from a source checkout.
 
 The system-status provider page, generated when asked for and served like any saved page.
 
-Those helper-backed built-ins
-also rewrite their live process title to C<developer-dashboard ...>, so
+The built-ins that hand off to the shared C<_dashboard-core> also
+rewrite their live process title there to C<developer-dashboard ...>, so
 process listings stay aligned with the public command names instead of
-exposing the staged helper path.
+exposing the staged helper path - with two exemptions. C<serve> and
+C<restart> keep their exec command line and environment at that entry,
+because assigning the title overwrites the argv and environment area and
+would destroy the runtime-root marker the launcher set and the stop
+judgements read; the raw C<_dashboard-core> serve line is already a shape
+every matcher accepts. A title a serving process takes later is a
+separate seat: where the runtime manager builds the web server, that
+process runs as C<d2 web: host:port>. The dedicated helper bodies set no
+title of their own.
 
 When C<d2> re-execs a Perl-backed helper or hook, it also forces the
 same active dashboard F<lib/> root into that child Perl process. That keeps

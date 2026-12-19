@@ -605,9 +605,20 @@ rotation, and a true dry_run reports what a real run would scan, remove and
 rotate without removing a cleanup target, rotating log contents or deleting
 a session record. That is the whole guarantee: the lookups on the way can
 still create state directories and runtime records, and log rotation opens
-its lock file before the dry-run check, so a dry run is not disk-silent. Returns a hash
-reference: ok, happened_at, the age and dry-run flag used, scanned counts by
-kind, the removed items and their count.
+its lock file before the dry-run check, so a dry run is not disk-silent.
+Returns a hash reference: C<ok>, C<happened_at>, C<min_age_seconds> and
+C<dry_run> as used, C<scanned> counts by kind - C<state_roots>,
+C<ajax_temp_files>, C<result_temp_files>, C<collector_logs> and
+C<expired_sessions> - the C<removed> items and their C<removed_count>.
+Two further keys stand only where they have something to name. C<held>
+names each aged state root storage could not attribute or judge, held
+whole instead of removed, by kind, path and reason, so the operator can
+judge the orphan; a held root alone leaves C<ok> true. C<faults> names
+each stage that faulted - C<config>, C<state-roots>, C<temp-files>,
+C<collector-logs> or C<expired-sessions> - beside its fault in words,
+the later stages still run and the removals already done still named,
+and C<ok> is false exactly where C<faults> stands. No stage fault loses
+the report, and none is reported as silent success.
 
 =for comment FULL-POD-DOC START
 

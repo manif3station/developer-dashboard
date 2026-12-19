@@ -1123,11 +1123,18 @@ C<d2 upgrade> returns the installer's code, or 128 plus the signal
 when the installer is killed by one.
 
 Shapes that surprise script writers, named rather than hidden. An
-unknown action after C<config>, C<indicator>, C<auth>, C<page>,
-C<collector> or C<action> is a silent no-op exiting 0. Reports exit
-0 even when they have bad news: C<d2 doctor> lists its issues in the
-JSON (a hook failure is C<ok> 0 with C<issue_count> 0 and the failure
-under C<hook_failures>), an unknown collector status, job, output or
+unknown action after C<config>, C<indicator>, C<page>, C<collector>
+or C<action> is a silent no-op exiting 0. C<auth> is the exception:
+an unknown or missing auth action dies non-zero in words, naming the
+action and the usage, so a mistyped revoke never reads as done.
+Reports exit 0 even when they have bad news: C<d2 doctor> exits 0
+whenever it produces its report, clean or not, so read C<ok> and
+C<issue_count>, never the code (a hook failure alone is C<ok> 0 with
+C<issue_count> 0, C<hook_failures> the count and the failures
+themselves under C<hooks>; an audit that cannot run at all dies
+non-zero with no report, and the housekeeper is the opposite shape,
+its report always standing and a fault in it exiting 1), an unknown
+collector status, job, output or
 inspect is an empty or blank record, and an empty web log is empty
 output. An empty collector log is not empty output: C<d2 collector
 log demo>, for a known collector with no entries, prints C<No log
@@ -1135,8 +1142,11 @@ entries are available yet for collector 'demo'.> and exits 0.
 C<d2 collector run> exits 0 whatever the collector itself exited
 with, because the run record is the result. Idempotent and
 not-found operations stay 0: stopping a service that is not running,
-removing an API key, path alias, file alias or helper user that does
-not exist, enabling or disabling a Docker service that does not
+removing an API key, path alias or file alias that does not exist
+(a helper user is not in that list: C<d2 auth remove-user> on a name
+no account stands under dies non-zero, and a copy storage cannot
+judge stops the removal whole, nothing removed), enabling or
+disabling a Docker service that does not
 exist (a marker is written anyway), C<d2 path cdr> with no match,
 C<d2 path project-root> outside a project, and a C<d2 decode> token
 that fails to inflate, which prints nothing and cannot be told from
@@ -1437,20 +1447,22 @@ C<LAST_RESULT> are hook channels it clears and rewrites.
 
 Ignored arguments, by mechanism rather than a list called complete.
 An unknown or missing action after collector, indicator, config,
-auth, page or action is a silent no-op exiting 0; bare C<d2 docker>,
+page or action is a silent no-op exiting 0, auth excepted as above;
+bare C<d2 docker>,
 C<d2 docker 0> and an empty docker word print the core usage and exit
 0; C<d2 serve> dispatches C<logs> and C<workers> only when they stand
 first, and any other word is ignored and it serves. Most actions take
 their named arguments and never check what remains, so leftovers are
 ignored by init, encode, decode, doctor, housekeeper, version, shell
-after the shell word, config, auth, indicator, most collector and
+after the shell word, config, indicator, most collector and
 page actions, action run, path resolve, add, del, rm and
 project-root, file resolve, add and del, skills list, uninstall,
 enable, disable and usage, serve workers, workspace after the name,
 and ps1, where the first positional ends option parsing. The forms
 that die on leftovers are the exception: collector list, log, stop
 and restart, log, stop, restart, docker list, paths, path list,
-files, file list, api, which and upgrade. C<d2 path complete-cdr>
+files, file list, api, which, upgrade, and every auth action,
+which refuses an extra argument loudly before acting. C<d2 path complete-cdr>
 with no index defaults to 0. C<d2 cpan> parses no options and then
 validates each word, so dash-leading names, hyphens and version pins
 die invalid module name. C<d2 log all> is the default log scope
