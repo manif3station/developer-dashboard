@@ -2091,6 +2091,17 @@ sub _saved_ajax_env {
     }
     my $skill_env = $self->_skill_env_overlay( $args{skill_layers} );
     @env{ keys %{$skill_env} } = values %{$skill_env};
+    # Issue 656: the environment is bytes. A Chinese handler path
+    # standing in text warned wide character in setenv on every
+    # run and reached the child in whatever spelling that warning
+    # left; flagged text is UTF-8 exactly once, bytes untouched.
+    # Windows keeps its own environment handling as it stands.
+    if ( !is_windows() ) {
+        for my $value ( values %env ) {
+            $value = encode( 'UTF-8', $value )
+              if defined $value && utf8::is_utf8($value);
+        }
+    }
     return %env;
 }
 
