@@ -207,7 +207,7 @@ my ( $fresh, $existing_html );
 
 # --- Click and count in node, served code and served onclick ---
 SKIP: {
-    skip 'node is not available on this machine', 12 if !command_in_path_direct('node');
+    skip 'node is not available on this machine', 16 if !command_in_path_direct('node');
     my ($onclick) = ( by_name( $existing_html, 'ICON' )->{attrs} // '' ) =~ /onclick="([^"]*)"/;
     my ($head_onclick) = ( by_name( $existing_html, 'HEAD' )->{attrs} // '' ) =~ /onclick="([^"]*)"/;
     my $extract = sub {
@@ -318,6 +318,21 @@ out.head_twice = count('HEAD');
 stage(['TITLE','HTML','CODE1']);
 ddAddSection('CODE2');
 out.code2 = { c1: count('CODE1'), c2: count('CODE2') };
+// Guard identity must be trimmed the way compose trims: a
+// leading blank line or spaces edited in front of ICON/HEAD
+// still composes as that section, so the rail click must add
+// nothing. Judged on the composed instruction (real
+// ddComposeInstruction before and after), never raw first lines.
+out.edged = {};
+for (const [key, name, prefix, onc] of [
+  ['icon_blank','ICON','\n',spec.onclick], ['icon_space','ICON','  ',spec.onclick],
+  ['head_blank','HEAD','\n',spec.head], ['head_space','HEAD','  ',spec.head]]) {
+  ddBlocks.children = [makeBlock('TITLE: x'), makeBlock(prefix + name + ': x'), makeBlock('HTML: x')];
+  ddSource.value = ''; focused = null; ddNavigating = false;
+  const before = ddComposeInstruction();
+  click(onc);
+  out.edged[key] = { before, after: ddComposeInstruction(), blocks: ddBlocks.children.length };
+}
 out.tab = ['TITLE: x','BOOKMARK: x','NOTE: x','STASH: x','HTML: x','CODE1: x','ICON: x','HEAD: x']
   .map(t => ddNextDirectiveForContext(t, t));
 console.log(JSON.stringify(out));
@@ -352,6 +367,17 @@ JS
         'second click: composed instruction carries ICON once' );
     is( $r->{head_twice}, 1, 'HEAD second click: one exact-name guard, no duplicate' );
     is_deeply( $r->{code2}, { c1 => 1, c2 => 1 }, 'exact name only: CODE1 never blocks CODE2' );
+    for my $case ( [ icon_blank => 'ICON', 'leading blank line' ],
+                   [ icon_space => 'ICON', 'leading spaces' ],
+                   [ head_blank => 'HEAD', 'leading blank line' ],
+                   [ head_space => 'HEAD', 'leading spaces' ] ) {
+        my ( $key, $name, $edge ) = @$case;
+        my $e = $r->{edged}{$key} || {};
+        my @counts = map { scalar( () = ( $e->{$_} // '' ) =~ /^$name:/mg ) } qw(before after);
+        is_deeply( [ @counts, $e->{blocks} ], [ 1, 1, 3 ],
+            "$edge $name composes as $name and the click adds no duplicate" )
+          or diag "after: " . ( $e->{after} // 'none' );
+    }
     is_deeply( $r->{tab},
         [ 'BOOKMARK: ', 'NOTE: ', 'HTML: ', 'HTML: ', 'CODE1: ', 'CODE2: ', '', '' ],
         'Tab code exact next directives, ICON and HEAD never seeded' );
