@@ -1,0 +1,334 @@
+use strict;
+use warnings;
+
+# Issue 687: ICON is listed missing but the editor gives no way
+# to add it (Ada pass 34, after design 0ab1a36c on the issue).
+# Missing ICON gets the HEAD treatment in the rail only:
+# editor-rail-add, ddAddSection('ICON'), purpose "An icon for
+# the page - click to add it, Tab never creates it". No centre
+# card (the mock stands HEAD's card alone), no Tab change, no
+# favicon change, bookmark files meta.codes/meta.head/meta.icon
+# untouched. Counts and actions, not presence: the served
+# entry's own onclick is run in node against the served
+# ddAddSection/insert/compose code and ICON blocks are counted,
+# so a dead entry can never pass. The DOM around those functions
+# is stubbed (block creation, labels, focus recording); real
+# DOM wiring stands in t/1191 and rendered desktop/phone at
+# least 99 percent is Ada's eyeball at the final head, not
+# faked here. Helper tier uses this same editor renderer; the
+# helper leg is eyeball/proof, named, not claimed.
+# Empty ICON on save: PageDocument re-emits only non-empty, so
+# an empty block drops on save and the purpose line promises
+# only adding it, never that an empty one persists.
+
+use Cwd qw(getcwd);
+use File::Spec ();
+use File::Temp qw(tempdir);
+use IPC::Open3 ();
+use Symbol qw(gensym);
+use JSON::PP ();
+use Test::More;
+use FindBin qw($Bin);
+use lib "$Bin/lib";
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Platform qw(command_in_path_direct);
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+my $APP = 'Developer::Dashboard::Web::App';
+my $PURPOSE = 'An icon for the page - click to add it, Tab never creates it';
+
+BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the click cells cannot run, and their skip is not a pass')
+  if $ENV{DD_REQUIRE_NODE} && !command_in_path_direct('node');
+
+sub states {
+    my (%over) = @_;
+    my %s = map { $_ => 'present' } qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
+    $s{$_} = $over{$_} for keys %over;
+    return \%s;
+}
+sub rail  { $APP->can('_editor_rail_html')->( $_[0], undef, {} ) }
+sub guide { $APP->can('_editor_guide_html')->( $_[0] ) }
+sub entries {
+    my ($html) = @_;
+    my @out;
+    while ( $html =~ /<a class="(editor-rail-entry[^"]*)"([^>]*)>(.*?)<\/a>/gs ) {
+        my ( $class, $attrs, $inner ) = ( $1, $2, $3 );
+        my ($name)    = $inner =~ /editor-rail-name">([^<]+)</;
+        my ($state)   = $inner =~ /editor-rail-state">([^<]+)</;
+        my ($purpose) = $inner =~ /editor-rail-purpose">([^<]*)</;
+        push @out, { class => $class, attrs => $attrs, name => $name,
+                     state => $state, purpose => $purpose };
+    }
+    return @out;
+}
+sub by_name { my ( $html, $n ) = @_; my ($e) = grep { ( $_->{name} // '' ) eq $n } entries($html); return $e || {} }
+
+# --- AC1/AC2 rail: missing, present, empty; HEAD unchanged ---
+{
+    my $r = rail( states( ICON => 'missing', HEAD => 'missing' ) );
+    my $i = by_name( $r, 'ICON' );
+    is( $i->{state}, 'missing', 'ICON missing: state stands' );
+    is( $i->{purpose}, $PURPOSE, 'ICON missing: Ada click wording exact' );
+    like( $i->{class} // '', qr/\beditor-rail-add\b/, 'ICON missing: add affordance class' );
+    like( $i->{attrs} // '', qr/onclick="ddAddSection\('ICON'\); return false;"/,
+        'ICON missing: click adds ICON' );
+    my $h = by_name( $r, 'HEAD' );
+    like( $h->{attrs} // '', qr/ddAddSection\('HEAD'\)/, 'control: HEAD click unchanged' );
+    is( $h->{purpose}, 'Browser and search settings - click to add it, Tab never creates it',
+        'control: HEAD wording unchanged' );
+    my @click = map { $_->{name} } grep { $_->{attrs} =~ /onclick/ } entries($r);
+    is_deeply( \@click, [qw(ICON HEAD)], 'exactly ICON and HEAD clickable, nothing else widened' );
+    my @names = map { $_->{name} } entries($r);
+    is_deeply( [ @names[ 0 .. 2 ] ], [qw(TITLE ICON HEAD)], 'rail emit order unchanged' );
+
+    for my $st ( 'present', 'present and empty' ) {
+        my $e = by_name( rail( states( ICON => $st ) ), 'ICON' );
+        is( $e->{attrs}, '', "ICON $st: no add entry, no duplicate door" );
+        unlike( $e->{class} // '', qr/editor-rail-add/, "ICON $st: no affordance class" );
+    }
+    # ICON alone missing: still the one clickable entry.
+    my $only = rail( states( ICON => 'missing' ) );
+    is_deeply( [ map { $_->{name} } grep { $_->{attrs} =~ /onclick/ } entries($only) ],
+        ['ICON'], 'ICON alone missing: the one clickable entry' );
+}
+
+# --- AC3 guide: Tab list true, HEAD alert, no ICON centre card ---
+{
+    my $s = states( ICON => 'missing', HEAD => 'missing' );
+    my $g = guide($s);
+    my ($tab) = $g =~ /editor-guide-tab">(.*?)<\/ol>/s;
+    is_deeply( [ $tab =~ /<li>([^<]+)<\/li>/g ],
+        [ 'TITLE', 'BOOKMARK', 'NOTE', 'STASH', 'HTML', 'CODE1', 'CODE2, then CODE3 upward' ],
+        'How Tab works unchanged: no ICON, no HEAD' );
+    like( $g, qr/HEAD is easy to miss/, 'control: HEAD alert stands' );
+    like( $g, qr/ICON and HEAD are not created yet/, 'guide still names both missing' );
+    my $cards = $APP->can('_editor_addables_html')->($s);
+    ok( index( $cards, 'data-section="HEAD"' ) >= 0, 'control: HEAD centre card stands' );
+    ok( index( $cards, 'data-section="ICON"' ) < 0, 'Ada mock: no ICON centre card' );
+}
+
+# --- AC4 round trip and empty behaviour, as it stands ---
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $doc = Developer::Dashboard::PageDocument->from_instruction(
+        "TITLE: T\n$sep\nICON: star-icon\n$sep\nHEAD: <title>x</title>\n$sep\nHTML: <p>[% icon %]</p>\n" );
+    is( $doc->{meta}{icon}, 'star-icon', 'typed ICON parses to meta icon' );
+    my $out = $doc->canonical_instruction;
+    my @order = $out =~ /^([A-Z]+\d*):/mg;
+    is_deeply( [ grep { /^(TITLE|ICON|HEAD|HTML)$/ } @order ], [qw(TITLE ICON HEAD HTML)],
+        'typed ICON re-emits in emit order' );
+    is( $doc->as_hash->{icon}, 'star-icon', 'icon reaches template data as icon' );
+    my $empty = Developer::Dashboard::PageDocument->from_instruction(
+        "TITLE: T\n$sep\nICON:\n$sep\nHTML: <p>x</p>\n" );
+    unlike( $empty->canonical_instruction, qr/^ICON:/m,
+        'empty ICON drops on save, pinned as it stands' );
+    unlike( $PURPOSE, qr/sav|keep|stay/i, 'wording promises no empty persistence' );
+}
+
+# --- Served editor: fresh, existing, with ICON; click counts ---
+my $home = tempdir( CLEANUP => 1 );
+my ( $fresh, $existing_html );
+{
+    local $ENV{HOME} = $home;
+    delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+    delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+    delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+    my $cwd = getcwd();
+    chdir $home or die "chdir $home: $!";
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $store = Developer::Dashboard::PageStore->new( paths => $paths );
+    my $app   = Developer::Dashboard::Web::App->new(
+        auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
+        config   => Developer::Dashboard::Config->new( files => $files, paths => $paths ),
+        pages    => $store,
+        sessions => Developer::Dashboard::SessionStore->new( paths => $paths ) );
+    my $get = sub {
+        my $res = $app->handle( path => $_[0], remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+        my $html = $res->[2];
+        if ( ref $html eq 'HASH' && ref $html->{stream} eq 'CODE' ) {
+            my $o = ''; $html->{stream}->( sub { $o .= $_[0] if defined $_[0] } ); $html = $o;
+        }
+        return ( $res->[0], $html // '' );
+    };
+    my ( $st, $html ) = $get->('/');
+    $fresh = $html;
+    is( $st, 200, 'fresh editor serves' );
+    my $i = by_name( $html, 'ICON' );
+    is( $i->{purpose}, $PURPOSE, 'fresh served: Ada wording' );
+    like( $i->{attrs} // '', qr/ddAddSection\('ICON'\)/, 'fresh served: ICON clickable' );
+
+    $store->save_page( Developer::Dashboard::PageDocument->new(
+        id => 'noiconpage', title => 'Workspace Page', description => 'A note body',
+        layout => { body => '<p>body</p>' }, state => { project => 'demo' },
+        meta => { codes => [ { id => 'CODE1', body => 'print 1' } ] } ) );
+    $store->save_page( Developer::Dashboard::PageDocument->new(
+        id => 'iconpage', title => 'Icon Page', description => 'n',
+        layout => { body => '<p>ICONVAL:[% icon %]</p>' }, state => {},
+        meta => { icon => 'star-icon', codes => [] } ) );
+    my ( $s1, $h1 ) = $get->('/app/noiconpage/edit');
+    $existing_html = $h1;
+    is( $s1, 200, 'existing editor serves' );
+    like( by_name( $h1, 'ICON' )->{attrs} // '', qr/ddAddSection\('ICON'\)/,
+        'existing without ICON: clickable add' );
+    my ( $s2, $h2 ) = $get->('/app/iconpage/edit');
+    is( by_name( $h2, 'ICON' )->{attrs}, '', 'existing with ICON: no add entry' );
+    ok( index( $h2, 'star-icon' ) >= 0, 'existing with ICON: value reloads in editor' );
+    my ( $s3, $h3 ) = $get->('/app/iconpage');
+    ok( index( $h3, 'ICONVAL:star-icon' ) >= 0, 'render: template receives icon exactly' )
+      or diag "render status $s3: " . substr( $h3, 0, 400 );
+    unlike( $html, qr/rel="icon"[^>]*star/, 'no favicon road invented' );
+    chdir $cwd or die "chdir back: $!";
+}
+
+# --- Click and count in node, served code and served onclick ---
+SKIP: {
+    skip 'node is not available on this machine', 9 if !command_in_path_direct('node');
+    my ($onclick) = ( by_name( $existing_html, 'ICON' )->{attrs} // '' ) =~ /onclick="([^"]*)"/;
+    my ($head_onclick) = ( by_name( $existing_html, 'HEAD' )->{attrs} // '' ) =~ /onclick="([^"]*)"/;
+    my $extract = sub {
+        my ($name) = @_;
+        my $pos = index( $existing_html, "function $name(" );
+        die "served script lacks $name" if $pos < 0;
+        my $rest = substr( $existing_html, $pos );
+        my ( $depth, $seen ) = ( 0, 0 );
+        for my $n ( 0 .. length($rest) - 1 ) {
+            my $c = substr( $rest, $n, 1 );
+            if    ( $c eq '{' ) { $depth++; $seen = 1 }
+            elsif ( $c eq '}' ) { $depth--; return substr( $rest, 0, $n + 1 ) if $seen && !$depth }
+        }
+        die "unbalanced $name";
+    };
+    my $code = join "\n", map { $extract->($_) }
+      qw(ddTrimSectionText ddBlockText ddRemovePlaceholder ddInsertBlockInOrder
+         ddComposeInstruction ddDirectiveName ddHighestCodeDirective
+         ddNextDirectiveForContext ddSectionRank ddAddSection);
+    my ($sep) = $existing_html =~ /ddLegacySep = '([^']+)'/;
+    my $driver = <<'JS';
+const spec = JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8'));
+let ddNavigating = false, focused = null;
+const ddLegacySep = spec.sep;
+const ddSource = { value: '' };
+function makeBlock(name, text) {
+  const editor = { value: text, blockName: name };
+  return { name, editor,
+    getAttribute: (a) => a === 'data-section' ? name : '',
+    querySelector: (s) => s === '.instruction-block-editor' ? editor : null,
+    remove() { ddBlocks.children = ddBlocks.children.filter(c => c !== this); } };
+}
+const ddBlocks = { children: [],
+  querySelectorAll() { return this.children.filter(c => !c.missing); },
+  querySelector(s) { const m = s.match(/data-section="([^"]+)"/); return this.children.find(c => c.missing && c.name === (m||[])[1]) || null; },
+  insertBefore(b, ref) { this.children.splice(this.children.indexOf(ref), 0, b); },
+  appendChild(b) { this.children.push(b); } };
+function ddCreateEditorBlock(text) { const n = (String(text).match(/^([A-Za-z]+\d*):/)||[])[1] || ''; return makeBlock(n.toUpperCase(), text); }
+function ddSyncBlock() {}
+function ddRefreshBlockLabels() {}
+function ddBlockLabel(text) { return ((String(text).match(/^([A-Za-z]+\d*):/)||[])[1]||'').toUpperCase(); }
+function ddFocusBlock(editor) { focused = editor ? editor.blockName : null; }
+JS
+    $driver .= $code . <<'JS';
+
+function stage(names) {
+  ddBlocks.children = names.map(n => makeBlock(n, n + ': x'));
+  ddSource.value = ''; focused = null; ddNavigating = false;
+}
+function click(onclick) { if (!onclick) return false; eval('(function(){' + onclick + '})()'); return true; }
+const count = n => ddBlocks.children.filter(c => c.name === n && !c.missing).length;
+const order = () => ddBlocks.children.filter(c => !c.missing).map(c => c.name);
+const out = {};
+stage(['TITLE','HEAD','HTML']);
+out.clicked = click(spec.onclick);
+out.once = { count: count('ICON'), order: order(), focused, source: ddSource.value };
+click(spec.onclick);
+out.twice = count('ICON');
+stage(['TITLE','HTML']);
+click(spec.onclick);
+out.nohead = order();
+stage(['TITLE','HTML']); ddNavigating = true;
+click(spec.onclick);
+out.navigating = count('ICON');
+stage(['TITLE','HTML']);
+click(spec.head);
+out.head = { count: count('HEAD'), order: order() };
+out.tab = ['TITLE: x','BOOKMARK: x','NOTE: x','STASH: x','HTML: x','CODE1: x']
+  .map(t => ddNextDirectiveForContext(t, t));
+console.log(JSON.stringify(out));
+JS
+    my $dir = tempdir( CLEANUP => 1 );
+    my %f;
+    for my $pair ( [ js => $driver ], [ spec => JSON::PP->new->encode(
+        { onclick => $onclick, head => $head_onclick, sep => $sep } ) ] ) {
+        $f{ $pair->[0] } = File::Spec->catfile( $dir, $pair->[0] );
+        open my $fh, '>', $f{ $pair->[0] } or die $!;
+        print {$fh} $pair->[1]; close $fh;
+    }
+    my $err_fh = gensym;
+    my $pid = IPC::Open3::open3( my $in, my $out_fh, $err_fh,
+        command_in_path_direct('node'), $f{js}, 'x', $f{spec} );
+    close $in;
+    my $json = do { local $/; <$out_fh> };
+    my $err  = do { local $/; <$err_fh> };
+    waitpid( $pid, 0 );
+    my $r = eval { JSON::PP->new->decode( $json // '' ) } || {};
+    diag "node: $err" if !$r->{once};
+    is( $r->{once}{count}, 1, 'click: exactly one ICON block' );
+    is_deeply( $r->{once}{order}, [qw(TITLE ICON HEAD HTML)],
+        'click: ICON between TITLE and HEAD' );
+    is( $r->{once}{focused}, 'ICON', 'click: new ICON focused' );
+    like( $r->{once}{source} // '', qr/^ICON:$/m, 'click: instruction composed with empty ICON' );
+    is( $r->{twice}, 1, 'second click: no duplicate' );
+    is_deeply( $r->{nohead}, [qw(TITLE ICON HTML)], 'no HEAD: ICON after TITLE' );
+    ok( $onclick && ($r->{navigating} // 1) == 0, 'navigating guard: click adds nothing' );
+    is_deeply( $r->{head}{order}, [qw(TITLE HEAD HTML)], 'control: HEAD click unchanged' );
+    ok( !( grep { /^(ICON|HEAD):/ } @{ $r->{tab} || [] } ),
+        'Tab sequence code never seeds ICON or HEAD' );
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1219-issue687-icon-rail-add.t - missing ICON is clickable
+
+=head1 PURPOSE
+
+Pins issue 687: missing ICON gets the HEAD rail treatment,
+click counts, Tab unchanged, round trip true.
+
+=head1 WHY IT EXISTS
+
+ICON was listed missing with no action anywhere; a presence
+pin would let a dead entry pass again.
+
+=head1 WHEN TO USE
+
+Every editor proof, and any change to the rail, guide,
+ddAddSection or section order.
+
+=head1 HOW TO USE
+
+prove -Ilib t/1219-issue687-icon-rail-add.t (node for click
+cells; DD_REQUIRE_NODE makes its absence fatal).
+
+=head1 WHAT USES IT
+
+The 687 pair, pin attack, hostile read and proof legs.
+
+=head1 EXAMPLES
+
+Missing ICON clicked once gives one focused empty ICON block
+between TITLE and HEAD; twice still one.
+
+=cut
