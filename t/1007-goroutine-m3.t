@@ -207,13 +207,11 @@ like( $bad_trigger, qr/needs a filehandle or a file descriptor/,
 is( Developer::Dashboard::GoRoutine::_cancel_routine( $bad_id, 'killed' ), 0,
     'no pending record remains after a failed go()' );
 
-# pid: the routine runs when the child exits. A lone pid trigger is
-# only checked when the wait is bounded (by a pump timeout or another
-# trigger): with nothing else registered, go_ev_wait sleeps up to an
-# hour before it looks at the pid again, so wait_all() on a lone pid
-# trigger would hang. Bounded pumps are the working shape, and the
-# test uses them. The child sleeps 0.2s so it is still running when
-# the trigger is registered.
+# pid: the routine runs when the child exits. Issue 636 rules the
+# C wait slices at 25ms while pids stand, so a lone pid fires under
+# wait_all() and pump(undef) too (t/1192 pins those roads); this
+# cell keeps bounded pumps. The child sleeps 0.2s so it is still
+# running when the trigger is registered.
 my $dir = tempdir( CLEANUP => 1 );
 my $pid_child = Developer::Dashboard::GoRoutine::spawn(
     [ $^X, '-e', 'select undef, undef, undef, 0.2; exit 5;' ], {} );
@@ -817,11 +815,14 @@ suite, not a probe: if it fails, a GoRoutine behaviour regressed.
 
 Every wait goes through _pump_until or wait_all() on routines that
 are guaranteed to finish, so a stuck engine fails a test instead of
-hanging the suite. Two shapes need care: a lone pid trigger is only
-checked when the wait is bounded, so the pid test uses bounded
-pumps, never wait_all(); and pump() and spawn() are not methods, so
+hanging the suite. One shape needs care: pump() and spawn() are not
+methods, so
 they are always called fully qualified -- the method form passes the
-package name as the first argument and breaks.
+package name as the first argument and breaks. The pid test here
+uses bounded pumps to limit this file's runtime, not because a lone
+pid needs one: since issue 636 the C wait slices at 25ms while pids
+stand, so wait_all() and pump(undef) fire a lone pid too, pinned in
+t/1192-issue636-pid-wait.t.
 
 =head1 WHAT USES IT
 

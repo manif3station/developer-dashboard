@@ -139,6 +139,17 @@ sub start {
         $self->{ctx_run} = "ws:$self->{id}:run:g$self->{generation}";
         my $chan_setup = "ws:$self->{id}:setup:g$self->{generation}";
         channel( slot => $chan_setup, 1 );
+
+        # Issue 479: the teardown's verdict channel, per
+        # generation as the setup one is. The serving routine
+        # is the only witness to whether its producers
+        # stopped, and the waitgroup says only that the
+        # routine ended - a routine whose loop threw, or whose
+        # KILL left a family standing, ended exactly the same
+        # way, and stop() returned success over both.
+        $self->{chan_stop} = "ws:$self->{id}:stop:g$self->{generation}";
+        $self->{stop_error} = undef;
+        channel( slot => $self->{chan_stop}, 64 );
         context( background  => $self->{ctx_root} );
         context( with_cancel => $self->{ctx_run}, parent => $self->{ctx_root} );
         waitgroup( add => $self->{wg}, 1 );
@@ -153,6 +164,7 @@ sub start {
             listener_fd  => fileno($listener),
             chan_registry => $self->{chan_registry},
             chan_setup    => $chan_setup,
+            chan_stop     => $self->{chan_stop},
             ctx_run       => $self->{ctx_run},
             wg            => $self->{wg},
         };
@@ -234,20 +246,65 @@ sub _await_setup {
 # Cancels the serving routine's context, waits for the routine to
 # finish through the waitgroup, and closes the listener, so the
 # websocket port refuses connections once stop() returns.
+# Issue 479: the waitgroup proves the routine ended, never that
+# its producers did, so the teardown's failures ride their own
+# channel (see _report_stop_failure) and are judged here: a
+# family standing through its KILL, a teardown or serving
+# loop that threw - each
+# dies loudly, the producer record retained and the failure kept
+# on the object, so a second stop() repeats the verdict instead
+# of reading not-running as stopped. The listener closes either
+# way: the port is not what the survivors need kept.
 # Input: none.
-# Output: true value.
+# Output: true value, or dies naming what was not proven stopped.
 sub stop {
     my ($self) = @_;
+    die $self->{stop_error} if !$self->{running} && $self->{stop_error};
     return 1 if !$self->{running};
-    $self->{running} = 0;
     context( cancel => $self->{ctx_run} );
     waitgroup( wait => $self->{wg} );
+    $self->{running} = 0;
+    my @failures;
+    while ( $self->{chan_stop} ) {
+        my $failure;
+        my $which = choose(
+            { receive => $self->{chan_stop}, into => \$failure },
+            { default => 1 },
+        );
+        last if $which < 0;
+        push @failures, $failure if defined $failure && $failure ne '';
+    }
     if ( $self->{listener} ) {
-        close $self->{listener};
+        push @failures, "the websocket listener did not close: $!"
+          if !close $self->{listener};
         $self->{listener} = undef;
+    }
+    if (@failures) {
+        $self->{stop_error} =
+          "websocket server did not stop cleanly; record retained: "
+          . join( '; ', @failures ) . "\n";
+        die $self->{stop_error};
     }
     $self->{producer_map} = {};
     return 1;
+}
+
+# _report_stop_failure($cfg, $failure)
+# Issue 479: one teardown failure, from the serving routine to
+# the stop() that must judge it, over the generation's stop
+# channel. A try-send: a channel already full of failures has
+# the verdict, and the routine must never block its ending on
+# a caller who may not be stopping it at all (a force-exit or a
+# loop failure under a server nobody has stopped yet; the
+# failure stands in the channel for the stop that comes).
+# Input: configuration and failure text.
+# Output: nothing.
+sub _report_stop_failure {
+    my ( $cfg, $failure ) = @_;
+    return if !$cfg->{chan_stop};
+    chomp $failure;
+    choose( { send => [ $cfg->{chan_stop}, $failure ] }, { default => 1 } );
+    return;
 }
 
 # port()
@@ -688,9 +745,12 @@ sub _id_run_for {
 # the new run's identity, so it resolves to the id's current run
 # for input and unsubscribe alike, and their connections are never
 # closed, errored or detached - and the old run is terminated at
-# once through the standard termination path (TERM to the process
-# group now, the reaper's KILL escalation and record freeing as
-# they fall due), never at the idle grace. The new run is already
+# once through the standard termination path (the escalation's
+# TERM step now - the proven leader and its censused descendants,
+# issue 479, where this road once sent a bare group TERM and
+# settled no census at all - the reaper's KILL escalation and
+# record freeing as they fall due), never at the idle grace. The
+# new run is already
 # created and registered when this runs, so a creation failure
 # leaves the old run standing untouched.
 # Input: serving state, the old and new producer records.
@@ -704,9 +764,13 @@ sub _replace_id_run {
         $new->{subscribers}{ $client->{fd} } = $client;
     }
     $old->{subscribers} = {};
-    _terminate_command($old);
+    my ( $table, $rows, $absent ) = _table_snapshot();
+    _warn_table_absent() if $absent;
+    _termination_term_step( $table, $rows, $old );
     $old->{terminating_at} = time();
-    if ( !$old->{pid} && !$old->{escape_warned} ) {
+    if ( !$old->{pid} && !$old->{escape_warned}
+        && !keys %{ $old->{termination_targets} || {} } )
+    {
         _close_producer_files($old);
         delete $state->{producers}{ $old->{identity} };
         $state->{dirty} = 1;
@@ -871,6 +935,16 @@ sub _serve {
         if ( !$finished ) {
             my $err = $@ || 'unknown error';
             warn "websocket serving loop failed: $err";
+
+            # Issue 479: a loop that threw never proved its
+            # teardown - the throw may be the teardown itself,
+            # or may have skipped it whole, producers and all.
+            # The retry below serves a fresh state; it does not
+            # stop the old one's families, so the failure
+            # stands for stop() to die over.
+            _report_stop_failure( $cfg,
+                "the serving loop failed and its producers were "
+                  . "not proven stopped: $err" );
         }
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         Time::HiRes::sleep(0.25);
@@ -1066,10 +1140,28 @@ sub _serve_loop {
     # Shutdown: close every client, terminate every command producer
     # with the reaper's escalation (TERM, the one-second interval,
     # then KILL for whatever has not exited), release the listener
-    # duplicate, and publish the empty registry.
-    my @commands =
-      grep { $_->{kind} eq 'cmd' && $_->{pid} } _all_producers($state);
-    _terminate_with_escalation(@commands);
+    # duplicate, and publish the empty registry. A producer whose
+    # leader is already collected still stands in the set while its
+    # census or its settled termination set names anyone (issue
+    # 479): keying the teardown on the pid alone dropped exactly
+    # the recorded descendants the census exists to keep hold of.
+    my @commands = grep {
+        $_->{kind} eq 'cmd'
+          && ( $_->{pid}
+            || keys %{ $_->{census} || {} }
+            || keys %{ $_->{termination_targets} || {} } )
+    } _all_producers($state);
+    my @failures;
+    my $terminated = eval {
+        @failures = _terminate_with_escalation(@commands);
+        1;
+    };
+    if ( !$terminated ) {
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        @failures = ("the producer teardown threw: $error");
+    }
+    _report_stop_failure( $cfg, $_ ) for @failures;
     for my $producer ( _all_producers($state) ) {
         _close_producer_files($producer);
     }
@@ -1077,9 +1169,16 @@ sub _serve_loop {
         close $client->{sock};
     }
     close $listener;
-    $state->{producers} = {};
-    $state->{dying}     = [];
-    _publish_registry( $cfg, $state );
+
+    # Issue 479: an empty registry is a stopped claim. Where
+    # the teardown refused, threw or left anyone standing, the
+    # record stands as it was and nothing publishes it away;
+    # stop() dies over the channel's verdict beside it.
+    if ( !@failures ) {
+        $state->{producers} = {};
+        $state->{dying}     = [];
+        _publish_registry( $cfg, $state );
+    }
     return;
 }
 
@@ -2335,6 +2434,26 @@ sub _command_env_overlay {
     return $overlay;
 }
 
+# _capture_root_token($pid)
+# The producer leader's start token, read at the spawn while
+# the pid is known to name the child just started (issue
+# 479): the row must name this process as the parent, so a
+# number already reissued in the spawn window binds no
+# token. The token is what every later census and leader
+# signal judges the root by; where it cannot be captured -
+# Windows, whose producers terminate over the spawn registry
+# and the Job Object, or an unreadable row - the record
+# carries none and the root stands only on the kernel's own
+# unreaped-child answer (see _own_child_standing).
+# Input: spawned pid.
+# Output: start token, or undef.
+sub _capture_root_token {
+    my ($pid) = @_;
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return undef if !$row || ( $row->{ppid} // 0 ) != $$;
+    return $row->{start_token};
+}
+
 # _new_command_producer($cfg, $parsed, $dispatcher)
 # Resolves the dotted command through the skill dispatcher and
 # starts it once through spawn(), its merged output redirected to a
@@ -2438,6 +2557,7 @@ sub _new_command_producer {
             args          => $parsed->{args},
             identity      => $parsed->{identity},
             pid           => $pid,
+            root_token    => _capture_root_token($pid),
             census        => {},
             file          => $file,
             offset        => 0,
@@ -3096,6 +3216,20 @@ sub _reap_idle {
                 _termination_completion_step($producer);
                 $producer->{killed} = 1;
             }
+
+            # Issue 479: freed only where the completion has
+            # run and its whole settled set is gone, judged by
+            # token. A descendant standing through its KILL
+            # keeps the record - for the next sweep, and for
+            # the shutdown teardown and stop() behind it -
+            # never forgotten beside its dead leader.
+            # No stored set at all is no set owed: a record
+            # whose TERM step never settled one (its pid
+            # already reaped elsewhere) frees on its leader.
+            my $set_gone = ( $producer->{killed}
+                  || !$producer->{termination_targets} )
+              && !_termination_standing( [],
+                [ $producer->{termination_targets} || {} ] );
             if ( $producer->{pid} && process_exited( $producer->{pid} ) ) {
                 # The same non-blocking collection as the tick's
                 # finalise (issue 291): the record is freed once
@@ -3105,17 +3239,17 @@ sub _reap_idle {
                 # collection is genuinely pending. A record whose
                 # completion step has not run stands for it: its
                 # stored set is still owed its KILL.
-                if ( _collect_ended_producer($producer) != 0
-                    && !$producer->{termination_targets} )
+                if ( _collect_ended_producer($producer) != 0 && $set_gone )
                 {
                     _close_producer_files($producer);
                     _forget_producer( $state, $producer );
                     $state->{dirty} = 1;
                 }
             }
-            elsif ( !$producer->{pid} && !$producer->{termination_targets} ) {
-                # Collected by an earlier step and the completion
-                # has run: nothing stands to keep the record.
+            elsif ( !$producer->{pid} && $set_gone ) {
+                # Collected by an earlier step, the completion
+                # has run and its set is gone: nothing stands
+                # to keep the record.
                 _close_producer_files($producer);
                 _forget_producer( $state, $producer );
                 $state->{dirty} = 1;
@@ -3161,29 +3295,204 @@ sub _reap_idle {
     return;
 }
 
+# The signal numbers the native validate-and-signal step
+# takes: TERM and KILL are 15 and 9 on every platform this
+# product runs.
+my %SIGNAL_NUMBER = ( TERM => 15, KILL => 9 );
+
+# _own_child_standing($pid)
+# Issue 479: whether the kernel still holds one pid as this
+# process's own unreaped child, standing. process_exited
+# proves no such thing - its waitid answers ECHILD for a
+# child another waiter or a SIGCHLD disposition already
+# reaped, and the fallback probe then reads whoever holds
+# the reissued number as a live child - so no signal and no
+# census root in this file stands on it. A WNOHANG waitpid
+# answering zero is the proof: the child stands, it is
+# still ours, and its number cannot have been reissued. A
+# waitpid that collects the child, or knows no such child,
+# ends the proof in the same moment. The window that stays
+# is named, not hidden: a child that exits and is reaped
+# elsewhere between this answer and the send can still see
+# its number reissued inside that gap, which is why a
+# captured root token, validated at the send itself, is
+# preferred wherever the record carries one. On Windows
+# the spawn registry entry is the standing answer, with its
+# own named limit: the native spawn closes its handle and
+# the registry reopens the bare pid, so a number reissued
+# inside that window, or an open that failed and left the
+# entry unpinned, pins nobody - closing that is a native
+# change, not this file's to make.
+# Input: pid integer.
+# Output: boolean.
+sub _own_child_standing {
+    my ($pid) = @_;
+    return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 1 || $pid == $$;
+    return Developer::Dashboard::GoRoutine::is_spawn_child($pid) ? 1 : 0
+      if is_windows();
+    local $?;
+    return waitpid( $pid, POSIX::WNOHANG() ) == 0 ? 1 : 0;
+}
+
+# _token_not_before($token, $bound)
+# Whether one start token stands at or after another, like
+# for like within one table: raw start ticks on Linux,
+# seconds and microseconds on macOS. A real descendant
+# never starts before its parent, so a chain hop that does
+# is a reissued number the non-atomic table read caught
+# mid-change, and it proves nobody. Compared in parts,
+# never as a float, so the microsecond field judges
+# exactly; a token that cannot be read proves nothing.
+# Input: two start tokens.
+# Output: boolean.
+sub _token_not_before {
+    my ( $token, $bound ) = @_;
+    return 0 if !defined $token || $token !~ /\A\d+(?:\.\d+)?\z/;
+    return 0 if !defined $bound || $bound !~ /\A\d+(?:\.\d+)?\z/;
+    my ( $t_sec, $t_frac ) = split /\./, $token;
+    my ( $b_sec, $b_frac ) = split /\./, $bound;
+    return length($t_sec) > length($b_sec) ? 1 : 0
+      if length($t_sec) != length($b_sec);
+    return $t_sec gt $b_sec ? 1 : 0 if $t_sec ne $b_sec;
+    $t_frac = substr( ( $t_frac // '' ) . '000000', 0, 6 );
+    $b_frac = substr( ( $b_frac // '' ) . '000000', 0, 6 );
+    return $t_frac ge $b_frac ? 1 : 0;
+}
+
+# _proven_root_row($producer, $table)
+# Issue 479: the census root, proven in one table snapshot
+# before any walk roots at it. The walk used to root at the
+# recorded pid unchecked, so a leader reaped elsewhere and
+# its number reissued made a stranger's whole tree the
+# census, each entry then killed token-exact - exactness
+# about the wrong family. Now the row must stand live and
+# be this producer's own: its token exact against the one
+# captured at the spawn, or, where no token was captured,
+# this process named as its parent and the kernel still
+# holding it as an unreaped child, which binds the token
+# for every later judgement. A zombie roots no walk - its
+# children reparented at its exit - and an absent row
+# proves nobody.
+# Input: producer record and a table snapshot hash.
+# Output: the root row, or undef where the root is unproven.
+sub _proven_root_row {
+    my ( $producer, $table ) = @_;
+    my $pid = $producer->{pid} or return undef;
+    my $row = $table->{$pid} or return undef;
+    return undef if !defined $row->[1] || ( $row->[2] // '' ) eq 'Z';
+    if ( defined $producer->{root_token} ) {
+        return $row->[1] eq $producer->{root_token} ? $row : undef;
+    }
+    return undef if ( $row->[0] // 0 ) != $$ || !_own_child_standing($pid);
+    $producer->{root_token} = $row->[1];
+    return $row;
+}
+
+# _proven_descendants($producer, $table, $rows)
+# One snapshot's descendants of a proven root, each judged
+# on its own chain: the native walk finds the candidates,
+# and a candidate stands only where the ppid chain in this
+# same snapshot ends at the root with every hop started
+# not before its parent. Membership of the leader's
+# process group proves nobody here (issue 479): an unreaped
+# leader pins the group number, not its membership, and a
+# process that joined the group is no descendant for
+# standing in it. The named cost: a descendant orphaned
+# out of every chain before any census saw it - its
+# intermediate dead, the leader no subreaper for it - is
+# beyond this set, where the bare group signal once took
+# it and any joiner with it. A census recorded while the
+# chain still read keeps such a descendant by its token
+# (see _refresh_census); one nobody ever bound is left.
+# Input: producer record, a table snapshot and its rows.
+# Output: hashref of pid to start token, or undef where the
+#         root itself is unproven in this snapshot.
+sub _proven_descendants {
+    my ( $producer, $table, $rows ) = @_;
+    return undef if !$rows || !_proven_root_row( $producer, $table );
+    my $root = $producer->{pid};
+    my %proven;
+    for my $pid (
+        @{ Developer::Dashboard::GoRoutine::descendants_of( $rows, $root ) } )
+    {
+        my %seen;
+        my $current = $pid;
+        my $chain   = 1;
+        while ( $current != $root ) {
+            my $row = $table->{$current};
+            if ( !$row || $seen{$current}++ ) { $chain = 0; last; }
+            my $parent = $table->{ $row->[0] };
+            if ( !$parent || !_token_not_before( $row->[1], $parent->[1] ) ) {
+                $chain = 0;
+                last;
+            }
+            $current = $row->[0];
+        }
+        $proven{$pid} = $table->{$pid}[1] if $chain;
+    }
+    return \%proven;
+}
+
 # _signal_producer($producer, $signal)
-# Signals a command producer's whole process family (Michael's
-# process-tree ruling, item 84): command producers spawn as
-# process-group leaders, so the signal goes to the group - the
-# negative pid - and children the command spawned end with it
-# instead of surviving orphaned. A group that no longer answers
-# falls back to signalling the process itself. Both termination
-# paths (the idle rule and the shutdown teardown) and the KILL
-# escalation go through here, so the family is the unit at every
-# step.
+# Signals a command producer's leader by its exact pid,
+# only where its identity is proven at the send (issue
+# 479). No signal in this file is a process-group signal
+# any more: the negative pid took every member of the
+# group unchecked - a joiner, a descendant nobody bound,
+# and, once the leader stood reaped and its number
+# reissued, a stranger's group entire - while
+# process_exited reading false proved none of it ours. The
+# family is still the unit at every step (item 84), reached
+# as the proven leader here plus the censused descendants
+# beside it (see _signal_targets), one exact pid each. A
+# record carrying the spawn token is judged by the native
+# validate-and-signal step, so a reissued number is refused
+# at the send; a tokenless record stands only on the
+# kernel's unreaped-child answer in the same moment. On
+# Windows the registry entry gates the native terminate,
+# whose Job Object carries the tree by birth descent - the
+# members are never individually checked, and the registry
+# handle race named at _own_child_standing stands.
 # Input: producer record and signal name.
-# Output: nothing.
+# Output: true where the signal was sent, false where
+#         nobody was signalled.
 sub _signal_producer {
     my ( $producer, $signal ) = @_;
-    my $pid = $producer->{pid} or return;
-    my $sent = kill $signal, -$pid;
-    terminate_process( $pid, $signal ) if !$sent;
+    my $pid = $producer->{pid} or return 0;
+    if ( !is_windows() && defined $producer->{root_token} ) {
+        my $result = Developer::Dashboard::GoRoutine::validate_and_signal(
+            $pid, $producer->{root_token}, $SIGNAL_NUMBER{$signal} );
+        return $result && $result->{signalled} ? 1 : 0;
+    }
+    return 0 if !_own_child_standing($pid);
+    terminate_process( $pid, $signal );
+    return 1;
+}
+
+# _forget_unproven_leader($producer)
+# A leader whose identity could not be proven at its signal
+# is named and dropped from the record, never signalled on
+# trust and never left standing in the record to be judged
+# again by a later sweep (issue 479): our child is gone or
+# unprovable, the number may be a stranger's, and the
+# record's censused descendants are still owed their own
+# token-exact steps beside it.
+# Input: producer record.
+# Output: nothing.
+sub _forget_unproven_leader {
+    my ($producer) = @_;
+    warn "websocket producer "
+      . ( $producer->{identity} // $producer->{pid} )
+      . ": the recorded leader pid $producer->{pid} could not be proven "
+      . "this producer's own child, so it was left alone";
+    $producer->{pid} = undef;
     return;
 }
 
 # _terminate_command($producer)
-# Sends TERM to a command producer's whole family, if it is
-# still there.
+# Sends TERM to a command producer's proven leader, if it
+# is still there. Its descendants ride the escalation's
+# censused set beside this call, never a group signal.
 # Input: producer record.
 # Output: nothing.
 sub _terminate_command {
@@ -3206,7 +3515,8 @@ sub _terminate_command {
         $producer->{pid} = undef;
         return;
     }
-    _signal_producer( $producer, 'TERM' );
+    _forget_unproven_leader($producer)
+      if !_signal_producer( $producer, 'TERM' );
     return;
 }
 
@@ -3217,39 +3527,45 @@ sub _terminate_command {
 # this layer reaches the primitive by its fully-qualified name
 # at the point of use. The snapshot carries the rows as the
 # primitive returned them (for the native walk), the same rows
-# keyed by pid as [parent pid, start token] (for this layer's
-# merge and standing checks), and whether the table was
+# keyed by pid as [parent pid, start token, state] (for this
+# layer's root proof, merge and standing checks), and whether
+# the table was
 # absent - the platform has a table and it could not be read,
 # as distinct from Windows, whose table is empty by design
 # because its producers terminate over their Job Objects.
 # Input: none.
-# Output: (hashref pid => [parent pid, start token], the rows
+# Output: (hashref pid => [parent pid, start token, state],
+# the rows
 # arrayref, absent flag).
 sub _table_snapshot {
     my $snapshot = Developer::Dashboard::GoRoutine::process_table();
     my %table;
     for my $row ( @{ $snapshot->{rows} || [] } ) {
-        $table{ $row->{pid} } = [ $row->{ppid}, $row->{start_token} ];
+        $table{ $row->{pid} } =
+          [ $row->{ppid}, $row->{start_token}, $row->{state} ];
     }
     return ( \%table, $snapshot->{rows} || [], $snapshot->{table_absent} ? 1 : 0 );
 }
 
 # _warn_table_absent()
 # The ruled warning surface for a termination over an absent
-# process table (issue 325 Stage 2): the termination still
-# lands - the group signal reaches the family - but the
-# descendant census is unavailable, so a descendant that left
-# the process group is beyond this termination, and that
-# degradation is said out loud, once per termination, instead
-# of passing in silence. The census refresh never warns: an
-# absent table there only means the census stands as recorded
-# until the next refresh.
+# process table (issue 325 Stage 2, restated by issue 479):
+# the proven leader still takes its signal, and any census
+# recorded earlier still rides by its tokens, but no fresh
+# descendant census can be taken and no group signal is sent
+# in its place - a bare group number proves no member ours -
+# so a descendant nobody bound while the table stood is
+# beyond this termination, and that degradation is said out
+# loud, once per termination, instead of passing in silence.
+# The census refresh never warns: an absent table there only
+# means the census stands as recorded until the next refresh.
 # Input: none.
 # Output: nothing.
 sub _warn_table_absent {
     warn "websocket termination: the process table is absent, "
-      . "so the descendant census is unavailable and this "
-      . "termination covers the process group signal only";
+      . "so the descendant census is unavailable, no group signal "
+      . "is sent in its place, and this termination covers the "
+      . "proven leader and any recorded census only";
     return;
 }
 
@@ -3282,13 +3598,16 @@ sub _refresh_census {
     my ( $table, $rows ) = _table_snapshot();
     return if !%{$table};
     for my $producer (@live) {
-        my %census;
-        for my $pid (
-            @{ Developer::Dashboard::GoRoutine::descendants_of(
-                    $rows, $producer->{pid} ) } )
-        {
-            $census{$pid} = $table->{$pid}[1] if $table->{$pid};
-        }
+
+        # The root is proven in this snapshot before the walk
+        # (issue 479, see _proven_descendants): an unproven
+        # root - reaped elsewhere, its number reissued, a
+        # zombie - refreshes nothing, and the census recorded
+        # while the root still stood proven is kept as it
+        # stands rather than overwritten by a stranger's tree.
+        my $fresh = _proven_descendants( $producer, $table, $rows );
+        next if !defined $fresh;
+        my %census = %{$fresh};
         for my $pid ( keys %{ $producer->{census} || {} } ) {
             next if exists $census{$pid};
             my $row = $table->{$pid} or next;
@@ -3302,32 +3621,34 @@ sub _refresh_census {
 }
 
 # _termination_targets($producer, $table, $rows)
-# The set a termination signals beside the process group:
-# the union of the producer's recorded census and a fresh
-# walk of the table taken at termination time, before any
-# signal lands - the group TERM can kill the intermediate
-# links a later walk would have to follow. Entries are pid
-# => start token, validated again at each signal.
+# The set a termination signals beside the proven leader:
+# the union of the producer's recorded census - bound while
+# its root stood proven, each entry still judged by its own
+# token at the send - and a fresh walk of the table taken at
+# termination time under a root proven in that same snapshot
+# (issue 479), before any signal lands, because the leader's
+# TERM can kill the intermediate links a later walk would
+# have to follow. An unproven root adds nothing fresh: the
+# recorded set alone stands. Entries are pid => start token,
+# validated again at each signal.
 # Input: producer record, a table snapshot and its rows.
 # Output: hashref of the targets.
 sub _termination_targets {
     my ( $producer, $table, $rows ) = @_;
-    my %targets = %{ $producer->{census} || {} };
-    if ( $rows && $producer->{pid} ) {
-        for my $pid (
-            @{ Developer::Dashboard::GoRoutine::descendants_of(
-                    $rows, $producer->{pid} ) } )
-        {
-            $targets{$pid} = $table->{$pid}[1] if $table->{$pid};
-        }
-    }
+    my %targets = (
+        %{ $producer->{census} || {} },
+
+        # A set an earlier TERM step already settled stands in
+        # the union too: the shutdown teardown re-runs the
+        # escalation over records whose leader is collected,
+        # and settling from the census alone would drop exactly
+        # the targets that step bound.
+        %{ $producer->{termination_targets} || {} },
+    );
+    my $fresh = _proven_descendants( $producer, $table, $rows );
+    $targets{$_} = $fresh->{$_} for keys %{ $fresh || {} };
     return \%targets;
 }
-
-# The signal numbers the native validate-and-signal step
-# takes: TERM and KILL are 15 and 9 on every platform this
-# product runs.
-my %SIGNAL_NUMBER = ( TERM => 15, KILL => 9 );
 
 # _signal_targets($targets, $signal)
 # Signals a termination target set, one pid at a time,
@@ -3338,8 +3659,11 @@ my %SIGNAL_NUMBER = ( TERM => 15, KILL => 9 );
 # captured - and an entry that fails validation is never
 # signalled, because its pid has been recycled to an
 # unrelated process. On Linux the signal travels through
-# the entry's pidfd where the kernel offers one, so the
-# validation and the signal are one atomic step there.
+# a pidfd opened after the comparison where the kernel
+# offers one, which pins whoever holds the pid at open:
+# narrower than compare-then-kill, never atomic - a pid
+# recycled between the comparison and the open still
+# receives it (issue 479).
 # Input: target set and signal name.
 # Output: nothing.
 sub _signal_targets {
@@ -3369,13 +3693,21 @@ sub _termination_standing {
     }
     my %targets;
     for my $set ( @{$target_sets} ) {
-        $targets{$_} = 1 for keys %{$set};
+        $targets{$_} = $set->{$_} for keys %{$set};
     }
     return 0 if !%targets;
-    my ( undef, $rows ) = _table_snapshot();
-    my %state = map { $_->{pid} => $_->{state} } @{$rows};
+    my ( $table, undef ) = _table_snapshot();
     for my $pid ( keys %targets ) {
-        return 1 if defined $state{$pid} && $state{$pid} ne 'Z';
+        my $row = $table->{$pid} or next;
+
+        # The number alone stands for nobody (issue 479): a
+        # target whose pid was reissued in the interval is
+        # gone, however live its new holder reads.
+        return 1
+          if defined $targets{$pid}
+          && defined $row->[1]
+          && $row->[1] eq $targets{$pid}
+          && ( $row->[2] // '' ) ne 'Z';
     }
     return 0;
 }
@@ -3383,9 +3715,10 @@ sub _termination_standing {
 # _termination_term_step($table, $rows, @producers)
 # The escalation's TERM step: each producer's signalled set is
 # settled from the shared table scan and stored on its record,
-# then the group TERM and the census TERM land. Settling every
-# set before the first signal matters: the group TERM can kill
-# the intermediate links a later walk would follow.
+# then the proven leader's TERM and the census TERM land, exact
+# pids only. Settling every set before the first signal
+# matters: the leader's TERM can kill the intermediate links a
+# later walk would follow.
 # Input: a process table, its rows and producer records.
 # Output: the settled target sets, in producer order.
 sub _termination_term_step {
@@ -3400,28 +3733,43 @@ sub _termination_term_step {
 # _termination_completion_step($producer, $targets)
 # The escalation's completion step, run once the interval has
 # passed: a producer pid that exited is collected where it
-# stands, one that stands is group-KILLed, and the settled set
-# is KILLed entry by entry, every entry revalidated against
-# its start token immediately before its signal (see
-# _signal_targets). The stored set is cleared, so the step
-# runs once per termination.
+# stands, one that stands proven is KILLed by its exact pid,
+# and the settled set is KILLed entry by entry, every entry
+# revalidated against its start token immediately before its
+# signal (see _signal_targets). A leader still standing is
+# censused once more before its KILL, under the same root
+# proof, so a descendant born inside the interval under a
+# stubborn leader is bound while its chain still reads - the
+# bare group KILL once took it unchecked, joiners with it. A
+# descendant born and orphaned inside the interval, its chain
+# already gone, stays the named limit. The stored set stands
+# on the record (issue 479): clearing it here was how the
+# reaper freed a record whose descendants stood through
+# their KILL, and the shutdown then had nobody left to
+# judge. The reaper's killed flag is what runs this step
+# once per termination.
 # Input: a producer record and its settled target set (default:
 # the set stored on the record by the TERM step).
 # Output: nothing.
 sub _termination_completion_step {
     my ( $producer, $targets ) = @_;
     $targets = $producer->{termination_targets} if !defined $targets;
+    $targets = {} if !defined $targets;
     if ( $producer->{pid} ) {
         if ( process_exited( $producer->{pid} ) ) {
             _collect_ended_producer($producer);
             $producer->{pid} = undef;
         }
         else {
-            _signal_producer( $producer, 'KILL' );
+            my ( $table, $rows ) = _table_snapshot();
+            my $fresh = _proven_descendants( $producer, $table, $rows );
+            $targets->{$_} = $fresh->{$_} for keys %{ $fresh || {} };
+            _forget_unproven_leader($producer)
+              if !_signal_producer( $producer, 'KILL' );
         }
     }
-    _signal_targets( $targets, 'KILL' ) if $targets;
-    delete $producer->{termination_targets};
+    _signal_targets( $targets, 'KILL' );
+    $producer->{termination_targets} = $targets;
     return;
 }
 
@@ -3439,21 +3787,30 @@ sub _termination_completion_step {
 # adjudication on PR 323). The interval here is polled in
 # slices so a family that dies by its TERM ends the wait at
 # once and a clean shutdown is never delayed by it.
-# The group is not the whole set (issue 313 D2): a descendant
-# that left the process group is beyond the group signal, so
-# each producer's descendant census (see _refresh_census) is
-# signalled beside the group at both steps, every entry
-# revalidated against its start token immediately before its
-# signal (see _signal_targets). On Windows the census is
-# empty by design: the producer's Job Object carries the
-# whole tree instead, and the native terminate reaches the
-# job's membership. Over an absent process table the
-# termination warns once (see _warn_table_absent) and the
-# group signal still lands.
+# No group signal stands in the set at all (issue 479): each
+# producer's proven leader and its descendant census (see
+# _refresh_census) are signalled by exact pid at both steps,
+# every census entry revalidated against its start token
+# immediately before its signal (see _signal_targets), so a
+# descendant that left the process group and one that stayed
+# in it are reached the same proven way, and a joiner is
+# reached by neither. On Windows the census is empty by
+# design: the producer's Job Object carries the whole tree
+# by birth descent instead, and the native terminate reaches
+# the job's membership, whose members are never individually
+# checked. Over an absent process table the termination warns
+# once (see _warn_table_absent) and the proven leader's signal
+# still lands.
 # Input: producer records.
-# Output: nothing.
+# Output: the failures, empty only where everyone this
+#         termination covers is proven gone (issue 479): a
+#         family standing through its KILL. Callers that
+#         clean a record away
+#         must judge this; the shutdown teardown reports it
+#         to stop().
 sub _terminate_with_escalation {
     my (@producers) = @_;
+    return () if !@producers;
     # The signalled set is settled before the first signal:
     # one shared table scan serves every producer in the call.
     my ( $table, $rows, $absent ) = _table_snapshot();
@@ -3467,7 +3824,34 @@ sub _terminate_with_escalation {
     }
     _termination_completion_step( $producers[$_], $targets[$_] )
       for 0 .. $#producers;
-    return;
+
+    # Issue 479: the KILL is looked for, bounded, as the TERM
+    # interval is. Sending it was the end of this road, so a
+    # leader or recorded descendant standing through it - a
+    # signal the kernel delivered to nobody, a process wedged
+    # past KILL - was success by silence. A token mismatch at
+    # a send is not a survivor: that number's holder is not
+    # the recorded process, and the standing check judges
+    # every target by its token, never its number.
+    $waited = 0;
+    while ( $waited < 2 ) {
+        last if !_termination_standing( \@producers, \@targets );
+        select( undef, undef, undef, 0.05 );
+        $waited += 0.05;
+    }
+    # An absent table stays the ruled degradation (issue
+    # 325, warned once above): no descendant was ever listed
+    # standing, so none is a survivor this verdict can name.
+    my @failures;
+    if ( _termination_standing( \@producers, \@targets ) ) {
+        push @failures,
+          'producers or their recorded descendants still standing '
+          . 'after TERM and KILL: '
+          . join( ', ',
+            map { $_->{identity} // $_->{pid} // 'unnamed producer' }
+              @producers );
+    }
+    return @failures;
 }
 
 # _detach_all($state, $producer)

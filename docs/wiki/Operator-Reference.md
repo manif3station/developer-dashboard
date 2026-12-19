@@ -105,14 +105,16 @@ the switch. The ordinary installer variables are in
 [install.ps1](install.ps1) carries the matching route as `-Jenkins`,
 or `DD_INSTALL_JENKINS=1` for the piped form, which cannot take a
 switch. Without the switch and without the variable the installer
-runs exactly as it did before the route existed. Any value of
-`DD_INSTALL_JENKINS` other than `1` throws before anything is
-installed or changed. The route does not install the dashboard and
+runs exactly as it did before the route existed. The switch is read first
+and wins outright, so `-Jenkins` beside a nonsense variable still runs the
+route. Without the switch, an empty or whitespace variable counts as
+unset, a padded `1` is trimmed and accepted, and any other value throws
+before anything is installed or changed. The route does not install the dashboard and
 does not edit any PowerShell profile.
 
 | Variable | Meaning |
 | --- | --- |
-| `DD_INSTALL_JENKINS` | `1` selects the test-node route where no switch can be given; unset does not; anything else is refused |
+| `DD_INSTALL_JENKINS` | `1`, padded or not, selects the test-node route where no switch can be given; unset, empty or whitespace does not; anything else is refused, unless `-Jenkins` was given - the switch is case-insensitive - which wins before the variable is read |
 | `DD_INSTALL_JENKINS_JAVA` | Path to the Java 21 `java.exe`, tried before the `java21` folder under the home directory and `PATH`. The route finds Java, it does not install it: with none found it throws and names both places to put one |
 | `DD_INSTALL_JENKINS_LIST_DIR` | Folder holding the pinned lists, where the script was not run from a checkout. Default is `share\jenkins` beside the script; missing lists throw |
 | `DD_INSTALL_JENKINS_AGENT_ROOT` | Agent folder to create. Unset means none is created and the run says so; unlike the Unix route there is no default |
@@ -411,8 +413,23 @@ Pod::Markdown, a develop recommendation, never a product dependency.
 
 Everything is generated and checked in memory first, POD errata,
 leftover spans, page links, anchors and raw master files, and only
-then staged and installed, stale pages last, so a failed run leaves
-the previous pages standing. The output directory is guarded: the
+then staged and installed, stale pages last. A failed install puts the
+previous pages back and says they stand as they were - where it can. The
+one failure mode an operator most needs is the other one: where a new page
+cannot be unlinked or an old one cannot be moved back, the sync dies naming
+the stranded files and says they are preserved in the staging folder's
+`old/` directory, which it deliberately does not clean up. That message
+overstates it, twice. `old/` holds only old copies: the pages that could
+not be moved back, and the old copy of a replaced page whose new copy could
+not be unlinked and still stands in the output. A brand-new page - or the
+sync marker - that could not be unlinked is named in the same stranded list
+and has no copy in `old/` at all, because there was no previous one; it
+stands only in the output, where it does not belong. Every page restored
+successfully, and every page never moved, is already in the output
+directory. So `old/` alone is not a complete backup, and recovery is not
+simply the two locations together: put the `old/` copies back over the
+output, and remove any named file that has no `old/` copy. The message is
+the only pointer to that staging folder. The output directory is guarded: the
 source tree or anything inside it is refused however spelled, and a
 standing directory is cleaned only where it is empty, a clone of this
 wiki by its origin, or marked sync output by an earlier run. Two runs
@@ -436,11 +453,11 @@ ones this page adds:
 
 | Variable | Read where | Meaning |
 | --- | --- | --- |
-| `DD_INSTALL_JENKINS` | `install.ps1` | `1` selects the Windows test-node route; anything else refused |
+| `DD_INSTALL_JENKINS` | `install.ps1` | `1`, padded or not, selects the Windows test-node route; unset, empty or whitespace does not; any other value is refused, unless `-Jenkins` was given - the switch is case-insensitive - which wins before the variable is read |
 | `DD_INSTALL_JENKINS_JAVA` | `install.ps1` | Java 21 `java.exe` path, tried first |
 | `DD_INSTALL_JENKINS_LIST_DIR` | `install.ps1` | Folder holding the pinned lists |
 | `DD_INSTALL_JENKINS_AGENT_ROOT` | `install.ps1` | Agent folder to create; no default |
-| `DD_REQUIRE_SYSTEM_MENU_HELPER` | `Makefile.PL` | `1` makes an unbuildable helper a configuration failure |
+| `DD_REQUIRE_SYSTEM_MENU_HELPER` | `Makefile.PL` | `1` makes a Linux helper that cannot be built - `pkg-config` missing, or GTK 3 and Ayatana not found through it - or an unsupported operating system, a configuration death; without it the helper is skipped with a printed reason. It checks nothing on macOS or Windows |
 | `DD_JSDOM_NODE_MODULES` | Conformance harness | Absolute path to jsdom staged outside the checkout |
 | `DD_SUITE_LOCK` | Coverage gate | Host lock path, outside a harness |
 | `DD_NATIVE_PROVE_SCRIPT` | Coverage gate, Windows | Native prove script run through the current Perl |

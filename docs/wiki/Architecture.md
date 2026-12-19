@@ -1,244 +1,463 @@
-<!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
 # Architecture
 
 > Authored in the repository under docs/wiki. Verified from the code
-> at the verified commit named in the footer of this page: the NAME and
-> DESCRIPTION POD in each module, the actual `use` and `require`
-> statements, and the object wiring in the entry points. Where the POD
-> does not state a design intention, this page does not claim one. The
-> repository is the source of truth, and each module's own POD, indexed
-> in [API Reference](API-Reference), is the reference for that module.
+> at the commit in the verified-at line at the top of the template,
+> which the wiki sync carries into the generated page footer. The
+> module lists, constructor counts, cycles and reference edges on
+> this page are a dated textual scan of the source at that commit.
+> No enumerator stands in the tree: the snapshot at the end of this
+> page is hand-maintained text between markers now, with the method
+> and its limits stated in words beside it.
+> Where current behaviour is a defect, this page says so; it does not
+> present a defect as a design. Each module's own POD, indexed in
+> [API Reference](API-Reference), is the reference for that module.
 
-Developer Dashboard is one Perl distribution, `Developer::Dashboard`,
-with its modules under `lib/`, a thin `d2` command, staged private CLI
-helpers, and one compiled XS bundle. The browser interface, the command
-line, the shell prompt and the scheduled checks all work over the same
-runtime data. See [Manual](Manual) for the user view and
-[Namespacing](Namespacing) for the shared runtime parts in brief.
+Developer Dashboard is one Perl distribution with its modules under
+`lib/`, a `d2` switchboard, staged private CLI helpers and one
+compiled XS bundle. See [Manual](Manual) and
+[Namespacing](Namespacing).
 
 ## Two kinds of layer
 
-The word "layer" means two different things here, and keeping them apart
-makes the rest of this page easy to read.
+**Runtime layers (`DD-OOP-LAYERS`)** are directories on disk, and the
+chain is not simply home down to the current directory over every
+existing root. Environment-named layers come first and are not
+filtered for existence; the home runtime root is created if missing;
+and ancestor directories participate only under the home or a project
+root. Where both `.developer-dashboard/` and `.d2/` exist at one
+depth, both are searched and `.developer-dashboard/` has priority.
 
-**Runtime layers (`DD-OOP-LAYERS`)** are directories on disk. Starting
-at the home directory and walking down through every parent directory
-until the current working directory, every existing
-`.developer-dashboard/` and `.d2/` runtime directory participates. When
-both names exist at the same depth, both are searched independently;
-`.developer-dashboard/` has priority over `.d2/` at that depth and
-remains the write target. The deepest available runtime root is the
-write target, but bookmarks, navigation fragments, config, collectors,
-indicators, auth and session state lookups, the runtime
-`local/lib/perl5`, Docker Compose service folders, skills and custom
-CLI hooks are inherited across the full chain instead of only a single
-project-or-home split. That contract is described in
-[Namespacing](Namespacing); [EnvFiles](EnvFiles) covers the same chain
-for environment files, [Skills](Skills) for skill lookup, and
-[Collectors](Collectors) for collector state.
+Nor is the deepest root simply the write target. Configuration has
+its own overlay rules, bookmark and config env handling collapses
+layers in places, staged helpers always live in the home runtime, and
+some state lives in hashed roots. Read the lookup you care about in
+`PathRegistry`; [Namespacing](Namespacing), [EnvFiles](EnvFiles),
+[Skills](Skills) and [Collectors](Collectors) cover their own chains.
 
-**Code layers** are the groups of modules below: entry points, command
-helpers, registries and configuration, stores, pages, collectors, the
-web stack, skills, concurrency, native code and platform helpers. Code
-layers call downwards in the main, with a few named exceptions called
-out in the table.
+**Code layers** below are a reading aid, not a partition and not a
+dependency order. They do not call cleanly downwards. The enumerated
+snapshot at the end of this page names the two-module mutual references
+the scan finds - among them `Config` with `FileRegistry`,
+`EnvInclude` with `EnvLoader`, and `Folder` with `PathRegistry` -
+and longer cycles a two-module scan does not claim do stand: the
+collector runner reaching `CLI::Paths` is on one, and `WebSocket`
+reaching `Web::App` is on another, each with a return path in the
+table below. Three often-named edges are cross edges, not cycles,
+and an earlier form of this page called them cycles wrongly: the
+skill dispatcher reaching `CLI::Suggest`, `Zipper` building a
+`SkillDispatcher`, and `Web::Server` reaching `RuntimeManager` for
+its watcher have no return path in that table. An earlier form of this page
+claimed a few named exceptions and hand-written Calls lists; both
+were untrustworthy, and the enumerated edges replace them.
 
 ## The shape at a glance
 
 ```
-  You, in a shell          Your Perl program        A browser
-        |                         |                      |
-        v                         v                      v
-    bin/d2              Developer::Dashboard     Web::Server (PSGI)
-  (switchboard)           d2() -> Handle         -> Web::DancerApp
-        |                         |                      |
-        |  hooks, env,            |  paths in-process,   v
-        |  command lookup         |  other commands    Web::App
-        v                         v  through bin/d2      |
-  private CLI helpers  <----------+                      |
-  (share/private-cli,                                    |
-   _dashboard-core)                                      |
-        |                                                |
-        +--> CLI::* command modules                      |
-        |                                                |
-        v                                                v
-  +--------------------------------------------------------------+
-  | Runtime services, wired by hand with named arguments         |
-  |                                                              |
-  |  PathRegistry -> FileRegistry -> Config                      |
-  |  EnvLoader / EnvAudit / EnvInclude                           |
-  |  PageStore, PageResolver, PageDocument, PageRuntime,         |
-  |    ActionRunner, Auth, SessionStore                          |
-  |  Collector, CollectorRunner, CronSchedule, IndicatorStore,   |
-  |    Prompt, Housekeeper, Doctor, DockerCompose                |
-  |  SkillManager, SkillDispatcher                               |
-  |  RuntimeManager -> web service, collector loops,             |
-  |                    WebSocket companion                       |
-  |  SystemMenu -> SystemMenu::Runner -> System::Menu            |
-  +--------------------------------------------------------------+
-        |                    |                       |
-        v                    v                       v
-  DD-OOP-LAYERS        GoRoutine               Platform and
-  on disk: home        routines, channels,     small helpers
-  -> ... -> project    contexts, spawn
-                             |
-                             v
-                     One XS bundle (xlib/)
-                     GoRoutine engine and processes,
-                     Ps1 prompt engine, HTML escaping,
-                     PBKDF2, file watching, system menu
-                             |
-                             v
-                     native/ menu helper (macOS)
+    bin/d2 (switchboard: env, hooks, staging, command lookup)
+        |
+        +--> staged private helpers: some load a CLI::* module
+        |    directly, the rest exec _dashboard-core, which
+        |    delegates several of its own commands to CLI::* too
+        +--> custom commands and skill commands
+    Your Perl program -> Developer::Dashboard -> Handle
+        (paths in-process; SkillManager in-process for the skill
+         test; other commands through the d2 found on PATH)
+    A browser -> Web::Server -> Web::DancerApp -> Web::App
 
-  d2 ps1 -> Developer::Dashboard::Ps1 -> the C prompt engine
-            (it does not load the Perl module graph above)
+  Runtime services, wired by hand with named arguments, and also
+  routinely building their own collaborators inside:
+    PathRegistry, FileRegistry, Config, env loading and audit
+    PageStore, PageResolver, PageDocument, PageRuntime, ActionRunner
+    Collector, CollectorRunner, IndicatorStore, WriteSequence
+    Auth, SessionStore, Doctor, Housekeeper, DockerCompose
+    SkillManager, SkillDispatcher
+    RuntimeManager supervising web and collector loops; the
+      WebSocket companion starts and stops with the web; its own
+      supervisor restarts the serving loop, with no outside
+      watchdog if that supervisor gives up
+    SystemMenu::Runner, which calls SystemMenu; the core worker
+      is what loads System::Menu
+
+  GoRoutine (plain routines on the C engine; triggered callbacks
+    synchronous on the main interpreter) and Platform helpers
+  One XS bundle (xlib/): GoRoutine engine and processes, Ps1,
+    HTML escaping, PBKDF2, file watching, system menu
+  native/ menu helpers for macOS, Linux and Windows in the tree;
+    the supported system menu is macOS only
+
+  d2 ps1: bin/d2 still does env loading, hooks and staging first,
+    then Developer::Dashboard::Ps1 reaches the C prompt engine
 ```
+
+Note the directions an earlier diagram had backwards, and one it
+overstated. Inline is a minority, not most: of the 39 staged helper
+names, 16 stubs load a `CLI::*` module directly, `ps1` loads `Ps1`,
+and 22 exec `_dashboard-core` - and even there `complete`, `api`,
+`ask` and `skills` delegate to a `CLI::*` module and `stop`,
+`restart` and `log` to `CLI::RuntimeControl`, with `serve` mixed.
+So there is neither a `CLI::*` module per command nor a mostly
+inline core. And the menu runner calls `SystemMenu`, while the core
+worker loads `System::Menu`. Three native menu helpers ship in the
+tree, not a macOS one alone, but only the macOS menu is supported.
+Its interaction carries conditions: a plain click runs an entry
+that carries a click - a collector entry, once, where a persisted
+job stands for it - the hint is a tooltip, and Option-click opens
+detail and runs nothing only where a detail was recorded for that
+entry; collector entries always carry one, an entry handed to the
+menu API without hint or detail does not, and Option-click there
+falls through to the click.
 
 ## How the objects are built
 
-The object style is plain Perl. There is no Moose, Moo or similar object
-system in `lib/`; constructors take named arguments and bless a hash
-reference, and collaborators are passed in rather than built inside.
-Inheritance is almost absent: `Developer::Dashboard` inherits from
-`Exporter`, and `Web::StarmanHandler` and `Web::StarmanServer` subclass
-their Plack and Starman parents. Everything else composes.
+Plain Perl: no Moose or Moo in `lib/`. Constructors take named
+arguments and mostly bless a hash reference - `IndicatorStore::Watch`
+can return undef, and the Starman classes inherit. Collaborators are
+routinely built inside, not only passed in: the runtime manager,
+skill manager and dispatcher, file registry, WebSocket, web app and
+system menu all construct collaborators of their own, some lazily.
+Inheritance is almost absent: `Developer::Dashboard` from `Exporter`,
+and the two Starman classes from their parents.
 
-The composition root you can read is `share/private-cli/_dashboard-core`,
-the staged helper behind most built-in commands. In order, it builds:
+There is no central constructor contract. Enumerated at the verified
+commit: 30 column-0 `sub new`, exactly 7 users of the shared `PathsRegistryArg`
+guard, exactly 10 hand-rolled paths refusals in constructors - 9 of
+them the identical `Missing path registry`, `WebSocket` the one
+different wording -
+`PageRuntime` requiring nothing, and `SkillManager` inventing a
+registry it was not given. The enumerated snapshot names them.
 
-1. `PathRegistry`, then `FileRegistry` from it.
-2. `IndicatorStore` and `Collector` from the paths, then
-   `CollectorRunner` from the collectors, files, indicators and paths.
-3. `Config` from the files and paths, after which the configured file
-   aliases are registered back into the file registry.
-4. `PageStore`, `PageRuntime` (files, paths, configured path aliases),
-   `Auth`, `ActionRunner`, and `PageResolver` from the actions, config,
-   pages and paths.
-5. `DockerCompose`, `Doctor`, `Housekeeper`, `Prompt` (paths and
-   indicators) and `SessionStore`.
-6. `RuntimeManager` from the config, files, paths and collector runner,
-   plus an `app_builder` code reference. The web stack is loaded inside
-   that code reference, at the moment a server is actually built, and
-   nowhere else, so a command that never serves does not carry the web
-   and SSL load. The builder constructs `Web::App` from the actions,
-   auth, config, pages, prompt, page runtime, resolver and sessions,
-   then `Web::Server` around it.
+The composition root is `share/private-cli/_dashboard-core`, and it
+does not always reach the wiring: help and `complete` are answered
+and exit first. Then, in order: paths, files, indicators, collectors
+and their runner, config with file aliases registered back, pages,
+page runtime, auth, actions, resolver, Docker, doctor, housekeeper,
+prompt, sessions, and the runtime manager with an `app_builder`. The
+builder loads the web stack only when a server is built, and it
+constructs a fresh second page store for the web app while the
+resolver keeps the original page store, so the web app and the
+resolver do not share that object. The builder also gives the web
+app a fresh auth and a fresh session store; the resolver holds
+neither, its constructor taking only actions, config, pages and
+paths, so there is no resolver copy of those two to compare.
 
-`app.psgi` in the repository root wires only the web-facing subset, in
-its own order: `PathRegistry`, `FileRegistry`, `Config`, `PageStore`,
-`IndicatorStore`, `PageRuntime`, `Auth`, `ActionRunner`,
-`PageResolver`, `Prompt`, `SessionStore`, `Web::App`, then
-`Web::Server` for its PSGI application. It wires none of `Collector`,
-`CollectorRunner`, `Doctor`, `Housekeeper`, `DockerCompose` or
-`RuntimeManager`, so a PSGI host gets the pages and routes with no
-collector loops, watchdog, WebSocket companion or lifecycle manager.
-The listening host and port belong to the PSGI host tool; `psgi_app`
-binds nothing. Most
-constructors that need the paths registry refuse to build without it,
-through the shared guard in `PathsRegistryArg`.
+`app.psgi` is not the same table minus loops. It passes no config to
+`Web::App` and no paths to `Web::Server`, so skill `lib/Dashboard.pm`
+extensions cannot load through it, and it wires none of the collector
+runner, doctor, housekeeper, Docker or runtime manager, and no
+WebSocket. Treat it as a partial PSGI entry, not an equivalent one.
 
-## The code layers
+## The code layers, with what is dead said plainly
 
-| Layer | Modules | Responsibility | Calls |
-| --- | --- | --- | --- |
-| Entry points | `bin/d2`; `Developer::Dashboard`, `Handle`; `app.psgi` | `d2` is a thin switchboard: bootstrap, the main hook gate, layered per-command hooks, staging built-in helpers, resolving the effective command from the deepest child layer back to home, then exec. `use Developer::Dashboard` exports `d2()` and the GoRoutine functions, and makes `env->include(...)` available. | `bin/d2` loads `CLI::Help`, `InternalCLI`, `CLI::Suggest`, `Runtime::Result`, `Platform`, `EnvLoader`, `EnvAudit`, `PathRegistry`, `SkillManager` and friends, then execs a helper, a custom command or a skill command. `Handle` builds `PathRegistry`, `FileRegistry` and `Config` for in-process paths, and shells out to `d2` for everything else. |
-| Command helpers | `share/private-cli/*` (including `_dashboard-core`), `InternalCLI`, `CLI::*` | The real built-in command implementations, staged under `~/.developer-dashboard/cli/dd/` instead of exposed as global commands. `CLI::Help` is the canonical help and action catalog that help and completion share; the rest are, by name, `CLI::Paths` and `CLI::Files`, `CLI::OpenFile` with `CLI::OpenFileChooser`, `CLI::OpenFileGrep`, `CLI::OpenFileRg`, `CLI::OpenFileJavaSource` and `CLI::OpenFileUtil`, `CLI::Query`, `CLI::Skills`, `CLI::Which`, `CLI::Complete`, `CLI::Suggest`, `CLI::Progress` (the terminal task board), `CLI::RuntimeControl`, `CLI::Upgrade`, `CLI::API`, `CLI::Ask`, `CLI::Source` (shipped, but its command is not registered with the switchboard, so nothing dispatches to it), `CLI::Ticket` (tmux workspaces), `CLI::TableHelpers` and `CLI::SeededPages`. | Helpers load the runtime services and the `CLI::*` module for their command. `CLI::*` modules call `PathRegistry`, `FileRegistry`, `Config`, `JSON`, `Platform` and, where relevant, `SkillManager` and `SkillDispatcher`. `CLI::OpenFile` composes its chooser, grep, ripgrep, Java source and utility modules. |
-| Registries, config, env | `PathRegistry`, `FileRegistry`, `Config`, `EnvLoader`, `EnvAudit`, `EnvInclude`, `PerlEnv`, `PathIdentity`, `PathsRegistryArg`, `Runtime::Result` | The central logical directory registry used across the runtime, shell helpers and background services, including the runtime layer chain; logical file names mapped to concrete files; global and repo-local configuration merged by logical identity, so deeper layers override fields without discarding inherited defaults; layered `.env` and `.env.pl` loading with provenance; hook `RESULT` and `LAST_RESULT` accessors. | `Config` calls `JSON` and `FileRegistry`. `EnvLoader` calls `EnvAudit`, `EnvInclude`, `PerlEnv` and `PathIdentity`. `PathRegistry` is near the bottom: `JSON`, `PathIdentity` and the older `Folder` wrapper. |
-| Stores | `PageStore`, `Collector`, `IndicatorStore` and `IndicatorStore::Watch`, `SessionStore`, `Auth` | File-backed state, one owner per kind: saved page documents and transient encoded page transport; collector job definitions, status, latest outputs and log transcripts with retention; small status indicators for the prompt and dashboard views; helper login sessions on disk; the local-first trust model and helper user records. | Stores take the paths registry and call `JSON`, `Codec`, `TimeUtils`, `IsoTimestamp` and similar small helpers. `Auth` calls `Crypto::PBKDF2` for password stretching. `IndicatorStore` calls `CronSchedule`, its optional filesystem `Watch`, and `Collector`. |
-| Pages and actions | `PageDocument`, `PageResolver`, `PageRuntime` and `PageRuntime::StreamHandle`, `ActionRunner`, `Codec` | The common page model for saved, transient encoded and provider-generated pages; resolving pages from saved files and generated sources into that model; Template Toolkit rendering and `CODE*` block execution with captured output; built-in and trusted command actions, including encoded action payloads. | `PageResolver` is handed the actions, config, pages and paths. `PageRuntime` calls `EnvLoader`, `Platform`, `DataHelper`, `Zipper`, `Folder`, `GoRoutine`, and also `RuntimeManager` and `CollectorRunner`, so this is not a strictly downward edge. `ActionRunner` calls `CommandRunner` and `GoRoutine`. |
-| Collectors, indicators, prompt | `CollectorRunner`, `CronSchedule`, `CommandRunner`, `ProcessSupervision`, `Prompt`, `Ps1`, `Housekeeper`, `Doctor` | Collector jobs on demand and as managed background loops: scheduling, timeouts, process naming, persisted loop state, shell and Perl collectors, indicator icons from stdout JSON. `CronSchedule` is pure parsing and matching; it keeps no state and never decides whether a job should fire. `Prompt` renders the shell prompt from cached indicator state, directory context and git metadata. `Ps1` is the thin Perl face of the native `d2 ps1` engine. `Doctor` audits runtime permissions and staged helper drift; `Housekeeper` removes stale dashboard-owned temp state. | `CollectorRunner` calls `Config`, `CommandRunner`, `CronSchedule`, `ProcessSupervision`, `Platform`, `InternalCLI`, `CLI::Paths` and `GoRoutine`. `Prompt` calls `Collector`. `Ps1` calls no other dashboard module; it goes straight to the XS engine, and dies when the compiled extension cannot be loaded. |
-| Runtime lifecycle | `RuntimeManager`, `UpdateManager`, `SeedSync`, `CLI::SeededPages` | The lifecycle of the web service and the managed collector loops, including stop and restart orchestration and the collector watchdog that restarts unexpectedly dead loops and records explicit attention-required state after repeated crashes. Managed updates sit beside it. `SeedSync` and `CLI::SeededPages` keep the non-destructive refresh policy for managed files that already exist; core seeds no starter page files. | `RuntimeManager` calls `Collector`, `CollectorRunner`, `Config`, `FileRegistry`, `IndicatorStore`, `PathRegistry`, `InternalCLI`, `ProcessSupervision`, `Platform` and `GoRoutine`; it requires `WebSocket` and `Web::StarmanServer` when it starts the companion, and builds the web server only through the `app_builder` it was handed. |
-| Web | `Web::Server`, `Web::Server::Daemon`, `Web::DancerApp`, `Web::App`, `Web::StarmanHandler`, `Web::StarmanServer` | `Web::Server` reserves the local listen address, builds the Dancer2 PSGI app, passes the path registry so skill `lib/Dashboard.pm` extensions can load, and runs it through Plack::Runner: the dashboard's own Starman handler and server off Windows, Standalone on Windows, with an SSL front end when SSL is on. `Web::DancerApp` owns the HTTP route table under Dancer2, loads active skill extensions before constructing the shared app, normalises each request, enforces authorisation, and delegates page and action work to `Web::App`. `Web::App` handles the browser-facing routes, the helper login flow, page rendering modes, page and action execution endpoints and static files. | `Web::Server` -> `Web::DancerApp` -> the `Web::App` object it was handed. `Web::DancerApp` loads no dashboard module itself; the app arrives as an argument. `Web::App` calls `PageDocument`, `PageRuntime`, `Codec`, `Zipper`, `SkillDispatcher`, `SkillManager`, `Auth`, `IndicatorStore::Watch`, `HtmlEscape` and `Platform`, and uses the stores and services it was constructed with. |
-| WebSocket companion | `WebSocket` | Its own listener, separate from the web server's pages: core sockets for transport, the RFC 6455 handshake and framing in the module, and the GoRoutine family for all concurrency. Three subscription kinds: a collector's log, a command's output, and the all-collectors status stream. It runs as a routine inside the web process, not as a child process, and its lifecycle follows the web's. See [WebSocket](WebSocket). | Started and stopped by `RuntimeManager`. It calls `Config`, `EnvLoader`, `EnvAudit`, `Collector`, `IndicatorStore`, `Prompt`, `SessionStore`, `Auth`, `FileRegistry`, `SkillDispatcher`, `Web::App`, `Platform` and `GoRoutine`. |
-| Skills | `SkillManager`, `SkillDispatcher`, `SKILLS`, `CLI::Skills`, `DockerCompose` | Installed skills under the active runtime layers: install, uninstall, list and resolve; command and hook execution with isolation, configuration reading, skill path resolution and output capture; the shipped skill authoring reference. `DockerCompose` resolves layered Compose inputs, runtime and skill service folders included, into a final command line and can execute it. See [Skills](Skills) and [Docker](Docker). | `SkillManager` calls `PathRegistry`, `Platform`, `StreamDrain` and `GoRoutine`. `SkillDispatcher` calls `SkillManager`, `EnvLoader`, `Runtime::Result`, `PageDocument`, `IndicatorStore::Watch`, `CLI::Suggest` and `GoRoutine`. `DockerCompose` calls `EnvLoader` and `JSON`. |
-| System menu | `SystemMenu`, `SystemMenu::Runner`, `System::Menu`, `native/` | The configuration and presentation boundary between the indicator store and an operating-system menu adapter; an opt-in runner that keeps the blocking native event loop in a plain separate process, explicitly out of the GoRoutine engine; and the low-level Perl-facing menu API over the XS bundle and its platform helper. The supported system menu is macOS only at this time. Selectors and native helpers for other platforms still ship in the code, but neither is a supported menu and no guide should tell a reader to configure one. | `SystemMenu` calls `Collector`, `CollectorRunner`, `CronSchedule`, `FileRegistry`, `IndicatorStore` and `PathRegistry`. The runner calls `SystemMenu`, `CollectorRunner`, `Platform` and `GoRoutine` process functions, and spawns the private menu helper; the worker loads `System::Menu`, which goes through the XS bundle to the native helper. |
-| Concurrency and processes | `GoRoutine`, `CommandRunner`, `ProcessSupervision`, `StreamDrain` | Go-style routines that run genuinely in parallel, with named channels, waitgroups and contexts, plus a separate native process API: `spawn`, process inspection, waiting and termination. A plain `go` runs on the parallel C engine; a `go` with triggers (timer, IO readiness, process exit) is a service routine and keeps its main-thread dispatch. There is no shared state between routines; values move through named channels. | Almost everything that waits, watches or spawns calls `GoRoutine`: the collector runner, runtime manager, web server, WebSocket, skills, actions and process supervision. `GoRoutine` itself requires the XS bundle, loaded through `HtmlEscape`, and dies without it. |
-| Native XS and C | `xlib/HtmlEscape.xs` including `Native.xs`, `GoRoutine012.xs`, `GoRoutineProcess.xs`, `SystemMenu.xs`, `Ps1.xs`; the `xlib/*.h` engines; `native/` | One XS bundle, one boot module, built as `Developer::Dashboard`. It carries HTML escaping, PBKDF2 and filesystem watching (`Native.xs`), the GoRoutine parallel engine and native processes, the system menu XSUBs, and the whole `d2 ps1` prompt flow in C. The menu helper in `native/` is a separate small program the menu adapter talks to. | Loaded once, by `HtmlEscape` through XSLoader. A missing extension is the only load condition that selects the documented Perl path for HTML escaping; other XS load errors remain visible. `GoRoutine` and `Ps1` have no Perl fallback and die when the extension is absent. `Crypto::PBKDF2` and `IndicatorStore::Watch` check whether it loaded and degrade as their POD describes. |
-| Platform and small helpers | `Platform`, `Platform::TempSteward`, `JSON`, `Codec`, `HtmlEscape`, `TextUtils`, `TimeUtils`, `IsoTimestamp`, `FileSlurp`, `DirEntries`, `PathIdentity`, `Version`, `Crypto::PBKDF2` | `Platform` centralises the small amount of operating-system and shell awareness needed so prompt integration, command execution and extension loading work across Unix-style systems and Windows Strawberry Perl installs. The rest are single homes for shared work: one JSON backend and output style, payload encoding, escaping, text and time helpers, whole-file reads, directory listing, canonical path identity, version metadata. | These sit at the bottom and are called from every layer above. `Platform` calls only its own `TempSteward`. |
-| Older compatibility wrappers | `File`, `Folder`, `DataHelper`, `Zipper` | File and folder helpers, JSON helpers and token and Ajax URL helpers kept for older bookmark code, under the `Developer::Dashboard::` namespace so the distribution does not pollute CPAN with generic package names. The bookmark CODE runtime imports the short JSON helper names from `DataHelper` automatically for every block. | Called by `PageRuntime`, `Web::App`, `PathRegistry` and saved page code. |
+Entry points. `bin/d2` bootstraps, loads layered env, runs hooks,
+stages helpers, resolves the command and execs or, on Windows, runs
+it without exec. `Handle` does not shell out for everything but
+paths: its skill test builds a `SkillManager` in-process, and what it
+shells to is the bare `d2` found on `PATH`. Helpers are staged under
+the home runtime's `cli/dd/` - `~/.d2` where only that exists - and
+core stubs exec `_dashboard-core`; many commands have no `CLI::*`
+module at all.
+
+Registries, config, env. `Config` merges global, skill fragments and
+repo configuration: hashes recursively, collectors, providers and
+indicators by identity, other arrays and scalars replaced wholesale.
+`PathRegistry` lazily reaches `Platform`; `Folder` compile-loads
+`Config`, `FileRegistry` and `PathRegistry`, which is one of the
+cycles; `EnvLoader` uses the JSON helper.
+
+Stores. Not every store simply takes paths: `IndicatorStore::Watch`
+takes an optional backend and may return undef, and `Auth` needs the
+file registry too. `WriteSequence`, the standing write counter the
+collector and indicator stores share, belongs here; an earlier table
+omitted it from every layer and put several other modules in two.
+The enumerated list is the exhaustive one.
+
+Pages and actions. `PageResolver` requires an actions object, stores
+it and never uses it: a dead dependency, not wiring. `ActionRunner`
+reaches `CommandRunner` only for Windows background termination; its
+foreground path is its own system call with an alarm.
+
+Collectors and lifecycle. `Doctor` covers permissions, helper drift,
+shell bootstrap, SSL and hook results, and `Housekeeper` more than
+stale temp state; read their POD for scope. `CollectorRunner` loads
+`InternalCLI` and never calls it, and so does `RuntimeManager` - the
+scanned edges at the end of this page mark both load-only. The server
+itself always comes from the runtime manager's `app_builder` -
+foreground, background child and SSL backend alike; the object it
+constructs directly is a `Web::Server::Daemon` descriptor handed to
+that server, not a second server. Its watchdog also restarts stalled
+collector loops, not only dead ones; the WebSocket companion has no
+outside watchdog, only its own serving-loop supervisor.
+`UpdateManager` is dead - no production caller; the real
+upgrade is `CLI::Upgrade`. `SeedSync` is an MD5 comparison only, and
+`CLI::SeededPages` has no live caller and a `page_for_id` that always
+dies.
+
+Web. `Web::Server`'s paths are optional; with SSL on it is a proxy
+front end plus an isolated backend, not in-process PSGI; and what an
+earlier page called reserving an address is a bind that is then
+closed. `Web::DancerApp` receives the app already constructed, loads
+skill extensions itself - dynamically loading each skill's
+`lib/Dashboard.pm`, with hard-coded class checks and direct hash
+reaches, so "loads no dashboard module" was false - and authorisation
+is `Web::App`'s, with login, logout and the favicon bypassing it.
+
+WebSocket. Four subscription kinds - all-collectors status, one
+collector, attach, and command - plus the built-in status identity,
+not three. The listener runs in the web process, but command
+producers are child processes.
+
+Skills. The dispatcher's references run well past an earlier short
+list - path registry, platform, Perl env, stream draining and
+directory entries among them; see the enumerated edges.
+`DockerCompose` is a general runtime service, not a skills module,
+and `SKILLS` is a POD-only reference, not runtime code.
+
+System menu. Two processes stand beyond the runner, not one: the
+runner loads GoRoutine and spawns a Perl worker through it, and that
+worker, through the XS bridge, posix-spawns the native helper that
+holds the event loop. The runner also signals the worker and its
+family directly in teardown, so spawns-and-waits through GoRoutine
+is true but incomplete. Supported on macOS only, as above.
+
+Concurrency, native code, helpers. Plain routines share no Perl
+state; triggered callbacks run synchronously on the main interpreter
+and share its lexicals, and `repeat` alone makes a service routine.
+The XS bundle is not loaded once by `HtmlEscape` alone: `Ps1` calls
+XSLoader directly. The helpers are not all at the bottom -
+`Platform::TempSteward` reaches GoRoutine and so the XS bundle - and
+there is not one JSON backend: the JSON helper uses JSON::XS with a
+JSON::PP salvage path, and several modules use JSON::XS directly,
+bypassing it. Of the older wrappers, `File` has no production caller,
+and `Zipper` builds a `SkillDispatcher`.
 
 ## A few flows, end to end
 
-**A command.** `d2` loads the layered env files, runs the main hook
-gate before any command is resolved, runs the per-command hooks across
-the runtime layers, stages the built-in helpers if they need it, resolves
-the effective command from the deepest child layer back to home, and
-execs the resolved helper, custom command or skill command. Hook output
-streams to the terminal and is accumulated as JSON in `RESULT`, with
-`LAST_RESULT` for the hook that just ran; `Runtime::Result` hides the
-spill to `RESULT_FILE` when the payload grows too large for a safe exec
-environment. In the main gate, a `[[STOP]]` marker on a hook's stderr
-stops the invocation: the remaining hooks are skipped, the command does
-not run, and `d2` exits 1. For per-command hooks, only that explicit
-marker stops the remaining hook files; a non-zero exit code alone is
-recorded but does not skip later hooks. See
-[CLI Reference](CLI-Reference).
+**A command.** Built-ins are resolved before custom commands, so a
+deeper custom command never shadows a built-in of the same name. On
+Windows the resolved command is run, not exec'd. Hook output is not
+uniformly streamed: per-command doctor hooks are not streamed, so
+doctor JSON stays clean from those, but main-gate hooks always
+stream, doctor included, and can still pollute it. The main hook
+gate is skipped only when `DEVELOPER_DASHBOARD_MAIN_GATE` stands
+true in the environment - an empty or `0` value does not skip it,
+and inherited environment in general skips nothing. The gate sets
+that flag locally for its own main-gate hook loop alone, and the
+previous state is restored when the loop returns, so it stands
+true inside a main-gate hook but is not passed on by the gate to
+the per-command hooks that run afterwards. A per-command hook sees
+it true only if it already stood true before the gate, in which
+case the gate was skipped; otherwise a nested `d2` started by a
+per-command hook can run the main gate again. A `[[STOP]]`
+marker on a main-gate hook's stderr stops the invocation and `d2`
+exits 1; for per-command hooks only that marker stops the remaining
+hooks. See [CLI Reference](CLI-Reference).
 
-**A page.** `Web::Server` builds the Dancer2 app once at startup,
-loading skill `lib/Dashboard.pm` extensions then, not once per request;
-their hooks still execute for each matching request. `Web::DancerApp`
-normalises and authorises the request and hands the namespaced `/app`,
-`/ajax`, `/js`, `/css` and `/others` surfaces back to the backend
-dispatcher in `Web::App`, so the installed PSGI server stays in lock-step
-with the backend smart router. Pages resolve through `PageResolver` and
-`PageStore` into `PageDocument`, render and execute through
-`PageRuntime`, and actions run through `ActionRunner`. Trust tiers,
-helper sessions and the cross-site checks are `Auth`, `SessionStore` and
-`Web::App` itself; see [Access](Access), [Pages](Pages) and
-[Security](Security).
+**A page.** Skill extensions load at server startup where paths were
+passed - not through `app.psgi` - and SSL means a second process.
+Named routes bypass the smart dispatcher, skill pages go through
+`SkillDispatcher`, and transient pages bypass the resolver. Saved
+pages resolve through `PageResolver` and `PageStore` into
+`PageDocument` and render through `PageRuntime`. See [Access](Access),
+[Pages](Pages) and [Security](Security).
 
-**A collector.** `Config` merges the collector entries across the
-layers. `CollectorRunner` decides when a job fires, using `CronSchedule`
-for cron expressions and adding its own per-minute de-duplication, runs
-shell or Perl collectors with timeouts through `CommandRunner` and
-`GoRoutine`, and persists job, status, output and log state through
-`Collector`. Indicators land in `IndicatorStore`, which the prompt, the
-browser, the WebSocket status stream and the macOS menu all read.
-`RuntimeManager` owns the managed loops and the watchdog. See
+**A collector.** Shell collectors run as child processes with
+timeouts; Perl code collectors are evaluated inside the runner itself
+under an alarm, not through `CommandRunner` or a routine. State
+persists through `Collector`, indicators land in `IndicatorStore`,
+and `RuntimeManager` supervises the loops the runner owns. See
 [Collectors](Collectors) and [Runtime](Runtime).
 
-**The prompt.** `d2 ps1` does not render through `Prompt`. The whole
-flow - option parsing, layered state reads, the collector sync decision
-and write, core indicator refresh, tmux ticket priming and the render
-itself - lives in the compiled C engine in `xlib/Ps1Engine.h`, reached
-through `Developer::Dashboard::Ps1`, so the shell prompt loads without
-compiling the Perl module graph. The engine renders the same prompt
-format `Prompt` produces, byte for byte, and `Prompt` remains the
-renderer for the prompt's other consumers. See [Prompt](Prompt).
+**The prompt.** `bin/d2` does env loading, hooks and staging before
+`d2 ps1` reaches the C engine, so it does not avoid the Perl graph
+entirely; the render flow itself is in `xlib/Ps1Engine.h`. `Prompt`
+remains in the tree with no production caller of its renderer. See
+[Prompt](Prompt).
 
-**Live streams.** Starting the web service starts the WebSocket
-companion on its own port; stopping the web releases the listener; there
-is no separate start or stop for it. A page subscribes with one text
-frame naming what it wants to watch, and refusals are named, never
-silent. See [WebSocket](WebSocket).
+**Live streams.** Starting the web service tries to start the
+WebSocket companion. In a managed background start a recorded bind
+failure on a realtime port of its own, or that port held by
+processes outside the serve, fails staging: the spawned web child is
+terminated and the start dies. Warning-and-continue is the
+foreground form and companion failures other than that bind. A
+serving loop that exits later is restarted by the companion's own
+supervisor after a short pause while its context is live, with setup
+on a restart tried three times running; if that setup keeps failing
+the supervisor stops, and no outside watchdog restarts it. Public
+start and stop exist on the server
+object. Binary and fragmented frames are accepted, and some protocol
+errors close silently, so refusals are not always named. See
+[WebSocket](WebSocket).
 
-**A skill command.** Skill lookup follows the runtime layers, and a
-same-named deeper skill shadows by the deepest matching layer.
-`SkillDispatcher` loads the skill environment in order - home runtime
-defaults, skill and skill `cli/` files, then deeper project runtime
-files, with values explicitly inherited from the invoking shell keeping
-highest precedence - runs hooks in sorted order, and executes the command
-in isolation. Skills can also contribute pages, navigation, config,
-collectors, Docker Compose services and Dancer2 extensions. See
-[Skills](Skills).
+**A skill command.** Lookup merges per command across layers, so a
+shallower layer's command can be the one that runs; deepest-skill
+shadowing is not the whole story. Skill layers run in order and
+hooks are sorted by name within each layer, not globally, so a hook
+in an earlier layer can run before an earlier-named hook in a later
+layer. Each hook is given the skill environment before it runs -
+the skill
+variables and the skill runtime layers are loaded for the hook, not
+only for the command after it. On POSIX the CLI form then
+exec-replaces the helper process with the command; on Windows it
+runs the command and exits with its status. Neither is a sandbox,
+and the POSIX form is not a child kept apart from the helper - it is
+the helper, replaced. See [Skills](Skills).
 
 ## What this page does not claim
 
-Module POD does not mark a stability or support level for individual
-modules, so this page does not invent one; [Perl Modules](Perl-Modules)
-says what that means if you are writing Perl against them. Counts and
-edges above are as read at the verified commit named in the footer of this page, and lazy
-`require` calls inside subroutines mean a module can be reachable at run
-time without appearing in another module's compile-time `use` list. The
-table names the edges that matter for reading the code, not every edge
-in the distribution.
+No stability level, because the POD marks none; [Perl Modules](Perl-Modules)
+says what that means for your code. The scan behind the lists below is textual: a
+module name in a string counts as a reference, short names and
+objects handed in by a caller are invisible, and cycles listed are
+two-module only. Those limits are stated here rather than smoothed
+over.
+
+## Module lists and reference edges
+
+A dated snapshot from a textual scan at the verified commit,
+cdf579729e1ebc447b4efce60ac4f194222feaa3, not a live inventory.
+No enumerator stands in the tree and there is no script to run: the
+block between the markers is hand-maintained text now, and the
+method is stated here in words so it can be re-derived rather than
+trusted. A module is a `lib/**/*.pm` file named by its path under
+`lib/`. Code means a file minus POD, its `__END__` or `__DATA__`
+tail and full-line comments, with heredoc bodies and strings kept,
+so edges are references, not calls; a name in a string counts,
+deliberately, because dynamic require targets are strings. An edge
+exists when a module's code spells another's full package name as a
+whole name - a longer package built on it, such as a generated
+sandpit package under the main module's name, is not an edge to that
+module; it
+is load-only only when every spelling is a bare use, an empty use
+or a bare require, while a nonempty import list - a qw list, a
+quoted name, a parenthesised list, or one spread over several
+lines - counts as a reference, as does any spelling outside the use
+or require statement itself. Every load-only mark below is a bare
+or empty `use` in the source at that commit. Short names, aliases
+and objects handed in by a caller are invisible and are not
+claimed. Constructors are column-0 `sub new`; guard users spell
+`require_paths_arg` outside `PathsRegistryArg` itself; production
+means `lib/`, `bin/d2`, `app.psgi` and `share/private-cli/` code
+other than the module itself; and cycles listed are two-module
+only. When the source moves, re-derive the whole block by this
+method at a named commit and edit the text between the markers to
+match, naming that commit, rather than patching single lists.
+
+<!-- module-snapshot: start -->
+- Modules: 91
+- Column-0 sub new: 30 (ActionRunner, Auth, CLI::Progress, CLI::Suggest, Collector, CollectorRunner, Config, DockerCompose, Doctor, FileRegistry, Handle, Housekeeper, IndicatorStore, IndicatorStore::Watch, PageDocument, PageResolver, PageRuntime, PageStore, PathRegistry, Prompt, RuntimeManager, SessionStore, SkillDispatcher, SkillManager, SystemMenu::Runner, UpdateManager, Web::App, Web::Server, Web::Server::Daemon, WebSocket)
+- require_paths_arg users: 7 (Collector, Doctor, FileRegistry, Housekeeper, IndicatorStore, PageStore, Prompt)
+- No production reference at all: File, SKILLS, UpdateManager
+- Two-module mutual references (textual, by the method above: the
+  first pair's return edge is a die string in GoRoutine naming the
+  XS bundle, not a load or a call, and System::Menu's edge to the
+  main module is a die string too, while HtmlEscape and Ps1 name it
+  to XSLoader):
+  - Developer::Dashboard <-> GoRoutine
+  - Config <-> FileRegistry
+  - Config <-> Housekeeper
+  - EnvInclude <-> EnvLoader
+  - Folder <-> PathRegistry
+
+| Module | References (load-only marked) |
+| --- | --- |
+| Developer::Dashboard | EnvInclude, GoRoutine, Handle, PathIdentity, Version |
+| ActionRunner | Codec, CommandRunner, GoRoutine, JSON, PageDocument, PathIdentity, Platform, TimeUtils |
+| Auth | Crypto::PBKDF2, JSON, TimeUtils |
+| CLI::API | Config, FileRegistry, JSON, PathRegistry |
+| CLI::Ask | Config, FileRegistry, FileSlurp, JSON, PathRegistry, Platform |
+| CLI::Complete | CLI::Help, CLI::Paths, CLI::Suggest, CLI::TableHelpers, CLI::Ticket, Collector, Config, FileRegistry, PathRegistry |
+| CLI::Files | CLI::TableHelpers, Config, FileRegistry, JSON, PathIdentity, PathRegistry (load-only) |
+| CLI::Help | InternalCLI |
+| CLI::OpenFile | CLI::OpenFileChooser, CLI::OpenFileGrep, CLI::OpenFileJavaSource, CLI::OpenFileRg, CLI::OpenFileUtil, Config, FileRegistry, PathIdentity, PathRegistry, Platform |
+| CLI::OpenFileChooser | CLI::OpenFileUtil, StreamDrain |
+| CLI::OpenFileGrep | Platform |
+| CLI::OpenFileJavaSource | CLI::OpenFileUtil |
+| CLI::OpenFileRg | Platform |
+| CLI::OpenFileUtil | none |
+| CLI::Paths | CLI::TableHelpers, Config, JSON, PathIdentity, PathRegistry |
+| CLI::Progress | none |
+| CLI::Query | JSON |
+| CLI::RuntimeControl | CLI::Progress, JSON, TimeUtils |
+| CLI::SeededPages | JSON, PageDocument, SeedSync |
+| CLI::Skills | CLI::Progress, CLI::TableHelpers, JSON, PathIdentity, PathRegistry, SkillDispatcher, SkillManager |
+| CLI::Source | none |
+| CLI::Suggest | InternalCLI, PathRegistry, Platform, SkillManager |
+| CLI::TableHelpers | PathIdentity, PathRegistry |
+| CLI::Ticket | CLI::Paths, Config, EnvAudit, EnvLoader, FileRegistry, PathIdentity, PathRegistry, Platform |
+| CLI::Upgrade | Platform |
+| CLI::Which | CLI::TableHelpers, DirEntries, InternalCLI, PathRegistry (load-only), Platform, SkillDispatcher, SkillManager |
+| Codec | none |
+| Collector | FileSlurp, IsoTimestamp, JSON, PathRegistry, PathsRegistryArg, TimeUtils, WriteSequence |
+| CollectorRunner | CLI::Paths, CommandRunner, Config, CronSchedule, FileSlurp, GoRoutine, InternalCLI (load-only), JSON, PathIdentity, PerlEnv (load-only), Platform, ProcessSupervision, TimeUtils |
+| CommandRunner | GoRoutine, PathIdentity, PerlEnv, Platform |
+| Config | FileRegistry, Housekeeper, JSON, PathRegistry |
+| CronSchedule | none |
+| Crypto::PBKDF2 | HtmlEscape |
+| DataHelper | JSON |
+| DirEntries | none |
+| DockerCompose | DirEntries, EnvLoader, JSON, PathIdentity |
+| Doctor | Config, InternalCLI, JSON, PathsRegistryArg, Platform |
+| EnvAudit | JSON |
+| EnvInclude | DirEntries, EnvAudit, EnvLoader, PathRegistry |
+| EnvLoader | EnvAudit, EnvInclude, JSON, PathIdentity, PerlEnv |
+| File | Config, FileRegistry, PathRegistry |
+| FileRegistry | Config, PathsRegistryArg |
+| FileSlurp | none |
+| Folder | Config, FileRegistry, PathIdentity, PathRegistry |
+| GoRoutine | Developer::Dashboard, HtmlEscape |
+| Handle | Config, FileRegistry, JSON, PathIdentity, PathRegistry, SkillManager |
+| Housekeeper | Collector, CollectorRunner, Config, FileRegistry, JSON, PathsRegistryArg, SessionStore, TimeUtils |
+| HtmlEscape | Developer::Dashboard |
+| IndicatorStore | Collector, CronSchedule, IndicatorStore::Watch, JSON, PathIdentity, PathsRegistryArg, WriteSequence |
+| IndicatorStore::Watch | HtmlEscape |
+| InternalCLI | CLI::SeededPages, Platform, SeedSync |
+| IsoTimestamp | none |
+| JSON | none |
+| PageDocument | HtmlEscape, JSON, TextUtils |
+| PageResolver | PageDocument |
+| PageRuntime | CollectorRunner, DataHelper, EnvLoader, FileRegistry, Folder, GoRoutine, JSON, PageDocument, PageRuntime::StreamHandle, PerlEnv, Platform, RuntimeManager, Zipper |
+| PageRuntime::StreamHandle | none |
+| PageStore | Codec, PageDocument, PathIdentity, PathsRegistryArg, Platform |
+| PathIdentity | none |
+| PathRegistry | Folder, JSON, PathIdentity, Platform |
+| PathsRegistryArg | none |
+| PerlEnv | Platform |
+| Platform | Platform::TempSteward |
+| Platform::TempSteward | GoRoutine |
+| ProcessSupervision | GoRoutine, InternalCLI, Platform |
+| Prompt | Collector, PathIdentity, PathsRegistryArg |
+| Ps1 | Developer::Dashboard |
+| Runtime::Result | Platform |
+| RuntimeManager | Collector, CollectorRunner, Config, DirEntries, FileRegistry, GoRoutine, IndicatorStore, InternalCLI (load-only), JSON, PathRegistry, Platform, ProcessSupervision, TimeUtils, Web::Server::Daemon, Web::StarmanServer, WebSocket |
+| SKILLS | none |
+| SeedSync | none |
+| SessionStore | IsoTimestamp, JSON, TimeUtils |
+| SkillDispatcher | CLI::Suggest, DirEntries, EnvLoader, GoRoutine, IndicatorStore::Watch, PageDocument, PathRegistry, PerlEnv, Platform, Runtime::Result, SkillManager, StreamDrain |
+| SkillManager | GoRoutine, PathIdentity, PathRegistry, Platform, StreamDrain |
+| StreamDrain | none |
+| System::Menu | Developer::Dashboard, HtmlEscape, Version (load-only) |
+| SystemMenu | Collector, CollectorRunner, CronSchedule, FileRegistry, IndicatorStore, PathRegistry |
+| SystemMenu::Runner | CollectorRunner, GoRoutine, Platform, SystemMenu |
+| TextUtils | none |
+| TimeUtils | none |
+| UpdateManager | PathIdentity, Platform |
+| Version | none |
+| Web::App | Auth, Codec, HtmlEscape, IndicatorStore::Watch, JSON, PageDocument, PageResolver, PageRuntime, PageStore, PathIdentity, PathRegistry, Platform, SkillDispatcher, SkillManager, TextUtils, Zipper |
+| Web::DancerApp | PageStore, PathRegistry |
+| Web::Server | GoRoutine, PathRegistry, Platform, ProcessSupervision, RuntimeManager, Web::DancerApp, Web::Server::Daemon, Web::StarmanHandler |
+| Web::Server::Daemon | none |
+| Web::StarmanHandler | Web::StarmanServer |
+| Web::StarmanServer | none |
+| WebSocket | Auth, Collector, Config, EnvAudit, EnvLoader, FileRegistry, GoRoutine, IndicatorStore, JSON, Platform, Prompt, SessionStore, SkillDispatcher, Web::App |
+| WriteSequence | none |
+| Zipper | Codec, HtmlEscape, PathRegistry, SkillDispatcher |
+<!-- module-snapshot: end -->
 
 ## See also
 
-[API Reference](API-Reference) for every module and its own POD,
-[Perl Modules](Perl-Modules) and [Embedding](Embedding) for using the
-modules from your own code, [Namespacing](Namespacing) for the runtime
-layer contract, [Runtime](Runtime), [Collectors](Collectors),
-[Pages](Pages), [WebSocket](WebSocket), [Skills](Skills),
-[Prompt](Prompt), [EnvFiles](EnvFiles) and [Contributing](Contributing).
+[API Reference](API-Reference), [Perl Modules](Perl-Modules),
+[Embedding](Embedding), [Namespacing](Namespacing),
+[Runtime](Runtime), [Collectors](Collectors), [Pages](Pages),
+[WebSocket](WebSocket), [Skills](Skills), [Prompt](Prompt) and
+[Contributing](Contributing).
