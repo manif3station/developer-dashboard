@@ -4316,14 +4316,33 @@ async function runcmdMain() {
     lib.connect({ url });
     lib.subscribe('ws:collector:flowA', recorder(a));
     lib.subscribe('ws:collector:flowB', recorder(b));
-    await sleep(3000);
+    // Proof 1347, Windows, test 19: fixed sleeps here named the
+    // leg's speed, the proof 1297 fault in the one phase that
+    // still had them. Three seconds never proved a tick had
+    // arrived (so the silence below could read vacuous), and
+    // 2.5 seconds after the resubscribe assumed a whole new
+    // collector run inside a window a loaded Windows leg does
+    // not keep - that leg took 146 seconds for this file
+    // against 39 to 50 on Linux, and resumedAfterResub read 0
+    // with silence and close both correct. Conditions, not
+    // cadence, as in phase 1 and the verb arms; only the
+    // silence window itself stays a duration, because silence
+    // is what it judges.
+    await waitFor(
+      () => a.some((f) => f.raw.indexOf('flowA tick') >= 0)
+        && b.some((f) => f.raw.indexOf('flowB tick') >= 0),
+      60000);
+    const premise = {
+      a: a.filter((f) => f.raw.indexOf('flowA tick') >= 0).length,
+      b: b.filter((f) => f.raw.indexOf('flowB tick') >= 0).length,
+    };
     lib.unsubscribeAll();
     const aAt = a.length;
     const bAt = b.length;
     await sleep(2300);
     const grewAfterAll = { a: a.length - aAt, b: b.length - bAt };
     lib.resubscribe('ws:collector:flowA');
-    await sleep(2500);
+    await waitFor(() => a.length > aAt, 60000);
     const resumed = a.length - aAt;
     const socketsAtClose = socketCount;
     const statesAtClose = st5.length;
@@ -4334,6 +4353,9 @@ async function runcmdMain() {
       aGrewAfterUnsubAll: grewAfterAll.a,
       bGrewAfterUnsubAll: grewAfterAll.b,
       resumedAfterResub: resumed,
+      premiseATicks: premise.a,
+      premiseBTicks: premise.b,
+      states: st5.slice(),
       socketsAfterClose: socketCount - socketsAtClose,
       statesAfterClose: st5.slice(statesAtClose),
     });
