@@ -46,7 +46,7 @@ That bought a rule most Perl projects could not keep:
 
 - No direct Perl `fork()` call stands in the library or the test suite.
 - A test scans the Perl sources and fails by file and line if one returns.
-- The same guard rejects comments and POD that still describe a removed fork path.
+- A narrower stale-phrase guard in the same test rejects a fixed list of removed-fork phrases in three files only - `lib/Developer/Dashboard/CollectorRunner.pm`, `t/153-collector-loop-accumulation.t` and `t/lib/Local/CollectorFixture.pm`. It does not scan comments and POD across the sources, so a stale fork description elsewhere is not caught by it.
 
 Read that claim exactly as written. Dependencies may do as they please
 inside their own code; this project's own Perl does not fork, which is
