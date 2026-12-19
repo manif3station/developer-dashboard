@@ -81,12 +81,12 @@ sub _marker_reader {
 }
 
 SKIP: {
-    skip 'issue 619 OWED without procfs (macOS, Windows): POSIX tree cells need procfs rows and env markers this platform cannot read - skipped, not passed', 18 if $^O ne 'linux';
+    skip 'issue 619 OWED without procfs (macOS, Windows): POSIX tree cells need procfs rows and env markers this platform cannot read - skipped, not passed', 19 if $^O ne 'linux';
     # The stop_web POSIX road over the t/09 seams. The tree
     # and the live set are read live, so a cell can birth a
     # child inside the TERM burst exactly as a master
     # respawning a worker during its own teardown does.
-    my ( $state, $tree, %live, @signals, @warnings, $on_signal,
+    my ( $state, $tree, %live, @signals, @delivered, @warnings, $on_signal,
         $ajax_verdict, $cleanups, $refuse_child, $listing_lost );
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
@@ -118,6 +118,22 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
         my ( undef, $signal, @pids ) = @_;
         push @signals, [ $signal, @pids ];
+        # Delivery judged when the signal lands, group-aware
+        # (Marta attack): a negative pid reaches every live
+        # member of that group in the table as it stands,
+        # before the cell's own staging reacts - so a child
+        # forked inside a TERM is not hit by that TERM, and a
+        # tokenless or foreign member of the master's group
+        # IS hit by a group signal, however exact the record
+        # of targets looks.
+        for my $target (@pids) {
+            if ( $target < 0 ) {
+                push @delivered, [ $signal, $_->{pid} ]
+                  for grep { $_->{pgid} == -$target && $live{ $_->{pid} } }
+                  @{ $tree || [] };
+            }
+            else { push @delivered, [ $signal, $target ] }
+        }
         $on_signal->( $signal, @pids ) if $on_signal;
         return scalar grep { !( $refuse_child && $_ == $CHILD ) } @pids;
     };
@@ -129,8 +145,9 @@ SKIP: {
         { pid => $BYSTANDER, ppid => 1, pgid => $BYSTANDER, state => 'S', ticks => 444, started => 2000 },
     );
     my $stop = sub {
-        @signals  = ();
-        @warnings = ();
+        @signals   = ();
+        @delivered = ();
+        @warnings  = ();
         $cleanups = 0;
         my $returned;
         my $error = eval {
@@ -140,16 +157,28 @@ SKIP: {
         } ? '' : $@;
         return ( $returned, $error );
     };
+    # Group-aware everywhere (Marta attack): judged on
+    # delivery, never on exact targets alone - a group
+    # signal to the master's group signals its tokenless
+    # and foreign members too, and no control may green it.
     my $signalled = sub {
-        my ($pid) = @_;
-        return grep { grep { $_ == $pid } @{$_}[ 1 .. $#{$_} ] } @signals;
+        my ( $pid, $signal ) = @_;
+        return grep { $_->[1] == $pid && ( !defined $signal || $_->[0] eq $signal ) }
+          @delivered;
     };
     my $named = sub {
         my ($pid) = @_;
         return grep { /\b$pid\b/ } @warnings;
     };
-    # A signal to the proven group reaches its members too.
-    my $hits = sub { my ( $pid, @pids ) = @_; return grep { $_ == $pid || $_ == -$MASTER } @pids };
+    # A signal to a group reaches the members the table
+    # puts in it - the pid's own pgid as staged, never an
+    # assumed master group for a pid no row names.
+    my $hits = sub {
+        my ( $pid, @pids ) = @_;
+        my ($row) = grep { $_->{pid} == $pid } @{ $tree || [] };
+        my $pgid = $row ? $row->{pgid} : $pid;
+        return grep { $_ == $pid || $_ == -$pgid } @pids;
+    };
     # The only honest endings, as a conjunction (Ruth 1):
     # reached and dead, or named AND not finished AND the
     # record retained. Named-but-finished, an unrelated
@@ -265,7 +294,7 @@ SKIP: {
     $stage->( child => 1, refuse => 1 );
     $on_signal = sub {
         my ( $signal, @pids ) = @_;
-        delete $live{$MASTER} if grep { $_ == $MASTER } @pids;
+        delete $live{$MASTER} if $hits->( $MASTER, @pids );
     };
     ( $returned, $error ) = $stop->();
     ok( $live{$CHILD} && $honest->( $CHILD, $returned, $error ),
@@ -310,14 +339,28 @@ SKIP: {
     $stage->( child => 1 );
     my $reissued = { %$child_row };
     $tree = [ $master_row, $reissued, @controls ];
+    # Staged however the TERM is addressed (Marta attack):
+    # exact pid or the master's group, the child dies and
+    # its pid is reissued to a stranger - same pid, new
+    # ticks, still live. A group TERM that never changed
+    # the ticks left the old cell judging no reissue at all.
+    my $reissue_staged = 0;
     $on_signal = sub {
         my ( $signal, @pids ) = @_;
         delete $live{$MASTER} if $hits->( $MASTER, @pids ) && $signal eq 'TERM';
-        $reissued->{ticks} = 999 if $signal eq 'TERM' && grep { $_ == $CHILD } @pids;
+        if ( $signal eq 'TERM' && $hits->( $CHILD, @pids ) && !$reissue_staged ) {
+            $reissue_staged = 1;
+            $reissued->{ticks} = 999;
+        }
     };
     ( $returned, $error ) = $stop->();
-    ok( !grep( { $_->[0] eq 'KILL' && grep { $_ == $CHILD } @{$_}[ 1 .. $#{$_} ] } @signals ),
-        'issue 619 hostile control: a pid reissued inside the grace takes no KILL meant for the dead child' );
+    ok( $reissue_staged && $reissued->{ticks} == 999 && $live{$CHILD},
+        'issue 619 hostile premise: the TERM reached the child and its pid stands reissued, new ticks, live' )
+      or diag "staged=$reissue_staged ticks=$reissued->{ticks} signals="
+      . join( ',', map { join ':', @$_ } @signals );
+    ok( !$signalled->( $CHILD, 'KILL' ),
+        'issue 619 hostile control: a pid reissued inside the grace takes no KILL meant for the dead child, exact or group' )
+      or diag "delivered=" . join( ',', map { join ':', @$_ } @delivered );
 
     # Hostile read two: positively foreign is not
     # unprovable. A neighbour runtime's own marked process
@@ -357,7 +400,7 @@ SKIP: {
     $on_signal = sub {
         my ( $signal, @pids ) = @_;
         delete $live{$MASTER} if $hits->( $MASTER, @pids );
-        if ( $signal eq 'TERM' && grep { $_ == $CHILD } @pids ) {
+        if ( $signal eq 'TERM' && $hits->( $CHILD, @pids ) ) {
             delete $live{$CHILD};
             $tree = [ { pid => $late, ppid => $CHILD, pgid => $MASTER,
                 state => 'S', ticks => 666, started => 4000 }, @controls ];
