@@ -1409,6 +1409,18 @@
     // the standing flag - and the connection-scoped
     // subscription flags clear, since the marks armed on
     // this connection are not the successor's to answer.
+    // The declared-after-stale mark is one of them (issue
+    // 549): a short form freshly declared while this
+    // socket stood closing under the watchdog earned it
+    // for this socket's close path alone, and an explicit
+    // close inside that window means that path never runs.
+    // Left standing, the mark would read the old
+    // declaration as fresh at a later stale close too,
+    // leave the entry live, and replay the short form
+    // unasked. The entry itself stays live here, so a
+    // reconnect still sends the declaration the page made;
+    // only its freshness for a close that never ran dies
+    // with the socket.
     ws._d2Retire = function () {
       cancelCloseWatchdog();
       closePathRan = true;
@@ -1416,6 +1428,7 @@
       Object.keys(subscriptions).forEach(function (identity) {
         subscriptions[identity].staleUnsubRefusal = false;
         subscriptions[identity].serverEnded = false;
+        subscriptions[identity].declaredAfterStale = false;
       });
     };
     // The close event's whole recovery, run by the event
