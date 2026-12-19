@@ -164,7 +164,7 @@ repository; no single summed feature number is claimed.
 | `d2 stop` and `restart` | Web and collectors together, or `web` or one collector alone; task board, table or JSON summary | [Runtime](Runtime) |
 | Clean endings | On POSIX spawn records are saved-Ajax only, and best-effort: a recorded Ajax worker is verified, then ended with the serve. WebSocket command producers carry no record; the companion ends them from its in-memory registry. On Windows no Ajax record is written and no recorded ending runs; a stop ends the managed processes it finds, and Job Objects cover WebSocket command producers only | [Runtime](Runtime) |
 | Logs | `log`, `logs`, `log web`, `serve logs`, collector logs; `-t`, `-f`, `--tail`, `-n`, combinable | [Runtime](Runtime) |
-| Duplicate detection | Environment marker or process title, not pid files alone; sibling pid namespaces rejected | [Runtime](Runtime) |
+| Duplicate detection | Proven identity only: own marker with the role's kind word, a validated record with start token, a just-spawned anchor, or bound descent. A title, port, pid file number or tokenless record is candidacy, never identity; unproven and neighbouring processes are named and left standing, never signalled | [Runtime](Runtime) |
 | Cross-platform runtime | macOS, Linux and Windows; the central stop helper and collector teardown signal by number, command, action, producer, skill, serve-children and menu-teardown paths still by name (the temp steward's named path is procfs-only, so it cannot fire on macOS), PowerShell and Strawberry Perl baseline on Windows, collector commands in a POSIX shell there where one is found, usually Git `sh` | [Manual](Manual) |
 
 ## Live streams
