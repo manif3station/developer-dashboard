@@ -14,7 +14,9 @@
 # never ships, so it is excluded on all three roads itself.
 #
 # Contract the pins spell, tester-led ticket, one writer:
-# spec.confirm_answers is consumed in order, true where none
+# spec.confirm_answers is a fresh copy per scenario (never one
+# list drained across scenarios in a process), consumed in
+# order, true where none
 # stands or the list is spent; bare confirm() in the vm is the
 # same stub as window.confirm. focus() on an unfocused element
 # fires blur then focusout on the old element (relatedTarget
@@ -22,8 +24,15 @@
 # the old), activeElement the new element while focus fires;
 # refocusing the standing element and blurring an unfocused one
 # fire nothing; blur() on the standing element fires blur then
-# focusout with no relatedTarget and leaves the body active.
-# No event bubbles.
+# focusout with no relatedTarget and leaves the body active;
+# focus from body fires only focus then focusin, relatedTarget
+# null, never blur/focusout on body. body.focus() itself is not
+# modelled and is named in the POD focus item. No event bubbles.
+# POD shape the cells judge: each limit its own =item whose
+# first line names it (no item reused for two limits), a distinct
+# bridged-live item naming fetch and beacon, ruling lines of the
+# shape "<fix> ruled out / not ruled in because ...", and counts
+# "run at <head>: N cells, N TODO, N skips".
 #
 # Counts honesty: the POD counts cell can only judge that a
 # run-stamped count stands and the stale one is gone. The
@@ -39,17 +48,16 @@
 # driver that later changed is exactly the false confidence
 # 634 exists to kill.
 
-# Run record, unfixed base cd054387009f, node v24.22.1, Linux:
-# 31 cells, 27 red, 4 green. Green: 1 setup, 2 confirm default
-# control, 8 focus premise, 15 focus control. Red: 3-7 confirm
-# (bare ReferenceError, always true), 9-14 focus (zero events,
-# empty blur keeps focus standing), 16-31 POD (no HARNESS LIMITS
-# head, stale 522 count standing). Green shape proven for cells
-# 1-15 with a temporary driver tightening, then restored
-# byte-for-byte to pins only; POD cells are paper the fix round
-# writes. t/15 PASS 9163 with the exclusion sample. The served
-# script calls editor.focus() once (App.pm) and confirm nowhere,
-# so the fix round watches that focus firing on the editor alone.
+# Run record, unfixed base cd054387009f, node v24, Linux, after
+# Sana cross-pair attack at 4f27264f91: 33 cells, 29 red, 4 green
+# (1 setup, 2 confirm control, 9 focus premise, 17 focus
+# control). Red 3-8 confirm (bare ReferenceError, always true,
+# per-scenario scope), 10-16 focus (zero events, focus from body
+# included), 18-33 POD. Green shape proven for 1-17 with a
+# temporary correct driver tightening, then restored; Sana's
+# one-mega-item POD probe now reds 20-30 and the 1-cell counts
+# probe reds 32. Child handles on files, 60 second bound, no
+# uninitialized stderr warnings. t/15 PASS with the exclusion.
 
 use strict;
 use warnings;
@@ -59,13 +67,14 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use IPC::Open3 ();
 use JSON::PP ();
-use Test::More tests => 31;
+use Test::More tests => 33;
 
 use lib "$Bin/../lib";
 use Developer::Dashboard::Platform qw(command_in_path);
 
+my $node = command_in_path('node');
 BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the harness cells cannot run, and their skip is not a pass')
-  if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
+  if $ENV{DD_REQUIRE_NODE} && !$node;
 
 my $source_path = File::Spec->catfile( $Bin, '1191-issue612-play-after-typing.t' );
 open my $sfh, '<', $source_path or die "read $source_path: $!";
@@ -94,22 +103,52 @@ my $script_path = $write->( 'page.js',   "// empty page: the harness is the subj
 my $spec_seq    = 0;
 my $run         = sub {
     my ($spec) = @_;
-    my $spec_path = $write->( 'spec' . ++$spec_seq . '.json',
+    my $seq = ++$spec_seq;
+    my $spec_path = $write->( 'spec' . $seq . '.json',
         JSON::PP->new->encode($spec) );
-    my $pid = IPC::Open3::open3( my $in, my $out, my $err,
-        'node', $driver_path, $script_path, $spec_path );
+    # Handles on files, never pipes to drain (Win32 select is
+    # sockets alone, and an unopened open3 stderr loses the
+    # evidence), resolved node path, and a hard bound: a driver
+    # hang reds a cell, never hangs the leg.
+    my $out_path = File::Spec->catfile( $dir, "out$seq.txt" );
+    my $err_path = File::Spec->catfile( $dir, "err$seq.txt" );
+    open my $out_fh, '>', $out_path or die "write $out_path: $!";
+    open my $err_fh, '>', $err_path or die "write $err_path: $!";
+    require POSIX;
+    my $pid = IPC::Open3::open3( my $in, '>&' . fileno($out_fh),
+        '>&' . fileno($err_fh), $node, $driver_path, $script_path, $spec_path );
     close $in;
-    my $stdout = do { local $/; <$out> } // '';
-    my $stderr = do { local $/; <$err> } // '';
-    waitpid $pid, 0;
-    my $facts = eval { JSON::PP->new->decode($stdout) } || {};
-    $facts->{_stderr} = $stderr;
-    $facts->{_exit}   = $? >> 8;
+    my ( $exit, $timed_out ) = ( undef, 0 );
+    my $deadline = time + 60;
+    while (1) {
+        my $done = waitpid( $pid, POSIX::WNOHANG() );
+        if ( $done == $pid || $done == -1 ) { $exit = $?; last }
+        if ( time >= $deadline ) {
+            $timed_out = 1;
+            kill 9, $pid;
+            waitpid $pid, 0;
+            $exit = $?;
+            last;
+        }
+        select undef, undef, undef, 0.05;
+    }
+    close $out_fh;
+    close $err_fh;
+    my $slurp = sub {
+        open my $fh, '<', $_[0] or die "read $_[0]: $!";
+        my $text = do { local $/; <$fh> };
+        close $fh;
+        return $text // '';
+    };
+    my $facts = eval { JSON::PP->new->decode( $slurp->($out_path) ) } || {};
+    $facts->{_stderr}    = $slurp->($err_path);
+    $facts->{_timed_out} = $timed_out;
+    $facts->{_exit}      = $timed_out ? 124 : ( $exit // 0 ) >> 8;
     return $facts;
 };
 
 SKIP: {
-    skip 'node is not available on this machine', 14 if !command_in_path('node');
+    skip 'node is not available on this machine', 16 if !$node;
 
     my $confirm = sub {
         my ($answers) = @_;
@@ -138,7 +177,8 @@ SKIP: {
     ok( @{ $cp->{asked} || [] } == 2
           && join( ',', @{ $cp->{answers} || [] } ) eq '0,0'
           && !( $cp->{went} // 1 )
-          && !@{ $cancel->{submits} || [] },
+          && !@{ $cancel->{submits} || [] }
+          && join( ',', @{ $cancel->{alerts} || [] } ) eq 'discard-634,discard-634,bare-634',
         '634 confirm: Cancel staged, the handler really asks twice and the flow never goes - no submit, a Cancel flow provable at last instead of always true' )
       or diag( JSON::PP->new->encode($cancel) );
 
@@ -163,9 +203,22 @@ SKIP: {
     my $bp = $bare_no->{probe634} || {};
     ok( join( ',', @{ $bp->{answers} || [] } ) eq '1,1'
           && defined $bp->{bare} && !$bp->{bare}
-          && !( $bp->{bareError} // 'missing' ),
+          && !( $bp->{bareError} // 'missing' )
+          && grep( { $_ eq 'bare-634' } @{ $bare_no->{alerts} || [] } ),
         '634 confirm: bare confirm() drinks from the same staged list as window.confirm, the third answer no, one stub and not two' )
       or diag( JSON::PP->new->encode($bare_no) );
+
+    my $twice = $run->( { scenarios => [ 'harness634_confirm', 'harness634_confirm_second' ],
+                          confirm_answers => [ 0, 0, 0 ] } );
+    ok( !$twice->{_exit} && !$twice->{_timed_out}
+          && !( grep {
+              my $q = ( $twice->{$_} || {} )->{probe634} || {};
+              join( ',', @{ $q->{answers} || [] } ) ne '0,0'
+                || ( $q->{went} // 1 ) || !defined $q->{bare} || $q->{bare}
+                || @{ ( $twice->{$_} || {} )->{submits} || [] }
+          } qw(harness634_confirm harness634_confirm_second) ),
+        '634 confirm: two scenarios in one process, one spec - each gets a fresh copy of the answers and each Cancel stops whole, never a global list the first scenario drains for the second' )
+      or diag( JSON::PP->new->encode($twice) );
 
     my $focus_run = $run->( { scenarios => ['harness634_focus'] } );
     my $focus     = $focus_run->{harness634_focus} || {};
@@ -216,8 +269,15 @@ SKIP: {
           && ( $marks->{saveBlurred}{active} // '' ) eq 'body',
         '634 focus: blur() on the standing element fires blur then focusout with no relatedTarget and leaves the body active, never the empty method that kept focus standing' )
       or diag( JSON::PP->new->encode($probe) );
-    ok( @{$events} == 8 && !@{ $probe->{formEvents} || [1] },
-        '634 focus boundary: eight events on the fields and the form hears none of them - bubbling is ruled out of 634 and named, a future ticket changes this cell deliberately' )
+    ok( ( $marks->{editorFromBody}{events} // 0 ) == 10
+          && $shape->( 8, 9 ) eq
+            'focus:probe-editor-634:null focusin:probe-editor-634:null'
+          && ( $marks->{editorFromBody}{active} // '' ) eq 'probe-editor-634'
+          && !grep( { ( $_->{target} // '' ) eq 'body' } @{$events} ),
+        '634 focus: focus from body, the standing shape after any blur, fires only focus then focusin with no relatedTarget - never blur or focusout on body, which no browser sends' )
+      or diag( JSON::PP->new->encode($probe) );
+    ok( @{$events} == 10 && !@{ $probe->{formEvents} || [1] },
+        '634 focus boundary: ten events on the fields and the form hears none of them - bubbling is ruled out of 634 and named, a future ticket changes this cell deliberately' )
       or diag( JSON::PP->new->encode($probe) );
     ok( !@{ $focus->{errors} || [1] } && !@{ $focus->{fetches} || [1] },
         '634 focus control: the probe runs with no listener error and no carrier, the harness judged and nothing else' )
@@ -233,42 +293,61 @@ my ($limits) = $source =~ /^=head1 HARNESS LIMITS\n(.*?)^=head1 /ms;
 ok( defined $limits && length($limits) > 1000,
     '634 POD: one HARNESS LIMITS head stands in t/1191, a real section and not the four lines RESIDUALS carried' );
 $limits //= '';
-my @items = split /^=item\s+/m, $limits;
-my $item_with = sub {
+my @items = ( split /^=item\s+/m, $limits )[ 1 .. 999 ];
+@items = grep { defined && /\S/ } @items;
+# Distinct item per limit, pattern anchored to the item head
+# (first line): one mega-item of keywords, or a bubbling item
+# mentioning focusout, can satisfy at most one cell (634 attack).
+my %claimed;
+my $claim = sub {
     my ($pattern) = @_;
-    my ($item) = grep { /$pattern/i } @items[ 1 .. $#items ];
-    return $item // '';
+    for my $i ( 0 .. $#items ) {
+        next if $claimed{$i};
+        my ($head) = split /\n/, $items[$i];
+        next if ( $head // '' ) !~ /$pattern/i;
+        $claimed{$i} = 1;
+        return $items[$i];
+    }
+    return '';
 };
 for my $case (
-    [ qr/bubbling.*capture|capture.*bubbling/s, 'no bubbling and no capture, dispatch on the target alone' ],
+    [ qr/bubbling.*capture|capture.*bubbling/, 'no bubbling and no capture, dispatch on the target alone' ],
     [ qr/stopPropagation/,                      'stopPropagation a no-op' ],
-    [ qr/focusout/,                             'blur and focusout, order modelled and bubbling not' ],
-    [ qr/alert.*confirm|confirm.*alert/s,      'alert recorded never blocking, confirm cell-controlled' ],
+    [ qr/focusout/,                             'blur and focusout, order modelled and bubbling not, body.focus() not modelled', qr/body\.focus\(\)/ ],
+    [ qr/alert.*confirm|confirm.*alert/,        'alert recorded never blocking, confirm cell-controlled' ],
     [ qr/layout/,                               'no layout, focus rendering or painting' ],
     [ qr/virtual clock/,                        'the virtual clock, timers and throttling' ],
     [ qr/64KiB/,                                'the 64KiB quota as a model of the specification' ],
     [ qr/replayed/,                             'form submits replayed, not bridged live' ],
     [ qr/bfcache/,                              'navigation, bfcache and beacon timing on unload' ],
     [ qr/default action/,                       'no default actions, disabled and Tab included' ],
-    [ qr{t/03.*t/08}s,                          'the t/03 and t/08 neighbours, cite-only' ],
+    [ qr{t/03.*t/08},                           'the t/03 and t/08 neighbours, cite-only' ],
   )
 {
-    my ( $pattern, $label ) = @{$case};
-    my $item = $item_with->($pattern);
-    ok( $item ne '' && $item =~ /does not prove/i,
-        "634 POD: $label - named in its own item with what a green cell does not prove" );
+    my ( $pattern, $label, $also ) = @{$case};
+    my $item = $claim->($pattern);
+    ok( $item ne '' && $item =~ /does not prove/i
+          && ( !$also || $item =~ /$also/ ),
+        "634 POD: $label - named in its own distinct item, head naming it, with what a green cell does not prove" );
 }
-ok( $item_with->(qr/bridged live/) =~ /real server|real app/i,
-    '634 POD: fetch and beacon bridged live to the real server named beside the limits, confidence placed right and not only doubt' );
-ok( $limits =~ /bubbling[^.]*ruled out|ruled out[^.]*bubbling/is
-      && $limits =~ /alert blocking/i
-      && $limits =~ /real-browser rig[^.]*not ruled in|only if Michael rules/is,
-    '634 POD: a ruling line with its reason for every fix not landed - bubbling, alert blocking, the real-browser rig not ruled in' );
-ok( $limits =~ /run at [0-9a-f]{7,}[^.]*\d+ cells[^.]*\d+ TODO/is
-      && $limits =~ /skip/i,
-    '634 POD: counts stamped from a run at a named head, cells and TODO and skips, no number from grep - the figures themselves the hostile read judges against that run' );
-ok( $source !~ /stands at 522 cells/ && $source !~ /522 cells, 40 of them TODO/,
-    '634 POD: the stale 522-cell count is gone whole, never a new count standing beside the old one' );
+my $bridged = $claim->(qr/bridged live/);
+ok( $bridged =~ /\bfetch\b/i && $bridged =~ /\bbeacon\b/i
+      && $bridged =~ /real server|real app/i,
+    '634 POD: fetch and beacon bridged live to the real server in their own item beside the limits, never the replayed item negating it' );
+my $ruled = sub {
+    my ( $term, $state ) = @_;
+    return $limits =~ /$term.{0,400}?$state.{0,400}?\b(?:because|since|cost)\b/is;
+};
+ok( $ruled->( qr/bubbling/, qr/ruled out/ )
+      && $ruled->( qr/alert blocking/, qr/ruled out|not ruled in/ )
+      && $ruled->( qr/real-browser rig/, qr/not ruled in|only if Michael rules/ ),
+    '634 POD: a ruling line with its because for every fix not landed - bubbling, alert blocking, the real-browser rig not ruled in' );
+my ( $cells_n, $todo_n, $skip_n ) =
+  $limits =~ /run at [0-9a-f]{7,40}\b[^.]*?(\d+) cells[^.]*?(\d+) TODO[^.]*?(\d+) skips?\b/is;
+ok( defined $cells_n && $cells_n >= 100 && $cells_n != 522,
+    '634 POD: counts stamped from a run at a named head, cells and TODO and skips as numbers, no number from grep - the figures themselves the hostile read judges against that run' );
+ok( $source !~ /\b522 cells\b/,
+    '634 POD: the stale 522 cells count is gone in every spelling, never a new count standing beside the old one' );
 
 __END__
 

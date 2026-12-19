@@ -3048,14 +3048,14 @@ async function scenario(name) {
     }
     await settle(); await advance(1000);
   }
-  else if (name === 'harness634_confirm') {
+  else if (name === 'harness634_confirm' || name === 'harness634_confirm_second') {
     // Issue 634 probe: the harness itself is under test, not the
     // product. A handler of the shape a Cancel flow has - ask,
     // and act only on yes - is registered here, because the
     // served script calls confirm nowhere today and a cell
     // waiting for it to would prove nothing. The spec controls
-    // the answers (confirm_answers, consumed in order, true
-    // where none stands); the probe records what was asked, what
+    // the answers (confirm_answers, a fresh copy per scenario,
+    // consumed in order, true where none stands); the probe records what was asked, what
     // came back and whether the flow went, so always-true,
     // always-false and answer-ignoring stubs all red.
     out.probe634 = { asked: [], answers: [], went: 0, bare: null, bareError: '' };
@@ -3088,7 +3088,7 @@ async function scenario(name) {
     editor.id = 'probe-editor-634';
     const idOf = el => el == null ? null : (el.id || (el === document.body ? 'body' : ''));
     out.probe634 = { events: [], formEvents: [], marks: {} };
-    for (const el of [editor, save])
+    for (const el of [editor, save, document.body])
       for (const type of ['blur', 'focusout', 'focus', 'focusin'])
         el.addEventListener(type, ev => out.probe634.events.push(
           { type, target: idOf(ev.target), related: idOf(ev.relatedTarget),
@@ -3103,6 +3103,9 @@ async function scenario(name) {
     save.focus(); mark('saveRefocused');
     editor.blur(); mark('unfocusedBlurred');
     save.blur(); mark('saveBlurred');
+    // Focus from body, the standing shape after any blur: no
+    // blur or focusout on body, relatedTarget null (634 attack).
+    editor.focus(); mark('editorFromBody');
     await settle();
   }
   return out;
