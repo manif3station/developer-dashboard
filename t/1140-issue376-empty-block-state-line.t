@@ -22,6 +22,10 @@ use FindBin qw($Bin);
 use File::Spec;
 use File::Temp qw(tempdir);
 use JSON::XS ();
+use Capture::Tiny qw(capture);
+
+use lib File::Spec->catdir( $Bin, '..', 'lib' );
+use Developer::Dashboard::Platform qw(command_in_path);
 
 my $ROOT = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
 
@@ -64,8 +68,11 @@ sub slurp {
 # The state function the served page runs, evaluated as it
 # ships: the three functions it is built from, lifted out of
 # App.pm and run under node against empty and filled texts.
-my $NODE = `command -v node 2>/dev/null`;
-chomp $NODE;
+# Issue 633: never a POSIX shell question - cmd.exe has no
+# command builtin and no /dev/null, so a provisioned Windows
+# x64 leg skipped these cells with node.exe on PATH. The
+# shared resolver carries the Windows candidates.
+my $NODE = command_in_path('node');
 SKIP: {
   skip 'node is not available', 7 unless $NODE;
 
@@ -88,7 +95,8 @@ const cases = ['', '   \n  ', 'STASH: \n', 'LABEL: hello\nsome body\n'];
 console.log(JSON.stringify(cases.map((c) => ddBlockStateText(c))));
 JS
   close($fh);
-  my $out = `"$NODE" "$driver" 2>/dev/null`;
+  # List spawn, no shell, for the same reason as the detector.
+  my ( $out, undef, undef ) = capture { system( $NODE, $driver ) };
   my $got = eval { JSON::XS->new->decode($out) };
   is( $got->[0], $NEW, 'an empty block reads the new state line' );
   isnt( $got->[0], $OLD, 'an empty block no longer reads the old state line' );

@@ -26,6 +26,7 @@ use utf8;
 # fresh-identity subscriptions, and on the failing side of a
 # concurrent pair (identity isolation).
 
+use Capture::Tiny qw(capture);
 use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
@@ -36,27 +37,26 @@ use lib File::Spec->catdir( $Bin, 'lib' );
 use Local::WebSocketProbe;
 
 use Developer::Dashboard::JSON qw(json_decode);
+use Developer::Dashboard::Platform qw(command_in_path);
 
-my $NODE = _find_node();
+# Issue 633: the shared resolver carries the Windows candidates;
+# a hand-rolled search for a file named exactly 'node' skipped
+# every cell here on a provisioned Windows x64 leg.
+my $NODE = command_in_path('node');
 my $DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-longform-driver.js' );
 my $LIB_JS = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
-
-sub _find_node {
-    for my $dir ( File::Spec->path ) {
-        my $candidate = File::Spec->catfile( $dir, 'node' );
-        return $candidate if -x $candidate;
-    }
-    return undef;
-}
 
 # One driver run: subscribes the given identities in one page and
 # returns the decoded map of identity to received payloads.
 sub _run_driver {
     my ( $port, $wait_ms, @identities ) = @_;
-    my $cmd = join ' ',
-      map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
-      ( $NODE, $DRIVER, $LIB_JS, $port, $wait_ms, @identities );
-    my $out = `$cmd 2>/dev/null`;
+    # Issue 633: list spawn, no shell. Single-quote joining and
+    # 2>/dev/null are POSIX shell spelling; cmd.exe would hand
+    # node the quotes and a path that does not exist, so seeing
+    # node.exe alone would have turned a skip into a false red.
+    my ( $out, undef, undef ) = capture {
+        system( $NODE, $DRIVER, $LIB_JS, $port, $wait_ms, @identities );
+    };
     return undef if !defined $out || $out !~ /\{/;
     my $decoded = eval { json_decode($out) };
     return $decoded && ref $decoded eq 'HASH' ? $decoded : undef;

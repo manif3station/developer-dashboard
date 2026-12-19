@@ -11,6 +11,8 @@ use Config ();
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Local::WebSocketProbe;
 
+use Developer::Dashboard::Platform qw(command_in_path);
+
 # Issue 362: the one-shot command helper on the browser bridge.
 # The pins drive the real share/public/js/websocket.js in Node
 # (the ws-bridge-driver's runcmd mode) against a real fixture
@@ -36,17 +38,14 @@ use Local::WebSocketProbe;
 # At master the helper does not exist, so every cell is red on
 # its absence.
 
-my $NODE   = _find_node();
+# Issue 633: the shared resolver carries the Windows candidates;
+# a hand-rolled search for a file named exactly 'node' skipped
+# every cell here on a provisioned Windows x64 leg. The driver
+# below already spawns as a list, so no shell spelling stands
+# between the detector and node.exe.
+my $NODE   = command_in_path('node');
 my $DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-bridge-driver.js' );
 my $LIB_JS = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
-
-sub _find_node {
-    for my $dir ( File::Spec->path ) {
-        my $candidate = File::Spec->catfile( $dir, 'node' );
-        return $candidate if -x $candidate;
-    }
-    return undef;
-}
 
 # The producer spools live in the temp dir, and the unreadable
 # fixture unlinks its own spool by glob: the whole file runs

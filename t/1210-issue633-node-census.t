@@ -28,11 +28,12 @@ use warnings;
 #   satisfies command_in_path and cannot run the driver. So a
 #   required leg must prove its timeout runs a command, or those
 #   cells are unjudged with node standing right there.
-# - t/1095 and t/1125 look for a file named exactly 'node' and
-#   t/1140 asks a POSIX shell 'command -v node': on a provisioned
-#   Windows x64 leg all three still skip. Those cells are red here
-#   until their detectors can see node.exe; that is the work this
-#   ticket owes in-repo, not a pin fault.
+# - t/1095 and t/1125 looked for a file named exactly 'node' and
+#   t/1140 asked a POSIX shell where node was: on a provisioned
+#   Windows x64 leg all three still skipped. This branch moves
+#   all three to the shared resolver, and t/1095 and t/1140 to
+#   list spawns with no shell, so seeing node.exe is not a skip
+#   turned into a false red by POSIX quoting or /dev/null.
 # - Interpreter threads are a separate skip (595 is the product
 #   answer). A node leg on a threadless perl still skips those
 #   cells; this file names that limit and does not claim zero
