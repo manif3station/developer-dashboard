@@ -20,10 +20,12 @@ use warnings;
 # there also stopped every seam cell Windows Perl can
 # drive (Ryan ruling 19 Dec, proof 1326): the Windows leg
 # now runs the master-dead roads including the Windows
-# start, the Windows ajax cash-out and the no-procfs
-# staging abort, and skips only the POSIX roads by name -
-# the procfs tree, and the POSIX ajax cash-out, whose
-# getpgrp Windows Perl does not implement. The one real
+# start, the Windows ajax cash-out (listed tokenless and
+# proven-refused included), the Windows stop_web verdict
+# caller, the serve-side web-end sequence and the
+# no-procfs staging abort, and skips only the POSIX roads
+# by name - the procfs tree, and the POSIX ajax cash-out,
+# whose getpgrp Windows Perl does not implement. The one
 # seat no seam drives, a refused descendant in a live
 # Standalone stop, is skipped by name on that leg.
 # Bounds named: the escape cash-out is bounded and must
@@ -79,7 +81,7 @@ sub _marker_reader {
 }
 
 SKIP: {
-    skip 'issue 619 OWED without procfs (macOS, Windows): POSIX tree cells need procfs rows and env markers this platform cannot read - skipped, not passed', 21 if $^O ne 'linux';
+    skip 'issue 619 OWED without procfs (macOS, Windows): POSIX tree cells need procfs rows and env markers this platform cannot read - skipped, not passed', 18 if $^O ne 'linux';
     # The stop_web POSIX road over the t/09 seams. The tree
     # and the live set are read live, so a cell can birth a
     # child inside the TERM burst exactly as a master
@@ -279,31 +281,6 @@ SKIP: {
     ok( ( ( defined $returned && !$returned ) || $error =~ /ajax|standing|record/i ) && !$cleanups,
         'issue 619 silent descendant: a recorded tree left standing is never a finished stop and keeps its record' )
       or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups";
-
-    # Serve-side twin: _stop_companion_before_web_end with no
-    # companion discards the same verdict today. Standing
-    # trees must die loud there too (the close hook already
-    # warns a death by name and claims no stop).
-    $ajax_verdict = 0;
-    my $companion_error = eval { $manager->_stop_companion_before_web_end; 1 } ? '' : $@;
-    ok( $companion_error =~ /ajax|standing|record/i,
-        'issue 619 serve-side: standing recorded trees are loud in the web-end sequence, never discarded' )
-      or diag "error=$companion_error";
-
-    # Companion-present twin (Ruth re-check 3): the branch
-    # after a clean companion stop discards the same verdict
-    # today. Standing trees must be loud there too, and a
-    # clean cash-out there still ends clean.
-    $manager->{websocket_server} = 1;
-    $ajax_verdict = 0;
-    $companion_error = eval { $manager->_stop_companion_before_web_end; 1 } ? '' : $@;
-    ok( $companion_error =~ /ajax|standing|record/i,
-        'issue 619 serve-side companion present: standing trees after the companion stop are loud, never discarded' )
-      or diag "error=$companion_error";
-    $ajax_verdict = 1;
-    ok( eval { $manager->_stop_companion_before_web_end } && !$@,
-        'issue 619 serve-side control: companion present and trees clean still ends clean' );
-    delete $manager->{websocket_server};
 
     # Hostile read: an unproven family candidate. A
     # tokenless member of the stopped master's group (env
@@ -547,7 +524,14 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { return $win_rows };
     local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return @records };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { $running{ $_[1] } ? 1 : 0 };
-    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @signals, [@_]; return 0 };
+    my $on_win_signal;
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        my ( undef, $signal, @pids ) = @_;
+        push @signals, [ $signal, @pids ];
+        $on_win_signal->( $signal, @pids ) if $on_win_signal;
+        return 0;
+    };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     my $file = File::Spec->catfile( $home, 'ajax-windows.json' );
     open my $fh, '>', $file or die $!; print {$fh} "{}\n"; close $fh;
     @records = ( { pid => $CHILD, pgid => $CHILD, file => $file } );
@@ -562,6 +546,49 @@ SKIP: {
           && -e $file && !@signals,
         'issue 619 hostile: a live unproven Windows ajax record is standing, retained and unsignalled, never clean' )
       or diag "verdict=" . ( $verdict // 'undef' ) . " warnings=@warnings";
+    # Hostile 7295: listed is not judged on this road
+    # either. The cell above stages no listing at all; a
+    # CIM row naming the tokenless holder is the ordinary
+    # Windows shape, and a regression dropping listed
+    # unproven records would green the unlisted cell.
+    $win_rows = [ { pid => $CHILD, ppid => 1, state => 'S', started => 2000 } ];
+    @signals = (); @warnings = ();
+    $verdict = eval {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $manager->_terminate_recorded_ajax_trees;
+    };
+    ok( defined $verdict && !$verdict && -e $file && !@signals
+          && grep( { /\b$CHILD\b/ } @warnings ),
+        'issue 619 hostile 7295: a CIM-listed tokenless Windows ajax record is standing, named, retained, unsignalled' )
+      or diag "verdict=" . ( $verdict // 'undef' ) . " warnings=@warnings";
+    # Hostile 7295: a proven record refusing TERM and KILL.
+    # Token exact against the CIM row, both signals recorded
+    # at the leaf and the holder never dies: standing and
+    # retained is the only honest ending, and the native
+    # descendant skip below does not cover this seam.
+    @records = ( { pid => $CHILD, pgid => $CHILD, file => $file,
+        startticks => '2000', starttime => '2000' } );
+    @signals = (); @warnings = ();
+    $verdict = eval {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $manager->_terminate_recorded_ajax_trees;
+    };
+    ok( defined $verdict && !$verdict && -e $file && $running{$CHILD}
+          && grep( { $_->[0] eq 'TERM' && grep { $_ == $CHILD } @{$_}[ 1 .. $#{$_} ] } @signals )
+          && grep( { $_->[0] eq 'KILL' && grep { $_ == $CHILD } @{$_}[ 1 .. $#{$_} ] } @signals )
+          && !grep( { grep { $_ != $CHILD } @{$_}[ 1 .. $#{$_} ] } @signals ),
+        'issue 619 hostile 7295: a proven Windows ajax record refusing TERM and KILL is standing and retained, exact pid only' )
+      or diag "verdict=" . ( $verdict // 'undef' ) . " signals=" . join( ',', map { join ':', @$_ } @signals ) . " warnings=@warnings";
+    # Control: the same proven record dying on TERM is
+    # clean and consumed, so the cell above judges refusal,
+    # not a cash-out that can never finish.
+    $on_win_signal = sub { my ( $signal, @pids ) = @_; delete $running{$CHILD} if grep { $_ == $CHILD } @pids };
+    $verdict = $manager->_terminate_recorded_ajax_trees;
+    $on_win_signal = undef;
+    ok( $verdict && !-e $file,
+        'issue 619 hostile 7295 control: a proven Windows ajax record dying on TERM is clean and consumed' );
+    open $fh, '>', $file or die $!; print {$fh} "{}\n"; close $fh;
+    @records = ( { pid => $CHILD, pgid => $CHILD, file => $file } );
     %running = ();
     ok( $manager->_terminate_recorded_ajax_trees,
         'issue 619 hostile control: a dead Windows record is still clean' );
@@ -636,6 +663,92 @@ SKIP: {
     # whenever the listing is lost over a last-known member
     # is an honest fix too, and the next cash-out that can
     # list judges it whole.
+}
+
+{
+    # Hostile 7295: the Windows stop_web caller, not only
+    # its callee. The cash-out cells judge the verdict
+    # _terminate_recorded_ajax_trees returns; nothing judged
+    # the Windows branch believing it - the discarded
+    # verdict seat itself, on any leg. Staged by seam on
+    # every leg: recorded serve dead at entry, no listeners,
+    # sweeps and family empty, so the ajax verdict is the
+    # only thing standing between this stop and clean.
+    # The cash-out is counted, so a branch that never asks
+    # cannot green, and the clean control proves the same
+    # stop finishes when the trees do.
+    my ( $ajax_verdict, $cashouts, $cleanups );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::web_state =
+      sub { return { pid => $MASTER, host => '127.0.0.1', port => 7911, status => 'running' } };
+    local *Developer::Dashboard::RuntimeManager::running_web = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_recorded_web_pid_trusted = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { 7911 };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_managed_ajax_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_find_legacy_web_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub { return {} };
+    local *Developer::Dashboard::RuntimeManager::_identity_unchanged = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_complete_serve_family = sub { return ( [], [], 0 ) };
+    local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_positively_foreign_pid = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees =
+      sub { $cashouts++; return $ajax_verdict };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { $cleanups++; 1 };
+    my $win_stop = sub {
+        ( $cashouts, $cleanups ) = ( 0, 0 );
+        my @warnings;
+        my $returned = eval {
+            local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+            $manager->stop_web;
+        };
+        return ( $returned, $@, \@warnings );
+    };
+    $ajax_verdict = 0;
+    my ( $returned, $error, $warnings ) = $win_stop->();
+    ok( $cashouts == 1 && defined $returned && !$returned && !$cleanups
+          && grep( { /ajax trees still standing/ } @{$warnings} ),
+        'issue 619 hostile 7295: Windows stop_web over standing ajax trees returns no stopped pid and retains its record' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cashouts=$cashouts cleanups=$cleanups error=$error warnings=@{$warnings}";
+    $ajax_verdict = 1;
+    ( $returned, $error, $warnings ) = $win_stop->();
+    ok( $cashouts == 1 && !$error && $returned && $returned == $MASTER && $cleanups,
+        'issue 619 hostile 7295 control: the same Windows stop with trees clean returns its pid and cleans up' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cashouts=$cashouts cleanups=$cleanups error=$error";
+
+    # Serve-side twin, every leg (hostile 7295: it was
+    # buried in the procfs skip, unjudged on Windows): _stop_companion_before_web_end with no
+    # companion discards the same verdict today. Standing
+    # trees must die loud there too (the close hook already
+    # warns a death by name and claims no stop).
+    $ajax_verdict = 0;
+    my $companion_error = eval { $manager->_stop_companion_before_web_end; 1 } ? '' : $@;
+    ok( $companion_error =~ /ajax|standing|record/i,
+        'issue 619 serve-side: standing recorded trees are loud in the web-end sequence, never discarded' )
+      or diag "error=$companion_error";
+
+    # Companion-present twin (Ruth re-check 3): the branch
+    # after a clean companion stop discards the same verdict
+    # today. Standing trees must be loud there too, and a
+    # clean cash-out there still ends clean.
+    $manager->{websocket_server} = 1;
+    $ajax_verdict = 0;
+    $companion_error = eval { $manager->_stop_companion_before_web_end; 1 } ? '' : $@;
+    ok( $companion_error =~ /ajax|standing|record/i,
+        'issue 619 serve-side companion present: standing trees after the companion stop are loud, never discarded' )
+      or diag "error=$companion_error";
+    $ajax_verdict = 1;
+    ok( eval { $manager->_stop_companion_before_web_end } && !$@,
+        'issue 619 serve-side control: companion present and trees clean still ends clean' );
+    delete $manager->{websocket_server};
+
 }
 
 {
