@@ -2298,6 +2298,15 @@ sub _start_watched {
         last if defined $line && length $line;
         Time::HiRes::sleep(0.05);
     }
+    if ( !defined $line || !length $line ) {
+        # No verdict is a menu failure, never silence (issue
+        # 551): under load a lock failure can outlast the
+        # bound before the watcher names it, and the service
+        # served with nothing said. The watcher keeps
+        # retrying; serving never waits on it.
+        print STDERR "system menu watcher gave no verdict within 7 seconds; "
+          . "the dashboard serves without the menu while the watcher retries\n";
+    }
     my $started;
     if ( defined $line && $line =~ /\Astarted\t([0-9]+)\t([^\n]*)/ ) {
         $started = $1 + 0;
