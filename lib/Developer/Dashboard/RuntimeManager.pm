@@ -1032,8 +1032,15 @@ sub _refuse_start_over_standing_record {
         # port judgement below: a worker of this runtime may
         # still hold the recorded port behind a recycled
         # master, and an unprovable holder there still
-        # refuses. A tokenless, unreadable or incomparable
-        # holder is unprovable, never recycled, and stands.
+        # refuses. As composed with issue 617 above, a
+        # tokenless or positively mismatched holder never
+        # reaches this block: it was named, never signalled,
+        # and passed, and an unreadable or incomparable
+        # in-scope token-carrying holder already refused
+        # there. What stands here is proven or positively
+        # judged; the port judgement below still applies to
+        # a tokenless legacy actually listening on the
+        # recorded port.
         my $rows = eval { $self->_identity_rows };
         die "Dashboard web service record retained: recorded pid $pid is still "
           . "standing, so its record is not cleaned away and no second serve "
@@ -1112,8 +1119,8 @@ sub _refuse_start_over_standing_record {
         !$proven->{$_} && !$self->_positively_foreign_pid($_)
     } @listeners;
     return 1 if !@unprovable;
-    die "Dashboard web service record retained: the recorded master "
-      . "is dead and unprovable listener pid(s) "
+    die "Dashboard web service record retained: unprovable "
+      . "listener pid(s) "
       . join( ', ', @unprovable )
       . " still hold recorded port $port - possibly this runtime's "
       . "own orphaned workers nothing can prove, so they are "
