@@ -33,11 +33,13 @@ delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
 sub distinct_ports {
     my ($n) = @_;
     my ( @p, %seen );
-    while ( @p < $n ) {
+    for my $try ( 1 .. 200 ) {
+        last if @p >= $n;
         my $p = Local::WebSocketProbe::free_port();
         next if $seen{$p}++ || $p == 80 || $p == 443;
         push @p, $p;
     }
+    BAIL_OUT("could not find $n distinct free ports in 200 tries") if @p < $n;
     return @p;
 }
 
@@ -52,9 +54,11 @@ sub start_with {
     is( $st->{websocket_port}, $ws, "premise: config websocket_port $ws" );
     is( $st->{port}, $web{port}, "premise: config serving port $web{port}" );
     $server = Developer::Dashboard::WebSocket->new( paths => $paths );
-    $server->start;
+    my $started = eval { $server->start; 1 };
+    BAIL_OUT("websocket listener on $ws did not start: $@") if !$started;
     my $probe = IO::Socket::INET->new( PeerAddr => '127.0.0.1', PeerPort => $ws, Proto => 'tcp', Timeout => 5 );
-    ok( $probe, "premise: listener really bound 127.0.0.1:$ws" );
+    ok( $probe, "premise: listener really bound 127.0.0.1:$ws" )
+      or BAIL_OUT("listener $ws not accepting after start");
     close $probe if $probe;
 }
 
@@ -95,6 +99,7 @@ cell( 101, 'own Origin serving port', $H, "Origin: http://127.0.0.1:$web" );
 cell( 101, 'own alias localhost', $H, "Origin: http://localhost:$web" );
 cell( 101, 'own https SSL same public port', $H, "Origin: https://localhost:$web" );
 cell( 101, 'own SAN', $H, "Origin: http://dash729.local:$web" );
+cell( 101, 'own IPv6 [::1] serving port', $H, "Origin: http://[::1]:$web" );
 cell( 101, 'own Referer', $H, "Referer: http://localhost:$web/page" );
 cell( 101, 'own loopback 127.0.0.2', $H, "Origin: http://127.0.0.2:$web" );
 cell( 101, 'non-browser neither header', $H );
@@ -106,6 +111,7 @@ cell( 403, 'cross Origin alien service', $H, "Origin: http://localhost:$other" )
 cell( 403, 'cross Origin 127.0.0.1 alien', $H, "Origin: http://127.0.0.1:$other" );
 cell( 403, 'cross Referer alien', $H, "Referer: http://localhost:$other/page" );
 cell( 403, 'cross https alien', $H, "Origin: https://localhost:$other" );
+cell( 403, 'cross IPv6 [::1] alien, bracket port judged', $H, "Origin: http://[::1]:$other" );
 cell( 403, 'cross SAN alien', $H, "Origin: http://dash729.local:$other" );
 cell( 403, 'cross no-port http effective 80', $H, 'Origin: http://localhost' );
 cell( 403, 'cross no-port https effective 443', $H, 'Origin: https://localhost' );
@@ -144,8 +150,13 @@ cell( 101, 'empty Host non-browser', 'Host:' );
 # Serving port truth: RuntimeManager sets the actual port in
 # DEVELOPER_DASHBOARD_WEB_PORT before the companion starts
 # (foreground and background), config can be stale under --port.
-my ($actual) = distinct_ports(1);
-$actual = ( distinct_ports(1) )[0] while $actual == $w || $actual == $web || $actual == $other;
+my ($actual);
+for my $try ( 1 .. 200 ) {
+    my ($c) = distinct_ports(1);
+    next if $c == $w || $c == $web || $c == $other;
+    $actual = $c; last;
+}
+BAIL_OUT('no distinct actual port in 200 tries') if !$actual;
 $ENV{DEVELOPER_DASHBOARD_WEB_PORT} = $actual;
 start_with( websocket_port => $w, port => $web );
 cell( 101, 'overridden actual port: own page connects', $H, "Origin: http://127.0.0.1:$actual" );
@@ -155,6 +166,12 @@ $ENV{DEVELOPER_DASHBOARD_WEB_PORT} = 'not-a-port';
 start_with( websocket_port => $w, port => $web );
 cell( 101, 'invalid env falls back to config, own connects', $H, "Origin: http://127.0.0.1:$web" );
 cell( 403, 'invalid env fallback still port-judged', $H, "Origin: http://localhost:$other" );
+for my $bad ( 99999, 0 ) {
+    $ENV{DEVELOPER_DASHBOARD_WEB_PORT} = $bad;
+    start_with( websocket_port => $w, port => $web );
+    cell( 101, "numeric invalid env $bad falls back to config", $H, "Origin: http://127.0.0.1:$web" );
+    cell( 403, "numeric invalid env $bad fallback still judged", $H, "Origin: http://localhost:$other" );
+}
 delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
 
 # No valid serving port: loud refusal, never port-blind
@@ -162,6 +179,9 @@ start_with( websocket_port => $w, port => 99999 );
 my $cause = cell( 403, 'no valid serving port: present browser source refused', $H, "Origin: http://127.0.0.1:$web" );
 like( $cause, qr/port/i, 'no valid serving port refusal names the port loudly' );
 cell( 101, 'no valid serving port: non-browser unchanged', $H );
+start_with( websocket_port => $w, port => 0 );
+cell( 403, 'config port 0: present browser source refused', $H, "Origin: http://127.0.0.1:$web" );
+cell( 101, 'config port 0: non-browser unchanged', $H );
 
 # Scheme defaults, really-serving 80/443 shape without binding
 # privileged ports: the serving number in state is 80 or 443.
@@ -180,7 +200,53 @@ start_with( websocket_port => $w, port => $w );
 cell( 101, 'serving equals listener number: own source passes by serving port', $H, "Origin: http://127.0.0.1:$w" );
 cell( 403, 'serving equals listener number: alien still refused', $H, "Origin: http://localhost:$other" );
 
-eval { $server->stop };
+# Real --port road through RuntimeManager (Sana fault 1): a
+# background start whose requested port differs from config.
+# Whatever plumbing carries the actual port (env today, an
+# explicit argument tomorrow, 595 companion later) is judged
+# here, not an in-process env set by the test.
+eval { $server->stop }; $server = undef;
+{
+    require Developer::Dashboard::RuntimeManager;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::IndicatorStore;
+    require File::Spec; require FindBin;
+    my ( $rws, $ractual );
+    for my $try ( 1 .. 200 ) {
+        my @c = distinct_ports(2);
+        next if grep { $_ == $w || $_ == $web || $_ == $other || $_ == $actual } @c;
+        ( $rws, $ractual ) = @c; last;
+    }
+    BAIL_OUT('no distinct real-road ports in 200 tries') if !$rws;
+    Local::WebSocketProbe::set_web_config( $config,
+        { host => '127.0.0.1', port => $web, websocket_port => $rws,
+          ssl_subject_alt_names => ['dash729.local'] } );
+    is( $config->web_settings->{port}, $web, "premise: config port $web stale beside requested $ractual" );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $runtime = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "background path never builds in parent\n" },
+        config => $config, files => $files, paths => $paths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+            files => $files, paths => $paths,
+            indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ) ) );
+    local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->rel2abs('lib');
+    delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
+    my $pid = eval { $runtime->start_web( host => '127.0.0.1', port => $ractual, workers => 1 ) };
+    my $err = $@;
+    if ( !$pid ) { BAIL_OUT("real --port serve did not start: $err") }
+    ok( $pid, "premise: RuntimeManager serve running on requested $ractual" );
+    $ws = $rws;
+    my $RH = "Host: 127.0.0.1:$rws";
+    cell( 101, 'real --port: own page connects', $RH, "Origin: http://127.0.0.1:$ractual" );
+    cell( 403, 'real --port: stale config port refused', $RH, "Origin: http://127.0.0.1:$web" );
+    cell( 403, 'real --port: alien refused', $RH, "Origin: http://localhost:$other" );
+    eval { $runtime->stop_web };
+}
+
+eval { $server->stop } if $server;
 done_testing();
 
 __END__
@@ -188,6 +254,17 @@ __END__
 =head1 NAME
 
 t/1262-issue729-ws-serving-port.t - WebSocket handshake serving-port judge
+
+=head1 PURPOSE
+
+Prove the handshake judges a browser source by trusted name and
+the actual serving web port, on the real RuntimeManager road too.
+
+=head1 WHY IT EXISTS
+
+A page on any other localhost service upgraded at 101 and a
+loopback peer reaches cmd subscriptions with no session; the
+web layer already refused those sources, the handshake did not.
 
 =head1 SYNOPSIS
 

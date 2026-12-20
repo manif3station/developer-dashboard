@@ -27,8 +27,13 @@ my $port = Local::WebSocketProbe::free_port();
 # Issue 729: the dashboard page is served on the web port, never
 # by this listener, so own Origins name the distinct serving port.
 delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
-my $serving = Local::WebSocketProbe::free_port();
-$serving = Local::WebSocketProbe::free_port() while $serving == $port;
+my $serving;
+for my $try ( 1 .. 200 ) {
+    my $c = Local::WebSocketProbe::free_port();
+    next if $c == $port;
+    $serving = $c; last;
+}
+BAIL_OUT('no distinct serving port in 200 tries') if !$serving;
 Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port, port => $serving } );
 my $server  = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths ) : undef;
 my $started = $server && eval { $server->start; 1 };
@@ -39,7 +44,8 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'server did not start', 10 if !$started;
+    BAIL_OUT('websocket server did not start') if !$started && $Config::Config{useithreads};
+    skip 'this perl is built without interpreter threads', 10 if !$started;
 
     my ( $ctl, $ctl_status ) = Local::WebSocketProbe::ws_handshake($port);
     ok( $ctl && $ctl_status && $ctl_status =~ /101/,
