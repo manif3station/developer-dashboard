@@ -251,6 +251,37 @@
 # and the rename Save. These reds are the composition's to
 # clear, never a claim the branch alone is faulty.
 #
+# 672 seam round (master 737fb356bffe, 20 Dec 2026, pins on
+# the merged tree before recomposition). 672 put the root
+# no-BOOKMARK seat - autosave 403 JSON, form refused editor,
+# cannot-save guide - in the root_response this branch taught
+# to judge the mode first, and no suite crossed them: the root
+# bad-mode cells above all carry a BOOKMARK, t/1223 and t/1222
+# are HTML with no CODE, t/1191 unnamed carries no bad mode or
+# counter. One counter fixture with no BOOKMARK, tokens
+# disabled, the same text with a BOOKMARK rendering +1 first:
+# an accepted autosave is the 403 JSON exact at +0 with the
+# disk byte for byte; unknown, contradicted and differing
+# duplicate autosaves and a form bad mode are 400 Invalid mode
+# plain and no-leak, never the JSON or the editor standing;
+# form Play and Save stand in the refused editor typed whole
+# with the cannot-save guide at +0; under no-editor the accepted
+# autosave is the no-editor 403, never the JSON, and a bad mode
+# is still 400 first; tokens allowed beside them, the 409 JSON
+# at +0 and Play rendering +1. Record, run whole on the local
+# merged tree b48577a8e056 (this branch 5b456955a121 plus master
+# 737fb356bffe, merge clean), perl 5.40.5, prove -b after make:
+# plan 937, all green, the ordering correct as merged, so these
+# pins guard the seam and name no product fix. Not vacuous, two
+# scratch mutants run whole and reverted whole: the bad-mode
+# return moved below the no-id seat red 14 - the three seam
+# autosave bad spellings, the form bad mode and the no-editor
+# bad mode, status and shape each, beside the four standing
+# no-editor root cells that move with it; a prepare_page inside
+# the refused editor red 7 - both seam Play and Save counters,
+# beside the five skill editor-standing counters. No mutant
+# stands in any delivered tree.
+#
 # Named limits and unpinned faces, by the ACs-govern ruling,
 # not widened silently. A ruling is owed if any of these is
 # wanted in scope:
@@ -329,9 +360,10 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
+use JSON::XS ();
 # An exact plan, never done_testing: a dropped loop or a
 # shrunk matrix reds as a count, it does not shrink silently.
-use Test::More tests => 894;
+use Test::More tests => 937;
 use URI::Escape qw(uri_escape);
 
 use lib "$Bin/../lib";
@@ -540,7 +572,7 @@ sub _whole {
         }
         return 1;
     }
-    return 1 if $tag !~ /\A(?:saved|root|token|skill)\z/;
+    return 1 if $tag !~ /\A(?:saved|root|token|skill|nobook)\z/;
     for my $needle (
         "TITLE: Pin658 $tag version658-", 'HTML:',      '[% PERL',
         'eval(',                          'CODE1:',     'CODE2:',
@@ -2397,6 +2429,194 @@ SKIP: {
         '658 paper: the unqualified universal 400 sentence does not stand, its faces carry their qualifiers' );
 }
 
+# ----------------------------------------------------------------
+# 672 composition seam (master 737fb356bffe, 20 Dec 2026).
+# 672 merged the root no-BOOKMARK seat - the autosave 403 JSON,
+# the form refused editor standing, the cannot-save guide -
+# into the same root_response this branch taught to judge the
+# mode first, and no suite staged the two together: t/1219's
+# root bad-mode cells all carry a BOOKMARK, t/1223 and t/1222
+# post mode=edit HTML with no CODE anywhere, and t/1191's
+# unnamed cells carry no bad mode and no counter. A composition
+# that moved the no-id refusal, or a prepare, before the mode
+# judgement, or prepared the refused editor, passed all four.
+# One counter fixture closes it here, CODE1, CODE2, the template
+# PERL block and the eval helper, NO BOOKMARK, tokens disabled
+# as the default install stands, each typed version one the disk
+# never held. The premise is load-bearing and asserted first:
+# the same text WITH a BOOKMARK renders, each surface exactly
+# once, so no +0 below can green on a fixture that never ran,
+# and the saved page it leaves is the disk every refusal is
+# judged against, byte for byte, beside the dashboards listing.
+# The ordering pinned is the merged contract whole: a bad mode
+# is 400 Invalid mode plain and no-leak before the no-id seat
+# and before no-editor, an accepted autosave meets the 672 JSON
+# only with the editor on, a form Play or Save stands in the
+# refused editor typed whole with nothing executed, and the
+# tokens-allowed road beside them still answers its 409 and
+# still renders, so a fix that refuses or inerts everything
+# reds on the control.
+# ----------------------------------------------------------------
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+
+    # Seam shapes. The 672 ack exact by meaning, never spelling:
+    # the JSON content type, a decoded body holding saved 0 and
+    # the one error and no key beside them, and none of the page
+    # in body or headers. The refused editor is the editor shape
+    # whole - typed text, every section, no computed marker -
+    # beside its alert words and the cannot-save guide, never the
+    # machine JSON handed to a person. No-editor is its plain
+    # line exact, so the 672 JSON answering there reds by shape
+    # as well as by the words a client would key on.
+    $shape{no_bookmark_json} = sub {
+        my ($r) = @_;
+        my $ack = eval { JSON::XS->new->decode( $r->[2] ) };
+        return $r->[1] eq 'application/json; charset=utf-8'
+          && ref($ack) eq 'HASH'
+          && join( ',', sort keys %{$ack} ) eq 'error,saved'
+          && $ack->{saved} == 0
+          && $ack->{error} eq 'no BOOKMARK to save'
+          && _no_leak($r);
+    };
+    $shape{refused_nobook_editor} = sub {
+        my ($r) = @_;
+        return $shape{editor}->(@_)
+          && index( $r->[2], 'id="instruction-form"' ) >= 0
+          && index( $r->[2], 'role="alert"' ) >= 0
+          && index( $r->[2],
+                'Transient token URLs are disabled: this page has no BOOKMARK, '
+              . 'so nothing was saved or rendered. Your edit stands below - '
+              . 'add a BOOKMARK and try again.' ) >= 0
+          && index( $r->[2], '<h3>How saving works</h3>' ) >= 0
+          && index( $r->[2],
+                'This page cannot save yet. Add a BOOKMARK first - it names '
+              . 'the page and where it is saved. After that, edits save '
+              . 'automatically when you move out of the editor, and Save '
+              . 'page saves straight away.' ) >= 0
+          && index( $r->[2], '"no BOOKMARK to save"' ) < 0;
+    };
+    $shape{no_editor_plain} = sub {
+        my ($r) = @_;
+        return $r->[1] =~ m{text/plain}
+          && $r->[2] eq "Dashboard serve is running in read-only no-editor mode.\n"
+          && index( $r->[2], 'no BOOKMARK to save' ) < 0
+          && _no_leak($r);
+    };
+
+    my $nobook = sub { _instruction( $main, tag => 'nobook', version => $_[0] ) };
+    my $with   = _instruction( $main, tag => 'nobook', id => 'seam658', version => 'vseampremise' );
+    ok( $nobook->('vseampremise') !~ /^BOOKMARK:/m,
+        '658 672-seam premise: the fixture the cells post carries no BOOKMARK section at all' );
+    ok( $with =~ /^BOOKMARK: seam658$/m,
+        '658 672-seam premise: the same counter text with a BOOKMARK is the one rendered first' );
+    $main->{store}->save_page(
+        Developer::Dashboard::PageDocument->from_instruction($with) );
+    _cell( $main, tag => 'nobook', want => 1, status => 200, shape => 'render',
+        version => 'vseampremise',
+        label => '658 672-seam premise: the same text with a BOOKMARK renders, tokens disabled',
+        request => { path => '/app/seam658', method => 'GET' } );
+    my $seam_disk = $main->{store}->read_saved_entry('seam658') // '';
+    ok( index( $seam_disk, 'version658-vseampremise' ) >= 0,
+        '658 672-seam premise: the saved page on disk is the premise version, the bytes every refusal is judged against' );
+    my $dashboards = File::Spec->catdir( $main->{home}, '.developer-dashboard', 'dashboards' );
+    my $listing = sub {
+        opendir my $dh, $dashboards or return '(unreadable)';
+        return join ',', sort grep { !/\A\./ } readdir $dh;
+    };
+    my $standing_listing = $listing->();
+
+    # 1. An accepted autosave edit meets the 672 seat and nothing
+    # else: 403, the JSON exact, the counter +0, the disk the
+    # premise bytes still.
+    _cell( $main, tag => 'nobook', want => 0, status => 403, shape => 'no_bookmark_json',
+        label => '658 672-seam 1: autosave mode=edit, no BOOKMARK, is the 403 JSON exact',
+        request => { path => '/', method => 'POST',
+            body => _form( dd_autosave => 1, mode => 'edit', instruction => $nobook->('vseamauto') ) } );
+    is( $main->{store}->read_saved_entry('seam658'), $seam_disk,
+        '658 672-seam 1: the disk is byte for byte unchanged after the refused autosave' );
+
+    # 2. The mode is judged before the no-id seat, autosave
+    # included, in every bad spelling: 400 Invalid mode plain
+    # and no-leak, never the 403 JSON a client would read as a
+    # missing BOOKMARK, nothing executed.
+    _cell( $main, tag => 'nobook', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 672-seam 2: autosave an unknown mode, no BOOKMARK, 400 first and never the 672 JSON',
+        request => { path => '/', method => 'POST',
+            body => _form( dd_autosave => 1, mode => 'bogus658', instruction => $nobook->('vseambogus') ) } );
+    _cell( $main, tag => 'nobook', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 672-seam 2: autosave contradicted, query mode=edit over body mode=render, 400 first and never the 672 JSON',
+        request => { path => '/', method => 'POST', query => 'mode=edit',
+            body => _form( dd_autosave => 1, mode => 'render', instruction => $nobook->('vseamcontra') ) } );
+    _cell( $main, tag => 'nobook', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 672-seam 2: autosave differing duplicates mode=edit and mode=render, 400 first, last-wins and the 672 JSON both red',
+        request => { path => '/', method => 'POST',
+            body => 'dd_autosave=1&mode=edit&mode=render&instruction=' . uri_escape( $nobook->('vseamdup') ) } );
+
+    # 3. A form Play and a form Save stand in the refused editor
+    # at the 403 they earned, typed whole with the cannot-save
+    # guide, and the counter is the execution bar no HTML-only
+    # suite could give: Play intent executes nothing here.
+    _cell( $main, tag => 'nobook', want => 0, status => 403, shape => 'refused_nobook_editor',
+        version => 'vseamplay',
+        label => '658 672-seam 3: form Play mode=render, no BOOKMARK, is the refused editor standing typed whole',
+        request => { path => '/', method => 'POST',
+            body => _form( mode => 'render', instruction => $nobook->('vseamplay') ) } );
+    _cell( $main, tag => 'nobook', want => 0, status => 403, shape => 'refused_nobook_editor',
+        version => 'vseamsave',
+        label => '658 672-seam 3: form Save mode=edit, no BOOKMARK, is the refused editor standing typed whole',
+        request => { path => '/', method => 'POST',
+            body => _form( mode => 'edit', instruction => $nobook->('vseamsave') ) } );
+    is( $main->{store}->read_saved_entry('seam658'), $seam_disk,
+        '658 672-seam 3: the disk is byte for byte unchanged after the refused Play and Save' );
+
+    # 4. A bad mode on the form road never reaches the editor
+    # standing: 400 plain and no-leak, no form, no typed text
+    # handed back, nothing executed.
+    _cell( $main, tag => 'nobook', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 672-seam 4: form an unknown mode, no BOOKMARK, 400 first and never the editor standing',
+        request => { path => '/', method => 'POST',
+            body => _form( mode => 'bogus658', instruction => $nobook->('vseamformbogus') ) } );
+
+    # 5. No-editor stands between the mode judgement and the
+    # no-id seat: an accepted autosave answers the no-editor 403
+    # plain, never the 672 JSON, and a bad mode there is still
+    # 400 first, so neither refusal can swallow the other.
+    $main->{config}->save_global_web_settings( no_editor => 1 );
+    _cell( $main, tag => 'nobook', want => 0, status => 403, shape => 'no_editor_plain',
+        label => '658 672-seam 5: no-editor autosave mode=edit, no BOOKMARK, is the no-editor 403 and never the 672 JSON',
+        request => { path => '/', method => 'POST',
+            body => _form( dd_autosave => 1, mode => 'edit', instruction => $nobook->('vseamnoed') ) } );
+    _cell( $main, tag => 'nobook', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 672-seam 5: no-editor autosave an unknown mode, no BOOKMARK, 400 before no-editor and before the no-id seat',
+        request => { path => '/', method => 'POST',
+            body => _form( dd_autosave => 1, mode => 'bogus658', instruction => $nobook->('vseamnoedbad') ) } );
+    $main->{config}->save_global_web_settings( no_editor => 0 );
+
+    # 6. The tokens-allowed control, the same fixture: the
+    # autosave is its standing 409 JSON with the counter +0, and
+    # Play really renders, each surface exactly once, so the seam
+    # refusals above are the configuration talking and never a
+    # page that had quietly stopped working.
+    {
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        _cell( $main, tag => 'nobook', want => 0, status => 409, shape => 'no_bookmark_json',
+            label => '658 672-seam 6: tokens allowed, autosave mode=edit, no BOOKMARK, is the standing 409 JSON exact',
+            request => { path => '/', method => 'POST',
+                body => _form( dd_autosave => 1, mode => 'edit', instruction => $nobook->('vseamallow') ) } );
+        _cell( $main, tag => 'nobook', want => 1, status => 200, shape => 'render',
+            version => 'vseamallowplay',
+            label => '658 672-seam 6: tokens allowed, Play mode=render, no BOOKMARK, renders the typed page once',
+            request => { path => '/', method => 'POST',
+                body => _form( mode => 'render', instruction => $nobook->('vseamallowplay') ) } );
+    }
+
+    is( $main->{store}->read_saved_entry('seam658'), $seam_disk,
+        '658 672-seam final: the saved page is byte for byte the premise after every refusal and the control' );
+    is( $listing->(), $standing_listing,
+        '658 672-seam final: no page was created or dropped anywhere in the block, the dashboards listing whole' );
+}
+
 chdir $Bin or die "chdir back: $!";
 
 __END__
@@ -2448,7 +2668,13 @@ code block execute with duplicate mode keys, differing and
 identical, and read the last value a string in QUERY_STRING,
 the params JSON and params(), never an array; and three false
 universal sentences in the HTTP API wiki paper must not stand
-verbatim, no replacement wording pinned. Custom skill
+verbatim, no replacement wording pinned. The 672 seam round
+crosses the mode judgement with the root no-BOOKMARK seat on
+one counter fixture, tokens disabled: the autosave 403 JSON
+exact, bad modes 400 plain before the no-id seat and before
+no-editor, form Play and Save in the refused editor typed
+whole at counter +0, and the tokens-allowed 409 and render
+beside them. Custom skill
 routes and a skill index are not staged and not claimed.
 
 =head1 WHY IT EXISTS
