@@ -2748,6 +2748,181 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         ok( !$died && $ran,
             'control: absent pidfile and dead record, update script runs, no latch from the standing-record judge' );
     }
+    # ENUMERATION INCLUDED (Ruth e5f7d032): only a record
+    # that does not stand is nobody, and that judge is owed
+    # in the enumerators as much as in the record judges.
+    # Every dangling loop.json cell above is configured, so
+    # a judge-only lstat fix greens them while both
+    # enumerators (loops_for_update,
+    # _collector_stop_fallback_names) still take a directory
+    # only on stat(loop.json) or non-ENOENT: an orphan whose
+    # loop.json is a dangling symlink stats ENOENT and is
+    # dropped whole before any judge, update scripts over
+    # it and stop reads rc0. Pidfile shapes above are
+    # directory and symlink only, so a -d/-l refusal passes
+    # while a FIFO, an ELOOP link or a socket pidfile
+    # (-f/-d/-l as applicable all the wrong answer) reads
+    # absent in the update judge. Standing-not-regular is
+    # the class, not the named shapes. A FIFO pidfile on
+    # the stop road is worse than quiet: running_loops
+    # slurps every *.pid entry with no -f gate, so opening
+    # it blocks until a writer comes - a stop that hangs
+    # forever. FIFO drives are alarm-bounded and the fired
+    # flag is judged in-cell, so a product that opens the
+    # FIFO reds by name even where its own eval swallows
+    # the alarm die, and the suite never hangs. Lawful
+    # symlinks read through and a symlink to an invalid
+    # record is refused, so no refuse-every-link fix
+    # passes. POSIX shapes, MSWin32 named skip, never a
+    # pass.
+    SKIP: {
+        skip 'standing non-regular enumeration: POSIX symlink/FIFO/socket, MSWin32 unpinned here, skip is never a pass', 8
+          if $^O eq 'MSWin32';
+        my $bounded6 = sub {
+            my ($code) = @_;
+            my $fired = 0;
+            local $SIG{ALRM} = sub { $fired = 1; die "I574-BOUNDED\n" };
+            alarm 10;
+            my @r = $code->();
+            alarm 0;
+            return ( $fired, @r );
+        };
+        my $orphan_dangling6 = sub {
+            my ( $m, $cols, $oloop, $paths, $premise ) = $root_orphan6->($torn);
+            unlink $oloop or die "unlink $oloop: $!";
+            symlink 'c574-gone', $oloop or die "symlink $oloop: $!";
+            $premise &&= -l $oloop && !-e $oloop;
+            return ( $m, $cols, $oloop, $paths, $premise );
+        };
+        {
+            my ( $m, $cols, $oloop, $paths, $premise ) = $orphan_dangling6->();
+            my ( $died, $err, $ran ) = $update6->( $m, $paths );
+            ok( $premise && $died && $die_ok->($err) && !$ran && -l $oloop,
+                'update orphan dangling symlink loop.json beside dead clean: dies in substance, no script, record retained, never dropped by the enumerator stat ENOENT' )
+              or diag "premise=$premise died=$died ran=$ran err=$err";
+        }
+        {
+            my ( $m, $cols, $oloop, $paths, $premise ) = $orphan_dangling6->();
+            my ( $r, $died, $err ) = ( undef, 0, '' );
+            capture { $died = !eval { $r = $m->stop_target( scope => 'collector' ); 1 };
+                      $err = $@ // '' };
+            my $ok = $premise && -l $oloop;
+            if ($died) { $ok &&= $die_ok->($err) }
+            else {
+                my ($rc) = $r ? run_lifecycle( 'stop', $r, 'collector' ) : (0);
+                $ok &&= $r
+                  && ( status_of( $r, 'c574orphan' ) // '' ) eq 'left standing'
+                  && rc_failure($rc);
+            }
+            ok( $ok,
+                'stop orphan dangling symlink loop.json beside dead clean: qualified die or left standing by name rc 1..255, record retained, never dropped whole rc0 by the fallback enumerator' )
+              or diag "premise=$premise died=$died err=$err";
+        }
+        # Orphan pidfile standing not regular, beside a dead
+        # clean neighbour: the entry is admitted by its .pid
+        # name, so these judge the pidfile judge itself over
+        # the whole class, not -d/-l shapes.
+        my $orphan_pidfile6 = sub {
+            my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+                qq({\"pid\":$dead5,\"status\":\"running\"}) );
+            $pidfile5->( $paths, 'c574clean', $dead5 );
+            return ( $m, $paths,
+                File::Spec->catfile( $paths->collectors_root, 'c574orphan.pid' ) );
+        };
+        {
+            require POSIX;
+            my ( $m, $paths, $pf ) = $orphan_pidfile6->();
+            POSIX::mkfifo( $pf, 0600 ) or die "mkfifo $pf: $!";
+            my $premise = -p $pf ? 1 : 0;
+            my ( $fired, $died, $err, $ran ) =
+              $bounded6->( sub { $update6->( $m, $paths ) } );
+            ok( $premise && !$fired && $died && $die_ok->($err) && !$ran && -p $pf,
+                'update FIFO pidfile orphan beside dead clean: dies in substance bounded, no script, record retained, never absent on -f and never opened' )
+              or diag "premise=$premise fired=$fired died=$died ran=$ran err=$err";
+        }
+        {
+            my ( $m, $paths, $pf ) = $orphan_pidfile6->();
+            symlink 'c574orphan.pid', $pf or die "symlink $pf: $!";
+            my $premise = -l $pf && !stat($pf) && $!{ELOOP} ? 1 : 0;
+            my ( $died, $err, $ran ) = $update6->( $m, $paths );
+            ok( $premise && $died && $die_ok->($err) && !$ran && -l $pf,
+                'update ELOOP pidfile orphan beside dead clean: dies in substance, no script, record retained, standing record never absent' )
+              or diag "premise=$premise died=$died ran=$ran err=$err";
+        }
+        {
+            my ( $m, $paths, $pf ) = $orphan_pidfile6->();
+            my $sock;
+            my $staged = eval {
+                require IO::Socket::UNIX;
+                $sock = IO::Socket::UNIX->new(
+                    Local => $pf, Listen => 1 ) or die "bind $pf: $!";
+                1;
+            };
+            if ( !$staged || !-S $pf ) {
+                # A unix socket path has a hard length limit
+                # some legs tempdirs exceed; named, not a pass.
+              SKIP: {
+                    skip 'socket pidfile could not be staged on this leg (unix socket path), skip is never a pass', 1;
+                }
+            }
+            else {
+                my ( $fired, $died, $err, $ran ) =
+                  $bounded6->( sub { $update6->( $m, $paths ) } );
+                ok( !$fired && $died && $die_ok->($err) && !$ran && -S $pf,
+                    'update socket pidfile orphan beside dead clean: dies in substance bounded, no script, standing-not-regular is the class not -d/-l/-p shapes' )
+                  or diag "fired=$fired died=$died ran=$ran err=$err";
+                close $sock;
+            }
+        }
+        {
+            require POSIX;
+            my ( $m, $paths, $pf ) = $orphan_pidfile6->();
+            POSIX::mkfifo( $pf, 0600 ) or die "mkfifo $pf: $!";
+            my $premise = -p $pf ? 1 : 0;
+            my ( $fired, $r, $died, $err ) = $bounded6->( sub {
+                my ( $r, $died, $err ) = ( undef, 0, '' );
+                capture { $died = !eval { $r = $m->stop_target( scope => 'collector' ); 1 };
+                          $err = $@ // '' };
+                return ( $r, $died, $err );
+            } );
+            # Verdict undictated - an invalid pidfile stop may
+            # clean as zero/torn do, or refuse qualified -
+            # but a stop may never hang opening the FIFO, and
+            # a quiet swallow of the alarm is still the hang.
+            ok( $premise && !$fired && ( $died ? $die_ok->($err) : $r ),
+                'stop FIFO pidfile orphan beside dead clean: completes bounded, qualified die or a result, never hangs in running_loops slurping a pipe' )
+              or diag "premise=$premise fired=$fired died=$died err=$err";
+        }
+        {
+            # Lawful links read through, both files: no
+            # refuse-every-link latch.
+            my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', undef );
+            my $real_loop = File::Spec->catfile( $paths->collectors_root, 'c574-real-loop.json' );
+            my $real_pf   = File::Spec->catfile( $paths->collectors_root, 'c574-real-pid' );
+            open my $a, '>', $real_loop or die $!;
+            print {$a} qq({\"pid\":$dead5,\"status\":\"running\"}); close $a;
+            open my $b, '>', $real_pf or die $!; print {$b} $dead5; close $b;
+            symlink $real_loop, $loop or die "symlink $loop: $!";
+            my $pf = File::Spec->catfile( $paths->collectors_root, 'c574clean.pid' );
+            symlink $real_pf, $pf or die "symlink $pf: $!";
+            my $premise = -l $loop && -f $loop && -l $pf && -f $pf ? 1 : 0;
+            my ( $died, $err, $ran ) = $update6->( $m, $paths );
+            ok( $premise && !$died && $ran,
+                'control: lawful symlink loop.json and pidfile to dead regular records, update script runs, no false red' )
+              or diag "premise=$premise died=$died ran=$ran err=$err";
+        }
+        {
+            my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', undef );
+            my $real = File::Spec->catfile( $paths->collectors_root, 'c574-torn-loop.json' );
+            open my $a, '>', $real or die $!; print {$a} $torn; close $a;
+            symlink $real, $loop or die "symlink $loop: $!";
+            my $premise = -l $loop && -f $loop ? 1 : 0;
+            my ( $died, $err, $ran ) = $update6->( $m, $paths );
+            ok( $premise && $died && $die_ok->($err) && !$ran && -l $loop,
+                'update symlink loop.json to a torn regular record: dies in substance, no script, the link is judged on what it names' )
+              or diag "premise=$premise died=$died ran=$ran err=$err";
+        }
+    }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
 }
