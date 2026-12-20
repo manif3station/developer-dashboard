@@ -1986,9 +1986,9 @@ sub transient_action_response {
         );
     }
 
-    my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} || '' );
+    my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} // '' );
     return _transient_url_forbidden_response() if $token ne '' && !_transient_url_tokens_allowed();
-    my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} || '' );
+    my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} // '' );
     my $page = $self->{pages}->load_transient_page($token);
     $page = $self->_page_with_runtime_state(
         $page,
