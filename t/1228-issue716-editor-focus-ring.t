@@ -88,6 +88,30 @@ use warnings;
 # stylesheet, not inline styles or a stylesheet minted later,
 # and a selector requiring another class is disjoint only while
 # the sole-class premises stand, which is why they are asserted.
+#
+# Third round, fail closed. Shape-fixing killers one at a time
+# lost to all:initial, a duplicate !important declaration the
+# hash collapsed, and nesting/@scope the parser skipped whole.
+# The parser now judges exactly this and refuses the rest
+# loudly, by name, in its own cell: flat style rules whose
+# bodies are semicolon declarations with plain property names,
+# and @media/@supports/@layer blocks recursed (condition never
+# excuses a rule). Anything else in served CSS is unjudged and
+# reds: every other at-rule (@scope, @container, @keyframes,
+# @font-face, @import and kin, block or statement), nested
+# rules or a brace in a body, a declaration that does not parse
+# or whose property is escaped or otherwise not plain, an
+# unmatched brace, and any trailing text. Declarations stand
+# as a list and every one is judged, so !important anywhere in
+# a rule is true and a duplicate cannot hide behind the last
+# value. all is a ring-affecting property (it resets box-shadow
+# and outline), vendor-prefixed shadow/outline forms likewise;
+# without @keyframes, animation has nothing to run. A
+# pseudo-element proves disjoint only with :: outside
+# attributes and parentheses, so :not([data-x="::"]) proves
+# nothing. Master CSS is flat rules plus one @media, so
+# fail-closed costs nothing legitimate; a future construct
+# reds here and gets judged properly then, never skipped.
 
 use Cwd qw(getcwd);
 use File::Temp qw(tempdir);
@@ -109,45 +133,64 @@ my $RING = '0 0 0 2px #2273c2';
 
 sub _trim { my $s = shift // ''; $s =~ s/\A\s+//; $s =~ s/\s+\z//; $s =~ s/\s+/ /g; $s }
 
-# Recursive rule parser: style rules and @media/@supports/@layer
-# blocks (condition recorded, rules inside still judged, so a
-# media override cannot hide). Other at-rules skipped whole.
+# Recursive rule parser, fail closed: style rules and
+# @media/@supports/@layer blocks are judged; anything else is
+# collected unjudged and reds in its own cell, never skipped.
 sub _rules {
-    my ( $css, $cond, $out ) = @_;
-    $out //= [];
+    my ( $css, $cond, $out, $unjudged ) = @_;
+    $out //= []; $unjudged //= [];
     while ( $css =~ /\S/ ) {
         $css =~ s/\A\s+//;
-        last unless $css =~ /\A([^{}]+)\{/s;
+        if ( $css =~ /\A([^;{}]+);/s ) {    # a statement: @import, @layer a, stray text
+            push @$unjudged, 'statement: ' . _trim($1);
+            $css = substr $css, $+[0];
+            next;
+        }
+        unless ( $css =~ /\A([^{}]+)\{/s ) {
+            push @$unjudged, 'trailing text: ' . _trim( substr $css, 0, 80 );
+            last;
+        }
         my $prelude = _trim($1);
         my $rest = substr( $css, $+[0] );
-        my ( $depth, $i ) = ( 1, 0 );
+        my ( $depth, $i, $quote ) = ( 1, 0, '' );
         while ( $i < length $rest ) {
             my $ch = substr $rest, $i, 1;
-            $depth++ if $ch eq '{';
-            $depth-- if $ch eq '}';
-            last if $depth == 0;
+            if    ($quote)          { $quote = '' if $ch eq $quote }
+            elsif ( $ch =~ /["']/ ) { $quote = $ch }
+            elsif ( $ch eq '{' )    { $depth++ }
+            elsif ( $ch eq '}' )    { $depth--; last if $depth == 0 }
             $i++;
         }
+        if ($depth) { push @$unjudged, "unmatched brace: $prelude"; last }
         my $body = substr $rest, 0, $i;
         $css = substr $rest, $i + 1;
         if ( $prelude =~ /\A\@(?:media|supports|layer)\b/ ) {
-            _rules( $body, $prelude, $out );
+            _rules( $body, $prelude, $out, $unjudged );
         }
-        elsif ( $prelude !~ /\A\@/ ) {
-            my %decl;
-            my @order;
+        elsif ( $prelude =~ /\A\@/ ) {
+            push @$unjudged, "at-rule: $prelude";
+        }
+        elsif ( $body =~ /[{}]/ ) {
+            push @$unjudged, "nested rule in: $prelude";
+        }
+        else {
+            my ( %decl, @decls, @order );
             for my $d ( split /;/, $body ) {
-                next unless $d =~ /\A\s*([-\w]+)\s*:\s*(.+?)\s*\z/s;
-                my ( $p, $v ) = ( lc $1, _trim( lc $2 ) );
-                push @order, $p;
-                $decl{$p} = $v;
+                next unless $d =~ /\S/;
+                if ( $d =~ /\A\s*(-{0,2}[a-zA-Z][\w-]*)\s*:\s*(.+?)\s*\z/s ) {
+                    my ( $p, $v ) = ( lc $1, _trim( lc $2 ) );
+                    push @order, $p; push @decls, [ $p, $v ]; $decl{$p} = $v;
+                }
+                else { push @$unjudged, "$prelude declaration: " . _trim($d) }
             }
             push @$out, { selectors => [ map { _trim($_) } split /,/, $prelude ],
-                          decl => \%decl, props => \@order, cond => $cond // '' };
+                          decl => \%decl, decls => \@decls, props => \@order, cond => $cond // '' };
         }
     }
-    return $out;
+    return ( $out, $unjudged );
 }
+
+sub _vals { my ( $r, $p ) = @_; map { $_->[1] } grep { $_->[0] eq $p } @{ $r->{decls} } }
 
 # CSS escapes decoded, so .\65 ditor-stack and .editor\-stack
 # judge as what the browser sees.
@@ -179,10 +222,10 @@ sub _target {
 # proven here may match a seat.
 sub _disjoint {
     my $target = _target( _unescape(shift) );
-    return 1 if $target =~ /::/;    # a pseudo-element is not the seat
     my $outside = $target;
     1 while $outside =~ s/\([^()]*\)//g;
     $outside =~ s/\[[^\]]*\]//g;    # attributes prove nothing here
+    return 1 if $outside =~ /::/;    # a pseudo-element, outside attrs/parens, is not the seat
     return 1 if $outside =~ /#[\w-]/;
     return 1 if grep { $_ ne 'editor-stack' && $_ ne 'editor-title-input' }
       $outside =~ /\.([\w-]+)/g;
@@ -231,7 +274,9 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     ok( @styles, "$name premise: a stylesheet is served" );
     my $css = join "\n", @styles;
     $css =~ s{/\*.*?\*/}{}gs;
-    my $rules = _rules($css);
+    my ( $rules, $unjudged ) = _rules($css);
+    is_deeply( $unjudged, [], "$name: served CSS holds nothing the parser cannot judge" )
+      or diag join "\n", @$unjudged;
     ok( @$rules > 40, "$name premise: the editor stylesheet parsed whole (" . scalar(@$rules) . ' rules)' );
 
     # Premises: the script really mints every seat, and both
@@ -286,7 +331,7 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     # pseudo-class may carry the ring shadow on these seats.
     my @resting;
     for my $r (@$rules) {
-        next unless ( $r->{decl}{'box-shadow'} // '' ) =~ /2273c2/;
+        next unless grep { /2273c2/ } _vals( $r, 'box-shadow' );
         for my $s ( @{ $r->{selectors} } ) {
             push @resting, $s
               if $s =~ /editor-stack|editor-title|instruction-block-editor/
@@ -304,11 +349,12 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     my @cascade;
     for my $r (@$rules) {
         for my $s ( @{ $r->{selectors} } ) {
-            for my $prop ( grep { $_ eq 'box-shadow' || /\Aoutline/ } keys %{ $r->{decl} } ) {
-                my $v = $r->{decl}{$prop};
+            for my $d ( @{ $r->{decls} } ) {    # every declaration, duplicates included
+                my ( $prop, $v ) = @$d;
+                next unless $prop eq 'all' || $prop =~ /\A(?:-\w+-)?(?:box-shadow\z|outline)/;
                 push @cascade, "$s $prop: $v (!important anywhere)"
                   if $v =~ /!\s*important/;
-                next if $prop =~ /\Aoutline/ && $v =~ /\A(?:none|0(?:px)?|hidden)\z/;
+                next if $prop =~ /outline/ && $v =~ /\A(?:none|0(?:px)?|hidden)\z/;
                 next if $prop eq 'box-shadow' && $v eq $RING && $exact_ring{$s};
                 push @cascade, "$s [$r->{cond}] $prop: $v (not proven disjoint from a seat)"
                   unless _disjoint($s);
@@ -324,8 +370,7 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     for my $r (@$rules) {
         for my $s ( @{ $r->{selectors} } ) {
             next unless $s =~ /:focus/ && $s =~ /editor-stack|editor-title|instruction-block-editor/;
-            my $v = $r->{decl}{'box-shadow'};
-            push @drift, "$s [$r->{cond}] box-shadow: $v" if defined $v && $v ne $RING;
+            push @drift, "$s [$r->{cond}] box-shadow: $_" for grep { $_ ne $RING } _vals( $r, 'box-shadow' );
             push @drift, "$s is focus-visible only ground" if $s =~ /:focus-visible/;
         }
     }
@@ -362,7 +407,7 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     # focusin/focusout autosave listeners set no style.
     my ($script) = $html =~ m{<script[^>]*>(.*)</script>}s;
     ok( defined $script && length $script > 1000, "$name premise: editor script served" );
-    unlike( $script // '', qr/boxShadow|style\.outline|2273c2/,
+    unlike( $script // '', qr/boxShadow|style\.outline|2273c2|setProperty|cssText/,
         "$name AC7: script paints no ring and touches no outline" );
 }
 
