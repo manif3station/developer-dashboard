@@ -503,6 +503,35 @@ is_deeply( whole( request( path => '/app/real740/edit', method => 'POST', body =
     $config->save_global_web_settings( no_editor => 0 );
 }
 
+# --- Sana delta 2: duplicate q order and Q case -----------------
+# Duplicate q parameters are doubt in either order, not first or
+# last wins, and parameter names are case-insensitive, so Q is q.
+# Lawful duplicate and mixed-case positives still shell.
+{
+    for my $a ( 'text/html;q=1;q=0',
+                'text/html;q=1;q=bad',
+                'text/html;Q=0',
+                'text/html;Q=1;q=0',
+                'text/html;q=1;Q=bad',
+                'text/html; Q = 0' )
+    {
+        is_deeply( whole( request( path => '/no-such-route',
+                headers => { host => '127.0.0.1', accept => $a } ) ), $NOT_FOUND,
+            "740 duplicate q: order and case [$a] keep standing bytes whole, never first or last wins" );
+    }
+    for my $a ( 'text/html;Q=0.5',
+                'text/html;q=0.5;Q=1',
+                'text/html;Q=1;q=0.5' )
+    {
+        my $r = request( path => '/no-such-route',
+            headers => { host => '127.0.0.1', accept => $a } );
+        ok( shell_ok( $r, 404, 'This page does not exist',
+                'Nothing is saved at /no-such-route. Check the address, or go to the dashboard.' ),
+            "740 lawful positive [$a]: mixed-case duplicate non-zero quality still shells, no false red" )
+          or diag diag_r($r);
+    }
+}
+
 done_testing();
 
 __END__
