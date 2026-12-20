@@ -58,9 +58,11 @@ pair the browser has not been told to trust is refused by the
 browser before any page code sees a reason, which is what the
 disconnected surface below is for.
 
-The one TLS context is built when serving is set up and reused
-by every connection, so the certificate and key are read from
-disk once. A pair deleted or rotated after the start changes
+The pair is proven at start and proven again, its digest
+included, when serving is set up; the one TLS context built
+there is reused by every connection, so no connection reads
+the certificate or key from disk. A pair deleted or rotated
+after the start changes
 nothing for the connections the listener serves; the new pair
 is a restart's, proven at that start as this one was. Each
 TLS handshake is driven a non-blocking slice at a time under

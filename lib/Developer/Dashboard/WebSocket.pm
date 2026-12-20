@@ -1331,8 +1331,9 @@ sub _serve_setup {
     # the pair start() proved before the bind. Never in start():
     # a Net::SSLeay context is a raw pointer, and no raw pointer
     # crosses the clone into this routine. Never per accept
-    # either: the certificate and key are read from disk once,
-    # so a pair deleted or rotated after the start changes
+    # either: the pair is proven at start and again here, and
+    # no accept reads it from disk, so a pair deleted or
+    # rotated after the start changes
     # nothing for the connections this listener serves - the
     # new pair is a restart's, proven at that start as this one
     # was. A pair that will not load here (deleted between the
@@ -5038,9 +5039,11 @@ certificate is a failed start naming it, never a plain
 listener standing in silence. Each TLS handshake is driven a
 non-blocking slice at a time under the same handshake bound,
 so a plain or stalled client wedges no other connection. The
-one TLS context is built in the serving routine's setup and
-reused by every accept, so the pair is read from disk once and
-a certificate deleted or rotated after the start changes
+pair is proven at start and proven again, its digest
+included, in the serving routine's setup; the one TLS context
+built there is reused by every accept, so no accept reads the
+pair from disk, and a certificate deleted or rotated after
+the start changes
 nothing for an uninterrupted loop. If the loop exits,
 automatic recovery rejects a changed digest and, after three
 failed attempts, the worker retires; the next start is a
