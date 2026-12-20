@@ -171,12 +171,21 @@ sub _media_blocks {
     my $parse = sub {
         my ( $text, $base, $ctx ) = @_;
         while ( $text =~ /([^{}]+)\{([^{}]*)\}/g ) {
-            my ( $sels, $d, $off ) = ( $1, $2, $base + $-[0] );
+            my ( $sels, $d ) = ( $1, $2 );
+            # Offset of the selector proper, never the match:
+            # media blocks stand blanked to spaces in the base
+            # text, and a rule immediately after one must not
+            # inherit the blanked block's start and read as
+            # standing before the reset it follows.
+            my $sel_at = $-[1];
+            my ($lead) = $sels =~ /\A(\s*)/;
+            my $off = $base + $sel_at + length $lead;
             my @decls;
             for my $one ( split /;/, $d ) {
                 next unless $one =~ /\A\s*([a-zA-Z-]+)\s*:\s*(.+?)\s*\z/s;
-                my ( $prop, $val ) = ( lc $1, $2 );
-                my $imp = $val =~ s/\s*!important\s*\z//i ? 1 : 0;
+                my ( $prop, $val ) = ( lc $1, lc $2 );
+                # Spaced "! important" is valid CSS and wins.
+                my $imp = $val =~ s/\s*!\s*important\s*\z//i ? 1 : 0;
                 push @decls, { prop => $prop, val => $val, imp => $imp, off => $off };
             }
             for my $sel ( split /,/, $sels ) {
@@ -192,9 +201,29 @@ sub _media_blocks {
     }
     $parse->( $base_css, 0, 'base' );
     $parse->( $blocks[$_][1], $blocks[$_][2], $_ ) for 0 .. $#blocks;
-    my $is_print = sub { $_[0] ne 'base' && $blocks[ $_[0] ][0] =~ /\bprint\b/ };
+    # Media conditions judged, never substring-matched:
+    # "screen and print" never matches, "not print" is not a
+    # print block, and "print and (min-width:9999px)" resets
+    # nothing on an ordinary page. A reset block must match
+    # print unconditionally - a plain print arm (only allowed)
+    # in the comma list. A screen-confined block is one whose
+    # every arm names screen as its media type (features fine:
+    # the desktop rail may stand in screen and min-width), so
+    # no arm can reach paper. A block carrying a nested at-rule
+    # is neither: its inner condition is not this block's.
+    # Named bounds, ruled out of the pins: a string holding a
+    # comment opener, and an attribute selector for the chrome
+    # class - the hostile diff read owns those shapes.
+    my $arms = sub { split /,/, $blocks[ $_[0] ][0] };
+    my $plain = sub { $_[0] ne 'base' && $blocks[ $_[0] ][1] !~ /@/ };
+    my $is_print = sub {
+        $plain->( $_[0] )
+          && grep { /\A\s*(?:only\s+)?print\s*\z/i } $arms->( $_[0] );
+    };
     my $is_screen = sub {
-        $_[0] ne 'base' && $blocks[ $_[0] ][0] =~ /\bscreen\b/ && !$is_print->( $_[0] );
+        return 0 unless $plain->( $_[0] );
+        my @a = $arms->( $_[0] );
+        return @a && !grep { !/\A\s*(?:only\s+)?screen(?:\s+and\s+\S.*)?\s*\z/is } @a;
     };
     # The declarations print must undo, by element and property
     # group (overflow and overflow-y are one cascade fight).
@@ -220,6 +249,11 @@ sub _media_blocks {
         return $v =~ /\A(?:auto|unset)\z/        if $g eq 'height';
         return $v =~ /\Avisible(?:\s+visible)?\z/;
     };
+    my $harmless = sub {
+        my ($d) = @_;
+        return $d->{val} =~ /\A(?:static|relative)\z/ if $d->{group} eq 'position';
+        return $reset_val->( $d->{group}, $d->{val} );
+    };
     my $print_reset = 0;
     for my $i ( 0 .. $#blocks ) {
         next unless $is_print->($i);
@@ -236,12 +270,16 @@ sub _media_blocks {
         for my $w (@want) {
             my $d = $last{ $w->[0] }{ $w->[1] };
             $ok = 0, last unless $d && $reset_val->( $w->[1], $d->{val} );
-            # Every declaration this one resets: exact selector
-            # (no higher specificity), standing before it (equal
+            # Every other declaration paper can see in this
+            # group, this block's own included (a more specific
+            # sticky beside the reset beats it just the same):
+            # exact selector, standing before the reset (equal
             # specificity, later wins), and !important only when
-            # the reset matches it.
-            for my $o ( grep { $_->{ctx} ne $i && $_->{el} eq $w->[0]
-                    && $_->{group} eq $w->[1] } @relevant ) {
+            # the reset matches it. Screen-confined declarations
+            # never reach paper, and a harmless in-flow value hurts
+            # on no side of the reset.
+            for my $o ( grep { $_ != $d && !$is_screen->( $_->{ctx} ) && !$harmless->($_)
+                    && $_->{el} eq $w->[0] && $_->{group} eq $w->[1] } @relevant ) {
                 $ok = 0 if $o->{sel} ne $o->{el}
                   || $o->{off} > $d->{off}
                   || ( $o->{imp} && !$d->{imp} );
@@ -250,18 +288,13 @@ sub _media_blocks {
         $print_reset = 1 if $ok;
     }
     # Screen road: sticky really confined to screen, and nothing
-    # print can see sticks, clips or scrolls the chrome (a
-    # harmless in-flow value standing in base is fine).
-    my $harmless = sub {
-        my ($d) = @_;
-        return $d->{val} =~ /\A(?:static|relative)\z/ if $d->{group} eq 'position';
-        return $reset_val->( $d->{group}, $d->{val} );
-    };
+    # print can see sticks, clips or scrolls the chrome - print
+    # blocks included, a sticky written in print is the fault
+    # itself (a harmless in-flow value anywhere is fine).
     my $screen_only =
       ( grep { $is_screen->( $_->{ctx} ) && $_->{group} eq 'position'
             && $_->{val} =~ /\Asticky\z/ } @relevant )
-      && !( grep { !$is_screen->( $_->{ctx} ) && !$is_print->( $_->{ctx} )
-            && !$harmless->($_) } @relevant );
+      && !( grep { !$is_screen->( $_->{ctx} ) && !$harmless->($_) } @relevant );
     ok( $print_reset || $screen_only,
         'print: exact bar and rail reset wins the cascade in print (after what it resets, importance matched, no comment), or all of it confined to screen' );
     ok( $css !~ /https?:\/\//, 'no external asset in the editor stylesheet' );
