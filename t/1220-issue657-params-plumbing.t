@@ -726,6 +726,128 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
     unlink $config_file;
 }
 
+
+# --- External bookmark redirects ----------------------------------
+# The one face where a leak leaves the machine. A standing
+# external bookmark appends the incoming query to its target,
+# and today only the dd_ markers are stripped: token, atoken,
+# mode and the whole instruction travel to the external site,
+# in the incoming query and in the saved target alike (Sana
+# attack, 20 Dec 2026). One shared strip list on every face
+# means this one too. Judged exact and unchanged minus the
+# strip: the saved road forwards raw spellings in their order,
+# duplicates and semicolon values included, fragment whole; the
+# skill road merges a hash, incoming over saved, sorted. Not
+# this class, named in the POD: the login return and the HTTPS
+# upgrade, whose query is the user's own destination on this
+# machine, and the local token bookmark, designed to carry its
+# token to the root.
+
+my $check_redirect = sub {
+    my ( $label, $response, $error, $standing, $expected ) = @_;
+    my $location = $response && $response->[2] ? $response->[2]{Location} : undef;
+    ok( $response && $response->[0] == 302 && defined $location
+          && index( $location, $standing ) >= 0,
+        "657 premise: $label answers 302 and the ordinary pair stands in the Location" )
+      or diag $response ? "answered $response->[0]; Location " . ( $location // 'none' ) : "died: $error";
+    is( $location, $expected,
+        "657 params: $label - the Location exact, ordinary and bookmark pairs standing, every stripped key gone incoming and in the saved target alike" );
+    return;
+};
+
+my $seed_bookmark = sub {
+    my ( $id, $target ) = @_;
+    my $file = $store->page_file($id);
+    make_path( dirname($file) );
+    open my $fh, '>', $file or die "write $file: $!";
+    print {$fh} $target;
+    close $fh or die "close $file: $!";
+};
+
+{
+    $seed_bookmark->( 'ext657',
+        'https://example.com/p657?b=book&shared=bookmark&token=target657'
+          . '&mode=render&instruction=TARGET657&dd_autosave_token=tas657'
+          . '&z=' . uri_escape_utf8($zh) . '#frag657' );
+    my ( $r, $e ) = $request->(
+        path  => '/app/ext657',
+        query => 'q=first&q=second&shared=incoming&filter=size:L;color:red'
+          . '&extra=2;token=semi657&c=' . uri_escape_utf8($cafe)
+          . '&token=tok657&%74oken=enc657&atoken=at657&mode=render'
+          . '&instruction=HUGE657&dd_render=x657&dd_play=x657&dd_autosave=x657'
+          . '&dd_autosave_token=as657&dd_ack_nonces=n657' );
+    $check_redirect->( 'an https bookmark by GET, duplicates, a semicolon value and a semicolon token, Chinese and cafe, a fragment, every stripped key incoming and in the target',
+        $r, $e, 'q=first',
+        'https://example.com/p657?b=book&shared=bookmark&z=' . uri_escape_utf8($zh)
+          . '&q=first&q=second&shared=incoming&filter=size:L;color:red'
+          . '&extra=2&c=' . uri_escape_utf8($cafe) . '#frag657' );
+
+    my ( $n, $ne ) = $request->( path => '/app/ext657', query => 'q=one' );
+    $check_redirect->( 'the same https bookmark with an ordinary pair alone, the target strip keys still owed gone',
+        $n, $ne, 'q=one',
+        'https://example.com/p657?b=book&shared=bookmark&z=' . uri_escape_utf8($zh)
+          . '&q=one#frag657' );
+}
+{
+    $seed_bookmark->( 'exth657', 'http://example.com/h657?b=book&atoken=target657' );
+    my ( $r, $e ) = $request->(
+        path => '/app/exth657', query => 'q=one&token=tok657&instruction=HUGE657' );
+    $check_redirect->( 'a plain http bookmark',
+        $r, $e, 'q=one', 'http://example.com/h657?b=book&q=one' );
+
+    $seed_bookmark->( 'exts657', '//example.com/s657?b=book&token=target657#frag657' );
+    my ( $s, $se ) = $request->(
+        path => '/app/exts657', query => 'q=one&mode=render&dd_autosave_token=as657' );
+    $check_redirect->( 'a scheme-relative bookmark, no scheme to hide behind',
+        $s, $se, 'q=one', '//example.com/s657?b=book&q=one#frag657' );
+
+    $seed_bookmark->( 'extbare657',
+        'https://example.com/bare657?token=target657&dd_render=1#frag657' );
+    my ( $b, $be ) = $request->( path => '/app/extbare657' );
+    $check_redirect->( 'a bookmark whose whole query is stripped keys, nothing incoming',
+        $b, $be, 'bare657', 'https://example.com/bare657#frag657' );
+}
+{
+    # POST with no query builds the incoming string from the
+    # parsed params, body included, sorted; POST with a query
+    # forwards the raw query alone today, and unchanged means
+    # the body stays uncarried, never newly leaked or restored.
+    my ( $r, $e ) = $request->(
+        path => '/app/exth657', method => 'POST',
+        body => 'q=one&b2=body&token=tok657&atoken=at657&mode=render'
+          . '&instruction=HUGE657&dd_autosave_token=as657&dd_ack_nonces=n657' );
+    $check_redirect->( 'an external bookmark by POST with no query, the body built into the Location',
+        $r, $e, 'q=one', 'http://example.com/h657?b=book&b2=body&q=one' );
+
+    my ( $p, $pe ) = $request->(
+        path => '/app/exth657', method => 'POST', query => 'q=one&token=tok657',
+        body => 'b2=body&instruction=HUGE657' );
+    $check_redirect->( 'the same bookmark by POST with a query, the raw query alone as it stands today',
+        $p, $pe, 'q=one', 'http://example.com/h657?b=book&q=one' );
+}
+{
+    # The skill raw-url road merges instead of appending:
+    # incoming over saved, body over query, sorted, fragment
+    # whole - and strips only the dd_ markers today.
+    open my $fh, '>', File::Spec->catfile( $skill_dir, 'ext657' )
+      or die "seed skill bookmark: $!";
+    print {$fh} 'https://example.com/k657?b=book&shared=bookmark&token=target657'
+      . '&instruction=TARGET657&dd_autosave_token=tas657&z='
+      . uri_escape_utf8($zh) . "#frag657\n";
+    close $fh or die "close skill bookmark: $!";
+    my ( $r, $e ) = $request->(
+        path   => '/skill/skill657/ext657',
+        method => 'POST',
+        query  => 'q=one&shared=query&token=tok657&atoken=at657&mode=render'
+          . '&c=' . uri_escape_utf8($cafe),
+        body => 'b2=body&shared=body&instruction=HUGE657&dd_render=x657'
+          . '&dd_play=x657&dd_autosave=x657&dd_autosave_token=as657&dd_ack_nonces=n657' );
+    $check_redirect->( 'a skill raw-url bookmark by POST, body over query over saved, Chinese and cafe, a fragment',
+        $r, $e, 'q=one',
+        'https://example.com/k657?b=book&b2=body&c=' . uri_escape_utf8($cafe)
+          . '&q=one&shared=body&z=' . uri_escape_utf8($zh) . '#frag657' );
+}
+
 # One face beside another, the same request: whatever the
 # mechanism, a saved page and a skill page handed one query
 # must answer one params() - the inconsistency the ticket is
@@ -854,6 +976,15 @@ A config provider carries state, pinned out of params() here,
 and no params of its own in the code as it stands. If a
 provider params source exists elsewhere, it is not in
 PageResolver and no cell invents one.
+
+=item Redirects that carry the user's own destination
+
+The login return and the HTTPS upgrade forward the request
+query byte for byte to a route on this machine; a transient
+token there is the destination itself, and stripping it would
+break the return, not close a leak. The local token bookmark
+likewise carries its token to the root by design. The external
+bookmark roads, saved and skill, are pinned exact above.
 
 =item The wire
 
