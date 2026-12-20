@@ -2018,7 +2018,18 @@ sub _autosave_ack_response {
     # empty segment the client guard rightly refused - Save
     # failed over a stored disk, re-alerted on every blur. One
     # normalisation, the server's, for id and destination alike.
-    $id = $self->_normalized_saved_page_id($id) if defined $id && $id ne '';
+    # Issue 661: that normalisation is the store's own, so an NFD
+    # BOOKMARK stored NFC is acked NFC in the id and in the href
+    # bytes alike, never at a destination no file stands under.
+    # A store that cannot name it - a stand-in in a test, or an id
+    # its validation refuses after the fact - keeps the route
+    # normalisation this always used.
+    if ( defined $id && $id ne '' ) {
+        my $stored = $self->{pages} && $self->{pages}->can('canonical_page_id')
+          ? eval { $self->{pages}->canonical_page_id($id) }
+          : undef;
+        $id = defined $stored && $stored ne '' ? $stored : $self->_normalized_saved_page_id($id);
+    }
     return [ $status, 'application/json; charset=utf-8',
         json_encode( { saved => $status == 200 ? 1 : 0,
             ( defined $id && $id ne '' ? ( id => _utf8_text($id), play_url => $self->_saved_page_href($id) ) : () ),
@@ -5916,6 +5927,23 @@ sub _nav_id_is_loadable {
     return 1;
 }
 
+# _nav_id_is_non_nfc($nav_id)
+# Judges whether a loadable discovered nav id stands on disk
+# under a spelling other than its NFC name. The page store's
+# own validation composes NFC first and refuses the edge and
+# prefix spellings a filename in nav/ cannot carry past it, so
+# a valid id that comes back different differs by composition
+# alone. Without a store nothing is judged here.
+# Input: nav/<name>.tt id in filename bytes.
+# Output: true when the standing name is not the NFC name.
+sub _nav_id_is_non_nfc {
+    my ( $self, $nav_id ) = @_;
+    my $pages = $self->{pages};
+    return 0 if !( blessed($pages) && $pages->can('_validated_page_id') );
+    my $canonical = eval { $pages->_validated_page_id($nav_id) };
+    return defined $canonical && $canonical ne $nav_id ? 1 : 0;
+}
+
 # _scan_nav_directory_ids($dashboards_roots)
 # Scans each available layered nav directory and returns its sorted .tt ids.
 # Input: array reference of dashboard roots in lookup order.
@@ -5924,7 +5952,7 @@ sub _nav_id_is_loadable {
 # before, but prevents caching an incomplete list.
 sub _scan_nav_directory_ids {
     my ( $self, $dashboards_roots ) = @_;
-    my ( %seen, %root_by_id, @nav_ids );
+    my ( %seen, %root_by_id, %named_non_nfc, @nav_ids );
     my $cacheable = 1;
     for my $dashboards_root ( @{$dashboards_roots} ) {
         next if !defined $dashboards_root || $dashboards_root eq '';
@@ -5956,6 +5984,25 @@ sub _scan_nav_directory_ids {
                 warn 'Skipping invalid nav entry '
                   . _loggable_nav_entry($entry)
                   . " in $nav_root: undecodable or invalid page id, file left untouched\n";
+                next;
+            }
+            if ( $self->_nav_id_is_non_nfc($nav_id) ) {
+                # Issue 661: a standing NFD nav is no page under
+                # NFC everywhere - load composes the NFC name,
+                # finds no such file, and the entry vanished
+                # from every render without a word. Not served
+                # under its NFD name, not renamed, migrated or
+                # mutated, bytes whole; named in the log with
+                # its reason in the 655 shape, once per render
+                # discovery however many layers carry it. The
+                # inventory signature carries the child names,
+                # so the warning repeats only when the
+                # directory changes. An NFC nav of the same word
+                # beside it is a different entry and serves.
+                warn 'Skipping non-NFC nav entry '
+                  . _loggable_nav_entry($entry)
+                  . " in $nav_root: not the NFC name, file left untouched\n"
+                  if !$named_non_nfc{$nav_id}++;
                 next;
             }
             if ( !$seen{$nav_id}++ ) {
