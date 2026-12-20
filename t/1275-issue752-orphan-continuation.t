@@ -66,7 +66,9 @@ sub sendf { Local::WebSocketProbe::ws_send_frame(@_) }
 sub drain {
     my ( $sock, $seconds ) = @_;
     my @frames;
-    my $end = time() + ( $seconds // 3 );
+    # Default is the controls' window: defect cells must not red a
+    # correct fix on a shorter window alone on a loaded leg (Lena).
+    my $end = time() + ( $seconds // 5 );
     while ( time() < $end ) {
         my ( $op, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, $end - time() );
         last if !defined $op;
@@ -96,14 +98,18 @@ sub show {
       . '] close=' . ( close_code($frames) // 'none' );
 }
 
-# The verdict every protocol-error cell shares: 1002, and the named
+# The verdict every protocol-error cell shares: 1002, the
+# connection dropped after the close (requirement 1 - queueing
+# 1002 and keeping the client must red), and the named
 # subscription never routed (so no subscription state, no producer).
 sub protocol_error {
-    my ( $name, $frames, $identity ) = @_;
+    my ( $name, $sock, $frames, $identity ) = @_;
+    my $closed = Local::WebSocketProbe::ws_socket_closed( $sock, 5 );
     my $ok = ( close_code($frames) // '' ) eq '1002'
+      && $closed
       && ( !defined $identity || routed( $frames, $identity ) == 0 )
       && !@{ texts($frames) };
-    ok( $ok, $name ) or diag show($frames);
+    ok( $ok, $name ) or diag 'closed=' . ( $closed // 0 ) . ' ' . show($frames);
     return;
 }
 
@@ -204,31 +210,59 @@ for my $case (
     close $s;
 }
 
+{
+    # Lawful many-fragment message with an empty middle
+    # continuation: a fix clearing state after the first
+    # continuation, or refusing an empty opcode 0 outright (the
+    # empty-orphan cell invites that shape), reds here.
+    my $s = conn();
+    sendf( $s, opcode => 1, fin => 0, payload => 'ws:collector:nope752' );
+    sendf( $s, opcode => 0, fin => 0, payload => 'many' );
+    sendf( $s, opcode => 0, fin => 0, payload => '' );
+    sendf( $s, opcode => 0, fin => 1, payload => 'parts' );
+    my $f = drain( $s, 5 );
+    ok( routed( $f, 'ws:collector:nope752manyparts' ) == 1 && @{ texts($f) } == 1,
+        'control: four fragments with an empty middle continuation routed exactly once whole' )
+      or diag show($f);
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 1, fin => 0, payload => '' );
+    sendf( $s, opcode => 0, fin => 0, payload => 'ws:collector:nope752empty' );
+    sendf( $s, opcode => 0, fin => 1, payload => 'opener' );
+    my $f = drain( $s, 5 );
+    ok( routed( $f, 'ws:collector:nope752emptyopener' ) == 1 && @{ texts($f) } == 1,
+        'control: an empty opener then continuations routed exactly once whole' )
+      or diag show($f);
+    close $s;
+}
+
 # ---- The defect cells -------------------------------------------
 {
     my $s = conn();
     sendf( $s, opcode => 0, payload => 'ws:collector:nope752orphan' );
     protocol_error( 'orphan FIN continuation with a valid subscription: 1002, never routed',
-        drain($s), 'ws:collector:nope752orphan' );
+        $s, drain($s), 'ws:collector:nope752orphan' );
     close $s;
 }
 {
     my $s = conn();
     sendf( $s, opcode => 0, fin => 0, payload => 'ws:collector:nope752' );
-    protocol_error( 'orphan continuation without FIN refused at once, not accumulated', drain($s), undef );
+    protocol_error( 'orphan continuation without FIN refused at once, not accumulated', $s, drain($s), undef );
     close $s;
 }
 {
     my $s = conn();
     sendf( $s, opcode => 0, payload => "\xff\xfe" );
     protocol_error( 'orphan invalid UTF-8: the protocol error decided first, 1002 never 1007',
-        drain($s), undef );
+        $s, drain($s), undef );
     close $s;
 }
 {
     my $s = conn();
     sendf( $s, opcode => 0, payload => '' );
-    protocol_error( 'empty orphan continuation is still a protocol error', drain($s), undef );
+    protocol_error( 'empty orphan continuation is still a protocol error', $s, drain($s), undef );
     close $s;
 }
 {
@@ -239,7 +273,7 @@ for my $case (
         'premise: the completed text message really routed' ) or diag show($first);
     sendf( $s, opcode => 0, payload => 'ws:collector:nope752second' );
     protocol_error( 'continuation after a completed text message: 1002, no state to ride',
-        drain($s), 'ws:collector:nope752second' );
+        $s, drain($s), 'ws:collector:nope752second' );
     close $s;
 }
 {
@@ -247,7 +281,7 @@ for my $case (
     sendf( $s, opcode => 2, payload => "\xff\x00" );
     sendf( $s, opcode => 0, payload => 'ws:collector:nope752afterbinary' );
     protocol_error( 'continuation after a completed binary message: 1002',
-        drain($s), 'ws:collector:nope752afterbinary' );
+        $s, drain($s), 'ws:collector:nope752afterbinary' );
     close $s;
 }
 {
@@ -255,14 +289,14 @@ for my $case (
     sendf( $s, opcode => 1, fin => 0, payload => 'ws:collector:nope752partial' );
     sendf( $s, opcode => 1, payload => 'ws:collector:nope752newtext' );
     protocol_error( 'new text frame while a fragmented message is incomplete: 1002, never a silent discard',
-        drain($s), 'ws:collector:nope752newtext' );
+        $s, drain($s), 'ws:collector:nope752newtext' );
     close $s;
 }
 {
     my $s = conn();
     sendf( $s, opcode => 1, fin => 0, payload => 'ws:collector:nope752partial' );
     sendf( $s, opcode => 2, payload => "\xff" );
-    protocol_error( 'new binary frame while a text message is incomplete: 1002', drain($s), undef );
+    protocol_error( 'new binary frame while a text message is incomplete: 1002', $s, drain($s), undef );
     close $s;
 }
 {
@@ -270,7 +304,24 @@ for my $case (
     sendf( $s, opcode => 2, fin => 0, payload => "\xff" );
     sendf( $s, opcode => 1, payload => 'ws:collector:nope752overbin' );
     protocol_error( 'new text frame while a binary message is incomplete: 1002',
-        drain($s), 'ws:collector:nope752overbin' );
+        $s, drain($s), 'ws:collector:nope752overbin' );
+    close $s;
+}
+{
+    # The intruding opener need not be complete: a guard keyed on
+    # FIN, refusing only complete new messages, reds here.
+    my $s = conn();
+    sendf( $s, opcode => 1, fin => 0, payload => 'ws:collector:nope752partial' );
+    sendf( $s, opcode => 1, fin => 0, payload => 'ws:collector:nope752newopener' );
+    protocol_error( 'new opener without FIN while a fragmented message is incomplete: 1002',
+        $s, drain($s), 'ws:collector:nope752newopener' );
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 2, fin => 0, payload => "\xff" );
+    sendf( $s, opcode => 2, payload => "\x00" );
+    protocol_error( 'new binary frame while a binary message is incomplete: 1002', $s, drain($s), undef );
     close $s;
 }
 {
@@ -284,7 +335,7 @@ for my $case (
     my $yf = drain( $by, 5 );
     is( routed( $yf, 'ws:collector:nope752bystander' ), 1,
         'one client only: the bystander still routes after the offender' ) or diag show($yf);
-    protocol_error( 'one client only: the offender itself got 1002', $bf,
+    protocol_error( 'one client only: the offender itself got 1002', $bad, $bf,
         'ws:collector:nope752offender' );
     close $by;
     close $bad;
@@ -302,7 +353,7 @@ sub raw_frame {
 sub frame_error {
     my ( $name, $sock ) = @_;
     my $f = drain( $sock, 5 );
-    my $closed = Local::WebSocketProbe::ws_socket_closed( $sock, 3 );
+    my $closed = Local::WebSocketProbe::ws_socket_closed( $sock, 5 );
     ok( $closed && !@$f, $name ) or diag 'closed=' . ($closed//0) . ' ' . show($f);
     return;
 }
