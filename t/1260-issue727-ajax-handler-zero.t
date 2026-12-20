@@ -291,6 +291,23 @@ for my $case (
         '727 atoken: a supplied atoken=0 answers that same 403 word for word, never a fall-through to a missing page' )
       or diag "answered $act0->[0] " . substr( $act0->[1], 0, 160 );
 
+    # Hostile read: the transient action road also reads its
+    # token from the posted body, not only the query. A body
+    # token of 0 is a supplied token on the same terms.
+    my $body_ctl = $request->( path => '/action', method => 'POST',
+        body => 'token=junk727&id=go727' );
+    my $body0 = $request->( path => '/action', method => 'POST',
+        body => 'token=0&id=go727' );
+    my $query0 = $request->( path => '/action', method => 'POST',
+        query => 'token=0', body => 'id=go727' );
+    ok( $body_ctl->[0] == 403 && $body_ctl->[1] =~ /Transient token URLs are disabled/
+          && $query0->[0] == 403 && $query0->[1] eq $body_ctl->[1],
+        '727 action body premise: an ordinary posted action token and a query token of 0, transient URLs disabled, answer the exact 403 in words' )
+      or diag "body $body_ctl->[0]; query0 $query0->[0] " . substr( $query0->[1], 0, 160 );
+    ok( $body0->[0] == 403 && $body0->[1] eq $body_ctl->[1],
+        '727 action body: a posted action token of 0 answers that same 403 word for word, never read as no token into an empty transient page' )
+      or diag "answered $body0->[0] " . substr( $body0->[1], 0, 160 );
+
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my $allowed = $request->( path => '/ajax', query => "token=$sound" );
     ok( $allowed->[0] == 200 && index( $allowed->[1], 'TOK727' ) >= 0,
