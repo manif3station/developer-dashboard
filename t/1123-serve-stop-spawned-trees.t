@@ -2787,7 +2787,7 @@ sub _await_frame1 {
                 if ( $depth == 0 ) { $end = $i; last }
             }
             my $after = substr( $t, $end + 1 );
-            if ( $after =~ /\A\s*((?:while|until)\b\s*\((?:[^()]|\([^()]*\))*\))/ ) {
+            if ( $after =~ /\A\s*((?:while|until)\b\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))/ ) {
                 push @loops, [ $start, "do $1", substr( $t, $brace, $end - $brace + 1 ) ];
             }
             pos($t) = $brace + 1;
@@ -2860,6 +2860,7 @@ sub _await_frame1 {
             [ 'hash array silent', "while (\$i <= \$#array) { sleep 1; \$i++; }\n" ],
             [ 'q hash beat', "while (time() < \$x) { my \$s = q#_heartbeat(1)#; sleep 1; }\n" ],
             [ 'do while', "do { sleep 1; \$w++ } while (\$w < 240);\n" ],
+            [ 'do while deep parens', "do { sleep 1; } while ((time() < \$x));\n" ],
             [ 'do until', "do { Time::HiRes::sleep(0.5); } until (time() >= \$x);\n" ],
             [ 'multiline while', "while (\n \$waited < 240\n) {\n Time::HiRes::sleep(1); \$waited++; }\n" ],
         );
@@ -2867,7 +2868,7 @@ sub _await_frame1 {
         my @good = $hb_guard->(
             "my \$x = time() + 120;\nwhile (time() < \$x) { _heartbeat(1); Time::HiRes::sleep(0.5); }\n"
               . "_heartbeat_sleep(40, 1);\nfor (1 .. 20) { Time::HiRes::sleep(0.1); }\n"
-              . "do { _heartbeat(1); sleep 1; } while (\$w < 240);\nmy \$c = do { local \$/; <\$fh> };\nwhile (\$i <= \$#array) { _heartbeat(1); sleep 1; \$i++; }\n" );
+              . "do { _heartbeat(1); sleep 1; } while (\$w < 240);\nmy \$c = do { local \$/; <\$fh> };\nwhile (\$i <= \$#array) { _heartbeat(1); sleep 1; \$i++; }\ndo { _heartbeat(1); sleep 1; } while ((time() < \$x));\n" );
         ok( !@escaped && !@good,
             '732: the guard reds comment/before/after beats and every named silent shape, and passes a beating loop (mutants)' )
           or diag( 'escaped: ' . join( ', ', map { $_->[0] } @escaped )
@@ -2976,8 +2977,13 @@ sub _await_frame1 {
           if $census_src !~ /_heartbeat_sleep\(\s*20\b/;
         push @missing, 'past-grace 40s is not a heartbeat sleep'
           if $census_src !~ /_heartbeat_sleep\(\s*40\b/;
-        # _await_staging whole seat in order (Marta round
-        # two): cap 3x the bound, poll sleep 0.5 clamped,
+        # _await_staging whole seat in order (Marta rounds
+        # two and three): the init the clock depends on -
+        # started from time, cap 3x, cap_deadline started
+        # plus cap (hard clamp only), quiet_since and
+        # last_beat at started (a future last_beat silencing
+        # the 479 beat reds), poll 0, straight into the
+        # loop - then poll sleep 0.5 clamped,
         # then the 479 clock itself - beat_now read from
         # time (a frozen $beat_now = $started reds), the
         # half-cadence comparison, last_beat updated, the
@@ -2988,7 +2994,7 @@ sub _await_frame1 {
         my $staging_code = defined $staging ? $hb_strip->($staging) : q{};
         if ( !defined $staging
             || $staging !~ /issue 479 staging heartbeat: port %d waiting %\.0fs of a %ds bound, cap %\.0fs/
-            || $staging_code !~ /my \$cap_seconds = 3 \* \$bound;.*?my \$sleep\s+= 0\.5;.*?\$sleep = \$remain if \$remain < \$sleep;.*?Time::HiRes::sleep\(\$sleep\) if \$sleep > 0;\s*\$poll\+\+;\s*my \$beat_now = Time::HiRes::time\(\);\s*if \( \$beat_now - \$last_beat >= \( \$bound < 60 \? \$bound : 60 \) \/ 2 \) \{\s*\$last_beat = \$beat_now;\s*diag\( sprintf.*?\$port, \$beat_now - \$started, \$bound, \$cap_seconds \);\s*\}\s*next if \$poll % \$sample_every;/s )
+            || $staging_code !~ /my \$started\s+= Time::HiRes::time\(\);\s*my \$cap_seconds = 3 \* \$bound;\s*my \$cap_deadline = \$started \+ \$cap_seconds;\s*if \( defined \$hard_deadline && \$hard_deadline < \$cap_deadline \) \{\s*\$cap_deadline = \$hard_deadline;\s*\$cap_seconds\s+= \$hard_deadline - \$started;\s*\$cap_seconds\s+= 0 if \$cap_seconds < 0;\s*\}.*?my \$quiet_since = \$started;\s*my \$last_beat\s+= \$started;\s*my \$poll\s+= 0;\s*while \(1\) \{.*?my \$sleep\s+= 0\.5;.*?\$sleep = \$remain if \$remain < \$sleep;.*?Time::HiRes::sleep\(\$sleep\) if \$sleep > 0;\s*\$poll\+\+;\s*my \$beat_now = Time::HiRes::time\(\);\s*if \( \$beat_now - \$last_beat >= \( \$bound < 60 \? \$bound : 60 \) \/ 2 \) \{\s*\$last_beat = \$beat_now;\s*diag\( sprintf.*?\$port, \$beat_now - \$started, \$bound, \$cap_seconds \);\s*\}\s*next if \$poll % \$sample_every;/s )
         { push @missing, '_await_staging cap, poll or 479 heartbeat clock seat moved or gone' }
         ok( !@missing,
             '732: exact call, default, poll and scale seats unmoved, http beats both sides of its probe' )
