@@ -2047,9 +2047,22 @@ sub _identity_records {
         if ( defined $root && -d $root && opendir( my $dh, $root ) ) {
             for my $entry ( readdir $dh ) {
                 next if $entry =~ /\A\.\.?\z/;
-                if ( $entry =~ /\A(.+)\.pid\z/ ) { $name{$1} = 1; next; }
+
+                # Issue 617: dots are legal in a collector
+                # name, so an entry standing with its own
+                # loop.json is that collector under its
+                # whole name whatever suffix it carries -
+                # a directory-only .pid-named collector was
+                # dropped here as a pidfile, never admitted,
+                # and the cross-kind refusal never saw its
+                # token-exact record. The suffix still names
+                # a pidfile's collector beside it; each name
+                # is judged whole below, copied-record name
+                # guard and all, so a pidfile admitted as a
+                # name has no loop.json and proves nobody.
                 $name{$entry} = 1
                   if -f File::Spec->catfile( $root, $entry, 'loop.json' );
+                $name{$1} = 1 if $entry =~ /\A(.+)\.pid\z/;
             }
             closedir $dh;
         }

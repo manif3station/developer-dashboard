@@ -221,19 +221,52 @@ sub _replace_state_file {
                 $rename_error = "$rename_error; in-place overwrite fallback failed: $overwrite_error";
             }
         }
+        # Issue 617: the loop must never destroy a prior
+        # before a road has succeeded. The entry itself is
+        # judged first, not only its bytes. A regular file
+        # whose bytes can be read whole (empty included) is
+        # held: only that entry may be unlinked for the
+        # rename-after-unlink road, once, and if every road
+        # then fails it is restored byte-exact below while
+        # the target still stands absent - a successor that
+        # appeared meanwhile is never written over. Anything
+        # else standing - a symlink (dangling or to a
+        # readable prior), a FIFO or other non-regular
+        # entry, a regular prior that cannot be read whole -
+        # is never unlinked and never handed to PowerShell:
+        # bytes never held can never be restored, and a
+        # plain-file restore is not the link that stood. The
+        # in-place helper is its only road, and it refuses
+        # or restores exact at its own seat. An absent target
+        # keeps every road.
+        my ( $held_prior, $standing_unheld, $prior_unlinked );
+        if ( lstat $target ) {
+            if ( !-l $target && -f $target && open my $prior_fh, '<', $target ) {
+                $! = 0;
+                my $bytes = do { local $/; <$prior_fh> };
+                my $read_error = $!;
+                close $prior_fh;
+                $held_prior = $bytes // ''
+                  if defined $bytes || !$read_error;
+            }
+            $standing_unheld = 1 if !defined $held_prior;
+        }
         for my $attempt ( 1 .. 10 ) {
-            if ( -e $target ) {
+            if ( defined $held_prior && !$prior_unlinked && -e $target ) {
                 $self->_unlink_path($target)
                   or die "Unable to remove $target before Windows replace retry: $!";
+                $prior_unlinked = 1;
                 return 1 if $self->_rename_path( $source, $target );
                 $rename_error = $!;
             }
 
-            my ( $fallback_ok, $fallback_error ) = $self->_replace_path_via_powershell( $source, $target );
-            return 1 if $fallback_ok;
-            if ( defined $fallback_error && $fallback_error ne '' ) {
-                chomp $fallback_error;
-                $rename_error = "$rename_error; PowerShell Move-Item fallback failed: $fallback_error";
+            if ( !$standing_unheld ) {
+                my ( $fallback_ok, $fallback_error ) = $self->_replace_path_via_powershell( $source, $target );
+                return 1 if $fallback_ok;
+                if ( defined $fallback_error && $fallback_error ne '' ) {
+                    chomp $fallback_error;
+                    $rename_error = "$rename_error; PowerShell Move-Item fallback failed: $fallback_error";
+                }
             }
             my ( $overwrite_ok, $overwrite_error ) = $self->_overwrite_state_file_in_place( $source, $target );
             return 1 if $overwrite_ok;
@@ -245,6 +278,15 @@ sub _replace_state_file {
             sleep 0.05;
             return 1 if $self->_rename_path( $source, $target );
             $rename_error = $!;
+        }
+        if ( $prior_unlinked && !lstat $target ) {
+            if ( open my $restore_fh, '>', $target ) {
+                print {$restore_fh} $held_prior;
+                close $restore_fh;
+            }
+            else {
+                $rename_error = "$rename_error; the held prior could not be restored: $!";
+            }
         }
     }
 
