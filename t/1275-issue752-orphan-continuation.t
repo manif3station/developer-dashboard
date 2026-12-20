@@ -1,0 +1,332 @@
+use strict;
+use warnings;
+
+use Config ();
+use File::Spec;
+use FindBin qw($Bin);
+use Test::More;
+
+BEGIN {
+    if ( !$Config::Config{useithreads} ) {
+        plan skip_all => 'threadless perl: plain go() WebSocket server cannot run (595/710 revisit); skip is never a pass';
+    }
+}
+
+use lib File::Spec->catdir( $Bin, 'lib' );
+use Local::WebSocketProbe;
+use JSON::PP ();
+
+# Issue 752: fragmentation state in _consume_frames. An opcode-0
+# continuation with no message in progress, and a new data frame
+# while a fragmented message is incomplete, are RFC 6455 section
+# 5.4 protocol errors: 1002 close decided first, nothing routed.
+# Conformance and fail-closed hygiene only; no safety hole is
+# claimed (the orphan met the same cap, decode and router as text).
+#
+# Census at pin time (master 7a67221382ba, _consume_frames and
+# _parse_frame whole): RSV, unmasked, reserved opcodes, fragmented
+# or oversized control frames, 64-bit length with a high word, the
+# per-frame and accumulated caps and 1007 all stand. Two other
+# non-RFC states are NAMED to Ryan in the pin record and deliberately
+# not pinned here, widening being Ryan's call: non-minimal length
+# encodings are accepted, and a close payload is never judged (one
+# byte, a reserved code, invalid UTF-8 reason all just close). An
+# incomplete message is bounded by the accumulated cap, MAX_CLIENTS
+# and liveness; a close drops the client so no state rides it.
+# 547 touches WebSocket and is in review: composition is judged at
+# whichever gate comes second. This ticket absorbs none of
+# 547/744/729/595/549.
+
+my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
+my $JSON   = JSON::PP->new->allow_nonref;
+
+my $home = Local::WebSocketProbe::make_home();
+local $ENV{HOME} = $home;
+my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+my $port = Local::WebSocketProbe::free_port();
+Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+my $server  = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths ) : undef;
+my $started = $server && eval { $server->start; 1 };
+ok( $started, 'premise: the WebSocket server starts' ) or BAIL_OUT('no server');
+
+sub conn {
+    my ($sock) = Local::WebSocketProbe::ws_handshake($port);
+    return $sock;
+}
+sub sendf { Local::WebSocketProbe::ws_send_frame(@_) }
+
+# Every frame until a close, the socket ending, or the window.
+sub drain {
+    my ( $sock, $seconds ) = @_;
+    my @frames;
+    my $end = time() + ( $seconds // 3 );
+    while ( time() < $end ) {
+        my ( $op, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, $end - time() );
+        last if !defined $op;
+        push @frames, [ $op, $payload ];
+        last if $op == 8;
+    }
+    return \@frames;
+}
+sub texts { [ map { $_->[1] } grep { $_->[0] == 1 } @{ $_[0] } ] }
+sub close_code {
+    my ($frames) = @_;
+    my ($c) = grep { $_->[0] == 8 } @$frames;
+    return undef if !$c;
+    return length( $c->[1] ) >= 2 ? unpack( 'n', substr( $c->[1], 0, 2 ) ) : 'none';
+}
+sub routed {
+    my ( $frames, $identity ) = @_;
+    return scalar grep {
+        my $e = eval { $JSON->decode($_) };
+        $e && ref $e eq 'HASH' && ( $e->{identity} // '' ) eq $identity
+          && ( $e->{payload} // '' ) =~ /unknown collector/i;
+    } @{ texts($frames) };
+}
+sub show {
+    my ($frames) = @_;
+    return 'frames=[' . join( ',', map { $_->[0] . ':' . length( $_->[1] ) } @$frames )
+      . '] close=' . ( close_code($frames) // 'none' );
+}
+
+# The verdict every protocol-error cell shares: 1002, and the named
+# subscription never routed (so no subscription state, no producer).
+sub protocol_error {
+    my ( $name, $frames, $identity ) = @_;
+    my $ok = ( close_code($frames) // '' ) eq '1002'
+      && ( !defined $identity || routed( $frames, $identity ) == 0 )
+      && !@{ texts($frames) };
+    ok( $ok, $name ) or diag show($frames);
+    return;
+}
+
+# ---- Controls, green on master and on the fix -------------------
+{
+    my $s = conn();
+    sendf( $s, payload => 'ws:collector:nope752plain' );
+    my $f = drain( $s, 5 );
+    is( routed( $f, 'ws:collector:nope752plain' ), 1, 'control: ordinary text routed once' )
+      or diag show($f);
+    close $s;
+}
+{
+    # A three-byte character split across the fragment boundary.
+    my $bytes = "ws:collector:nope752\xe4\xb8\xad";
+    my $s     = conn();
+    sendf( $s, opcode => 1, fin => 0, payload => substr( $bytes, 0, length($bytes) - 1 ) );
+    sendf( $s, opcode => 0, fin => 1, payload => substr( $bytes, -1 ) );
+    my $f = drain( $s, 5 );
+    my @t = @{ texts($f) };
+    ok( @t == 1 && $t[0] =~ /unknown collector/i && index( $t[0], "nope752\xe4\xb8\xad" ) >= 0,
+        'control: valid fragmented text routed exactly once, whole, split multi-byte character survives' )
+      or diag show($f) . ' ' . join( '|', @t );
+    is( scalar @{ texts( drain( $s, 1 ) ) }, 0, 'control: and no second routing follows it' );
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 2, fin => 0, payload => "\xff\xfe" );
+    sendf( $s, opcode => 0, fin => 1, payload => "\x00\x80" );
+    sendf( $s, payload => 'ws:collector:nope752afterbin' );
+    my $f = drain( $s, 5 );
+    ok( routed( $f, 'ws:collector:nope752afterbin' ) == 1 && @{ texts($f) } == 1,
+        'control: fragmented binary stays unjudged bytes, routes no verb, connection lives' )
+      or diag show($f);
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 1, fin => 0, payload => 'ws:collector:nope752' );
+    sendf( $s, opcode => 9, payload => 'p752' );
+    sendf( $s, opcode => 10, payload => 'p752' );
+    sendf( $s, opcode => 0, fin => 1, payload => 'ping' );
+    my $f = drain( $s, 5 );
+    my @pong = grep { $_->[0] == 10 } @$f;
+    ok( @pong == 1 && $pong[0][1] eq 'p752' && routed( $f, 'ws:collector:nope752ping' ) == 1,
+        'control: interleaved ping answered exact, pong swallowed by nothing, message completes whole' )
+      or diag show($f);
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 1, fin => 0, payload => 'ws:collector:nope752' );
+    sendf( $s, opcode => 8, payload => pack( 'n', 1000 ) );
+    my $f = drain( $s, 5 );
+    ok( defined close_code($f) && !@{ texts($f) },
+        'control: interleaved close closes, partial never routed' ) or diag show($f);
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 1, payload => "\xff\xfe" );
+    my $f = drain( $s, 5 );
+    is( close_code($f), 1007, 'standing: invalid UTF-8 in a real text message is still 1007' );
+    close $s;
+}
+for my $case (
+    [ 'unmasked', { masked => 0, payload => 'ws:collector:nope752x' } ],
+    [ 'RSV set',  { rsv => 1,    payload => 'ws:collector:nope752x' } ],
+    [ 'reserved opcode 3',  { opcode => 3,  payload => 'x' } ],
+    [ 'reserved opcode 11', { opcode => 11, payload => 'x' } ],
+    [ 'fragmented ping',    { opcode => 9, fin => 0, payload => 'x' } ],
+  )
+{
+    my $s = conn();
+    sendf( $s, %{ $case->[1] } );
+    ok( Local::WebSocketProbe::ws_socket_closed( $s, 5 ),
+        "standing: $case->[0] still drops the connection" );
+    close $s;
+}
+{
+    # Declared per-frame cap: header alone, no payload ever sent.
+    my $s   = conn();
+    my $max = Developer::Dashboard::WebSocket::MAX_FRAME_PAYLOAD();
+    Local::WebSocketProbe::ws_write_all( $s,
+        pack( 'CCNN', 0x81, 0x80 | 127, 0, $max + 1 ) . "\x00\x00\x00\x00", 5 );
+    ok( Local::WebSocketProbe::ws_socket_closed( $s, 5 ),
+        'standing: a frame declaring past the per-frame cap still drops at the header' );
+    close $s;
+}
+{
+    my $s   = conn();
+    my $max = Developer::Dashboard::WebSocket::MAX_FRAME_PAYLOAD();
+    sendf( $s, opcode => 1, fin => 0, payload => 'A' x ( $max - 1024 ), timeout => 60 );
+    sendf( $s, opcode => 0, fin => 1, payload => 'B' x 4096,          timeout => 60 );
+    ok( Local::WebSocketProbe::ws_socket_closed( $s, 30 ),
+        'standing: the accumulated cap across fragments still drops' );
+    close $s;
+}
+
+# ---- The defect cells -------------------------------------------
+{
+    my $s = conn();
+    sendf( $s, opcode => 0, payload => 'ws:collector:nope752orphan' );
+    protocol_error( 'orphan FIN continuation with a valid subscription: 1002, never routed',
+        drain($s), 'ws:collector:nope752orphan' );
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 0, fin => 0, payload => 'ws:collector:nope752' );
+    protocol_error( 'orphan continuation without FIN refused at once, not accumulated', drain($s), undef );
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 0, payload => "\xff\xfe" );
+    protocol_error( 'orphan invalid UTF-8: the protocol error decided first, 1002 never 1007',
+        drain($s), undef );
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 0, payload => '' );
+    protocol_error( 'empty orphan continuation is still a protocol error', drain($s), undef );
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, payload => 'ws:collector:nope752first' );
+    my $first = drain( $s, 5 );
+    is( routed( $first, 'ws:collector:nope752first' ), 1,
+        'premise: the completed text message really routed' ) or diag show($first);
+    sendf( $s, opcode => 0, payload => 'ws:collector:nope752second' );
+    protocol_error( 'continuation after a completed text message: 1002, no state to ride',
+        drain($s), 'ws:collector:nope752second' );
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 2, payload => "\xff\x00" );
+    sendf( $s, opcode => 0, payload => 'ws:collector:nope752afterbinary' );
+    protocol_error( 'continuation after a completed binary message: 1002',
+        drain($s), 'ws:collector:nope752afterbinary' );
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 1, fin => 0, payload => 'ws:collector:nope752partial' );
+    sendf( $s, opcode => 1, payload => 'ws:collector:nope752newtext' );
+    protocol_error( 'new text frame while a fragmented message is incomplete: 1002, never a silent discard',
+        drain($s), 'ws:collector:nope752newtext' );
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 1, fin => 0, payload => 'ws:collector:nope752partial' );
+    sendf( $s, opcode => 2, payload => "\xff" );
+    protocol_error( 'new binary frame while a text message is incomplete: 1002', drain($s), undef );
+    close $s;
+}
+{
+    my $s = conn();
+    sendf( $s, opcode => 2, fin => 0, payload => "\xff" );
+    sendf( $s, opcode => 1, payload => 'ws:collector:nope752overbin' );
+    protocol_error( 'new text frame while a binary message is incomplete: 1002',
+        drain($s), 'ws:collector:nope752overbin' );
+    close $s;
+}
+{
+    # One client only. The bystander assertion is green on both
+    # trees; a fix that drops the room reds it.
+    my $by  = conn();
+    my $bad = conn();
+    sendf( $bad, opcode => 0, payload => 'ws:collector:nope752offender' );
+    my $bf = drain($bad);
+    sendf( $by, payload => 'ws:collector:nope752bystander' );
+    my $yf = drain( $by, 5 );
+    is( routed( $yf, 'ws:collector:nope752bystander' ), 1,
+        'one client only: the bystander still routes after the offender' ) or diag show($yf);
+    protocol_error( 'one client only: the offender itself got 1002', $bf,
+        'ws:collector:nope752offender' );
+    close $by;
+    close $bad;
+}
+
+eval { $server->stop } if $server;
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1275-issue752-orphan-continuation.t - issue 752 fragmentation-state protocol errors
+
+=head1 PURPOSE
+
+Prove on the wire that an opcode-0 continuation with no message in
+progress, and a new data frame while a fragmented message is
+incomplete, close 1002 with nothing routed, while valid fragmented
+text and binary, interleaved control frames and every standing
+bound keep their behaviour.
+
+=head1 WHY IT EXISTS
+
+The 549 round found the orphan continuation routed as ordinary text
+(or closed 1007), and a new data frame silently discarding a
+partial message. RFC 6455 section 5.4 makes both protocol errors.
+No safety difference was found; this is conformance and fail-closed
+hygiene, pinned so the state machine cannot drift back.
+
+=head1 WHEN TO USE
+
+Run whenever WebSocket.pm frame consumption or parsing changes, and
+in the 752 neighbour pack with the 549 liveness and Unicode pins.
+
+=head1 HOW TO USE
+
+prove -Ilib t/1275-issue752-orphan-continuation.t
+
+=head1 WHAT USES IT
+
+Nothing imports this file; it is a test. It uses
+Local::WebSocketProbe for the fixture home, handshake and raw frames.
+
+=head1 EXAMPLES
+
+A masked FIN opcode-0 frame carrying a subscription expects a 1002
+close and no envelope; the same subscription fragmented lawfully,
+with a multi-byte character split across the boundary, expects
+exactly one refusal envelope whole.
+
+=cut
