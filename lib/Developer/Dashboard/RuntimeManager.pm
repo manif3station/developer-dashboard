@@ -1125,6 +1125,27 @@ sub _start_web_windows_background {
     my $workers = defined $args{workers} ? $args{workers} : 1;
     my $ssl = $args{ssl} ? 1 : 0;
 
+    # Issue 734: the poll below was bounded only in count -
+    # 300 polls at a 0.1s sleep, about 30s designed - while
+    # every poll pays real Windows enumeration (netstat for
+    # the pids, netstat again for the judged-host addresses,
+    # a PowerShell refresh of about 5-9s where netstat names
+    # nobody, the identity listing), none of it with a
+    # per-call timeout. A refused start could run far past
+    # its designed time before refusing (build 1435 was
+    # still polling when the 180s FAIL-SAFE fired). The
+    # plain start therefore also carries a wall-clock
+    # deadline, 33 seconds from the start of the start:
+    # over the designed 30s sleep window, so a proven
+    # listener appearing late in that window on cheap polls
+    # is still minted with margin, and far enough under the
+    # stated 50s refusal budget that one whole slow poll
+    # begun just before the deadline, plus the teardown of
+    # the spawn, still lands inside it. The count stands
+    # whole beside it, whichever bound is reached first,
+    # and an earlier restart deadline still wins below.
+    my $poll_deadline = time() + 33;
+
     $self->_refuse_start_over_standing_record( port => $port );
     $self->_cleanup_web_files;
 
@@ -1152,6 +1173,11 @@ sub _start_web_windows_background {
         # lives in $self->{_restart_deadline} while a restart is running,
         # so a plain start keeps its full poll budget.
         last if defined $self->{_restart_deadline} && time() >= $self->{_restart_deadline};
+        # Issue 734: and the plain wall-clock deadline above,
+        # so slow enumeration spends the window in time, not
+        # only in count. A far restart deadline never extends
+        # it; exhaustion either way is the same loud refusal.
+        last if time() >= $poll_deadline;
         # The pid query runs on every poll, as the tests pin: a listener
         # is adopted as soon as the query reports it, even before the
         # port accepts connections. But the query's PowerShell fallback
