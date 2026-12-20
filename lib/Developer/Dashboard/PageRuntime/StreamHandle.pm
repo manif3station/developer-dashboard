@@ -48,6 +48,19 @@ sub TIEHANDLE {
     }, $class;
 }
 
+# _ebadf($answer)
+# The one closed-state seat (issue 626): every operation a real
+# closed handle refuses with EBADF is refused here, writer-only
+# and real alike, with that operation's own answer - undef for
+# most, -1 for tell. The faces a real closed handle answers
+# without touching $! - eof true, fileno undef, readline undef
+# or an empty list - keep those answers at their own seats.
+sub _ebadf {
+    my ( $self, $answer ) = @_;
+    $! = EBADF;
+    return $answer;
+}
+
 # _character_layer()
 # True when the code put its own encoding layer on the real handle:
 # that layer spells its own bytes, so parts go to it as they stand.
@@ -64,7 +77,7 @@ sub _character_layer {
 # when already closed.
 sub _emit {
     my ( $self, @parts ) = @_;
-    if ( $self->{closed} ) { $! = EBADF; return undef }
+    return $self->_ebadf(undef) if $self->{closed};
     if ( $self->{real} && $self->_character_layer ) {
         return print { $self->{real} } @parts;
     }
@@ -111,7 +124,7 @@ sub PRINTF {
 # answers undef with $! EBADF before any of that is judged.
 sub WRITE {
     my ( $self, $buffer, $length, $offset ) = @_;
-    if ( $self->{closed} ) { $! = EBADF; return undef }
+    return $self->_ebadf(undef) if $self->{closed};
     if ( !$self->{real} ) {
         die "Wide character in syswrite\n"
           if utf8::is_utf8($buffer) && $buffer =~ /[^\x00-\xff]/;
@@ -138,9 +151,11 @@ sub FILENO {
 }
 
 # BINMODE($layer)
-# The real handle's own binmode, layer and all.
+# The real handle's own binmode, layer and all; a closed handle
+# refuses with EBADF, writer-only included.
 sub BINMODE {
     my ( $self, $layer ) = @_;
+    return $self->_ebadf(undef) if $self->{closed};
     return 1 if !$self->{real};
     return defined $layer ? binmode( $self->{real}, $layer ) : binmode( $self->{real} );
 }
@@ -191,7 +206,7 @@ sub OPEN {
 # close; undef with $! EBADF when already closed.
 sub CLOSE {
     my ($self) = @_;
-    if ( $self->{closed} ) { $! = EBADF; return undef }
+    return $self->_ebadf(undef) if $self->{closed};
     $self->{closed} = 1;
     return 1 if !$self->{real};
     my $result = close $self->{real};
@@ -201,23 +216,48 @@ sub CLOSE {
 
 # SEEK, TELL, EOF, READ, READLINE, GETC
 # The real handle's own answers, the read faces of a write handle
-# included, never a death naming these internals.
-sub SEEK { no warnings; my ( $self, $pos, $whence ) = @_; return $self->{real} ? seek( $self->{real}, $pos, $whence ) : undef }
-sub TELL { no warnings; my ($self) = @_; return $self->{real} ? tell( $self->{real} ) : -1 }
-sub EOF  { no warnings; my ($self) = @_; return $self->{real} ? eof( $self->{real} ) : 1 }
+# included, never a death naming these internals. Closed, the
+# whole surface answers as a real closed handle does, probed
+# whole: seek, read, sysread and getc undef with EBADF and the
+# caller's buffer untouched, tell -1 with EBADF, eof true, and
+# readline undef or an empty list with $! left alone.
+sub SEEK {
+    no warnings;
+    my ( $self, $pos, $whence ) = @_;
+    return $self->_ebadf(undef) if $self->{closed};
+    return $self->{real} ? seek( $self->{real}, $pos, $whence ) : undef;
+}
+sub TELL {
+    no warnings;
+    my ($self) = @_;
+    return $self->_ebadf(-1) if $self->{closed};
+    return $self->{real} ? tell( $self->{real} ) : -1;
+}
+sub EOF {
+    no warnings;
+    my ($self) = @_;
+    return 1 if $self->{closed};
+    return $self->{real} ? eof( $self->{real} ) : 1;
+}
 sub READ {
     no warnings;
     my $self = shift;
+    return $self->_ebadf(undef) if $self->{closed};
     return 0 if !$self->{real};
     return read( $self->{real}, $_[0], $_[1], $_[2] || 0 );
 }
 sub READLINE {
     no warnings;
     my ($self) = @_;
-    return undef if !$self->{real};
+    return wantarray ? () : undef if $self->{closed} || !$self->{real};
     return wantarray ? readline( $self->{real} ) : scalar readline( $self->{real} );
 }
-sub GETC { no warnings; my ($self) = @_; return $self->{real} ? getc( $self->{real} ) : undef }
+sub GETC {
+    no warnings;
+    my ($self) = @_;
+    return $self->_ebadf(undef) if $self->{closed};
+    return $self->{real} ? getc( $self->{real} ) : undef;
+}
 
 1;
 
