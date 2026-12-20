@@ -40,7 +40,20 @@ use Test::More;
 #     tarball cells decide plugin reality - a text judge cannot
 #     tell an unreachable, syntax-broken or string-only plugin
 #     from an honest one, but such a plugin builds no tarball
-#     saying 1, and the bound gate reds either way.
+#     saying 1, and the bound gate reds either way. The archive
+#     is also tied to this checkout: META.json (and META.yml)
+#     version and the single archive top directory must be the
+#     exact dist.ini name-version, so a stale honest tarball from
+#     another version, or an old 1.00 one a glob picked up, reds.
+#     A SAME-version stale tarball cannot be closed by any pin
+#     (the inc plugin does not ship), and this pin does not claim
+#     to: freshness is Ryan's Peter dispatch verbatim - clean
+#     checkout at the exact named head, empty output directory
+#     with no pre-existing tarball, dzil build must exit 0 or the
+#     gate stops, never a fallback to any existing archive,
+#     DD_RELEASE_GATE=1 and DD_726_TARBALL set to the archive that
+#     build just produced by its exact path, never a glob, then
+#     t/1259 in that checkout.
 # (3) Checkout mode: what prove can decide without dzil is whether
 #     an honest MetaProvider stands at all - non-core [Metadata]
 #     carrying dynamic_config = 1, or a local inc plugin whose
@@ -255,15 +268,44 @@ sub _judge_meta {
             "726 META ($label): shipped META.yml is this dist, says dynamic_config 1 exactly once, and names neither Windows module" )
           or diag "dynamic=[@dynamic]";
     }
-    return;
+    return $meta;
+}
+
+# Is a tarball this checkout's dist, at this version? One top
+# directory only, exact name-version, META.json version exact,
+# META.yml version exact where it stands. A same-version stale
+# archive passes this by necessity - freshness is the smoke
+# dispatch, named in the header, never claimed here.
+sub _tarball_tied {
+    my ( $tops, $meta, $yml_text, $name, $version ) = @_;
+    return 0 if !defined $name || !defined $version || $name eq '' || $version eq '';
+    return 0 if ref $meta ne 'HASH';
+    my %top = map { $_ => 1 } @$tops;
+    return 0 if keys %top != 1 || !$top{"$name-$version"};
+    return 0 if ( $meta->{name} // '' ) ne $name;
+    return 0 if !defined $meta->{version} || $meta->{version} ne $version;
+    if ( defined $yml_text ) {
+        my @yml_version = $yml_text =~ /^version:\s*'?([^'\s]+)'?\s*$/mg;
+        return 0 if @yml_version != 1 || $yml_version[0] ne $version;
+    }
+    return 1;
 }
 
 # ---- the honest-provider judge ----
+# Dist::Zilla reads dist.ini through Config::INI::Reader, so
+# this parser is that reader, not a guess at it: whole comment
+# lines dropped, inline comments stripped s/\s+;.*$//, and a
+# header is /^\s*\[\s*(.+?)\s*\]\s*$/. A stricter parser here
+# greens a dist.ini Dist::Zilla reads differently - an indented,
+# tab-indented or trailing-comment [Metadata / Later] at 0, or
+# an indented [Prereqs / Extra] Windows line.
 sub _parse_dist_ini {
     my ($text) = @_;
     my @sections = ( [ '', '' ] );
     for my $line ( split /\r?\n/, $text ) {
-        if ( $line =~ /\A\[([^\]]+)\]\s*\z/ ) { push @sections, [ $1, '' ]; next }
+        next if $line =~ /\A\s*;/;
+        $line =~ s/\s+;.*\z//;
+        if ( $line =~ /\A\s*\[\s*(.+?)\s*\]\s*\z/ ) { push @sections, [ $1, '' ]; next }
         $sections[-1][1] .= "$line\n";
     }
     return \@sections;
@@ -398,6 +440,16 @@ PM
         [ 'Metadata at 1 beside a local MetaProvider at 1',
             "[Metadata]\ndynamic_config = 1\n[=DynamicMeta]\n", $honest, 0 ],
         [ 'an indented Metadata line at 1', "[Metadata]\n  dynamic_config = 1\n", undef, 1 ],
+        [ 'a second provider at 0 under an indented header',
+            "[Metadata]\ndynamic_config = 1\n  [Metadata / Later]\ndynamic_config = 0\n", undef, 0 ],
+        [ 'a second provider at 0 under a tab-indented header',
+            "[Metadata]\ndynamic_config = 1\n\t[Metadata / Later]\ndynamic_config = 0\n", undef, 0 ],
+        [ 'a second provider at 0 under a trailing-comment header',
+            "[Metadata]\ndynamic_config = 1\n[Metadata / Later] ; later wins\ndynamic_config = 0\n", undef, 0 ],
+        [ 'an honest provider under an indented header',
+            "  [Metadata]\ndynamic_config = 1\n", undef, 1 ],
+        [ 'an honest provider under a trailing-comment header, line comment too',
+            "[Metadata] ; honest\ndynamic_config = 1 ; because carriers are conditional\n", undef, 1 ],
     );
     for my $i ( 0 .. $#shapes ) {
         my ( $label, $dist, $code, $wanted ) = @{ $shapes[$i] };
@@ -417,6 +469,12 @@ PM
             "[Prereqs / TestRequires]\n\tWin32API::File = 0\n", 1 ],
         [ 'a commented Windows line', "[Prereqs]\n; Win32::API = 0\nDancer2 = 0\n", 0 ],
         [ 'a clean Prereqs section', "[Prereqs]\nDancer2 = 0\n", 0 ],
+        [ 'Win32::API under an indented Prereqs header',
+            "  [Prereqs / Extra]\nWin32::API = 0\n", 1 ],
+        [ 'Win32::API under a tab-indented Prereqs header',
+            "\t[Prereqs / Extra]\nWin32::API = 0\n", 1 ],
+        [ 'Win32::API under a trailing-comment Prereqs header',
+            "[Prereqs / Extra] ; extra\nWin32::API = 0\n", 1 ],
     );
     for my $shape (@prereq_shapes) {
         my ( $label, $dist, $wanted ) = @$shape;
@@ -431,23 +489,69 @@ PM
         '726 judge: a Windows module in configure or test is named as such, so the carrier control cannot judge runtime alone' );
 }
 
+# The tie judge over staged archives first, like the provider
+# judge: the exact archive greens, every stale or foreign one
+# reds, or the tarball cell below proves nothing.
+{
+    my $yml = "name: Developer-Dashboard\nversion: '6.59'\ndynamic_config: 1\n";
+    my $meta = { name => 'Developer-Dashboard', version => '6.59' };
+    my @tie_shapes = (
+        [ 'the exact name-version archive', [ 'Developer-Dashboard-6.59' ], $meta, $yml, 1 ],
+        [ 'an old 1.00 tarball, top and META alike', [ 'Developer-Dashboard-1.00' ],
+            { name => 'Developer-Dashboard', version => '1.00' },
+            "name: Developer-Dashboard\nversion: '1.00'\ndynamic_config: 1\n", 0 ],
+        [ 'a stale honest META under the current top directory',
+            [ 'Developer-Dashboard-6.59' ], { name => 'Developer-Dashboard', version => '6.58' }, $yml, 0 ],
+        [ 'the current META under a stale top directory',
+            [ 'Developer-Dashboard-6.58' ], $meta, $yml, 0 ],
+        [ 'two top directories in one archive',
+            [ 'Developer-Dashboard-6.59', 'Developer-Dashboard-6.58' ], $meta, $yml, 0 ],
+        [ 'a foreign dist at the same version', [ 'Other-Dist-6.59' ],
+            { name => 'Other-Dist', version => '6.59' }, $yml, 0 ],
+        [ 'META.yml left at the old version', [ 'Developer-Dashboard-6.59' ], $meta,
+            "name: Developer-Dashboard\nversion: '1.00'\ndynamic_config: 1\n", 0 ],
+        [ 'no version in META at all', [ 'Developer-Dashboard-6.59' ],
+            { name => 'Developer-Dashboard' }, $yml, 0 ],
+    );
+    for my $shape (@tie_shapes) {
+        my ( $label, $tops, $record, $text, $wanted ) = @$shape;
+        is( _tarball_tied( $tops, $record, $text, 'Developer-Dashboard', '6.59' ), $wanted,
+            "726 judge: $label is " . ( $wanted ? 'this checkout dist at this version' : 'not this checkout dist, however honest its META' ) );
+    }
+}
+
 # ---- road 2: a built tarball, read back out of the archive ----
 if ( my $tarball = $ENV{DD_726_TARBALL} ) {
     my $tar = Archive::Tar->new;
     my $read = $tar->read($tarball);
     my @files = $read ? $tar->get_files : ();
-    my %entry;
+    my %entry; my @tops;
     for my $file (@files) {
         my $name = $file->full_path;
+        $name =~ s{\A\./}{};
+        my ($top) = split m{/}, $name;
+        push @tops, $top if defined $top && $top ne '';
         $name =~ s{\A[^/]+/}{};
         $entry{$name} = $file;
     }
     ok( $read && @files > 100 && $entry{'Makefile.PL'} && $entry{'META.json'},
         '726 tarball premise: the supplied archive reads whole as this dist, Makefile.PL and META.json standing among its entries' )
       or diag "tarball=$tarball entries=" . scalar(@files) . " error=" . ( $tar->error // 'none' );
-    _judge_meta( 'tarball',
+    my $tarball_meta = _judge_meta( 'tarball',
         $entry{'META.json'} ? $entry{'META.json'}->get_content : '',
         $entry{'META.yml'}  ? $entry{'META.yml'}->get_content  : undef );
+    my $ini_path = File::Spec->catfile( $ROOT, 'dist.ini' );
+    my $ini_root = -f $ini_path ? _parse_dist_ini( _slurp($ini_path) )->[0][1] : '';
+    my ($ini_name)    = $ini_root =~ /^\s*name\s*=\s*(\S+)\s*$/m;
+    my ($ini_version) = $ini_root =~ /^\s*version\s*=\s*(\S+)\s*$/m;
+    ok( defined $ini_name && defined $ini_version
+          && _tarball_tied( \@tops, $tarball_meta,
+              $entry{'META.yml'} ? $entry{'META.yml'}->get_content : undef,
+              $ini_name, $ini_version ),
+        '726 tarball tie: one top directory, the exact dist.ini name-version, and META.json and META.yml at that version, so a stale honest or old tarball a glob picked up reds here; a same-version stale archive is the smoke dispatch freshness, never claimed by this pin' )
+      or diag "dist.ini=" . ( $ini_name // 'none' ) . '-' . ( $ini_version // 'none' )
+          . " tops=[@{[ sort keys %{ { map { $_ => 1 } @tops } } ]}] META version="
+          . ( $tarball_meta->{version} // 'absent' );
     ok( $entry{'META.yml'},
         '726 tarball: META.yml ships beside META.json, as dist.ini MetaYAML stands, and was judged above rather than assumed' );
     ok( !$entry{'t/1218-issue633-node-census.t'} && $entry{'t/1215-issue628-pagestore-atomic-writer.t'},
@@ -588,7 +692,19 @@ darwin, configure and test included. The provider judge
 accepts the ticket's two shapes, non-core Metadata at 1 or a
 local inc MetaProvider whose metadata returns the literal 1;
 another honest mechanism wants the judge widened in the same
-pass, with its vacuous shapes staged beside it.
+pass, with its vacuous shapes staged beside it. The dist.ini
+parser is Config::INI::Reader itself, comments and indented or
+trailing-comment headers included, and the tarball is tied to
+the checkout by exact dist.ini name-version in its single top
+directory and both META versions. A same-version stale tarball
+cannot be closed by any pin, the inc plugin does not ship, and
+this pin does not claim to: freshness is Ryan's Peter dispatch
+verbatim - clean checkout at the exact named head, empty output
+directory with no pre-existing tarball, dzil build must exit 0
+or the gate stops, never a fallback to any existing archive,
+DD_RELEASE_GATE=1 and DD_726_TARBALL set to the archive that
+build just produced by its exact path, never a glob, then t/1259
+in that checkout.
 
 =head1 WHAT USES IT
 
