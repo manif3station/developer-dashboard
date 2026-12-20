@@ -920,24 +920,31 @@ sub _name_unproven_identity_records {
 # DD_TEST_HOLD_SERVE_WORKERS_BOUND in test mode), then
 # proceeds with the serve either way.
 # Input: host, port and workers. Output: true.
+sub _own_starting_record_stands {
+    my ($self) = @_;
+    my $r = eval { $self->web_state };
+    return 0 if ref $r ne 'HASH';
+    return ( ( $r->{pid} // 0 ) == $$ && ( $r->{status} // '' ) eq 'starting'
+      && ( _valid_start_token( $r->{startticks} ) || _valid_start_token( $r->{starttime} ) ) ) ? 1 : 0;
+}
 sub prepare_serve_workers_start {
     my ( $self, %args ) = @_;
     $self->_refuse_start_over_standing_record( self_is_serve => 1 );
     my %fields = $self->_record_identity_fields( $$, 'serve' );
     if ( defined $fields{startticks} || defined $fields{starttime} ) {
-        eval {
-            $self->{files}->write( 'web_pid', "$$\n" );
-            $self->_write_web_state(
-                {
-                    host => $args{host}, pid => $$ + 0, port => $args{port} + 0,
-                    process_name => $self->_web_process_title( $args{host}, $args{port} ),
-                    started_at => _now_iso8601( tz => 'utc' ),
-                    status => 'starting', workers => ( $args{workers} || 1 ) + 0,
-                    %fields,
-                }
-            );
-            1;
-        };
+        # Fail closed (617 CR(a)): complete record first,
+        # pidfile after; a publish failure dies naming it,
+        # no bare pidfile, no helper without identity.
+        $self->_write_web_state(
+            {
+                host => $args{host}, pid => $$ + 0, port => $args{port} + 0,
+                process_name => $self->_web_process_title( $args{host}, $args{port} ),
+                started_at => _now_iso8601( tz => 'utc' ),
+                status => 'starting', workers => ( $args{workers} || 1 ) + 0,
+                %fields,
+            }
+        );
+        $self->{files}->write( 'web_pid', "$$\n" );
     }
     else {
         warn "d2: serve workers starter pid $$ has no readable start token; "
@@ -978,6 +985,12 @@ sub _refuse_start_over_standing_record {
     $pid = undef
       if !defined $pid || $pid !~ /^\d+$/ || $pid < 1
       || $pid == $$;
+    # 617 CR(b): the helper this starter spawned supersedes
+    # its starting record; live descent from the recorded
+    # starter is the proof, never a stranger's claim.
+    $pid = undef
+      if defined $pid && ( $state->{status} // '' ) eq 'starting'
+      && ( eval { getppid() } // 0 ) == $pid;
     if ( defined $pid && $self->_pid_is_running($pid)
         && !eval { $self->_proven_own_pid( $pid, kind => 'serve' ) } )
     {
@@ -1142,7 +1155,7 @@ sub _start_web_background {
     my $ssl = $args{ssl} ? 1 : 0;
 
     $self->_refuse_start_over_standing_record( port => $port );
-    $self->_cleanup_web_files;
+    $self->_cleanup_web_files if !$self->_own_starting_record_stands;
     my @command = $self->_background_web_command(
         host    => $host,
         port    => $port,
@@ -1377,7 +1390,7 @@ sub _start_web_windows_background {
     my $ssl = $args{ssl} ? 1 : 0;
 
     $self->_refuse_start_over_standing_record( port => $port );
-    $self->_cleanup_web_files;
+    $self->_cleanup_web_files if !$self->_own_starting_record_stands;
 
     local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} =
       $self->{paths} ? $self->{paths}->state_root : '';
@@ -3079,6 +3092,10 @@ sub stop_web {
     }
     eval { $self->_name_unproven_identity_records };
     my $saved_state = $self->web_state || {};
+    my @persisted_unproven = grep { /^\d+$/ && $_ > 0 && $self->_pid_is_running($_) }
+      @{ ref $saved_state->{unproven_family} eq 'ARRAY' ? $saved_state->{unproven_family} : [] };
+    warn "d2 stop: unproven family pid $_ still standing, persisted unproven, never signalled unproven; record retained\n"
+      for @persisted_unproven;
     # Issue 479: a stop ends its own serve only. The sweeps
     # below used to run box-wide - every titled web and
     # every legacy starter of the same user, any home, any
@@ -3234,8 +3251,13 @@ sub stop_web {
         warn "d2 stop: family census incomplete; record retained, "
           . "not cleaned away\n"
           if $family_incomplete;
+        if ( @family_standing || @persisted_unproven ) {
+            my %u; my @u = grep { !$u{$_}++ } ( @persisted_unproven, @family_standing );
+            my $cur = eval { $self->web_state } || $saved_state;
+            eval { $self->_write_web_state( { %$cur, unproven_family => [ map { $_ + 0 } @u ] } ) };
+        }
         return 0
-          if @standing || @holders || @dropped || @family_standing
+          if @persisted_unproven || @standing || @holders || @dropped || @family_standing
           || $family_incomplete || $companion_error
           || $ajax_trees_standing;
         $self->_cleanup_web_files;
