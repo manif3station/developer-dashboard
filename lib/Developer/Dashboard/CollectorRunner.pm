@@ -15,7 +15,7 @@ use Time::HiRes qw(sleep time);
 
 use Developer::Dashboard::InternalCLI ();
 use Developer::Dashboard::FileSlurp qw(slurp_file);
-use Developer::Dashboard::JSON qw(json_encode json_decode);
+use Developer::Dashboard::JSON qw(json_encode json_decode json_decode_state);
 use Developer::Dashboard::Config;
 use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::CommandRunner ();
@@ -2659,6 +2659,25 @@ sub _live_stop_holder {
     return;
 }
 
+# _unknown_loop_record($name)
+# Issue 574, the runner judge: a loop record that stands
+# and is not a readable hash - torn, empty, or any
+# non-hash JSON, truthy []/"x" included - names an
+# unknown holder and unknown recorded workers, never
+# nobody, proven holder or not. A readable hash is
+# judged on its contents as before.
+# Input: collector name string. Output: boolean.
+sub _unknown_loop_record {
+    my ( $self, $name ) = @_;
+    my $file = $self->_statefile($name);
+    return 0 if !-f $file;
+    open my $fh, '<:raw', $file or die "Unable to read $file: $!";
+    local $/;
+    my $decoded = json_decode_state( scalar <$fh> );
+    CORE::close($fh);
+    return ref($decoded) ne 'HASH' ? 1 : 0;
+}
+
 # stop_loop($name)
 # Stops a managed collector loop by collector name.
 # Input: collector name string.
@@ -2680,16 +2699,15 @@ sub stop_loop {
     # The record is judged once, here, before any signal:
     # unreadable dies loudly with the record retained.
     # No state file is the absent case and stays quiet.
-    if ( -f $self->_statefile($name) ) {
-        my $readable = eval { $self->loop_state($name); 1 };
-        if ( !$readable ) {
-            my $error = $@ || 'unknown error';
-            chomp $error;
-            die "Collector '$name' loop state cannot be read, so its "
-              . "loop and workers cannot be proven stopped; record "
-              . "retained: $error\n";
-        }
-    }
+    # Issue 574: truthy non-hash is unknown too - loop_state
+    # reads []/"x" readable, workers empty, so a proven
+    # loop behind [] would be killed with its recorded
+    # workers never listed. No proven exemption.
+    die "Collector '$name' loop state record is unreadable "
+      . "or not a hash, so its loop and workers cannot be "
+      . "proven stopped; unknown holder left standing, "
+      . "record retained\n"
+      if $self->_unknown_loop_record($name);
     my $pid;
     my $recorded_pid;
     if ( -f $pidfile ) {
@@ -2898,6 +2916,13 @@ sub running_loops {
         next if $entry eq '.' || $entry eq '..';
         next if $entry !~ /^(.*)\.pid$/;
         my $name = $1;
+        # Issue 574: retention only - an unknown record is
+        # never cleaned by this scan (dead, zero or reaped
+        # pidfile alike) and never listed proven running,
+        # proven holder included. The scan completes;
+        # loudness is the stop judge's job, and the retained
+        # record is what that judge dies on.
+        next if $self->_unknown_loop_record($name);
         my $pid  = eval { slurp_file( File::Spec->catfile( $root, $entry ) ) };
         next if !$pid;
         chomp $pid;
