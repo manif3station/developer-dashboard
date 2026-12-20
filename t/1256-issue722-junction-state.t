@@ -1019,6 +1019,57 @@ SKIP: {
     ok( $clean, 'different drive: staging cleaned up, no letter or tree left behind' );
     ok( !-d $gone, 'different drive: the staged drive or tree is gone' );
 }
+# 19. A junction before a dot-dot in a non-absolute spelling
+#     (hostile read 3a9703f4). Perl _resolve_symlinks sends a
+#     non-absolute path through File::Spec::Win32 rel2abs
+#     first, and its canonpath collapses xx\yy\..\zz to xx\zz
+#     TEXTUALLY (probed: C:junc\..\real and junc\..\real against
+#     C:\work\base both answer C:\work\base\real), so the
+#     junction is never walked and Perl keys the lexical home.
+#     A C walk that joins the remainder uncollapsed resolves
+#     the junction, climbs from its TARGET and keys the decoy
+#     home standing beside the target - a silent second tree,
+#     drive-relative and ordinary relative alike. Absolute
+#     spellings are the other road in both engines (no rel2abs,
+#     the link is walked) and are not this cell. The decoy
+#     layer exists, so the physical road resolves whole and
+#     reds by keying it, never by a missing-path fallback. No
+#     fix prescribed: any C answer landing on Perl's lexical
+#     key greens.
+SKIP: {
+    skip 'junction before dot-dot is a Windows class, unrun on this leg', 34 if !$WIN;
+    my $probe = _cell_base();
+    skip 'junction before dot-dot unstageable: the cell base is not on a drive letter, named unrun', 34
+      if $probe !~ /\A([A-Za-z]):\\/;
+    my $drive = $1;
+    for my $case ( [ 'drive-relative dot-dot', $drive . ':link722\..\realhome722' ],
+                   [ 'relative dot-dot',       'link722\..\realhome722' ] ) {
+        my ( $label, $spelling ) = @$case;
+        my $b      = _cell_base();
+        my $home   = File::Spec->catdir( $b, 'realhome722' );
+        my $cwd    = File::Spec->catdir( $home, 'work' );
+        my $target = File::Spec->catdir( $b, 'elsewhere722', 'target722' );
+        my $decoy  = File::Spec->catdir( $b, 'elsewhere722', 'realhome722' );
+        make_path( $target, File::Spec->catdir( $decoy, '.developer-dashboard' ) );
+        my $fx = _fixture( label => $label, home => $home, cwd => $cwd,
+                           state => File::Spec->catdir( $b, 'state' ) );
+        _link( File::Spec->catdir( $b, 'link722' ), $target, $label );
+        my $restore = Cwd::getcwd();
+        chdir $b or die "chdir $b: $!";
+        diag "premise $label: spelling=$spelling process cwd=" . Cwd::getcwd()
+          . ' identity=' . _identity($spelling)
+          . ' real=' . _identity($home) . ' decoy=' . _identity($decoy);
+        is( _identity($spelling), _identity($home),
+            "premise $label: Perl collapses the dot-dot textually and keys the lexical home, junction unwalked" );
+        isnt( _identity($decoy), _identity($home),
+            "premise $label: the decoy beside the junction target is a different directory, so a physical walk keys a second tree and reds" );
+        is( _perl_key( $fx, $spelling, $cwd ), $fx->{key},
+            "premise $label: the Perl-derived key is the plain lexical home key" );
+        _judge( $fx, "$label home", $spelling, $cwd );
+        chdir $restore or die "chdir $restore: $!";
+        is( Cwd::getcwd(), $restore, "$label: process cwd restored" );
+    }
+}
 SKIP: {
     skip 'device spelling home unstageable in an isolated leg tree, named unrun', 1;
 }
