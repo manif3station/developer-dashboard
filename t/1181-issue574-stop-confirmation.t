@@ -1500,6 +1500,110 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
             && ( status_of( $r, 'c574clean' ) // '' ) !~ /left standing|failed/,
             "control: $label rc0 twice, no latch, no survivor invented" );
     }
+    # UNKNOWN RECORD BEHIND A PIDFILE / IN THE RUNNER
+    # (hostile f3175aa8): the one judge landed in
+    # RuntimeManager's fallback and supervisor tail only.
+    # running_loops runs FIRST in _collector_stop_targets
+    # and _cleanup_loop_files deletes loop.json with a
+    # dead, zero or reaped pidfile before the judge ever
+    # sees it - torn, empty and [] alike, quiet rc0, the
+    # exact silent delete the supervisor running check was
+    # fixed for. And stop_loop's 479 entry judge only
+    # refuses what loop_state dies on: a truthy non-hash
+    # ([]/"x") reads readable, workers read empty, holder
+    # undef, so a direct stop marks stopped and cleans the
+    # unknown record away - _stop_loop_failures, rollback
+    # and UpdateManager all read success, and a proven
+    # loop behind [] would be killed with its recorded
+    # workers never listed. One contract: an unknown
+    # record is judged before any cleanup or signal, on
+    # every road; stop_loop dies in substance as torn
+    # already does. Dead readable controls stand above.
+    my $pidfile5 = sub {
+        my ( $paths, $name, $bytes ) = @_;
+        my $pf = File::Spec->catfile( $paths->collectors_root, "$name.pid" );
+        File::Path::make_path( $paths->collectors_root );
+        open my $fh, '>', $pf or die $!; print {$fh} $bytes; close $fh;
+        return $pf;
+    };
+    my $cell6 = sub {
+        my ( $label, $name, $bytes, $pidbytes, $drive, $scope ) = @_;
+        my ( $m, $cols, $loop, $paths ) = $make5->( $name, $bytes );
+        $pidfile5->( $paths, $name, $pidbytes );
+        my ( $r, $died, $err ) = ( undef, 0, '' );
+        capture { $died = !eval { $r = $drive->($m); 1 }; $err = $@ // '' };
+        my $ok = $kept5->( $cols, $loop, $name, $bytes );
+        $ok &&= !@{ $m->{starts} } if ( $scope // '' ) eq 'restart';
+        if ($died) { $ok &&= $die_ok->($err) }
+        else {
+            my ($rc) = run_lifecycle(
+                ( $scope // '' ) eq 'restart' ? 'restart' : 'stop', $r,
+                $label =~ /all stop/ ? () : ('collector') );
+            $ok &&= ( status_of( $r, $name ) // '' ) =~ /\A(?:left standing|failed)\z/
+              && rc_failure($rc);
+        }
+        ok( $ok, "$label: qualified die or failure row rc 1..255, record byte-identical, never cleaned before the judge" );
+    };
+    $cell6->( 'torn configured behind a dead pidfile', 'c574clean', $torn, $dead5,
+        sub { $_[0]->stop_target( scope => 'collector' ) } );
+    $cell6->( 'array orphan behind a dead pidfile', 'c574torn', '[]', $dead5,
+        sub { $_[0]->stop_target( scope => 'collector' ) } );
+    $cell6->( 'empty configured all stop behind a dead pidfile', 'c574clean', '', $dead5,
+        sub { $_[0]->stop_target( scope => 'all' ) } );
+    $cell6->( 'array configured named behind a zero pidfile', 'c574clean', '[]', '0',
+        sub { $_[0]->stop_target( scope => 'collector', name => 'c574clean' ) } );
+    $cell6->( 'torn configured behind a torn pidfile', 'c574clean', $torn, 'abc',
+        sub { $_[0]->stop_target( scope => 'collector' ) } );
+    $cell6->( 'array restart behind a dead pidfile', 'c574clean', '[]', $dead5,
+        sub { $_[0]->restart_target( scope => 'collector' ) }, 'restart' );
+    if ( $^O ne 'MSWin32' ) {
+        # Own unreaped child: running_loops reaps it and
+        # cleans on its own line, before any judge.
+        my $zombie = $spawn5->(); kill 'KILL', $zombie;
+        select undef, undef, undef, 0.3;
+        $cell6->( 'array configured behind a reaped pidfile', 'c574clean', '[]',
+            $zombie, sub { $_[0]->stop_target( scope => 'collector' ) } );
+    }
+    # Direct runner roads: stop_loop itself, and the
+    # failure collector that trusts it.
+    for my $case (
+        [ 'array no pidfile', '[]', undef ],
+        [ 'string no pidfile', '"x"', undef ],
+        [ 'array live pidfile', '[]', $live5 ],
+        [ 'array dead pidfile', '[]', $dead5 ],
+    ) {
+        my ( $label, $bytes, $pidbytes ) = @$case;
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', $bytes );
+        $pidfile5->( $paths, 'c574clean', $pidbytes ) if defined $pidbytes;
+        my ( $died, $err ) = ( 0, '' );
+        capture { $died = !eval { $m->{runner}->stop_loop('c574clean'); 1 }; $err = $@ // '' };
+        ok( $died && $die_ok->($err)
+            && $kept5->( $cols, $loop, 'c574clean', $bytes ),
+            "direct stop_loop $label dies in substance, record and holder retained, never marked stopped" );
+    }
+    {
+        my ( $m, $cols, $loop ) = $make5->( 'c574clean', '[]' );
+        my @failures;
+        capture { @failures = $m->_stop_loop_failures('c574clean') };
+        ok( @failures == 1 && $failures[0] =~ /c574clean/
+            && $kept5->( $cols, $loop, 'c574clean', '[]' ),
+            'failure collector registers an unknown record by name, never success' );
+    }
+    {
+        # Control: dead readable behind a dead pidfile
+        # still cleans and stops rc0 twice, no latch.
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+            qq({"pid":$dead5,"status":"running"}) );
+        $pidfile5->( $paths, 'c574clean', $dead5 );
+        my @rcs;
+        for ( 1, 2 ) {
+            my ( $r, $died );
+            capture { $died = !eval { $r = $m->stop_target( scope => 'collector' ); 1 } };
+            push @rcs, $died ? -1 : ( run_lifecycle( 'stop', $r, 'collector' ) )[0];
+        }
+        ok( $rcs[0] == 0 && $rcs[1] == 0,
+            'control: dead readable behind a dead pidfile rc0 twice, no over-refusal' );
+    }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
 }
