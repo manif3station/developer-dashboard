@@ -114,7 +114,7 @@ sub Ajax {
                 file         => $file,
                 page_id      => $context->{page_id},
                 runtime_root => $context->{runtime_root} || '',
-                skill_name   => $context->{skill_name} || '',
+                skill_name   => $context->{skill_name} // '',
                 type         => $type,
                 code         => $code,
                 singleton    => $args{singleton},
@@ -123,7 +123,7 @@ sub Ajax {
               : _saved_ajax_url(
                 file      => $file,
                 page_id   => $context->{page_id},
-                skill_name => $context->{skill_name} || '',
+                skill_name => $context->{skill_name} // '',
                 type      => $type,
                 singleton => $args{singleton},
                 base_url  => $args{base_url} || '',
@@ -227,13 +227,13 @@ sub _saved_ajax_url {
     my (%args) = @_;
     my $file = _validate_saved_ajax_file( $args{file} );
     my $route = _saved_skill_ajax_route_spec(
-        skill_name => $args{skill_name} || '',
+        skill_name => $args{skill_name} // '',
         file       => $file,
     );
     my $path = $route
       ? $route->{path}
       : (
-        ( $args{skill_name} || '' ) ne ''
+        ( $args{skill_name} // '' ) ne ''
         ? sprintf '/ajax/%s/%s', _url_path_escape( $args{skill_name} ), _url_path_escape($file)
         : sprintf '/ajax/%s', _url_path_escape($file)
       );
@@ -257,7 +257,7 @@ sub _saved_ajax_url {
 # Output: hash reference route spec or undef when the skill has no custom route.
 sub _saved_skill_ajax_route_spec {
     my (%args) = @_;
-    my $skill_name = $args{skill_name} || '';
+    my $skill_name = $args{skill_name} // '';
     return if $skill_name eq '';
     my $context = ref($AJAX_CONTEXT) eq 'HASH' ? $AJAX_CONTEXT : {};
     my $paths = $context->{paths};

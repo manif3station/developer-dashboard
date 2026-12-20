@@ -2084,10 +2084,10 @@ sub legacy_app_response {
 sub skill_route_response {
     my ( $self, %args ) = @_;
     my $skill_name = $args{skill_name} // '';
-    my $route = $args{route} || '';
+    my $route = $args{route} // '';
     
-    return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if !$skill_name;
-    return [ 400, 'text/plain; charset=utf-8', "Invalid skill route\n" ] if !$route;
+    return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if (!defined $skill_name || $skill_name eq '');
+    return [ 400, 'text/plain; charset=utf-8', "Invalid skill route\n" ] if $route eq '';
 
     my $dispatcher = Developer::Dashboard::SkillDispatcher->new( paths => $self->{pages} ? $self->{pages}{paths} : undef );
     my ( $query_params, $body_params ) = $self->_request_params(%args);
@@ -6879,7 +6879,7 @@ sub _skill_app_fallback_response {
     my $dispatcher = Developer::Dashboard::SkillDispatcher->new( paths => $self->{pages} ? $self->{pages}{paths} : undef );
     my $manager = Developer::Dashboard::SkillManager->new( paths => $self->{pages} ? $self->{pages}{paths} : undef );
     my $installed_skill = $manager->get_skill_path( $segments[0], include_disabled => 1 );
-    return $segments[1] ? [ 404, 'text/plain; charset=utf-8', "Not found\n" ] : undef if !$installed_skill;
+    return defined $segments[1] ? [ 404, 'text/plain; charset=utf-8', "Not found\n" ] : undef if !$installed_skill;
     # A disabled skill is no skill: the enabled resolution
     # stands first, so a disabled nested skill never shadows a
     # dashboard its parent ships. Disabled is consulted only
@@ -6887,7 +6887,7 @@ sub _skill_app_fallback_response {
     # blank editor.
     my $spec = $dispatcher->resolve_route_segments( \@segments )
       || $dispatcher->resolve_route_segments( \@segments, include_disabled => 1 );
-    return $segments[1] ? [ 404, 'text/plain; charset=utf-8', "Not found\n" ] : undef if !$spec;
+    return defined $segments[1] ? [ 404, 'text/plain; charset=utf-8', "Not found\n" ] : undef if !$spec;
     if ( !@{ $spec->{skill_layers} || [] } ) {
         return [ 404, 'text/plain; charset=utf-8', "Not found\n" ];
     }
@@ -6926,7 +6926,7 @@ sub _custom_skill_route_response {
     return if $route_path eq '' || $route_path eq '/';
     my $spec = $self->_skill_dispatcher->resolve_custom_route_path($route_path);
     return if !$spec;
-    if ( !( $spec->{skill_name} || '' ) ) {
+    if ( ( $spec->{skill_name} // '' ) eq '' ) {
         my $kind = $spec->{kind} || '';
         my $dispatch_path = '';
         if ( $kind eq 'app' ) {
@@ -8406,7 +8406,7 @@ sub _skill_ajax_file_path {
 # Output: absolute file path string or empty string.
 sub _skill_static_file_path {
     my ( $self, $skill_name, $type, $file ) = @_;
-    return '' if !$skill_name || !$type || !$file;
+    return '' if (!defined $skill_name || $skill_name eq '') || !$type || !$file;
     return $self->_skill_dispatcher->skill_static_file_path( $skill_name, $type, $file ) || '';
 }
 

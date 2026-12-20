@@ -274,7 +274,7 @@ sub registered_skill_sources {
 sub uninstall {
     my ( $self, $repo_name ) = @_;
     
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
     
     my $skill_path = $self->get_skill_path( $repo_name, include_disabled => 1 );
     return { error => "Skill '$repo_name' not found" } if !defined $skill_path || !-d $skill_path;
@@ -315,7 +315,7 @@ sub uninstall {
 sub update {
     my ( $self, $repo_name ) = @_;
     
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
     
     my $skill_path = $self->get_skill_path( $repo_name, include_disabled => 1 );
     return { error => "Skill '$repo_name' not found" } if !defined $skill_path || !-d $skill_path;
@@ -345,7 +345,7 @@ sub update {
 # Output: hash ref with success status, enabled flag, and metadata.
 sub enable {
     my ( $self, $repo_name ) = @_;
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
 
     my $skill_path = $self->get_skill_path( $repo_name, include_disabled => 1 );
     return { error => "Skill '$repo_name' not found" } if !$skill_path;
@@ -370,7 +370,7 @@ sub enable {
 # Output: hash ref with success status, enabled flag, and metadata.
 sub disable {
     my ( $self, $repo_name ) = @_;
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
 
     my $skill_path = $self->get_skill_path( $repo_name, include_disabled => 1 );
     return { error => "Skill '$repo_name' not found" } if !$skill_path;
@@ -412,7 +412,7 @@ sub list {
 # Output: skill path string or undef.
 sub get_skill_path {
     my ( $self, $repo_name, %args ) = @_;
-    return if !$repo_name;
+    return if (!defined $repo_name || $repo_name eq '');
 
     for my $skill_path ( $self->{paths}->installed_skill_roots(%args) ) {
         next if basename($skill_path) ne $repo_name;
@@ -427,7 +427,7 @@ sub get_skill_path {
 # Output: boolean true for enabled installed skills, false otherwise.
 sub is_enabled {
     my ( $self, $repo_name ) = @_;
-    return 0 if !$repo_name;
+    return 0 if (!defined $repo_name || $repo_name eq '');
     my $skill_path = $self->get_skill_path( $repo_name, include_disabled => 1 ) or return 0;
     return $self->_skill_disabled($skill_path) ? 0 : 1;
 }
@@ -438,7 +438,7 @@ sub is_enabled {
 # Output: hash ref with detailed skill metadata or an error hash.
 sub usage {
     my ( $self, $repo_name ) = @_;
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
     my $skill_path = $self->get_skill_path( $repo_name, include_disabled => 1 );
     return { error => "Skill '$repo_name' not found" } if !$skill_path;
     return $self->_skill_usage( $repo_name, $skill_path );
@@ -692,7 +692,7 @@ sub _register_root_ddfile_source {
 # Output: hash ref with ddfile path and removed-entry count, or an error hash.
 sub _unregister_root_ddfile_source {
     my ( $self, $repo_name ) = @_;
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
 
     my $home_root = $self->{paths}->home_runtime_root;
     my $ddfile = File::Spec->catfile( $home_root, 'ddfile' );
@@ -762,7 +762,7 @@ sub _ddfile_source_matches_repo_name {
 # appended, or a success skip hash when no home .gitignore exists.
 sub _register_home_gitignore_skill {
     my ( $self, $repo_name ) = @_;
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
 
     my $home_root = $self->{paths}->home_runtime_root;
     my @gitignore_candidates = (
@@ -1070,7 +1070,7 @@ sub _install_to_skills_root {
     return $local_source if ref($local_source) eq 'HASH';
     my $clone_source = $local_source ? $source : $self->_normalize_install_source($source);
     my $repo_name = $local_source ? basename($local_source) : _extract_repo_name($clone_source);
-    return { error => "Unable to extract repo name from $source" } if !$repo_name;
+    return { error => "Unable to extract repo name from $source" } if (!defined $repo_name || $repo_name eq '');
     return {
         error => "Refusing to install skill outside skills root: '$source' resolves to the unsafe skill name '$repo_name'"
     } if !_is_safe_skill_name($repo_name);

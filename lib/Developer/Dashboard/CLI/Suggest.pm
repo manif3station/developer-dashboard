@@ -107,7 +107,7 @@ sub top_level_suggestions {
 # Output: list of full dotted skill command strings.
 sub skill_commands {
     my ( $self, $skill_name ) = @_;
-    my @entries = $skill_name ? $self->_skill_command_entries($skill_name) : $self->_all_skill_command_entries;
+    my @entries = ( defined $skill_name && $skill_name ne '' ) ? $self->_skill_command_entries($skill_name) : $self->_all_skill_command_entries;
     return map { $_->{full} } @entries;
 }
 
@@ -121,10 +121,10 @@ sub skill_commands {
 # Output: ordered list of dotted skill command strings.
 sub skill_command_suggestions {
     my ( $self, $command, $skill_name ) = @_;
-    my @candidates = $skill_name
+    my @candidates = ( defined $skill_name && $skill_name ne '' )
       ? map { $_->{full} } $self->_skill_command_entries($skill_name)
       : map { $_->{full} } $self->_all_skill_command_entries;
-    my $query = $skill_name ? "$skill_name.$command" : $command;
+    my $query = ( defined $skill_name && $skill_name ne '' ) ? "$skill_name.$command" : $command;
     return map { $_->{value} } $self->_rank_candidates( $query, \@candidates );
 }
 
