@@ -808,6 +808,50 @@ SKIP: {
         'premise extended 8.3: the Perl-derived key is the fixture root' );
     _judge( $fx, 'extended 8.3 same spelling', $ext, $cwd, meta_strict => 1 );
 }
+# 16. Drive-relative junction home (hostile read 68cad586, Ryan
+#     20 Dec 2026). HOME as supplied may be C:linkleaf, no
+#     separator: paths.home is getenv HOME verbatim, Perl rel2abs
+#     resolves it against that drive's current directory and then
+#     walks the junction to the real identity, and master C
+#     _fullpath did the same. A component walk that treats it as
+#     ordinary relative cats the cwd in front of the whole
+#     C:linkleaf component, finds nothing there and falls back to
+#     the supplied spelling - a silent second tree for a spelling
+#     that worked before 722, req3/req4. The test process chdirs
+#     to the cell base (the helper never chdirs; --cwd is a path
+#     only, so the child inherits this process cwd and both
+#     engines resolve the drive-relative spelling against the
+#     same directory), restores after, and no fix is prescribed:
+#     absolutising a two-character root through the CRT before
+#     the walk, or any equivalent that lands on Perl's key,
+#     greens.
+SKIP: {
+    skip 'drive-relative junction is a Windows class, unrun on this leg', 17 if !$WIN;
+    my $b = _cell_base();
+    skip 'drive-relative unstageable: the cell base is not on a drive letter, named unrun', 17
+      if $b !~ /\A([A-Za-z]):\\/;
+    my $drive = $1;
+    my $home  = File::Spec->catdir( $b, 'realhome722' );
+    my $cwd   = File::Spec->catdir( $home, 'work' );
+    my $fx    = _fixture( label => 'drive-relative', home => $home, cwd => $cwd,
+                          state => File::Spec->catdir( $b, 'state' ) );
+    _link( File::Spec->catdir( $b, 'linkhome722' ), $home, 'drive-relative' );
+    my $spelling = $drive . ':linkhome722';
+    my $restore  = Cwd::getcwd();
+    chdir $b or die "chdir $b: $!";
+    diag 'premise drive-relative: spelling=' . $spelling
+      . ' process cwd=' . Cwd::getcwd()
+      . ' identity=' . _identity($spelling)
+      . ' real=' . _identity($home);
+    ok( -d $spelling, 'premise drive-relative: the drive-relative spelling is a directory from this cwd' );
+    ok( -l $spelling, 'premise drive-relative: -l sees the junction through that spelling' );
+    isnt( _identity($home), File::Spec->canonpath($spelling),
+        'premise drive-relative: real identity and supplied spelling differ, so a supplied-spelling fallback keys a second tree and reds' );
+    is( _perl_key( $fx, $spelling, $cwd ), $fx->{key},
+        'premise drive-relative: the Perl-derived key for the drive-relative junction is the plain real key' );
+    _judge( $fx, 'drive-relative junction home', $spelling, $cwd );
+    chdir $restore or die "chdir $restore: $!";
+}
 SKIP: {
     skip 'device spelling home unstageable in an isolated leg tree, named unrun', 1;
 }
@@ -840,8 +884,9 @@ target, a self-referential link spelled repeatedly, loop and
 dangling loud with no tree and no hang, forward-slash linked
 spelling, spaces and non-ASCII, and same-spelling case, 8.3
 and UNC controls, plus the 722 and 723 composition: an
-extended-length junction home and an extended 8.3 spelling with
-the Perl answer derived in-cell. AC2 runtime.json bytes are
+extended-length junction home, an extended 8.3 spelling with
+the Perl answer derived in-cell, and a drive-relative junction
+home, which worked before the walk and must not regress. AC2 runtime.json bytes are
 strict on Windows in every linked cell. Unstageable classes -
 device and extended UNC spellings, unreadable reparse
 data, drive-root home, UNC without a share, 8.3 without a short
