@@ -116,6 +116,14 @@ sub _is_supported_update_script {
 # Output: list of collector name strings.
 sub _running_collectors {
     my ($self) = @_;
+    # Issue 574: the structural judge, not the status scan -
+    # unknown, unproven, worker-standing and orphan loops
+    # die here, before any stop, cleanup or script.
+    if ( $self->{runner}->can('loops_for_update') ) {
+        my @configured = map { ref($_) eq 'HASH' ? $_->{name} : () }
+          @{ $self->{config}->collectors || [] };
+        return $self->{runner}->loops_for_update(@configured);
+    }
     return map { $_->{name} } $self->{runner}->running_loops;
 }
 

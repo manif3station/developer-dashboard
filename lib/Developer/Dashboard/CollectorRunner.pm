@@ -2952,6 +2952,90 @@ sub running_loops {
     return @sorted;
 }
 
+# loops_for_update(@configured)
+# Issue 574, the one structural judge an update stands on.
+# running_loops is a status scan: it drops unknown records,
+# unproven holders, recorded workers and orphans whole, and
+# cleans dead pidfiles before anyone judges what stood
+# behind them - so update scripts ran over standing loops
+# in quiet success. This enumerates every source (config,
+# pidfiles, loop.json directories) and judges each name
+# whole, before any cleanup or script: an unknown record
+# or an invalid pidfile is an unknown holder whatever the
+# other file says; a dead file settles only itself; only a
+# stopped status is nobody, and then only for the state -
+# a live pidfile pid is still judged; a live recorded
+# worker (non-stopped) is never scripted over; EVERY live
+# pid either file names must prove itself this loop, and a
+# proven loop is listed to stop only when the pidfile
+# names that one live proven pid - disagreement is refused
+# loudly rather than guessed at. Refusal dies qualified,
+# files byte-identical, nothing signalled. Dead, absent
+# and stopped controls claim nobody: no latch.
+# Input: configured collector name strings.
+# Output: names proven running and safe to stop, or dies.
+sub loops_for_update {
+    my ( $self, @configured ) = @_;
+    my $root = $self->{paths}->collectors_root;
+    my %seen;
+    my @names = grep { defined && $_ ne '' && !$seen{$_}++ } @configured;
+    if ( opendir my $dh, $root ) {
+        for my $entry ( sort readdir $dh ) {
+            next if $entry eq '.' || $entry eq '..';
+            my $name;
+            if ( $entry =~ /^(.*)\.pid$/ ) { $name = $1 }
+            elsif ( -f File::Spec->catfile( $root, $entry, 'loop.json' ) ) { $name = $entry }
+            push @names, $name if defined $name && $name ne '' && !$seen{$name}++;
+        }
+        closedir $dh;
+    }
+    my @proven;
+    for my $name (@names) {
+        my $refuse = sub {
+            die "Update not run: collector '$name' $_[0]; "
+              . "unknown or unproven holder left standing, record retained\n";
+        };
+        $refuse->('loop state record is unreadable or not a hash, so its loop and workers cannot be proven stopped')
+          if $self->_unknown_loop_record($name);
+        my $pidfile_pid;
+        my $pidfile = $self->_pidfile($name);
+        if ( -f $pidfile ) {
+            my $text = eval { slurp_file($pidfile) };
+            chomp $text if defined $text;
+            $refuse->('pidfile record is invalid, so its holder cannot be proven stopped')
+              if !defined $text || $text !~ /\A[1-9][0-9]*\z/;
+            $pidfile_pid = $text + 0;
+        }
+        my $state = eval { $self->loop_state($name) };
+        $state = undef if ref($state) ne 'HASH';
+        my $stopped = $state && ( $state->{status} // '' ) eq 'stopped';
+        my $live = sub {
+            my ($pid) = @_;
+            return defined $pid && "$pid" =~ /\A[1-9][0-9]*\z/
+              && $self->_same_pid_namespace($pid) && $self->_pid_is_running($pid);
+        };
+        if ( $state && !$stopped ) {
+            for my $worker ( $self->_state_active_worker_pids($name) ) {
+                $refuse->("record names a live worker pid $worker not proven stopped")
+                  if $live->($worker);
+            }
+        }
+        my %live_pids;
+        $live_pids{$pidfile_pid} = 1 if $live->($pidfile_pid);
+        $live_pids{ $state->{pid} + 0 } = 1
+          if $state && !$stopped && $live->( $state->{pid} );
+        next if !%live_pids;
+        for my $pid ( sort { $a <=> $b } keys %live_pids ) {
+            $refuse->("live holder pid $pid in its record is unproven, not proven stopped")
+              if !$self->_is_managed_loop( $pid, $name );
+        }
+        $refuse->('proven live loop record disagrees with its pidfile, not proven stopped as one loop')
+          if keys %live_pids != 1 || !defined $pidfile_pid || !$live_pids{$pidfile_pid};
+        push @proven, $name;
+    }
+    return @proven;
+}
+
 # _state_active_worker_pids($name)
 # Reads the persisted loop metadata for one collector and extracts any active
 # worker pid list recorded by the loop process itself.
