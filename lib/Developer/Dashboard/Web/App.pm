@@ -2041,7 +2041,7 @@ sub static_file_response {
 sub prefixed_static_file_response {
     my ( $self, %args ) = @_;
     my $type = $args{type} || '';
-    my $file = $args{file} || '';
+    my $file = $args{file} // '';
     my @segments = grep { $_ ne '' } split m{/+}, $file;
     if ( my $spec = $self->_resolve_skill_route_spec(@segments) ) {
         my $skill_file = join '/', @{ $spec->{route_segments} || [] };
@@ -2116,7 +2116,7 @@ sub skill_static_file_response {
     my ( $self, %args ) = @_;
     my $skill_name = $args{skill_name} // '';
     my $type       = $args{type}       || '';
-    my $file       = $args{file}       || '';
+    my $file       = $args{file}       // '';
     return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if $skill_name eq '';
     my $skill_file = $self->_skill_static_file_path( $skill_name, $type, $file );
     return $self->_serve_static_file_at_path(
@@ -6936,7 +6936,7 @@ sub _custom_skill_route_response {
             $dispatch_path = '/ajax/' . ( $spec->{ajax_file} // '' );
         }
         elsif ( grep { $_ eq $kind } qw(js css others) ) {
-            $dispatch_path = '/' . $kind . '/' . ( $spec->{file} || '' );
+            $dispatch_path = '/' . $kind . '/' . ( $spec->{file} // '' );
         }
         return if $dispatch_path eq '';
         return $self->dispatch_request(
@@ -8411,7 +8411,7 @@ sub _skill_ajax_file_path {
 # Output: absolute file path string or empty string.
 sub _skill_static_file_path {
     my ( $self, $skill_name, $type, $file ) = @_;
-    return '' if (!defined $skill_name || $skill_name eq '') || !$type || !$file;
+    return '' if (!defined $skill_name || $skill_name eq '') || !$type || !defined $file || $file eq '';
     return $self->_skill_dispatcher->skill_static_file_path( $skill_name, $type, $file ) || '';
 }
 
