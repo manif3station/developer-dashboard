@@ -36,8 +36,8 @@
 #
 # GREEN controls beside the reds: real saved and skill pages
 # keep Editing this page word for word, blank root keeps its
-# 671 scope wording, editor-disabled unknown is 404, a helper
-# is refused, missing source is 404 (658), and a non-ASCII nav
+# 671 scope wording, editor-disabled unknown is 404, an outsider
+# is 401, missing source is 404 (658), and a non-ASCII nav
 # id stands exact on the missing page (659).
 
 use strict;
@@ -50,7 +50,7 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use Test::More;
-use URI::Escape qw(uri_escape);
+use URI::Escape qw(uri_escape uri_unescape);
 
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
@@ -149,6 +149,18 @@ sub intro_of {
     return $body =~ m{<section class="editor-intro">(.*?)</section>}s ? $1 : undef;
 }
 
+sub source_of {
+    my ($body) = @_;
+    return undef if $body !~ m{<textarea class="instruction-source"[^>]*>(.*?)</textarea>}s;
+    my $v = $1;
+    $v =~ s/&lt;/</g; $v =~ s/&gt;/>/g; $v =~ s/&quot;/"/g; $v =~ s/&#39;/'/g; $v =~ s/&amp;/&/g;
+    return $v;
+}
+sub action_of {
+    my ($body) = @_;
+    return $body =~ m{<form method="post" action="([^"]*)" id="instruction-form">} ? $1 : undef;
+}
+
 my $HEADING = '<h1>This page does not exist yet</h1>';
 sub expected_intro {
     my ($address) = @_;
@@ -200,13 +212,52 @@ for my $case (@missing) {
     is( $intro, expected_intro($address),
         "698: $name intro is the ruled heading and paragraph exact, canonical address $address encoded once" )
       or diag 'served intro: ' . ( $intro // '<none>' );
+    # Whole body, not first match (Sana attack): JS checked first -
+    # on master Editing/already each stand exactly once, in the
+    # intro alone, so zero whole-body cannot false-red a script
+    # string. A duplicate old intro after a correct one reds.
+    is_deeply(
+        { sections => count_of( $r->[2], '<section class="editor-intro">' ),
+          heading  => count_of( $r->[2], $HEADING ),
+          para     => count_of( $r->[2], substr( expected_intro($address), length $HEADING ) ),
+          editing  => count_of( $r->[2], 'Editing this page' ),
+          already  => count_of( $r->[2], 'already holds its own blocks' ) },
+        { sections => 1, heading => 1, para => 1, editing => 0, already => 0 },
+        "698: $name one intro section, ruled words once whole body, old claims zero whole body" );
 }
 
 my $typo = $served{'unknown bare'}[2];
-is( count_of( intro_of($typo) // '', 'Editing this page' ), 0,
-    '698: no existing-page claim in the missing intro, not Editing this page' );
-is( count_of( intro_of($typo) // '', 'already holds its own blocks' ), 0,
-    '698: no existing-page claim in the missing intro, not already holds its own blocks' );
+my ($guide) = $typo =~ m{(<aside class="editor-guide">.*?</aside>)}s;
+like( $guide // '', qr{^<aside class="editor-guide"><h2>This page</h2><p class="editor-guide-check"><strong>On this page:</strong> 3 blocks present \(TITLE, BOOKMARK and HTML\)\. ICON, HEAD, NOTE, STASH and CODE1 are not created yet\.</p>},
+    '698: guide summary exact for the blank template' );
+is_deeply(
+    { editing => count_of( $guide // '', 'Editing this page' ),
+      already => count_of( $guide // '', 'already holds' ),
+      saved   => count_of( $guide // '', 'saved page' ),
+      existing => count_of( $guide // '', 'existing page' ) },
+    { editing => 0, already => 0, saved => 0, existing => 0 },
+    '698: guide claims no saved or existing page' );
+# Requirement 4 whole: served instruction exact, so dropping
+# TITLE, BOOKMARK or HTML, or changing any, reds.
+for my $case (
+    [ 'flat', $typo, '/app/typoedpage' ],
+    [ 'nested', $served{'nested edit'}[2], '/app/team/sub/page698' ],
+    [ 'non-ASCII', $served{'non-ASCII id'}[2], "/app/${zh}698" ],
+  )
+{
+    my ( $name, $body, $bookmark ) = @$case;
+    is( source_of($body),
+        "TITLE: Developer Dashboard\n$sep\nBOOKMARK: $bookmark\n$sep\nHTML:\n\nBlank page\n",
+        "698: $name served template TITLE/BOOKMARK/HTML exact whole" );
+    my $play = $name eq 'non-ASCII' ? '/app/%E4%B8%AD%E6%96%87698' : $bookmark;
+    like( $body,
+        qr{<header class="editor-topbar"><div><strong>Developer Dashboard</strong><span>- New page</span></div><div class="editor-topbar-actions"><button type="button" class="chrome-button" id="play-button" data-play-url="\Q$play\E" title="Open the rendered page" aria-label="Open the rendered page">Play</button><button type="button" id="editor-save-button">Save page</button>},
+        "698: $name topbar New page plus Play/Save shape exact" );
+    is( count_of( $body, '<header class="editor-topbar">' ), 1,
+        "698: $name one bar only, no separate phone bar to contradict it" );
+}
+like( $typo, qr{\@media \(max-width: 900px\)\s*\{\s*\.editor-workspace \{ grid-template-columns: minmax\(0, 1fr\); \}\s*\.editor-workspace \{ display: flex; flex-direction: column; \}\s*\.editor-workspace form \{ order: -1; \}\s*\.editor-workspace \.editor-guide \{ order: 1; \}\s*\}},
+    '698: phone-width layout unchanged, same topbar above the form' );
 is( count_of( $served{'script-shaped id'}[2], '<script>alert698' ), 0,
     '698: a script-shaped id breaks out nowhere in the served page, intro included' );
 
@@ -263,7 +314,7 @@ like( $root_intro, qr{^<h1>Start your first page},
 is( count_of( $root_intro, 'does not exist yet' ), 0,
     '698 control: blank root is not called missing' );
 is( request( path => '/app/typoedpage', remote_addr => '192.168.1.50' )->[0], 401,
-    '698 control: a helper without a session is refused before any editor' );
+    '698 control: an outsider without a session is 401 before any editor (admin is the loopback cells; authenticated helper guards stand in neighbours)' );
 
 $config->save_global_web_settings( no_editor => 1 );
 my $disabled = request( path => '/app/typoedpage' );
@@ -282,7 +333,7 @@ sub template_for {
 sub post_instruction {
     my ( $path, $query, %fields ) = @_;
     my $body = join '&',
-      map { uri_escape($_) . '=' . uri_escape( $fields{$_} ) } sort keys %fields;
+      map { uri_escape($_) . '=' . uri_escape( utf8::is_utf8( $fields{$_} ) ? encode( 'UTF-8', $fields{$_} ) : $fields{$_} ) } sort keys %fields;
     return request( method => 'POST', path => $path,
         ( $query ? ( query => $query ) : () ), body => $body );
 }
@@ -307,6 +358,35 @@ for my $case (
         "698: $name is a first action that creates the page on disk, so the wording claims no narrower moment" );
     is( intro_of( request( path => "/app/$id/edit" )->[2] ), $EXISTING,
         "698: reopening after $name says Editing this page word for word" );
+}
+
+# --- Creation from the served road itself -----------------------
+# GET the missing editor, post its own served source to its own
+# served form action (percent-decoded once, as PATH_INFO is),
+# so a served BOOKMARK or action break for nested/non-ASCII reds.
+for my $case (
+    [ 'nested', '/app/team/made698/edit', "$root/team/made698" ],
+    [ 'non-ASCII', '/app/' . encode( 'UTF-8', $zh . 'made698' ) . '/edit',
+      $root . '/' . encode( 'UTF-8', $zh . 'made698' ) ],
+  )
+{
+    my ( $name, $edit, $disk ) = @$case;
+  SKIP: {
+    skip 'non-ASCII filename road on Windows is not wide-API truth here (661); not a pass', 6
+      if $is_windows && $name eq 'non-ASCII';
+    my $g = request( path => $edit );
+    is( $g->[0], 200, "698 premise: $name missing editor served" );
+    ok( !-e $disk, "698: $name GET itself created nothing in the store" );
+    my ( $action, $source ) = ( action_of( $g->[2] ), source_of( $g->[2] ) );
+    ok( defined $action && defined $source && length $source,
+        "698 premise: $name served action and source stand" );
+    my $r = post_instruction( uri_unescape( $action // '' ), undef,
+        mode => 'edit', dd_autosave => 1, instruction => $source // '' );
+    is( $r->[0], 200, "698: $name served-road autosave answers 200" );
+    ok( -e $disk, "698: $name page created on disk at its own address" );
+    is( intro_of( request( path => $edit )->[2] ), $EXISTING,
+        "698: $name reopening says Editing this page word for word" );
+  }
 }
 
 done_testing();
