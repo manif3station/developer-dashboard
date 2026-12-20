@@ -13267,7 +13267,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         );
         my $after = do { open my $d, '<', $file; local $/; my $t = <$d>; close $d; $t };
         ok( 3 == ( grep { $_ && $_->[0] == 400
-                    && $text625->( $_->[2] ) =~ /[A-Za-z]{3,}/
+                    && $text625->( $_->[2] ) eq "Invalid mode\n"
                     && index( $text625->( $_->[2] ), 'skill-seam-mk625' ) < 0
                     && !$leaks625->( $_->[2] ) } @refused )
               && $counter625->($counter) eq ''
@@ -13299,6 +13299,152 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
           . ' live ' . ( $live ? $live->[0] : 'none' )
           . " counter before [$before] inert [$after_inert] live ["
           . $counter625->($counter) . ']';
+    }
+
+    # Sana pin attack, 20 Dec 2026: the joins with 661 and 686.
+    # 625 decodes an encoded bookmark exactly once; 661 refuses
+    # reserved names everywhere and stands NFC only; 686 counts
+    # editor identity once. Behaviour probed correct composed,
+    # but no cell held decode-then-validate order: validating
+    # the spelling as it stands on disk would pass every suite
+    # and open standing CON here.
+    {
+        my $root625 = dirname( $store->page_file('sana625') );
+        my $raw625 = sub {
+            my ( $name, $content ) = @_;
+            open my $fh, '>:raw', File::Spec->catfile( $root625, $name )
+              or die "write $name: $!";
+            print {$fh} utf8::is_utf8($content) ? encode( 'UTF-8', $content ) : $content;
+            close $fh or die "close $name: $!";
+        };
+        my $slurp625 = sub {
+            open my $fh, '<:raw', File::Spec->catfile( $root625, $_[0] ) or return undef;
+            local $/; my $t = <$fh>; close $fh; return $t;
+        };
+        my $tree625 = sub {
+            opendir my $d, $root625 or die $!;
+            my @n = sort grep { $_ ne '.' && $_ ne '..' } readdir $d;
+            closedir $d; return join "\0", @n;
+        };
+        my $count625 = sub { my ( $h, $n ) = @_; my $c = 0; $c++ while $h =~ /\Q$n\E/g; $c };
+
+        # Standing CON can only stand where the filesystem allows
+        # it; the refusal itself is judged on every leg.
+        my $con625 = $instr625->( 'CON', 'standing-con-sana625' );
+        $raw625->( 'CON', $con625 ) if $^O ne 'MSWin32';
+        $stand625->( 'fwdconsana625',   "/app/%43ON\n" );
+        $stand625->( 'fwdconmsana625',  "/app/%43ON?mode=source\n" );
+        $stand625->( 'fwdconssana625',  "/app/%43ON/source\n" );
+        $stand625->( 'fwdconspsana625', "/app/CON%20.txt\n" );
+        my $before625 = $tree625->();
+        my @refused625 = map { ( $request625->( path => "/app/$_" ) )[0] }
+          qw(fwdconsana625 fwdconmsana625 fwdconssana625 fwdconspsana625);
+        ok( 4 == ( grep { $_ && $_->[0] == 400
+                    && $text625->( $_->[2] ) eq "Invalid page id\n"
+                    && index( $text625->( $_->[2] ), 'standing-con-sana625' ) < 0
+                    && !$leaks625->( $_->[2] ) } @refused625 )
+              && $tree625->() eq $before625
+              && ( $^O eq 'MSWin32' || ( $slurp625->('CON') // '' ) eq $con625 ),
+            '625/661 seam: encoded bookmarks spelling CON, CON under an inert mode, CON source and CON space dot txt after the one decode are all refused 400 Invalid page id exact, the standing page never disclosed, nothing written and its bytes whole, decode before validate' )
+          or diag 'answered ' . join( ',', map { $_ ? "$_->[0]:$_->[2]" : 'none' } @refused625 );
+
+      SKIP: {
+            # Standing NFD alone is ruling-owed in 661 (rescue,
+            # migrate or leave); what this join holds is that the
+            # encoded forward neither discloses it under a forked
+            # spelling nor writes anything, bytes whole. A
+            # filesystem that normalises names cannot stage it.
+            my $nfd625 = "cafe\x{301}sana625";
+            my $nfc625 = "caf\x{e9}sana625";
+            my $content = $instr625->( $nfd625, 'standing-nfd-sana625' );
+            $raw625->( encode( 'UTF-8', $nfd625 ), $content );
+            skip 'this filesystem normalises page names, a standing NFD page cannot stand distinct; owed on a leg that can, not a pass', 1
+              if -e File::Spec->catfile( $root625, encode( 'UTF-8', $nfc625 ) );
+            $stand625->( 'fwdnfdsana625', '/app/' . uri_escape_utf8($nfd625) . "\n" );
+            $stand625->( 'fwdnfcsana625', '/app/' . uri_escape_utf8($nfc625) . "\n" );
+            my $tree_before = $tree625->();
+            my @faces = map { ( $request625->( path => "/app/$_" ) )[0] }
+              qw(fwdnfdsana625 fwdnfcsana625);
+            ok( 2 == ( grep { $_ && $_->[0] < 500
+                        && index( $text625->( $_->[2] ), 'standing-nfd-sana625' ) < 0 } @faces )
+                  && $tree625->() eq $tree_before
+                  && ( $slurp625->( encode( 'UTF-8', $nfd625 ) ) // '' )
+                     eq encode( 'UTF-8', $content ),
+                '625/661 seam: encoded bookmarks in the NFD and NFC spellings of a standing NFD page disclose no marker, fork no NFC twin and write nothing, the standing bytes whole under their own name' )
+              or diag 'answered ' . join( ',', map { $_ ? $_->[0] : 'none' } @faces );
+        }
+
+        # Legal controls through the same forward: the literal
+        # percent id 661 keeps legal, reached only by decoding
+        # %2543ON exactly once, and an ordinary encoded page.
+        $raw625->( '%43ON', $instr625->( '%43ON', 'literal-sana625' ) );
+        $stand625->( 'plainsana625', $instr625->( 'plainsana625', 'plain-sana625' ) );
+        $stand625->( 'fwdlitsana625',   "/app/%2543ON\n" );
+        $stand625->( 'fwdplainsana625', "/app/%70lainsana625\n" );
+        my ($lit625)   = $request625->( path => '/app/fwdlitsana625' );
+        my ($plain625) = $request625->( path => '/app/fwdplainsana625' );
+        ok( $renders625->( $lit625, 'literal-sana625' )
+              && $renders625->( $plain625, 'plain-sana625' ),
+            '625/661 seam control: a bookmark decoding once to the legal literal %43ON page and an ordinary encoded bookmark both render whole, the reserved refusal never swallowing a legal name or a dead route' )
+          or diag 'lit ' . ( $lit625 ? $lit625->[0] : 'none' )
+          . ' plain ' . ( $plain625 ? $plain625->[0] : 'none' );
+
+        # 686 join: identity counted, never presence, on a
+        # Chinese editor reached only through the encoded
+        # forward, beside the missing-page control. This road
+        # is the loopback admin, so Logout stands at zero.
+        my $zhid625 = "\x{4e2d}sana625";
+        my $zhcontent625 = $instr625->( $zhid625, 'zh-identity-sana625' );
+        $raw625->( encode( 'UTF-8', $zhid625 ), $zhcontent625 );
+        $stand625->( 'fwdeditsana625',
+            '/app/' . uri_escape_utf8($zhid625) . "/edit\n" );
+        $stand625->( 'fwdmisssana625', "/app/%6dissingsana625/edit\n" );
+        my ($zhedit625) = $request625->( path => '/app/fwdeditsana625' );
+        my ($miss625)   = $request625->( path => '/app/fwdmisssana625' );
+        my $zhhtml625 = $zhedit625 ? $text625->( $zhedit625->[2] ) : '';
+        my $misshtml625 = $miss625 ? $text625->( $miss625->[2] ) : '';
+        my ( undef, $zhsource625 ) = $source625->($zhedit625);
+        ok( $zhedit625 && $zhedit625->[0] == 200
+              && defined $zhsource625 && $zhsource625 eq $zhcontent625
+              && $count625->( $zhhtml625, 'data-dd-saved-page="1"' ) == 1
+              && $count625->( $zhhtml625, 'class="user-name-and-icon"' ) == 1
+              && $count625->( $zhhtml625, 'id="logout-url"' ) == 0
+              && $count625->( $zhhtml625, 'id="play-button"' ) == 1
+              && $count625->( $zhhtml625, 'class="dd-top-chrome"' ) == 0
+              && $miss625 && $miss625->[0] == 200
+              && $count625->( $misshtml625, 'data-dd-saved-page="1"' ) == 0
+              && $count625->( $misshtml625, 'class="user-name-and-icon"' ) == 1
+              && $count625->( $misshtml625, 'id="play-button"' ) == 1,
+            '625/686 seam: a Chinese saved editor through the encoded forward carries its source exact, the saved-page signal, identity and Play exactly once and no strip, while the missing-page editor through the same forward carries identity once and no saved signal' )
+          or diag 'zh ' . ( $zhedit625 ? $zhedit625->[0] : 'none' )
+          . ' attr ' . $count625->( $zhhtml625, 'data-dd-saved-page="1"' )
+          . ' user ' . $count625->( $zhhtml625, 'class="user-name-and-icon"' )
+          . ' miss attr ' . $count625->( $misshtml625, 'data-dd-saved-page="1"' );
+
+        # Meta bookmark files, named explicitly: meta.codes,
+        # meta.head and meta.icon are ordinary bookmark-file ids
+        # here, no special road. An encoded target reaches
+        # meta.codes, meta.head standing as the bookmark file
+        # itself forwards encoded, meta.icon edits saved, and
+        # every byte stands as staged.
+        $raw625->( 'meta.codes', $instr625->( 'meta.codes', 'metacodes-sana625' ) );
+        $raw625->( 'meta.head',  "/app/%70lainsana625\n" );
+        $raw625->( 'meta.icon',  $instr625->( 'meta.icon', 'metaicon-sana625' ) );
+        $stand625->( 'fwdmetasana625', "/app/meta%2Ecodes\n" );
+        my %meta_before625 = map { $_ => $slurp625->($_) } qw(meta.codes meta.head meta.icon);
+        my ($metacodes625) = $request625->( path => '/app/fwdmetasana625' );
+        my ($metahead625)  = $request625->( path => '/app/meta.head' );
+        my ($metaicon625)  = $request625->( path => '/app/meta.icon/edit' );
+        ok( $renders625->( $metacodes625, 'metacodes-sana625' )
+              && $renders625->( $metahead625, 'plain-sana625' )
+              && $metaicon625 && $metaicon625->[0] == 200
+              && $count625->( $text625->( $metaicon625->[2] ), 'data-dd-saved-page="1"' ) == 1
+              && 3 == ( grep { ( $slurp625->($_) // '' ) eq ( $meta_before625{$_} // '' ) }
+                    qw(meta.codes meta.head meta.icon) ),
+            '625 meta bookmarks: an encoded bookmark reaches meta.codes, meta.head as a bookmark file forwards its encoded target, meta.icon edits as a saved page, and all three files stand byte for byte' )
+          or diag 'codes ' . ( $metacodes625 ? $metacodes625->[0] : 'none' )
+          . ' head ' . ( $metahead625 ? $metahead625->[0] : 'none' )
+          . ' icon ' . ( $metaicon625 ? $metaicon625->[0] : 'none' );
     }
 }
 
@@ -14781,7 +14927,15 @@ planned, 36 TODO, the editor preparing id 0, the contradicted
 faces answering 200 with CODE run, and the control's source
 face running CODE while its route and counter stand live). The
 control is judged as counter deltas, so none of that is a
-cascade from the cell above it.
+cascade from the cell above it. Sana's attack the same day
+adds the 661 and 686 joins: encoded reserved bookmarks
+refused Invalid page id exact after the one decode, standing
+NFD undisclosed and whole, legal literal and ordinary
+controls, Chinese editor identity counted once through the
+encoded forward beside the missing control, and the meta
+bookmark files meta.codes, meta.head and meta.icon named and
+pinned as ordinary ids. The contradicted-mode words stand
+exact, Invalid mode, never any three letters.
 
 =head1 WHY IT EXISTS
 
