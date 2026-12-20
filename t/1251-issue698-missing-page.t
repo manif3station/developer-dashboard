@@ -461,6 +461,48 @@ is( intro_of( request( path => '/app/team/gone698/edit' )->[2] ),
     expected_intro('/app/team/gone698'),
     '698: a genuinely missing page beside a standing raw bookmark still says so exact' );
 
+# Standing skill through its bookmarks alias (Sana attack): the
+# editable resolution does not load the alias, so it reaches the
+# blank editor, but a page truly stands there - the product's
+# own standing check and the bare road both say so. A fix keyed
+# to saved entries alone greens every cell above and leaves the
+# alias told missing with a save-to-create invitation, so the
+# class is pinned, not the instance. Directory-only ids are
+# Ryan's call, 20 Dec 2026: no page stands, missing is true,
+# out of 698 and named separate, no save redesign here.
+write_bytes( "$skill_dir/deep698",
+    "TITLE: D698\n$sep\nBOOKMARK: skill698/deep698\n$sep\nHTML: <p>DEEP698</p>\n" );
+for my $case (
+    [ 'skill alias index', 'index',   'SK698',   "TITLE: S698\n$sep\nBOOKMARK: skill698/index\n$sep\nHTML: <p>SK698</p>\n" ],
+    [ 'skill alias page',  'deep698', 'DEEP698', "TITLE: D698\n$sep\nBOOKMARK: skill698/deep698\n$sep\nHTML: <p>DEEP698</p>\n" ],
+) {
+    my ( $name, $page, $marker, $content ) = @$case;
+    my $bare = request( path => "/app/skill698/bookmarks/$page" );
+    is( $bare->[0], 200, "698 premise: $name bare road stands 200" );
+    ok( index( $bare->[2], $marker ) >= 0,
+        "698 premise: $name bare road serves its own $marker, a page truly stands" );
+    my $r = request( path => "/app/skill698/bookmarks/$page/edit" );
+    is( $r->[0], 200, "698: $name editor still opens 200, no new refusal" );
+    is( intro_of( $r->[2] ), $EXISTING,
+        "698: $name keeps the pre-698 standing intro word for word, never the missing words" )
+      or diag 'served intro: ' . ( intro_of( $r->[2] ) // '<none>' );
+    is_deeply(
+        { heading => count_of( $r->[2], 'This page does not exist yet' ),
+          saved   => count_of( $r->[2], 'No page is saved' ),
+          invite  => count_of( $r->[2], 'save this page to create it' ),
+          blank   => count_of( $r->[2], 'blank starting point for that address' ) },
+        { heading => 0, saved => 0, invite => 0, blank => 0 },
+        "698: $name carries no missing claim and no invitation anywhere whole body" );
+    is( source_of( $r->[2] ),
+        "TITLE: Developer Dashboard\n$sep\nBOOKMARK: /app/skill698/bookmarks/$page\n$sep\nHTML:\n\nBlank page\n",
+        "698: $name standing blank template unchanged exact, no new editor design" );
+    is( slurp_bytes("$skill_dir/$page"), $content,
+        "698: $name GET stored nothing, the skill file byte-identical after" );
+}
+is( intro_of( request( path => '/app/skill698/bookmarks/gone698/edit' )->[2] ),
+    expected_intro('/app/skill698/bookmarks/gone698'),
+    '698: a genuinely missing alias page beside standing ones still says so exact' );
+
 done_testing();
 
 __END__
@@ -480,7 +522,8 @@ from the store tree; map which first action creates the page
 (blur autosave, Save and Play each do); and hold real saved,
 skill, blank root, editor-disabled, helper, missing source and
 bare nested roads unchanged; and hold standing raw, corrupt,
-empty, nested and non-ASCII entries never called missing and
+empty, nested, non-ASCII and skill bookmarks-alias entries
+never called missing and
 never invited to save-to-create, their pre-698 editor exact.
 
 =head1 WHY IT EXISTS
