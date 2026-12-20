@@ -21,7 +21,7 @@ use Time::HiRes ();
 use bytes ();
 use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path);
 
-use Developer::Dashboard::JSON qw(json_encode);
+use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
 use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
@@ -2793,6 +2793,17 @@ sub _edit_html {
 
     my $urls = $self->_page_route_urls($page);
     my $form_action = $urls->{form_action};
+    # Issue 625: the client may open a clean saved page with a
+    # bare GET only when a disk page truly stands behind the
+    # source served. Saved kind alone is not enough: the blank
+    # scaffold carries it too, and a just-posted editor can
+    # differ from the canonical disk. Exact disk equality is
+    # the signal; everything else keeps today's submit.
+    my $page_id = $page->id // '';
+    my $disk_source = ( $page->{meta}{source_kind} || '' ) eq 'saved' && $page_id ne ''
+      ? eval { $self->{pages}->read_saved_entry($page_id) } : undef;
+    my $saved_page_attr = defined $disk_source && $disk_source eq $raw_source
+      ? ' data-dd-saved-page="1"' : '';
 
     my $title = $page->as_hash->{title};
     $title =~ s/&/&amp;/g;
@@ -3169,7 +3180,7 @@ sub _edit_html {
     __ORDERING_HTML__
     __NOTICE_HTML__
     __INTRO_HTML__
-    <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">__SOURCE__</textarea>
+    <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"__SAVED_PAGE_ATTR__>__SOURCE__</textarea>
     <div class="editor-blocks" id="instruction-blocks">__ADDABLES_HTML__</div>
   </form>
   __GUIDE_HTML__
@@ -3825,6 +3836,7 @@ const ddKeepaliveDecayMs = 120000;
 let ddKeepaliveHolds = [];
 let ddClosingSeq = 0;
 let ddLoadedInstruction = null;
+const ddLoadedSavedPage = !!(ddSource.getAttribute && ddSource.getAttribute('data-dd-saved-page') === '1');
 let ddClosingCarrier = false;
 let ddClosingInstruction = null;
 let ddRenderOwedText = null;
@@ -4625,6 +4637,24 @@ function ddSubmitEditor(mode, action, explicit) {
   }
   if (explicit && mode !== 'render' && ddUnsavedInstruction() === null) return;
   const instruction = ddComposeInstruction();
+  if (explicit && mode === 'render' && action && ddLoadedSavedPage
+      && !ddAutosavePromise && ddSavedInstruction === null
+      && ddDoubtedInstruction === null && ddRefusedInstruction !== instruction
+      && ddLoadedInstruction !== null && instruction === ddLoadedInstruction
+      && ddUnsavedInstruction() === null) {
+    // Issue 625: Play over a saved page nobody touched posts
+    // no carrier at all. The disk already stands exact, so a
+    // bare GET renders it; submitting the canonical compose
+    // dropped sections the parser never knew.
+    ddCancelAutosaveTimer();
+    ddCancelReleaseTimer();
+    const destination = action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '');
+    ddBeginNavigation('render');
+    ddSubmittedInstruction = null; ddSubmittedMode = null;
+    window.location.href = destination
+      + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
+    return;
+  }
   if (explicit && (ddAutosavePromise
       || (ddSavedInstruction !== null && instruction === ddSavedInstruction))) {
     // The edit stands posted, or saved, already: this action
@@ -5136,6 +5166,7 @@ HTML
         SOURCE      => $source,
         SOURCE_JSON => _json_for_inline_script($raw_source),
         FORM_ACTION => _escape_html_attr($form_action),
+        SAVED_PAGE_ATTR => $saved_page_attr,
         ORDERING_HTML => $self->_ordering_field_html($page),
     );
     $html =~ s/__([A-Z_]+)__/exists $template{$1} ? $template{$1} : "__$1__"/ge;
@@ -5657,7 +5688,13 @@ sub _editor_addables_html {
 # Output: JSON string literal safe for inclusion inside a <script> block.
 sub _json_for_inline_script {
     my ($text) = @_;
-    my $json = json_encode( defined $text ? $text : '' );
+    # An ASCII literal, never UTF-8 bytes: json_encode returns
+    # bytes, and bytes spliced into the character HTML upgrade
+    # as Latin-1, the ddSource mojibake of issue 625. ascii
+    # escapes every non-ASCII codepoint, U+2028 and U+2029
+    # included, so the literal is encoding-invariant.
+    my $json = json_encode_with_options( _utf8_text( defined $text ? $text : '' ),
+        ascii => 1, pretty => 1 );
     $json =~ s/</\\u003c/g;
     $json =~ s/>/\\u003e/g;
     $json =~ s/&/\\u0026/g;
@@ -6621,6 +6658,13 @@ sub _load_named_page {
     return;
 }
 
+# Issue 625: the saved bookmarks one request has already
+# forwarded through, by canonical page identity. Dynamically
+# localised at the first internal forward, so it rides every
+# nested dispatch in that request, whatever road it takes,
+# and unwinds with it; no request ever sees another's chain.
+our $BOOKMARK_FORWARD_CHAIN;
+
 # _legacy_app_response(%args)
 # Loads an older /app/<name> resource as either a bookmark page or saved URL forward.
 # Input: bookmark id and request metadata.
@@ -6687,12 +6731,34 @@ sub _legacy_app_response {
     }
     my $path = $uri->path;
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark target\n" ] if !defined $path || $path eq '';
-    # Issue 656: a saved target never went through the server, so
-    # its ajax or static spelling still stands wire-encoded where
-    # PATH_INFO arrives decoded once. This is that one decode, for
-    # those routes alone: dispatch makes no second, and an /app
-    # target keeps the spelling it has always been judged by.
-    $path = uri_unescape($path) if $path =~ m{\A/(?:ajax|js|css|others)/};
+    # Issue 625: the one decode the server gives PATH_INFO,
+    # supplied here because an internal forward never meets
+    # the server. Path only, exactly once: the query beside
+    # it keeps its own spellings, a double-encoded spelling
+    # lands on the literal percent page, a malformed percent
+    # stands literal, and bytes that are no UTF-8 or carry a
+    # control are refused in fixed words, never dispatched.
+    $path = eval { decode( 'UTF-8', uri_unescape($path), FB_CROAK | LEAVE_SRC ) };
+    return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark target\n" ]
+      if !defined $path || $path =~ /[\x00-\x1f\x7f]/;
+    # Issue 625: a raw bookmark forwards at most once in one
+    # request. Its target path is fixed on disk, so meeting
+    # the same bookmark again is a cycle by construction -
+    # self, two entry, or a plain entry chaining into one -
+    # and refusing it here bounds every chain by the saved
+    # bookmarks standing, with no depth cap to swallow a
+    # legitimate acyclic chain however long. Identity is the
+    # canonical page id, decoded and NFC as it stands on
+    # disk, never the raw spelling: an encoded or decomposed
+    # spelling is the same bookmark, and a case spelling a
+    # case-insensitive disk resolves to the same file repeats
+    # exactly on its next hop, so it is caught there. Fixed
+    # words, no target reflected, nothing written.
+    local $BOOKMARK_FORWARD_CHAIN = $BOOKMARK_FORWARD_CHAIN || {};
+    my $forward_identity = eval { $self->{pages}->canonical_page_id($id) };
+    $forward_identity = $id if !defined $forward_identity || $forward_identity eq '';
+    return [ 400, 'text/plain; charset=utf-8', "Bookmark cycle\n" ]
+      if $BOOKMARK_FORWARD_CHAIN->{$forward_identity}++;
     my %bookmark_params = _parse_query( _strip_editor_markers( scalar( $uri->query // '' ) ) );
     # The raw query, markers stripped before it is parsed: parsed
     # first, a semicolon marker is already swallowed into a value
@@ -8603,7 +8669,10 @@ bookmark and request parameters merged. The legacy
 C<E<lt>nameE<gt>.selected.pos> array selection is dead in the shipped
 stack, because the query parser only ever produces strings. Raw HTTP(S) URL bookmarks
 return a C<302> redirect with the request query appended. Unsupported URL
-schemes and malformed targets are rejected.
+schemes and malformed targets are rejected. A raw bookmark forwards at most
+once in one request, by canonical page identity, so a cycle is refused
+C<400 Bookmark cycle> in fixed words while an acyclic chain of any length
+stands whole.
 
 Input: saved bookmark id and normalized request metadata.
 Output: response array reference of status, content type, body, and optional
