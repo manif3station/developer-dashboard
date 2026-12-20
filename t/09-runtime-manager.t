@@ -5674,23 +5674,37 @@ SCRIPT
         push @{ $self->{stopped} }, $name;
         return $state_backed_pid;
     };
+    # Issue 574: this holder is unproven - a plain sleeper
+    # named only by persisted state, no marker, no managed
+    # loop proof (the fake runner offers none). The old cell
+    # expected stopped over it, the false status 574 removes.
+    # Truthful now: no cleanup escalation reaches it, it
+    # stands, progress failed, and the row says left standing.
+    my $ensure_calls = 0;
     local *Developer::Dashboard::RuntimeManager::_ensure_collector_pid_stopped = sub {
-        my ( $self, $name, $pid ) = @_;
-        is( $name, 'beta.collector', 'state-backed stop_target still verifies the targeted collector name before final cleanup' );
-        is( $pid, $state_backed_pid, 'state-backed stop_target passes the persisted collector pid into final cleanup' );
+        $ensure_calls++;
         return 1;
     };
-    my $state_backed_stop = $manager->stop_target( scope => 'collector', name => 'beta.collector' );
+    my @state_progress;
+    my $state_backed_stop;
+    { local $SIG{__WARN__} = sub { };
+      $state_backed_stop = $manager->stop_target( scope => 'collector', name => 'beta.collector',
+        progress => sub { push @state_progress, $_[0] } ); }
+    is( $ensure_calls, 0, 'issue 574: an unproven state-backed holder reaches no cleanup escalation' );
+    ok( Developer::Dashboard::GoRoutine::process_running($state_backed_pid),
+        'issue 574: the unproven state-backed holder is still standing' );
+    is( @state_progress ? $state_progress[-1]{status} : undef, 'failed',
+        'issue 574: progress over the standing holder is failed, never done' );
     is_deeply(
         $state_backed_stop->{collectors},
         [
             {
                 name   => 'beta.collector',
                 pid    => $state_backed_pid,
-                status => 'stopped',
+                status => 'left standing',
             },
         ],
-        'stop_target collector scope reports one named collector from persisted loop state when the managed title is not observable yet',
+        'issue 574: stop_target reports the unproven state-backed collector left standing, never stopped',
     );
     Developer::Dashboard::GoRoutine::terminate_process( $state_backed_pid, 'KILL' );
     Developer::Dashboard::GoRoutine::wait_process($state_backed_pid);
