@@ -2008,6 +2008,10 @@ sub _utf8_bytes {
     return utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text;
 }
 
+# _utf8_text($text)
+# Decoded text for display: UTF-8 bytes decoded once, flagged
+# text and undecodable bytes left as they stand. Display only;
+# lookup ids stay the bytes on disk (issue 659).
 sub _utf8_text {
     my ($text) = @_;
     return $text if !defined $text || utf8::is_utf8($text);
@@ -5567,7 +5571,7 @@ sub _nav_items_html {
             }
 
             if ( $nav_entry->{kind} eq 'literal' ) {
-                $saved_html .= qq{<li data-nav-id="} . _escape_html_attr($nav_id) . qq{">}
+                $saved_html .= qq{<li data-nav-id="} . _escape_html_attr( _utf8_text($nav_id) ) . qq{">}
                   . $nav_entry->{body} . '</li>';
                 next;
             }
@@ -5602,7 +5606,7 @@ sub _nav_items_html {
             }
             my $fragment = $self->_page_fragment_html($nav_page);
             next if $fragment eq '';
-            $saved_html .= qq{<li data-nav-id="} . _escape_html_attr($nav_id) . qq{">$fragment</li>};
+            $saved_html .= qq{<li data-nav-id="} . _escape_html_attr( _utf8_text($nav_id) ) . qq{">$fragment</li>};
         }
         $items_html .= $saved_html if $saved_html ne '';
         $self->_store_saved_nav_items_snapshot( $saved_nav_state, $saved_html )
@@ -5610,7 +5614,7 @@ sub _nav_items_html {
     }
 
     my $dispatcher = $self->_skill_dispatcher;
-    my $literal_skill_nav_items = $dispatcher->all_skill_nav_literal_items_html(\&_escape_html_attr);
+    my $literal_skill_nav_items = $dispatcher->all_skill_nav_literal_items_html( sub { _escape_html_attr( _utf8_text( $_[0] ) ) } );
     if ( defined $literal_skill_nav_items ) {
         $items_html .= $literal_skill_nav_items if $literal_skill_nav_items ne '';
     }
@@ -5642,7 +5646,7 @@ sub _nav_items_html {
         my $nav_id = $nav_page->id // '';
         my $fragment = $self->_page_fragment_html($nav_page);
         next if $fragment eq '';
-        $items_html .= qq{<li data-nav-id="} . _escape_html_attr($nav_id) . qq{">$fragment</li>};
+        $items_html .= qq{<li data-nav-id="} . _escape_html_attr( _utf8_text($nav_id) ) . qq{">$fragment</li>};
       }
     }
 
@@ -6265,15 +6269,25 @@ sub _legacy_external_redirect_response {
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark query\n" ]
       if $incoming =~ /[\x00-\x1f\x7f]/;
     $incoming = _strip_editor_markers($incoming);
+    # Issue 659: the fragment stands aside whole before any
+    # query work. Everything from the first hash is fragment
+    # text - a question mark or ampersand inside it is no
+    # query - and incoming params are appended to the query
+    # before it, never swallowed into it.
+    my $fragment = '';
+    if ( $target =~ /\A([^#]*)(#.*)\z/s ) {
+        ( $target, $fragment ) = ( $1, $2 );
+    }
     # The saved target's own query answers to the same rule, a
     # marker alone included; no marker leaves it byte for byte.
-    if ( $target =~ /\A([^?#]*)\?([^#]*)(#.*)?\z/s ) {
-        my ( $base, $query, $fragment ) = ( $1, _strip_editor_markers($2), $3 // '' );
-        $target = $base . ( $query ne '' ? '?' . $query : '' ) . $fragment;
+    if ( $target =~ /\A([^?]*)\?(.*)\z/s ) {
+        my ( $base, $query ) = ( $1, _strip_editor_markers($2) );
+        $target = $base . ( $query ne '' ? '?' . $query : '' );
     }
     if ( $incoming ne '' ) {
         $target .= ( $target =~ /\?/ ? '&' : '?' ) . $incoming;
     }
+    $target .= $fragment;
     return [ 302, 'text/plain; charset=utf-8', "Redirecting\n", { Location => $target } ];
 }
 
