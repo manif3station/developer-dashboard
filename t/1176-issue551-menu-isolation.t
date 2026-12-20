@@ -5027,7 +5027,7 @@ SKIP: {
 # a pid recycle cannot be ordered, so the live successor
 # stands at the noted pid with its own real token.
 SKIP: {
-    skip 'rollback claim cells need POSIX flock and tokens', 38
+    skip 'rollback claim cells need POSIX flock and tokens', 41
       if $^O eq 'MSWin32' || _runner( [ $^X, '-e', '1' ] )->_token_mode eq 'none';
     my $sleeper = sub {
         open my $pipe, '-|', '/bin/sh', '-c',
@@ -5316,6 +5316,14 @@ CHILD
          # a0dea4576): open failure skipped the clear in
          # silence, against the loud-skip ruling; a directory
          # at the arbiter path stages it for real
+        # Loud substance, as the held cells: the arbiter and
+        # the uncleared skip, honest open-failure wording in
+        # the alternation so it is never false-red.
+        my $loud = sub {
+            my $said = join '', @_;
+            return $said =~ /arbiter/i
+              && $said =~ /not cleared|left standing|nothing (?:was )?cleared|skipp|refus|held|busy|unavailable|unopenable|could not|open/i;
+        };
         my $dir  = tempdir( CLEANUP => 1 );
         my $lock = File::Spec->catfile( $dir, 'menu.lock' );
         $put->( $lock, "$succ $stok\n" );
@@ -5330,7 +5338,7 @@ CHILD
         }
         is( _slurp($lock), "$succ $stok\n",
             'arbiter unopenable rollback: nothing cleared without it' );
-        ok( "@w" =~ /arbiter/i,
+        ok( $loud->(@w),
             'arbiter unopenable rollback: the skip is loud, naming the arbiter' )
           or diag "warnings=[@w]";
         my $worker = $sleeper->('sleep 300');
@@ -5354,10 +5362,47 @@ CHILD
           or diag "stopped=", $stopped // 'undef', " warnings=[@w]";
         is( _slurp($lock2), "$worker $wtok\n",
             'arbiter unopenable stop: the own record stands uncleared' );
-        ok( "@w" =~ /arbiter/i,
+        ok( $loud->(@w),
             'arbiter unopenable stop: loud, naming the arbiter' )
           or diag "warnings=[@w]";
         kill 'KILL', $worker;
+        # Third caller (Faye): _stop_watcher's clear, inside
+        # its eval. A caller-only warning in rollback and stop
+        # would green the cells above while this road stayed
+        # silent with the record standing. The held-arbiter
+        # staging, the holder swapped for a directory; the
+        # verdict is not dictated, loud and standing is the
+        # ruling (a dead record is the next contender's).
+        my $dead = $sleeper->('sleep 300');
+        my $dtok = $token_of->($dead);
+        kill 'KILL', $dead;
+        my $gone = _not_running_inside( 30, $dead );
+        my $dir3 = tempdir( CLEANUP => 1 );
+        my $lock3 = File::Spec->catfile( $dir3, 'menu.lock' );
+        my $watch_dir = File::Spec->catdir( $dir3, 'watch' );
+        mkdir $watch_dir or die $!;
+        my $w = { dir => $watch_dir, monitor => undef,
+            map { $_ => File::Spec->catfile( $watch_dir, $_ ) }
+              qw(state verdict worker watcher shutdown) };
+        $w->{stopping_file} = File::Spec->catfile( $watch_dir, 'stopping' );
+        $put->( $w->{worker}, "$dead $dtok\n" );
+        $put->( $lock3, "$dead $dtok\n" );
+        mkdir "$lock3-arbiter" or die $!;
+        ok( $dtok && $gone && -d "$lock3-arbiter",
+            'arbiter unopenable watcher premise: own dead record, arbiter a directory' )
+          or diag "dead=$dead truly_gone=$gone token=",
+          $dtok ? 'captured' : 'none';
+        @w = ();
+        {
+            local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock3;
+            local $SIG{__WARN__} = sub { push @w, @_ };
+            eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($w) };
+        }
+        is( _slurp($lock3), "$dead $dtok\n",
+            'arbiter unopenable watcher: the own record stands byte-identical' );
+        ok( $loud->(@w),
+            'arbiter unopenable watcher: loud, naming the arbiter' )
+          or diag "warnings=[@w]";
     }
     kill 'KILL', $succ;
 }
