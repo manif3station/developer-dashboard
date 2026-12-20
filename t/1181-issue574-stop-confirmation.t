@@ -1855,6 +1855,106 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
             && $kept5->( $cols, $oloop, 'c574orphan', $torn ),
             'update orphan torn with no pidfile beside dead configured: dies in substance before any script, record byte-identical, running unchanged, never dropped by config or pidfiles alone' );
     }
+    # READABLE LIVE ON THE UPDATE ROAD (Ruth 45a4022f,
+    # Ryan IN whole; Faye census sources x callers). Every
+    # update cell above is torn/[] or dead, so an unknown
+    # judge over config+pidfile+loop.json directories
+    # greens them while _running_collectors still lists
+    # proven pidfile loops only: a readable live unproven
+    # holder (pidfile or not, configured or orphan), a dead
+    # loop whose record names a live worker, and a proven
+    # loop with no pidfile are all dropped whole and the
+    # scripts run over them in quiet success. 479 in that
+    # file: a stop not proven stopped dies before any
+    # script. Unproven is never signalled to make the
+    # update pass - holder/worker standing, record
+    # byte-identical. Note the worker cell is deliberately
+    # stronger than stop_loop's reuse skip: a live pid the
+    # record names as a worker is not nobody to an update
+    # about to run scripts, and running_loops cleaning a
+    # dead readable record first must not delete the
+    # evidence before the judge. This closes source x
+    # contents in-runtime: unknown / readable live holder /
+    # live recorded worker / proven / dead, over config,
+    # pidfiles and loop.json directories. status.json alone
+    # names no holder; housekeeper 736, watchdog/quiesce
+    # 733, listing display and menu 551 are not this gate.
+    my $die_live = sub { $_[0] =~ /unproven|not proven stopped|left standing|still (?:running|standing|alive)|holder|worker|record|live (?:loop|collector|holder|worker|pid)/i };
+    {
+        my $holder = $spawn5->();
+        my $bytes = qq({"pid":$holder,"status":"running"});
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', $bytes );
+        $pidfile5->( $paths, 'c574clean', $holder );
+        my $premise = kill( 0, $holder )
+          && !$m->{runner}->_is_managed_loop( $holder, 'c574clean' );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( $premise && $died && $die_live->($err) && !$ran && kill( 0, $holder )
+            && $kept5->( $cols, $loop, 'c574clean', $bytes ),
+            'update readable live unproven configured with pidfile: dies in substance before any script, holder not killed, record byte-identical' );
+    }
+    {
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+            qq({"pid":$dead5,"status":"running"}) );
+        $pidfile5->( $paths, 'c574clean', $dead5 );
+        my $holder = $spawn5->();
+        my $bytes = qq({"pid":$holder,"status":"running"});
+        $cols->update_status( 'c574orphan',
+            sub { +{ running=>1, active_runs=>1 } } );
+        my $odir = $paths->collector_dir('c574orphan');
+        File::Path::make_path($odir);
+        my $oloop = File::Spec->catfile( $odir, 'loop.json' );
+        open my $ofh, '>', $oloop or die $!; print {$ofh} $bytes; close $ofh;
+        my $premise = kill( 0, $holder ) && -f $oloop
+          && !-e File::Spec->catfile( $paths->collectors_root, 'c574orphan.pid' )
+          && !$m->{runner}->_is_managed_loop( $holder, 'c574orphan' );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( $premise && $died && $die_live->($err) && !$ran && kill( 0, $holder )
+            && $kept5->( $cols, $oloop, 'c574orphan', $bytes ),
+            'update readable live unproven orphan no pidfile beside dead configured: dies in substance before any script, holder not killed, record byte-identical, never dropped whole' );
+    }
+    {
+        my $worker = $spawn5->();
+        my $bytes = qq({"pid":$dead5,"status":"running","active_worker_pids":[$worker]});
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', $bytes );
+        $pidfile5->( $paths, 'c574clean', $dead5 );
+        my $premise = kill( 0, $worker ) && !kill( 0, $dead5 );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( $premise && $died && $die_live->($err) && !$ran && kill( 0, $worker )
+            && $kept5->( $cols, $loop, 'c574clean', $bytes ),
+            'update dead loop with a live recorded worker: dies in substance before any script, worker not killed unproven, record byte-identical, never cleaned before the judge' );
+    }
+    {
+        # Proven readable, no pidfile: the one shape a fix
+        # may legitimately STOP instead of refusing, so the
+        # mechanism is undictated - qualified die with no
+        # script and the holder standing, or the holder
+        # proven stopped and only then a script. What reds
+        # is today: script run over the standing loop in
+        # quiet success. Orphan, so no restart of a
+        # configured job entangles the verdict.
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+            qq({"pid":$dead5,"status":"running"}) );
+        $pidfile5->( $paths, 'c574clean', $dead5 );
+        $cols->update_status( 'c574orphan',
+            sub { +{ running=>1, active_runs=>1 } } );
+        my $odir = $paths->collector_dir('c574orphan');
+        File::Path::make_path($odir);
+        my ( $pid, $proven ) = $spawn_proven5->( $m, 'c574orphan' );
+        my $bytes = qq({"pid":$pid,"status":"running"});
+        my $oloop = File::Spec->catfile( $odir, 'loop.json' );
+        open my $ofh, '>', $oloop or die $!; print {$ofh} $bytes; close $ofh;
+        my $premise = $proven && kill( 0, $pid )
+          && !-e File::Spec->catfile( $paths->collectors_root, 'c574orphan.pid' );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        my $ok = $premise && !( $ran && kill( 0, $pid ) );
+        if ($died) {
+            $ok &&= $die_live->($err) && !$ran && kill( 0, $pid )
+              && $kept5->( $cols, $oloop, 'c574orphan', $bytes );
+        }
+        else { $ok &&= $wait_dead5->($pid) }
+        ok( $ok,
+            'update proven readable orphan no pidfile: qualified die before any script, or proven stopped first, never a script over the standing loop' );
+    }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
 }
