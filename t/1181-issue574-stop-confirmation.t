@@ -44,8 +44,8 @@ use Developer::Dashboard::RuntimeManager ();
 
 {
     package Test::I574::Collectors;
-    sub new { return bless {}, $_[0] }
-    sub record_stopped { return 1 }
+    sub new { return bless { recorded => [] }, $_[0] }
+    sub record_stopped { push @{ $_[0]->{recorded} }, $_[1]; return 1 }
 }
 
 sub run_lifecycle {
@@ -446,6 +446,53 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
     }
 }
 
+
+{   # Ruth re-attack: the record_stopped side effect itself.
+    # A row can say left standing while stopped_at is written
+    # for the survivor, and the menu/ps1 then see a false
+    # stopped - 574's core, invisible to every row/rc cell.
+    # record_stopped stands in stop_collectors behind
+    # structured (collector stop/restart; all scope passes
+    # rows, internal calls neither), so those roads plus all
+    # scope are judged here. Only the survivor is refused: a
+    # fix recording every truly stopped collector passes, and
+    # the structured no-pid stop must still record (that
+    # stopped_at is what the menu reads for a never-looped
+    # collector; a looped stop's stopped_at is stop_loop's).
+    my $recorded = sub { $_[0]->{collectors}{recorded} };
+    for my $case (
+        [ 'unproven collector stop', sub { unproven_manager() },
+          sub { $_[0]->stop_target(scope=>'collector') } ],
+        [ 'proof-lost collector stop', sub { unproven_manager(proven=>[1]) },
+          sub { $_[0]->stop_target(scope=>'collector') } ],
+        [ 'named collector stop', sub { unproven_manager() },
+          sub { $_[0]->stop_target(scope=>'collector',name=>'c1') } ],
+        [ 'collector restart', sub { unproven_manager() },
+          sub { $_[0]->restart_target(scope=>'collector') } ],
+        [ 'all stop', sub { unproven_manager() },
+          sub { $_[0]->stop_target(scope=>'all') } ],
+        [ 'all restart', sub { unproven_manager() },
+          sub { $_[0]->restart_target(scope=>'all') } ],
+    ) {
+        my ($label,$make,$drive)=@$case;
+        my $m=$make->(); my $r; capture { $r=$drive->($m) };
+        ok( (status_of($r,'c1')//'') eq 'left standing'
+            && !grep({ $_ eq 'c1' } @{ $recorded->($m) }),
+            "$label: survivor left standing and stopped_at never recorded for it" );
+    }
+    my $m=mixed_manager(); my $r;
+    capture { $r=$m->stop_target(scope=>'collector') };
+    ok( (status_of($r,'c1')//'') eq 'left standing'
+        && (status_of($r,'c2')//'') eq 'stopped'
+        && !grep({ $_ eq 'c1' } @{ $recorded->($m) }),
+        'mixed stop: no stopped_at for the survivor beside a stopped collector' );
+    my $np=Test::I574::Manager->make(targets=>[{name=>'c1'}],running=>{});
+    my $nr=$np->stop_target(scope=>'collector');
+    ok( (status_of($nr,'c1')//'') eq 'stopped',
+        'control premise: structured no-pid collector stop is stopped' );
+    is_deeply( $recorded->($np), ['c1'],
+        'control: that stop still records stopped_at exactly once, no over-refusal' );
+}
 
 # Boundary (Ryan, 19 Dec 2026, confirmed 20 Dec): 619 owns
 # family completeness and 551 the menu isolation; the old

@@ -5681,6 +5681,14 @@ SCRIPT
     # Truthful now: no cleanup escalation reaches it, it
     # stands, progress failed, and the row says left standing.
     my $ensure_calls = 0;
+    # Ruth re-attack: the side effect too - stopped_at must
+    # never be recorded for the standing holder, or the menu
+    # and ps1 see a false stopped behind a truthful row.
+    my @recorded_stopped;
+    local *Developer::Dashboard::Collector::record_stopped = sub {
+        push @recorded_stopped, $_[1];
+        return 1;
+    };
     local *Developer::Dashboard::RuntimeManager::_ensure_collector_pid_stopped = sub {
         $ensure_calls++;
         return 1;
@@ -5691,6 +5699,8 @@ SCRIPT
       $state_backed_stop = $manager->stop_target( scope => 'collector', name => 'beta.collector',
         progress => sub { push @state_progress, $_[0] } ); }
     is( $ensure_calls, 0, 'issue 574: an unproven state-backed holder reaches no cleanup escalation' );
+    is_deeply( \@recorded_stopped, [],
+        'issue 574: stopped_at is never recorded for the left-standing holder' );
     ok( Developer::Dashboard::GoRoutine::process_running($state_backed_pid),
         'issue 574: the unproven state-backed holder is still standing' );
     is( @state_progress ? $state_progress[-1]{status} : undef, 'failed',
