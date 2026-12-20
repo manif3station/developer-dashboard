@@ -2401,6 +2401,37 @@ SKIP: {
             '617 unproven family: later stops still name the member or persist it unproven by pid, never silent clean, never signalled unproven' )
           or diag "second err=$e2 warn=$w2 third err=$e3 warn=$w3 state="
             . _slurp617( $f->web_state );
+        # Hostile: pid-only persistence cannot re-judge a
+        # generation. A recycled pid is then a living
+        # stranger warned as own unproven and latching
+        # every stop; the persisted claim must carry the
+        # member start token captured with it, so a later
+        # stop can release a changed generation and retain
+        # only the same one, still never signalled.
+        my %hid = $m->_record_identity_fields( $helper, 'serve' );
+        my $tok = $hid{startticks} // $hid{starttime} // '';
+        ok( $tok ne '' && _slurp617( $f->web_state ) =~ /\Q$tok\E/,
+            '617 hostile: persisted unproven family carries the member start token, never a bare pid' )
+          or diag "token=$tok state=" . _slurp617( $f->web_state );
+    }
+    {
+        # Hostile: descent alone is not helper authority.
+        # A proven starting serve standing, and this
+        # process merely its child (a collector, a shell
+        # command), must not bypass the guard and spawn a
+        # second serve beside it. The real helper road
+        # needs its own explicit authority, not getppid.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, $paths, $f ) = _manager($h);
+        my $parent = getppid();
+        my %id = $m->_record_identity_fields( $parent, 'serve' );
+        _write_raw( $f->web_state,
+            { pid => $parent + 0, port => _free_port() + 0, status => 'starting',
+              host => '127.0.0.1', %id } );
+        my ( $ok, $err, $warn ) = _captured617( sub { $m->_refuse_start_over_standing_record } );
+        ok( %id && !$ok && $err =~ /\b$parent\b/,
+            '617 hostile: a mere child of a proven starting serve does not bypass the start guard on descent alone' )
+          or diag "parent=$parent ok=" . ( $ok // '' ) . " err=$err warn=$warn";
     }
 }
 # kill(0) never proved unsignalled: the innocent recorded
