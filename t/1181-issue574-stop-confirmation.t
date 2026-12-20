@@ -1298,6 +1298,134 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         }
         ok( $ok, 'torn supervisor: loud die or registered failure rc 1..255, statefile byte-identical, never silent delete' );
     }
+    # SUPERVISOR RECORD, STRUCTURAL (Ruth c3e7bb1a, Ryan
+    # IN): the supervisor judge is NOT the loop judge.
+    # json_decode_state gives undef for torn/empty/null but
+    # a DEFINED non-HASH for []/"x"/0/false; live_holder
+    # (ref ne HASH) is undef for every one and the
+    # unconditional cleanup deletes the statefile quiet
+    # rc0. A natural torn fix (exists && !defined) greens
+    # the torn cell above while [] is still deleted. The
+    # contract is one judge, not shapes: a statefile that
+    # stands and is not a readable hash naming nobody is
+    # an unknown holder - retained byte-identical, loud
+    # die in substance or a registered failure the CLI
+    # exits 1..255 on, on every road that can clean it
+    # (structured/named/all/bare/targets-empty/restart,
+    # and the running check behind a dead or torn pidfile,
+    # which cleans before the stop tail ever judges).
+    # A raw deref crash (named [] today: Not a HASH
+    # reference) is not a qualified die. Readable hash
+    # controls below: dead, absent, stopped=nobody.
+    {
+        my $flat5;
+        $flat5 = sub {
+            my ($v) = @_;
+            return () if !defined $v;
+            return map { $flat5->($_) } @{$v} if ref $v eq 'ARRAY';
+            return map { ( $_, $flat5->( $v->{$_} ) ) } sort keys %{$v}
+              if ref $v eq 'HASH';
+            return "$v";
+        };
+        my $die_sup = sub {
+            $die_ok->( $_[0] )
+              && $_[0] !~ /Not a HASH reference|Can't use .* as a HASH|HASH ref while/i;
+        };
+        my $make_sup = sub {
+            my ( $bytes, $pidbytes ) = @_;
+            my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', undef );
+            my $ssf = $m->_collector_supervisor_statefile;
+            File::Path::make_path( ( File::Spec->splitpath($ssf) )[1] );
+            if ( defined $bytes ) {
+                open my $fh, '>', $ssf or die $!; print {$fh} $bytes; close $fh;
+            }
+            if ( defined $pidbytes ) {
+                my $spf = $m->_collector_supervisor_pidfile;
+                open my $fh, '>', $spf or die $!; print {$fh} $pidbytes; close $fh;
+            }
+            return ( $m, $ssf );
+        };
+        my $sup_ok = sub {
+            my ( $r, $died, $err, $ssf, $bytes, $scope ) = @_;
+            my $ok = ( $slurp5->($ssf) // "\0" ) eq $bytes && kill( 0, $live5 );
+            return $ok && $die_sup->($err) if $died;
+            my $text = join ' ', $flat5->($r);
+            my ($rc) = run_lifecycle( $scope eq 'restart' ? 'restart' : 'stop',
+                $r, $scope eq 'all' ? () : ('collector') );
+            return $ok && $text =~ /supervisor/i
+              && $text =~ /left standing|failed|unproven|unreadable|torn|unknown/i
+              && rc_failure($rc);
+        };
+        my $drive_sup = sub {
+            my ( $label, $bytes, $drive, $scope, $pidbytes ) = @_;
+            my ( $m, $ssf ) = $make_sup->( $bytes, $pidbytes );
+            my ( $r, $died, $err ) = ( undef, 0, '' );
+            capture { $died = !eval { $r = $drive->($m); 1 }; $err = $@ // '' };
+            my $ok = $sup_ok->( $r, $died, $err, $ssf, $bytes, $scope );
+            $ok &&= !grep { /supervisor/i } @{ $m->{starts} }
+              if $scope eq 'restart';
+            ok( $ok, "$label: qualified die or registered failure rc 1..255, statefile byte-identical, never silent delete or quiet success" );
+        };
+        for my $case (
+            [ 'array', '[]' ], [ 'string', '"x"' ], [ 'zero', '0' ],
+            [ 'false', 'false' ], [ 'null', 'null' ], [ 'empty', '' ],
+        ) {
+            $drive_sup->( "supervisor $case->[0] structured collector stop",
+                $case->[1], sub { $_[0]->stop_target( scope => 'collector' ) },
+                'collector' );
+        }
+        $drive_sup->( 'supervisor array behind a dead pidfile', '[]',
+            sub { $_[0]->stop_target( scope => 'collector' ) }, 'collector', $dead5 );
+        $drive_sup->( 'supervisor zero behind a torn pidfile', '0',
+            sub { $_[0]->stop_target( scope => 'collector' ) }, 'collector', 'abc' );
+        $drive_sup->( 'supervisor array named stop', '[]',
+            sub { $_[0]->stop_target( scope => 'collector', name => 'c574clean' ) },
+            'collector' );
+        $drive_sup->( 'supervisor zero named stop', '0',
+            sub { $_[0]->stop_target( scope => 'collector', name => 'c574clean' ) },
+            'collector' );
+        $drive_sup->( 'supervisor array all stop', '[]',
+            sub { $_[0]->stop_target( scope => 'all' ) }, 'all' );
+        $drive_sup->( 'supervisor array collector restart', '[]',
+            sub { $_[0]->restart_target( scope => 'collector' ) }, 'restart' );
+        {
+            my ( $m, $ssf ) = $make_sup->('0');
+            my ( @ret, $died, $err ) = ( (), 0, '' );
+            capture { $died = !eval { @ret = $m->stop_collectors; 1 }; $err = $@ // '' };
+            my $text = join ' ', $flat5->( \@ret );
+            ok( ( $slurp5->($ssf) // "\0" ) eq '0'
+                && ( ( $died && $die_sup->($err) )
+                  || ( $text =~ /supervisor/i
+                    && $text =~ /left standing|failed|unproven|unreadable|torn|unknown/i ) ),
+                'bare stop_collectors supervisor zero registers failure or dies in substance, statefile retained' );
+        }
+        {
+            my ( $m, $ssf ) = $make_sup->('[]');
+            my ( $ret, $died, $err ) = ( undef, 0, '' );
+            capture { $died = !eval { $ret = $m->_set_collector_supervisor_targets( [] ); 1 }; $err = $@ // '' };
+            ok( ( $slurp5->($ssf) // "\0" ) eq '[]'
+                && ( ( $died && $die_sup->($err) )
+                  || ( defined $ret && ( $ret eq '0'
+                      || join( ' ', $flat5->($ret) ) =~ /left standing|failed|unproven|unreadable|torn|unknown/i ) ) ),
+                'targets-empty supervisor array: qualified die or survivor verdict, never undef plain success, statefile retained' );
+        }
+        for my $case (
+            [ 'dead readable', qq({"pid":$dead5,"status":"running"}) ],
+            [ 'absent', undef ],
+            [ 'stopped live', qq({"pid":$live5,"status":"stopped"}) ],
+        ) {
+            my ( $label, $bytes ) = @$case;
+            my ( $m, $ssf ) = $make_sup->($bytes);
+            my @rcs;
+            for ( 1, 2 ) {
+                my ( $r, $died );
+                capture { $died = !eval { $r = $m->stop_target( scope => 'collector' ); 1 } };
+                push @rcs, $died ? -1 : ( run_lifecycle( 'stop', $r, 'collector' ) )[0];
+            }
+            ok( $rcs[0] == 0 && $rcs[1] == 0,
+                "control: supervisor $label rc0 twice, no latch, no over-refusal" );
+        }
+    }
     # READABLE NON-HASH (Ruth, Ryan IN): [] or "x" decodes
     # truthy, targets coerces {} and drops it quiet rc0.
     # Unknown holder, not nobody - same contract as torn.
