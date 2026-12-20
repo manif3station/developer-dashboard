@@ -186,6 +186,13 @@ sub _require_failures {
         my $ran = _capture( 'node', '-e', 'process.stdout.write(String(63300+6*7))' );
         push @fail, 'node names a version but does not run JavaScript'
           if !defined $ran || $ran ne '63342';
+        # Selected path too: command_in_path tests -f, so a
+        # non-executable first on PATH wins the selection while a
+        # bare spawn reaches the good later one (CodeRabbit).
+        # t/1140 spawns the selection, so it must run itself.
+        my $sel = _capture( $node, '-e', 'process.stdout.write(String(63300+6*7))' );
+        push @fail, "selected node at $node does not run JavaScript"
+          if !defined $sel || $sel ne '63342';
     }
     my $timeout = command_in_path('timeout');
     if ( !$timeout ) {
@@ -238,7 +245,18 @@ sub _capture {
         return undef;
     }
     my $status = $?;
-    my $out = do { local $/; <$fh> };
+    my $out;
+    if ( $^O ne 'MSWin32' ) {
+        # A descendant retaining stdout keeps the pipe open past
+        # the child's exit: drain what stands, never wait for EOF.
+        require Fcntl;
+        my $flags = fcntl( $fh, Fcntl::F_GETFL(), 0 );
+        fcntl( $fh, Fcntl::F_SETFL(), $flags | Fcntl::O_NONBLOCK() );
+        $out = '';
+        while (1) { my $n = sysread( $fh, my $buf, 8192 );
+            last if !$n; $out .= $buf; }
+    }
+    else { $out = do { local $/; <$fh> } }  # Windows pipe: proof-judged, named
     close $fh;
     return undef if $status != 0;
     $out = '' if !defined $out;
@@ -266,7 +284,6 @@ sub _sees_windows_node {
     my ($bare) = @_;
     return 1
       if $bare =~ /Developer::Dashboard::Platform::command_in_path(?:_direct)?\(\s*['"]node['"]\s*\)/;
-    return 1 if $bare =~ /(?:catfile|candidates?|qw\()[^\n;]*node\.exe/;
     # 549's platform-name road, credited whole or not at all:
     # the $^O ternary alone is a string, not a search. It must
     # stand with the variable join and a regular-file test, the
@@ -426,8 +443,8 @@ for my $file ( sort keys %REGISTER ) {
             "use Developer::Dashboard::Platform qw(command_in_path);\n"
               . "sub command_in_path { 0 }\n" . $call ),
         'a local sub shadowing the import credits nothing' );
-    ok( _sees_windows_node(q{my @candidates = qw(node node.exe);}),
-        'a hand-rolled candidate road naming node.exe still sees Windows' );
+    ok( !_sees_windows_node(q{my @candidates = qw(node node.exe);}),
+        'an unexecuted node.exe name list credits no Windows leg' );
     my $ternary = q{my $name = $^O eq 'MSWin32' ? 'node.exe' : 'node';} . "\n";
     ok( _resolves_node($ternary),
         'census sees the platform-name ternary road' );
@@ -438,12 +455,22 @@ for my $file ( sort keys %REGISTER ) {
         'the whole platform-name search sees node.exe' );
 }
 
+# Source/Jenkins only: registered files are excluded from the
+# release dist, so a shipped census reds exactness on CPAN.
+{
+    for my $f (qw(MANIFEST.SKIP dist.ini)) {
+        my $t = _slurp_code( File::Spec->catfile( $ROOT, $f ) );
+        like( $t, qr/1218-issue633-node-census/,
+            "$f excludes the census itself from the distribution" );
+    }
+}
+
 # --- Anti-cheat: the require checks refuse staged lies -----------
 # Children run this file's own _require_failures against a PATH
 # carrying only what the cell stages. POSIX staging; the checks
 # themselves are platform code and run for real on every leg below.
 SKIP: {
-    skip 'staged PATH children are POSIX-shaped; the real checks run below on every leg', 7
+    skip 'staged PATH children are POSIX-shaped; the real checks run below on every leg', 8
       if $^O eq 'MSWin32';
 
     my $self = File::Spec->catfile( $Bin, '1218-issue633-node-census.t' );
@@ -457,7 +484,12 @@ SKIP: {
             close $fh;
             chmod 0755, $p;
         }
-        local $ENV{PATH}              = $dir;
+        my $dir2;
+        if ( $opt{files2} ) { $dir2 = tempdir( CLEANUP => 1 );
+            for my $n ( keys %{ $opt{files2} } ) { my $q=File::Spec->catfile($dir2,$n);
+                open my $g,'>',$q or die $!; print {$g} $opt{files2}{$n}; close $g; chmod 0755,$q } }
+        chmod 0644, File::Spec->catfile($dir,'node') if $opt{nonexec};
+        local $ENV{PATH} = $dir2 ? "$dir:$dir2" : $dir;
         local $ENV{DD_633_PROBE_ONLY} = 1;
         local $ENV{DD_REQUIRE_NODE}   = 1;
         local $ENV{DD_NODE_MAJOR}     = $opt{major} // 24;
@@ -499,6 +531,12 @@ SKIP: {
         $probe->( files => { node => $good_node, timeout => $good_timeout } ),
         qr/\AOK\n exit=0\z/,
         'a faithful good leg answers OK: the checks are not always-failing'
+    );
+    like(
+        $probe->( files => { node => $good_node, timeout => $good_timeout },
+            files2 => { node => $good_node }, nonexec => 1 ),
+        qr/selected node at .* does not run JavaScript.*exit=[1-9]/s,
+        'a non-executable selected node is refused though bare node is good'
     );
     like(
         $probe->( files => { node => $good_node, timeout => $good_timeout }, major => '24abc' ),
