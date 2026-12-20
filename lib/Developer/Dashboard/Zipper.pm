@@ -103,7 +103,7 @@ sub Ajax {
     my $type = $args{type} || 'text';
     my $code = _render_ajax_code_template( $args{code}, $args{data} );
     my $context = ref($AJAX_CONTEXT) eq 'HASH' ? $AJAX_CONTEXT : {};
-    if ( ( ( $context->{source} || '' ) eq 'saved' || ( $context->{source} || '' ) eq 'skill' ) && ( $context->{page_id} || '' ) ne '' ) {
+    if ( ( ( $context->{source} || '' ) eq 'saved' || ( $context->{source} || '' ) eq 'skill' ) && defined $context->{page_id} && length $context->{page_id} ) {    # page id 0 is an id, not no id: length, never truth
         my $file = $args{file} || '';
         if ( $file eq '' && !( $context->{allow_transient_urls} || 0 ) ) {
             die "file is required for saved bookmark Ajax when transient URL tokens are disabled";

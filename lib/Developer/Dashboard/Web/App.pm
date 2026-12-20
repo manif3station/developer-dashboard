@@ -6693,7 +6693,7 @@ sub _run_ajax_stream {
         my $result = eval {
             $self->{runtime}->stream_saved_ajax_file(
                 path          => $args{saved_path},
-                page          => $args{params}{page} || '',
+                page          => $args{params}{page} // '',
                 type          => $args{type},
                 params        => $args{params},
                 skill_layers  => $args{skill_layers},
@@ -6820,7 +6820,7 @@ sub _legacy_ajax_response {
         return [ 400, 'text/plain; charset=utf-8', "missing token\n" ];
     }
     my $page = Developer::Dashboard::PageDocument->new(
-        id    => ( $params->{page} || $params->{file} || '' ),
+        id    => ( defined $params->{page} && length $params->{page} ? $params->{page} : ( $params->{file} // '' ) ),
         title => 'Bookmark Ajax',
     );
     # Issue 656: 200 here is the status a clean run commits, not
