@@ -26,7 +26,7 @@ use warnings;
 # decode after routines keeps true/false. t/1076 and 776 AC2
 # stand as written. Our own product roads are NOT allowed this
 # refusal: t/1280 cells 41-43 pin Menu, Result and SkillManager
-# succeeding. Crash/hang shapes live in t/1280 children.
+# succeeding, cell 44 the is_bool roads (plan 44). Crash/hang shapes live in t/1280 children.
 
 use Test::More;
 use Config ();
@@ -49,7 +49,12 @@ sub raw_encode {
 sub refuses_cleanly {
     my ($value) = @_;
     my ( $ok, $out ) = raw_encode($value);
-    return !$ok && $out =~ /neither allow_blessed nor allow_tags/;
+    # Both real JSON::XS wordings, exact: older "neither
+    # allow_blessed nor allow_tags", 4.06 "neither allow_blessed,
+    # convert_blessed nor allow_tags" (probed live 20 Dec 2026).
+    # Never /neither allow_blessed/ alone: a truncated or
+    # different error is not the clean refusal.
+    return !$ok && $out =~ /neither allow_blessed(?:, convert_blessed)? nor allow_tags/;
 }
 my $cafe = "caf\x{e9}";
 utf8::upgrade($cafe);
@@ -94,7 +99,8 @@ my $payload_before = json_decode('{"flag":true,"n":1,"off":false}');
 # The witness, pinned to the bystander statement: a routine
 # spawns a nested routine; this interpreter, which has not
 # itself spawned since that nested spawn, is the bystander -
-# its raw encode refuses until it next spawns. The refusal
+# its raw encode refuses, and spawning again does not restore
+# it. The refusal
 # still proves real clones ran: a no-op go could not produce
 # it.
 {
@@ -109,8 +115,7 @@ my $payload_before = json_decode('{"flag":true,"n":1,"off":false}');
     wait_all();
     ok( defined $note && $note eq 'inner-ran',
         'witness: a routine spawned a nested routine, which ran and reported' );
-    my ( $okb, $outb ) = raw_encode($bool);
-    ok( !$okb && $outb =~ /neither allow_blessed/,
+    ok( refuses_cleanly($bool),
         'witness: bystander raw encode refuses allow_blessed cleanly - real clones, no crash or null' );
     go sub { 1 };
     wait_all();
@@ -120,7 +125,8 @@ my $payload_before = json_decode('{"flag":true,"n":1,"off":false}');
 }
 
 # Criterion 2: after several routines, including routines
-# running concurrently, the spawning interpreter still encodes.
+# running concurrently, raw still refuses cleanly and
+# house/stored still encode byte-exact.
 {
     channel( slot => 'item93conc', 4 );
     for ( 1 .. 4 ) {
@@ -161,7 +167,7 @@ t/1078-engine-boolean-registration.t - issue 776 safe contract: raw XS boolean e
 
 =head1 PURPOSE
 
-Pins the 776 re-pinned contract superseding item 93 raw-spawner encode: one process-wide bool_stash pointer, upstream CLONE zeroes on purpose, so raw blessed-boolean encode after any routine refuses allow_blessed with no value in spawner, bystander and after concurrent routines, while house/stored salvage is byte-exact and decode keeps true/false. Product roads must succeed and are pinned in t/1280 cells 41-43.
+Pins the 776 re-pinned contract superseding item 93 raw-spawner encode: one process-wide bool_stash pointer, upstream CLONE zeroes on purpose, so raw blessed-boolean encode after any routine refuses allow_blessed with no value in spawner, bystander and after concurrent routines, while house/stored salvage is byte-exact and decode keeps true/false. Product roads must succeed and are pinned in t/1280 cells 41-43, with the is_bool roads in cell 44 (plan 44).
 
 =head1 WHY IT EXISTS
 
@@ -190,9 +196,10 @@ The controls encode a decoded JSON true through JSON::XS
 before any routine; one trivial routine runs; the same encodes
 are asserted again in the spawning interpreter; a routine then
 spawns a nested routine, and this interpreter's raw encode is
-asserted refused as the bystander, then restored once it
-spawns again; four sleeping routines run concurrently and the
-encodes are asserted a final time.
+asserted refused as the bystander, and still refused cleanly
+after it spawns again (no re-registration); four sleeping
+routines run concurrently and the refusal plus byte-exact
+house/stored encodes are asserted a final time.
 
 =head1 EXPECTED STATE
 
