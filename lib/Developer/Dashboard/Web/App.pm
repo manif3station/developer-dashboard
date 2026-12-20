@@ -2149,16 +2149,21 @@ sub _form_ordering_conflict_response {
 # text never decide it, so the root door, a rename onto the
 # entry, inert autosave, Play and a carrier carrying the
 # standing revision all meet the same judgement. Standing is
-# file existence, never a successful load: raw, corrupt, empty,
-# binary and unreadable entries all stand, and a corrupt skill
-# file stands where every loader fails. A saved page that loads
-# is editable and saves whole, skill behind it or none; a skill
-# file standing with no saved page over it is never shadowed,
-# direct or through its bookmarks/ alias. meta.codes, meta.head
-# and meta.icon are bookmark data, never written by the editor
-# by name, whatever they hold or whether they stand, in any
-# case spelling, so a case-insensitive disk is never a way in.
-# A symlink leaf keeps the write road's own exact 400, and an
+# a leaf on the disk, never a successful load and never a
+# regular file alone: raw, corrupt, empty, binary and
+# unreadable entries all stand, a FIFO, socket or device leaf
+# stands exactly as they do, and a corrupt skill file stands
+# where every loader fails. A non-regular leaf is judged by
+# lstat alone, never opened - opening a FIFO would block - and
+# never renamed over. A saved page that loads is editable and
+# saves whole, skill behind it or none; a skill file standing
+# with no saved page over it is never shadowed, direct or
+# through its bookmarks/ alias. meta.codes, meta.head and
+# meta.icon are bookmark data, never written by the editor by
+# name, whatever they hold or whether they stand, in any case
+# spelling, so a case-insensitive disk is never a way in.
+# A symlink or directory leaf keeps the write road's own exact
+# 400 (698: no page stands under a directory), and an
 # id validation refuses keeps its own refusal: this judgement
 # answers only where the disk itself is the cause. No backup,
 # history or staging copy is made - nothing is written at all.
@@ -2224,9 +2229,39 @@ sub _uneditable_destination_words {
     my ($basename) = $canonical =~ m{([^/]+)\z};
     return $META_ENTRY_WORDS
       if defined $basename && lc($basename) =~ /\Ameta\.(?:codes|head|icon)\z/;
-    my $file = $self->{pages}->can('_existing_page_file')
-      ? eval { $self->{pages}->_existing_page_file($canonical) }
-      : undef;
+    # The candidates in lookup order, judged leaf by leaf: the
+    # first regular file is the saved page _existing_page_file
+    # would answer, and nothing behind it is judged, so a page
+    # that loads saves whole whatever a later layer holds. A
+    # leaf standing before it, or with no regular file at all,
+    # that is neither symlink nor directory - a FIFO, a socket,
+    # a device - is an entry the editor never loaded, refused
+    # in the same words on lstat alone: it is never opened, so
+    # a FIFO cannot block the judgement, and never renamed
+    # over. Symlink and directory leaves are passed over here,
+    # never answered: the write road earns them its exact 400,
+    # and an uneditable entry behind one still refuses.
+    my @candidates = $self->{pages}->can('_page_file_candidates')
+      ? eval { $self->{pages}->_page_file_candidates($canonical) }
+      : ();
+    my $file;
+    if (@candidates) {
+        for my $candidate (@candidates) {
+            my $leaf = $candidate->{file};
+            next if !defined $leaf;
+            if ( -f $leaf ) { $file = $leaf; last; }
+            my @leaf_stat = lstat $leaf;
+            next if !@leaf_stat;
+            my $type = $leaf_stat[2] & 0170000;
+            next if $type == 0120000 || $type == 0040000;
+            return $UNEDITABLE_ENTRY_WORDS;
+        }
+    }
+    else {
+        $file = $self->{pages}->can('_existing_page_file')
+          ? eval { $self->{pages}->_existing_page_file($canonical) }
+          : undef;
+    }
     if ( defined $file ) {
         return if -l $file;
         return if eval { $self->{pages}->load_saved_page($canonical); 1 };
@@ -7790,9 +7825,12 @@ sub _top_chrome_html {
   }
   function applyStatusRow(row) {
     if (!row || !row.prog) return;
-    // No bare less-than in this inline script: a text parser
-    // reading the page would take it for a tag and lose the
-    // editor words that follow the chrome (issue 725).
+    // This loop is spelled !==, not a less-than: a text parser
+    // reading the page took that one for a tag and lost the
+    // editor words that follow the chrome (issue 725). Other
+    // less-thans stand in this script (the h.length one above)
+    // and are not claimed away; the length cannot move inside this
+    // loop, so the two spellings run identically.
     for (var i = 0; i !== topRows.length; i++) {
       if (topRows[i].prog === row.prog) { topRows[i] = row; paintTopStatus(); return; }
     }
