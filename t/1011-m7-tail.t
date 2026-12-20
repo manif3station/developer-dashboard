@@ -280,9 +280,59 @@ sub _make_executable {
 # stderr") are the expected noise of the localised-glob probes,
 # not failures. No test is faked for any of them.
 
-# _windows_current_user: the environment path (lines 202-203) and
-# the whoami fallback (lines 205-208), with the $SYSTEM_LAUNCHER
-# primitive stubbed so no real whoami runs.
+
+# Issue 781: the three ACL seats spawn through the bounded
+# $WINDOWS_ACL_COMMAND argv seam, not $SYSTEM_LAUNCHER, so their
+# fakes are real spawned argv fakes. The fake process testifies
+# its own invocation (seat argv, unit-separated, one line per
+# spawn) to a file before answering, so a fake that is never
+# invoked cannot green a cell; the seam closure also records
+# the seat argv in this process. The bound itself is t/1283's
+# to judge, so these blocks state a generous timeout: a loaded
+# leg's Perl spawn must not red a parse cell.
+# _m7_acl_fake($stdout, $exit): Input: bytes the fake prints and
+# its exit code. Output: (seam coderef, seen-argv arrayref,
+# testimony path).
+sub _m7_acl_fake {
+    my ( $stdout, $exit ) = @_;
+    my $dir       = tempdir( CLEANUP => 1 );
+    my $out_path  = File::Spec->catfile( $dir, 'out.txt' );
+    my $testimony = File::Spec->catfile( $dir, 'testimony.txt' );
+    my $script    = File::Spec->catfile( $dir, 'fake.pl' );
+    open my $ofh, '>:raw', $out_path or die "Unable to write $out_path: $!";
+    print $ofh $stdout or die "Unable to write $out_path: $!";
+    close $ofh or die "Unable to close $out_path: $!";
+    open my $sfh, '>', $script or die "Unable to write $script: $!";
+    print $sfh "use strict; use warnings;\n"
+      . "open my \$t, '>>', '$testimony' or die \$!;\n"
+      . "print \$t join( chr(31), \@ARGV ), qq{\\n} or die \$!;\n"
+      . "close \$t or die \$!;\n"
+      . "open my \$o, '<:raw', '$out_path' or die \$!;\n"
+      . "local \$/; my \$bytes = <\$o>; close \$o;\n"
+      . "binmode STDOUT; print \$bytes if defined \$bytes;\n"
+      . "exit $exit;\n"
+      or die "Unable to write $script: $!";
+    close $sfh or die "Unable to close $script: $!";
+    my $seen = [];
+    my $seam = sub { push @$seen, [@_]; return ( $^X, $script, @_ ) };
+    return ( $seam, $seen, $testimony );
+}
+
+# _m7_acl_spawns($testimony): the seat argvs the fake process
+# itself testified, one arrayref per spawn, empty when the
+# fake never ran. Input: testimony path. Output: arrayref.
+sub _m7_acl_spawns {
+    my ($testimony) = @_;
+    open my $fh, '<', $testimony or return [];
+    my @lines = <$fh>;
+    close $fh;
+    chomp @lines;
+    return [ map { [ split /\x1f/, $_, -1 ] } @lines ];
+}
+
+# _windows_current_user: the environment path and the whoami
+# fallback, with a real argv fake through the 781 seam so no
+# real whoami runs.
 {
     my $dir = tempdir( CLEANUP => 1 );
     {
@@ -307,60 +357,62 @@ sub _make_executable {
     {
         local $ENV{USERNAME} = '';
         local $ENV{USERDOMAIN} = 'ACME';
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            print "ACME\\jsmith\n";
-            $? = 0;
-            return 0;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( "ACME\\jsmith\n", 0 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), 'ACME\jsmith',
             'current user: whoami fallback when USERNAME is empty' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+            'current user: the whoami fake process itself testified (whoami fallback when USERNAME is empty)' );
     }
     {
         local $ENV{USERNAME};
         delete $ENV{USERNAME};
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            print "ACME\\jsmith\n";
-            $? = 0;
-            return 0;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( "ACME\\jsmith\n", 0 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), 'ACME\jsmith',
             'current user: whoami fallback when USERNAME is unset' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+            'current user: the whoami fake process itself testified (whoami fallback when USERNAME is unset)' );
     }
     {
         local $ENV{USERNAME};
         delete $ENV{USERNAME};
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            $? = 256;
-            return 1;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( '', 1 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), undef,
             'current user: undef when whoami fails' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+            'current user: the whoami fake process itself testified (undef when whoami fails)' );
     }
     {
         local $ENV{USERNAME};
         delete $ENV{USERNAME};
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            $? = 0;
-            return 0;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( '', 0 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), undef,
             'current user: undef when whoami prints nothing' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+            'current user: the whoami fake process itself testified (undef when whoami prints nothing)' );
     }
     {
         local $ENV{USERNAME};
         delete $ENV{USERNAME};
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            print "   \n";
-            $? = 0;
-            return 0;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( "   \n", 0 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), undef,
             'current user: undef when whoami prints only whitespace' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+            'current user: the whoami fake process itself testified (undef when whoami prints only whitespace)' );
     }
 }
 
 # _windows_icacls_aces: fake icacls output through the stubbed
-# launcher - a path-prefixed first line, a plain ACE line, an empty
+# 781 argv seam - a path-prefixed first line, a plain ACE line, an empty
 # line, a non-ACE trailer line, and an inherited ACE.
 {
     my $dir  = tempdir( CLEANUP => 1 );
@@ -373,11 +425,9 @@ sub _make_executable {
       . "\n"
       . "Successfully processed 1 files; Failed processing 0 files\n"
       . "BUILTIN\\Administrators:(I)(F)\n";
-    local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-        print $fake;
-        $? = 0;
-        return 0;
-    };
+    my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( $fake, 0 );
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
     my $aces = Developer::Dashboard::Platform::_windows_icacls_aces($path);
     is_deeply(
         $aces,
@@ -388,13 +438,16 @@ sub _make_executable {
         ],
         'icacls aces: parses the path-prefixed, plain and inherited lines, skips the rest'
     );
+    is_deeply( _m7_acl_spawns($acl_testimony), [ [ 'icacls', $path ] ],
+        'icacls aces: the icacls fake process itself testified its argv' );
     {
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            $? = 256;
-            return 1;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( '', 1 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_icacls_aces($path), undef,
             'icacls aces: undef when icacls fails' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ [ 'icacls', $path ] ],
+            'icacls aces: the failing fake process itself testified' );
     }
 }
 
@@ -424,32 +477,32 @@ sub _make_executable {
 }
 
 # windows_acl_set_owner_only: the guards and both grant shapes,
-# with icacls stubbed. The __ANON__ capture closure at line 289
+# with a real icacls argv fake. The __ANON__ capture closure at line 289
 # runs through _capture on every call below.
 {
     my $dir = tempdir( CLEANUP => 1 );
-    my @seen;
-    my $stub_ok = sub {
-        push @seen, [@_];
-        print "Successfully processed 1 files\n";
-        $? = 0;
-        return 0;
-    };
+    my ( $stub_ok, $seen, $set_testimony ) = _m7_acl_fake( "Successfully processed 1 files\n", 0 );
     {
         local $ENV{USERNAME}   = 'jsmith';
         local $ENV{USERDOMAIN} = 'ACME';
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = $stub_ok;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $stub_ok;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         my $file = File::Spec->catfile( $dir, 'file.txt' );
         open my $fh, '>', $file or die "Unable to write $file: $!";
         close $fh or die "Unable to write $file: $!";
         is( Developer::Dashboard::Platform::windows_acl_set_owner_only($file), $file,
             'acl set owner only: file returns its path' );
-        is( $seen[-1][4], 'ACME\jsmith:F', 'acl set owner only: file grant has no inherit flags' );
+        is( $seen->[-1][4], 'ACME\jsmith:F', 'acl set owner only: file grant has no inherit flags' );
         my $subdir = File::Spec->catdir( $dir, 'sub' );
         mkdir $subdir or die "Unable to mkdir $subdir: $!";
         is( Developer::Dashboard::Platform::windows_acl_set_owner_only($subdir), $subdir,
             'acl set owner only: directory returns its path' );
-        is( $seen[-1][4], 'ACME\jsmith:(OI)(CI)F', 'acl set owner only: directory grant carries OI and CI' );
+        is( $seen->[-1][4], 'ACME\jsmith:(OI)(CI)F', 'acl set owner only: directory grant carries OI and CI' );
+        is_deeply(
+            _m7_acl_spawns($set_testimony),
+            [ [ 'icacls', $file, '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ],
+              [ 'icacls', $subdir, '/inheritance:r', '/grant:r', 'ACME\jsmith:(OI)(CI)F' ] ],
+            'acl set owner only: the icacls fake process itself testified both exact argvs' );
     }
     my $died = eval { Developer::Dashboard::Platform::windows_acl_set_owner_only(undef); 1 };
     ok( !$died, 'acl set owner only: undef path dies' );
@@ -460,31 +513,33 @@ sub _make_executable {
     {
         local $ENV{USERNAME};
         delete $ENV{USERNAME};
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            $? = 256;
-            return 1;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( '', 1 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         $died = eval {
             Developer::Dashboard::Platform::windows_acl_set_owner_only( File::Spec->catfile( $dir, 'file.txt' ) );
             1;
         };
         ok( !$died, 'acl set owner only: unknown user dies' );
         like( $@, qr/Unable to determine the current Windows user/, 'acl set owner only: unknown user die message' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+            'acl set owner only: the failing whoami fake itself testified' );
     }
     {
         local $ENV{USERNAME}   = 'jsmith';
         local $ENV{USERDOMAIN} = 'ACME';
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            print "Access is denied.\n";
-            $? = 256;
-            return 1;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( "Access is denied.\n", 1 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         $died = eval {
             Developer::Dashboard::Platform::windows_acl_set_owner_only( File::Spec->catfile( $dir, 'file.txt' ) );
             1;
         };
         ok( !$died, 'acl set owner only: failing icacls dies' );
         like( $@, qr/Unable to set owner-only ACL/, 'acl set owner only: failing icacls die message' );
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ 'icacls', File::Spec->catfile( $dir, 'file.txt' ), '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ] ],
+            'acl set owner only: the failing icacls fake itself testified its exact argv' );
     }
 }
 
