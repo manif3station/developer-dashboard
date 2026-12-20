@@ -3895,45 +3895,188 @@ static void prompt_render_tmux_status(Paths *p, Buf *out, int color, double max_
 /* tmux TICKET_REF priming                                             */
 /* ------------------------------------------------------------------ */
 
+#ifdef _WIN32
+/* Issue 585: resolve tmux from PATH entries alone, in order, and
+ * run the file found by its full path. A bare name handed to the
+ * command interpreter (or the usual system search) looks in the
+ * process directory first, so a tmux planted in a cloned
+ * repository would run at every prompt inside tmux; this road
+ * never looks there. Empty entries are skipped for the same
+ * reason. A batch shim runs through the system directory's own
+ * interpreter, quoted whole so a directory carrying a space,
+ * ampersand, unmatched percent or caret stays one literal path;
+ * a paired percent name in a directory is the interpreter's own
+ * expansion limit, the Perl list form alike. The probe's stderr
+ * and stdin are the null device, its stdout is drained whole
+ * (kept to a bound) so a chatty tmux cannot hang the prompt, and
+ * the exit code is returned for the caller to judge. */
+static int ps1_tmux_windows(Buf *out) {
+    const char *path = getenv("PATH");
+    if (!path || !*path) return -1;
+    static const char *exts[] = { ".com", ".exe", ".bat", ".cmd" };
+    char *found = NULL;
+    int batch = 0;
+    const char *entry = path;
+    while (!found) {
+        const char *semi = strchr(entry, ';');
+        size_t len = semi ? (size_t)(semi - entry) : strlen(entry);
+        if (len) {
+            size_t i;
+            for (i = 0; i < sizeof exts / sizeof exts[0] && !found; i++) {
+                Buf cand; buf_init(&cand);
+                buf_putn(&cand, entry, len);
+                if (!ps1_is_sep(cand.data[cand.len - 1])) buf_putc(&cand, '\\');
+                buf_puts(&cand, "tmux");
+                buf_puts(&cand, exts[i]);
+                DWORD attrs = GetFileAttributesA(cand.data);
+                if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                    found = cand.data;
+                    batch = i >= 2;
+                } else buf_free(&cand);
+            }
+        }
+        if (!semi) break;
+        entry = semi + 1;
+    }
+    if (!found) return -1;
+
+    Buf app; buf_init(&app);
+    Buf cmd; buf_init(&cmd);
+    if (batch) {
+        char sysdir[MAX_PATH];
+        UINT n = GetSystemDirectoryA(sysdir, sizeof sysdir);
+        if (!n || n >= sizeof sysdir) { free(found); buf_free(&app); buf_free(&cmd); return -1; }
+        buf_puts(&app, sysdir);
+        buf_puts(&app, "\\cmd.exe");
+        buf_putc(&cmd, '"'); buf_puts(&cmd, app.data);
+        buf_puts(&cmd, "\" /S /C \"\"");
+        buf_puts(&cmd, found);
+        buf_puts(&cmd, "\" show-environment TICKET_REF\"");
+    } else {
+        buf_puts(&app, found);
+        buf_putc(&cmd, '"'); buf_puts(&cmd, found);
+        buf_puts(&cmd, "\" show-environment TICKET_REF");
+    }
+    free(found);
+
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof sa);
+    sa.nLength = sizeof sa;
+    sa.bInheritHandle = TRUE;
+    HANDLE rd = NULL, wr = NULL;
+    HANDLE nul_in = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                &sa, OPEN_EXISTING, 0, NULL);
+    HANDLE nul_out = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &sa, OPEN_EXISTING, 0, NULL);
+    int result = -1;
+    if (nul_in != INVALID_HANDLE_VALUE && nul_out != INVALID_HANDLE_VALUE
+        && CreatePipe(&rd, &wr, &sa, 0)) {
+        SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        memset(&si, 0, sizeof si);
+        memset(&pi, 0, sizeof pi);
+        si.cb = sizeof si;
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = nul_in;
+        si.hStdOutput = wr;
+        si.hStdError = nul_out;
+        if (CreateProcessA(app.data, cmd.data, NULL, NULL, TRUE,
+                           CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+            CloseHandle(wr); wr = NULL;
+            char chunk[1024];
+            DWORD got;
+            while (ReadFile(rd, chunk, sizeof chunk, &got, NULL) && got) {
+                if (out->len < 65536) {
+                    size_t keep = got;
+                    if (keep > 65536 - out->len) keep = 65536 - out->len;
+                    buf_putn(out, chunk, keep);
+                }
+            }
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            DWORD code = 0;
+            if (GetExitCodeProcess(pi.hProcess, &code)) result = (int)code;
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+    if (rd) CloseHandle(rd);
+    if (wr) CloseHandle(wr);
+    if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+    if (nul_out != INVALID_HANDLE_VALUE) CloseHandle(nul_out);
+    buf_free(&app);
+    buf_free(&cmd);
+    return result;
+}
+#endif
+
 static void prime_ticket_ref_env(void) {
     const char *existing = getenv("TICKET_REF");
     if (existing && *existing) return;
     const char *tmux = getenv("TMUX");
     if (!tmux || !*tmux) return;
-#ifndef _WIN32
-    int pipefd[2];
-    if (pipe(pipefd) != 0) return;
-    pid_t pid = fork();
-    if (pid < 0) { close(pipefd[0]); close(pipefd[1]); return; }
-    if (pid == 0) {
-        dup2(pipefd[1], STDOUT_FILENO);
-        close(pipefd[0]);
-        close(pipefd[1]);
-        execlp("tmux", "tmux", "show-environment", "TICKET_REF", (char *)NULL);
-        _exit(127);
-    }
-    close(pipefd[1]);
     Buf out; buf_init(&out);
-    char chunk[1024];
-    ssize_t n;
-    while ((n = read(pipefd[0], chunk, sizeof chunk)) > 0) buf_putn(&out, chunk, (size_t)n);
-    close(pipefd[0]);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    int exit_code = -1;
+#ifdef _WIN32
+    exit_code = ps1_tmux_windows(&out);
+#endif
+#ifndef _WIN32
+    {
+        int pipefd[2];
+        if (pipe(pipefd) != 0) { buf_free(&out); return; }
+        pid_t pid = fork();
+        if (pid < 0) { close(pipefd[0]); close(pipefd[1]); buf_free(&out); return; }
+        if (pid == 0) {
+            /* The Perl engine drops the probe's stderr: a failing
+             * tmux says "unknown variable" in the ordinary
+             * no-ticket case, and that must not print into the
+             * prompt. */
+            int devnull = open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                dup2(devnull, STDIN_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > STDERR_FILENO) close(devnull);
+            }
+            dup2(pipefd[1], STDOUT_FILENO);
+            close(pipefd[0]);
+            close(pipefd[1]);
+            execlp("tmux", "tmux", "show-environment", "TICKET_REF", (char *)NULL);
+            _exit(127);
+        }
+        close(pipefd[1]);
+        char chunk[1024];
+        ssize_t n;
+        while ((n = read(pipefd[0], chunk, sizeof chunk)) > 0) {
+            if (out.len < 65536) {
+                size_t keep = (size_t)n;
+                if (keep > 65536 - out.len) keep = 65536 - out.len;
+                buf_putn(&out, chunk, keep);
+            }
+        }
+        close(pipefd[0]);
+        int status = 0;
+        waitpid(pid, &status, 0);
+        exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+#endif
     if (exit_code != 0 || !out.data) { buf_free(&out); return; }
-    /* scan lines for the first TICKET_REF= match */
-    char *copy = out.data;
-    char *save = NULL;
-    for (char *line = strtok_r(copy, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-        if (!*line || line[0] == '-') continue;
-        if (starts_with(line, "TICKET_REF=") && line[strlen("TICKET_REF=")]) {
-            setenv("TICKET_REF", line + strlen("TICKET_REF="), 1);
+    /* First TICKET_REF= line wins; a Windows batch shim answers
+     * with CRLF, so the carriage return never rides the ticket. */
+    char *line = out.data;
+    while (*line) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        size_t len = strlen(line);
+        while (len && line[len - 1] == '\r') line[--len] = '\0';
+        if (*line && line[0] != '-' && starts_with(line, "TICKET_REF=")
+            && line[strlen("TICKET_REF=")]) {
+            ps1_setenv("TICKET_REF", line + strlen("TICKET_REF="), 1);
             break;
         }
+        if (!nl) break;
+        line = nl + 1;
     }
     buf_free(&out);
-#endif
 }
 
 /* ------------------------------------------------------------------ */
