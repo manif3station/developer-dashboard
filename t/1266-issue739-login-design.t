@@ -312,30 +312,46 @@ sub autofocus_count {
 # after a quoted value, a > inside a quoted value, single-quoted
 # and unquoted values. Values are consumed and never judged, so a
 # banned word inside a value or the stylesheet is not an attribute.
+# A leading = starts an attribute whose name includes it, as in a
+# browser, so the ordinary live attributes after it are still read;
+# and a tag this loop cannot consume whole - one that never closes,
+# an unterminated quoted value, any remainder it cannot read - is a
+# named fault, never a tag ended silently with the rest discarded.
 sub page_tags {
     my ($html) = @_;
     $html =~ s{<style>.*?</style>}{}gsi;
-    my @tags;
+    my ( @tags, @faults );
     while ( $html =~ m{<(/?)([A-Za-z][^\t\n\f\r />]*)}g ) {
         my ( $closing, $name ) = ( $1, lc $2 );
         my $rest = substr( $html, pos($html) );
         my @attrs;
+        my $closed = 0;
         while ( length $rest ) {
             $rest =~ s{\A[\t\n\f\r /]+}{};
-            last if !length $rest || substr( $rest, 0, 1 ) eq '>';
-            last if $rest !~ s{\A([^\t\n\f\r /=>]+)}{};
+            if ( length $rest && substr( $rest, 0, 1 ) eq '>' ) { $closed = 1; last }
+            last if !length $rest;
+            if ( $rest !~ s{\A(=?[^\t\n\f\r /=>]+|=)}{} ) {
+                push @faults, "$name tag holds a remainder the pins cannot read";
+                last;
+            }
             push @attrs, lc $1;
             if ( $rest =~ s{\A[\t\n\f\r ]*=[\t\n\f\r ]*}{} ) {
-                if    ( $rest =~ s{\A"[^"]*"}{} ) {}
-                elsif ( $rest =~ s{\A'[^']*'}{} ) {}
-                else  { $rest =~ s{\A[^\t\n\f\r >]*}{} }
+                if ( $rest =~ /\A["']/ ) {
+                    if ( $rest !~ s{\A"[^"]*"}{} && $rest !~ s{\A'[^']*'}{} ) {
+                        push @faults, "$name tag holds an unterminated quoted value";
+                        $rest = '';
+                        last;
+                    }
+                }
+                else { $rest =~ s{\A[^\t\n\f\r >]*}{} }
             }
         }
+        push @faults, "$name tag never closes" if !$closed;
         push @tags, [ $name, $closing, \@attrs ];
         # Resume after this tag, never inside one of its values.
         pos($html) = length($html) - length($rest);
     }
-    return @tags;
+    return ( \@tags, \@faults );
 }
 
 sub standalone {
@@ -350,7 +366,9 @@ sub standalone {
     # http-equiv at all, so an entity-spelled refresh has no road.
     # The standing page needs none of these - charset and viewport
     # meta, one form - so the refusal is satisfiable, not a trap.
-    my @tags = page_tags($html);
+    my ( $tags, $tag_faults ) = page_tags($html);
+    my @tags = @{$tags};
+    is_deeply( $tag_faults, [], "$where: every tag is consumed whole, none ended silently" );
     is( scalar( grep { $_->[0] eq 'form' && !$_->[1] } @tags ), 1,
         "$where: exactly one form on the page" );
     is( scalar( grep { $_->[0] eq 'base' } @tags ), 0,
