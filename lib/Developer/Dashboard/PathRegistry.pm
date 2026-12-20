@@ -2182,6 +2182,29 @@ sub _expand_home {
     return _native_windows_paths() ? File::Spec->canonpath($path) : $path;
 }
 
+# _identity_comparison_key($identity)
+# Keys one resolved path identity for equality in the ancestor walk: the
+# stop boundary and the home-runtime exclusion. Identities preserve
+# component case, so on a case-tolerant volume an upper-case cwd ancestor
+# never string-equalled a lower-case home - the walk overran above home
+# and read a broken above-home config (issue 723, proof 1487), and a
+# stop-only fix would still collect the miscased home candidate. Folding
+# follows the same volume rule PathIdentity descent already uses
+# (File::Spec->case_tolerant on the identity's own volume), comparisons
+# only: identities, spellings and hashed keys are untouched, and a
+# volume-less or case-sensitive identity keys as itself, so POSIX is
+# exact. This is Perl's volume-level answer, named as such; the C engine
+# queries per-directory and the two can differ under a case-sensitive
+# directory on a tolerant volume.
+# Input: resolved identity string.
+# Output: comparison key string.
+sub _identity_comparison_key {
+    my ($identity) = @_;
+    return $identity if !defined $identity || $identity eq '';
+    my ($volume) = File::Spec->splitpath($identity);
+    return $volume ne '' && File::Spec->case_tolerant($volume) ? lc $identity : $identity;
+}
+
 # _ancestor_runtime_layers()
 # Discovers every existing .developer-dashboard and .d2 runtime directory
 # between the current working directory and the configured home directory,
@@ -2202,7 +2225,7 @@ sub _ancestor_runtime_layers {
     my %seen_home_runtime_path;
     for my $runtime_path ( $self->home_runtime_path, $self->_existing_layer_dirs_for($home) ) {
         next if $seen_home_runtime_path{$runtime_path}++;
-        $home_runtime{ $self->_path_identity($runtime_path) } = 1;
+        $home_runtime{ _identity_comparison_key( $self->_path_identity($runtime_path) ) } = 1;
     }
     my $project_root = eval { $self->current_project_root } || '';
     my $stop_dir = '';
@@ -2221,15 +2244,16 @@ sub _ancestor_runtime_layers {
     my $dir = $cwd;
     while ($dir) {
         for my $candidate ( $self->_existing_layer_dirs_for($dir) ) {
-            next if $home_runtime{ $self->_path_identity($candidate) };
+            next if $home_runtime{ _identity_comparison_key( $self->_path_identity($candidate) ) };
             my $visible_candidate = $self->_display_path($candidate);
             unshift @layers, $visible_candidate;
         }
         last if $dir eq $stop_dir;
         # Resolve a symlink-spelled boundary only once per walk. Deferring this
         # preserves the exact-string fast path when cwd is already the boundary.
-        $stop_identity = $self->_path_identity($stop_dir) if !defined $stop_identity;
-        last if $self->_path_identity($dir) eq $stop_identity;
+        $stop_identity = _identity_comparison_key( $self->_path_identity($stop_dir) )
+          if !defined $stop_identity;
+        last if _identity_comparison_key( $self->_path_identity($dir) ) eq $stop_identity;
         my $parent = dirname($dir);
         last if $parent eq $dir;
         $dir = $parent;
