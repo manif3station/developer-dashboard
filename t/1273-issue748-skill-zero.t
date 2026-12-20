@@ -53,6 +53,7 @@ use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 
 use Developer::Dashboard::Auth;
+use Developer::Dashboard::CLI::Suggest;
 use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::PageDocument;
@@ -398,6 +399,20 @@ CHILD
     ok( $missing->[0] == 404,
         '748 missing: an absent ordinary skill still answers 404 beside skill 0' )
       or diag _diag($missing);
+}
+
+# Suggest, fixed beyond the original pins and pinned here in
+# the hostile read so it cannot regress silently: skill 0
+# commands are its own alone, never the all-skills list a
+# falsy name used to answer.
+{
+    my $suggest = Developer::Dashboard::CLI::Suggest->new( paths => $paths, manager => $manager );
+    my @own = $suggest->skill_commands('0');
+    my %own = map { $_ => 1 } @own;
+    ok( $own{'0'} && $own{'0.hello748'}
+          && !( grep { /plain748/ } @own ),
+        '748 suggest: skill 0 commands are its own exact list, no neighbour, never the all-skills fallthrough' )
+      or diag "suggest 0: @own";
 }
 
 # CLI argv and manager lifecycle, last because it moves state:
