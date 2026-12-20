@@ -34,7 +34,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 50;
+use Test::More tests => 51;
 use URI::Escape qw(uri_escape uri_escape_utf8);
 
 use lib "$Bin/../lib";
@@ -677,6 +677,33 @@ for my $case (
       or diag 'answered ' . ( $response ? $response->[0] : 'none' )
       . '; want count ' . $count->( $body, $want )
       . '; body ' . substr( $body, 0, 300 );
+}
+
+# Q 20 Dec: a second close. The contract in StreamHandle is the
+# real handle's own answer, never an invented one, and a real
+# Perl handle answers a second close false with EBADF - so
+# "close or die" dies on a real handle too, and returning 1 would
+# be the deviation. What was true in the finding: the tied face
+# left $! stale (Illegal seek observed), so the death named the
+# wrong fault. False plus EBADF, and the first close truly closed.
+{
+    require Errno; require Symbol; require Developer::Dashboard::PageRuntime::StreamHandle;
+    pipe my $reader626, my $writer626 or die "pipe626: $!";
+    my $tied626 = Symbol::gensym();
+    tie *$tied626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      real => $writer626;
+    print {$tied626} "CLOSE626\n";
+    my $first626  = close $tied626;
+    my $second626 = close $tied626;
+    my $errno626  = $! + 0;
+    my $got626    = do { local $/; <$reader626> };
+    close $reader626;
+    ok( $first626 && !$second626 && $errno626 == Errno::EBADF()
+          && ( $got626 // '' ) eq "CLOSE626\n",
+        '626 stream: second close is the real answer, false with EBADF' )
+      or diag "first=" . ( $first626 // 'undef' ) . " second="
+      . ( $second626 // 'undef' ) . " errno=$errno626 got=["
+      . ( $got626 // '' ) . "]";
 }
 
 done_testing();
