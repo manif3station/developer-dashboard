@@ -23,14 +23,24 @@ use Test::More;
 # only dumps x_Dist_Zilla, so a root or MetaConfig line is a
 # vacuous green while META still says 0. Three roads, in order:
 #
-# (1) Tarball mode: a META.json standing at the root (an unpacked
-#     dist) is judged directly, META.yml beside it.
-# (2) DD_726_TARBALL naming a built tarball (Peter's dzil smoke at
-#     the gate): its META.json, META.yml, carriers and exclusions
-#     are read back out of the archive itself. dzil is not run by
-#     prove - it is a release tool with author plugins, absent on
-#     the proof legs - so without the variable this cell skips by
-#     name. A skip is never a pass; the smoke decides it.
+# (1) Unpacked mode: a META.json at the root with NO dist.ini
+#     beside it is judged directly, META.yml beside it. A root
+#     META never bypasses the checkout cells when dist.ini
+#     stands: a fake or stale generated META in a checkout with
+#     no provider must still red on the provider cell.
+# (2) DD_726_TARBALL naming a built tarball (Peter's dzil smoke,
+#     a named merge precondition for 726): its META.json,
+#     META.yml, carriers and exclusions are read back out of the
+#     archive itself. dzil is not run by prove - it is a release
+#     tool with author plugins, absent on the proof legs. The
+#     gate is bound in the pin, not paper: with DD_RELEASE_GATE=1
+#     and no DD_726_TARBALL this cell REDS, never skip-greens, so
+#     no release gate can pass without the smoke. An ordinary
+#     checkout run skips by name; a skip is never a pass. The
+#     tarball cells decide plugin reality - a text judge cannot
+#     tell an unreachable, syntax-broken or string-only plugin
+#     from an honest one, but such a plugin builds no tarball
+#     saying 1, and the bound gate reds either way.
 # (3) Checkout mode: what prove can decide without dzil is whether
 #     an honest MetaProvider stands at all - non-core [Metadata]
 #     carrying dynamic_config = 1, or a local inc plugin whose
@@ -74,6 +84,8 @@ my ( $os, $file ) = @ARGV;
 our $phase = 'runtime';
 sub requires   { print join( "\t", $phase, 'requires',   $_[0] ), "\n" }
 sub recommends { print join( "\t", $phase, 'recommends', $_[0] ), "\n" }
+sub suggests   { print join( "\t", $phase, 'suggests',   $_[0] ), "\n" }
+sub conflicts  { print join( "\t", $phase, 'conflicts',  $_[0] ), "\n" }
 sub on { my ( $name, $code ) = @_; local $phase = $name; $code->() }
 local $^O = $os;
 my $ok = do $file;
@@ -90,9 +102,26 @@ use Exporter qw(import);
 our @EXPORT = qw(WriteMakefile);
 sub WriteMakefile {
     my %args = @_;
-    for my $seat ( [ runtime => $args{PREREQ_PM} ], [ test => $args{TEST_REQUIRES} ] ) {
+    for my $seat (
+        [ configure => $args{CONFIGURE_REQUIRES} ],
+        [ build     => $args{BUILD_REQUIRES} ],
+        [ runtime   => $args{PREREQ_PM} ],
+        [ test      => $args{TEST_REQUIRES} ],
+      )
+    {
         my ( $phase, $reqs ) = @$seat;
         print join( "\t", $phase, 'requires', $_ ), "\n" for sort keys %{ $reqs || {} };
+    }
+    for my $meta ( grep { ref $_ eq 'HASH' } @args{qw(META_MERGE META_ADD)} ) {
+        my $prereqs = ref $meta->{prereqs} eq 'HASH' ? $meta->{prereqs} : {};
+        for my $phase ( sort keys %$prereqs ) {
+            next if ref $prereqs->{$phase} ne 'HASH';
+            for my $relation ( sort keys %{ $prereqs->{$phase} } ) {
+                next if ref $prereqs->{$phase}{$relation} ne 'HASH';
+                print join( "\t", $phase, $relation, $_ ), "\n"
+                  for sort keys %{ $prereqs->{$phase}{$relation} };
+            }
+        }
     }
     print join( "\t", 'xs', 'file', $_ ), "\n" for sort keys %{ $args{XS} || {} };
     print join( "\t", 'object', 'value', $args{OBJECT} // '' ), "\n";
@@ -136,6 +165,20 @@ sub _run_carrier {
     return ( \%seen, $exit, $err );
 }
 
+# Every prereq phase a carrier run printed that names a Windows
+# module, any relation. Build seats (xs, exe, share, postamble,
+# object) are not prereq phases.
+sub _win32_phases {
+    my ($seen) = @_;
+    my %seat = map { $_ => 1 } qw(_lines xs exe share postamble object);
+    return [
+        sort grep {
+            !$seat{$_}
+              && ( exists $seen->{$_}{'Win32::API'} || exists $seen->{$_}{'Win32API::File'} )
+        } keys %$seen
+    ];
+}
+
 sub _judge_carriers {
     my ( $label, $cpanfile, $makefile ) = @_;
     for my $seat (
@@ -149,16 +192,19 @@ sub _judge_carriers {
         my ( $mac, $mexit, $merr ) = _run_carrier( $probe, 'darwin',  $path, @inc );
         ok( $wexit == 0 && $lexit == 0 && $mexit == 0
               && ( $win->{runtime}{'Dancer2'} // '' ) eq 'requires'
-              && ( $lin->{runtime}{'Dancer2'} // '' ) eq 'requires',
-            "726 carrier premise ($label): $name runs whole at MSWin32, linux and darwin and its standing runtime set is read back, so no cell below judges an empty run" )
+              && ( $lin->{runtime}{'Dancer2'} // '' ) eq 'requires'
+              && keys %{ $lin->{configure} || {} }
+              && ( $lin->{test}{'Test::Harness'} // '' ) eq 'requires'
+              && keys %{ $win->{configure} || {} },
+            "726 carrier premise ($label): $name runs whole at MSWin32, linux and darwin and its configure, runtime and test phases are all read back, so no cell below judges an empty or runtime-only run" )
           or diag "win=$wexit/$werr linux=$lexit/$lerr darwin=$mexit/$merr";
         ok( ( $win->{runtime}{'Win32::API'} // '' ) eq 'requires'
               && ( $win->{runtime}{'Win32API::File'} // '' ) eq 'requires',
             "726 carrier ($label): $name still requires Win32::API and Win32API::File at runtime on MSWin32, unchanged in effect" )
           or diag "runtime=[@{[ sort keys %{ $win->{runtime} || {} } ]}]";
-        ok( !exists $lin->{runtime}{'Win32::API'} && !exists $lin->{runtime}{'Win32API::File'}
-              && !exists $mac->{runtime}{'Win32::API'} && !exists $mac->{runtime}{'Win32API::File'},
-            "726 carrier control ($label): $name asks for neither Windows module at runtime on linux or darwin" );
+        ok( !@{ _win32_phases($lin) } && !@{ _win32_phases($mac) },
+            "726 carrier control ($label): $name asks for neither Windows module in ANY phase on linux or darwin, configure, build and test included, not runtime alone" )
+          or diag "linux phases=[@{ _win32_phases($lin) }] darwin phases=[@{ _win32_phases($mac) }]";
         if ( $name eq 'Makefile.PL' ) {
             ok( ( $lin->{xs}{'xlib/HtmlEscape.xs'} // '' ) eq 'file'
                   && ( grep { /\Ashare\tdist\tshare\z/ } @{ $lin->{_lines} || [] } )
@@ -258,15 +304,21 @@ sub _sub_body {
 # line at 1, or a section whose class really stands in inc/ as a
 # MetaProvider returning dynamic_config 1. The root, [MetaConfig],
 # comments, POD and a plugin that returns 0 or nothing are not.
+# Exactly one dynamic_config claim may stand in the whole file:
+# a second provider or claim, at 1 or 0, is refused outright,
+# because which one the merged META takes is plugin order, and
+# [Metadata] 1 then [Metadata / Later] 0 can ship 0.
 sub _honest_provider {
     my ( $dist_text, $root ) = @_;
+    my @honest; my $claims = 0;
     for my $section ( @{ _parse_dist_ini($dist_text) } ) {
         my ( $name, $body ) = @$section;
         next if $name eq '';
         my $class = _plugin_class($name);
         if ( $class eq 'Dist::Zilla::Plugin::Metadata' ) {
-            my @dynamic = $body =~ /^dynamic_config\s*=\s*(\S+)\s*$/mg;
-            return $class if @dynamic == 1 && $dynamic[0] eq '1';
+            my @dynamic = $body =~ /^\s*dynamic_config\s*=\s*(\S+)\s*$/mg;
+            $claims += @dynamic;
+            push @honest, $class if @dynamic == 1 && $dynamic[0] eq '1';
             next;
         }
         my $path = File::Spec->catfile( $root, 'inc', split( /::/, $class ) ) . '.pm';
@@ -276,12 +328,28 @@ sub _honest_provider {
         next if $code !~ /\bwith\b[^;]*Dist::Zilla::Role::MetaProvider/s;
         my $metadata = _sub_body( $code, 'metadata' );
         next if !defined $metadata;
+        my @dynamic = $metadata =~ /['"]?dynamic_config['"]?\s*=>/g;
+        $claims += @dynamic;
         next if $metadata =~ /dynamic_config['"]?\s*=>\s*'?0'?\b/;
         next if $metadata =~ /\breturn\s*(?:\{\s*\}|undef|\(\s*\))\s*;/;
-        return $class
+        push @honest, $class
           if $metadata =~ /\breturn\b[^;]*['"]?dynamic_config['"]?\s*=>\s*'?1'?\b/s;
     }
-    return undef;
+    return $claims == 1 && @honest == 1 ? $honest[0] : undef;
+}
+
+# A Windows module declared unconditional in any Prereqs section,
+# any phase, leading whitespace included - dist.ini is INI, an
+# indented line is still a declaration.
+sub _unconditional_win32 {
+    my ($sections) = @_;
+    return [
+        grep {
+            $_->[0] ne ''
+              && _plugin_class( $_->[0] ) eq 'Dist::Zilla::Plugin::Prereqs'
+              && $_->[1] =~ /^\s*Win32(?:::API|API::File)\s*=/m
+        } @$sections
+    ];
 }
 
 # The judge over staged shapes first: every vacuous spelling the
@@ -323,6 +391,13 @@ PM
             $honest =~ s/sub metadata \{ return/sub metadata { return {}; return/r, 0 ],
         [ 'a package that is not the section class', "[=DynamicMeta]\n",
             $honest =~ s/package DynamicMeta;/package Other;/r, 0 ],
+        [ 'a second provider at 0 after an honest 1',
+            "[Metadata]\ndynamic_config = 1\n[Metadata / Later]\ndynamic_config = 0\n", undef, 0 ],
+        [ 'two honest providers at 1',
+            "[Metadata]\ndynamic_config = 1\n[Metadata / Later]\ndynamic_config = 1\n", undef, 0 ],
+        [ 'Metadata at 1 beside a local MetaProvider at 1',
+            "[Metadata]\ndynamic_config = 1\n[=DynamicMeta]\n", $honest, 0 ],
+        [ 'an indented Metadata line at 1', "[Metadata]\n  dynamic_config = 1\n", undef, 1 ],
     );
     for my $i ( 0 .. $#shapes ) {
         my ( $label, $dist, $code, $wanted ) = @{ $shapes[$i] };
@@ -333,6 +408,27 @@ PM
         is( $got, $wanted,
             "726 judge: $label is " . ( $wanted ? 'an honest provider' : 'no honest provider, however the line is spelled' ) );
     }
+}
+
+{
+    my @prereq_shapes = (
+        [ 'an indented Win32::API declaration', "[Prereqs]\n Win32::API = 0\n", 1 ],
+        [ 'a tab-indented Win32API::File in a test phase',
+            "[Prereqs / TestRequires]\n\tWin32API::File = 0\n", 1 ],
+        [ 'a commented Windows line', "[Prereqs]\n; Win32::API = 0\nDancer2 = 0\n", 0 ],
+        [ 'a clean Prereqs section', "[Prereqs]\nDancer2 = 0\n", 0 ],
+    );
+    for my $shape (@prereq_shapes) {
+        my ( $label, $dist, $wanted ) = @$shape;
+        is( @{ _unconditional_win32( _parse_dist_ini($dist) ) } ? 1 : 0, $wanted,
+            "726 judge: $label is " . ( $wanted ? 'an unconditional Windows declaration, however indented' : 'no unconditional Windows declaration' ) );
+    }
+    is_deeply(
+        _win32_phases( { configure => { 'Win32::API' => 'requires' },
+                         test => { 'Win32API::File' => 'requires' },
+                         runtime => { Dancer2 => 'requires' }, xs => {} } ),
+        [qw(configure test)],
+        '726 judge: a Windows module in configure or test is named as such, so the carrier control cannot judge runtime alone' );
 }
 
 # ---- road 2: a built tarball, read back out of the archive ----
@@ -366,14 +462,23 @@ if ( my $tarball = $ENV{DD_726_TARBALL} ) {
     ok( $entry{'cpanfile'}, '726 tarball: cpanfile ships, so its carrier cells judge the shipped file' );
     _judge_carriers( 'tarball', $carrier{'cpanfile'}, $carrier{'Makefile.PL'} );
 }
+elsif ( $ENV{DD_RELEASE_GATE} ) {
+    ok( 0,
+        '726 tarball read-back: DD_RELEASE_GATE is set and no DD_726_TARBALL supplied, so the deciding cell reds - no release gate passes without Peter dzil smoke tarball read back here' );
+}
 else {
     SKIP: {
-        skip '726 tarball read-back: no DD_726_TARBALL supplied; dzil is a release tool absent on the proof legs, so Peter dzil smoke at the gate decides this cell by setting it - a skip is never a pass', 1;
+        skip '726 tarball read-back: no DD_726_TARBALL supplied and no DD_RELEASE_GATE; dzil is a release tool absent on the proof legs, so Peter dzil smoke, a named merge precondition, decides this cell by setting both - a skip is never a pass', 1;
     }
 }
 
-# ---- road 1: an unpacked dist, META at the root ----
-if ( -f File::Spec->catfile( $ROOT, 'META.json' ) ) {
+# ---- road 1: an unpacked dist, META at the root, no dist.ini ----
+# When dist.ini stands this road never runs, however honest a
+# root META looks: the checkout cells below judge the provider,
+# so a fake or stale generated META bypasses nothing.
+if ( -f File::Spec->catfile( $ROOT, 'META.json' )
+    && !-f File::Spec->catfile( $ROOT, 'dist.ini' ) )
+{
     my $yml = File::Spec->catfile( $ROOT, 'META.yml' );
     _judge_meta( 'unpacked dist',
         _slurp( File::Spec->catfile( $ROOT, 'META.json' ) ),
@@ -397,7 +502,7 @@ my $sections = _parse_dist_ini($dist);
 my %section = map { $_->[0] => $_->[1] } @$sections;
 my @classes = map { _plugin_class( $_->[0] ) } grep { $_->[0] ne '' } @$sections;
 
-ok( $section{'AutoPrereqs'} && $section{'Prereqs'} && $section{'Prereqs'} =~ /^Dancer2\s*=/m
+ok( $section{'AutoPrereqs'} && $section{'Prereqs'} && $section{'Prereqs'} =~ /^\s*Dancer2\s*=/m
       && ( grep { $_ eq 'Dist::Zilla::Plugin::MetaJSON' } @classes )
       && ( grep { $_ eq 'Dist::Zilla::Plugin::MetaYAML' } @classes ),
     '726 checkout premise: dist.ini parses whole, MetaJSON and MetaYAML both standing so both META files ship, AutoPrereqs and Prereqs read back' )
@@ -412,16 +517,15 @@ ok( !( grep { /\A(?:Dist::Zilla::Plugin::)?(?:OSPrereqs|DynamicPrereqs|MakeMaker
     '726 boundaries: no OSPrereqs, DynamicPrereqs or generated MakeMaker section in short or full-class form, so the hand Makefile.PL is never replaced and no fatal or no-op release plugin stands (MakeMaker::Runner is not MakeMaker)' )
   or diag "classes=[@classes]";
 
-my @skips = ( $section{'AutoPrereqs'} // '' ) =~ /^skip\s*=\s*(.+?)\s*$/mg;
-my @standing = ( $section{'Prereqs'} // '' ) =~ /^([A-Za-z][\w:]*)\s*=/mg;
+my @skips = ( $section{'AutoPrereqs'} // '' ) =~ /^\s*skip\s*=\s*(.+?)\s*$/mg;
+my @standing = ( $section{'Prereqs'} // '' ) =~ /^\s*([A-Za-z][\w:]*)\s*=/mg;
 my $skipped = sub { my ($m) = @_; return grep { $m =~ /$_/ } @skips };
 ok( $skipped->('Win32::API') && $skipped->('Win32API::File')
       && @standing >= 5 && !( grep { $skipped->($_) } @standing ),
     '726 control: AutoPrereqs still skips both Windows modules by patterns that really match them and swallow no standing prereq, so the lib require never lands unconditional in META' )
   or diag "skips=[@skips] standing=[@standing]";
-ok( !( grep { _plugin_class( $_->[0] ) eq 'Dist::Zilla::Plugin::Prereqs'
-        && $_->[1] =~ /^Win32(?:::API|API::File)\s*=/m } grep { $_->[0] ne '' } @$sections ),
-    '726 control: dist.ini declares neither Windows module unconditional in any Prereqs section, any phase' );
+ok( !@{ _unconditional_win32($sections) },
+    '726 control: dist.ini declares neither Windows module unconditional in any Prereqs section, any phase, leading whitespace included' );
 
 ok( $dist =~ /exclude_match = \^t\/1218-issue633-node-census\\\.t\$/
       && _slurp( File::Spec->catfile( $ROOT, 'MANIFEST.SKIP' ) ) =~ /^\^t\/1218-issue633-node-census\\\.t\$$/m,
@@ -467,10 +571,20 @@ DD_726_TARBALL set to the dzil smoke tarball.
     DD_726_TARBALL=Developer-Dashboard-6.59.tar.gz prove -lv t/1259-issue726-dynamic-config-meta.t
 
 dzil is not run by prove: it is a release tool with author
-plugins, absent on the proof legs. Without DD_726_TARBALL the
-tarball read-back skips by name and Peter's dzil smoke at the
-gate decides it; a skip is never a pass. In an unpacked dist
-the META at the root is judged directly. The provider judge
+plugins, absent on the proof legs. Peter's dzil smoke with
+DD_726_TARBALL set is a named merge precondition for 726, and
+the pin binds it: with DD_RELEASE_GATE=1 and no tarball the
+deciding cell reds, never skip-greens, so no release gate
+passes without the smoke. An ordinary checkout run skips by
+name; a skip is never a pass. The tarball cells decide plugin
+reality, which no text judge can: an unreachable, syntax-broken
+or string-only plugin builds no tarball saying 1. In an
+unpacked dist, META at the root with no dist.ini beside it, the
+META is judged directly; when dist.ini stands a root META
+bypasses nothing and the checkout cells always judge the
+provider. Exactly one dynamic_config claim may stand, and the
+carriers are refused a Windows module in any phase on linux or
+darwin, configure and test included. The provider judge
 accepts the ticket's two shapes, non-core Metadata at 1 or a
 local inc MetaProvider whose metadata returns the literal 1;
 another honest mechanism wants the judge widened in the same
