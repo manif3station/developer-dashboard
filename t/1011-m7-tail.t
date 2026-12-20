@@ -303,18 +303,21 @@ sub _m7_acl_fake {
     print $ofh $stdout or die "Unable to write $out_path: $!";
     close $ofh or die "Unable to close $out_path: $!";
     open my $sfh, '>', $script or die "Unable to write $script: $!";
+    # Paths and exit ride argv, never interpolated source: a
+    # tempdir under a name with a quote must still run.
     print $sfh "use strict; use warnings;\n"
-      . "open my \$t, '>>', '$testimony' or die \$!;\n"
+      . "my ( \$testimony, \$out_path, \$exit ) = splice \@ARGV, 0, 3;\n"
+      . "open my \$t, '>>', \$testimony or die \$!;\n"
       . "print \$t join( chr(31), \@ARGV ), qq{\\n} or die \$!;\n"
       . "close \$t or die \$!;\n"
-      . "open my \$o, '<:raw', '$out_path' or die \$!;\n"
+      . "open my \$o, '<:raw', \$out_path or die \$!;\n"
       . "local \$/; my \$bytes = <\$o>; close \$o;\n"
       . "binmode STDOUT; print \$bytes if defined \$bytes;\n"
-      . "exit $exit;\n"
+      . "exit \$exit;\n"
       or die "Unable to write $script: $!";
     close $sfh or die "Unable to close $script: $!";
     my $seen = [];
-    my $seam = sub { push @$seen, [@_]; return ( $^X, $script, @_ ) };
+    my $seam = sub { push @$seen, [@_]; return ( $^X, $script, $testimony, $out_path, $exit, @_ ) };
     return ( $seam, $seen, $testimony );
 }
 
@@ -541,6 +544,23 @@ sub _m7_acl_spawns {
             [ [ 'icacls', File::Spec->catfile( $dir, 'file.txt' ), '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ] ],
             'acl set owner only: the failing icacls fake itself testified its exact argv' );
     }
+}
+
+{
+    # A tempdir under a quoted name: fake paths ride argv.
+    my $quoted = File::Spec->catdir( tempdir( CLEANUP => 1 ), q{O'Brien} );
+    require File::Path; File::Path::make_path($quoted);
+    local $ENV{TMPDIR} = $quoted;
+    local $ENV{TMP} = $quoted;
+    local $ENV{TEMP} = $quoted;
+    delete local $ENV{USERNAME};
+    my ( $seam, $seen, $testimony ) = _m7_acl_fake( "ACME\\jsmith\n", 0 );
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $seam;
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
+    is( Developer::Dashboard::Platform::_windows_current_user(), 'ACME\jsmith',
+        'acl fake under a quoted tempdir still runs and answers' );
+    is_deeply( _m7_acl_spawns($testimony), [ ['whoami'] ],
+        'acl fake under a quoted tempdir itself testified' );
 }
 
 # windows_acl_can_set_owner_only and _acl_probe_result: the

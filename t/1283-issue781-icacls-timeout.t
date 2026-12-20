@@ -443,6 +443,14 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
         # kill 0 alone would call that a survivor.
         my $stat = slurp("/proc/$pid/stat");
         return 0 if $stat =~ /\) Z /;
+        if ( $stat eq '' && $^O ne 'MSWin32' ) {
+            # macOS has no /proc: ps state Z is the same zombie.
+            if ( open my $ps, '-|', 'ps', '-o', 'stat=', '-p', $pid ) {
+                my $state = <$ps>;
+                close $ps;
+                return 0 if defined $state && $state =~ /\A\s*Z/;
+            }
+        }
         return 1;
     };
     my $deadline = Time::HiRes::time() + 5;
@@ -466,6 +474,24 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     ok( !( grep { !names_timeout( $run, $_, 'icacls' ) } @chain ),
         'each timed-out chain path is named in its diagnostic' )
       or diag diag_run($run);
+}
+
+# --- Spawn failure and the caller's $? (Q round, t/159) ---
+{
+    require Developer::Dashboard::Platform;
+    no warnings 'once';
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND =
+      sub { ( File::Spec->catfile( $work, 'no-such-781-command' ), @_ ) };
+    use warnings 'once';
+    $? = 12345;
+    my ( $out, $err, $rc, $timed_out ) =
+      Developer::Dashboard::Platform::_bounded_acl_capture( 'icacls', $dir );
+    my $after = $?;
+    ok( defined $rc && $rc == -1 && !$timed_out && $err ne '',
+        'a spawn that cannot start answers defined raw -1 with the reason, never undef' )
+      or diag 'rc=' . ( defined $rc ? $rc : 'undef' ) . " err=[$err]";
+    is( $after, 12345,
+        'the bounded capture never leaves the caller $? mutated' );
 }
 
 # --- The public road, real Windows only ---
