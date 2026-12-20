@@ -918,15 +918,29 @@ my $seed_bookmark = sub {
 }
 
 {
-    # Hostile read (Priya, 20 Dec 2026): the skill raw-url
-    # admission is (?:https?:)?//\\S+, so ///host and ////host
-    # are raw-url bookmarks, and a browser resolves both to
-    # the external host (extra slashes before the authority
-    # are skipped). Judging external as // followed by a
-    # non-slash left token, mode and instruction whole in
-    # the 302. Every admitted raw-url shape is external.
-    for my $case ( [ 'ext3s657', '///example.com/t657' ],
-                   [ 'ext4s657', '////example.com/t657' ] ) {
+    # Hostile read and pin attack (Priya and Sana, 20 Dec
+    # 2026): the skill raw-url admission is (?:https?:)?//\\S+,
+    # so ANY slash count of two or more is a raw-url bookmark,
+    # and a browser resolves every one to the external host
+    # (extra slashes before the authority are skipped).
+    # Judging external as // followed by a non-slash left
+    # token, mode and instruction whole in the 302, and a
+    # slash-count list (say two to four) would green pins
+    # spelled only at three and four while five still leaks.
+    # So the census loops well past plausible counts, two to
+    # nine plus thirty-two: stripping at the admission
+    # boundary, every admitted raw-url external, is the only
+    # sane fix, and any count list mutant reds. Scheme
+    # extra-slash spellings stand beside them as controls
+    # (already stripped by the scheme flag, must stay so).
+    # Backslash shapes are URI-encoded, not an authority,
+    # and are deliberately not pinned red.
+    my @cases = (
+        ( map { [ "ext${_}s657", ( '/' x $_ ) . 'example.com/t657' ] } 2 .. 9, 32 ),
+        [ 'exth3s657',  'http:///example.com/t657' ],
+        [ 'exths4s657', 'https:////example.com/t657' ],
+    );
+    for my $case (@cases) {
         my ( $id, $base ) = @$case;
         open my $fh, '>', File::Spec->catfile( $skill_dir, $id )
           or die "seed skill bookmark: $!";
@@ -937,8 +951,15 @@ my $seed_bookmark = sub {
             query => 'extra=11&token=secret657&atoken=at657&mode=render'
               . '&instruction=HUGE657&dd_render=x657&dd_play=x657&dd_autosave=x657'
               . '&dd_autosave_token=as657&dd_ack_nonces=n657&dd_ordering=o657' );
-        $check_redirect->( "a skill raw-url bookmark spelled $base, external to a browser",
-            $r, $e, 'extra=11', "$base?a=1&extra=11#frag657" );
+        my $location = $r && $r->[2] ? $r->[2]{Location} : undef;
+        ok( $r && $r->[0] == 302 && defined $location
+              && index( $location, 'a=1' ) >= 0
+              && index( $location, 'extra=11' ) >= 0
+              && substr( $location, -8 ) eq '#frag657',
+            "657 premise: a skill raw-url bookmark spelled $base answers 302 with a=1, extra=11 and the fragment standing" )
+          or diag $r ? "answered $r->[0]; Location " . ( $location // 'none' ) : "died: $e";
+        is( $location, "$base?a=1&extra=11#frag657",
+            "657 params: a skill raw-url bookmark spelled $base, external to a browser - the Location exact, ordinary pairs standing, every stripped key gone" );
     }
 }
 
