@@ -248,7 +248,15 @@ sub _start_websocket_companion {
     }
     my $started = eval {
         require Developer::Dashboard::WebSocket;
-        my $server = Developer::Dashboard::WebSocket->new( paths => $self->{paths} );
+        my $server = Developer::Dashboard::WebSocket->new(
+            paths   => $self->{paths},
+
+            # Issue 595: the serve tick's death verdict records
+            # realtime down in the same moment it is named loud,
+            # so /system/status never answers a stale up between
+            # the log line and a reader's own pid check.
+            on_down => sub { $self->_record_realtime_state('down') },
+        );
         # Issue 343, arm one: register this process's
         # companion teardown as the web server's close hook,
         # so a signal-driven close of the serve - whose

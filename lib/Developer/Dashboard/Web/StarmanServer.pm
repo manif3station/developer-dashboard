@@ -51,6 +51,35 @@ sub pre_server_close_hook {
     return;
 }
 
+# idle_loop_hook($ready)
+# The Net::Server parent hook, called every parent slice
+# (Starman's check_for_waiting is one second): the standing
+# websocket companion's pump and reap (issue 595), so a
+# companion killed mid-serve is named loud in the log and
+# reaped by the serve's own tick, never by an HTTP request
+# that happened to arrive. Nothing where no companion stands.
+# Input: the parent's ready handles, unused.
+# Output: nothing.
+sub idle_loop_hook {
+    Developer::Dashboard::WebSocket::tick_standing()
+      if $INC{'Developer/Dashboard/WebSocket.pm'};
+    return;
+}
+
+# child_init_hook()
+# In each worker the master forks: the companion's control pipe
+# ends are closed and the copied record dropped before the stock
+# child setup (issue 595), so no worker holds a control
+# descriptor or keeps end of file from the master.
+# Input: none.
+# Output: nothing.
+sub child_init_hook {
+    my ($self) = @_;
+    Developer::Dashboard::WebSocket::close_control_in_child()
+      if $INC{'Developer/Dashboard/WebSocket.pm'};
+    return $self->SUPER::child_init_hook;
+}
+
 1;
 
 __END__
@@ -100,6 +129,19 @@ serves.
 The Net::Server hook, inherited in name from Net::Server
 and overridden here: runs the registered close hook, if
 any, warning rather than failing if the hook itself fails.
+
+=head2 idle_loop_hook
+
+The Net::Server parent hook, called every parent slice: ticks the
+standing websocket companion's pump and reap (issue 595), so a
+companion killed mid-serve is named loud and reaped by the serve's
+own tick. Nothing where no companion stands.
+
+=head2 child_init_hook
+
+In each worker the master forks, closes the companion's control pipe
+ends and drops the copied record before the stock child setup, so no
+worker holds a control descriptor.
 
 =head1 SEE ALSO
 

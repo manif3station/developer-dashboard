@@ -378,6 +378,11 @@ sub _serve_ssl_frontend {
     # directly and its failure exits the loop.
     FRONTEND: while ( !$SSL_SHUTDOWN_REQUESTED ) {
         Developer::Dashboard::GoRoutine::pump(0.05);
+        # Issue 595: this frontend is the serve loop that holds
+        # the websocket companion, so its slice ticks the
+        # companion's pump and reap, throttled inside the tick.
+        Developer::Dashboard::WebSocket::tick_standing()
+          if $INC{'Developer/Dashboard/WebSocket.pm'};
         while ( !$listener_is_socket || $listener_select->can_read(0) ) {
             my $client = $listener->accept;
             if ( !defined $client ) {
