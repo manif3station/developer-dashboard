@@ -25,10 +25,11 @@ use Developer::Dashboard::CLI::Suggest;
 use Developer::Dashboard::StreamDrain qw(_drain_ready_handle _drain_child_streams_windows);
 use Developer::Dashboard::EnvLoader;
 use Developer::Dashboard::PathRegistry ();
+use Developer::Dashboard::PathIdentity qw(_same_or_descendant_path);
 use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::Runtime::Result;
 use Developer::Dashboard::SkillManager;
-use Developer::Dashboard::Codec qw(strip_editor_markers);
+use Developer::Dashboard::Codec qw(strip_editor_markers page_request_mode);
 use Developer::Dashboard::Platform qw(command_argv_for_path is_runnable_file resolve_runnable_file);
 our $MODULE_SOURCE_PATH = File::Spec->rel2abs(__FILE__);
 
@@ -1582,6 +1583,28 @@ sub _skill_page_response {
         return [ 200, 'text/plain; charset=utf-8', $instruction ];
     }
 
+    # Issue 658: this route reads the mode now, every entry
+    # point that converges here alike, the /app fallback, the
+    # /skill and bookmarks routes, a custom route and an
+    # internal bookmark forward. mode=source shows the source
+    # inertly, never a render with the mode ignored, and the
+    # app's own page response keeps source at 403 under
+    # no-editor, so no disclosure face opens. Edit is no mode
+    # this render route accepts, Ryan's strict ruling: an
+    # editor handed out here carries the Play CODE execution
+    # path, and the named editor, its designed Play included,
+    # is the standing way to it. Edit, an unknown mode and a
+    # contradicted mode, differing duplicates included, all
+    # refuse at the one mode contract's 400, in words naming
+    # no page, before anything is prepared and before the
+    # no-editor answer to an accepted mode. No mode is the
+    # render this route always was. A raw-URL bookmark above
+    # carries no CODE of its own and stands as it was.
+    my ( $mode, $bad_mode ) = page_request_mode( $args{query_params}, $args{body_params} );
+    return [ 400, 'text/plain; charset=utf-8', "Invalid mode\n" ]
+      if $bad_mode || ( $mode // '' ) eq 'edit';
+    $mode ||= 'render';
+
     my $app = $args{app};
     $page = $app->_decorate_skill_page_routes($page);
     my $page_path = $args{path};
@@ -1598,8 +1621,9 @@ sub _skill_page_response {
         page            => $page,
         source          => 'skill',
         runtime_context => { params => { %{ $args{query_params} || {} }, %{ $args{body_params} || {} } } },
-    );
-    return $app->_page_response( $page, 'render' );
+      )
+      if $mode eq 'render';
+    return $app->_page_response( $page, $mode );
 }
 
 # _merge_saved_url_query($target, $params)
@@ -1628,10 +1652,10 @@ sub _merge_saved_url_query {
     }
     # The editor's own markers never leave in a redirect,
     # saved target or incoming alike.
-    delete @merged{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces)};
+    delete @merged{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces dd_ordering)};
     for my $key ( keys %{ $params || {} } ) {
         next if $key eq 'splat'
-          || $key =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token|dd_ack_nonces)\z/;
+          || $key =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token|dd_ack_nonces|dd_ordering)\z/;
         my $value = $params->{$key};
         $value = $value->[ -1 ] if ref($value) eq 'ARRAY';
         $merged{ $bytes->($key) } = defined $value ? $value : '';
@@ -2581,8 +2605,13 @@ sub skill_ajax_file_path {
     my @segments = Developer::Dashboard::PathRegistry::validated_path_segments($ajax_file);
     return if !@segments;
     for my $skill_path ( $self->_skill_lookup_roots($skill_name) ) {
-        my $file = File::Spec->catfile( $skill_path, 'dashboards', 'ajax', @segments );
-        return $file if -f $file;
+        my $root = File::Spec->catdir( $skill_path, 'dashboards', 'ajax' );
+        my $file = File::Spec->catfile( $root, @segments );
+        next if !-f $file;
+        # Issue 656: a symlink escaping the skill ajax tree is
+        # refused whole, never shadowed by a deeper layer.
+        return if !_same_or_descendant_path( $file, $root, empty_fallback => 0 );
+        return $file;
     }
     return;
 }

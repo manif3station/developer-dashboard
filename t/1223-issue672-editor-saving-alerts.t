@@ -118,6 +118,7 @@ use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::PageStore;
 use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Platform qw(command_in_path_direct);
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
 
@@ -305,17 +306,14 @@ if ( open my $fh, '<', $store->page_file('alert672') ) {
 ok( index( $disk, 'alert-672-marker' ) >= 0,
     'premise: the marker stands on disk, nothing retyped' );
 
-sub _find_node {
-    for my $dir ( File::Spec->path ) {
-        for my $name ( 'node', 'node.exe' ) {
-            my $candidate = File::Spec->catfile( $dir, $name );
-            return $candidate if -f $candidate && -x $candidate;
-        }
-    }
-    return undef;
-}
-
-my $NODE      = _find_node();
+# Node discovery through the shared Platform resolver (633):
+# direct, so a Windows leg gets node.exe itself, never an
+# extensionless file a list spawn cannot run, and the cwd is
+# never searched (File::Spec::Win32::path prepends '.'; the
+# hand-rolled search this replaces carried that hazard).
+my $NODE = command_in_path_direct('node');
+BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the alert cells cannot run, and their skip is not a pass')
+  if $ENV{DD_REQUIRE_NODE} && !$NODE;
 my $node_pins = 22;
 SKIP: {
     skip 'node is not available, so the shipped alert path cannot be run', $node_pins
@@ -392,6 +390,7 @@ let ddAutosavePromise = null, ddAutosaveQueued = false,
 const ddLegacySep = ':--------------------------------------------------------------------------------:';
 const ddMode = { value: 'edit' };
 const ddPlayButton = null;
+const ddOrderingField = null;
 const window = {
   alert: m => alerts.push(String(m)),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -443,6 +442,11 @@ JS
     # Issue 631's bounds, lifted as served beside the
     # functions that read them, never restated here: a
     # missing declaration leaves the driver to red loudly.
+    # Issue 627: the ordering declaration as served, beside
+    # the ack road that reads it. No field in this driver is
+    # the standing editor untouched, exactly as served.
+    my ($ordering) = $editor->[2] =~ /(let ddOrdering = null;)/;
+    print {$fh} "$ordering\n" if $ordering;
     for my $const (qw(ddAutosaveTimeoutMs ddKeepaliveDecayMs)) {
         my ($decl) = $editor->[2] =~ /(const \Q$const\E = [0-9]+;)/;
         print {$fh} "$decl\n" if $decl;

@@ -108,6 +108,7 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 SKIP: {
     skip 'the library was not served, so the driver cannot run', 5 if !$served;
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
     skip 'node is not available on this machine', 5 if !command_in_path('node');
     skip 'timeout is not available on this machine', 5 if !command_in_path('timeout');
 
