@@ -683,6 +683,18 @@ function rcStatusWatcher(identity) {
     return whole;
   };
   return {
+    // Issue 701 diagnostic only: last whole snapshot's view.
+    // Snapshot cadence may lag the instant asked; the record
+    // names the count so the reader can judge that.
+    peek() {
+      const whole = snapshots();
+      return {
+        seen: whole.some((rows) => rows.indexOf(identity) >= 0),
+        standingInLast: whole.length
+          ? whole[whole.length - 1].indexOf(identity) >= 0 : null,
+        snapshots: whole.length,
+      };
+    },
     async gone(boundMs) {
       const t0 = Date.now();
       let seen = false;
@@ -974,6 +986,59 @@ async function runcmdMain() {
       followEpoch: follow.firstStart,
       followSawTerminal: follow.sawTerminal,
       statusPremise: premise,
+    });
+    lib.close();
+  }
+
+  // Issue 701 DIAGNOSTIC ONLY, no judgement in the wrapper:
+  // replay the pre-549 fixed 8.5 second follow (proof 1363
+  // shape) beside the status watcher, once unstaged and once
+  // with a staged 2 second pre-start delay in the fixture
+  // (mechanism variant, never claimed as the 1363 instance).
+  // Epochs, identity standing at the follow, retirement and
+  // the fresh epoch after are reported for reading; the
+  // shipped cells above are unchanged and nothing here is
+  // asserted, so timing on any leg cannot red the suite.
+  for (const variant of [
+    { name: 'diag701_old', cmd: 'runfix.sleeper6', id: 'diag701a', timeoutMs: 1500 },
+    { name: 'diag701_delay', cmd: 'runfix.sleeper701delay', id: 'diag701b', timeoutMs: 5000 },
+  ]) {
+    const built = 'ws:cmd:' + variant.id + ':' + variant.cmd;
+    const status = rcStatusWatcher(built);
+    const lib = freshLib();
+    const t0 = Date.now();
+    const { rec, done } = rcSettle(
+      lib.runCommand(variant.cmd, { identity: variant.id, timeoutMs: variant.timeoutMs })
+    );
+    const settled = await rcAwait(rec, done, 9000);
+    const rejectedMs = Date.now() - t0;
+    const out = rec.rejected && rec.rejected.output;
+    const m = typeof out === 'string' ? /^start (\d+)$/m.exec(out) : null;
+    const remaining = 8500 - (Date.now() - t0);
+    if (remaining > 0) await sleep(remaining);
+    const atFollow = status.peek();
+    const followAtMs = Date.now() - t0;
+    const follow = await rcFollowUp(lib, built, 8000);
+    const followDoneMs = Date.now() - t0;
+    const premise = await status.gone(30000);
+    const fresh = await rcFollowUp(lib, built, 8000);
+    const windowStartEpoch = Math.floor(t0 / 1000);
+    obs({
+      check: variant.name,
+      settled, rejectedMs, rejected: rec.rejected,
+      firstEpoch: m ? parseInt(m[1], 10) : null,
+      windowStartEpoch, atFollow, followAtMs, followDoneMs,
+      followEpoch: follow.firstStart,
+      followSawTerminal: follow.sawTerminal,
+      followFrames: follow.frameCount,
+      // The shipped predicate (t/1125 timeout/cancel), read
+      // as evidence only: a held identity should not pass it.
+      predicateWouldPass: follow.firstStart !== null
+        && follow.firstStart > windowStartEpoch + 4,
+      retirement: { seen: premise.seen, gone: premise.gone,
+        waitedMs: premise.waitedMs, snapshots: premise.snapshots },
+      freshEpoch: fresh.firstStart,
+      totalMs: Date.now() - t0,
     });
     lib.close();
   }

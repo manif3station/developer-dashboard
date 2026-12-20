@@ -354,6 +354,9 @@ _write_cmd( 'sleeper7', $SLEEPER );
 _write_cmd( 'sleeper8', $SLEEPER );
 _write_cmd( 'sleeper9', $SLEEPER );
 _write_cmd( 'guard',    $SLEEPER );
+# Issue 701 diagnostic fixture only: staged pre-start delay.
+_write_cmd( 'sleeper701delay',
+    "select( undef, undef, undef, 2.0 );\n" . $SLEEPER );
 
 # The unreadable-output staging (the t/1097 shape): print, let
 # the server observe the content, then unlink the producer
@@ -582,6 +585,11 @@ SKIP: {
         is( $cell->{callerAlphaOnes}, 2, 'the caller handler received both runs output' );
         is( $cell->{callerTerminals}, 2, 'the caller handler received both terminal frames' );
     };
+
+    # Issue 701 diagnostic only, asserted nowhere: epochs and
+    # producer state for the pre-549 fixed 8.5s follow.
+    diag '701 diag old: ' . explain( $obs->{diag701_old} || {} );
+    diag '701 diag delay: ' . explain( $obs->{diag701_delay} || {} );
 
     subtest 'timeout: a short timeout rejects as timeout and still cleans up' => sub {
         my $cell = $obs->{runcmd_timeout} || {};
