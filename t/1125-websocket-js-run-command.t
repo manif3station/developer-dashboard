@@ -1,6 +1,5 @@
 use strict;
 use warnings;
-use Capture::Tiny qw(capture);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -29,8 +28,11 @@ use Local::WebSocketProbe;
 # slot of the long form the helper builds, a generated unique
 # name when none is supplied, and a call under a supplied name
 # may join a run already live under it; timeoutMs absent means
-# no timeout of the helper's own; a stale socket alone never
-# rejects, only a close while the call is pending. Cleanup is
+# no timeout of the helper's own; only a close while the call
+# is pending rejects as connection, and since issue 549 a
+# stale socket is closed in the same tick, so a call still
+# silent at the stale mark rejects that way, carrying the
+# output collected before the silence. Cleanup is
 # ordinary subscription to that identity must observe a fresh
 # run (a new start epoch), never a replay of the consumed run.
 # At master the helper does not exist, so every cell is red on
@@ -41,12 +43,55 @@ my $DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-bridge-driver.js' );
 my $LIB_JS = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
 
 sub _find_node {
+    # The platform's own executable name alone (CodeRabbit,
+    # PR 566): node.exe natively on Windows, where an
+    # extensionless probe skipped this file while node stood
+    # on the PATH, and the native node everywhere else, where
+    # a node.exe on the PATH is a foreign binary no launch
+    # here can run. A candidate must be a regular executable
+    # file: a directory named node is executable to -x and
+    # is no interpreter.
+    my $name = $^O eq 'MSWin32' ? 'node.exe' : 'node';
     for my $dir ( File::Spec->path ) {
-        my $candidate = File::Spec->catfile( $dir, 'node' );
-        return $candidate if -x $candidate;
+        next if !defined $dir || $dir eq '';
+        next if $dir eq '.' || File::Spec->canonpath($dir) eq '.';
+        my $candidate = File::Spec->catfile( $dir, $name );
+        return $candidate if -f $candidate && -x $candidate;
     }
     return undef;
 }
+
+subtest 'node is found by its platform name' => sub {
+    my $bindir = tempdir( CLEANUP => 1 );
+    my $stage = sub {
+        my ($name) = @_;
+        my $file = File::Spec->catfile( $bindir, $name );
+        open my $fh, '>', $file or die "cannot stage $name: $!";
+        print {$fh} "staged\n";
+        close $fh;
+        chmod 0755, $file;
+        return $file;
+    };
+    my $exe = $stage->('node.exe');
+    if ( $^O eq 'MSWin32' ) {
+        make_path( File::Spec->catdir( $bindir, 'node' ) );
+        my $found = do { local $ENV{PATH} = $bindir; _find_node() };
+        is( $found, $exe,
+            'a PATH carrying only node.exe, and a directory named node, yields the executable' );
+    }
+    else {
+        my $foreign = do { local $ENV{PATH} = $bindir; _find_node() };
+        is( $foreign, undef,
+            'a PATH carrying only node.exe yields no node off Windows' );
+        my $native = $stage->('node');
+        my $found = do { local $ENV{PATH} = $bindir; _find_node() };
+        is( $found, $native, 'the native node beside it is the one found' );
+        my $dironly = tempdir( CLEANUP => 1 );
+        make_path( File::Spec->catdir( $dironly, 'node' ) );
+        my $none = do { local $ENV{PATH} = $dironly; _find_node() };
+        is( $none, undef, 'a directory named node is no interpreter' );
+    }
+};
 
 # The producer spools live in the temp dir, and the unreadable
 # fixture unlinks its own spool by glob: the whole file runs
@@ -358,16 +403,44 @@ sub _run_driver {
         $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd',
         $slow_path, $slow3_path, $slow4_path, $slow5_path, $slow6_path,
         $slow8_path, $slow9_path, $slow7_path );
-    my ( $out, $err, $exit ) = capture { system(@argv) };
-    $DRIVER_EXIT   = $exit;
-    $DRIVER_STDERR = $err;
+    # Stream the driver, never capture it whole. Proof 1212,
+    # Windows: the driver is one long run of bounded cells
+    # (9 minutes 44 seconds of silence in proof 1210), and
+    # capturing its output hid every observation until exit,
+    # so the premise waits added after 1210 pushed the
+    # silence past the proof fail-safe's ten minutes and a
+    # working run was killed as a hang after test 2. Each
+    # observation is diagged as it lands: the log shows live
+    # progress, and a genuinely stuck cell is named by the
+    # last observation before it. Every wait in the driver
+    # is bounded, so silence between observations is one
+    # cell's bound, never the whole run.
     my %obs;
-    return \%obs if !defined $out;
-    for my $line ( split /\n/, $out ) {
-        next if $line !~ /^OBS (\{.*\})$/;
+    my $err_path = File::Spec->catfile( $PRIVATE_TMP, 'driver-stderr.txt' );
+    open my $saved_err, '>&', \*STDERR or die "cannot save stderr: $!";
+    open STDERR, '>', $err_path or die "cannot redirect stderr: $!";
+    my $pid = open my $dfh, '-|', @argv;
+    open STDERR, '>&', $saved_err or die "cannot restore stderr: $!";
+    close $saved_err;
+    if ( !$pid ) {
+        $DRIVER_EXIT   = -1;
+        $DRIVER_STDERR = "cannot launch the driver: $!";
+        return \%obs;
+    }
+    while ( my $line = <$dfh> ) {
+        next if $line !~ /^OBS (\{.*\})/;
         my $decoded = eval { JSON::PP->new->decode($1) };
         next if !$decoded || ref $decoded ne 'HASH';
-        $obs{ $decoded->{check} } = $decoded if $decoded->{check};
+        next if !$decoded->{check};
+        $obs{ $decoded->{check} } = $decoded;
+        diag "driver observation: $decoded->{check}";
+    }
+    close $dfh;
+    $DRIVER_EXIT = $?;
+    if ( open my $efh, '<', $err_path ) {
+        local $/;
+        $DRIVER_STDERR = <$efh> // '';
+        close $efh;
     }
     return \%obs;
 }
@@ -510,6 +583,7 @@ SKIP: {
 
     subtest 'timeout: a short timeout rejects as timeout and still cleans up' => sub {
         my $cell = $obs->{runcmd_timeout} || {};
+        diag explain $cell;   # epochs: proof 1234 fresh-run red
         ok( $cell->{settled}, 'the promise settles' );
         is( $cell->{settles}, 1, 'it settles exactly once' );
         is( ( $cell->{rejected} || {} )->{kind}, 'timeout', 'the rejection kind is timeout' );
@@ -518,6 +592,9 @@ SKIP: {
         my $out = _out_segments( ( $cell->{rejected} || {} )->{output} );
         ok( $out && @$out >= 1 && $out->[0] =~ /^start \d+$/,
             'the rejection carries the output collected before the timeout' );
+        ok( ( $cell->{statusPremise} || {} )->{seen}
+              && ( $cell->{statusPremise} || {} )->{gone},
+            'premise: status saw the abandoned identity standing, then a whole snapshot without it' );
         ok( defined $cell->{followEpoch} && defined $cell->{windowStartEpoch}
               && $cell->{followEpoch} > $cell->{windowStartEpoch} + 4,
             'an ordinary subscription afterwards starts a fresh run, not the abandoned one' );
@@ -525,12 +602,16 @@ SKIP: {
 
     subtest 'cancellation: aborting the signal rejects as cancelled and cleans up' => sub {
         my $cell = $obs->{runcmd_cancel} || {};
+        diag explain $cell;   # epochs: proof 1234 fresh-run red
         ok( $cell->{settled}, 'the promise settles' );
         is( $cell->{settles}, 1, 'it settles exactly once' );
         is( ( $cell->{rejected} || {} )->{kind}, 'cancelled', 'the rejection kind is cancelled' );
         my $out = _out_segments( ( $cell->{rejected} || {} )->{output} );
         ok( $out && @$out <= 1 && ( !@$out || $out->[0] =~ /^start \d+$/ ),
             'the rejection carries the output collected before the abort' );
+        ok( ( $cell->{statusPremise} || {} )->{seen}
+              && ( $cell->{statusPremise} || {} )->{gone},
+            'premise: status saw the abandoned identity standing, then a whole snapshot without it' );
         ok( defined $cell->{followEpoch} && defined $cell->{windowStartEpoch}
               && $cell->{followEpoch} > $cell->{windowStartEpoch} + 4,
             'an ordinary subscription afterwards starts a fresh run, not the abandoned one' );
@@ -559,12 +640,16 @@ SKIP: {
 
     subtest 'connection: the socket closing mid-call rejects as connection and cleans up' => sub {
         my $cell = $obs->{runcmd_socket_close} || {};
+        diag explain $cell;   # epochs: proof 1261 fresh-run red
         ok( $cell->{settled}, 'the promise settles' );
         is( $cell->{settles}, 1, 'it settles exactly once' );
         is( ( $cell->{rejected} || {} )->{kind}, 'connection', 'the rejection kind is connection' );
         my $out = _out_segments( ( $cell->{rejected} || {} )->{output} );
         ok( $out && @$out >= 1 && $out->[0] =~ /^start \d+$/,
             'the rejection carries the output collected before the close' );
+        ok( ( $cell->{statusPremise} || {} )->{seen}
+              && ( $cell->{statusPremise} || {} )->{gone},
+            'premise: status saw the abandoned identity standing, then a whole snapshot without it' );
         ok( defined $cell->{followEpoch} && defined $cell->{windowStartEpoch}
               && $cell->{followEpoch} > $cell->{windowStartEpoch} + 4,
             'an ordinary subscription afterwards starts a fresh run, not the abandoned one' );
@@ -580,19 +665,64 @@ SKIP: {
             'the helper waited for the command to finish' );
     };
 
-    subtest 'stale alone does not reject: a silent command still resolves' => sub {
-        my $cell = $obs->{runcmd_stale_resolves} || {};
-        ok( $cell->{settled}, 'the promise settles' );
-        ok( !$cell->{rejected}, 'it does not reject' );
-        ok( _segments_match( $cell->{segments}, 'start', 'resumed line' ),
-            'the call resolves with the output after the silence' );
-        ok( defined $cell->{elapsedMs} && $cell->{elapsedMs} >= 46000,
-            'the call was still pending through the stale window' );
+    subtest 'the stale close rejects a pending call as connection' => sub {
+        my $cell = $obs->{runcmd_stale_close_rejects} || {};
+        ok( $cell->{startDelivered},
+            'premise: the command start line reached the library' );
         ok( $cell->{sawStale}, 'the stale state was actually entered' );
-        ok( defined $cell->{staleAfterMs} && $cell->{staleAfterMs} >= 44000,
+        ok( defined $cell->{silenceMs} && $cell->{silenceMs} >= 44000,
             'the stale state came only after the full silence window' );
         ok( $cell->{pendingAtStale},
             'the call was still pending when the stale state fired' );
+        ok( $cell->{settled}, 'the promise settles' );
+        is( $cell->{settles}, 1,
+            'it settles exactly once, through the reconnect and the resumed window' );
+        is( ( $cell->{rejected} || {} )->{kind}, 'connection',
+            'the rejection kind is connection' );
+        is( ( $cell->{rejected} || {} )->{message},
+            'D2WS.runCommand: the connection closed while the command was pending',
+            'the rejection names the close while pending' );
+        ok( !defined $cell->{resolved}, 'it does not resolve' );
+        my $out = _out_segments( ( $cell->{rejected} || {} )->{output} );
+        ok( $out && @$out == 1 && $out->[0] =~ /^start \d+$/,
+            'the rejection carries the output before the silence and no resumed line' );
+        # Proof 1215, Windows: stale at the full window plus
+        # the one-second check, then a close handshake that
+        # took most of the three seconds the next cell then allowed,
+        # lands past 48 without the command ending anything:
+        # kind connection and no resumed line above already
+        # prove that. The bound that bites is settle-after-
+        # stale below; this cell holds the silence floor.
+        diag( 'stale silence ms: ' . ( $cell->{silenceMs} // 'undef' )
+              . ' settle after silence ms: '
+              . ( $cell->{settleAfterSilenceMs} // 'undef' )
+              . ' settle after stale ms: '
+              . ( $cell->{settleAfterStaleMs} // 'undef' ) );
+        ok( defined $cell->{settleAfterSilenceMs}
+              && $cell->{settleAfterSilenceMs} >= 44000,
+            'the close settles the call only after the full silence window' );
+        # The watchdog bound plus scheduling (CodeRabbit,
+        # PR 566): a native close anywhere inside the five
+        # seconds is valid, and a close that never lands is
+        # completed at five - the old three second bound
+        # failed both, on a platform timing this fixture
+        # does not force. The fake-transport cells in t/1177
+        # discriminate the five seconds themselves.
+        ok( defined $cell->{settleAfterStaleMs}
+              && $cell->{settleAfterStaleMs} >= 0
+              && $cell->{settleAfterStaleMs} < 7500,
+            'the call settles on the stale close itself, inside the watchdog bound' );
+        my $states = $cell->{states} || [];
+        my ($stale_i) = grep { $states->[$_] eq 'stale' } 0 .. $#$states;
+        my ($close_i) = grep { $states->[$_] eq 'close' } 0 .. $#$states;
+        my ($again_i) = grep { $states->[$_] eq 'reconnected' } 0 .. $#$states;
+        ok( defined $stale_i && defined $close_i && $close_i > $stale_i,
+            'the states run stale then close' );
+        ok( defined $again_i && defined $close_i && $again_i > $close_i,
+            'the library reconnects after the stale close' );
+        ok( defined $stale_i
+              && !( grep { $_ eq 'open' } @{$states}[ $stale_i .. $#$states ] ),
+            'no open state resurrects the stale socket' );
     };
 
     subtest 'guard: an ordinary subscription runs undisturbed alongside' => sub {
@@ -1133,6 +1263,18 @@ SKIP: {
 
     subtest 'unsent replacement withdrawn: the standing entry replays on reconnect' => sub {
         my $cell = $obs->{runcmd_unsent_replacement_withdrawn} || {};
+        diag explain $cell;
+        ok( $cell->{bStood}, 'the earlier replacement stood' );
+        ok( $cell->{aStood}, 'the standing entry stood before the drop' );
+        ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
+            'the standing entry replays on the reconnect and receives its run output' );
+        ok( $cell->{closingSeen},
+            'the closing frame arrives for the replayed run' );
+    };
+
+    subtest 'unsent replacement withdrawn over a raw socket: Node client or server' => sub {
+        my $cell = $obs->{runcmd_unsent_replacement_raw549} || {};
+        diag explain $cell;
         ok( $cell->{bStood}, 'the earlier replacement stood' );
         ok( $cell->{aStood}, 'the standing entry stood before the drop' );
         ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
@@ -1143,6 +1285,7 @@ SKIP: {
 
     subtest 'disconnected resubscribe: the genuine refusal reaches both consumers' => sub {
         my $cell = $obs->{runcmd_disconnected_shield_refusal} || {};
+        diag explain $cell;
         ok( $cell->{callStaged}, 'the close notification staged the joined call' );
         ok( $cell->{bStood}, 'the replacement stood before the withdrawal' );
         ok( $cell->{settled}, 'the joined call settles' );
@@ -1480,6 +1623,15 @@ SKIP: {
             'the later call completes on a fresh run' );
     };
 }
+
+# Stop the server before the plan: nothing else does (no DESTROY in
+# WebSocket, and GoRoutine's END drain leaves a running routine
+# behind), so an unstopped serving thread slices into interpreter
+# teardown. Proof 1312 hit exactly that on the VM leg - all 80
+# subtests green, then panic: MUTEX_LOCK (22) in pad.c building a
+# loop closure, no plan, exit 9. A stop() that dies on unproven
+# teardown is a real finding, so it is surfaced, not swallowed.
+$server->stop if $server && $started;
 
 done_testing();
 
