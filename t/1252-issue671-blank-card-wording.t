@@ -104,6 +104,8 @@ sub pin_blank {
       $html =~ /editor-block-missing" data-section="([A-Z0-9]+)"/g;
     is_deeply( \@placeholders, [qw(HEAD HTML CODE1)],
         "$label: premise, HEAD HTML CODE1 placeholders in place, in order" );
+    is( count( $html, '<section class="editor-intro">' ), 1,
+        "$label: exactly one intro card stands" );
     is( card($html), $CARD,
         "$label: the intro card whole, exact heading and paragraph" );
     ok( card($html) !~ /first page|fresh install/i,
@@ -136,6 +138,8 @@ my ( $s2, $existing ) = get('/app/workspacepage/edit');
 is( $s2, 200, 'premise: the saved page serves' );
 ok( index( $existing, 'SAVED671' ) >= 0,
     'premise: the saved work stands in its editor' );
+is( count( $existing, '<section class="editor-intro">' ), 1,
+    'existing page: exactly one intro card stands' );
 is( card($existing), $EXISTING,
     'existing page: intro card unchanged, word for word' );
 ok( !-e $store->page_file('index'), 'premise: still no index page' );
@@ -148,11 +152,16 @@ is( card($root), card($fresh),
 # this ticket changes no behaviour: it keeps the existing card.
 my ( $s4, $named ) = get('/app/other671/edit');
 is( $s4, 200, 'named new editor serves' );
+is( count( $named, '<section class="editor-intro">' ), 1,
+    'named new editor: exactly one intro card stands' );
 is( card($named), $EXISTING, 'named new editor: card unchanged' );
 
-# The card function over its whole state space, so any other
-# blank editor is judged and the blank condition itself cannot
-# widen or narrow under a wording change.
+# The card function over its whole reachable state space, so
+# any other blank editor is judged and the blank condition
+# itself cannot widen or narrow under a wording change. Every
+# named section is judged present, present and empty, and
+# missing beside the blank shape; CODE01 canonicalises to
+# CODE1; and CODE2 and above are judged as they stand today.
 my $intro = Developer::Dashboard::Web::App->can('_editor_intro_html');
 ok( $intro, 'premise: the intro card function stands' );
 my %blank = ( TITLE => 'present', STASH => 'present and empty' );
@@ -169,7 +178,34 @@ is( $intro->( { %blank, STASH => 'present' } ), $EXISTING,
     'STASH filled: not blank' );
 is( $intro->( { %blank, TITLE => 'present and empty' } ), $EXISTING,
     'TITLE empty: not the seeded blank' );
+# Each seeded block missing on its own, absent and spelled
+# missing: the other requirement standing cannot answer for
+# it, so treating a missing TITLE or STASH as blank reds here.
+is( $intro->( { TITLE => 'present' } ), $EXISTING,
+    'TITLE present, STASH absent: not blank' );
+is( $intro->( { TITLE => 'present', STASH => 'missing' } ), $EXISTING,
+    'TITLE present, STASH missing: not blank' );
+is( $intro->( { STASH => 'present and empty' } ), $EXISTING,
+    'STASH present and empty, TITLE absent: not blank' );
+is( $intro->( { TITLE => 'missing', STASH => 'present and empty' } ),
+    $EXISTING, 'STASH present and empty, TITLE missing: not blank' );
 is( $intro->( {} ), $EXISTING, 'no states: existing card, no claim' );
+is( $intro->( { %blank, CODE01 => 'present' } ), $EXISTING,
+    'CODE01 present: canonical CODE1, not blank' );
+# CODE2 and above, today and unchanged (Requirement 4, no
+# behaviour change): the blank condition has never read them,
+# so a blank shape carrying CODE2 still takes the blank card.
+# That means "only two blocks" is pre-existing and untrue in
+# that state, before this ticket and after it; the ticket does
+# not fix the condition and these pins do not widen it either
+# way. They hold the wording change to wording: a fix that
+# quietly moves CODE2 to the existing card reds here.
+is( $intro->( { %blank, CODE2 => 'present' } ), $CARD,
+    'CODE2 present: blank card today, condition unchanged' );
+is( $intro->( { %blank, CODE2 => 'present and empty' } ), $CARD,
+    'CODE2 present and empty: blank card today, condition unchanged' );
+is( $intro->( { %blank, CODE9999 => 'present' } ), $CARD,
+    'CODE9999 present: blank card today, condition unchanged' );
 
 # Requirement 6 census. Product and tests: the old card nowhere,
 # this file excepted because it names the forbidden strings.
