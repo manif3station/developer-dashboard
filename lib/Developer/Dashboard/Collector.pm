@@ -14,7 +14,7 @@ use Time::HiRes qw(time);
 
 use Developer::Dashboard::FileSlurp qw(slurp_file);
 use Developer::Dashboard::IsoTimestamp ();
-use Developer::Dashboard::JSON qw(json_encode json_decode json_decode_state);
+use Developer::Dashboard::JSON qw(json_encode_stored json_decode_stored json_decode_stored_state);
 use Developer::Dashboard::PathsRegistryArg qw(require_paths_arg);
 use Developer::Dashboard::TimeUtils qw(_now_iso8601);
 use Developer::Dashboard::WriteSequence qw(next_write_number destination_state_root);
@@ -93,7 +93,7 @@ sub read_job {
         next if !-f $file;
         open my $fh, '<:raw', $file or die "Unable to read $file: $!";
         local $/;
-        return json_decode_state(<$fh>);
+        return json_decode_stored_state(<$fh>);
     }
     return;
 }
@@ -863,7 +863,7 @@ sub _with_trailing_newline {
 # Output: written file path string.
 sub _atomic_write_json {
     my ( $self, $file, $data ) = @_;
-    return $self->_atomic_write_text( $file, json_encode($data) );
+    return $self->_atomic_write_text( $file, json_encode_stored($data) );
 }
 
 # _pending_path($file)
@@ -917,7 +917,7 @@ sub _read_status_file {
     open my $fh, '<:raw', $file or die "Unable to read $file: $!";
     local $/;
     my $raw = <$fh>;
-    my $data = eval { json_decode($raw) };
+    my $data = eval { json_decode_stored($raw) };
     return $data if !$@;
     return;
 }
