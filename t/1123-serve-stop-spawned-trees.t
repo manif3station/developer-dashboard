@@ -2996,6 +2996,22 @@ sub _await_frame1 {
             || $staging !~ /issue 479 staging heartbeat: port %d waiting %\.0fs of a %ds bound, cap %\.0fs/
             || $staging_code !~ /my \$started\s+= Time::HiRes::time\(\);\s*my \$cap_seconds = 3 \* \$bound;\s*my \$cap_deadline = \$started \+ \$cap_seconds;\s*if \( defined \$hard_deadline && \$hard_deadline < \$cap_deadline \) \{\s*\$cap_deadline = \$hard_deadline;\s*\$cap_seconds\s+= \$hard_deadline - \$started;\s*\$cap_seconds\s+= 0 if \$cap_seconds < 0;\s*\}.*?my \$quiet_since = \$started;\s*my \$last_beat\s+= \$started;\s*my \$poll\s+= 0;\s*while \(1\) \{.*?my \$sleep\s+= 0\.5;.*?\$sleep = \$remain if \$remain < \$sleep;.*?Time::HiRes::sleep\(\$sleep\) if \$sleep > 0;\s*\$poll\+\+;\s*my \$beat_now = Time::HiRes::time\(\);\s*if \( \$beat_now - \$last_beat >= \( \$bound < 60 \? \$bound : 60 \) \/ 2 \) \{\s*\$last_beat = \$beat_now;\s*diag\( sprintf.*?\$port, \$beat_now - \$started, \$bound, \$cap_seconds \);\s*\}\s*next if \$poll % \$sample_every;/s )
         { push @missing, '_await_staging cap, poll or 479 heartbeat clock seat moved or gone' }
+        # Assignment census (Marta round four): the seat
+        # gaps (the $ask closure, the loop head) must not
+        # admit an overwrite one line later - cap_deadline
+        # reset to bound cutting 3x to 1x, last_beat at
+        # loop top silencing the 479 beat, started/poll/
+        # quiet_since reset. Exact counts in the stripped
+        # sub, compound assignments included, $poll++ not
+        # an assignment; any overwrite anywhere reds.
+        my %hb_assign = ( started => 1, cap_deadline => 2,
+            cap_seconds => 3, last_beat => 2, poll => 1,
+            quiet_since => 2 );
+        for my $var ( sort keys %hb_assign ) {
+            my $n = () = $staging_code =~ /\$\Q$var\E\b\s*(?:\+=|-=|\*=|\/=|%=|\.=|\|\|=|&&=|\/\/=|=(?![=~>]))/g;
+            push @missing, "_await_staging \$$var assigned $n times, want $hb_assign{$var}"
+              if $n != $hb_assign{$var};
+        }
         ok( !@missing,
             '732: exact call, default, poll and scale seats unmoved, http beats both sides of its probe' )
           or diag( join( '; ', @missing ) );
