@@ -357,6 +357,24 @@ if ( $mode =~ /\Aleader-(sleep|exit)\z/ ) {
     close $cf;
     exit 0;
 }
+if ( $mode eq 'session-sleep' ) {
+    POSIX::setsid() > 0 or exit 2;
+    sleep 30; exit 0;
+}
+if ( $mode eq 'worker-outgroup' ) {
+    POSIX::setsid() > 0 or exit 2;
+    my $c = open3( my $in, my $out, my $err, $^X, $0, 'session-sleep' );
+    close $in;
+    # The child file is written only once the child truly
+    # stands in its own group, so the premise is waited for.
+    my $until = time() + 10;
+    select undef, undef, undef, 0.05
+      while getpgrp($c) != $c && time() < $until;
+    open my $cf, '>', $childfile or exit 3;
+    print {$cf} $c;
+    close $cf;
+    sleep 30; exit 0;
+}
 exit 4;
 HELPER
 my $driver = File::Spec->catfile( $tmp, 'driver.pl' );
@@ -562,6 +580,10 @@ my $real_col_proof =
   \&Developer::Dashboard::CollectorRunner::_signal_proof_holds;
 my $real_ajax =
   \&Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees;
+my $real_census618 =
+  \&Developer::Dashboard::RuntimeManager::_census_recorded_ajax_trees;
+my $real_checked618 =
+  \&Developer::Dashboard::RuntimeManager::_checked_proof;
 my $real_proc_rows =
   \&Developer::Dashboard::RuntimeManager::_proc_tree_rows;
 my $real_companion =
@@ -1411,6 +1433,120 @@ my $result = eval {
         sprintf '%s/%d/%d/%d/%d',
           $died ? 'die' : !defined $v ? 'undef' : $v,
           -f $record ? 1 : 0, $cleaned, $child_alive, $premise }
+
+    elsif ( $cell =~ /\Aajaxcensus(lost|back|control|dead)\z/ ) {
+        # Q 4990805679, staged not assumed: the recorded
+        # census answers 0 on no listing and its caller
+        # discards it. A real recorded worker stands live at
+        # the census with a real out-of-group child (own
+        # session, no marker), and dies during the stop, at
+        # the first sweep seam after the census - the
+        # ordinary sweep death, timed deterministically, no
+        # verdict staged. lost: no listing through census
+        # and cash-out. back: listing lost at the census,
+        # the real listing again from the sweep on. control:
+        # the real listing throughout, so the census retains
+        # the child and the cash-out must deal with it. dead:
+        # the boundary - worker already dead at the census,
+        # nothing retained, no listing ever, which no fix
+        # may leave unclean for ever. The real census, real
+        # cash-out, real stop_web, real proof gate; only the
+        # serve surroundings and the listing's availability
+        # are staged, and the record carries the worker's
+        # real start token read before the stop.
+        my $shape = $1;
+        require POSIX;
+        my $dir = $ENV{FAKE618_OUT}; $dir =~ s{[/\\][^/\\]+\z}{};
+        my $record = "$dir/ajax618census$shape.json";
+        open my $rf, '>', $record or die $!;
+        print {$rf} '{"pid":0}'; close $rf;
+        my $childfile = "$dir/child618census$shape.pid";
+        unlink $childfile;
+        my ( $worker, $child );
+        if ( $shape eq 'dead' ) {
+            $worker = $spawn618->('session-exit');
+            waitpid( $worker, 0 );
+            $child = 0;
+        }
+        else {
+            $worker = $spawn618->( 'worker-outgroup', $childfile );
+            my $until = time() + 10;
+            sleep 0.05 while !-s $childfile && time() < $until;
+            open my $cfh, '<', $childfile
+              or die "worker staging wrote no child file: $!";
+            $child = <$cfh>; close $cfh; $child =~ s/\D//g;
+        }
+        # The worker's real token, where a listing exists to
+        # read it from; a no-procfs leg carries a plain one,
+        # as its records do, and only lost/dead run there.
+        my $rows0 = eval { $rt->$real_proc_rows };
+        my ($wrow) = $rows0 ? grep { $_->{pid} == $worker } @$rows0 : ();
+        my $premise =
+            $shape eq 'dead'
+          ? ( !kill( 0, $worker ) && !kill( 0, -$worker ) ) ? 1 : 0
+          : ( $child && kill( 0, $worker ) && kill( 0, $child )
+              && getpgrp($worker) == $worker
+              && getpgrp($child) == $child
+              && ( $shape eq 'lost' || $wrow ) ) ? 1 : 0;
+        $setup_web->();
+        *Developer::Dashboard::RuntimeManager::_census_recorded_ajax_trees =
+          $real_census618;
+        *Developer::Dashboard::RuntimeManager::_checked_proof =
+          $real_checked618;
+        *Developer::Dashboard::RuntimeManager::_pid_is_running =
+          $real_pid_running;
+        *Developer::Dashboard::ProcessSupervision::_process_has_exited =
+          sub { 0 };
+        *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
+          sub { 0.2 };
+        *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees =
+          $real_ajax;
+        my $listing = $shape eq 'control' ? 1 : 0;
+        *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+            return undef if !$listing;
+            my $self = shift;
+            return $self->$real_proc_rows(@_);
+        };
+        my $swept = 0;
+        *Developer::Dashboard::RuntimeManager::_managed_ajax_processes =
+          sub {
+            if ( !$swept++ && $shape ne 'dead' ) {
+                kill 9, $worker;
+                waitpid( $worker, 0 );
+                $listing = 1 if $shape eq 'back';
+            }
+            return ();
+          };
+        # Through the real record file and reader: the
+        # census writes its retained pairs there and the
+        # cash-out re-reads them, so a staged hash answering
+        # fresh every call would lose the pairs itself and
+        # red an innocent control.
+        require File::Path;
+        File::Path::make_path("$dir/records618census$shape");
+        $record = "$dir/records618census$shape/$worker.record";
+        open my $pf, '>', $record or die $!;
+        print {$pf} "pid=$worker\npgid=$worker\nstarttime="
+          . ( $wrow ? $wrow->{started} : 1 ) . "\n";
+        print {$pf} "startticks=$wrow->{ticks}\n"
+          if $wrow && defined $wrow->{ticks};
+        close $pf;
+        $rt->{files} =
+          bless { dir => "$dir/records618census$shape" }, 'Fake618Store';
+        my $cleaned = 0;
+        *Developer::Dashboard::RuntimeManager::_cleanup_web_files =
+          sub { $cleaned = 1; 1 };
+        my $v = eval { $rt->stop_web };
+        my $died = $@; push @warnings, $died if $died;
+        my $child_alive = ( $child && kill( 0, $child ) ) ? 1 : 0;
+        my $worker_alive = kill( 0, $worker ) ? 1 : 0;
+        kill 9, $child if $child;
+        kill 9, $worker;
+        waitpid( $worker, 0 );
+        sprintf '%s/%d/%d/%d/%d/%d',
+          $died ? 'die' : !defined $v ? 'undef' : $v,
+          -f $record ? 1 : 0, $cleaned, $child_alive, $premise,
+          $worker_alive }
     elsif ( $cell =~ /\Aport(noroad|procempty|inode|inodepid|inodeclosed|inodereplaced|inodereplacedpid|inodelost)\z/ ) {
         # The real lsof and proc roads: ss absent, lsof
         # absent by its 127 Cant exec shape, and the proc
@@ -4791,6 +4927,71 @@ SKIP: {
     unlike( $e->{invoked}, qr/-ano/,
         'netstat resolver empty: no netstat was run over an empty resolution' )
       or diag _evidence($e);
+}
+
+# Q 4990805679 (PR647, 7b4b8805d6): the recorded census
+# answers 0 where no listing stands and stop_web discards
+# it. Staged both ways with a real worker live at the census
+# and a real out-of-group child, the worker dying in the
+# sweeps: persistent no listing, and listing lost at the
+# census then back for the cash-out. Unknown refuses (618
+# ACs, safety only): a stop that never censused a live
+# recorded worker may read clean only with the child dealt
+# with and gone, never over it standing with the records
+# consumed. Boundaries beside them: the listing working
+# throughout deals with the child clean, and a worker
+# already dead at the census carrying nothing retained
+# stops clean with no listing ever - a fix refusing every
+# failed census leaves that record unclean for ever on a
+# no-procfs host, and reds here.
+SKIP: {
+    skip 'real out-of-group child: POSIX shape, no setsid on Windows', 4 if $win;
+    my $d = _run( 'ajaxcensusdead', FAKE618_MODE => 'realps',
+        FAKE618_DEADLINE => 30 );
+    is( $d->{result}, 'undef/0/1/0/1/0',
+        'ajax census boundary: dead at the census, nothing retained, no listing ever, still clean and consumed' )
+      or diag "text=$d->{text}";
+    my $r = _run( 'ajaxcensuslost', FAKE618_MODE => 'realps',
+        FAKE618_DEADLINE => 30 );
+    like( $r->{result} || '', qr/\A(?:die|0|undef)\/\d\/\d\/\d\/1\/\d\z/,
+        'ajax census lost premise: worker live at the census, real out-of-group child' )
+      or diag "text=$r->{text}";
+    ok( $r->{finished}
+          && ( ( $r->{result} || '' ) =~ /\A(?:die|0)\/1\/0\/1\/1\/\d\z/
+            || ( $r->{result} || '' ) =~ /\Aundef\/0\/1\/0\/1\/0\z/ ),
+        'ajax census lost: no listing through census and cash-out refuses with records kept, or clean only with the child gone, never clean over it' )
+      or diag "finished=$r->{finished} text=$r->{text}";
+    ok( ( $r->{result} || '' ) =~ /\Aundef\//
+          || ( $r->{text} =~ /ajax|census|listing/i
+            && $r->{text} =~ /unknown|unproven|standing|not proven|refus|listing|left|incomplete|unjudged/i ),
+        'ajax census lost: a refusal names the census or ajax and why' )
+      or diag "text=$r->{text}";
+}
+SKIP: {
+    skip 'real procfs listing lost and back: procfs POSIX decides, no listing to restore elsewhere', 5
+      if $win || !-d '/proc';
+    my $c = _run( 'ajaxcensuscontrol', FAKE618_MODE => 'realps',
+        FAKE618_DEADLINE => 30 );
+    is( $c->{result}, 'undef/0/1/0/1/0',
+        'ajax census control: listing throughout, census retains the out-of-group child, cash-out deals with it, clean' )
+      or diag "text=$c->{text}";
+    my $r = _run( 'ajaxcensusback', FAKE618_MODE => 'realps',
+        FAKE618_DEADLINE => 30 );
+    like( $r->{result} || '', qr/\A(?:die|0|undef)\/\d\/\d\/\d\/1\/\d\z/,
+        'ajax census back premise: worker live at the census, real out-of-group child, real token' )
+      or diag "text=$r->{text}";
+    ok( $r->{finished}
+          && ( ( $r->{result} || '' ) =~ /\A(?:die|0)\/1\/0\/1\/1\/\d\z/
+            || ( $r->{result} || '' ) =~ /\Aundef\/0\/1\/0\/1\/0\z/ ),
+        'ajax census back: listing lost at the census, back for the cash-out, refuses with records kept or clean only with the child gone, never clean over it' )
+      or diag "finished=$r->{finished} text=$r->{text}";
+    ok( ( $r->{result} || '' ) =~ /\Aundef\//
+          || ( $r->{text} =~ /ajax|census|listing/i
+            && $r->{text} =~ /unknown|unproven|standing|not proven|refus|listing|left|incomplete|unjudged/i ),
+        'ajax census back: a refusal names the census or ajax and why' )
+      or diag "text=$r->{text}";
+    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 20,
+        'ajax census back: answered inside the driver bound, never a hang' );
 }
 
 done_testing();
