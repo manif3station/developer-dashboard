@@ -950,3 +950,128 @@ legs judge, skips named as skips. 657 owns params() in saved CODE,
 so no cell here prints params from saved CODE.
 
 =cut
+
+__END__
+
+=head1 NAME
+
+t/1212-issue626-capture-encoding.t - captured and streamed encoding for CODE and Ajax, closed handles included
+
+=head1 PURPOSE
+
+Pin issue 626 in 61 cells. Captured CODE: Chinese, flagged
+cafe alone, emoji, cafe in a later print than Chinese, an
+overloaded object and a saved Ajax cleanup name stand exact
+once on the page, with raw UTF-8 bytes, plain syswrite and
+an invalid byte beside valid Chinese as controls that never
+lose the valid text or raise a runtime error. STDERR carries
+the same text exact in errors. Streamed Ajax on both carriers,
+the transient writer in process and the saved child: flagged
+parameters, cafe alone, printf, raw bytes whole on the wire,
+valid UTF-8 source literals decoded beside parameters, a
+mixed flagged and raw print list, a saved POST body parameter,
+and sequences split inside themselves, ending exactly at a
+print or syswrite boundary, or straddling the saved 8192
+byte sysread, exact once with no replacement character.
+Token CODE literals beside flagged text stand exact too. The
+stream handle itself: a second close, writes after close and
+the whole closed surface answer as a real Perl handle does,
+false or undef with EBADF, tell -1, eof true, fileno undef,
+readline undef and an empty list; a real handle reopens after
+close and the new destination takes the bytes; a writer that
+reports the client gone answers false with EPIPE, syswrite
+included, while a writer answering undef or true stays
+success; and crlf stacked with an encoding layer in either
+order encodes exactly once.
+
+=head1 WHY IT EXISTS
+
+Product-run code printed non-ASCII into captures and streams
+that were neither character nor byte honest: Wide character
+warnings reached the page, flagged text died or came back as
+mojibake, valid UTF-8 literals were upgraded byte by byte
+beside flagged parameters, and a wide streamed chunk died
+where a socket syswrite dies. The ruled middle shape keeps
+real handles, disciplines only Perl's own Wide warning line
+in product-run code, encodes streamed output by the flag,
+and decodes valid UTF-8 source. Discipline is where a lazy
+fix over-filters, so a user's own Wide phrase on STDOUT and
+STDERR, a genuine warning beside Chinese output, and user
+warnings spelling the Wide shape with their own function or
+line, newline ended or with Perl's location appended, all
+stand exact on the CODE, transient and saved faces. Exact
+once with the mojibake spelling absent is demanded, because
+a substring pin passes on a doubled or mangled marker beside
+a good one. Cell 27 is the one named exception: stdout
+printed before a die is a failing TODO, unruled and
+non-gating for 626, never a pass; the gating die cell beside
+it demands the message exact once, 200, no Wide or path leak.
+
+=head1 WHEN TO USE
+
+When changing CODE capture, warning handling for product-run
+code, source decoding, the transient or saved Ajax stream
+roads, PageRuntime or its stream handle, the saved child
+plumbing, or the save-then-redirect landing these CODE cells
+ride. Also before claiming an encoding layer, a tied handle
+or a per-chunk decode is a safe fix: the raw split, syswrite
+and invalid-byte controls here are the cells such shapes red.
+
+=head1 HOW TO USE
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1212-issue626-capture-encoding.t
+
+The file stages its own temp home and drives the real
+application handler in process, the saved Ajax face through
+its real child; it needs no server, no browser and no
+network. CODE cells judge the whole road, not only the page:
+the save answers 303 to the exact Location, a counter on the
+CODE line proves zero runs on the POST and exactly one on
+the landing GET, and only that served Location is ever
+followed. Streamed bodies are pushed through a real syswrite
+to a file, so a wide chunk dies as it dies on a socket, and
+the streamed premise, route taken and chunks emitted, is
+asserted before any encoding demand; observed chunk
+boundaries are deliberately not pinned, because buffering a
+partial sequence whole is a correct fix. Closed-handle cells
+clear the error number before every face, so a stale error
+cannot pass a cell. Read the run record and residuals above
+the end marker for what was ruled out and what is named but
+not pinned; a TODO pass in cell 27 must be reported, never
+accepted silently.
+
+=head1 WHAT USES IT
+
+The issue 626 cycle and every later change to capture or
+streaming: these pins first, another pair attacks them, the
+developer implements with the tests unchanged, the original
+tester hostile-reads, then proof on all legs, reviewers and
+the security scan. Reviewer rounds added cells here rather
+than arguing in prose, the user warning shapes, token CODE
+literals, the closed surface, disconnect and the layered
+handle. The descriptor regression contract stays in
+t/1191-issue612-play-after-typing.t, run beside this file
+and never copied into it.
+
+=head1 EXAMPLES
+
+A CODE block printing Chinese and cafe, saved from the blank
+editor and Played, answers 303 to the stored page; the
+landing GET runs the code once, both markers stand exact
+once with no Wide line, no runtime error and no module line,
+and a user warning naming its own function in the Wide shape
+survives exact while Perl's own line is disciplined.
+
+A saved Ajax endpoint whose Chinese sequence straddles the
+8192 byte sysread streams the whole bytes exact with no
+replacement character, raw bytes with an invalid byte beside
+valid Chinese keep both halves, and a die after Chinese
+answers 200 with the text and the die message exact once.
+
+A stream handle closed twice answers false with EBADF the
+second time, print and syswrite after close deliver nothing,
+the real face reopens and takes bytes again, and a writer
+reporting the client gone makes print and syswrite answer
+false with EPIPE so user code can see the disconnect.
+
+=cut
