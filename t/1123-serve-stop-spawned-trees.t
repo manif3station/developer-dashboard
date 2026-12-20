@@ -925,10 +925,55 @@ sub _pair {
     return [ $pid, $token, $name ];
 }
 
+# Issue 732: one file-global heartbeat clock for every long
+# silent wait. The proof harness kills after 180 seconds
+# without output, so no wait may stay silent anywhere near
+# that: every poll loop calls _heartbeat in its body and the
+# global clock diags only when due, never reset per wait, so
+# stacked waits each just under the interval still beat.
+# Diag only; no bound, judgement, poll or scale seat moves.
+my $heartbeat_last_beat;
+
+sub _heartbeat_seconds {
+    my $v = $ENV{DD1123_HEARTBEAT_SECONDS};
+    return 20 if !defined $v || $v !~ /\A(?:\d+(?:\.\d+)?|\.\d+)\z/;
+    return ( $v > 0 && $v <= 60 ) ? $v + 0 : 20;
+}
+
+sub _heartbeat {
+    my ( $label, $started, $bound ) = @_;
+    my $now = Time::HiRes::time();
+    return
+      if defined $heartbeat_last_beat
+      && $now - $heartbeat_last_beat < _heartbeat_seconds();
+    $heartbeat_last_beat = $now;
+    my $elapsed = $now - $started;
+    $elapsed = 0 if $elapsed < 0;
+    diag( sprintf
+          'issue 732 heartbeat: %s waiting %.1fs of a %ss bound at %.3f',
+        $label, $elapsed, $bound, $now );
+    return;
+}
+
+sub _heartbeat_sleep {
+    my ( $seconds, $label ) = @_;
+    my $started = Time::HiRes::time();
+    my $remain  = $seconds;
+    while ( $remain > 0 ) {
+        _heartbeat( $label, $started, $seconds );
+        my $slice = $remain < 0.25 ? $remain : 0.25;
+        Time::HiRes::sleep($slice);
+        $remain = $seconds - ( Time::HiRes::time() - $started );
+    }
+    _heartbeat( $label, $started, $seconds );
+    return;
+}
+
 sub _wait_dead {
     my ( $pairs, $bound ) = @_;
     my $deadline = time() + $bound;
     while ( time() < $deadline ) {
+        _heartbeat( '_wait_dead', $deadline - $bound, $bound );
         my @alive = grep { _alive( $_->[0], $_->[1] ) } @$pairs;
         return if !@alive;
         Time::HiRes::sleep(0.25);
@@ -1006,6 +1051,7 @@ sub _await_exit {
     my ( $pid, $bound ) = @_;
     my $deadline = time() + $bound;
     while ( time() < $deadline ) {
+        _heartbeat( '_await_exit', $deadline - $bound, $bound );
         return 1 if process_exited($pid);
         Time::HiRes::sleep(0.25);
     }
@@ -1066,6 +1112,7 @@ sub _http_status {
     $deadline = $cap_deadline if $cap_deadline && $cap_deadline < $deadline;
     my $line     = q{};
     while ( $line !~ /\n/ ) {
+        _heartbeat( '_http_status', $deadline - 10, 10 );
         my $remain = $deadline - Time::HiRes::time();
         last if $remain <= 0;
         last if !$sel->can_read($remain);
@@ -1082,7 +1129,10 @@ sub _await_http {
     my ( $port, $bound ) = @_;
     my $deadline = time() + $bound;
     while ( time() < $deadline ) {
-        return 1 if _http_status($port);
+        _heartbeat( '_await_http', $deadline - $bound, $bound );
+        my $answered = _http_status($port);
+        _heartbeat( '_await_http', $deadline - $bound, $bound );
+        return 1 if $answered;
         Time::HiRes::sleep(0.5);
     }
     return 0;
@@ -1189,6 +1239,8 @@ sub _await_port_timewait_clear {
     my ( $port, $bound ) = @_;
     my $deadline = time() + ( $bound || 90 );
     while (1) {
+        _heartbeat( '_await_port_timewait_clear',
+            $deadline - ( $bound || 90 ), $bound || 90 );
         my $waiting = 0;
         for my $table ( '/proc/net/tcp', '/proc/net/tcp6' ) {
             open my $fh, '<', $table or next;
@@ -1313,6 +1365,7 @@ sub _clear_port_holders {
     my $deadline = Time::HiRes::time() + $bound;
     my %named;
     while (1) {
+        _heartbeat( '_clear_port_holders', $deadline - $bound, $bound );
         my %seen;
         my @pids = grep { !$seen{$_}++ }
           ( _listener_pids($p1), _listener_pids($p2) );
@@ -2044,6 +2097,8 @@ sub _await_census {
     my ( $home, $case, $want, $bound ) = @_;
     my $deadline = time() + ( $bound || 30 );
     while ( time() < $deadline ) {
+        _heartbeat( '_await_census', $deadline - ( $bound || 30 ),
+            $bound || 30 );
         my $pairs = _census_pairs( $home, $case );
         return $pairs if @$pairs >= $want;
         Time::HiRes::sleep(0.25);
@@ -2071,7 +2126,9 @@ sub _census_pids {
 }
 
 sub _drive_ajax {
-    my ( $home, $port, $file, $query, $case, $want ) = @_;
+    my ( $home, $port, $file, $query, $case, $want, $census_bound, $record_bound ) = @_;
+    $census_bound = 60 if !defined $census_bound;
+    $record_bound = 10 if !defined $record_bound;
     # The handlers write to one census file per case for
     # the whole run, so a drive reads only the pids that
     # are new since its own snapshot: pairs from an earlier
@@ -2103,15 +2160,19 @@ sub _drive_ajax {
     my $pid = _spawn_self( $home, $log,
         DD1123_CHILD => 'httpdrive', DD1123_URL => $url, DD1123_OUT => $out );
     my $pairs    = [];
-    my $deadline = time() + 60;
+    my $deadline = time() + $census_bound;
     while ( time() < $deadline ) {
+        _heartbeat( '_drive_ajax census', $deadline - $census_bound,
+            $census_bound );
         my $all = _census_pairs( $home, $case );
         $pairs = [ grep { !$seen{ $_->[0] } } @$all ];
         last if @$pairs >= $want;
         Time::HiRes::sleep(0.25);
     }
-    my $rdeadline = time() + 10;
+    my $rdeadline = time() + $record_bound;
     while ( time() < $rdeadline ) {
+        _heartbeat( '_drive_ajax record', $rdeadline - $record_bound,
+            $record_bound );
         my @rnow = grep { !$rbefore{$_} } glob("$rdir/*.record");
         last if @rnow;
         Time::HiRes::sleep(0.25);
@@ -2134,7 +2195,8 @@ sub _ws_pairs {
 }
 
 sub _drive_ws {
-    my ( $home, $wsport, $identity, $case, $user, $tag ) = @_;
+    my ( $home, $wsport, $identity, $case, $user, $tag, $bound ) = @_;
+    $bound = 150 if !defined $bound;
     # The driver's census file is named for the section as
     # well as the case, so one section's family lines can
     # never satisfy another section's staging.
@@ -2151,9 +2213,10 @@ sub _drive_ws {
         DD1123_USER     => $user || 'ws-helper',
         DD1123_HOLD     => 900,
     );
-    my $deadline = time() + 150;
+    my $deadline = time() + $bound;
     my $pairs    = [];
     while ( time() < $deadline ) {
+        _heartbeat( '_drive_ws', $deadline - $bound, $bound );
         $pairs = _ws_pairs( $census, $case );
         last if @$pairs >= 2;
         Time::HiRes::sleep(0.25);
@@ -2334,6 +2397,7 @@ sub _form_section {
             my @gc;
             my $dl = time() + 15;
             while ( time() < $dl ) {
+                _heartbeat( 'inline $dl wait', $dl - 15, 15 );
                 @gc = _children_of( $pairs->[1][0] );
                 last if @gc;
                 Time::HiRes::sleep(0.25);
@@ -2456,6 +2520,8 @@ sub _await_frame1 {
     my ( $census, $bound ) = @_;
     my $deadline = time() + ( $bound || 40 );
     while ( time() < $deadline ) {
+        _heartbeat( '_await_frame1', $deadline - ( $bound || 40 ),
+            $bound || 40 );
         if ( open my $fh, '<', $census ) {
             while ( my $line = <$fh> ) {
                 if ( $line =~ /^frame1: (.*)$/ ) { close $fh; return $1; }
@@ -3080,7 +3146,7 @@ if ($by_home) {
     # other on a small box, and the companion of a starved
     # serve answers its first handshake minutes late, which
     # is a staging artefact, not the behaviour under pin.
-    Time::HiRes::sleep(20) if $ready;
+    _heartbeat_sleep( 20, 'bystander settle' ) if $ready;
     if ($ready) {
         my ( $dpid, $pairs ) = _drive_ajax( $by_home, $by_port, 'tree.pl', q{}, 'tree', 3 );
         $by_pairs = $pairs;
@@ -3109,6 +3175,7 @@ my $premise = sub {
             "prem-nosuch$attempt", "pu3$attempt" );
         my $deadline = time() + 20;
         while ( time() < $deadline && !$refused ) {
+            _heartbeat( 'inline $deadline wait', $deadline - 20, 20 );
             if ( open my $fh, '<', $c3 ) {
                 while ( my $line = <$fh> ) { $refused = $1 if $line =~ /^refused: (.*)$/; }
                 close $fh;
@@ -3221,7 +3288,7 @@ my $restart_post = sub {
     ok( _http_status($p), 'collector scope: the web serve still answers' );
     _kill_pairs($leaf_pair);
     if ($orphan_pairs) {
-        Time::HiRes::sleep(40);
+        _heartbeat_sleep( 40, 'past grace' );
         _judge_dead( 'restart: forty seconds on, past the grace and a margin, the restarted-away family stays terminated',
             $orphan_pairs, 0 );
     }
@@ -3434,6 +3501,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         {
             my $deadline = time() + 40;
             while ( time() < $deadline ) {
+                _heartbeat( 'inline $deadline wait', $deadline - 40, 40 );
                 my $all = _census_pairs( $home, 'single' );
                 $set1 = [ grep { !$prior{ $_->[0] } } @$all ];
                 last if @$set1 >= 3;
@@ -3484,6 +3552,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
             my $deadline = time() + 30;
             my @new;
             while ( time() < $deadline ) {
+                _heartbeat( 'inline $deadline wait', $deadline - 30, 30 );
                 my $all = _census_pairs( $home, 'single' );
                 @new = grep { !$base{ $_->[0] } } @$all;
                 last if @new >= 3;
@@ -3779,6 +3848,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         if ( defined $record_file ) {
             my $rdl = time() + 15;
             while ( time() < $rdl ) {
+                _heartbeat( 'inline $rdl wait', $rdl - 15, 15 );
                 if ( -f $record_file ) { $record_seen = 1; last; }
                 Time::HiRes::sleep(0.25);
             }
@@ -3880,6 +3950,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     {
         my $dl = time() + 30;
         while ( time() < $dl ) {
+            _heartbeat( 'inline $dl wait', $dl - 30, 30 );
             if ( -f $ready_file ) { $fm_ready = 1; last; }
             Time::HiRes::sleep(0.25);
         }
@@ -4076,6 +4147,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     {
         my $dl = time() + 90;
         while ( time() < $dl ) {
+            _heartbeat( 'inline $dl wait', $dl - 90, 90 );
             if ( -f $th_out && open my $of, '<', $th_out ) {
                 while ( my $line = <$of> ) {
                     chomp $line;
@@ -5004,6 +5076,7 @@ package main;
     my ($zrow);
     my $zdeadline = time() + 10;
     while ( time() < $zdeadline ) {
+        _heartbeat( 'inline $zdeadline wait', $zdeadline - 10, 10 );
         $zrows = $zrm->_proc_tree_rows;
         ($zrow) = grep { $_->{pid} == $zpid } @$zrows;
         last if $zrow && ( $zrow->{state} || q{} ) eq 'Z';
@@ -5217,6 +5290,7 @@ package main;
         my @s1_pairs;
         my $settle = time() + 10;
         while (1) {
+            _heartbeat( 'inline $settle wait', $settle - 10, 10 );
             @s1_pairs = map { _pair( $_, "ports2:worker:$_" ) } _children_of($master);
             last if @s1_pairs && _listener_pids($port) && _listener_pids($wsport);
             last if time() >= $settle;
@@ -5235,6 +5309,7 @@ package main;
         my $held = 0;
         my $hold_window = time() + 3;
         while ( time() < $hold_window ) {
+            _heartbeat( 'inline $hold_window wait', $hold_window - 3, 3 );
             if ( _listener_pids($port) && _listener_pids($wsport) ) { $held = 1; last; }
             Time::HiRes::sleep(0.1);
         }
@@ -5435,6 +5510,7 @@ LOAD
     }
     my $load_deadline = time() + 60;
     while ( time() < $load_deadline ) {
+        _heartbeat( 'inline $load_deadline wait', $load_deadline - 60, 60 );
         my @working = glob( File::Spec->catfile( $pc_home, 'wscratch', 'pool479-*.working' ) );
         last if @working >= @load;
         Time::HiRes::sleep(0.25);
@@ -5629,6 +5705,7 @@ WATCH
         my ($file) = @_;
         my $deadline = time() + 30;
         while ( time() < $deadline ) {
+            _heartbeat( 'inline $deadline wait', $deadline - 30, 30 );
             return 1 if -e $file;
             Time::HiRes::sleep(0.1);
         }
@@ -6209,6 +6286,7 @@ SLOW
         my $title_deadline = time() + 30;
         my $titled_ok = 0;
         while ( time() < $title_deadline ) {
+            _heartbeat( 'inline $title_deadline wait', $title_deadline - 30, 30 );
             $titled_ok = _cmdline_of($a_titled) =~ /d2 web: 127\.0\.0\.1:$a_port/
               && _cmdline_of($b_titled) =~ /d2 web: 127\.0\.0\.1:$b_port/ ? 1 : 0;
             last if $titled_ok;
@@ -6790,6 +6868,7 @@ CAP479
     my $in_window = 0;
     my $window_deadline = time() + 60;
     while ( time() < $window_deadline ) {
+        _heartbeat( 'inline $window_deadline wait', $window_deadline - 60, 60 );
         my $after = _masters();
         my @new = grep { !$before->{$_} } keys %$after;
         my $state = _web_state($home);
@@ -6807,6 +6886,7 @@ CAP479
     my $gen2_seen = 0;
     my $settle_deadline = time() + 45;
     while ( time() < $settle_deadline ) {
+        _heartbeat( 'inline $settle_deadline wait', $settle_deadline - 45, 45 );
         my $now = _masters();
         my @new = grep { !$before->{$_} } keys %$now;
         $gen2_seen = 1
@@ -6845,7 +6925,8 @@ CAP479
         DD1123_COUNT => File::Spec->catfile( $home, 'wscratch', 'noprocs-count.txt' ),
         DD1123_READY => $eready );
     my $erpair = _pair( $epid, 'noprocs:ear' );
-    for ( 1 .. 100 ) { last if -e $eready; Time::HiRes::sleep(0.2); }
+    my $hb_start_6848 = Time::HiRes::time();
+    for ( 1 .. 100 ) { _heartbeat( 'inline staging poll', $hb_start_6848, 20 ); last if -e $eready; Time::HiRes::sleep(0.2); }
     my $spid = Developer::Dashboard::GoRoutine::spawn(
         [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
     my $rm = bless {}, 'Developer::Dashboard::RuntimeManager';
@@ -6893,7 +6974,9 @@ CAP479
           process_group => 1 } );
     _note_pid($wpid);
     my $cpid;
+    my $hb_start_6896 = Time::HiRes::time();
     for ( 1 .. 100 ) {
+        _heartbeat( 'inline staging poll', $hb_start_6896, 20 );
         if ( -e $out ) { $cpid = _slurp($out); $cpid =~ s/\s+//g; last if $cpid; }
         Time::HiRes::sleep(0.2);
     }
@@ -7144,6 +7227,7 @@ package main;
         my $dl = time() + 5;
         my $seen_title = 0;
         while ( time() < $dl ) {
+            _heartbeat( 'inline $dl wait', $dl - 5, 5 );
             # The launcher's arguments carry the title
             # from exec, so a substring match can pass
             # before the child assigns $0 (CodeRabbit
@@ -7194,6 +7278,7 @@ package main;
     my $rdl = time() + 5;
     my $rseen = 0;
     while ( time() < $rdl ) {
+        _heartbeat( 'inline $rdl wait', $rdl - 5, 5 );
         my $cmd = _cmdline_of($rpid);
         $cmd =~ s/\s+$//;
         if ( $cmd eq join( q{ }, @rargv ) ) {
@@ -7225,6 +7310,7 @@ package main;
     {
         my $udl = time() + 5;
         while ( time() < $udl ) {
+            _heartbeat( 'inline $udl wait', $udl - 5, 5 );
             last if _cmdline_of($upid) =~ /serve --port $port/;
             Time::HiRes::sleep(0.1);
         }
@@ -7279,6 +7365,7 @@ package main;
     my $bready_ok = 0;
     my $bdl       = time() + 20;
     while ( time() < $bdl ) {
+        _heartbeat( 'inline $bdl wait', $bdl - 20, 20 );
         if ( -e $bready ) { $bready_ok = 1; last; }
         Time::HiRes::sleep(0.25);
     }
@@ -7336,6 +7423,7 @@ package main;
     my $wready_ok = 0;
     my $wdl       = time() + 20;
     while ( time() < $wdl ) {
+        _heartbeat( 'inline $wdl wait', $wdl - 20, 20 );
         if ( -e $wready ) { $wready_ok = 1; last; }
         Time::HiRes::sleep(0.25);
     }
@@ -7682,6 +7770,7 @@ package main;
     my $ready = 0;
     my $dl    = time() + 20;
     while ( time() < $dl ) {
+        _heartbeat( 'inline $dl wait', $dl - 20, 20 );
         if ( -e $eready ) { $ready = 1; last; }
         Time::HiRes::sleep(0.25);
     }
@@ -7698,7 +7787,7 @@ package main;
             'realtime-held staging: the serve does not report staged while its companion cannot take the realtime port' );
         _kill_pairs( [$cli_pair] ) if !$exited;
         my $settle = time() + 10;
-        while ( _listener_pids($port) && time() < $settle ) { Time::HiRes::sleep(0.25); }
+        while ( _listener_pids($port) && time() < $settle ) { _heartbeat( 'inline $settle wait', $settle - 10, 10 ); Time::HiRes::sleep(0.25); }
         # Build 962, test 455: a survivor here must name
         # itself, or the red cannot separate the serve's
         # own orphaned workers from a foreign listener.
@@ -7788,7 +7877,7 @@ MASTER
         DD1123_CHILD => 'foreign-ear', DD1123_PORT => $f_port,
         DD1123_COUNT => $f_count,     DD1123_READY => $f_ready );
     my $f_dl = time() + 20;
-    while ( time() < $f_dl && !-e $f_ready ) { Time::HiRes::sleep(0.25); }
+    while ( time() < $f_dl && !-e $f_ready ) { _heartbeat( 'inline $f_dl wait', $f_dl - 20, 20 ); Time::HiRes::sleep(0.25); }
     ok( -e $f_ready && _listener_pids($f_port),
         'issue 515: the foreign listener stood before the teardowns (premise)' );
     my $rm = bless {}, 'Developer::Dashboard::RuntimeManager';
@@ -7808,10 +7897,11 @@ MASTER
             { env => _child_env($o_home), stdout => $log, stderr => $log } );
         _note_pid($master);
         my $dl = time() + 20;
-        while ( time() < $dl && !-e $marker ) { Time::HiRes::sleep(0.05); }
+        while ( time() < $dl && !-e $marker ) { _heartbeat( 'inline $dl wait', $dl - 20, 20 ); Time::HiRes::sleep(0.05); }
         my $stand = time() + 20;
         my @before;
         while ( time() < $stand ) {
+            _heartbeat( 'inline $stand wait', $stand - 20, 20 );
             @before = _listener_pids($o_port);
             last if @before >= 10;
             Time::HiRes::sleep(0.05);
@@ -7824,6 +7914,7 @@ MASTER
         $slowest = $elapsed if $elapsed > $slowest;
         my $settle = time() + 2;
         while ( _listener_pids($o_port) && time() < $settle ) {
+            _heartbeat( 'inline $settle wait', $settle - 2, 2 );
             Time::HiRes::sleep(0.1);
         }
         my @after = _listener_pids($o_port);
@@ -7981,6 +8072,7 @@ MASTER
     my $aready_ok = 0;
     my $adl       = time() + 20;
     while ( time() < $adl ) {
+        _heartbeat( 'inline $adl wait', $adl - 20, 20 );
         if ( -e $aready ) { $aready_ok = 1; last; }
         Time::HiRes::sleep(0.25);
     }
@@ -8042,6 +8134,7 @@ MASTER
     my $ready = 0;
     my $dl    = time() + 20;
     while ( time() < $dl ) {
+        _heartbeat( 'inline $dl wait', $dl - 20, 20 );
         if ( -e $fready ) { $ready = 1; last; }
         Time::HiRes::sleep(0.25);
     }
@@ -8087,6 +8180,7 @@ MASTER
     my $in_window = 0;
     my $window_deadline = time() + 30;
     while ( time() < $window_deadline ) {
+        _heartbeat( 'inline $window_deadline wait', $window_deadline - 30, 30 );
         # The marker is the web launch itself: a child of
         # the start CLI running the dashboard core serve
         # form. A transient process-read child (a ps the
@@ -8127,6 +8221,7 @@ MASTER
     my $settle_deadline = time() + 120;
     my $clear_since;
     while ( time() < $settle_deadline ) {
+        _heartbeat( 'inline $settle_deadline wait', $settle_deadline - 120, 120 );
         my $after = _masters();
         my @new = grep { !$before->{$_} } keys %$after;
         if ( !_listener_pids($port) && !_listener_pids($wsport) && !@new ) {
@@ -8194,7 +8289,9 @@ MASTER
     _note_pid($fam);
     my $fpair = _pair( $fam, 'family:parent' );
     my $stood = 0;
+    my $hb_start_8197 = Time::HiRes::time();
     for ( 1 .. 100 ) {
+        _heartbeat( 'inline staging poll', $hb_start_8197, 20 );
         if ( -e $fready && 2 == grep { -e $_ } glob("$fready.kid-*") ) { $stood = 1; last; }
         # A family that exited - its bind refused by holders
         # an earlier cell left standing, proof 1225 - will
@@ -8247,7 +8344,8 @@ MASTER
         DD1123_COUNT => File::Spec->catfile( $home, 'wscratch', 'addr-count.txt' ),
         DD1123_READY => $eready );
     my $erpair = _pair( $epid, 'addr:ear' );
-    for ( 1 .. 100 ) { last if -e $eready; Time::HiRes::sleep(0.2); }
+    my $hb_start_8250 = Time::HiRes::time();
+    for ( 1 .. 100 ) { _heartbeat( 'inline staging poll', $hb_start_8250, 20 ); last if -e $eready; Time::HiRes::sleep(0.2); }
     ok( -e $eready, 'other-address realtime: the other-address listener stands' );
     my $log = File::Spec->catfile( $home, 'wscratch', 'serve-addr.log' );
     my $cli = _spawn_cli( $home, $log, 'serve', '--host', '127.0.0.1',
@@ -8328,6 +8426,7 @@ MASTER
         my $inflight = 0;
         my $sdeadline = time() + 120;
         while ( time() < $sdeadline ) {
+            _heartbeat( 'inline $sdeadline wait', $sdeadline - 120, 120 );
             $inflight = 1 if !process_exited($servecli);
             if ( process_exited($stopcli) ) { $sdone = 1; last; }
             Time::HiRes::sleep(0.25);
@@ -8397,7 +8496,8 @@ MASTER
         DD1123_COUNT => File::Spec->catfile( $home, 'wscratch', 'fg-count.txt' ),
         DD1123_READY => $eready );
     my $erpair = _pair( $epid, 'fg:ear' );
-    for ( 1 .. 100 ) { last if -e $eready; Time::HiRes::sleep(0.2); }
+    my $hb_start_8400 = Time::HiRes::time();
+    for ( 1 .. 100 ) { _heartbeat( 'inline staging poll', $hb_start_8400, 20 ); last if -e $eready; Time::HiRes::sleep(0.2); }
     my $ear_ok = -e $eready
       && ( grep { $_ == $epid } _listener_pids($wsport) );
     ok( $ear_ok,
