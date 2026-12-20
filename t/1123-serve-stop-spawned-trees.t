@@ -7959,11 +7959,31 @@ MASTER
         $self->{_calls}++;
         my $kid_ticks =
           $self->{_calls} == 1 ? $self->{_first} : $self->{_later};
+        # Issue 732 whole run (build 1479, test 546): the
+        # rows stood scripted forever, so after issue 619
+        # added the verify listing a really closed family
+        # warned "still standing after KILL" and the 515
+        # control could never green. State and ticks stay
+        # scripted while a process lives; a real death
+        # (gone, or a zombie awaiting its parent) leaves
+        # the listing, as procfs itself answers.
+        my $gone = sub {
+            my ($p) = @_;
+            return 1 if !kill 0, $p;
+            if ( open my $st, '<', "/proc/$p/stat" ) {
+                my $line = <$st>;
+                close $st;
+                return 1 if defined $line && $line =~ /\) [ZX] /;
+            }
+            return 0;
+        };
         return [
-            { pid => $self->{_master}, ppid => 1, pgid => 1,
-              state => 'T', started => 1, ticks => 100 },
-            { pid => $self->{_kid}, ppid => $self->{_master}, pgid => 1,
-              state => $self->{_state} || 'T', started => 1, ticks => $kid_ticks },
+            ( $gone->( $self->{_master} ) ? () :
+              { pid => $self->{_master}, ppid => 1, pgid => 1,
+                state => 'T', started => 1, ticks => 100 } ),
+            ( $gone->( $self->{_kid} ) ? () :
+              { pid => $self->{_kid}, ppid => $self->{_master}, pgid => 1,
+                state => $self->{_state} || 'T', started => 1, ticks => $kid_ticks } ),
         ];
     }
     package main;
@@ -8034,7 +8054,8 @@ MASTER
         'issue 515 expiry: the expired teardown still returned bounded' );
     my ($closed) = $run_expiry->('T');
     ok( $closed !~ /incomplete|did not close|not closed/i,
-        'issue 515 expiry: a closed family warns nothing (control)' );
+        'issue 515 expiry: a closed family warns nothing (control)' )
+      or diag("closed family warnings: $closed");
 }
 }
 
