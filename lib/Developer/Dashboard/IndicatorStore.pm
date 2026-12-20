@@ -1007,7 +1007,11 @@ sub _indicator_is_stopped {
 #        or named arguments - indicators (the same array reference)
 #        and platform, a named platform value in the prompt's
 #        vocabulary ('macos', 'ubuntu', 'linux', 'windows', or none).
-# Output: list of hashes with prog, alias, and status fields.
+# Output: list of hashes with prog, alias, status and state fields. State
+#        (issue 741) is the record's real state in words, resolved beside
+#        the icon from the same record: a known table state lower case,
+#        empty for empty or unknown, never guessed and never invented by
+#        an explicit icon.
 sub page_header_items {
     my ( $self, @rest ) = @_;
     my ( $indicators, $platform );
@@ -1053,6 +1057,7 @@ sub page_header_items {
             prog   => $indicator->{name},
             alias  => $alias,
             status => $self->_page_status_icon($indicator),
+            state  => $self->_page_status_state($indicator),
         };
     }
     return @items;
@@ -1104,6 +1109,26 @@ sub _page_status_icon {
         return $COLLECTOR_STATUS_ICONS->{$status} if exists $COLLECTOR_STATUS_ICONS->{$status};
     }
     return $self->_status_icon_for( $indicator, $STATUS_ICONS );
+}
+
+# _page_status_state($indicator)
+# Resolves the page-header text state (issue 741) beside the icon, from
+# the same record. The vocabulary is the shared tables' own plus none;
+# one icon covers many states, so no client reverse-maps it. An explicit
+# page_status_icon wins the icon only and never invents this.
+# Input: indicator hash reference.
+# Output: lower-case known state, or empty string for empty or unknown.
+sub _page_status_state {
+    my ( $self, $indicator ) = @_;
+    return '' if ref($indicator) ne 'HASH';
+    my $status = $indicator->{status};
+    return '' if !defined $status || ref($status);
+    $status = lc $status;
+    return $status
+      if $status eq 'none'
+      || exists $STATUS_ICONS->{ok}{$status}
+      || exists $STATUS_ICONS->{error}{$status};
+    return '';
 }
 
 # _indicator_matches($existing, $candidate)
@@ -1646,7 +1671,7 @@ whose C<prompt_visible> key exists and is false is left out, and under
 the C<macos> platform so is a true-C<macmenu> collector that has moved to
 the system menu, unless it stands user-stopped; every other platform
 value, and none, renders it. Each item is a hash of C<prog>, the
-indicator name, C<alias>, and C<status>. The name is never displayed:
+indicator name, C<alias>, C<status>, and C<state>, the record's real state in words (a known table state lower case, empty for empty or unknown, never guessed). The name is never displayed:
 C<alias> falls back from alias to icon to a real label, a label equal to
 the name counting as no label, and to the empty string after that. And
 C<status> is not the status word: it is the resolved page icon, an
