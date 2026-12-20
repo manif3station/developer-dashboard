@@ -345,8 +345,12 @@ is( intro_of( request( path => '/app/real698/edit' )->[2] ), $EXISTING,
 is( intro_of( request( path => '/app/skill698/edit' )->[2] ), $EXISTING,
     '698 control: a skill page keeps Editing this page word for word' );
 my $root_intro = intro_of( request( path => '/' )->[2] ) // '';
-like( $root_intro, qr{^<h1>Start your first page},
-    '698 control: blank root keeps its 671 scope heading, never the missing words' );
+is( $root_intro,
+    '<h1>Start a new page - here is what you actually have</h1>'
+      . '<p>This blank editor contains only two blocks: a TITLE block and an empty STASH block. '
+      . 'There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, '
+      . 'so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>',
+    '698 control: blank root keeps the exact whole 671 card, never the missing words' );
 is( count_of( $root_intro, 'does not exist yet' ), 0,
     '698 control: blank root is not called missing' );
 is( request( path => '/app/typoedpage', remote_addr => '192.168.1.50' )->[0], 401,

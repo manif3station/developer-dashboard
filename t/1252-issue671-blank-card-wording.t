@@ -148,13 +148,23 @@ pin_blank( 'root with saved page, no index', $s3, $root );
 is( card($root), card($fresh),
     'the blank card is one card, fresh or established' );
 
-# A named new editor is not the blank starting point today and
-# this ticket changes no behaviour: it keeps the existing card.
+# A named new editor is issue 698 scope, not the blank root:
+# nothing stands at that address, so it takes the exact 698
+# missing card, never the existing or blank card, and the GET
+# creates nothing.
+ok( !-e $store->page_file('other671'),
+    'premise: no page stands at the named address' );
 my ( $s4, $named ) = get('/app/other671/edit');
 is( $s4, 200, 'named new editor serves' );
 is( count( $named, '<section class="editor-intro">' ), 1,
     'named new editor: exactly one intro card stands' );
-is( card($named), $EXISTING, 'named new editor: card unchanged' );
+is( card($named),
+    '<section class="editor-intro"><h1>This page does not exist yet</h1>'
+      . '<p>No page is saved at /app/other671. This is a blank starting point for that address. '
+      . 'Check the address if you expected an existing page; save this page to create it here.</p></section>',
+    'named new editor: exact whole 698 missing card' );
+ok( !-e $store->page_file('other671'),
+    'named new editor: the GET created nothing in the store' );
 
 # The card function over its whole reachable state space, so
 # any other blank editor is judged and the blank condition
@@ -281,8 +291,9 @@ a new page - here is what you actually have" and "This blank
 editor contains only two blocks", exact, at a fresh root and at
 the root of an established install with saved pages and no
 index, claiming neither first page nor fresh install, with the
-existing-page card, guidance and blank condition unchanged and
-no product, test or specification current entry quoting the
+existing-page card, guidance and blank condition unchanged, a
+named missing editor taking the exact issue 698 missing card,
+and no product, test or specification current entry quoting the
 old card.
 
 =head1 WHY IT EXISTS
