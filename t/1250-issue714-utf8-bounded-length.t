@@ -74,39 +74,71 @@ my $source  = File::Spec->catfile( $scratch, 'harness.c' );
 # compiles the shipped seats extracted VERBATIM from the real header
 # at run time - Buf and its three helpers, utf8_char_len, utf8_count,
 # utf8_first_char - brace-matched, each exactly once, each asserted a
-# byte-for-byte substring of the header. A mutant in the header is
+# substring of the header verbatim modulo line endings (CRLF
+# checkouts, e.g. Windows autocrlf, are normalised to LF before
+# extraction; the code itself is never altered). A mutant in the
+# header is
 # therefore the code this harness runs; the whole header is compiled
 # by the real XS build on every leg, and the tmux road below runs the
 # shipped binary.
-my $header = _slurp( File::Spec->catfile( $XLIB, 'Ps1Engine.h' ) );
-sub _seat {
-    my ($pattern) = @_;
-    my @starts;
-    while ( $header =~ /$pattern/g ) { push @starts, $-[0] }
-    return undef if @starts != 1;
-    my $open = index( $header, '{', $starts[0] );
-    return undef if $open < 0;
-    my $depth = 0;
-    for my $i ( $open .. length($header) - 1 ) {
-        my $c = substr( $header, $i, 1 );
-        $depth++ if $c eq '{';
-        $depth-- if $c eq '}';
-        if ( $depth == 0 ) {
-            my $end = $i + 1;
-            $end++ while $end < length($header)
-              && substr( $header, $end, 1 ) =~ /[A-Za-z0-9_ ;]/;
-            return substr( $header, $starts[0], $end - $starts[0] ) . "\n";
-        }
-    }
-    return undef;
+sub _normalise_line_endings {
+    my ($text) = @_;
+    $text =~ s/\r\n/\n/g;
+    $text =~ s/\r/\n/g;
+    return $text;
 }
-my @seats = (
-    _seat(qr/^typedef struct \{[^}]*\} Buf;/m) ? ( $header =~ /^(typedef struct \{[^}]*\} Buf;)/m )[0] . "\n" : undef,
-    map { _seat(qr/^static \w+ \*?$_\s*\(/m) }
-      qw(buf_init buf_reserve buf_putn buf_free utf8_char_len utf8_count utf8_first_char)
-);
+my $raw_header = _slurp( File::Spec->catfile( $XLIB, 'Ps1Engine.h' ) );
+sub _seats_from {
+    my ($header) = @_;
+    $header = _normalise_line_endings($header);
+    my $seat = sub {
+        my ($pattern) = @_;
+        my @starts;
+        while ( $header =~ /$pattern/g ) { push @starts, $-[0] }
+        return undef if @starts != 1;
+        my $open = index( $header, '{', $starts[0] );
+        return undef if $open < 0;
+        my $depth = 0;
+        for my $i ( $open .. length($header) - 1 ) {
+            my $c = substr( $header, $i, 1 );
+            $depth++ if $c eq '{';
+            $depth-- if $c eq '}';
+            if ( $depth == 0 ) {
+                my $end = $i + 1;
+                $end++ while $end < length($header)
+                  && substr( $header, $end, 1 ) =~ /[A-Za-z0-9_ ;]/;
+                return substr( $header, $starts[0], $end - $starts[0] ) . "\n";
+            }
+        }
+        return undef;
+    };
+    my @seats = (
+        $seat->(qr/^typedef struct \{[^}]*\} Buf;/m) ? ( $header =~ /^(typedef struct \{[^}]*\} Buf;)/m )[0] . "\n" : undef,
+        map { $seat->(qr/^static \w+ \*?$_\s*\(/m) }
+          qw(buf_init buf_reserve buf_putn buf_free utf8_char_len utf8_count utf8_first_char)
+    );
+    return ( $header, @seats );
+}
+my ( $header, @seats ) = _seats_from($raw_header);
 is( scalar( grep { defined $_ && index( $header, $_ ) >= 0 } @seats ),
     8, 'eight shipped seats extracted verbatim, each exactly once' );
+
+# Line endings alone must never false-red the premise (Faye
+# re-attack: a CRLF header gave 8 defined, 0 substrings, because
+# each seat ends "\n" and the header carried "}\r\n"). Stage the
+# real header both ways: same eight seats, each a substring of its
+# normalised header, byte-identical seats either way.
+for my $case ( [ LF => $header ],
+    [ CRLF => do { my $c = $header; $c =~ s/\n/\r\n/g; $c } ] )
+{
+    my ( $name, $staged ) = @$case;
+    my ( $norm, @got ) = _seats_from($staged);
+    is( scalar( grep { defined $_ && index( $norm, $_ ) >= 0 } @got ),
+        8, "$name header: eight seats, each exactly once and a substring" );
+    is( join( '', map { defined $_ ? $_ : 'UNDEF' } @got ),
+        join( '', map { defined $_ ? $_ : 'UNDEF' } @seats ),
+        "$name header: seats byte-identical to the real extraction" );
+}
 
 _spew( $source,
         "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n"
@@ -264,6 +296,7 @@ for my $name ( sort keys %want ) {
 # them.
 sub _lead_mask_lines {
     my ( $name, $text ) = @_;
+    $text = _normalise_line_endings($text);
     $text =~ s{/\*.*?\*/}{ my $c = $&; $c =~ s/[^\n]//g; $c }gse;
     $text =~ s{//[^\n]*}{}g;
     $text =~ s{^[ \t]*#[ \t]*(?:line|include)\b[^\n]*}{}gm;
@@ -331,7 +364,16 @@ is_deeply(
     'census detector stays clean on the tail, hex digits, line numbers and comments'
 );
 
-my $engine = _slurp( File::Spec->catfile( $XLIB, 'Ps1Engine.h' ) );
+cmp_ok(
+    scalar _lead_mask_lines( 'staged-crlf.c',
+        "if (*s >=\r\n        0xF0)\r\n    return 4;\r\n" ),
+    '>=', 1, 'census detector reds a staged CRLF lead-only length' );
+
+# Same CRLF road as the harness: the helper/encode strip below
+# anchors on "\n}\n", so a CRLF checkout must be normalised first
+# or both seats read as missing and the census false-reds.
+my $engine = _normalise_line_endings(
+    _slurp( File::Spec->catfile( $XLIB, 'Ps1Engine.h' ) ) );
 my ($helper) = $engine =~ /(static size_t utf8_char_len\b.*?\n\}\n)/s;
 ok( $helper, 'utf8_char_len stands in Ps1Engine.h' );
 my ($encode) = $engine =~ /(static void json_put_utf8\b.*?\n\}\n)/s;
