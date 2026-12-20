@@ -203,11 +203,14 @@ my $fixture_cwd = File::Spec->catdir( $fixture_home, 'work' );
     utf8::encode($leaf);
     my ( $base, $home, $cwd ) = _fresh_home($leaf);
     my $out = _renders( 'non-ASCII home', $home, $cwd, '--mode', 'compact' );
-    # Folded or exact: probed 19 Dec the engine renders the exact
-    # cafe path unfolded - cosmetic, named, not this crash ticket.
-    # Either proves the bytes were not mangled or truncated.
+    # Folded or exact, exact bytes only (CodeRabbit PR713): a
+    # loose caf.{1,4} accepted a corrupted caf?-home, proven by
+    # probe. ~/work stands (folding proves the home matched
+    # byte for byte); unfolded must carry the staged UTF-8 leaf
+    # whole.
     my $bytes = $out; utf8::encode($bytes) if utf8::is_utf8($bytes);
-    like( $bytes, qr(~/work|caf.{1,4}-home/work), 'non-ASCII home: exact home on the line, bytes whole' );
+    my $leaf_q = quotemeta $leaf;
+    like( $bytes, qr(~/work|$leaf_q/work), 'non-ASCII home: folded or exact encoded bytes, never corrupted' );
     ok( -d File::Spec->catdir( $home, '.developer-dashboard' ),
         'non-ASCII home: dashboard tree created under the exact path' );
     my $cleaf = "caf\x{e9}-work585";
@@ -215,7 +218,9 @@ my $fixture_cwd = File::Spec->catdir( $fixture_home, 'work' );
     my $ccwd = File::Spec->catdir( $home, $cleaf );
     make_path($ccwd);
     my $cout = _renders( 'non-ASCII cwd', $home, $ccwd, '--mode', 'compact' );
-    like( $cout, qr/work585/, 'non-ASCII cwd: the directory stands on the line' );
+    my $cbytes = $cout; utf8::encode($cbytes) if utf8::is_utf8($cbytes);
+    my $cleaf_q = quotemeta $cleaf;
+    like( $cbytes, qr/$cleaf_q/, 'non-ASCII cwd: exact encoded leaf on the line, never corrupted' );
 }
 
 # 5. Malformed config JSON: loud and named, never empty success.
@@ -358,12 +363,20 @@ sub _tmpdir_cell {
         _tmpdir_cell( 'posix file TMPDIR rejected like File::Spec',
             { TMPDIR => $file }, '/tmp', [] );
     }
-    # Writable arm (visitor attack): dropping access(W_OK) greens
-    # every cell above. POSIX staged where the leg can; root and
-    # Windows named skips, never passes - Win32 unwritable staging
-    # needs ACL hands this file does not claim.
+    # Writable arm (visitor attack, CodeRabbit PR713): dropping
+    # access(W_OK) greens every behavioural cell above. AC5
+    # forbids a Windows skip, so none stands: POSIX stages the
+    # unwritable directory behaviourally (root alone cannot),
+    # and the source census below, run on every leg Windows
+    # included, requires access(W_OK) on the Win32 env arm, the
+    # Win32 fixed arm and the POSIX arm - removal reds there.
+    # A Windows behavioural cell is not claimed: whether the CRT
+    # access check sees an ACL deny or a read-only directory is
+    # unproven on a leg, so staging one could stage nothing the
+    # check sees. Census named as census, never a skip; if a leg
+    # proves the staging, the behavioural cell belongs here.
   SKIP: {
-        skip 'unwritable TMPDIR: Windows ACL staging unjudged by name', 1 if $^O eq 'MSWin32';
+        last SKIP if $^O eq 'MSWin32';
         my $ro = File::Spec->catdir( $t, 'readonly' );
         make_path($ro);
         chmod 0555, $ro;
@@ -420,6 +433,12 @@ sub _tmpdir_cell {
     like( $engine, qr/"TMPDIR",\s*"TEMP",\s*"TMP"/, 'census: Win32 env order in source' );
     like( $engine, qr{"SYS:/temp",\s*"C:\\\\system\\\\temp",\s*"C:/temp",\s*"/tmp",\s*"/"},
         'census: Win32 fixed fallbacks whole File::Spec::Win32 order (SYS, system, C temp, /tmp, /)' );
+    my ($tmpdir_src) = $engine =~ /(static char \*paths_tmpdir.*?\n\})/s;
+    ok( $tmpdir_src, 'census: paths_tmpdir body found' );
+    is( scalar( () = $tmpdir_src =~ /access\(t, W_OK\) == 0/g ), 2,
+        'census: access(W_OK) on Win32 env arm and POSIX arm, removal reds' );
+    like( $tmpdir_src, qr/access\(fixed\[i\], W_OK\) == 0/,
+        'census: access(W_OK) on Win32 fixed arm, removal reds' );
 }
 
 done_testing();
