@@ -93,14 +93,17 @@ my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
         my $orig = \&Developer::Dashboard::PathRegistry::atomic_write_secure;
         local *Developer::Dashboard::PathRegistry::atomic_write_secure = sub {
             my ( $self, $tmp, $file, @rest ) = @_;
-            push @seen, $tmp;
+            # One set_indicator also advances the write-sequence counter
+            # through this same writer; that is a different file, not a
+            # second status write. Judge the status destinations.
+            push @seen, $tmp if $file =~ /status\.json\z/;
             return $self->$orig( $tmp, $file, @rest );
         };
         $store->set_indicator( 'seq-a', status => 'ok' );
         $store->set_indicator( 'seq-b', status => 'ok' );
     }
 
-    is( scalar(@seen), 2, 'atomic_write_secure was called once per set_indicator call' );
+    is( scalar(@seen), 2, 'atomic_write_secure wrote status.json once per set_indicator call' );
     for my $tmp (@seen) {
         unlike( $tmp, qr/status\.json\.pending\z/, 'staging path is not the bare literal "$file.pending"' );
         like( $tmp, qr/\.pending\z/, 'staging path still ends in .pending' );
