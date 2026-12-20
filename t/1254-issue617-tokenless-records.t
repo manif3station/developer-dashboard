@@ -4490,9 +4490,27 @@ I617U
 # CORE::GLOBAL faults installed before the modules
 # compile, and the child's _unlink_path records every
 # call and refuses any path outside its own tempdir.
+# Ruth's visitor attack (20 Dec 2026) widened the entry
+# class: the loop's -e unlink also takes a symlink to a
+# readable regular file (link destroyed, backing left)
+# and a FIFO the helper itself refuses named, and a
+# hold-and-restore-regular-only fix would green every
+# regular pin while restoring a plain file where the
+# link stood and destroying the FIFO outright. So the
+# entry itself is judged, not only its bytes: faulted
+# link exact with backing exact, FIFO standing, both
+# dying loud, mechanism undictated (judge the entry
+# before any unlink, in substance). And the success
+# road is pinned against an in-place-only fix: readable
+# prior, the in-place close fault armed, rename denied
+# while the target exists and real once it is gone must
+# still publish the payload exact by rename after
+# unlink, the normal Windows collision case. The
+# unreadable never-unlink cell stands ruled beside it.
 SKIP: {
-    skip '617 Windows replace cells drive the Windows roads from POSIX (symlink, CORE fault child); Windows leg owed named, never a pass', 6
+    skip '617 Windows replace cells drive the Windows roads from POSIX (symlink, CORE fault child); Windows leg owed named, never a pass', 9
       if $^O eq 'MSWin32';
+    require POSIX;
     my $child617r = <<'I617R';
         our ( $TGT617R, $FAULT617R, $FAILREAD617R, $WFD617R );
         BEGIN {
@@ -4542,7 +4560,17 @@ SKIP: {
             files => $f, paths => $paths );
         no warnings 'redefine';
         *Developer::Dashboard::CollectorRunner::is_windows = sub { 1 };
-        *Developer::Dashboard::CollectorRunner::_rename_path = sub { $! = 13; return 0 };
+        my $rename_after617r = $ARGV[5] // 0;
+        *Developer::Dashboard::CollectorRunner::_rename_path = sub {
+            my ( undef, $s, $t ) = @_;
+            if ( $rename_after617r && !-e $t && !-l $t ) {
+                my $r = CORE::rename( $s, $t );
+                print "I617R RENAMED\n" if $r;
+                return $r;
+            }
+            $! = 13;
+            return 0;
+        };
         *Developer::Dashboard::CollectorRunner::_replace_path_via_powershell =
           sub { return ( 0, 'ps denied' ) };
         *Developer::Dashboard::CollectorRunner::_unlink_path = sub {
@@ -4559,13 +4587,13 @@ SKIP: {
           : "I617R DIED " . substr( $err, 0, 400 ) . "\n";
 I617R
     my $run617r = sub {
-        my ( $h, $src, $tgt, $fault, $failread ) = @_;
+        my ( $h, $src, $tgt, $fault, $failread, $rename_after ) = @_;
         my $words = '';
         {
             local $ENV{PERL5LIB} = _child_perl5lib();
             open my $ph, '-|', '/bin/sh', '-c', 'exec "$@" 2>&1', 'sh',
               $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch",
-              '-e', $child617r, $h, $src, $tgt, $fault, $failread
+              '-e', $child617r, $h, $src, $tgt, $fault, $failread, $rename_after // 0
               or die "i617 replace child: $!";
             local $/;
             $words = <$ph> // '';
@@ -4636,6 +4664,108 @@ I617R
             '617 replace control: rename and PowerShell denied but the in-place write unfaulted still publishes the payload exact, no over-refusal' )
           or diag "words=$words target=" . _slurp617($tgt);
     }
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( "$h/backing.json", $prior617r );
+        my $linked = symlink "$h/backing.json", $tgt;
+        my $words = $run617r->( $h, $src, $tgt, 1, 0 );
+        ok( $linked && $words =~ /I617R DIED .*(?:Unable|failed|refus)/i
+              && -l $tgt && ( readlink($tgt) // '' ) eq "$h/backing.json"
+              && _slurp617("$h/backing.json") eq $prior617r,
+            '617 replace: a symlink to a readable regular prior stands as that exact link with its backing byte-exact after a wholly failed publish, never unlinked away nor restored as a plain file' )
+          or diag "words=$words link=" . ( -l $tgt ? 1 : 0 )
+            . " backing=" . _slurp617("$h/backing.json");
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        my $made = POSIX::mkfifo( $tgt, 0600 );
+        my $words = $run617r->( $h, $src, $tgt, 1, 0 );
+        ok( $made && $words =~ /I617R DIED .*(?:Unable|failed|refus)/i
+              && -p $tgt,
+            '617 replace: a non-regular FIFO target is refused standing after a wholly failed publish, never unlinked by the retry loop the helper would refuse it in' )
+          or diag "words=$words fifo=" . ( -p $tgt ? 1 : 0 );
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( $tgt, $prior617r );
+        my $words = $run617r->( $h, $src, $tgt, 1, 0, 1 );
+        ok( $words =~ /I617R RENAMED/ && $words =~ /I617R RESULT 1/
+              && -f $tgt && !-l $tgt && _slurp617($tgt) eq $payload617r,
+            '617 replace control: a readable prior with the in-place close fault armed and rename denied only while the target exists still publishes the payload exact by rename after unlink, no in-place-only fix' )
+          or diag "words=$words target=" . _slurp617($tgt);
+    }
+}
+
+# 617 identity census, .pid-named collector (Ruth's 574
+# visitor ground, 20 Dec 2026, judged in here: the stop
+# and update truth is 574's, the identity record census
+# is 617/479 ground). _identity_records reads a collectors
+# root entry ending .pid as a pidfile and moves on, so a
+# legal collector named i617c.pid standing directory-only
+# (loop.json token-exact, no i617c.pid.pid, not configured)
+# is never admitted: it cannot prove as its own kind by
+# its record, and the cross-kind refusal never sees it, so
+# a vouched candidate stands proven the serve where a
+# token-exact collector record on disk should refuse it
+# outright (the marker word alone no longer proves a
+# kind, hostile ten; vouched and descent are the limbs
+# left). Controls: an ordinary directory-only collector
+# and a .pid-named one whose pidfile stands are both
+# admitted today, so the name shape is legal and only the
+# directory-only census is at fault. Mechanism undictated
+# (loop.json directory judged before the suffix, or both
+# names admitted and each judged whole).
+SKIP: {
+    skip '617 census cells are POSIX here; Windows leg owed named, never a pass', 5
+      if $^O eq 'MSWin32';
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, $pp, undef, undef, $rr ) = _manager($h);
+    my $root = $pp->collectors_root;
+    make_path($root) if !-d $root;
+    my %pid617c;
+    my $stage617c = sub {
+        my ( $name, $pidfile ) = @_;
+        my $pid = _sleeper();
+        $pid617c{$name} = $pid;
+        my $dir = $pp->collector_dir($name);
+        make_path($dir) if !-d $dir;
+        my %id = $rr->_loop_identity_fields($pid);
+        _write_raw( File::Spec->catfile( $dir, 'loop.json' ),
+            { pid => $pid, status => 'running', name => $name, %id } );
+        _write_raw( File::Spec->catfile( $root, "$name.pid" ), "$pid\n" )
+          if $pidfile;
+        return \%id;
+    };
+    my $id617c = $stage617c->( 'i617c.pid', 0 );
+    $stage617c->( 'i617d.pid', 1 );
+    $stage617c->( 'i617plain', 0 );
+    ok( ( defined $id617c->{startticks} || defined $id617c->{starttime} )
+          && -f File::Spec->catfile( $pp->collector_dir('i617c.pid'), 'loop.json' )
+          && !-e File::Spec->catfile( $root, 'i617c.pid.pid' )
+          && 3 == scalar keys %{{ map { $_ => 1 } values %pid617c }},
+        '617 census premise: a token-exact .pid-named collector stands directory-only, no pidfile, beside two distinct controls' );
+    my @records617c = $m->_identity_records;
+    my $admitted617c = sub {
+        my ($name) = @_;
+        return scalar grep {
+            ( $_->{pid} // 0 ) == $pid617c{$name}
+              && ( $_->{kind} // '' ) eq 'collector'
+              && ( $_->{name} // '' ) eq $name
+        } @records617c;
+    };
+    ok( $admitted617c->('i617plain') && $admitted617c->('i617d.pid')
+          && _gate617( $m, [ $pid617c{'i617d.pid'} ], kind => 'collector' )->{ $pid617c{'i617d.pid'} },
+        '617 census control: an ordinary directory-only collector and a .pid-named one whose pidfile stands are admitted, the name shape legal and provable' )
+      or diag 'records=' . join( ',', map { ( $_->{name} // '?' ) . ':' . ( $_->{pid} // '?' ) } @records617c );
+    ok( $admitted617c->('i617c.pid'),
+        '617 census: a directory-only .pid-named collector record is admitted under its whole name and kind, never dropped as a pidfile' )
+      or diag 'records=' . join( ',', map { ( $_->{name} // '?' ) . ':' . ( $_->{pid} // '?' ) } @records617c );
+    ok( _gate617( $m, [ $pid617c{'i617c.pid'} ], kind => 'collector' )->{ $pid617c{'i617c.pid'} },
+        '617 census: that collector proves as its own kind by its token-exact record' );
+    ok( !_gate617( $m, [ $pid617c{'i617c.pid'} ],
+            kind => 'serve', vouched => [ $pid617c{'i617c.pid'} ] )->{ $pid617c{'i617c.pid'} }
+          && kill( 0, $pid617c{'i617c.pid'} ),
+        '617 census: the token-exact collector record refuses its holder the serve outright, vouched and all, and it stands unsignalled' );
 }
 
 # Hostile cb8eb31e combination pass: two roads the checked
