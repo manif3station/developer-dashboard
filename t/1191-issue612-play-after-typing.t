@@ -14156,6 +14156,122 @@ RACE627
     }
 }
 
+# Issue 627 at the 658 and 659 composition seam. The mode is
+# judged before the save, ordering gates every accepted mode
+# alike, and no ordering value leaves in a redirect or reaches
+# CODE params. Composite cells: status, disk and a CODE counter
+# together, so a refusal that saves or runs first reds by name.
+{
+    local $ENV{HOME} = tempdir( CLEANUP => 1 );
+    my $home627x = $ENV{HOME};
+    my $paths627x = Developer::Dashboard::PathRegistry->new( home => $home627x );
+    my $files627x = Developer::Dashboard::FileRegistry->new( paths => $paths627x );
+    my $app627x = Developer::Dashboard::Web::App->new(
+        auth     => Developer::Dashboard::Auth->new( files => $files627x, paths => $paths627x ),
+        config   => Developer::Dashboard::Config->new( files => $files627x, paths => $paths627x ),
+        pages    => Developer::Dashboard::PageStore->new( paths => $paths627x ),
+        sessions => Developer::Dashboard::SessionStore->new( paths => $paths627x ),
+    );
+    my $root627x = $paths627x->dashboards_root;
+    make_path($root627x);
+    my $sep627x = ':' . ( '-' x 80 ) . ':';
+    my $counter627x = "$home627x/c627x.txt";
+    my $instr627x = sub {
+        my ( $id, $v ) = @_;
+        join( "\n$sep627x\n",
+            "TITLE: T $id", "BOOKMARK: $id", "HTML: <p>VER627-$v</p>",
+            "CODE1: open my \$a,'>>','$counter627x';print \$a 'A';close \$a;"
+              . "print 'PO=['.(params()->{dd_ordering}//'-').'] ran627-'.(6*7);" )
+          . "\n";
+    };
+    my $req627x = sub {
+        my %a = @_;
+        my $r = $app627x->handle(
+            remote_addr => '127.0.0.1',
+            headers => { host => '127.0.0.1', 'content-type' => 'application/x-www-form-urlencoded' },
+            %a );
+        my $b = $r->[2];
+        if ( ref $b eq 'HASH' && ref $b->{stream} eq 'CODE' ) {
+            my $o = ''; $b->{stream}->( sub { $o .= $_[0] if defined $_[0] } ); $b = $o;
+        }
+        [ $r->[0], $r->[1], $b // '', $r->[3] || {} ];
+    };
+    my $pairs627x = sub { join '&', map { uri_escape( $_->[0] ) . '=' . uri_escape( $_->[1] ) } @_ };
+    my $slurp627x = sub { open my $f, '<', $_[0] or return ''; local $/; <$f> // '' };
+    my $write627x = sub { open my $f, '>', $_[0] or die $!; print $f $_[1]; close $f };
+    my $ordering627x = sub {
+        my $r = $req627x->( path => "/app/$_[0]/edit" );
+        my ($o) = $r->[2] =~ /name="dd_ordering"[^>]*value="([^"]+)"/;
+        $o;
+    };
+    $write627x->( "$root627x/p627x", $instr627x->( 'p627x', 'one' ) );
+    $write627x->( "$root627x/ext627x", "https://example.com/page?a=1#section\n" );
+    my $r627x = $req627x->( path => '/app/p627x' );
+    my $ran627x = $slurp627x->($counter627x);
+    ok( $r627x->[0] == 200 && $r627x->[2] =~ /ran627-42/ && length $ran627x,
+        '627 seam premise: render runs CODE once, counter stands' );
+    my $ord627x = $ordering627x->('p627x');
+    $r627x = $req627x->( path => '/app/p627x/edit', method => 'POST',
+        body => $pairs627x->( [ mode => 'edit' ], [ dd_ordering => $ord627x ],
+            [ instruction => $instr627x->( 'p627x', 'two' ) ], [ dd_autosave => '1' ] ) );
+    ok( $r627x->[0] == 200 && $r627x->[2] =~ /"revision"\s*:\s*"[0-9a-f]{64}"/
+          && $slurp627x->("$root627x/p627x") =~ /VER627-two/
+          && $slurp627x->($counter627x) eq $ran627x,
+        '627 seam: fresh ordered autosave acked with revision, inert' );
+    my $stale627x = $ord627x;
+    $stale627x =~ s/(:[0-9a-f]{64}:)[0-9a-f]+:/$1 . ( 'a' x 32 ) . ':'/e;
+    for my $case627x (
+        [ 'autosave', [ [ mode => 'edit' ], [ dd_autosave => '1' ] ] ],
+        [ 'edit',     [ [ mode => 'edit' ] ] ],
+        [ 'source',   [ [ mode => 'source' ] ] ],
+        [ 'render',   [ [ mode => 'render' ] ] ],
+        [ 'identical duplicates', [ [ mode => 'edit' ], [ mode => 'edit' ] ] ],
+      )
+    {
+        my ( $name, $extra ) = @{$case627x};
+        my $x = $req627x->( path => '/app/p627x/edit', method => 'POST',
+            body => $pairs627x->( @{$extra}, [ dd_ordering => $stale627x ],
+                [ instruction => $instr627x->( 'p627x', 'STALE' ) ] ) );
+        ok( $x->[0] == 409 && $x->[2] !~ /"saved"\s*:\s*1/
+              && $slurp627x->("$root627x/p627x") =~ /VER627-two/
+              && $slurp627x->($counter627x) eq $ran627x,
+            "627 seam: stale carrier in $name refused 409, newer disk stands, CODE never runs" );
+    }
+    my $fresh627x = $ordering627x->('p627x');
+    for my $case627x (
+        [ 'unknown mode', [ [ mode => 'bogus627' ] ], '' ],
+        [ 'differing duplicates', [ [ mode => 'edit' ], [ mode => 'render' ] ], '' ],
+        [ 'query over body', [ [ mode => 'edit' ] ], 'mode=render' ],
+      )
+    {
+        my ( $name, $extra, $query ) = @{$case627x};
+        my $x = $req627x->( path => '/app/p627x/edit', method => 'POST', query => $query,
+            body => $pairs627x->( @{$extra}, [ dd_ordering => $fresh627x ],
+                [ instruction => $instr627x->( 'p627x', 'BADMODE' ) ] ) );
+        ok( $x->[0] == 400 && $x->[2] =~ /Invalid mode/
+              && $slurp627x->("$root627x/p627x") =~ /VER627-two/
+              && $slurp627x->($counter627x) eq $ran627x,
+            "627 seam: $name is 400 before the ordered save, disk and counter unchanged" );
+    }
+    $r627x = $req627x->( path => '/app/p627x/edit', method => 'POST',
+        body => $pairs627x->( [ mode => 'source' ], [ dd_ordering => $fresh627x ],
+            [ instruction => $instr627x->( 'p627x', 'three' ) ] ) );
+    ok( $r627x->[0] == 200 && $slurp627x->("$root627x/p627x") =~ /VER627-three/
+          && $slurp627x->($counter627x) eq $ran627x,
+        '627 seam: fresh source save stored whole and inert' );
+    $r627x = $req627x->( path => '/app/p627x',
+        query => 'dd_ordering=v1:secret627&mode=edit&mode=render' );
+    ok( $r627x->[0] == 200 && $r627x->[2] =~ /PO=\[-\]/ && $r627x->[2] !~ /secret627/,
+        '627 seam: CODE params never see dd_ordering beside duplicate modes' );
+    $r627x = $req627x->( path => '/app/ext627x', method => 'POST',
+        body => 'mode=edit&mode=render&extra=11&dd_ordering=v1:secret627' );
+    my $loc627x = $r627x->[3]{Location} // '';
+    ok( $r627x->[0] == 302 && $loc627x =~ /#section\z/
+          && $loc627x =~ /mode=edit&mode=render|mode=render&mode=edit/
+          && $loc627x !~ /dd_ordering|secret627/,
+        '627 seam: fragment redirect keeps duplicate modes whole, ordering stripped' );
+}
+
 done_testing();
 
 __END__
