@@ -957,11 +957,15 @@ not here.
 ## Documented but inert, stated as such in the reference
 
 collectors[].output_format; page tags, inputs, source_version;
-actions[].label; providers[].kind on a configured entry; the ICON
-section and meta.icon as a rendered behaviour (trimmed, stored and
-written back, read by no renderer); indicator.stopped_at;
+actions[].label; providers[].kind on a configured entry;
+indicator.stopped_at;
 DD_INSTALL_PREFERRED_SHELL on Windows; version in a flat
-routes.json. Not inert, whatever an earlier draft said:
+routes.json. The ICON section and meta.icon are not inert either:
+trimmed, stored and written back, and exposed to Template Toolkit
+from meta.icon as icon, to be shown escaped where the page places
+it; nothing shows it unasked, and a request parameter named icon
+can shadow the value on disk for that request. Not inert, whatever
+an earlier draft said:
 indicators[].indicator.macos, windows and ubuntu - the web start
 builds the menu runner for windows and ubuntu as well as macos, the
 runner starts or not on those items, and all three selectors are
