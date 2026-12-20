@@ -101,7 +101,7 @@ sub _diag {
 }
 
 sub _run_ps1 {
-    my ( $home, $cwd, $state, $extra_env ) = @_;
+    my ( $home, $cwd, $state, $extra_env, $proc_dir ) = @_;
     $extra_env ||= {};
     local %ENV = %ENV;
     delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
@@ -117,8 +117,13 @@ sub _run_ps1 {
     binmode $err_fh, ':raw';
     my ( $out_fh, $out_name ) = File::Temp::tempfile( UNLINK => 1 );
     binmode $out_fh, ':raw';
+    # 777: relative layers are governed by the PROCESS directory,
+    # so the child must really start there, not only take --cwd.
+    my $back;
+    if ($proc_dir) { require Cwd; $back = Cwd::getcwd(); chdir $proc_dir or die "chdir $proc_dir: $!"; }
     my $pid = IPC::Open3::open3( undef, '>&' . fileno($out_fh), '>&' . fileno($err_fh),
         $^X, $HELPER, '--cwd', $cwd, '--mode', 'compact' );
+    chdir $back if $back;
     die "cannot run ps1 helper: $!" if !$pid;
     # Bounded: a hung helper reds by name, never eats the leg.
     require POSIX;
@@ -820,6 +825,101 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
             'CR minor: distinct sibling layer never inherited as an ancestor' ) or diag join "\n", @layers;
         ok( !grep { /\A\Q$dir\E[\\\/]\.developer-dashboard\z/ } @layers,
             'CR minor: walk never overruns above the boundary' ) or diag join "\n", @layers;
+    }
+}
+
+# 13. Issue 777 (723 follow-up): ps1_component_equal folds i==0
+# with no governing-directory query. Right for a drive letter or
+# UNC server, wrong for an ordinary relative first filename: a
+# missing relative layer keeps its spelling (stat fails), so in a
+# case-SENSITIVE process directory CaseHome\Gone777 and
+# casehome\Gone777 are distinct layers and dedup must keep both
+# state lookups. Tolerant directory still dedups to one; exact
+# duplicates still dedup; sibling prefix refused; existing
+# layers resolve absolute and were already governed (controls).
+# Perl needs no fix and is pinned as the premise: no volume means
+# exact descent, and runtime_layers seen is exact identity.
+# Inherited road, not a direct C call: layers arrive only through
+# DEVELOPER_DASHBOARD_RUNTIME_LAYERS and the helper process really
+# starts in the governing directory. UNC server missing layers
+# are NOT staged (a nonexistent server stat can eat the leg on
+# network timeout); the UNC exemption stands on the 723 class
+# cells and code read, named here, never claimed run.
+{
+    ok( !Developer::Dashboard::PathIdentity::_same_or_descendant_path(
+            'casehome\Gone777', 'CaseHome\Gone777', empty_fallback => 0 ),
+        '777 premise: Perl relative identity is exact (no volume, no fold)' );
+    my $n = 0;
+    my $rel = sub {
+        my ( $proc, $home, @layers ) = @_;
+        my $state = File::Spec->catdir( $proc, '..', 'st777-' . ++$n );
+        my ( $rc, $out, $err ) = _run_ps1( $home, $proc, $state,
+            { DEVELOPER_DASHBOARD_RUNTIME_LAYERS => join( "\n", @layers ) }, $proc );
+        return ( $rc, $out, $err, _roots($state) );
+    };
+    # Case-tolerant governing directory.
+    {
+        my $base = File::Temp->newdir;
+        my $proc = File::Spec->catdir( $base, 'Tolerant777' );
+        my $home = File::Spec->catdir( $base, 'Home777' );
+        make_path($proc); make_path($home);
+        my ( $rc1, undef, $e1, $one ) = $rel->( $proc, $home, 'CaseHome\Gone777' );
+        is( $rc1, 0, '777 tolerant control: one missing relative layer renders' ) or diag $e1;
+        ok( !-e File::Spec->catdir( $proc, 'CaseHome' ), '777 tolerant premise: chain really missing, never created' );
+        my ( $rc2, undef, $e2, $evil ) = $rel->( $proc, $home, 'CaseHome\Gone777', 'CaseHomeEvil\Gone777' );
+        is( $rc2, 0, '777 sibling prefix: renders' ) or diag $e2;
+        is( scalar @$evil, scalar(@$one) + 1,
+            '777 sibling prefix: CaseHomeEvil is a distinct root, count load-bearing' );
+        my ( $rc3, $out3, $e3, $pair ) = $rel->( $proc, $home, 'CaseHome\Gone777', 'casehome\gone777' );
+        is( $rc3, 0, '777 tolerant miscased: renders' ) or diag $e3;
+        like( $out3, qr/\d{4}-\d{2}-\d{2}/, '777 tolerant miscased: real render' );
+        is( scalar @$pair, scalar @$one,
+            '777 AC2: tolerant directory dedups the miscased relative pair to exactly one' );
+        # Rooted ordinary first component: governing directory is
+        # the drive root (tolerant on the leg), still one.
+        my ( undef, undef, undef, $rone ) = $rel->( $proc, $home, '\CaseHome777\Gone777' );
+        my ( $rc4, undef, $e4, $rpair ) = $rel->( $proc, $home, '\CaseHome777\Gone777', '\casehome777\gone777' );
+        is( $rc4, 0, '777 rooted: renders' ) or diag $e4;
+        is( scalar @$rpair, scalar @$rone, '777 rooted: tolerant drive root still dedups to one' );
+        # Existing tolerant control.
+        make_path( File::Spec->catdir( $proc, 'RelHome777', 'Layer777' ) );
+        my ( undef, undef, undef, $xone ) = $rel->( $proc, $home, 'RelHome777\Layer777' );
+        my ( $rc5, undef, $e5, $xpair ) = $rel->( $proc, $home, 'RelHome777\Layer777', 'relhome777\layer777' );
+        is( $rc5, 0, '777 existing tolerant: renders' ) or diag $e5;
+        is( scalar @$xpair, scalar @$xone, '777 existing tolerant: one directory, one root' );
+    }
+    # Case-sensitive governing directory, real per-directory.
+    {
+        my $base = File::Temp->newdir;
+        my $proc = File::Spec->catdir( $base, 'Sensitive777' );
+        my $home = File::Spec->catdir( $base, 'Home777' );
+        make_path($proc); make_path($home);
+        my $set_out = qx{fsutil.exe file setCaseSensitiveInfo "$proc" enable 2>&1};
+        diag "777 fsutil rc=$? $set_out";
+        make_path( File::Spec->catdir( $proc, 'CaseHome' ) );
+        my $distinct = eval { make_path( File::Spec->catdir( $proc, 'casehome' ) );
+            opendir my ($dh), $proc or die; my @d = grep { /casehome/i } readdir $dh; closedir $dh; @d == 2 };
+        ok( $distinct,
+            '777 premise HARD: real case-sensitive governing directory, both names exist (no skip for the deciding cells)' );
+      SKIP: {
+            skip 'premise red above, deciding cells unjudged never a pass', 7 if !$distinct;
+            my ( $rc1, undef, $e1, $one ) = $rel->( $proc, $home, 'CaseHome\Gone777' );
+            is( $rc1, 0, '777 sensitive control: one missing relative layer renders' ) or diag $e1;
+            my ( $rc2, $out2, $e2, $pair ) = $rel->( $proc, $home, 'CaseHome\Gone777', 'casehome\Gone777' );
+            is( $rc2, 0, '777 sensitive miscased: renders' ) or diag $e2;
+            like( $out2, qr/\d{4}-\d{2}-\d{2}/, '777 sensitive miscased: real render' );
+            is( scalar @$pair, scalar(@$one) + 1,
+                '777 AC1: distinct relative layers in a case-sensitive directory keep BOTH state lookups' );
+            my ( undef, undef, undef, $dup ) = $rel->( $proc, $home, 'CaseHome\Gone777', 'CaseHome\Gone777' );
+            is( scalar @$dup, scalar @$one, '777 sensitive: exact duplicate still dedups to one' );
+            make_path( File::Spec->catdir( $proc, 'CaseHome', 'Layer777' ) );
+            make_path( File::Spec->catdir( $proc, 'casehome', 'Layer777' ) );
+            my ( undef, undef, undef, $xone ) = $rel->( $proc, $home, 'CaseHome\Layer777' );
+            my ( $rc3, undef, $e3, $xpair ) = $rel->( $proc, $home, 'CaseHome\Layer777', 'casehome\Layer777' );
+            is( $rc3, 0, '777 existing sensitive: renders' ) or diag $e3;
+            is( scalar @$xpair, scalar(@$xone) + 1,
+                '777 existing sensitive: both real directories retained' );
+        }
     }
 }
 
