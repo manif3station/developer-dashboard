@@ -42,11 +42,11 @@
 #   (the 698 spelling), then HTML-escaped: hostile markup,
 #   quotes, spaces and non-ASCII can never reflect raw, and no
 #   query, token, cookie or filesystem path rides beside it.
-# - Design structure judged, not pixels: header, one h1, exact
-#   sentence once, a real link to /, viewport, no script, no
-#   external asset, focus never removed. Ada eyeball at least
-#   99 percent desktop and phone judges the built page; no cell
-#   here fakes it.
+# - Design: structure plus the pass-39 mock CSS as a normalised
+#   whole-style census (Ada FAIL 20 Dec, 83.966-96.795 percent,
+#   CSS re-invented and a phone media rule the mock never had).
+#   Ada eyeball at least 99 percent still judges the built page;
+#   no cell here fakes pixels, drift just reds before her loop.
 
 use strict;
 use warnings;
@@ -529,6 +529,150 @@ is_deeply( whole( request( path => '/app/real740/edit', method => 'POST', body =
                 'Nothing is saved at /no-such-route. Check the address, or go to the dashboard.' ),
             "740 lawful positive [$a]: mixed-case duplicate non-zero quality still shells, no false red" )
           or diag diag_r($r);
+    }
+}
+
+# --- Ada FAIL (20 Dec): pass-39 mock CSS exact, whole census ---
+# Normalised selector/declaration census, never substrings: one
+# style element, no link, inline style, id, extra class, at-rule,
+# important, duplicate selector or duplicate property, so no
+# second rule can override the mock values behind green pins.
+# Spelling that cannot move a pixel is canonicalised (whitespace,
+# hex case and length, quotes, bold for 700). h1 and p keep
+# browser defaults as in the mock. The only additions allowed
+# are non-pixel in Ada's cells: p overflow-wrap:anywhere alone
+# (every cell sentence fits with ordinary breaks, so it moves
+# nothing there; it only stops a hostile long path overflowing),
+# an a focus-visible outline (cells are unfocused), lang and
+# title. No phone inset: that is a design change, not drift.
+my %MOCK_CSS = (
+    body => { 'font-family' => '-apple-system,Segoe UI,Roboto,sans-serif',
+              background => '#f7f9fb', margin => '0', color => '#1c2733' },
+    header => { background => '#16212e', color => '#ffffff',
+                padding => '16px 20px', 'font-weight' => '700' },
+    main => { 'max-width' => '460px', margin => '60px auto', background => '#ffffff',
+              border => '1px solid #d5dde5', 'border-radius' => '12px', padding => '24px' },
+    'a.btn' => { display => 'inline-block', 'margin-top' => '14px', background => '#2273c2',
+                 color => '#ffffff', 'text-decoration' => 'none', 'border-radius' => '8px',
+                 padding => '11px 18px', 'font-weight' => '600' },
+);
+sub _css_value {
+    my ( $prop, $v ) = @_;
+    $v =~ s/\A\s+|\s+\z//g; $v =~ s/\s+/ /g; $v =~ s/\s*,\s*/,/g; $v =~ s/["']//g;
+    $v =~ s/#([0-9a-fA-F]{3})\b/'#' . join '', map { lc($_) x 2 } split \/\/, $1/ge;
+    $v =~ s/#([0-9a-fA-F]{6})\b/'#' . lc $1/ge;
+    $v = '700' if $prop eq 'font-weight' && $v eq 'bold';
+    return $v;
+}
+sub mock_css_verdict {
+    my ($b) = @_;
+    $b //= '';
+    return 'style/link/inline/id census'
+      if ( () = $b =~ /<style\b/gi ) != 1 || ( () = $b =~ m{</style>}gi ) != 1
+      || $b =~ /<link\b/i || $b =~ /\bstyle\s*=/i || $b =~ /\bid\s*=/i;
+    my @classes = $b =~ /\bclass\s*=\s*"([^"]*)"/gi;
+    push @classes, $b =~ /\bclass\s*=\s*'([^']*)'/gi;
+    return 'class census' if "@classes" ne 'btn';
+    my @tags = map { lc } $b =~ /<([a-z][a-z0-9]*)\b/gi;
+    return 'element census ' . join( ',', @tags )
+      if join( ',', @tags ) ne 'html,head,meta,meta,title,style,body,header,main,h1,p,a'
+      && join( ',', @tags ) ne 'html,head,meta,meta,style,body,header,main,h1,p,a';
+    return 'btn link' if $b !~ m{<a\b(?=[^>]*\bclass="btn")(?=[^>]*\bhref="/")[^>]*>Go to the dashboard</a>};
+    my ($meta) = $b =~ /(<meta\b[^>]*\bname="viewport"[^>]*>)/i;
+    my ($view) = ( $meta // '' ) =~ /\bcontent="([^"]*)"/i;
+    ( $view //= '' ) =~ s/\s+//g;
+    return 'viewport' if $view ne 'width=device-width,initial-scale=1';
+    my ($css) = $b =~ m{<style\b[^>]*>(.*?)</style>}si;
+    $css //= '';
+    $css =~ s{/\*.*?\*/}{}gs;
+    return 'at-rule, important or open comment' if $css =~ /@|!|\/\*/;
+    my %rules;
+    while ( $css =~ /\G\s*([^{}]+?)\s*\{([^{}]*)\}/gc ) {
+        my ( $sel, $body ) = ( $1, $2 );
+        $sel =~ s/\s+/ /g; $sel =~ s/\A\s+|\s+\z//g;
+        return "duplicate selector $sel" if $rules{$sel};
+        my %decl;
+        for my $d ( split /;/, $body ) {
+            next if $d =~ /\A\s*\z/;
+            return "bad declaration $d" if $d !~ /\A\s*([a-z-]+)\s*:\s*(.+?)\s*\z/si;
+            my $prop = lc $1;
+            return "duplicate property $sel $prop" if exists $decl{$prop};
+            $decl{$prop} = _css_value( $prop, $2 );
+        }
+        $rules{$sel} = \%decl;
+    }
+    return 'unparsed CSS tail' if substr( $css, pos($css) // 0 ) =~ /\S/;
+    for my $sel ( sort keys %MOCK_CSS ) {
+        my $got = delete $rules{$sel} or return "missing $sel";
+        return "$sel declarations differ from the mock"
+          if join( ';', map { "$_=$got->{$_}" } sort keys %$got )
+          ne join( ';', map { "$_=$MOCK_CSS{$sel}{$_}" } sort keys %{ $MOCK_CSS{$sel} } );
+    }
+    if ( my $p = delete $rules{p} ) {
+        return 'p beyond overflow-wrap' if "@{[sort keys %$p]}" ne 'overflow-wrap'
+          || $p->{'overflow-wrap'} ne 'anywhere';
+    }
+    for my $sel ( 'a:focus-visible', 'a.btn:focus-visible' ) {
+        my $f = delete $rules{$sel} or next;
+        return 'focus beyond a visible outline'
+          if grep { !/\Aoutline(?:-(?:color|offset|style|width))?\z/ } keys %$f;
+        return 'focus outline removed'
+          if !keys %$f || grep { /\b(?:none|0(?:px|em|rem|%)?)\b/ && $_ !~ /offset/ }
+             map { "$_ $f->{$_}" } keys %$f;
+    }
+    return 'extra selectors ' . join( ',', sort keys %rules ) if %rules;
+    return '';
+}
+{
+    # The judge itself: mock-exact greens, one-value and override
+    # mutants red by name, so the census cannot be vacuous.
+    my $good = '<html lang="en"><head><meta charset="utf-8">'
+      . '<meta name="viewport" content="width=device-width,initial-scale=1"><title>x</title>'
+      . '<style>body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#f7f9fb;margin:0;color:#1c2733}'
+      . 'header{background:#16212e;color:#fff;padding:16px 20px;font-weight:700}'
+      . 'main{max-width:460px;margin:60px auto;background:#fff;border:1px solid #d5dde5;border-radius:12px;padding:24px}'
+      . 'a.btn{display:inline-block;margin-top:14px;background:#2273c2;color:#fff;text-decoration:none;border-radius:8px;padding:11px 18px;font-weight:600}'
+      . 'p{overflow-wrap:anywhere}a.btn:focus-visible{outline:3px solid #16212e;outline-offset:2px}</style>'
+      . '</head><body><header>Developer Dashboard</header><main><h1>h</h1><p>s</p>'
+      . '<a class="btn" href="/">Go to the dashboard</a></main></body></html>';
+    is( mock_css_verdict($good), '',
+        '740 mock judge: pass-39 CSS exact plus the non-pixel additions greens' );
+    my %mutant = (
+        colour       => sub { $_[0] =~ s/#f7f9fb/#f4f6f8/ },
+        size         => sub { $_[0] =~ s/460px/512px/ },
+        margin       => sub { $_[0] =~ s/60px auto/56px auto/ },
+        radius       => sub { $_[0] =~ s/border-radius:12px/border-radius:10px/ },
+        'font stack' => sub { $_[0] =~ s/-apple-system,Segoe UI,Roboto/Arial,Helvetica/ },
+        'phone media' => sub { $_[0] =~ s{</style>}{\@media (max-width:560px){main{margin:24px 16px}}</style>} },
+        'h1 default moved' => sub { $_[0] =~ s{</style>}{h1{font-size:28px}</style>} },
+        'duplicate selector override' => sub { $_[0] =~ s{</style>}{main{margin:0}</style>} },
+        'later universal override'    => sub { $_[0] =~ s{</style>}{*{margin:0}</style>} },
+        'duplicate property' => sub { $_[0] =~ s/margin:60px auto/margin:60px auto;margin:0/ },
+        important    => sub { $_[0] =~ s/margin:60px auto/margin:60px auto !important/ },
+        'second style' => sub { $_[0] .= '<style>main{margin:0}</style>' },
+        'inline style' => sub { $_[0] =~ s/<a /<a style="margin:0" / },
+        'extra class'  => sub { $_[0] =~ s/class="btn"/class="btn wide"/ },
+        'box sizing'   => sub { $_[0] =~ s/main\{/main{box-sizing:border-box;/ },
+        'wrapper element' => sub { $_[0] =~ s/<main>/<div><main>/ },
+    );
+    for my $name ( sort keys %mutant ) {
+        my $m = $good; $mutant{$name}->($m);
+        ok( $m ne $good && mock_css_verdict($m) ne '',
+            "740 mock judge mutant [$name]: reds by name, never behind green substrings" )
+          or diag "mutant $name judged clean";
+    }
+    my @shells = (
+        [ '404', request( path => '/no-such-route', headers => browser() ) ],
+        [ '400', request( path => '/app/a<b', headers => browser() ) ],
+        [ '403 token', request( path => '/', query => 'token=garbage740', headers => browser() ) ],
+    );
+    $config->save_global_web_settings( no_editor => 1 );
+    push @shells, [ '403 no-editor', request( path => '/app/real740/edit', headers => browser() ) ];
+    $config->save_global_web_settings( no_editor => 0 );
+    for my $c (@shells) {
+        is( mock_css_verdict( $c->[1][2] ), '',
+            "740 mock CSS $c->[0]: pass-39 design exact whole, browser h1/p defaults, no phone media" )
+          or diag "verdict: " . mock_css_verdict( $c->[1][2] ) . ' ' . diag_r( $c->[1] );
     }
 }
 
