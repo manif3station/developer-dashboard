@@ -4198,6 +4198,135 @@ I617CHILDB
         }
     }
 }
+
+# Hostile cb8eb31e combination pass: two roads the checked
+# pidfile round left publishing a bare pid beside NO proven
+# record. (1) Loop adopt with the record lost: the state
+# writer drops the other live pid for want of a token nobody
+# read, then the adopt publishes the bare pidfile anyway and
+# returns the pid adopted - a pid-less running claim beside
+# an unproven pidfile, although the loop's token was
+# readable all along. (2) Foreground serve, own token
+# unreadable: the starting record rightly mints nothing and
+# warns, then the serve writes the bare web pidfile anyway.
+# Contract, Ryan's standing ruling: no unproven bare pid
+# ever persisted. Adopt readable stands complete exact;
+# adopt unreadable publishes no pidfile and no false claim,
+# loud, the pre-existing loop unsignalled (returning its pid
+# to refuse a duplicate, or dying qualified, both stand).
+# Foreground tokenless serves loud with nothing persisted,
+# or refuses before serving - never a bare pidfile.
+{
+    my $adopt617h = sub {
+        my ($unreadable) = @_;
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, $paths, $f, undef, $runner ) = _manager($h);
+        make_path( $paths->collectors_root );
+        make_path( $paths->collector_dir('i617.adopt') );
+        my $standing = _sleeper();
+        my %id = $runner->_loop_identity_fields($standing);
+        my $ret;
+        my ( $ok, $err, $warn ) = _captured617( sub {
+            no warnings qw(redefine once);
+            local *Developer::Dashboard::CollectorRunner::_find_running_loop =
+              sub { $standing };
+            local *Developer::Dashboard::CollectorRunner::_is_managed_loop =
+              sub { 1 };
+            if ($unreadable) {
+                my $real = \&Developer::Dashboard::CollectorRunner::_loop_identity_fields;
+                local *Developer::Dashboard::CollectorRunner::_loop_identity_fields =
+                  sub { my %r = $real->(@_); delete @r{qw(startticks starttime)}; return %r };
+                $ret = $runner->_adopt_existing_loop_if_running(
+                    pidfile => $runner->_pidfile('i617.adopt'), name => 'i617.adopt',
+                    title => 'd2 collector loop: i617.adopt', interval => 30,
+                    schedule_mode => 'interval' );
+            }
+            else {
+                $ret = $runner->_adopt_existing_loop_if_running(
+                    pidfile => $runner->_pidfile('i617.adopt'), name => 'i617.adopt',
+                    title => 'd2 collector loop: i617.adopt', interval => 30,
+                    schedule_mode => 'interval' );
+            }
+        } );
+        return ( $runner, $paths, $standing, \%id, $ret, $ok, $err, $warn );
+    };
+    SKIP: {
+        my ( $runner, $paths, $standing, $id, $ret, $ok, $err, $warn ) =
+          $adopt617h->(0);
+        skip 'no identity token readable on this leg; adopt cells owed named, never a pass', 2
+          if !defined $id->{startticks} && !defined $id->{starttime};
+        my $record = _read617( sub { $runner->loop_state('i617.adopt') } );
+        ok( $ok && ( $ret // 0 ) == $standing && kill( 0, $standing )
+              && ( $record->{pid} // 0 ) == $standing
+              && _token_exact( $record, $id )
+              && ( $record->{kind} // '' ) eq 'collector'
+              && ( $record->{runtime} // '' ) eq $paths->state_root
+              && ( $record->{home} // '' ) eq $paths->home
+              && _slurp617( $runner->_pidfile('i617.adopt') ) eq $standing,
+            '617 hostile: a loop adopt with the record lost stands complete token-exact beside its pidfile, never a pid-less claim and a bare pid' )
+          or diag "standing=$standing ret=" . ( $ret // 'undef' )
+            . " err=$err warn=$warn record pid=" . ( $record->{pid} // 'none' )
+            . " ticks=" . ( $record->{startticks} // 'none' )
+            . " pidfile=" . _slurp617( $runner->_pidfile('i617.adopt') );
+        my ( $r2, undef, $s2, undef, $ret2, $ok2, $err2, $warn2 ) =
+          $adopt617h->(1);
+        my $record2 = _read617( sub { $r2->loop_state('i617.adopt') } );
+        ok( kill( 0, $s2 ) && !-e $r2->_pidfile('i617.adopt')
+              && !( $record2->{pid} // 0 )
+              && ( $record2->{status} // '' ) ne 'running'
+              && "$err2$warn2" =~ /(?:token|identity|unproven|proven)/i,
+            '617 hostile: a loop adopt whose token cannot be read publishes no bare pidfile and no false running claim, loud, the pre-existing loop unsignalled' )
+          or diag "standing=$s2 ret=" . ( $ret2 // 'undef' )
+            . " err=$err2 warn=$warn2 status=" . ( $record2->{status} // 'none' )
+            . " pidfile=" . _slurp617( $r2->_pidfile('i617.adopt') );
+    }
+    for my $unreadable ( 1, 0 ) {
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, $paths, $f ) = _manager($h);
+        my ( $during_pidfile, $ran ) = ( '(never ran)', 0 );
+        my $ret;
+        my ( $ok, $err, $warn ) = _captured617( sub {
+            no warnings qw(redefine once);
+            local *Developer::Dashboard::RuntimeManager::_refuse_start_over_standing_record = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_close_inherited_fds = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_start_websocket_companion = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_stop_companion_before_web_end = sub { 1 };
+            local *I617FgServer::run = sub {
+                $ran = 1;
+                $during_pidfile = -e $f->resolve_file('web_pid')
+                  ? _slurp617( $f->resolve_file('web_pid') ) : '(none)';
+                return 617 };
+            $m->{app_builder} = sub { bless {}, 'I617FgServer' };
+            if ($unreadable) {
+                my $real = \&Developer::Dashboard::RuntimeManager::_record_identity_fields;
+                local *Developer::Dashboard::RuntimeManager::_record_identity_fields =
+                  sub { my %r = $real->(@_); delete @r{qw(startticks starttime)}; return %r };
+                $ret = $m->start_web( host => '127.0.0.1', port => _free_port(),
+                    workers => 1, foreground => 1 );
+            }
+            else {
+                $ret = $m->start_web( host => '127.0.0.1', port => _free_port(),
+                    workers => 1, foreground => 1 );
+            }
+        } );
+        if ($unreadable) {
+            ok( "$err$warn" =~ /(?:token|identity|unproven)/i
+                  && $during_pidfile !~ /\A\d+\s*\z/
+                  && !-e $f->resolve_file('web_pid')
+                  && !( _read617( sub { $m->web_state } )->{pid} // 0 ),
+                '617 hostile: a foreground serve with no readable own token persists no bare pidfile and no tokenless record, loud, serving or refusing' )
+              or diag "ran=$ran ret=" . ( $ret // 'undef' )
+                . " during_pidfile=$during_pidfile err=$err warn=$warn";
+        }
+        else {
+            ok( $ok && $ran && ( $ret // 0 ) == 617
+                  && $during_pidfile =~ /\A$$\n?\z/,
+                '617 hostile control: a tokened foreground serve runs under its pidfile' )
+              or diag "ran=$ran ret=" . ( $ret // 'undef' )
+                . " during_pidfile=$during_pidfile err=$err warn=$warn";
+        }
+    }
+}
 # kill(0) never proved unsignalled: the innocent recorded
 # every trappable signal through the whole file.
 {
