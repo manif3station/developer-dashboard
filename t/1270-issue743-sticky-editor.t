@@ -97,6 +97,11 @@ stage( 'long743',  $long );
 ( my $lt = $long ) =~ s/TITLE: Long page/TITLE: A very long dashboard page title that a real user could easily write for a deployment and release checklist page/;
 $lt =~ s/BOOKMARK: long743/BOOKMARK: longtitle743/;
 stage( 'longtitle743', $lt );
+my $lt_title = 'A very long dashboard page title that a real user could easily write for a deployment and release checklist page';
+my $vt_title = $lt_title . ' covering every environment, owner, rollback step, sign-off and the whole quarterly audit trail in one place';
+( my $vt = $lt ) =~ s/\Q$lt_title\E/$vt_title/;
+$vt =~ s/BOOKMARK: longtitle743/BOOKMARK: verylong743/;
+stage( 'verylong743', $vt );
 stage( 'short743', "TITLE: Short\n$sep\nBOOKMARK: short743\n$sep\nHTML: <p>hi</p>\n" );
 
 sub get {
@@ -300,6 +305,21 @@ sub _media_blocks {
       && !( grep { !$is_screen->( $_->{ctx} ) && !$harmless->($_) } @relevant );
     ok( $print_reset || $screen_only,
         'print: exact bar and rail reset wins the cascade in print (after what it resets, importance matched, no comment), or all of it confined to screen' );
+    # No-JS / script-failure: a measured bar height may travel
+    # in a CSS variable, but the stylesheet alone must still
+    # stand - every rail offset and scroll margin is a plain
+    # length or a var() carrying a px fallback, never a bare
+    # var() that collapses when no script runs.
+    my @offsets;
+    for my $r (@rules) {
+        for my $d ( @{ $r->{decls} } ) {
+            push @offsets, $d
+              if ( $r->{sel} eq '.editor-rail' && $d->{prop} =~ /\A(?:top|max-height)\z/ && $d->{val} !~ /\A(?:none|auto|unset)\z/ )
+              || ( $r->{sel} =~ /\A\.(?:editor-block|instruction-block-editor)\z/ && $d->{prop} eq 'scroll-margin-top' );
+        }
+    }
+    ok( @offsets >= 3 && !( grep { $_->{val} =~ /var\(\s*--[\w-]+\s*\)/ || $_->{val} !~ /\d+(?:\.\d+)?px/ } @offsets ),
+        'no-JS: rail offsets and scroll margins stand in the stylesheet alone, plain px or var with a px fallback, never a bare var' );
     ok( $css !~ /https?:\/\//, 'no external asset in the editor stylesheet' );
 }
 
@@ -357,6 +377,18 @@ window.addEventListener('load', function(){
  var p=q('#play-button').getBoundingClientRect();
  var el=document.elementFromPoint(p.left+p.width/2, Math.max(1,p.top+p.height/2));
  R.playHit=el?(el.id||el.className||el.tagName):null;
+ var sv=q('#editor-save-button').getBoundingClientRect();
+ var se=document.elementFromPoint(sv.left+sv.width/2, Math.max(1,sv.top+sv.height/2));
+ R.saveHit=se?(se.id||se.className||se.tagName):null;
+ var td=bar.children[0], st=td.querySelector('strong'), sp=td.querySelector('span');
+ var rr=function(e){var g=document.createRange(); g.selectNodeContents(e);
+   return [].slice.call(g.getClientRects()).map(function(r){return {t:r.top,b:r.bottom,l:r.left,r:r.right}})};
+ R.title={strong:st.textContent, span:sp.textContent,
+   sfs:getComputedStyle(st).fontSize, pfs:getComputedStyle(sp).fontSize,
+   ws:getComputedStyle(td).whiteSpace, ov:getComputedStyle(td).overflowX,
+   sw:td.scrollWidth, cw:td.clientWidth, sh:td.scrollHeight, ch:td.clientHeight,
+   rects:rr(st).concat(rr(sp)), bar:rect(bar),
+   bsh:bar.scrollHeight, bch:bar.clientHeight, bsw:bar.scrollWidth, bcw:bar.clientWidth};
  var bb=bar.getBoundingClientRect();
  var under=document.elementFromPoint(Math.min(innerWidth-5,400), Math.max(1,bb.top+bb.height/2));
  R.barHit=under?((under.closest&&under.closest('.editor-topbar'))?'topbar':(under.className||under.tagName)):null;
@@ -409,17 +441,48 @@ sub render {
     return eval { JSON::PP->new->decode($json) };
 }
 sub near { abs( $_[0] - $_[1] ) <= 2 }
+# Title whole, at its standing size, actions real: truncation
+# or ellipsis clips scrollWidth or a range rect, nowrap pushes
+# rects out of the bar, a smaller font is not the standing bar,
+# and hidden or covered actions fail the hit test. Ryan ruled
+# truncation and font-shrink out; these clauses are that ruling.
+sub title_whole {
+    my ( $m, $title ) = @_;
+    my $t = $m && $m->{title} or return 0;
+    return 0 unless $t->{strong} eq 'Developer Dashboard'
+      && $t->{span} eq "- $title"
+      && $t->{sfs} eq '17px' && $t->{pfs} eq '13px'
+      && $t->{ws} !~ /nowrap|pre\z/
+      && $t->{sw} <= $t->{cw} + 1 && $t->{sh} <= $t->{ch} + 1
+      && $t->{bsh} <= $t->{bch} + 1 && $t->{bsw} <= $t->{bcw} + 1
+      && @{ $t->{rects} } >= 2;
+    for my $r ( @{ $t->{rects} } ) {
+        return 0 if $r->{t} < $t->{bar}{t} - 1 || $r->{b} > $t->{bar}{b} + 1
+          || $r->{l} < $t->{bar}{l} - 1 || $r->{r} > $t->{bar}{r} + 1;
+    }
+    return ( $m->{playHit} // '' ) eq 'play-button'
+      && ( $m->{saveHit} // '' ) eq 'editor-save-button'
+      && $m->{play}{t} >= $t->{bar}{t} - 1 && $m->{play}{b} <= $t->{bar}{b} + 1
+      && $m->{save}{t} >= $t->{bar}{t} - 1 && $m->{save}{b} <= $t->{bar}{b} + 1;
+}
+# Below the bar, and not absurdly below it (scrollIntoView
+# decides the margin exactly; focus scroll is the browser's
+# choice, 233px desktop standing, so caret cells judge
+# not-under and in-viewport only): named slack 32px
+# over the real bar bottom (standing margins clear it by
+# 16-19px; a bar+300 margin is a hole, not a clearance).
+sub below_bar { my ( $t, $b ) = @_; $t >= $b - 2 && $t <= $b + 32 }
 
 SKIP: {
-    # 40 render cells stand below (21 desktop, 901, 900, 2 long-title,
-    # 10 phone, root, 3 short, short phone). A skip names
+    # 42 render cells stand below (21 desktop, 901, 900,
+    # 10 phone, root, 3 short, short phone, 4 long-title). A skip names
     # every one: a leg without Chromium never greens by
     # losing cells from the count.
-    skip 'no Chromium on this host: 743 render cells unrun, never passes (gate leg must carry Chromium)', 40
+    skip 'no Chromium on this host: 743 render cells unrun, never passes (gate leg must carry Chromium)', 42
       if !$browser;
 
     my $d = render( $long_html, '1280,600', 'desktop' );
-    ok( $d, 'desktop: real render measured' ) or skip 'desktop render failed', 39;
+    ok( $d, 'desktop: real render measured' ) or skip 'desktop render failed', 41;
     ok( $d->{entries} == 19 && $d->{names}[-1] eq 'CODE12' && $d->{docH} > $d->{vh} * 4,
         'desktop premise: 19 rail entries to CODE12, page many viewports tall' );
     ok( $d->{railSH} > $d->{vh},
@@ -448,9 +511,10 @@ SKIP: {
         'desktop: focused rail add entry scrolled into view inside the rail' );
     ok( ( $d->{railOver} // 'auto' ) !~ /contain|none/,
         'desktop: no scroll trap - the rail never contains overscroll' );
-    ok( $d->{caret} && $d->{caret}{active} && near( $d->{caret}{bar}{t}, 0 ) && $d->{caret}{ta}{t} >= $d->{caret}{bar}{b} - 2,
+    diag( 'desktop caret ta t=' . $d->{caret}{ta}{t} . ' bar b=' . $d->{caret}{bar}{b} . ' siv t=' . $d->{siv}{blk}{t} );
+    ok( $d->{caret} && $d->{caret}{active} && near( $d->{caret}{bar}{t}, 0 ) && $d->{caret}{ta}{t} >= $d->{caret}{bar}{b} - 2 && $d->{caret}{ta}{b} <= $d->{vh},
         'desktop: focused caret block never hidden under the bar' );
-    ok( $d->{siv} && near( $d->{siv}{bar}{t}, 0 ) && $d->{siv}{blk}{t} >= $d->{siv}{bar}{b} - 2,
+    ok( $d->{siv} && near( $d->{siv}{bar}{t}, 0 ) && below_bar( $d->{siv}{blk}{t}, $d->{siv}{bar}{b} ),
         'desktop: a block scrolled into view lands below the bar, not under it' );
     ok( $d->{barP} eq 'sticky' && $d->{railP} eq 'sticky',
         'desktop: sticky, not fixed - chrome stays in flow (ticket-dictated)' );
@@ -477,7 +541,7 @@ SKIP: {
         '900px: phone side, bar sticky, rail keeps its standing layout' );
 
     my $p = render( $long_html, '500,700', 'phone' );
-    ok( $p, 'phone: real render measured' ) or skip 'phone render failed', 14;
+    ok( $p, 'phone: real render measured' ) or skip 'phone render failed', 18;
     ok( $p->{vw} == 500 && near( $p->{barB}{t}, 0 ) && $p->{play}{t} >= 0 && $p->{save}{b} <= $p->{vh},
         'phone: Play and Save in reach at the bottom' );
     is( $p->{playHit}, 'play-button', 'phone: Play hit-testable at the bottom' );
@@ -488,9 +552,10 @@ SKIP: {
         'phone: position only - same buttons, order and words, no restructure' );
     is( $p->{barP}, 'sticky', 'phone: sticky, not fixed' );
     is( $p->{barKids}, 2, 'phone: same two bar groups, no second row of chrome' );
-    ok( $p->{caret} && near( $p->{caret}{bar}{t}, 0 ) && $p->{caret}{ta}{t} >= $p->{caret}{bar}{b} - 2,
+    diag( 'phone caret ta t=' . $p->{caret}{ta}{t} . ' bar b=' . $p->{caret}{bar}{b} . ' siv t=' . $p->{siv}{blk}{t} );
+    ok( $p->{caret} && near( $p->{caret}{bar}{t}, 0 ) && $p->{caret}{ta}{t} >= $p->{caret}{bar}{b} - 2 && $p->{caret}{ta}{b} <= $p->{vh},
         'phone: focused caret block never hidden under the taller phone bar' );
-    ok( $p->{siv} && near( $p->{siv}{bar}{t}, 0 ) && $p->{siv}{blk}{t} >= $p->{siv}{bar}{b} - 2,
+    ok( $p->{siv} && near( $p->{siv}{bar}{t}, 0 ) && below_bar( $p->{siv}{blk}{t}, $p->{siv}{bar}{b} ),
         'phone: block scrolled into view lands below the bar' );
     ok( $p->{barB}{h} == $p->{bar0}{h}
           && $p->{play}{w} == $p->{play0}{w} && $p->{play}{h} == $p->{play0}{h}
@@ -505,7 +570,7 @@ SKIP: {
         'root editor: bar sticky over the chrome strip too, not only the named route' );
 
     my $s = render( $short_html, '1280,1400', 'short' );
-    ok( $s, 'short: real render measured' ) or skip 'short render failed', 3;
+    ok( $s, 'short: real render measured' ) or skip 'short render failed', 7;
     ok( near( $s->{bar0}{t}, 0 ) && near( $s->{rail0}{t}, $s->{bar0}{b} )
           && $s->{railSH} <= $s->{railCH} + 1,
         'short page: chrome in its standing place, rail does not scroll' );
@@ -529,15 +594,38 @@ SKIP: {
           . ' rail t=' . ( $ld ? $ld->{railB}{t} : '?' ) );
     ok( $ld && $ld->{vw} == 901 && near( $ld->{barB}{t}, 0 )
           && $ld->{railP} eq 'sticky' && $ld->{railB}{t} >= $ld->{barB}{b} - 2
-          && $ld->{railB}{t} <= $ld->{barB}{b} + 2,
-        'long title 901px: rail sticks exactly under the real bar, never beneath it' );
+          && $ld->{railB}{t} <= $ld->{barB}{b} + 2
+          && $ld->{siv} && below_bar( $ld->{siv}{blk}{t}, $ld->{siv}{bar}{b} )
+          && title_whole( $ld, $lt_title ),
+        'long title 901px: rail exactly under the real bar, block below it within slack, title whole at standing size, Play and Save hit-testable' );
     my $lp = $ltc == 200 ? render( $lt_html, '500,600', 'long title phone' ) : undef;
     diag( 'long title phone bar h=' . ( $lp ? $lp->{barB}{h} : '?' )
           . ' siv blk t=' . ( $lp && $lp->{siv} ? $lp->{siv}{blk}{t} : '?' ) );
     ok( $lp && $lp->{vw} == 500 && near( $lp->{barB}{t}, 0 )
-          && $lp->{siv} && $lp->{siv}{blk}{t} >= $lp->{siv}{bar}{b} - 2
-          && $lp->{play}{t} >= 0,
-        'long title phone: block scrolled into view lands below the real bar, Play in reach' );
+          && $lp->{siv} && below_bar( $lp->{siv}{blk}{t}, $lp->{siv}{bar}{b} )
+          && title_whole( $lp, $lt_title ),
+        'long title phone: block below the real bar within slack, title whole at standing size, Play and Save hit-testable' );
+    my $l900 = $ltc == 200 ? render( $lt_html, '900,600', 'long title 900' ) : undef;
+    ok( $l900 && $l900->{vw} == 900 && near( $l900->{barB}{t}, 0 )
+          && $l900->{railP} ne 'sticky' && $l900->{railP} ne 'fixed'
+          && $l900->{siv} && below_bar( $l900->{siv}{blk}{t}, $l900->{siv}{bar}{b} )
+          && title_whole( $l900, $lt_title ),
+        'long title 900px: phone side of the breakpoint, bar sticky, block below it within slack, title whole' );
+    my ( $vtc, $vt_html ) = get('/app/verylong743/edit');
+    my $vd = $vtc == 200 ? render( $vt_html, '901,600', 'very long 901' ) : undef;
+    diag( 'very long 901 bar h=' . ( $vd ? $vd->{barB}{h} : '?' )
+          . ' rail t=' . ( $vd ? $vd->{railB}{t} : '?' ) );
+    ok( $vd && $vd->{vw} == 901 && near( $vd->{barB}{t}, 0 )
+          && $vd->{railP} eq 'sticky' && near( $vd->{railB}{t}, $vd->{barB}{b} )
+          && $vd->{siv} && below_bar( $vd->{siv}{blk}{t}, $vd->{siv}{bar}{b} )
+          && title_whole( $vd, $vt_title ),
+        'very long title 901px: however tall the bar wraps, rail under the real bar, title whole, actions hit-testable' );
+    # Harness bound, named never claimed: --dump-dom renders at
+    # one fixed window size, so a live resize across 901/900 or
+    # a title rewrap after load has no cell here. A measured
+    # shape must therefore re-measure on resize/observer by
+    # construction; the hostile diff read and Ada eyeball own
+    # that road, and no cell above claims it judged.
 }
 
 done_testing();
