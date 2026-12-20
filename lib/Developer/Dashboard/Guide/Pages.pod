@@ -167,6 +167,25 @@ saving works.
 
 =end html
 
+That picture is stale and is not credited as current. It was
+captured before the guidance panel gained its saving section
+and before a missing ICON became clickable in the rail, and it
+still shows an Add HEAD button under HEAD, as its alternative
+text says. The editor the words below describe has no such
+button: a missing HEAD or ICON is added by clicking its rail
+entry itself, and the guidance ends with how saving works.
+Where the picture and the words differ, the words govern. The
+picture stands owed a final recapture, and no replacement is
+claimed here until that recapture is made from the real editor
+and viewed. (Partial pass: the clickable ICON, the autosave
+bound, the keepalive and closing-carrier, and the direct Play
+and Save passages in this section were brought up to date
+against merged master
+7ef67dbab30035a5a73d90f3f4f1f64bd7666dae.
+This guide carries no whole-guide verification stamp and none
+is claimed: the rest of the guide was not re-verified in that
+pass, and the picture above was not recaptured in it.)
+
 The rail lists the page's sections in the order they are
 emitted - TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML,
 then CODE1 and upward - each with a one-line statement of
@@ -186,7 +205,13 @@ existing empty blocks. ICON, BOOKMARK and NOTE appear in the
 rail only.
 
 HEAD is named in the rail, the rail states that pressing Tab
-never seeds it, and it can be added from the rail. The
+never seeds it, and it can be added from the rail. A missing
+ICON is clickable in the rail in the same way - "An icon for
+the page - click to add it, Tab never creates it" - and Tab
+never creates either section. Adding is guarded by exact
+section name, read from the blocks standing in the editor: a
+second ICON or HEAD click, or a click where that exact section
+already stands, adds nothing. The
 guidance panel states how Tab works and how saving works; the
 block-head
 behaviour below is the workspace's own, not words the panel
@@ -256,7 +281,12 @@ browser judges same-origin under C</app/> before believing it. A
 login page, a redirect, a stale editor page or a malformed
 destination is not a save. An explicit 4xx refusal means nothing
 was stored and the edit stands owed; a network failure, a timeout
-(the fetch is aborted at 30 seconds where the browser supports it),
+(bounded at 30 seconds on both roads: aborted where the
+browser provides C<AbortController>, and where it does not, a
+race timer gives the wait up at the same 30 seconds into the
+same lost-answer path, a hanging answer body included; that
+underlying request is not claimed aborted, may still land on
+the server, and is believed by nobody if it answers late),
 a server error, or a 2xx under the wrong media type leaves the disk
 unknown, never assumed saved - that 2xx may have stored the edit
 whole, so it is an invalid acknowledgement, not a refusal, nothing
@@ -295,6 +325,75 @@ where the browser allows - keepalive only within its 64KiB quota -
 and a back/forward-cache restore re-judges what stands rather than
 trusting fired flags.
 
+Keepalive accounting is per hold and timestamped, inside the
+one cumulative 64KiB quota, and judged on every read. A live
+autosave flight never decays; it releases its share when it
+settles, its 30 second bound included. A beacon hold decays
+once 120 seconds have passed from its own timestamp. A closing
+fetch hold does not decay at all while the page stands: a
+back/forward-cache restore only marks it as one that decays,
+the restore itself freeing nothing, and it is then still
+judged against its own original timestamp - so it leaves the
+accounting on a read only once 120 seconds have passed since
+the hold was taken, never 120 seconds from the restore, and
+not at the restore where that time has not yet passed. Each
+hold is on its own clock, so a younger hold and a live flight
+still count. Decay frees this page's accounting only; it is
+not proof that anything was saved.
+
+A closing handover is provisional, never saved. A closing
+carrier is recorded only when C<sendBeacon> returns true, or
+C<fetch()> returns without throwing where it stands; a
+C<sendBeacon> that throws falls through to that fetch, and a
+fetch that throws records no carrier and holds no share. If
+the fetch later rejects, or answers without the saved
+acknowledgement whole for this page, while the page stands
+or after a restore revives it, that carrier record is
+cleared where it still stands, the disk stands unknown -
+never saved, and never called a refusal on that road - the user gets words, the
+quota share releases on settle, and the next autosave or
+close re-sends the whole edit. A saved acknowledgement
+releases the share; the carrier record stands, so a restore
+still doubts any carrier nobody answered beside it. If the
+page truly closes, nothing is claimed. An abandoned press
+strands no deferred autosave either: releasing the pointer
+or mouse off an action lets it run after the release window,
+and the window losing focus, or a cancelled pointer, clears
+the press intent and runs it - while a real click, and a
+press genuinely held, still win.
+
+An edit past the keepalive quota, alone or beside shares
+already held, has no guaranteed closing carrier. Closing
+over one is warned about in words while the page can still
+warn, and the save is started as an ordinary fetch, or
+queued behind a flight already standing, so staying lets it
+land. Save before closing: confirming the close may lose the
+edit, whatever is attempted on the way out without keepalive,
+and no rescue is promised.
+
+A direct form Play or Save that is refused answers the editor
+standing, never a plain error page over the only copy: an
+invalid page id or a sectionless instruction comes back
+typed whole and editable at the 400 it earned, the refusal in
+words above it, nothing stored, no CODE run on its way back,
+and no transient token minted for the refused text in either
+configuration. The unnamed page is scoped as above: by
+default, with transient token URLs disabled, the form refusal
+stands in the editor at its 403; where transient token URLs
+are enabled it is not refused that way, but answers as a
+transient page at 200 with nothing stored. A direct Play
+rename of a saved page lands where the page was written - a
+303 to the stored id under C</app/>, percent-encoded segment
+by segment, so CODE runs once, on the GET that lands - and a
+blank root editor named by its BOOKMARK and Played lands the
+same way, never rendering the new page at the root it was
+typed into. That landing is direct Play's alone: a direct
+Save from that same blank root editor stores the page and
+answers the editor at the root, with no redirect to the stored
+id. An ordinary Play, a Save and a skill in-memory
+render answer as they did; a skill Save is refused into the
+editor standing at its 409, below.
+
 A skill page autosave, and its edit-mode post, are refused 409 in
 words ("Skill pages are read only, not saved"), never acknowledged
 for a page nothing was stored for; Play posts the typed instruction
@@ -303,9 +402,7 @@ itself rather than rendering stale stored text.
 Known limits, not contract. There is no server revision or sequence
 yet: a hung carrier landing after a later one, or two tabs editing
 one page, can still end last-to-land wins with no conflict shown.
-Direct Play recovery is also unfinished: a refusal on that road can
-leave the editor for a plain error page, and a rename can render at
-the old address. An instruction whose C<BOOKMARK> id differs from
+An instruction whose C<BOOKMARK> id differs from
 the address saves that other id. Implicit submission, Enter in a
 text field, is the browser's own behaviour and is neither claimed
 nor excluded here.
