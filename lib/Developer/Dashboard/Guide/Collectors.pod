@@ -200,6 +200,12 @@ For example, run a report at 09:00 on weekdays:
 Cron loops poll once per second and deduplicate execution within each matching
 minute. They use the machine's local time and timezone.
 
+An C<interval> that is zero, negative, non-numeric or not finite is not a
+hot loop and not a refusal: the effective interval falls back to 30 seconds,
+and a stored job carrying such a value is written back as 30. A positive
+finite interval stands as configured, subject to the dashboard-command floor
+below.
+
 An interval loop's ticks are anchored to a fixed schedule instead: the loop's
 start, then one due time every interval after it, rather than a full interval
 slept after each run's work. The schedule reads a monotonic clock, so a
@@ -397,6 +403,21 @@ label shows there only where neither alias nor icon stands.
 Configured collector indicators
 are seeded immediately, so prompt and page status strips
 show them before the first collector run.
+
+Collector-controlled strip data is text, never markup, in both the
+server first paint and the live repaint. In status text each
+well-formed numeric character reference anywhere in the string is
+restored - decimal, or hex with a lowercase C<x>, the semicolon
+required; the replacement is global, not anchored to the whole
+string - so the product's own icons render while a reference can
+never become an element or a handler; everything else is escaped.
+The alias is the anchored one: an alias that is nothing but numeric
+references, every one naming a real character (1 to 0x10FFFF,
+surrogates refused), renders as those characters; mixed, named,
+markup, surrogate, out-of-range or zero shapes stay escaped whole.
+The live row's id carries the name percent-encoded outside a plain
+name's own characters, so no quote, space or equals from data can
+stand inside the tag.
 
 Fourteen status words have an exact icon mapping: C<yes>, C<running>,
 C<secure>, C<ok> and C<clean> in the healthy family, and

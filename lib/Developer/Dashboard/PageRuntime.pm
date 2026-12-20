@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
+use Encode qw(decode encode LEAVE_SRC);
 use Developer::Dashboard::DataHelper qw(j je);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -26,6 +27,25 @@ use Template;
 use Template::Config;
 use Template::Document;
 use Developer::Dashboard::Zipper qw(Ajax acmdx zip unzip);
+
+# _captured_text($bytes)
+# Decodes one captured CODE stream back to the text the page is.
+# The capture itself stands exactly as master ran it - real
+# handles, no tie (Ryan, 18 Dec 2026); the one change is this
+# decode, or UTF-8 bytes joined to a character page stood
+# mojibake. Bytes that are no
+# UTF-8 beside valid text - a subprocess printing Chinese and
+# one invalid byte - cost the valid half its spelling when the
+# whole capture stood undecoded: mojibake on the join to a
+# character page. Valid sequences decode exact and an invalid
+# byte stands as the replacement character a UTF-8 page can
+# honestly show, never the valid text dropped with it.
+# Input: captured byte string. Output: text.
+sub _captured_text {
+    my ($bytes) = @_;
+    return $bytes if !defined $bytes || utf8::is_utf8($bytes);
+    return decode( 'UTF-8', $bytes, LEAVE_SRC );
+}
 
 my $SANDPIT_SEQ = 0;
 
@@ -65,6 +85,21 @@ sub prepare_page {
     my $page   = $args{page} || die 'Missing page';
     my $source = $args{source} || 'saved';
     my $runtime_context = $args{runtime_context} || {};
+    # The editor's own markers are no page input: CODE params()
+    # and templates see the ordinary pairs whole, never dd_render
+    # or an autosave token beside them.
+    if ( ref( $runtime_context->{params} ) eq 'HASH' ) {
+        my %params = %{ $runtime_context->{params} };
+        delete @params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces)};
+        # Issue 658: duplicate mode keys stand whole for the
+        # mode judgement before preparation; a page that is
+        # prepared, a saved render that reads no mode included,
+        # sees the last one in its params exactly as it always
+        # has, never an array where a string stood.
+        $params{mode} = @{ $params{mode} } ? $params{mode}[-1] : ''
+          if ref( $params{mode} ) eq 'ARRAY';
+        $runtime_context = { %{$runtime_context}, params => \%params };
+    }
 
     my $runtime = $self->run_code_blocks(
         page            => $page,
@@ -227,7 +262,10 @@ sub _render_templates {
                 title  => $page_data->{title},
                 description => $page_data->{description},
                 mode   => $page_data->{mode},
-                icon   => $page_data->{icon},
+                # Issue 687: meta.icon is the one disk truth;
+                # as_hash carries no top-level icon, so the
+                # consumer seam reads meta, shape unchanged.
+                icon   => ( $page_data->{meta} || {} )->{icon},
                 ENV    => \%template_env,
                 SYSTEM => $system,
                 env    => \%template_env,
@@ -567,7 +605,7 @@ sub _run_single_block {
             defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS}
               && $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} =~ /\A(?:1|true|yes|on)\z/i
         ) ? 1 : 0,
-        page_id      => $args{page} && ref( $args{page} ) ? ( $args{page}->as_hash->{id} || '' ) : '',
+        page_id      => $args{page} && ref( $args{page} ) ? ( $args{page}->as_hash->{id} // '' ) : '',
         runtime_root => (
               $args{source}
            && $args{source} eq 'skill'
@@ -604,8 +642,8 @@ sub _run_single_block {
     $self->_destroy_sandpit($sandpit) if $destroy_sandpit;
 
     return {
-        stdout  => $stdout,
-        stderr  => $stderr,
+        stdout  => _captured_text($stdout),
+        stderr  => _captured_text($stderr),
         returns => \@returns,
         merge   => $state,
     };
@@ -643,7 +681,7 @@ sub stream_code_block {
             defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS}
               && $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} =~ /\A(?:1|true|yes|on)\z/i
         ) ? 1 : 0,
-        page_id      => $args{page} && ref( $args{page} ) ? ( $args{page}->as_hash->{id} || '' ) : '',
+        page_id      => $args{page} && ref( $args{page} ) ? ( $args{page}->as_hash->{id} // '' ) : '',
         runtime_root => $self->{paths} ? $self->{paths}->runtime_root : '',
         paths        => $self->{paths},
         source       => $args{source} || '',
@@ -669,7 +707,9 @@ sub stream_code_block {
     if ( ref( $args{return_writer} ) eq 'CODE' ) {
         for my $value (@returns) {
             next if ref($value) ne 'HASH' && ref($value) ne 'ARRAY';
-            $args{return_writer}->( $self->_runtime_value_text($value) );
+            my $text = $self->_runtime_value_text($value);
+            $args{return_writer}->(
+                utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text );
         }
     }
 
@@ -707,7 +747,7 @@ sub stream_saved_ajax_file {
     my @command       = $self->_saved_ajax_command( path => $path );
     my %env           = $self->_saved_ajax_env(
         path      => $path,
-        page      => $args{page} || '',
+        page      => $args{page} // '',
         type      => $args{type} || '',
         params    => $params,
         singleton => $singleton,
@@ -2030,7 +2070,7 @@ sub _saved_ajax_env {
     my $query_string = _query_string_from_params($params);
     my %env = (
         DEVELOPER_DASHBOARD_AJAX_FILE      => $args{path} || '',
-        DEVELOPER_DASHBOARD_AJAX_PAGE      => $args{page} || '',
+        DEVELOPER_DASHBOARD_AJAX_PAGE      => $args{page} // '',
         DEVELOPER_DASHBOARD_AJAX_SINGLETON => $self->_normalize_saved_ajax_singleton( $args{singleton} ),
         DEVELOPER_DASHBOARD_AJAX_TYPE      => $args{type} || '',
         DEVELOPER_DASHBOARD_AJAX_PARAMS    => $params_json,
@@ -2178,9 +2218,15 @@ sub _query_string_from_params {
     my ($params) = @_;
     return '' if ref($params) ne 'HASH' || !%{$params};
     require URI::Escape;
+    # Percent-escaping takes bytes: params the request boundary
+    # decoded are characters, which died escaping a Chinese
+    # query and spelled cafe with a lone Latin-1 byte. Flagged
+    # text is UTF-8 bytes exactly once; bytes stand untouched.
+    my $bytes = sub { utf8::is_utf8( $_[0] ) ? encode( 'UTF-8', $_[0] ) : $_[0] };
     return join '&',
       map {
-          URI::Escape::uri_escape($_) . '=' . URI::Escape::uri_escape( defined $params->{$_} ? $params->{$_} : '' )
+          URI::Escape::uri_escape( $bytes->($_) ) . '='
+            . URI::Escape::uri_escape( $bytes->( defined $params->{$_} ? $params->{$_} : '' ) )
       } sort keys %{$params};
 }
 

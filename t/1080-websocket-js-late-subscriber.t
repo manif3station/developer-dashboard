@@ -49,9 +49,10 @@ use FindBin qw($Bin);
 use JSON::XS ();
 use Test::More;
 
-use Developer::Dashboard::Platform qw(command_in_path);
+use Developer::Dashboard::Platform qw(command_in_path_direct);
 
-my $node = command_in_path('node');
+my $node = command_in_path_direct('node');
+BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !defined $node;
 plan skip_all => 'node is required for the websocket.js driver'
   if !defined $node;
 

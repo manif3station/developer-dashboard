@@ -42,6 +42,8 @@ $local_lib_root ||= '.perl5';
 # Output: a hashref of platform-supported test prerequisites for MakeMaker.
 my %test_requires = ( 'Test::Harness' => '3.48' );
 $test_requires{'Devel::Cover'} = 0 if $^O ne 'MSWin32';
+# Issue 580: t/1184 stages held Windows handles through Win32::API.
+$test_requires{'Win32::API'} = 0 if $^O eq 'MSWin32';
 
 WriteMakefile(
     NAME         => 'Developer::Dashboard',
@@ -109,6 +111,8 @@ WriteMakefile(
         'XML::Parser'           => '2.48',
         'Time::HiRes'           => 0,
         'POSIX'                 => 0,
+        # Issue 628: runtime on MSWin32 only (link count / reparse).
+        ( $^O eq 'MSWin32' ? ( 'Win32::API' => 0, 'Win32API::File' => 0 ) : () ),
     },
     LICENSE      => 'mit',
     CONFIGURE_REQUIRES => {

@@ -131,8 +131,8 @@ is( scalar @{ $spec->{regions}{left_rail}{entries} }, 8,
     'premise: the spec carries the eight rail entries' );
 is( scalar @{ $spec->{regions}{centre_column}{blocks} }, 5,
     'premise: the spec carries the five centre blocks' );
-is( scalar @{ $spec->{regions}{right_guidance_panel}{elements} }, 7,
-    'premise: the spec carries the seven guidance elements' );
+is( scalar @{ $spec->{regions}{right_guidance_panel}{elements} }, 9,
+    'premise: the spec carries the nine guidance elements' );
 
 # The markdown rail table's rows, keyed by name and tag:
 # the fresh-form row and, for TITLE and STASH, the
@@ -254,7 +254,51 @@ sub _judge_pair {
     # strings would let a merged item pass with the
     # boundaries removed (PR 503's recheck).
     my ($md_items_line) = $md =~ /^  6\. An ordered list of seven items: (.+)\.$/m;
-    my @md_items = defined $md_items_line ? split( /,\s*/, $md_items_line ) : ();
+    # Issue 694: the ruled final item is quoted and
+    # contains a comma, joined with "and" (624). Parse
+    # quoted items whole; boundaries stay an array.
+    my $parse_items = sub {
+        my ($line) = @_;
+        return () if !defined $line;
+        my @items;
+        while ( $line =~ /\G\s*(?:,\s*|and\s+)?(?:"([^"]*)"|([^,"]+?)(?=\s*(?:,|and\s+")|\z))/gc ) {
+            if ( defined $1 ) {
+                # Quoted items verbatim, empty included
+                # (Faye 694 attack): trimming or dropping
+                # let a padded or extra empty item read
+                # as the spec.
+                push @items, $1;
+            }
+            else {
+                my $item = $2;
+                $item =~ s/\A\s+|\s+\z//g;
+                push @items, $item if length $item;
+            }
+            last if pos($line) >= length $line;
+        }
+        return @items;
+    };
+    my @md_items = $parse_items->($md_items_line);
+    # Mutation controls (694): the parser must not let a
+    # changed, dropped, reordered, extra or merged item
+    # read as the spec list.
+    {
+        my $same = sub { join( "\x00", @_ ) eq join( "\x00", @{ $g[5]{items} } ) };
+        ok( !$same->( $parse_items->('TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and "CODE2, then CODE4 upward"') ),
+            '694 control: a changed quoted final item does not read as the spec' );
+        ok( !$same->( $parse_items->('TITLE, BOOKMARK, STASH, HTML, CODE1 and "CODE2, then CODE3 upward"') ),
+            '694 control: a dropped item does not read as the spec' );
+        ok( !$same->( $parse_items->('BOOKMARK, TITLE, NOTE, STASH, HTML, CODE1 and "CODE2, then CODE3 upward"') ),
+            '694 control: reordered items do not read as the spec' );
+        ok( !$same->( $parse_items->('TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, EXTRA and "CODE2, then CODE3 upward"') ),
+            '694 control: an extra item does not read as the spec' );
+        ok( !$same->( $parse_items->('TITLE, BOOKMARK, NOTE, STASH, HTML CODE1 and "CODE2, then CODE3 upward"') ),
+            '694 control: merged items do not read as the spec' );
+        ok( !$same->( $parse_items->('TITLE, "", BOOKMARK, NOTE, STASH, HTML, CODE1 and "CODE2, then CODE3 upward"') ),
+            '694 control: an extra empty quoted item does not read as the spec' );
+        ok( !$same->( $parse_items->('TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and " CODE2, then CODE3 upward "') ),
+            '694 control: a space-padded quoted final item does not read as the spec' );
+    }
     is_deeply( \@md_items, $g[5]{items},
         'guidance Tab sequence: the two spec forms agree' );
     my ($served_ol) = $html =~ /<ol\b[^>]*>(.*?)<\/ol>/s;
@@ -263,7 +307,14 @@ sub _judge_pair {
     is_deeply( \@served_items, $g[5]{items},
         "guidance Tab sequence: the served list carries the spec's items" );
     my ($md_close) = $md =~ /^  7\. A paragraph: "([^"]+)"/m;
-    _judge_pair( 'guidance closing paragraph', $md_close, $g[6]{text}, 0 );
+    _judge_pair( 'guidance Tab closing paragraph', $md_close, $g[6]{text}, 0 );
+    # Issue 672: the final section. The fresh serve above
+    # carries the cannot-save-yet form; the other forms are
+    # t/1222's cells.
+    my ($md_saving_h3) = $md =~ /^  8\. h3: "([^"]+)"/m;
+    _judge_pair( 'guidance saving heading', $md_saving_h3, $g[7]{text}, 0 );
+    my ($md_saving) = $md =~ /^  9\. A paragraph: "([^"]+)"/m;
+    _judge_pair( 'guidance saving paragraph', $md_saving, $g[8]{text}, 0 );
 }
 
 done_testing();
@@ -328,8 +379,8 @@ proof.
 
 The HTML rail entry: the markdown table's row, the
 JSON entry's description and the served rail's
-purpose span all read "Not on this page yet - the
-visible page content"; altering any one of the
+purpose span all read "The visible page content."
+(issue 372); altering any one of the
 three fails this file's cells for that entry.
 
 The guidance summary: the serve splits the text

@@ -8,6 +8,7 @@ our $VERSION = '6.59';
 use Crypt::URandom qw(urandom);
 use Fcntl qw(:mode);
 use Digest::SHA qw(sha256_hex hmac_sha256);
+use Encode qw(encode);
 use File::Spec;
 use Socket qw(AF_INET AF_INET6 SOCK_STREAM getaddrinfo inet_ntoa inet_ntop unpack_sockaddr_in unpack_sockaddr_in6);
 use String::Compare::ConstantTime ();
@@ -542,7 +543,20 @@ sub ip_is_loopback {
 # Output: hash string.
 sub _password_hash {
     my ( $self, $username, $password, $salt ) = @_;
-    return sha256_hex( join ':', $salt, $username, $password );
+    return sha256_hex( join ':', map { _credential_bytes($_) } $salt, $username, $password );
+}
+
+# _credential_bytes($value)
+# A hash takes bytes. A password stored from the CLI is UTF-8
+# bytes; the same password at the login form is characters the
+# request boundary decoded, which locked a cafe helper out and
+# died wide on a Chinese one, unknown user included. Flagged
+# text is UTF-8 bytes exactly once; bytes stand untouched, so
+# every standing record verifies as it was written.
+sub _credential_bytes {
+    my ($value) = @_;
+    return $value if !defined $value;
+    return utf8::is_utf8($value) ? encode( 'UTF-8', $value ) : $value;
 }
 
 # _pbkdf2_hmac_sha256_hex($password, $salt, $iterations)
@@ -554,6 +568,8 @@ sub _password_hash {
 # Output: 64-character lowercase hex string of the derived key.
 sub _pbkdf2_hmac_sha256_hex {
     my ( $password, $salt, $iterations ) = @_;
+    $password = _credential_bytes($password);
+    $salt     = _credential_bytes($salt);
     my $native = Developer::Dashboard::Crypto::PBKDF2->derive_sha256(
         password   => $password,
         salt       => $salt,
@@ -644,7 +660,11 @@ Report whether one host value is an explicitly trusted local name for this
 machine: a numeric loopback literal, a configured local-only alias, or a
 well-known localhost hostname. The loopback-admin trust check and the web
 layer's cross-site Origin/Referer defense share this method so both apply
-identical alias semantics.
+identical alias name semantics. This method judges the name only, a numeric
+port stripped before comparison: the web layer's cross-site check adds its own
+port judgement on top, so a trusted name on another port is not this
+dashboard there, while the trust tier pairs the name with the remote
+address instead.
 
 =head2 ip_is_loopback
 

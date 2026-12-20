@@ -5,6 +5,7 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Encode qw(encode);
 use Exporter 'import';
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
@@ -19,6 +20,15 @@ use Developer::Dashboard::PathRegistry ();
 
 our @EXPORT = qw(zip unzip _cmdx _cmdp __cmdx acmdx Ajax);
 our $AJAX_CONTEXT = {};
+
+# Escaping takes bytes: decoded text is UTF-8 exactly once, a
+# byte string stands untouched. uri_escape alone dies wide on
+# Chinese and spells cafe as a lone Latin-1 byte.
+sub _escape_bytes {
+    my ($text) = @_;
+    $text = '' if !defined $text;
+    return uri_escape( utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text );
+}
 
 # zip($text)
 # Encodes a text payload to the older token structure.
@@ -55,9 +65,9 @@ sub acmdx {
     my $code = $args{code} // '';
     my $base = $args{base_url} || '';
     my $token = zip($code) || { raw => '', url => '' };
-    my $query = sprintf '%s?token=%s&type=%s', $path, $token->{url}, uri_escape($type);
+    my $query = sprintf '%s?token=%s&type=%s', $path, $token->{url}, _escape_bytes($type);
     if ( defined $args{singleton} && $args{singleton} ne '' ) {
-        $query .= '&singleton=' . uri_escape( $args{singleton} );
+        $query .= '&singleton=' . _escape_bytes( $args{singleton} );
     }
     my $url = $base ? $base . $query : $query;
     my $app_url = $args{app};
@@ -93,7 +103,7 @@ sub Ajax {
     my $type = $args{type} || 'text';
     my $code = _render_ajax_code_template( $args{code}, $args{data} );
     my $context = ref($AJAX_CONTEXT) eq 'HASH' ? $AJAX_CONTEXT : {};
-    if ( ( ( $context->{source} || '' ) eq 'saved' || ( $context->{source} || '' ) eq 'skill' ) && ( $context->{page_id} || '' ) ne '' ) {
+    if ( ( ( $context->{source} || '' ) eq 'saved' || ( $context->{source} || '' ) eq 'skill' ) && defined $context->{page_id} && length $context->{page_id} ) {    # page id 0 is an id, not no id: length, never truth
         my $file = $args{file} || '';
         if ( $file eq '' && !( $context->{allow_transient_urls} || 0 ) ) {
             die "file is required for saved bookmark Ajax when transient URL tokens are disabled";
@@ -231,10 +241,10 @@ sub _saved_ajax_url {
     if ( !$route ) {
         $query = sprintf '%s?type=%s',
           $path,
-          uri_escape( $args{type} || 'text' );
+          _escape_bytes( $args{type} || 'text' );
     }
     if ( defined $args{singleton} && $args{singleton} ne '' ) {
-        $query .= ( $query =~ /\?/ ? '&' : '?' ) . 'singleton=' . uri_escape( $args{singleton} );
+        $query .= ( $query =~ /\?/ ? '&' : '?' ) . 'singleton=' . _escape_bytes( $args{singleton} );
     }
     return {
         url => ( $args{base_url} || '' ) . $query,
@@ -264,7 +274,7 @@ sub _saved_skill_ajax_route_spec {
 sub _url_path_escape {
     my ($path) = @_;
     return '' if !defined $path || $path eq '';
-    return join '/', map { uri_escape($_) } split m{/+}, $path;
+    return join '/', map { _escape_bytes($_) } split m{/+}, $path;
 }
 
 # _saved_ajax_url_and_store(%args)

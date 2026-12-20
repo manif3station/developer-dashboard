@@ -157,14 +157,34 @@ encodes or stores C<print 123;> for the Ajax worker to execute.
 
 The browser editor opens a page in a workspace: a section
 rail stands permanently on the left, the page's blocks stand
-in the centre, and a guidance panel explains how block
-editing works.
+in the centre, and a guidance panel states a summary, a HEAD
+callout while HEAD is missing, how Tab works, and finally how
+saving works.
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/editor-workspace.png" alt="The Editor Workspace on a first run: the section rail on the left lists TITLE present, ICON, HEAD, BOOKMARK and NOTE missing, STASH present and empty, HTML and CODE1 missing, each with its one-line purpose, and an Add HEAD button under HEAD; the centre shows the TITLE block with its value and the empty STASH block, then the HEAD, HTML and CODE1 sections offered as addable in place; the guidance panel on the right states how block editing works, with the Tab seeding sequence, that Tab never creates a HEAD block, and a callout that HEAD is easy to miss." /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/editor-workspace.png" alt="The Editor Workspace on a first run: the section rail on the left lists TITLE present, ICON, HEAD, BOOKMARK and NOTE missing, STASH present and empty, HTML and CODE1 missing, each with its one-line purpose, and an Add HEAD button under HEAD; the centre shows the TITLE block with its value and the empty STASH block, then the HEAD, HTML and CODE1 sections offered as addable in place; the guidance panel on the right states a summary and how Tab works, with the Tab seeding sequence, that Tab never creates a HEAD block, and a callout that HEAD is easy to miss." /></p>
 
 =end html
+
+That picture is stale and is not credited as current. It was
+captured before the guidance panel gained its saving section
+and before a missing ICON became clickable in the rail, and it
+still shows an Add HEAD button under HEAD, as its alternative
+text says. The editor the words below describe has no such
+button: a missing HEAD or ICON is added by clicking its rail
+entry itself, and the guidance ends with how saving works.
+Where the picture and the words differ, the words govern. The
+picture stands owed a final recapture, and no replacement is
+claimed here until that recapture is made from the real editor
+and viewed. (Partial pass: the clickable ICON, the autosave
+bound, the keepalive and closing-carrier, and the direct Play
+and Save passages in this section were brought up to date
+against merged master
+7ef67dbab30035a5a73d90f3f4f1f64bd7666dae.
+This guide carries no whole-guide verification stamp and none
+is claimed: the rest of the guide was not re-verified in that
+pass, and the picture above was not recaptured in it.)
 
 The rail lists the page's sections in the order they are
 emitted - TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML,
@@ -185,16 +205,50 @@ existing empty blocks. ICON, BOOKMARK and NOTE appear in the
 rail only.
 
 HEAD is named in the rail, the rail states that pressing Tab
-never seeds it, and it can be added from the rail. The
-guidance panel states how block editing works: a block is
-labelled from the directive on its first line, pressing Tab
+never seeds it, and it can be added from the rail. A missing
+ICON is clickable in the rail in the same way - "An icon for
+the page - click to add it, Tab never creates it" - and Tab
+never creates either section. Adding is guarded by exact
+section name, read from the blocks standing in the editor: a
+second ICON or HEAD click, or a click where that exact section
+already stands, adds nothing. The
+guidance panel states how Tab works and how saving works; the
+block-head
+behaviour below is the workspace's own, not words the panel
+carries. A block head
+names its section and state: a single-line TITLE stands as an
+input with its directive prefix stripped, so its head reads
+"Present - the title of the page" - "Present - empty, the
+title of the page" where it stands empty - while a multi-line
+TITLE and every other block keep their visible first line and
+read that the first line labels the block. Pressing Tab
 seeds the next section in the sequence TITLE, BOOKMARK,
-NOTE, STASH, HTML, CODE1, CODE2, and Tab never creates a
-HEAD block. The panel calls HEAD out as easy to miss: if
-the page needs a browser title or meta tags, it says, add
+NOTE, STASH, HTML, CODE1, CODE2, then CODE3 upward, and Tab
+never creates a HEAD block. The panel calls HEAD out as easy
+to miss: if the page needs a browser title or meta tags, it says, add
 HEAD from the section list. And it notes that each section
 that is not on this page yet carries a purpose line in the
 section list; long runs of code blocks share one.
+
+The guide ends with "How saving works", one paragraph judged
+the way saving itself judges the page, never by block presence
+alone, and only one of three states ever renders. A page that
+cannot save yet - a root or transient page with no page id, an
+empty or whitespace BOOKMARK being no id - reads: "This page
+cannot save yet. Add a BOOKMARK first - it names the page and
+where it is saved. After that, edits save automatically when
+you move out of the editor, and Save page saves straight away."
+A page that can save reads: "Edits save automatically when you
+move out of the editor, and Save page saves straight away." A
+saved or named page is that state whatever its BOOKMARK says,
+missing, empty or whitespace included, because its route names
+it; a transient page carrying an id is too, and BOOKMARK 0 is
+an id. A skill page gets its own words, never either saving
+promise: "This is a skill page. Skill pages are read only, so
+edits here are not saved." The section is rendered with the
+page; adding or removing a BOOKMARK trues it on the next
+render, not live in the open editor. An invalid-id BOOKMARK is
+not judged again in the guide.
 
 A saved page opens in the same workspace, with its own blocks
 in the centre and their true states in the rail. At 900px
@@ -207,25 +261,178 @@ unchanged, nothing about the workspace is written into the
 saved page, and a page saved from the workspace reopens with
 the same blocks it had.
 
-Saving has three triggers named in the code, and only one is the Save
-button. That is not a proven closed count of every way a browser can
-submit the form: implicit submission, Enter in a text field, is the
-browser's own behaviour, no handler here names or forbids it, and it has
-not been put to browser proof, so it is neither claimed nor excluded.
-Leaving the editor form entirely submits it in edit mode, so a
-named saved page is saved without Save being pressed; moving
-between blocks inside the form does not. Play sets the mode to
-render and submits the same form, whose action is the page's
-C</edit> address, so Play saves a saved page before rendering
-it and is not a no-save preview. A skill page is the exception
-in the other direction: posting its editor writes nothing and, in the
-default edit mode, returns the decorated editor HTML, so edits to a
-skill page in the browser are lost. Play and Save stand outside the form
-and leaving the form submits it in edit mode, so which submit a browser
-orders first when Play is clicked from inside a block is not claimed here;
-the POST itself saves a saved page before rendering. Current defect, not a
-contract: an instruction whose C<BOOKMARK> id differs from the address
-saves that other id. View Source links to
+Play after typing is a state machine, not a timer race. Leaving
+the editor form entirely schedules an autosave of a named saved
+page; moving between blocks inside the form does not. A Play or
+Save press inside that window cancels the pending timer and takes
+the edit itself, so clicking Play from inside a block does not post
+the same edit twice as a blur save and then a render. Both Play
+buttons are named "Open the rendered page", in title and aria-label.
+
+An autosave is a fetch, and only a structured server
+acknowledgement counts as saved, and only under its own name: the
+C<Content-Type> media type must be C<application/json> whole,
+case-insensitive, with well-formed parameters such as a charset
+allowed - never a longer name it is only a prefix of, never a
+comma-joined duplicated header, and no header at all is no name.
+Inside it, C<saved> exactly 1, a non-empty
+string C<id> naming the page as stored, and a C<play_url> the
+browser judges same-origin under C</app/> before believing it. A
+login page, a redirect, a stale editor page or a malformed
+destination is not a save. An explicit 4xx refusal means nothing
+was stored and the edit stands owed; a network failure, a timeout
+(bounded at 30 seconds on both roads: aborted where the
+browser provides C<AbortController>, and where it does not, a
+race timer gives the wait up at the same 30 seconds into the
+same lost-answer path, a hanging answer body included; that
+underlying request is not claimed aborted, may still land on
+the server, and is believed by nobody if it answers late),
+a server error, or a 2xx under the wrong media type leaves the disk
+unknown, never assumed saved - that 2xx may have stored the edit
+whole, so it is an invalid acknowledgement, not a refusal, nothing
+is marked saved, and the same text blurred again asks again.
+Failure is shown in an alert, never one generic line for every
+cause. An expired session (401 or 407) stands in its own words
+with the edit still in the editor, and keeps precedence. A
+refusal the server itself names as the missing BOOKMARK - the
+structured acknowledgement error exactly "no BOOKMARK to save",
+under its own content type, never a status code alone and never
+client state - reads: "Save failed: this page has no BOOKMARK
+yet. Add a BOOKMARK first - it names the page and where it is
+saved - then save again. The edit is still here." Only the
+autosave post is structured that way, nothing stored: 403 by
+default, with transient token URLs disabled, and the same exact
+structured refusal at 409 where
+C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS> enables them;
+adding a valid BOOKMARK then saving succeeds without retyping. Any
+other explicit refusal, an invalid-id BOOKMARK included, keeps
+the generic "Save failed: the edit could not be saved." rather
+than blaming the BOOKMARK, and an unconfirmed save says the
+disk is unknown in its own words. Carriers that cannot alert -
+the closing beacon or keepalive, and Play's form submit - carry
+no alert. By default, with transient token URLs disabled, a
+form Play or Save with no BOOKMARK is refused into the editor
+standing at its 403, typed whole. Where transient token URLs are
+enabled it is not refused that way: the page answers as a
+transient page, rendered or in the editor at 200, and nothing is
+stored. Navigation waits
+for the acknowledgement it depends on, latest intent wins between
+a waiting Save and Play, and a navigation that has not landed in
+60 seconds unlocks with a visible notice rather than standing
+locked for ever. Play is not a no-save preview: a saved page is
+saved before it renders. Closing over an unsaved edit carries it
+where the browser allows - keepalive only within its 64KiB quota -
+and a back/forward-cache restore re-judges what stands rather than
+trusting fired flags.
+
+Keepalive accounting is per hold and timestamped, inside the
+one cumulative 64KiB quota, and judged on every read. A live
+autosave flight never decays; it releases its share when it
+settles, its 30 second bound included. A beacon hold decays
+once 120 seconds have passed from its own timestamp. A closing
+fetch hold does not decay at all while the page stands: a
+back/forward-cache restore only marks it as one that decays,
+the restore itself freeing nothing, and it is then still
+judged against its own original timestamp - so it leaves the
+accounting on a read only once 120 seconds have passed since
+the hold was taken, never 120 seconds from the restore, and
+not at the restore where that time has not yet passed. Each
+hold is on its own clock, so a younger hold and a live flight
+still count. Decay frees this page's accounting only; it is
+not proof that anything was saved.
+
+A closing handover is provisional, never saved. A closing
+carrier is recorded only when C<sendBeacon> returns true, or
+C<fetch()> returns without throwing where it stands; a
+C<sendBeacon> that throws falls through to that fetch, and a
+fetch that throws records no carrier and holds no share. If
+the fetch later rejects, or answers without the saved
+acknowledgement whole for this page, while the page stands
+or after a restore revives it, that carrier record is
+cleared where it still stands, the disk stands unknown -
+never saved, and never called a refusal on that road - the user gets words, the
+quota share releases on settle, and the next autosave or
+close re-sends the whole edit. A saved acknowledgement
+releases the share; the carrier record stands, so a restore
+still doubts any carrier nobody answered beside it. If the
+page truly closes, nothing is claimed. An abandoned press
+strands no deferred autosave either: releasing the pointer
+or mouse off an action lets it run after the release window,
+and the window losing focus, or a cancelled pointer, clears
+the press intent and runs it - while a real click, and a
+press genuinely held, still win.
+
+An edit past the keepalive quota, alone or beside shares
+already held, has no guaranteed closing carrier. Closing
+over one is warned about in words while the page can still
+warn, and the save is started as an ordinary fetch, or
+queued behind a flight already standing, so staying lets it
+land. Save before closing: confirming the close may lose the
+edit, whatever is attempted on the way out without keepalive,
+and no rescue is promised.
+
+A direct form Play or Save that is refused answers the editor
+standing, never a plain error page over the only copy: an
+invalid page id or a sectionless instruction comes back
+typed whole and editable at the 400 it earned, the refusal in
+words above it, nothing stored, no CODE run on its way back,
+and no transient token minted for the refused text in either
+configuration. The unnamed page is scoped as above: by
+default, with transient token URLs disabled, the form refusal
+stands in the editor at its 403; where transient token URLs
+are enabled it is not refused that way, but answers as a
+transient page at 200 with nothing stored. A direct Play
+rename of a saved page lands where the page was written - a
+303 to the stored id under C</app/>, percent-encoded segment
+by segment, so CODE runs once, on the GET that lands - and a
+blank root editor named by its BOOKMARK and Played lands the
+same way, never rendering the new page at the root it was
+typed into. That landing is direct Play's alone: a direct
+Save from that same blank root editor stores the page and
+answers the editor at the root, with no redirect to the stored
+id. An ordinary Play, a Save and a skill in-memory
+render answer as they did; a skill Save is refused into the
+editor standing at its 409, below.
+
+With the editor on, a skill page autosave is refused plain 409 in
+words ("Skill pages are read only, not saved"), and its edit-mode
+post, the no-mode default included, is refused 409 into the editor
+standing with the typed page whole, never a plain line over the only
+copy and never acknowledged for a page nothing was stored for; those
+409s are editor-enabled only, an edit-mode post under no-editor
+being 403. Play posts the typed instruction itself rather than
+rendering stale stored text.
+
+Edit and source execute nothing. On a face that reads the mode,
+render, Play included, is the mode that prepares a page, so its
+CODE blocks and templates never run on the way to an editor or a
+source view, and a page whose CODE hangs still opens for the edit
+that fixes it; the page action route, which reads no mode, prepares
+its page too, and Ajax executes its handler as designed. The modes
+are edit, source and render spelled exactly. Beside an instruction
+an unknown mode, a query and body mode that disagree, or differing
+duplicate mode keys in one string is 400 C<Invalid mode> before
+anything is saved, refused read-only or executed - that plain 400
+carries none of the page. With the editor on it is the exception to
+the refused form answering the editor standing above; under
+no-editor an accepted instruction post is itself a 403 refusal,
+no editor and no page. Identical duplicates are the one mode they
+name. A skill page route that resolves to a page reads the mode
+too, a raw-URL bookmark 302ing before any judgement: source shows
+the source inert, and is 403 under no-editor, edit there is 400
+C<Invalid mode> before preparation, and no mode renders; a saved
+page render does
+not read a mode and renders as it always has. The full ordering,
+token and no-editor faces included, is in the HTTP API reference.
+
+Known limits, not contract. There is no server revision or sequence
+yet: a hung carrier landing after a later one, or two tabs editing
+one page, can still end last-to-land wins with no conflict shown.
+An instruction whose C<BOOKMARK> id differs from
+the address saves that other id. Implicit submission, Enter in a
+text field, is the browser's own behaviour and is neither claimed
+nor excluded here.
+View Source links to
 C</edit>, not to C</source>; the raw C</source> address is
 reached by typing it. The provider pages, the two built-ins and any configured provider, render
 and their actions run, but C</edit> opens a blank missing-page editor only
@@ -235,7 +442,8 @@ saving that blank editor shadows the provider.
 
 There is no keyboard shortcut beyond plain Tab seeding and the
 ':---' separator expansion - no Ctrl-S - and the browser
-surface has no dialog, modal, confirm, alert or prompt.
+surface has no dialog, modal, confirm or prompt; its one alert is
+the save-failure alert above.
 Outside the browser there are two: the macOS collector detail window and
 the terminal open-file chooser.
 

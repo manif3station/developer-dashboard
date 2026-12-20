@@ -1274,7 +1274,7 @@ like($body1, qr/<textarea[^>]*name="instruction"/, 'root route renders editable 
 unlike($body1, qr/Saved pages live under/, 'root route no longer renders landing list');
 unlike($body1, qr/>Update</, 'root route does not render manual update button');
 like($body1, qr/class="editor-blocks" id="instruction-blocks"/, 'root route renders a split-block instruction editor container');
-like($body1, qr/ddForm\.addEventListener\('focusout', function\(\) \{/s, 'root route auto-submits when focus leaves the whole editor form');
+like($body1, qr/ddForm\.addEventListener\('focusout', function\(event\) \{/s, 'root route auto-submits when focus leaves the whole editor form');
 like($body1, qr/function ddApplyDirectiveAssist\(editor\)/, 'root route editor script includes directive assist helper for one editor block');
 like($body1, qr/function ddSplitInstruction\(\w+\)/, 'root route editor script can split bookmark source into visible blocks');
 like($body1, qr/function ddComposeInstruction\(\)/, 'root route editor script recomposes visible blocks back into the hidden bookmark source');
@@ -1347,8 +1347,17 @@ my ($code1_forbidden_post, $type1_forbidden_post, $body1_forbidden_post) = @{ $a
     headers     => { host => '127.0.0.1' },
 ) };
 is($code1_forbidden_post, 403, 'posted transient instruction route is denied by default');
-like($type1_forbidden_post, qr/text\/plain/, 'posted transient instruction denial returns plain text');
+# Issue 651: the ticket requires no edit stranded on a refusal
+# page and a direct refusal keeping the editable text, so a form
+# post with no BOOKMARK is refused into the editor standing at
+# the 403 it earned, never the plain line this cell once spelled.
+# The autosave and query-string machine roads stay plain, pinned
+# in t/1191.
+like($type1_forbidden_post, qr/text\/html/, 'posted transient instruction denial returns the editor, not a plain refusal page');
 like($body1_forbidden_post, qr/Transient token URLs are disabled/, 'posted transient instruction denial explains the policy');
+like($body1_forbidden_post, qr/role="alert"/, 'posted transient instruction denial announces the refusal in words');
+like($body1_forbidden_post, qr/id="instruction-form"/, 'posted transient instruction denial keeps the editor form standing');
+like($body1_forbidden_post, qr/posted body/, 'posted transient instruction denial keeps the typed text editable in place');
 
 my ($code1_forbidden_token, undef, $body1_forbidden_token) = @{ $app->handle(
     path        => '/',
@@ -1389,7 +1398,14 @@ ok( -f File::Spec->catfile( $paths->dashboards_root, 'allowed-under-default' ), 
     };
     ok( $handled, 'authorized traversal bookmark POST is handled without an uncaught exception' );
     is( $response ? $response->[0] : undef, 400, 'authorized traversal bookmark POST returns HTTP 400' );
-    like( $response ? $response->[1] : '', qr{text/plain}, 'authorized traversal bookmark POST returns plain text' );
+    # Issue 651: a refused form save answers the editor standing,
+    # not a plain line over the only copy of the typed text. The
+    # whole contract, never the content type alone: HTML, the
+    # instruction form, the refusal announced, the text whole.
+    like( $response ? $response->[1] : '', qr{text/html}, 'authorized traversal bookmark POST returns the editor as HTML' );
+    like( $response ? $response->[2] : '', qr/id="instruction-form"/, 'authorized traversal bookmark POST keeps the instruction form standing' );
+    like( $response ? $response->[2] : '', qr/role="alert"/, 'authorized traversal bookmark POST announces the refusal' );
+    like( $response ? $response->[2] : '', qr/must not save/, 'authorized traversal bookmark POST keeps the typed text whole' );
     like( $response ? $response->[2] : '', qr/Invalid page id/, 'authorized traversal bookmark POST explains the invalid page id' );
     ok( !-e $outside_file, 'authorized traversal bookmark POST creates no file outside dashboards_root' );
 }
@@ -1406,7 +1422,10 @@ ok( -f File::Spec->catfile( $paths->dashboards_root, 'allowed-under-default' ), 
         headers     => { host => '127.0.0.1' },
     ) };
     is( $edit_code, 400, 'a traversal bookmark id in an edit POST body returns HTTP 400' );
-    like( $edit_type, qr{text/plain}, 'the edit POST traversal rejection is plain text' );
+    like( $edit_type, qr{text/html}, 'the edit POST traversal rejection returns the editor as HTML' );
+    like( $edit_body, qr/id="instruction-form"/, 'the edit POST traversal rejection keeps the instruction form standing' );
+    like( $edit_body, qr/role="alert"/, 'the edit POST traversal rejection announces the refusal' );
+    like( $edit_body, qr/must not save/, 'the edit POST traversal rejection keeps the typed text whole' );
     like( $edit_body, qr/Invalid page id/, 'the edit POST traversal rejection explains the invalid page id' );
     ok( !-e File::Spec->catfile( dirname( $paths->dashboards_root ), 'edit-escaped' ),
         'the edit POST traversal writes nothing outside dashboards_root' );
@@ -1481,7 +1500,7 @@ is($code1b, 200, 'posted instruction route ok');
 like($body1b, qr/posted body/, 'posted instruction renders through the root route');
 unlike($body1b, qr/"instruction"\s*:/, 'posted instruction text is not folded back into stash');
 unlike($body1b, qr/"request_host"\s*:/, 'posted instruction does not persist request metadata into stash');
-my ($play_url) = $body1b =~ m{<button type="button" class="chrome-button" id="play-button" data-play-url="([^"]+)">Play</button>};
+my ($play_url) = $body1b =~ m{<button type="button" class="chrome-button" id="play-button" data-play-url="([^"]+)" title="Open the rendered page" aria-label="Open the rendered page">Play</button>};
 ok($play_url, 'play url extracted from root editor response');
 $play_url = decoded_attr_value($play_url);
 unlike($body1b, qr/id="view-source-url"/, 'edit mode does not render view source link');
@@ -1646,7 +1665,7 @@ my ($code1d_tt_source, $type1d_tt_source, $body1d_tt_source) = @{ $app->handle(
 is($code1d_tt_source, 200, 'saved TT bookmark source route ok');
 like($type1d_tt_source, qr/text\/plain/, 'saved TT bookmark source route returns plain text');
 like($body1d_tt_source, qr/^HTML:\s+<h1>\[% title %\]<\/h1> \[% stash\.foo %\]$/m, 'saved TT bookmark source route preserves raw TT placeholders');
-my ($play_url_tt) = $body1d_tt =~ m{<button type="button" class="chrome-button" id="play-button" data-play-url="([^"]+)">Play</button>};
+my ($play_url_tt) = $body1d_tt =~ m{<button type="button" class="chrome-button" id="play-button" data-play-url="([^"]+)" title="Open the rendered page" aria-label="Open the rendered page">Play</button>};
 ok($play_url_tt, 'TT bookmark play url extracted');
 is($play_url_tt, '/app/index', 'saved TT bookmark play url stays on the named saved route');
 my ($code1d_tt_render, undef, $body1d_tt_render) = @{ $app->handle(

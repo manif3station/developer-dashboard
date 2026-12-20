@@ -18,10 +18,13 @@ use warnings;
 
 use Test::More;
 
+use Capture::Tiny qw(capture);
 use FindBin qw($Bin);
 use File::Spec;
 use File::Temp qw(tempdir);
 use JSON::XS ();
+
+use lib File::Spec->catdir( $Bin, '..', 'lib' );
 
 my $ROOT = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
 
@@ -47,8 +50,11 @@ sub slurp {
   my $blocks = $spec->{regions}{centre_column}{blocks};
   is( $blocks->[2]{head_state_text}, $NEW,
     'specification JSON: the STASH head state text is the new wording' );
-  is( $blocks->[0]{head_state_text}, $FILLED,
-    'specification JSON: the TITLE head state text stands unchanged' );
+  # Moved under issue 624: the single-line TITLE is an input
+  # with its prefix stripped, so its state line no longer
+  # points at a first line that is not there.
+  is( $blocks->[0]{head_state_text}, 'Present - the title of the page',
+    'specification JSON: the TITLE head state text is the title of the page' );
 }
 
 # The specification, MD form: the STASH bullet carries the
@@ -62,17 +68,35 @@ sub slurp {
 }
 
 # The state function the served page runs, evaluated as it
-# ships: the three functions it is built from, lifted out of
+# ships: the functions it is built from, lifted out of
 # App.pm and run under node against empty and filled texts.
-my $NODE = `command -v node 2>/dev/null`;
-chomp $NODE;
+# Issue 633, keeping 624's no-shell rule: cmd.exe has no command
+# builtin and no /dev/null, and an extensionless Windows node
+# cannot spawn by path. The driver runs list-form, captured.
+# A regular executable by its platform name (t/1177 shape):
+# the shared resolver tests -f, so a non-executable node first
+# on PATH was selected and spawned unusable though a good node
+# stood later (CodeRabbit, 633).
+my $NODE;
+{
+  my $name = $^O eq 'MSWin32' ? 'node.exe' : 'node';
+  for my $dir ( File::Spec->path ) {
+    next if !defined $dir || $dir eq '' || $dir eq '.';
+    my $candidate = File::Spec->catfile( $dir, $name );
+    if ( -f $candidate && -x $candidate ) { $NODE = $candidate; last }
+  }
+}
 SKIP: {
-  skip 'node is not available', 7 unless $NODE;
+  BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !$NODE;
+  skip 'node is not available', 8 unless $NODE;
 
   my $app = slurp( File::Spec->catfile( $ROOT, 'lib', 'Developer',
       'Dashboard', 'Web', 'App.pm' ) );
   my $js = '';
-  for my $name (qw(ddTrimSectionText ddBlockBody ddBlockStateText)) {
+  # ddDirectiveName stands in the lift from issue 624: the
+  # single-line TITLE conditional reads the directive, and a
+  # driver without it would die undefined rather than judge.
+  for my $name (qw(ddTrimSectionText ddBlockBody ddDirectiveName ddBlockStateText)) {
     my ($fn) = $app =~ /(function \Q$name\E\b.*?\n\})/s;
     ok( $fn, "App.pm carries $name" ) or $js = undef;
     $js .= "$fn\n" if $fn;
@@ -88,7 +112,8 @@ const cases = ['', '   \n  ', 'STASH: \n', 'LABEL: hello\nsome body\n'];
 console.log(JSON.stringify(cases.map((c) => ddBlockStateText(c))));
 JS
   close($fh);
-  my $out = `"$NODE" "$driver" 2>/dev/null`;
+  my ( $out, $err, $node_status ) = capture { system( $NODE, $driver ) };
+  diag("node driver status $node_status: $err") if $node_status;
   my $got = eval { JSON::XS->new->decode($out) };
   is( $got->[0], $NEW, 'an empty block reads the new state line' );
   isnt( $got->[0], $OLD, 'an empty block no longer reads the old state line' );

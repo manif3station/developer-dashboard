@@ -167,7 +167,7 @@
           "tag": "present"
         },
         {
-          "description": "An icon for the page.",
+          "description": "An icon for the page - click to add it, Tab never creates it",
           "name": "ICON",
           "order": 2,
           "state": "normal",
@@ -203,7 +203,7 @@
           "tag": "present and empty"
         },
         {
-          "description": "Not on this page yet - the visible page content",
+          "description": "The visible page content.",
           "name": "HTML",
           "order": 7,
           "state": "normal",
@@ -306,7 +306,7 @@
           "order": 1,
           "name": "TITLE",
           "state": "present",
-          "head_state_text": "Present - first line labels the block",
+          "head_state_text": "Present - the title of the page",
           "field": {
             "element": "input",
             "value": "Developer Dashboard"
@@ -454,13 +454,25 @@
             "STASH",
             "HTML",
             "CODE1",
-            "CODE2"
+            "CODE2, then CODE3 upward"
           ]
         },
         {
           "order": 7,
           "element": "p",
           "text": "Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one."
+        },
+        {
+          "order": 8,
+          "element": "h3",
+          "text": "How saving works"
+        },
+        {
+          "order": 9,
+          "element": "p",
+          "text": "This page cannot save yet. Add a BOOKMARK first - it names the page and where it is saved. After that, edits save automatically when you move out of the editor, and Save page saves straight away.",
+          "existing_page_text": "Edits save automatically when you move out of the editor, and Save page saves straight away.",
+          "skill_page_text": "This is a skill page. Skill pages are read only, so edits here are not saved."
         }
       ]
     }
@@ -484,6 +496,9 @@
     "issue_510_update": "Updated under issue 510 (17 Dec 2026) to the approved after design of the design autopilot pass 15. The guidance panel's Tab paragraph closing sentence reads \"Each section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it.\" - the issue 393 sentence claimed a purpose line for every section, and present sections say only \"Already on this page\", so the claim now names only the sections not on the page yet. Both views carry the one sentence; nothing else in the panel or the specification changes.",
     "issue_526_update": "Updated under issue 526 (17 Dec 2026) to the approved after mock of design pass 16 (design/issue526/after.html, branch design/issue526-after-mock): the welcome card paragraph closes with \"HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the list on the left.\" - the issue 375 sentence claimed the missing sections are shown below in place, but the centre stages placeholders for HEAD, HTML and CODE1 only, and ICON, BOOKMARK and NOTE are missing too and stand in the rail only. The fresh install facts ahead of it stand untouched.",
     "issue_592_update": "Updated under issue 592 (17 Dec 2026): Ada passes 17 to 21, composed after mock design/issue592-after-mock. The HEAD card reads \"Most pages can leave it empty.\" in both views; the CODE1 card points to How Tab works by heading, not a direction; no left or right direction stands in the editor, the section list being named instead, since under 900px the rail sits below the centre; the fresh summary names the computed missing sections with singular, plural and none forms correct; and the existing-page intro says the section list carries the state of every section, on the page or not. Earlier update notes are history and keep the sentences they recorded.",
-    "issue_611_update": "Updated under issues 598 and 611 (18 Dec 2026): the missing HEAD entry reads click to add it and carries the pointer and underline affordance; CODE gaps are listed, long runs collapsed, CODE9999 the named maximum; the guidance closing sentence reads that each section not on the page yet carries a purpose line in the section list and long runs of code blocks share one, and the existing-page intro bounds its every-section claim at CODE9999. Earlier notes are history."
+    "issue_611_update": "Updated under issues 598 and 611 (18 Dec 2026): the missing HEAD entry reads click to add it and carries the pointer and underline affordance; CODE gaps are listed, long runs collapsed, CODE9999 the named maximum; the guidance closing sentence reads that each section not on the page yet carries a purpose line in the section list and long runs of code blocks share one, and the existing-page intro bounds its every-section claim at CODE9999. Earlier notes are history.",
+    "issue_624_update": "Updated under issue 624 (18 Dec 2026) to Ada passes 25 and 26 (branch design/issue624-after-mock): the How Tab works ordered list ends \"CODE2, then CODE3 upward\" in both views, Tab seeding CODE3 upward rather than stopping at a bare CODE2. The present single-line TITLE, an input with its prefix stripped, reads \"Present - the title of the page\", and empty \"Present - empty, the title of the page\"; multi-line TITLE and every other block keep the first-line wording unchanged. Earlier notes are history and keep the sentences they recorded.",
+    "issue_672_update": "Updated under issue 672 (19 Dec 2026), Ada passes 30 and 32 with Ryan rulings of 19 Dec 2026: the guidance panel ends with a final section, h3 \"How saving works\" and one paragraph in the same styling. A fresh or transient page with no id reads \"This page cannot save yet. Add a BOOKMARK first - it names the page and where it is saved. After that, edits save automatically when you move out of the editor, and Save page saves straight away.\" A saved, named or BOOKMARK-carrying page reads \"Edits save automatically when you move out of the editor, and Save page saves straight away.\" A skill page reads \"This is a skill page. Skill pages are read only, so edits here are not saved.\" Exactly one of the three ever renders; nothing else in the panel changes. Earlier notes are history and keep the sentences they recorded.",
+    "issue_708_update": "Updated under issue 708 (20 Dec 2026) to true this specification up to issue 687: a missing ICON reads \"An icon for the page - click to add it, Tab never creates it\" and, like missing HEAD, the missing ICON entry is click to add with the pointer and underline affordance; Tab never creates it. Nothing visible changes under issue 708; earlier notes are history and keep the sentences they recorded."
   }
 }
