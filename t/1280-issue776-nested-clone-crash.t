@@ -184,7 +184,8 @@ sub raw_bool_judge {
     my $out = eval { $enc->encode($value) };
     my $err = $@;
     if ( defined $out ) { exact_bytes( 'raw boolean', $out, $want ); return 'raw-encodes'; }
-    die "raw death is not the allow_blessed refusal: $err\n" if $err !~ /allow_blessed/;
+    die "raw death is not the allow_blessed refusal: $err\n"
+      if $err !~ /neither allow_blessed(?:, convert_blessed)? nor allow_tags/;
     return 'raw-refuses';
 }
 my $decode_payload = '{"f":false,"label":"caf' . "\xc3\xa9" . '","n":1,"t":true}';
@@ -671,7 +672,11 @@ elsif ( $shape eq 'bool-product-result' ) {
     # File-backed channel and LAST_RESULT, same road.
     Developer::Dashboard::Runtime::Result::set_last_result( $data->{hook}, max_inline_bytes => 1 );
     my $last = Developer::Dashboard::Runtime::Result::last_result();
-    die "last result booleans\n" if !blessed $last->{flag} || !$last->{flag} || $last->{off};
+    die "last result booleans\n"
+      if !blessed $last->{flag} || !blessed $last->{off}
+      || !$last->{flag} || $last->{off}
+      || refaddr( $last->{flag} ) == refaddr( $last->{off} )
+      || ( $last->{label} // q{} ) ne $cafe || ( $last->{exit_code} // -1 ) != 0;
     mark('encoded-after');
 }
 elsif ( $shape eq 'bool-product-skillmanager' ) {
@@ -783,7 +788,10 @@ sub run_shape {
     my $err = File::Spec->catfile( $dir, 'stderr.txt' );
     open my $ofh, '>', $out or die $!;
     open my $efh, '>', $err or die $!;
-    my $pid = open3( my $in, $ofh, $efh,
+    # Descriptor duplication, not bare handles: open3 would
+    # make undrained pipes of those, leaving the files empty
+    # and blocking a chatty child once a pipe buffer fills.
+    my $pid = open3( my $in, q{>&} . fileno($ofh), q{>&} . fileno($efh),
         $^X, ( map { "-I$_" } grep { !ref && length } @INC ), $child, $shape, $dir );
     close $in;
     my $deadline = time + 60;
@@ -913,7 +921,8 @@ my @ladder = (
     [ 'bool-product-skillmanager', [qw(bool-before received waited product-calling encoded-after done)],
       'product SkillManager package.json after flip: private true written, install succeeds' ],
     [ 'bool-product-isbool', [qw(bool-before received waited product-calling config-flags-ok encoded-after done)],
-      'is_bool product roads after flip: Config disable/api false and true, SystemMenu boolean/items accepted' ],    [ 'err-json', [qw(json-loaded start err-ran-1 err-preserved-1 err-ran-2 err-preserved-2 encoded-after waited done)],
+      'is_bool product roads after flip: Config disable/api false and true, SystemMenu boolean/items accepted' ],
+    [ 'err-json', [qw(json-loaded start err-ran-1 err-preserved-1 err-ran-2 err-preserved-2 encoded-after waited done)],
       'blessed exception standing in err at spawn: no user code under registry mutex, err same object, fresh construction works' ],
 );
 
