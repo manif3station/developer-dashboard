@@ -1728,6 +1728,73 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         ok( $proven && !$died && $wait_dead5->($pid),
             'control: proven loop behind a readable record still stops, no proven latch' );
     }
+    # UPDATE CALLER (hostile b21e909f): retention in
+    # running_loops is right, but UpdateManager enumerates
+    # its stops from running_loops ONLY, so an unknown
+    # record - proven live loop included - is now dropped
+    # whole and the update scripts run over a standing
+    # loop in quiet success. Before the runner judge a
+    # proven torn record at least died in the scan. 479's
+    # contract in that very file: a stop not proven stopped
+    # dies before any update script. Unknown is not nobody
+    # on this road either, pidfile or not; mechanism is the
+    # developer's (enumerate unknown records, or judge them
+    # before the scripts), status/watchdog retention and
+    # 733 start stand unchanged.
+    require Developer::Dashboard::UpdateManager;
+    require Cwd;
+    my $update6 = sub {
+        my ( $m, $paths ) = @_;
+        my $home = tempdir( CLEANUP => 1 );
+        File::Path::make_path( File::Spec->catdir( $home, 'updates' ) );
+        my $script = File::Spec->catfile( $home, 'updates', '01-mark.pl' );
+        open my $fh, '>', $script or die $!;
+        print {$fh} "open my \$o, '>', 'ran.txt' or die \$!; print {\$o} qq(ran\\n); close \$o;\n";
+        close $fh;
+        my $updater = Developer::Dashboard::UpdateManager->new(
+            config => $m->{config}, paths => $paths, runner => $m->{runner},
+            files => Developer::Dashboard::FileRegistry->new( paths => $paths ) );
+        my $cwd = Cwd::getcwd();
+        chdir $home or die $!;
+        my ( $died, $err ) = ( 0, '' );
+        capture { $died = !eval { $updater->run; 1 }; $err = $@ // '' };
+        my $ran = -f File::Spec->catfile( $home, 'ran.txt' ) ? 1 : 0;
+        chdir $cwd or die $!;
+        return ( $died, $err, $ran );
+    };
+    {
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', '[]' );
+        my ( $pid, $proven ) = $spawn_proven5->($m);
+        $pidfile5->( $paths, 'c574clean', $pid );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( $proven && $died && $die_ok->($err) && !$ran && kill( 0, $pid )
+            && $kept5->( $cols, $loop, 'c574clean', '[]' ),
+            'update proven behind array: dies in substance, no script runs over the standing loop, holder and record retained' );
+    }
+    {
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', '[]' );
+        $pidfile5->( $paths, 'c574clean', $dead5 );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( $died && $die_ok->($err) && !$ran
+            && $kept5->( $cols, $loop, 'c574clean', '[]' ),
+            'update unknown behind a dead pidfile: dies in substance, no script, record retained' );
+    }
+    {
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', $torn );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( $died && $die_ok->($err) && !$ran
+            && $kept5->( $cols, $loop, 'c574clean', $torn ),
+            'update torn record with no pidfile: dies in substance, no script, record retained, never dropped whole' );
+    }
+    {
+        # Control: dead readable, the update still runs.
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+            qq({"pid":$dead5,"status":"running"}) );
+        $pidfile5->( $paths, 'c574clean', $dead5 );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( !$died && $ran,
+            'control: dead readable record, update script runs, no over-refusal' );
+    }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
 }
