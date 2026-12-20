@@ -190,6 +190,68 @@ sub _lifetime_owner_poll_seconds {
     return 5;
 }
 
+# _read_state_file_whole($path)
+# Issue 617: the one prior/payload read both replace seats
+# share, so caller and helper cannot drift again. Raw bytes:
+# a CRLF and bare-LF record read in text mode on Windows is
+# not the record that stood. Whole means no read error, full
+# stop - bytes returned beside an error are a partial record,
+# never held, since restoring them would replace a proven
+# prior with a torn one. Undef with no error is the defined
+# empty file. Plain function, not a method: no object state
+# and no per-module variation.
+# Input: path. Output: bytes (defined, empty included) and
+# empty error, or undef and the failure text.
+sub _read_state_file_whole {
+    my ($path) = @_;
+    open my $fh, '<', $path or return ( undef, "$!" );
+    if ( !eval { binmode $fh, ':raw' } ) {
+        my $error = $@ || "$!";
+        close $fh;
+        chomp $error;
+        return ( undef, $error );
+    }
+    $! = 0;
+    my $bytes  = do { local $/; <$fh> };
+    my $errno  = $! + 0;
+    my $error  = "$!";
+    close $fh;
+    return ( undef, $error ) if $errno;
+    return ( $bytes // '', '' );
+}
+
+# _write_state_file_whole($path, $bytes)
+# Issue 617: the one checked raw write both replace seats
+# share, publication and restore alike. Raw, so the bytes
+# that land are the bytes that were held on Windows too.
+# Open, raw mode, print AND close are each checked: a
+# buffered print can fault at close, and a print can fault
+# with close succeeding, so neither check alone suffices
+# and a restore is never silently lost to either.
+# Input: path and exact bytes. Output: true and empty kind
+# and error, or false, the failing stage (open or write),
+# and the failure text.
+sub _write_state_file_whole {
+    my ( $path, $bytes ) = @_;
+    open my $fh, '>', $path or return ( 0, 'open', "$!" );
+    if ( !eval { binmode $fh, ':raw' } ) {
+        my $error = $@ || "$!";
+        close $fh;
+        chomp $error;
+        return ( 0, 'write', $error );
+    }
+    if ( !print {$fh} $bytes ) {
+        my $error = "$!";
+        close $fh;
+        return ( 0, 'write', $error );
+    }
+    if ( !close $fh ) {
+        my $error = "$!";
+        return ( 0, 'write', "failed to close: $error" );
+    }
+    return ( 1, '', '' );
+}
+
 # _replace_state_file($source, $target)
 # Replaces one runtime state file with a prepared temporary file, including a
 # Windows-specific retry path when the destination already exists and plain
@@ -235,20 +297,29 @@ sub _replace_state_file {
         # entry, a regular prior that cannot be read whole -
         # is never unlinked and never handed to PowerShell:
         # bytes never held can never be restored, and a
-        # plain-file restore is not the link that stood. The
-        # in-place helper is its only road, and it refuses
-        # or restores exact at its own seat. An absent target
+        # plain-file restore is not the link that stood: a
+        # non-regular entry is refused outright below, and
+        # an unreadable regular prior keeps only the helper,
+        # which refuses or restores exact at its own seat.
+        # An absent target
         # keeps every road.
         my ( $held_prior, $standing_unheld, $prior_unlinked );
         if ( lstat $target ) {
-            if ( !-l $target && -f $target && open my $prior_fh, '<', $target ) {
-                $! = 0;
-                my $bytes = do { local $/; <$prior_fh> };
-                my $read_error = $!;
-                close $prior_fh;
-                $held_prior = $bytes // ''
-                  if defined $bytes || !$read_error;
-            }
+            # A symlink (to a regular prior included) or any
+            # other non-regular entry is a refusal, not a
+            # failed attempt: no retry makes it regular, the
+            # helper's -f must never be handed a link to
+            # write through on the success road, and the
+            # final cleanup must not consume the source over
+            # an entry that was never touched. Link, backing
+            # and source all stand exact. An unreadable or
+            # partially read regular prior is different - a
+            # lock can clear, so it keeps the helper retries
+            # below, unheld and never unlinked.
+            die "Unable to rename $source to $target: refusing a target that is not a regular file (symlink or other entry), left standing exact with the source unconsumed"
+              if -l $target || !-f $target;
+            my ( $bytes, $read_error ) = _read_state_file_whole($target);
+            $held_prior      = $bytes;
             $standing_unheld = 1 if !defined $held_prior;
         }
         for my $attempt ( 1 .. 10 ) {
@@ -280,13 +351,13 @@ sub _replace_state_file {
             $rename_error = $!;
         }
         if ( $prior_unlinked && !lstat $target ) {
-            if ( open my $restore_fh, '>', $target ) {
-                print {$restore_fh} $held_prior;
-                close $restore_fh;
-            }
-            else {
-                $rename_error = "$rename_error; the held prior could not be restored: $!";
-            }
+            # The restore is publication too: open, print and
+            # close all checked at the shared seat, and any
+            # failure named in the death, never a held prior
+            # silently lost to an unchecked write.
+            my ( $restored, undef, $restore_error ) = _write_state_file_whole( $target, $held_prior );
+            $rename_error = "$rename_error; the held prior could not be restored: $restore_error"
+              if !$restored;
         }
     }
 
@@ -342,9 +413,9 @@ sub _source_is_movable {
 sub _overwrite_state_file_in_place {
     my ( $self, $source, $target ) = @_;
     return ( 0, '' ) if !$self->is_windows;
-    open my $source_fh, '<', $source or return ( 0, "Unable to read $source for in-place overwrite: $!" );
-    my $content = do { local $/; <$source_fh> } // '';
-    close $source_fh;
+    my ( $content, $source_error ) = _read_state_file_whole($source);
+    return ( 0, "Unable to read $source for in-place overwrite: $source_error" )
+      if !defined $content;
 
     # Issue 617: the direct open truncates the prior record
     # before a buffered print or close can fail, so the
@@ -364,41 +435,34 @@ sub _overwrite_state_file_in_place {
     # away on failure, below.
     my $prior;
     if ( lstat $target ) {
-        return ( 0, "Unable to overwrite $target in place: not a regular file, refusing to write through or unlink a pre-existing entry" )
-          if !-f $target;
-        open my $prior_fh, '<', $target
-          or return ( 0, "Unable to overwrite $target in place: the prior record is unreadable ($!), refusing before truncation" );
-        $! = 0;
-        $prior = do { local $/; <$prior_fh> };
-        my $read_error = $!;
-        close $prior_fh;
+        # -l first: -f follows a symlink to a regular prior,
+        # and writing through it on the unfaulted road would
+        # publish into the backing as success. The helper
+        # refuses at its own seat, caller or no caller.
+        return ( 0, "Unable to overwrite $target in place: not a regular file (symlink or other entry), refusing to write through or unlink a pre-existing entry" )
+          if -l $target || !-f $target;
+        my $read_error;
+        ( $prior, $read_error ) = _read_state_file_whole($target);
         return ( 0, "Unable to overwrite $target in place: the prior record is unreadable ($read_error), refusing before truncation" )
-          if !defined $prior && $read_error;
-        $prior //= '';
+          if !defined $prior;
     }
     my $fail = sub {
         my ($error) = @_;
         if ( defined $prior ) {
-            if ( open my $restore_fh, '>', $target ) {
-                print {$restore_fh} $prior;
-                close $restore_fh;
-            }
+            my ( $restored, undef, $restore_error ) = _write_state_file_whole( $target, $prior );
+            $error = "$error; the prior record could not be restored: $restore_error"
+              if !$restored;
         }
         else {
             $self->_unlink_path($target);
         }
         return ( 0, $error );
     };
-    open my $target_fh, '>', $target
-      or return ( 0, "Unable to open $target for in-place overwrite: $!" );
-    if ( !print {$target_fh} $content ) {
-        my $error = $!;
-        close $target_fh;
-        return $fail->("Unable to write $target during in-place overwrite: $error");
-    }
-    if ( !close $target_fh ) {
-        my $error = $!;
-        return $fail->("Unable to write $target during in-place overwrite: failed to close: $error");
+    my ( $written, $stage, $write_error ) = _write_state_file_whole( $target, $content );
+    if ( !$written ) {
+        return ( 0, "Unable to open $target for in-place overwrite: $write_error" )
+          if $stage eq 'open';
+        return $fail->("Unable to write $target during in-place overwrite: $write_error");
     }
     $self->_unlink_path($source);
     return ( 1, '' );
