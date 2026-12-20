@@ -101,8 +101,20 @@
 # strings only, _skill_bookmark_entries sort keys - boolean-free
 # in code), SystemMenu::Runner items (items_for_platform !ref
 # name/icon/label/status + numeric counts only - boolean-free).
-# DataHelper routes house; _dashboard-core raw seats decode
-# only; Config/SystemMenu is_bool only. Clean refusal is for
+# That ENCODE enumeration is whole: outside JSON.pm the five
+# seats above are every raw JSON::XS encode in lib/bin/share,
+# no bin seat, DataHelper routes house, no serializer seat.
+# DECODE seats, named whole so none hides: OpenFileJavaSource
+# decode_json only (CLI HTTP payload, eval), System::Menu:366
+# fresh JSON::XS->new->utf8->decode of helper event lines,
+# Result decode_json (current/last, judged cell 42 round trip),
+# SkillDispatcher decode_json (config/payload, eval),
+# SkillManager decode_json (package/config, eval),
+# _dashboard-core decode only in fresh CLI children. A raw
+# decode after a flip must not null booleans either (cells
+# 33/34 raw fresh and before-built judge that road; these
+# callers add no new decoder shape). Config/SystemMenu
+# is_bool roads are cell 44. Clean refusal is for
 # direct third-party raw use (t/1078); our product must succeed.
 #
 # No Windows skip, no retry, no sleep masking: each child gets
@@ -671,6 +683,66 @@ elsif ( $shape eq 'bool-product-skillmanager' ) {
       || keys %$d != 3;
     mark('encoded-after');
 }
+elsif ( $shape eq 'bool-product-isbool' ) {
+    # is_bool product roads after the flip (Maya delta). Nobody
+    # has shown JSON::XS::is_bool in the zeroed state; the
+    # encoder boolean test already proved raw-static. If is_bool
+    # reads that static, "disable": false is a bare ref and
+    # reads DISABLED (DD-813 shape), an api tombstone false
+    # hides the key, and SystemMenu refuses lawful true/false.
+    # Product must succeed; mechanism open (house is_bool or
+    # normalize if XS fails), outcome judged only. Values are
+    # decoded AFTER the flip through json_decode_stored, the
+    # road Config actually loads config by, plus the booleans
+    # decoded before the flip and standing in memory.
+    require Developer::Dashboard::Config;
+    require Developer::Dashboard::SystemMenu;
+    mark('product-calling');
+    my $d = json_decode_stored('{"t":true,"f":false}');
+    my $cfg = bless {}, 'Developer::Dashboard::Config';
+    for my $pair ( [ 'after', $d->{t}, $d->{f} ], [ 'before', $bool, $falseb ] ) {
+        my ( $when, $t, $f ) = @$pair;
+        die "$when disable false reads disabled\n" if $cfg->_collector_disable_flag($f) != 0;
+        die "$when disable true not 1\n"           if $cfg->_collector_disable_flag($t) != 1;
+        die "$when api disabled false tombstone\n"
+          if $cfg->_api_key_disabled_flag( { disabled => $f } ) != 0;
+        die "$when api _disabled false tombstone\n"
+          if $cfg->_api_key_disabled_flag( { _disabled => $f } ) != 0;
+        die "$when api disabled true not 1\n"
+          if $cfg->_api_key_disabled_flag( { disabled => $t } ) != 1;
+    }
+    # Opposite controls: validation/unwrapping not dropped.
+    die "plain ref disable\n" if $cfg->_collector_disable_flag( {} ) != 1;
+    die "plain ref api\n"     if $cfg->_api_key_disabled_flag( { disabled => [] } ) != 1;
+    die "plain scalars\n"     if $cfg->_collector_disable_flag(0) != 0
+      || $cfg->_collector_disable_flag(1) != 1
+      || $cfg->_collector_disable_flag('false') != 0;
+    mark('config-flags-ok');
+    my $win = Developer::Dashboard::SystemMenu->items_for_platform(
+        platform => 'windows',
+        config   => { indicators => [
+            { name => 'on',  indicator => { windows => $d->{t}, macos => $d->{f} } },
+            { name => 'off', indicator => { windows => $d->{f} } } ] },
+        indicators => [ { name => 'on', icon => 'i' }, { name => 'off', icon => 'j' } ] );
+    die "windows items not exactly on/i\n"
+      if @$win != 1 || $win->[0]{name} ne 'on' || $win->[0]{icon} ne 'i';
+    my $mac = Developer::Dashboard::SystemMenu->items_for_platform(
+        platform => 'macos',
+        config   => { collectors => [
+            { name => 'on',  indicator => { macmenu => $d->{t}, icon => 'i' } },
+            { name => 'pre', indicator => { macmenu => $bool,   icon => 'k' } },
+            { name => 'off', indicator => { macmenu => $d->{f} } } ] },
+        indicators => [] );
+    die "macos menu not exactly on,pre\n"
+      if @$mac != 1 || join( ',', map { $_->{name} } @{ $mac->[0]{menu} } ) ne 'on,pre';
+    my $bad = eval {
+        Developer::Dashboard::SystemMenu->items_for_platform(
+            platform => 'windows',
+            config => { indicators => [ { name => 'x', indicator => { windows => {} } } ] },
+            indicators => [] ); 1 };
+    die "non-boolean selector accepted\n" if $bad || $@ !~ /boolean/;
+    mark('encoded-after');
+}
 mark('done');
 package I776Paths; sub home { $_[0]->{home} } sub home_runtime_root { $_[0]->{home} }
 CHILD
@@ -814,9 +886,11 @@ my @ladder = (
       'product Result set_current/last file-backed after flip: booleans standing, never null or refusal' ],
     [ 'bool-product-skillmanager', [qw(bool-before received waited product-calling encoded-after done)],
       'product SkillManager package.json after flip: private true written, install succeeds' ],
+    [ 'bool-product-isbool', [qw(bool-before received waited product-calling config-flags-ok encoded-after done)],
+      'is_bool product roads after flip: Config disable/api false and true, SystemMenu boolean/items accepted' ],
 );
 
-plan tests => 43;    # fixed plan: cells 1-43, exact, every leg
+plan tests => 44;    # fixed plan: cells 1-44, exact, every leg
 
 for my $cell (@ladder) {
     my ( $shape, $want, $name ) = @$cell;
