@@ -1,0 +1,371 @@
+# Issue 698 pins: a missing named page says it does not exist
+# yet, and create-by-URL stands exactly.
+#
+# RED on master 0436d44e, by design: an unknown /app/<id> and
+# its /edit open the blank template under "Editing this page /
+# This page already holds its own blocks", because
+# _missing_named_page_response carries no missing state and the
+# intro infers existence from template blocks. The ruled intro
+# is exact apart from the canonical address: percent-encoded
+# once, segment by segment (the _saved_page_href spelling),
+# HTML-escaped, no query, token or filesystem path.
+#
+# Mapped on evidence before pinning (20 Dec 2026):
+# - A GET creates nothing: the dashboards tree is byte-identical
+#   after every missing GET below, judged from the store.
+# - The first action that creates the page is any instruction
+#   POST the editor sends: blur autosave (even the unchanged
+#   template, server side), Save page, and Play each write the
+#   file. So "save this page to create it here" is true only
+#   because autosave and Play are saves too; the guide beside
+#   it already says edits save automatically. Named to Ryan,
+#   wording ruled exact, not quietly changed here.
+# - Nested missing: /app/team/page/edit opens the editor, but
+#   the bare nested /app/team/page is 404 today. Routing is
+#   kept exactly, so nested is pinned through /edit and the
+#   bare 404 is pinned unchanged, never widened in passing.
+# - Guide and rail: the guide says "This page / On this page:
+#   3 blocks present" for the template. That is the editor's
+#   blocks, not a saved page, but beside the new intro it can
+#   still read as existence. Named to Ryan as more than the
+#   intro; no guide wording is gated here without his word.
+# - 661 (NFD refusal) and 625 (mojibake bookmarks) are not in
+#   this master, so no cell here gates 698 on them or launders
+#   their roads into a missing editor; composition hostile
+#   reads must stage those seams when they land.
+#
+# GREEN controls beside the reds: real saved and skill pages
+# keep Editing this page word for word, blank root keeps its
+# 671 scope wording, editor-disabled unknown is 404, a helper
+# is refused, missing source is 404 (658), and a non-ASCII nav
+# id stands exact on the missing page (659).
+
+use strict;
+use warnings;
+
+use Encode qw(decode encode FB_CROAK LEAVE_SRC);
+use File::Find ();
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use Test::More;
+use URI::Escape qw(uri_escape);
+
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+use lib "$Bin/lib";
+
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+delete @ENV{ grep { /^DEVELOPER_DASHBOARD_/ } keys %ENV };
+my $home = tempdir( CLEANUP => 1 );
+$ENV{HOME} = $home;
+chdir $home or die "chdir $home: $!";
+my $is_windows = $^O eq 'MSWin32';
+diag "698 rig leg: $^O";
+
+my $zh  = "\x{4E2D}\x{6587}";
+my $sep = ':' . ( '-' x 80 ) . ':';
+
+sub write_bytes {
+    my ( $path, $content ) = @_;
+    my ( undef, $dir, undef ) = File::Spec->splitpath($path);
+    make_path($dir) if $dir;
+    open my $fh, '>', $path or die "write $path: $!";
+    binmode $fh;
+    print {$fh} $content;
+    close $fh or die "close $path: $!";
+}
+
+sub as_text {
+    my ($s) = @_;
+    $s //= '';
+    return $s if utf8::is_utf8($s);
+    return eval { decode( 'UTF-8', $s, FB_CROAK | LEAVE_SRC ) } // $s;
+}
+
+sub count_of {
+    my ( $haystack, $needle ) = @_;
+    return scalar( () = $haystack =~ /\Q$needle\E/g );
+}
+
+my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files    = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $app      = Developer::Dashboard::Web::App->new(
+    auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
+    config   => $config,
+    pages    => $store,
+    sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
+);
+my $root = $paths->dashboards_root;
+make_path($root);
+
+sub request {
+    my (%args) = @_;
+    my $r = eval {
+        $app->handle(
+            remote_addr => '127.0.0.1',
+            headers     => { host => '127.0.0.1' },
+            %args,
+        );
+    };
+    return [ 'DIED', '', $@ // '' ] if !$r;
+    my $body = $r->[2];
+    if ( ref($body) eq 'HASH' && ref( $body->{stream} ) eq 'CODE' ) {
+        my $out = '';
+        $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+        $body = $out;
+    }
+    return [ $r->[0], $r->[1], as_text( $body // '' ), $r->[3] || {} ];
+}
+
+sub tree {
+    my %seen;
+    File::Find::find(
+        { no_chdir => 1, wanted => sub {
+            return if !-f $_;
+            open my $fh, '<', $_ or die "read $_: $!";
+            binmode $fh;
+            local $/;
+            $seen{ substr( $_, length $root ) } = <$fh> // '';
+            close $fh;
+        } }, $root );
+    return \%seen;
+}
+
+sub intro_of {
+    my ($body) = @_;
+    return $body =~ m{<section class="editor-intro">(.*?)</section>}s ? $1 : undef;
+}
+
+my $HEADING = '<h1>This page does not exist yet</h1>';
+sub expected_intro {
+    my ($address) = @_;
+    return $HEADING
+      . "<p>No page is saved at $address. This is a blank starting point for that address. "
+      . 'Check the address if you expected an existing page; save this page to create it here.</p>';
+}
+my $EXISTING = '<h1>Editing this page</h1>'
+  . '<p>This page already holds its own blocks. They stand below in the order they are emitted, '
+  . 'and the section list carries the state of every section up to CODE9999, on the page or not.</p>';
+
+# A real saved page, a skill, and (POSIX) a non-ASCII nav
+# fragment, staged before any missing GET so the tree snapshot
+# judges only what the GETs do.
+$store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+    "TITLE: Real698\n$sep\nBOOKMARK: real698\n$sep\nHTML: <p>REAL698</p>\n" ) );
+my $skill_dir = File::Spec->catdir( $home, '.developer-dashboard',
+    'skills', 'skill698', 'dashboards' );
+write_bytes( "$skill_dir/index",
+    "TITLE: S698\n$sep\nBOOKMARK: skill698/index\n$sep\nHTML: <p>SK698</p>\n" );
+write_bytes( $root . '/nav/' . encode( 'UTF-8', "$zh-lit698.tt" ),
+    encode( 'UTF-8', "<span>NAV698 $zh</span>\n" ) ) if !$is_windows;
+
+my $before = tree();
+
+# --- The missing intro, exact, every address shape -------------
+my @missing = (
+    [ 'unknown bare',        '/app/typoedpage',            '/app/typoedpage' ],
+    [ 'unknown edit',        '/app/typoedpage/edit',       '/app/typoedpage' ],
+    [ 'nested edit',         '/app/team/sub/page698/edit', '/app/team/sub/page698' ],
+    [ 'space id',            '/app/my page698',            '/app/my%20page698' ],
+    [ 'hash id',             '/app/a#b698',                '/app/a%23b698' ],
+    [ 'ampersand id',        '/app/a&b698',                '/app/a%26b698' ],
+    [ 'literal percent id',  '/app/a%20b698',              '/app/a%2520b698' ],
+    [ 'script-shaped id',    '/app/<script>alert698',      '/app/%3Cscript%3Ealert698' ],
+    [ 'quote id',            '/app/a"b698',                '/app/a%22b698' ],
+    [ 'non-ASCII id',        '/app/' . encode( 'UTF-8', $zh . '698' ),
+                                                         '/app/%E4%B8%AD%E6%96%87698' ],
+);
+my %served;
+for my $case (@missing) {
+    my ( $name, $path, $address ) = @$case;
+    my $r = request( path => $path );
+    $served{$name} = $r;
+    is( $r->[0], 200, "698 premise: $name opens the editor 200, create-by-URL kept" );
+    my $intro = intro_of( $r->[2] );
+    ok( defined $intro && length $intro,
+        "698 premise: $name carries an intro card, so the exact cell cannot pass on empty output" );
+    is( $intro, expected_intro($address),
+        "698: $name intro is the ruled heading and paragraph exact, canonical address $address encoded once" )
+      or diag 'served intro: ' . ( $intro // '<none>' );
+}
+
+my $typo = $served{'unknown bare'}[2];
+is( count_of( intro_of($typo) // '', 'Editing this page' ), 0,
+    '698: no existing-page claim in the missing intro, not Editing this page' );
+is( count_of( intro_of($typo) // '', 'already holds its own blocks' ), 0,
+    '698: no existing-page claim in the missing intro, not already holds its own blocks' );
+is( count_of( $served{'script-shaped id'}[2], '<script>alert698' ), 0,
+    '698: a script-shaped id breaks out nowhere in the served page, intro included' );
+
+# Query, token and filesystem path never shown.
+my $q = request( path => '/app/typoedpage', query => 'token=SECRET698&extra=11' );
+is( intro_of( $q->[2] ), expected_intro('/app/typoedpage'),
+    '698: a query beside the address changes no word of the intro' );
+is( count_of( $q->[2], 'SECRET698' ), 0, '698: the token is shown nowhere' );
+is( count_of( $q->[2], $home ), 0, '698: no absolute filesystem path is shown' );
+
+# Template, form and carriers unchanged, judged not present alone.
+like( $typo, qr{<form method="post" action="/app/typoedpage/edit" id="instruction-form">},
+    '698: the form still posts to the named edit road' );
+is( count_of( $typo, 'BOOKMARK: /app/typoedpage' ), 2,
+    '698: the template BOOKMARK names the address in source and overlay, no other spelling' );
+ok( index( $typo, 'Blank page' ) >= 0 && index( $typo, 'Save page' ) >= 0,
+    '698: Blank page template and Save page stand' );
+like( $typo, qr{data-play-url="/app/typoedpage"},
+    '698: Play still names the named page' );
+
+# Routing kept exactly around it.
+is( request( path => '/app/team/sub/page698' )->[0], 404,
+    '698: bare nested missing stays 404 as today, routing not widened' );
+is( request( path => '/app/typoedpage/source' )->[0], 404,
+    '698/658: missing source is 404, no inert surface invented' );
+my $render = request( path => '/app/typoedpage', query => 'dd_render=1' );
+is( intro_of( $render->[2] ), expected_intro('/app/typoedpage'),
+    '698/658: the render marker on a missing page still opens the missing editor, nothing executed or rendered as saved' );
+
+SKIP: {
+    skip '659 nav filename cells: Perl readdir bytes on Windows are not wide-API truth (issue 661); this skip is not a pass', 3
+      if $is_windows;
+    my $rendered = request( path => '/app/real698' )->[2];
+    is( count_of( $typo, 'data-nav-id=' ), 0,
+        '698/659: the editor carries no nav at all, so no nav id can contradict the missing intro' );
+    is( count_of( $rendered, "NAV698 $zh" ), 1,
+        '698/659 premise: the non-ASCII nav body stands exact on a rendered page' );
+    my @ids = ( $rendered =~ /data-nav-id="([^"]*)"/g );
+    is( scalar( grep { $_ eq "nav/$zh-lit698.tt" } @ids ), 1,
+        '698/659: its data-nav-id is exact once, never mojibake' );
+}
+
+is_deeply( tree(), $before,
+    '698: every missing GET above stored nothing, the dashboards tree byte-identical in the store' );
+
+# --- Controls: existing words word for word ---------------------
+is( intro_of( request( path => '/app/real698/edit' )->[2] ), $EXISTING,
+    '698 control: a real saved page keeps Editing this page word for word' );
+is( intro_of( request( path => '/app/skill698/edit' )->[2] ), $EXISTING,
+    '698 control: a skill page keeps Editing this page word for word' );
+my $root_intro = intro_of( request( path => '/' )->[2] ) // '';
+like( $root_intro, qr{^<h1>Start your first page},
+    '698 control: blank root keeps its 671 scope heading, never the missing words' );
+is( count_of( $root_intro, 'does not exist yet' ), 0,
+    '698 control: blank root is not called missing' );
+is( request( path => '/app/typoedpage', remote_addr => '192.168.1.50' )->[0], 401,
+    '698 control: a helper without a session is refused before any editor' );
+
+$config->save_global_web_settings( no_editor => 1 );
+my $disabled = request( path => '/app/typoedpage' );
+is( $disabled->[0], 404, '698 control: editor-disabled unknown stays 404' );
+is( count_of( $disabled->[2], 'does not exist yet' ), 0,
+    '698 control: no editor intro leaks through the disabled road' );
+$config->save_global_web_settings( no_editor => 0 );
+is( request( path => '/app/typoedpage' )->[0], 200,
+    '698 premise: the editor is back before the creation cells' );
+
+# --- Which first action creates the page ------------------------
+sub template_for {
+    my ($id) = @_;
+    return "TITLE: Developer Dashboard\n$sep\nBOOKMARK: /app/$id\n$sep\nHTML:\n\nBlank page\n";
+}
+sub post_instruction {
+    my ( $path, $query, %fields ) = @_;
+    my $body = join '&',
+      map { uri_escape($_) . '=' . uri_escape( $fields{$_} ) } sort keys %fields;
+    return request( method => 'POST', path => $path,
+        ( $query ? ( query => $query ) : () ), body => $body );
+}
+
+for my $case (
+    [ 'blur autosave', 'auto698', sub {
+        post_instruction( '/app/auto698/edit', undef,
+            mode => 'edit', dd_autosave => 1, instruction => template_for('auto698') ) } ],
+    [ 'Save page', 'save698', sub {
+        post_instruction( '/app/save698/edit', undef,
+            mode => 'edit', instruction => template_for('save698') ) } ],
+    [ 'Play', 'play698', sub {
+        post_instruction( '/app/play698', 'dd_play=1',
+            mode => 'render', instruction => template_for('play698') ) } ],
+  )
+{
+    my ( $name, $id, $act ) = @$case;
+    ok( !-e "$root/$id", "698 premise: $id is not on disk before $name" );
+    my $r = $act->();
+    is( $r->[0], 200, "698: $name answers 200" );
+    ok( -e "$root/$id",
+        "698: $name is a first action that creates the page on disk, so the wording claims no narrower moment" );
+    is( intro_of( request( path => "/app/$id/edit" )->[2] ), $EXISTING,
+        "698: reopening after $name says Editing this page word for word" );
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1251-issue698-missing-page.t - a missing named page says it
+does not exist yet, create-by-URL exact
+
+=head1 PURPOSE
+
+Pin the ruled missing-page intro exact apart from the canonical
+address, encoded once for nested, non-ASCII, space, hash,
+ampersand, quote, literal-percent and script-shaped ids, with
+no query, token or filesystem path; prove a GET stores nothing
+from the store tree; map which first action creates the page
+(blur autosave, Save and Play each do); and hold real saved,
+skill, blank root, editor-disabled, helper, missing source and
+bare nested roads unchanged.
+
+=head1 WHY IT EXISTS
+
+A typo looked like data loss: the blank template stood under
+"Editing this page / already holds its own blocks" because the
+intro inferred existence from template blocks. Presence pins
+would pass on the old claim beside a new one, so the intro is
+judged whole and exact and the old claims counted at zero.
+
+=head1 WHEN TO USE
+
+When changing the missing named page response, the editor
+intro or guide, saved page hrefs, create-by-URL routing,
+autosave, Save or Play creation, or editor-disabled guards.
+
+=head1 HOW TO USE
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1251-issue698-missing-page.t
+
+It stages its own temp home and drives the real handler in
+process; no server, browser or network. The non-ASCII nav
+filename cells are a named Windows skip, never a pass.
+
+=head1 WHAT USES IT
+
+The issue 698 TDD cycle: pins first, another pair attacks,
+the developer implements with tests unchanged, the original
+tester hostile-reads, Ada eyeball at least 99 percent on
+desktop and phone at the final head (the phone after mock was
+still owed when these pins were written), then proof and
+reviewers.
+
+=head1 EXAMPLES
+
+Unknown /app/typoedpage says "This page does not exist yet"
+with that address and stores nothing; blur autosave creates
+it, and reopening says "Editing this page" word for word. A
+Chinese id is shown percent-encoded once, and a script-shaped
+id breaks out nowhere.
+
+=cut
