@@ -8,7 +8,7 @@ our $VERSION = '6.59';
 my $DOCKER_WORKSPACE_CONFIGS = '/dev/shm/developer-dashboard-workspace-config';
 
 use Capture::Tiny qw(capture);
-use Developer::Dashboard::PathIdentity qw(current_working_directory);
+use Developer::Dashboard::PathIdentity qw(current_working_directory _ancestor_walk_at_bound _ancestor_walk_examinable);
 use Exporter 'import';
 use File::Basename qw(dirname);
 use File::Spec ();
@@ -511,7 +511,7 @@ sub _workspace_env_files {
     my $cwd = $args{cwd};
     $cwd = current_working_directory() if !defined $cwd || $cwd eq '';
     my $dir = Developer::Dashboard::EnvLoader->_path_identity($cwd);
-    return () if $dir eq '';
+    return () if $dir eq '' || !_ancestor_walk_examinable($dir);
     my $top = _workspace_env_home();
     my @files;
     while (1) {
@@ -519,6 +519,7 @@ sub _workspace_env_files {
         push @files, $file if -f $file;
         last if $top ne '' && $dir eq $top;
         last if $dir eq File::Spec->rootdir();
+        last if _ancestor_walk_at_bound($dir);
         my $parent = dirname($dir);
         last if $parent eq $dir;
         $dir = $parent;

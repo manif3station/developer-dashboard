@@ -19,7 +19,7 @@ use URI::Escape qw(uri_escape uri_unescape);
 use Cwd qw(abs_path);
 use Time::HiRes ();
 use bytes ();
-use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path);
+use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path _ancestor_walk_at_bound _ancestor_walk_examinable);
 
 use Developer::Dashboard::JSON qw(json_encode json_encode_with_options json_encode_stored);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
@@ -834,8 +834,10 @@ sub _config_snapshot_watch_paths {
     my $add = sub {
         my ($target) = @_;
         return if !defined $target || ref($target) || $target eq '';
+        return if !_ancestor_walk_examinable($target);
         my $directory = $target;
         while ( !-d $directory ) {
+            return if _ancestor_walk_at_bound($directory);
             my $parent = dirname($directory);
             return if $parent eq $directory;
             $directory = $parent;
@@ -849,7 +851,7 @@ sub _config_snapshot_watch_paths {
 
     my @runtime_roots = $paths->runtime_roots;
     $add->($_) for @runtime_roots;
-    $add->( dirname($_) ) for grep { defined $_ && $_ ne '' } @runtime_roots;
+    $add->( _ancestor_walk_at_bound($_) ? undef : dirname($_) ) for grep { defined $_ && $_ ne '' } @runtime_roots;
     if ( ref($paths) eq 'Developer::Dashboard::PathRegistry' ) {
         $add->($_) for $paths->config_roots( runtime_roots => \@runtime_roots );
         $add->($_) for $paths->skills_roots( runtime_roots => \@runtime_roots );
@@ -884,6 +886,7 @@ sub _config_snapshot_watch_paths {
             $at_boundary = $paths->_path_identity($cwd) eq $paths->_path_identity($stop_dir);
         }
         last if $at_boundary;
+        last if _ancestor_walk_at_bound($cwd);
         my $parent = dirname($cwd);
         last if $parent eq $cwd;
         $cwd = $parent;
@@ -6257,7 +6260,9 @@ sub _saved_nav_items_watch_paths {
     for my $root ( @{$roots} ) {
         for my $target ( File::Spec->catdir( $root, 'nav' ) ) {
             my $directory = $target;
+            next if !_ancestor_walk_examinable($directory);
             while ( !-d $directory ) {
+                last if _ancestor_walk_at_bound($directory);
                 my $parent = dirname($directory);
                 last if $parent eq $directory;
                 $directory = $parent;
@@ -6272,13 +6277,14 @@ sub _saved_nav_items_watch_paths {
                     } @boundaries;
                 }
                 last if $at_boundary;
+                last if _ancestor_walk_at_bound($directory);
                 my $parent = dirname($directory);
                 last if $parent eq $directory;
                 $directory = $parent;
             }
         }
     }
-    push @directories, map { dirname($_) } @boundaries;
+    push @directories, grep { defined } map { _ancestor_walk_at_bound($_) ? undef : dirname($_) } @boundaries;
     my %seen;
     return sort grep { !$seen{$_}++ } @directories;
 }
