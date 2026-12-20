@@ -273,6 +273,135 @@ sub _csrf_forbidden_response {
     ];
 }
 
+
+# _accept_parts($text, $separator)
+# Issue 740: split one Accept list on a separator that stands
+# outside any quoted string, honouring quoted-pair escapes, so
+# a comma or semicolon inside a parameter value is data and
+# never a new entry or parameter. A quote left open keeps the
+# rest whole and is named, never guessed closed.
+# Input: text, one separator character.
+# Output: list of [part, unclosed-quote boolean].
+sub _accept_parts {
+    my ( $text, $separator ) = @_;
+    my @parts;
+    my $part   = '';
+    my $quoted = 0;
+    my @chars  = split //, $text;
+    while (@chars) {
+        my $char = shift @chars;
+        if ( $quoted && $char eq '\\' && @chars ) { $part .= $char . shift @chars; next }
+        if ( $char eq '"' ) { $quoted = !$quoted; $part .= $char; next }
+        if ( !$quoted && $char eq $separator ) { push @parts, [ $part, 0 ]; $part = ''; next }
+        $part .= $char;
+    }
+    push @parts, [ $part, $quoted ? 1 : 0 ];
+    return @parts;
+}
+
+# _browser_navigation()
+# Issue 740: a browser navigation is a GET whose Accept
+# explicitly lists text/html with a non-zero quality. The
+# request judged is the outermost one that arrived, so an
+# internal bookmark forward re-dispatched as GET never shells
+# an outer POST or HEAD. Every text/html entry and every q
+# parameter on it, name case-insensitive, is judged whole:
+# any q=0, malformed quality or unclosed quote anywhere on
+# text/html is doubt, and doubt, no Accept, wildcards and
+# every other method keep the standing body byte for byte, so
+# no machine client is ever reshelled on a guess. A fault on
+# another media type says nothing about text/html.
+# Input: none. Output: boolean.
+sub _browser_navigation {
+    my ($self) = @_;
+    my $request = $self->{_error_shell_request} || return 0;
+    return 0 if uc( $request->{method} || 'GET' ) ne 'GET';
+    my $accept = ( $request->{headers} || {} )->{accept};
+    return 0 if !defined $accept || ref $accept;
+    my $html = 0;
+    for my $entry ( _accept_parts( $accept, ',' ) ) {
+        my @parts = _accept_parts( $entry->[0], ';' );
+        my $media = lc( _trim( ( shift @parts )->[0] // '' ) );
+        next if $media ne 'text/html';
+        return 0 if $entry->[1];
+        $html = 1;
+        for my $param (@parts) {
+            if ( $param->[0] !~ /\A\s*([^=\s]+)\s*=\s*(.*?)\s*\z/s ) {
+                return 0 if $param->[0] =~ /\A\s*q(?:\s|\z)/i;
+                next;
+            }
+            my ( $name, $value ) = ( $1, $2 );
+            next if lc($name) ne 'q';
+            return 0
+              if $value !~ /\A(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)\z/
+              || $value + 0 == 0;
+        }
+    }
+    return $html;
+}
+
+# _error_shell_response($status, $heading, $sentence)
+# Issue 740: the one approved error shell, built only at the
+# in-scope seats for a browser navigation. Heading and
+# sentence arrive fixed by the seat (the 404 path already
+# percent-encoded once), so no query, token, cookie or
+# filesystem path can ride into it. No script, no external
+# asset. The style is Ada's pass-39 mock exact, browser
+# h1 and p defaults and all, plus the one prescribed
+# focus-visible outline: no phone media, no overflow-wrap
+# and no silent design improvement, so the built page is
+# the approved page (Ada FAIL and Ryan rulings, 20 Dec 2026).
+# Input: status, exact heading, exact sentence.
+# Output: HTML response array reference at that status.
+sub _error_shell_response {
+    my ( $status, $heading, $sentence ) = @_;
+    for my $text ( $heading, $sentence ) {
+        $text =~ s/&/&amp;/g;
+        $text =~ s/</&lt;/g;
+        $text =~ s/>/&gt;/g;
+    }
+    return [ $status, 'text/html; charset=utf-8', <<"HTML" ];
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Developer Dashboard</title>
+  <style>
+    body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; background: #f7f9fb; margin: 0; color: #1c2733; }
+    header { background: #16212e; color: #ffffff; padding: 16px 20px; font-weight: 700; }
+    main { max-width: 460px; margin: 60px auto; background: #ffffff; border: 1px solid #d5dde5; border-radius: 12px; padding: 24px; }
+    a.btn { display: inline-block; margin-top: 14px; background: #2273c2; color: #ffffff; text-decoration: none; border-radius: 8px; padding: 11px 18px; font-weight: 600; }
+    a.btn:focus-visible { outline: 3px solid #16212e; outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <header>Developer Dashboard</header>
+  <main>
+    <h1>$heading</h1>
+    <p>$sentence</p>
+    <a class="btn" href="/">Go to the dashboard</a>
+  </main>
+</body>
+</html>
+HTML
+}
+
+# _not_found_shell_or_standing($self, $path)
+# Issue 740: the in-scope 404 seats alone. The shown address
+# is the path only, percent-encoded once segment by segment,
+# so hostile markup, spaces, quotes and non-ASCII never
+# reflect raw and a literal percent is never decoded again.
+# Input: request path. Output: shell or standing plain 404.
+sub _not_found_shell_or_standing {
+    my ( $self, $path ) = @_;
+    return [ 404, 'text/plain; charset=utf-8', "Not found\n" ]
+      if !$self->_browser_navigation;
+    my $shown = join '/', map { uri_escape($_) } split m{/}, _utf8_bytes( $path // '/' ), -1;
+    return _error_shell_response( 404, 'This page does not exist',
+        "Nothing is saved at $shown. Check the address, or go to the dashboard." );
+}
+
 # _transient_url_tokens_allowed()
 # Reports whether tokenized transient web execution is enabled by environment.
 # Input: none.
@@ -773,6 +902,17 @@ sub _no_editor_response {
     ];
 }
 
+# _no_editor_shell_or_standing()
+# Issue 740: a browser GET refused read-only gets the shell;
+# every POST and machine request keeps the standing plain 403.
+# Input: none. Output: shell or standing 403 response.
+sub _no_editor_shell_or_standing {
+    my ($self) = @_;
+    return _no_editor_response() if !$self->_browser_navigation;
+    return _error_shell_response( 403, 'Editing is switched off',
+        'This dashboard is running read-only, so pages can be viewed but not edited.' );
+}
+
 # handle(%args)
 # Dispatches one normalized request with fresh, request-local runtime-layer,
 # installed-skill, canonical path-identity, page-root, and page-root realpath inventories
@@ -954,6 +1094,9 @@ sub dispatch_request {
     $args{path} = _utf8_text( $args{path} ) if defined $args{path};
     my $path   = $args{path} || '/';
     my $method = uc( $args{method} || 'GET' );
+    # Issue 740: the outermost request decides the error shell;
+    # a bookmark forward re-dispatched as GET inherits it whole.
+    local $self->{_error_shell_request} = $self->{_error_shell_request} || \%args;
 
     if ( $path =~ m{^/app/(.+)$} ) {
         # PATH_INFO stands decoded once already, and validation
@@ -962,7 +1105,11 @@ sub dispatch_request {
         # BOOKMARK was acknowledged and then answered 400 at the
         # destination it named.
         my $invalid_id = $self->_invalid_saved_page_id_response($1);
-        return $invalid_id if $invalid_id;
+        return $self->_browser_navigation
+          ? _error_shell_response( 400, 'Invalid page id',
+              'That address cannot be a page. Check the address, or go to the dashboard.' )
+          : $invalid_id
+          if $invalid_id;
     }
 
     return $self->root_response(%args) if $path eq '/';
@@ -1050,7 +1197,7 @@ sub dispatch_request {
         return $custom_route;
     }
 
-    return [ 404, 'text/plain; charset=utf-8', "Not found\n" ];
+    return $self->_not_found_shell_or_standing($path);
 }
 
 # _invalid_saved_page_id_response($id)
@@ -1401,6 +1548,7 @@ sub authorized_login_redirect_response {
 # Output: response array reference.
 sub root_response {
     my ( $self, %args ) = @_;
+    local $self->{_error_shell_request} = $self->{_error_shell_request} || \%args;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $path = $args{path} || '/';
     my $headers = $args{headers} || {};
@@ -1417,7 +1565,7 @@ sub root_response {
         # to a mode the route accepted.
         my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
         return _invalid_mode_response() if $bad_mode;
-        return _no_editor_response() if $self->_editor_disabled;
+        return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
         $mode ||= 'edit';
         my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
         my $page = _instruction_page_or_undef($instruction);
@@ -1537,7 +1685,15 @@ sub root_response {
     }
 
     if ( defined $params->{token} && length $params->{token} ) { my $token = $params->{token};
-        return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
+        # Issue 740: the root token road alone shells for a
+        # browser, real and garbage tokens byte-identical and
+        # the token nowhere in it; the query-instruction and
+        # Ajax transient refusals keep their standing bytes.
+        return $self->_browser_navigation
+          ? _error_shell_response( 403, 'This link needs token URLs switched on',
+              'The owner can switch them on with DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.' )
+          : _transient_url_forbidden_response()
+          if !_transient_url_tokens_allowed();
         # Issue 658: judged before the page is even loaded, the
         # body beside the query, so an unknown or contradicted
         # mode refuses without executing first, no-editor
@@ -1545,7 +1701,7 @@ sub root_response {
         my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
         return _invalid_mode_response() if $bad_mode;
         $mode ||= 'edit';
-        return _no_editor_response() if $self->_editor_disabled && $mode eq 'source';
+        return $self->_no_editor_shell_or_standing if $self->_editor_disabled && $mode eq 'source';
         $mode = 'render' if $self->_editor_disabled && $mode eq 'edit';
         my $page = $self->{pages}->load_transient_page($token);
         $page->{meta}{raw_instruction} = $page->canonical_instruction;
@@ -1575,7 +1731,7 @@ sub root_response {
         ];
     }
 
-    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     return $self->_blank_editor_response;
 }
 
@@ -2014,7 +2170,7 @@ sub transient_action_response {
 # Output: response array reference.
 sub page_source_response {
     my ( $self, %args ) = @_;
-    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $page = $self->_load_editable_named_page( $args{id} );
     return [ 404, 'text/plain; charset=utf-8', "Not found\n" ] if !$page;
@@ -2241,7 +2397,7 @@ sub page_edit_post_response {
     my ( $mode, $bad_mode ) =
       defined $instruction ? page_request_mode( $params, $body_params ) : ( undef, 0 );
     return _invalid_mode_response() if $bad_mode;
-    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     return $self->_autosave_ack_response( 400, undef, 'instruction missing' )
       if ( $body_params->{dd_autosave} // '' ) eq '1' && !defined $instruction;
     if ( defined $instruction ) {
@@ -2387,7 +2543,7 @@ sub page_edit_post_response {
 # Output: response array reference.
 sub page_edit_response {
     my ( $self, %args ) = @_;
-    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $page = $self->_load_editable_named_page( $args{id} );
     return $self->_missing_named_page_response( $args{id} ) if !$page;
@@ -2442,7 +2598,7 @@ sub page_action_response {
 # Output: response array reference.
 sub _blank_editor_response {
     my ($self) = @_;
-    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my $page = Developer::Dashboard::PageDocument->new(
         title       => 'Developer Dashboard',
         description => '',
@@ -2612,14 +2768,14 @@ sub _page_response {
     my $source = _page_raw_instruction($page);
 
     if ( $mode eq 'source' ) {
-        return _no_editor_response() if $self->_editor_disabled;
+        return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
         return [ 200, 'text/plain; charset=utf-8', $source ];
     }
     if ( $mode eq 'render' ) {
         return [ 200, 'text/html; charset=utf-8', $self->_render_page_html( $page, 'render' ) ];
     }
 
-    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     return [ 200, 'text/html; charset=utf-8', $self->_edit_html($page) ];
 }
 
@@ -6792,7 +6948,7 @@ sub _skill_ajax_route_spec {
 # Output: response array reference containing the edit view.
 sub _missing_named_page_response {
     my ( $self, $id ) = @_;
-    return [ 404, 'text/plain; charset=utf-8', "Not found\n" ] if $self->_editor_disabled;
+    return $self->_not_found_shell_or_standing( '/app/' . $id ) if $self->_editor_disabled;
     my $bookmark_path = $self->_saved_page_url($id);
     my $instruction = join "\n",
         'TITLE: Developer Dashboard',
