@@ -547,9 +547,19 @@ is_deeply( whole( request( path => '/app/real740/edit', method => 'POST', body =
 # class/href, nesting and closing order exact, text only in
 # header, h1, p, button and optional title, so media=print,
 # hidden, rtl, extra text or broken nesting cannot green behind
-# correct CSS text. Only additions allowed are a visible a
-# focus-visible outline (cells are unfocused; none, 0, hidden
-# and transparent all red), lang and title. overflow-wrap is
+# correct CSS text. Only additions allowed are ONE prescribed
+# focus rule, exactly a.btn:focus-visible with outline 3px solid
+# #16212e and outline-offset 2px (Ryan ruling, 20 Dec: the
+# optional-variant space kept faulting - currentColor on white
+# text, white, near-zero alpha, huge offsets, second overrides -
+# so it closes; no absent-focus option, no other focus or outline
+# rule or spelling), lang en or absent, and title. The style
+# carries NO comments at all (a comment is refused, never
+# stripped: deleting one invents tokens a browser never sees,
+# ma/**/rgin; the earlier lawful comment-between-rules positive
+# is retired by that ruling) and only the CSS ASCII set (tab, LF,
+# FF, CR, space to tilde; VT, U+2028 and NBSP red, Perl \s being
+# wider than CSS whitespace). overflow-wrap is
 # REFUSED (Ryan ruling, 20 Dec): it is not non-pixel - the mock
 # phone token cell overflows the 390 card and anywhere would
 # wrap it, add a line and move the button, re-failing Ada. The
@@ -592,12 +602,12 @@ sub mock_css_verdict {
     # Only ASCII whitespace may sit between tags.
     my $ws = qr/[ \t\r\n]*/;
     return 'document skeleton'
-      if $b !~ m{\A(?i:<!DOCTYPE html>)$ws<html(?: lang="[A-Za-z][A-Za-z-]*")?>$ws<head>$ws<meta charset="(?i:utf-8)" ?/?>$ws<meta (?:name="viewport" content="width=device-width,${ws}initial-scale=1"|content="width=device-width,${ws}initial-scale=1" name="viewport") ?/?>$ws(?:<title>[^<>]+</title>$ws)?<style>(.*?)</style>$ws</head>$ws<body>$ws<header>Developer Dashboard</header>$ws<main>$ws<h1>([^<>]+)</h1>$ws<p>([^<>]+)</p>$ws<a (?:class="btn" href="/"|href="/" class="btn")>Go to the dashboard</a>$ws</main>$ws</body>$ws</html>$ws\z}s;
+      if $b !~ m{\A(?i:<!DOCTYPE html>)$ws<html(?: lang="en")?>$ws<head>$ws<meta charset="(?i:utf-8)" ?/?>$ws<meta (?:name="viewport" content="width=device-width,${ws}initial-scale=1"|content="width=device-width,${ws}initial-scale=1" name="viewport") ?/?>$ws(?:<title>[^<>]+</title>$ws)?<style>(.*?)</style>$ws</head>$ws<body>$ws<header>Developer Dashboard</header>$ws<main>$ws<h1>([^<>]+)</h1>$ws<p>([^<>]+)</p>$ws<a (?:class="btn" href="/"|href="/" class="btn")>Go to the dashboard</a>$ws</main>$ws</body>$ws</html>$ws\z}s;
     my ( $css, $h1, $para ) = ( $1, $2, $3 );
     return 'h1 text' if defined $want_h1 && $h1 ne $want_h1;
     return 'p text'  if defined $want_p  && $para ne $want_p;
-    $css =~ s{/\*.*?\*/}{}gs;
-    return 'at-rule, important or open comment' if $css =~ /@|!|\/\*/;
+    return 'style outside the CSS ASCII set' if $css =~ /[^\t\n\f\r -~]/;
+    return 'at-rule, important or comment' if $css =~ /@|!|\/\*/;
     my %rules;
     while ( $css =~ /\G\s*([^{}]+?)\s*\{([^{}]*)\}/gc ) {
         my ( $sel, $body ) = ( $1, $2 );
@@ -620,18 +630,11 @@ sub mock_css_verdict {
           if join( ';', map { "$_=$got->{$_}" } sort keys %$got )
           ne join( ';', map { "$_=$MOCK_CSS{$sel}{$_}" } sort keys %{ $MOCK_CSS{$sel} } );
     }
-    for my $sel ( 'a:focus-visible', 'a.btn:focus-visible' ) {
-        my $f = delete $rules{$sel} or next;
-        return 'focus beyond a visible outline'
-          if grep { !/\Aoutline(?:-(?:color|offset|style|width))?\z/ } keys %$f;
-        return 'focus outline removed'
-          if !keys %$f
-          || grep { /\b(?:none|hidden|transparent|0(?:px|em|rem|%)?)\b/ && $_ !~ /offset/ }
-             map { "$_ $f->{$_}" } keys %$f;
-        return 'focus outline invisible colour'
-          if grep { /(?:rgba|hsla)\([^)]*[,\/]\s*0(?:\.0+)?\s*\)|#[0-9a-f]{6}00\b|#[0-9a-f]{3}0\b/i }
-             values %$f;
-    }
+    my $f = delete $rules{'a.btn:focus-visible'};
+    return 'prescribed focus rule absent' if !$f;
+    return 'focus rule is not the one prescribed visible outline'
+      if join( ';', map { "$_=$f->{$_}" } sort keys %$f )
+      ne 'outline=3px solid #16212e;outline-offset=2px';
     return 'extra selectors ' . join( ',', sort keys %rules ) if %rules;
     return '';
 }
@@ -692,6 +695,25 @@ sub mock_css_verdict {
         'quoted generic'    => sub { $_[0] =~ s/sans-serif/"sans-serif"/ },
         'transparent focus' => sub { $_[0] =~ s/outline:3px solid #16212e/outline:3px solid transparent/ },
         'hidden focus'      => sub { $_[0] =~ s/outline:3px solid/outline:3px hidden/ },
+        'focus currentColor invisible' => sub { $_[0] =~ s/outline:3px solid #16212e/outline:3px solid/ },
+        'focus white' => sub { $_[0] =~ s/outline:3px solid #16212e/outline:3px solid #ffffff/ },
+        'focus rgba white' => sub { $_[0] =~ s/outline:3px solid #16212e/outline:3px solid rgba(255,255,255,1)/ },
+        'focus hex alpha' => sub { $_[0] =~ s/outline:3px solid #16212e/outline:3px solid #16212e01/ },
+        'focus huge offset' => sub { $_[0] =~ s/outline-offset:2px/outline-offset:9999px/ },
+        'focus negative offset' => sub { $_[0] =~ s/outline-offset:2px/outline-offset:-100px/ },
+        'focus offset only' => sub { $_[0] =~ s/outline:3px solid #16212e;// },
+        'focus hairline' => sub { $_[0] =~ s/outline:3px/outline:.1px/ },
+        'focus second override' => sub { $_[0] =~ s{</style>}{a:focus-visible{outline-color:#ffffff}</style>} },
+        'focus absent' => sub { $_[0] =~ s/a\.btn:focus-visible\{[^}]*\}// },
+        'comment in selector' => sub { $_[0] =~ s/main\{/ma\/**\/in{/ },
+        'comment in property' => sub { $_[0] =~ s/margin:60px/ma\/**\/rgin:60px/ },
+        'comment in dimension' => sub { $_[0] =~ s/460px/460\/**\/px/ },
+        'comment between rules' => sub { $_[0] =~ s/\}main/}\/*x*\/main/ },
+        'vertical tab in CSS' => sub { $_[0] =~ s/60px auto/60px\x0bauto/ },
+        'line separator in CSS' => sub { $_[0] =~ s/60px auto/60px\x{2028}auto/ },
+        'nbsp in CSS' => sub { $_[0] =~ s/60px auto/60px\x{a0}auto/ },
+        'lang zh' => sub { $_[0] =~ s/lang="en"/lang="zh"/ },
+        'lang ar' => sub { $_[0] =~ s/lang="en"/lang="ar"/ },
         'overflow wrap kept' => sub { $_[0] =~ s{</style>}{p{overflow-wrap:anywhere}</style>} },
     );
     for my $name ( sort keys %mutant ) {
@@ -704,6 +726,8 @@ sub mock_css_verdict {
         [ 'quoted family', sub { $_[0] =~ s/Segoe UI/"Segoe UI"/ } ],
         [ 'no lang or title', sub { $_[0] =~ s/ lang="en"//; $_[0] =~ s{<title>x</title>}{} } ],
         [ 'pretty whitespace', sub { $_[0] =~ s/></>\n  </g } ],
+        [ 'prescribed focus spelling', sub { $_[0] =~ s/outline:3px solid #16212e;outline-offset:2px/OUTLINE-OFFSET :  2px ; outline: 3px   solid   #16212E/ } ],
+        [ 'form feed CSS whitespace', sub { $_[0] =~ s/\}main/}\fmain/ } ],
         [ 'href first', sub { $_[0] =~ s/class="btn" href="\/"/href="\/" class="btn"/ } ],
       )
     {
