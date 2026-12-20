@@ -389,6 +389,78 @@ for my $case (
   }
 }
 
+# --- Standing but not editable: never called missing -----------
+# Ryan ruling, 20 Dec 2026, on the hostile read: the missing
+# state stands only when nothing stands at that address. A raw
+# bookmark or a corrupt saved entry has no editable document, so
+# it reaches the same blank editor a missing page does, but it
+# must never carry "This page does not exist yet", "No page is
+# saved", or a save-to-create invitation - that invitation was
+# 698's own, and following it autosaved the blank template over
+# a standing raw bookmark. No new editor or refusal design here:
+# the standing blank editor otherwise stands exactly as it did
+# before 698, intro and template alike. The pre-existing road
+# by which an editor POST can overwrite such an entry is named
+# to Ryan for its own ticket, not silently expanded into 698;
+# these cells judge GETs only and prove the entry byte-identical
+# after them.
+sub slurp_bytes {
+    my ($path) = @_;
+    open my $fh, '<', $path or return undef;
+    binmode $fh;
+    local $/;
+    return <$fh> // '';
+}
+my @standing = (
+    [ 'raw external bookmark', 'raw698', "https://example.com/keep698\n",
+      '/app/raw698/edit', '/app/raw698' ],
+    [ 'raw internal bookmark', 'rawin698', "/app/real698\n",
+      '/app/rawin698/edit', '/app/rawin698' ],
+    [ 'corrupt saved entry', 'corrupt698', "CORRUPT698 {{{ no sections here\n",
+      '/app/corrupt698/edit', '/app/corrupt698' ],
+    [ 'entry truncated to empty', 'empty698', '',
+      '/app/empty698/edit', '/app/empty698' ],
+    [ 'nested raw bookmark', 'team/rawdeep698', "https://example.com/deep698\n",
+      '/app/team/rawdeep698/edit', '/app/team/rawdeep698' ],
+    [ 'non-ASCII raw bookmark', encode( 'UTF-8', $zh . 'raw698' ),
+      "https://example.com/zh698\n",
+      '/app/' . encode( 'UTF-8', $zh . 'raw698' ) . '/edit', "/app/${zh}raw698" ],
+);
+for my $case (@standing) {
+    my ( $name, $id, $content, $edit, $bookmark ) = @$case;
+  SKIP: {
+    skip 'non-ASCII filename road on Windows is not wide-API truth here (661); not a pass', 6
+      if $is_windows && $name eq 'non-ASCII raw bookmark';
+    write_bytes( "$root/$id", $content );
+    is( slurp_bytes("$root/$id"), $content,
+        "698 premise: $name stands on disk byte exact before the editor" );
+    my $r = request( path => $edit );
+    is( $r->[0], 200, "698: $name editor still opens 200, no new refusal" );
+    is( intro_of( $r->[2] ), $EXISTING,
+        "698: $name keeps the pre-698 standing intro word for word, never the missing words" )
+      or diag 'served intro: ' . ( intro_of( $r->[2] ) // '<none>' );
+    is_deeply(
+        { heading => count_of( $r->[2], 'This page does not exist yet' ),
+          saved   => count_of( $r->[2], 'No page is saved' ),
+          invite  => count_of( $r->[2], 'save this page to create it' ),
+          blank   => count_of( $r->[2], 'blank starting point for that address' ) },
+        { heading => 0, saved => 0, invite => 0, blank => 0 },
+        "698: $name carries no missing claim and no save-to-create invitation anywhere whole body" );
+    is( source_of( $r->[2] ),
+        "TITLE: Developer Dashboard\n$sep\nBOOKMARK: $bookmark\n$sep\nHTML:\n\nBlank page\n",
+        "698: $name standing blank template unchanged exact, no new editor design" );
+    is( slurp_bytes("$root/$id"), $content,
+        "698: $name GET stored nothing, the standing entry byte-identical after" );
+  }
+}
+is( request( path => '/app/raw698' )->[0], 302,
+    '698 premise: the raw external bookmark truly stands, its bare road still forwards 302' );
+# Proportion: standing entries beside it must not make a
+# genuinely missing neighbour existing.
+is( intro_of( request( path => '/app/team/gone698/edit' )->[2] ),
+    expected_intro('/app/team/gone698'),
+    '698: a genuinely missing page beside a standing raw bookmark still says so exact' );
+
 done_testing();
 
 __END__
@@ -407,7 +479,9 @@ no query, token or filesystem path; prove a GET stores nothing
 from the store tree; map which first action creates the page
 (blur autosave, Save and Play each do); and hold real saved,
 skill, blank root, editor-disabled, helper, missing source and
-bare nested roads unchanged.
+bare nested roads unchanged; and hold standing raw, corrupt,
+empty, nested and non-ASCII entries never called missing and
+never invited to save-to-create, their pre-698 editor exact.
 
 =head1 WHY IT EXISTS
 
