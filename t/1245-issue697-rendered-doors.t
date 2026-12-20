@@ -49,9 +49,16 @@
 # pins the contract, the implementation round moves them
 # with reason or Ryan rules.
 #
-# Test number 1242 provisional, checked live 20 Dec 2026
-# across master and the forty freshest origin branches
-# (1225-1241 and 1250 taken, 1242 free); Ryan confirms.
+# Test number 1245, Ryan's renumber 20 Dec 2026 (1242-1244
+# are 595), global re-check across master and open PRs before
+# the move. Ruth's pin attack on 60e768cb looped back two
+# mutant-proven faults, closed here: the transient door
+# token is decoded and judged canonically to be the fixture
+# page whole (render preparation adds an empty STASH) (gzip timestamps make byte equality the wrong judge;
+# a wrong or other-page token reds), and the skill index
+# face /app/<skill> (dashboards/index, single-segment id)
+# carries its own doors and follows, so a slash-only source
+# mutant reds.
 #
 # Every door cell judges exact href and count by id and
 # label, never label presence, and the doors are followed:
@@ -68,7 +75,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 149;
+use Test::More tests => 170;
 use URI::Escape qw(uri_escape uri_unescape);
 
 use lib "$Bin/../lib";
@@ -82,6 +89,7 @@ BEGIN {
 }
 
 use Developer::Dashboard::Auth;
+use Developer::Dashboard::Codec qw(decode_payload);
 use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::PageDocument;
@@ -252,6 +260,11 @@ my $skill_file = File::Spec->catfile( $skill_dir, 'page697' );
 open my $sfh, '>', $skill_file or die "write $skill_file: $!";
 print {$sfh} $skill_text;
 close $sfh or die "close $skill_file: $!";
+my $skill_index_text = _instruction( 'index', 'skillindex' );
+my $skill_index_file = File::Spec->catfile( $skill_dir, 'index' );
+open my $ifh, '>', $skill_index_file or die "write $skill_index_file: $!";
+print {$ifh} $skill_index_text;
+close $ifh or die "close $skill_index_file: $!";
 
 # Saved, with a probe and a token word riding the query.
 {
@@ -294,6 +307,14 @@ close $sfh or die "close $skill_file: $!";
     is_deeply( _counts('skill'), $before, '697 skill: the refused autosave executed nothing' );
 }
 
+# Skill index: the canonical single-segment entry,
+# dashboards/index at /app/<skill>, true doors of its own.
+{
+    my $r = _req( path => '/app/skill697', method => 'GET' );
+    my @d = _doors( 'skill index', $r, '/app/skill697', 'skillindex' );
+    _follow( 'skill index', 'skillindex', @d );
+}
+
 # Editor and root, unchanged.
 {
     my $r = _req( path => '/app/pin697/edit', method => 'GET' );
@@ -321,7 +342,8 @@ close $sfh or die "close $skill_file: $!";
 # Transient, unchanged whole: token doors as today, no Edit,
 # no token minted wider than the page itself.
 {
-    my $page = Developer::Dashboard::PageDocument->from_instruction( _instruction( undef, 'token' ) );
+    my $fixture = _instruction( undef, 'token' );
+    my $page = Developer::Dashboard::PageDocument->from_instruction($fixture);
     my ($token) = $store->editable_url($page) =~ /token=(.+)\z/;
     ok( defined $token && length $token, '697 transient: premise, the store mints the fixture token' );
     my $r = _req( path => '/', method => 'GET', query => "mode=render&token=$token" );
@@ -334,6 +356,13 @@ close $sfh or die "close $skill_file: $!";
     ok( $share[0] && $share[0]{href} =~ m{\A/\?token=}, '697 transient: Share is still the token editor' );
     is( $source[0] ? $source[0]{href} : '(none)', $share[0] ? $share[0]{href} : '(other)',
         '697 transient: View Source is unchanged beside Share, its own ruling owed before any move' );
+    my ($door_token) = $share[0] ? $share[0]{href} =~ m{\A/\?token=(.+)\z} : ();
+    my $decoded = defined $door_token ? decode_payload( uri_unescape($door_token) ) : undef;
+    my $door_page = defined $decoded && length $decoded
+      ? eval { Developer::Dashboard::PageDocument->from_instruction($decoded) } : undef;
+    is( $door_page ? $door_page->canonical_instruction : '(none)',
+        $page->canonical_instruction,
+        '697 transient: the door token decodes to this fixture page whole and no wider' );
     is( scalar _by_label( $r->[2], 'Edit' ), 0, '697 transient: no Edit link is invented for a token page' );
 }
 
@@ -378,7 +407,7 @@ __END__
 
 =head1 NAME
 
-t/1242-issue697-rendered-doors.t - rendered Share, View Source and Edit are three distinct true hrefs
+t/1245-issue697-rendered-doors.t - rendered Share, View Source and Edit are three distinct true hrefs
 
 =head1 PURPOSE
 
@@ -392,7 +421,7 @@ root, transient, no-editor, helper and read-only skill
 controls stand unchanged, and an encoded nested id keeps
 its escaping exactly once.
 
-=head1 WHY
+=head1 WHY IT EXISTS
 
 Both rendered links pointed at the editor and no link was
 labelled Edit, so sharing sent the next person to an editor
@@ -401,7 +430,7 @@ and View Source never showed source. Michael ruled 3A on
 it, so every cell here judges the exact href and the count,
 and follows the door to its shape and counter delta.
 
-=head1 HOW
+=head1 HOW TO USE
 
 One fresh home, the real application in process, counter
 fixtures whose CODE and template PERL both append a letter,
@@ -409,5 +438,24 @@ so inert and executed are numbers rather than impressions.
 Anchors are read as a browser reads them, entity-decoded,
 and followed through a once-decoded path as production
 PATH_INFO hands it over.
+
+=head1 WHEN TO USE
+
+On every change to rendered chrome, page route URLs, skill
+routing, editor guards or transient tokens, and at the 697
+composition with 661 for the non-ASCII cell still owed.
+
+=head1 WHAT USES IT
+
+The branch test suite and the release proofs. The original
+tester hostile read and the cross-pair pin attack judge it
+as an artefact before implementation.
+
+=head1 EXAMPLES
+
+A saved page at /app/pin697 carries Share /app/pin697, View
+Source /app/pin697/source and Edit /app/pin697/edit, once
+each. A skill index at /app/skill697 carries the same three
+true doors under its single-segment id.
 
 =cut
