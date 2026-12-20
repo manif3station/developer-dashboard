@@ -949,15 +949,15 @@ t/1280-issue776-nested-clone-crash.t - child-process ladder for the Windows nest
 
 =head1 PURPOSE
 
-Bounds and pins issue 776: t/1076 dies silently on Windows in its nested go-routine spawn (exit 5, no die text, 3 of 3 on master). Each shape runs in its own child process with one closed marker file per stage, so a native crash reds exactly one cell and names the last seat reached instead of killing the suite. The ladder separates a plain spawn, channels, a nested spawn with no JSON loaded, JSON loaded with no boolean, a boolean encoded before with nothing after, and the full t/1076 shape encoding a house boolean true after the nested spawn.
+Bounds and pins issue 776: on the unfixed master t/1076 died silently on Windows in its nested go-routine spawn (exit 5, no die text, 3 of 3). Each shape runs in its own child process with one closed marker file per stage, so a native crash reds exactly one cell and names the last seat reached instead of killing the suite. The ladder separates a plain spawn, channels, a nested spawn with no JSON loaded, JSON loaded with no boolean, a boolean encoded before with nothing after, and the full t/1076 shape encoding a house boolean true after the nested spawn.
 
 =head1 WHY IT EXISTS
 
-A silent native termination in-process names no seam and leaves every later test unjudged. The engine clones the calling interpreter per plain routine and re-runs the XS JSON encoder's boot registration in the spawning interpreter when that module stands loaded, so nested clone, channel crossing, encoder state carried across the clone, and destruct are distinct candidate seats that only a bounded ladder on the crashing leg can tell apart.
+A silent native termination in-process names no seam and leaves every later test unjudged. The engine clones the calling interpreter per plain routine. The shipped contract is zero statics: after a clone the engine calls the XS JSON encoder's CLONE hook, which zeroes that module's process-wide statics, and the boot registration is NOT re-run in any interpreter - house and stored JSON roads salvage booleans themselves, and direct raw blessed-boolean encode after a spawn refuses cleanly and loudly. Origin, in the past: the removed item-93 repair used to re-run the encoder's boot registration in the spawning interpreter only, so the process-wide statics named a retired clone; a bystander interpreter flipped by a nested spawn it did not make then died or hung on fresh encoder construction, and boolean decode silently returned undef. Nested clone, channel crossing, encoder state carried across the clone, and destruct were the distinct candidate seats that only a bounded ladder on the crashing leg could tell apart, and the same ladder now pins the zero-statics contract.
 
 =head1 WHEN TO USE
 
-Run it when changing the GoRoutine engine's clone, repair, channel or destruct paths, the house JSON encoder's boolean handling, or t/1076 and t/1078.
+Run it when changing the GoRoutine engine's clone, zero-statics, channel or destruct paths, the house JSON encoder's boolean handling, or t/1076 and t/1078.
 
 =head1 HOW TO USE
 
