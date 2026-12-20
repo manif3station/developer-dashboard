@@ -268,6 +268,18 @@ sub _judge_meta {
     ok( !$modules->{'Win32::API'} && !$modules->{'Win32API::File'},
         "726 META control ($label): neither Windows module stands in any META prereq phase or relation, so Linux and macOS installs are never asked for them" )
       or diag "modules=[@{[ sort keys %$modules ]}]";
+    my %install;
+    my $phases = ref $meta->{prereqs} eq 'HASH' ? $meta->{prereqs} : {};
+    for my $phase (qw(configure build runtime test)) {
+        next if ref $phases->{$phase} ne 'HASH';
+        for my $relation ( keys %{ $phases->{$phase} } ) {
+            next if ref $phases->{$phase}{$relation} ne 'HASH';
+            $install{$_} = 1 for keys %{ $phases->{$phase}{$relation} };
+        }
+    }
+    ok( !( grep { /\A(?:Moose|Dist::Zilla(?:::.*)?)\z/ } keys %install ),
+        "726 META control ($label): the inc MetaProvider leaks no Moose or Dist::Zilla into any install prereq phase, so AutoPrereqs scanning inc/ would red here rather than ship a release tool as a runtime dependency; develop is not judged" )
+      or diag "install=[@{[ sort keys %install ]}]";
     if ( defined $yml_text ) {
         my @dynamic = $yml_text =~ /^dynamic_config:\s*'?([0-9]+)'?\s*$/mg;
         ok( $yml_text =~ /^name:\s*Developer-Dashboard\s*$/m
