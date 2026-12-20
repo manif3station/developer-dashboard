@@ -27,7 +27,9 @@
 # answer no actions, so no observable context is lost there
 # (out with that evidence, candidates at index 1 pinned).
 # Help, CommandRunner, CollectorRunner, ProcessSupervision,
-# InternalCLI and Web App command seats already defined-and-
+# InternalCLI, Web App and SkillManager _cli_command_details
+# (eq-sound, metadata list works today) command seats already
+# defined-and-
 # eq judged. Files/Paths/Ticket names are not command identity.
 # 661 re-verified: reserved shapes are dd, __init__ and .d and
 # the Windows reserved set; 0 is in none of them. 748 skill
@@ -43,7 +45,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More;
+use Test::More tests => 19;
 
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
@@ -74,7 +76,7 @@ sub _write {
     chmod $mode, $path if $mode;
     return $path;
 }
-sub _cmd { my ( $path, $marker ) = @_; _write( $path, "#!/usr/bin/env perl\nprint '[$marker]\\n';\n", 0755 ) }
+sub _cmd { my ( $path, $marker ) = @_; _write( $path, "#!/usr/bin/env perl\nprint '[$marker]'; print \" \$_\" for \@ARGV; print \"\\n\";\n", 0755 ) }
 
 my $skill = File::Spec->catdir( $paths->skills_root, 'plain766' );
 _write( "$skill/config/config.json", "{\"skill_name\":\"plain766\"}\n" );
@@ -86,6 +88,7 @@ _cmd( "$skill/skills/foo766/cli/0", 'NESTED766' );
 _cmd( "$skill/skills/foo766/cli/bar766", 'FOOBAR766' );
 my ($cli_root) = $paths->cli_roots;
 _cmd( "$cli_root/top766", 'TOP766' );
+_cmd( "$cli_root/top766.d/10-hook", 'TOPHOOK766' );
 _cmd( "$cli_root/0", 'TOPZERO766' );
 _cmd( "$cli_root/0.d/10-hook", 'TOPZHOOK766' );
 
@@ -168,10 +171,10 @@ CHILD
     my ( $crc, $ctl ) = $run->( 'api', 'hello766' );
     my ( $rc, $out )  = $run->( 'api', '0' );
     my ( $xrc, $x )   = $run->( 'cli', '0' );
-    ok( $crc == 0 && index( $ctl, '[HELLO766]' ) >= 0,
-        '766 exec premise: ordinary command execs in a child' ) or diag "rc=$crc $ctl";
-    ok( $rc == 0 && index( $out, '[ZERO766]' ) >= 0
-          && $xrc == 0 && index( $x, '[ZERO766]' ) >= 0,
+    ok( $crc == 0 && $ctl =~ /\[HHOOK766\].*\[HELLO766\]/s,
+        '766 exec premise: ordinary command execs in a child with its streaming hook first' ) or diag "rc=$crc $ctl";
+    ok( $rc == 0 && $out =~ /\[ZHOOK766\].*\[ZERO766\]/s
+          && $xrc == 0 && $x =~ /\[ZHOOK766\].*\[ZERO766\]/s,
         '766 exec: command 0 execs through dispatcher and CLI _exec argv alike, streaming hooks road included' )
       or diag "api rc=$rc $out; cli rc=$xrc $x";
 }
@@ -182,15 +185,21 @@ CHILD
     my $run = sub { my (@a) = @_; my $o = qx{"$^X" "$d2" @a 2>&1}; return ( $? >> 8, $o // '' ) };
     my ( $crc, $ctl ) = $run->('plain766.hello766');
     my ( $trc, $top ) = $run->('top766');
-    ok( $crc == 0 && index( $ctl, '[HELLO766]' ) >= 0 && $trc == 0 && index( $top, '[TOP766]' ) >= 0,
-        '766 cli premise: dotted ordinary and top custom run through the real switchboard' )
+    ok( $crc == 0 && index( $ctl, '[HELLO766]' ) >= 0 && $trc == 0 && $top =~ /\[TOPHOOK766\].*\[TOP766\]/s,
+        '766 cli premise: dotted ordinary and top custom with its hook run through the real switchboard' )
       or diag "dotted rc=$crc $ctl; top rc=$trc $top";
     my ( $rc, $out ) = $run->('plain766.0');
     my ( $zrc, $z )  = $run->('0');
-    ok( $rc == 0 && index( $out, '[ZERO766]' ) >= 0,
-        '766 cli: d2 plain766.0 runs cli/0, never Missing' ) or diag "rc=$rc $out";
-    ok( $zrc == 0 && index( $z, '[TOPZERO766]' ) >= 0,
-        '766 cli: d2 0 runs the top-level custom command 0, never usage' ) or diag "rc=$zrc " . substr( $z, 0, 120 );
+    ok( $rc == 0 && $out =~ /\[ZHOOK766\].*\[ZERO766\]/s,
+        '766 cli: d2 plain766.0 runs cli/0 with its streaming hook first, never Missing' ) or diag "rc=$rc $out";
+    ok( $zrc == 0 && $z =~ /\[TOPZHOOK766\].*\[TOPZERO766\]/s,
+        '766 cli: d2 0 runs the top-level custom command 0 with its hook first, never usage' ) or diag "rc=$zrc " . substr( $z, 0, 120 );
+    my ( $arc, $args ) = $run->( 'plain766.0', 'ARG766' );
+    my ( $brc, $bargs ) = $run->( '0', 'TOPARG766' );
+    ok( $arc == 0 && index( $args, '[ZERO766] ARG766' ) >= 0
+          && $brc == 0 && index( $bargs, '[TOPZERO766] TOPARG766' ) >= 0,
+        '766 cli: an argument survives the shift fixes on dotted and top command 0 alike' )
+      or diag "dotted rc=$arc $args; top rc=$brc " . substr( $bargs, 0, 120 );
 }
 
 # Which, suggest, completion.
@@ -199,8 +208,8 @@ CHILD
     my ( $t, $te ) = _which('0');
     ok( $we eq '' && $w =~ m{^COMMAND .*cli[/\\]0$}m && $w =~ /^HOOK /m,
         '766 which: plain766.0 resolves command and hook files' ) or diag "out=$w err=$we";
-    ok( $te eq '' && $t =~ m{^COMMAND .*[/\\]0$}m,
-        '766 which: which 0 resolves the top custom command, never usage' ) or diag "out=$t err=$te";
+    ok( $te eq '' && $t =~ m{^COMMAND .*[/\\]0$}m && $t =~ m{^HOOK .*0\.d[/\\]10-hook$}m,
+        '766 which: which 0 resolves the top custom command and its HOOK line, never usage' ) or diag "out=$t err=$te";
     ok( ( grep { $_ eq 'plain766.0' } $suggest->skill_commands )
           && ( grep { $_ eq '0' } $suggest->top_level_candidates ),
         '766 suggest: skill list names plain766.0 and top-level candidates name 0' )
@@ -214,6 +223,9 @@ CHILD
           && ( grep { $_ eq '0' } @zero ),
         '766 complete: completion candidates name 0 and plain766.0, and typing 0 keeps it' )
       or diag "complete has zero=" . scalar( grep { $_ eq '0' } @complete );
+    my $near = $suggest->unknown_command_message('00');
+    ok( $near =~ /^  d2 0$/m,
+        '766 suggest: a near miss names d2 0 among the suggestions' ) or diag "near=$near";
 }
 
 # WebSocket command road, real producer.
@@ -253,19 +265,21 @@ CHILD
     my $empty   = $dispatcher->dispatch( 'plain766', '' );
     my $undef   = $dispatcher->dispatch( 'plain766', undef );
     my $absent  = $dispatcher->dispatch( 'plain766', 'missing766' );
-    my $trav    = $dispatcher->dispatch( 'plain766', '..' );
+    my $trav    = $dispatcher->dispatch( 'plain766', '../cli/0' );
+    my $trav2   = $dispatcher->dispatch( 'plain766', 'hello766/../../cli/0' );
     my ( $w, $we ) = _which('plain766.missing766');
     ok( ( $empty->{error} // '' ) eq 'Missing command name'
           && ( $undef->{error} // '' ) eq 'Missing command name'
           && ( $absent->{error} // '' ) ne ''
-          && ( $trav->{error} // '' ) ne ''
+          && ( $trav->{error} // '' ) =~ /not found/
+          && ( $trav2->{error} // '' ) =~ /not found/
           && index( $trav->{stdout} // '', '[ZERO766]' ) < 0
+          && index( $trav2->{stdout} // '', '[ZERO766]' ) < 0
           && $we =~ /not found/,
-        '766 refusals: empty and undef Missing exact, absent and traversal loud with no marker, which absent not found' )
+        '766 refusals: empty and undef Missing exact, absent and slash traversal refused not found with no marker, which absent not found' )
       or diag "absent=" . ( $absent->{error} // '?' ) . " trav=" . ( $trav->{error} // $trav->{stdout} // '?' ) . " which=$we";
 }
 
-done_testing();
 
 __END__
 
@@ -280,6 +294,25 @@ t/1279-issue766-command-zero.t - a command named exactly 0
 Pins issue 766: command 0 runs with hooks on dispatch, exec,
 CLI and WebSocket roads and is named by which, suggest and
 completion, with ordinary and refusal controls whole.
+
+=head1 WHY IT EXISTS
+
+Command 0 was falsy at every identity seat, so a lawful command
+silently never ran, was never named and was refused unknown.
+
+=head1 WHEN TO USE
+
+When changing command dispatch, exec, CLI switchboard, which,
+suggest, completion or the WebSocket command road.
+
+=head1 HOW TO USE
+
+Run it with prove as below; reds name the identity seat left
+truth-judged, controls prove ordinary and refusal roads whole.
+
+=head1 WHAT USES IT
+
+The 766 gate and the whole suite; no product code reads it.
 
 =head1 EXAMPLES
 
