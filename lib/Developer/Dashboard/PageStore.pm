@@ -104,9 +104,10 @@ my %WINDOWS_UNREAD_NAMED;
 # _name_windows_unread($check, $reason)
 # Issue 628, Hugo L1: a Windows safety check whose answer is
 # unread is named, never passed in silence. Once per check per
-# process, so a missing module does not warn once per ancestor
-# of every save; the save itself is not refused on an unread
-# answer, where a transient failure or a race would brick it.
+# process, so a missing module does not warn on every save.
+# This warning road is the link count alone, where the rename
+# never writes through a hardlink; reparse unread fails closed
+# in _windows_reparse.
 # Input: check name, failure text. Output: none.
 sub _name_windows_unread {
     my ( $check, $reason ) = @_;
@@ -153,20 +154,31 @@ sub _windows_link_count {
 # _windows_reparse($path)
 # True where a Windows path is a reparse point (a junction or a
 # symbolic link), judged by its attributes, never its spelling.
-# Input: path. Output: boolean.
+# Issue 628, Hugo re-scan L1: fail closed. An unread answer for
+# a path the caller has seen standing refuses the save in words,
+# every occurrence - a warning once per process left later saves
+# proceeding silent past a possible junction. The caller judges
+# only existing ancestors, so a folder not yet created is never
+# bricked here. A long absolute Windows path carries the extended
+# prefix, without which the plain call can answer unread past 260
+# characters; anything still unread refuses rather than guesses.
+# Input: path. Output: boolean, or death where unread.
 sub _windows_reparse {
     my ($path) = @_;
     my $attrs = eval {
         require Win32::API;
         my $api = Win32::API->new( 'kernel32', 'GetFileAttributesW', 'P', 'I' ) or die;
         my $text = utf8::is_utf8($path) ? $path : ( eval { decode( 'UTF-8', $path, FB_CROAK | LEAVE_SRC ) } // $path );
+        if ( length($text) >= 260 && $text !~ m{\A\\\\\?\\} ) {
+            my $win = $text;
+            $win =~ s{/}{\\}g;
+            $text = '\\\\?\\UNC\\' . substr( $win, 2 ) if $win =~ m{\A\\\\[^\\]};
+            $text = '\\\\?\\' . $win if $win =~ m{\A[A-Za-z]:\\};
+        }
         $api->Call( encode( 'UTF-16LE', $text ) . "\0\0" );
     };
-    my $reason = $@;
     if ( !defined $attrs || $attrs == 0xFFFFFFFF ) {
-        _name_windows_unread( 'reparse attributes',
-            length( $reason // '' ) ? $reason : 'GetFileAttributesW failed' );
-        return 0;
+        die "Windows reparse attributes unread: could not read the attributes of a standing folder, so the save was refused rather than risk a junction\n";
     }
     return ( $attrs & 0x400 ) ? 1 : 0;
 }
