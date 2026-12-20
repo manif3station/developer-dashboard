@@ -2430,6 +2430,20 @@ async function scenario(name) {
     // The Play twin of the clean Save: nobody touched it, Play.
     await pointerPlay();
   }
+  else if (name === 'retype_identical_play625') {
+    // Issue 625 (CodeRabbit): real blocks, change ONE block field,
+    // input, restore its exact original value, input again - a true
+    // retype-identical, never the whole instruction stuffed into one
+    // block - then Play.
+    document.activeElement = editor;
+    const original625 = editor.value;
+    editor.value = original625 + 'X625';
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    editor.value = original625;
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    out.retypedExact625 = editor.value === original625 ? 1 : 0;
+    await pointerPlay();
+  }
   else if (name === 'clean_play_close625') {
     // Issue 625: nobody touched it, Play, then the page unloads
     // and closes with no new input anywhere.
@@ -15219,18 +15233,32 @@ RACE627
                 body => 'mode=render&instruction=' . uri_escape_utf8($typed) );
             my ($refused) = $request625->(%refusal);
             my $refused_html = $refused ? $text625->( $refused->[2] ) : '';
+            # Untouched control first: its submit IS the refused
+            # compose exact, the yardstick (not replayed).
+            my ($ctl) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $typed, real_blocks => 1 },
+                %refusal );
+            my $compose = @{ $ctl->{submits} || [] } == 1
+              ? ( $ctl->{submits}[0]{instruction} // '' ) : '';
+            my $old_disk = $disk625->('retype625');
             my ( $f, $err, $stood ) = $capture625->(
-                'capture_play',
-                { loaded_instruction => $typed, instruction => $typed, real_blocks => 1 },
+                'retype_identical_play625',
+                { loaded_instruction => $typed, real_blocks => 1 },
                 %refusal );
             my $answered = $replay625->($f);
             ok( $refused && $refused->[0] == 400
                   && $refused_html =~ /id="instruction-form"/
                   && $refused_html =~ /ddLoadedInstruction = null;\s*<\/script>/
                   && index( $refused_html, 'refused-retype-625' ) >= 0
-                  && $stood && @{ $f->{submits} || [] } >= 1
+                  && $compose ne '' && index( $compose, 'refused-retype-625' ) >= 0
+                  && $stood && ( $f->{retypedExact625} // 0 )
+                  && @{ $f->{submits} || [] } == 1
+                  && ( $f->{submits}[0]{mode} // '' ) eq 'render'
+                  && ( $f->{submits}[0]{instruction} // '' ) eq $compose
                   && !@{ $f->{navigations} || [] }
-                  && index( $disk625->('retype625') // '', 'retype-old-625' ) >= 0
+                  && $answered && $answered->[0] == 400
+                  && index( $text625->( $answered->[2] ), 'refused-retype-625' ) >= 0
+                  && ( $disk625->('retype625') // '' ) eq ( $old_disk // '' )
                   && !@{ $f->{errors} || [] },
                 '625 seam: a refused editor retyped byte-identical still posts its text and never bare-GETs, nothing loaded can never be clean' )
               or diag "$err; answered " . ( $answered ? $answered->[0] : 'none' ) . '; ' . $summary625->($f);
