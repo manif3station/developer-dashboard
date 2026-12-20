@@ -87,13 +87,22 @@ use warnings;
 # unreachable there and the cell is a named skip with the identities
 # printed, never an assumed spelling.
 #
+# Eighth walk (hostile read, 20 Dec 2026): EnvLoader
+# _plain_directory_layers is the seventh walk's twin - same raw home
+# intake, same stop directory, no bound - and its layers feed
+# _env_file_candidates in load_runtime_layers (bin/d2), so a bare
+# home stats \\srv\.env and a rooted home loads the current drive
+# root's .env for a UNC working directory. The answer list itself
+# judges it exactly: share root once, bare and drive root never
+# layers, dirname clean, ordinary home unchanged.
+#
 # The drive-root agreement cells never touch the leg's real drive
 # root: a subst drive of this file's own stands the .git and .env
 # canaries, the process really stands on that drive, and the UNC
 # tree is a real admin share. If the share, the subst or the premise
 # does not hold, the cells are named skips, never passes.
 
-use Test::More tests => 37;
+use Test::More tests => 41;
 use Config ();
 use Cwd ();
 use File::Spec ();
@@ -109,6 +118,7 @@ use Developer::Dashboard::Platform ();
 use Developer::Dashboard::CLI::Ticket ();
 use Developer::Dashboard::Web::App ();
 use Developer::Dashboard::SkillDispatcher ();
+use Developer::Dashboard::EnvLoader ();
 
 my $WIN   = $^O eq 'MSWin32';
 my $tmp   = tempdir( CLEANUP => 1 );
@@ -397,6 +407,22 @@ SKIP: {
       or diag "layers=@{$r} exams=" . exam_diag($exams);
 }
 
+{
+    my $root = File::Spec->catdir( $tmp, 'plain' );
+    make_path( File::Spec->catdir( $root, 'home', 'a', 'b' ) );
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => File::Spec->catdir( $root, 'home' ),
+        cwd  => File::Spec->catdir( $root, 'home', 'a', 'b' ) );
+    my @layers = Developer::Dashboard::EnvLoader->_plain_directory_layers($paths);
+    is_deeply(
+        [ map { norm($_) } @layers ],
+        [ map { norm($_) } ( File::Spec->catdir( $root, 'home' ),
+              File::Spec->catdir( $root, 'home', 'a' ),
+              File::Spec->catdir( $root, 'home', 'a', 'b' ) ) ],
+        'control: ordinary plain directory layers unchanged, home to cwd exactly, nothing above home' )
+      or diag "layers=@layers";
+}
+
 # --- Windows staged lexical walks -------------------------------------
 # Candidate construction recorded and mapped; file tests real against
 # the staged tree, canaries really standing at bare server and root.
@@ -592,8 +618,8 @@ sub env_drive {
 }
 
 SKIP: {
-    skip 'real UNC IO judges on Windows legs only, never a pass here', 9 if !$WIN;
-    skip "admin share $real_share does not answer on this leg, named skip never a pass", 9
+    skip 'real UNC IO judges on Windows legs only, never a pass here', 12 if !$WIN;
+    skip "admin share $real_share does not answer on this leg, named skip never a pass", 12
       if !-d $real_share || !-d "$unc_tmp\\realunc";
     my $realunc = "$unc_tmp\\realunc";
 
@@ -700,6 +726,48 @@ SKIP: {
               && !grep( { norm($_) !~ m{\A//localhost/} } @{$r} ),
             'ancestor layers: rooted home finds the layer inside the share on whichever road identity takes, a directory inside the share statted exactly once by the climb, bare server never examined by the climb' )
           or diag "layers=@{$r} exams=" . exam_diag($exams) . " dirnames=@{$dirs}";
+    }
+
+    # Eighth walk: plain directory layers, same homes. The layer list
+    # is what .env candidates are built from, so it judges directly.
+    my $plain_drive = sub {
+        my ($home) = @_;
+        my $paths = Developer::Dashboard::PathRegistry->new(
+            home => $home, cwd => $layer_cwd );
+        my ( $r, $cand, $dirs ) = drive( undef,
+            sub { Developer::Dashboard::EnvLoader->_plain_directory_layers($paths) } );
+        return ( [ map { norm($_) } @{$r} ], $dirs );
+    };
+    {
+        my ( $layers, $dirs ) = $plain_drive->($real_share);
+        ok( grep( { $_ eq $share_norm } @{$layers} ) == 1
+              && grep( { $_ eq norm($layer_cwd) } @{$layers} )
+              && !grep( { $_ eq '//localhost' || $_ eq '/' } @{$layers} )
+              && !forbidden( @{$dirs} ),
+            'plain layers: home at the share root lists the share root exactly once and the cwd, bare server and drive root never layers' )
+          or diag "layers=@{$layers} dirnames=@{$dirs}";
+    }
+  SKIP: {
+        my $probe = Developer::Dashboard::PathRegistry->new(
+            home => '\\\\localhost', cwd => $layer_cwd );
+        skip 'path identity does not see the UNC cwd under a bare-server home on this leg, that shape unreachable here, named skip never a pass', 1
+          if !$probe->_same_or_descendant_path( $layer_cwd, '\\\\localhost' );
+        my ( $layers, $dirs ) = $plain_drive->('\\\\localhost');
+        ok( grep( { $_ eq $share_norm } @{$layers} ) == 1
+              && grep( { $_ eq norm($layer_cwd) } @{$layers} )
+              && !grep( { $_ eq '//localhost' || $_ eq '/' } @{$layers} )
+              && !forbidden( @{$dirs} ),
+            'plain layers: bare-server home still lists the share root exactly once, bare server and drive root never layers, no bare .env candidate road' )
+          or diag "layers=@{$layers} dirnames=@{$dirs}";
+    }
+    {
+        my ( $layers, $dirs ) = $plain_drive->('\\');
+        ok( grep( { $_ eq norm($layer_cwd) } @{$layers} )
+              && grep( { $_ eq norm("$realunc\\layers\\a") } @{$layers} )
+              && !grep( { $_ eq '//localhost' || $_ eq '/' } @{$layers} )
+              && !forbidden( @{$dirs} ),
+            'plain layers: rooted home lists directories inside the share on whichever road identity takes, bare server and drive root never layers, no drive-root .env' )
+          or diag "layers=@{$layers} dirnames=@{$dirs}";
     }
 }
 
@@ -824,8 +892,8 @@ t/1281-issue782-unc-walk-bound.t - issue 782: Perl ancestor walks never climb ou
 
 Pin the volume bound for every named walk: project root, .env chain,
 venv, go.mod and pom.xml searches, nearest-existing-ancestor watches
-the nav watch, and the ancestor runtime layers with home at or
-above the share root. Candidate construction and dirname inputs are
+the nav watch, the ancestor runtime layers and the plain directory
+layers with home at or above the share root. Candidate construction and dirname inputs are
 recorded, staged candidates mapped onto a local tree and real share
 cells run on Windows, so bare-server and drive-root canaries are
 really adopted today and the statted paths are proven as far as Perl
