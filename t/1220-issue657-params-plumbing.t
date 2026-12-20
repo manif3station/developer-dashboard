@@ -917,6 +917,31 @@ my $seed_bookmark = sub {
           . '&q=one&shared=body&z=' . uri_escape_utf8($zh) . '#frag657' );
 }
 
+{
+    # Hostile read (Priya, 20 Dec 2026): the skill raw-url
+    # admission is (?:https?:)?//\\S+, so ///host and ////host
+    # are raw-url bookmarks, and a browser resolves both to
+    # the external host (extra slashes before the authority
+    # are skipped). Judging external as // followed by a
+    # non-slash left token, mode and instruction whole in
+    # the 302. Every admitted raw-url shape is external.
+    for my $case ( [ 'ext3s657', '///example.com/t657' ],
+                   [ 'ext4s657', '////example.com/t657' ] ) {
+        my ( $id, $base ) = @$case;
+        open my $fh, '>', File::Spec->catfile( $skill_dir, $id )
+          or die "seed skill bookmark: $!";
+        print {$fh} "$base?a=1&token=target657&dd_ordering=to657#frag657\n";
+        close $fh or die "close skill bookmark: $!";
+        my ( $r, $e ) = $request->(
+            path  => "/skill/skill657/$id",
+            query => 'extra=11&token=secret657&atoken=at657&mode=render'
+              . '&instruction=HUGE657&dd_render=x657&dd_play=x657&dd_autosave=x657'
+              . '&dd_autosave_token=as657&dd_ack_nonces=n657&dd_ordering=o657' );
+        $check_redirect->( "a skill raw-url bookmark spelled $base, external to a browser",
+            $r, $e, 'extra=11', "$base?a=1&extra=11#frag657" );
+    }
+}
+
 # One face beside another, the same request: whatever the
 # mechanism, a saved page and a skill page handed one query
 # must answer one params() - the inconsistency the ticket is
