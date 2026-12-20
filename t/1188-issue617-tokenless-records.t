@@ -2445,7 +2445,7 @@ SKIP: {
     # driven here with only its spawn and discovery
     # stubbed. A Windows run of this file still owes the
     # real legs.
-    skip '617 CR2 cells are POSIX; Windows leg owed named, never a pass', 41
+    skip '617 CR2 cells are POSIX; Windows leg owed named, never a pass', 61
       if $^O eq 'MSWin32';
 
     # One buffered-failure staging helper for the whole
@@ -3397,6 +3397,656 @@ I617CHILDB
             '617 CR2: an incomparable judged token persists as the snapshot token only, never a fresh read' )
           or diag 'state=' . _slurp617( $f->web_state );
     }
+    # Hostile 09b249d0, part A (Marta, 20 Dec 2026): the
+    # epoch fallback root, the web helper RUNNING write, and
+    # tokenless supervisor/loop spawns. Insertion point:
+    # inside the CR2 SKIP block, after the incomparable-token
+    # cell, where $fault617, $victim617, $ended617 and
+    # $complete617 stand; the skip count rises by 12 (the 8 part A
+    # cells plus 4 stopped/error finals cells below).
+    {
+        # (1) Epoch fallback, at the root. Pins 30 and 145
+        # already red it at two web writers, but they are
+        # writer seats: a fix refusing the epoch-only record
+        # in _write_web_state and _write_web_starting_record
+        # alone greens both while _record_identity_fields
+        # still mints a whole-second self token past a failed
+        # token read for prepare_serve_workers_start, the
+        # supervisor self-stamp and the web child running
+        # write. One direct cell closes every self seat: a
+        # failed token read gives kind and scope, no token
+        # field at all. The epoch where _identity_token
+        # itself reads it (no listing standing) is 479's
+        # design and is not touched here; what reds is a
+        # second road around a token read that failed.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, $paths ) = _manager($h);
+        my %real = $m->_record_identity_fields( $$, 'serve' );
+        my %failed;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::_identity_token =
+              sub { undef };
+            %failed = $m->_record_identity_fields( $$, 'serve' );
+        }
+        ok( !defined $failed{startticks} && !defined $failed{starttime}
+              && ( $failed{kind} // '' ) eq 'serve'
+              && ( $failed{runtime} // '' ) eq $paths->state_root
+              && ( $failed{home} // '' ) eq $paths->home,
+            '617 hostile: a failed self token read mints no epoch fallback in _record_identity_fields - kind and scope only, every self writer seat at once' )
+          or diag 'failed fields: '
+            . join( ' ', map { "$_=$failed{$_}" } sort keys %failed );
+        ok( ( ( $real{startticks} // '' ) =~ /\A\d+\z/
+              || ( $real{starttime} // '' ) =~ /\A\d+\z/ )
+              && ( $real{kind} // '' ) eq 'serve'
+              && ( $real{runtime} // '' ) eq $paths->state_root
+              && ( $real{home} // '' ) eq $paths->home,
+            '617 hostile control: a readable self token still stands in _record_identity_fields, kind and scope exact' )
+          or diag 'real fields: '
+            . join( ' ', map { "$_=$real{$_}" } sort keys %real );
+    }
+    {
+        # (2) The web helper RUNNING write, the real
+        # _run_web_child road. Cells 226-230 drive
+        # _write_web_starting_record direct, its 'running'
+        # twin included, so the running write after the bind
+        # stood unpinned: staged at 09b249d0 it replaced a
+        # valid starter record with a pid-less running claim
+        # while it served, and no stop could prove either
+        # generation. Judged DURING serve_daemon, never
+        # after: the stopped final is a later seat and a
+        # judgement after it could neither see the running
+        # claim nor blame the right write. The stopped and
+        # error finals are their own cells in the same
+        # staging below: each is handed a helper pid no
+        # record names, so a fix local to the running write
+        # alone would still clobber a retained starter
+        # pid-less on the way out. Token unreadable for the helper
+        # pid alone, exactly the CR2 staging; the serve
+        # still proceeds (a token-read failure never stops
+        # the dashboard), and what stands while it serves
+        # is the starter record exact, or a complete exact
+        # helper record if the fix reads a token by another
+        # road - never a pid-less or tokenless replacement.
+        # The companion stop is staged out, unrelated to
+        # the record; server and daemon are staged, every
+        # record write and its order are the real code.
+        package I617RunningDaemon;
+        sub sockhost { '127.0.0.1' }
+        sub sockport { $_[0]{port} }
+        package I617RunningServer;
+        sub start_daemon { bless { port => $_[0]{port} }, 'I617RunningDaemon' }
+        sub serve_daemon { $_[0]{on_serve}->(); 1 }
+        package main;
+        my $run_helper617 = sub {
+            my ( $m, $f, $port, $unreadable, $fail_serve ) = @_;
+            my ( $during, $record ) = ( '(serve never reached)', {} );
+            my $ret;
+            my $drive = sub {
+                local %ENV = %ENV;
+                no warnings 'redefine';
+                local *Developer::Dashboard::RuntimeManager::_stop_companion_before_web_end =
+                  sub { 1 };
+                local $m->{app_builder} = sub {
+                    bless {
+                        port     => $port,
+                        on_serve => sub {
+                            $during = _slurp617( $f->web_state );
+                            $record = _read617( sub { $m->web_state } );
+                            die "I617 staged serve failure\n" if $fail_serve;
+                        },
+                      },
+                      'I617RunningServer';
+                };
+                open my $w, '>', File::Spec->devnull or die $!;
+                $ret = $m->_run_web_child( $w, '127.0.0.1', $port,
+                    detach => 0, redirect => 0, workers => 1 );
+            };
+            my ( $ok, $err, $warn );
+            if ($unreadable) {
+                my $real =
+                  \&Developer::Dashboard::RuntimeManager::_record_identity_fields;
+                no warnings 'redefine';
+                local *Developer::Dashboard::RuntimeManager::_record_identity_fields =
+                  sub {
+                    my %r = $real->(@_);
+                    delete @r{qw(startticks starttime)}
+                      if ( $_[1] // 0 ) == $$;
+                    return %r;
+                  };
+                ( $ok, $err, $warn ) = _captured617($drive);
+            }
+            else {
+                ( $ok, $err, $warn ) = _captured617($drive);
+            }
+            return ( $ret, $during, $record, $err, $warn );
+        };
+        # Cases: unreadable/readable x clean stop/serve
+        # failure. The running claim is judged on the clean
+        # cases only (the failure cases stand the same
+        # running record before the death, and re-judging it
+        # would only double-count one seat); the final is
+        # judged on all four. A final passes unreadable only
+        # as the starter exact, the starter identity complete
+        # under the final status, or a complete exact helper
+        # under the final status - an absent record is the
+        # retained starter clobbered too, and reds.
+        for my $case ( [ 1, 0 ], [ 0, 0 ], [ 1, 1 ], [ 0, 1 ] ) {
+            my ( $unreadable, $fail_serve ) = @$case;
+            my $h = tempdir( CLEANUP => 1 );
+            my ( $m, $paths, $f ) = _manager($h);
+            my $starter = _sleeper();
+            my %id  = $m->_record_identity_fields( $starter, 'serve' );
+            my %own = $m->_record_identity_fields( $$,       'serve' );
+            my $port = _free_port();
+            _write_raw( $f->web_state, { pid => $starter, port => $port + 0,
+                status => 'starting', host => '127.0.0.1', %id } );
+            my $before = _slurp617( $f->web_state );
+            my $premise = _complete617_local( $m->web_state, $starter,
+                $paths, \%id );
+            my ( $ret, $during, $record, $err, $warn ) =
+              $run_helper617->( $m, $f, $port, $unreadable, $fail_serve );
+            my $complete_helper =
+              _complete617_local( $record, $$, $paths, \%own )
+              && ( $record->{status} // '' ) eq 'running'
+              && ( $record->{port}   // 0 ) == $port;
+            if ( !$fail_serve && $unreadable ) {
+                ok( $premise && defined $ret && $ret == 0
+                      && $during ne '(serve never reached)'
+                      && ( $during eq $before || $complete_helper )
+                      && kill( 0, $starter ),
+                    '617 hostile: an unreadable helper token on the real running road serves with the starter record exact or a complete exact helper standing, never a pid-less running replacement' )
+                  or diag "ret=" . ( $ret // 'undef' )
+                    . " err=$err warn=$warn during=$during";
+            }
+            elsif ( !$fail_serve ) {
+                ok( $premise && defined $ret && $ret == 0
+                      && $complete_helper && kill( 0, $starter ),
+                    '617 hostile control: a readable helper token on the real running road does replace the starter, complete exact running while it serves' )
+                  or diag "ret=" . ( $ret // 'undef' )
+                    . " err=$err warn=$warn during=$during";
+            }
+            my $want  = $fail_serve ? 'error' : 'stopped';
+            my $final = _read617( sub { $m->web_state } );
+            my $helper_final =
+              _complete617_local( $final, $$, $paths, \%own )
+              && ( $final->{status} // '' ) eq $want;
+            my $starter_final =
+              _complete617_local( $final, $starter, $paths, \%id )
+              && ( $final->{status} // '' ) eq $want;
+            if ($unreadable) {
+                ok( $premise && defined $ret
+                      && $ret == ( $fail_serve ? 1 : 0 )
+                      && $during ne '(serve never reached)'
+                      && ( _slurp617( $f->web_state ) eq $before
+                        || $starter_final || $helper_final )
+                      && kill( 0, $starter ),
+                    "617 hostile: an unreadable helper token $want final does not clobber the retained starter pid-less - starter exact or complete under the final status, or a complete exact helper" )
+                  or diag "ret=" . ( $ret // 'undef' )
+                    . " err=$err warn=$warn after="
+                    . _slurp617( $f->web_state );
+            }
+            else {
+                ok( $premise && defined $ret
+                      && $ret == ( $fail_serve ? 1 : 0 )
+                      && $helper_final && kill( 0, $starter ),
+                    "617 hostile control: a readable helper token $want final stands complete exact under the final status" )
+                  or diag "ret=" . ( $ret // 'undef' )
+                    . " err=$err warn=$warn after="
+                    . _slurp617( $f->web_state );
+            }
+        }
+    }
+    {
+        # (4) Tokenless spawn, supervisor and loop (Ryan
+        # call). At 09b249d0 both roads spawned, dropped the
+        # tokenless pid from the record, wrote the bare
+        # pidfile anyway and returned the pid as success: a
+        # detached process no stop can prove, a pid-less
+        # running or starting claim beside it. Contract:
+        # fail closed loudly, no bare pidfile, no false
+        # claim, and the spawned child ended proven or
+        # never spawned. Staging, named precisely: the
+        # identity-fields read fails, the spawn anchor
+        # stands real - the transient listing failure a
+        # breath after the anchor, and the one shape where
+        # a proven teardown exists at all. A tokenless
+        # ANCHOR is not re-pinned here: the background cells
+        # above already hold 479 absolute for it (nobody
+        # signalled, cleanup named incomplete), and
+        # demanding an ended child there would force a
+        # bare-pid kill. A preflight that refuses before
+        # the spawn passes too, judged by the spawn stub
+        # never firing and the unspawned victim standing.
+        # Loud is a qualified death, or a qualified warning
+        # beside no pid returned; the pid back as success
+        # reds however loud. A record minted complete from
+        # the anchor instead of failing closed reds by this
+        # contract's design, not by accident: Ryan ruled
+        # fail closed, and the diag names what stood.
+        my $loud_fail617 = sub {
+            my ( $words, $pid ) = @_;
+            return ( $words !~ /I617RESULT OK ret=$pid\b/
+                  && $words =~ /I617RESULT (?:DIED|OK ret=(?:undef|0)\b)/
+                  && $words =~ /(?:token|identity|unproven|incomplete|proven)/i )
+              ? 1 : 0;
+        };
+        my $no_claim617 = sub {
+            my ( $file, $before, $record ) = @_;
+            return 1 if !-e $file;
+            return 1 if defined $before && _slurp617($file) eq $before;
+            return ( !( $record->{pid} // 0 )
+                  && ( $record->{status} // '' ) !~ /\A(?:running|starting)\z/ )
+              ? 1 : 0;
+        };
+        my $child_gone617 = sub {
+            my ( $words, $pid ) = @_;
+            return $words =~ /I617SPAWNED/
+              ? $ended617->($pid)
+              : ( kill( 0, $pid ) ? 1 : 0 );
+        };
+        my $sup_tok617 = q{
+            no warnings 'redefine';
+            *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { 0 };
+            *Developer::Dashboard::RuntimeManager::_background_collector_supervisor_command =
+              sub { ( $^X, '-e', '1' ) };
+            *Developer::Dashboard::GoRoutine::spawn =
+              sub { warn "I617SPAWNED\n"; $ARGV[0] + 0 };
+            if ( $ARGV[1] ) {
+                my $real617 = \&Developer::Dashboard::RuntimeManager::_record_identity_fields;
+                *Developer::Dashboard::RuntimeManager::_record_identity_fields = sub {
+                    my %r = $real617->(@_);
+                    delete @r{qw(startticks starttime)};
+                    return %r };
+            }
+            $ret = $m->_start_collector_supervisor;
+          };
+        my $loop_tok617 = q{
+            no warnings 'redefine';
+            *Developer::Dashboard::Collector::write_job = sub { 1 };
+            *Developer::Dashboard::CollectorRunner::_windows_background_loop_command =
+              sub { ( $^X, '-e', '1' ) };
+            *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command =
+              sub { warn "I617SPAWNED\n"; $ARGV[0] + 0 };
+            if ( $ARGV[1] ) {
+                my $real617 = \&Developer::Dashboard::CollectorRunner::_loop_identity_fields;
+                *Developer::Dashboard::CollectorRunner::_loop_identity_fields = sub {
+                    my %r = $real617->(@_);
+                    delete @r{qw(startticks starttime)};
+                    return %r };
+            }
+            $ret = $runner->_start_windows_loop_process(
+                job => { name => 'i617.spawn', command => 'true' },
+                name => 'i617.spawn',
+                title => 'd2 collector loop: i617.spawn',
+                interval => 30, configured_interval => 30,
+                schedule_mode => 'interval' );
+          };
+        for my $tokenless ( 1, 0 ) {
+            my $h = tempdir( CLEANUP => 1 );
+            my ( $m, $paths ) = _manager($h);
+            $m->_write_collector_supervisor_state( { status => 'starting',
+                watched_names => ['i617.sup'] } );
+            my $before = _slurp617( $m->_collector_supervisor_statefile );
+            my $victim = $victim617->();
+            my %id = $m->_record_identity_fields( $victim,
+                'collector-supervisor' );
+            my $words = $fault617->( $h, 0, $sup_tok617, $victim, $tokenless );
+            if ($tokenless) {
+                ok( $loud_fail617->( $words, $victim )
+                      && $child_gone617->( $words, $victim )
+                      && !-e $m->_collector_supervisor_pidfile
+                      && $no_claim617->( $m->_collector_supervisor_statefile,
+                        $before,
+                        _read617( sub { $m->_collector_supervisor_state } ) ),
+                    '617 hostile: a tokenless supervisor spawn fails closed loudly, the spawned supervisor ended proven or never spawned, no bare pidfile, no false running claim' )
+                  or diag "victim=$victim words=$words pidfile="
+                    . _slurp617( $m->_collector_supervisor_pidfile )
+                    . " state="
+                    . substr( _slurp617( $m->_collector_supervisor_statefile ),
+                      0, 300 );
+            }
+            else {
+                ok( $words =~ /I617SPAWNED/
+                      && $words =~ /I617RESULT OK ret=$victim\b/
+                      && kill( 0, $victim )
+                      && $complete617->(
+                        _read617( sub { $m->_collector_supervisor_state } ),
+                        $victim, 'collector-supervisor', \%id, $paths )
+                      && _slurp617( $m->_collector_supervisor_pidfile )
+                        eq $victim,
+                    '617 hostile control: a tokened supervisor spawn stands with its complete record and pidfile' )
+                  or diag "victim=$victim words=$words";
+            }
+        }
+        for my $tokenless ( 1, 0 ) {
+            my $h = tempdir( CLEANUP => 1 );
+            my ( $m, $paths, $f, undef, $runner ) = _manager($h);
+            make_path( $paths->collectors_root );
+            make_path( $paths->collector_dir('i617.spawn') );
+            my $victim = $victim617->();
+            my %id = $runner->_loop_identity_fields($victim);
+            my $words =
+              $fault617->( $h, 0, $loop_tok617, $victim, $tokenless );
+            if ($tokenless) {
+                ok( $loud_fail617->( $words, $victim )
+                      && $child_gone617->( $words, $victim )
+                      && !-e $runner->_pidfile('i617.spawn')
+                      && $no_claim617->( $runner->_statefile('i617.spawn'),
+                        undef,
+                        _read617( sub { $runner->loop_state('i617.spawn') } ) ),
+                    '617 hostile: a tokenless loop spawn fails closed loudly, the spawned loop ended proven or never spawned, no bare pidfile, no false starting claim' )
+                  or diag "victim=$victim words=$words pidfile="
+                    . _slurp617( $runner->_pidfile('i617.spawn') )
+                    . " state="
+                    . substr( _slurp617( $runner->_statefile('i617.spawn') ),
+                      0, 300 );
+            }
+            else {
+                ok( $words =~ /I617SPAWNED/
+                      && $words =~ /I617RESULT OK ret=$victim\b/
+                      && kill( 0, $victim )
+                      && $complete617->(
+                        _read617( sub { $runner->loop_state('i617.spawn') } ),
+                        $victim, 'collector', \%id, $paths )
+                      && _slurp617( $runner->_pidfile('i617.spawn') )
+                        eq $victim,
+                    '617 hostile control: a tokened loop spawn stands with its complete record and pidfile' )
+                  or diag "victim=$victim words=$words";
+            }
+        }
+    }
+    # 617 part B (hostile 09b249d0, unchecked seats): the
+    # cells above fault a pidfile only at OPEN (a directory
+    # squatting on it), so no cell ever reached a buffered
+    # print/close failure on a small pid write, and none
+    # stood a PRIOR pidfile in the way of the direct
+    # open('>') that truncates it before the failure is
+    # known. Three seats, each faulted after open succeeds:
+    # (a) ProcessSupervision _overwrite_state_file_in_place,
+    #     close unchecked, source unlinked, (1,'') returned
+    #     over a truncated target (the Windows seam, driven
+    #     with only is_windows stubbed, as t/103 drives it);
+    # (b) loop adopt pidfile repair, print and close both
+    #     unchecked and the pid returned as adopted - and
+    #     the truncated file it leaves is -f, so no later
+    #     adopt ever repairs it again;
+    # (c) supervisor and loop spawn pidfiles, print/close
+    #     checked but the direct open already destroyed the
+    #     prior pidfile by the time the death is raised.
+    # A pid is too small for ulimit -f beside a real state
+    # record, so the limit is armed in the child through
+    # the setrlimit syscall (160 x86-64, 164 ARM64, resource
+    # 1 RLIMIT_FSIZE, the t/1123 shape) the moment the REAL
+    # state writer returns - state first, pidfile after is
+    # the roads' own stated contract, so the next file
+    # publication is the pidfile and it alone faults. The
+    # limit is one byte under the new pid and never under
+    # the prior, so preserving or restoring the prior exact
+    # is always physically possible and a correct atomic or
+    # restoring fix is never faulted for the staging. The
+    # arm is read back in the child's words: a limit that
+    # never landed reds as staging, never passes as product.
+    # Ryan ruling, named here: the prior pidfile exact is
+    # mandatory in the spawn cells - a teardown that unlinks
+    # the pidfile instead of preserving the prior reds by
+    # design, not by accident; prior preserved stands.
+    SKIP: {
+        skip '617 part B buffered pidfile cells need the Linux setrlimit syscall; Mac and Windows legs owed named, never a pass', 8
+          if $^O ne 'linux';
+        my $arm617b = q{
+            require Config;
+            my $arm617b = sub {
+                my ($n) = @_;
+                return if !$n;
+                my $nr = $Config::Config{archname} =~ /aarch64|arm64/ ? 164 : 160;
+                my $lim617b = pack( 'Q< Q<', $n, $n );
+                my $rc617b = syscall( $nr, 1, $lim617b );
+                die "I617B ARM FAILED rc=" . ( $rc617b // 'undef' ) . " $!\n"
+                  if !defined $rc617b || $rc617b != 0;
+                warn "I617B ARMED $n\n";
+            };
+          };
+        {
+            # (a) The in-place overwrite. Its contract is a
+            # flag and failure text, so loud is (0, named) or
+            # a qualified death - never (1,'') over a
+            # truncation, never the source consumed so no
+            # retry can ever stand. Prior 9 bytes, payload
+            # 100 buffered whole, limit 16: print succeeds in
+            # memory, close is the failure, exact.
+            my $over617b = $arm617b . q{
+                no warnings 'redefine';
+                *Developer::Dashboard::CollectorRunner::is_windows = sub { 1 };
+                $arm617b->( $ARGV[2] + 0 );
+                my @r617b = $runner->_overwrite_state_file_in_place( $ARGV[0], $ARGV[1] );
+                $ret = ( $r617b[0] ? 1 : 0 ) . '|' . ( $r617b[1] // '' );
+              };
+            my $prior617b = '{"pid":9}';
+            my $payload617b = '{"pid":617,"note":"' . ( 'x' x 79 ) . '"}';
+            {
+                my $h = tempdir( CLEANUP => 1 );
+                my ( $src, $tgt ) = ( "$h/state.pending", "$h/state.json" );
+                _write_raw( $src, $payload617b );
+                _write_raw( $tgt, $prior617b );
+                my $words = $fault617->( $h, 0, $over617b, $src, $tgt, 16 );
+                ok( $words =~ /I617B ARMED 16/
+                      && ( $died617->($words)
+                        || $words =~ /I617RESULT OK ret=0\|[^\n]*(?:File too large|Unable|failed)/i )
+                      && _slurp617($tgt) eq $prior617b
+                      && _slurp617($src) eq $payload617b,
+                    '617 part B: a buffered in-place overwrite close failure is checked and named, the prior target exact, the source unconsumed, never success over a truncation' )
+                  or diag "words=$words target=" . _slurp617($tgt)
+                    . " source bytes=" . length _slurp617($src);
+            }
+            {
+                my $h = tempdir( CLEANUP => 1 );
+                my ( $src, $tgt ) = ( "$h/state.pending", "$h/state.json" );
+                _write_raw( $src, $payload617b );
+                _write_raw( $tgt, $prior617b );
+                my $words = $fault617->( $h, 0, $over617b, $src, $tgt, 0 );
+                ok( $words =~ /I617RESULT OK ret=1\|/
+                      && _slurp617($tgt) eq $payload617b && !-e $src,
+                    '617 part B control: an unfaulted in-place overwrite publishes the payload exact and consumes the source' )
+                  or diag "words=$words target=" . _slurp617($tgt);
+            }
+        }
+        {
+            # (b) Loop adopt, pidfile missing: discovery is
+            # stubbed to the standing sleeper (the existing
+            # adopt cell's shape), the state write and the
+            # pidfile repair are real. No spawn, so nobody is
+            # ever torn down; the judgement is a qualified
+            # death instead of the pid returned as adopted,
+            # and no truncated pidfile left -f to block every
+            # later repair.
+            my $adopt617b = $arm617b . q{
+                no warnings 'redefine';
+                *Developer::Dashboard::CollectorRunner::_find_running_loop =
+                  sub { $ARGV[0] + 0 };
+                *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { 1 };
+                my $real617b = \&Developer::Dashboard::CollectorRunner::_write_loop_state;
+                *Developer::Dashboard::CollectorRunner::_write_loop_state = sub {
+                    my $r617b = $real617b->(@_);
+                    $arm617b->( $ARGV[1] + 0 );
+                    return $r617b };
+                $ret = $runner->_adopt_existing_loop_if_running(
+                    pidfile => $runner->_pidfile('i617.spawn'),
+                    name => 'i617.spawn', title => 'd2 collector loop: i617.spawn',
+                    interval => 30, schedule_mode => 'interval' );
+              };
+            my $adopt_home617b = sub {
+                my $h = tempdir( CLEANUP => 1 );
+                my ( $m, $paths, $f, undef, $runner ) = _manager($h);
+                make_path( $paths->collectors_root );
+                make_path( $paths->collector_dir('i617.spawn') );
+                return ( $h, $paths, $runner );
+            };
+            {
+                my ( $h, $paths, $runner ) = $adopt_home617b->();
+                my $standing = _sleeper();
+                my $limit = length($standing) - 1;
+                my $words = $fault617->( $h, 0, $adopt617b, $standing, $limit );
+                my $record = _read617( sub { $runner->loop_state('i617.spawn') } );
+                ok( $limit >= 1 && $words =~ /I617B ARMED $limit\b/
+                      && $died617->($words) && kill( 0, $standing )
+                      && !-e $runner->_pidfile('i617.spawn')
+                      && !$record->{died},
+                    '617 part B: a loop adopt faulted at the buffered pidfile close dies qualified, never adopted, the pre-existing loop unsignalled, no truncated pidfile blocking repair, no torn record' )
+                  or diag "standing=$standing words=$words pidfile="
+                    . _slurp617( $runner->_pidfile('i617.spawn') );
+            }
+            {
+                my ( $h, $paths, $runner ) = $adopt_home617b->();
+                my $standing = _sleeper();
+                my $words = $fault617->( $h, 0, $adopt617b, $standing, 0 );
+                ok( $words =~ /I617RESULT OK ret=$standing\b/ && kill( 0, $standing )
+                      && _slurp617( $runner->_pidfile('i617.spawn') ) eq $standing,
+                    '617 part B control: an unfaulted loop adopt repairs the missing pidfile exact and tears nobody down' )
+                  or diag "standing=$standing words=$words";
+            }
+        }
+        {
+            # (c1) Supervisor spawn over a prior pidfile. The
+            # spawn is a real victim; a faulted pidfile may
+            # end it with the prior record restored or gone,
+            # or leave it standing under its complete record -
+            # never an unrecorded orphan, and the prior
+            # pidfile exact either way, never the truncation
+            # the direct open leaves today.
+            my $sup617b = $arm617b . q{
+                no warnings 'redefine';
+                *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { 0 };
+                *Developer::Dashboard::RuntimeManager::_background_collector_supervisor_command =
+                  sub { ( $^X, '-e', '1' ) };
+                *Developer::Dashboard::GoRoutine::spawn = sub { $ARGV[0] + 0 };
+                my $real617b = \&Developer::Dashboard::RuntimeManager::_write_collector_supervisor_state;
+                *Developer::Dashboard::RuntimeManager::_write_collector_supervisor_state = sub {
+                    my $r617b = $real617b->(@_);
+                    $arm617b->( $ARGV[1] + 0 );
+                    return $r617b };
+                $ret = $m->_start_collector_supervisor;
+              };
+            my $sup_home617b = sub {
+                my $h = tempdir( CLEANUP => 1 );
+                my ( $m, $paths, $f ) = _manager($h);
+                $m->_write_collector_supervisor_state(
+                    { status => 'starting', watched_names => ['i617.sup'] } );
+                _write_raw( $m->_collector_supervisor_pidfile, '9' );
+                return ( $h, $m, $paths );
+            };
+            {
+                my ( $h, $m, $paths ) = $sup_home617b->();
+                my $before = _slurp617( $m->_collector_supervisor_statefile );
+                my $victim = $victim617->();
+                my %id = $m->_record_identity_fields( $victim, 'collector-supervisor' );
+                my $limit = length($victim) - 1;
+                my $words = $fault617->( $h, 0, $sup617b, $victim, $limit );
+                my $recorded = $complete617->(
+                    _read617( sub { $m->_collector_supervisor_state } ),
+                    $victim, 'collector-supervisor', \%id, $paths );
+                ok( $limit >= 1 && $words =~ /I617B ARMED $limit\b/
+                      && $died617->($words)
+                      && _slurp617( $m->_collector_supervisor_pidfile ) eq '9'
+                      && ( ( $recorded && kill( 0, $victim ) )
+                        || ( $ended617->($victim)
+                          && ( !-e $m->_collector_supervisor_statefile
+                            || _slurp617( $m->_collector_supervisor_statefile ) eq $before ) ) ),
+                    '617 part B: a supervisor spawn faulted at the buffered pidfile close dies qualified, the prior pidfile exact, no unrecorded supervisor - complete and standing, or ended with the prior record' )
+                  or diag "victim=$victim words=$words pidfile="
+                    . _slurp617( $m->_collector_supervisor_pidfile );
+            }
+            {
+                my ( $h, $m, $paths ) = $sup_home617b->();
+                my $victim = $victim617->();
+                my %id = $m->_record_identity_fields( $victim, 'collector-supervisor' );
+                my $words = $fault617->( $h, 0, $sup617b, $victim, 0 );
+                ok( $words =~ /I617RESULT OK ret=$victim\b/ && kill( 0, $victim )
+                      && $complete617->( _read617( sub { $m->_collector_supervisor_state } ),
+                        $victim, 'collector-supervisor', \%id, $paths )
+                      && _slurp617( $m->_collector_supervisor_pidfile ) eq $victim,
+                    '617 part B control: an unfaulted supervisor spawn replaces the prior pidfile exact under its complete record' )
+                  or diag "victim=$victim words=$words";
+            }
+        }
+        {
+            # (c2) Loop spawn over a prior pidfile, same real
+            # victim and same judgement as the supervisor.
+            my $loop617b = $arm617b . q{
+                no warnings 'redefine';
+                *Developer::Dashboard::Collector::write_job = sub { 1 };
+                *Developer::Dashboard::CollectorRunner::_windows_background_loop_command =
+                  sub { ( $^X, '-e', '1' ) };
+                *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command =
+                  sub { $ARGV[0] + 0 };
+                my $real617b = \&Developer::Dashboard::CollectorRunner::_write_loop_state;
+                *Developer::Dashboard::CollectorRunner::_write_loop_state = sub {
+                    my $r617b = $real617b->(@_);
+                    $arm617b->( $ARGV[1] + 0 );
+                    return $r617b };
+                $ret = $runner->_start_windows_loop_process(
+                    job => { name => 'i617.spawn', command => 'true' },
+                    name => 'i617.spawn',
+                    title => 'd2 collector loop: i617.spawn',
+                    interval => 30, configured_interval => 30,
+                    schedule_mode => 'interval' );
+              };
+            my $loop_home617b = sub {
+                my $h = tempdir( CLEANUP => 1 );
+                my ( $m, $paths, $f, undef, $runner ) = _manager($h);
+                make_path( $paths->collectors_root );
+                make_path( $paths->collector_dir('i617.spawn') );
+                _write_raw( $runner->_pidfile('i617.spawn'), '9' );
+                return ( $h, $paths, $runner );
+            };
+            {
+                my ( $h, $paths, $runner ) = $loop_home617b->();
+                my $victim = $victim617->();
+                my %id = $runner->_loop_identity_fields($victim);
+                my $limit = length($victim) - 1;
+                my $words = $fault617->( $h, 0, $loop617b, $victim, $limit );
+                my $recorded = $complete617->(
+                    _read617( sub { $runner->loop_state('i617.spawn') } ),
+                    $victim, 'collector', \%id, $paths );
+                ok( $limit >= 1 && $words =~ /I617B ARMED $limit\b/
+                      && $died617->($words)
+                      && _slurp617( $runner->_pidfile('i617.spawn') ) eq '9'
+                      && ( ( $recorded && kill( 0, $victim ) )
+                        || ( $ended617->($victim)
+                          && !-e $runner->_statefile('i617.spawn') ) ),
+                    '617 part B: a loop spawn faulted at the buffered pidfile close dies qualified, the prior pidfile exact, no unrecorded loop - complete and standing, or ended with no identity' )
+                  or diag "victim=$victim words=$words pidfile="
+                    . _slurp617( $runner->_pidfile('i617.spawn') );
+            }
+            {
+                my ( $h, $paths, $runner ) = $loop_home617b->();
+                my $victim = $victim617->();
+                my %id = $runner->_loop_identity_fields($victim);
+                my $words = $fault617->( $h, 0, $loop617b, $victim, 0 );
+                ok( $words =~ /I617RESULT OK ret=$victim\b/ && kill( 0, $victim )
+                      && $complete617->( _read617( sub { $runner->loop_state('i617.spawn') } ),
+                        $victim, 'collector', \%id, $paths )
+                      && _slurp617( $runner->_pidfile('i617.spawn') ) eq $victim,
+                    '617 part B control: an unfaulted loop spawn replaces the prior pidfile exact under its complete record' )
+                  or diag "victim=$victim words=$words";
+            }
+        }
+    }
+
+    # Named seat, NOT pinned, needing a ruling first (part B
+    # audit, hostile 09b249d0): RuntimeManager
+    # _record_companion_bind_failure opens direct, truncating
+    # any prior, with print and close unchecked and success
+    # returned; its fallback path is tried only on OPEN
+    # failure, so a buffered close failure reads as no bind
+    # failure - the exact thing its own comment says must not
+    # happen. No fair pin stands yet: its contract names a
+    # residual when neither path can take the record, and a
+    # file-size limit faults both paths equally on the same
+    # payload. The ruling owed is the shape itself (checked
+    # close, then fallback, then loud?), and the pin follows
+    # the ruling. Named here so the seat is never read as
+    # covered by the cells above.
 }
 # kill(0) never proved unsignalled: the innocent recorded
 # every trappable signal through the whole file.
