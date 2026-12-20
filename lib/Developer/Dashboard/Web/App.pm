@@ -6470,16 +6470,25 @@ sub _missing_named_page_response {
     my $page = Developer::Dashboard::PageDocument->from_instruction($instruction);
     $page->{meta}{raw_instruction} = $instruction;
     $page->{meta}{source_kind} = 'saved';
-    # Issue 698: nothing is saved at this address, and the editor
-    # must say so rather than let the template read as a page
-    # that already holds blocks. The address named is the
-    # canonical browser href alone - percent-encoded once,
-    # segment by segment, no query, token or filesystem path -
-    # never the raw request path, so a script-shaped or
-    # query-carrying id shows nothing it should not. An id that
-    # normalises to no address names none.
-    my $missing_address = $self->_saved_page_href($id);
-    $page->{meta}{missing_address} = $missing_address if $missing_address ne '';
+    # Issue 698: this seat also serves ids the editable loaders
+    # could not open, which is not the same as nothing standing
+    # there. A raw, corrupt, empty, nested or non-ASCII saved
+    # entry, and a skill page through its bookmarks/ alias,
+    # stand at the address in the product's own standing check,
+    # so they never carry missing, no-page-saved or
+    # save-to-create words - an invite to save the blank template
+    # over them. Only where nothing stands must the editor say
+    # so rather than let the template read as a page that already
+    # holds blocks. The address named is the canonical browser
+    # href alone - percent-encoded once, segment by segment, no
+    # query, token or filesystem path - never the raw request
+    # path, so a script-shaped or query-carrying id shows nothing
+    # it should not. An id that normalises to no address names
+    # none.
+    if ( !$self->_named_page_exists($id) ) {
+        my $missing_address = $self->_saved_page_href($id);
+        $page->{meta}{missing_address} = $missing_address if $missing_address ne '';
+    }
     return [ 200, 'text/html; charset=utf-8', $self->_edit_html($page) ];
 }
 
