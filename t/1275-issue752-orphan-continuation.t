@@ -28,9 +28,16 @@ use JSON::PP ();
 # or oversized control frames, 64-bit length with a high word, the
 # per-frame and accumulated caps and 1007 all stand. Two other
 # non-RFC states are NAMED to Ryan in the pin record and deliberately
-# not pinned here, widening being Ryan's call: non-minimal length
-# encodings are accepted, and a close payload is never judged (one
-# byte, a reserved code, invalid UTF-8 reason all just close). An
+# not pinned here at first. Ryan ruled 20 Dec: non-minimal length
+# is IN (RFC 6455 minimal encoding is a MUST, same _parse_frame
+# frame-error seat as RSV/unmasked, so the wanted shape is the
+# standing one - connection dropped, nothing routed, no close
+# code invented), pinned below. A close payload never judged is
+# OUT with no ticket, ruled the same pass: the payload is never
+# routed, echoed or logged, an empty close is queued and the
+# client dropped whatever it carries, valid codes not echoed
+# either, so one byte, a reserved code or invalid UTF-8 reason
+# changes no product behaviour. Not a residual. An
 # incomplete message is bounded by the accumulated cap, MAX_CLIENTS
 # and liveness; a close drops the client so no state rides it.
 # 547 touches WebSocket and is in review: composition is judged at
@@ -282,6 +289,82 @@ for my $case (
     close $by;
     close $bad;
 }
+
+# ---- Non-minimal length (Ryan ruling, in 752) -------------------
+sub raw_frame {
+    my ( $sock, $opcode, $form, $payload ) = @_;
+    my $len = length $payload;
+    my $head = pack( 'CC', 0x80 | $opcode, 0x80 | $form );
+    $head .= pack( 'n', $len ) if $form == 126;
+    $head .= pack( 'NN', 0, $len ) if $form == 127;
+    return Local::WebSocketProbe::ws_write_all( $sock, $head . "\x00\x00\x00\x00" . $payload, 60 );
+}
+sub frame_error {
+    my ( $name, $sock ) = @_;
+    my $f = drain( $sock, 5 );
+    my $closed = Local::WebSocketProbe::ws_socket_closed( $sock, 3 );
+    ok( $closed && !@$f, $name ) or diag 'closed=' . ($closed//0) . ' ' . show($f);
+    return;
+}
+{
+    # Lawful boundaries first, so a fix refusing the forms
+    # outright reds here.
+    for my $size ( 125, 126 ) {
+        my $id = 'ws:collector:nope752len' . $size;
+        $id .= 'a' x ( $size - length $id );
+        my $s = conn();
+        sendf( $s, payload => $id );
+        my $f = drain( $s, 5 );
+        is( routed( $f, $id ), 1, "boundary: $size bytes in its minimal form routes" )
+          or diag show($f);
+        close $s;
+    }
+    for my $size ( 65535, 65536 ) {
+        my $s = conn();
+        sendf( $s, opcode => 2, payload => 'B' x $size, timeout => 60 );
+        sendf( $s, payload => 'ws:collector:nope752len' . $size );
+        my $f = drain( $s, 15 );
+        ok( routed( $f, 'ws:collector:nope752len' . $size ) == 1,
+            "boundary: $size bytes in its minimal form accepted, connection lives" )
+          or diag show($f);
+        close $s;
+    }
+}
+{
+    my $id = 'ws:collector:nope752nonmin126';
+    $id .= 'a' x ( 125 - length $id );
+    my $s = conn();
+    raw_frame( $s, 1, 126, $id );
+    frame_error( 'non-minimal: 125 bytes in the 126 form drops, nothing routed', $s );
+    close $s;
+}
+{
+    my $s = conn();
+    raw_frame( $s, 1, 127, 'ws:collector:nope752nonmin127' );
+    frame_error( 'non-minimal: a small text in the 127 form drops, nothing routed', $s );
+    close $s;
+}
+{
+    my $id = 'ws:collector:nope752nonmin1000';
+    $id .= 'a' x ( 1000 - length $id );
+    my $s = conn();
+    raw_frame( $s, 1, 127, $id );
+    frame_error( 'non-minimal: a 126-form-sized 1000 bytes in the 127 form drops', $s );
+    close $s;
+}
+{
+    my $s = conn();
+    raw_frame( $s, 2, 127, 'B' x 65535 );
+    frame_error( 'non-minimal: 65535 bytes in the 127 form drops at the edge', $s );
+    close $s;
+}
+{
+    my $s = conn();
+    raw_frame( $s, 9, 126, 'p752' );
+    frame_error( 'non-minimal: a ping in the 126 form drops, no pong', $s );
+    close $s;
+}
+
 
 eval { $server->stop } if $server;
 done_testing();
