@@ -5080,8 +5080,8 @@ sub _editor_intro_html {
     my $text;
     if ($blank) {
         $text =
-            '<h1>Start your first page - here is what you actually have</h1>'
-          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>';
+            '<h1>Start a new page - here is what you actually have</h1>'
+          . '<p>This blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>';
     }
     else {
         $text =
