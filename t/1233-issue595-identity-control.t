@@ -13,6 +13,7 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use IO::Select ();
 use IO::Socket::INET ();
+use Encode ();
 use JSON::PP ();
 use POSIX qw(WNOHANG);
 use lib File::Spec->catdir( $Bin, 'lib' );
@@ -94,11 +95,18 @@ require Developer::Dashboard::WebSocket;
 #     unlabelled value shaped like an ordinary word or a UUID
 #     (a generation id may lawfully be one) cannot be told from
 #     a secret from outside.
-# E3. A non-ASCII registry name whole: a command subscription
-#     whose name carries UTF-8 bytes beyond ASCII is counted by
-#     producer_count under exactly those bytes and not under a
-#     mangled spelling, so the registry snapshot crossing the
-#     control channel carried the name whole.
+# E3. A non-ASCII registry name whole, on 549 CHARACTER ground
+#     (amended 20 Dec 2026, Ryan adjudication fault 5: the merged
+#     549 contract wins over this file's first byte pin, and Maya
+#     amends her own pin). Identities are character strings,
+#     decoded once at the wire boundary. A command subscription
+#     sent as UTF-8 bytes (accent, CJK and an astral character)
+#     is counted by producer_count under its CHARACTER identity,
+#     never under the raw byte string, never under the mojibake a
+#     second decode or a Latin-1 reading makes, and never under a
+#     mangled spelling; its browser envelope identity is the same
+#     characters whole. A byte-keyed producer map, a double
+#     encode and a decode-twice each red a different named cell.
 # E4. Registry flood, latest wins: dozens of collector producers
 #     join one by one, each proven on the wire, while the parent
 #     never reads the registry and a command client sits unread;
@@ -136,12 +144,10 @@ require Developer::Dashboard::WebSocket;
 # record as built, never a shape invented here; (7) token
 # rechecked at escalation as a distinct fact - from outside,
 # C4 judges only that escalation reaches the owned process and
-# no neighbour; (8) the non-ASCII name in the browser ENVELOPE -
-# judged and found already mojibake on master before any
-# companion exists (the UTF-8 bytes come back re-encoded more
-# than once), so that delta-encoding cell is 549 ground and
-# pinning it here would block 595 on a bug it did not make; E3
-# judges the registry snapshot, which is this ticket's channel.
+# no neighbour; (8) CLOSED 20 Dec 2026: 549 merged, so the
+# non-ASCII browser envelope is no longer another ticket's bug -
+# E3 now judges the envelope identity on character ground beside
+# the registry snapshot, decode once in both.
 # Recompose seams: 547 - RECOMPOSE-547 stands in the names of
 # census cells 4 and 5 themselves, the only two cells in this
 # file a wss second listener breaks, with what each re-aims to
@@ -983,7 +989,7 @@ subtest 'census: one TCP listener, no inherited sentinels, no secret in argv or 
 # ----------------------------------------------------------------
 
 subtest 'registry: a non-ASCII name whole, and the latest snapshot wins a flood' => sub {
-    plan tests => 13;
+    plan tests => 16;
     my $f = _fixture();
     local $ENV{HOME} = $f->{home};
 
@@ -1009,17 +1015,20 @@ subtest 'registry: a non-ASCII name whole, and the latest snapshot wins a flood'
     my ( $started, undef, $start_error ) = _bounded( 40, sub { $server->start } );
     ok( $started, 'registry: start succeeds' ) or diag "start error: $start_error";
 
-    # Two, three and four byte UTF-8 in one name, sent as bytes on
-    # the wire exactly as a browser sends them.
-    my $name = "caf\xC3\xA9-\xE4\xB8\xAD\xE6\x96\x87-\xF0\x9F\x8E\x9B";
+    # Two, three and four byte UTF-8 in one name. The identity is
+    # the CHARACTER string (549); only the wire carries bytes,
+    # encoded once here exactly as a browser encodes them.
+    my $name = "caf\x{00E9}-\x{4E2D}\x{6587}-\x{1F39B}";
     my $sub  = "ws:cmd:$name:wsfixture.lines";
+    my $wire = Encode::encode( 'UTF-8', $sub );
     my ( $cmd, $status ) =
       $started
       ? Local::WebSocketProbe::ws_handshake( $port, cookie => $f->{cookie} )
       : ( undef, undef );
     my $saw_line = 0;
+    my $envelope_identity;
     if ( $cmd && ( $status // '' ) =~ m{^HTTP/1\.1 101} ) {
-        Local::WebSocketProbe::ws_send_text( $cmd, $sub );
+        Local::WebSocketProbe::ws_send_text( $cmd, $wire );
         my $deadline = time() + 15;
         while ( time() < $deadline && !$saw_line ) {
             my ( $opcode, $frame ) =
@@ -1028,13 +1037,28 @@ subtest 'registry: a non-ASCII name whole, and the latest snapshot wins a flood'
             next if $opcode != 1;
             my ( $identity, $payload ) = _envelope($frame);
             next if !defined $identity;
-            $saw_line = 1 if ( $payload // '' ) =~ /\Aline \d+\z/;
+            if ( ( $payload // '' ) =~ /\Aline \d+\z/ ) {
+                $saw_line = 1;
+                # The envelope as a browser reads it: UTF-8 JSON,
+                # decoded once, so the identity stands as
+                # characters and not as byte-shaped mojibake.
+                my $env = eval { JSON::PP->new->utf8->decode($frame) };
+                $envelope_identity = $env->{identity}
+                  if ref $env eq 'HASH' && !defined $envelope_identity;
+            }
         }
     }
     ok( $saw_line, 'registry: the non-ASCII named command runs and its lines arrive' );
     is( $started ? $server->producer_count($sub) : -1, 1,
-        'registry: producer_count finds the producer under exactly those bytes - the snapshot crossed whole' );
-    my $mangled = "ws:cmd:caf\xE9-\xEF\xBF\xBD:wsfixture.lines";
+        'registry: producer_count finds the producer under its 549 CHARACTER identity - the snapshot crossed whole, decoded once' );
+    is( $started ? $server->producer_count($wire) : -1, 0,
+        'registry: the raw UTF-8 byte string is not an identity - a byte-keyed producer map reds here' );
+    my $mojibake = Encode::decode( 'ISO-8859-1', $wire );
+    is( $started ? $server->producer_count($mojibake) : -1, 0,
+        'registry: the mojibake a Latin-1 reading or a second decode makes is absent - never decoded twice' );
+    is( $envelope_identity, $sub,
+        'registry: the browser envelope identity is the same characters whole (accent, CJK, astral), not mojibake' );
+    my $mangled = "ws:cmd:caf\x{00E9}-\x{FFFD}:wsfixture.lines";
     is( $started ? $server->producer_count($mangled) : -1, 0,
         'registry: a mangled spelling of the name is a different, absent producer' );
 
@@ -1184,7 +1208,9 @@ parent's listening, pipe and file sentinels and its stdio pipes did not
 cross the spawn; the fd count is bounded; no secret-labelled or
 token-shaped value stands in the companion's argv or in the environment
 entries the spawn added, nor in the web environment; a non-ASCII registry
-name crosses whole, byte for byte, and a mangled spelling is absent; and
+name crosses whole on 549 character ground (amended 20 Dec 2026: the
+character identity counted, the raw bytes, the mojibake and a mangled
+spelling all absent, the browser envelope the same characters); and
 after dozens of producers join while the parent never reads the registry,
 the companion still serves a fresh client and the first read answers the
 latest state whole.
