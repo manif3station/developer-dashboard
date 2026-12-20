@@ -51,6 +51,12 @@
 # composition at the gate; the non-ASCII cell here is NFC), and
 # showing raw bytes or a deliberate-replace flow (not ruled in).
 # 625 is in flight, so composition is owed at the merge gate.
+# Elif attack round: inert source/render autosave at the named,
+# root and alias seats, root Play, bogus exact 400, inert missing
+# twins, root parseable/missing meta and root onto the alias
+# (both _save_editor_page callers), the corrupt skill direct
+# edit road, and words judged on visible text nodes only with
+# Blank page judged as the served template.
 # Windows and macOS unrun locally, never passes; non-ASCII
 # filename and symlink cells skip named on Windows.
 
@@ -175,14 +181,54 @@ sub copies_of {
     return \@found;
 }
 
-# Words are judged on what the user sees: the editor script and
-# style carry "cannot" and "standing" of their own, and a whole-
-# body regex greened the blank master editor in the first run.
+# Words are judged on text nodes the user can see (Elif attack,
+# 20 Dec 2026): script, style, head, template, comments, tags and
+# their attributes, and hidden elements (hidden attribute or
+# class, aria-hidden, display:none, visibility:hidden) carry no
+# words here. A hidden div plus a title attribute plus a comment
+# passed the old script/style-only strip whole. Plain text and
+# JSON refusals pass through untouched; entities are decoded so
+# an honest can&#39;t still reads as can't.
 sub visible {
     my ($body) = @_;
-    $body =~ s{<script\b[^>]*>.*?</script>}{}gsi;
-    $body =~ s{<style\b[^>]*>.*?</style>}{}gsi;
-    return $body;
+    $body //= '';
+    $body =~ s{<!--.*?-->}{}gs;
+    my %void = map { $_ => 1 }
+      qw(area base br col embed hr img input link meta param source track wbr);
+    my ( $out, @hidden ) = ( '' );
+    while ( $body =~ /\G(?:([^<]+)|<(\/?)([A-Za-z][\w:-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|<[^>]*>)/gs ) {
+        if ( defined $1 ) { $out .= $1 if !@hidden; next }
+        $out .= ' ' if !@hidden;
+        next if !defined $3;
+        my ( $close, $tag, $attrs, $self ) = ( $2, lc $3, $4 // '', $5 );
+        if ($close) {
+            if ( grep { $_ eq $tag } @hidden ) {
+                pop @hidden while @hidden && $hidden[-1] ne $tag;
+                pop @hidden;
+            }
+            next;
+        }
+        next if $void{$tag} || $self;
+        push @hidden, $tag
+          if @hidden
+          || $tag =~ /\A(?:script|style|head|template|noscript)\z/
+          || $attrs =~ /(?:\A|\s)hidden(?:\s|=|\z)/i
+          || $attrs =~ /aria-hidden\s*=\s*["']?true/i
+          || $attrs =~ /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i
+          || $attrs =~ /class\s*=\s*"[^"]*\bhidden\b[^"]*"/i;
+    }
+    $out =~ s/&#(\d+);/chr $1/ge;
+    $out =~ s/&#x([0-9a-fA-F]+);/chr hex $1/ge;
+    $out =~ s/&nbsp;/ /g; $out =~ s/&apos;/'/g; $out =~ s/&quot;/"/g;
+    $out =~ s/&lt;/</g;   $out =~ s/&gt;/>/g;   $out =~ s/&amp;/&/g;
+    return $out;
+}
+# The blank template as a template, never the bare phrase: a
+# truthful "not a Blank page" sentence must not red, while the
+# served instruction (HTML: then Blank page) must.
+sub blank_template {
+    my ($body) = @_;
+    return visible($body) =~ /HTML:\s+Blank page\b/ ? 1 : 0;
 }
 my $UNEDITABLE = qr/(?:cannot|can not|can't|not editable|uneditable|not a saved page)/i;
 my $STANDING   = qr/(?:stands|standing|exists|already|bookmark)/i;
@@ -210,13 +256,35 @@ sub pin_truthful_edit {
       or diag "status=$r->[0] body=" . substr( $r->[2] =~ s/\s+/ /gr, 0, 240 );
     is_deeply(
         { form     => index( $r->[2], 'id="instruction-form"' ) >= 0 ? 1 : 0,
-          blank    => index( $r->[2], 'Blank page' ) >= 0 ? 1 : 0,
+          blank    => blank_template( $r->[2] ),
           missing  => index( $r->[2], 'does not exist yet' ) >= 0 ? 1 : 0,
           existing => index( $r->[2], 'already holds its own blocks' ) >= 0 ? 1 : 0,
           invite   => index( $r->[2], 'save this page to create it' ) >= 0 ? 1 : 0 },
         { form => 0, blank => 0, missing => 0, existing => 0, invite => 0 },
         "$label: no saveable blank, no missing claim, no existing-blocks claim, no invitation" );
     return;
+}
+
+
+# The words detector itself, staged: hidden carriers say nothing,
+# honest text does, and Blank page is judged as the template.
+{
+    my $words = 'a standing entry you cannot edit, nothing was saved';
+    my $hidden = "<html><head><title>$words</title></head><body>"
+      . "<!-- $words --><div hidden>$words</div>"
+      . "<div style=\"display: none\">$words</div>"
+      . "<div aria-hidden=\"true\">$words</div>"
+      . "<p title=\"$words\">Refused.</p>"
+      . "<script>$words</script><input type=\"hidden\" value=\"$words\">"
+      . '</body></html>';
+    ok( visible($hidden) !~ $UNEDITABLE && visible($hidden) !~ $NOT_SAVED,
+        '725 detector: comment, head, hidden, attribute, script and hidden-input words are not visible words' );
+    ok( visible("<p>An entry stands there and you can&#39;t edit it; nothing was saved.</p>") =~ $UNEDITABLE
+          && visible("<p>An entry stands there and you can&#39;t edit it; nothing was saved.</p>") =~ $NOT_SAVED,
+        '725 detector: honest visible text, entities decoded, still reads whole' );
+    ok( !blank_template('<p>This is not a Blank page and no editor is offered.</p>')
+          && blank_template( '<textarea>' . "HTML:\n\nBlank page\n" . '</textarea>' ),
+        '725 detector: Blank page is the served template, never the bare phrase in a truthful sentence' );
 }
 
 # A real page the internal bookmark points at, proven served, so
@@ -303,6 +371,57 @@ for my $shape (@shapes) {
         pin_refusal( "725 door $name", $act->(), "$root/$id", $content, 'keep725x', $before );
     }
 
+
+    # Inert modes and root Play (Elif attack): 658 inert modes
+    # save through the autosave road by design, so mode=source
+    # and mode=render autosave destroyed the raw entry 200 at the
+    # named and the root seat alike, and root dd_play=1 answered
+    # 303 and destroyed. A guard on the edit-mode face, or Play
+    # judged only on the named route, greens everything above.
+    for my $mode (qw(source render)) {
+        for my $seat ( [ "named inert $mode autosave", "/app/$id/edit" ],
+            [ "root inert $mode autosave", '/' ] )
+        {
+            my ( $name, $path ) = @$seat;
+            write_bytes( "$root/$id", $content );
+            my $before = tree_of($root);
+            pin_refusal( "725 door $name",
+                post_instruction( $path, undef, mode => $mode, dd_autosave => 1,
+                    instruction => template_for( $id, '<p>INERT725</p>' ) ),
+                "$root/$id", $content, 'keep725x', $before );
+        }
+    }
+    write_bytes( "$root/$id", $content );
+    {
+        my $before = tree_of($root);
+        pin_refusal( '725 door root Play dd_play=1',
+            post_instruction( '/', 'dd_play=1', mode => 'render',
+                instruction => template_for($id) ),
+            "$root/$id", $content, 'keep725x', $before );
+    }
+    # Bogus mode keeps its exact 400 at both seats, entry whole:
+    # the disk judgement never widens or narrows mode validation.
+    for my $seat ( [ 'named', "/app/$id/edit" ], [ 'root', '/' ] ) {
+        write_bytes( "$root/$id", $content );
+        is( post_instruction( $seat->[1], undef, mode => 'bogus', dd_autosave => 1,
+                instruction => template_for($id) )->[0],
+            400, "725 control: $seat->[0] bogus mode stays exact 400" );
+        is( slurp_bytes("$root/$id"), $content,
+            "725 control: $seat->[0] bogus mode left the entry byte-identical" );
+    }
+    # Ordinary inert twins: no over-refusal. The same inert
+    # autosave faces create a genuinely missing page whole.
+    for my $mode (qw(source render)) {
+        unlink "$root/inertmade725";
+        my $r = post_instruction( '/app/inertmade725/edit', undef, mode => $mode,
+            dd_autosave => 1,
+            instruction => template_for( 'inertmade725', '<p>INERTMADE725</p>' ) );
+        is( $r->[0], 200, "725 control: inert $mode autosave still creates a missing page 200" );
+        ok( index( slurp_bytes("$root/inertmade725") // '', 'INERTMADE725' ) >= 0,
+            "725 control: inert $mode created content stands whole on disk" );
+    }
+    unlink "$root/inertmade725";
+
     # The carrier face: the standing revision itself as base, the
     # base the blank editor was served with on master. Ordering
     # lets this write; only the disk judgement refuses it.
@@ -329,7 +448,7 @@ for my $shape (@shapes) {
     write_bytes( "$root/stale725", "https://example.com/stale725\n" );
     my $r = post_instruction( '/app/stale725/edit', undef, mode => 'edit', dd_autosave => 1,
         dd_ordering => $ordering // '', instruction => template_for('stale725') );
-    ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && $r->[2] =~ $NOT_SAVED,
+    ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && visible( $r->[2] ) =~ $NOT_SAVED,
         '725 stale replay: refused 4xx and not saved, a missing claim is never believed' )
       or diag "status=$r->[0] body=" . substr( $r->[2] =~ s/\s+/ /gr, 0, 240 );
     is( slurp_bytes("$root/stale725"), "https://example.com/stale725\n",
@@ -365,6 +484,31 @@ for my $name (qw(meta.codes meta.head meta.icon)) {
     unlink "$root/$name";
 }
 
+
+# Destination judgement at BOTH _save_editor_page callers (Elif
+# attack): root POST onto meta.codes destroyed it 200. Arbitrary
+# content alone would not prove the by-name check at the root
+# seat, because an uneditable guard refuses it anyway, so the
+# root cells are parseable and missing meta, which only the
+# by-name judgement can refuse.
+{
+    my $content = "TITLE: M725\n$sep\nBOOKMARK: meta.codes\n$sep\nHTML: <p>ROOTMETAPARSE725</p>\n";
+    write_bytes( "$root/meta.codes", $content );
+    my $before = tree_of($root);
+    pin_refusal( '725 root door onto parseable meta.codes',
+        post_instruction( '/', undef, mode => 'edit',
+            instruction => template_for('meta.codes') ),
+        "$root/meta.codes", $content, 'ROOTMETAPARSE725', $before );
+    unlink "$root/meta.codes";
+    unlink "$root/meta.head";
+    my $r = post_instruction( '/', undef, mode => 'edit', dd_autosave => 1,
+        instruction => template_for('meta.head') );
+    ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && !-e "$root/meta.head",
+        '725 root door onto missing meta.head: never written by name at the root seat either' )
+      or diag "status=$r->[0] exists=" . ( -e "$root/meta.head" ? 1 : 0 );
+    unlink "$root/meta.head";
+}
+
 # --- Skill alias and direct, valid and corrupt -------------------
 my $skill_dir = File::Spec->catdir( $home, '.developer-dashboard',
     'skills', 'skill725', 'dashboards' );
@@ -392,8 +536,36 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
         unlink "$root/skill725/bookmarks/index";
         my $before = tree_of($root);
         my $r = $act->();
-        ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && $r->[2] =~ $NOT_SAVED,
+        ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && visible( $r->[2] ) =~ $NOT_SAVED,
             "725 valid alias $name: refused 4xx, not saved, never a blank shadow 200" )
+          or diag "status=$r->[0] body=" . substr( $r->[2] =~ s/\s+/ /gr, 0, 240 );
+        is_deeply( tree_of($root), $before,
+            "725 valid alias $name: no shadow file, the dashboards tree byte-identical" );
+        is( slurp_bytes("$skill_dir/index"), $skill_index,
+            "725 valid alias $name: the skill file byte-identical" );
+    }
+
+    # Inert alias autosave and the root door onto the alias
+    # (Elif attack): both created the blank shadow 200. The
+    # skill-standing judgement must stand at both callers and
+    # every carrier face, not the edit-mode named seat alone.
+    for my $road (
+        [ 'inert source autosave', sub { post_instruction( '/app/skill725/bookmarks/index/edit', undef,
+            mode => 'source', dd_autosave => 1,
+            instruction => template_for( 'skill725/bookmarks/index', '<p>INERT725</p>' ) ) } ],
+        [ 'inert render autosave', sub { post_instruction( '/app/skill725/bookmarks/index/edit', undef,
+            mode => 'render', dd_autosave => 1,
+            instruction => template_for( 'skill725/bookmarks/index', '<p>INERT725</p>' ) ) } ],
+        [ 'root door onto the alias', sub { post_instruction( '/', undef,
+            mode => 'edit', instruction => template_for('skill725/bookmarks/index') ) } ],
+      )
+    {
+        my ( $name, $act ) = @$road;
+        unlink "$root/skill725/bookmarks/index";
+        my $before = tree_of($root);
+        my $r = $act->();
+        ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && visible( $r->[2] ) =~ $NOT_SAVED,
+            "725 valid alias $name: refused 4xx in visible words, not saved, never a shadow 200" )
           or diag "status=$r->[0] body=" . substr( $r->[2] =~ s/\s+/ /gr, 0, 240 );
         is_deeply( tree_of($root), $before,
             "725 valid alias $name: no shadow file, the dashboards tree byte-identical" );
@@ -412,7 +584,7 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
     my $before = tree_of($root);
     my $r = post_instruction( '/app/skill725/bookmarks/bad725/edit', undef,
         mode => 'edit', instruction => template_for('skill725/bookmarks/bad725') );
-    ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && $r->[2] =~ $NOT_SAVED,
+    ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && visible( $r->[2] ) =~ $NOT_SAVED,
         '725 corrupt alias Save: refused 4xx, not saved' )
       or diag "status=$r->[0]";
     is_deeply( tree_of($root), $before,
@@ -422,12 +594,25 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
     is( slurp_bytes("$skill_dir/bad725"), $skill_bad,
         '725 corrupt alias: the skill bytes whole' );
 
+
+    # The corrupt direct EDIT road too (Elif attack): GET today
+    # is 200 with the instruction form and the blank template, so
+    # a POST-only guard greens the Save cell and leaves a
+    # saveable blank standing. AC3 binds this road the same.
+    $before = tree_of($root);
+    pin_truthful_edit( '725 corrupt skill direct edit',
+        request( path => '/app/skill725/bad725/edit' ) );
+    is_deeply( tree_of($root), $before,
+        '725 corrupt skill direct edit: the GET stored nothing, no shadow' );
+    is( slurp_bytes("$skill_dir/bad725"), $skill_bad,
+        '725 corrupt skill direct edit: the skill bytes whole after the GET' );
+
     # Corrupt direct: 200 with a shadow on master, not the 400
     # control the ticket named. Same class, same refusal.
     $before = tree_of($root);
     $r = post_instruction( '/app/skill725/bad725/edit', undef,
         mode => 'edit', instruction => template_for('skill725/bad725') );
-    ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && $r->[2] =~ $NOT_SAVED,
+    ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && visible( $r->[2] ) =~ $NOT_SAVED,
         '725 corrupt skill direct Save: refused 4xx, not saved (200 shadow on master)' )
       or diag "status=$r->[0]";
     is_deeply( tree_of($root), $before,

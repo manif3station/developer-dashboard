@@ -156,14 +156,56 @@ sub intro_of {
     return $body =~ m{<section class="editor-intro">(.*?)</section>}s ? $1 : undef;
 }
 
-# Issue 725: words judged on what the user sees, never the
-# editor script or style, which carry cannot and standing of
-# their own.
+# Issue 725, Elif attack round: same text-node judgement as
+# t/1257, kept in step by hand.
+# Words are judged on text nodes the user can see (Elif attack,
+# 20 Dec 2026): script, style, head, template, comments, tags and
+# their attributes, and hidden elements (hidden attribute or
+# class, aria-hidden, display:none, visibility:hidden) carry no
+# words here. A hidden div plus a title attribute plus a comment
+# passed the old script/style-only strip whole. Plain text and
+# JSON refusals pass through untouched; entities are decoded so
+# an honest can&#39;t still reads as can't.
 sub visible725 {
     my ($body) = @_;
-    $body =~ s{<script\b[^>]*>.*?</script>}{}gsi;
-    $body =~ s{<style\b[^>]*>.*?</style>}{}gsi;
-    return $body;
+    $body //= '';
+    $body =~ s{<!--.*?-->}{}gs;
+    my %void = map { $_ => 1 }
+      qw(area base br col embed hr img input link meta param source track wbr);
+    my ( $out, @hidden ) = ( '' );
+    while ( $body =~ /\G(?:([^<]+)|<(\/?)([A-Za-z][\w:-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|<[^>]*>)/gs ) {
+        if ( defined $1 ) { $out .= $1 if !@hidden; next }
+        $out .= ' ' if !@hidden;
+        next if !defined $3;
+        my ( $close, $tag, $attrs, $self ) = ( $2, lc $3, $4 // '', $5 );
+        if ($close) {
+            if ( grep { $_ eq $tag } @hidden ) {
+                pop @hidden while @hidden && $hidden[-1] ne $tag;
+                pop @hidden;
+            }
+            next;
+        }
+        next if $void{$tag} || $self;
+        push @hidden, $tag
+          if @hidden
+          || $tag =~ /\A(?:script|style|head|template|noscript)\z/
+          || $attrs =~ /(?:\A|\s)hidden(?:\s|=|\z)/i
+          || $attrs =~ /aria-hidden\s*=\s*["']?true/i
+          || $attrs =~ /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i
+          || $attrs =~ /class\s*=\s*"[^"]*\bhidden\b[^"]*"/i;
+    }
+    $out =~ s/&#(\d+);/chr $1/ge;
+    $out =~ s/&#x([0-9a-fA-F]+);/chr hex $1/ge;
+    $out =~ s/&nbsp;/ /g; $out =~ s/&apos;/'/g; $out =~ s/&quot;/"/g;
+    $out =~ s/&lt;/</g;   $out =~ s/&gt;/>/g;   $out =~ s/&amp;/&/g;
+    return $out;
+}
+# The blank template as a template, never the bare phrase: a
+# truthful "not a Blank page" sentence must not red, while the
+# served instruction (HTML: then Blank page) must.
+sub blank_template725 {
+    my ($body) = @_;
+    return visible725($body) =~ /HTML:\s+Blank page\b/ ? 1 : 0;
 }
 sub uneditable725 {
     my ($body) = @_;
@@ -509,7 +551,7 @@ for my $case (@standing) {
         "698: $name carries no missing claim and no save-to-create invitation anywhere whole body" );
     is_deeply(
         { form => index( $r->[2], 'id="instruction-form"' ) >= 0 ? 1 : 0,
-          blank => index( $r->[2], 'Blank page' ) >= 0 ? 1 : 0,
+          blank => blank_template725( $r->[2] ),
           blocks => count_of( $r->[2], 'already holds its own blocks' ) },
         { form => 0, blank => 0, blocks => 0 },
         "698/725: $name offers no saveable blank and no existing-blocks claim" );
@@ -564,7 +606,7 @@ for my $case (
         "698: $name carries no missing claim and no invitation anywhere whole body" );
     is_deeply(
         { form => index( $r->[2], 'id="instruction-form"' ) >= 0 ? 1 : 0,
-          blank => index( $r->[2], 'Blank page' ) >= 0 ? 1 : 0,
+          blank => blank_template725( $r->[2] ),
           blocks => count_of( $r->[2], 'already holds its own blocks' ) },
         { form => 0, blank => 0, blocks => 0 },
         "698/725: $name offers no saveable blank and no existing-blocks claim" );
