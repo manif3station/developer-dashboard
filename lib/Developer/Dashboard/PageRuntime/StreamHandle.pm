@@ -298,6 +298,26 @@ sub CLOSE {
 # whole: seek, read, sysread and getc undef with EBADF and the
 # caller's buffer untouched, tell -1 with EBADF, eof true, and
 # readline undef or an empty list with $! left alone.
+#
+# A write-only real handle is never read through PerlIO itself
+# (issue 626, t/1191 cell 328): probed on plain Perl, one
+# buffered read, getc, readline or eof on a write-only handle
+# poisons it - every later close answers EBADF, and standing
+# tied into global destruction that became a death naming
+# PRINT on an undefined value, the printed body lost with it.
+# The answers are the real handle's own, probed: readline
+# undef or an empty list, getc and read undef, all with $!
+# EBADF and the buffer untouched, eof true. A handle the code
+# redirected onto something readable delegates as before, and
+# where the mode cannot be asked (no fcntl) so does everything.
+sub _write_only {
+    my ($self) = @_;
+    return 0 if !$self->{real};
+    require Fcntl;
+    my $flags = eval { fcntl( $self->{real}, Fcntl::F_GETFL(), 0 ) };
+    return defined $flags
+      && ( $flags & Fcntl::O_ACCMODE() ) == Fcntl::O_WRONLY();
+}
 sub SEEK {
     no warnings;
     my ( $self, $pos, $whence ) = @_;
@@ -313,13 +333,13 @@ sub TELL {
 sub EOF {
     no warnings;
     my ($self) = @_;
-    return 1 if $self->{closed};
+    return 1 if $self->{closed} || $self->_write_only;
     return $self->{real} ? eof( $self->{real} ) : 1;
 }
 sub READ {
     no warnings;
     my $self = shift;
-    return $self->_ebadf(undef) if $self->{closed};
+    return $self->_ebadf(undef) if $self->{closed} || $self->_write_only;
     return 0 if !$self->{real};
     return read( $self->{real}, $_[0], $_[1], $_[2] || 0 );
 }
@@ -327,12 +347,16 @@ sub READLINE {
     no warnings;
     my ($self) = @_;
     return wantarray ? () : undef if $self->{closed} || !$self->{real};
+    if ( $self->_write_only ) {
+        $! = EBADF;
+        return wantarray ? () : undef;
+    }
     return wantarray ? readline( $self->{real} ) : scalar readline( $self->{real} );
 }
 sub GETC {
     no warnings;
     my ($self) = @_;
-    return $self->_ebadf(undef) if $self->{closed};
+    return $self->_ebadf(undef) if $self->{closed} || $self->_write_only;
     return $self->{real} ? getc( $self->{real} ) : undef;
 }
 
