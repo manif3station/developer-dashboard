@@ -1217,7 +1217,7 @@ static char *paths_tmpdir(void) {
 #ifdef _WIN32
     /* Issue 585: File::Spec::Win32 tmpdir order, the first
        existing writable directory of TMPDIR, TEMP, TMP,
-       C:/temp, /tmp, /. The engine read TMPDIR alone and fell
+       SYS:/temp, C:\system\temp, C:/temp, /tmp, /. The engine read TMPDIR alone and fell
        to /tmp, so its state root stood in a different tree
        from the Perl side's TEMP root and every indicator
        rendered missing. */
@@ -1226,8 +1226,8 @@ static char *paths_tmpdir(void) {
         const char *t = getenv(envs[i]);
         if (t && *t && fs_is_dir(t) && access(t, W_OK) == 0) return xstrdup(t);
     }
-    static const char *fixed[3] = { "C:/temp", "/tmp", "/" };
-    for (int i = 0; i < 3; i++)
+    static const char *fixed[5] = { "SYS:/temp", "C:\\system\\temp", "C:/temp", "/tmp", "/" };
+    for (int i = 0; i < 5; i++)
         if (fs_is_dir(fixed[i]) && access(fixed[i], W_OK) == 0) return xstrdup(fixed[i]);
     return xstrdup(".");
 #else
