@@ -9134,6 +9134,7 @@ SKIP: {
     local *Developer::Dashboard::CollectorRunner::_loop_start_token = sub {
         return { ticks => '111', started => '1000' };
     };
+    my %family_token;
     my $family = sub {
         my ( $tag, $mode ) = @_;
         my $pidfile = File::Spec->catfile( $home, "i479h7-$tag.pid" );
@@ -9165,6 +9166,11 @@ SKIP: {
             for ( 1 .. 300 ) { last if -f $ready; sleep 0.1; }
             die "family $tag child never armed its TERM handler\n" if !-f $ready;
         }
+        for my $pid ( $worker, $child + 0 ) {
+            my $t = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+            my ($row) = grep { ( $_->{pid} // 0 ) == $pid } @{ $t->{rows} || [] };
+            $family_token{$pid} = $row->{start_token} if $row;
+        }
         return ( $worker, $child + 0, $termed );
     };
     my $rows_for = sub {
@@ -9176,8 +9182,13 @@ SKIP: {
     };
     my $cleanup = sub {
         my ( $worker, $child ) = @_;
-        kill 'KILL', $child;
-        kill 'KILL', $worker;
+        # 479: never a bare pid - a reaped pid may be reused.
+        # Only the generation captured at spawn is signalled.
+        for my $pid ( $child, $worker ) {
+            my $tok = $family_token{$pid};
+            Developer::Dashboard::GoRoutine::validate_and_signal( $pid, $tok, 9 )
+              if defined $tok && $tok ne '';
+        }
         Developer::Dashboard::GoRoutine::wait_process($worker);
     };
     my $identity = { name => 'hostile479g.collector', loop_pid => 613_199 };

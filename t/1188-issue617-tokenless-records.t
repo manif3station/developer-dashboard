@@ -2393,11 +2393,11 @@ SKIP: {
                   && $body =~ /unproven|unprovable|not proven/i ) ? 1 : 0;
         };
         my ( $m2 ) = _manager($h);
-        my ( undef, $e2, $w2 ) = _captured617( sub { $m2->stop_web } );
-        my $second = $answers->("$e2$w2") && kill( 0, $helper );
+        my ( $ok2, $e2, $w2 ) = _captured617( sub { $m2->stop_web } );
+        my $second = $ok2 && $answers->("$e2$w2") && kill( 0, $helper );
         my ( $m3 ) = _manager($h);
-        my ( undef, $e3, $w3 ) = _captured617( sub { $m3->stop_web } );
-        ok( $stands && $second && $answers->("$e3$w3") && kill( 0, $helper ),
+        my ( $ok3, $e3, $w3 ) = _captured617( sub { $m3->stop_web } );
+        ok( $stands && $second && $ok3 && $answers->("$e3$w3") && kill( 0, $helper ),
             '617 unproven family: later stops still name the member or persist it unproven by pid, never silent clean, never signalled unproven' )
           or diag "second err=$e2 warn=$w2 third err=$e3 warn=$w3 state="
             . _slurp617( $f->web_state );
@@ -2432,6 +2432,97 @@ SKIP: {
         ok( %id && !$ok && $err =~ /\b$parent\b/,
             '617 hostile: a mere child of a proven starting serve does not bypass the start guard on descent alone' )
           or diag "parent=$parent ok=" . ( $ok // '' ) . " err=$err warn=$warn";
+    }
+}
+
+SKIP: {
+    skip '617 CR2 cells are POSIX; Windows leg owed named, never a pass', 4
+      if $^O eq 'MSWin32';
+    {
+        # Major: buffered publish failure. A file-size limit
+        # makes print/close fail after open succeeds; ignored,
+        # truncated JSON is renamed and preparation continues
+        # with a pidfile and no complete identity.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my $code = q{
+            $SIG{XFSZ} = 'IGNORE';
+            use Developer::Dashboard::Collector; use Developer::Dashboard::CollectorRunner;
+            use Developer::Dashboard::Config; use Developer::Dashboard::FileRegistry;
+            use Developer::Dashboard::PathRegistry; use Developer::Dashboard::RuntimeManager;
+            my $h = $ARGV[0];
+            my $paths = Developer::Dashboard::PathRegistry->new( home => $h );
+            my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+            my $config = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+            my $store = Developer::Dashboard::Collector->new( paths => $paths );
+            my $runner = Developer::Dashboard::CollectorRunner->new( collectors => $store, files => $files, paths => $paths );
+            my $m = Developer::Dashboard::RuntimeManager->new( app_builder => sub { die }, config => $config, files => $files, paths => $paths, runner => $runner );
+            my $ok = eval { $m->prepare_serve_workers_start( host => ('x' x 4000), port => $ARGV[1], workers => 1 ); 1 };
+            print $ok ? "OK\n" : "DIED $@\n";
+        };
+        my $out = "$h.out";
+        my $port = _free_port();
+        my $rc = system( '/bin/sh', '-c',
+            'ulimit -f 1; exec "$0" -Ilib -Iblib/lib -Iblib/arch -e "$1" "$2" "$3" > "$4" 2>&1',
+            $^X, $code, $h, $port, $out );
+        my $words = _slurp617($out);
+        ok( $words =~ /DIED/ && !-e $f->resolve_file('web_pid')
+              && !$m->web_state,
+            '617 CR2 major: a buffered state publish failure fails closed, no truncated record, no pidfile' )
+          or diag "rc=$rc words=$words state=" . _slurp617( $f->web_state );
+    }
+    {
+        # Major: helper token unreadable must not replace the
+        # valid starter with a pid-less payload.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, $paths, $f ) = _manager($h);
+        my $starter = _sleeper();
+        my %id = $m->_record_identity_fields( $starter, 'serve' );
+        my $port = _free_port();
+        _write_raw( $f->web_state, { pid => $starter, port => $port+0,
+            status => 'starting', host => '127.0.0.1', %id } );
+        my $before = _slurp617( $f->web_state );
+        my $real = \&Developer::Dashboard::RuntimeManager::_record_identity_fields;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::_record_identity_fields = sub {
+                my %r = $real->(@_); delete @r{qw(startticks starttime)}; return %r;
+            };
+            $m->_write_web_starting_record( '127.0.0.1', $port, 1, 0 );
+        }
+        ok( _slurp617( $f->web_state ) eq $before
+              && _complete617_local( $m->web_state, $starter, $paths, \%id ),
+            '617 CR2 major: an unreadable helper token retains the valid starter record exact, never a pid-less replacement' )
+          or diag 'state=' . _slurp617( $f->web_state );
+    }
+    {
+        # Claim token captured at judgement only: a member with
+        # no judged token must receive no persisted claim from
+        # a fresh read (the pid may by then be a replacement).
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my ( $starter, $helper ) = _seam_starter617( $h, 0 );
+        my %id = $m->_record_identity_fields( $starter, 'serve' );
+        _write_raw( $f->web_pid, "$starter\n" );
+        _write_raw( $f->web_state, { pid => $starter, port => _free_port()+0,
+            status => 'starting', host => '127.0.0.1', %id } );
+        my $real = \&Developer::Dashboard::RuntimeManager::_identity_snapshot;
+        my ( $ok, $err, $warn );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub {
+                my $r = $real->(@_); delete $r->{$helper} if ref $r eq 'HASH'; return $r;
+            };
+            ( $ok, $err, $warn ) = _captured617( sub { $m->stop_web } );
+        }
+        my $state = $m->web_state || {};
+        my @claims = @{ ref $state->{unproven_family} eq 'ARRAY' ? $state->{unproven_family} : [] };
+        ok( kill( 0, $helper ) && "$err$warn" =~ /\b$helper\b/,
+            '617 CR2 premise: the token-unjudged helper stands named' )
+          or diag "err=$err warn=$warn";
+        ok( !( grep { ( $_->{pid} // 0 ) == $helper } @claims ),
+            '617 CR2: no persisted claim from a fresh token read for a member unjudged at census' )
+          or diag 'state=' . _slurp617( $f->web_state );
     }
 }
 # kill(0) never proved unsignalled: the innocent recorded
