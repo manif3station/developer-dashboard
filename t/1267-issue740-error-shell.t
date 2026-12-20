@@ -18,16 +18,22 @@
 #   missing named page 404, invalid page id 400, read-only
 #   no-editor 403 on browser GETs, and the transient token URL
 #   403 at the root token road.
-# - CENSUS OF OTHER BARE ROADS, named to Ryan, NOT widened and
-#   pinned standing here: missing source 404, bare nested
-#   missing 404 (skill fallback), custom skill 404s, static
-#   "Not Found" and "Bad Request", Ajax handler 404 / missing
-#   token 400 / ajax token 403, invalid mode, invalid
-#   instruction, invalid skill name/route, invalid bookmark
-#   target/query/scheme, action 404/403/501, ordering and
-#   skill 409, singleton 500, static 500, and the query-string
-#   instruction transient 403 (no token URL). A generic
-#   "shell every Not found" fix reds the standing cells.
+# - CENSUS OF OTHER BARE ROADS, named to Ryan, NOT widened.
+#   PINNED STANDING here, every same-status browser GET face a
+#   status-keyed shell seam could reshell: missing source 404,
+#   bare nested 404, skill 404, static 404 and 400, Ajax
+#   handler 404, ajax missing token 400, ajax token 403,
+#   invalid mode 400, query-instruction 403, login redirect.
+#   Named but NOT pinned here: 409, 500 and 501 roads and the
+#   POST-only refusals (the contract is GET 404/400/403, and
+#   the POST cells judge the method gate), invalid
+#   instruction/bookmark shapes behind those gates. A generic
+#   "shell every Not found" or status-only fix reds the
+#   standing cells.
+# - Dancer root bypass (Sana, 20 Dec): any [get post] '/'
+#   calls root_response direct, not dispatch_request, so a
+#   dispatch-seam shell alone leaves a real browser token link
+#   and no-editor root bare. Wire cells judge both roads.
 # - 400 words from Ada's after mock on the issue (comment
 #   7886222462): heading "Invalid page id", sentence "That
 #   address cannot be a page. Check the address, or go to the
@@ -168,9 +174,11 @@ sub shell_ok {
     return 0 if count_of( $b, "<h1>$heading</h1>" ) != 1;
     return 0 if ( () = $b =~ /<h1\b/g ) != 1;
     return 0 if count_of( $b, $sentence ) != 1;
-    return 0 if $b !~ m{<a\b(?=[^>]*\bhref="/")(?![^>]*\btabindex="-1")[^>]*>Go to the dashboard</a>};
-    return 0 if $b =~ /<script\b/i || $b =~ m{(?:src|href)\s*=\s*"https?://}i;
-    return 0 if $b =~ /outline\s*:\s*(?:none|0)\b/i;
+    return 0 if $b !~ m{<a\b(?=[^>]*\bhref="/")(?![^>]*\btabindex\s*=\s*["']?-1\b)[^>]*>Go to the dashboard</a>};
+    return 0 if $b =~ /<script\b/i || $b =~ m{(?:src|href)\s*=\s*["']\s*(?:https?:)?//}i
+          || $b =~ /\burl\s*\(/i;
+    return 0 if $b =~ /outline\s*:\s*(?:none|0(?:px|em|rem|%)?)\b/i
+          || $b =~ /outline-(?:style\s*:\s*none|width\s*:\s*0(?:px|em|rem|%)?\b)/i;
     for my $s ( @{ $secrets || [] }, $home ) {
         return 0 if defined $s && $s ne '' && index( $b, $s ) >= 0;
     }
@@ -208,7 +216,7 @@ sub diag_r { my ($r)=@_; return "got $r->[0] [$r->[1]] " . substr( $r->[2] // ''
 }
 
 # --- 400 invalid page id -----------------------------------------
-for my $case ( [ 'bare', '/app/a<b' ], [ 'edit', '/app/a<b/edit' ], [ 'quote', '/app/a"b' ] ) {
+for my $case ( [ 'bare', '/app/a<b' ], [ 'edit', '/app/a<b/edit' ], [ 'quote', '/app/a"b' ], [ 'source', '/app/a<b/source' ] ) {
     my $r = request( path => $case->[1], query => 'token=Q740SECRET', headers => browser() );
     ok( shell_ok( $r, 400, 'Invalid page id',
             'That address cannot be a page. Check the address, or go to the dashboard.',
@@ -260,7 +268,9 @@ $config->save_global_web_settings( no_editor => 0 );
 
 # --- Machine discrimination, bytes not presence ------------------
 for my $accept ( undef, '*/*', 'text/*', 'application/json', 'text/plain',
-    'text/html;q=0, */*;q=0.8', 'text/html;q=0.000', 'text/htmlx', '' )
+    'text/html;q=0, */*;q=0.8', 'text/html;q=0.000', 'text/htmlx', '',
+    'text/html; q=0', 'text/html;q=0.0', 'text/html;level=1;q=0',
+    'text/html;q=0, text/html;q=0' )
 {
     my %h = ( host => '127.0.0.1' );
     $h{accept} = $accept if defined $accept;
@@ -293,6 +303,35 @@ for my $case (
     my $s = request( path => '/system/status', headers => browser() );
     ok( $s->[0] == 200 && $s->[1] eq 'application/json; charset=utf-8',
         '740 machine control: system status stays JSON under a browser Accept' );
+}
+
+for my $case (
+    [ 'skill 404', { path => '/skill/nope740/home' }, plain( 404, "Skill 'nope740' not found\n" ) ],
+    [ 'ajax bare 400', { path => '/ajax' }, plain( 400, "missing token\n" ) ],
+    [ 'static 400', { path => '/js/../x740.js' }, plain( 400, "Bad Request\n" ) ],
+    [ 'invalid mode 400', { path => '/',
+        query => 'instruction=' . uri_escape("TITLE: X740\n$sep\nHTML: x\n") . '&mode=banana740' },
+        plain( 400, "Invalid mode\n" ) ],
+    [ 'HEAD unknown', { path => '/no-such-route', method => 'HEAD' }, $NOT_FOUND ],
+  )
+{
+    is_deeply( whole( request( %{ $case->[1] }, headers => browser() ) ), $case->[2],
+        "740 standing same-status face even for a browser Accept: $case->[0] byte for byte" );
+}
+{
+    my $l = request( path => '/login', headers => browser() );
+    ok( $l->[0] == 302 && $l->[1] eq 'text/plain; charset=utf-8'
+          && $l->[2] eq "Redirecting\n" && ( $l->[3]{Location} // '' ) eq '/',
+        '740 control: loopback login stands 302 Redirecting to / whole, never shelled' )
+      or diag diag_r($l);
+    for my $accept ( 'TEXT/HTML', 'text/html, text/html', 'text/html;level=1' ) {
+        my $r = request( path => '/no-such-route',
+            headers => { host => '127.0.0.1', accept => $accept } );
+        ok( shell_ok( $r, 404, 'This page does not exist',
+                'Nothing is saved at /no-such-route. Check the address, or go to the dashboard.' ),
+            "740 Accept [$accept]: explicit html with non-zero quality shells, case and parameters honest" )
+          or diag diag_r($r);
+    }
 }
 
 # --- Empty bodies exact ------------------------------------------
@@ -340,6 +379,34 @@ is_deeply( whole( request( path => '/app/real740/edit', method => 'POST', body =
             'Invalid page id', 'That address cannot be a page. Check the address, or go to the dashboard.' ),
         '740 wire: an encoded invalid id through Dancer gets the 400 shell at 400' )
       or diag 'got ' . $bad->code . ' ' . substr( $bad->content // '', 0, 240 );
+    my $tok = Local::PSGITest::request( $psgi,
+        GET 'http://127.0.0.1/?token=' . uri_escape($token), Accept => $BROWSER );
+    ok( shell_ok( [ $tok->code, $tok->header('Content-Type') // '', as_text( $tok->content // '' ) ], 403,
+            'This link needs token URLs switched on',
+            'The owner can switch them on with DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.',
+            [ $token, 'T740SECRETTITLE', 'TOK740BODY' ] ),
+        '740 wire root: a real browser token link through Dancer root_response gets the shell, token nowhere' )
+      or diag 'got ' . $tok->code . ' ' . substr( $tok->content // '', 0, 240 );
+    my $enc2 = Local::PSGITest::request( $psgi,
+        GET 'http://127.0.0.1/x%252Fy740', Accept => $BROWSER );
+    ok( shell_ok( [ $enc2->code, $enc2->header('Content-Type') // '', as_text( $enc2->content // '' ) ], 404,
+            'This page does not exist',
+            'Nothing is saved at /x%252Fy740. Check the address, or go to the dashboard.' ),
+        '740 wire decode: %252F is decoded once by the wire and shown encoded once, never a second decode to /x/y' )
+      or diag 'got ' . $enc2->code . ' ' . substr( $enc2->content // '', 0, 240 );
+    $config->save_global_web_settings( no_editor => 1 );
+    for my $case ( [ 'root', 'http://127.0.0.1/' ],
+                   [ 'edit', 'http://127.0.0.1/app/real740/edit' ] )
+    {
+        my $e = Local::PSGITest::request( $psgi, GET $case->[1], Accept => $BROWSER );
+        ok( shell_ok( [ $e->code, $e->header('Content-Type') // '', as_text( $e->content // '' ) ], 403,
+                'Editing is switched off',
+                'This dashboard is running read-only, so pages can be viewed but not edited.',
+                ['REAL740'] ),
+            "740 wire no-editor $case->[0]: through Dancer the exact shell, root bypass included" )
+          or diag 'got ' . $e->code . ' ' . substr( $e->content // '', 0, 240 );
+    }
+    $config->save_global_web_settings( no_editor => 0 );
 }
 
 done_testing();
