@@ -1288,6 +1288,8 @@ sub _handle_login {
             'text/html; charset=utf-8',
             $self->{auth}->login_page(
                 message     => 'Invalid username or password.',
+                failed      => 1,
+                username    => $form{username},
                 redirect_to => $redirect_to,
             ),
         ];
