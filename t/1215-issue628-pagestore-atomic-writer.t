@@ -842,6 +842,10 @@ SKIP: {
     }
 }
 
+# Real case-tolerance, captured in this parent before any fake
+# Win32 module exists, for the shims below (proof 1389).
+$ENV{PIN628_CASE_TOLERANT} = $^O eq 'MSWin32' ? ( File::Spec->case_tolerant ? 1 : 0 ) : 1;
+
 # The HANDLE prototype, both pointer sizes on any leg (Q finding,
 # Ryan adjudication 19 Dec 2026). GetFileInformationByHandle takes
 # a HANDLE, which is pointer sized: Q on 64-bit, N on 32-bit. A
@@ -890,6 +894,22 @@ package Win32API::File;
 use strict;
 use warnings;
 sub GetOsFHandle { return 4660 }
+# Proof 1389: this fake stands first in @INC, so on real
+# MSWin32 it also answers core File::Spec::Win32, whose
+# case_tolerant (reached by PathIdentity and abs2rel on the
+# save road) requires Win32API::File and then calls
+# GetVolumeInformation outside its eval. A fake carrying only
+# GetOsFHandle killed every save cell with an undefined
+# subroutine before the product check ran. Answer that one
+# core call with the parent process's real case-tolerance
+# (captured before any fake exists), never a guessed volume:
+# flags carry FS_CASE_SENSITIVE exactly where the real seat
+# is not case tolerant.
+sub FS_CASE_SENSITIVE { 1 }
+sub GetVolumeInformation {
+    $_[5] = ( $ENV{PIN628_CASE_TOLERANT} // 1 ) ? 0 : 1;
+    return 1;
+}
 1;
 FAKEFILE
     close $ffh or die "close $file_path: $!";
@@ -1162,6 +1182,22 @@ package Win32API::File;
 use strict;
 use warnings;
 sub GetOsFHandle { return 4660 }
+# Proof 1389: this fake stands first in @INC, so on real
+# MSWin32 it also answers core File::Spec::Win32, whose
+# case_tolerant (reached by PathIdentity and abs2rel on the
+# save road) requires Win32API::File and then calls
+# GetVolumeInformation outside its eval. A fake carrying only
+# GetOsFHandle killed every save cell with an undefined
+# subroutine before the product check ran. Answer that one
+# core call with the parent process's real case-tolerance
+# (captured before any fake exists), never a guessed volume:
+# flags carry FS_CASE_SENSITIVE exactly where the real seat
+# is not case tolerant.
+sub FS_CASE_SENSITIVE { 1 }
+sub GetVolumeInformation {
+    $_[5] = ( $ENV{PIN628_CASE_TOLERANT} // 1 ) ? 0 : 1;
+    return 1;
+}
 1;
 WF
     my $unread_probe = $write->( File::Spec->catfile( $stage, 'unread628.pl' ), <<'UNREAD' );
@@ -1291,6 +1327,16 @@ SAVE
         return $root;
     };
     my $refusal = qr/reparse|junction|attributes/i;
+    {
+        # Premise, proof 1389: the fake must not break core.
+        my ( $out, $err, $exit ) = capture {
+            system( $^X, "-I$fake", '-MFile::Spec::Win32', '-e',
+                'print File::Spec::Win32->case_tolerant(q{C:}), q{ }, File::Spec::Win32->abs2rel(q{C:\\a\\b}, q{C:\\a})' );
+        };
+        ok( $exit == 0 && $out eq "$ENV{PIN628_CASE_TOLERANT} b",
+            '628 shim premise: with the fake Win32 modules first in @INC, core File::Spec::Win32 case_tolerant answers the real seat value and abs2rel works, so no save cell can die on an undefined GetVolumeInformation' )
+          or diag "exit=$exit out=[$out] err=$err";
+    }
     for my $mode (qw(callfail absent)) {
         my $root = $fresh_root->();
         my $got  = $drive_save->( $mode, $root, 'sub628/page628', 2 );
