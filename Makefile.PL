@@ -111,6 +111,8 @@ WriteMakefile(
         'XML::Parser'           => '2.48',
         'Time::HiRes'           => 0,
         'POSIX'                 => 0,
+        # Issue 628: runtime on MSWin32 only (link count / reparse).
+        ( $^O eq 'MSWin32' ? ( 'Win32::API' => 0, 'Win32API::File' => 0 ) : () ),
     },
     LICENSE      => 'mit',
     CONFIGURE_REQUIRES => {

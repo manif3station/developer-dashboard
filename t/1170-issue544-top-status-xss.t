@@ -99,6 +99,7 @@ my @ids = sort keys %ids;
 SKIP: {
     skip 'the library or the header script was not served', 25
       if $library !~ /D2WS/ || !defined $header_script;
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
     skip 'node is not available on this machine', 25 if !command_in_path('node');
 
     my $dir = tempdir( CLEANUP => 1 );

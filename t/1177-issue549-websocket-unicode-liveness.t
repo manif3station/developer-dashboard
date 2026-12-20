@@ -1343,6 +1343,7 @@ SKIP: {
             if ( -f $candidate && -x $candidate ) { $node = $candidate; last }
         }
     }
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !$node;
     skip 'node is not available', 42 if !$node;
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
