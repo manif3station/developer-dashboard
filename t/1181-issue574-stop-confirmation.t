@@ -1166,6 +1166,161 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
     waitpid( $_->[0], 0 ) for @kids4;
 }
 
+# TORN RECORD DROP (hostile 621e70ce, Ryan ruling IN
+# whole): torn loop.json with no pidfile is enumerated
+# then dropped whole in _collector_stop_targets - state
+# eval-swallows to {}, holder undef, next if !$pid - so
+# stop is quiet success, rows 0, rc0. That defeats
+# stop_loop's own 479 contract: with a pidfile the same
+# unreadable record dies loudly and is retained, without
+# one it is nobody. Holder unknown is not nobody; an
+# unparseable pid in a READABLE record was ruled nobody
+# (control below, unchanged), an unreadable record was
+# not. Supervisor same class and worse: torn state, no
+# pidfile, succeeds and deletes the statefile silently.
+# Shape undictated - loud die, or a left-standing/failed
+# row the CLI exits 1..255 on - but warning alone, drop
+# and delete all red here: warnings are captured away,
+# the record must stand byte-identical, running unchanged
+# with no stopped_at, and a clean row is preserved where
+# the row shape is chosen. Empty loop.json is the same
+# torn class (loop_state dies on it). Menu gated 551,
+# 733 START separate. Windows/Mac unrun never passes.
+{
+    local $ENV{HOME};
+    my @kids5;
+    my $sleeper5 = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'sleeper.pl' );
+    open my $sf6, '>', $sleeper5 or die $!; print {$sf6} "sleep 120;\n"; close $sf6;
+    my $spawn5 = sub {
+        my $fh; my $pid;
+        if ( $^O eq 'MSWin32' ) { $pid = system( 1, $^X, $sleeper5 ) }
+        else { $pid = open $fh, '-|', $^X, $sleeper5 }
+        push @kids5, [ $pid, $fh ]; return $pid;
+    };
+    my $live5 = $spawn5->();
+    my $dead5 = $spawn5->(); kill 'KILL', $dead5; waitpid( $dead5, 0 );
+    my $torn = qq({"pid":$live5,"status":"runni);
+    my $slurp5 = sub {
+        my ($f) = @_; return undef if !-f $f;
+        open my $fh, '<', $f or return undef; local $/;
+        my $c = <$fh>; close $fh; return $c // '';
+    };
+    my $make5 = sub {
+        my ( $name, $bytes ) = @_;    # bytes undef = no record
+        $ENV{HOME} = tempdir( CLEANUP => 1 );
+        delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
+        my $paths = Developer::Dashboard::PathRegistry->new;
+        my $cols  = Developer::Dashboard::Collector->new( paths => $paths );
+        my $runner = Developer::Dashboard::CollectorRunner->new(
+            collectors => $cols, paths => $paths,
+            files => Developer::Dashboard::FileRegistry->new( paths => $paths ) );
+        my $m = bless { paths=>$paths, runner=>$runner, collectors=>$cols,
+            config=>Test::I574::SupConfig->new, starts=>[] },
+          'Test::I574::SupManager';
+        $cols->update_status( $name, sub { +{ running=>1, active_runs=>1 } } );
+        my $dir = $paths->collector_dir($name);
+        File::Path::make_path($dir);
+        my $loop = File::Spec->catfile( $dir, 'loop.json' );
+        if ( defined $bytes ) {
+            open my $fh, '>', $loop or die $!; print {$fh} $bytes; close $fh;
+        }
+        return ( $m, $cols, $loop, $paths );
+    };
+    my $kept5 = sub {
+        my ( $cols, $loop, $name, $bytes ) = @_;
+        my $st = $cols->read_status($name) || {};
+        return kill( 0, $live5 ) && $st->{running} && !$st->{stopped_at}
+          && ( $slurp5->($loop) // "\0" ) eq $bytes;
+    };
+    # Loud die, or a failure row by name with CLI rc 1..255.
+    # Warnings captured away, so warn-only cannot pass.
+    my $cell5 = sub {
+        my ( $label, $name, $bytes, $drive, $clean ) = @_;
+        my ( $m, $cols, $loop ) = $make5->( $name, $bytes );
+        my ( $r, $died, $err ) = ( undef, 0, '' );
+        capture { $died = !eval { $r = $drive->($m); 1 }; $err = $@ // '' };
+        my $ok = $kept5->( $cols, $loop, $name, $bytes );
+        if ($died) { $ok &&= length $err }
+        else {
+            my ($rc) = run_lifecycle( 'stop', $r,
+                $label =~ /all stop/ ? () : ('collector') );
+            $ok &&= ( status_of( $r, $name ) // '' ) =~ /\A(?:left standing|failed)\z/
+              && rc_failure($rc)
+              && ( !$clean || defined status_of( $r, 'c574clean' ) );
+        }
+        ok( $ok, "$label: loud die or failure row rc 1..255, record byte-identical, no stopped_at, never quiet rc0" );
+    };
+    ok( kill( 0, $live5 ) && !kill( 0, $dead5 ),
+        'premise: torn holder really live, dead control really dead' );
+    $cell5->( 'torn orphan structured collector stop', 'c574torn', $torn,
+        sub { $_[0]->stop_target( scope => 'collector' ) }, 1 );
+    $cell5->( 'torn orphan all stop', 'c574torn', $torn,
+        sub { $_[0]->stop_target( scope => 'all' ) } );
+    $cell5->( 'torn configured named stop', 'c574clean', $torn,
+        sub { $_[0]->stop_target( scope => 'collector', name => 'c574clean' ) } );
+    $cell5->( 'torn configured all stop', 'c574clean', $torn,
+        sub { $_[0]->stop_target( scope => 'all' ) } );
+    $cell5->( 'empty configured collector stop', 'c574clean', '',
+        sub { $_[0]->stop_target( scope => 'collector' ) } );
+    # Bare internal, orphan and configured.
+    for my $name ( 'c574torn', 'c574clean' ) {
+        my ( $m, $cols, $loop ) = $make5->( $name, $torn );
+        my ( @ret, $died );
+        capture { $died = !eval { @ret = $m->stop_collectors; 1 } };
+        my $text = join ' ', map { ref $_ eq 'HASH'
+            ? join( ' ', grep defined, values %$_ ) : $_ } @ret;
+        ok( ( $died || $text =~ /\Q$name\E.*(?:left standing|failed)|(?:left standing|failed).*\Q$name\E/s )
+            && $kept5->( $cols, $loop, $name, $torn ),
+            "bare stop_collectors torn $name registers failure or dies, record retained, never plain success" );
+    }
+    # Torn supervisor state, no pidfile, through the real
+    # stop verdict road: registered loudly, never deleted.
+    {
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', undef );
+        my $ssf = $m->_collector_supervisor_statefile;
+        File::Path::make_path( ( File::Spec->splitpath($ssf) )[1] );
+        open my $fh, '>', $ssf or die $!; print {$fh} $torn; close $fh;
+        ok( !-f $m->_collector_supervisor_pidfile && $slurp5->($ssf) eq $torn,
+            'premise: torn supervisor state stands, no pidfile' );
+        my ( $r, $died, $err ) = ( undef, 0, '' );
+        capture { $died = !eval { $r = $m->stop_target( scope => 'collector' ); 1 }; $err = $@ // '' };
+        my $ok = ( $slurp5->($ssf) // "\0" ) eq $torn && kill( 0, $live5 );
+        if ($died) { $ok &&= length $err }
+        else {
+            my $text = join ' ', map { join ' ', grep defined, values %$_ }
+              @{ $r->{collectors} || [] };
+            my ($rc) = run_lifecycle( 'stop', $r, 'collector' );
+            $ok &&= $text =~ /supervisor/i
+              && $text =~ /left standing|failed|unproven|unreadable|torn/i
+              && rc_failure($rc);
+        }
+        ok( $ok, 'torn supervisor: loud die or registered failure rc 1..255, statefile byte-identical, never silent delete' );
+    }
+    # Readable controls, no over-refusal, no latch: dead,
+    # absent, stopped (ruled nobody), unparseable pid in a
+    # readable record (standing ruling unchanged).
+    for my $case (
+        [ 'dead readable', qq({"pid":$dead5,"status":"running"}) ],
+        [ 'absent record', undef ],
+        [ 'stopped live', qq({"pid":$live5,"status":"stopped"}) ],
+        [ 'unparseable pid readable', '{"pid":"abc","status":"running"}' ],
+    ) {
+        my ( $label, $bytes ) = @$case;
+        my ( $m, $cols, $loop ) = $make5->( 'c574clean', $bytes );
+        my ( $r, $died );
+        capture { $died = !eval { $r = $m->stop_target( scope => 'collector' ); 1 } };
+        my ($rc) = $died ? (-1) : run_lifecycle( 'stop', $r, 'collector' );
+        my ( $r2, $died2 );
+        capture { $died2 = !eval { $r2 = $m->stop_target( scope => 'collector' ); 1 } };
+        my ($rc2) = $died2 ? (-1) : run_lifecycle( 'stop', $r2, 'collector' );
+        ok( !$died && !$died2 && $rc == 0 && $rc2 == 0
+            && ( status_of( $r, 'c574clean' ) // '' ) !~ /left standing|failed/,
+            "control: $label rc0 twice, no latch, no survivor invented" );
+    }
+    kill 'KILL', $_->[0] for @kids5;
+    waitpid( $_->[0], 0 ) for @kids5;
+}
+
 done_testing();
 
 __END__

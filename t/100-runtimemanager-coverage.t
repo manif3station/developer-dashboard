@@ -2835,7 +2835,10 @@ is( $manager->_looks_like_collector_supervisor_process( {} ),  0, '_looks_like_c
     my $st_manager = build_manager( runner => $st_runner );
     my @targets = $st_manager->_collector_stop_targets(
         { 'st.ok' => 1, 'st.ok2' => 1, 'st.badpid' => 1, 'st.name' => 1, 'st.status' => 1, 'st.nonhash' => 1 } );
-    is_deeply( [ sort map { $_->{name} } @targets ], [ 'st.ok', 'st.ok2' ], '_collector_stop_targets keeps only state-confirmed live collectors' );
+    # Issue 574: the directory names the record - a mismatched
+    # name field on a live running pid is a target, never dropped
+    # whole; stopped, no pid and non-hash still stay out.
+    is_deeply( [ sort map { $_->{name} } @targets ], [ 'st.name', 'st.ok', 'st.ok2' ], '_collector_stop_targets keeps live state collectors by directory name, mismatched name field included' );
 
     my @all = $st_manager->_collector_stop_targets( {} );
     ok( ( grep { $_->{name} eq 'run.x' } @all ), '_collector_stop_targets includes running loops when no wanted set is given' );
@@ -3621,7 +3624,12 @@ is( $manager->_web_runtime_matches_pid( {}, 5, 0 ), 0, '_web_runtime_matches_pid
     );
     my $st_manager = build_manager( runner => $st_runner );
     my @targets = $st_manager->_collector_stop_targets( { 'st.noname' => 1, 'st.nostatus' => 1 } );
-    is_deeply( \@targets, [], '_collector_stop_targets rejects state entries missing a matching name or an active status' );
+    # Issue 574: only stopped is nobody - a live pid with no name
+    # field or no status is a target by directory name.
+    is_deeply(
+        [ map { [ $_->{name}, $_->{pid} ] } sort { $a->{name} cmp $b->{name} } @targets ],
+        [ [ 'st.noname', $$ ], [ 'st.nostatus', $$ ] ],
+        '_collector_stop_targets keeps live state entries missing a name field or a status' );
 }
 
 # _collector_runtime_ready: an undef name (line 3162)
