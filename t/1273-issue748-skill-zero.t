@@ -52,6 +52,7 @@ use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 
+use Capture::Tiny qw(capture);
 use Developer::Dashboard::Auth;
 use Developer::Dashboard::CLI::Suggest;
 use Developer::Dashboard::Config;
@@ -422,14 +423,21 @@ CHILD
     require Developer::Dashboard::CLI::Skills;
     my $cli = sub {
         my (@args) = @_;
-        my $out = '';
-        my $rc  = eval {
-            local *STDOUT;
-            open STDOUT, '>', \$out or die $!;
-            Developer::Dashboard::CLI::Skills::run_skills_command(
-                command => 'skills', args => \@args );
+        # fd capture, never a scalar STDOUT: building paths on
+        # Windows secures directories through Platform::_capture,
+        # whose fd save/restore destroys a localized scalar handle
+        # (proven: child noise leaks, later prints lost - proof
+        # 1503 cell 39). Capture::Tiny is t/92's standing shape.
+        my ( $rc, $err );
+        my ( $out, undef, $ok ) = capture {
+            $rc = eval {
+                Developer::Dashboard::CLI::Skills::run_skills_command(
+                    command => 'skills', args => \@args );
+            };
+            $err = $@ // '';
+            return defined $rc ? 1 : 0;
         };
-        return ( defined $rc ? $rc : -1, $out, $@ // '' );
+        return ( defined $rc ? $rc : -1, $out // '', $ok ? '' : ( $err // 'died' ) );
     };
     my ( $rc, $out, $err ) = $cli->( 'usage', '0', '-o', 'json' );
     ok( $rc == 0 && $out =~ /"name"\s*:\s*"0"/ && $err eq '',
