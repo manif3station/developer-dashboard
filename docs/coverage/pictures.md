@@ -81,7 +81,33 @@ above) and task-board (a real interactive d2 restart, every step
 named as it runs, then the final table - the unit the 44 did not
 carry).
 
-## Stale (0)
+## Stale and suspect at master 7c1922b9941c (20 Dec 2026)
+
+The 40 current, 0 stale figure above is historical, as at cdf57972,
+and no longer stands. Merged work since has made at least three
+pictures stale: editor-workspace and editor-phone (captured 18 Dec,
+before the Play state labels, the TITLE input and CODE sequence,
+the editor CSS, the "How saving works" guidance section and the
+clickable missing ICON all merged) and editor-top-chrome (the same
+chrome, older). Suspect, not credited current until re-viewed
+against the real product: rendered-page, page, source-view and
+provider-page (editor neighbours); doctor and doctor-fix (the
+legacy page-name check now runs in every doctor report, so a clean
+report may look unchanged but that is unverified, and the rescue
+state is a candidate new unit); serve and task-board (proven
+identity and staging wording); websocket-live (liveness and Unicode
+merged; a normal live frame may be unchanged); collector-list and
+collector-watchdog, light; the runtime-lifecycle diagram (proven
+identity, staging and the steward touch what it draws) and
+collector-flow, light. The Mac menu pictures are to be verified on
+the Mac rig with the missing captures. Recapture is deliberately
+once, after the unmerged tickets that change each surface again,
+not piecemeal now; no picture was recaptured or faked in this pass.
+The denominator will move at final re-enumeration: candidate new
+units include the legacy rescue state and the saving states, and
+further states only if the tickets carrying them merge.
+
+Earlier record, superseded above:
 
 serve was recaptured on a clean Linux home and is current above.
 editor-workspace and editor-phone went stale when issue 592 changed
@@ -115,5 +141,6 @@ proved unstageable.
 
 The Mac and Windows captures on their rigs, an ask session with an
 approved backend, and a re-enumeration at the final master. Until
-then the honest figure stands at 40 current of 45, 0 stale,
-5 missing.
+then the honest figure is 40 present of 45 listed, at least
+3 stale, about 10 suspect, 5 missing, denominator to be
+re-enumerated at the final master. 100 percent is not claimed.
