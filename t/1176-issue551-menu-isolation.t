@@ -4978,7 +4978,7 @@ SKIP: {
 # a pid recycle cannot be ordered, so the live successor
 # stands at the noted pid with its own real token.
 SKIP: {
-    skip 'rollback claim cells need POSIX flock and tokens', 22
+    skip 'rollback claim cells need POSIX flock and tokens', 29
       if $^O eq 'MSWin32' || _runner( [ $^X, '-e', '1' ] )->_token_mode eq 'none';
     my $sleeper = sub {
         open my $pipe, '-|', '/bin/sh', '-c',
@@ -5065,6 +5065,37 @@ SKIP: {
             'stop: a spawning marker with another token stands' );
         kill 'KILL', $worker;
     }
+    {    # stop marker controls (Faye attack 20 Dec 2026):
+         # refusing every spawning marker would green 399
+        my $stop_marker = sub {
+            my ( $text, $mode ) = @_;
+            my $worker = $sleeper->('sleep 300');
+            my $wtok   = $token_of->($worker);
+            my $dir  = tempdir( CLEANUP => 1 );
+            my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+            $put->( $lock, $text );
+            local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+            my $r = _runner( [ $^X, '-e', '1' ] );
+            $r->{menu_pid} = $worker;
+            $r->{menu_pid_token} = $mode ? undef : $wtok;
+            $r->{_token_mode} = $mode if $mode;
+            $r->{_instance_record} = [ $worker, $mode ? undef : $wtok, undef ];
+            if ($mode) {    # none-token: censused while live, then ended
+                $r->{_census_pid} = $worker; $r->{_census_family} = [];
+                kill 'KILL', $worker; _gone_inside( 10, $worker );
+            }
+            my $stopped = $r->stop;
+            kill 'KILL', $worker;
+            return ( $wtok && $stopped, _slurp($lock) );
+        };
+        my ( $ok1, $left ) = $stop_marker->("spawning $$ $own\n");
+        ok( $ok1 && $left eq '', 'stop: the own spawning marker still clears' );
+        ( $ok1, $left ) = $stop_marker->("spawning $$\n");
+        ok( $ok1 && $left eq "spawning $$\n",
+            'stop: a tokenless spawning marker stands where tokens exist' );
+        ( $ok1, $left ) = $stop_marker->( "spawning $$\n", 'none' );
+        ok( $ok1 && $left eq '', 'stop none-token: the own marker still clears' );
+    }
     {    # held arbiter, own and successor, in children so a
          # blocking flock reds inside a bound
         my $script_dir = tempdir( CLEANUP => 1 );
@@ -5130,6 +5161,61 @@ CHILD
         is( $stood, "$succ $stok\n",
             'rollback held successor: byte-identical, no expiry road clears it' );
         ok( $said =~ /arbiter/i, 'rollback held successor: loud' )
+          or diag "warnings=[$said]";
+    }
+    {    # held arbiter at Runner->stop itself (Faye): the
+         # unbounded flock inside stop's eval hung service stop
+         # for ever; bounding only rollback would green the file
+        my $dir0 = tempdir( CLEANUP => 1 );
+        my $script = _write( File::Spec->catfile( $dir0, 'stop.pl' ), <<'CHILD' );
+use strict; use warnings;
+{ package Local::Menu551Store2;
+  sub new { bless {}, shift }
+  sub list_indicators { return ( { name => 'build', icon => 'B', status => 'ok' } ) } }
+require Developer::Dashboard::SystemMenu::Runner;
+my ( $lock, $pid, $token, $done ) = @ARGV;
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+my $r = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [ { name => 'build',
+        indicator => { macmenu => 1, icon => 'B' } } ] },
+    platform => 'macos', store => Local::Menu551Store2->new,
+    worker_command => [ $^X, '-e', '1' ] );
+$r->{menu_pid} = $pid; $r->{menu_pid_token} = $token;
+$r->{_instance_record} = [ $pid, $token, undef ];
+$r->stop;
+open my $fh, '>', $done or die $!; print {$fh} "done\n"; close $fh;
+CHILD
+        my $dead = $sleeper->('sleep 300');
+        my $dtok = $token_of->($dead);
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        $put->( $lock, "$dead $dtok\n" );
+        my $ready = File::Spec->catfile( $dir, 'held' );
+        my $holder = $sleeper->(
+            "open my \$a,'>>','$lock-arbiter' or die; flock(\$a,2) or die; "
+          . "open my \$h,'>','$ready'; print {\$h} 1; close \$h; sleep 300" );
+        for ( 1 .. 600 ) { last if -e $ready; select undef, undef, undef, 0.05 }
+        ok( $dtok && -e $ready, 'stop held premise: arbiter held over the own record' );
+        my $done = File::Spec->catfile( $dir, 'done' );
+        my $err  = File::Spec->catfile( $dir, 'err' );
+        my @inc  = map { "-I$_" } grep { !ref && length } @INC;
+        local $ENV{ERR551} = $err;
+        open my $pipe, '-|', '/bin/sh', '-c',
+          '"$@" > /dev/null 2> "$ERR551" & echo $!',
+          'sh', $^X, @inc, $script, $lock, $dead, $dtok, $done or die $!;
+        my $child = <$pipe>; chomp $child; close $pipe;
+        my $until = Time::HiRes::time() + 30;
+        select undef, undef, undef, 0.1 while !-e $done && Time::HiRes::time() < $until;
+        my $fin = -e $done ? 1 : 0;
+        kill 'KILL', $child if !$fin;
+        my $said = _slurp($err);
+        kill 'KILL', $holder, $dead;
+        ok( $fin, 'stop held: stop stays bounded, never a blocking flock' );
+        is( _slurp($lock), "$dead $dtok\n",
+            'stop held: nothing cleared without the arbiter' );
+        ok( $said =~ /arbiter/i
+              && $said =~ /not cleared|left standing|nothing (?:was )?cleared|skipp|refus|held|busy|unavailable/i,
+            'stop held: the skip is loud, naming the arbiter' )
           or diag "warnings=[$said]";
     }
     kill 'KILL', $succ;
