@@ -3798,9 +3798,12 @@ SKIP: {
         }
     }
 
-    # Ordinary render POSTs keep the legacy path. No editor field
-    # beyond the forwarded instruction itself stands in these
-    # bodies, so any honest Play discriminator leaves them alone.
+    # Ordinary render POSTs keep the legacy path. Issue 657
+    # supersedes the external half (Ryan, 20 Dec 2026): one
+    # shared strip list on every face, instruction not leaked,
+    # so an external redirect carries the ordinary pairs exact
+    # and no instruction, where 612 pinned it forwarded. The
+    # redirect itself and the untouched bookmark stand.
     my $forward_file = $store->page_file('forward612');
     make_path( dirname($forward_file) );
     my $forward_target = 'https://example.test/bookmark?from=saved';
@@ -3811,11 +3814,12 @@ SKIP: {
     };
     $stand_forward->();
     my ( $plain, $plain_err ) =
-      $request->( path => '/app/forward612', method => 'POST', body => 'instruction=Keep+upright' );
+      $request->( path => '/app/forward612', method => 'POST', body => 'instruction=Keep+upright&keep612=1&token=t612&mode=render' );
     is( $plain && $plain->[0], 302, '612 ordinary POST: a forwarded instruction field still redirects' )
       or diag $plain_err;
-    like( $plain ? ( $plain->[3]{Location} // '' ) : '', qr/[?&]instruction=Keep%20upright(?:&|\z)/,
-        '612 ordinary POST: the instruction field is forwarded to the destination, not parsed' );
+    is( $plain ? ( $plain->[3]{Location} // '' ) : '',
+        'https://example.test/bookmark?from=saved&keep612=1',
+        '612 ordinary POST: 657 - the external Location is the target and ordinary pair exact, no instruction, token or mode leaving the machine' );
     is( $store->read_saved_entry('forward612'), $forward_target,
         '612 ordinary POST: the URL bookmark stands untouched' );
 
@@ -3825,8 +3829,9 @@ SKIP: {
         method => 'POST',
         body   => 'instruction=' . uri_escape( $instruction_for->( 'forward612', 'hijack-612' ) ),
     );
-    is( $document && $document->[0], 302,
-        '612 ordinary POST: even a valid bookmark document in a forwarded field redirects' )
+    ok( $document && $document->[0] == 302
+          && ( $document->[3]{Location} // '' ) !~ /[?&]instruction(?:=|&|\z)/,
+        '612 ordinary POST: even a valid bookmark document in a forwarded field redirects, and 657 leaks no instruction externally' )
       or diag $document_err;
     is( $store->read_saved_entry('forward612'), $forward_target,
         '612 ordinary POST: a forwarded document never overwrites the bookmark' );

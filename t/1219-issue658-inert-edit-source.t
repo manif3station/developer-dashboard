@@ -2274,7 +2274,7 @@ my $show = sub {
 print "MARKER658\n";
 print 'QS=[' . ( $ENV{QUERY_STRING} // '' ) . "]\n";
 print 'PJ=[' . ( $ENV{DEVELOPER_DASHBOARD_AJAX_PARAMS} // '' ) . "]\n";
-print 'PM=[' . $show->( params()->{mode} ) . "]\n";
+print 'PM=[' . ( exists params()->{mode} ? $show->( params()->{mode} ) : 'absent' ) . "]\n";
 print 'PX=[' . $show->( params()->{x} ) . "]\n";
 PERL
     for my $case (
@@ -2294,10 +2294,18 @@ PERL
         close $fh or die "close $file: $!";
     }
 
+    # Issue 657 supersedes the mode half of these cells (Ryan,
+    # 20 Dec 2026): one shared strip list on every face, so mode
+    # is GONE from QUERY_STRING, the params JSON and params(),
+    # never the last-wins string 658 pinned. Ajax still refuses
+    # nothing and executes; ordinary duplicate x beside every
+    # mode case stands last-wins exact, so a fix emptying the
+    # carriers or collapsing ordinary pairs reds. Internal mode
+    # travel (bookmark forward, source/edit, links) is untouched
+    # above and stands as 658 navigation.
     # One Ajax cell, five judgements: status, the handler's own
-    # marker, and the last-wins string in QUERY_STRING, in the
-    # params JSON and in params() - never ARRAY(0x, never a JSON
-    # array, never a reference where a string stood.
+    # marker, and the carriers exact - never ARRAY(0x, never a
+    # JSON array, never a reference where a string stood.
     my $ajax_cell = sub {
         my (%args) = @_;
         my ( $r, $err ) = _request( $main, %{ $args{request} } );
@@ -2310,53 +2318,68 @@ PERL
             "$label: the handler really ran, its own marker in the stream" )
           or diag "body starts: " . substr( $r->[2], 0, 300 );
         my ($qs) = $r->[2] =~ /^QS=\[(.*)\]$/m;
-        ok( defined $qs && $qs =~ /(?:\A|&)\Q$key\E=\Q$want\E(?:&|\z)/
-              && scalar( () = $qs =~ /(?:\A|&)\Q$key\E=/g ) == 1 && $qs !~ /ARRAY/,
-            "$label: QUERY_STRING carries $key=$want exactly once, the last value a string, never repeated pairs or ARRAY(0x" )
-          or diag "QUERY_STRING was: " . ( $qs // '(none)' );
         my ($pj) = $r->[2] =~ /PJ=\[(.*?)\n\]\nPM=/s;
-        ok( defined $pj && $pj =~ /"\Q$key\E"\s*:\s*"\Q$want\E"/ && $pj !~ /"\Q$key\E"\s*:\s*\[/,
-            "$label: the params JSON carries $key as the string $want, never a JSON array" )
-          or diag "params JSON was: " . ( $pj // '(none)' );
-        my $field = $key eq 'mode' ? 'PM' : 'PX';
-        ok( index( $r->[2], "$field=\[scalar:$want\]" ) >= 0,
-            "$label: params() holds $key as the last-wins string $want, never a reference" )
-          or diag "body was: " . substr( $r->[2], 0, 300 );
+        if ( $key eq 'mode' ) {
+            ok( defined $qs && $qs !~ /(?:\A|&)mode(?:=|&|\z)/
+                  && $qs =~ /(?:\A|&)x=two(?:&|\z)/
+                  && scalar( () = $qs =~ /(?:\A|&)x=/g ) == 1 && $qs !~ /ARRAY/,
+                "$label: QUERY_STRING carries no mode at all (657), ordinary duplicate x=two exactly once" )
+              or diag "QUERY_STRING was: " . ( $qs // '(none)' );
+            ok( defined $pj && $pj !~ /"mode"\s*:/ && $pj =~ /"x"\s*:\s*"two"/,
+                "$label: the params JSON carries no mode (657), ordinary x as the string two" )
+              or diag "params JSON was: " . ( $pj // '(none)' );
+            ok( index( $r->[2], 'PM=[absent]' ) >= 0
+                  && index( $r->[2], 'PX=[scalar:two]' ) >= 0 && $r->[2] !~ /ARRAY/,
+                "$label: params() holds no mode (657), ordinary x the last-wins string two" )
+              or diag "body was: " . substr( $r->[2], 0, 300 );
+        }
+        else {
+            ok( defined $qs && $qs =~ /(?:\A|&)\Q$key\E=\Q$want\E(?:&|\z)/
+                  && scalar( () = $qs =~ /(?:\A|&)\Q$key\E=/g ) == 1 && $qs !~ /ARRAY/,
+                "$label: QUERY_STRING carries $key=$want exactly once, the last value a string, never repeated pairs or ARRAY(0x" )
+              or diag "QUERY_STRING was: " . ( $qs // '(none)' );
+            ok( defined $pj && $pj =~ /"\Q$key\E"\s*:\s*"\Q$want\E"/ && $pj !~ /"\Q$key\E"\s*:\s*\[/,
+                "$label: the params JSON carries $key as the string $want, never a JSON array" )
+              or diag "params JSON was: " . ( $pj // '(none)' );
+            ok( index( $r->[2], "PX=\[scalar:$want\]" ) >= 0,
+                "$label: params() holds $key as the last-wins string $want, never a reference" )
+              or diag "body was: " . substr( $r->[2], 0, 300 );
+        }
     };
     my $saved = 'echo658-saved-ran';
     my $skill = 'echo658-skill-ran';
 
     $ajax_cell->( marker => $saved, want => 'one',
         label => '658 ajax control saved: a single mode=one',
-        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=one' } );
+        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=one&x=one&x=two' } );
     $ajax_cell->( marker => $saved, key => 'x', want => 'two',
         label => '658 ajax control saved: duplicate x, last wins as it always has',
         request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&x=one&x=two' } );
     $ajax_cell->( marker => $saved, want => 'two',
         label => '658 ajax control saved: query mode=one under body mode=two, the body wins whole',
-        request => { path => '/ajax', method => 'POST', query => 'file=echo658.pl&mode=one', body => 'mode=two' } );
+        request => { path => '/ajax', method => 'POST', query => 'file=echo658.pl&mode=one&x=one&x=two', body => 'mode=two' } );
 
     $ajax_cell->( marker => $saved, want => 'two',
         label => '658 ajax saved: differing duplicates mode=one and mode=two in the query',
-        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=one&mode=two' } );
+        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=one&mode=two&x=one&x=two' } );
     $ajax_cell->( marker => $saved, want => 'two',
         label => '658 ajax saved: identical duplicates mode=two and mode=two',
-        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=two&mode=two' } );
+        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=two&mode=two&x=one&x=two' } );
     $ajax_cell->( marker => $saved, want => 'two',
         label => '658 ajax saved: a POST whose query carries differing duplicates',
-        request => { path => '/ajax', method => 'POST', query => 'file=echo658.pl&mode=one&mode=two', body => 'probe658=1' } );
+        request => { path => '/ajax', method => 'POST', query => 'file=echo658.pl&mode=one&mode=two&x=one&x=two', body => 'probe658=1' } );
     $ajax_cell->( marker => $saved, want => 'two',
         label => '658 ajax saved: differing duplicates in the POST body itself',
-        request => { path => '/ajax', method => 'POST', query => 'file=echo658.pl', body => 'mode=one&mode=two' } );
+        request => { path => '/ajax', method => 'POST', query => 'file=echo658.pl&x=one&x=two', body => 'mode=one&mode=two' } );
     $ajax_cell->( marker => $saved, want => 'two',
         label => '658 ajax saved: the /ajax/<file> route, differing duplicates',
-        request => { path => '/ajax/echo658.pl', method => 'GET', query => 'mode=one&mode=two' } );
+        request => { path => '/ajax/echo658.pl', method => 'GET', query => 'mode=one&mode=two&x=one&x=two' } );
     $ajax_cell->( marker => $skill, want => 'two',
         label => '658 ajax skill: differing duplicates through the skill handler',
-        request => { path => '/ajax/skill658/echo658.pl', method => 'GET', query => 'mode=one&mode=two' } );
+        request => { path => '/ajax/skill658/echo658.pl', method => 'GET', query => 'mode=one&mode=two&x=one&x=two' } );
     $ajax_cell->( marker => $skill, want => 'two',
         label => '658 ajax skill: identical duplicates through the skill handler',
-        request => { path => '/ajax/skill658/echo658.pl', method => 'GET', query => 'mode=two&mode=two' } );
+        request => { path => '/ajax/skill658/echo658.pl', method => 'GET', query => 'mode=two&mode=two&x=one&x=two' } );
 
     # Lena pin-attack correction (19 Dec 2026): one and two
     # red a fix that judges unknown Ajax modes, but a fix
@@ -2366,10 +2389,10 @@ PERL
     # the last value is the string handed over.
     $ajax_cell->( marker => $saved, want => 'render',
         label => '658 ajax saved: differing recognised duplicates mode=edit and mode=render',
-        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=edit&mode=render' } );
+        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=edit&mode=render&x=one&x=two' } );
     $ajax_cell->( marker => $saved, want => 'edit',
         label => '658 ajax saved: a single recognised mode=edit',
-        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=edit' } );
+        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=edit&x=one&x=two' } );
 
     # The transient token code block, the other unjudged Ajax
     # boundary: it runs in process, so params() is the face a
@@ -2378,14 +2401,16 @@ PERL
     # clean room, as the token loader above already proves.
     my $code = <<'PERL';
 my $value = params()->{mode};
+my $present = exists params()->{mode};
 print "echo658-token-ran\n";
-print 'PM=[' . ( ref($value) || 'scalar' ) . ':'
-  . ( ref($value) eq 'ARRAY' ? join( ',', @{$value} ) : ( $value // '' ) ) . "]\n";
+print 'PM=[' . ( $present ? ( ref($value) || 'scalar' ) . ':'
+  . ( ref($value) eq 'ARRAY' ? join( ',', @{$value} ) : ( $value // '' ) ) : 'absent' ) . "]\n";
+print 'PX=[scalar:' . ( params()->{x} // '' ) . "]\n";
 PERL
     my $ajax_token = encode_payload($code);
     for my $case (
-        [ 'differing duplicates mode=one and mode=two', 'mode=one&mode=two' ],
-        [ 'identical duplicates mode=two and mode=two', 'mode=two&mode=two' ],
+        [ 'differing duplicates mode=one and mode=two', 'mode=one&mode=two&x=one&x=two' ],
+        [ 'identical duplicates mode=two and mode=two', 'mode=two&mode=two&x=one&x=two' ],
       )
     {
         my ( $name, $query ) = @{$case};
@@ -2396,8 +2421,9 @@ PERL
         ok( index( $r->[2], 'echo658-token-ran' ) >= 0,
             "658 ajax transient: $name, the code block really ran" )
           or diag "body starts: " . substr( $r->[2], 0, 300 );
-        ok( index( $r->[2], 'PM=[scalar:two]' ) >= 0 && $r->[2] !~ /ARRAY/,
-            "658 ajax transient: $name, params() holds mode as the last-wins string two, never a reference" )
+        ok( index( $r->[2], 'PM=[absent]' ) >= 0
+              && index( $r->[2], 'PX=[scalar:two]' ) >= 0 && $r->[2] !~ /ARRAY/,
+            "658 ajax transient: $name, params() holds no mode (657 supersedes), ordinary x last-wins two" )
           or diag "body was: " . substr( $r->[2], 0, 300 );
     }
 }

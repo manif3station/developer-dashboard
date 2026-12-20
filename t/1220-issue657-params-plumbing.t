@@ -866,6 +866,60 @@ my $seed_bookmark = sub {
       or diag 'saved ' . $seen->($saved_params) . '; skill ' . $seen->($skill_params);
 }
 
+# Lucas's two limits (657 conflict record, Ryan 20 Dec 2026).
+# (a) Nav params are the host page STATE (App.pm runtime_context
+# params = page state), and request transient keys are already
+# deleted before that state merge (_page_with_runtime_state), so
+# a mode or token there is the page's own stash, never request
+# params. Template/host state unchanged is a ticket requirement:
+# the stash stands in nav params, the request's mode/token do not.
+{
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            "TITLE: Nav657\n$sep\nBOOKMARK: nav/nav657.tt\n$sep\n"
+          . q~CODE0: my $p = params(); print 'NAV' . '657[mode=' . ($p->{mode}//'') . ' token=' . ($p->{token}//'') . ' q=' . ($p->{q}//'') . ']';~ . "\n$sep\n"
+          . "HTML: <p>nav657-mk</p>\n" ) );
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            "TITLE: Host657\n$sep\nBOOKMARK: host657\n$sep\n"
+          . "STASH: mode => 'stashmode657', token => 'stashtoken657'\n$sep\n"
+          . "HTML: <p>host657-mk</p>\n" ) );
+    my ( $r, $e ) = $request->( path => '/app/host657',
+        query => 'q=one&mode=render&token=req657' );
+    my $body = $r ? $r->[1] : '';
+    ok( $r && $r->[0] == 200 && index( $body, 'host657-mk' ) >= 0
+          && $body =~ /NAV657\[/,
+        '657 premise: the host renders and the nav CODE block runs and dumps its params' )
+      or diag $r ? "answered $r->[0]: " . substr( $body, 0, 300 ) : "died: $e";
+    ok( index( $body, 'NAV657[mode=stashmode657 token=stashtoken657 q=one]' ) >= 0,
+        '657 params: nav params keep the host stash mode and token exact beside the ordinary request pair, never the request mode or token' )
+      or diag 'nav dump: ' . ( $body =~ /(NAV657\[[^\]]*\])/ ? $1 : 'none' );
+}
+
+# (b) The local-token bookmark by design (Sana): a saved
+# 127.0.0.1 target on the server _PORT carrying token= is this
+# dashboard itself, dispatched internal, never an external
+# redirect with the token stripped or leaked.
+{
+    my $page = Developer::Dashboard::PageDocument->from_instruction(
+        $instruction_for->(undef) );
+    my $token = $store->encode_page($page);
+    my $file = $store->page_file('local657');
+    make_path( dirname($file) );
+    open my $fh, '>', $file or die "seed local bookmark: $!";
+    print {$fh} "http://127.0.0.1:7899/?mode=render&q=one&extra=2&token=$token\n";
+    close $fh or die "close local bookmark: $!";
+    local $ENV{_PORT} = '7899';
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    my ( $r, $e ) = $request->( path => '/app/local657' );
+    my $body = $r ? $r->[1] : '';
+    ok( $r && $r->[0] == 200 && index( $body, 'page657-mk' ) >= 0,
+        '657 params: a local-token bookmark on the server port still dispatches internal and renders its token page, never stripped into a dead external redirect' )
+      or diag $r ? "answered $r->[0] location " . ( $r->[2]{Location} // '' ) : "died: $e";
+    is( $canonical->( $dumped->($body) ),
+        $canonical->( { q => 'one', extra => '2' } ),
+        '657 params: that internal render sees the ordinary pairs exact, no token or mode in params()' )
+      or diag 'seen ' . $seen->( $dumped->($body) );
+}
+
 done_testing();
 
 __END__
@@ -961,8 +1015,9 @@ judges it; one shared strip in App.pm would clean it anyway.
 =item Nav fragment params
 
 _nav_items_html prepares nav pages with the host page's state,
-stash included, as their params. Unruled and unpinned; a nav
-CODE block is the one render face this file does not judge.
+stash included, as their params. Ruled and pinned above (Ryan,
+20 Dec 2026): request transient keys never enter that state, so
+a stash mode or token stands; host state unchanged.
 
 =item Edit and source GET
 
