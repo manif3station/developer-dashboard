@@ -4967,7 +4967,7 @@ HTML
         BAR_HTML    => _editor_topbar_html($title, $urls->{render} || '', $request_tier eq 'helper' ? 1 : 0, _editor_user_html($page)),
         CHROME_HTML => $self->_editor_root_chrome_html($page, $urls),
         RAIL_HTML   => _editor_rail_html($section_states, $first_section, $section_bodies),
-        INTRO_HTML  => _editor_intro_html($section_states),
+        INTRO_HTML  => _editor_intro_html( $section_states, $page->{meta}{missing_address} ),
         GUIDE_HTML  => _editor_guide_html( $section_states, $page->{meta}{source_kind} || '', $page->id // '' ),
         ADDABLES_HTML => _editor_addables_html($section_states),
         NOTICE_HTML => ( $page->{meta}{editor_notice}
@@ -5324,14 +5324,28 @@ sub _editor_topbar_html {
       . '</div></header>';
 }
 
-# _editor_intro_html($states)
+# _editor_intro_html($states, $missing_address)
 # Renders the centre's introduction card. On the blank starting
 # point it states that starting point; on a page that already
-# holds its own blocks it says so in general words.
-# Input: section states hash reference.
+# holds its own blocks it says so in general words. Issue 698:
+# a missing named page is neither, and its template blocks must
+# never be read as existence, so the missing state travels in
+# whole from _missing_named_page_response as the canonical
+# address and is stated first, before any block inference.
+# Input: section states hash reference, and for a missing named
+# page its canonical percent-encoded /app/<id> address, else
+# undef.
 # Output: HTML string.
 sub _editor_intro_html {
-    my ($states) = @_;
+    my ( $states, $missing_address ) = @_;
+    if ( defined $missing_address && $missing_address ne '' ) {
+        return '<section class="editor-intro">'
+          . '<h1>This page does not exist yet</h1>'
+          . '<p>No page is saved at ' . _escape_html($missing_address)
+          . '. This is a blank starting point for that address. '
+          . 'Check the address if you expected an existing page; save this page to create it here.</p>'
+          . '</section>';
+    }
     $states = _editor_canonical_states($states);
     my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
     my $blank =
@@ -6784,6 +6798,25 @@ sub _missing_named_page_response {
     my $page = Developer::Dashboard::PageDocument->from_instruction($instruction);
     $page->{meta}{raw_instruction} = $instruction;
     $page->{meta}{source_kind} = 'saved';
+    # Issue 698: this seat also serves ids the editable loaders
+    # could not open, which is not the same as nothing standing
+    # there. A raw, corrupt, empty, nested or non-ASCII saved
+    # entry, and a skill page through its bookmarks/ alias,
+    # stand at the address in the product's own standing check,
+    # so they never carry missing, no-page-saved or
+    # save-to-create words - an invite to save the blank template
+    # over them. Only where nothing stands must the editor say
+    # so rather than let the template read as a page that already
+    # holds blocks. The address named is the canonical browser
+    # href alone - percent-encoded once, segment by segment, no
+    # query, token or filesystem path - never the raw request
+    # path, so a script-shaped or query-carrying id shows nothing
+    # it should not. An id that normalises to no address names
+    # none.
+    if ( !$self->_named_page_exists($id) ) {
+        my $missing_address = $self->_saved_page_href($id);
+        $page->{meta}{missing_address} = $missing_address if $missing_address ne '';
+    }
     return [ 200, 'text/html; charset=utf-8', $self->_edit_html($page) ];
 }
 
