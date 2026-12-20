@@ -1492,9 +1492,33 @@ static int ps1_component_equal(const char *root_id, char **rcomps, int i,
     return 0;
 #else
     if (!ps1_ascii_fold_equal(a, b)) return 0;
-    if (i == 0) return 1; /* drive letter or UNC server: no parent */
-    Buf parent; buf_init(&parent);
     int cls = ps1_identity_root_class(root_id);
+    if (i == 0) {
+        /* Issue 777: only a component with truly no governing
+           directory folds unqueried. Class 2 first is a UNC
+           server name (the extended/device "?" and "." markers
+           compare exactly above), and a bare plain drive letter
+           is the drive itself. Every ordinary first filename is
+           governed like later components: a rooted one by the
+           current drive root, a drive-relative one ("C:Foo", one
+           component as split) by that drive's current directory,
+           and a plain relative one by the real process directory,
+           so CaseHome and casehome stay distinct layers where
+           that directory reports case-sensitive and still dedup
+           where it is tolerant. A failed query answers tolerant,
+           as for every parent below. */
+        if (cls == 2) return 1;
+        if (cls == 1) return !ps1_dir_case_sensitive("\\");
+        if (((b[0] >= 'A' && b[0] <= 'Z') || (b[0] >= 'a' && b[0] <= 'z')) && b[1] == ':') {
+            if (b[2] == '\0') return 1;
+            char gov[3] = { b[0], ':', '\0' };
+            /* The drive letter itself never carries case, so a
+               sensitive directory judges the filename part only. */
+            return !ps1_dir_case_sensitive(gov) || strcmp(a + 2, b + 2) == 0;
+        }
+        return !ps1_dir_case_sensitive(".");
+    }
+    Buf parent; buf_init(&parent);
     for (int k = 0; k < cls; k++) buf_putc(&parent, PS1_SEP);
     for (int k = 0; k < i; k++) {
         if (parent.len > 0 && !ps1_is_sep(parent.data[parent.len - 1])) buf_putc(&parent, PS1_SEP);
