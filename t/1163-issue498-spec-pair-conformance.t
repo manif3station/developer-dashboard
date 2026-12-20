@@ -131,8 +131,8 @@ is( scalar @{ $spec->{regions}{left_rail}{entries} }, 8,
     'premise: the spec carries the eight rail entries' );
 is( scalar @{ $spec->{regions}{centre_column}{blocks} }, 5,
     'premise: the spec carries the five centre blocks' );
-is( scalar @{ $spec->{regions}{right_guidance_panel}{elements} }, 7,
-    'premise: the spec carries the seven guidance elements' );
+is( scalar @{ $spec->{regions}{right_guidance_panel}{elements} }, 9,
+    'premise: the spec carries the nine guidance elements' );
 
 # The markdown rail table's rows, keyed by name and tag:
 # the fresh-form row and, for TITLE and STASH, the
@@ -307,7 +307,14 @@ sub _judge_pair {
     is_deeply( \@served_items, $g[5]{items},
         "guidance Tab sequence: the served list carries the spec's items" );
     my ($md_close) = $md =~ /^  7\. A paragraph: "([^"]+)"/m;
-    _judge_pair( 'guidance closing paragraph', $md_close, $g[6]{text}, 0 );
+    _judge_pair( 'guidance Tab closing paragraph', $md_close, $g[6]{text}, 0 );
+    # Issue 672: the final section. The fresh serve above
+    # carries the cannot-save-yet form; the other forms are
+    # t/1222's cells.
+    my ($md_saving_h3) = $md =~ /^  8\. h3: "([^"]+)"/m;
+    _judge_pair( 'guidance saving heading', $md_saving_h3, $g[7]{text}, 0 );
+    my ($md_saving) = $md =~ /^  9\. A paragraph: "([^"]+)"/m;
+    _judge_pair( 'guidance saving paragraph', $md_saving, $g[8]{text}, 0 );
 }
 
 done_testing();
