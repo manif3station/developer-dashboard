@@ -39,3 +39,4 @@
 ^t/1170-issue544-top-status-xss\.t$
 ^t/1223-issue672-editor-saving-alerts\.t$
 ^t/1218-issue633-node-census\.t$
+^t/1268-issue741-collector-labels\.t$
