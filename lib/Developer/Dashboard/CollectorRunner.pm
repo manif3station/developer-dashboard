@@ -607,6 +607,34 @@ sub _adopt_existing_loop_if_running {
         # create a DUPLICATE loop when it races the fresh loop before that loop
         # has set its process title.
         if ( $self->_is_managed_loop( $pid, $name ) || $self->_state_confirms_managed_loop( $name, $pid ) ) {
+
+            # Issue 617 hostile: the gate above proved this
+            # holder this runtime's loop (its loop-and-runtime
+            # environ, its launch argv with this runtime's
+            # key, or its token-exact record), never a holder
+            # somebody merely found, so its start token is
+            # read here and the record stands complete exact.
+            # The writer alone dropped the other live pid for
+            # want of a token nobody had read, leaving a
+            # pid-less running claim, and the adopt then
+            # published the bare pidfile anyway. A token that
+            # cannot be read publishes nothing at all - no
+            # bare pidfile, no pid, no running claim - loud,
+            # the pre-existing loop unsignalled, and its exact
+            # pid returned: start_loop spawns on undef, so
+            # undef here would launch a duplicate beside the
+            # live unproven loop.
+            my %identity = $self->_loop_identity_fields($pid);
+            delete $identity{$_}
+              for grep { defined $identity{$_}
+                && !( $identity{$_} =~ /\A\d+\z/ && $identity{$_} > 0 ) }
+              qw(startticks starttime);
+            if ( !defined $identity{startticks} && !defined $identity{starttime} ) {
+                warn "d2: collector loop '$name' pid $pid identity token unreadable; "
+                  . "no unproven bare pidfile or running record is published, "
+                  . "the loop is left unsignalled and no duplicate is spawned\n";
+                return $pid;
+            }
             $self->_write_loop_state(
                 $name,
                 {
@@ -617,6 +645,13 @@ sub _adopt_existing_loop_if_running {
                     schedule     => $schedule_mode,
                     status       => 'running',
                     heartbeat_at => _now_iso8601( tz => "local" ),
+
+                    # The proven generation's own token and
+                    # scope; an old record's token never rides
+                    # the merge onto this holder.
+                    startticks => undef,
+                    starttime  => undef,
+                    %identity,
                 }
             );
 
@@ -635,7 +670,13 @@ sub _adopt_existing_loop_if_running {
             # this handle went out of scope (the same hazard left loop.json
             # empty and killed t/07 test 577). The close stays unchecked, as
             # before: a failed close must not kill start_loop outright.
-            if ( !-f $pidfile ) {
+            # Missing, torn or naming another pid alike: only
+            # a pidfile already carrying this exact pid stands
+            # unrepaired, so an empty file left -f never blocks
+            # the repair for ever.
+            my $recorded_pidfile = -f $pidfile ? eval { slurp_file($pidfile) } : undef;
+            chomp $recorded_pidfile if defined $recorded_pidfile;
+            if ( !defined $recorded_pidfile || $recorded_pidfile ne "$pid" ) {
 
                 # Issue 617: checked and atomic. An unchecked
                 # buffered close left a truncated pidfile

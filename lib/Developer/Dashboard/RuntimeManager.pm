@@ -202,7 +202,7 @@ sub start_web {
         # running record itself, written early enough that a
         # stop during the build proves it; a failed build
         # clears it below. No second write replaces it.
-        $self->_write_web_starting_record( $host, $port, $workers, $ssl, 'running' );
+        my $recorded = $self->_write_web_starting_record( $host, $port, $workers, $ssl, 'running' );
         local $0 = $self->_web_process_title( $host, $port );
         my $server = eval { $self->{app_builder}->( host => $host, port => $port, workers => $workers, ssl => $ssl ) };
         if ( my $build_error = $@ ) {
@@ -213,7 +213,14 @@ sub start_web {
         # pid, start token and scope - before it serves, so
         # a later stop proves it instead of guessing from a
         # title. Best effort beside the serve itself.
-        eval { $self->{files}->write( 'web_pid', "$$\n" ); 1; };
+        # Issue 617 hostile: the pidfile stands only beside
+        # that complete record. An unreadable own token
+        # minted no record and warned above; writing the
+        # bare web pid anyway persisted exactly the unproven
+        # pid every other road refuses, so persistence fails
+        # closed here and nothing tokenless is left for a
+        # later stop to guess from.
+        eval { $self->{files}->write( 'web_pid', "$$\n" ); 1; } if $recorded;
         $self->_start_websocket_companion;
         my $result    = eval { $server->run };
         my $run_error = $@;
