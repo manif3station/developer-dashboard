@@ -203,7 +203,7 @@ _save( "nav/$CAFE.tt", 'UTF8NAV-655' );
         }
     }
     SKIP: {
-        skip 'this filesystem cannot hold NFC and NFD nav names distinctly byte-exact; owed on a leg that can, not a pass', 16
+        skip 'this filesystem cannot hold NFC and NFD nav names distinctly byte-exact; owed on a leg that can, not a pass', 18
           if !$distinct;
         my $stage_nfd = sub {
             open my $fh, '>', "$nav_dir/$nfd_name" or die "stage NFD nav: $!";
@@ -251,6 +251,12 @@ _save( "nav/$CAFE.tt", 'UTF8NAV-655' );
         ok( scalar $nfd_log_lines->($bw) >= 1,
             '661 both standing: the NFD entry is still named in the log with its reason' )
           or diag 'warnings were: ' . join( '', @{$bw} );
+        my @ids661 = ( $b->[2] // '' ) =~ /data-nav-id="([^"]*)"/g;
+        is( scalar( grep { $_ eq "nav/$nfc_word.tt" } @ids661 ), 1,
+            '661x659 both standing: NFC data-nav-id exact once, never mojibake' )
+          or diag 'nav ids: ' . join( ' | ', @ids661 );
+        ok( !grep( { /the\x{0301}661/ } @ids661 ),
+            '661x659 both standing: no NFD data-nav-id reaches the DOM' );
         unlink "$nav_dir/$nfd_name", "$nav_dir/$nfc_name";
     }
 }
