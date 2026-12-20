@@ -471,7 +471,8 @@ for my $arm ( [ 'physical cwd, linked home', 1 ], [ 'linked cwd, physical home',
     my $fx = _fixture( label => 'chain', home => $home, cwd => $cwd,
                        state => File::Spec->catdir( $b, 'state' ) );
     my $target = $home;
-    my ( $link, $collapsed );
+    my $link;
+    my $collapsed = 0;
     for my $n ( 1 .. 4 ) {
         $link = _link( File::Spec->catdir( $b, "chain722-$n" ), $target, "chain $n" );
         # Each hop must name the previous link, or a collapsed
@@ -481,7 +482,7 @@ for my $arm ( [ 'physical cwd, linked home', 1 ], [ 'linked cwd, physical home',
             pass("premise chain $n: readlink names the previous link whole");
         }
         elsif ( $WIN && $stored eq _norm($home) ) {
-            $collapsed = 1;
+            $collapsed++;
             diag "premise chain $n: NTFS collapsed the hop to the real home";
         }
         else {
@@ -490,10 +491,15 @@ for my $arm ( [ 'physical cwd, linked home', 1 ], [ 'linked cwd, physical home',
         }
         $target = $link;
     }
-    if ($collapsed) {
-        skip 'chained links unstageable: NTFS collapsed a junction hop to the real home, named unrun', 1;
-    }
-    else {
+    # A collapsed hop prints no premise TAP, so the named skip
+    # carries the collapsed hops plus the Perl-key is and the
+    # eight Windows _judge cells: both arms print the same
+    # total, and the skip stands inside its labelled block
+    # (outside one, Test::More dies and the whole file is lost).
+    SKIP: {
+        skip 'chained links unstageable: NTFS collapsed a junction hop to the real home, named unrun',
+            $collapsed + 9
+            if $collapsed;
         my $lcwd = File::Spec->catdir( $link, 'work' );
         is( _perl_key( $fx, $link, $lcwd ), $fx->{key}, 'premise chain: Perl key through four links' );
         _judge( $fx, 'chained links', $link, $lcwd );
