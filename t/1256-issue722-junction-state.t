@@ -110,6 +110,10 @@ sub _bounded_taskkill {
         return if waitpid( $kpid, 1 ) > 0;
         select undef, undef, undef, 0.05;
     }
+    diag "bounded taskkill for pid $pid expired at five seconds: the "
+      . 'tree may stand, the kill that follows takes the direct '
+      . 'child only, and a grandchild such as icacls can orphan '
+      . 'holding the share';
     kill 9, $kpid;
     my $reap_by = time() + 2;
     while ( time() < $reap_by ) {
@@ -389,7 +393,15 @@ sub _cell_base { my $d = File::Spec->catdir( $base, 'c' . ++$seq ); make_path($d
     diag "hang guard: rc=$rc sig=$sig elapsed=$elapsed err=$err";
     like( $out, qr/looping722 ready/, 'hang guard: the looping helper really ran' );
     like( $err, qr/TIMED OUT after 3 seconds/, 'hang guard: expiry is named, never a silent return' );
-    ok( $elapsed >= 3 && $elapsed < 20,
+    # The true stated bound for _run_limit(3) on Windows: three
+    # seconds to the deadline (four where integer time() rounds
+    # that way), the bounded taskkill poll five, its reap two,
+    # and the child reap ten - 20 to 21 seconds where taskkill
+    # hangs and the killed child is unreapable for the full ten,
+    # the collapsing node of build 1542 exactly. Under 25 names
+    # that total with the spawn, so a correct bound never reds
+    # this cell on the leg the bound exists for.
+    ok( $elapsed >= 3 && $elapsed < 25,
         "hang guard: killed at the limit in bounded time (${elapsed}s)" );
 }
 
@@ -1231,7 +1243,11 @@ SKIP: {
 #     one icacls read plus one owner-only set. Timeout or
 #     non-zero is a named skip of the exact 10 with the evidence
 #     diagged - UNC unavailable or stalling on this leg, never a
-#     pass and never a hang. A green probe proves the share, so
+#     pass and never a hang. The judged Windows arm prints 11
+#     under done_testing (premise, fixture two, judge eight),
+#     every skip arm 10, nothing emitted before any skip
+#     decision: a deciding pack expects 11 judged, not skip.
+#     A green probe proves the share, so
 #     the cell then runs whole and any later stall stays a hard
 #     FAIL-SAFE failure, never a skip that would mask a product
 #     hang; diags before _fixture and _judge name the seat. The
@@ -1288,11 +1304,23 @@ print "step icacls read\n";
 my $rc = system( 'icacls', $scratch );
 die "icacls read status=$rc\n" if $rc != 0;
 print "step icacls owner-only set\n";
+# The product _windows_current_user road whole, never narrower:
+# the environment first, whoami for a service logon without it
+# (a Jenkins agent is exactly that class), or this probe would
+# skip UNC for ever on a leg where the fixture icacls works.
+# whoami lower-cases the spelling, which icacls accepts.
 my $user = defined $ENV{USERNAME} && $ENV{USERNAME} ne ''
   ? ( defined $ENV{USERDOMAIN} && $ENV{USERDOMAIN} ne ''
       ? "$ENV{USERDOMAIN}\\$ENV{USERNAME}" : $ENV{USERNAME} )
   : undef;
-die "no Windows user in the environment\n" if !defined $user;
+if ( !defined $user ) {
+    my $who = `whoami`;
+    my $wrc = $?;
+    $who = '' if !defined $who;
+    $who =~ s/\A\s+//; $who =~ s/\s+\z//;
+    $user = $who if $wrc == 0 && $who ne '' && $who !~ /[\r\n]/;
+}
+die "no Windows user from the environment or whoami\n" if !defined $user;
 $rc = system( 'icacls', $scratch, '/inheritance:r', '/grant:r', "$user:(OI)(CI)F" );
 die "icacls set status=$rc\n" if $rc != 0;
 print "step delete\n";
