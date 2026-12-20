@@ -83,8 +83,19 @@ my $preseed_jobs = $config->indicator_collectors(
 );
 $indicators->sync_collectors($preseed_jobs);
 
+# Issue 790: every hooked name is asserted to exist BEFORE any
+# reference is taken to it - taking a reference to a missing sub
+# creates a stub, which is how the issue 753 stored-JSON rename
+# left the decode counter structurally zero and the stable-zero
+# cell green vacuously. The next rename reds here, by name.
+ok( Developer::Dashboard::Web::App->can('json_encode'),
+    'premise: Web::App json_encode exists to hook' );
+ok( Developer::Dashboard::IndicatorStore->can('json_decode_stored'),
+    'premise: IndicatorStore json_decode_stored exists to hook' );
+ok( Developer::Dashboard::IndicatorStore->can('page_header_payload'),
+    'premise: IndicatorStore page_header_payload exists to hook' );
 my $original_json_encode = \&Developer::Dashboard::Web::App::json_encode;
-my $original_json_decode = \&Developer::Dashboard::IndicatorStore::json_decode;
+my $original_json_decode_stored = \&Developer::Dashboard::IndicatorStore::json_decode_stored;
 my $original_page_header_payload = \&Developer::Dashboard::IndicatorStore::page_header_payload;
 my $status_encodes = 0;
 my $status_decodes = 0;
@@ -107,9 +118,9 @@ my $request = sub {
         $status_encodes++ if ref($payload) eq 'HASH' && exists $payload->{array} && exists $payload->{hash};
         return $original_json_encode->(@_);
     };
-    local *Developer::Dashboard::IndicatorStore::json_decode = sub {
+    local *Developer::Dashboard::IndicatorStore::json_decode_stored = sub {
         $status_decodes++;
-        return $original_json_decode->(@_);
+        return $original_json_decode_stored->(@_);
     };
     local *Developer::Dashboard::IndicatorStore::page_header_payload = sub {
         $payload_builds++;
