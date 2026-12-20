@@ -337,6 +337,14 @@ sub _perl_key {
 
 my $base = '' . File::Temp->newdir( CLEANUP => 0 );
 my $seq  = 0;
+# Set only where cell 12 really staged a short name in this run.
+# Every cell base is a subdirectory of $base, so that is the
+# same volume proved short-name enabled, mechanically - never
+# an architecture or volume classifier. Cell 15 reads it: a
+# no-short answer after a staged cell 12 is a hard red, so the
+# deciding pack cannot green on a transient skip; where cell 12
+# itself skipped, the named unrun skip stands.
+my $short_name_staged = 0;
 sub _cell_base { my $d = File::Spec->catdir( $base, 'c' . ++$seq ); make_path($d); $d }
 
 # 0. The hang guard itself, on this leg: a helper that prints
@@ -662,6 +670,7 @@ SKIP: {
       . ' Win32::GetShortPathName' . ( $@ ? " error=$@" : '' );
     skip '8.3 unstageable: this volume made no short name, named unrun', 10
       if !defined $short || $short eq $ondisk || !-d $short;
+    $short_name_staged = 1;
     # Unsettled until this leg answers: does Perl identity keep
     # the short spelling or expand it? Diagged and asserted to
     # be one of the two known spellings, so the direction the
@@ -739,7 +748,7 @@ SKIP: {
       . " identity=$id perl_key=$ext_key plain_key=$plain_key direction="
       . ( $ext_key eq $plain_key ? 'Perl resolves under the prefix' : 'Perl stays extended' );
     ok( $id eq _identity($home) || $id =~ /\A\\\\\?\\/,
-        'premise extended junction: Perl identity is the plain real home or still extended, never a silent third spelling' );
+        'premise extended junction: Perl identity is the plain real home or still carries the extended prefix, and any prefixed spelling (extended link, extended real or name moved) is judged by the exact key agreement below, none prescribed' );
     isnt( _identity($home), File::Spec->canonpath($ext),
         'premise extended junction: plain real and extended link spellings differ, so one tree can tell the orders apart' );
     my $fx = _fixture( label => 'extended junction',
@@ -753,10 +762,16 @@ SKIP: {
 # 15. Extended 8.3 same spelling: the short name under the
 #     extended prefix, Perl key derived in-cell, C exactly that
 #     root. A walk that folds the prefix, or a guard that expands
-#     or preserves against Perl, reds. No short name on the volume
-#     is the named skip, never a pass.
+#     or preserves against Perl, reds. No short name is the named
+#     skip only where cell 12 also made none in this run; cell 12
+#     staged one on this same volume and a no-short answer here
+#     (transient included) is a hard red of all 15, never a skip
+#     the deciding pack can green on. Observability is the Perl
+#     state key itself differing from the plain long key, asserted
+#     before the fixture - spellings differing by the prefix alone
+#     prove nothing about the key a folding C would hash.
 SKIP: {
-    skip 'extended 8.3 is a Windows class, unrun on this leg', 14 if !$WIN;
+    skip 'extended 8.3 is a Windows class, unrun on this leg', 15 if !$WIN;
     my $b = _cell_base();
     my $ondisk = File::Spec->catdir( $b, 'longhome722directory' );
     make_path( File::Spec->catdir( $ondisk, 'work' ),
@@ -764,8 +779,14 @@ SKIP: {
     my $short = eval { require Win32; Win32::GetShortPathName($ondisk) };
     diag "premise extended 8.3: long=$ondisk short=" . ( $short // '<none>' )
       . ' Win32::GetShortPathName' . ( $@ ? " error=$@" : '' );
-    skip 'extended 8.3 unstageable: this volume made no short name, named unrun', 14
-      if !defined $short || $short eq $ondisk || !-d $short;
+    if ( !defined $short || $short eq $ondisk || !-d $short ) {
+        if ($short_name_staged) {
+            fail( "extended 8.3: cell 12 staged a short name in this run on this volume, so no short name here is a hard red, never a skip (cell $_ of 15 unjudged)" )
+              for 1 .. 15;
+            last SKIP;
+        }
+        skip 'extended 8.3 unstageable: this volume made no short name and cell 12 made none either, named unrun', 15;
+    }
     my $ext = '\\\\?\\' . $short;
     my $cwd = File::Spec->catdir( $ondisk, 'work' );
     ok( -d $ext, 'premise extended 8.3: the extended short spelling is a directory' );
@@ -776,9 +797,13 @@ SKIP: {
     like( $id, qr/\A\\\\\?\\/,
         'premise extended 8.3: Perl identity still carries the extended prefix (t/1258 section 7)' );
     isnt( _identity($ondisk), File::Spec->canonpath($ext),
-        'premise extended 8.3: plain long and extended short spellings differ, so folding is observable' );
+        'premise extended 8.3: plain long and extended short spellings differ' );
+    my $state = File::Spec->catdir( $b, 'state' );
+    isnt( _perl_key( { state => $state }, $ext, $cwd ),
+          _perl_key( { state => $state }, $ondisk, $cwd ),
+        'premise extended 8.3: the Perl state key for the extended spelling differs from the plain long key, so a folding C keys a second tree and reds' );
     my $fx = _fixture( label => 'extended 8.3', home => $ext, cwd => $cwd,
-                       state => File::Spec->catdir( $b, 'state' ) );
+                       state => $state );
     is( _perl_key( $fx, $ext, $cwd ), $fx->{key},
         'premise extended 8.3: the Perl-derived key is the fixture root' );
     _judge( $fx, 'extended 8.3 same spelling', $ext, $cwd, meta_strict => 1 );
