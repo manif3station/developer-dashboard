@@ -411,6 +411,32 @@ is_deeply( whole( request( path => '/app/real740/edit', method => 'POST', body =
     $config->save_global_web_settings( no_editor => 0 );
 }
 
+# --- Hostile read (Amara, 20 Dec): outer method and doubt -------
+# An internal bookmark forward re-dispatches as GET, so judging
+# the forwarded request shelled an outer browser POST and HEAD.
+# The method that arrived decides. Conflicting text/html quality
+# is doubt, and doubt keeps the standing body.
+{
+    write_bytes( "$root/book740", "/gone740target\n" );
+    my $g = request( path => '/app/book740', headers => browser() );
+    ok( shell_ok( $g, 404, 'This page does not exist',
+            'Nothing is saved at /gone740target. Check the address, or go to the dashboard.' ),
+        '740 bookmark control: a browser GET through a standing internal bookmark to a missing target shells' )
+      or diag diag_r($g);
+    for my $m (qw(POST HEAD)) {
+        is_deeply( whole( request( path => '/app/book740', method => $m,
+                body => 'x=1', headers => browser() ) ), $NOT_FOUND,
+            "740 bookmark $m: the outer method decides, an internal GET forward never shells a $m" );
+    }
+    for my $a ( 'text/html;q=0, text/html', 'text/html, text/html;q=0',
+                'text/html;q=0;q=1', 'text/html;foo="a,b";q=0' )
+    {
+        is_deeply( whole( request( path => '/no-such-route',
+                headers => { host => '127.0.0.1', accept => $a } ) ), $NOT_FOUND,
+            "740 doubt: conflicting or quoted text/html quality [$a] keeps the standing body byte for byte" );
+    }
+}
+
 done_testing();
 
 __END__
