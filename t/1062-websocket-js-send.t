@@ -106,6 +106,7 @@ if ($served) {
     my $driver   = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-send-driver.js' );
     my $libfile  = File::Spec->catfile( $dir, 'websocket.js' );
   SKIP: {
+        BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
         skip 'node is not available on this machine', 1 if !command_in_path('node');
         skip 'timeout is not available on this machine', 1 if !command_in_path('timeout');
         my ($out) = capture {

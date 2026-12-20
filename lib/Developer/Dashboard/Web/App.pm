@@ -181,7 +181,7 @@ sub _browser_source_value {
 # source scheme's default (http 80, https 443), never any port, and an absent
 # Host port is that same default, because a browser omits a port only when it
 # is the default for the scheme it used. Scheme is not judged past its
-# default port, so the SSL front-proxy shape — an https page, the serving port
+# default port, so the SSL front-proxy shape - an https page, the serving port
 # in Host, TLS bytes forwarded unmodified - stands. No Host at all keeps the
 # alias answer: a browser request always carries Host, and a client that can
 # omit Host can omit Origin too, which is the accepted headerless shape, not
@@ -2018,7 +2018,18 @@ sub _autosave_ack_response {
     # empty segment the client guard rightly refused - Save
     # failed over a stored disk, re-alerted on every blur. One
     # normalisation, the server's, for id and destination alike.
-    $id = $self->_normalized_saved_page_id($id) if defined $id && $id ne '';
+    # Issue 661: that normalisation is the store's own, so an NFD
+    # BOOKMARK stored NFC is acked NFC in the id and in the href
+    # bytes alike, never at a destination no file stands under.
+    # A store that cannot name it - a stand-in in a test, or an id
+    # its validation refuses after the fact - keeps the route
+    # normalisation this always used.
+    if ( defined $id && $id ne '' ) {
+        my $stored = $self->{pages} && $self->{pages}->can('canonical_page_id')
+          ? eval { $self->{pages}->canonical_page_id($id) }
+          : undef;
+        $id = defined $stored && $stored ne '' ? $stored : $self->_normalized_saved_page_id($id);
+    }
     return [ $status, 'application/json; charset=utf-8',
         json_encode( { saved => $status == 200 ? 1 : 0,
             ( defined $id && $id ne '' ? ( id => _utf8_text($id), play_url => $self->_saved_page_href($id) ) : () ),
@@ -3772,15 +3783,23 @@ function ddAckContentTypeStands(response) {
   // order is no single type), and no header at all is no name.
   // Parameters are judged as parameters, token or quoted, so a
   // comma smuggled past the semicolon is refused with the rest.
+  // Whitespace is HTTP optional whitespace, space and tab alone,
+  // never the JS space class (a no-break space or vertical tab is
+  // no whitespace here), and a quoted parameter carries RFC 9110
+  // qdtext and quoted-pair alone, so a control or DEL, bare or
+  // laundered by a backslash, is refused with the rest.
   let type;
   try {
     type = response.headers && response.headers.get('content-type');
   } catch (e) { return false; }
   if (typeof type !== 'string') return false;
   const token = "[!#$%&'*+\\-.^_`|~0-9A-Za-z]+";
-  const parameter = '\\s*;\\s*' + token + '\\s*=\\s*(?:' + token
-    + '|"(?:[^"\\\\]|\\\\.)*")';
-  return new RegExp('^\\s*application/json(?:' + parameter + ')*\\s*$', 'i')
+  const ows = '[ \\u0009]*';
+  const qdtext = '[\\u0009 \\u0021\\u0023-\\u005b\\u005d-\\u007e\\u0080-\\u00ff]';
+  const quotedPair = '\\\\[\\u0009 \\u0021-\\u007e\\u0080-\\u00ff]';
+  const parameter = ows + ';' + ows + token + ows + '=' + ows + '(?:' + token
+    + '|"(?:' + qdtext + '|' + quotedPair + ')*")';
+  return new RegExp('^' + ows + 'application/json(?:' + parameter + ')*' + ows + '$', 'i')
     .test(type);
 }
 function ddFetchAutosave(force) {
@@ -4720,7 +4739,12 @@ HTML
 # and a transient page's share link is the token URL, so it
 # is advertised only when transient token URLs are allowed,
 # the same guard the rendered path applies first in
-# _render_page_html.
+# _render_page_html. Identity gets the same treatment
+# (issue 686): the editor topbar already shows the user
+# once and, for a helper, Logout with id="logout-url", so
+# this caller tells the chrome identity_in_caller and the
+# strip carries machine status and the share link only -
+# and no strip at all when nothing is left to show.
 # Input: page document object and the page route URLs hash
 # reference from _page_route_urls.
 # Output: chrome HTML string, or an empty string when the
@@ -4739,6 +4763,7 @@ sub _editor_root_chrome_html {
             render => '',
             source => $urls->{source} || '',
         },
+        { identity_in_caller => 1 },
     );
 }
 
@@ -5916,6 +5941,23 @@ sub _nav_id_is_loadable {
     return 1;
 }
 
+# _nav_id_is_non_nfc($nav_id)
+# Judges whether a loadable discovered nav id stands on disk
+# under a spelling other than its NFC name. The page store's
+# own validation composes NFC first and refuses the edge and
+# prefix spellings a filename in nav/ cannot carry past it, so
+# a valid id that comes back different differs by composition
+# alone. Without a store nothing is judged here.
+# Input: nav/<name>.tt id in filename bytes.
+# Output: true when the standing name is not the NFC name.
+sub _nav_id_is_non_nfc {
+    my ( $self, $nav_id ) = @_;
+    my $pages = $self->{pages};
+    return 0 if !( blessed($pages) && $pages->can('_validated_page_id') );
+    my $canonical = eval { $pages->_validated_page_id($nav_id) };
+    return defined $canonical && $canonical ne $nav_id ? 1 : 0;
+}
+
 # _scan_nav_directory_ids($dashboards_roots)
 # Scans each available layered nav directory and returns its sorted .tt ids.
 # Input: array reference of dashboard roots in lookup order.
@@ -5924,7 +5966,7 @@ sub _nav_id_is_loadable {
 # before, but prevents caching an incomplete list.
 sub _scan_nav_directory_ids {
     my ( $self, $dashboards_roots ) = @_;
-    my ( %seen, %root_by_id, @nav_ids );
+    my ( %seen, %root_by_id, %named_non_nfc, @nav_ids );
     my $cacheable = 1;
     for my $dashboards_root ( @{$dashboards_roots} ) {
         next if !defined $dashboards_root || $dashboards_root eq '';
@@ -5956,6 +5998,25 @@ sub _scan_nav_directory_ids {
                 warn 'Skipping invalid nav entry '
                   . _loggable_nav_entry($entry)
                   . " in $nav_root: undecodable or invalid page id, file left untouched\n";
+                next;
+            }
+            if ( $self->_nav_id_is_non_nfc($nav_id) ) {
+                # Issue 661: a standing NFD nav is no page under
+                # NFC everywhere - load composes the NFC name,
+                # finds no such file, and the entry vanished
+                # from every render without a word. Not served
+                # under its NFD name, not renamed, migrated or
+                # mutated, bytes whole; named in the log with
+                # its reason in the 655 shape, once per render
+                # discovery however many layers carry it. The
+                # inventory signature carries the child names,
+                # so the warning repeats only when the
+                # directory changes. An NFC nav of the same word
+                # beside it is a different entry and serves.
+                warn 'Skipping non-NFC nav entry '
+                  . _loggable_nav_entry($entry)
+                  . " in $nav_root: not the NFC name, file left untouched\n"
+                  if !$named_non_nfc{$nav_id}++;
                 next;
             }
             if ( !$seen{$nav_id}++ ) {
@@ -6868,13 +6929,21 @@ sub _saved_render_redirect_response {
         { Location => $destination . '?dd_render=1' } ];
 }
 
-# _top_chrome_html($page, $urls)
+# _top_chrome_html($page, $urls, $options)
 # Builds the shared top-of-page chrome for edit and render views.
-# Input: page document object and hash reference of edit/render/source URLs.
+# Input: page document object, hash reference of edit/render/source
+# URLs, and an optional options hash reference. Under
+# identity_in_caller the caller already shows the user and
+# Logout (the root editor topbar, issue 686), so the strip
+# emits neither, and emits nothing at all rather than an
+# empty bordered row when no share, nav or status stands.
+# Rendered pages pass no options and keep identity here.
 # Output: HTML snippet string.
 sub _top_chrome_html {
-    my ( $self, $page, $urls ) = @_;
-    $urls ||= {};
+    my ( $self, $page, $urls, $options ) = @_;
+    $urls    ||= {};
+    $options ||= {};
+    my $identity_in_caller = $options->{identity_in_caller} ? 1 : 0;
     my $readonly = $self->_editor_disabled;
     my $share = $readonly ? '' : ( $urls->{edit}   || '' );
     my $play  = $readonly ? '' : ( $urls->{render} || '' );
@@ -6885,11 +6954,11 @@ sub _top_chrome_html {
     push @links, qq{<button type="button" class="chrome-button" id="play-button" data-play-url="} . _escape_html_attr($play) . qq{" title="Open the rendered page" aria-label="Open the rendered page">Play</button>} if $mode ne 'render' && $play ne '';
     push @links, qq{<a href="} . _escape_html_attr($src) . qq{" id="view-source-url">View Source</a>} if $mode ne 'edit' && $src ne '';
     push @links, q{<a href="/logout" id="logout-url">Logout</a>}
-      if ( $ctx->{tier} || '' ) eq 'helper';
+      if !$identity_in_caller && ( $ctx->{tier} || '' ) eq 'helper';
     my $nav = join ' ', @links;
     my $hide_indicators = $self->_indicators_disabled;
     my $status = $hide_indicators ? q{} : $self->_prompt_summary;
-    my $context = $hide_indicators ? q{} : $self->_top_context_html($page);
+    my $context = $hide_indicators ? q{} : $self->_top_context_html( $page, $options );
     my $share_html = $share ne ''
       ? qq{<div><a href="} . _escape_html_attr($share) . qq{" id="share-url">Right Click Copy &amp; Share or Bookmark This Page</a></div>}
       : q{};
@@ -7002,6 +7071,10 @@ sub _top_chrome_html {
 </script>
 HTML
     $script_html =~ s/__WS_PORT__/$ws_port/;
+    return q{}
+      if $identity_in_caller
+      && $share_html eq '' && $nav_html eq ''
+      && $right_html eq '' && $script_html eq '';
     # flex-wrap:wrap lets the two columns stack instead of being squeezed onto
     # one line, and min-width:0 lets each of them shrink below its min-content
     # width, so a narrow phone viewport never gains a horizontal scrollbar.
@@ -7017,12 +7090,15 @@ HTML
 HTML
 }
 
-# _top_context_html($page)
+# _top_context_html($page, $options)
 # Builds the old-style top-right user, host, and date context line for browser chrome.
-# Input: page document object.
+# Input: page document object and the chrome options hash
+# reference; under identity_in_caller the user span is the
+# caller's (issue 686) and only host and date stand here.
 # Output: HTML snippet string.
 sub _top_context_html {
-    my ( $self, $page ) = @_;
+    my ( $self, $page, $options ) = @_;
+    $options ||= {};
     my $ctx = $page->{meta}{request_context} || {};
     my $user = (
         ( $ctx->{tier} || '' ) eq 'helper' && ( $ctx->{username} || '' ) ne ''
@@ -7040,8 +7116,12 @@ sub _top_context_html {
     my $machine_ip = $self->_machine_ip || $host_only || $ctx->{remote_addr} || '127.0.0.1';
     my $host_href = 'http://' . $machine_ip . ( defined $port && $port ne '' ? ':' . $port : '' );
     my $now = strftime '%Y-%m-%d %H:%M:%S', localtime;
-    return sprintf q{<span class="user-name-and-icon">&#128129;&#127996; %s</span> <span id="status-server">&#128187; <a href="%s">%s</a></span> &#128467; <span id="status-datetime">%s</span><br>},
-      _escape_html($user),
+    my $user_html = $options->{identity_in_caller}
+      ? q{}
+      : sprintf q{<span class="user-name-and-icon">&#128129;&#127996; %s</span> },
+        _escape_html($user);
+    return sprintf q{%s<span id="status-server">&#128187; <a href="%s">%s</a></span> &#128467; <span id="status-datetime">%s</span><br>},
+      $user_html,
       _escape_html_attr($host_href),
       _escape_html($machine_ip),
       _escape_html($now);

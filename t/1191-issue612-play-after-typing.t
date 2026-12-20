@@ -808,13 +808,45 @@ async function scenario(name) {
         ack_type_commajson: 'application/json, text/html',
         ack_type_commahtml: 'text/html, application/json',
         ack_type_case: 'Application/JSON ; charset=utf-8',
-        ack_type_bare: 'application/json' };
+        ack_type_bare: 'application/json',
+        // The CodeRabbit round on the merged predicate: JS \s is
+        // not HTTP optional whitespace (space and tab alone), so
+        // a no-break space or a vertical tab stood where only
+        // those two may stand, and the quoted-string arm took
+        // controls and DEL, escaped or bare, that RFC 9110
+        // qdtext and quoted-pair never carry. These values are
+        // handed to the product by headers.get below, in this
+        // driver, byte for byte - no bridge, JSON or Headers
+        // normalisation stands between the spelling and
+        // ddAckContentTypeStands, and the code points recorded
+        // beside the value prove what reached it. The valid
+        // spellings beside them are the controls the tightening
+        // must keep: tab optional whitespace in every seat, a
+        // quoted parameter carrying escaped quote and backslash,
+        // and one carrying the delimiters, space and tab qdtext
+        // allows whole. A percent in a parameter token is
+        // deliberately in neither set: % is an RFC 9110 tchar,
+        // so charset=utf%2D8 is a syntactically valid token and
+        // no cell here calls it malformed.
+        ack_type_nbsp_trail: 'application/json\u00a0',
+        ack_type_nbsp_semi: 'application/json\u00a0; charset=utf-8',
+        ack_type_nbsp_value: 'application/json; charset=\u00a0utf-8',
+        ack_type_vtab: 'application/json\x0b',
+        ack_type_ctrl_quoted: 'application/json; x="\x01"',
+        ack_type_del_quoted: 'application/json; x="\x7f"',
+        ack_type_ctrl_escaped: 'application/json; x="\\\x01"',
+        ack_type_tab_ows: '\tapplication/json\t;\tcharset\t=\tutf-8\t',
+        ack_type_quoted_escapes: 'application/json; x="a\\"b\\\\c"; charset=utf-8',
+        ack_type_quoted_delims: 'application/json; x="a;b,c d\te"' };
       if (Object.prototype.hasOwnProperty.call(ackTypes630, outcome)) {
         bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
           record.answerStatus = a.status;
           record.answerBody = capped(a.body);
           record.genuineContentType = a.contentType;
           record.answerContentType = ackTypes630[outcome];
+          record.answerContentTypeCodes = ackTypes630[outcome] === null
+            ? null
+            : Array.from(ackTypes630[outcome]).map(c => c.codePointAt(0));
           record.accepted = a.status >= 200 && a.status < 300 ? 1 : 0;
           resolve({ ok: a.status >= 200 && a.status < 300, status: a.status,
             url: a.url || String(url), redirected: !!a.redirected,
@@ -2040,7 +2072,17 @@ async function scenario(name) {
       ack_type_missing_then_close: 'ack_type_missing',
       ack_type_html_blur_again: 'ack_type_html',
       ack_type_case_then_play: 'ack_type_case',
-      ack_type_bare_then_play: 'ack_type_bare' };
+      ack_type_bare_then_play: 'ack_type_bare',
+      ack_type_nbsp_trail_then_play: 'ack_type_nbsp_trail',
+      ack_type_nbsp_semi_then_play: 'ack_type_nbsp_semi',
+      ack_type_nbsp_value_then_play: 'ack_type_nbsp_value',
+      ack_type_vtab_then_play: 'ack_type_vtab',
+      ack_type_ctrl_quoted_then_play: 'ack_type_ctrl_quoted',
+      ack_type_del_quoted_then_play: 'ack_type_del_quoted',
+      ack_type_ctrl_escaped_then_play: 'ack_type_ctrl_escaped',
+      ack_type_tab_ows_then_play: 'ack_type_tab_ows',
+      ack_type_quoted_escapes_then_play: 'ack_type_quoted_escapes',
+      ack_type_quoted_delims_then_play: 'ack_type_quoted_delims' };
     if (outcomes630[name]) nextFetchOutcome = outcomes630[name];
     type(); await blurAndWait(3000);
     out.wordsAfterAck = out.alerts.slice().concat(out.texts.slice());
@@ -10728,13 +10770,29 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 my ( $host, $bookmark, $marker, $label ) = @$case;
                 $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
                     $instruction_for->( $host, 'sec-old-612' ) ) );
+                # Issue 661 retired the closing-space control: a
+                # component closing in a space is stripped by Win32
+                # into a standing page, so it is refused in words
+                # on every leg now (t/1211 gates the wire). The
+                # opening-space control below stands whole.
+                if ( $bookmark =~ m{ /} ) {
+                    my $stored = eval {
+                        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                            $instruction_for->( $bookmark, $marker ) ) );
+                        1;
+                    };
+                    my $refusal = $@ // '';
+                    ok( !$stored && $refusal =~ /Invalid page id/
+                          && $disk_of->($host) =~ /sec-old-612/,
+                        "612 gate: retired by 661 - a BOOKMARK of $label is refused in words with the host whole, never stored under a segment Win32 strips" )
+                      or diag "stored=" . ( $stored // 'no' ) . "; refusal $refusal";
+                    next;
+                }
                 my ( $f, $err ) = $capture->( $host, 'gate_ws_blur_twice', {
                     instruction => $instruction_for->( $bookmark, $marker ),
                 } );
                 my @fetches = @{ $f->{fetches} || [] };
                 SKIP: {
-                skip 'Win32 strips a trailing space in a path segment, the closing-space control is POSIX only', 1
-                  if $^O eq 'MSWin32' && $bookmark =~ m{ /};
                 ok( @fetches == 1 && ( $fetches[0]{answerStatus} // 0 ) == 200
                       && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
                       && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
@@ -10789,24 +10847,22 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                   or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
                   . '; ' . $facts_of->($f);
             }
-            SKIP: {
-                skip 'the trailing dot segment staging is POSIX only', 1
-                  if $^O eq 'MSWin32';
+            {
+                # Issue 661 retired this control too: a component
+                # closing in dots is stripped by Win32, so x612/ ..
+                # is refused in words on every leg (t/1211).
                 $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
                     $instruction_for->( 'xspacehost612', 'sec-old-612' ) ) );
-                my ( $f, $err ) = $capture->( 'xspacehost612', 'gate_ws_blur_twice', {
-                    instruction => $instruction_for->( 'x612/ ..', 'xspace-m-612' ),
-                } );
-                my @fetches = @{ $f->{fetches} || [] };
-                ok( @fetches == 1 && ( $fetches[0]{answerStatus} // 0 ) == 200
-                      && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
-                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
-                      && $disk_of->('x612/ ..') =~ /xspace-m-612/
-                      && $renders612->( $ack612->($f)->{play_url}, 'xspace-m-612' )
+                my $stored = eval {
+                    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                        $instruction_for->( 'x612/ ..', 'xspace-m-612' ) ) );
+                    1;
+                };
+                my $refusal = $@ // '';
+                ok( !$stored && $refusal =~ /Invalid page id/
                       && $disk_of->('xspacehost612') =~ /sec-old-612/,
-                    '612 gate: the control - a genuine BOOKMARK of x612/ .., a space before dot dot in an interior segment, blurred and blurred again, stands whole believed with no alert, the marker on disk and the ack rendering it, a shape guard at the top never refusing the interior spelling the server stores' )
-                  or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
-                  . '; ' . $facts_of->($f);
+                    '612 gate: retired by 661 - a genuine BOOKMARK of x612/ .., a segment closing in dots, is refused in words with the host whole, never stored under a spelling Win32 strips' )
+                  or diag "stored=" . ( $stored // 'no' ) . "; refusal $refusal";
             }
         }
     }
@@ -12227,7 +12283,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
 # so every cell number the POD above cites stands where it stood.
 {
     SKIP: {
-        skip 'node is not available on this machine', 22 if !command_in_path('node');
+        skip 'node is not available on this machine', 39 if !command_in_path('node');
 
         my $sep630 = ':' . ( '-' x 80 ) . ':';
         $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
@@ -12263,13 +12319,22 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 ack_type_commajson_then_play ack_type_commahtml_then_play
                 ack_type_missing_then_close
                 ack_type_html_blur_again ack_type_genuine_then_play
-                ack_type_case_then_play ack_type_bare_then_play ) ],
+                ack_type_case_then_play ack_type_bare_then_play
+                ack_type_nbsp_trail_then_play ack_type_nbsp_semi_then_play
+                ack_type_nbsp_value_then_play ack_type_vtab_then_play
+                ack_type_ctrl_quoted_then_play ack_type_del_quoted_then_play
+                ack_type_ctrl_escaped_then_play ack_type_tab_ows_then_play
+                ack_type_quoted_escapes_then_play
+                ack_type_quoted_delims_then_play ) ],
             has_play_url => $play_url630 ne '' ? 1 : 0,
             play_url     => $play_url630,
             form_action  => $form_action630,
             inputs       => \@inputs630,
         } );
-        my $facts630 = $exit630 == 0 ? eval { JSON::PP->new->decode($out630) } : undef;
+        # Node writes UTF-8; decoded as such, or the no-break
+        # space premise below reads back as its two bytes and
+        # every such cell reds on the harness, never the product.
+        my $facts630 = $exit630 == 0 ? eval { JSON::PP->new->utf8(1)->decode($out630) } : undef;
         ok( $facts630 && $facts630->{ack_type_genuine_then_play},
             '630 ack type: the real served editor script ran the content-type scenarios in the vm' )
           or diag "node exit $exit630: $err630";
@@ -12294,11 +12359,107 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 grep { $_->{accepted} } @{ $f->{fetches} || [] },
                 grep { $_->{accepted} } @{ $f->{beacons} || [] } );
         };
-        my $render630 = sub {
+        # Play judged where the user lands, the headline shape
+        # above, never a mode string beside a location: an edit
+        # submit carrying the marker with a separate navigation
+        # to the play url passed the old pair of greps whole
+        # while the submit itself landed back in the editor.
+        # Here the one submit after the acknowledgement is
+        # replayed to the real app exactly as captured and its
+        # redirects followed, or, with no submit standing, the
+        # accepted carrier already bridged for real is followed
+        # by exactly one navigation, fetched and followed the
+        # same way. Either road must land on the rendered page:
+        # 200 text/html, the typed marker standing, no editor
+        # form in it. The mechanism stays the developer's; the
+        # edit submit plus stray location is neither road.
+        my $request630 = sub {
+            my (%args) = @_;
+            my $r = eval {
+                $app->handle( %args, remote_addr => '127.0.0.1',
+                    headers => { host => '127.0.0.1' } );
+            };
+            return $r ? [ $r->[0], $r->[1], _drain( $r->[2] ) // '', $r->[3] || {} ] : undef;
+        };
+        my $get630 = sub {
+            my ($url) = @_;
+            $url //= '';
+            $url =~ s{\Ahttps?://[^/]+}{};
+            return undef if $url !~ m{\A/};
+            my ( $path, $query ) = split /\?/, $url, 2;
+            return $request630->(
+                path => $path, ( defined $query ? ( query => $query ) : () ) );
+        };
+        my $follow630 = sub {
+            my ($response) = @_;
+            for my $hop ( 1 .. 6 ) {
+                last if !$response || $response->[0] !~ /\A30[12378]\z/;
+                my $location = $response->[3]{Location} // '';
+                last if $location eq '' || $location =~ m{\Ahttps?://};
+                $response = $get630->($location);
+            }
+            return $response;
+        };
+        my $landed630 = sub {
+            my ($response) = @_;
+            return $response && $response->[0] == 200
+              && ( $response->[1] // '' ) =~ m{text/html}
+              && $response->[2] =~ /typed-marker-612/
+              && $response->[2] !~ /id="instruction-form"/;
+        };
+        my $navs_after630 = sub {
             my ($f) = @_;
-            return 1 if grep { ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} || [] };
-            return $play_url630 ne ''
-              && grep { /\A\Q$play_url630\E(?:\?|\z)/ } @{ $f->{navigations} || [] };
+            my @navs = @{ $f->{navigations} || [] };
+            my $stood = $f->{navsAfterAck} // 0;
+            return $stood <= @navs ? @navs[ $stood .. $#navs ] : ();
+        };
+        my $play_carried630 = sub {
+            my ($f) = @_;
+            return 0 if !defined $f->{seqAfterAck};
+            my @submits = grep { ( $_->{n} // 0 ) > $f->{seqAfterAck} }
+              @{ $f->{submits} || [] };
+            my @navs = $navs_after630->($f);
+            if (@submits) {
+                return 0 if @submits != 1 || @navs;
+                my ($submit) = @submits;
+                return 0
+                  if ( $submit->{instruction} // '' ) !~ /typed-marker-612/;
+                my $destination = $submit->{action} // '';
+                $destination =~ s{\Ahttps?://[^/]+}{};
+                return 0 if $destination !~ m{\A/};
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                return $landed630->( $follow630->( $request630->(
+                    path   => $path,
+                    ( defined $query ? ( query => $query ) : () ),
+                    method => 'POST',
+                    body   => join '&',
+                    map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
+                      sort keys %{ $submit->{fields} || {} },
+                ) ) ) ? 1 : 0;
+            }
+            my @flights = grep {
+                ( $_->{n} // 0 ) > $f->{seqAfterAck} && $_->{accepted}
+                  && ( ( $_->{instruction} // '' ) =~ /typed-marker-612/
+                    || ( $_->{body} // '' ) =~ /typed-marker-612/ )
+            } ( @{ $f->{fetches} || [] }, @{ $f->{beacons} || [] } );
+            return @flights && @navs == 1
+              && $landed630->( $follow630->( $get630->( $navs[0] ) ) ) ? 1 : 0;
+        };
+        # A close counts only what survives one: an accepted
+        # beacon, or an accepted keepalive fetch. An ordinary
+        # fetch the closing page may abandon and a form submit
+        # nobody navigates are no closing carrier, however
+        # whole the marker stands in them; Play above keeps the
+        # broader set, the page standing while it acts.
+        my $closing_carrier630 = sub {
+            my ($f) = @_;
+            return () if !defined $f->{seqAfterAck};
+            return grep {
+                ( $_->{n} // 0 ) > $f->{seqAfterAck} && $_->{accepted}
+                  && ( ( $_->{instruction} // '' ) =~ /typed-marker-612/
+                    || ( $_->{body} // '' ) =~ /typed-marker-612/ )
+            } ( @{ $f->{beacons} || [] },
+                grep { $_->{keepalive} } @{ $f->{fetches} || [] } );
         };
         # The staging every wrong name shares, judged so no cell
         # can pass or red on a damaged answer: the server's own
@@ -12313,6 +12474,8 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
               && ( $flight->{genuineContentType} // '' ) eq 'application/json; charset=utf-8'
               && ( defined $type
                     ? ( $flight->{answerContentType} // '' ) eq $type
+                      && join( ',', @{ $flight->{answerContentTypeCodes} || [] } )
+                        eq join( ',', map { ord } split //, $type )
                     : !defined $flight->{answerContentType} )
               && ( $ack->{saved} // 0 ) == 1
               && ( $ack->{id} // '' ) eq 'acktype630'
@@ -12339,8 +12502,28 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 'application/json, text/html',
                 'comma-joined application/json first, a duplicated header no single type' ],
             [ 'ack_type_commahtml_then_play', 'ack_type_commahtml',
-                'text/html, application/json',
-                'comma-joined application/json second, containment no media type' ],
+                'text/html, application/json', 'comma-joined application/json second, containment no media type' ],
+            [ 'ack_type_nbsp_trail_then_play', 'ack_type_nbsp_trail',
+                "application/json\x{00A0}",
+                'trailing a no-break space, which the JS space class waves through and HTTP optional whitespace, space and tab alone, never carries' ],
+            [ 'ack_type_nbsp_semi_then_play', 'ack_type_nbsp_semi',
+                "application/json\x{00A0}; charset=utf-8",
+                'with a no-break space before its parameter semicolon, no optional whitespace in that seat either' ],
+            [ 'ack_type_nbsp_value_then_play', 'ack_type_nbsp_value',
+                "application/json; charset=\x{00A0}utf-8",
+                'with a no-break space between the equals and the parameter value' ],
+            [ 'ack_type_vtab_then_play', 'ack_type_vtab',
+                "application/json\x0b",
+                'trailing a vertical tab, the same JS space class and no HTTP whitespace at all' ],
+            [ 'ack_type_ctrl_quoted_then_play', 'ack_type_ctrl_quoted',
+                "application/json; x=\"\x01\"",
+                'carrying a bare control inside a quoted parameter, which RFC 9110 qdtext never carries' ],
+            [ 'ack_type_del_quoted_then_play', 'ack_type_del_quoted',
+                "application/json; x=\"\x7f\"",
+                'carrying DEL inside a quoted parameter, outside qdtext with the controls' ],
+            [ 'ack_type_ctrl_escaped_then_play', 'ack_type_ctrl_escaped',
+                "application/json; x=\"\\\x01\"",
+                'carrying an escaped control in a quoted parameter, a quoted-pair being tab, space or visible text and never a control laundered by its backslash' ],
           )
         {
             my ( $name, $outcome, $type, $label ) = @$case;
@@ -12350,19 +12533,19 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                   && !( $f->{navsAfterAck} // 1 )
                   && !( $f->{submitsAfterAck} // 1 ),
                 "630 ack type: the server's own well-formed saved 1 acknowledgement for this page, $label, is a shown failure with no navigation to its play_url and no submit, never JSON parsed whatever the answer calls itself" )
-              or diag( JSON::PP->new->encode($f) );
-            ok( $carried_after630->($f) && $render630->($f),
-                "630 ack type: after that acknowledgement $label the edit stands unsaved and owed, so Play carries it whole again and opens the render, never a bare navigation over a save nobody may trust" )
-              or diag( JSON::PP->new->encode($f) );
+              or diag( JSON::PP->new->ascii(1)->encode($f) );
+            ok( $play_carried630->($f),
+                "630 ack type: after that acknowledgement $label the edit stands unsaved and owed, so Play carries it whole again and the road it took, its one submit replayed or its one navigation followed to the real app, lands on the rendered page carrying the typed marker with no editor form, never a bare navigation, and never an edit submit beside a stray location" )
+              or diag( JSON::PP->new->ascii(1)->encode($f) );
         }
 
         my $closed630 = $facts630->{ack_type_missing_then_close} || {};
         ok( $genuine630->( $closed630, 'ack_type_missing', undef )
               && $shown630->($closed630)
               && !( $closed630->{navsAfterAck} // 1 )
-              && $carried_after630->($closed630),
-            '630 ack type: closing over the edit whose genuine acknowledgement carried no Content-Type still carries it out on an accepted closing carrier, the shown failure never the last word' )
-          or diag( JSON::PP->new->encode($closed630) );
+              && $closing_carrier630->($closed630),
+            '630 ack type: closing over the edit whose genuine acknowledgement carried no Content-Type still carries it out on a carrier that survives a close, an accepted beacon or an accepted keepalive fetch and nothing else counted, the shown failure never the last word' )
+          or diag( JSON::PP->new->ascii(1)->encode($closed630) );
 
         my $again630 = $facts630->{ack_type_html_blur_again} || {};
         ok( $genuine630->( $again630, 'ack_type_html', 'text/html; charset=utf-8' )
@@ -12370,7 +12553,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
               && ( grep { ( $_->{outcome} // '' ) eq 'ok' } $carried_after630->($again630) )
               && !@{ $again630->{submits} || [] },
             '630 ack type: a wrong name is no 4xx refusal, so the same text blurred again with nothing typed autosaves by fetch again and is answered for real, never suppressed as a text the server refused in words' )
-          or diag( JSON::PP->new->encode($again630) );
+          or diag( JSON::PP->new->ascii(1)->encode($again630) );
 
         # The controls: believed means believed. No failure shown,
         # no carrier after the acknowledgement at all - Play over
@@ -12378,6 +12561,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         # of an edit the server just confirmed.
         my $believed630 = sub {
             my ($f) = @_;
+            my @navs630 = $navs_after630->($f);
             return !$shown630->($f)
               && !@{ $f->{alerts} || [] }
               && !( $f->{navsAfterAck} // 1 )
@@ -12385,7 +12569,8 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
               && !( grep { ( $_->{n} // 0 ) > $f->{seqAfterAck} }
                     @{ $f->{submits} || [] }, @{ $f->{fetches} || [] },
                     @{ $f->{beacons} || [] } )
-              && $render630->($f)
+              && @navs630 == 1
+              && $landed630->( $follow630->( $get630->( $navs630[0] ) ) )
               && !@{ $f->{errors} || [] };
         };
         my $genuine_f630 = $facts630->{ack_type_genuine_then_play} || {};
@@ -12396,17 +12581,35 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                     eq 'application/json; charset=utf-8'
               && $believed630->($genuine_f630),
             '630 ack type control: the genuine application/json; charset=utf-8 acknowledgement is believed whole, no failure shown and no second carrier, Play opening the render bare' )
-          or diag( JSON::PP->new->encode($genuine_f630) );
+          or diag( JSON::PP->new->ascii(1)->encode($genuine_f630) );
         my $case630 = $facts630->{ack_type_case_then_play} || {};
         ok( $genuine630->( $case630, 'ack_type_case', 'Application/JSON ; charset=utf-8' )
               && $believed630->($case630),
             '630 ack type control: the same genuine acknowledgement spelled Application/JSON with whitespace before its parameters is the same media type and believed whole, case and spacing no refusal' )
-          or diag( JSON::PP->new->encode($case630) );
+          or diag( JSON::PP->new->ascii(1)->encode($case630) );
         my $bare630 = $facts630->{ack_type_bare_then_play} || {};
         ok( $genuine630->( $bare630, 'ack_type_bare', 'application/json' )
               && $believed630->($bare630),
             '630 ack type control: the same genuine acknowledgement as bare application/json, no parameters at all, is believed whole, parameters allowed and never required' )
-          or diag( JSON::PP->new->encode($bare630) );
+          or diag( JSON::PP->new->ascii(1)->encode($bare630) );
+        for my $case (
+            [ 'ack_type_tab_ows_then_play', 'ack_type_tab_ows',
+                "\tapplication/json\t;\tcharset\t=\tutf-8\t",
+                'with tab optional whitespace in every seat a space may stand, leading, trailing and around the semicolon and equals, the tightening to space and tab refusing neither' ],
+            [ 'ack_type_quoted_escapes_then_play', 'ack_type_quoted_escapes',
+                'application/json; x="a\\"b\\\\c"; charset=utf-8',
+                'carrying a quoted parameter with an escaped quote and an escaped backslash beside its charset, quoted-pair whole and never collateral of the control refusal' ],
+            [ 'ack_type_quoted_delims_then_play', 'ack_type_quoted_delims',
+                "application/json; x=\"a;b,c d\te\"",
+                'carrying semicolon, comma, space and tab inside one quoted parameter, qdtext whole, the delimiters inside the quotes no second parameter and no duplicated header' ],
+          )
+        {
+            my ( $name, $outcome, $type, $label ) = @$case;
+            my $f = $facts630->{$name} || {};
+            ok( $genuine630->( $f, $outcome, $type ) && $believed630->($f),
+                "630 ack type control: the same genuine acknowledgement $label, is believed whole, no failure shown and no second carrier, Play landing on the render bare" )
+              or diag( JSON::PP->new->ascii(1)->encode($f) );
+        }
     }
 }
 
@@ -13516,9 +13719,12 @@ red.
 Cells 487-497 and 515-522, probed live at ba23188e8 before pinning;
 the parser cells between them shifted by the client eleven, the
 older numbers above of their day, no standing cell weakened.
-Thirteen red, six controls green: interior spaces x/ y and x /y
-(490-491), the percent-literal a%0Ab612 and interior x612/ ..
-(496-497, the trailing dot POSIX only), NOTE 0 (517) and a NEL-only
+Thirteen red, six controls green of their day: interior spaces x/ y
+and x /y (490-491), the percent-literal a%0Ab612 and interior
+x612/ .. (496-497), NOTE 0 (517) and a NEL-only. Issue 661 later
+retired the closing-space and closing-dots controls in place:
+those shapes are refused in words on every leg now, t/1211 gating
+the ruling, the cells here judging the refusal and the host whole.
 duplicate (519).
 
 Ryan ruled 18 Dec 2026: these thirteen exotic parser and id
@@ -13835,11 +14041,29 @@ the blur alert in 421 being the only warning a close-only edit
 never gets. The acknowledgement's content type stood here
 too - JSON parsed whatever the answer calls itself - and is a
 residual no longer: issue 630 pins it in the last block of this
-file, cells 535-550, the genuine saved body believed only as
+file, cells 535-573, the genuine saved body believed only as
 application/json, case and parameters allowed, every other
 name and no name at all a shown failure with the edit still
-owed. The counts above are their rounds' numbers, as stated;
-this block adds sixteen cells and moves no standing number.
+owed. The block stood at twenty-two cells, 535-556, when it
+merged - sixteen was its wrong-name loop alone, the setup,
+close, blur-again and three control cells standing beside it,
+and the range here said so wrongly until this round. The
+CodeRabbit follow-up adds seventeen: seven malformed
+spellings at two cells each (a no-break space trailing, before
+the semicolon and before the parameter value, a vertical tab,
+and a control, DEL and an escaped control inside a quoted
+parameter, the JS space class and an unjudged quoted-string
+having waved each through) and three controls the tightening
+must keep (tab optional whitespace in every seat, escaped
+quote and backslash in a quoted parameter, and the delimiters,
+space and tab qdtext carries). A percent in a parameter token
+is in neither set, % being an RFC 9110 tchar. Play in the
+block is judged where the user lands, its one submit replayed
+or its one navigation followed to the rendered page, and the
+close counts an accepted beacon or keepalive fetch alone. The
+counts above are their rounds' numbers, as stated; this block
+adds thirty-nine cells in all and moves no standing number,
+and its node skip says thirty-nine with it.
 
 Machine and harness limits: a vm with DOM stubs and a virtual
 clock, no browser, the page kept standing where a browser would

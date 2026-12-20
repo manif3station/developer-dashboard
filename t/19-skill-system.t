@@ -1568,6 +1568,7 @@ JS
 my $javascript_skill_install = $manager->install( 'file://' . $javascript_skill_repo );
 ok( !$javascript_skill_install->{error}, 'javascript dotted skill installs cleanly' ) or diag $javascript_skill_install->{error};
 SKIP: {
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
     skip 'javascript dotted skill dispatch requires node on PATH', 6 if !command_in_path('node');
     my ( $javascript_dotted_stdout, $javascript_dotted_stderr, $javascript_dotted_exit ) = capture {
         system( $^X, '-I', 'lib', $repo_bin, 'javascript-dotted-skill.foo', 'js-arg' );
