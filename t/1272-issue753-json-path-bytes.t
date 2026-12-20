@@ -5,7 +5,7 @@ use Encode qw(encode_utf8 decode_utf8);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
-use Test::More tests => 106;  # fixed plan; red record: master 7a67221382ba Linux 72 defect reds (753-delta-run.log), controls green
+use Test::More tests => 113;  # fixed plan; red record: master 7a67221382ba 72 defect reds in 104 (753-delta-run.log); hostile cells 105-106 red on ba982a958, signature swaps red there too, cycle/sharing guards
 
 use Developer::Dashboard::Collector;
 use Developer::Dashboard::CollectorRunner;
@@ -396,9 +396,91 @@ for my $dir ( sort keys %expect ) {
     is( join( '/', map { hexs( fs_bytes( $_->{env}{H} ) ) . ':' . hexs( fs_bytes( $_->{env}{L} ) ) } @{ $g2->{collectors} } ),
         join( '/', ( hexs( fs_bytes($chinese) ) . ':' . hexs( File::Spec->catdir( $base, "caf\xe9753" ) ) ) x 2 ),
         'shared env hash stands byte-exact in both collectors, never "?"' );
-    is( join( '/', map { hexs( fs_bytes( $_->{command}[0] ) ) } @{ $g2->{collectors} } ),
-        join( '/', ( hexs( fs_bytes($chinese) ) ) x 2 ),
+    is( join( '/', map { hexs( fs_bytes( $_->{command}[0] ) ) . ':' . ( $_->{command}[1] // 'MISSING' ) } @{ $g2->{collectors} } ),
+        join( '/', ( hexs( fs_bytes($chinese) ) . ':run' ) x 2 ),
         'shared command array stands byte-exact in both collectors' );
+}
+
+# Sharing whole: same hash under two keys of ONE collector (the
+# production env/environment shape), a shared subcontainer inside a
+# shared container, and the same ref at two depths. A seen reset per
+# array element or delete-after-array fix loses one of these.
+{
+    my $cfg = Developer::Dashboard::Config->for_paths($paths);
+    my $g = $cfg->_load_writable_global;
+    my $chinese = decode_utf8( File::Spec->catdir( $base, "\xe4\xb8\xad\xe6\x96\x87" . '753dag' ) );
+    my $latin = File::Spec->catdir( $base, "caf\xe9753" );
+    my $inner = { H => $chinese, L => $latin };
+    my $outer = { deep => $inner, H => $chinese };
+    $g->{collectors} = [ { name => 'dag753', env => $outer, environment => $outer, extra => $inner } ];
+    $cfg->save_global($g);
+    my $c = Developer::Dashboard::Config->for_paths($paths)->_load_writable_global->{collectors}[0];
+    my $want = hexs( fs_bytes($chinese) ) . ':' . hexs($latin);
+    is( join( '/', map { hexs( fs_bytes( $c->{$_}{deep}{H} ) ) . ':' . hexs( fs_bytes( $c->{$_}{deep}{L} ) ) } qw(env environment) ),
+        "$want/$want", 'same hash under env and environment stands byte-exact both keys' );
+    is( hexs( fs_bytes( $c->{extra}{H} ) ) . ':' . hexs( fs_bytes( $c->{extra}{L} ) ) . ':' . hexs( fs_bytes( $c->{env}{H} ) ),
+        "$want:" . hexs( fs_bytes($chinese) ),
+        'shared subcontainer at two depths stands byte-exact, never "?"' );
+}
+
+# A cycle must die bounded, never hang or recurse without end, and
+# the standing config must not be truncated by the failed save.
+{
+    my $cfg = Developer::Dashboard::Config->for_paths($paths);
+    my $file = $cfg->_global_config_file;
+    my $before = slurp($file);
+    for my $case (qw(self mutual)) {
+        my $g = $cfg->_load_writable_global;
+        my $a = { name => 'cycle753' };
+        if ( $case eq 'self' ) { $a->{env} = $a }
+        else { my $b = { back => $a }; $a->{env} = $b }
+        $g->{collectors} = [$a];
+        my $err;
+        {
+            local $SIG{ALRM} = sub { die "753HANG\n" };
+            alarm 15;
+            eval { $cfg->save_global($g); 1 } or $err = $@;
+            alarm 0;
+        }
+        ok( $err && $err !~ /753HANG/ && slurp($file) eq $before,
+            "$case cycle dies bounded, no hang, standing config byte-identical" )
+          or diag "err=$err";
+    }
+}
+
+# App collector signature (requirement 4): the house encoder writes
+# the flagged UTF-8 cafe and the unflagged Latin-1 cafe identically,
+# so swapping a collector indicator label (a project path in
+# production; indicator_collectors projects {name, indicator} only,
+# so cwd is not in this signature at all) between the standing
+# twins reads unchanged and the indicator never updates. Judged through the real App
+# payload road, both signature seats (snapshot and no snapshot);
+# the same cwd twice is the unchanged control.
+{
+    require Developer::Dashboard::Web::App;
+    my $ind = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    my $app = bless { prompt => { indicators => $ind },
+        config => Developer::Dashboard::Config->for_paths($paths) },
+      'Developer::Dashboard::Web::App';
+    my $utf = decode_utf8( File::Spec->catdir( $base, "caf\xc3\xa9753" ) );
+    my $lat = File::Spec->catdir( $base, "caf\xe9753" );
+    my $job = sub { [ { name => 'c753', command => 'true', indicator => { label => $_[0] } } ] };
+    my @seen;
+    for my $cwd ( $utf, $utf, $lat ) {
+        $app->{_request_config_snapshot} = { indicator_collectors => $job->($cwd) };
+        my $u; $app->_page_status_payload( \$u, 0 ); push @seen, $u;
+    }
+    is( $seen[1], 1, 'signature control: same collector label twice reads unchanged' );
+    is( $seen[2], 0, 'snapshot seat: label swapped UTF-8 to Latin-1 twin is a change, indicator updates' );
+    delete $app->{_request_config_snapshot};
+    my $cfg = Developer::Dashboard::Config->for_paths($paths);
+    my @else;
+    for my $cwd ( $lat, $lat, $utf ) {
+        my $g = $cfg->_load_writable_global; $g->{collectors} = $job->($cwd); $cfg->save_global($g);
+        $app->{config} = Developer::Dashboard::Config->for_paths($paths);
+        my $u; $app->_page_status_payload( \$u, 0 ); push @else, $u;
+    }
+    is( $else[2], 0, 'no-snapshot seat: label swapped Latin-1 to UTF-8 twin is a change' );
 }
 
 # Red record, master 7a67221382ba, Linux: see record 753-maya-delta
