@@ -201,28 +201,97 @@ for my $name ( sort keys %want ) {
 # staged offender first, so an empty result is not vacuous.
 # ---------------------------------------------------------------------
 
+# The detector flags the constants and shifts a lead-only length is
+# built from, in any spelling, not one house style: lead thresholds
+# and masks in hex (any operator, either operand order, multi-line,
+# macro or char literal), the same values in decimal next to a
+# comparison or mask, octal and binary forms, a 3/4/5-bit right
+# shift of a byte (the two named hex-digit tables excepted), and the
+# library length calls. Comments and #line directives are blanked
+# first, newlines kept, so a mention or a generated line number is
+# not an offender; #define lines stay, a macro threshold is a seat.
+# Honest limit: a bare 256-entry length table, a threshold hidden in
+# a variable initialised from arithmetic, or a table renamed to a
+# hex-digit name carry none of these marks and are out of reach of a
+# text census; the hostile read owns those, this pin does not claim
+# them.
 sub _lead_mask_lines {
     my ( $name, $text ) = @_;
+    $text =~ s{/\*.*?\*/}{ my $c = $&; $c =~ s/[^\n]//g; $c }gse;
+    $text =~ s{//[^\n]*}{}g;
+    $text =~ s{^[ \t]*#[ \t]*(?:line|include)\b[^\n]*}{}gm;
+    $text =~ s{\b(?:digits|hexd)\s*\[[^\n;]*?>>\s*4\s*\]}{HEX_DIGIT}g;
+    my $dec = qr/(?:192|193|194|223|224|239|240|244|245|248)/;
+    my @patterns = (
+        qr/\b0[xX](?:C0|C1|C2|DF|E0|EF|F0|F4|F5|F8)(?:[uUlL]+)?\b/i,
+        qr/'\\x(?:C0|C1|C2|DF|E0|EF|F0|F4|F5|F8)'/i,
+        qr/\b0(?:300|301|302|337|340|357|360|364|365|370)(?:[uUlL]+)?\b/,
+        qr/\b0[bB](?:11000000|11000010|11011111|11100000|11101111|11110000|11110100|11111000)(?:[uUlL]+)?\b/,
+        qr/(?:&|==|!=|<=|>=|<|>)\s*$dec\b/,
+        qr/\b$dec\s*(?:==|!=|<=|>=|<|>)/,
+        qr/\bcase\s+$dec\b/,
+        qr/>>\s*[345]\b/,
+        qr{/\s*(?:16|32)\b},
+        qr/\b(?:mbrlen|mblen|UTF8SKIP|utf8_skip|__builtin_clz\w*)\s*\(/,
+    );
+    my %seen;
     my @hits;
-    my @lines = split /\n/, $text;
-    for my $i ( 0 .. $#lines ) {
-        push @hits, "$name:" . ( $i + 1 ) . ": $lines[$i]"
-          if $lines[$i] =~ /&\s*0x(?:E0|F0|F8)\b/
-          || $lines[$i] =~ />=\s*0x(?:C2|E0|F0)\b.*(?:return|len|\+=)/i;
+    my @lines = split /\n/, $text, -1;
+    for my $pattern (@patterns) {
+        while ( $text =~ /$pattern/g ) {
+            my $line = 1 + ( substr( $text, 0, $-[0] ) =~ tr/\n// );
+            next if $seen{$line}++;
+            push @hits, "$name:$line: $lines[ $line - 1 ]";
+        }
     }
     return @hits;
 }
 
-my @staged = _lead_mask_lines( 'staged.c',
-    "static size_t bad(const unsigned char *s) {\n"
-      . "    if ((*s & 0xF0) == 0xE0) return 3;\n}\n" );
-is( scalar @staged, 1, 'census detector reds a staged lead-only length' );
+my %staged_shapes = (
+    mask            => "if ((*s & 0xF0) == 0xE0) return 3;\n",
+    less_than       => "if (*s < 0xE0) return 2;\n",
+    at_least_c0     => "if (*s >= 0xC0) return 2;\n",
+    greater_df      => "if (*s > 0xDF) return 3;\n",
+    multi_line      => "if (*s >=\n        0xF0)\n    return 4;\n",
+    reversed        => "if (0xE0 <= *s) return 3;\n",
+    shift_compare   => "if ((*s >> 4) == 14) return 3;\n",
+    shift_switch    => "switch (*s >> 4) { case 14: return 3; }\n",
+    shift_table     => "return lead_len[*s >> 4];\n",
+    decimal_mask    => "if ((*s & 240) == 224) return 3;\n",
+    decimal_multi   => "if (*s <\n        224) return 2;\n",
+    macro_threshold => "#define LEAD3 0xE0\nif (*s >= LEAD3) return 3;\n",
+    char_literal    => "if (*s >= '\\xE0') return 3;\n",
+    binary_mask     => "if ((*s & 0b11110000) == 0b11100000) return 3;\n",
+    division        => "if (*s / 16 == 14) return 3;\n",
+    library_length  => "return mbrlen(s, 4, NULL);\n",
+);
+for my $shape ( sort keys %staged_shapes ) {
+    cmp_ok( scalar _lead_mask_lines( 'staged.c', $staged_shapes{$shape} ),
+        '>=', 1, "census detector reds a staged $shape lead-only length" );
+}
+is_deeply(
+    [   _lead_mask_lines(
+            'clean.c',
+            "tail[t++] = 0x80;\n"
+              . "out[i] = hexd[byte >> 4];\n"
+              . "hex[i] = digits[output[index] >> 4];\n"
+              . "#line 239 \"generated.xs\"\n"
+              . "/* a comment naming 0xE0 is not a seat */\n"
+              . "if (*s < 0x80) return 1;\n"
+        )
+    ],
+    [],
+    'census detector stays clean on the tail, hex digits, line numbers and comments'
+);
 
 my $engine = _slurp( File::Spec->catfile( $XLIB, 'Ps1Engine.h' ) );
 my ($helper) = $engine =~ /(static size_t utf8_char_len\b.*?\n\}\n)/s;
 ok( $helper, 'utf8_char_len stands in Ps1Engine.h' );
+my ($encode) = $engine =~ /(static void json_put_utf8\b.*?\n\}\n)/s;
+ok( $encode, 'json_put_utf8 encode seat stands, named and stripped' );
 my $engine_rest = $engine;
 $engine_rest =~ s/\Q$helper\E// if $helper;
+$engine_rest =~ s/\Q$encode\E// if $encode;
 
 my @offenders = _lead_mask_lines( 'Ps1Engine.h outside utf8_char_len', $engine_rest );
 opendir my $dh, $XLIB or die $!;
