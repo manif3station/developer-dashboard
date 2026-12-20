@@ -394,12 +394,13 @@ id. An ordinary Play, a Save and a skill in-memory
 render answer as they did; a skill Save is refused into the
 editor standing at its 409, below.
 
-A skill page autosave is refused plain 409 in words
-("Skill pages are read only, not saved") with the editor on, and its
-edit-mode post, the no-mode default included, is refused 409 into
-the editor standing with the typed page whole, never a plain line
-over the only copy and never acknowledged for a page nothing was
-stored for; Play posts the typed instruction itself rather than
+With the editor on, a skill page autosave is refused plain 409 in
+words ("Skill pages are read only, not saved"), and its edit-mode
+post, the no-mode default included, is refused 409 into the editor
+standing with the typed page whole, never a plain line over the only
+copy and never acknowledged for a page nothing was stored for; those
+409s are editor-enabled only, an edit-mode post under no-editor
+being 403. Play posts the typed instruction itself rather than
 rendering stale stored text.
 
 Edit and source execute nothing. On a face that reads the mode,
@@ -412,11 +413,15 @@ are edit, source and render spelled exactly. Beside an instruction
 an unknown mode, a query and body mode that disagree, or differing
 duplicate mode keys in one string is 400 C<Invalid mode> before
 anything is saved, refused read-only or executed - that plain 400
-carries none of the page, so it is the exception to the refused
-form answering the editor standing above; identical duplicates are
-the one mode they name. A skill page route reads the mode too:
-source shows the source inert, edit there is 400 C<Invalid mode>
-before preparation, and no mode renders; a saved page render does
+carries none of the page. With the editor on it is the exception to
+the refused form answering the editor standing above; under
+no-editor an accepted instruction post is itself a 403 refusal,
+no editor and no page. Identical duplicates are the one mode they
+name. A skill page route that resolves to a page reads the mode
+too, a raw-URL bookmark 302ing before any judgement: source shows
+the source inert, and is 403 under no-editor, edit there is 400
+C<Invalid mode> before preparation, and no mode renders; a saved
+page render does
 not read a mode and renders as it always has. The full ordering,
 token and no-editor faces included, is in the HTTP API reference.
 
