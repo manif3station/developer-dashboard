@@ -116,22 +116,61 @@ sub _selector_ok {
 sub _css_blocks {
     my ($html) = @_;
     my @blocks;
-    while ( $html =~ m{<style[^>]*>(.*?)</style>}gs ) {
+    while ( $html =~ m{<style>(.*?)</style>}gs ) {
         my $css = $1;
-        $css =~ s{/\*.*?\*/}{}gs;
+        # A space, never empty: ma/**/in is two identifiers in a
+        # browser, and joining it here would invent a main rule.
+        $css =~ s{/\*.*?\*/}{ }gs;
         push @blocks, $css;
     }
     return @blocks;
 }
 
+# One check for stylesheet and inline declarations alike. Uppercase
+# or escaped properties, entities, and sub-properties of a judged
+# shorthand (margin-top after margin, outline-width after outline;
+# border-radius and background-color are judged themselves) are
+# faults, as are font and all, which subsume judged longhands. No
+# lawful need for any of them on this one page; occlusion and other
+# visual killer properties stay the Ada eyeball gate's, named.
+sub _decl_faults {
+    my ( $text, $where ) = @_;
+    my @faults;
+    push @faults, "$where !important"       if $text =~ /!/;
+    push @faults, "$where var/calc/env/attr" if $text =~ /\b(?:var|calc|env|attr)\s*\(/i;
+    push @faults, "$where custom property"   if $text =~ /--[\w-]+\s*:/;
+    push @faults, "$where escape or entity"  if $text =~ /\\|&/;
+    for my $pair ( split /;/, $text ) {
+        next if $pair =~ /\A\s*\z/;
+        if ( $pair !~ /\A\s*([a-z-]+)\s*:\s*\S.*?\s*\z/s ) {
+            push @faults, "$where unjudgeable declaration '$pair'";
+            next;
+        }
+        my $prop = $1;
+        push @faults, "$where unjudged sub-property '$prop'"
+          if $prop =~ /\A(?:margin|padding|outline)-/
+          || ( $prop =~ /\Aborder-/     && $prop ne 'border-radius' )
+          || ( $prop =~ /\Abackground-/ && $prop ne 'background-color' )
+          || $prop eq 'font'
+          || $prop eq 'all';
+    }
+    return @faults;
+}
+
 sub css_faults {
     my ($html) = @_;
     my @faults;
-    for my $css ( _css_blocks($html) ) {
-        push @faults, 'at-rule'     if $css =~ /\@/;
-        push @faults, '!important'  if $css =~ /!/;
-        push @faults, 'var/calc/env/attr' if $css =~ /\b(?:var|calc|env|attr)\s*\(/i;
-        push @faults, 'custom property'   if $css =~ /--[\w-]+\s*:/;
+    # The style block must be the screen stylesheet itself: a bare
+    # <style> only, never media="print", a plain-text type, a block
+    # inside an HTML comment or a template the browser leaves inert.
+    my @style_tags = $html =~ /(<style\b[^>]*>)/gi;
+    push @faults, 'style block is not a bare <style>' if grep { $_ ne '<style>' } @style_tags;
+    push @faults, 'HTML comment' if $html =~ /<!--/;
+    push @faults, 'template'     if $html =~ /<template\b/i;
+    my @blocks = _css_blocks($html);
+    push @faults, 'style block unclosed or miscounted' if @style_tags != @blocks;
+    for my $css (@blocks) {
+        push @faults, 'at-rule' if $css =~ /\@/;
         my $rest = $css;
         while ( $rest =~ s/\A\s*([^{}]+)\{([^{}]*)\}//s ) {
             my ( $selectors, $body ) = ( $1, $2 );
@@ -139,19 +178,25 @@ sub css_faults {
                 $selector =~ s/\A\s+|\s+\z//g;
                 push @faults, "unjudgeable selector '$selector'" if !_selector_ok($selector);
             }
-            for my $pair ( split /;/, $body ) {
-                next if $pair =~ /\A\s*\z/;
-                push @faults, "unjudgeable declaration '$pair'"
-                  if $pair !~ /\A\s*[a-z-]+\s*:\s*\S.*?\s*\z/s;
-            }
+            push @faults, _decl_faults( $body, 'stylesheet' );
         }
         push @faults, 'unparseable stylesheet text' if $rest =~ /\S/;
     }
-    while ( $html =~ /\bstyle\s*=\s*"([^"]*)"/gi ) {
-        my $inline = $1;
-        push @faults, 'inline !important'       if $inline =~ /!/;
-        push @faults, 'inline var/calc/env/attr' if $inline =~ /\b(?:var|calc|env|attr)\s*\(/i;
-        push @faults, 'inline custom property'   if $inline =~ /--[\w-]+\s*:/;
+    # Inline style is judged whole or faults: exactly one
+    # double-quoted style attribute per element (single-quoted,
+    # unquoted and duplicate attributes are invisible to the reader
+    # and live in a browser), declarations through the same check.
+    ( my $tags_html = $html ) =~ s{<style>.*?</style>}{}gs;
+    while ( $tags_html =~ /(<[a-zA-Z][^>]*>)/g ) {
+        my $tag   = $1;
+        my @names = $tag =~ /(?:\s|\/)(style)(?=[\s=\/>])/gi;
+        next if !@names;
+        my @quoted = $tag =~ /\sstyle\s*=\s*"([^"]*)"/gi;
+        if ( @names != 1 || @quoted != 1 ) {
+            push @faults, 'inline style is not one double-quoted attribute';
+            next;
+        }
+        push @faults, _decl_faults( $quoted[0], 'inline' );
     }
     return \@faults;
 }
@@ -264,12 +309,20 @@ sub standalone {
     unlike( $html, qr/<script\b/i,          "$where: no JavaScript" );
     unlike( $html, qr/<link\b|\@import|url\s*\(/i, "$where: no external stylesheet or asset" );
     unlike( $html, qr/\b(?:src|href)\s*=\s*"(?:https?:)?\/\//i, "$where: nothing fetched from another origin" );
-    unlike( $html, qr/\son[a-z]+\s*=/i,     "$where: no inline event handler" );
+    unlike( $html, qr/(?:\s|\/)on[a-z]+\s*=/i, "$where: no inline event handler, slash-spelled either" );
+    unlike( $html, qr/(?:\s|\/)(?:formaction|ping)(?=[\s=\/>])/i,
+        "$where: nothing overrides where the credentials go" );
+    unlike( $html, qr/http-equiv\s*=\s*["']?\s*refresh/i, "$where: no meta refresh" );
     unlike( $html, qr/javascript\s*:/i,     "$where: no javascript: URL" );
     unlike( $html, qr/\b(?:src|srcset|poster)\s*=/i, "$where: no src of any origin" );
     unlike( $html, qr/<(?:img|iframe|object|embed|video|audio|source|track)\b/i,
         "$where: no embedded asset element" );
     is_deeply( css_faults($html), [], "$where: the stylesheet stands inside what the pins can judge" );
+    my ($form) = $html =~ m{<form method="post" action="/login">(.*?)</form>}s;
+    my @all = $html =~ /<(?:input|button)\b/g;
+    my @in  = ( $form || '' ) =~ /<(?:input|button)\b/g;
+    ok( $form && @in == @all && @in >= 4,
+        "$where: every input and the button stand inside the pinned form" );
 }
 
 # --- the plain page, through the outsider challenge ------------------
@@ -314,7 +367,7 @@ like( $plain, qr/<h1\b[^>]*>\s*Login\s*<\/h1>/, 'the heading under the header is
 ok( index( $plain, '</header>' ) >= 0 && index( $plain, '</header>' ) < index( $plain, 'Login</h1>' ),
     'the Login heading stands under the header, not inside it' );
 
-my $body_s = style_of( $plain, '<body>' );
+my $body_s = style_of( $plain, tag_for( $plain, qr/<body\b[^>]*>/ ) );
 decl_has( $body_s, 'background', 'body background as mocked', '#f7f9fb' );
 decl_is( $body_s, 'color', '#1c2733', 'body text as mocked' );
 like( $body_s->{'font-family'} || '', qr/(?:-apple-system|system-ui)/, 'a system sans stack' );
@@ -401,7 +454,8 @@ is( $ures->[1], $fres->[1], 'the same content type' );
 is( $u_norm, $f_norm, 'unknown user and wrong password are byte-identical apart from the typed username' );
 is_deeply( $ures->[3] || {}, $fres->[3] || {},
     'and their response headers are identical whole, no header tells them apart' );
-ok( !( $fres->[3] || {} )->{'Set-Cookie'}, 'a failure sets no cookie' );
+ok( !grep( { lc $_ eq 'set-cookie' } keys %{ $fres->[3] || {} } ),
+    'a failure sets no cookie, in any header case' );
 
 # Hostile usernames are kept, escaped for the attribute exactly, and
 # cannot break out of the field. The password rides along unique.
