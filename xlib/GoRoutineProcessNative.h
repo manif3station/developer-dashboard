@@ -6,6 +6,9 @@
 #include <limits.h>
 #ifdef _WIN32
 #  include <windows.h>
+#  include <aclapi.h>
+#  include <sddl.h>
+#  include <wchar.h>
 #  include <io.h>
 #  include <fcntl.h>
 #else
@@ -24,16 +27,24 @@
 extern char **environ;
 #endif
 
-static const char *dd_option_text(pTHX_ HV *options, const char *name) {
+static SV *dd_option_sv(pTHX_ HV *options, const char *name) {
     SV **slot = hv_fetch(options, name, (I32)strlen(name), 0);
     if (slot == NULL || !SvOK(*slot)) return NULL;
     if (SvROK(*slot)) croak("GoRoutine process option '%s' must be a scalar", name);
+    return *slot;
+}
+
+#ifndef _WIN32
+static const char *dd_option_text(pTHX_ HV *options, const char *name) {
+    SV *slot = dd_option_sv(aTHX_ options, name);
+    if (slot == NULL) return NULL;
     STRLEN len = 0;
-    const char *text = SvPVbyte(*slot, len);
+    const char *text = SvPVbyte(slot, len);
     if (memchr(text, '\0', len) != NULL)
         croak("GoRoutine process option '%s' contains a NUL byte", name);
     return text;
 }
+#endif
 
 static int dd_option_flag(pTHX_ HV *options, const char *name) {
     SV **slot = hv_fetch(options, name, (I32)strlen(name), 0);
@@ -86,6 +97,14 @@ typedef struct dd_pipe_entry {
     UV pid;
     int kind;
     dd_pipe_end end;
+    /* Windows only (issue 595): the real random named-pipe name
+       this end was created under and whether that creation
+       carried PIPE_REJECT_REMOTE_CLIENTS, kept so the pipe
+       security report can name the live pipe it reads the
+       descriptor back from. NULL and 0 on POSIX, where the
+       pipe has no name. */
+    char *name;
+    int reject_remote_clients;
     long refs;
     int closing;
     struct dd_pipe_entry *next;
@@ -101,15 +120,25 @@ static void dd_pipe_close_end(dd_pipe_end end) {
 #endif
 }
 
-static void dd_pipe_register(UV pid, int kind, dd_pipe_end end) {
+static void dd_pipe_register(UV pid, int kind, dd_pipe_end end,
+                             const char *name, int reject_remote_clients) {
     dd_pipe_entry *entry = (dd_pipe_entry *)malloc(sizeof(dd_pipe_entry));
-    if (entry == NULL) {
+    char *name_copy = NULL;
+    if (entry != NULL && name != NULL) {
+        size_t length = strlen(name) + 1;
+        name_copy = (char *)malloc(length);
+        if (name_copy != NULL) memcpy(name_copy, name, length);
+    }
+    if (entry == NULL || (name != NULL && name_copy == NULL)) {
+        free(entry);
         dd_pipe_close_end(end);
         croak("out of memory registering a GoRoutine child pipe");
     }
     entry->pid = pid;
     entry->kind = kind;
     entry->end = end;
+    entry->name = name_copy;
+    entry->reject_remote_clients = reject_remote_clients;
     entry->refs = 0;
     entry->closing = 0;
     DD_PIPE_LOCK;
@@ -136,6 +165,7 @@ static void dd_pipe_release(dd_pipe_entry *entry) {
     DD_PIPE_UNLOCK;
     if (close_now) {
         dd_pipe_close_end(entry->end);
+        free(entry->name);
         free(entry);
     }
 }
@@ -153,6 +183,7 @@ static int dd_pipe_close(UV pid, int kind) {
             entry->closing = 1;
             end = entry->end;
             if (entry->refs == 0) {
+                free(entry->name);
                 free(entry);
                 close_now = 1;
             }
@@ -272,15 +303,26 @@ static long dd_pipe_write_once(dd_pipe_end end, const char *data, size_t length,
             return -1;
         }
     }
-    if (length > 0x7fffffff) length = 0x7fffffff;
+    /* One call moves at most one pipe capacity (issue 595):
+       a frame past the buffer is the caller's loop over short
+       counts, never one write the pipe cannot take whole. */
+    if (length > DD_PIPE_READ_CAPACITY) length = DD_PIPE_READ_CAPACITY;
     if (!WriteFile(end, data, (DWORD)length, &count, NULL)) {
         DWORD error = GetLastError();
-        if (error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED
-            || error == ERROR_NO_DATA) {
-            /* ERROR_NO_DATA on a byte pipe write is the far end
-               gone, as the overlapped stdin write already rules
-               it; a full byte pipe in nowait mode succeeds with
-               a short count instead. */
+        if (error == ERROR_NO_DATA) {
+            /* A nowait byte pipe with no room answers
+               ERROR_NO_DATA where it does not succeed short:
+               that is a full pipe, would-block, and the caller
+               keeps the remainder for the next slice. Reading
+               it as a dead reader (the old rule) killed a
+               generation whose only fault was a frame past
+               64 KiB beside a slow reader. A reader truly gone
+               answers ERROR_BROKEN_PIPE below, and the stdin
+               end of file ends the generation besides. */
+            *error_out = EAGAIN;
+        }
+        else if (error == ERROR_BROKEN_PIPE
+                 || error == ERROR_PIPE_NOT_CONNECTED) {
             *error_out = EPIPE;
         }
         else if (error == ERROR_INVALID_HANDLE) *error_out = EBADF;
@@ -395,9 +437,22 @@ static int dd_own_descriptor_nonblocking(int descriptor, int *error_out) {
    statically initialised like the stdin registry's. */
 static SRWLOCK dd_job_lock = SRWLOCK_INIT;
 
+/* Issue 595 widens the entry to the held process handle:
+   every Windows spawn keeps the hProcess CreateProcess itself
+   answered, job or no job, until the child is collected. The
+   pid therefore cannot be reissued under us, and inspection,
+   waiting and termination of a held child act on that handle
+   (or its job) alone - never on OpenProcess of a bare pid,
+   which is the reuse road. The Perl registry already held a
+   reopened handle per child for the same lifetime, so this
+   keeps no child alive longer than the standing contract; it
+   only holds the original handle, with no reopen race. A pid
+   this process never spawned has no entry and keeps the
+   standing OpenProcess road in the XS. */
 typedef struct dd_job_entry {
     UV pid;
     HANDLE job;
+    HANDLE process;
     struct dd_job_entry *next;
 } dd_job_entry;
 
@@ -409,11 +464,12 @@ static dd_job_entry *dd_job_entries = NULL;
    here would longjmp past the spawn function's cleanup and leak
    the lot - the caller runs its terminate-and-close sequence
    and propagates the error itself (Q's finding on PR 323). */
-static int dd_job_register(UV pid, HANDLE job) {
+static int dd_job_register(UV pid, HANDLE job, HANDLE process) {
     dd_job_entry *entry = (dd_job_entry *)malloc(sizeof(dd_job_entry));
     if (entry == NULL) return 0;
     entry->pid = pid;
     entry->job = job;
+    entry->process = process;
     AcquireSRWLockExclusive(&dd_job_lock);
     entry->next = dd_job_entries;
     dd_job_entries = entry;
@@ -421,8 +477,14 @@ static int dd_job_register(UV pid, HANDLE job) {
     return 1;
 }
 
+/* Terminate a held child: over its job's whole membership
+   where a job stands, else over the held process handle
+   itself. Answers 1 terminated, 0 held but the call refused
+   (a child already exited, above all), -1 not held here. A
+   held pid never falls through to a bare-pid open, whatever
+   the call answered. */
 static int dd_job_terminate(UV pid, DWORD code) {
-    int terminated = 0;
+    int terminated = -1;
     AcquireSRWLockExclusive(&dd_job_lock);
     for (dd_job_entry *entry = dd_job_entries; entry != NULL; entry = entry->next) {
         if (entry->pid == pid) {
@@ -430,10 +492,12 @@ static int dd_job_terminate(UV pid, DWORD code) {
                handle is borrowed from the registry, and releasing
                first would let dd_job_close unlink and close it -
                the call would then act on a closed, possibly
-               recycled handle. TerminateJobObject does not block,
+               recycled handle. Neither terminate call blocks,
                and the lock is a leaf held elsewhere only for list
                surgery. */
-            terminated = TerminateJobObject(entry->job, code) ? 1 : 0;
+            terminated = entry->job != NULL
+                ? (TerminateJobObject(entry->job, code) ? 1 : 0)
+                : (TerminateProcess(entry->process, code) ? 1 : 0);
             break;
         }
     }
@@ -441,8 +505,35 @@ static int dd_job_terminate(UV pid, DWORD code) {
     return terminated;
 }
 
+/* A duplicate of a held child's process handle, for a wait or
+   an inspection that must not hold the registry lock - an
+   unbounded wait under it would block the very termination
+   that ends the child. The duplicate is made under the lock,
+   so it is the same process object whatever a concurrent
+   collection does to the entry, and the caller closes it.
+   Answers NULL with *held set: 0 where this process never
+   spawned the pid, 1 where it did and the duplicate failed. */
+static HANDLE dd_held_process_handle(UV pid, int *held) {
+    HANDLE copy = NULL;
+    *held = 0;
+    AcquireSRWLockExclusive(&dd_job_lock);
+    for (dd_job_entry *entry = dd_job_entries; entry != NULL; entry = entry->next) {
+        if (entry->pid == pid) {
+            *held = 1;
+            if (!DuplicateHandle(GetCurrentProcess(), entry->process,
+                                 GetCurrentProcess(), &copy, 0, FALSE,
+                                 DUPLICATE_SAME_ACCESS))
+                copy = NULL;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&dd_job_lock);
+    return copy;
+}
+
 static int dd_job_close(UV pid) {
     HANDLE job = NULL;
+    HANDLE process = NULL;
     AcquireSRWLockExclusive(&dd_job_lock);
     dd_job_entry **link = &dd_job_entries;
     while (*link != NULL) {
@@ -450,18 +541,22 @@ static int dd_job_close(UV pid) {
             dd_job_entry *entry = *link;
             *link = entry->next;
             job = entry->job;
+            process = entry->process;
             free(entry);
             break;
         }
         link = &(*link)->next;
     }
     ReleaseSRWLockExclusive(&dd_job_lock);
-    if (job == NULL) return 0;
-    CloseHandle(job);
-    return 1;
+    /* The job first, so KILL_ON_JOB_CLOSE ends any member
+       still standing while the leader's own handle stands. */
+    if (job != NULL) CloseHandle(job);
+    if (process != NULL) CloseHandle(process);
+    return job != NULL ? 1 : 0;
 }
 #endif
 
+#ifndef _WIN32
 static char **dd_argv_from_av(pTHX_ AV *array, I32 *argc_out) {
     I32 last = av_len(array);
     if (last < 0) croak("GoRoutine spawn requires a non-empty argv array");
@@ -487,6 +582,7 @@ static char **dd_argv_from_av(pTHX_ AV *array, I32 *argc_out) {
     *argc_out = last + 1;
     return argv;
 }
+#endif
 
 #ifndef _WIN32
 /* Frees a child environment built by dd_child_environment, including a
@@ -571,50 +667,175 @@ static char **dd_child_environment(pTHX_ HV *options) {
 #endif
 
 #ifdef _WIN32
-static char *dd_windows_command_line(pTHX_ char **argv, I32 argc) {
+/* The bounded wide spawn (issue 595). One spawn function
+   stands, so its argv, working directory and redirect roads
+   cross to UTF-16 here and CreateProcessW / CreateFileW take
+   them whole: a home or a road no ANSI codepage can name is
+   served, never mangled into a mojibake sibling. The byte
+   contract is the product's own: a flagged string is
+   characters, encoded UTF-8 once by SvPVutf8 and converted
+   strict; an unflagged string is disk bytes, which this
+   product writes as UTF-8, so strict UTF-8 is tried first
+   and only bytes that are no UTF-8 at all fall back to the
+   ANSI codepage - exactly what the A calls did with them, so
+   a legacy DBCS or Latin-1 road keeps its meaning. ASCII is
+   identity either way. What this cannot do is named: the
+   child's own C runtime still narrows its command line to
+   the ANSI codepage, so a non-ANSI argument inside a child
+   perl is that child's limit; the roads the operating system
+   itself walks - the executable, the working directory, the
+   redirects - are whole, and the companion's argv carries
+   library roads only, its home riding the hello frame. */
+static WCHAR *dd_wide_bytes(const char *text, STRLEN length,
+                            UINT codepage, DWORD flags) {
+    WCHAR *wide;
+    int count;
+    if (length == 0) {
+        wide = (WCHAR *)malloc(sizeof(WCHAR));
+        if (wide != NULL) wide[0] = L'\0';
+        return wide;
+    }
+    if (length > (STRLEN)INT_MAX) return NULL;
+    count = MultiByteToWideChar(codepage, flags, text, (int)length, NULL, 0);
+    if (count <= 0) return NULL;
+    wide = (WCHAR *)malloc(((size_t)count + 1) * sizeof(WCHAR));
+    if (wide == NULL) return NULL;
+    if (MultiByteToWideChar(codepage, flags, text, (int)length,
+                            wide, count) != count) {
+        free(wide);
+        return NULL;
+    }
+    wide[count] = L'\0';
+    return wide;
+}
+
+/* One scalar wide, or NULL where it carries a NUL or will not
+   convert: the caller is mid-spawn with the rest standing, so
+   the croak is the caller's after its own cleanup. */
+static WCHAR *dd_wide_sv(pTHX_ SV *scalar) {
+    STRLEN length = 0;
+    const char *text;
+    WCHAR *wide;
+    if (SvUTF8(scalar)) {
+        text = SvPVutf8(scalar, length);
+        if (memchr(text, '\0', length) != NULL) return NULL;
+        return dd_wide_bytes(text, length, CP_UTF8, MB_ERR_INVALID_CHARS);
+    }
+    text = SvPVbyte(scalar, length);
+    if (memchr(text, '\0', length) != NULL) return NULL;
+    wide = dd_wide_bytes(text, length, CP_UTF8, MB_ERR_INVALID_CHARS);
+    if (wide != NULL) return wide;
+    return dd_wide_bytes(text, length, CP_ACP, 0);
+}
+
+static void dd_free_wide_argv(WCHAR **argv, I32 argc) {
+    I32 i;
+    if (argv == NULL) return;
+    for (i = 0; i < argc; i++) free(argv[i]);
+    free(argv);
+}
+
+/* Everything one wide spawn allocated, freed in one place so
+   no failure path below can leak a road another path freed. */
+static void dd_free_wide_spawn(WCHAR **argv, I32 argc, WCHAR *line,
+                               WCHAR *cwd, WCHAR *stdin_path,
+                               WCHAR *stdout_path, WCHAR *stderr_path) {
+    dd_free_wide_argv(argv, argc);
+    free(line);
+    free(cwd);
+    free(stdin_path);
+    free(stdout_path);
+    free(stderr_path);
+}
+
+static WCHAR **dd_wide_argv_from_av(pTHX_ AV *array, I32 *argc_out) {
+    I32 last = av_len(array);
+    WCHAR **argv;
+    I32 index;
+    if (last < 0) croak("GoRoutine spawn requires a non-empty argv array");
+    if ((UV)last > (UV)(SIZE_MAX / sizeof(WCHAR *)) - 1)
+        croak("GoRoutine argv array is too large");
+    argv = (WCHAR **)calloc((size_t)last + 2, sizeof(WCHAR *));
+    if (argv == NULL) croak("out of memory building GoRoutine argv");
+    for (index = 0; index <= last; ++index) {
+        SV **slot = av_fetch(array, index, 0);
+        if (slot == NULL || !SvOK(*slot) || SvROK(*slot)) {
+            dd_free_wide_argv(argv, last + 1);
+            croak("GoRoutine argv[%ld] must be a defined scalar", (long)index);
+        }
+        argv[index] = dd_wide_sv(aTHX_ *slot);
+        if (argv[index] == NULL) {
+            dd_free_wide_argv(argv, last + 1);
+            croak("GoRoutine argv[%ld] contains a NUL byte or will not convert to UTF-16",
+                  (long)index);
+        }
+    }
+    argv[last + 1] = NULL;
+    *argc_out = last + 1;
+    return argv;
+}
+
+/* The command line, the standing quoting algorithm over wide
+   characters (every special is ASCII). CreateProcess takes
+   at most 32767 characters including the terminator, and a
+   line past it is refused here by length, loud in the
+   caller's croak, never handed over to be truncated or to
+   fail with a bare parameter error: answers NULL with
+   *length_out holding the true length where the bound is
+   the fault, and NULL with 0 where allocation is. */
+static WCHAR *dd_windows_command_line(WCHAR **argv, I32 argc,
+                                      size_t *length_out) {
     size_t capacity = 1;
+    WCHAR *line;
+    WCHAR *out;
+    *length_out = 0;
     for (I32 i = 0; i < argc; ++i) {
-        size_t len = strlen(argv[i]);
-        if (len > (SIZE_MAX - capacity - 4) / 2)
-            croak("GoRoutine command line is too large");
+        size_t len = wcslen(argv[i]);
+        if (len > (SIZE_MAX - capacity - 4) / 2) return NULL;
         capacity += (len * 2) + 4;
     }
-    char *line = (char *)malloc(capacity);
-    if (line == NULL) croak("out of memory building GoRoutine command line");
-    char *out = line;
+    if (capacity > SIZE_MAX / sizeof(WCHAR)) return NULL;
+    line = (WCHAR *)malloc(capacity * sizeof(WCHAR));
+    if (line == NULL) return NULL;
+    out = line;
     for (I32 i = 0; i < argc; ++i) {
-        const char *arg = argv[i];
-        int quote = *arg == '\0' || strpbrk(arg, " \t\n\v\"") != NULL;
-        if (i) *out++ = ' ';
-        if (quote) *out++ = '"';
+        const WCHAR *arg = argv[i];
+        int quote = *arg == L'\0' || wcspbrk(arg, L" \t\n\v\"") != NULL;
         size_t slashes = 0;
+        if (i) *out++ = L' ';
+        if (quote) *out++ = L'"';
         for (; *arg; ++arg) {
-            if (*arg == '\\') {
+            if (*arg == L'\\') {
                 ++slashes;
                 continue;
             }
-            if (*arg == '"') {
-                while (slashes--) { *out++ = '\\'; *out++ = '\\'; }
-                *out++ = '\\';
-                *out++ = '"';
+            if (*arg == L'"') {
+                while (slashes--) { *out++ = L'\\'; *out++ = L'\\'; }
+                *out++ = L'\\';
+                *out++ = L'"';
                 slashes = 0;
                 continue;
             }
-            while (slashes--) { *out++ = '\\'; }
+            while (slashes--) { *out++ = L'\\'; }
             slashes = 0;
             *out++ = *arg;
         }
         if (quote) {
-            while (slashes--) { *out++ = '\\'; *out++ = '\\'; }
-            *out++ = '"';
+            while (slashes--) { *out++ = L'\\'; *out++ = L'\\'; }
+            *out++ = L'"';
         }
-        else while (slashes--) { *out++ = '\\'; }
+        else while (slashes--) { *out++ = L'\\'; }
     }
-    *out = '\0';
+    *out = L'\0';
+    if ((size_t)(out - line) >= 32767) {
+        *length_out = (size_t)(out - line);
+        free(line);
+        return NULL;
+    }
     return line;
 }
 
-static HANDLE dd_windows_redirect(const char *path, DWORD access) {
+static HANDLE dd_windows_redirect(const WCHAR *path, DWORD access) {
     if (path == NULL) return INVALID_HANDLE_VALUE;
     /* The redirect handle is handed to the child through STARTUPINFO, so
        it must be inheritable: CreateProcess with bInheritHandles only
@@ -626,7 +847,7 @@ static HANDLE dd_windows_redirect(const char *path, DWORD access) {
     sa.nLength = sizeof(sa);
     sa.lpSecurityDescriptor = NULL;
     sa.bInheritHandle = TRUE;
-    return CreateFileA(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    return CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                        &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 }
 
@@ -638,12 +859,14 @@ static HANDLE dd_windows_redirect(const char *path, DWORD access) {
    (see dd_spawn_process), so the error end is closed only when it
    is a handle of its own: closing the shared handle twice could
    close whatever another routine was handed the value in between.
-   The CreateProcessA failure block already closed all three; the
+   The CreateProcess failure block already closed all three; the
    earlier croak paths below must do the same, or the already-opened
-   handles leak. (Q review 5979186129 on PR #82.) */
+   handles leak. (Q review 5979186129 on PR #82.) The roads arrive
+   as presence flags: they are wide now, and only whether one was
+   given judges here. */
 static void
 dd_close_spawn_redirects(HANDLE child_in, HANDLE child_out, HANDLE child_err,
-                         const char *stdin_path, const char *stdout_path, const char *stderr_path)
+                         int stdin_path, int stdout_path, int stderr_path)
 {
     if (stdin_path && child_in != INVALID_HANDLE_VALUE)
         CloseHandle(child_in);
@@ -887,6 +1110,118 @@ static int dd_pipe_name_random(unsigned char *buffer, unsigned long length) {
     return generate(NULL, buffer, length, 0x02) == 0;
 }
 
+/* The named pipe's own security (issue 595). A NULL
+   descriptor gave every spawn pipe the default DACL, which
+   other local users can open where they learn the name; the
+   random name and the one instance are defence in depth, not
+   the lock. Every pipe is now created with a protected DACL
+   allowing the current token's user alone, that user as
+   owner, and PIPE_REJECT_REMOTE_CLIENTS, so no other local
+   user and no remote client can reach a control channel.
+   The child is the same user by construction, so its end
+   opens under the same ACE. Built fresh per pipe and freed
+   once CreateNamedPipe has taken its copy. */
+#ifndef PIPE_REJECT_REMOTE_CLIENTS
+#  define PIPE_REJECT_REMOTE_CLIENTS 0x00000008
+#endif
+typedef struct dd_pipe_security {
+    SECURITY_DESCRIPTOR descriptor;
+    ACL *acl;
+    void *token_user;
+} dd_pipe_security;
+
+static void dd_pipe_security_free(dd_pipe_security *security) {
+    free(security->acl);
+    free(security->token_user);
+    security->acl = NULL;
+    security->token_user = NULL;
+}
+
+static int dd_current_user_security(dd_pipe_security *security, DWORD *error) {
+    HANDLE token = NULL;
+    DWORD size = 0;
+    PSID user;
+    DWORD acl_size;
+    security->acl = NULL;
+    security->token_user = NULL;
+    *error = ERROR_SUCCESS;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        *error = GetLastError();
+        return 0;
+    }
+    if (!GetTokenInformation(token, TokenUser, NULL, 0, &size)
+        && GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+        *error = GetLastError();
+        CloseHandle(token);
+        return 0;
+    }
+    security->token_user = malloc(size == 0 ? 1 : size);
+    if (security->token_user == NULL
+        || !GetTokenInformation(token, TokenUser, security->token_user,
+                                size, &size)) {
+        *error = security->token_user == NULL
+            ? ERROR_NOT_ENOUGH_MEMORY : GetLastError();
+        CloseHandle(token);
+        dd_pipe_security_free(security);
+        return 0;
+    }
+    CloseHandle(token);
+    user = ((TOKEN_USER *)security->token_user)->User.Sid;
+    acl_size = sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD)
+        + GetLengthSid(user);
+    security->acl = (ACL *)malloc(acl_size);
+    if (security->acl == NULL
+        || !InitializeAcl(security->acl, acl_size, ACL_REVISION)
+        || !AddAccessAllowedAce(security->acl, ACL_REVISION,
+                                GENERIC_ALL, user)
+        || !InitializeSecurityDescriptor(&security->descriptor,
+                                         SECURITY_DESCRIPTOR_REVISION)
+        || !SetSecurityDescriptorOwner(&security->descriptor, user, FALSE)
+        || !SetSecurityDescriptorDacl(&security->descriptor, TRUE,
+                                      security->acl, FALSE)
+        || !SetSecurityDescriptorControl(&security->descriptor,
+                                         SE_DACL_PROTECTED,
+                                         SE_DACL_PROTECTED)) {
+        *error = security->acl == NULL
+            ? ERROR_NOT_ENOUGH_MEMORY : GetLastError();
+        dd_pipe_security_free(security);
+        return 0;
+    }
+    return 1;
+}
+
+/* The descriptor standing on a held pipe handle, read back
+   from the operating system and answered as SDDL (issue
+   595): GetSecurityInfo on the handle itself, owner and
+   DACL, converted whole - never the string the creation
+   intended, so a report cannot agree with itself where the
+   kernel holds something else. The caller frees the string
+   with LocalFree. NULL with *error set where the read or
+   the conversion refused. */
+static char *dd_pipe_sddl(HANDLE end, DWORD *error) {
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    char *sddl = NULL;
+    DWORD status = GetSecurityInfo(
+        end, SE_KERNEL_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+        NULL, NULL, NULL, NULL, &descriptor);
+    if (status != ERROR_SUCCESS) {
+        *error = status;
+        return NULL;
+    }
+    if (!ConvertSecurityDescriptorToStringSecurityDescriptorA(
+            descriptor, SDDL_REVISION_1,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &sddl, NULL)) {
+        *error = GetLastError();
+        LocalFree(descriptor);
+        return NULL;
+    }
+    LocalFree(descriptor);
+    *error = ERROR_SUCCESS;
+    return sddl;
+}
+
 /* One child pipe on Windows, either direction (issue 272 part
    1 for stdin, issue 595 for stdout): a named pipe under a name
    unique to this spawn and unguessable - the process id, a
@@ -921,6 +1256,7 @@ static int dd_pipe_name_random(unsigned char *buffer, unsigned long length) {
 static int dd_windows_child_pipe(const char *kind, DWORD parent_access,
                                  DWORD child_access, const char *child_end_name,
                                  HANDLE *parent_end, HANDLE *child_end,
+                                 char *name_out, size_t name_size,
                                  char *failure, size_t failure_size) {
     static volatile LONG dd_pipe_counter = 0;
     char pipe_name[160];
@@ -952,23 +1288,46 @@ static int dd_windows_child_pipe(const char *kind, DWORD parent_access,
                  "unable to format the GoRoutine child %s pipe name", kind);
         return 0;
     }
-    parent_sa.nLength = sizeof(parent_sa);
-    parent_sa.lpSecurityDescriptor = NULL;
-    parent_sa.bInheritHandle = FALSE;
+    if (strlen(pipe_name) + 1 > name_size) {
+        snprintf(failure, failure_size,
+                 "unable to format the GoRoutine child %s pipe name", kind);
+        return 0;
+    }
+    memcpy(name_out, pipe_name, strlen(pipe_name) + 1);
+    {
+        dd_pipe_security security;
+        DWORD security_error = ERROR_SUCCESS;
+        if (!dd_current_user_security(&security, &security_error)) {
+            snprintf(failure, failure_size,
+                     "unable to secure GoRoutine child %s pipe for the current user alone (Windows error %lu)",
+                     kind, (unsigned long)security_error);
+            return 0;
+        }
+        parent_sa.nLength = sizeof(parent_sa);
+        parent_sa.lpSecurityDescriptor = &security.descriptor;
+        parent_sa.bInheritHandle = FALSE;
+        *parent_end = CreateNamedPipeA(pipe_name, parent_access,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT
+                | PIPE_REJECT_REMOTE_CLIENTS,
+            1, 65536, 65536, 0, &parent_sa);
+        /* The kernel holds its own copy from here, success or
+           failure, and the error is read by the caller below
+           before anything else can set one - the frees here
+           are this process's own heap and set none. */
+        if (*parent_end == INVALID_HANDLE_VALUE) {
+            DWORD error = GetLastError();
+            dd_pipe_security_free(&security);
+            *parent_end = NULL;
+            snprintf(failure, failure_size,
+                     "unable to create GoRoutine child %s pipe (Windows error %lu)",
+                     kind, (unsigned long)error);
+            return 0;
+        }
+        dd_pipe_security_free(&security);
+    }
     child_sa.nLength = sizeof(child_sa);
     child_sa.lpSecurityDescriptor = NULL;
     child_sa.bInheritHandle = TRUE;
-    *parent_end = CreateNamedPipeA(pipe_name, parent_access,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-        1, 65536, 65536, 0, &parent_sa);
-    if (*parent_end == INVALID_HANDLE_VALUE) {
-        DWORD error = GetLastError();
-        *parent_end = NULL;
-        snprintf(failure, failure_size,
-                 "unable to create GoRoutine child %s pipe (Windows error %lu)",
-                 kind, (unsigned long)error);
-        return 0;
-    }
     *child_end = CreateFileA(pipe_name, child_access,
         FILE_SHARE_READ | FILE_SHARE_WRITE, &child_sa,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1018,16 +1377,46 @@ static void dd_close_spawn_pipes(HANDLE *ends, int count) {
 
 static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     I32 argc = 0;
-    char **argv = dd_argv_from_av(aTHX_ argv_array, &argc);
-    char *line = dd_windows_command_line(aTHX_ argv, argc);
-    const char *cwd = dd_option_text(aTHX_ options, "cwd");
-    const char *stdout_path = dd_option_text(aTHX_ options, "stdout");
-    const char *stderr_path = dd_option_text(aTHX_ options, "stderr");
-    const char *stdin_path = dd_option_text(aTHX_ options, "stdin");
+    /* Wide whole, before any handle opens (issue 595): argv,
+       the command line with its length judged, and every road
+       the operating system walks. A line past the CreateProcess
+       bound or a road that will not convert fails here, loud,
+       with nothing started and nothing held. */
+    WCHAR **argv = dd_wide_argv_from_av(aTHX_ argv_array, &argc);
+    size_t line_length = 0;
+    WCHAR *line = dd_windows_command_line(argv, argc, &line_length);
+    WCHAR *cwd = NULL;
+    WCHAR *stdout_path = NULL;
+    WCHAR *stderr_path = NULL;
+    WCHAR *stdin_path = NULL;
+    if (line == NULL) {
+        dd_free_wide_spawn(argv, argc, NULL, NULL, NULL, NULL, NULL);
+        if (line_length > 0)
+            croak("GoRoutine command line length %lu is past the Windows 32767 character bound; nothing was started and no road was truncated",
+                  (unsigned long)line_length);
+        croak("out of memory building GoRoutine command line");
+    }
+    {
+        SV *cwd_sv = dd_option_sv(aTHX_ options, "cwd");
+        SV *stdout_sv = dd_option_sv(aTHX_ options, "stdout");
+        SV *stderr_sv = dd_option_sv(aTHX_ options, "stderr");
+        SV *stdin_sv = dd_option_sv(aTHX_ options, "stdin");
+        cwd = cwd_sv ? dd_wide_sv(aTHX_ cwd_sv) : NULL;
+        stdout_path = stdout_sv ? dd_wide_sv(aTHX_ stdout_sv) : NULL;
+        stderr_path = stderr_sv ? dd_wide_sv(aTHX_ stderr_sv) : NULL;
+        stdin_path = stdin_sv ? dd_wide_sv(aTHX_ stdin_sv) : NULL;
+        if ((cwd_sv && cwd == NULL) || (stdout_sv && stdout_path == NULL)
+            || (stderr_sv && stderr_path == NULL)
+            || (stdin_sv && stdin_path == NULL)) {
+            dd_free_wide_spawn(argv, argc, line, cwd, stdin_path,
+                               stdout_path, stderr_path);
+            croak("GoRoutine spawn road contains a NUL byte or will not convert to UTF-16");
+        }
+    }
     int stdin_pipe = dd_option_flag(aTHX_ options, "stdin_pipe");
     int stdout_pipe = dd_option_flag(aTHX_ options, "stdout_pipe");
     int job_object = dd_option_flag(aTHX_ options, "job_object");
-    STARTUPINFOEXA startup;
+    STARTUPINFOEXW startup;
     PROCESS_INFORMATION process;
     /* As with the stdout/stderr redirects below, the stdin file handle
        must be inheritable or the child cannot read it. */
@@ -1046,6 +1435,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
        array so every failure path below closes exactly the
        ends still held, whichever pipes were made. */
     HANDLE pipe_ends[4] = { NULL, NULL, NULL, NULL };
+    char pipe_names[2][160] = { { '\0' }, { '\0' } };
     /* pipe_ends: 0 stdin parent write, 1 stdin child read,
        2 stdout parent read, 3 stdout child write. */
     if (stdin_pipe || stdout_pipe) {
@@ -1053,18 +1443,20 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         if ((stdin_pipe && !dd_windows_child_pipe(
                  "stdin", PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
                  GENERIC_READ, "read", &pipe_ends[0], &pipe_ends[1],
+                 pipe_names[0], sizeof(pipe_names[0]),
                  failure, sizeof(failure)))
             || (stdout_pipe && !dd_windows_child_pipe(
                  "stdout", PIPE_ACCESS_INBOUND,
                  GENERIC_WRITE, "write", &pipe_ends[2], &pipe_ends[3],
+                 pipe_names[1], sizeof(pipe_names[1]),
                  failure, sizeof(failure)))) {
             dd_close_spawn_pipes(pipe_ends, 4);
-            free(line); free(argv);
+            dd_free_wide_spawn(argv, argc, line, cwd, stdin_path, stdout_path, stderr_path);
             croak("%s", failure);
         }
     }
     HANDLE child_in = stdin_pipe ? pipe_ends[1]
-        : stdin_path ? CreateFileA(stdin_path, GENERIC_READ,
+        : stdin_path ? CreateFileW(stdin_path, GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit_sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)
         : GetStdHandle(STD_INPUT_HANDLE);
     /* Stdout and stderr redirected to the one path are the one
@@ -1082,7 +1474,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
        offsets say. The paths are compared as given; two
        spellings of one file are still two opens, as they were. */
     int same_redirect = stdout_path && stderr_path
-        && strcmp(stdout_path, stderr_path) == 0;
+        && wcscmp(stdout_path, stderr_path) == 0;
     HANDLE child_out = stdout_pipe ? pipe_ends[3]
         : dd_windows_redirect(stdout_path, GENERIC_WRITE);
     HANDLE child_err = same_redirect ? child_out
@@ -1090,42 +1482,42 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     if (stdin_path && child_in == INVALID_HANDLE_VALUE) {
         DWORD error = GetLastError();
         dd_close_spawn_redirects(child_in, child_out, child_err,
-            stdin_path, stdout_path, stderr_path);
+            stdin_path != NULL, stdout_path != NULL, stderr_path != NULL);
         dd_close_spawn_pipes(pipe_ends, 4);
-        free(line); free(argv);
+        dd_free_wide_spawn(argv, argc, line, cwd, stdin_path, stdout_path, stderr_path);
         croak("unable to open GoRoutine child stdin (Windows error %lu)", (unsigned long)error);
     }
     if (stdout_path && child_out == INVALID_HANDLE_VALUE) {
         DWORD error = GetLastError();
         dd_close_spawn_redirects(child_in, child_out, child_err,
-            stdin_path, stdout_path, stderr_path);
+            stdin_path != NULL, stdout_path != NULL, stderr_path != NULL);
         dd_close_spawn_pipes(pipe_ends, 4);
-        free(line); free(argv);
+        dd_free_wide_spawn(argv, argc, line, cwd, stdin_path, stdout_path, stderr_path);
         croak("unable to open GoRoutine child stdout (Windows error %lu)", (unsigned long)error);
     }
     if (stderr_path && child_err == INVALID_HANDLE_VALUE) {
         DWORD error = GetLastError();
         dd_close_spawn_redirects(child_in, child_out, child_err,
-            stdin_path, stdout_path, stderr_path);
+            stdin_path != NULL, stdout_path != NULL, stderr_path != NULL);
         dd_close_spawn_pipes(pipe_ends, 4);
-        free(line); free(argv);
+        dd_free_wide_spawn(argv, argc, line, cwd, stdin_path, stdout_path, stderr_path);
         croak("unable to open GoRoutine child stderr (Windows error %lu)", (unsigned long)error);
     }
     if (stdout_path && SetFilePointer(child_out, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER
         && GetLastError() != NO_ERROR) {
         dd_close_spawn_redirects(child_in, child_out, child_err,
-            stdin_path, stdout_path, stderr_path);
+            stdin_path != NULL, stdout_path != NULL, stderr_path != NULL);
         dd_close_spawn_pipes(pipe_ends, 4);
-        free(line); free(argv);
+        dd_free_wide_spawn(argv, argc, line, cwd, stdin_path, stdout_path, stderr_path);
         croak("unable to seek GoRoutine child stdout");
     }
     if (stderr_path && !same_redirect
         && SetFilePointer(child_err, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER
         && GetLastError() != NO_ERROR) {
         dd_close_spawn_redirects(child_in, child_out, child_err,
-            stdin_path, stdout_path, stderr_path);
+            stdin_path != NULL, stdout_path != NULL, stderr_path != NULL);
         dd_close_spawn_pipes(pipe_ends, 4);
-        free(line); free(argv);
+        dd_free_wide_spawn(argv, argc, line, cwd, stdin_path, stdout_path, stderr_path);
         croak("unable to seek GoRoutine child stderr");
     }
     /* The bounded handle list (issue 593): exactly the standard
@@ -1174,9 +1566,9 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         for (i = 0; i < 3; i++)
             if (owned_handles[i] != NULL) CloseHandle(owned_handles[i]);
         dd_close_spawn_redirects(child_in, child_out, child_err,
-            stdin_path, stdout_path, stderr_path);
+            stdin_path != NULL, stdout_path != NULL, stderr_path != NULL);
         dd_close_spawn_pipes(pipe_ends, 4);
-        free(line); free(argv);
+        dd_free_wide_spawn(argv, argc, line, cwd, stdin_path, stdout_path, stderr_path);
         croak("unable to bound GoRoutine child handle inheritance (Windows error %lu)", (unsigned long)list_error);
     }
     ZeroMemory(&startup, sizeof(startup));
@@ -1195,7 +1587,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
            this spawn are released as soon as the attempt returns,
            success or failure: a created child holds its own
            duplicates by then. */
-        BOOL created = CreateProcessA(
+        BOOL created = CreateProcessW(
             NULL, line, NULL, NULL, TRUE,
             CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT
                 | (job_object ? CREATE_SUSPENDED : 0),
@@ -1208,9 +1600,9 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
             if (owned_handles[i] != NULL) CloseHandle(owned_handles[i]);
         if (!created) {
             dd_close_spawn_redirects(child_in, child_out, child_err,
-                stdin_path, stdout_path, stderr_path);
+                stdin_path != NULL, stdout_path != NULL, stderr_path != NULL);
             dd_close_spawn_pipes(pipe_ends, 4);
-            free(line); free(argv);
+            dd_free_wide_spawn(argv, argc, line, cwd, stdin_path, stdout_path, stderr_path);
             croak("unable to create GoRoutine child process (Windows error %lu)", (unsigned long)error);
         }
     }
@@ -1224,7 +1616,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
            of the job handle the final backstop for any member
            still standing. Any failure here ends the suspended
            process rather than letting it run unassigned. */
-        HANDLE job = CreateJobObjectA(NULL, NULL);
+        HANDLE job = CreateJobObjectW(NULL, NULL);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
         ZeroMemory(&limits, sizeof(limits));
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -1238,32 +1630,47 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
             CloseHandle(process.hThread);
             CloseHandle(process.hProcess);
             dd_close_spawn_redirects(child_in, child_out, child_err,
-                stdin_path, stdout_path, stderr_path);
+                stdin_path != NULL, stdout_path != NULL, stderr_path != NULL);
             dd_close_spawn_pipes(pipe_ends, 4);
-            free(line); free(argv);
+            dd_free_wide_spawn(argv, argc, line, cwd, stdin_path, stdout_path, stderr_path);
             croak("unable to assign GoRoutine child process to its job object (Windows error %lu)", (unsigned long)error);
         }
-        if (!dd_job_register((UV)process.dwProcessId, job)) {
+        if (!dd_job_register((UV)process.dwProcessId, job, process.hProcess)) {
             CloseHandle(job);
             TerminateProcess(process.hProcess, 127);
             CloseHandle(process.hThread);
             CloseHandle(process.hProcess);
             dd_close_spawn_redirects(child_in, child_out, child_err,
-                stdin_path, stdout_path, stderr_path);
+                stdin_path != NULL, stdout_path != NULL, stderr_path != NULL);
             dd_close_spawn_pipes(pipe_ends, 4);
-            free(line); free(argv);
+            dd_free_wide_spawn(argv, argc, line, cwd, stdin_path, stdout_path, stderr_path);
             croak("unable to register GoRoutine child process job object");
         }
         ResumeThread(process.hThread);
     }
+    else if (!dd_job_register((UV)process.dwProcessId, NULL,
+                              process.hProcess)) {
+        /* No registry, no held handle, and a child this process
+           cannot prove its own is not left running on a bare
+           pid (issue 595). */
+        TerminateProcess(process.hProcess, 127);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        dd_close_spawn_redirects(child_in, child_out, child_err,
+            stdin_path != NULL, stdout_path != NULL, stderr_path != NULL);
+        dd_close_spawn_pipes(pipe_ends, 4);
+        dd_free_wide_spawn(argv, argc, line, cwd, stdin_path, stdout_path, stderr_path);
+        croak("unable to register GoRoutine child process handle");
+    }
+    /* The process handle stays in the registry until the child
+       is collected (issue 595): only the thread handle goes. */
     CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
     if (stdin_path || stdin_pipe) CloseHandle(child_in);
     if (stdout_path || stdout_pipe) CloseHandle(child_out);
     if (stderr_path && !same_redirect) CloseHandle(child_err);
-    if (stdin_pipe) dd_pipe_register((UV)process.dwProcessId, DD_PIPE_STDIN, pipe_ends[0]);
-    if (stdout_pipe) dd_pipe_register((UV)process.dwProcessId, DD_PIPE_STDOUT, pipe_ends[2]);
-    free(line); free(argv);
+    if (stdin_pipe) dd_pipe_register((UV)process.dwProcessId, DD_PIPE_STDIN, pipe_ends[0], pipe_names[0], 1);
+    if (stdout_pipe) dd_pipe_register((UV)process.dwProcessId, DD_PIPE_STDOUT, pipe_ends[2], pipe_names[1], 1);
+    dd_free_wide_spawn(argv, argc, line, cwd, stdin_path, stdout_path, stderr_path);
     return (UV)process.dwProcessId;
 }
 #else
@@ -1452,7 +1859,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     dd_child_environment_free(child_env);
     if (pipe_fds[0] >= 0) {
         close(pipe_fds[0]);
-        if (rc == 0) dd_pipe_register((UV)pid, DD_PIPE_STDIN, pipe_fds[1]);
+        if (rc == 0) dd_pipe_register((UV)pid, DD_PIPE_STDIN, pipe_fds[1], NULL, 0);
         else close(pipe_fds[1]);
     }
     if (stdout_fds[0] >= 0) {
@@ -1460,7 +1867,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
            whatever happened: held open, it would keep the pipe
            from ever reaching end of file when the child exits. */
         close(stdout_fds[1]);
-        if (rc == 0) dd_pipe_register((UV)pid, DD_PIPE_STDOUT, stdout_fds[0]);
+        if (rc == 0) dd_pipe_register((UV)pid, DD_PIPE_STDOUT, stdout_fds[0], NULL, 0);
         else close(stdout_fds[0]);
     }
     if (rc != 0) croak("unable to spawn GoRoutine child process: %s", strerror(rc));

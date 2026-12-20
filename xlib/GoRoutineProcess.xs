@@ -57,6 +57,13 @@ write_stdin(pid, bytes)
                    The overlapped read below stays for the
                    path that went pending. */
                 DWORD transferred = 0;
+                /* One call moves at most one pipe capacity
+                   (issue 595): a frame past the 64 KiB buffer
+                   is the caller's loop over short counts, so no
+                   single overlapped write stands pending over
+                   bytes the pipe cannot hold whole and comes
+                   back cancelled with nothing settled. */
+                if (len > DD_PIPE_READ_CAPACITY) len = DD_PIPE_READ_CAPACITY;
                 BOOL ok = WriteFile(end, data, (DWORD)len, &transferred, &overlapped);
                 int synchronous = ok ? 1 : 0;
                 DWORD error = ok ? ERROR_SUCCESS : GetLastError();
@@ -318,6 +325,69 @@ close_job(pid)
   OUTPUT:
     RETVAL
 
+SV *
+pipe_security_report(pid)
+    UV pid
+  CODE:
+    /* The pipe-security seam (issue 595): for each live child
+       pipe this process spawned for the pid, the real random
+       name it was created under, the security descriptor read
+       back from the operating system for the held handle as
+       SDDL (GetSecurityInfo on that handle, never a string
+       the creation intended), and whether the creation
+       carried PIPE_REJECT_REMOTE_CLIENTS - the one field no
+       Windows call reads back, so it is the creation record.
+       The entry is acquired for the read, so a concurrent
+       close cannot close the handle under it. Undef where no
+       live pipe stands for the pid, and off Windows, where a
+       pipe has no name and no descriptor. A descriptor the
+       kernel will not read back croaks loud rather than
+       answering a report with the security left out. */
+#ifdef _WIN32
+    {
+        HV *report = newHV();
+        const char *kinds[2] = { "stdin", "stdout" };
+        int found = 0;
+        int kind;
+        for (kind = 0; kind < 2; kind++) {
+            dd_pipe_entry *entry = dd_pipe_acquire(pid, kind);
+            DWORD error = ERROR_SUCCESS;
+            char *sddl;
+            HV *end;
+            if (entry == NULL) continue;
+            sddl = dd_pipe_sddl(entry->end, &error);
+            if (sddl == NULL) {
+                dd_pipe_release(entry);
+                SvREFCNT_dec((SV *)report);
+                croak("unable to read back GoRoutine child %s pipe security (Windows error %lu)",
+                      kinds[kind], (unsigned long)error);
+            }
+            end = newHV();
+            (void)hv_store(end, "name", 4,
+                           newSVpv(entry->name ? entry->name : "", 0), 0);
+            (void)hv_store(end, "sddl", 4, newSVpv(sddl, 0), 0);
+            (void)hv_store(end, "reject_remote_clients", 21,
+                           newSViv(entry->reject_remote_clients ? 1 : 0), 0);
+            LocalFree(sddl);
+            dd_pipe_release(entry);
+            (void)hv_store(report, kinds[kind],
+                           (I32)strlen(kinds[kind]),
+                           newRV_noinc((SV *)end), 0);
+            found++;
+        }
+        if (found == 0) {
+            SvREFCNT_dec((SV *)report);
+            RETVAL = &PL_sv_undef;
+        }
+        else RETVAL = newRV_noinc((SV *)report);
+    }
+#else
+    PERL_UNUSED_ARG(pid);
+    RETVAL = &PL_sv_undef;
+#endif
+  OUTPUT:
+    RETVAL
+
 void
 subreaper_syscall()
   PPCODE:
@@ -345,7 +415,14 @@ process_running(pid)
     {
         if (pid == 0) RETVAL = 0;
         else {
-            HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+            /* A held child is judged on its held handle alone
+               (issue 595); only a pid this process never
+               spawned is opened by number. */
+            int held = 0;
+            HANDLE process = dd_held_process_handle(pid, &held);
+            if (held && process == NULL)
+                croak("unable to inspect held GoRoutine child process");
+            if (!held) process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
             if (process == NULL) {
                 DWORD error = GetLastError();
                 if (error == ERROR_ACCESS_DENIED) RETVAL = 1;
@@ -381,7 +458,11 @@ process_exited(pid)
     if (pid > (UV)0xFFFFFFFFUL)
         croak("invalid GoRoutine child process identifier");
     {
-        HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+        int held = 0;
+        HANDLE process = dd_held_process_handle(pid, &held);
+        if (held && process == NULL)
+            croak("unable to inspect held GoRoutine child process");
+        if (!held) process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
         if (process == NULL) {
             DWORD error = GetLastError();
             if (error == ERROR_INVALID_PARAMETER) RETVAL = 1;
@@ -430,15 +511,20 @@ wait_process(pid)
     {
         if (pid > (UV)0xFFFFFFFFUL)
             croak("invalid GoRoutine child process identifier");
-        HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-                                     FALSE, (DWORD)pid);
+        int held = 0;
+        HANDLE process = dd_held_process_handle(pid, &held);
+        if (held && process == NULL)
+            croak("unable to wait for held GoRoutine child process");
+        if (!held)
+            process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                                  FALSE, (DWORD)pid);
         DWORD wait_result, exit_code = 0;
         if (process == NULL) {
             DWORD error = GetLastError();
             if (error == ERROR_INVALID_PARAMETER) {
-                /* The child has already exited and been reaped: the spawn
-                   layer closes its own process handle at spawn time, so no
-                   process object remains to open. Treat the child as exited.
+                /* No held entry and no process object to open: a
+                   child already collected, or never this
+                   process's. Treat the child as exited.
                    No exit code survives to report, so return the
                    unknown-status code the POSIX branch uses when the wait
                    status cannot be determined. */
@@ -519,18 +605,25 @@ terminate_process(pid, signal_name="TERM")
            would have taken. */
         if (pid == 0 || pid > (UV)0xFFFFFFFFUL)
             croak("invalid GoRoutine child process identifier");
-        /* A process that runs in a Job Object (issue 313 D2) is
-           terminated over the job's whole membership: the tree
-           is the unit, including any member that left the
-           process group. Only a pid with no job registered
-           falls through to the single-process termination. */
-        if (dd_job_terminate(pid, code)) RETVAL = 1;
-        else {
+        /* A held child is terminated over its job's whole
+           membership where a job stands (issue 313 D2: the
+           tree is the unit, including any member that left
+           the process group), else over the held process
+           handle itself (issue 595) - and a held pid never
+           falls through to OpenProcess, whatever the call
+           answered, because the bare number is the reuse
+           road. Only a pid this process never spawned keeps
+           the standing open-by-number road. */
+        {
+            int held_result = dd_job_terminate(pid, code);
+            if (held_result >= 0) RETVAL = held_result;
+            else {
             HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
             if (process == NULL) RETVAL = 0;
             else {
                 RETVAL = TerminateProcess(process, code) ? 1 : 0;
                 CloseHandle(process);
+            }
             }
         }
     }

@@ -55,8 +55,12 @@ die "Developer::Dashboard XS bundle is not loaded; GoRoutine requires its native
 # -------------------------------------------------------------------------
 #
 # On Windows a child process object is destroyed as soon as the last handle
-# to it closes, and the native spawn layer closes its own handle immediately
-# after CreateProcess, so a child that exits and is only inspected afterwards
+# to it closes. The native spawn layer now holds the CreateProcess handle
+# itself until collection (issue 595), so inspection, waiting and
+# termination act on that handle and never a reopened pid; the registry
+# below keeps the standing Perl-side shape besides, and its open can no
+# longer race a reissued number because the native handle pins the child.
+# Without a held handle a child that exits and is only inspected afterwards
 # has no exit code left to report: wait_process answers the 255 "unknown"
 # sentinel and process_running reports 0 for a completed child that has not
 # been reaped yet. POSIX keeps the child as a zombie until it is reaped, so
@@ -3706,6 +3710,24 @@ because the job is kill-on-close, any member still standing is ended by the
 close. Off Windows it always returns 0 and does nothing. GoRoutine's own
 wait and reap paths call it for you, so calling it directly is for callers
 managing a spawned process themselves.
+
+=head2 pipe_security_report
+
+C<pipe_security_report($pid)> is a public XS function, not exported by
+default. On Windows it answers, for each live child pipe this process
+spawned for that process id, a hash reference keyed C<stdin> and
+C<stdout> where those pipes stand. Each end carries C<name>, the real
+random named-pipe name it was created under; C<sddl>, the security
+descriptor read back from the operating system for the held handle
+(owner and DACL, through C<GetSecurityInfo>), never a string the
+creation intended; and C<reject_remote_clients>, 1 where the pipe was
+created with C<PIPE_REJECT_REMOTE_CLIENTS>, which no Windows call
+reads back, so that one field is the creation record. Every spawn pipe
+is created for the current user alone with remote clients rejected.
+It answers undef where no live pipe stands for the pid, and off
+Windows, where a pipe has no name and no descriptor; a descriptor the
+kernel will not read back dies loud rather than answering a report
+with the security left out.
 
 =head2 subreaper_syscall
 

@@ -346,6 +346,17 @@ sub start {
             stdout_pipe   => 1,
             stderr        => $stderr,
             process_group => 1,
+
+            # Windows containment (issue 595): the companion
+            # runs in a Job Object created for it, kill on
+            # close, assigned before it runs free, and the
+            # spawn holds its process handle. A parent killed
+            # outright closes the job handle by the operating
+            # system's own hand, so a companion wedged in its
+            # setup - and every producer under it - dies with
+            # the parent inside the bound, and termination
+            # acts on the held job, never a reopened pid.
+            ( is_windows() ? ( job_object => 1 ) : () ),
         }
     );
     $self->{companion_pid} = $pid;
@@ -1837,15 +1848,18 @@ sub _poll_control {
     my ( $cfg, $state ) = @_;
     my $control = $cfg->{control};
     if ( !$control->{eof} ) {
+        my $channel_ended = 0;
         while (1) {
             my $bytes = read_own_stdin();
             if ( !defined $bytes ) {
                 last if $!{EAGAIN} || $!{EWOULDBLOCK};
                 $control->{eof} = 1;
+                $channel_ended  = 1;
                 last;
             }
             if ( $bytes eq '' ) {
                 $control->{eof} = 1;
+                $channel_ended  = 1;
                 last;
             }
             $control->{in} .= $bytes;
@@ -1855,6 +1869,18 @@ sub _poll_control {
             warn "websocket companion: $@";
             $control->{eof} = 1;
             @frames         = ();
+        }
+        elsif ( $channel_ended && length $control->{in} ) {
+
+            # End of file alone is the parent gone, a clean
+            # ending; end of file mid-frame is a fault and is
+            # named loud, never swallowed as the same ending
+            # (issue 595). The partial bytes apply nothing.
+            warn 'websocket companion: a truncated control frame '
+              . 'stood at end of file, '
+              . length( $control->{in} )
+              . " partial bytes; the channel is faulted\n";
+            $control->{in} = '';
         }
         for my $frame (@frames) {
             if (   ( $frame->{generation} // -1 ) != $cfg->{generation}
@@ -1976,24 +2002,53 @@ sub _run_companion {
     my $buffer   = '';
     my $hello;
     my $deadline = Time::HiRes::time() + 30;
+    # Every faulted hello is loud on stderr before the exit
+    # (issue 595): a silent exit 1 names nothing an operator
+    # or a parent can act on, and the channel is the spawn's
+    # own pipe pair, so anything but one whole hello is a
+    # fault by name - truncated, malformed, missing its
+    # token, or no hello at all.
+    my $hello_fault = sub {
+        my ($words) = @_;
+        warn "websocket companion: hello fault: $words\n";
+        exit 1;
+    };
     while ( !$hello ) {
         my $bytes = read_own_stdin();
         if ( defined $bytes ) {
-            exit 1 if $bytes eq '';
+            if ( $bytes eq '' ) {
+                $hello_fault->(
+                    length $buffer
+                    ? 'a truncated hello frame stood at end of file, '
+                      . length($buffer) . ' partial bytes'
+                    : 'the control channel ended before any hello'
+                );
+            }
             $buffer .= $bytes;
             my @frames = eval { _control_frames_from( \$buffer ) };
-            exit 1 if $@;
+            if ($@) {
+                my $error = $@;
+                chomp $error;
+                $hello_fault->("a malformed hello: $error");
+            }
             $hello = $frames[0] if @frames;
             next if $hello;
         }
-        exit 1 if Time::HiRes::time() >= $deadline;
+        elsif ( !$!{EAGAIN} && !$!{EWOULDBLOCK} ) {
+            $hello_fault->("the control channel read failed: $!");
+        }
+        $hello_fault->('no hello stood inside the bound')
+          if Time::HiRes::time() >= $deadline;
         Time::HiRes::sleep(0.005);
     }
-    exit 1
-      if $hello->{type} ne 'hello'
-      || !defined $hello->{token}
-      || !defined $hello->{generation}
-      || !defined $hello->{web_pid};
+    $hello_fault->("the first frame was '$hello->{type}', not a hello")
+      if $hello->{type} ne 'hello';
+    $hello_fault->('the hello carried no spawn token')
+      if !defined $hello->{token} || $hello->{token} eq '';
+    $hello_fault->('the hello carried no generation')
+      if !defined $hello->{generation};
+    $hello_fault->('the hello carried no web pid')
+      if !defined $hello->{web_pid};
     require Developer::Dashboard::PathRegistry;
     my $settings = _thawed_web_settings( $hello->{web_settings} );
     my $cfg      = {
@@ -2233,17 +2288,50 @@ sub _serve_setup {
     # host:port, the holder untouched. SO_REUSEADDR is judged per
     # platform, never carried blind: on POSIX it lets a restarted
     # generation take its port back from a socket the kernel is
-    # still tearing down, while on Windows the same flag can
-    # hijack a standing listener, so it stands off there. Port 0
-    # binds an ephemeral port and the configuration carries the
-    # real one from here, the port readiness reports.
-    my $listener = IO::Socket::INET->new(
-        LocalAddr => $cfg->{host},
-        LocalPort => $cfg->{port},
-        Listen    => 32,
-        Proto     => 'tcp',
-        ReuseAddr => $cfg->{windows} ? 0 : 1,
-    ) or die "Unable to bind the websocket listener on $cfg->{host}:$cfg->{port}: $!\n";
+    # still tearing down, while on Windows the same flag on a
+    # second socket can hijack a standing listener - so there
+    # the socket is built by hand and SO_EXCLUSIVEADDRUSE is
+    # set before the bind, the only order Windows honours, and
+    # no reuse stands at all (issue 595). Port 0 binds an
+    # ephemeral port and the configuration carries the real one
+    # from here, the port readiness reports. No internal
+    # supervision restarts this loop (issue 595).
+    my $listener;
+    if ( $cfg->{windows} ) {
+        require Socket;
+        $listener = IO::Socket::INET->new(
+            Proto => 'tcp',
+            Type  => Socket::SOCK_STREAM(),
+        ) or die "Unable to bind the websocket listener on $cfg->{host}:$cfg->{port}: $!\n";
+
+        # Winsock defines SO_EXCLUSIVEADDRUSE as the complement
+        # of SO_REUSEADDR; Socket may or may not carry the name.
+        my $exclusive =
+          defined &Socket::SO_EXCLUSIVEADDRUSE
+          ? Socket::SO_EXCLUSIVEADDRUSE()
+          : ~Socket::SO_REUSEADDR();
+        my $address = Socket::inet_aton( $cfg->{host} );
+        if (   !defined $address
+            || !$listener->setsockopt( Socket::SOL_SOCKET(), $exclusive,
+                pack( 'i', 1 ) )
+            || !$listener->bind(
+                Socket::sockaddr_in( $cfg->{port}, $address ) )
+            || !$listener->listen(32) )
+        {
+            my $error = $!;
+            close $listener;
+            die "Unable to bind the websocket listener on $cfg->{host}:$cfg->{port}: $error\n";
+        }
+    }
+    else {
+        $listener = IO::Socket::INET->new(
+            LocalAddr => $cfg->{host},
+            LocalPort => $cfg->{port},
+            Listen    => 32,
+            Proto     => 'tcp',
+            ReuseAddr => 1,
+        ) or die "Unable to bind the websocket listener on $cfg->{host}:$cfg->{port}: $!\n";
+    }
     $cfg->{setup_listener} = $listener;
     $cfg->{port}           = $listener->sockport;
     $listener->blocking(0);
