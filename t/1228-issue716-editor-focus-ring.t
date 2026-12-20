@@ -113,23 +113,28 @@ use warnings;
 # fail-closed costs nothing legitimate; a future construct
 # reds here and gets judged properly then, never skipped.
 #
-# Fourth round, allowlist, not killer enumeration. Transition
-# delay and clip-path greened because only named ring-affecting
-# properties were judged; visibility, opacity, filter, mask,
-# transform and roads not yet named would be the next round.
-# Inverted: a rule that may match a seat, or a proven container
-# (body, main, form, .editor-workspace, .editor-blocks,
-# .editor-block - a clip or fade there hides the ring too), may
-# carry only the exact standing declaration pairs censused on
-# master, plus the exact ring and outline: none, which the
-# cascade cell still places. Pairs, not bare properties:
-# display is standing, display: none is not. Any other property
-# or value fails closed loudly; a future legitimate change gets
-# named in the census deliberately, never silently greened.
-# The script likewise: every .style road, setAttribute,
-# className and id assignment must be an exact standing shape,
-# so inline style, a minted class or an id cannot break the
-# sole-class premises the CSS judgement stands on.
+# Proportionate shape (Amara, adopted by Ryan; an exact-pair
+# allowlist census was tried and dropped - it froze ordinary
+# design, margin and font-size included, and still could not
+# close occlusion or focus behaviour). The third-round form
+# stands, plus named additions only: transition, animation and
+# clip-path are ring-affecting on a rule that may match a seat
+# (a 9999s delay or clip-path: inset(0) hides the ring whole);
+# a proven container may not gain overflow hidden/clip or a
+# mask, which reds the realistic accident of a flush stack
+# clipped by its block (the seat's own standing overflow:
+# hidden stays - a box-shadow is not clipped by its own box);
+# and the script is refused hyphenated ring strings,
+# setAttribute('style', ...) and style indexing, not every
+# attribute or class road. Ordinary design stays green: margin,
+# gap, font-size and a data attribute are none of this file's
+# business.
+#
+# Named limit, not faked: no stylesheet census closes
+# ::after occlusion, a focusin blur(), a hidden seat, or
+# rendered clipping in the built page. Those are judged
+# rendered by Ada at at least 99 percent plus phone width at
+# the final built head. This file does not claim them.
 
 use Cwd qw(getcwd);
 use File::Temp qw(tempdir);
@@ -252,6 +257,29 @@ sub _disjoint {
     return 0;
 }
 
+# Proven disjoint from the seats' containers: html, body, main,
+# form#instruction-form, .editor-workspace,
+# .editor-blocks#instruction-blocks and .editor-block (divs).
+# A pseudo-element, a class other than the container classes
+# (the seat's own included), an id other than the two container
+# ids, or an element outside html/body/main/form/div proves it.
+# Everything else - universal, attribute, wrapper spellings -
+# may match a container.
+sub _container_disjoint {
+    my $target = _target( _unescape(shift) );
+    my $outside = $target;
+    1 while $outside =~ s/\([^()]*\)//g;
+    $outside =~ s/\[[^\]]*\]//g;
+    return 1 if $outside =~ /::/;
+    return 1 if grep { $_ ne 'instruction-form' && $_ ne 'instruction-blocks' }
+      $outside =~ /#([\w-]+)/g;
+    return 1 if grep { $_ !~ /\Aeditor-(?:workspace|blocks|block)\z/ }
+      $outside =~ /\.([\w-]+)/g;
+    my ($element) = $outside =~ /\A([a-zA-Z][\w-]*)/;
+    return 1 if $element && lc $element !~ /\A(?:html|body|main|form|div)\z/;
+    return 0;
+}
+
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
@@ -369,9 +397,13 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
         for my $s ( @{ $r->{selectors} } ) {
             for my $d ( @{ $r->{decls} } ) {    # every declaration, duplicates included
                 my ( $prop, $v ) = @$d;
-                next unless $prop eq 'all' || $prop =~ /\A(?:-\w+-)?(?:box-shadow\z|outline)/;
+                my $ring = $prop eq 'all' || $prop =~ /\A(?:-\w+-)?(?:box-shadow\z|outline)/;
+                my $motion = $prop =~ /\A(?:-\w+-)?(?:transition|animation)(?:-[\w-]+)?\z/
+                  || $prop =~ /\A(?:-\w+-)?clip-path\z/;
+                next unless $ring || $motion;
                 push @cascade, "$s $prop: $v (!important anywhere)"
-                  if $v =~ /!\s*important/;
+                  if $ring && $v =~ /!\s*important/;
+                next if $motion && $v eq 'none';
                 next if $prop =~ /outline/ && $v =~ /\A(?:none|0(?:px)?|hidden)\z/;
                 next if $prop eq 'box-shadow' && $v eq $RING && $exact_ring{$s};
                 push @cascade, "$s [$r->{cond}] $prop: $v (not proven disjoint from a seat)"
@@ -379,44 +411,25 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
             }
         }
     }
-    is_deeply( \@cascade, [], "$name cascade: no shadow or visible outline may match a seat, in any spelling" )
+    is_deeply( \@cascade, [], "$name cascade: no shadow, visible outline, transition, animation or clip-path may match a seat, in any spelling" )
       or diag join "\n", @cascade;
 
-    # Allowlist census: exact standing pairs on may-match seats
-    # and proven containers, plus the ring itself. Nothing else.
-    my %allowed = map { $_ => 1 } (
-        'margin: 0', 'margin: 0 auto', 'margin: 12px',
-        'font-family: arial, helvetica, sans-serif', 'font-size: 15px',
-        'background: #eef1f4', 'background: transparent', 'background: #1f2328',
-        'background: #fff', 'background: #f7f9fb', 'color: #1c2733',
-        'max-width: 1440px', 'min-width: 0', 'min-height: 640px', 'width: 100%',
-        'border: 0', 'border: 1px solid #2a2f36', 'border: 1px solid #d5dde5',
-        'padding: 0', 'padding: 12px 14px', 'padding: 20px',
-        'position: relative', 'overflow: hidden', 'box-sizing: border-box',
-        'display: grid', 'display: block', 'display: flex', 'flex-direction: column',
-        'gap: 16px', 'gap: 0', 'align-items: start', 'order: -1',
-        'grid-template-columns: 240px minmax(0, 1fr) 270px',
-        'grid-template-columns: minmax(0, 1fr)',
-        "box-shadow: $RING", 'outline: none',
-    );
-    my @unallowed;
+    # Containers may not clip or mask the ring. The seat's own
+    # standing overflow: hidden is disjoint here by its class.
+    my @clip;
     for my $r (@$rules) {
         for my $s ( @{ $r->{selectors} } ) {
-            my $target = _target( _unescape($s) );
-            my $outside = $target;
-            1 while $outside =~ s/\([^()]*\)//g;
-            $outside =~ s/\[[^\]]*\]//g;
-            my ($el) = $outside =~ /\A([a-zA-Z][\w-]*)/;
-            my $container = ( $el && lc $el =~ /\A(?:body|html|main|form)\z/ )
-              || $target =~ /:root(?![\w-])/
-              || $target =~ /\.editor-(?:workspace|blocks|block)(?![\w-])/;
-            next if _disjoint($s) && !$container;
-            push @unallowed, "$s [$r->{cond}] $_->[0]: $_->[1]"
-              for grep { !$allowed{"$_->[0]: $_->[1]"} } @{ $r->{decls} };
+            for my $d ( @{ $r->{decls} } ) {
+                my ( $prop, $v ) = @$d;
+                my $clips = ( $prop =~ /\Aoverflow(?:-[xy])?\z/ && $v =~ /\b(?:hidden|clip)\b/ )
+                  || ( $prop =~ /\A(?:-\w+-)?mask(?:-[\w-]+)?\z/ && $v ne 'none' );
+                push @clip, "$s [$r->{cond}] $prop: $v (not proven disjoint from a container)"
+                  if $clips && !_container_disjoint($s);
+            }
         }
     }
-    is_deeply( \@unallowed, [], "$name allowlist: seats and containers carry only censused declarations" )
-      or diag join "\n", @unallowed;
+    is_deeply( \@clip, [], "$name containers: no overflow hidden/clip or mask may match a container" )
+      or diag join "\n", @clip;
 
     # AC5 drift: every focus rule naming a seat, media included,
     # either carries the exact ring or no box-shadow at all.
@@ -461,31 +474,8 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     # focusin/focusout autosave listeners set no style.
     my ($script) = $html =~ m{<script[^>]*>(.*)</script>}s;
     ok( defined $script && length $script > 1000, "$name premise: editor script served" );
-    unlike( $script // '', qr/boxShadow|box-shadow|outline|2273c2|setProperty|removeProperty|cssText|classList|insertRule|styleSheets|adoptedStyleSheets|CSSStyleSheet|\[\s*['"`]style['"`]\s*\]/,
+    unlike( $script // '', qr/boxShadow|box-shadow|outline|clip-path|2273c2|setProperty|removeProperty|cssText|setAttribute\s*\(\s*['"`]style['"`]|\.style\s*\[|\[\s*['"`]style['"`]\s*\]|\.style\s*=(?!=)/,
         "$name AC7: script paints no ring and touches no outline" );
-    # Script census, fail closed: every style, attribute, class
-    # and id road is an exact standing shape or it reds.
-    my $js = $script // '';
-    my @js_bad;
-    ( my $rest = $js ) =~ s/(?:highlight\.style\.(?:minWidth|minHeight|transform)|editor\.style\.height)\b//g;
-    push @js_bad, "style road: $1" while $rest =~ /(\S{0,30}\.style\b\S{0,20})/g;
-    for my $a ( $js =~ /\.setAttribute\(\s*([^,)]+)/g ) {
-        push @js_bad, "setAttribute($a" unless $a =~ /\A'(?:aria-labelledby|aria-hidden|role)'\z/;
-    }
-    my %classes = map { $_ => 1 } (
-        "wrapper=editor-block", "label=editor-block-label", "nameSpan=editor-block-name",
-        "stateSpan=editor-block-state", "input=editor-title-input", "stack=editor-stack",
-        "area=editor-title-area", "viewport=editor-overlay-viewport", "highlight=editor-overlay",
-        "editor=instruction-block-editor", "ddNavigationNotice=editor-navigation-notice" );
-    while ( $js =~ /([A-Za-z0-9_]+)\.className\s*=\s*([^;]+);/g ) {
-        my ( $v, $val ) = ( $1, $2 );
-        push @js_bad, "$v.className = $val"
-          unless $val =~ /\A'([\w-]+)'\z/ && $classes{"$v=$1"};
-    }
-    push @js_bad, "className road" if ( () = $js =~ /\.className\b/g ) != ( () = $js =~ /\.className\s*=/g );
-    while ( $js =~ /([A-Za-z0-9_]+)\.id\s*=(?!=)/g ) { push @js_bad, "$1.id assignment" unless $1 eq 'label' }
-    is_deeply( \@js_bad, [], "$name AC7 census: only standing style, attribute, class and id roads" )
-      or diag join "\n", @js_bad;
 }
 
 chdir $cwd or die "Unable to chdir back to $cwd: $!";
