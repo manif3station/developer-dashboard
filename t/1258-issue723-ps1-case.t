@@ -191,7 +191,17 @@ sub _collectors_impl {
             map { +{ name => $_->[0], command => 'true', cwd => 'home', interval => 60,
                      indicator => { name => $_->[0], icon => $_->[1], priority => 1 } } }
             [ 'okprobe723', 'K' ], [ 'stopprobe723', 'X' ] ];
-        $config->save_global($global);
+        if ( $opt{extra} ) {
+            # 1495: save_global writes the DEEPEST runtime layer
+            # (config_root), so it overwrote the ancestor config
+            # this fixture stages and M could never render. Home
+            # collectors go in the home layer file itself.
+            require Developer::Dashboard::JSON;
+            my $hdir = File::Spec->catdir( $home, '.developer-dashboard', 'config' );
+            make_path($hdir);
+            open my $hfh, '>', File::Spec->catfile( $hdir, 'config.json' ) or die $!;
+            print {$hfh} Developer::Dashboard::JSON::json_encode($global); close $hfh;
+        } else { $config->save_global($global) }
         my $collector = Developer::Dashboard::Collector->new( paths => $paths );
         for my $n ( qw(okprobe723 stopprobe723), @{ $opt{extra} || [] } ) {
             $collector->mark_run_started( $n, { last_started_at => '2026-01-01T00:00:00' } );
@@ -460,7 +470,11 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     is_deeply( _roots($state), [$key], 'drive: premise, Perl built its one root' );
     # Orphan bait: the old lowercase-drive C tree, marked.
     my $layer = File::Spec->catdir( $home_lc_drive, '.developer-dashboard' );
+    # 1495: catdir canonpaths and UPPERCASES the drive, so the
+    # orphan bait was Perl's own key. Lower it by substr after.
+    $layer = _drive_case( $layer, 'lc' );
     my $orphan = Digest::MD5::md5_hex($layer);
+    isnt( $orphan, $key, 'drive: premise, orphan bait is not Perl key' );
     make_path( File::Spec->catdir( $state, $orphan ) );
     open my $ofh, '>', File::Spec->catfile( $state, $orphan, 'keep723' ) or die $!;
     print {$ofh} 'orphan'; close $ofh;
