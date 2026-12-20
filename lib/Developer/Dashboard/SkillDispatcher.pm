@@ -2566,7 +2566,7 @@ sub _normalize_skill_route_spec {
     my ( $self, %args ) = @_;
     my $kind = $args{kind} || die 'Missing kind';
     my $skill_name = $args{skill_name};
-    my $target = $args{target} || die 'Missing target';
+    my $target = defined $args{target} && length $args{target} ? $args{target} : die 'Missing target';
     my $routes_file = $args{routes_file} || die 'Missing routes_file';
     my $spec = $args{spec};
     die "$routes_file $kind entry '$target' must be a JSON object" if ref($spec) ne 'HASH';
@@ -2615,7 +2615,7 @@ sub _normalize_skill_route_spec {
 # Output: absolute file path string or undef when missing or invalid.
 sub skill_ajax_file_path {
     my ( $self, $skill_name, $ajax_file ) = @_;
-    return if !$skill_name || !$ajax_file;
+    return if !defined $skill_name || $skill_name eq '' || !defined $ajax_file || $ajax_file eq '';
     my @segments = Developer::Dashboard::PathRegistry::validated_path_segments($ajax_file);
     return if !@segments;
     for my $skill_path ( $self->_skill_lookup_roots($skill_name) ) {
