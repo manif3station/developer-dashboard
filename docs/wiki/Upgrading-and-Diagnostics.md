@@ -573,9 +573,10 @@ spelling will not unlink, both spellings hold the one file, `fixed` stays
 0, and the report says that plainly rather than claiming a clean rescue.
 A rescued page still appears in that run's report, with `fixed` 1, so a
 `--fix` run that rescued something does not read `"ok" : 1`. Running the
-audit again earns the clean word only where the rescued page was the sole
-issue and no hook failed: any other standing issue, refusal or hook
-failure keeps `ok` at 0, and a directory that still will not open is still
+audit again earns the clean word where that re-run finds no issue and no
+hook failure - the same fix may also have repaired a helper or shell
+startup line, so the rescued page need not have been the only issue:
+any standing issue, refusal or hook failure on the re-run keeps `ok` at 0, and a directory that still will not open is still
 silent either way. The page name in the report is escaped ASCII, and
 printable ASCII does not all stand: a backslash is escaped as `\x5C` with
 the controls, DEL and every byte over ASCII, each spelled as a backslash-x

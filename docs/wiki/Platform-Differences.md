@@ -73,10 +73,14 @@ for a later stop rather than reported gone. On Windows the compiled layer
 has no table, so no such census stands there and the worker reap confirms.
 
 **The temp steward, and what each platform lets it know.** On a normal
-exit the owner's own `File::Temp` cleanup removes the directory first
-and its registry entry is dropped in the same exit sequence; the steward
-and registration sweeps are the abnormal-end road, and there a registered
-tree is reclaimed only once its owner is judged dead. The judgement is
+Perl exit, END blocks run last-in first-out, so the steward's registry
+entry is dropped before `File::Temp` removes the directory in the same
+exit sequence. The steward is not only an abnormal-end road: a Java or
+Maven launch registers its temp directories and then, on POSIX, execs,
+so no Perl END cleanup runs at all - the steward reclaiming the tree
+after the Java process ends normally is the designed road there. On
+either road a registered tree is reclaimed only once its owner is judged
+dead. The judgement is
 not the same everywhere, and one bound stands before all of it: a pid
 that is not digits, is below 1 or is over 2147483647 is returned dead at
 once, on every platform and whether or not the native layer can see -
@@ -86,11 +90,11 @@ by a sweep that could judge nothing else.
 
 On Windows `kill(0)` is never the authority for an in-range pid, because
 it answers yes for an exited process whose object lingers while a handle
-to it is held. The mechanism is two questions, and only the second always
-reaches the object. First, the running check: a pid standing in the
+to it is held. The mechanism is two questions, and neither is guaranteed
+to reach the object: an open can be denied, or the pid invalid. First, the running check: a pid standing in the
 asking process's own spawn registry answers running at once, without the
 process object being opened at all - the POSIX zombie shape, exited or
-not, until that child is waited on. Any other pid is opened natively:
+not, until that child is waited on or released from the registry. Any other pid is opened natively:
 access denied reads alive, an invalid parameter reads dead, and every
 other `OpenProcess` failure also reads dead, silently - no warning, no
 refusal, a limit of the code as it stands, not a verdict to trust. An
@@ -120,10 +124,11 @@ minute old), the oversized-pid road above excepted. Recording the new
 directory is best-effort, not a promise: a registry root that cannot be
 made ends the registration before sweep or record, an entry file that
 will not open is skipped in silence, and the writes and the close are
-unchecked. Where the layer itself is unavailable no steward is started,
-since none could judge an in-range owner. A steward process that finds
-itself without the layer dies on that loud refusal for an in-range owner,
-releasing nothing.
+unchecked. Where the layer itself is unavailable on Windows no steward is started,
+since none could judge an in-range owner there, and a Windows steward
+process that finds itself without the layer dies on that loud refusal for
+an in-range owner, releasing nothing. POSIX is different: it judges by
+`kill(0)` and the start time, and never reaches that refusal.
 
 On POSIX the standing evidence still starts the judgement: `kill(0)`
 failing for a reason other than a permission refusal reads dead, and a
@@ -133,15 +138,17 @@ denied pid recycled since registration is still refused where `/proc`
 can be read, and reads alive where it cannot or where no start time was
 recorded. Where `kill(0)` succeeds and the native layer stands, its
 non-reaping exited answer is asked too, a croak there swallowed as on
-Windows - but that answer ends only a zombie child of the asking process
-itself. A zombie is waitable by its own parent alone: asked by anyone
-else, the native check meets no child, falls back to existence, and the
-zombie still exists, so it reads not exited. That is the central case,
-not an edge: an owner that dies a zombie under its own non-reaping
-parent reads alive to its steward - the steward is the owner's child,
-never its parent - and to every other process's sweep, until that parent
-reaps it; only a sweep running in the parent that spawned the owner can
-see the exited answer. Where the layer does not stand on POSIX,
+Windows - but in the ordinary case that answer ends a zombie child of
+the asking process itself (a race exists where the child check meets no
+child and existence then finds no process either, and that also reads
+exited). A zombie is waitable by its current parent alone - the spawner,
+or a subreaper or init it was reparented to: asked by anyone else, the
+native check meets no child, falls back to existence, and the zombie
+still exists, so it reads not exited. That is the central case, not an
+edge: an owner that dies a zombie under a non-reaping parent reads alive
+to its steward - the steward is the owner's child, not its parent - and
+to other processes' sweeps, until that parent reaps it; a sweep running
+in the current parent can see the exited answer. Where the layer does not stand on POSIX,
 `kill(0)` and the start time are the whole answer, even that child zombie
 can read alive, and registration starts no steward, with the same warning
 once per process. A recorded start time that no longer matches `/proc` is
