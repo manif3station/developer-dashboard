@@ -1020,6 +1020,16 @@ static char *spec_canonpath(const char *path) {
     /* A bare drive root must not shrink to the drive-relative
        "C:", which names that drive's current directory. */
     if (absolute && b.len == 2 && b.data[1] == ':') buf_putc(&b, PS1_SEP);
+#ifdef _WIN32
+    /* Issue 723: File::Spec::Win32 canonpath uppercases a plain
+       ASCII drive letter on an absolute drive path, and nothing
+       else in the spelling changes. Without this a lowercase-drive
+       HOME hashed to a different state tree in C than in Perl.
+       Extended-length and UNC shapes start with a separator, so
+       they are never touched here; drive-relative (root 2) neither. */
+    if (root == 3 && b.len >= 2 && b.data[0] >= 'a' && b.data[0] <= 'z' && b.data[1] == ':')
+        b.data[0] = (char)(b.data[0] - 'a' + 'A');
+#endif
     return b.data;
 }
 
@@ -1264,6 +1274,22 @@ static char *path_identity(const char *path) {
 #ifdef _WIN32
     char *unlinked = ps1_resolve_symlinks(path);
     if (!unlinked) return spec_canonpath(path);
+    /* Issues 722 and 723 composed: links are walked first, as
+       Perl walks them, then the extended-length (or device)
+       guard judges the WALKED result before the CRT resolver.
+       Still extended means spelling-faithful, never silently
+       folded to plain by _fullpath, so its identity is its
+       canonpath as walked; a link target that made it plain
+       takes the ordinary road below. Whether C and Perl agree
+       under an extended spelling is judged by the combined
+       Windows cells, never prescribed here. A path that does
+       not resolve still falls back to the canonpath of the
+       path as supplied, at the end of this function. */
+    if (ps1_is_sep(unlinked[0]) && ps1_is_sep(unlinked[1]) && (unlinked[2] == '?' || unlinked[2] == '.') && ps1_is_sep(unlinked[3])) {
+        char *canon = spec_canonpath(unlinked);
+        free(unlinked);
+        return canon;
+    }
     char *resolved = spec_abs_path(unlinked);
     free(unlinked);
 #else
@@ -1277,14 +1303,129 @@ static char *path_identity(const char *path) {
     return spec_canonpath(path);
 }
 
-/* PathIdentity::_same_or_descendant_identity on Unix spellings. */
-static int same_or_descendant_identity(const char *path_id, const char *root_id) {
+/* Issue 723: Windows path-identity comparisons. Perl folds ASCII
+ * case on a case-tolerant volume (byte-road lc is ASCII-only, so
+ * ASCII folding here is parity, not a shortfall; miscased
+ * non-ASCII pairs are not claimed). Requirement 3 is
+ * per-directory, not volume-only: a component whose governing
+ * parent directory reports case-sensitive is compared exactly.
+ * The identity spelling itself (and so every hash) is untouched;
+ * only comparisons fold. POSIX/macOS compare exactly as before. */
+#ifdef _WIN32
+static int ps1_ascii_fold_equal(const char *a, const char *b) {
+    while (*a && *b) {
+        char x = *a++, y = *b++;
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return 0;
+    }
+    return *a == *b;
+}
+
+static int ps1_dir_case_sensitive(const char *dir) {
+#ifdef _WIN32
+    /* CreateFileA on the same ANSI bytes and process codepage as
+       every other file road here (stat, fopen, _fullpath): no
+       CP_UTF8/CP_ACP conversion in this query alone, which would
+       diverge from the roads that read the files, and no wide
+       claim. A name outside the ACP is unreadable by the product
+       whole and is a separate ticket, not absorbed in 723. */
+    HANDLE h = CreateFileA(dir, 0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    /* FILE_CASE_SENSITIVE_INFORMATION; class 23 is
+       FileCaseSensitiveInfo, spelled numerically so an older SDK
+       header still builds. Flag 1 is
+       FILE_CS_FLAG_CASE_SENSITIVE_DIR. A failed query (old
+       Windows, vanished directory) answers tolerant, which is
+       Perl's volume answer and the pre-723 platform default. */
+    struct { ULONG Flags; } info;
+    info.Flags = 0;
+    int ok = GetFileInformationByHandleEx(h,
+        (FILE_INFO_BY_HANDLE_CLASS)23, &info, sizeof info) != 0;
+    CloseHandle(h);
+    return ok && (info.Flags & 1) != 0;
+#else
+    (void)dir;
+    return 0;
+#endif
+}
+#endif
+
+/* Leading-separator class: on Windows 2 UNC/extended, 1 rooted,
+ * 0 plain. Identities in different classes never compare equal,
+ * so an extended-length spelling is never folded onto the plain
+ * one. The split is Windows-only (issue 723 hostile fault 3):
+ * POSIX has one rooted class, because Perl canonpath collapses
+ * leading separators there ("//x" is "/x") and components are
+ * separator-blind, so //, /// and / spellings compare exactly as
+ * they did before 723 and a sibling prefix stays refused. */
+static int ps1_identity_root_class(const char *path) {
+    if (!ps1_is_sep(path[0])) return 0;
+#ifdef _WIN32
+    return ps1_is_sep(path[1]) ? 2 : 1;
+#else
+    return 1;
+#endif
+}
+
+/* One component pair at index i, governed by the root side's
+ * parent directory (root comps before i). */
+static int ps1_component_equal(const char *root_id, char **rcomps, int i,
+                               const char *a, const char *b) {
+    if (strcmp(a, b) == 0) return 1;
+#ifndef _WIN32
+    (void)root_id; (void)rcomps; (void)i;
+    return 0;
+#else
+    if (!ps1_ascii_fold_equal(a, b)) return 0;
+    if (i == 0) return 1; /* drive letter or UNC server: no parent */
+    Buf parent; buf_init(&parent);
+    int cls = ps1_identity_root_class(root_id);
+    for (int k = 0; k < cls; k++) buf_putc(&parent, PS1_SEP);
+    for (int k = 0; k < i; k++) {
+        if (parent.len > 0 && !ps1_is_sep(parent.data[parent.len - 1])) buf_putc(&parent, PS1_SEP);
+        buf_puts(&parent, rcomps[k]);
+    }
+    /* A bare drive parent must name the drive root, not the
+       drive-relative current directory. */
+    if (parent.len == 2 && parent.data[1] == ':') buf_putc(&parent, PS1_SEP);
+    int sensitive = parent.data && ps1_dir_case_sensitive(parent.data);
+    buf_free(&parent);
+    return !sensitive;
+#endif
+}
+
+static int ps1_identity_compare(const char *path_id, const char *root_id, int exact) {
     if (!path_id || !*path_id || !root_id || !*root_id) return 0;
     if (strcmp(path_id, root_id) == 0) return 1;
-    size_t rl = strlen(root_id);
-    if (strncmp(path_id, root_id, rl) != 0) return 0;
-    if (ps1_is_sep(root_id[rl - 1])) return 1;
-    return ps1_is_sep(path_id[rl]);
+    if (ps1_identity_root_class(path_id) != ps1_identity_root_class(root_id)) return 0;
+    int np = 0, nr = 0;
+    char **pc = split_components(path_id, &np);
+    char **rc = split_components(root_id, &nr);
+    int ok = exact ? np == nr : np >= nr;
+    /* A bare separator root has no components and is an ancestor
+       of everything in its own class; a componentless plain
+       spelling ("." after canonpath never reaches here empty)
+       judges nothing. */
+    if (nr == 0) ok = ps1_identity_root_class(root_id) > 0 && (!exact || np == 0);
+    for (int i = 0; ok && i < nr; i++)
+        ok = ps1_component_equal(root_id, rc, i, pc[i], rc[i]);
+    free_components(pc, np);
+    free_components(rc, nr);
+    return ok;
+}
+
+static int identity_equal(const char *a, const char *b) {
+    return ps1_identity_compare(a, b, 1);
+}
+
+/* PathIdentity::_same_or_descendant_identity: component-boundary
+ * descendant, so a sibling sharing a name prefix is refused and a
+ * drive root is an ancestor of its own drive only. */
+static int same_or_descendant_identity(const char *path_id, const char *root_id) {
+    return ps1_identity_compare(path_id, root_id, 0);
 }
 
 static int same_or_descendant_path(const char *path, const char *root) {
@@ -1295,6 +1436,49 @@ static int same_or_descendant_path(const char *path, const char *root) {
     int ok = same_or_descendant_identity(pid, rid);
     free(pid); free(rid);
     return ok;
+}
+
+/* Issue 723 hostile fault 2: the securing seat's suffix. A layer
+ * matched by identity can stand in a different case spelling from
+ * the directory inside it, and the exact spec_abs2rel then yields
+ * ".." for a real descendant (Perl File::Spec::Win32 abs2rel
+ * answers the plain suffix there). So when every base component
+ * equals the path's under the same ps1_component_equal the
+ * identity match used - ASCII fold only, a case-sensitive
+ * governing parent still exact, a vanished parent tolerant as
+ * Perl's volume answer - the suffix is the path's remaining
+ * components in the path's own spelling. Anything else (another
+ * root class, a component that does not equal, a shorter path)
+ * falls back to the exact spec_abs2rel whole, so a divergence
+ * the identity match did not judge still dies in the caller as
+ * before. This seat only: spec_abs2rel itself stays exact, so
+ * the git branch caller keeps its case verbatim. POSIX
+ * components compare exactly, so nothing changes there. */
+static char *ps1_descendant_suffix(const char *path, const char *base) {
+    char *cwd = process_cwd();
+    char *apath = spec_rel2abs_base(path, cwd);
+    char *abase = spec_rel2abs_base(base, cwd);
+    free(cwd);
+    int na = 0, nb = 0;
+    char **ca = split_components(apath, &na);
+    char **cb = split_components(abase, &nb);
+    int ok = ps1_identity_root_class(apath) == ps1_identity_root_class(abase)
+        && na >= nb && (nb > 0 || ps1_identity_root_class(abase) > 0);
+    for (int i = 0; ok && i < nb; i++)
+        ok = ps1_component_equal(abase, cb, i, ca[i], cb[i]);
+    char *suffix = NULL;
+    if (ok) {
+        Buf b; buf_init(&b);
+        for (int i = nb; i < na; i++) {
+            if (b.len > 0) buf_putc(&b, '/');
+            buf_puts(&b, ca[i]);
+        }
+        suffix = b.data ? b.data : xstrdup("");
+    }
+    free_components(ca, na);
+    free_components(cb, nb);
+    free(apath); free(abase);
+    return suffix ? suffix : spec_abs2rel(path, base);
 }
 
 /* PathIdentity::current_working_directory: a verified logical PWD
@@ -1319,7 +1503,7 @@ static char *path_identity_cwd(void) {
             }
             char *lid = path_identity(logical);
             char *cid = path_identity(".");
-            int same = lid && cid && *lid && strcmp(lid, cid) == 0;
+            int same = lid && cid && *lid && identity_equal(lid, cid);
             free(lid); free(cid);
             if (same) {
                 char *c = spec_canonpath(logical);
@@ -1555,7 +1739,7 @@ static void secure_dir_permissions(Paths *p, const char *dir) {
     if (!layer_root || !*layer_root) { free(layer_root); return; }
     if (fs_is_dir(layer_root)) apply_dir_mode(layer_root);
     if (strcmp(dir, layer_root) == 0) { free(layer_root); return; }
-    char *suffix = spec_abs2rel(dir, layer_root);
+    char *suffix = ps1_descendant_suffix(dir, layer_root);
     if (spec_is_absolute(suffix)) ps1_die("Runtime directory is not a lexical descendant of its layer: %s", dir);
     int ncomp = 0;
     char **comps = split_components(suffix, &ncomp);
@@ -1679,7 +1863,7 @@ static char *display_path(Paths *p, const char *path) {
         buf_puts(&cand, path + strlen(prefixes[i]));
         char *a = path_identity(cand.data);
         char *b = path_identity(path);
-        int same = strcmp(a, b) == 0;
+        int same = identity_equal(a, b);
         free(a); free(b);
         if (same) return cand.data;
         buf_free(&cand);
@@ -1737,7 +1921,7 @@ static char **ancestor_runtime_layers(Paths *p, int *n_out) {
         for (int i = 0; i < nh; i++) {
             char *lid = path_identity(hl[i]);
             int seen = 0;
-            for (int j = 0; j < n_home_ids; j++) if (strcmp(home_ids[j], lid) == 0) seen = 1;
+            for (int j = 0; j < n_home_ids; j++) if (identity_equal(home_ids[j], lid)) seen = 1;
             if (!seen) str_list_push(&home_ids, &n_home_ids, lid); else free(lid);
             free(hl[i]);
         }
@@ -1777,7 +1961,7 @@ static char **ancestor_runtime_layers(Paths *p, int *n_out) {
         for (int i = 0; i < nc; i++) {
             char *cid = path_identity(cands[i]);
             int excluded = 0;
-            for (int j = 0; j < n_home_ids; j++) if (strcmp(home_ids[j], cid) == 0) excluded = 1;
+            for (int j = 0; j < n_home_ids; j++) if (identity_equal(home_ids[j], cid)) excluded = 1;
             free(cid);
             if (!excluded) {
                 char *visible = display_path(p, cands[i]);
@@ -1793,7 +1977,7 @@ static char **ancestor_runtime_layers(Paths *p, int *n_out) {
         if (strcmp(dir, stop_dir) == 0) break;
         if (!stop_identity) stop_identity = path_identity(stop_dir);
         char *did = path_identity(dir);
-        int at_stop = strcmp(did, stop_identity) == 0;
+        int at_stop = identity_equal(did, stop_identity);
         free(did);
         if (at_stop) break;
         char *parent = spec_dirname(dir);
@@ -1868,19 +2052,41 @@ static char **runtime_layers(Paths *p, int *n_out) {
     for (int i = 0; i < na; i++) str_list_push(&candidates, &ncand, ancestors[i]);
     free(env_layers); free(home_layers); free(ancestors);
 
+    /* Issue 723: a discovered layer (home, home runtime root,
+       ancestor) keeps its case-preserving spelling, the one
+       Perl writes collector status under. An env layer that is
+       the same directory in other case must never discard it
+       through the folded dedup below, so such an env candidate
+       drops out here and the discovered spelling stands at its
+       natural place. Env layers with no discovered twin keep
+       the folded env-env dedup (a vanished miscased pair is
+       still one layer), and identity_equal stays exact under
+       a case-sensitive directory, so a distinct sibling is
+       never folded away. An exactly spelled env twin keeps
+       its place, as in Perl: only a differently cased
+       identity yields. */
+    char **cand_ids = (char **)malloc((ncand > 0 ? ncand : 1) * sizeof(char *));
+    for (int i = 0; i < ncand; i++)
+        cand_ids[i] = candidates[i] && *candidates[i] ? path_identity(candidates[i]) : NULL;
     char **seen_ids = NULL;
     int n_seen = 0;
     for (int i = 0; i < ncand; i++) {
         char *root = candidates[i];
         if (!root || !*root) { free(root); continue; }
-        char *identity = path_identity(root);
+        char *identity = cand_ids[i];
+        cand_ids[i] = NULL;
         int seen = 0;
-        for (int j = 0; j < n_seen; j++) if (strcmp(seen_ids[j], identity) == 0) seen = 1;
+        if (i < ne)
+            for (int j = ne; j < ncand; j++)
+                if (cand_ids[j] && strcmp(cand_ids[j], identity) != 0 && identity_equal(cand_ids[j], identity)) seen = 1;
+        for (int j = 0; j < n_seen; j++) if (identity_equal(seen_ids[j], identity)) seen = 1;
         if (seen) { free(identity); free(root); continue; }
         str_list_push(&seen_ids, &n_seen, identity);
         str_list_push(&roots, &n, root);
     }
     free(candidates);
+    for (int i = 0; i < ncand; i++) free(cand_ids[i]);
+    free(cand_ids);
     for (int i = 0; i < n_seen; i++) free(seen_ids[i]);
     free(seen_ids);
     p->layers = roots;

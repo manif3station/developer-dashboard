@@ -464,8 +464,21 @@ async function scenario(name) {
     form._contains = editor;
     form.contains = el => el === form || el === editor || el === source || el === blocks || el === block;
   }
+  const bodyEl = new El('body');
   const play = new El('play-button');
   if (spec.has_play_url) { play.dataset.playUrl = PLAY_URL; play.attrs['data-play-url'] = PLAY_URL; }
+  // Issue 625: a cell may carry the served form and Play
+  // attributes whole, so a server-emitted signal on either
+  // element reaches the script exactly as the browser hands it
+  // over, attrs and dataset alike. Cells that name none keep
+  // the standing stubs untouched.
+  for (const [el, attrs] of [[form, spec.form_attrs], [play, spec.play_attrs], [bodyEl, spec.body_attrs], [source, spec.source_attrs]]) {
+    for (const [k, v] of Object.entries(attrs || {})) {
+      el.attrs[k] = String(v);
+      if (k.startsWith('data-'))
+        el.dataset[k.slice(5).replace(/-([a-z])/g, (m, c) => c.toUpperCase())] = String(v);
+    }
+  }
   const save = new El('editor-save-button');
   const byId = { 'instruction-form': form, 'instruction-source': source, 'instruction-mode': mode,
     'instruction-blocks': blocks, 'play-button': play, 'editor-save-button': save };
@@ -473,6 +486,8 @@ async function scenario(name) {
   for (const input of (spec.inputs || [])) {
     const el = new El(input.id || '');
     el.name = input.name || ''; el.value = input.value || ''; el.type = input.type || '';
+    for (const [k, v] of Object.entries(input.attrs || {})) { el.attrs[k] = String(v);
+      if (k.startsWith('data-')) el.dataset[k.slice(5).replace(/-([a-z])/g, (m, c) => c.toUpperCase())] = String(v); }
     form.appendChild(el);
     if (input.id) byId[input.id] = el;
   }
@@ -511,7 +526,7 @@ async function scenario(name) {
   // Every id the real served page carries, so a status element
   // the page ships stands here too; no id is invented.
   for (const id of (spec.page_ids || [])) if (!byId[id]) byId[id] = new El(id);
-  const document = { activeElement: null, body: new El('body'), listeners: {},
+  const document = { activeElement: null, body: bodyEl, listeners: {},
     visibilityState: 'visible', hidden: false,
     getElementById: id => byId[id] || null,
     createElement: () => new El(''),
@@ -2415,6 +2430,27 @@ async function scenario(name) {
     // The Play twin of the clean Save: nobody touched it, Play.
     await pointerPlay();
   }
+  else if (name === 'retype_identical_play625') {
+    // Issue 625 (CodeRabbit): real blocks, change ONE block field,
+    // input, restore its exact original value, input again - a true
+    // retype-identical, never the whole instruction stuffed into one
+    // block - then Play.
+    document.activeElement = editor;
+    const original625 = editor.value;
+    editor.value = original625 + 'X625';
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    editor.value = original625;
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    out.retypedExact625 = editor.value === original625 ? 1 : 0;
+    await pointerPlay();
+  }
+  else if (name === 'clean_play_close625') {
+    // Issue 625: nobody touched it, Play, then the page unloads
+    // and closes with no new input anywhere.
+    await pointerPlay();
+    fireBeforeUnload();
+    closePage(false); await settle(); await advance(1000); await settle();
+  }
   else if (name === 'acked_get_bfcache_blur_close') {
     // A acked for real, Play a bare GET, frozen, restored, then
     // focus in, blur away and close with no new input anywhere.
@@ -3896,11 +3932,19 @@ SKIP: {
             my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
             my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            # Issue 625 attack: every served attribute spelling
+            # (boolean, single-quoted, unquoted) on form, Play,
+            # body and source, nameless inputs included, so a
+            # saved-page signal is never lost by the harness.
+            my $all_attrs = sub { my ($attr_text) = @_; my %o; while ( ( $attr_text // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
+            my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
-            while ( $form_html =~ /<input([^>]*)>/g ) {
-                my $attrs = $1;
-                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
-                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $a = $all_attrs->($1);
+                my %input = ( map { $_ => $a->{$_} // '' } qw(id name value type) );
+                $input{attrs} = $a;
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && ( $input{name} ne '' || $input{id} ne '' );
             }
 
             my $dir = tempdir( CLEANUP => 1 );
@@ -3918,6 +3962,8 @@ SKIP: {
                 play_url     => $decoded_attr->($play_url),
                 form_action  => $decoded_attr->($form_action),
                 inputs       => \@inputs,
+                form_attrs => $all_attrs->($form_attrs), play_attrs => $all_attrs->($play_attrs),
+                body_attrs => $all_attrs->($body_attrs), source_attrs => $all_attrs->($source_attrs),
                 instruction  => $instruction_for->( $id, $marker ),
             };
             my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, $spec );
@@ -4323,11 +4369,19 @@ CHILD
             my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
             my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            # Issue 625 attack: every served attribute spelling
+            # (boolean, single-quoted, unquoted) on form, Play,
+            # body and source, nameless inputs included, so a
+            # saved-page signal is never lost by the harness.
+            my $all_attrs = sub { my ($attr_text) = @_; my %o; while ( ( $attr_text // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
+            my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
-            while ( $form_html =~ /<input([^>]*)>/g ) {
-                my $attrs = $1;
-                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
-                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $a = $all_attrs->($1);
+                my %input = ( map { $_ => $a->{$_} // '' } qw(id name value type) );
+                $input{attrs} = $a;
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && ( $input{name} ne '' || $input{id} ne '' );
             }
 
             my $dir = tempdir( CLEANUP => 1 );
@@ -4345,6 +4399,8 @@ CHILD
                 play_url     => $decoded_attr->($play_url),
                 form_action  => $decoded_attr->($form_action),
                 inputs       => \@inputs,
+                form_attrs => $all_attrs->($form_attrs), play_attrs => $all_attrs->($play_attrs),
+                body_attrs => $all_attrs->($body_attrs), source_attrs => $all_attrs->($source_attrs),
                 instruction  => $instruction_for->( $id, $marker ),
             };
             my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, $spec );
@@ -5605,11 +5661,19 @@ CHILD
             my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
             my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            # Issue 625 attack: every served attribute spelling
+            # (boolean, single-quoted, unquoted) on form, Play,
+            # body and source, nameless inputs included, so a
+            # saved-page signal is never lost by the harness.
+            my $all_attrs = sub { my ($attr_text) = @_; my %o; while ( ( $attr_text // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
+            my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
-            while ( $form_html =~ /<input([^>]*)>/g ) {
-                my $attrs = $1;
-                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
-                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $a = $all_attrs->($1);
+                my %input = ( map { $_ => $a->{$_} // '' } qw(id name value type) );
+                $input{attrs} = $a;
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && ( $input{name} ne '' || $input{id} ne '' );
             }
             my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
                 scenarios    => [$scenario],
@@ -5617,6 +5681,8 @@ CHILD
                 play_url     => $decoded_attr->($play_url),
                 form_action  => $decoded_attr->($form_action),
                 inputs       => \@inputs,
+                form_attrs => $all_attrs->($form_attrs), play_attrs => $all_attrs->($play_attrs),
+                body_attrs => $all_attrs->($body_attrs), source_attrs => $all_attrs->($source_attrs),
                 %{ $extra || {} },
             } );
             my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
@@ -5959,11 +6025,19 @@ CHILD
             my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
             my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            # Issue 625 attack: every served attribute spelling
+            # (boolean, single-quoted, unquoted) on form, Play,
+            # body and source, nameless inputs included, so a
+            # saved-page signal is never lost by the harness.
+            my $all_attrs = sub { my ($attr_text) = @_; my %o; while ( ( $attr_text // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
+            my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
-            while ( $form_html =~ /<input([^>]*)>/g ) {
-                my $attrs = $1;
-                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
-                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $a = $all_attrs->($1);
+                my %input = ( map { $_ => $a->{$_} // '' } qw(id name value type) );
+                $input{attrs} = $a;
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && ( $input{name} ne '' || $input{id} ne '' );
             }
             my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
                 scenarios    => [$scenario],
@@ -5971,6 +6045,8 @@ CHILD
                 play_url     => $decoded_attr->($play_url),
                 form_action  => $decoded_attr->($form_action),
                 inputs       => \@inputs,
+                form_attrs => $all_attrs->($form_attrs), play_attrs => $all_attrs->($play_attrs),
+                body_attrs => $all_attrs->($body_attrs), source_attrs => $all_attrs->($source_attrs),
                 %{ $extra || {} },
             } );
             my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
@@ -6326,14 +6402,14 @@ CHILD
           . "FUTURE612: keep-me-612\n$sep\nHTML: <p>cleanplay-612</p>\n";
         $stand->( 'cleanplay612', $cleanplay_text );
         my ( $cleanplay, $cleanplay_err ) = $capture->( 'cleanplay612', 'clean_play_unknown',
-            { loaded_instruction => $cleanplay_text } );
+            { loaded_instruction => $cleanplay_text, real_blocks => 1 } );
         $replay_submits->($cleanplay);
-        { local $TODO = 'pre-existing on master, ruled out of 612 by Ryan 18 Dec 2026: follow-up ticket for non-ASCII editor source, clean Play rewrite and encoded internal bookmarks, to be raised by Ryan';
+        # Issue 625: standing live, no longer TODO.
         ok( $opened->($cleanplay)
               && ( !@{ [ $carriers->($cleanplay) ] }
                 || ( eval { $store->read_saved_entry('cleanplay612') } // '' ) eq $cleanplay_text ),
             '612 clean: Play over a loaded page nobody touched, unknown section and all, opens the render and posts no instruction carrier or leaves the disk byte for byte, never a canonical rewrite for nothing' )
-          or diag "$cleanplay_err; " . $summary->($cleanplay); }
+          or diag "$cleanplay_err; " . $summary->($cleanplay);
 
         # The restore forgot the ack the GET stood on, so a blur
         # and a close with no new input posted the acked text
@@ -7246,7 +7322,8 @@ CHILD
             '612 nav: a standing Chinese nav fragment leaves an unrelated ASCII page answering 200 whole, never a 500 for a file nobody asked for' )
           or diag $plain ? "answered $plain->[0]" : "died: $plain_err";
     }
-    # Hostile read, the encoding fix's own fallout. Decoding the
+    # Hostile read, pre-existing on master and not the encoding
+    # fix's fallout (issue 625 master probe, 19 Dec 2026). Decoding the
     # form once left every consumer that still wanted bytes
     # holding characters: the editor's ddSource came back
     # mojibake, so one typed character re-saved the corruption
@@ -7292,7 +7369,7 @@ CHILD
         }
         my $reack = $ack_of->($resaved);
         my $disk  = $disk_bytes->( $root612 . '/' . encode( 'UTF-8', $id ) );
-        local $TODO = 'pre-existing on master, ruled out of 612 by Ryan 18 Dec 2026: follow-up ticket for non-ASCII editor source, clean Play rewrite and encoded internal bookmarks, to be raised by Ryan';
+        # Issue 625: standing live, no longer TODO.
         ok( defined $source
               && index( $source, "$zh612 $cafe612 $emo612 body612" ) >= 0
               && index( $source, "BOOKMARK: $id" ) >= 0
@@ -7377,7 +7454,7 @@ CHILD
         my ( $label, $id, $target, $marker ) = @$case;
         $stand->( $id, $target );
         my ( $response, $error ) = $request->( path => "/app/$id", query => 'dd_render=1' );
-        local $TODO = 'pre-existing on master, ruled out of 612 by Ryan 18 Dec 2026: follow-up ticket for non-ASCII editor source, clean Play rewrite and encoded internal bookmarks, to be raised by Ryan';
+        # Issue 625: standing live, no longer TODO.
         ok( $renders->( $response, $marker ),
             "612 bookmark: an internal bookmark to $label renders the target marker whole, never a blank editor for a name that stands" )
           or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
@@ -14368,6 +14445,1253 @@ RACE627
     }
 }
 
+# Issue 625, the three faces the five TODO cells above named,
+# now standing live in place: the editor ddSource mojibake, the
+# clean Play canonical rewrite, and encoded internal bookmarks
+# opening a blank editor. All three are pre-existing on master,
+# no 612 regression (master versus pre-612 probe, 19 Dec 2026),
+# so no priority claim stands here and no release place is
+# claimed. Rulings pinned, Ryan's recommended set of 19 Dec
+# 2026. R1: a clean render goes by bare GET only for a saved
+# page with a play URL; the transient editor, a blank id and a
+# read-only skill page keep today's submit, each pinned as a
+# control below. Preview counts as Play under that ruling, but
+# no preview button is served at this head (issue 373 removed
+# it; the script lookup stands null-guarded), so there is no
+# preview press to drive honestly: a premise cell pins the
+# served shape instead, and it reds if a preview button returns
+# unpinned. R2: exactly one percent-decode at the bookmark
+# forward, the 656 rule, never two: a double-encoded spelling
+# must not reach the target, and a decoded dot segment or NUL
+# is refused in words. A %2F nested spelling is ruled (Ryan,
+# 19 Dec 2026, fault 7): a single %2F is the server's one
+# decode, so it is a real separator and the nested page is
+# legitimate, the same as 656; a double %252F never reaches
+# the nested page. No more than that is pinned. R3: ddSource
+# exact for saved and transient editors, script breakout
+# held; invalid UTF-8 on
+# disk and Latin-1 standing names stay 660. R5: the clean Play
+# cells need Node and skip named without it, DD_REQUIRE_NODE
+# bailing whole above; a skip is not a pass. No coverage
+# percentage anywhere, that gate removed 18 Dec 2026.
+{
+    my $sep625 = ':' . ( '-' x 80 ) . ':';
+    my $zh625    = "\x{4e2d}\x{6587}";
+    my $cafe625  = "caf\x{e9}";
+    my $emo625   = "\x{1F600}";
+    my $moji625  = "\x{e4}\x{b8}\x{ad}";
+    my $instr625 = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin625\n$sep625\nBOOKMARK: $id\n$sep625\nHTML: <p>$marker</p>\n";
+    };
+    my $request625 = sub {
+        my (%args) = @_;
+        my $response = eval {
+            my $r = $app->handle(
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+                %args,
+            );
+            [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
+        };
+        return ( $response, $@ );
+    };
+    my $text625 = sub {
+        my ($s) = @_;
+        $s //= '';
+        return $s if utf8::is_utf8($s);
+        return eval { decode( 'UTF-8', $s, FB_CROAK ) } // $s;
+    };
+    my $leaks625 = sub {
+        my ($body) = @_;
+        $body = $text625->($body);
+        return $body =~ /\Q$home\E/
+          || $body =~ /\.pm\s+line\s+\d+/
+          || $body =~ m{(?:\A|[\s"'(=])/(?:home|tmp|var|usr|opt)/}m
+          || $body =~ /(?<![A-Za-z])[A-Za-z]:\\/;
+    };
+    my $stand625 = sub {
+        my ( $id, $content ) = @_;
+        my $file = $store->page_file($id);
+        make_path( dirname($file) );
+        open my $fh, '>', $file or die "write $file: $!";
+        binmode $fh;
+        print {$fh} utf8::is_utf8($content) ? encode( 'UTF-8', $content ) : $content;
+        close $fh or die "close $file: $!";
+    };
+    my $post625 = sub {
+        my ( $path, $instruction ) = @_;
+        return $request625->(
+            path => $path, method => 'POST',
+            body => 'mode=edit&dd_autosave=1&instruction=' . uri_escape_utf8($instruction) );
+    };
+    my $ack625 = sub {
+        my ($response) = @_;
+        return undef if !$response;
+        my $body = $response->[2] // '';
+        $body = encode( 'UTF-8', $body ) if utf8::is_utf8($body);
+        return eval { JSON::PP->new->utf8(1)->decode($body) };
+    };
+    # The ddSource literal and its decoded text, both: the text
+    # judges exactness, the literal judges breakout.
+    my $source625 = sub {
+        my ($response) = @_;
+        return ( undef, undef ) if !$response;
+        my ($json) = $text625->( $response->[2] )
+          =~ /ddSource\.value = (".*")\s*;\nddLoadBlocks\(ddSource/s;
+        return ( undef, undef ) if !defined $json;
+        return ( $json, eval { JSON::PP->new->decode($json) } );
+    };
+    my $renders625 = sub {
+        my ( $response, $marker ) = @_;
+        return $response && $response->[0] == 200
+          && ( $response->[1] // '' ) =~ m{text/html}
+          && index( $text625->( $response->[2] ), $marker ) >= 0
+          && $text625->( $response->[2] ) !~ /id="instruction-form"/;
+    };
+    my $disk625 = sub {
+        my ($id) = @_;
+        my $disk = eval { $store->read_saved_entry($id) };
+        return defined $disk ? $text625->($disk) : undef;
+    };
+    # The 625 combination seam cells below (632 id 0, 658 judged
+    # modes, 20 Dec 2026) need CODE whose running can be counted,
+    # never merely looked for: one letter appended per execution,
+    # the counter read whole before and after, so no execution,
+    # one execution and a dead counter are three different answers.
+    my $counter625 = sub {
+        my ($file) = @_;
+        return '' if !open my $fh, '<', $file;
+        local $/;
+        my $text = <$fh> // '';
+        close $fh;
+        return $text;
+    };
+    my $coded625 = sub {
+        my ( $id, $marker, $name, $extra ) = @_;
+        $extra //= '';
+        my $file    = File::Spec->catfile( $home, $name );
+        my $spelled = $file;
+        $spelled =~ s{\\}{/}g;
+        $spelled =~ s/'/\\'/g;
+        return ( $file,
+            "TITLE: Pin625\n$sep625\nBOOKMARK: $id\n$sep625\n$extra"
+              . "HTML: <p>$marker</p>\n$sep625\n"
+              . "CODE1: open my \$a, '>>', '$spelled'; print \$a 'A'; close \$a;\n" );
+    };
+
+    # Group A, editor source. The two TODO cells above judge the
+    # saved ASCII-id and Chinese-id faces; these hold the fork
+    # through the store listing, the transient editor, breakout,
+    # CRLF and the controls.
+    {
+        my $id = $zh625 . 'fork625';
+        my ($seed) = $post625->( '/app/seeded625/edit',
+            "TITLE: $zh625 t625\n$sep625\nBOOKMARK: $id\n$sep625\nHTML: <p>$zh625 fork-mk625</p>\n" );
+        my $path = '/app/' . encode( 'UTF-8', $id );
+        my ($edit) = $request625->( path => "$path/edit" );
+        my ( undef, $source ) = $source625->($edit);
+        my ($resaved);
+        if ( defined $source ) {
+            my $typed = $source;
+            $typed =~ s/fork-mk625/fork-mk625X/;
+            ($resaved) = $post625->( "$path/edit", $typed );
+        }
+        my $ack = $ack625->($resaved);
+        my @listed = grep { index( $text625->($_), 'fork625' ) >= 0 }
+          eval { $store->list_saved_pages };
+        ok( $seed && $seed->[0] == 200 && defined $source
+              && $resaved && $resaved->[0] == 200
+              && $ack && ( $ack->{id} // '' ) eq $id
+              && @listed == 1 && $text625->( $listed[0] ) eq $id
+              && index( $disk625->($id) // '', "$zh625 fork-mk625X" ) >= 0,
+            '625 editor: one character typed from a Chinese id editor saves under that id alone, the store listing holding exactly the real page, never a mojibake fork beside it' )
+          or diag 'listed ' . scalar(@listed) . '; ack id codepoints '
+          . ( $ack ? join( ',', map { sprintf '%X', ord } split //, $ack->{id} // '' ) : 'none' );
+    }
+    {
+        my ($response) = $request625->(
+            path  => '/',
+            query => 'instruction=' . uri_escape_utf8(
+                "TITLE: $zh625 $emo625 t625\n$sep625\nBOOKMARK: trans625\n$sep625\n"
+                  . "HTML: <p>$zh625 $cafe625 $emo625 trans-mk625</p>\n" ) );
+        my ( undef, $source ) = $source625->($response);
+        ok( $response && $response->[0] == 200 && defined $source
+              && index( $source, "$zh625 $cafe625 $emo625 trans-mk625" ) >= 0
+              && index( $source, 'BOOKMARK: trans625' ) >= 0
+              && index( $source, $moji625 ) < 0,
+            '625 editor: a transient Chinese, cafe and emoji instruction loads into ddSource as the exact text, no mojibake, the same one site as the saved page' )
+          or diag 'answered ' . ( $response ? $response->[0] : 'none' )
+          . '; source ' . ( defined $source ? 'decoded' : 'none' );
+    }
+    {
+        my ($seed) = $post625->( '/app/seeded625/edit',
+            "TITLE: $zh625 t625\n$sep625\nBOOKMARK: evil625\n$sep625\n"
+              . "HTML: <p>$zh625 evil-mk625 </script><script>alert(625)</script> "
+              . "a<b> c>d e&f \x{2028}ls\x{2029}ps $emo625</p>\n" );
+        my $disk = $disk625->('evil625');
+        my ($edit) = $request625->( path => '/app/evil625/edit' );
+        my ( $json, $source ) = $source625->($edit);
+        ok( $seed && $seed->[0] == 200 && defined $disk && defined $source
+              && $source eq $disk
+              && index( $source, '</script>' ) >= 0
+              && index( $source, "\x{2028}" ) >= 0 && index( $source, "\x{2029}" ) >= 0
+              && index( $json, '<' ) < 0 && index( $json, '>' ) < 0
+              && index( $json, '&' ) < 0,
+            '625 editor: a page carrying a closing script tag, angle brackets, an ampersand, U+2028, U+2029 and emoji round trips ddSource byte for byte against the disk, the inline literal carrying no raw breakout character' )
+          or diag 'disk ' . length( $disk // '' ) . ' source ' . length( $source // '' )
+          . '; literal breakout '
+          . ( defined $json && $json =~ /[<>&]/ ? 'yes' : 'no' );
+    }
+    {
+        $stand625->( 'raw625',
+            "TITLE: $zh625 raw625\r\n$sep625\r\nBOOKMARK: raw625\r\n$sep625\r\n"
+              . "HTML: <p>$zh625 raw-mk625  </p>   \r\n" );
+        my $disk = $disk625->('raw625');
+        my ($edit) = $request625->( path => '/app/raw625/edit' );
+        my ( undef, $source ) = $source625->($edit);
+        ok( defined $disk && index( $disk, "\r\n" ) >= 0
+              && index( $disk, '</p>   ' ) >= 0
+              && defined $source && $source eq $disk,
+            '625 editor: a CRLF page with trailing spaces and Chinese text loads into ddSource byte for byte against the disk, line endings and spaces never normalised away' )
+          or diag 'disk ' . length( $disk // '' ) . ' source ' . length( $source // '' );
+    }
+    {
+        my ($seed) = $post625->( '/app/seeded625/edit', $instr625->( 'plain625', 'plain-mk625' ) );
+        my $disk = $disk625->('plain625');
+        my ($edit) = $request625->( path => '/app/plain625/edit' );
+        my ( undef, $source ) = $source625->($edit);
+        my ($resaved);
+        if ( defined $source ) {
+            my $typed = $source;
+            $typed =~ s/plain-mk625/plain-mk625X/;
+            ($resaved) = $post625->( '/app/plain625/edit', $typed );
+        }
+        my $ack = $ack625->($resaved);
+        ok( $seed && $seed->[0] == 200 && defined $source && $source eq ( $disk // '' )
+              && $resaved && $resaved->[0] == 200
+              && $ack && ( $ack->{id} // '' ) eq 'plain625'
+              && index( $disk625->('plain625') // '', 'plain-mk625X' ) >= 0,
+            '625 editor control: a pure ASCII page loads ddSource byte for byte and one typed character saves acked under the same id, green before the fix and after' )
+          or diag 'source ' . ( defined $source ? 'decoded' : 'none' );
+    }
+    {
+        my $id   = $zh625 . 'target625';
+        my $path = '/app/' . encode( 'UTF-8', $id );
+        my ($seed) = $post625->( '/app/seeded625/edit',
+            "TITLE: $zh625 t625\n$sep625\nBOOKMARK: $id\n$sep625\nHTML: <p>zh-mk625</p>\n" );
+        my ($source_page) = $request625->( path => "$path/source" );
+        my ($rendered)    = $request625->( path => $path, query => 'dd_render=1' );
+        ok( $seed && $seed->[0] == 200
+              && $source_page && $source_page->[0] == 200
+              && index( $text625->( $source_page->[2] ), $zh625 ) >= 0
+              && index( $text625->( $source_page->[2] ), $moji625 ) < 0
+              && $renders625->( $rendered, 'zh-mk625' )
+              && index( $text625->( $rendered->[2] ), $zh625 ) >= 0,
+            '625 editor control: the source route and the rendered Chinese page stand exact, no mojibake, so a fix at the wrong layer reds here' )
+          or diag 'source ' . ( $source_page ? $source_page->[0] : 'none' )
+          . ' render ' . ( $rendered ? $rendered->[0] : 'none' );
+    }
+    {
+        my ($edit) = $request625->( path => '/app/plain625/edit' );
+        my $html = $edit ? $text625->( $edit->[2] ) : '';
+        ok( $edit && $edit->[0] == 200
+              && $html =~ /id="play-button"[^>]*data-play-url="[^"]+"/
+              && $html !~ /id="editor-preview-button"/,
+            '625 clean premise: the saved editor serves Play with a play URL and no preview button at this head, issue 373 having removed it, so the clean render ruling has one press to judge and a returning preview button reds here unpinned' )
+          or diag 'answered ' . ( $edit ? $edit->[0] : 'none' );
+    }
+
+    # Group C, internal bookmarks. The two TODO cells above judge
+    # the encoded Chinese and space faces; these hold the
+    # unencoded twins, cafe, query, chain, the negatives a decode
+    # can do harm through, and the controls. Targets stand first
+    # and direct renders are premises inside the cells, so a
+    # blank editor can never be blamed on a missing page.
+    $post625->( '/app/seeded625/edit', $instr625->( 'a b target625', 'space-mk625' ) );
+    $post625->( '/app/seeded625/edit', $instr625->( $cafe625 . '625', 'cafe-mk625' ) );
+    my ($direct_space625) = $request625->( path => '/app/a b target625', query => 'dd_render=1' );
+    my ($direct_zh625) = $request625->(
+        path => '/app/' . encode( 'UTF-8', $zh625 . 'target625' ), query => 'dd_render=1' );
+    my $jump625 = sub {
+        my ( $id, $target, $query ) = @_;
+        $stand625->( $id, $target );
+        return $request625->( path => "/app/$id", query => $query // 'dd_render=1' );
+    };
+    for my $case (
+        [ 'an unencoded space id', 'jumpus625', '/app/a b target625', 'space-mk625' ],
+        [ 'an unencoded Chinese id', 'jumpuz625', "/app/${zh625}target625", 'zh-mk625' ],
+        [ 'an encoded cafe id', 'jumpcafe625',
+            '/app/' . uri_escape( encode( 'UTF-8', $cafe625 . '625' ) ), 'cafe-mk625' ],
+      )
+    {
+        my ( $label, $id, $target, $marker ) = @$case;
+        my ( $response, $error ) = $jump625->( $id, $target );
+        ok( $renders625->( $direct_space625, 'space-mk625' )
+              && $renders625->( $direct_zh625, 'zh-mk625' )
+              && $renders625->( $response, $marker ),
+            "625 bookmark: an internal bookmark to $label renders the target marker whole, the direct pages standing as the premise, never a blank editor" )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        $stand625->( 'a b out625', 'https://example.test/out625' );
+        my ( $response, $error ) = $jump625->(
+            'jumpq625', '/app/a%20b%20out625?keep625=%E4%B8%AD%2520&dd_play=1',
+            'incoming625=2&dd_render=1' );
+        my $location = $response ? ( $response->[3]{Location} // '' ) : '';
+        ok( $response && $response->[0] == 302
+              && $location =~ m{\Ahttps://example\.test/out625\?}
+              && $location =~ /[?&]keep625=%E4%B8%AD%2520(?:&|\z)/
+              && $location =~ /[?&]incoming625=2(?:&|\z)/
+              && $location !~ /dd_play|dd_render/,
+            '625 bookmark: an encoded target carrying its own query forwards with that query and the incoming pair both whole and the editor markers stripped, the decode never re-decoding the query beside it' )
+          or diag "location $location $error";
+    }
+    {
+        $stand625->( 'chain b625x', '/app/a%20b%20target625' );
+        my ( $response, $error ) = $jump625->( 'chaina625x', '/app/chain%20b625x' );
+        ok( $renders625->( $response, 'space-mk625' ),
+            '625 bookmark: a chain of two internal bookmarks, both hops encoded, ending at an encoded space id renders the target whole, each forward decoding its own stored URL once' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        # Literal-percent pages stand, so exactly one decode is
+        # judged by which page renders, never by a blank 200.
+        $stand625->( 'a%20b%20target625', $instr625->( 'a%20b%20target625', 'literal-mk625' ) );
+        my ( $response, $error ) = $jump625->( 'jumpdbl625', '/app/a%2520b%2520target625' );
+        ok( $renders625->( $response, 'literal-mk625' )
+              && index( $text625->( $response->[2] ), 'space-mk625' ) < 0,
+            '625 bookmark negative: a double-encoded space spelling renders the standing literal percent page after exactly one decode, never the space target and never a blank editor' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+        $stand625->( '%zz625', $instr625->( '%zz625', 'zz-mk625' ) );
+        ( $response, $error ) = $jump625->( 'jumpzz625', '/app/%zz625' );
+        ok( $response && !$leaks625->( $response->[2] )
+              && ( $renders625->( $response, 'zz-mk625' )
+                || ( $response->[0] >= 400 && $response->[0] < 500 && $text625->( $response->[2] ) =~ /[A-Za-z]{3,}/ ) ),
+            '625 bookmark negative: a malformed percent spelling renders its standing literal page or is refused 4xx in words, never a blank 200, a 500 or a leaked path' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+        ( $response, $error ) = $jump625->( 'jumptrunc625', '/app/%E4%B8625' );
+        ok( $response && $response->[0] == 400
+              && $text625->( $response->[2] ) eq "Invalid bookmark target\n" && !$leaks625->( $response->[2] ),
+            '625 bookmark negative: a truncated UTF-8 spelling is refused exact 400 Invalid bookmark target, never a 404 from dispatch, a blank 200, a 500 or a leaked path' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        # Fault 7, ruled by Ryan 19 Dec 2026: a single %2F is
+        # the server's one decode, so the nested page it names
+        # is legitimate, the same as 656; a double %252F never
+        # reaches the nested page. Both pages stand, so exactly
+        # one decode is judged by which page renders: no decode
+        # leaves the single spelling on the literal page, two
+        # decodes put the double spelling on the nested one.
+        # The dot segment controls below still stand: a
+        # legitimate separator never legitimises a dot segment.
+        $stand625->( 'nest625/inner625', $instr625->( 'nest625/inner625', 'nested-mk625' ) );
+        $stand625->( 'nest625%2Finner625',
+            $instr625->( 'nest625%2Finner625', 'literal-slash-mk625' ) );
+        my ($direct_nested625) = $request625->(
+            path => '/app/nest625/inner625', query => 'dd_render=1' );
+        my $stood625 = $renders625->( $direct_nested625, 'nested-mk625' )
+          && index( $disk625->('nest625%2Finner625') // '', 'literal-slash-mk625' ) >= 0;
+        my ( $response, $error ) = $jump625->( 'jumpslash625', '/app/nest625%2Finner625' );
+        ok( $stood625 && $renders625->( $response, 'nested-mk625' )
+              && index( $text625->( $response->[2] ), 'literal-slash-mk625' ) < 0,
+            '625 bookmark: a single %2F spelling renders the nested page whole after the one decode, a real separator and legitimate, never the literal percent page beside it or a blank editor' )
+          or diag $response ? "answered $response->[0], premise "
+          . ( $stood625 ? 'stood' : 'did not stand' ) . ', literal marker '
+          . ( index( $text625->( $response->[2] ), 'literal-slash-mk625' ) >= 0 ? 'seen' : 'absent' )
+          : 'died: ' . substr( $error // '', 0, 160 );
+        ( $response, $error ) = $jump625->( 'jumpdblslash625', '/app/nest625%252Finner625' );
+        ok( $stood625 && $renders625->( $response, 'literal-slash-mk625' )
+              && index( $text625->( $response->[2] ), 'nested-mk625' ) < 0,
+            '625 bookmark negative: a double %252F spelling renders the standing literal percent page after exactly one decode, never the nested page and never a blank editor' )
+          or diag $response ? "answered $response->[0], premise "
+          . ( $stood625 ? 'stood' : 'did not stand' ) . ', nested marker '
+          . ( index( $text625->( $response->[2] ), 'nested-mk625' ) >= 0 ? 'seen' : 'absent' )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    for my $case (
+        # CodeRabbit, 20 Dec 2026: exact status and exact
+        # fixed body per case, never any 4xx in words. The NUL
+        # shared a loop accepting 400-499, so a mutant dropping
+        # \x00 from the control class dispatches it downstream
+        # (proven: 400 Invalid page id) and would green the
+        # whole file. Controls are
+        # refused by the bookmark road itself; dot segments
+        # decode lawfully and are refused downstream as page
+        # ids, which is their standing exact answer.
+        [ 'an encoded dot segment with an encoded slash, a standing 400 control', 'jumpdot625', '/app/%2e%2e%2fplain625', "Invalid page id\n" ],
+        [ 'an encoded dot segment before a real slash, a standing 400 control',   'jumpdotb625', '/app/%2e%2e/plain625', "Invalid page id\n" ],
+        [ 'an encoded NUL behind a standing page, the real defect here',        'jumpnul625', '/app/plain625%00junk625', "Invalid bookmark target\n" ],
+      )
+    {
+        my ( $label, $id, $target, $body625 ) = @$case;
+        my ( $response, $error ) = do {
+            local $SIG{__WARN__} = sub { };
+            $jump625->( $id, $target );
+        };
+        ok( $response && $response->[0] == 400
+              && $text625->( $response->[2] ) eq $body625
+              && !$renders625->( $response, 'plain-mk625' )
+              && !$leaks625->( $response->[2] ),
+            "625 bookmark negative: $label is refused exact 400 in its fixed words after the one decode, never dispatched to a 404, truncated onto the standing page, or answered with a path" )
+          or diag $response ? "answered $response->[0]: " . substr( $text625->( $response->[2] ), 0, 120 )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        my ( $response, $error ) = $jump625->( 'jumpplain625', '/app/plain625' );
+        ok( $renders625->( $response, 'plain-mk625' ),
+            '625 bookmark control: a plain ASCII internal bookmark still renders its target whole' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    for my $case (
+        [ 'an external https target', 'jumpext625',
+            'https://example.test/p%20a?x=%E4%B8%AD&keep625=1',
+            qr{\Ahttps://example\.test/p%20a\?} ],
+        [ 'a scheme-relative target', 'jumpsr625',
+            '//example.test/p%20a?keep625=1', qr{\A//example\.test/p%20a\?} ],
+      )
+    {
+        my ( $label, $id, $target, $shape ) = @$case;
+        my ( $response, $error ) = $jump625->( $id, $target, 'incoming625=2&dd_render=1' );
+        my $location = $response ? ( $response->[3]{Location} // '' ) : '';
+        ok( $response && $response->[0] == 302 && $location =~ $shape
+              && $location =~ /[?&]keep625=1(?:&|\z)/
+              && $location =~ /[?&]incoming625=2(?:&|\z)/
+              && $location !~ /dd_render/
+              && ( $target !~ /%E4/ || $location =~ /x=%E4%B8%AD/ ),
+            "625 bookmark control: $label redirects with its percent spellings byte for byte, ordinary pairs whole and the marker stripped, the internal decode never touching an external URL" )
+          or diag "location $location $error";
+    }
+
+
+    # CodeRabbit, PR 681, 20 Dec 2026: the one decode makes an
+    # encoded self bookmark reach itself, and the forward had no
+    # cycle or depth guard at all, literal cycles pre-existing.
+    # The class is pinned, never the encoded spelling alone. A
+    # dispatch counter is the hard guard in the test itself:
+    # forty dispatches and it dies, on every leg alike, so an
+    # unguarded product reds in seconds and no proof ever hangs
+    # on this cell. A correct refusal answers far under it.
+    {
+        my $guarded625 = sub {
+            my ($id, $query) = @_;
+            my $count = 0;
+            my $orig  = \&Developer::Dashboard::Web::App::dispatch_request;
+            my ( $response, $error );
+            {
+                no warnings 'redefine';
+                local *Developer::Dashboard::Web::App::dispatch_request = sub {
+                    die "CYCLEGUARD625\n" if ++$count > 40;
+                    return $orig->(@_);
+                };
+                ( $response, $error ) = $request625->(
+                    path => "/app/$id", query => $query // 'dd_render=1' );
+            }
+            return ( $response, $error, $count );
+        };
+        my $refused625 = sub {
+            my ( $response, $count ) = @_;
+            return $response && $response->[0] == 400
+              && $text625->( $response->[2] ) eq "Bookmark cycle\n"
+              && $count <= 12;
+        };
+        $stand625->( 'loop625e', "/app/%6Coop625e\n" );
+        $stand625->( 'loop625l', "/app/loop625l\n" );
+        my ( $enc, $enc_err, $enc_n ) = $guarded625->('loop625e');
+        my ( $lit, $lit_err, $lit_n ) = $guarded625->('loop625l');
+        ok( $refused625->( $enc, $enc_n ) && $refused625->( $lit, $lit_n )
+              && ( $disk625->('loop625e') // '' ) eq "/app/%6Coop625e\n"
+              && ( $disk625->('loop625l') // '' ) eq "/app/loop625l\n",
+            '625 bookmark cycle: an encoded self bookmark and its literal twin are each refused exact 400 Bookmark cycle well under the forty dispatch guard, no target reflected and both files byte for byte, never a request that never returns' )
+          or diag 'encoded ' . ( $enc ? $enc->[0] : "died $enc_err" ) . " dispatches $enc_n"
+          . '; literal ' . ( $lit ? $lit->[0] : "died $lit_err" ) . " dispatches $lit_n";
+        $stand625->( 'cyc a625', "/app/cyc%20b625\n" );
+        $stand625->( 'cyc b625', "/app/cyc%20a625\n" );
+        $stand625->( 'cycentry625', "/app/cyc%20a625\n" );
+        my ( $two, $two_err, $two_n )   = $guarded625->('cyc a625');
+        my ( $into, $into_err, $into_n ) = $guarded625->('cycentry625');
+        ok( $refused625->( $two, $two_n ) && $refused625->( $into, $into_n )
+              && ( $disk625->('cyc a625') // '' ) eq "/app/cyc%20b625\n"
+              && ( $disk625->('cyc b625') // '' ) eq "/app/cyc%20a625\n",
+            '625 bookmark cycle: a two entry encoded cycle and a plain entry chaining into it are refused exact 400 Bookmark cycle under the guard, the files whole, a self only check never passing here' )
+          or diag 'two ' . ( $two ? $two->[0] : "died $two_err" ) . " dispatches $two_n"
+          . '; into ' . ( $into ? $into->[0] : "died $into_err" ) . " dispatches $into_n";
+        $stand625->( 'hop5 625', "/app/plain625\n" );
+        $stand625->( "hop$_ 625", '/app/hop' . ( $_ + 1 ) . "%20625\n" ) for 1 .. 4;
+        my ( $chain, $chain_err, $chain_n ) = $guarded625->('hop1 625');
+        $stand625->( 'q2 625', "https://example.test/cycle625\n" );
+        $stand625->( 'q1 625', "/app/q2%20625?keep625=9&dd_render=1\n" );
+        my ( $out, $out_err, $out_n ) = $guarded625->( 'q1 625', 'incoming625=3&dd_play=1' );
+        my $location = $out ? ( $out->[3]{Location} // '' ) : '';
+        ok( $renders625->( $chain, 'plain-mk625' )
+              && $out && $out->[0] == 302
+              && $location =~ m{\Ahttps://example\.test/cycle625\?}
+              && $location =~ /[?&]keep625=9(?:&|\z)/
+              && $location =~ /[?&]incoming625=3(?:&|\z)/
+              && $location !~ /dd_render|dd_play/,
+            '625 bookmark cycle control: a legitimate five hop encoded acyclic chain renders its target whole and a chain out to an external target carries its own and the incoming pair with the markers stripped, the cycle guard never swallowing a real chain' )
+          or diag 'chain ' . ( $chain ? $chain->[0] : "died $chain_err" )
+          . " dispatches $chain_n; location $location $out_err";
+        # Hostile: no depth cap may hide behind the five hop
+        # control, the visited set is one request only, a nested
+        # encoded-slash cycle is the same class, and a chain to
+        # an invalid target keeps that refusal, never relabelled.
+        $stand625->( 'long20-625', "/app/plain625\n" );
+        $stand625->( "long$_-625", '/app/long' . ( $_ + 1 ) . "-625\n" ) for 1 .. 19;
+        my ( $long, $long_err, $long_n )   = $guarded625->('long1-625');
+        my ( $again, $again_err, $again_n ) = $guarded625->('long1-625');
+        $stand625->( 'nest625/inner', "/app/nest625%2Finner\n" );
+        my ( $nest, $nest_err, $nest_n ) = $guarded625->('nest625/inner');
+        $stand625->( 'toinvalid625', "/app/bad%FF625\n" );
+        $stand625->( 'viainvalid625', "/app/toinvalid625\n" );
+        my ( $inv, $inv_err, $inv_n ) = $guarded625->('viainvalid625');
+        ok( $renders625->( $long, 'plain-mk625' ) && $renders625->( $again, 'plain-mk625' )
+              && $refused625->( $nest, $nest_n )
+              && $inv && $inv->[0] == 400
+              && $text625->( $inv->[2] ) eq "Invalid bookmark target\n",
+            '625 bookmark cycle hostile: a twenty hop acyclic chain renders whole twice in two requests, so no depth cap and no chain state shared across requests, a nested encoded slash self cycle is refused exact Bookmark cycle, and a chain to an invalid target keeps exact Invalid bookmark target' )
+          or diag 'long ' . ( $long ? $long->[0] : "died $long_err" ) . " $long_n; again "
+          . ( $again ? $again->[0] : "died $again_err" ) . " $again_n; nest "
+          . ( $nest ? $nest->[0] : "died $nest_err" ) . " $nest_n; invalid "
+          . ( $inv ? "$inv->[0] " . $text625->( $inv->[2] ) : "died $inv_err" ) . " $inv_n";
+    }
+
+    # Group B, clean Play in the Node vm, the real served script
+    # and the real app through the bridge. The capture carries
+    # the served form and Play attributes whole into the stubs,
+    # so a server-emitted saved-page signal, whatever its
+    # spelling, is judged by outcome and never lost by the
+    # harness. Clean is judged as no instruction carrier, a
+    # navigation to the render destination that renders whole
+    # when followed, and the disk byte for byte after replay.
+    SKIP: {
+        skip 'node is not available on this machine, the 625 clean Play cells cannot run and their skip is not a pass', 12
+          if !command_in_path('node');
+        my $decoded625 = sub {
+            my ($value) = @_;
+            return '' if !defined $value;
+            $value =~ s/&lt;/</g;
+            $value =~ s/&gt;/>/g;
+            $value =~ s/&quot;/"/g;
+            $value =~ s/&#39;/'/g;
+            $value =~ s/&amp;/&/g;
+            return $value;
+        };
+        my $attrs625 = sub {
+            my ($attrs) = @_;
+            my %out;
+            while ( ( $attrs // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) {
+                $out{$1} = $decoded625->( $2 // $3 // $4 // '' );
+            }
+            return \%out;
+        };
+        my $capture625 = sub {
+            my ( $scenario, $extra, %where ) = @_;
+            my ($edit) = $request625->(%where);
+            my $html = $edit ? $text625->( $edit->[2] ) : '';
+            $extra ||= {}; if ( my $hook = delete $extra->{after_load} ) { $hook->() }
+            my ($script) = grep { /ddPlayButton/ } ( $html =~ /<script>(.*?)<\/script>/gs );
+            $script //= '';
+            if ( !( $extra || {} )->{real_blocks} ) {
+                $script =~ s/^ddSource\.value = .*;$//m;
+                $script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            }
+            my ( $form_attrs, $form_html ) =
+              $html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+            my ($body_attrs625) = $html =~ /<body([^>]*)>/;
+            my ($source_attrs625) = $html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
+            my ($play_attrs) = $html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+            my $form = $attrs625->($form_attrs);
+            my $play = $attrs625->($play_attrs);
+            my @inputs;
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $input = $attrs625->($1);
+                push @inputs, { ( map { $_ => $input->{$_} // '' } qw(id name value type) ), attrs => $input }
+                  if ( $input->{id} // '' ) ne 'instruction-mode'
+                  && ( ( $input->{name} // '' ) ne '' || ( $input->{id} // '' ) ne '' );
+            }
+            my %seen625;
+            my @page_ids = grep { !$seen625{$_}++ } ( $html =~ /\bid="([\w-]+)"/g );
+            my ( $out, $err, $exit ) = _run_driver( $driver, $script, {
+                scenarios    => [$scenario],
+                has_play_url => ( $play->{'data-play-url'} // '' ) ne '' ? 1 : 0,
+                play_url     => $play->{'data-play-url'} // '',
+                form_action  => $form->{action} // '',
+                form_attrs   => $form,
+                play_attrs   => $play,
+                body_attrs => $attrs625->($body_attrs625), source_attrs => $attrs625->($source_attrs625),
+                inputs       => \@inputs,
+                page_ids     => \@page_ids,
+                %{ $extra || {} },
+            } );
+            my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+            return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err",
+                $edit && $script ne '' && defined $play_attrs ? 1 : 0,
+                ( $play->{'data-play-url'} // '' ) ne '' ? 1 : 0, \@inputs );
+        };
+        my $carriers625 = sub {
+            my ($f) = @_;
+            return ( @{ $f->{fetches} || [] }, @{ $f->{beacons} || [] }, @{ $f->{submits} || [] } );
+        };
+        my $replay625 = sub {
+            my ($f) = @_;
+            my $last;
+            for my $submit ( @{ $f->{submits} || [] } ) {
+                my $destination = $submit->{action} // '';
+                $destination =~ s{\Ahttps?://[^/]+}{};
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                ($last) = $request625->(
+                    path => $path,
+                    ( defined $query ? ( query => $query ) : () ),
+                    method => 'POST',
+                    body => join '&',
+                    map { uri_escape_utf8($_) . '=' . uri_escape_utf8( $submit->{fields}{$_} // '' ) }
+                      sort keys %{ $submit->{fields} || {} },
+                );
+            }
+            return $last;
+        };
+        my $summary625 = sub {
+            my ($f) = @_;
+            return 'carriers ' . scalar @{ [ $carriers625->($f) ] }
+              . ' submits ' . scalar @{ $f->{submits} || [] }
+              . ' navigations ' . join( ',', @{ $f->{navigations} || [] } )
+              . ' alerts ' . scalar @{ $f->{alerts} || [] }
+              . ' errors ' . join( '; ', @{ $f->{errors} || [] } );
+        };
+        my $follow625 = sub {
+            my ($f) = @_;
+            my $destination = @{ $f->{navigations} || [] } ? $f->{navigations}[-1] : '';
+            return ( undef, '' ) if $destination eq '';
+            my ( $path, $query ) = split /\?/, $destination, 2;
+            my ($response) = $request625->(
+                path => uri_unescape($path),
+                ( defined $query ? ( query => $query ) : () ) );
+            return ( $response, $path );
+        };
+
+        for my $case (
+            [ 'a modern format page with an unknown section', 'cleanmodern625',
+                "=== TITLE ===\nPin625\n=== BOOKMARK ===\ncleanmodern625\n"
+                  . "=== FUTURE625 ===\nkeep-me-625\n=== HTML ===\n<p>modern-mk625</p>\n",
+                'modern-mk625' ],
+            [ 'odd spacing and section order', 'cleanodd625',
+                "HTML: <p>odd-mk625</p>\n$sep625\n\n\nBOOKMARK:   cleanodd625\n$sep625\n"
+                  . "TITLE: Pin625\n$sep625\nFUTURE625: keep-me-625\n",
+                'odd-mk625' ],
+          )
+        {
+            my ( $label, $id, $content, $marker ) = @$case;
+            $stand625->( $id, $content );
+            my ( $f, $err, $stood, $has_url, $inputs625 ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
+                path => "/app/$id/edit" );
+            my @ordering625 = grep { ( $_->{name} // '' ) eq 'dd_ordering'
+                  && ( $_->{id} // '' ) eq 'dd-ordering' && ( $_->{value} // '' ) ne '' }
+              @{ $inputs625 || [] };
+            $replay625->($f);
+            my ( $followed, $path ) = $follow625->($f);
+            ok( $stood && $has_url && @ordering625 == 1
+                  && !@{ [ $carriers625->($f) ] }
+                  && @{ $f->{navigations} || [] } == 1
+                  && $f->{navigations}[0] eq "/app/$id?dd_render=1"
+                  && $path eq "/app/$id"
+                  && $renders625->( $followed, $marker )
+                  && ( $disk625->($id) // '' ) eq $content
+                  && !@{ $f->{errors} || [] },
+                "625 clean: Play over $label nobody touched goes by bare GET to the render destination, renders whole, posts no instruction carrier and leaves the disk byte for byte, never a canonical rewrite" )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            my $content = "TITLE: Pin625\n$sep625\nBOOKMARK: cleanclose625\n$sep625\n"
+              . "FUTURE625: keep-me-625\n$sep625\nHTML: <p>close-mk625</p>\n";
+            $stand625->( 'cleanclose625', $content );
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_close625', { loaded_instruction => $content, real_blocks => 1 },
+                path => '/app/cleanclose625/edit' );
+            $replay625->($f);
+            my @warned = grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' }
+              @{ $f->{beforeunload} || [] };
+            ok( $stood && @{ $f->{navigations} || [] } && !@{ [ $carriers625->($f) ] }
+                  && !@warned && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
+                  && ( $disk625->('cleanclose625') // '' ) eq $content,
+                '625 clean: a clean Play then beforeunload and close leaves no late carrier, no warning and no alert, the disk byte for byte, the bare GET never believed unsaved' )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            my $id = $zh625 . 'clean625';
+            my $content = "TITLE: $zh625 Pin625\n$sep625\nBOOKMARK: $id\n$sep625\n"
+              . "FUTURE625: keep-me-625\n$sep625\nHTML: <p>$zh625 zhclean-mk625</p>\n";
+            $stand625->( $id, $content );
+            my ( $f, $err, $stood, $has_url ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
+                path => '/app/' . encode( 'UTF-8', $id ) . '/edit' );
+            $replay625->($f);
+            my ($followed) = $follow625->($f);
+            ok( $stood && $has_url && !@{ [ $carriers625->($f) ] }
+                  && $renders625->( $followed, 'zhclean-mk625' )
+                  && ( $disk625->($id) // '' ) eq $content && !@{ $f->{errors} || [] },
+                '625 clean: Play over a real Chinese page loaded through its own ddSource and blocks goes by bare GET, renders whole, posts no carrier of any kind and leaves the disk byte for byte' )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instr625->( 'typed625', 'typed-old-625' ) ) );
+            my ( $f, $err, $stood ) = $capture625->(
+                'capture_play',
+                { loaded_instruction => $instr625->( 'typed625', 'typed-old-625' ),
+                  instruction        => $instr625->( 'typed625', 'typed-new-625' ) },
+                path => '/app/typed625/edit' );
+            $replay625->($f);
+            my @carrying = grep { ( $_->{instruction} // '' ) =~ /typed-new-625/
+                  || ( $_->{body} // '' ) =~ /typed-new-625/ } $carriers625->($f);
+            ok( $stood && @carrying == 1
+                  && ( @{ $f->{navigations} || [] }
+                    || grep { ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} || [] } )
+                  && index( $disk625->('typed625') // '', 'typed-new-625' ) >= 0
+                  && !@{ $f->{errors} || [] },
+                '625 clean control: typed then Play still leaves exactly one carrier for the typed text, opens the render and stores it, the clean guard never swallowing an edit' )
+              or diag "$err; carrying " . scalar(@carrying) . '; ' . $summary625->($f);
+        }
+        {
+            my $content = $instr625->( 'transplay625', 'trans-play-625' );
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
+                path => '/', query => 'instruction=' . uri_escape_utf8($content) );
+            my $answered = $replay625->($f);
+            # Issue 651 trued this cell's meaning, 19 Dec 2026: the
+            # named page that submit saves no longer renders at the
+            # root it was posted to - the root road answers the one
+            # 303 landing where the page was written. The 625 pin
+            # stands whole (exactly one render submit, no bare GET
+            # navigation) and the marker is read where the browser
+            # reads it, after that exact landing and no other: a
+            # 200 in place, another status or another destination
+            # is red here, never forgiven by following anything.
+            my $location = $answered ? ( $answered->[3]{Location} // '' ) : '';
+            my ($landed) = $location eq '/app/transplay625?dd_render=1'
+              ? $request625->( path => '/app/transplay625', query => 'dd_render=1' )
+              : (undef);
+            ok( $stood && @{ $f->{submits} || [] } == 1 && !@{ $f->{navigations} || [] }
+                  && $answered && $answered->[0] == 303
+                  && $location eq '/app/transplay625?dd_render=1'
+                  && $landed && $landed->[0] == 200
+                  && index( $text625->( $landed->[2] ), 'trans-play-625' ) >= 0
+                  && index( $disk625->('transplay625') // '', 'trans-play-625' ) >= 0
+                  && ( $f->{submits}[0]{mode} // '' ) eq 'render'
+                  && !@{ $f->{errors} || [] },
+                '625 clean control: an untouched transient editor keeps today submit in render mode, no disk page standing behind a bare GET, and the named page it saves lands by the 651 303 exact where it was written, rendering whole there' )
+              or diag "$err; answered " . ( $answered ? "$answered->[0] $location" : 'nothing' )
+                . '; ' . $summary625->($f);
+        }
+        {
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_unknown', { real_blocks => 1 },
+                path => '/app/blank625x/edit' );
+            my $answered = $replay625->($f);
+            ok( $stood && $answered && $answered->[0] < 500
+                  && !@{ $f->{navigations} || [] }
+                  && @{ $f->{submits} || [] } == 1
+                  && ( $f->{submits}[0]{mode} // '' ) eq 'render'
+                  && !@{ $f->{errors} || [] },
+                '625 clean control: a real blank editor, scaffold and all, for an id that did not stand keeps today submit replayed to the real app, never a bare GET of a page nobody saved' )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            my $dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
+                'skill625', 'dashboards' );
+            make_path($dir);
+            my $file = File::Spec->catfile( $dir, 'page625' );
+            my $content = $instr625->( 'skill625/page625', 'skill-mk625' );
+            open my $fh, '>', $file or die "write $file: $!";
+            print {$fh} $content;
+            close $fh or die "close $file: $!";
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
+                path => '/app/skill625/page625/edit' );
+            my $answered = $replay625->($f);
+            my $after = do { open my $d, '<', $file; local $/; my $t = <$d>; close $d; $t };
+            ok( $stood && @{ $f->{submits} || [] } == 1
+                  && ( $f->{submits}[0]{mode} // '' ) eq 'render'
+                  && $answered && $answered->[0] < 500 && $after eq $content && !@{ $f->{errors} || [] },
+                '625 clean control: an untouched read-only skill page keeps today render submit and its file stands byte for byte, the refused-save face never turned into a bare GET' )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            # The 625/651 seam itself, 19 Dec 2026: a refused form
+            # save answers the editor standing on the saved route,
+            # the one editor that could carry the clean signal by
+            # kind alone. It must carry neither signal - the disk
+            # behind it is the old page, not the typed text, and
+            # the text stands unsaved, never loaded - so Play
+            # nobody touched since the refusal posts the standing
+            # text whole and meets the refusal again, never a bare
+            # GET rendering the old page over the only copy.
+            $stand625->( 'seam625', $instr625->( 'seam625', 'seam-old-625' ) );
+            $stand625->( 'seamdir625/child625', $instr625->( 'seamdir625/child625', 'seam-child-625' ) );
+            my $typed = $instr625->( 'seamdir625', 'refused-seam-625' );
+            my %refusal = (
+                path => '/app/seam625/edit', method => 'POST',
+                body => 'mode=render&instruction=' . uri_escape_utf8($typed) );
+            my ($refused) = $request625->(%refusal);
+            my $refused_html = $refused ? $text625->( $refused->[2] ) : '';
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $typed, real_blocks => 1 },
+                %refusal );
+            my $answered = $replay625->($f);
+            ok( $refused && $refused->[0] == 400
+                  && $refused_html =~ /id="instruction-form"/
+                  && ( $refused_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/
+                    && $1 !~ /data-dd-saved-page/ )
+                  && $refused_html =~ /ddLoadedInstruction = null;\s*<\/script>/
+                  && $stood && @{ $f->{submits} || [] } == 1
+                  && !@{ $f->{navigations} || [] }
+                  && ( $f->{submits}[0]{mode} // '' ) eq 'render'
+                  && $answered && $answered->[0] == 400
+                  && index( $text625->( $answered->[2] ), 'refused-seam-625' ) >= 0
+                  && index( $disk625->('seam625') // '', 'seam-old-625' ) >= 0
+                  && index( $disk625->('seamdir625/child625') // '', 'seam-child-625' ) >= 0
+                  && !@{ $f->{errors} || [] },
+                '625/651 seam: Play over a refused saved editor nobody touched since posts the standing text whole and meets the editor standing again, no saved-page signal, nothing loaded, never a bare GET of the old page over the refusal' )
+              or diag "$err; refused " . ( $refused ? $refused->[0] : 'nothing' )
+                . ' answered ' . ( $answered ? $answered->[0] : 'nothing' )
+                . ' mode ' . ( $f->{submits}[0]{mode} // 'none' )
+                . ' stood ' . ( $stood ? 1 : 0 )
+                . ' marker ' . ( $answered && index( $text625->( $answered->[2] ), 'refused-seam-625' ) >= 0 ? 1 : 0 )
+                . ' old ' . ( index( $disk625->('seam625') // '', 'seam-old-625' ) >= 0 ? 1 : 0 )
+                . ' child ' . ( index( $disk625->('seamdir625/child625') // '', 'seam-child-625' ) >= 0 ? 1 : 0 )
+                . '; ' . $summary625->($f);
+        }
+        {
+            # The 625/632 seam, 20 Dec 2026: id 0 is falsy in Perl
+            # and in the served script alike, and the JS half of its
+            # clean Play stood unrun anywhere - 632 judged the ajax
+            # routes, the cells above judged ids a truthiness check
+            # can never lose. A CODE page at 0, an unknown section
+            # a canonical rewrite would drop, nobody touching it:
+            # the editor capture itself runs no CODE (658, the
+            # counter empty after the whole capture, editor load
+            # and Play press alike), Play posts no carrier of any
+            # kind and navigates exactly once, to /app/0 with the
+            # render marker and nothing else, and that destination
+            # followed renders the page whole with the CODE live
+            # there - so the empty counter was the editor and the
+            # press, never a counter nothing can move - the disk
+            # byte for byte throughout. On the 625 branch alone,
+            # before 658 and 632 land under it, the editor may
+            # still prepare the page: that red is the combination
+            # demanded, not a branch fault.
+            my ( $counter, $content ) = $coded625->(
+                '0', 'zero-clean-mk625', 'counter-zero625.txt',
+                "FUTURE625: keep-zero-625\n$sep625\n" );
+            $stand625->( '0', $content );
+            my ($edit) = $request625->( path => '/app/0/edit' );
+            my ( undef, $source ) = $source625->($edit);
+            my $premise = $edit && $edit->[0] == 200
+              && defined $source && $source eq $content
+              && $counter625->($counter) eq '';
+            my ( $f, $err, $stood, $has_url ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
+                path => '/app/0/edit' );
+            my $after_capture = $counter625->($counter);
+            $replay625->($f);
+            my @navigations = @{ $f->{navigations} || [] };
+            my ( $followed, $path ) = $follow625->($f);
+            ok( $premise && $stood && $has_url
+                  && $after_capture eq ''
+                  && !@{ [ $carriers625->($f) ] }
+                  && @navigations == 1
+                  && $navigations[0] eq '/app/0?dd_render=1'
+                  && $path eq '/app/0'
+                  && $renders625->( $followed, 'zero-clean-mk625' )
+                  && $counter625->($counter) =~ /\AA+\z/
+                  && ( $disk625->('0') // '' ) eq $content
+                  && !@{ $f->{errors} || [] },
+                '625/632 seam: clean Play over a CODE page at id 0 nobody touched runs no CODE in the editor or the press, posts no carrier, navigates exactly once to /app/0?dd_render=1, renders whole there with the CODE live and leaves the disk byte for byte, the falsy id never lost in the script' )
+              or diag "$err; premise " . ( $premise ? 1 : 0 )
+              . " counter after capture [$after_capture] after render ["
+              . $counter625->($counter) . ']; ' . $summary625->($f);
+        }
+
+        {
+            # Moved disk (20 Dec): untouched editor, disk replaced
+            # after load. Bare GET must render newer disk, no
+            # carrier, no 409, nothing overwritten.
+            my $old = $instr625->( 'moved625', 'moved-old-625' );
+            my $new = $instr625->( 'moved625', 'moved-new-625' );
+            $stand625->( 'moved625', $old );
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_unknown',
+                { loaded_instruction => $old, real_blocks => 1,
+                  after_load => sub { $stand625->( 'moved625', $new ) } },
+                path => '/app/moved625/edit' );
+            $replay625->($f);
+            my ($followed) = $follow625->($f);
+            ok( $stood && !@{ [ $carriers625->($f) ] }
+                  && $renders625->( $followed, 'moved-new-625' )
+                  && index( $text625->( $followed->[2] ), 'moved-old-625' ) < 0
+                  && ( $disk625->('moved625') // '' ) eq $new
+                  && !@{ $f->{errors} || [] },
+                '625 seam: an untouched editor over a disk moved under it bare-GETs the newer disk whole, no carrier, no 409 and nothing overwritten' )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            # Refused then retyped identical: LOADED is null, so
+            # clean Play can never fire however exact the retype.
+            $stand625->( 'retype625', $instr625->( 'retype625', 'retype-old-625' ) );
+            $stand625->( 'retypedir625/child625', $instr625->( 'retypedir625/child625', 'retype-child-625' ) );
+            my $typed = $instr625->( 'retypedir625', 'refused-retype-625' );
+            my %refusal = ( path => '/app/retype625/edit', method => 'POST',
+                body => 'mode=render&instruction=' . uri_escape_utf8($typed) );
+            my ($refused) = $request625->(%refusal);
+            my $refused_html = $refused ? $text625->( $refused->[2] ) : '';
+            # Untouched control first: its submit IS the refused
+            # compose exact, the yardstick (not replayed).
+            my ($ctl) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $typed, real_blocks => 1 },
+                %refusal );
+            my $compose = @{ $ctl->{submits} || [] } == 1
+              ? ( $ctl->{submits}[0]{instruction} // '' ) : '';
+            my $old_disk = $disk625->('retype625');
+            my ( $f, $err, $stood ) = $capture625->(
+                'retype_identical_play625',
+                { loaded_instruction => $typed, real_blocks => 1 },
+                %refusal );
+            my $answered = $replay625->($f);
+            ok( $refused && $refused->[0] == 400
+                  && $refused_html =~ /id="instruction-form"/
+                  && $refused_html =~ /ddLoadedInstruction = null;\s*<\/script>/
+                  && index( $refused_html, 'refused-retype-625' ) >= 0
+                  && $compose ne '' && index( $compose, 'refused-retype-625' ) >= 0
+                  && $stood && ( $f->{retypedExact625} // 0 )
+                  && @{ $f->{submits} || [] } == 1
+                  && ( $f->{submits}[0]{mode} // '' ) eq 'render'
+                  && ( $f->{submits}[0]{instruction} // '' ) eq $compose
+                  && !@{ $f->{navigations} || [] }
+                  && $answered && $answered->[0] == 400
+                  && index( $text625->( $answered->[2] ), 'refused-retype-625' ) >= 0
+                  && ( $disk625->('retype625') // '' ) eq ( $old_disk // '' )
+                  && !@{ $f->{errors} || [] },
+                '625 seam: a refused editor retyped byte-identical still posts its text and never bare-GETs, nothing loaded can never be clean' )
+              or diag "$err; answered " . ( $answered ? $answered->[0] : 'none' ) . '; ' . $summary625->($f);
+        }
+    }
+
+    # The 625/658 seam, 20 Dec 2026, server side and on every
+    # machine, no Node in it. 625 decodes an encoded internal
+    # bookmark exactly once; 658 judges the mode at a destination
+    # that reads one, a skill page, and refuses a contradicted
+    # mode before execution. Neither suite stood the two together:
+    # 625 encoded bookmarks landed on saved pages, which read no
+    # mode, and the 658 judged cells arrived unencoded. A forward
+    # that dropped, rewrote or reordered the mode pairs on its way
+    # through the decode would pass both and run CODE here. The
+    # control beside it travels the same encoded forward, so the
+    # refusal can never pass on a dead route. On the 625 branch
+    # alone, before 658 lands under it, the contradicted cell reds
+    # by design: that red is the combination demanded.
+    {
+        my $dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
+            'skillseam625', 'dashboards' );
+        make_path($dir);
+        my $file = File::Spec->catfile( $dir, 'page625' );
+        my ( $counter, $content ) = $coded625->(
+            'skillseam625/page625', 'skill-seam-mk625', 'counter-skillseam625.txt' );
+        open my $fh, '>', $file or die "write $file: $!";
+        print {$fh} $content;
+        close $fh or die "close $file: $!";
+        # %73 is s: the stored target names the skill only after
+        # the one decode, never as it stands on disk.
+        $stand625->( 'fwdskillseam625', "/app/%73killseam625/page625\n" );
+        $stand625->( 'fwdskillqseam625', "/app/%73killseam625/page625?mode=edit\n" );
+        my @refused = (
+            ( $request625->( path => '/app/fwdskillseam625',
+                query => 'mode=edit&mode=render' ) )[0],
+            ( $request625->( path => '/app/fwdskillseam625',
+                query => 'mode=render&mode=edit' ) )[0],
+            ( $request625->( path => '/app/fwdskillqseam625',
+                query => 'mode=render' ) )[0],
+        );
+        my $after = do { open my $d, '<', $file; local $/; my $t = <$d>; close $d; $t };
+        ok( 3 == ( grep { $_ && $_->[0] == 400
+                    && $text625->( $_->[2] ) eq "Invalid mode\n"
+                    && index( $text625->( $_->[2] ), 'skill-seam-mk625' ) < 0
+                    && !$leaks625->( $_->[2] ) } @refused )
+              && $counter625->($counter) eq ''
+              && $after eq $content,
+            '625/658 seam: an encoded bookmark to a judged skill page under a contradicted mode is refused 400 in words before execution in all three faces, differing duplicates in both orders and the bookmark own mode against the incoming one, CODE plus nothing, no page in any refusal and the skill file byte for byte' )
+          or diag 'answered ' . join( ',', map { $_ ? $_->[0] : 'none' } @refused )
+          . ' counter [' . $counter625->($counter) . ']';
+
+        # The same encoded forward, modes nothing contradicts:
+        # identical duplicates stand inert and a lone render runs,
+        # judged as counter deltas so this control stands on its
+        # own whatever the cell above found - no cascade from its
+        # counter. The inert half is 658's own demand, so before
+        # 658 lands this control reds on the source execution
+        # alone, its route and counter shown live in the diag.
+        my $before = $counter625->($counter);
+        my ($inert) = $request625->( path => '/app/fwdskillseam625',
+            query => 'mode=source&mode=source' );
+        my $after_inert = $counter625->($counter);
+        my ($live) = $request625->( path => '/app/fwdskillseam625',
+            query => 'mode=render' );
+        ok( $inert && $inert->[0] == 200
+              && index( $text625->( $inert->[2] ), 'skill-seam-mk625' ) >= 0
+              && $after_inert eq $before
+              && $renders625->( $live, 'skill-seam-mk625' )
+              && $counter625->($counter) =~ /\A\Q$before\EA+\z/,
+            '625/658 seam control: the same encoded forward with identical mode=source twice stands inert, the page in the answer and the counter unmoved, and a lone mode=render renders whole with the CODE live, so the refusal above never passed on a dead route or a dead counter' )
+          or diag 'inert ' . ( $inert ? $inert->[0] : 'none' )
+          . ' live ' . ( $live ? $live->[0] : 'none' )
+          . " counter before [$before] inert [$after_inert] live ["
+          . $counter625->($counter) . ']';
+    }
+
+    # Sana pin attack, 20 Dec 2026: the joins with 661 and 686.
+    # 625 decodes an encoded bookmark exactly once; 661 refuses
+    # reserved names everywhere and stands NFC only; 686 counts
+    # editor identity once. Behaviour probed correct composed,
+    # but no cell held decode-then-validate order: validating
+    # the spelling as it stands on disk would pass every suite
+    # and open standing CON here.
+    {
+        my $root625 = dirname( $store->page_file('sana625') );
+        my $raw625 = sub {
+            my ( $name, $content ) = @_;
+            open my $fh, '>:raw', File::Spec->catfile( $root625, $name )
+              or die "write $name: $!";
+            print {$fh} utf8::is_utf8($content) ? encode( 'UTF-8', $content ) : $content;
+            close $fh or die "close $name: $!";
+        };
+        my $slurp625 = sub {
+            open my $fh, '<:raw', File::Spec->catfile( $root625, $_[0] ) or return undef;
+            local $/; my $t = <$fh>; close $fh; return $t;
+        };
+        my $tree625 = sub {
+            opendir my $d, $root625 or die $!;
+            my @n = sort grep { $_ ne '.' && $_ ne '..' } readdir $d;
+            closedir $d; return join "\0", @n;
+        };
+        my $count625 = sub { my ( $h, $n ) = @_; my $c = 0; $c++ while $h =~ /\Q$n\E/g; $c };
+
+        # Standing CON can only stand where the filesystem allows
+        # it; the refusal itself is judged on every leg.
+        my $con625 = $instr625->( 'CON', 'standing-con-sana625' );
+        $raw625->( 'CON', $con625 ) if $^O ne 'MSWin32';
+        $stand625->( 'fwdconsana625',   "/app/%43ON\n" );
+        $stand625->( 'fwdconmsana625',  "/app/%43ON?mode=source\n" );
+        $stand625->( 'fwdconssana625',  "/app/%43ON/source\n" );
+        $stand625->( 'fwdconspsana625', "/app/CON%20.txt\n" );
+        my $before625 = $tree625->();
+        my @refused625 = map { ( $request625->( path => "/app/$_" ) )[0] }
+          qw(fwdconsana625 fwdconmsana625 fwdconssana625 fwdconspsana625);
+        ok( 4 == ( grep { $_ && $_->[0] == 400
+                    && $text625->( $_->[2] ) eq "Invalid page id\n"
+                    && index( $text625->( $_->[2] ), 'standing-con-sana625' ) < 0
+                    && !$leaks625->( $_->[2] ) } @refused625 )
+              && $tree625->() eq $before625
+              && ( $^O eq 'MSWin32' || ( $slurp625->('CON') // '' ) eq $con625 ),
+            '625/661 seam: encoded bookmarks spelling CON, CON under an inert mode, CON source and CON space dot txt after the one decode are all refused 400 Invalid page id exact, the standing page never disclosed, nothing written and its bytes whole, decode before validate' )
+          or diag 'answered ' . join( ',', map { $_ ? "$_->[0]:$_->[2]" : 'none' } @refused625 );
+
+      SKIP: {
+            # Standing NFD alone is ruling-owed in 661 (rescue,
+            # migrate or leave); what this join holds is that the
+            # encoded forward neither discloses it under a forked
+            # spelling nor writes anything, bytes whole. A
+            # filesystem that normalises names cannot stage it.
+            my $nfd625 = "cafe\x{301}sana625";
+            my $nfc625 = "caf\x{e9}sana625";
+            my $content = $instr625->( $nfd625, 'standing-nfd-sana625' );
+            $raw625->( encode( 'UTF-8', $nfd625 ), $content );
+            skip 'this filesystem normalises page names, a standing NFD page cannot stand distinct; owed on a leg that can, not a pass', 1
+              if -e File::Spec->catfile( $root625, encode( 'UTF-8', $nfc625 ) );
+            $stand625->( 'fwdnfdsana625', '/app/' . uri_escape_utf8($nfd625) . "\n" );
+            $stand625->( 'fwdnfcsana625', '/app/' . uri_escape_utf8($nfc625) . "\n" );
+            my $tree_before = $tree625->();
+            my @faces = map { ( $request625->( path => "/app/$_" ) )[0] }
+              qw(fwdnfdsana625 fwdnfcsana625);
+            ok( 2 == ( grep { $_ && $_->[0] < 500
+                        && index( $text625->( $_->[2] ), 'standing-nfd-sana625' ) < 0 } @faces )
+                  && $tree625->() eq $tree_before
+                  && ( $slurp625->( encode( 'UTF-8', $nfd625 ) ) // '' )
+                     eq encode( 'UTF-8', $content ),
+                '625/661 seam: encoded bookmarks in the NFD and NFC spellings of a standing NFD page disclose no marker, fork no NFC twin and write nothing, the standing bytes whole under their own name' )
+              or diag 'answered ' . join( ',', map { $_ ? $_->[0] : 'none' } @faces );
+        }
+
+        # Legal controls through the same forward: the literal
+        # percent id 661 keeps legal, reached only by decoding
+        # %2543ON exactly once, and an ordinary encoded page.
+        $raw625->( '%43ON', $instr625->( '%43ON', 'literal-sana625' ) );
+        $stand625->( 'plainsana625', $instr625->( 'plainsana625', 'plain-sana625' ) );
+        $stand625->( 'fwdlitsana625',   "/app/%2543ON\n" );
+        $stand625->( 'fwdplainsana625', "/app/%70lainsana625\n" );
+        my ($lit625)   = $request625->( path => '/app/fwdlitsana625' );
+        my ($plain625) = $request625->( path => '/app/fwdplainsana625' );
+        ok( $renders625->( $lit625, 'literal-sana625' )
+              && $renders625->( $plain625, 'plain-sana625' ),
+            '625/661 seam control: a bookmark decoding once to the legal literal %43ON page and an ordinary encoded bookmark both render whole, the reserved refusal never swallowing a legal name or a dead route' )
+          or diag 'lit ' . ( $lit625 ? $lit625->[0] : 'none' )
+          . ' plain ' . ( $plain625 ? $plain625->[0] : 'none' );
+
+        # 686 join: identity counted, never presence, on a
+        # Chinese editor reached only through the encoded
+        # forward, beside the missing-page control. This road
+        # is the loopback admin, so Logout stands at zero.
+        my $zhid625 = "\x{4e2d}sana625";
+        my $zhcontent625 = $instr625->( $zhid625, 'zh-identity-sana625' );
+        $raw625->( encode( 'UTF-8', $zhid625 ), $zhcontent625 );
+        $stand625->( 'fwdeditsana625',
+            '/app/' . uri_escape_utf8($zhid625) . "/edit\n" );
+        $stand625->( 'fwdmisssana625', "/app/%6dissingsana625/edit\n" );
+        my ($zhedit625) = $request625->( path => '/app/fwdeditsana625' );
+        my ($miss625)   = $request625->( path => '/app/fwdmisssana625' );
+        my $zhhtml625 = $zhedit625 ? $text625->( $zhedit625->[2] ) : '';
+        my $misshtml625 = $miss625 ? $text625->( $miss625->[2] ) : '';
+        my ( undef, $zhsource625 ) = $source625->($zhedit625);
+        ok( $zhedit625 && $zhedit625->[0] == 200
+              && defined $zhsource625 && $zhsource625 eq $zhcontent625
+              && $count625->( $zhhtml625, 'data-dd-saved-page="1"' ) == 1
+              && $count625->( $zhhtml625, 'class="user-name-and-icon"' ) == 1
+              && $count625->( $zhhtml625, 'id="logout-url"' ) == 0
+              && $count625->( $zhhtml625, 'id="play-button"' ) == 1
+              && $count625->( $zhhtml625, 'class="dd-top-chrome"' ) == 0
+              && $miss625 && $miss625->[0] == 200
+              && $count625->( $misshtml625, 'data-dd-saved-page="1"' ) == 0
+              && $count625->( $misshtml625, 'class="user-name-and-icon"' ) == 1
+              && $count625->( $misshtml625, 'id="play-button"' ) == 1,
+            '625/686 seam: a Chinese saved editor through the encoded forward carries its source exact, the saved-page signal, identity and Play exactly once and no strip, while the missing-page editor through the same forward carries identity once and no saved signal' )
+          or diag 'zh ' . ( $zhedit625 ? $zhedit625->[0] : 'none' )
+          . ' attr ' . $count625->( $zhhtml625, 'data-dd-saved-page="1"' )
+          . ' user ' . $count625->( $zhhtml625, 'class="user-name-and-icon"' )
+          . ' miss attr ' . $count625->( $misshtml625, 'data-dd-saved-page="1"' );
+
+        # Meta bookmark files, named explicitly: meta.codes,
+        # meta.head and meta.icon are ordinary bookmark-file ids
+        # here, no special road. An encoded target reaches
+        # meta.codes, meta.head standing as the bookmark file
+        # itself forwards encoded, meta.icon edits saved, and
+        # every byte stands as staged.
+        $raw625->( 'meta.codes', $instr625->( 'meta.codes', 'metacodes-sana625' ) );
+        $raw625->( 'meta.head',  "/app/%70lainsana625\n" );
+        $raw625->( 'meta.icon',  $instr625->( 'meta.icon', 'metaicon-sana625' ) );
+        $stand625->( 'fwdmetasana625', "/app/meta%2Ecodes\n" );
+        my %meta_before625 = map { $_ => $slurp625->($_) } qw(meta.codes meta.head meta.icon);
+        my ($metacodes625) = $request625->( path => '/app/fwdmetasana625' );
+        my ($metahead625)  = $request625->( path => '/app/meta.head' );
+        my ($metaicon625)  = $request625->( path => '/app/meta.icon/edit' );
+        ok( $renders625->( $metacodes625, 'metacodes-sana625' )
+              && $renders625->( $metahead625, 'plain-sana625' )
+              && $metaicon625 && $metaicon625->[0] == 200
+              && $count625->( $text625->( $metaicon625->[2] ), 'data-dd-saved-page="1"' ) == 1
+              && 3 == ( grep { ( $slurp625->($_) // '' ) eq ( $meta_before625{$_} // '' ) }
+                    qw(meta.codes meta.head meta.icon) ),
+            '625 meta bookmarks: an encoded bookmark reaches meta.codes, meta.head as a bookmark file forwards its encoded target, meta.icon edits as a saved page, and all three files stand byte for byte' )
+          or diag 'codes ' . ( $metacodes625 ? $metacodes625->[0] : 'none' )
+          . ' head ' . ( $metahead625 ? $metahead625->[0] : 'none' )
+          . ' icon ' . ( $metaicon625 ? $metaicon625->[0] : 'none' );
+
+        # Owed at recompose (20 Dec 2026, Faye grounds 1 and 4).
+        {
+            my $ajaxdir = File::Spec->catdir( $root625, 'ajax' );
+            make_path($ajaxdir);
+            my $counter = File::Spec->catfile( $home, 'counter-owed625.txt' );
+            my $spelled = $counter; $spelled =~ s{\\}{/}g; $spelled =~ s/'/\\'/g;
+            open my $hfh, '>', File::Spec->catfile( $ajaxdir, 'h625.pl' ) or die $!;
+            print {$hfh} "open my \$a,'>>','$spelled';print \$a 'A';close \$a;print 'HAND625';";
+            close $hfh;
+            my ($direct) = $request625->( path => '/ajax/h625.pl' );
+            my $before = $counter625->($counter);
+            my @faces;
+            for my $case ( [ 'ajaxff625', '/ajax/h625.pl%FF' ],
+                [ 'staticff625', '/static/%FF' ], [ 'ajaxctl625', '/ajax/h625.pl%01' ] )
+            {
+                $stand625->( $case->[0], $case->[1] . "\n" );
+                push @faces, ( $request625->( path => "/app/$case->[0]" ) )[0];
+            }
+            ok( $direct && $direct->[0] == 200 && $before eq 'A'
+                  && 3 == ( grep { $_ && $_->[0] == 400
+                        && $text625->( $_->[2] ) eq "Invalid bookmark target\n"
+                        && !$leaks625->( $_->[2] ) } @faces )
+                  && $counter625->($counter) eq $before,
+                '625 seam: bookmarks to invalid ajax, static and control targets are exact 400 Invalid bookmark target with the handler counter unmoved, the refusal route-blind never /app only' )
+              or diag 'answered ' . join( ',', map { $_ ? $_->[0] : 'none' } @faces )
+              . ' counter ' . $counter625->($counter);
+        }
+        {
+            my ($saved) = $request625->( path => '/app/plainsana625/edit' );
+            my ($blank) = $request625->( path => '/' );
+            my $sh = $saved ? $text625->( $saved->[2] ) : '';
+            my $bh = $blank ? $text625->( $blank->[2] ) : '';
+            ok( $saved && $saved->[0] == 200 && $blank && $blank->[0] == 200
+                  && $sh !~ /__ORDERING_HTML__|__SAVED_PAGE_ATTR__/
+                  && $bh !~ /__ORDERING_HTML__|__SAVED_PAGE_ATTR__/
+                  && $count625->( $sh, 'name="dd_ordering"' ) == 1
+                  && $count625->( $sh, 'data-dd-saved-page="1"' ) == 1
+                  && $count625->( $bh, 'data-dd-saved-page="1"' ) == 0,
+                '625/627 seam: the served editor whole carries no literal ordering or saved-page placeholder, ordering and the saved signal once on a saved page and no signal blank' )
+              or diag 'saved ' . ( $saved ? $saved->[0] : 'none' );
+        }
+        {
+            my $nfcid = "caf\x{e9}owed625";
+            $post625->( '/app/seeded625/edit', $instr625->( $nfcid, 'nfc-owed-625' ) );
+            my ($edit) = $request625->( path => '/app/' . encode( 'UTF-8', $nfcid ) . '/edit' );
+            ok( $edit && $edit->[0] == 200
+                  && $count625->( $text625->( $edit->[2] ), 'data-dd-saved-page="1"' ) == 1
+                  && index( $text625->( $edit->[2] ), 'nfc-owed-625' ) >= 0,
+                '625/627/661 seam: a saved NFC page reloaded earns the saved signal once with its marker whole' )
+              or diag 'nfc ' . ( $edit ? $edit->[0] : 'none' );
+
+          SKIP: {
+            # Ruling, Ryan 20 Dec 2026: 661 NFC everywhere stands.
+            # A standing NFD file is no page under NFC and there is
+            # no legacy load, so the editor serves a blank form,
+            # never the legacy text and never a saved signal. What
+            # must hold load-bearing is that neither that GET nor
+            # the submit/Play road from it destroys the standing
+            # bytes: Play settles to the NFC name and lands there,
+            # the NFD file byte-identical throughout. A filesystem
+            # that normalises names cannot stage the distinct file.
+            my $nfdid = "cafe\x{301}legacy625";
+            my $nfclegacy = "caf\x{e9}legacy625";
+            my $legacy_content = $instr625->( $nfdid, 'nfd-legacy-625' );
+            $raw625->( encode( 'UTF-8', $nfdid ), $legacy_content );
+            skip 'this filesystem normalises page names, a standing NFD page cannot stand distinct; owed on a leg that can, not a pass', 1
+              if -e File::Spec->catfile( $root625, encode( 'UTF-8', $nfclegacy ) );
+            my ($legacy) = $request625->( path => '/app/' . encode( 'UTF-8', $nfdid ) . '/edit' );
+            my $legacy_html = $legacy ? $text625->( $legacy->[2] ) : '';
+            my $after_get = $slurp625->( encode( 'UTF-8', $nfdid ) );
+            my ($played) = $request625->(
+                path => '/app/' . encode( 'UTF-8', $nfdid ) . '/edit',
+                method => 'POST',
+                body => 'mode=render&instruction='
+                  . uri_escape_utf8( $instr625->( $nfdid, 'nfd-play-625' ) ) );
+            ok( $legacy && $legacy->[0] == 200
+                  && $legacy_html =~ /id="instruction-form"/
+                  && index( $legacy_html, 'nfd-legacy-625' ) < 0
+                  && $count625->( $legacy_html, 'data-dd-saved-page="1"' ) == 0
+                  && ( $after_get // '' ) eq encode( 'UTF-8', $legacy_content )
+                  && $played && $played->[0] == 303
+                  && index( $text625->( $slurp625->( encode( 'UTF-8', $nfclegacy ) ) // '' ),
+                        'nfd-play-625' ) >= 0
+                  && ( $slurp625->( encode( 'UTF-8', $nfdid ) ) // '' )
+                     eq encode( 'UTF-8', $legacy_content ),
+                '625/661 seam: a standing NFD file is no page under NFC, the editor a blank 200 form with no legacy text and no saved signal, and neither the GET nor a Play submit that lands under the NFC name touches the standing NFD bytes, byte-identical throughout' )
+              or diag 'legacy ' . ( $legacy ? $legacy->[0] : 'none' )
+                . ' form ' . ( $legacy_html =~ /id="instruction-form"/ ? 1 : 0 )
+                . ' text ' . ( index( $legacy_html, 'nfd-legacy-625' ) >= 0 ? 1 : 0 )
+                . ' played ' . ( $played ? $played->[0] : 'none' )
+                . ' nfd-whole '
+                . ( ( $slurp625->( encode( 'UTF-8', $nfdid ) ) // '' )
+                    eq encode( 'UTF-8', $legacy_content ) ? 1 : 0 );
+          }
+        }
+    }
+}
+
 # Issue 627 at the 658 and 659 composition seam. The mode is
 # judged before the save, ordering gates every accepted mode
 # alike, and no ordering value leaves in a redirect or reaches
@@ -16373,6 +17697,48 @@ keyed on AUTOMATED_TESTING. The other half is Peter's and the
 Jenkins machinery's, named residual: confirm which legs carry
 node, provision it in both Jenkins routes, and set
 DD_REQUIRE_NODE=1 in the proof.
+
+=head1 ISSUE 625, THE FIVE TODO CELLS STANDING LIVE
+
+19 Dec 2026. The five pre-existing cells named above stand live
+in place for issue 625, with a 625 block at the end of the file:
+editor ddSource exactness for saved and transient pages, the
+no-fork listing, script breakout, CRLF and controls; internal
+bookmarks under exactly one percent-decode, unencoded twins,
+query, chain, negatives and external controls; and clean Play
+by bare GET only for a saved page with a play URL, transient,
+blank and skill pages keeping today's submit. No preview button
+is served at this head, so a premise cell pins that shape. A %2F
+nested bookmark spelling is ruled by Ryan, 19 Dec 2026: a single
+%2F is the server's one decode, so the nested page is legitimate;
+a double %252F never reaches the nested page. Both stand pinned
+with the nested and literal pages standing beside each other.
+The clean Play cells need Node and skip named without it. At
+master 98da9183f the file reds exactly the 23 defect cells and
+no other, Node shown.
+
+20 Dec 2026, three combination seam cells where 625 meets the
+tickets that landed after it: clean Play over a CODE page at
+id 0 in the Node vm (632, the JS half unrun anywhere before),
+an encoded bookmark to a judged skill page under a contradicted
+mode refused 400 before execution (658), and its control through
+the same encoded forward, identical duplicates inert and a lone
+render live. The id 0 and contradicted cells demand the
+combination, so on the 625 branch alone, before 658 and 632 land
+under it, all three red by design and no other cell does (638
+planned, 36 TODO, the editor preparing id 0, the contradicted
+faces answering 200 with CODE run, and the control's source
+face running CODE while its route and counter stand live). The
+control is judged as counter deltas, so none of that is a
+cascade from the cell above it. Sana's attack the same day
+adds the 661 and 686 joins: encoded reserved bookmarks
+refused Invalid page id exact after the one decode, standing
+NFD undisclosed and whole, legal literal and ordinary
+controls, Chinese editor identity counted once through the
+encoded forward beside the missing control, and the meta
+bookmark files meta.codes, meta.head and meta.icon named and
+pinned as ordinary ids. The contradicted-mode words stand
+exact, Invalid mode, never any three letters.
 
 =head1 WHY IT EXISTS
 

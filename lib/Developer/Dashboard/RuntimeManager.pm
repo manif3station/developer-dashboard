@@ -17,7 +17,7 @@ use Developer::Dashboard::CollectorRunner ();
 use Developer::Dashboard::DirEntries qw(sorted_dir_entries);
 use Developer::Dashboard::TimeUtils qw(_now_iso8601);
 use Developer::Dashboard::InternalCLI ();
-use Developer::Dashboard::JSON qw(json_encode json_decode json_decode_state);
+use Developer::Dashboard::JSON qw(json_decode json_decode_stored json_decode_stored_state json_encode_stored);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
 use Developer::Dashboard::ProcessSupervision qw(
     _current_perl_command
@@ -1055,9 +1055,20 @@ sub _start_web_background {
             # readiness judges it. Nobody is killed for
             # standing elsewhere: the poll runs on and
             # exhaustion is the loud failure.
-            @own_listeners = $self->_listeners_on_judged_host(
-                $port, $host, @own_listeners )
-              if @own_listeners;
+            if (@own_listeners) {
+                my ( $standing, $unread ) =
+                  $self->_judged_host_listener_set( $port, $host, @listener_pids );
+                my %standing = map { $_ => 1 } @{$standing};
+
+                # Issue 579, as the Windows start: an
+                # unparseable listener on the port - own or
+                # a contender the foreign check could not
+                # judge - refuses the mint whole, and the
+                # exhaustion below is the loud failure.
+                @own_listeners = @{$unread}
+                  ? ()
+                  : grep { $standing{$_} } @own_listeners;
+            }
         }
         if (@own_listeners && $self->_port_accepting_connections( $port, $host )) {
             # The recorded pid is the one stop_web signals first, so it
@@ -1100,6 +1111,13 @@ sub _start_web_background {
                 $self->_write_web_state($state);
                 return $listener_pid;
             }
+
+            # Issue 579: a positively changed generation
+            # refuses loudly here, never a silent re-poll.
+            $self->_refuse_changed_start_generation(
+                host => $host, port => $port, spawned_pid => $pid,
+                anchor => $anchor, listener_pid => $listener_pid,
+                approved => $generations->{$listener_pid} );
         }
         sleep $self->_runtime_poll_interval;
     }
@@ -1125,6 +1143,27 @@ sub _start_web_windows_background {
     my $workers = defined $args{workers} ? $args{workers} : 1;
     my $ssl = $args{ssl} ? 1 : 0;
 
+    # Issue 734: the poll below was bounded only in count -
+    # 300 polls at a 0.1s sleep, about 30s designed - while
+    # every poll pays real Windows enumeration (netstat for
+    # the pids, netstat again for the judged-host addresses,
+    # a PowerShell refresh of about 5-9s where netstat names
+    # nobody, the identity listing), none of it with a
+    # per-call timeout. A refused start could run far past
+    # its designed time before refusing (build 1435 was
+    # still polling when the 180s FAIL-SAFE fired). The
+    # plain start therefore also carries a wall-clock
+    # deadline, 33 seconds from the start of the start:
+    # over the designed 30s sleep window, so a proven
+    # listener appearing late in that window on cheap polls
+    # is still minted with margin, and far enough under the
+    # stated 50s refusal budget that one whole slow poll
+    # begun just before the deadline, plus the teardown of
+    # the spawn, still lands inside it. The count stands
+    # whole beside it, whichever bound is reached first,
+    # and an earlier restart deadline still wins below.
+    my $poll_deadline = time() + 33;
+
     $self->_refuse_start_over_standing_record( port => $port );
     $self->_cleanup_web_files;
 
@@ -1144,6 +1183,7 @@ sub _start_web_windows_background {
     my $running;
     my $accepted = 0;
     my @unproven;
+    my @unparseable;
     for ( 1 .. $self->_runtime_stability_polls ) {
         # R343: a restart deadline bails out of the start poll as soon as
         # it passes, instead of running the full 300-poll budget while
@@ -1152,6 +1192,11 @@ sub _start_web_windows_background {
         # lives in $self->{_restart_deadline} while a restart is running,
         # so a plain start keeps its full poll budget.
         last if defined $self->{_restart_deadline} && time() >= $self->{_restart_deadline};
+        # Issue 734: and the plain wall-clock deadline above,
+        # so slow enumeration spends the window in time, not
+        # only in count. A far restart deadline never extends
+        # it; exhaustion either way is the same loud refusal.
+        last if time() >= $poll_deadline;
         # The pid query runs on every poll, as the tests pin: a listener
         # is adopted as soon as the query reports it, even before the
         # port accepts connections. But the query's PowerShell fallback
@@ -1179,9 +1224,21 @@ sub _start_web_windows_background {
         # and nobody foreign is ever killed - a set with
         # nobody proven on the judged host polls to the
         # loud exhaustion below.
-        @listener_pids = $self->_listeners_on_judged_host(
-            $port, $host, @listener_pids )
-          if @listener_pids;
+        @unparseable = ();
+        if (@listener_pids) {
+            my ( $standing, $unread ) = $self->_judged_host_listener_set(
+                $port, $host, @listener_pids );
+            @unparseable = @{$unread};
+
+            # Issue 579: unparseable address data fails
+            # closed whole. A valid own listener beside a
+            # contender nobody could parse mints nothing,
+            # and an own listener whose only address is
+            # unparseable never mints on port alone; the
+            # poll runs to the loud exhaustion below, which
+            # names them and tears the spawned family down.
+            @listener_pids = @unparseable ? () : @{$standing};
+        }
 
         # Issue 479 F-B: as the POSIX start, at the central
         # gate anchored on the spawn. Any listener the port
@@ -1226,6 +1283,13 @@ sub _start_web_windows_background {
                     $accepted = 1;
                     last;
                 }
+
+                # Issue 579: a positively changed generation
+                # refuses loudly here, never a silent re-poll.
+                $self->_refuse_changed_start_generation(
+                    host => $host, port => $port, spawned_pid => $pid,
+                    anchor => $anchor, listener_pid => $listener_pid,
+                    approved => $generations->{$listener_pid} );
                 $running = undef;
             }
         }
@@ -1272,7 +1336,10 @@ sub _start_web_windows_background {
     my $exit = $self->_terminate_spawned_web_child( $pid, $anchor );
     die "Unable to start dashboard web service on $host:$port (child $pid exited with status "
       . ( defined $exit ? $exit : '?' ) . ")"
-      . ( @unproven
+      . ( @unparseable
+        ? ": listener(s) " . join( ', ', @unparseable )
+          . " carry an address this code cannot parse, so nothing is recorded from data nobody could read"
+        : @unproven
         ? ": the port is held by unproven listener(s) " . join( ', ', @unproven )
           . " that are not part of this serve"
         : '' )
@@ -1670,6 +1737,87 @@ sub _approved_record_identity_fields {
     return { $self->_record_identity_fields_from_token( $kind, \%token ) };
 }
 
+# _generation_words($pid, $token)
+# One generation in words for a refusal: the pid, and the
+# ticks where they were read, else the creation epoch.
+# Input: pid and token hash reference or undef. Output: string.
+sub _generation_words {
+    my ( $pid, $token ) = @_;
+    return "pid $pid ticks " . $token->{ticks}
+      if $token && defined $token->{ticks};
+    return "pid $pid started " . $token->{started}
+      if $token && defined $token->{started};
+    return "pid $pid with no readable start token";
+}
+
+# _generation_changed_error($host, $port, $old_pid, $old, $new_pid, $new)
+# Issue 579, ruling 2: a generation change refuses loudly,
+# naming the old and the new identity. The wording stands
+# outside the restart loop's retryable set on purpose, and
+# that loop also refuses it by name: a refusal silently
+# re-run could succeed on the new generation, which is
+# exactly what the ruling forbids.
+# Input: host, port, old pid and token, new pid and token.
+# Output: error string.
+sub _generation_changed_error {
+    my ( $host, $port, $old_pid, $old, $new_pid, $new ) = @_;
+    return "Dashboard web service generation changed on $host:$port: "
+      . _generation_words( $old_pid, $old )
+      . " was replaced by "
+      . _generation_words( $new_pid, $new )
+      . "; refusing to confirm or record a serve across generations\n";
+}
+
+# _refuse_changed_start_generation(%args)
+# Issue 579: where the holder standing after a start's port
+# probe positively disagrees with the generation the gate
+# approved, the spawned family is torn down and the start
+# dies naming both generations - no silent re-poll to a
+# generic exhaustion, and no re-run of selection onto the
+# replacement. A gone or unreadable holder is no positive
+# evidence either way, so the caller keeps polling, as
+# before: a transient listing failure is not a recycling.
+# Input: host, port, spawned pid, anchor, listener pid and
+# approved token. Output: none, or dies.
+sub _refuse_changed_start_generation {
+    my ( $self, %args ) = @_;
+    my $live = eval { $self->_identity_token( $args{listener_pid} ) };
+    my $approved = $args{approved} || {};
+    return
+      if !_token_positively_mismatches( $approved->{ticks},
+        $approved->{started}, $live );
+    $self->_terminate_spawned_web_child( $args{spawned_pid}, $args{anchor} );
+    die _generation_changed_error( $args{host}, $args{port},
+        $args{listener_pid}, $approved, $args{listener_pid}, $live );
+}
+
+# _confirm_listener_generation($held, $listener_pid, $host, $port)
+# Issue 579: readiness confirmation counts polls of one
+# generation only. The first listening poll holds its pid
+# and token; a later poll under another pid, or the same
+# pid positively reissued, dies naming the old and the new
+# identity, before anything is adopted or written. A token
+# no listing could read judges nothing - the first readable
+# token is held then - so a host without a listing keeps
+# its established confirmation, pid change apart.
+# Input: held generation hash reference or undef, listener
+# pid, host and port. Output: the held generation, or dies.
+sub _confirm_listener_generation {
+    my ( $self, $held, $listener_pid, $host, $port ) = @_;
+    my $live = eval { $self->_identity_token($listener_pid) };
+    return { pid => $listener_pid, token => $live } if !$held;
+    if ( $held->{pid} != $listener_pid
+        || _token_positively_mismatches(
+            ( $held->{token} || {} )->{ticks},
+            ( $held->{token} || {} )->{started}, $live ) )
+    {
+        die _generation_changed_error( $host, $port,
+            $held->{pid}, $held->{token}, $listener_pid, $live );
+    }
+    $held->{token} = $live if !$held->{token} && $live;
+    return $held;
+}
+
 # _identity_records()
 # Every record this runtime wrote that can prove a pid:
 # the web state and the ajax spawn records.
@@ -1736,7 +1884,7 @@ sub _identity_records {
                     local $/;
                     my $payload = scalar <$fh>;
                     CORE::close $fh;
-                    json_decode($payload);
+                    json_decode_stored($payload);
                 };
             }
             next if ref $rec ne 'HASH';
@@ -8482,7 +8630,7 @@ sub _collector_supervisor_state {
     return if !-f $file;
     open my $fh, '<:raw', $file or die "Unable to read $file: $!";
     local $/;
-    return json_decode_state( scalar <$fh> );
+    return json_decode_stored_state( scalar <$fh> );
 }
 
 # _pending_collector_supervisor_state_file($file)
@@ -8523,7 +8671,7 @@ sub _write_collector_supervisor_state {
     my $file = $self->_collector_supervisor_statefile;
     my $tmp = $self->_pending_collector_supervisor_state_file($file);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
-    print {$fh} json_encode( $data || {} );
+    print {$fh} json_encode_stored( $data || {} );
     # CORE::close: plain close is POSIX::close in this file (raw, no flush).
     CORE::close $fh;
     $self->{paths}->secure_file_permissions($tmp);
@@ -8732,7 +8880,7 @@ sub web_state {
     return if !-f $file;
     open my $fh, '<:raw', $file or die "Unable to read $file: $!";
     local $/;
-    return json_decode_state( scalar <$fh> );
+    return json_decode_stored_state( scalar <$fh> );
 }
 
 # _terminate_serve_children_before_exit()
@@ -9143,7 +9291,7 @@ sub _write_web_state {
     my $file = $self->{files}->web_state;
     my $tmp = $self->_pending_web_state_file($file);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
-    print {$fh} json_encode($payload);
+    print {$fh} json_encode_stored($payload);
     # CORE::close: plain close is POSIX::close in this file (raw, no flush).
     CORE::close $fh;
     $self->{paths}->secure_file_permissions($tmp);
@@ -10573,16 +10721,43 @@ sub _parsed_ip {
 # _add_listener_addr(\%addrs, $pid, $addr)
 # Holds one table address for one pid, normalised, every
 # listener of a pid kept whole - no first or last row wins.
+# Issue 579: an address the table carries that this code
+# cannot parse is kept as it stands, never dropped. Dropping
+# it read the pid as genuinely addressless and kept the
+# narrow port-only judgement by accident; kept, the
+# judgements below fail closed on it. No address at all
+# (undef or empty) adds nothing, as before.
 # Input: hash reference, pid and address string.
 # Output: none.
 sub _add_listener_addr {
     my ( $addrs, $pid, $addr ) = @_;
     return if !defined $pid || $pid !~ /^\d+$/;
+    return if !defined $addr || $addr !~ /\S/;
     my ( $family, $normal ) = _parsed_ip($addr);
-    return if !defined $family;
+    if ( !defined $family ) {
+        $normal = $addr;
+        $normal =~ s/^\s+|\s+$//g;
+    }
     push @{ $addrs->{ $pid + 0 } }, $normal
       if !grep { $_ eq $normal } @{ $addrs->{ $pid + 0 } || [] };
     return;
+}
+
+# _unparseable_bound_addrs(\@addrs)
+# Issue 579: whether any bound address a table carried is
+# one this code cannot parse. Such data is never a
+# neighbour, never port-only and never a mint: the caller
+# fails closed on the whole pid, valid rows beside it
+# included, since the table cannot be trusted to have
+# named every bind.
+# Input: array reference of address strings. Output: boolean.
+sub _unparseable_bound_addrs {
+    my ($bound) = @_;
+    for my $addr ( @{ $bound || [] } ) {
+        my ($family) = _parsed_ip($addr);
+        return 1 if !defined $family;
+    }
+    return 0;
 }
 
 # _listener_pids_for_port_via_lsof($port)
@@ -10629,7 +10804,12 @@ sub _listener_pids_for_port_via_netstat {
     local $?;
     return () if !$port;
     my ( $stdout, undef, $exit_code ) = capture {
-        system 'netstat', '-ano', '-p', 'tcp';
+        # Issue 579: no -p. -p tcp is IPv4 only, so any
+        # IPv4 listener hid an IPv6 one at the same port
+        # whole; the unfiltered table carries both
+        # families and the parser takes TCP LISTENING rows
+        # alone.
+        system 'netstat', '-ano';
         return $? >> 8;
     };
     return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
@@ -10710,6 +10890,12 @@ sub _listener_addrs_for_port {
               ( $addr_hex =~ /(.{8})(.{8})(.{8})(.{8})/ );
             $addr = join ':', ( $bytes =~ /(.{4})/g );
         }
+        else {
+            # Issue 579: a table address in no shape this
+            # read decodes is unparseable data present,
+            # never genuinely no address.
+            $addr = $addr_hex;
+        }
         _add_listener_addr( \%addrs, $pid, $addr );
     }
     # Issue 620 seat 8: a partial first table never
@@ -10746,7 +10932,10 @@ sub _listener_addrs_from_table {
     my %addrs;
     if ( is_windows() ) {
         my ( $stdout, undef, $exit_code ) = capture {
-            system 'netstat', '-ano', '-p', 'tcp';
+            # Issue 579: no -p, as discovery above - the
+            # address read takes both families whole, so a
+            # pid holding both is judged on both rows.
+            system 'netstat', '-ano';
             return $? >> 8;
         };
         if ( $exit_code == 0 && defined $stdout ) {
@@ -10863,7 +11052,11 @@ sub _port_listeners_contending {
     my @contending;
     for my $pid (@pids) {
         my $bound = $addrs->{$pid};
-        if ( !$bound || !@{$bound} ) {
+        if ( !$bound || !@{$bound} || _unparseable_bound_addrs($bound) ) {
+
+            # Issue 579: an unparseable address contends,
+            # as an unread one does - it is never waved
+            # through as a neighbour on another address.
             push @contending, $pid;
             next;
         }
@@ -10902,24 +11095,50 @@ sub _port_listeners_contending {
 # Output: list of pids that could answer the judged host.
 sub _listeners_on_judged_host {
     my ( $self, $port, $host, @pids ) = @_;
-    return @pids if !@pids || !defined $host || $host eq '';
+    my ($standing) = $self->_judged_host_listener_set( $port, $host, @pids );
+    return @{$standing};
+}
+
+# _judged_host_listener_set($port, $host, @pids)
+# The judgement above, with the unparseable listeners named
+# beside it (issue 579). A pid whose table address cannot
+# be parsed never stands on the judged host - port alone
+# mints nothing from data nobody could read - and a start
+# or a readiness confirmation must refuse whole while one
+# stands on the port, valid own listener beside it
+# included, so the set names them rather than dropping
+# them in silence. One address read serves both answers.
+# A host that resolves to nothing comparable keeps the
+# port-only judgement for every pid the table names
+# cleanly or not at all, never for an unparseable one.
+# Input: port, host string, listener pids.
+# Output: (standing pids, unparseable pids) array references.
+sub _judged_host_listener_set {
+    my ( $self, $port, $host, @pids ) = @_;
+    return ( \@pids, [] ) if !@pids || !defined $host || $host eq '';
     $host = $1 if $host =~ /^\[(.+)\]$/;
     $host = '127.0.0.1' if $host eq '0.0.0.0' || $host eq '*';
     $host = '::1' if $host eq '::';
     my ( $family, $judged ) = _parsed_ip($host);
     if ( !defined $family ) {
         my $resolved = _resolver_ipv4($host);
-        return @pids if !defined $resolved;
-        ( $family, $judged ) = _parsed_ip($resolved);
-        return @pids if !defined $family;
+        ( $family, $judged ) = _parsed_ip($resolved) if defined $resolved;
     }
-    my $wildcard =
-      $family == 4 ? '0.0.0.0' : join( ':', ('0000') x 8 );
+    my $wildcard = !defined $family ? undef
+      : $family == 4 ? '0.0.0.0' : join( ':', ('0000') x 8 );
     my $addrs = $self->_listener_addrs_for_port( $port, @pids );
-    my @standing;
+    my ( @standing, @unparseable );
     for my $pid (@pids) {
         my $bound = $addrs->{$pid};
         if ( !$bound || !@{$bound} ) {
+            push @standing, $pid;
+            next;
+        }
+        if ( _unparseable_bound_addrs($bound) ) {
+            push @unparseable, $pid;
+            next;
+        }
+        if ( !defined $family ) {
             push @standing, $pid;
             next;
         }
@@ -10934,7 +11153,7 @@ sub _listeners_on_judged_host {
             }
         }
     }
-    return @standing;
+    return ( \@standing, \@unparseable );
 }
 
 # _listener_socket_inodes_for_port($port)
@@ -11116,7 +11335,12 @@ sub _restart_web_with_retry {
         if ( !$error ) {
             $error = "Unable to restart dashboard web service on $host:$port\n";
         }
-        my $retryable_error = $error =~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/;
+        # Issue 579: a generation refusal is never retryable,
+        # whatever else its wording carries - one spawn, both
+        # generations named, no silent re-run onto the new
+        # one. Ordinary transient failures still retry.
+        my $retryable_error = $error !~ /generation changed/
+          && $error =~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/;
         $self->_progress_emit(
             $progress,
             {
@@ -11180,6 +11404,7 @@ sub _web_runtime_ready {
     }
     if ( is_windows() && $port ) {
         my $ready_polls = 0;
+        my $held_generation;
         for ( 1 .. $self->_runtime_stability_polls ) {
             # R343: a restart deadline reports the runtime not ready at
             # once when it passes, instead of running the full 300-poll
@@ -11206,8 +11431,13 @@ sub _web_runtime_ready {
             # is the ~45s it was designed to be; a live listener netstat
             # cannot see is still found once the port accepts, and the
             # required connect below judges the same host.
-            my @listener_pids = $self->_listeners_on_judged_host(
+            my ( $standing, $unread ) = $self->_judged_host_listener_set(
                 $port, $host, $self->_listener_pids_for_port( $port, 1, $host ) );
+
+            # Issue 579: an unparseable listener on the port
+            # confirms nothing, valid own listener beside it
+            # included, and nothing is adopted behind it.
+            my @listener_pids = @{$unread} ? () : @{$standing};
             # The POSIX branch below adopts the real listener pid once
             # Starman replaces the startup wrapper; the Windows branch
             # never did, so the adopted pid was never persisted and the
@@ -11226,6 +11456,15 @@ sub _web_runtime_ready {
             # could not prove.
             my $listening = defined $listener_pid
               && $self->_port_accepting_connections( $port, $host ) ? 1 : 0;
+
+            # Issue 579: one generation across every
+            # confirmation poll, judged before adoption, so
+            # a changed generation dies by name and writes
+            # nothing. The restart caller stands outside any
+            # eval here, so the refusal reaches it whole.
+            $held_generation = $self->_confirm_listener_generation(
+                $held_generation, $listener_pid, $host, $port )
+              if $listening;
             if ( $listening && $running
                 && ( $matches_runtime || $self->_same_pid_namespace($pid) ) )
             {
@@ -11245,6 +11484,7 @@ sub _web_runtime_ready {
     }
 
     my $ready_polls = 0;
+    my $held_generation;
     for ( 1 .. $self->_runtime_stability_polls ) {
         # R343: a restart deadline reports the runtime not ready at once
         # when it passes, instead of running the full 300-poll budget
@@ -11264,10 +11504,14 @@ sub _web_runtime_ready {
         $listener_port = $port if $port;
         $listener_port = $running->{port} if !$listener_port && $running && $running->{port};
         if ($listener_port) {
-            my @listener_pids = $self->_listeners_on_judged_host(
+            my ( $standing, $unread ) = $self->_judged_host_listener_set(
                 $listener_port, $host,
                 grep { $self->_same_pid_namespace($_) }
                   $self->_listener_pids_for_port($listener_port) );
+
+            # Issue 579, as the Windows branch: an
+            # unparseable listener confirms nothing.
+            my @listener_pids = @{$unread} ? () : @{$standing};
             if (@listener_pids) {
 
                 # Issue 479 F-A: as the Windows branch - only
@@ -11280,6 +11524,12 @@ sub _web_runtime_ready {
                     && $self->_port_accepting_connections( $listener_port, $host ) )
                 {
                     $listening = 1;
+
+                    # Issue 579, as the Windows branch: one
+                    # generation across the confirmation,
+                    # judged before adoption.
+                    $held_generation = $self->_confirm_listener_generation(
+                        $held_generation, $listener_pid, $host, $listener_port );
                     if ( $running
                         && ( $matches_runtime || $self->_same_pid_namespace($pid) ) )
                     {

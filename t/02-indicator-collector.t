@@ -137,10 +137,23 @@ my $page_payload = $indicators->page_header_payload;
 is_deeply(
     $page_payload->{array},
     [
-        { prog => 'stale',  alias => 'S',  status => '&#x2705;' },
-        { prog => 'docker', alias => '🐳', status => '&#x2705;' },
+        { prog => 'stale',  alias => 'S',  status => '&#x2705;', state => 'ok' },
+        { prog => 'docker', alias => '🐳', status => '&#x2705;', state => 'ok' },
     ],
     'page header payload keeps indicator priority order while rendering status-plus-alias entries',
+);
+# Issue 773: the 741 state field exact for non-ok and unknown too, so
+# removing it or changing its value reds here, never an existence check.
+is_deeply(
+    $indicators->page_header_payload( indicators => [
+        { name => 'broken773', alias => 'B', status => 'ERROR', prompt_visible => 1 },
+        { name => 'odd773',    alias => 'O', status => 'weird773', prompt_visible => 1 },
+    ] )->{array},
+    [
+        { prog => 'broken773', alias => 'B', status => '&#x1F6A8;', state => 'error' },
+        { prog => 'odd773',    alias => 'O', status => '',           state => '' },
+    ],
+    'page header state is the exact lower-case known state, empty for unknown (773)',
 );
 {
     my $config_home = tempdir(CLEANUP => 1);
