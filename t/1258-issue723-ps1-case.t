@@ -177,7 +177,7 @@ sub _roots {
 }
 
 # Perl-built ok + stopped home collectors, t/1186's proven shape.
-sub _collectors {
+sub _collectors_impl {
     my ( $home, $cwd, $state, %opt ) = @_;
     my $key;
     {
@@ -213,6 +213,13 @@ sub _collectors {
         }
         $key = $paths->state_root_key;
     }
+    return $key;
+}
+
+# A fixture death must fail cells, never kill the file (1487).
+sub _collectors {
+    my $key = eval { _collectors_impl(@_) };
+    if ($@) { diag "723 collectors fixture died: $@"; return 'f' x 32; }
     return $key;
 }
 
@@ -333,8 +340,9 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
         open my $fh, '>', File::Spec->catfile( $proj, '.git', 'HEAD' ) or die $!;
         print {$fh} "ref: refs/heads/case723\n"; close $fh;
     }
-    # No mid layer here: home is the only layer, so roots judge exactly.
-    _broken_layer("$base");    # above home: overrun bait
+    # No mid layer here. Broken above-home bait planted AFTER Perl
+    # fixture building (1487: Perl's own miscased stop walk read it
+    # and killed the file; that Perl defect is pinned below).
     my $state = File::Spec->catdir( $base, 'state723' );
     my $key = _collectors( $home, $cwd, $state . '-same' );
     my ( $rc0, $out0, $err0 ) = _run_ps1( $home, $cwd, $state . '-same' );
@@ -347,6 +355,17 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     # in its own state dir, so one-root is judged against Perl.
     my $home_lc = lc $home; my $cwd_uc = uc $cwd;
     my $pkey = _collectors( $home_lc, $cwd_uc, $state );
+    _broken_layer("$base");
+    # Perl product pin (1487): _ancestor_runtime_layers stop compares
+    # _path_identity strings exactly, so UC cwd ancestors never equal
+    # lc home and Perl walks above home. Designed red until fixed.
+    my @perl_layers = eval { Developer::Dashboard::PathRegistry->new(
+        home => $home_lc, cwd => $cwd_uc,
+        workspace_roots => [$cwd_uc], project_roots => [$cwd_uc] )->runtime_layers };
+    diag "723 perl layers died: $@" if $@;
+    ok( @perl_layers && !grep { lc $_ eq lc File::Spec->catdir( $base, '.developer-dashboard' ) } @perl_layers,
+        "$label Perl stop: miscased runtime layers never overrun above home" )
+      or diag "layers=@perl_layers";
     my ( $rc, $out, $err ) = _run_ps1( $home_lc, $cwd_uc, $state );
     is( $rc, 0, "$label miscased stop: clean, never overruns to the broken layer above home" )
       or diag "err=$err";
