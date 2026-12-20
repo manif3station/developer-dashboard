@@ -898,12 +898,34 @@ sub _clear_instance_record {
 # successor record replaced between the read and the clear.
 # The skip is loud, and the standing record is left for the
 # next contender, which an own dead record never latches.
+# An arbiter that cannot even be opened is the same skip,
+# never a silent one, on every caller - rollback, stop
+# and watcher alike, because the loudness stands here at
+# the seat, not in any caller: the warning names the
+# arbiter and the open failure, and the record is left
+# byte-identical. A standing non-regular file - a
+# directory, a fifo - is unopenable without trying, so a
+# fifo can never hang the bounded road either.
 # Input: runner object.
 # Output: the locked arbiter handle, or undef.
 sub _take_arbiter_bounded {
     my ($self) = @_;
+    my $arbiter_path = $self->_instance_arbiter_path;
+    my $unopenable   = sub {
+        my ($error) = @_;
+        warn "system menu instance arbiter '$arbiter_path' "
+          . "could not be opened ($error), so the instance "
+          . "record was not cleared and is left standing "
+          . "for the next contender\n";
+        return undef;
+    };
+    return $unopenable->('not a regular file')
+      if -e $arbiter_path && !-f $arbiter_path;
     my $arbiter_fh;
-    return undef if !open $arbiter_fh, '>>', $self->_instance_arbiter_path;
+    if ( !open $arbiter_fh, '>>', $arbiter_path ) {
+        my $error = "$!";
+        return $unopenable->($error);
+    }
     my $until  = Time::HiRes::time() + 2;
     my $locked = flock( $arbiter_fh, LOCK_EX | LOCK_NB );
     while ( !$locked && Time::HiRes::time() < $until ) {
