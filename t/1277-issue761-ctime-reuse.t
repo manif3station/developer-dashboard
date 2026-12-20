@@ -22,11 +22,14 @@ use warnings;
 # utime-disguised edit (mtime restored exactly, ctime moved well past any
 # refinement window, watcher reporting no event yet) must rebuild and serve
 # the new content on every road, so blindly dropping ctime on the
-# metadata-only road reds by name. A disguised edit inside the sub-millisecond
-# refinement window itself, with the native event still delayed, is not
-# dictated here: metadata alone cannot tell it from refinement, the watcher
-# event is the invalidator for that window, and pinning it would prescribe
-# one internal fix over the ticket's stated options.
+# metadata-only road reds by name. Ryan's ruling after the pin attack: no
+# watcher delayed window is accepted. A disguised edit inside the
+# sub-millisecond refinement window itself, event still silent, must also
+# rebuild the new content on both roads (Req2 every road, AC4 no stale);
+# a digest-verify shape satisfies it, metadata tolerance alone cannot.
+# Refinements are also swept across bucket edges, so no fixed bucket
+# width up to seconds (floor or rounding, 10ms rounding named) can pass
+# by bucket luck.
 #
 # AC1 runs the real filesystem: 200 fresh-write iterations per road, zero
 # rebuilds. That cell may pass on a quiet leg today; the staged cells are
@@ -226,7 +229,7 @@ for my $road (qw(portable watcher)) {
         $s->{forced}{ $s->{file} } = { mtime => $BASE, ctime => $BASE + 2 };
         my $snap = $s->{request}->();
         ok( $s->{merges} == 2 && content_of($snap) =~ /value":"b/ && content_of($snap) !~ /value":"a/,
-            "$road: a utime-disguised same-size edit is detected, never stale (blind ctime drop reds here)" )
+            "$road: a utime-disguised same-size edit is detected, never stale" . ( $road eq 'watcher' ? ' (blind ctime drop reds here)' : ' (digest detects it here)' ) )
           or diag "merges=$s->{merges} content=" . content_of($snap);
         $s->{forced}{ $s->{file} }{ctime} += $STEP;
         my $again = $s->{request}->();
@@ -251,6 +254,54 @@ for my $road (qw(portable watcher)) {
         my $snap = $s->{request}->();
         ok( $s->{merges} == 2 && content_of($snap) =~ /absent/,
             "$road control: a removed config file rebuilds, no latch on the old snapshot" )
+          or diag "merges=$s->{merges} content=" . content_of($snap);
+    } );
+}
+
+# Bucket edges: each refinement is the same realistic 0.5ms, starting
+# 0.1ms below an edge. Edges include floor and rounding boundaries for
+# millisecond, centisecond, decisecond, second and multi-second buckets
+# (sprintf %.3f/%.2f/%.1f/%.0f, int(ctime*N), 10ms rounding at .005/.01),
+# so no fixed bucket width up to seconds greens by luck.
+my @EDGES = ( 0.0005, 0.001, 0.002, 0.0025, 0.003, 0.004, 0.005, 0.008,
+    0.01, 0.02, 0.025, 0.03, 0.04, 0.05, 0.08, 0.1, 0.125, 0.2, 0.25,
+    0.3, 0.4, 0.5, 0.8, 1, 2, 5, 10 );
+for my $road (qw(portable watcher)) {
+    for my $edge (@EDGES) {
+        scenario( $road, sub {
+            my ($s) = @_;
+            $s->{forced}{ $s->{file} }{ctime} = 1760000000 + $edge - 0.0001;
+            my $first = $s->{request}->();
+            $s->{forced}{ $s->{file} }{ctime} += $STEP;
+            my $second = $s->{request}->();
+            ok( $s->{merges} == 1 && content_of($second) eq content_of($first),
+                "$road: a 0.5ms refinement crossing the $edge bucket edge reuses (fixed-bucket quantise, 10ms rounding named, reds here)" )
+              or diag "edge=$edge merges=$s->{merges} content=" . content_of($second);
+        } );
+    }
+    # Sub-window disguised edits: content changed same-size, mtime exact,
+    # ctime moved only as far as refinement itself moves it, watcher event
+    # silent. Tolerance or bucket metadata alone serves stale here.
+    for my $delta ( 0.0005, 0.00005 ) {
+        scenario( $road, sub {
+            my ($s) = @_;
+            $s->{request}->();
+            write_file( $s->{file}, '{"value":"b"}' );
+            $s->{forced}{ $s->{file} } = { mtime => $BASE, ctime => $BASE + $delta };
+            my $snap = $s->{request}->();
+            ok( $s->{merges} == 2 && content_of($snap) =~ /value":"b/ && content_of($snap) !~ /value":"a/,
+                "$road: a same-size disguised edit with only a ${delta}s ctime delta, event silent, rebuilds the new content, never stale" )
+              or diag "delta=$delta merges=$s->{merges} content=" . content_of($snap);
+        } );
+    }
+    scenario( $road, sub {
+        my ($s) = @_;
+        $s->{request}->();
+        write_file( $s->{skill_file}, '{"skill":"b"}' );
+        $s->{forced}{ $s->{skill_file} } = { mtime => $BASE, ctime => $BASE + 0.0005 };
+        my $snap = $s->{request}->();
+        ok( $s->{merges} == 2 && content_of($snap) =~ /skill":"b/,
+            "$road: a sub-millisecond disguised skill edit rebuilds the new content too" )
           or diag "merges=$s->{merges} content=" . content_of($snap);
     } );
 }
