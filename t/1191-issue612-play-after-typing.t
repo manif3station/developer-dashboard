@@ -14924,6 +14924,28 @@ RACE627
             '625 bookmark cycle control: a legitimate five hop encoded acyclic chain renders its target whole and a chain out to an external target carries its own and the incoming pair with the markers stripped, the cycle guard never swallowing a real chain' )
           or diag 'chain ' . ( $chain ? $chain->[0] : "died $chain_err" )
           . " dispatches $chain_n; location $location $out_err";
+        # Hostile: no depth cap may hide behind the five hop
+        # control, the visited set is one request only, a nested
+        # encoded-slash cycle is the same class, and a chain to
+        # an invalid target keeps that refusal, never relabelled.
+        $stand625->( 'long20-625', "/app/plain625\n" );
+        $stand625->( "long$_-625", '/app/long' . ( $_ + 1 ) . "-625\n" ) for 1 .. 19;
+        my ( $long, $long_err, $long_n )   = $guarded625->('long1-625');
+        my ( $again, $again_err, $again_n ) = $guarded625->('long1-625');
+        $stand625->( 'nest625/inner', "/app/nest625%2Finner\n" );
+        my ( $nest, $nest_err, $nest_n ) = $guarded625->('nest625/inner');
+        $stand625->( 'toinvalid625', "/app/bad%FF625\n" );
+        $stand625->( 'viainvalid625', "/app/toinvalid625\n" );
+        my ( $inv, $inv_err, $inv_n ) = $guarded625->('viainvalid625');
+        ok( $renders625->( $long, 'plain-mk625' ) && $renders625->( $again, 'plain-mk625' )
+              && $refused625->( $nest, $nest_n )
+              && $inv && $inv->[0] == 400
+              && $text625->( $inv->[2] ) eq "Invalid bookmark target\n",
+            '625 bookmark cycle hostile: a twenty hop acyclic chain renders whole twice in two requests, so no depth cap and no chain state shared across requests, a nested encoded slash self cycle is refused exact Bookmark cycle, and a chain to an invalid target keeps exact Invalid bookmark target' )
+          or diag 'long ' . ( $long ? $long->[0] : "died $long_err" ) . " $long_n; again "
+          . ( $again ? $again->[0] : "died $again_err" ) . " $again_n; nest "
+          . ( $nest ? $nest->[0] : "died $nest_err" ) . " $nest_n; invalid "
+          . ( $inv ? "$inv->[0] " . $text625->( $inv->[2] ) : "died $inv_err" ) . " $inv_n";
     }
 
     # Group B, clean Play in the Node vm, the real served script
