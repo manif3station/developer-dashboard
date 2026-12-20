@@ -15,6 +15,11 @@ use URI::Escape qw(uri_escape uri_unescape);
 
 use lib 'lib';
 
+# Issue 772: absolute @INC before this file chdirs, so a wrapper child
+# loads the same code whatever directory it is spawned from.
+my @CHILD_INC = map { File::Spec->rel2abs($_) } grep { !ref $_ && -d $_ } @INC;
+use IO::Select;
+
 use Developer::Dashboard::DataHelper qw(j je);
 use Developer::Dashboard::Auth;
 use Developer::Dashboard::FileRegistry;
@@ -381,14 +386,49 @@ PERL
     print {$query_fh} "foo=from-file";
     close $query_fh or die $!;
 
-    my ( $stdout, $stderr, $return_value ) = capture {
+    # Issue 772: since 626 the wrapper ties STDOUT/STDERR for the real
+    # child process it only ever runs in and never unties, so calling it
+    # in-process inside Capture::Tiny spins the restore forever - t/12
+    # hung whole after ok 70. Run it in a real child, the product shape,
+    # with the same environment; the child writes the return value to a
+    # file so it is judged exact, never inferred from the exit code.
+    my ( $child_fh, $child_path ) = tempfile( SUFFIX => '.pl' );
+    print {$child_fh} <<'CHILD';
+use strict;
+use warnings;
+use Developer::Dashboard::PageRuntime;
+my $rv = Developer::Dashboard::PageRuntime->_run_saved_ajax_perl_file( $ARGV[0] );
+open my $fh, '>', $ARGV[1] or die $!;
+print {$fh} $rv;
+close $fh or die $!;
+CHILD
+    close $child_fh or die $!;
+    # Keep the O_EXCL 0600 file standing, never unlink it for the child to
+    # recreate by path: on a shared /tmp that window lets another user
+    # plant a symlink at the name. The child truncates the standing file;
+    # the parent handle is closed before spawn, so on Windows the child
+    # open for writing is free. An unwritten empty file reads '' under
+    # local $/ (measured, Perl 5.40), normalised to undef at the read
+    # below, so no return value stays no return value.
+    my ( $rv_fh, $rv_path ) = tempfile();
+    close $rv_fh;
+    my @wrapper_cmd = (
+        $^X, ( map { "-I$_" } @CHILD_INC ),
+        $child_path, $saved_path, $rv_path,
+    );
+    my ( $stdout, $stderr, $wrapper_status ) = capture {
         local $ENV{DEVELOPER_DASHBOARD_AJAX_PARAMS} = '';
         local $ENV{DEVELOPER_DASHBOARD_AJAX_PARAMS_FILE} = $params_path;
         local $ENV{DEVELOPER_DASHBOARD_AJAX_QUERY_STRING_FILE} = $query_path;
         local $ENV{QUERY_STRING} = '';
         local $ENV{DEVELOPER_DASHBOARD_AJAX_SINGLETON} = 'coverage-wrapper';
-        return Developer::Dashboard::PageRuntime->_run_saved_ajax_perl_file($saved_path);
+        system @wrapper_cmd;
+        return $?;
     };
+    my $return_value;
+    if ( open my $fh, '<', $rv_path ) { local $/; $return_value = <$fh>; close $fh; }
+    $return_value = undef if defined $return_value && $return_value eq '';
+    is( $wrapper_status, 0, '_run_saved_ajax_perl_file child exits zero for a successful saved Ajax Perl wrapper run' );
     is( $return_value, 1, '_run_saved_ajax_perl_file returns true after evaluating the saved Ajax Perl file' );
     is( $stderr, '', '_run_saved_ajax_perl_file keeps stderr empty for a successful saved Ajax Perl wrapper run' );
     like( $stdout, qr/^from-file$/m, '_run_saved_ajax_perl_file loads params from the file-backed JSON payload' );
