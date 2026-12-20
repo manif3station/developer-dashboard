@@ -7594,6 +7594,12 @@ sub _top_chrome_html {
     }
     return escapeTopText(text);
   }
+  function escapeTopAttr(value) {
+    // Double-quoted attribute text (issue 741): the text
+    // escapes plus the quote that would close it. No numeric
+    // reference is ever restored into an attribute.
+    return escapeTopText(value).replace(/"/g, '&quot;');
+  }
   function renderTopStatus(items) {
     return (items || []).map(function(row) {
       // The id carries the name percent-encoded outside a
@@ -7604,7 +7610,10 @@ sub _top_chrome_html {
           var h = c.charCodeAt(0).toString(16).toUpperCase();
           return '%' + (h.length < 2 ? '0' + h : h);
         });
-      return '<span id="status-' + prog + '">' + escapeTopStatus(row.status) + escapeTopAlias(row.alias) + '</span> ';
+      var name = String(row.prog == null ? '' : row.prog);
+      var state = String(row.state == null ? '' : row.state);
+      var label = escapeTopAttr(state ? name + ': ' + state : name);
+      return '<span id="status-' + prog + '" role="img" title="' + label + '" aria-label="' + label + '">' + escapeTopStatus(row.status) + escapeTopAlias(row.alias) + '</span> ';
     }).join('');
   }
   function paintTopStatus() {
@@ -7940,6 +7949,47 @@ sub _escape_top_alias {
     return _escape_html($text);
 }
 
+# _top_status_element($row)
+# Renders one top-bar indicator element (issue 741), the exact twin of
+# the header script's renderTopStatus element: percent-encoded id (UTF-16
+# code units, as the script's charCodeAt), role img, and title and
+# aria-label identical - "<name>: <state>", or the name alone when the
+# server state is empty. Attribute text is escaped with no numeric
+# reference restored; visible icon and alias keep the 544 rules.
+# Input: page-header row hash reference.
+# Output: span element string.
+sub _top_status_element {
+    my ($row) = @_;
+    $row = {} if ref($row) ne 'HASH';
+    my $name  = defined $row->{prog}  && !ref( $row->{prog} )  ? $row->{prog}  : '';
+    my $state = defined $row->{state} && !ref( $row->{state} ) ? $row->{state} : '';
+    my $prog  = $name;
+    $prog =~ s/([^A-Za-z0-9_.-])/_top_id_escape($1)/ge;
+    my $label = _escape_html( $state ne '' ? "$name: $state" : $name );
+    $label =~ s/"/&quot;/g;
+    return
+        '<span id="status-' . $prog
+      . '" role="img" title="' . $label
+      . '" aria-label="' . $label . '">'
+      . _escape_top_status( $row->{status} )
+      . _escape_top_alias( $row->{alias} )
+      . '</span>';
+}
+
+# _top_id_escape($char)
+# Percent-escapes one character as the header script does: one escape
+# per UTF-16 code unit, at least two upper-case hex digits.
+# Input: single character.
+# Output: percent escape string.
+sub _top_id_escape {
+    my ($char) = @_;
+    my $cp = ord $char;
+    my @units = $cp > 0xFFFF
+      ? ( 0xD800 + ( ( $cp - 0x10000 ) >> 10 ), 0xDC00 + ( ( $cp - 0x10000 ) & 0x3FF ) )
+      : ($cp);
+    return join '', map { sprintf '%%%02X', $_ } @units;
+}
+
 # _prompt_summary()
 # Renders the older page-header indicator summary for page chrome without
 # copying the payload array or building a second intermediate list. Reuses the
@@ -7955,7 +8005,7 @@ sub _prompt_summary {
     return $cached_summary if $unchanged && defined $cached_summary;
 
     my $summary = join ' ',
-      map { _escape_top_status( $_->{status} ) . _escape_top_alias( $_->{alias} ) }
+      map { _top_status_element($_) }
       @{ $payload->{array} || [] };
     $self->{_prompt_summary_cache} = $summary;
     return $summary;
