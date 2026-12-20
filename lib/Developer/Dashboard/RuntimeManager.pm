@@ -2842,6 +2842,54 @@ sub _escalate_proven_pids {
     return @own;
 }
 
+# Issue 617 seam4: descent is provable only while the
+# proven root lives. Once the starter takes TERM its
+# helper reparents and no later census chains it home,
+# so descendants are captured with their tokens BEFORE
+# any TERM. Candidacy is never proof: judging later,
+# only the central gate admits a signal; an unprovable
+# standing helper is named and retained, never clean.
+sub _capture_pre_term_descendants {
+    my ( $self, @roots ) = @_;
+    my %root = map { $_ => 1 }
+      grep { defined $_ && /^\d+$/ && $_ > 1 } @roots;
+    return {} if !%root;
+    my $rows = eval { $self->_identity_rows };
+    return {} if !defined $rows;
+    my %by_pid = map { $_->{pid} => $_ } @$rows;
+    my %found;
+    for my $row (@$rows) {
+        my $candidate = $row->{pid};
+        next if !defined $candidate || $candidate <= 1
+          || $candidate == $$ || $root{$candidate}
+          || ( $row->{state} || '' ) eq 'Z';
+        my ( %seen, $family );
+        my $walk = $row;
+        while ( !$family && $walk && defined $walk->{ppid}
+            && !$seen{ $walk->{ppid} }++ )
+        {
+            $family = 1 if $root{ $walk->{ppid} };
+            $walk = $by_pid{ $walk->{ppid} };
+        }
+        next if !$family || $self->_positively_foreign_pid($candidate);
+        $found{$candidate} = $row->{ticks} // $row->{started};
+    }
+    return \%found;
+}
+
+sub _judge_pre_term_descendants {
+    my ( $self, $pre, $snapshot, $known ) = @_;
+    my %known = map { $_ => 1 } grep { defined $_ } @{ $known || [] };
+    my @candidates = grep { !$known{$_} && $self->_pid_is_running($_) }
+      keys %{ $pre || {} };
+    return ( [], [] ) if !@candidates;
+    my @own = $self->_escalate_proven_pids( \@candidates, $snapshot, [] );
+    my %own = map { $_ => 1 } @own;
+    my @unprovable = grep { !$own{$_} } @candidates;
+    $snapshot->{$_} = $pre->{$_} for @unprovable;
+    return ( \@own, \@unprovable );
+}
+
 # _complete_serve_family(\@roots, $snapshot, \@known)
 # Issue 619: the teardown signalled the generations it
 # could name - record, listeners, titled, legacy - and a
@@ -3332,6 +3380,9 @@ sub stop_web {
         return @kept;
     };
 
+    my $pre_term_family =
+      $self->_capture_pre_term_descendants( $pid, @listener_pids );
+
     if (is_windows()) {
         # The TERM burst is deduplicated, as in the POSIX
         # branch below (issue 343, finding 4903465772): the
@@ -3465,6 +3516,13 @@ sub stop_web {
             # fails now was lost, never absent by platform.
             ( grep { defined $_ } values %{$win_snapshot} ) ? 1 : 0 );
         @unprovable_family = @{$win_unprovable};
+        my ( $win_pre, $win_pre_unprovable ) =
+          $self->_judge_pre_term_descendants( $pre_term_family,
+            $win_snapshot,
+            [ $pid, @listener_pids, @ajax_worker_pids, @legacy_web_pids,
+              @late_escalated_win, @{$win_family}, @{$win_unprovable} ] );
+        push @{$win_family}, @{$win_pre};
+        push @unprovable_family, @{$win_pre_unprovable};
         $family_incomplete = $win_incomplete;
         # The POSIX branch below reaps the stopped children so a later
         # liveness check sees them gone; the Windows branch never did.
@@ -3765,6 +3823,13 @@ sub stop_web {
         $term_rows ? 1 : 0 );
     my @family_members = @{$family_members};
     @unprovable_family = @{$family_unprovable};
+    my ( $pre_members, $pre_unprovable ) =
+      $self->_judge_pre_term_descendants( $pre_term_family, \%term_ticks,
+        [ $pid, @listener_pids, @titled_web_pids, @ajax_worker_pids,
+          @legacy_web_pids, @late_escalated, keys %{$watch_generations},
+          @family_members, @{$family_unprovable} ] );
+    push @family_members, @{$pre_members};
+    push @unprovable_family, @{$pre_unprovable};
     $family_incomplete =
       $census_incomplete || $self->{_late_watch_listing_lost} ? 1 : 0;
     warn "d2 stop: process listing lost in the late-generation watch, "
