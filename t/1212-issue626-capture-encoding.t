@@ -34,7 +34,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 65;
+use Test::More tests => 70;
 use URI::Escape qw(uri_escape uri_escape_utf8);
 
 use lib "$Bin/../lib";
@@ -1025,6 +1025,101 @@ for my $case (
       or diag "warnings=[@urwarn626] file=[$ugot626]";
 }
 
+{
+    # Build 1433 Windows t/1191-309, root cause 20 Dec 2026:
+    # 626-caused. Master StreamHandle is writer-only PRINT/
+    # PRINTF/CLOSE and the saved child is untied, so no layered
+    # _emit stands there; 626 introduced the real tie. _emit
+    # assembles $, and $\ into the bytes, then the layered road
+    # prints them to the real handle with the separators still
+    # in force, so $\ (and say's newline) lands twice. Linux
+    # child pipes are unix,perlio and take syswrite; a :crlf
+    # layer stages it on Linux exact, so Windows is not the
+    # only judge. The whole separator class is pinned: printf
+    # on a real handle ignores $\, yet _emit appends it on
+    # every road. Exact wire bytes, nothing normalised.
+    # t/1191-309 itself stays the Windows child pin, unweakened;
+    # the child dup must also stand truly binary, which only
+    # the Windows proof can judge.
+    require Symbol;
+    my $seq626 = 0;
+    my $layered626 = sub {
+        my ( $mode626, $code626 ) = @_;
+        my $file626 = "$home/layered" . ++$seq626 . ".bin";
+        open my $fh626, $mode626, $file626 or die $!;
+        my $th626 = Symbol::gensym();
+        tie *$th626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+          real => $fh626, fd => -1;
+        $code626->($th626);
+        close $th626;
+        open my $r626, '<:raw', $file626 or die $!;
+        local $/;
+        return <$r626> // '';
+    };
+    my $say626 = sub {
+        my ($t626) = @_;
+        use feature 'say';
+        say {$t626} 'SAY626';
+        { local $, = '-F626-'; local $\ = '-R626';
+          print {$t626} 'A626', 'B626'; }
+        print {$t626} '=END626';
+    };
+    my $crlf626 = $layered626->( '>:crlf', $say626 );
+    ok( $crlf626 eq "SAY626\r\nA626-F626-B626-R626=END626",
+        '626 stream: crlf layer say and both separators exact once' )
+      or diag 'hex=' . unpack( 'H*', $crlf626 );
+
+    my $raw626 = $layered626->( '>:raw', $say626 );
+    my $sys626 = $layered626->( '>:crlf', sub {
+        my ($t626) = @_;
+        syswrite( $t626, "S626\n" );
+        print {$t626} "E626\n";
+    } );
+    ok( $raw626 eq "SAY626\nA626-F626-B626-R626=END626"
+          && $sys626 eq "S626\nE626\r\n",
+        '626 stream: raw control exact, syswrite walks past crlf as real' )
+      or diag 'raw=' . unpack( 'H*', $raw626 ) . ' sys=' . unpack( 'H*', $sys626 );
+
+    # printf ignores $\ on a real handle, every road.
+    my @pf626;
+    for my $mode626 ( '>:raw', '>:crlf', '>:crlf:encoding(UTF-8)' ) {
+        push @pf626, unpack( 'H*', $layered626->( $mode626, sub {
+            my ($t626) = @_;
+            local $\ = '-R626';
+            printf {$t626} "P626=%s", "\x{4e2d}";
+        } ) );
+    }
+    my $wsink626 = '';
+    my $wh626 = Symbol::gensym();
+    tie *$wh626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      writer => sub { $wsink626 .= $_[0]; 1 };
+    { local $\ = '-R626'; printf {$wh626} "P626=%s", "\x{4e2d}"; }
+    push @pf626, unpack( 'H*', $wsink626 );
+    ok( "@pf626" eq join( ' ', ('503632363de4b8ad') x 4 ),
+        '626 stream: printf ignores record separator as real, raw crlf encoding writer' )
+      or diag "printf=@pf626";
+
+    my $enc626 = $layered626->( '>:crlf:encoding(UTF-8)', sub {
+        my ($t626) = @_;
+        use feature 'say';
+        say {$t626} 'SAY626';
+        local $, = '-F626-'; local $\ = '-R626';
+        print {$t626} "\x{4e2d}", 'B626';
+    } );
+    ok( $enc626 eq "SAY626\r\n\xe4\xb8\xad-F626-B626-R626",
+        '626 stream: crlf encoding print separators and Chinese exact once' )
+      or diag 'hex=' . unpack( 'H*', $enc626 );
+
+    my $zh626 = $layered626->( '>:crlf', sub {
+        my ($t626) = @_;
+        local $\ = "\n";
+        print {$t626} "\x{4e2d}\x{6587}";
+    } );
+    ok( $zh626 eq "\xe4\xb8\xad\xe6\x96\x87\r\n",
+        '626 stream: crlf Chinese with newline record separator exact once' )
+      or diag 'hex=' . unpack( 'H*', $zh626 );
+}
+
 done_testing();
 
 =head1 RUN RECORD
@@ -1075,7 +1170,7 @@ t/1212-issue626-capture-encoding.t - captured and streamed encoding for CODE and
 
 =head1 PURPOSE
 
-Pin issue 626 in 65 cells. Captured CODE: Chinese, flagged
+Pin issue 626 in 70 cells. Captured CODE: Chinese, flagged
 cafe alone, emoji, cafe in a later print than Chinese, an
 overloaded object and a saved Ajax cleanup name stand exact
 once on the page, with raw UTF-8 bytes, plain syswrite and
