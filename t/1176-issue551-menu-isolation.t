@@ -130,6 +130,30 @@ sub _gone_inside {
     return $live->() ? 0 : 1;
 }
 
+# Truly not running, by the product's own existence check:
+# no zombie either. _gone_inside accepts a zombie, which is
+# right for an ended verdict over a child this test has not
+# collected and for a flock (the holder's descriptors close
+# at its death), but wrong staging where the product next
+# judges process_running itself: a detached sleeper killed
+# and not yet reaped by init still reads running there, so
+# a none-token stop saw its ended worker unproven and the
+# shutdown stood unconfirmed beside a sound marker (Faye
+# re-attack, 20 Dec 2026, test 402). Detached dead staging
+# waits here, bounded generously: reaping is init's, and
+# under load it can lag the death by seconds.
+sub _not_running_inside {
+    my ( $seconds, @pids ) = @_;
+    my $until = Time::HiRes::time() + $seconds;
+    while ( Time::HiRes::time() < $until ) {
+        return 1
+          if !grep { Developer::Dashboard::GoRoutine::process_running($_) } @pids;
+        select undef, undef, undef, 0.1;
+    }
+    return grep { Developer::Dashboard::GoRoutine::process_running($_) } @pids
+      ? 0 : 1;
+}
+
 # The instance record claims nobody: missing or empty.
 sub _record_clear {
     my ($lock) = @_;
@@ -2469,6 +2493,21 @@ WORKER
         }
         return @pids >= $want ? 1 : 0;
     };
+    # The watcher has recorded this helper in the family
+    # file, inside a bound. Premise, not hope: a fixed sleep
+    # let a loaded leg stop or kill before any census ran,
+    # and the cell redded for staging beside a sound stop
+    # (double-death, test 197, 20 Dec 2026) - or passed
+    # vacuously with no family file at all.
+    my $wait_family = sub {
+        my ( $tmp, $pid ) = @_;
+        return 0 if !$pid;
+        my $until = Time::HiRes::time() + 20;
+        select undef, undef, undef, 0.1
+          while _slurp( _watch_file( $tmp, 'worker.family' ) ) !~ /\b$pid\b/
+          && Time::HiRes::time() < $until;
+        return _slurp( _watch_file( $tmp, 'worker.family' ) ) =~ /\b$pid\b/ ? 1 : 0;
+    };
 
     # Normal stop: helper stopped outright, worker TERM-deaf.
     {
@@ -2554,15 +2593,7 @@ WORKER
                     ($first_helper) = $helper_pids->($helpers);
                     kill 'STOP', $first_helper
                       if $first_helper && $first_helper != $$;
-                    # Premise, not hope (CodeRabbit): the watcher
-                    # must have recorded the family before the
-                    # kill, or a loaded leg reds on a census that
-                    # never ran.
-                    my $census_until = Time::HiRes::time() + 20;
-                    select undef, undef, undef, 0.1
-                      while _slurp( _watch_file( $tmp, 'worker.family' ) )
-                        !~ /\b$first_helper\b/
-                      && Time::HiRes::time() < $census_until;
+                    $stood &&= $wait_family->( $tmp, $first_helper );
                     my ($worker) = _entries($entries);
                     kill 'KILL', $worker if $worker && $worker != $$;
                     $restarted = _wait_entries( $entries, 2, 40 );
@@ -2588,8 +2619,10 @@ WORKER
     # success verdict.
     {
         my $dir  = tempdir( CLEANUP => 1 );
+        my $tmp  = tempdir( CLEANUP => 1 );
         my $lock = File::Spec->catfile( $dir, 'menu.lock' );
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        local $ENV{TMPDIR} = $tmp;
         my ( $command, $entries, $helpers ) = $wedged->($dir);
         my ( $stood, $first_helper, $result );
         capture {
@@ -2600,8 +2633,7 @@ WORKER
                     ($first_helper) = $helper_pids->($helpers);
                     kill 'STOP', $first_helper
                       if $first_helper && $first_helper != $$;
-                    # Let the watcher census the standing family.
-                    select undef, undef, undef, 1;
+                    $stood &&= $wait_family->( $tmp, $first_helper );
                     my ($watcher) = _entry_parents($entries);
                     kill 'STOP', $watcher if $watcher && $watcher != $$;
                     my ($worker) = _entries($entries);
@@ -2610,7 +2642,9 @@ WORKER
                 } );
             };
         };
-        ok( $stood, '521 double-death premise: wedged family stood under the watcher' );
+        ok( $stood,
+            '521 double-death premise: censused wedged family stood under the watcher' )
+          or diag "helper=", $first_helper // 'none';
         ok( $first_helper && _gone_inside( 5, $first_helper ),
             '521 double-death: a stopped watcher and dead worker '
               . 'still take the wedged helper with them' )
@@ -2637,8 +2671,8 @@ WORKER
             _runner($command)->run_with( sub {
                 $stood = _wait_entries( $entries, 1, 20 )
                   && $wait_helpers->( $helpers, 1 );
-                # Let the watcher census and persist the family.
-                select undef, undef, undef, 1;
+                my ($helper) = $helper_pids->($helpers);
+                $stood &&= $wait_family->( $tmp, $helper );
                 return 'served';
             } );
         };
@@ -2746,11 +2780,7 @@ WORKER
                     $stood = _wait_entries( $entries, 1, 20 )
                       && $wait_helpers->( $helpers, 1 );
                     ($first_helper) = $helper_pids->($helpers);
-                    my $until = Time::HiRes::time() + 20;
-                    select undef, undef, undef, 0.1
-                      while _slurp( _watch_file( $tmp, 'worker.family' ) )
-                        !~ /\b$first_helper\b/
-                      && Time::HiRes::time() < $until;
+                    $stood &&= $wait_family->( $tmp, $first_helper );
                     my ($watcher) = _entry_parents($entries);
                     my ($worker)  = _entries($entries);
                     my $table = Developer::Dashboard::GoRoutine::process_table();
@@ -3338,11 +3368,14 @@ SKIP: {
     {
         my $dir = tempdir( CLEANUP => 1 );
         my $dead = $sleeper->('sleep 300');
-        kill 'KILL', $dead; _gone_inside( 10, $dead );
+        kill 'KILL', $dead;
+        my $gone = _not_running_inside( 30, $dead );
         my $note = File::Spec->catfile( $dir, 'watcher' );
         $put->( $note, "$dead sometoken\n" );
-        ok( !defined Developer::Dashboard::SystemMenu::Runner::_noted_pid($note),
-            'stale pid: a token note with no process row names nobody' );
+        ok( $gone
+              && !defined Developer::Dashboard::SystemMenu::Runner::_noted_pid($note),
+            'stale pid: a token note with no process row names nobody' )
+          or diag "dead=$dead truly_gone=$gone";
     }
     {
         my $dir = tempdir( CLEANUP => 1 );
@@ -4795,12 +4828,14 @@ SKIP: {
     {    # spawning marker matched in the closure on raw pid
         my ( $dir, $lock, $w, $succ, $tok ) = $stage->();
         my $dead = $sleeper->('sleep 300');
-        kill 'KILL', $dead; _gone_inside( 10, $dead );
+        kill 'KILL', $dead;
+        my $gone = _not_running_inside( 30, $dead );
         $w->{pid} = $succ; $w->{pid_token} = 'dead-watcher-token';
         $put->( $w->{worker}, "$dead dead-worker-token\n" );
         $put->( $lock, "spawning $succ $tok\n" );
-        ok( $tok && $tok ne 'dead-watcher-token',
-            'successor premise: spawner pid recycled, marker token its own' );
+        ok( $gone && $tok && $tok ne 'dead-watcher-token',
+            'successor premise: spawner pid recycled, marker token its own' )
+          or diag "dead=$dead truly_gone=$gone token=", $tok ? 'captured' : 'none';
         $stop_in->( $lock, $w );
         is( _slurp($lock), "spawning $succ $tok\n",
             'successor record: a raw watcher pid clears no spawning marker' );
@@ -4829,8 +4864,11 @@ SKIP: {
         my $dead = $sleeper->('sleep 300');
         my $tok  = $token_of->($dead);
         kill 'KILL', $dead;
-        ok( $tok && _gone_inside( 10, $dead ),
-            'own premise: own worker dead, its token captured' );
+        ok( $tok && _not_running_inside( 30, $dead ),
+            'own premise: own worker truly dead, its token captured' )
+          or diag "dead=$dead token=", $tok ? 'captured' : 'none',
+          ' running=',
+          Developer::Dashboard::GoRoutine::process_running($dead) ? 1 : 0;
         $put->( $w->{worker}, "$dead $tok\n" );
         $put->( $lock, "$dead $tok\n" );
         $stop_in->( $lock, $w );
@@ -4877,7 +4915,7 @@ SKIP: {
         my $r = eval { Developer::Dashboard::GoRoutine::process_row($dead) };
         my $tok = $r ? $r->{start_token} : undef;
         kill 'KILL', $dead;
-        my $gone = _gone_inside( 10, $dead );
+        my $gone = _not_running_inside( 30, $dead );
         $put->( $w->{worker}, "$dead $tok\n" );
         $put->( $lock, "$dead $tok\n" );
         return ( $dir, $lock, $w, $dead, $tok, $gone );
@@ -4915,12 +4953,19 @@ SKIP: {
               && $said =~ /not cleared|left standing|nothing (?:was )?cleared|skipp|refus|held|busy|unavailable/i,
             'arbiter held: the skip is loud, naming the arbiter and the uncleared record' )
           or diag "warnings=[$said]";
-        kill 'KILL', $holder; _gone_inside( 10, $holder );
+        # Ended, zombie included, is the release: the holder's
+        # descriptors close at its death. A holder still live
+        # inside the bound must never reach the contender's
+        # blocking flock, or staging hangs the file instead
+        # of redding this cell.
+        kill 'KILL', $holder;
+        my $released = _gone_inside( 30, $holder );
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
-        my ($claim) = eval { _runner( [ $^X, '-e', '1' ] )->_take_instance_lock };
+        my ($claim) = $released
+          ? eval { _runner( [ $^X, '-e', '1' ] )->_take_instance_lock } : ();
         ok( $claim,
             'arbiter released: the standing dead record never latches the next contender' )
-          or diag "record=[", _slurp($lock), "] dead=$dead err=$@";
+          or diag "record=[", _slurp($lock), "] dead=$dead released=$released err=$@";
         close $claim if $claim;
     }
     {    # successor under held arbiter (Nora attack)
@@ -4944,21 +4989,25 @@ SKIP: {
         }
         is( _slurp($lock), "$succ $stok\n",
             'arbiter held: a successor record stands byte-identical, no expiry road clears it' );
-        kill 'KILL', $holder; _gone_inside( 10, $holder );
+        kill 'KILL', $holder;
+        my $released = _gone_inside( 30, $holder );
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
-        my ($claim) = eval { _runner( [ $^X, '-e', '1' ] )->_take_instance_lock };
-        ok( !$claim, 'arbiter held successor: the contender yields, no duplicate menu' )
-          or diag "record=[", _slurp($lock), "] succ=$succ";
+        my ($claim) = $released
+          ? eval { _runner( [ $^X, '-e', '1' ] )->_take_instance_lock } : ();
+        ok( $released && !$claim,
+            'arbiter held successor: the contender yields, no duplicate menu' )
+          or diag "record=[", _slurp($lock), "] succ=$succ released=$released";
         close $claim if $claim;
         kill 'KILL', $succ;
     }
     {    # free control
-        my ( $dir, $lock, $w, $dead, $tok ) = $stage->();
+        my ( $dir, $lock, $w, $dead, $tok, $gone ) = $stage->();
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
         eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($w) };
-        ok( $tok && !-e $lock,
+        ok( $tok && $gone && !-e $lock,
             'arbiter free: the own token-matched record is cleared as now' )
-          or diag "record=[", _slurp($lock), "] dead=$dead";
+          or diag "record=[", _slurp($lock), "] dead=$dead truly_gone=$gone token=",
+          $tok ? 'captured' : 'none';
     }
 }
 
@@ -4978,7 +5027,7 @@ SKIP: {
 # a pid recycle cannot be ordered, so the live successor
 # stands at the noted pid with its own real token.
 SKIP: {
-    skip 'rollback claim cells need POSIX flock and tokens', 29
+    skip 'rollback claim cells need POSIX flock and tokens', 33
       if $^O eq 'MSWin32' || _runner( [ $^X, '-e', '1' ] )->_token_mode eq 'none';
     my $sleeper = sub {
         open my $pipe, '-|', '/bin/sh', '-c',
@@ -5036,10 +5085,13 @@ SKIP: {
     {    # own controls: over-refusal judged
         my $dead = $sleeper->('sleep 300');
         my $dtok = $token_of->($dead);
-        kill 'KILL', $dead; _gone_inside( 10, $dead );
+        kill 'KILL', $dead;
+        my $gone = _not_running_inside( 30, $dead );
         ( undef, $l ) = $clear->( "$dead $dtok\n", $dead, $dtok );
-        ok( $dtok && _slurp($l) eq '',
-            'rollback: the own token-matched record still clears' );
+        ok( $dtok && $gone && _slurp($l) eq '',
+            'rollback: the own token-matched record still clears' )
+          or diag "dead=$dead truly_gone=$gone token=",
+          $dtok ? 'captured' : 'none', " left=[", _slurp($l), ']';
     }
     ( undef, $l ) = $clear->( "spawning $$ $own\n", $succ, 'dead-worker-token' );
     is( _slurp($l), '', 'rollback: the own spawning marker still clears' );
@@ -5060,7 +5112,8 @@ SKIP: {
         my $stopped = $r->stop;
         ok( $wtok && $stopped,
             'stop premise: the proven worker shutdown confirmed' )
-          or diag "worker=$worker stopped=", $stopped // 'undef';
+          or diag "worker=$worker stopped=", $stopped // 'undef',
+          ' token=', $wtok ? 'captured' : 'none';
         is( _slurp($lock), "spawning $$ wrong-spawner-token\n",
             'stop: a spawning marker with another token stands' );
         kill 'KILL', $worker;
@@ -5071,8 +5124,8 @@ SKIP: {
             my ( $text, $mode ) = @_;
             my $worker = $sleeper->('sleep 300');
             my $wtok   = $token_of->($worker);
-            my $dir  = tempdir( CLEANUP => 1 );
-            my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+            my $dir    = tempdir( CLEANUP => 1 );
+            my $lock   = File::Spec->catfile( $dir, 'menu.lock' );
             $put->( $lock, $text );
             local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
             my $r = _runner( [ $^X, '-e', '1' ] );
@@ -5080,21 +5133,53 @@ SKIP: {
             $r->{menu_pid_token} = $mode ? undef : $wtok;
             $r->{_token_mode} = $mode if $mode;
             $r->{_instance_record} = [ $worker, $mode ? undef : $wtok, undef ];
+            my $gone;
             if ($mode) {    # none-token: censused while live, then ended
                 $r->{_census_pid} = $worker; $r->{_census_family} = [];
-                kill 'KILL', $worker; _gone_inside( 10, $worker );
+                kill 'KILL', $worker;
+                # Truly not running, never zombie-as-gone: stop
+                # judges process_running, and a worker init has
+                # not reaped yet reads running and unproven
+                # there, so the shutdown stood unconfirmed and
+                # this control redded for staging, not for the
+                # marker (Faye re-attack, 20 Dec 2026).
+                $gone = _not_running_inside( 30, $worker );
             }
             my $stopped = $r->stop;
             kill 'KILL', $worker;
-            return ( $wtok && $stopped, _slurp($lock) );
+            return { worker => $worker, wtok => $wtok, gone => $gone,
+                     stopped => $stopped, left => _slurp($lock) };
         };
-        my ( $ok1, $left ) = $stop_marker->("spawning $$ $own\n");
-        ok( $ok1 && $left eq '', 'stop: the own spawning marker still clears' );
-        ( $ok1, $left ) = $stop_marker->("spawning $$\n");
-        ok( $ok1 && $left eq "spawning $$\n",
-            'stop: a tokenless spawning marker stands where tokens exist' );
-        ( $ok1, $left ) = $stop_marker->( "spawning $$\n", 'none' );
-        ok( $ok1 && $left eq '', 'stop none-token: the own marker still clears' );
+        my $cell_diag = sub {
+            my ($c) = @_;
+            return "worker=$c->{worker} token="
+              . ( $c->{wtok} ? 'captured' : 'none' )
+              . ' truly_gone=' . ( $c->{gone} // 'n/a' )
+              . ' stopped=' . ( $c->{stopped} // 'undef' )
+              . " left=[$c->{left}]";
+        };
+        my $c = $stop_marker->("spawning $$ $own\n");
+        ok( $c->{wtok}, 'stop own marker premise: worker token captured' )
+          or diag $cell_diag->($c);
+        ok( $c->{stopped} && $c->{left} eq '',
+            'stop: the own spawning marker still clears' )
+          or diag $cell_diag->($c);
+        $c = $stop_marker->("spawning $$\n");
+        ok( $c->{wtok}, 'stop tokenless marker premise: worker token captured' )
+          or diag $cell_diag->($c);
+        ok( $c->{stopped} && $c->{left} eq "spawning $$\n",
+            'stop: a tokenless spawning marker stands where tokens exist' )
+          or diag $cell_diag->($c);
+        $c = $stop_marker->( "spawning $$\n", 'none' );
+        ok( $c->{wtok}, 'stop none-token premise: worker token captured while live' )
+          or diag $cell_diag->($c);
+        ok( $c->{gone},
+            'stop none-token premise: worker truly not running inside '
+              . '30 seconds, no zombie for the shutdown to judge' )
+          or diag $cell_diag->($c);
+        ok( $c->{stopped} && $c->{left} eq '',
+            'stop none-token: the own marker still clears' )
+          or diag $cell_diag->($c);
     }
     {    # held arbiter, own and successor, in children so a
          # blocking flock reds inside a bound
@@ -5146,10 +5231,15 @@ CHILD
         };
         my $dead = $sleeper->('sleep 300');
         my $dtok = $token_of->($dead);
-        kill 'KILL', $dead; _gone_inside( 10, $dead );
+        kill 'KILL', $dead;
+        my $gone = _not_running_inside( 30, $dead );
         my ( $fin, $stood, $said, $was_held ) = $held->( "$dead $dtok\n", $dead, $dtok );
-        ok( $dtok && $was_held, 'rollback held premise: arbiter held over the own record' );
-        ok( $fin, 'rollback held: the clear stays bounded, never a blocking flock' );
+        ok( $dtok && $gone && $was_held,
+            'rollback held premise: arbiter held over the own record' )
+          or diag "dead=$dead truly_gone=$gone was_held=$was_held token=",
+          $dtok ? 'captured' : 'none';
+        ok( $fin, 'rollback held: the clear stays bounded, never a blocking flock' )
+          or diag "finished=$fin warnings=[$said]";
         is( $stood, "$dead $dtok\n", 'rollback held: nothing cleared without the arbiter' );
         ok( $said =~ /arbiter/i
               && $said =~ /not cleared|left standing|nothing (?:was )?cleared|skipp|refus|held|busy|unavailable/i,
@@ -5157,7 +5247,8 @@ CHILD
           or diag "warnings=[$said]";
         ( $fin, $stood, $said, $was_held ) =
           $held->( "$succ $stok\n", $succ, 'dead-worker-token' );
-        ok( $fin, 'rollback held successor: bounded' );
+        ok( $fin, 'rollback held successor: bounded' )
+          or diag "finished=$fin was_held=$was_held warnings=[$said]";
         is( $stood, "$succ $stok\n",
             'rollback held successor: byte-identical, no expiry road clears it' );
         ok( $said =~ /arbiter/i, 'rollback held successor: loud' )
@@ -5195,7 +5286,9 @@ CHILD
             "open my \$a,'>>','$lock-arbiter' or die; flock(\$a,2) or die; "
           . "open my \$h,'>','$ready'; print {\$h} 1; close \$h; sleep 300" );
         for ( 1 .. 600 ) { last if -e $ready; select undef, undef, undef, 0.05 }
-        ok( $dtok && -e $ready, 'stop held premise: arbiter held over the own record' );
+        ok( $dtok && -e $ready, 'stop held premise: arbiter held over the own record' )
+          or diag "worker=$dead held=", -e $ready ? 1 : 0, ' token=',
+          $dtok ? 'captured' : 'none';
         my $done = File::Spec->catfile( $dir, 'done' );
         my $err  = File::Spec->catfile( $dir, 'err' );
         my @inc  = map { "-I$_" } grep { !ref && length } @INC;
@@ -5210,7 +5303,8 @@ CHILD
         kill 'KILL', $child if !$fin;
         my $said = _slurp($err);
         kill 'KILL', $holder, $dead;
-        ok( $fin, 'stop held: stop stays bounded, never a blocking flock' );
+        ok( $fin, 'stop held: stop stays bounded, never a blocking flock' )
+          or diag "finished=$fin warnings=[$said]";
         is( _slurp($lock), "$dead $dtok\n",
             'stop held: nothing cleared without the arbiter' );
         ok( $said =~ /arbiter/i
