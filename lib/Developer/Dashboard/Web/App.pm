@@ -21,7 +21,7 @@ use Time::HiRes ();
 use bytes ();
 use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path);
 
-use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
+use Developer::Dashboard::JSON qw(json_encode json_encode_with_options json_encode_stored);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
 use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
@@ -8267,16 +8267,21 @@ sub _page_status_payload {
         else {
             $collectors = $self->{config}->$collector_method;
         }
+        # Issue 753: the collector signature is stored JSON, never
+        # the utf8 house encoder - that writes a flagged UTF-8
+        # label and its unflagged Latin-1 twin identically, so a
+        # swap between standing twins read unchanged and the
+        # indicator never updated.
         my $collector_jobs_signature;
         if ( ref($snapshot) eq 'HASH' ) {
             $collector_jobs_signature = $snapshot->{indicator_collectors_signature};
             if ( !defined $collector_jobs_signature ) {
-                $collector_jobs_signature = json_encode($collectors);
+                $collector_jobs_signature = json_encode_stored($collectors);
                 $snapshot->{indicator_collectors_signature} = $collector_jobs_signature;
             }
         }
         else {
-            $collector_jobs_signature = json_encode($collectors);
+            $collector_jobs_signature = json_encode_stored($collectors);
         }
         my $sync = $indicators->sync_collectors(
             $collectors,

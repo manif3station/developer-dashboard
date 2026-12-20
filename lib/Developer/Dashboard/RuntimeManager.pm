@@ -17,7 +17,7 @@ use Developer::Dashboard::CollectorRunner ();
 use Developer::Dashboard::DirEntries qw(sorted_dir_entries);
 use Developer::Dashboard::TimeUtils qw(_now_iso8601);
 use Developer::Dashboard::InternalCLI ();
-use Developer::Dashboard::JSON qw(json_encode json_decode json_decode_state);
+use Developer::Dashboard::JSON qw(json_decode json_decode_stored json_decode_stored_state json_encode_stored);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
 use Developer::Dashboard::ProcessSupervision qw(
     _current_perl_command
@@ -1884,7 +1884,7 @@ sub _identity_records {
                     local $/;
                     my $payload = scalar <$fh>;
                     CORE::close $fh;
-                    json_decode($payload);
+                    json_decode_stored($payload);
                 };
             }
             next if ref $rec ne 'HASH';
@@ -8630,7 +8630,7 @@ sub _collector_supervisor_state {
     return if !-f $file;
     open my $fh, '<:raw', $file or die "Unable to read $file: $!";
     local $/;
-    return json_decode_state( scalar <$fh> );
+    return json_decode_stored_state( scalar <$fh> );
 }
 
 # _pending_collector_supervisor_state_file($file)
@@ -8671,7 +8671,7 @@ sub _write_collector_supervisor_state {
     my $file = $self->_collector_supervisor_statefile;
     my $tmp = $self->_pending_collector_supervisor_state_file($file);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
-    print {$fh} json_encode( $data || {} );
+    print {$fh} json_encode_stored( $data || {} );
     # CORE::close: plain close is POSIX::close in this file (raw, no flush).
     CORE::close $fh;
     $self->{paths}->secure_file_permissions($tmp);
@@ -8880,7 +8880,7 @@ sub web_state {
     return if !-f $file;
     open my $fh, '<:raw', $file or die "Unable to read $file: $!";
     local $/;
-    return json_decode_state( scalar <$fh> );
+    return json_decode_stored_state( scalar <$fh> );
 }
 
 # _terminate_serve_children_before_exit()
@@ -9291,7 +9291,7 @@ sub _write_web_state {
     my $file = $self->{files}->web_state;
     my $tmp = $self->_pending_web_state_file($file);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
-    print {$fh} json_encode($payload);
+    print {$fh} json_encode_stored($payload);
     # CORE::close: plain close is POSIX::close in this file (raw, no flush).
     CORE::close $fh;
     $self->{paths}->secure_file_permissions($tmp);

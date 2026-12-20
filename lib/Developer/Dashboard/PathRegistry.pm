@@ -12,7 +12,7 @@ use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
 use File::Spec;
 use Scalar::Util qw(blessed);
-use Developer::Dashboard::JSON qw(json_encode);
+use Developer::Dashboard::JSON qw(json_encode_stored);
 use Developer::Dashboard::PathIdentity ();
 
 # _resolved_home_from_env()
@@ -1128,6 +1128,17 @@ sub _state_root_for_layer {
     return $dir;
 }
 
+
+# _stored_path_bytes($path)
+# The bytes a path stands as on disk: flagged text as its
+# UTF-8 bytes, bytes whole. Perl eq upgrades a Latin-1 byte
+# to the flagged character, so the metadata content cache
+# judges identity here, never by eq (issue 753).
+# Input: path string. Output: byte string.
+sub _stored_path_bytes {
+    return utf8::is_utf8( $_[0] ) ? encode( 'UTF-8', $_[0] ) : $_[0];
+}
+
 # _write_state_metadata($dir, $runtime_root)
 # Records the runtime identity for one hashed temp-state root, recreating the
 # hashed directory first if temp cleanup removed it. It skips unchanged metadata
@@ -1149,7 +1160,7 @@ sub _write_state_metadata {
         ref($content_cache) eq 'HASH'
         && defined $content_cache->{runtime_root}
         && defined $content_cache->{content}
-        && $content_cache->{runtime_root} eq $runtime_root
+        && _stored_path_bytes( $content_cache->{runtime_root} ) eq _stored_path_bytes($runtime_root)
         && (
             !defined $app_name
             ? !defined $content_cache->{app_name}
@@ -1159,7 +1170,7 @@ sub _write_state_metadata {
         $content = $content_cache->{content};
     }
     else {
-        $content = json_encode(
+        $content = json_encode_stored(
             {
                 runtime_root => $runtime_root,
                 app_name     => $app_name,

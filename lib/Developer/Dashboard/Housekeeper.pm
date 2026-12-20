@@ -5,6 +5,7 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Encode qw(decode encode FB_CROAK);
 use File::Path qw(remove_tree);
 use File::Spec;
 use Time::HiRes qw(time);
@@ -14,7 +15,7 @@ use Developer::Dashboard::CollectorRunner;
 use Developer::Dashboard::Config;
 use Developer::Dashboard::TimeUtils qw(_now_iso8601);
 use Developer::Dashboard::FileRegistry;
-use Developer::Dashboard::JSON qw(json_decode);
+use Developer::Dashboard::JSON qw(json_decode_stored);
 use Developer::Dashboard::PathsRegistryArg qw(require_paths_arg);
 use Developer::Dashboard::SessionStore;
 
@@ -284,9 +285,34 @@ sub _read_state_metadata {
     local $/;
     my $raw = <$fh>;
     close $fh or die "Unable to close $file: $!";
-    my $data = eval { json_decode($raw) };
+    my $data = eval { json_decode_stored($raw) };
     return if !$data || ref($data) ne 'HASH';
+    $data->{runtime_root} = _repaired_runtime_root( $data->{runtime_root} )
+      if defined $data->{runtime_root} && !ref $data->{runtime_root};
     return $data;
+}
+
+# _repaired_runtime_root($root)
+# The one repair read for a standing double-encoded
+# runtime.json (issue 753): the old utf8 encoder took each
+# path byte for a Latin-1 character, so the file names a
+# mojibake directory that does not stand while the true
+# runtime does. Existence is the judge, never shape alone -
+# a root that stands as written is kept whole (the UTF-8 and
+# Latin-1 twins may both stand), and only when the written
+# root is absent and the byte-for-byte original stands is
+# that original read true. A genuinely gone runtime has
+# neither standing and cleans as before; torn or missing
+# metadata is 736's ground, untouched here.
+# Input: runtime root string. Output: the true root string.
+sub _repaired_runtime_root {
+    my ($root) = @_;
+    return $root if !utf8::is_utf8($root) || $root =~ /[^\x00-\xff]/;
+    return $root if $root !~ /[^\x00-\x7f]/ || -d $root;
+    my $bytes = encode( 'iso-8859-1', $root );
+    return $root if !-d $bytes;
+    my $text = eval { decode( 'UTF-8', $bytes, FB_CROAK ) };
+    return defined $text ? $text : $bytes;
 }
 
 # _path_is_old_enough($path, $min_age_seconds)
