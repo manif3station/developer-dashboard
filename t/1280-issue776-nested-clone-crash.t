@@ -23,7 +23,35 @@
 # setter seam). Cached/before-built encoders live; uncached
 # house, stored read/write and options roads all die, clean
 # payload, no boolean needed. Deciding pins 7,8,11,13,15,17,
-# 19-25; controls/diagnosis 1-6,9,10,12,14,16,18.
+# 19-25; controls/diagnosis 1-6,9,10,12,14,16,18. Cells 26-30
+# (Maya pin attack): a second nested spawn after a first fresh
+# success, fresh construction inside the inner routine and in
+# the outer after it spawned the inner, the first json_decode
+# after the flip (lazy decoder cache), and json_canonical_boolean
+# as the first call through that decoder. Encoding is judged
+# byte-exact (false singleton, non-ASCII UTF-8 bytes, canonical
+# and pretty exact, label included, utf8 output unflagged) and a
+# raw refusal must be the allow_blessed error, never any death.
+#
+# AC2 TENSION, WIDER: t/1076 8/8 Windows repeat 3 is the AC, not
+# a result (1537 FAIL ran 2 of 8). Route (a) flip made safe like
+# Linux (raw refuses cleanly) meets it as written. Route (b) full
+# registration restore makes raw encode and reds t/1076 test 3
+# AND the t/1078 bystander witness; Robin must state the route
+# and get Ryan's ruling before re-pinning either witness, never
+# silent weakening. Windows ARM64: left unrestarted/quarantined
+# per Michael 20 Dec 2026, Peter to re-verify; named, never a
+# pass here.
+#
+# DECODE DEFECT (found by cells 22/29/30, Linux too): after the
+# flip every JSON::XS decoder in the bystander - cached, fresh,
+# stored, raw - decodes true/false as undef, silently nulling
+# booleans in ordinary config/state reads, clean numbers and
+# text standing. Route (a) "flip safe like Linux" is therefore
+# NOT sufficient as Linux stands: a lawful fix must restore
+# boolean decode as well as safe construction, or the house
+# roads must not lose booleans. Cells 22, 29 and 30 red on Linux
+# on master for this reason, not a fixture fault.
 #
 # No Windows skip, no retry, no sleep masking: each child gets
 # one run and a hard bound, and a hang reds as a hang.
@@ -70,15 +98,38 @@ sub mark {
 }
 use Developer::Dashboard::GoRoutine qw(go wait_all channel);
 my $bool;
+my $falseb;
+my $cafe = "caf\x{e9}";
+utf8::upgrade($cafe);
+my $pretty_bool = "{\n   \"a\" : \"caf\xc3\xa9\",\n   \"f\" : false,\n   \"t\" : true,\n   \"z\" : 1\n}\n";
+my $compact_bool = '{"a":"caf' . "\xc3\xa9" . '","f":false,"t":true,"z":1}';
+my $clean_pretty = "{\n   \"label\" : \"caf\xc3\xa9\",\n   \"n\" : 1\n}\n";
+my $clean_compact = '{"label":"caf' . "\xc3\xa9" . '","n":1}';
+sub bool_payload { return { z => 1, a => $cafe, f => $falseb, t => $bool } }
+sub exact_bytes {
+    my ( $what, $got, $want ) = @_;
+    die "$what undef\n" if !defined $got;
+    die "$what flagged character string, not bytes\n" if utf8::is_utf8($got);
+    die "$what bytes " . unpack( 'H*', $got ) . " want " . unpack( 'H*', $want ) . "\n"
+      if $got ne $want;
+}
+sub raw_bool_judge {
+    my ( $enc, $value, $want ) = @_;
+    my $out = eval { $enc->encode($value) };
+    my $err = $@;
+    if ( defined $out ) { exact_bytes( 'raw boolean', $out, $want ); return 'raw-encodes'; }
+    die "raw death is not the allow_blessed refusal: $err\n" if $err !~ /allow_blessed/;
+    return 'raw-refuses';
+}
 if ( $shape =~ /json|bool|full/ ) {
     require Developer::Dashboard::JSON;
-    Developer::Dashboard::JSON->import(qw(json_encode json_decode json_encode_stored json_decode_stored json_encode_with_options));
+    Developer::Dashboard::JSON->import(qw(json_encode json_decode json_encode_stored json_decode_stored json_encode_with_options json_canonical_boolean));
     mark('json-loaded');
 }
 if ( $shape =~ /bool|full/ ) {
-    $bool = json_decode('{"flag":true}')->{flag};
-    my $before = json_encode( { flag => $bool } );
-    die "boolean did not encode before\n" if $before !~ /"flag"\s*:\s*true/;
+    my $d = json_decode('{"flag":true,"off":false}');
+    $bool = $d->{flag}; $falseb = $d->{off};
+    exact_bytes( 'house before', json_encode( bool_payload() ), $pretty_bool );
     mark('bool-before');
 }
 if ( $shape eq 'json-uncached-flag' ) {
@@ -86,7 +137,8 @@ if ( $shape eq 'json-uncached-flag' ) {
     # its lexical encoder stands uncached as far as any caller can
     # stage it (module load constructs nothing; only json_encode
     # fills the cache, JSON.pm). The first encode comes after.
-    $bool = json_decode('{"flag":true}')->{flag};
+    my $d = json_decode('{"flag":true,"off":false}');
+    $bool = $d->{flag}; $falseb = $d->{off};
     mark('flag-decoded');
 }
 my $raw;
@@ -127,6 +179,47 @@ elsif ( $shape eq 'nested-bare' ) {
     wait_all();
     mark('waited');
 }
+elsif ( $shape eq 'bool-inner-fresh' || $shape eq 'bool-outer-fresh' ) {
+    # Fresh construction inside a routine, not main only: the
+    # inner routine, or the outer after it spawned the inner.
+    # A native death there takes this child, markers missing, so
+    # the cell reds cleanly; a wedge reds as HANG.
+    channel( slot => 'i776inner', 1 );
+    channel( slot => 'i776outer', 1 );
+    mark('slots');
+    my $where = $shape eq 'bool-inner-fresh' ? 'inner' : 'outer';
+    go sub {
+        mark('outer-ran');
+        go sub {
+            mark('inner-ran');
+            if ( $where eq 'inner' ) {
+                require JSON::XS;
+                my $e = JSON::XS->new->utf8->canonical;
+                exact_bytes( 'inner raw clean', $e->encode( { n => 1, label => $cafe } ), $clean_compact );
+                exact_bytes( 'inner stored', json_encode_stored( bool_payload() ), $pretty_bool );
+                mark('inner-fresh-ok');
+            }
+            channel( send => 'i776inner', 'inner-ran' ); mark('inner-sent');
+        };
+        mark('outer-spawned-inner');
+        my $inner = channel( receive => 'i776inner' );
+        mark( 'outer-received', $inner );
+        if ( $where eq 'outer' ) {
+            require JSON::XS;
+            my $e = JSON::XS->new->utf8->canonical;
+            exact_bytes( 'outer raw clean', $e->encode( { n => 1, label => $cafe } ), $clean_compact );
+            exact_bytes( 'outer stored', json_encode_stored( bool_payload() ), $pretty_bool );
+            mark('outer-fresh-ok');
+        }
+        channel( send => 'i776outer', $inner );
+        mark('outer-sent');
+    };
+    mark('spawned');
+    my $note = channel( receive => 'i776outer' );
+    die "wrong nested value $note\n" if $note ne 'inner-ran';
+    mark( 'received', $note );
+    wait_all(); mark('waited');
+}
 else {
     # Every remaining shape is the t/1076 topology exactly:
     # two slots, a routine that spawns a nested routine, the
@@ -156,10 +249,8 @@ if ( $shape eq 'full' || $shape eq 'full-nowait' || $shape eq 'plain-bool' ) {
     $raw = JSON::XS->new->utf8->canonical;
     mark('raw-built');
     mark('raw-encoding');
-    my $raw_ok = eval { $raw->encode( { flag => $bool } ); 1 } ? 1 : 0;
-    mark( 'raw-witness', $raw_ok ? 'raw-encodes' : 'raw-refuses' );
-    my $after = json_encode( { flag => $bool } );
-    die "house boolean not true after: $after\n" if $after !~ /"flag"\s*:\s*true/;
+    mark( 'raw-witness', raw_bool_judge( $raw, { flag => $bool }, '{"flag":true}' ) );
+    exact_bytes( 'house after', json_encode( bool_payload() ), $pretty_bool );
     mark('encoded-after');
 }
 elsif ( $shape eq 'bool-house-only' ) {
@@ -170,11 +261,9 @@ elsif ( $shape eq 'bool-house-only' ) {
     # a refusal - but a native death in the primary encode would
     # take the process, retry and all.
     mark('house-encoding');
-    my $after = json_encode( { flag => $bool } );
-    die "house boolean not true after: $after\n" if $after !~ /"flag"\s*:\s*true/;
+    exact_bytes( 'house only', json_encode( bool_payload() ), $pretty_bool );
     mark('encoded-after');
-    my $clean = json_encode( { n => 1, label => 'x' } );
-    die "house clean wrong after: $clean\n" if $clean !~ /"n"\s*:\s*1/;
+    exact_bytes( 'house clean', json_encode( { n => 1, label => $cafe } ), $clean_pretty );
     mark('clean-after');
 }
 elsif ( $shape =~ /\Abool-raw-/ ) {
@@ -193,29 +282,25 @@ elsif ( $shape =~ /\Abool-raw-/ ) {
     }
     mark('raw-encoding');
     if ( $shape eq 'bool-raw-after-clean' ) {
-        my $clean = $raw->encode( { n => 1, label => 'x' } );
-        die "raw clean wrong after: $clean\n" if $clean !~ /"n":1/;
+        exact_bytes( 'raw clean', $raw->encode( { n => 1, label => $cafe } ), $clean_compact );
         mark( 'raw-witness', 'clean-encodes' );
     }
     else {
-        my $value = $shape =~ /-bare(?:-prior)?\z/ ? $bool : { flag => $bool };
-        my $out = eval { $raw->encode($value) };
-        my $err = $@;
-        die "raw encoded wrongly: $out\n" if defined $out && $out !~ /true/;
-        mark( 'raw-witness', defined $out ? 'raw-encodes' : 'raw-refuses' );
+        my $bare = $shape =~ /-bare(?:-prior)?\z/;
+        mark( 'raw-witness',
+            raw_bool_judge( $raw, $bare ? $bool : { flag => $bool },
+                $bare ? 'true' : '{"flag":true}' ) );
     }
 }
 elsif ( $shape =~ /\Ajson-uncached-/ ) {
     mark('house-encoding');
     if ( $shape eq 'json-uncached-flag' ) {
-        my $after = json_encode( { flag => $bool } );
-        die "uncached house boolean not true: $after\n" if $after !~ /"flag"\s*:\s*true/;
+        exact_bytes( 'uncached house', json_encode( bool_payload() ), $pretty_bool );
     }
     else {
         # No decode, no encode, no encoder or decoder object of
         # any kind before the flip; the first house encode is clean.
-        my $after = json_encode( { n => 1, label => 'x' } );
-        die "uncached house clean wrong: $after\n" if $after !~ /"n"\s*:\s*1/;
+        exact_bytes( 'uncached clean', json_encode( { n => 1, label => $cafe } ), $clean_pretty );
     }
     mark('encoded-after');
 }
@@ -226,16 +311,20 @@ elsif ( $shape =~ /\Abool-fresh-/ ) {
     # leaves every one of these dying after a flip.
     mark('fresh-calling');
     if ( $shape eq 'bool-fresh-stored' ) {
-        my $after = json_encode_stored( { flag => $bool, n => 1 } );
-        die "stored wrong: $after\n" if $after !~ /"flag"\s*:\s*true/;
+        exact_bytes( 'stored', json_encode_stored( bool_payload() ), $pretty_bool );
     }
     elsif ( $shape eq 'bool-fresh-decode-stored' ) {
-        my $v = json_decode_stored('{"n":1,"label":"x"}');
-        die "stored decode wrong\n" if $v->{n} != 1;
+        my $v = json_decode_stored( '{"f":false,"label":"caf' . "\xc3\xa9" . '","n":1,"t":true}' );
+        die "stored decode n\n" if $v->{n} != 1;
+        die "stored decode label not flagged cafe\n"
+          if $v->{label} ne $cafe || !utf8::is_utf8( $v->{label} );
+        die "stored decode booleans undef or wrong\n" if !$v->{t} || $v->{f} || !ref $v->{t} || !ref $v->{f};
     }
     else {
-        my $after = json_encode_with_options( { flag => $bool } );
-        die "options wrong: $after\n" if $after !~ /"flag":true/;
+        exact_bytes( 'options utf8', json_encode_with_options( bool_payload(), utf8 => 1 ), $compact_bool );
+        exact_bytes( 'options ascii', json_encode_with_options( bool_payload(), ascii => 1 ),
+            '{"a":"caf\\u00e9","f":false,"t":true,"z":1}' );
+        exact_bytes( 'options pretty', json_encode_with_options( bool_payload(), pretty => 1, utf8 => 1 ), $pretty_bool );
     }
     mark('encoded-after');
 }
@@ -245,9 +334,69 @@ elsif ( $shape =~ /\Abool-step-/ ) {
     require JSON::XS;
     my $e = JSON::XS->new;
     mark('step-new');
-    if ( $shape eq 'bool-step-utf8' ) { $e = $e->utf8; mark('step-utf8'); }
-    my $clean = $e->encode( { n => 1 } );
-    die "step clean wrong: $clean\n" if $clean !~ /"n":1/;
+    if ( $shape eq 'bool-step-utf8' ) {
+        $e = $e->utf8; mark('step-utf8');
+        exact_bytes( 'step utf8', $e->encode( [ $cafe, 1 ] ), '["caf' . "\xc3\xa9" . '",1]' );
+    }
+    else {
+        # Bare new has no utf8 setting: its output is a character
+        # string, judged exact as text, never as bytes.
+        my $out = $e->encode( [ 1, 'x' ] );
+        die "step new wrong: $out\n" if $out ne '[1,"x"]';
+    }
+    mark('encoded-after');
+}
+elsif ( $shape eq 'bool-second-nest' ) {
+    # A one-shot re-register/cache fix greens the first fresh
+    # construction; the second nested spawn re-flips the
+    # bystander and fresh construction must live again.
+    require JSON::XS;
+    my $e1 = JSON::XS->new->utf8->canonical;
+    exact_bytes( 'first fresh', $e1->encode( { n => 1, label => $cafe } ), $clean_compact );
+    exact_bytes( 'first stored', json_encode_stored( bool_payload() ), $pretty_bool );
+    mark('first-fresh-ok');
+    channel( slot => 'i776inner2', 1 );
+    channel( slot => 'i776outer2', 1 );
+    go sub {
+        mark('outer2-ran');
+        go sub { mark('inner2-ran'); channel( send => 'i776inner2', 'inner2-ran' ) };
+        my $i = channel( receive => 'i776inner2' );
+        channel( send => 'i776outer2', $i );
+    };
+    my $note2 = channel( receive => 'i776outer2' );
+    die "wrong second value $note2\n" if $note2 ne 'inner2-ran';
+    mark( 'received2', $note2 );
+    wait_all(); mark('waited2');
+    my $e2 = JSON::XS->new->utf8->canonical;
+    mark('second-raw-built');
+    exact_bytes( 'second fresh', $e2->encode( { n => 1, label => $cafe } ), $clean_compact );
+    mark( 'raw-witness', raw_bool_judge( $e2, { flag => $bool }, '{"flag":true}' ) );
+    exact_bytes( 'second stored', json_encode_stored( bool_payload() ), $pretty_bool );
+    exact_bytes( 'second house', json_encode( bool_payload() ), $pretty_bool );
+    mark('encoded-after');
+}
+elsif ( $shape eq 'json-decode-first' ) {
+    # No JSON object before the flip; the first json_decode fills
+    # the lazy decoder cache (JSON.pm _json_decoder) after it.
+    # Stored decode is a bare new, not this road or cache.
+    mark('decoding');
+    my $v = json_decode( '{"f":false,"label":"caf' . "\xc3\xa9" . '","n":1,"t":true}' );
+    die "decode n\n" if $v->{n} != 1;
+    die "decode label not flagged cafe\n" if $v->{label} ne $cafe || !utf8::is_utf8( $v->{label} );
+    die "decode booleans undef or wrong\n" if !$v->{t} || $v->{f} || !ref $v->{t} || !ref $v->{f};
+    $bool = $v->{t}; $falseb = $v->{f};
+    exact_bytes( 'house after first decode', json_encode( bool_payload() ), $pretty_bool );
+    mark('encoded-after');
+}
+elsif ( $shape eq 'json-canonical-first' ) {
+    # json_canonical_boolean as the first JSON call after the
+    # flip: it builds the lazy decoder and decodes true/false.
+    mark('canonical-calling');
+    $bool = json_canonical_boolean(1);
+    $falseb = json_canonical_boolean(0);
+    die "canonical truth\n" if !$bool || $falseb;
+    exact_bytes( 'canonical house', json_encode( bool_payload() ), $pretty_bool );
+    exact_bytes( 'canonical stored', json_encode_stored( bool_payload() ), $pretty_bool );
     mark('encoded-after');
 }
 mark('done');
@@ -353,10 +502,20 @@ my @ladder = (
     [ 'bool-step-new', [qw(bool-before received waited step-new encoded-after done)],
       'construction sub-step: bare JSON::XS->new after the flip, clean encode' ],
     [ 'bool-step-utf8', [qw(bool-before received waited step-new step-utf8 encoded-after done)],
-      'construction sub-step: new then utf8 setter after the flip, clean encode' ],
+      'construction sub-step: new then utf8 setter after the flip, non-ASCII byte-exact' ],
+    [ 'bool-second-nest', [qw(bool-before received waited first-fresh-ok inner2-ran received2 waited2 second-raw-built raw-witness encoded-after done)],
+      'second nested spawn after a first fresh success, fresh construction and stored/house byte-exact again' ],
+    [ 'bool-inner-fresh', [qw(bool-before inner-ran inner-fresh-ok received waited done)],
+      'fresh construction and stored encode inside the inner routine, byte-exact' ],
+    [ 'bool-outer-fresh', [qw(bool-before inner-ran outer-fresh-ok received waited done)],
+      'fresh construction and stored encode in the outer after it spawned the inner, byte-exact' ],
+    [ 'json-decode-first', [qw(json-loaded inner-ran received waited decoding encoded-after done)],
+      'first json_decode of the process after the flip, lazy decoder, label and booleans exact' ],
+    [ 'json-canonical-first', [qw(json-loaded inner-ran received waited canonical-calling encoded-after done)],
+      'json_canonical_boolean first after the flip through the lazy decoder, true/false byte-exact' ],
 );
 
-plan tests => 25;    # fixed plan: cells 1-25, exact
+plan tests => 30;    # fixed plan: cells 1-30, exact
 
 for my $cell (@ladder) {
     my ( $shape, $want, $name ) = @$cell;
