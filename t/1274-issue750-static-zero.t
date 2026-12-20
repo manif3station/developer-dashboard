@@ -27,8 +27,11 @@
 # passes 0; the serving core, containment and content type
 # already serve 0 direct (premise cell); _serve refuses ..
 # by pattern, never truth; skill_static_roots truth-tests
-# skill and TYPE only (type 0 is API-only, the routes admit
-# js/css/others alone, unchanged and unclaimed); the routes
+# skill and TYPE only (type 0, req7 unchanged whole and pinned
+# staged below: no route family even with public/0/0 standing,
+# prefixed and skill APIs refuse it, while the direct serving
+# core alone already answers it - that standing split is the
+# truth this ticket neither widens nor narrows); the routes
 # loaders truth-test skill and kind only. A skill NAMED 0 is
 # issue 748 whole - nothing here seeds one, and the skill
 # name truth tests beside the file seats are that ticket's
@@ -45,7 +48,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More;
+use Test::More tests => 46;
 
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
@@ -113,10 +116,28 @@ sub serves {
     return $r->[0] == 200 && $r->[1] eq $type && $r->[2] eq $bytes;
 }
 
+# Direct API call judged whole: response, no die, no warning.
+# An unguarded numeric or eq read of undef warns and reds by
+# name; plain length of undef is silent and outcome-identical
+# in Perl, so it is no fault to catch.
+sub direct {
+    my ( $method, %args ) = @_;
+    my @warnings;
+    my $r;
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $r = eval { $app->$method(%args) };
+    }
+    return [ 'DIED', '', $@ // '' ] if !$r;
+    return [ 'WARNED', '', join '', @warnings ] if @warnings;
+    return [ @{$r}[ 0 .. 2 ] ];
+}
+
 my $JS  = 'application/javascript; charset=utf-8';
 my $CSS = 'text/css; charset=utf-8';
 my $BIN = 'application/octet-stream';
 my $NF  = [ 404, 'text/plain; charset=utf-8', "Not Found\n" ];
+my $BR  = [ 400, 'text/plain; charset=utf-8', "Bad Request\n" ];
 
 my %pub = (
     js     => "PUBJSZERO750\n",
@@ -149,9 +170,20 @@ my $dir_pub = File::Spec->catdir(
 write_bytes( "$dir_pub/css/0/in.css", "IN750\n" );
 write_bytes( "$dir_pub/js/0/0",       "ZEROZERO750\n" );
 my $secret = write_bytes( "$home/secret750", "SECRET750\n" );
+# Distinct secrets exactly where a decoded encoded dot segment
+# would land, so a decoding mutant can never green on a missing
+# file: one level from public/js is public/, two is the root.
+write_bytes( "$public/secret750", "PUBSECRET750\n" );
+write_bytes( "$root/secret750",   "ROOTSECRET750\n" );
+# Type 0 staged distinct in both trees: a 404 below is then no
+# road, never a missing file.
+write_bytes( "$public/0/0",            "TYPEZERO750\n" );
+write_bytes( "$skill_pub/0/plain750",  "SKLTYPEZERO750\n" );
 
 ok( ( grep { -f "$public/$_/0" && -f "$skill_pub/$_/0" } qw(js css others) ) == 3
-      && -f "$dir_pub/js/0/0" && -f $secret,
+      && -f "$dir_pub/js/0/0" && -f $secret
+      && -f "$public/secret750" && -f "$root/secret750"
+      && -f "$public/0/0" && -f "$skill_pub/0/plain750",
     '750 premise: file 0 stands in every public and skill type beside distinct controls, a directory 0 tree and an outside secret' );
 
 {
@@ -240,19 +272,29 @@ for my $t (qw(js css others)) {
     } || [ 'DIED', '', $@ // '' ];
     is_deeply( [ @{$sk_empty}[ 0 .. 2 ] ], $NF,
         '750 empty skill: an empty skill file name keeps the exact 404' );
-    my $trav = request( path => '/js/../../secret750' );
-    ok( $trav->[0] == 400 && index( $trav->[2], 'SECRET750' ) < 0,
-        '750 traversal: dot-dot toward the outside secret is refused 400, secret never served' )
-      or diag diag_r($trav);
-    my $trav0 = request( path => '/js/skill750/../../secret750' );
-    ok( $trav0->[0] != 200 && index( $trav0->[2], 'SECRET750' ) < 0,
-        '750 traversal skill: dot-dot through the skill prefix never serves the secret' )
-      or diag diag_r($trav0);
-    my $enc = request( path => '/js/%2e%2e/secret750' );
-    ok( $enc->[0] != 200 && index( $enc->[2], 'SECRET750' ) < 0,
-        '750 encoded: a literal encoded dot segment is a name, never a traversal' )
-      or diag diag_r($enc);
-
+    # Absent and undef, prefixed and skill: exact 404, no die,
+    # no warning. The direct core is not claimed here: it warns
+    # on undef today, pre-existing, and this ticket changes no
+    # serving core.
+    is_deeply( direct( 'prefixed_static_file_response', type => 'js' ), $NF,
+        '750 absent: a prefixed call with no file argument keeps the exact 404, no die or warning' );
+    is_deeply( direct( 'prefixed_static_file_response', type => 'js', file => undef ), $NF,
+        '750 undef: a prefixed undef file keeps the exact 404, length never read unguarded' );
+    is_deeply(
+        direct( 'skill_static_file_response', skill_name => 'skill750', type => 'js' ), $NF,
+        '750 absent skill: a skill call with no file argument keeps the exact 404, no die or warning' );
+    is_deeply(
+        direct( 'skill_static_file_response',
+            skill_name => 'skill750', type => 'js', file => undef ), $NF,
+        '750 undef skill: a skill undef file keeps the exact 404, length never read unguarded' );
+    is_deeply( request( path => '/js/../../secret750' ), $BR,
+        '750 traversal: dot-dot toward the outside secret is refused with the exact 400, secret never served' );
+    is_deeply( request( path => '/js/skill750/../../secret750' ), $BR,
+        '750 traversal skill: dot-dot through the skill prefix is refused with the exact 400, never the secret' );
+    is_deeply( request( path => '/js/%2e%2e/secret750' ), $NF,
+        '750 encoded: a literal encoded dot segment is a name, exact 404 - decoding it would answer the 400 pattern or the staged public secret, never this' );
+    is_deeply( request( path => '/js/%2e%2e/%2e%2e/secret750' ), $NF,
+        '750 encoded chain: two encoded dot segments stay a name, exact 404, the staged root secret never reached' );
     SKIP: {
         my $esc_pub = "$public/js/escape750";
         my $esc_pub2 = File::Spec->catdir(
@@ -328,15 +370,24 @@ for my $t (qw(js css others)) {
       or diag diag_r($r);
 }
 
-# Type 0 stays API-only: no route family appears.
+# Type 0, req7 unchanged whole, every road staged distinct so
+# no 404 here is a missing file: no route family, prefixed and
+# skill APIs refuse, the direct core alone already serves.
 {
-    my $r = request( path => '/0/0' );
-    ok( $r->[0] == 404 && index( $r->[2], 'ZERO750' ) < 0,
-        '750 type: /0/0 is no static road, type 0 unchanged and unclaimed' )
+    is_deeply( request( path => '/0/0' ),
+        [ 404, 'text/plain; charset=utf-8', "Not found\n" ],
+        '750 type: /0/0 is no static road even with public/0/0 standing, the exact unknown-path 404' );
+    is_deeply( direct( 'prefixed_static_file_response', type => '0', file => '0' ), $NF,
+        '750 type prefixed: the prefixed API refuses type 0 standing, a file fix never widening the types' );
+    is_deeply(
+        direct( 'skill_static_file_response',
+            skill_name => 'skill750', type => '0', file => 'plain750' ), $NF,
+        '750 type skill: the skill API refuses type 0 for an ordinary standing name, type judged apart from the file' );
+    my $r = direct( 'static_file_response', type => '0', file => '0' );
+    ok( serves( $r, $BIN, "TYPEZERO750\n" ),
+        '750 type direct: the direct serving core already answers type 0 with its own bytes today, unchanged and unclaimed by this ticket' )
       or diag diag_r($r);
 }
-
-done_testing();
 
 __END__
 
