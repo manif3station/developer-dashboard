@@ -431,11 +431,17 @@ static int val_str_eq(Val *a, Val *b) {
 /* ------------------------------------------------------------------ */
 
 static size_t utf8_char_len(const unsigned char *s) {
+    size_t want, i;
     if (*s < 0x80) return 1;
-    if ((*s & 0xE0) == 0xC0) return 2;
-    if ((*s & 0xF0) == 0xE0) return 3;
-    if ((*s & 0xF8) == 0xF0) return 4;
-    return 1;
+    if ((*s & 0xE0) == 0xC0) want = 2;
+    else if ((*s & 0xF0) == 0xE0) want = 3;
+    else if ((*s & 0xF8) == 0xF0) want = 4;
+    else return 1;
+    /* Bounded: continuations actually present before NUL decide;
+       truncated or invalid counts one byte, never reads past NUL. */
+    for (i = 1; i < want; i++)
+        if ((s[i] & 0xC0) != 0x80) return 1;
+    return want;
 }
 
 static size_t utf8_count(const char *s) {
