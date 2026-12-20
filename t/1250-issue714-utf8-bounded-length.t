@@ -34,6 +34,8 @@ use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 
 use Local::WebSocketProbe;
+use Local::NativeCommand qw(run_shell_command);
+use Cwd qw(getcwd);
 
 my $REPO = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
 my $XLIB = File::Spec->catdir( $REPO, 'xlib' );
@@ -516,9 +518,29 @@ cmp_ok( $replaced, '>=', 1, 'raw invalid icon staged in the files the helper rea
 my $HELPER   = File::Spec->catfile( $REPO, 'share', 'private-cli', 'ps1' );
 my $PATH_SEP = $Config::Config{path_sep};
 
+# Proof 1405, Windows: list-form system() under Capture::Tiny
+# refused to spawn perl.exe at all ("Can't spawn ... Inappropriate
+# I/O control operation", raw 65280, empty output) - the helper
+# never ran, so neither the 714 product nor the 585 backslash
+# dirname defect was even reached. In that same run the fixture
+# init through Local::NativeCommand's bounded road (GoRoutine
+# spawn, output to files, no Perl win32 system, no Capture::Tiny
+# handle dance) had already succeeded on that leg, and the
+# compiler and harness spawns had succeeded too. The helper now
+# runs that established bounded road, exactly as make_home runs
+# init: single-quoted argv, timeout, exit code judged. The
+# process also stands in the staged work directory, never the
+# checkout, so a dirname walk that falls back to "." (585, still
+# unmerged) finds no repository and cannot add a git segment to
+# a width pin that judges UTF-8 counting only.
 sub _run_ps1 {
     my (@args) = @_;
-    my ( $out, $err, $raw );
+    my $work = File::Spec->catdir( $home, 'work' );
+    my $quote = sub { my ($v) = @_; $v =~ s/'/'\\''/g; return "'$v'" };
+    my $command = join ' ',
+      map { $quote->($_) } ( $^X, $HELPER, '--cwd', $work, @args );
+    my $orig = getcwd() or die "getcwd: $!";
+    my ( $out, $err, $exit, $timed_out );
     {
         local $ENV{HOME} = $home;
         local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
@@ -527,12 +549,13 @@ sub _run_ps1 {
           File::Spec->catdir( $REPO, 'blib', 'arch' ),
           File::Spec->catdir( $REPO, 'lib' ),
           ( $ENV{PERL5LIB} || '' );
-        ( $out, $err ) = capture {
-            $raw = system( $^X, $HELPER, '--cwd',
-                File::Spec->catdir( $home, 'work' ), @args );
-        };
+        chdir $work or die "chdir $work: $!";
+        ( $out, $err, $exit, $timed_out ) =
+          run_shell_command( $command, { timeout => 60 } );
+        chdir $orig or die "chdir $orig: $!";
     }
-    return ( $out, $err, $raw );
+    $err = ( $err // '' ) . " [timed out]" if $timed_out;
+    return ( $out // '', $err // '', $timed_out ? -1 : $exit );
 }
 
 my $check = "\xE2\x9C\x85";
