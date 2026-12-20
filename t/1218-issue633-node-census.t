@@ -4,7 +4,8 @@ use warnings;
 # Issue 633: Jenkins legs provision no Node, so every node cell in
 # the suite can skip under a green proof. Rulings (Michael 19 Dec
 # 2026 10:20 GMT, Ryan same pass): Peter provisions test legs only,
-# the installer never installs Node; node only, not npm or jsdom;
+# Jenkins routes gain no Node (ordinary product routes already
+# install it, untouched here); node only, not npm or jsdom;
 # a pinned current LTS; suite census, not t/1191 alone; Windows
 # x64 included; node on the agent PATH; named legs fail loud
 # without Node. In 6.59 all-broken scope.
@@ -17,8 +18,10 @@ use warnings;
 # run unjudged. Without DD_REQUIRE_NODE (CPAN, a laptop) it judges
 # the census only and skips nothing.
 #
-# What the census measured at master 98da9183f, and why presence is
-# not enough:
+# What the census first measured at master 98da9183f, trued at
+# every recompose below (latest 737fb356), and why presence is
+# not enough. The register is judged both directions against the
+# tree it runs in, never against that first base:
 # - 22 files resolve a node binary (t/1196 landed with 624 after
 #   the first census, hand-rolled detector and all; recompose
 #   registers it and moves it, with t/1140, to the direct resolver.
@@ -49,10 +52,10 @@ use warnings;
 #   cells are unjudged with node standing right there.
 # - t/1095 and t/1125 looked for a file named exactly 'node' and
 #   t/1140 asked a POSIX shell where node was: on a provisioned
-#   Windows x64 leg all three still skipped. This branch moves
-#   all three to the shared resolver, and t/1095 and t/1140 to
-#   list spawns with no shell, so seeing node.exe is not a skip
-#   turned into a false red by POSIX quoting or /dev/null.
+#   Windows x64 leg all three still skipped. 549 then fixed
+#   t/1095 and t/1125 in master with its stricter platform-name
+#   search, kept whole here (633 split skip reasons only);
+#   t/1140 moves to the shared direct resolver, list spawns.
 # - Interpreter threads are a separate skip (595 is the product
 #   answer). A node leg on a threadless perl still skips those
 #   cells; this file names that limit and does not claim zero
@@ -206,8 +209,11 @@ sub _capture {
     # Bounded without alarm: alarm interrupting a blocking pipe
     # read is unproven on Windows, and broken tools are this
     # file's expected input. The parent polls waitpid
-    # and kills at the deadline, which works
-    # the same on every leg. The hanging cell below proves it.
+    # and kills at the deadline. A pipe open WITH a command
+    # spawns that command, not a pseudo-fork of this perl;
+    # Windows WNOHANG behaviour is still proof-judged, never
+    # locally claimed - the hanging and good-tool cells below
+    # run unskipped on every leg and red if the poll lies.
     my $bound = ( $ENV{DD_633_CAPTURE_BOUND} // '' ) =~ /\A\d+\z/
       ? $ENV{DD_633_CAPTURE_BOUND} : 20;
     # Sanctioned pipe spawn, never direct fork (t/246; Windows
