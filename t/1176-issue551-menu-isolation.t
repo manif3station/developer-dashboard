@@ -5027,7 +5027,7 @@ SKIP: {
 # a pid recycle cannot be ordered, so the live successor
 # stands at the noted pid with its own real token.
 SKIP: {
-    skip 'rollback claim cells need POSIX flock and tokens', 41
+    skip 'rollback claim cells need POSIX flock and tokens', 48
       if $^O eq 'MSWin32' || _runner( [ $^X, '-e', '1' ] )->_token_mode eq 'none';
     my $sleeper = sub {
         open my $pipe, '-|', '/bin/sh', '-c',
@@ -5403,6 +5403,58 @@ CHILD
         ok( $loud->(@w),
             'arbiter unopenable watcher: loud, naming the arbiter' )
           or diag "warnings=[@w]";
+        # The directory cells can be answered by a non-regular
+        # pre-check alone, leaving the real open failure silent
+        # again (hostile 8007448d): a dangling symlink into a
+        # missing directory reaches open itself and fails it.
+        # A fifo must refuse bounded, never hang the road, and
+        # a symlink to a regular arbiter is no over-refusal.
+        my $road = sub {
+            my ($setup) = @_;
+            my $d = tempdir( CLEANUP => 1 );
+            my $l = File::Spec->catfile( $d, 'menu.lock' );
+            $put->( $l, "$succ $stok\n" );
+            $setup->( $d, $l );
+            my @said;
+            my $finished = eval {
+                local $SIG{ALRM} = sub { die "bounded\n" };
+                alarm 15;
+                local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $l;
+                local $SIG{__WARN__} = sub { push @said, @_ };
+                my $r = _runner( [ $^X, '-e', '1' ] );
+                $r->{menu_pid} = $succ; $r->{menu_pid_token} = $stok;
+                $r->_clear_own_claim($succ);
+                alarm 0; 1;
+            };
+            alarm 0;
+            return ( $d, $l, $finished, \@said );
+        };
+        my ( $d4, $l4, $f4, $w4 ) = $road->( sub {
+            symlink( File::Spec->catfile( $_[0], 'missing', 'arbiter' ),
+                "$_[1]-arbiter" ) or die $! } );
+        ok( -l "$l4-arbiter" && !-e "$l4-arbiter" && $f4,
+            'arbiter open failure premise: dangling into a missing directory' );
+        is( _slurp($l4), "$succ $stok\n",
+            'arbiter open failure: nothing cleared without it' );
+        ok( $loud->(@$w4),
+            'arbiter open failure: loud, naming the arbiter' )
+          or diag "warnings=[@$w4]";
+        require POSIX;
+        my ( $d5, $l5, $f5, $w5 ) = $road->( sub {
+            POSIX::mkfifo( "$_[1]-arbiter", 0600 ) or die $! } );
+        ok( -p "$l5-arbiter" && $f5,
+            'arbiter fifo: bounded, never a hang' );
+        is( _slurp($l5), "$succ $stok\n",
+            'arbiter fifo: nothing cleared without it' );
+        ok( $loud->(@$w5), 'arbiter fifo: loud, naming the arbiter' )
+          or diag "warnings=[@$w5]";
+        my ( $d6, $l6, $f6, $w6 ) = $road->( sub {
+            my $real = File::Spec->catfile( $_[0], 'real-arbiter' );
+            $put->( $real, '' );
+            symlink( $real, "$_[1]-arbiter" ) or die $! } );
+        ok( $f6 && _slurp($l6) eq '',
+            'arbiter symlink to regular: own record still clears' )
+          or diag "record=[", _slurp($l6), "] warnings=[@$w6]";
     }
     kill 'KILL', $succ;
 }
