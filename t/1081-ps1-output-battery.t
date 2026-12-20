@@ -595,20 +595,65 @@ subtest 'item 99: the collector name is never displayed' => sub {
 };
 
 subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
+
+    # Issue 585, proof 1411: this subtest was the first Windows
+    # judgement of the priming road and it found the product and
+    # the fixture both Windows-broken. The C spawn stood wholly
+    # behind #ifndef _WIN32, so on Windows the priming returned
+    # after its environment checks and tmux was never consulted,
+    # where the Perl engine runs tmux show-environment on every
+    # platform. The fixture was a #!/bin/sh script joined into
+    # PATH with a hard-coded colon, which no Windows spawn could
+    # have run either. The fixture is now staged in the leg's own
+    # executable shape (a .bat through the command interpreter
+    # on Windows, as Perl's own system list form resolves it, a
+    # shell script elsewhere) and PATH is joined with the leg's
+    # separator, so a red here is the product's. The failure
+    # shapes are pinned beside the success: a tmux that fails,
+    # answers garbage, or is absent leaves the bare prompt at
+    # exit 0, never a crash, a hang or a half ticket.
     my ($home) = _fixture_home();
     my $bin = File::Spec->catdir( $home, 'fakebin' );
     make_path($bin);
     my $log = File::Spec->catfile( $home, 'tmux-calls.log' );
-    my $fake = File::Spec->catfile( $bin, 'tmux' );
-    open my $fh, '>', $fake or die $!;
-    print {$fh} "#!/bin/sh\nprintf '%s\\n' \"\$@\" >> \"$log\"\nif [ \"\$1\" = \"show-environment\" ]; then printf 'TICKET_REF=ABC-123\\n'; fi\n";
-    close $fh;
-    chmod 0755, $fake or die $!;
-    {
-        local $ENV{PATH} = "$bin:$ENV{PATH}";
+    my $stage = sub {
+        my ($kind) = @_;
+        unlink File::Spec->catfile( $bin, $_ ) for qw(tmux tmux.bat);
+        unlink $log;
+        return if $kind eq 'absent';
+        if ( $^O eq 'MSWin32' ) {
+            my $fake = File::Spec->catfile( $bin, 'tmux.bat' );
+            open my $fh, '>', $fake or die $!;
+            print {$fh} "\@echo off\r\necho %* >> \"$log\"\r\n";
+            print {$fh} "if \"%1\"==\"show-environment\" echo TICKET_REF=ABC-123\r\n"
+              if $kind eq 'ticket';
+            print {$fh} "echo unknown variable 1>&2\r\nexit /b 1\r\n" if $kind eq 'fails';
+            print {$fh} "echo junk\r\necho -TICKET_REF\r\necho OTHER=1\r\n"
+              if $kind eq 'garbage';
+            close $fh;
+        }
+        else {
+            my $fake = File::Spec->catfile( $bin, 'tmux' );
+            open my $fh, '>', $fake or die $!;
+            print {$fh} "#!/bin/sh\nprintf '%s\\n' \"\$@\" >> \"$log\"\n";
+            print {$fh} "if [ \"\$1\" = \"show-environment\" ]; then printf 'TICKET_REF=ABC-123\\n'; fi\n"
+              if $kind eq 'ticket';
+            print {$fh} "printf 'unknown variable\\n' >&2\nexit 1\n" if $kind eq 'fails';
+            print {$fh} "printf 'junk\\n-TICKET_REF\\nOTHER=1\\n'\n"
+              if $kind eq 'garbage';
+            close $fh;
+            chmod 0755, $fake or die $!;
+        }
+    };
+    my $run = sub {
+        local $ENV{PATH} = join $PATH_SEP, $bin, $ENV{PATH};
         local $ENV{TMUX} = '/tmp/fake-tmux,1,0';
         delete local $ENV{TICKET_REF};
-        my ( $out, $err, $exit ) = _run_ps1( $home, args => ['--mode', 'compact'] );
+        return _run_ps1( $home, args => ['--mode', 'compact'] );
+    };
+    $stage->('ticket');
+    {
+        my ( $out, $err, $exit ) = $run->();
         is( $exit, 0, 'tmux priming: exit 0' );
         is( _normalise($out), "(TIMESTAMP) \x{1F3AB}:ABC-123 [~/work]\n> ",
             'tmux priming: the ticket from tmux is rendered' );
@@ -616,7 +661,7 @@ subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
     }
     unlink $log;
     {
-        local $ENV{PATH} = "$bin:$ENV{PATH}";
+        local $ENV{PATH} = join $PATH_SEP, $bin, $ENV{PATH};
         local $ENV{TMUX} = '/tmp/fake-tmux,1,0';
         local $ENV{TICKET_REF} = 'XYZ-9';
         my ( $out, $err, $exit ) = _run_ps1( $home, args => ['--mode', 'compact'] );
@@ -624,6 +669,22 @@ subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
         is( _normalise($out), "(TIMESTAMP) \x{1F3AB}:XYZ-9 [~/work]\n> ",
             'tmux preset: the exported ticket is rendered' );
         ok( !-f $log, 'tmux preset: tmux was not consulted when the ticket is already set' );
+    }
+    for my $kind (qw(fails garbage absent)) {
+        $stage->($kind);
+        my ( $out, $err, $exit ) = $run->();
+        is( $exit, 0, "tmux $kind: exit 0" );
+        is( _normalise($out), "(TIMESTAMP) [~/work]\n> ",
+            "tmux $kind: the bare prompt, no half ticket" );
+        # The Perl engine captures and drops the probe's stderr;
+        # a failing tmux (unknown variable is the ordinary case)
+        # must not print into the prompt. Absent is not judged
+        # for silence here: whether a real tmux stands on the
+        # leg's PATH decides what an unredirected spawn would say.
+        is( $err, '', "tmux $kind: nothing on stderr" )
+          if $kind ne 'absent';
+        ok( -f $log, "tmux $kind: the fake was really consulted" )
+          if $kind ne 'absent';
     }
 };
 
