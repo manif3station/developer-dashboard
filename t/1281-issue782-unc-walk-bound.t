@@ -54,13 +54,34 @@ use warnings;
 # ordinary intake (cwd, config roots and source paths never carry
 # it). If it is ever ruled in, C and Perl move together.
 #
+# Seventh walk (Q round, 20 Dec 2026): _ancestor_runtime_layers is
+# stop-dir bounded on the ordinary road - empty unless cwd is under
+# home or the now share-bounded project root - but home intake is raw
+# (HOME, then USERPROFILE, then HOMEDRIVE+HOMEPATH, PathRegistry
+# _resolved_home_from_env; every production constructor passes it or
+# ENV HOME through unnormalised), so home can stand at the share root
+# (a roaming profile at \\srv\share) or above it (HOME=\\srv, or a
+# rooted HOME). Then the stop directory itself lets the climb examine
+# the bare server, and from a rooted stop the current drive root too.
+# The cells drive a real share with a runtime layer and a .git inside
+# it, so the positive must arrive on every road, and record every
+# _existing_layer_dirs_for examination with the candidates it actually
+# constructed: an examination that builds no candidate statted
+# nothing, so a bound inside that seam passes exactly as a bound in
+# the climb does. Bare home's own runtime lookup before the climb is
+# home intake, not the walk: at most that one bare examination may
+# build candidates, the climb adds none. If path identity does not
+# see the UNC cwd under the bare home on a leg, that shape is
+# unreachable there and the cell is a named skip with the identities
+# printed, never an assumed spelling.
+#
 # The drive-root agreement cells never touch the leg's real drive
 # root: a subst drive of this file's own stands the .git and .env
 # canaries, the process really stands on that drive, and the UNC
 # tree is a real admin share. If the share, the subst or the premise
 # does not hold, the cells are named skips, never passes.
 
-use Test::More tests => 33;
+use Test::More tests => 37;
 use Config ();
 use Cwd ();
 use File::Spec ();
@@ -168,6 +189,8 @@ sub mapped {
 sub drive {
     my ( $stage, $code ) = @_;
     my ( @candidates, @dirnames );
+    our $candidates782;
+    local $candidates782 = \@candidates;
     # catfile builds on catdir inside File::Spec; only the product's
     # own outer construction is a candidate, never that inner call.
     our $inside782 = 0;
@@ -248,6 +271,40 @@ sub skill_watch {
     return ( $watcher->{configured} || [], $cand, $dirs );
 }
 
+# One _ancestor_runtime_layers drive with every layer examination
+# recorded as [ parent, candidates that examination constructed ].
+sub layer_drive {
+    my ( $home, $cwd ) = @_;
+    my @exams;
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home, cwd => $cwd );
+    my ( $r, $cand, $dirs ) = drive( undef, sub {
+        my $orig = \&Developer::Dashboard::PathRegistry::_existing_layer_dirs_for;
+        no warnings 'redefine';
+        local *Developer::Dashboard::PathRegistry::_existing_layer_dirs_for = sub {
+            my ( $self, $parent ) = @_;
+            my $before = @{$main::candidates782};
+            my @got = $orig->( $self, $parent );
+            push @exams,
+              [ norm($parent), [ @{$main::candidates782}[ $before .. $#{$main::candidates782} ] ] ];
+            return @got;
+        };
+        return $paths->_ancestor_runtime_layers;
+    } );
+    return ( $r, $cand, $dirs, \@exams );
+}
+
+# Examinations of one directory that really constructed candidates,
+# so really handed paths to file tests.
+sub statted_exams {
+    my ( $want, $exams ) = @_;
+    return grep { $_->[0] eq $want && @{ $_->[1] } } @{$exams};
+}
+
+sub exam_diag {
+    my ($exams) = @_;
+    return join ' ', map { $_->[0] . '(' . scalar( @{ $_->[1] } ) . ')' } @{$exams};
+}
+
 # --- POSIX // unchanged (Ryan ruling: ordinary POSIX, root 1) -------
 SKIP: {
     skip 'POSIX // cells judge off Windows only; Windows UNC cells below judge there, never a pass here', 2
@@ -300,6 +357,22 @@ SKIP: {
     ok( grep( { norm($_) eq norm($root) } @{ $r->[0] || [] } ),
         'control: nearest existing ancestor of a missing ordinary root still watched' )
       or diag "watch=@{ $r->[0] || [] }";
+}
+
+{
+    my $root = File::Spec->catdir( $tmp, 'layers' );
+    make_path( File::Spec->catdir( $root, 'home', 'a', 'b' ),
+        File::Spec->catdir( $root, 'home', 'a', '.d2' ),
+        File::Spec->catdir( $root, 'home', '.developer-dashboard' ),
+        File::Spec->catdir( $root, '.d2' ) );
+    my ( $r, $cand, $dirs, $exams ) = layer_drive(
+        File::Spec->catdir( $root, 'home' ),
+        File::Spec->catdir( $root, 'home', 'a', 'b' ) );
+    ok( grep( { same_file( $_, File::Spec->catdir( $root, 'home', 'a', '.d2' ) ) } @{$r} )
+          && !grep( { same_file( $_, File::Spec->catdir( $root, '.d2' ) ) } @{$r} )
+          && !grep( { same_file( $_, File::Spec->catdir( $root, 'home', '.developer-dashboard' ) ) } @{$r} ),
+        'control: ordinary ancestor layers unchanged, layer below home found, home and above-home layers excluded' )
+      or diag "layers=@{$r} exams=" . exam_diag($exams);
 }
 
 # --- Windows staged lexical walks -------------------------------------
@@ -469,7 +542,10 @@ if ($WIN) {
         File::Spec->catdir( $tmp, 'realunc', 'repo', '.git' ),
         File::Spec->catdir( $tmp, 'realunc', 'bare', 'a' ),
         File::Spec->catdir( $tmp, 'realunc', 'navroot', 'nav' ),
-        File::Spec->catdir( $tmp, 'realunc', 'env', 'a', 'b' ) );
+        File::Spec->catdir( $tmp, 'realunc', 'env', 'a', 'b' ),
+        File::Spec->catdir( $tmp, 'realunc', 'layers', 'a', 'b' ),
+        File::Spec->catdir( $tmp, 'realunc', 'layers', 'a', '.d2' ),
+        File::Spec->catdir( $tmp, 'realunc', 'layers', '.git' ) );
     put( $tmp, 'realunc/repo/.git/HEAD', "ref: refs/heads/branch782share\n" );
     put( $tmp, 'realunc/env/.env' );
     put( $tmp, 'realunc/env/a/.env' );
@@ -494,8 +570,8 @@ sub env_drive {
 }
 
 SKIP: {
-    skip 'real UNC IO judges on Windows legs only, never a pass here', 6 if !$WIN;
-    skip "admin share $real_share does not answer on this leg, named skip never a pass", 6
+    skip 'real UNC IO judges on Windows legs only, never a pass here', 9 if !$WIN;
+    skip "admin share $real_share does not answer on this leg, named skip never a pass", 9
       if !-d $real_share || !-d "$unc_tmp\\realunc";
     my $realunc = "$unc_tmp\\realunc";
 
@@ -556,6 +632,50 @@ SKIP: {
               && !forbidden( @{$cand} ) && !forbidden( @{$dirs} ),
             'windows real IO: .env chain takes the share files, bare server and drive root never candidates' )
           or diag "files=@{$files} candidates=@{$cand} dirnames=@{$dirs}";
+    }
+
+    # Seventh walk: home at or above the share root. The layer and
+    # the .git inside the share make the positive arrive on the home
+    # road and the project road alike.
+    my $layer_cwd   = "$realunc\\layers\\a\\b";
+    my $layer_want  = "$realunc\\layers\\a\\.d2";
+    my $share_norm  = norm($real_share);
+    {
+        my ( $r, $cand, $dirs, $exams ) = layer_drive( $real_share, $layer_cwd );
+        ok( grep( { norm($_) eq norm($layer_want) } @{$r} )
+              && !statted_exams( '//localhost', $exams )
+              && !statted_exams( '/', $exams )
+              && !forbidden( @{$dirs} )
+              && !grep( { norm($_) !~ m{\A//localhost/} } @{$r} ),
+            'ancestor layers: home at the share root finds the layer inside the share, bare server and drive root never examined' )
+          or diag "layers=@{$r} exams=" . exam_diag($exams) . " dirnames=@{$dirs}";
+    }
+  SKIP: {
+        my $probe = Developer::Dashboard::PathRegistry->new(
+            home => '\\\\localhost', cwd => $layer_cwd );
+        skip 'path identity does not see the UNC cwd under a bare-server home on this leg (cwd '
+          . $probe->_path_identity($layer_cwd) . ', home '
+          . $probe->_path_identity('\\\\localhost')
+          . '), that shape unreachable here, named skip never a pass', 1
+          if !$probe->_same_or_descendant_path( $layer_cwd, '\\\\localhost' );
+        my ( $r, $cand, $dirs, $exams ) = layer_drive( '\\\\localhost', $layer_cwd );
+        ok( grep( { norm($_) eq norm($layer_want) } @{$r} )
+              && statted_exams( $share_norm, $exams ) == 1
+              && statted_exams( '//localhost', $exams ) <= 1
+              && !statted_exams( '/', $exams )
+              && !forbidden( @{$dirs} )
+              && !grep( { norm($_) !~ m{\A//localhost/} } @{$r} ),
+            'ancestor layers: bare-server home still finds the layer inside the share, share root examined exactly once, the climb adds no bare-server or drive-root examination' )
+          or diag "layers=@{$r} exams=" . exam_diag($exams) . " dirnames=@{$dirs}";
+    }
+    {
+        my ( $r, $cand, $dirs, $exams ) = layer_drive( '\\', $layer_cwd );
+        ok( grep( { norm($_) eq norm($layer_want) } @{$r} )
+              && !statted_exams( '//localhost', $exams )
+              && !forbidden( @{$dirs} )
+              && !grep( { norm($_) !~ m{\A//localhost/} } @{$r} ),
+            'ancestor layers: rooted home finds the layer inside the share on whichever road identity takes, bare server never examined by the climb' )
+          or diag "layers=@{$r} exams=" . exam_diag($exams) . " dirnames=@{$dirs}";
     }
 }
 
@@ -680,7 +800,8 @@ t/1281-issue782-unc-walk-bound.t - issue 782: Perl ancestor walks never climb ou
 
 Pin the volume bound for every named walk: project root, .env chain,
 venv, go.mod and pom.xml searches, nearest-existing-ancestor watches
-and the nav watch. Candidate construction and dirname inputs are
+the nav watch, and the ancestor runtime layers with home at or
+above the share root. Candidate construction and dirname inputs are
 recorded, staged candidates mapped onto a local tree and real share
 cells run on Windows, so bare-server and drive-root canaries are
 really adopted today and the statted paths are proven as far as Perl
