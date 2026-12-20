@@ -29,6 +29,20 @@ use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 
 
+# Exact fixed plan (777 AC3), arithmetic every leg. Skips emit
+# their exact named counts, so stageable or not never moves it:
+# POSIX 10 = 1 canonpath premise + 9 seam cells (build-fail skip 9).
+# Windows 194 = S1 52 (26/arm) + S2 18 + S2b 22 + drive-root 3
+# + S3 15 + S4 3 + S5 6 + S6 2 + S7 8 + S8 8 + S9 3 + S10 10
+# (=150, proven on the leg by proof 1501, plan 1..150)
+# + S11 6 + S11b 6 + S12 2 + S13 30 (premise 1, tolerant probe 1
+# + 11 + drive-relative tolerant 2 + bare unused drive 2, rooted
+# missing premise 1, sensitive premise 1 + 11; the sensitive
+# premise HARD both Windows legs, premise-red skip 11;
+# rooted sensitive/unqueryable skip 2). A dropped cell
+# reds the plan.
+plan tests => $^O eq 'MSWin32' ? 194 : 10;
+
 # POSIX // parity (hostile fault 3): judged at the compiled C seam,
 # because staging a real / layer through the helper would chmod the
 # leg's root. same_or_descendant_path, so either fix road passes
@@ -74,7 +88,6 @@ if ( $^O ne 'MSWin32' ) {
         is( $r[7], 1, 'POSIX // class: plain /nonexist723/x descends from //nonexist723' );
         is( $r[8], 0, 'POSIX // class: // sibling prefix still refused, collapse never widens' );
     }
-    done_testing();
     exit 0;
 }
 
@@ -101,7 +114,7 @@ sub _diag {
 }
 
 sub _run_ps1 {
-    my ( $home, $cwd, $state, $extra_env ) = @_;
+    my ( $home, $cwd, $state, $extra_env, $proc_dir ) = @_;
     $extra_env ||= {};
     local %ENV = %ENV;
     delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
@@ -112,13 +125,21 @@ sub _run_ps1 {
     $ENV{PERL5LIB} = join $Config::Config{path_sep},
       File::Spec->catdir( $REPO, 'blib', 'lib' ),
       File::Spec->catdir( $REPO, 'blib', 'arch' ),
-      File::Spec->catdir( $REPO, 'lib' ), ( $ENV{PERL5LIB} || '' );
+      File::Spec->catdir( $REPO, 'lib' ),
+      grep { defined && length } ( $ENV{PERL5LIB} );
     my ( $err_fh, $err_name ) = File::Temp::tempfile( UNLINK => 1 );
     binmode $err_fh, ':raw';
     my ( $out_fh, $out_name ) = File::Temp::tempfile( UNLINK => 1 );
     binmode $out_fh, ':raw';
-    my $pid = IPC::Open3::open3( undef, '>&' . fileno($out_fh), '>&' . fileno($err_fh),
-        $^X, $HELPER, '--cwd', $cwd, '--mode', 'compact' );
+    # 777: relative layers are governed by the PROCESS directory,
+    # so the child must really start there, not only take --cwd.
+    my $back;
+    if ($proc_dir) { require Cwd; $back = Cwd::getcwd(); chdir $proc_dir or die "chdir $proc_dir: $!"; }
+    my $pid = eval { IPC::Open3::open3( undef, '>&' . fileno($out_fh), '>&' . fileno($err_fh),
+        $^X, $HELPER, '--cwd', $cwd, '--mode', 'compact' ) };
+    my $spawn_err = $@;
+    if ($back) { chdir $back or die "chdir back $back: $!"; }
+    die $spawn_err if $spawn_err;
     die "cannot run ps1 helper: $!" if !$pid;
     # Bounded: a hung helper reds by name, never eats the leg.
     require POSIX;
@@ -557,7 +578,7 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     my $set = $?; diag "723 fsutil rc=$set $set_out";
     make_path( File::Spec->catdir( $dir, 'CaseHome' ) );
     my $distinct = eval { make_path( File::Spec->catdir( $dir, 'casehome' ) );
-        opendir my ($dh), $dir or die; my @d = grep { /casehome/i } readdir $dh; closedir $dh; @d == 2 };
+        opendir my ($dh), $dir or die; my @d = grep { /\Acasehome\z/i } readdir $dh; closedir $dh; @d == 2 };
   SKIP: {
         skip 'case-sensitive directory not stageable on this leg (fsutil/admin), named unrun never a pass', 2
           if !$distinct;
@@ -665,7 +686,7 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     diag "723 fsutil non-ASCII rc=$? $set_out";
     make_path( File::Spec->catdir( $dir, 'CaseHome' ) );
     my $distinct = eval { make_path( File::Spec->catdir( $dir, 'casehome' ) );
-        opendir my ($dh), $dir or die; my @d = grep { /casehome/i } readdir $dh; closedir $dh; @d == 2 };
+        opendir my ($dh), $dir or die; my @d = grep { /\Acasehome\z/i } readdir $dh; closedir $dh; @d == 2 };
   SKIP: {
         skip 'non-ASCII case-sensitive directory not stageable on this leg, named unrun never a pass', 2
           if !$distinct;
@@ -805,7 +826,7 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     diag "723 fsutil sibling rc=$? $set_out";
     make_path( File::Spec->catdir( $dir, 'CaseHome' ) );
     my $distinct = eval { make_path( File::Spec->catdir( $dir, 'casehome' ) );
-        opendir my ($dh), $dir or die; my @d = grep { /casehome/i } readdir $dh; closedir $dh; @d == 2 };
+        opendir my ($dh), $dir or die; my @d = grep { /\Acasehome\z/i } readdir $dh; closedir $dh; @d == 2 };
   SKIP: {
         skip 'case-sensitive sibling not stageable on this leg, named unrun never a pass', 2 if !$distinct;
         my $home = File::Spec->catdir( $dir, 'CaseHome' );
@@ -823,7 +844,182 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     }
 }
 
-done_testing();
+# 13. Issue 777 (723 follow-up): ps1_component_equal folds i==0
+# with no governing-directory query. Right for a drive letter or
+# UNC server, wrong for an ordinary relative first filename: a
+# missing relative layer keeps its spelling (stat fails), so in a
+# case-SENSITIVE process directory CaseHome\Gone777 and
+# casehome\Gone777 are distinct layers and dedup must keep both
+# state lookups. Tolerant directory still dedups to one; exact
+# duplicates still dedup; sibling prefix refused; existing
+# layers resolve absolute and were already governed (controls).
+# Perl needs no fix and is pinned as the premise: no volume means
+# exact descent, and runtime_layers seen is exact identity.
+# Inherited road, not a direct C call: layers arrive only through
+# DEVELOPER_DASHBOARD_RUNTIME_LAYERS and the helper process really
+# starts in the governing directory. UNC server missing layers
+# are NOT staged (a nonexistent server stat can eat the leg on
+# network timeout); the UNC exemption stands on the 723 class
+# cells and code read, named here, never claimed run.
+# Structural audit (second fault at this gate): every road here
+# is loud or proven. Helper is list-form open3 (no shell quoting),
+# bounded 60s, chdir/back checked, PERL5LIB has no empty element;
+# env layers are newline-joined fixed spellings with no spaces or
+# quotes; fsutil enable path is catdir (no trailing separator,
+# quoted for spaces) with output diag'd and distinctness proven by
+# anchored readdir, never by fsutil's word; root query is the one
+# trailing-separator command and is unquoted after plain-drive
+# validation; tolerant probe is anchored one-entry; premises red
+# by name (Perl exact, tolerant, missing chains, HARD sensitive);
+# the only skips are rooted-sensitive/unqueryable (2, outcome
+# genuinely leg-dependent) and premise-red (7, loud above). No
+# platform discriminator beyond $^O.
+{
+    ok( !Developer::Dashboard::PathIdentity::_same_or_descendant_path(
+            'casehome\Gone777', 'CaseHome\Gone777', empty_fallback => 0 ),
+        '777 premise: Perl relative identity is exact (no volume, no fold)' );
+    my $n = 0;
+    my $rel = sub {
+        my ( $proc, $home, @layers ) = @_;
+        my $state = File::Spec->catdir( $proc, '..', 'st777-' . ++$n );
+        my ( $rc, $out, $err ) = _run_ps1( $home, $proc, $state,
+            { DEVELOPER_DASHBOARD_RUNTIME_LAYERS => join( "\n", @layers ) }, $proc );
+        return ( $rc, $out, $err, _roots($state) );
+    };
+    # Case-tolerant governing directory.
+    {
+        my $base = File::Temp->newdir;
+        my $proc = File::Spec->catdir( $base, 'Tolerant777' );
+        my $home = File::Spec->catdir( $base, 'Home777' );
+        make_path($proc); make_path($home);
+        make_path( File::Spec->catdir( $proc, 'Probe777' ) );
+        my $tolerant = eval { make_path( File::Spec->catdir( $proc, 'probe777' ) );
+            opendir my ($dh), $proc or die; my @d = grep { /\Aprobe777\z/i } readdir $dh; closedir $dh; @d == 1 };
+        ok( $tolerant, '777 premise: governing directory really case-tolerant (one probe entry, never assumed)' );
+        my ( $rc1, undef, $e1, $one ) = $rel->( $proc, $home, 'CaseHome\Gone777' );
+        is( $rc1, 0, '777 tolerant control: one missing relative layer renders' ) or diag $e1;
+        ok( !-e File::Spec->catdir( $proc, 'CaseHome' ), '777 tolerant premise: chain really missing, never created' );
+        my ( $rc2, undef, $e2, $evil ) = $rel->( $proc, $home, 'CaseHome\Gone777', 'CaseHomeEvil\Gone777' );
+        is( $rc2, 0, '777 sibling prefix: renders' ) or diag $e2;
+        is( scalar @$evil, scalar(@$one) + 1,
+            '777 sibling prefix: CaseHomeEvil is a distinct root, count load-bearing' );
+        my ( $rc3, $out3, $e3, $pair ) = $rel->( $proc, $home, 'CaseHome\Gone777', 'casehome\gone777' );
+        is( $rc3, 0, '777 tolerant miscased: renders' ) or diag $e3;
+        like( $out3, qr/\d{4}-\d{2}-\d{2}/, '777 tolerant miscased: real render' );
+        is( scalar @$pair, scalar @$one,
+            '777 AC2: tolerant directory dedups the miscased relative pair to exactly one' );
+        # Rooted ordinary first component: governing directory is
+        # the drive root. Missing asserted; root tolerance judged
+        # by a READ-ONLY fsutil query (never writing at the root) -
+        # a sensitive or unqueryable root skips the two cells by
+        # name rather than pinning a wrong outcome.
+        my $drive = substr( $proc, 0, 2 );
+        ok( $drive =~ /\A[A-Za-z]:\z/ && !-e "$drive\\CaseHome777" && !-e "$drive\\casehome777",
+            '777 rooted premise: plain drive, chain really missing at the drive root, both spellings' );
+        # Unquoted on purpose (drive validated plain above): a
+        # quoted trailing backslash is an escaped quote to Windows
+        # argv parsing, so fsutil would receive C:" and the cells
+        # would skip forever.
+        my $q = $drive =~ /\A[A-Za-z]:\z/
+          ? qx{fsutil.exe file queryCaseSensitiveInfo $drive\\ 2>&1} : '';
+        $q //= '';
+        diag "777 root query: $q";
+      SKIP: {
+            skip 'drive root case-sensitive or unqueryable, rooted cells unjudged never a pass', 2
+              if $q !~ /disabled/i;
+            my ( undef, undef, undef, $rone ) = $rel->( $proc, $home, '\CaseHome777\Gone777' );
+            my ( $rc4, undef, $e4, $rpair ) = $rel->( $proc, $home, '\CaseHome777\Gone777', '\casehome777\gone777' );
+            is( $rc4, 0, '777 rooted: renders' ) or diag $e4;
+            is( scalar @$rpair, scalar @$rone, '777 rooted: tolerant drive root still dedups to one' );
+        }
+        # Hostile gap: drive-relative arm the fix names. For the
+        # CURRENT drive its current directory is the process
+        # directory, so it stages here exactly.
+        {
+            my $drv = substr( $proc, 0, 2 );
+            my ( undef, undef, undef, $done ) = $rel->( $proc, $home, $drv . 'CaseHome\Gone777' );
+            my ( $rcd, undef, $ed, $dpair ) = $rel->( $proc, $home, $drv . 'CaseHome\Gone777', $drv . 'casehome\gone777' );
+            is( $rcd, 0, '777 drive-relative tolerant: renders' ) or diag $ed;
+            is( scalar @$dpair, scalar @$done, '777 drive-relative tolerant: miscased filename dedups to one' );
+          SKIP: {
+                my ($free) = grep { !-e "$_:\\" } ( 'Q' .. 'Z' );
+                skip 'no unused drive letter on this leg, bare-drive arm named unrun', 2 if !$free;
+                my ( undef, undef, undef, $bone ) = $rel->( $proc, $home, "$free:" );
+                my ( $rcb, undef, $eb, $bpair ) = $rel->( $proc, $home, "$free:", lc($free) . ':' );
+                is( $rcb, 0, '777 bare unused drive: renders' ) or diag $eb;
+                is( scalar @$bpair, scalar @$bone, '777 bare drive letter carries no case: Q: and q: one layer' );
+            }
+        }
+        # Existing tolerant control.
+        make_path( File::Spec->catdir( $proc, 'RelHome777', 'Layer777' ) );
+        my ( undef, undef, undef, $xone ) = $rel->( $proc, $home, 'RelHome777\Layer777' );
+        my ( $rc5, undef, $e5, $xpair ) = $rel->( $proc, $home, 'RelHome777\Layer777', 'relhome777\layer777' );
+        is( $rc5, 0, '777 existing tolerant: renders' ) or diag $e5;
+        is( scalar @$xpair, scalar @$xone, '777 existing tolerant: one directory, one root' );
+    }
+    # Case-sensitive governing directory, real per-directory.
+    {
+        my $base = File::Temp->newdir;
+        my $proc = File::Spec->catdir( $base, 'Sensitive777' );
+        my $home = File::Spec->catdir( $base, 'Home777' );
+        make_path($proc); make_path($home);
+        my $set_out = qx{fsutil.exe file setCaseSensitiveInfo "$proc" enable 2>&1};
+        $set_out //= '';
+        diag "777 fsutil rc=$? $set_out";
+        make_path( File::Spec->catdir( $proc, 'CaseHome' ) );
+        my $distinct = eval { make_path( File::Spec->catdir( $proc, 'casehome' ) );
+            opendir my ($dh), $proc or die; my @d = grep { /\Acasehome\z/i } readdir $dh; closedir $dh; @d == 2 };
+        # HARD unconditionally, both Windows legs proven, no
+        # arch classifier (an emulated x64 Perl reads AMD64 and
+        # PROCESSOR_ARCHITEW6432 is 32-bit WOW64 only, so the env
+        # cannot discriminate and a skip keyed on it could go
+        # silent on a proven leg). Evidence: build 1533 Windows
+        # x64, fsutil rc=0 case-sensitive enabled three times,
+        # ok120/121/138 ran not skipped; Peter ARM64 probe
+        # case-probe-777.log, native PowerShell in TEMP, enable
+        # rc0, query enabled, CaseName/casename distinct contents.
+        # Residual named: fsutil from emulated Perl on ARM64 is
+        # unrun - the first proof decides, and a staging failure
+        # reds this premise loudly, never a silent skip.
+        diag '777 arch (diag only, never a discriminator): '
+          . ( $ENV{PROCESSOR_ARCHITECTURE} || 'undef' ) . '/'
+          . ( $ENV{PROCESSOR_ARCHITEW6432} || 'undef' );
+        ok( $distinct,
+            '777 premise HARD both Windows legs: real case-sensitive governing directory, both names exist, no skip' );
+      SKIP: {
+            skip 'premise red above, deciding cells unjudged never a pass', 11 if !$distinct;
+            my ( $rc1, undef, $e1, $one ) = $rel->( $proc, $home, 'CaseHome\Gone777' );
+            is( $rc1, 0, '777 sensitive control: one missing relative layer renders' ) or diag $e1;
+            my ( $rc2, $out2, $e2, $pair ) = $rel->( $proc, $home, 'CaseHome\Gone777', 'casehome\Gone777' );
+            is( $rc2, 0, '777 sensitive miscased: renders' ) or diag $e2;
+            like( $out2, qr/\d{4}-\d{2}-\d{2}/, '777 sensitive miscased: real render' );
+            is( scalar @$pair, scalar(@$one) + 1,
+                '777 AC1: distinct relative layers in a case-sensitive directory keep BOTH state lookups' );
+            my ( undef, undef, undef, $dup ) = $rel->( $proc, $home, 'CaseHome\Gone777', 'CaseHome\Gone777' );
+            is( scalar @$dup, scalar @$one, '777 sensitive: exact duplicate still dedups to one' );
+            make_path( File::Spec->catdir( $proc, 'CaseHome', 'Layer777' ) );
+            make_path( File::Spec->catdir( $proc, 'casehome', 'Layer777' ) );
+            my ( undef, undef, undef, $xone ) = $rel->( $proc, $home, 'CaseHome\Layer777' );
+            my ( $rc3, undef, $e3, $xpair ) = $rel->( $proc, $home, 'CaseHome\Layer777', 'casehome\Layer777' );
+            is( $rc3, 0, '777 existing sensitive: renders' ) or diag $e3;
+            is( scalar @$xpair, scalar(@$xone) + 1,
+                '777 existing sensitive: both real directories retained' );
+            # Drive-relative sensitive: filename judged exactly,
+            # drive letter never carries case (strcmp a+2 arm).
+            my $drv = substr( $proc, 0, 2 );
+            my ( $rc4, undef, $e4, $done ) = $rel->( $proc, $home, $drv . 'CaseHome\Gone777' );
+            is( $rc4, 0, '777 drive-relative sensitive control: renders' ) or diag $e4;
+            my ( $rc5, undef, $e5, $dpair ) = $rel->( $proc, $home, $drv . 'CaseHome\Gone777', $drv . 'casehome\Gone777' );
+            is( $rc5, 0, '777 drive-relative sensitive miscased: renders' ) or diag $e5;
+            is( scalar @$dpair, scalar(@$done) + 1,
+                '777 drive-relative sensitive: distinct filenames keep BOTH lookups' );
+            my ( undef, undef, undef, $lpair ) = $rel->( $proc, $home, $drv . 'CaseHome\Gone777', ( $drv =~ /\A[A-Z]/ ? lc($drv) : uc($drv) ) . 'CaseHome\Gone777' );
+            is( scalar @$lpair, scalar @$done,
+                '777 drive-relative sensitive: miscased drive letter, exact filename, still one' );
+        }
+    }
+}
+
 
 
 __END__
