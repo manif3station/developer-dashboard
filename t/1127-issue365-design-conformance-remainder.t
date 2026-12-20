@@ -1579,6 +1579,64 @@ is( $i756_tags->( _ancestor_chain(
     '',
     'issue 756: a script end tag inside a quoted attribute closes nothing, so the unclosed script holds the rest' );
 
+# Visitor attack (Iris): three shapes a sequential strip, a
+# naive raw opener or the standing attribute readers green by
+# accident above. A raw opener inside another region: stripping
+# script first finds the opener in the comment, and the unclosed
+# script the cells above demand then swallows the page; the
+# textarea source likewise holds a script opener and a comment
+# opener. Only a scanner that judges each region where it
+# stands leaves the chain whole.
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><!-- retired <script> markup -->'
+          . '<div class="editor-workspace">'
+          . '<textarea class="instruction-source"><script><!-- source</textarea>'
+          . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+          . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a script opener inside a comment or a textarea opens no raw text' );
+
+# The biting quoted-opener form: a greater-than before the end
+# tag inside the attribute, so a naive [^>]* opener ends inside
+# the quotes and the strip stops at the attribute end tag,
+# leaving the raw </main> standing as markup. (The end-tag-only
+# cells above green that opener by accident.)
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script data-note="> </script>">var h = "</main>";</script>'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a greater-than and an end tag inside a script quoted attribute end neither tag nor raw text' );
+
+# Attribute readers judge attributes, never quoted text: a
+# single-quoted title naming fake class, id and style beside the
+# real ones, on the ancestor and on the served paragraph alike.
+my $i756_fake_attrs = q{title=' class="fake" id="fake" style="line-height: 9"'};
+my $i756_attr_page =
+    '<html><body><main><div ' . $i756_fake_attrs
+  . ' class="editor-workspace" id="ws" style="line-height: 2">'
+  . '<aside class="editor-guide"><p ' . $i756_fake_attrs
+  . ' class="editor-guide-check" id="real" style="line-height: 2">x</p></aside></div>'
+  . '</main></body></html>';
+my $i756_attr_chain  = _ancestor_chain( $i756_attr_page, 'editor-guide-check' );
+my $i756_attr_served = _served_element( $i756_attr_page, 'editor-guide-check' );
+is( join( '|',
+        $i756_tags->($i756_attr_chain),
+        $i756_attr_chain->[1]{class} // '', $i756_attr_chain->[1]{id} // '',
+        $i756_attr_chain->[1]{inline}{'line-height'} // '',
+        $i756_attr_served->{class}, $i756_attr_served->{id},
+        $i756_attr_served->{inline}{'line-height'} // '' ),
+    'aside,div,main,body,html|editor-workspace|ws|2|editor-guide-check|real|2',
+    'issue 756: fake attributes inside a quoted title are never the class, id or inline style read' );
+
+my $i756_served_style = _served_element(
+    q{<style>.x::after { content: '<p class="editor-guide-check" id="fake" style="line-height: 9">f</p>'; }</style>}
+      . '<title><p class="editor-guide-check" id="titled" style="line-height: 8">t</p></title>'
+      . '<p class="editor-guide-check" id="real" style="line-height: 2">x</p>',
+    'editor-guide-check' );
+is( $i756_served_style->{id} . '|' . ( $i756_served_style->{inline}{'line-height'} // '' ),
+    'real|2',
+    'issue 756: the served element is never a paragraph inside a style or a title' );
+
 done_testing();
 
 __END__
