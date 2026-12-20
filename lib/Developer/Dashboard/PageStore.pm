@@ -355,7 +355,17 @@ sub save_page_with_ordering {
     my $id = $page->as_hash->{id};
     die 'Saved pages require an id' if !defined $id || $id eq '';
     my $validated = $self->_validated_page_id($id);
-    my $content   = $page->canonical_instruction;
+
+    # Issue 627 with 661: settle the NFC id before the content
+    # is made, exactly as save_page settles it before writing.
+    # Judged the other way round, the duplicate check and the
+    # acked revision hashed an NFD BOOKMARK line the disk never
+    # held - the editor's next carrier, its duplicate and a
+    # lost ack all met a false conflict against its own text.
+    # Validation stands first, so a reserved name mints no
+    # ordering state at all.
+    $page->{id} = _nfc_id_spelling($id);
+    my $content = $page->canonical_instruction;
 
     my $state_file = $self->_ordering_state_file($validated);
     my $lock;
