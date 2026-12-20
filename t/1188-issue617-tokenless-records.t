@@ -584,9 +584,18 @@ sub _own_record617 {
     my $deadline = time() + 30;
     while (1) {
         my $r = _read617( sub { $m->web_state } );
-        return 1 if !$r->{died} && ( $r->{port} // 0 ) == $port
+        # Complete content, never pid and port alone (June
+        # re-attack root cause): a tokenless, wrong-kind or
+        # wrong-scope record under a fresh pid is not own.
+        if ( !$r->{died} && ( $r->{port} // 0 ) == $port
           && ( $r->{pid} // 0 ) > 0
-          && ( !defined $stranger || $r->{pid} != $stranger );
+          && ( !defined $stranger || $r->{pid} != $stranger )
+          && ( $r->{kind} // '' ) eq 'serve'
+          && ( $r->{runtime} // '' ) eq $m->{paths}->state_root
+          && ( $r->{home} // '' ) eq $m->{paths}->home ) {
+            my %live = $m->_record_identity_fields( $r->{pid}, 'serve' );
+            return 1 if _token_exact( $r, \%live );
+        }
         return 0 if time() >= $deadline;
         sleep 0.25;
     }
@@ -1295,6 +1304,7 @@ SKIP: {
     # Then two untouched homes: guard in one, real stop in the
     # other, neither consuming the other's record.
     ok( ( _read617( sub { $m2->web_state } )->{pid} // 0 ) == $innocent
+          && _token_exact( _read617( sub { $m2->web_state } ), \%id )
           && !( _gate617( $m2, [$innocent], kind => 'serve' ) )->{$innocent},
         '617 mismatched premise: the product reads the record and it proves nobody' );
     my @w;
@@ -1309,7 +1319,8 @@ SKIP: {
     $id3{startticks} += 999_999 if defined $id3{startticks};
     $id3{starttime}  += 999_999 if defined $id3{starttime};
     _write_raw( $ff3->web_state, { pid => $innocent, port => 1, status => 'stopped', %id3 } );
-    ok( ( _read617( sub { $m3->web_state } )->{pid} // 0 ) == $innocent,
+    ok( ( _read617( sub { $m3->web_state } )->{pid} // 0 ) == $innocent
+          && _token_exact( _read617( sub { $m3->web_state } ), \%id3 ),
         '617 mismatched premise: the stop home record stands untouched by the guard' );
     my ( $e2, $o2 ) = _real_d2_stop($h3);
     ok( $e2 && $o2 =~ /(?:mismatch|unproven|stale|recycled|does not match)[^\n]*\b$innocent\b|\b$innocent\b[^\n]*(?:mismatch|unproven|stale|recycled)/i,
@@ -2340,8 +2351,9 @@ SKIP: {
               && ( $at_spawn->{status} // '' ) eq 'starting',
             '617 CR(b): the proven starter record exact still stands at the helper spawn' )
           or diag 'at spawn: ' . ( ref $at_spawn ? json_encode($at_spawn) : ( $at_spawn // 'undef' ) );
+        my %child_id = $m->_record_identity_fields( $child, 'serve' );
         ok( _complete617_local( $at_poll, $$, $paths, \%id )
-              || ( ref $at_poll eq 'HASH' && ( $at_poll->{pid} // 0 ) == $child ),
+              || _complete617_local( $at_poll, $child, $paths, \%child_id ),
             '617 CR(b): no identity window after the spawn either - starter record stands until a helper record replaces it' )
           or diag 'at poll: ' . ( ref $at_poll ? json_encode($at_poll) : ( $at_poll // 'undef' ) );
     }
@@ -2367,12 +2379,28 @@ SKIP: {
         ok( $stands && "$e1$w1" =~ /\b$helper\b/,
             '617 unproven family premise: first stop leaves the unprovable helper standing, named by pid' )
           or diag "helper=$helper stands=$stands err=$e1 warn=$w1";
+        # Content, never a file standing: named in words by
+        # pid, or a persisted record carrying the helper pid
+        # marked unproven. Any retained or unrelated file
+        # under a silent stop reds. A third stop too: naming
+        # once and forgetting is the same silent clean, and
+        # the helper alive throughout covers TERM and KILL.
+        my $answers = sub {
+            my ( $words ) = @_;
+            return 1 if $words =~ /\b$helper\b/;
+            my $body = _slurp617( $f->web_state );
+            return ( $body =~ /\b$helper\b/
+                  && $body =~ /unproven|unprovable|not proven/i ) ? 1 : 0;
+        };
         my ( $m2 ) = _manager($h);
         my ( undef, $e2, $w2 ) = _captured617( sub { $m2->stop_web } );
-        ok( $stands && kill( 0, $helper )
-              && ( "$e2$w2" =~ /\b$helper\b/ || -f $f->web_state ),
-            '617 unproven family: a later stop still names or retains the member, never silent clean, never signalled unproven' )
-          or diag "err=$e2 warn=$w2 state=" . ( -f $f->web_state ? 1 : 0 );
+        my $second = $answers->("$e2$w2") && kill( 0, $helper );
+        my ( $m3 ) = _manager($h);
+        my ( undef, $e3, $w3 ) = _captured617( sub { $m3->stop_web } );
+        ok( $stands && $second && $answers->("$e3$w3") && kill( 0, $helper ),
+            '617 unproven family: later stops still name the member or persist it unproven by pid, never silent clean, never signalled unproven' )
+          or diag "second err=$e2 warn=$w2 third err=$e3 warn=$w3 state="
+            . _slurp617( $f->web_state );
     }
 }
 # kill(0) never proved unsignalled: the innocent recorded
