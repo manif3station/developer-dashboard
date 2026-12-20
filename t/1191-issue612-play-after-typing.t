@@ -14811,21 +14811,30 @@ RACE627
           : 'died: ' . substr( $error // '', 0, 160 );
     }
     for my $case (
-        [ 'an encoded dot segment with an encoded slash, a standing 400 control', 'jumpdot625', '/app/%2e%2e%2fplain625' ],
-        [ 'an encoded dot segment before a real slash, a standing 400 control',   'jumpdotb625', '/app/%2e%2e/plain625' ],
-        [ 'an encoded NUL behind a standing page, the real defect here',        'jumpnul625', '/app/plain625%00junk625' ],
+        # CodeRabbit, 20 Dec 2026: exact status and exact
+        # fixed body per case, never any 4xx in words. The NUL
+        # shared a loop accepting 400-499, so a mutant dropping
+        # \x00 from the control class dispatches it downstream
+        # (proven: 400 Invalid page id) and would green the
+        # whole file. Controls are
+        # refused by the bookmark road itself; dot segments
+        # decode lawfully and are refused downstream as page
+        # ids, which is their standing exact answer.
+        [ 'an encoded dot segment with an encoded slash, a standing 400 control', 'jumpdot625', '/app/%2e%2e%2fplain625', "Invalid page id\n" ],
+        [ 'an encoded dot segment before a real slash, a standing 400 control',   'jumpdotb625', '/app/%2e%2e/plain625', "Invalid page id\n" ],
+        [ 'an encoded NUL behind a standing page, the real defect here',        'jumpnul625', '/app/plain625%00junk625', "Invalid bookmark target\n" ],
       )
     {
-        my ( $label, $id, $target ) = @$case;
+        my ( $label, $id, $target, $body625 ) = @$case;
         my ( $response, $error ) = do {
             local $SIG{__WARN__} = sub { };
             $jump625->( $id, $target );
         };
-        ok( $response && $response->[0] >= 400 && $response->[0] < 500
-              && $text625->( $response->[2] ) =~ /[A-Za-z]{3,}/
+        ok( $response && $response->[0] == 400
+              && $text625->( $response->[2] ) eq $body625
               && !$renders625->( $response, 'plain-mk625' )
               && !$leaks625->( $response->[2] ),
-            "625 bookmark negative: $label is refused 4xx in words after the one decode, never dispatched, truncated onto the standing page, or answered with a path" )
+            "625 bookmark negative: $label is refused exact 400 in its fixed words after the one decode, never dispatched to a 404, truncated onto the standing page, or answered with a path" )
           or diag $response ? "answered $response->[0]: " . substr( $text625->( $response->[2] ), 0, 120 )
           : 'died: ' . substr( $error // '', 0, 160 );
     }
