@@ -57,6 +57,37 @@ use warnings;
 # focus rules clear the browser outline, so the title input
 # cannot double-ring. The census also catches outline-style:
 # none and outline-width: 0, not the shorthand alone.
+#
+# Re-attack round, structural fix at the detection seam. The
+# first cascade check asked whether a target SPELLED a seat as
+# a dot-class, so [class~="editor-stack"], a universal under
+# .editor-block, and their whole family greened. The question
+# is now inverted: a box-shadow or a visible outline anywhere
+# in the served stylesheet is refused unless its selector is
+# PROVEN disjoint from both seats, or it is the exact ring on
+# an exact focus selector. The seats are premises: a div whose
+# sole class is editor-stack and an input whose sole class is
+# editor-title-input, neither with an id. Proven disjoint is
+# therefore only: a pseudo-element target; a target element
+# that is neither div nor input; or a target requiring, outside
+# any functional pseudo-class, an id or a class other than the
+# two seat classes. Everything else may match and reds, in any
+# spelling and at any specificity, order, state or !important:
+# dot, [class], [class~=], [class*=], [class^=], [class$=],
+# [class|=], other attributes, universal, bare div/input,
+# :is/:where/:matches/:not/:has wrappers, CSS-escaped names
+# (escapes decoded before judging), substring and case forms,
+# ancestors, combinators and media. Selector-list commas inside
+# a wrapper split into fragments and each fragment is judged,
+# so a seat-bearing arm cannot hide behind a disjoint one.
+# Specificity is never computed: refusing every may-match
+# shadow is stronger than ranking it, and the stylesheet today
+# carries no box-shadow at all, so nothing legitimate is lost;
+# a future shadow on a provably disjoint seat (a modal, a
+# button) still passes. Honest bound: this judges the served
+# stylesheet, not inline styles or a stylesheet minted later,
+# and a selector requiring another class is disjoint only while
+# the sole-class premises stand, which is why they are asserted.
 
 use Cwd qw(getcwd);
 use File::Temp qw(tempdir);
@@ -118,6 +149,48 @@ sub _rules {
     return $out;
 }
 
+# CSS escapes decoded, so .\65 ditor-stack and .editor\-stack
+# judge as what the browser sees.
+sub _unescape {
+    my $s = shift;
+    $s =~ s/\\([0-9a-fA-F]{1,6})[ \t\n\f]?/chr hex $1/ge;
+    $s =~ s/\\(.)/$1/gs;
+    return $s;
+}
+
+# Last compound of a selector, combinators counted only outside
+# parentheses, brackets and quotes.
+sub _target {
+    my $s = shift;
+    my ( $depth, $quote, $cut ) = ( 0, '', 0 );
+    for my $i ( 0 .. length($s) - 1 ) {
+        my $ch = substr $s, $i, 1;
+        if    ($quote)              { $quote = '' if $ch eq $quote }
+        elsif ( $ch =~ /["']/ )     { $quote = $ch }
+        elsif ( $ch =~ /[(\[]/ )    { $depth++ }
+        elsif ( $ch =~ /[)\]]/ )    { $depth-- if $depth }
+        elsif ( !$depth && $ch =~ /[\s>+~]/ ) { $cut = $i + 1 }
+    }
+    return substr $s, $cut;
+}
+
+# Proven disjoint from a div.editor-stack and an
+# input.editor-title-input, sole classes, no ids. Anything not
+# proven here may match a seat.
+sub _disjoint {
+    my $target = _target( _unescape(shift) );
+    return 1 if $target =~ /::/;    # a pseudo-element is not the seat
+    my $outside = $target;
+    1 while $outside =~ s/\([^()]*\)//g;
+    $outside =~ s/\[[^\]]*\]//g;    # attributes prove nothing here
+    return 1 if $outside =~ /#[\w-]/;
+    return 1 if grep { $_ ne 'editor-stack' && $_ ne 'editor-title-input' }
+      $outside =~ /\.([\w-]+)/g;
+    my ($element) = $outside =~ /\A([a-zA-Z][\w-]*)/;
+    return 1 if $element && lc $element ne 'div' && lc $element ne 'input';
+    return 0;
+}
+
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
@@ -164,6 +237,10 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     # Premises: the script really mints every seat, and both
     # textareas go inside a stack while the title input does not.
     like( $html, qr/stack\.className = 'editor-stack'/, "$name premise: script mints the stack" );
+    ok( $html =~ /createElement\('div'\);\s*stack\.className = 'editor-stack';/
+          && $html =~ /createElement\('input'\);\s*input\.className = 'editor-title-input';/
+          && $html !~ /\b(?:stack|input)\.id\s*=/,
+        "$name premise: seats are div.editor-stack and input.editor-title-input, sole classes, no id" );
     like( $html, qr/wrapper\.className = 'editor-block'/,
         "$name premise: both seats live in the .editor-block wrapper" );
     like( $html, qr/stack\.appendChild\(area\)/,  "$name premise: title area lives in a stack" );
@@ -218,28 +295,27 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     }
     is_deeply( \@resting, [], "$name AC4: no ring at rest" ) or diag "@resting";
 
-    # Cascade, class-wide: nothing may outrank or tie-and-follow
-    # the focus rules on these seats, whatever its spelling.
+    # Cascade, structural: every box-shadow or visible outline
+    # in the stylesheet is the exact ring on an exact focus
+    # selector, or proven disjoint from both seats, or it reds.
+    my %exact_ring = map { $_ => 1 }
+      ( '.editor-stack:focus-within', '.editor-block .editor-stack:focus-within',
+        '.editor-title-input:focus',  '.editor-block .editor-title-input:focus' );
     my @cascade;
     for my $r (@$rules) {
         for my $s ( @{ $r->{selectors} } ) {
             for my $prop ( grep { $_ eq 'box-shadow' || /\Aoutline/ } keys %{ $r->{decl} } ) {
-                push @cascade, "$s $prop: $r->{decl}{$prop} (!important anywhere)"
-                  if $r->{decl}{$prop} =~ /!\s*important/;
-            }
-            my ($target) = $s =~ /([^\s>+~]+)\z/;
-            next if $target =~ /::/;    # a pseudo-element is not the seat
-            next unless $target =~ /\.(?:editor-stack|editor-title-input)(?![\w-])/;
-            next if $s =~ /:focus/;     # focus ground judged exact above and in drift
-            push @cascade, "$s resting box-shadow: $r->{decl}{'box-shadow'}"
-              if defined $r->{decl}{'box-shadow'};
-            for my $prop ( grep { /\Aoutline/ } keys %{ $r->{decl} } ) {
-                push @cascade, "$s resting $prop: $r->{decl}{$prop}"
-                  unless $r->{decl}{$prop} =~ /\A(?:none|0(?:px)?)\z/;
+                my $v = $r->{decl}{$prop};
+                push @cascade, "$s $prop: $v (!important anywhere)"
+                  if $v =~ /!\s*important/;
+                next if $prop =~ /\Aoutline/ && $v =~ /\A(?:none|0(?:px)?|hidden)\z/;
+                next if $prop eq 'box-shadow' && $v eq $RING && $exact_ring{$s};
+                push @cascade, "$s [$r->{cond}] $prop: $v (not proven disjoint from a seat)"
+                  unless _disjoint($s);
             }
         }
     }
-    is_deeply( \@cascade, [], "$name cascade: no resting shadow, visible outline or !important can kill the ring" )
+    is_deeply( \@cascade, [], "$name cascade: no shadow or visible outline may match a seat, in any spelling" )
       or diag join "\n", @cascade;
 
     # AC5 drift: every focus rule naming a seat, media included,
