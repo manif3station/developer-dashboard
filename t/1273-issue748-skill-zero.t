@@ -32,7 +32,7 @@
 # name, Config, DockerCompose, EnvLoader, CLI Complete and
 # Which, ajax file paths, route-spec lookups (727). Command
 # named 0 and static FILE named 0 are different identities:
-# filename 0 is ticket 750, unruled, not absorbed; here the
+# filename 0 is ticket 750, ruled separately, not absorbed; here the
 # static filename is ordinary. Empty and absent keep loud
 # refusals. Traversal stays refused; 661 unchanged.
 #
@@ -108,12 +108,13 @@ sub _skill {
     _write( "$root/dashboards/index",   _page( "index$tag",   "INDEX$tag" ) );
     _write( "$root/dashboards/0",       _page( "zero$tag",    "ROUTEZERO$tag" ) );
     _write( "$root/dashboards/nav/$tag.tt", "<div>NAV$tag</div>\n" );
-    _write( "$root/dashboards/ajax/plain748", "print 'AJAX$tag';" );
-    _write( "$root/dashboards/ajax/other748", "print 'OTHER$tag';" );
-    _write( "$root/dashboards/ajax/0",        "print 'AJAXZERO$tag';" );
+    _write( "$root/dashboards/ajax/plain748", "print '[AJAX$tag]';" );
+    _write( "$root/dashboards/ajax/other748", "print '[OTHER$tag]';" );
+    _write( "$root/dashboards/ajax/0",        "print '[AJAXZERO$tag]';" );
     _write( "$root/dashboards/public/js/info748.js",     "STATIC$tag\n" );
     _write( "$root/dashboards/public/others/info748.txt", "OTHERS$tag\n" );
     _write( "$root/cli/hello748", "#!/usr/bin/env perl\nprint 'CLI$tag';\n", 0755 );
+    _write( "$root/cli/__init__", "#!/usr/bin/env perl\nprint '[INIT$tag]';\n", 0755 );
     _write( "$root/cli/hello748.d/10-hook",
         "#!/usr/bin/env perl\nprint 'HOOK$tag';\n", 0755 );
     _write( "$root/config/routes.json", $args{routes} ) if $args{routes};
@@ -160,7 +161,7 @@ _skill( "$plain/skills/child748", 'PCHILD', name => 'child748' );
 $store->save_page( Developer::Dashboard::PageDocument->new(
     id => '0', title => 'PageZero748', layout => { body => 'PAGEZERO748' } ) );
 _write( File::Spec->catfile( $paths->dashboards_root, 'ajax', '0' ),
-    "print 'SAVEDAJAXZERO748';" );
+    "print '[SAVEDAJAXZERO748]';" );
 
 # Controls whole, before skill 0 stands: every road this ticket
 # demands for 0 already answers for an ordinary skill, so a red
@@ -170,16 +171,16 @@ _write( File::Spec->catfile( $paths->dashboards_root, 'ajax', '0' ),
         [ '/skill/plain748/bookmarks',          '"skill":"plain748"' ],
         [ '/skill/plain748/bookmarks/welcome',  'WELCOMEPLAIN' ],
         [ '/skill/plain748/welcome',            'WELCOMEPLAIN' ],
-        [ '/ajax/plain748/plain748',            'AJAXPLAIN' ],
-        [ '/ajax/plain748/0',                   'AJAXZEROPLAIN' ],
+        [ '/ajax/plain748/plain748',            '[AJAXPLAIN]' ],
+        [ '/ajax/plain748/0',                   '[AJAXZEROPLAIN]' ],
         [ '/js/plain748/info748.js',            'STATICPLAIN' ],
         [ '/others/plain748/info748.txt',       'OTHERSPLAIN' ],
         [ '/c748/plain',                        'WELCOMEPLAIN' ],
-        [ '/c748/plainajax',                    'AJAXPLAIN' ],
+        [ '/c748/plainajax',                    '[AJAXPLAIN]' ],
         [ '/c748/plainstatic',                  'STATICPLAIN' ],
-        [ '/ajax/plain748/child748/plain748',   'AJAXPCHILD' ],
+        [ '/ajax/plain748/child748/plain748',   '[AJAXPCHILD]' ],
         [ '/app/0',                             'PAGEZERO748' ],
-        [ '/ajax/0',                            'SAVEDAJAXZERO748' ],
+        [ '/ajax/0',                            '[SAVEDAJAXZERO748]' ],
     );
     my @bad = grep { !_has( _request( $_->[0] ), $_->[1] ) } @roads;
     my $page = _request('/skill/plain748/bookmarks/welcome');
@@ -247,16 +248,16 @@ ok( grep( { $_->{skill_name} eq '0' } $paths->installed_skill_entries ),
 
 {
     for my $case (
-        [ '/ajax/0/plain748',        'AJAXZERO',     'skill 0 ordinary handler' ],
-        [ '/ajax/0/0',               'AJAXZEROZERO', 'skill 0 handler 0' ],
+        [ '/ajax/0/plain748',        '[AJAXZERO]',     'skill 0 ordinary handler' ],
+        [ '/ajax/0/0',               '[AJAXZEROZERO]', 'skill 0 handler 0' ],
         [ '/js/0/info748.js',        'STATICZERO',   'skill 0 js static, ordinary filename' ],
         [ '/others/0/info748.txt',   'OTHERSZERO',   'skill 0 others static' ],
         [ '/c748/zero',              'WELCOMEZERO',  'skill 0 custom app route' ],
-        [ '/c748/zeroajax',          'AJAXZERO',     'skill 0 custom ajax route' ],
+        [ '/c748/zeroajax',          '[AJAXZERO]',     'skill 0 custom ajax route' ],
         [ '/c748/zerostatic',        'STATICZERO',   'skill 0 custom static route' ],
-        [ '/ajax/0/child748/plain748', 'AJAXZCHILD', 'child under skill 0 ajax' ],
+        [ '/ajax/0/child748/plain748', '[AJAXZCHILD]', 'child under skill 0 ajax' ],
         [ '/js/0/child748/info748.js', 'STATICZCHILD','child under skill 0 static' ],
-        [ '/ajax/plain748/0/plain748', 'AJAXPZERO',  'nested skill 0 ajax' ],
+        [ '/ajax/plain748/0/plain748', '[AJAXPZERO]',  'nested skill 0 ajax' ],
         [ '/js/plain748/0/info748.js', 'STATICPZERO','nested skill 0 static' ],
       )
     {
@@ -266,7 +267,7 @@ ok( grep( { $_->{skill_name} eq '0' } $paths->installed_skill_entries ),
           or diag _diag($got);
     }
     my $post = _request( '/ajax/0/plain748', method => 'POST', body => 'x=1' );
-    ok( _has( $post, 'AJAXZERO' ),
+    ok( _has( $post, '[AJAXZERO]' ),
         '748 ajax: a posted skill 0 handler runs on the same terms as the GET' )
       or diag _diag($post);
     my $ajaxpage = _request('/skill/0/bookmarks/ajaxpage');
@@ -355,6 +356,30 @@ CHILD
           && $cli_rc == 0 && index( $cli, 'CLIZERO' ) >= 0,
         '748 exec: skill 0 execs through the dispatcher and through the CLI _exec argv alike, streaming hooks included' )
       or diag "api rc=$rc $out; cli rc=$cli_rc $cli";
+}
+
+# Bare init through the real bin/d2: argv 0 must survive the
+# shift and the bare-init truth test both, and the dotted
+# switchboard resolves skill 0 too. Ordinary control first.
+{
+    my $d2 = "$Bin/../bin/d2";
+    my $run = sub {
+        my (@args) = @_;
+        my $out = qx{"$^X" "$d2" @args 2>&1};
+        return ( $? >> 8, $out // '' );
+    };
+    my ( $crc, $ctl ) = $run->('plain748');
+    ok( $crc == 0 && index( $ctl, '[INITPLAIN]' ) >= 0,
+        '748 bare premise: d2 plain748 runs its cli/__init__ through the real switchboard' )
+      or diag "rc=$crc $ctl";
+    my ( $rc, $out ) = $run->('0');
+    my ( $drc, $dotted ) = $run->('0.hello748');
+    ok( $rc == 0 && index( $out, '[INITZERO]' ) >= 0,
+        '748 bare: d2 0 runs skill 0 cli/__init__, argv and bare-init seats both length-judged, never usage' )
+      or diag "rc=$rc $out";
+    ok( $drc == 0 && index( $dotted, 'CLIZERO' ) >= 0,
+        '748 dotted: d2 0.hello748 resolves skill 0 through the switchboard' )
+      or diag "rc=$drc $dotted";
 }
 
 # Empty and absent keep the loud refusals, exact.
@@ -449,7 +474,7 @@ t/1273-issue748-skill-zero.t - a skill named exactly 0, supported whole
 
   prove -Iblib/lib -Iblib/arch -Ilib t/1273-issue748-skill-zero.t
 
-=head1 DESCRIPTION
+=head1 PURPOSE
 
 Pins issue 748, road 1: an ordinary skill renders with skill 0
 standing beside it, and skill 0 works whole - nav, bookmarks,
