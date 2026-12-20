@@ -728,6 +728,94 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
   SKIP: { skip 'denied access-0 governing parent not stageable as the leg user, bounded named unrun never claimed', 1; }
 }
 
+
+# 11. CodeRabbit PR757 major (4994318728), TRUE by code: env
+# layers come first and the folded identity_equal dedup drops
+# the HOME spelling when an env layer is the same directory in
+# other case, while Perl's exact-identity seen keeps both and
+# writes collector status under the case-preserving HOME key.
+# A fresh miscased root renders alarm icons (probed), so ok K
+# plus stopped X off decides which root C read. The vanished
+# pin above still demands folded env-env dedup, so a plain
+# exact-revert reds there: HOME spelling must win/stand.
+{
+    my $base = File::Temp->newdir;
+    my $home = File::Spec->catdir( $base, 'Mixed723' );
+    my $cwd  = File::Spec->catdir( $home, 'work' );
+    make_path($cwd);
+    my $state = File::Spec->catdir( $base, 'st' );
+    my $key = _collectors( $home, $cwd, $state );
+    my $layer = File::Spec->catdir( $home, '.developer-dashboard' );
+    ok( defined $key, 'CR major premise: Perl HOME state built' );
+    my ( $rc0, $out0, $err0 ) = _run_ps1( $home, $cwd, $state,
+        { DEVELOPER_DASHBOARD_RUNTIME_LAYERS => $layer } );
+    is( $rc0, 0, 'CR major control: exact env layer renders' ) or diag $err0;
+    like( $out0, qr/\x{2705}K/, 'CR major control: ok K from HOME root' );
+    my ( $rc, $out, $err ) = _run_ps1( $home, $cwd, $state,
+        { DEVELOPER_DASHBOARD_RUNTIME_LAYERS => uc $layer } );
+    is( $rc, 0, 'CR major miscased env: renders' ) or diag $err;
+    like( $out, qr/\x{2705}K/,
+        'CR major: HOME state root still read, env spelling never discards it' );
+    unlike( $out, qr/[\x{2705}\x{1F6A8}]X/, 'CR major: stopped record in HOME root read and off' );
+}
+
+# 11b. Same dedup loop, ancestor spelling: env UC mid layer must
+# not discard the discovered mid spelling Perl wrote status
+# under. A HOME-only preference reds here.
+{
+    my $base = File::Temp->newdir;
+    my $home = File::Spec->catdir( $base, 'Mixed723' );
+    my $mid  = File::Spec->catdir( $home, 'MidLayer723' );
+    my $cwd  = File::Spec->catdir( $mid, 'Sub' );
+    make_path($cwd);
+    my $mdir = File::Spec->catdir( $mid, '.developer-dashboard', 'config' );
+    make_path($mdir);
+    open my $mfh, '>', File::Spec->catfile( $mdir, 'config.json' ) or die $!;
+    print {$mfh} '{"collectors":[{"name":"midprobe723","command":"true","cwd":"home","interval":60,"indicator":{"name":"midprobe723","icon":"M","priority":1}}]}';
+    close $mfh;
+    my $state = File::Spec->catdir( $base, 'st' );
+    _collectors( $home, $cwd, $state, extra => ['midprobe723'] );
+    my ( $rc, $out, $err ) = _run_ps1( $home, $cwd, $state,
+        { DEVELOPER_DASHBOARD_RUNTIME_LAYERS => uc File::Spec->catdir( $mid, '.developer-dashboard' ) } );
+    is( $rc, 0, 'CR major ancestor: renders' ) or diag $err;
+    like( $out, qr/\x{2705}M/, 'CR major ancestor: discovered spelling state still read' );
+    unlike( $out, qr/[\x{2705}\x{1F6A8}]X/, 'CR major ancestor: stopped off' );
+}
+
+# 12. CodeRabbit minor (4994318725), FALSE as a lost lawful
+# layer: a distinct casehome sibling on a case-sensitive
+# directory is not under CaseHome, so its layer is never a
+# lawful ancestor layer; volume-folded descent admitting the
+# walk is pre-existing, and the folded exclusion/stop gives
+# the correct outcome (sibling not inherited, no overrun
+# above). Pinned so an exact-revert that inherits the sibling
+# or walks above reds.
+{
+    my $base = File::Temp->newdir;
+    my $dir = File::Spec->catdir( $base, 'Sensitive723' );
+    make_path($dir);
+    my $set_out = qx{fsutil.exe file setCaseSensitiveInfo "$dir" enable 2>&1};
+    diag "723 fsutil sibling rc=$? $set_out";
+    make_path( File::Spec->catdir( $dir, 'CaseHome' ) );
+    my $distinct = eval { make_path( File::Spec->catdir( $dir, 'casehome' ) );
+        opendir my ($dh), $dir or die; my @d = grep { /casehome/i } readdir $dh; closedir $dh; @d == 2 };
+  SKIP: {
+        skip 'case-sensitive sibling not stageable on this leg, named unrun never a pass', 2 if !$distinct;
+        my $home = File::Spec->catdir( $dir, 'CaseHome' );
+        my $cwd  = File::Spec->catdir( $dir, 'casehome', 'Sub' );
+        make_path($cwd);
+        _broken_layer( File::Spec->catdir( $dir, 'casehome' ) );
+        _broken_layer($dir);
+        my $paths = Developer::Dashboard::PathRegistry->new(
+            home => $home, cwd => $cwd, workspace_roots => [$cwd], project_roots => [] );
+        my @layers = $paths->runtime_layers;
+        ok( !grep { /\Qcasehome\E/ } @layers,
+            'CR minor: distinct sibling layer never inherited as an ancestor' ) or diag join "\n", @layers;
+        ok( !grep { /\A\Q$dir\E[\\\/]\.developer-dashboard\z/ } @layers,
+            'CR minor: walk never overruns above the boundary' ) or diag join "\n", @layers;
+    }
+}
+
 done_testing();
 
 
