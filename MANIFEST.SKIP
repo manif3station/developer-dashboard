@@ -29,8 +29,12 @@
 ^t/1124-design-conformance-editor-workspace\.t$
 ^t/lib/Local/conformance-render-driver\.js$
 ^t/1125-websocket-js-run-command\.t$
+^t/lib/Local/ws-549-driver\.js$
 ^t/1191-issue612-play-after-typing\.t$
+^t/1221-issue631-client-robustness\.t$
 ^t/1206-issue644-fork-scanner\.t$
 ^node_modules/
 ^package\.json$
 ^package-lock\.json$
+^t/1170-issue544-top-status-xss\.t$
+^t/1223-issue672-editor-saving-alerts\.t$

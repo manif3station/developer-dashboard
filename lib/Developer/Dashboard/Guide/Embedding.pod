@@ -132,11 +132,24 @@ name to wait on: waiting for one routine is receiving on a channel it sends
 on when it finishes, waiting for a set is a C<waitgroup>, and waiting for
 everything is C<wait_all>. A plain routine that dies has its error caught by
 the engine and simply ends. C<< go(sub { ... }, \%opts) >> with triggers -
-C<after>, C<every>, C<readable>, C<writable>, C<pid> - is a service routine
+C<after>, C<every>, C<readable>, C<writable>, C<pid>, or a true C<repeat>
+on its own - is a service routine
 instead: it keeps its main-thread dispatch and returns a routine handle,
 with C<status>, C<is_running>, C<age>, C<error>, C<timeout>, C<kill>,
 C<cancel_requested> and C<is_killed>. Those methods are the triggered
-form's alone.
+form's alone. Service routines belong to the main interpreter alone: a
+triggered call inside a plain routine - exactly the shapes that would
+take the triggered road, a true C<repeat> or any defined trigger, while
+an empty hash, a false C<repeat> and undefined trigger keys stay plain -
+dies catchably, naming the worker restriction, before any registration
+and before IO validation, and handle C<kill> and C<timeout> throw there
+too. Plain C<go>, channels, waitgroups and contexts stay available in a
+routine, C<context(after)> included: its watcher is a plain routine on
+named channels, not a trigger. Recognised options are judged as first
+read, each read from the caller's hash exactly once into one snapshot
+that classification, validation and registration all share, so a hash
+that changes its answers between reads can neither split the verdicts
+nor move a deadline; unknown keys are never read.
 
 A plain engine routine may block; a blocked plain routine stalls only
 itself. That guarantee does not cover a triggered service routine: its
@@ -158,8 +171,18 @@ no C<slot> set, a send waits until a receiver takes the value hand to hand,
 so receive the results before calling C<wait_all> on an unbuffered channel,
 or set a C<slot> first. What a channel carries is decided by the value's
 kind, and each kind has its limits, set out in full in the module POD.
-C<wait_all()> waits until no finite routine is still running; repeating
-routines are services, not tasks, and are not waited for.
+C<wait_all()> in the main interpreter waits until every finite routine
+there started before the call, and any a routine or callback starts
+there during the wait itself, has finished; repeating routines are
+services, not tasks, and are not waited for, and a routine currently
+running - the callback calling it - is not waited for either. Inside a
+plain C<go> worker interpreter it returns at once and waits for
+nothing, so a routine that must wait for its own set uses a channel or
+a C<waitgroup>. One hang limit stands: a plain routine a timer callback
+starts during the wait can hang it if that routine blocks on a later
+main-thread timer, because the next pass joins the routine before the
+timer can fire. The module POD's C<wait_all> section is the full
+account.
 
 For example:
 

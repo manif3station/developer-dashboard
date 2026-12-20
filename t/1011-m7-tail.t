@@ -1673,7 +1673,7 @@ sub _m7_tokened_rows {
     local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     SKIP: {
-        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run, and the managed-web proof here is the /proc env marker, which needs procfs', 1
+        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run, and the managed-web proof here is the /proc env marker, which needs procfs', 4
           if $^O eq 'MSWin32' || !$M7_MANAGER->_procfs_available;
         my $web = _m7_spawn_sleep(
             env => _m7_serve_env( $M7_PATHS->state_root ) );
@@ -1682,8 +1682,28 @@ sub _m7_tokened_rows {
         $script =~ s/WEBPID/$web/g;
         $script =~ s/CHILD/$child/g;
         _make_executable( File::Spec->catfile( $fakebin, 'powershell' ), $script );
-        is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), $web,
-            'watcher stop: a second listing that fails ends the looks loop' );
+        # Issue 619: a listing lost after one that worked is not
+        # clean, watcher road included. The tree was ended from
+        # the first listing, but a descendant born in between
+        # was never judged, so the stop is not a success and
+        # returns undef, never the pid. This cell expected the
+        # pid before 619; trued at the 620 composition, where
+        # proof 1366 red it, and strengthened so undef alone
+        # cannot pass on a stop that never ran.
+        is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), undef,
+            'watcher stop: a second listing that fails is not a success' );
+        my $calls = _m7_read_file($counter);
+        ok( defined $calls && $calls =~ /(\d+)/ && $1 >= 2,
+            'watcher stop: the listing really was asked again' );
+        my $gone = 0;
+        for my $i ( 1 .. 20 ) {
+            if ( !$M7_MANAGER->_pid_is_running($web) ) { $gone = 1; last }
+            Time::HiRes::sleep(0.1);
+        }
+        ok( $gone, 'watcher stop: the web was ended from the first listing' );
+        like( _m7_read_file($log_path),
+            qr/web tree listing lost: the process tree of web pid $web could not be listed again.*not a success/,
+            'watcher stop: the lost listing is named in the log' );
         _m7_kill_child($child);
     }
 }
@@ -1834,7 +1854,7 @@ sub _m7_tokened_rows {
     local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     SKIP: {
-        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run', 1
+        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run', 4
           if $^O eq 'MSWin32';
         my $web = _m7_spawn_sleep(
             env => _m7_serve_env( $M7_PATHS->state_root ) );
@@ -1855,9 +1875,23 @@ sub _m7_tokened_rows {
                   if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
                 return _m7_kind_marker_value( 'serve', $key );
             };
-            is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), $web,
-                'watcher stop macOS: a second listing that fails ends the looks loop' );
+            # Issue 619, as the procfs cell above: lost is not
+            # clean, so undef, with the stop proven to have run.
+            is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), undef,
+                'watcher stop macOS: a second listing that fails is not a success' );
         }
+        my $calls = _m7_read_file($counter);
+        ok( defined $calls && $calls =~ /(\d+)/ && $1 >= 2,
+            'watcher stop macOS: the listing really was asked again' );
+        my $gone = 0;
+        for my $i ( 1 .. 20 ) {
+            if ( !$M7_MANAGER->_pid_is_running($web) ) { $gone = 1; last }
+            Time::HiRes::sleep(0.1);
+        }
+        ok( $gone, 'watcher stop macOS: the web was ended from the first listing' );
+        like( _m7_read_file($log_path),
+            qr/web tree listing lost: the process tree of web pid $web could not be listed again.*not a success/,
+            'watcher stop macOS: the lost listing is named in the log' );
         _m7_kill_child($child);
     }
 }
@@ -2358,6 +2392,19 @@ SKIP: {
         no warnings qw(redefine);
         local *Developer::Dashboard::RuntimeManager::running_web = sub { undef };
         local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { (999999) };
+        # Issue 620: readiness is the gate plus the
+        # host-correct connect, so the proven listener here
+        # accepts on loopback and its port, judged on host
+        # and port alike and never on argument order; no
+        # record stands, so loopback is the host asked, and
+        # no real probe to whatever holds 54321 decides it.
+        local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
+            my @args = grep { defined $_ && !ref $_ } @_[ 1 .. $#_ ];
+            my ($port) = grep { /^\d+$/ } @args;
+            my ($host) = grep { !/^\d+$/ } @args;
+            $host = '127.0.0.1' if !defined $host;
+            return defined $port && $port == 54321 && $host eq '127.0.0.1' ? 1 : 0;
+        };
         local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 0 };
         my $own_marker = 0;
         local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
@@ -5065,6 +5112,8 @@ sub _m7_parse_windows_command_line {
     # real modules run. Both streams are drained, with a
     # timeout and without one.
     my %M7_FAKE_FH_FOR_HANDLE;
+    my $M7_FAKE_LAST_ERROR = 0;
+    my $M7_FAKE_HEAP_NEXT  = 0x60000;
     my $M7_FIONREAD = $^O eq 'darwin' ? 0x4004667F : 0x541B;
     if ( !$IS_WINDOWS ) {
         $INC{'Win32/API.pm'}     = 'fake-t1011';
@@ -5083,6 +5132,12 @@ sub _m7_parse_windows_command_line {
             return bless {}, 'M7::FakeCloseHandle' if $name eq 'CloseHandle';
             return bless {}, 'M7::FakeGetLastError' if $name eq 'GetLastError';
             return bless {}, 'M7::FakeSetHandle' if $name eq 'SetHandleInformation';
+            # Issue 593: the bounded handle list imports. The fake
+            # below answers each as kernel32 would for the real fds
+            # the handles name here, so the product list building
+            # runs whole on Linux instead of reading the peek fake.
+            return bless { name => $name }, 'M7::FakeBounded'
+              if $name =~ /\A(?:GetHandleInformation|GetCurrentProcess|DuplicateHandle|CreateFileA|GetProcessHeap|HeapAlloc|HeapFree|InitializeProcThreadAttributeList|UpdateProcThreadAttribute|DeleteProcThreadAttributeList)\z/;
             return bless {}, 'M7::FakePeek';
         };
         *M7::FakePeek::Call = sub {
@@ -5105,7 +5160,58 @@ sub _m7_parse_windows_command_line {
         };
         *M7::FakeSetHandle::Call = sub { return 1; };
         *M7::FakeCloseHandle::Call = sub { return 1; };
-        *M7::FakeGetLastError::Call = sub { return 0; };
+        *M7::FakeGetLastError::Call = sub { return $M7_FAKE_LAST_ERROR; };
+        *M7::FakeBounded::Call = sub {
+            my $name = $_[0]{name};
+            my $ptr  = ( $Config::Config{ptrsize} || 8 ) == 8 ? 'Q' : 'L';
+            if ( $name eq 'GetHandleInformation' ) {
+
+                # The caller made its pipe ends inheritable before the
+                # spawn, so HANDLE_FLAG_INHERIT (1) stands.
+                $_[2] = pack 'L', 1;
+                return 1;
+            }
+            return $$ if $name eq 'GetCurrentProcess';
+            if ( $name eq 'DuplicateHandle' ) {
+                require POSIX;
+                my $copy = POSIX::dup( $_[2] );
+                return 0 if !defined $copy;
+                $_[4] = pack $ptr, $copy;
+                return 1;
+            }
+            if ( $name eq 'CreateFileA' ) {
+
+                # NUL: a real devnull fd in the asked direction, kept
+                # alive in the handle table so open3 can dup it. This
+                # arm is live here, not decoration: inherit mode hands
+                # the product STDIN, whose fileno 0 reads as missing.
+                my $mode = $_[2] == 0x80000000 ? '<' : '>';
+                open my $nul, $mode, File::Spec->devnull() or return 0;
+                $M7_FAKE_FH_FOR_HANDLE{ fileno($nul) } = $nul;
+                return fileno($nul);
+            }
+            return 0x50000 if $name eq 'GetProcessHeap';
+            if ( $name eq 'HeapAlloc' ) { return $M7_FAKE_HEAP_NEXT += 0x100; }
+            return 1 if $name eq 'HeapFree';
+            if ( $name eq 'InitializeProcThreadAttributeList' ) {
+                if ( !$_[1] ) {
+
+                    # The sizing call: fail with ERROR_INSUFFICIENT_BUFFER
+                    # (122) and the size written, as kernel32 does.
+                    $_[4] = pack $ptr, 64;
+                    $M7_FAKE_LAST_ERROR = 122;
+                    return 0;
+                }
+                $M7_FAKE_LAST_ERROR = 0;
+                return 1;
+            }
+            if ( $name eq 'UpdateProcThreadAttribute' ) {
+
+                # Only the handle list attribute, with a non-empty list.
+                return ( $_[3] == 0x00020002 && $_[5] ) ? 1 : 0;
+            }
+            return 1;    # DeleteProcThreadAttributeList
+        };
         *M7::FakeCreateProcess::Call = sub {
             # The command line is $_[2], STARTUPINFO is $_[9] and
             # PROCESS_INFORMATION is $_[10]. Read the handles from the
@@ -6260,6 +6366,14 @@ my $M7_SD_ARGS = {
     cache_literal_nav        => 1,
     validated_route_segments => [ 'nav', 'file.tt' ],
 };
+# Issue 623: drop cells need the fixture unsettled. Its mtime
+# is set a day ahead before each, so the real unsettled
+# predicate (mtime + 2 > time) holds however long execution
+# pauses between the touch, the prime and the judged load -
+# touching to now left a one to two second window load could
+# settle inside the cell. The predicate's own timestamp
+# behaviour is judged separately above.
+my $m7_sd_touch = sub { my $t = time() + 86400; utime( $t, $t, $M7_SD_FILE ) or die "utime $M7_SD_FILE: $!" };
 {
     my $m7_sd_disp = Developer::Dashboard::SkillDispatcher->new( paths => $M7_PATHS );
     my $m7_sd_page1 = $m7_sd_disp->_load_skill_page(%$M7_SD_ARGS);
@@ -6285,6 +6399,7 @@ my $M7_SD_ARGS = {
     }
 }
 {
+    $m7_sd_touch->();
     $Local::M7SkillDispatcherReadDie::M7_READ_COUNT = 0;
     my $m7_sd_disp = Local::M7SkillDispatcherReadDie->new( paths => $M7_PATHS );
     my $m7_sd_page1 = $m7_sd_disp->_load_skill_page(%$M7_SD_ARGS);
@@ -6298,6 +6413,7 @@ my $M7_SD_ARGS = {
     is( $m7_sd_page2->{meta}{raw_instruction}, "M7 literal nav fragment\n", 'section 9: the dropped page reloads from disk' );
 }
 {
+    $m7_sd_touch->();
     my $m7_sd_disp = Developer::Dashboard::SkillDispatcher->new( paths => $M7_PATHS );
     my ( $m7_sd_file, undef, $m7_sd_stat ) = $m7_sd_disp->_page_location(
         'm7skill', 'nav/file.tt',
@@ -6325,6 +6441,7 @@ my $M7_SD_ARGS = {
     is( $m7_sd_page2->{meta}{raw_instruction}, "M7 literal nav fragment\n", 'section 9: the differing disk reloads from disk' );
 }
 {
+    $m7_sd_touch->();
     my $m7_sd_disp = Developer::Dashboard::SkillDispatcher->new( paths => $M7_PATHS );
     my ( $m7_sd_file, undef, $m7_sd_stat ) = $m7_sd_disp->_page_location(
         'm7skill', 'nav/file.tt',
