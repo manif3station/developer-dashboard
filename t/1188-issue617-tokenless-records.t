@@ -384,8 +384,12 @@ sub _spawn_held_starter {
     # CodeRabbit 4991033163: the bound is the child's, so
     # it is measured from the child's own marker timestamp,
     # never from when a loaded parent finished reading it.
-    # The timer starts just after the marker write, so a
-    # floor from the mtime can only understate the wait.
+    # The marker mtime stands just before the timer starts,
+    # so a floor from it overstates the wait slightly; the
+    # slack in the floors covers that gap. Named limit
+    # (June): a parent resuming only after the bound can
+    # still false-red an immediate listener probe - a load
+    # limit of the cell, never an instant proceed passing.
     my $held_at = ( Time::HiRes::stat("$hold.held") )[9] // time();
     my $held = $content eq "$starter\n"
       && !Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0;
@@ -2223,62 +2227,154 @@ SKIP: {
 # availability only, nothing unproven is signalled or
 # adopted, deferred out of 617 by Ryan's safety-only
 # ruling, not pinned here.
+# Ryan ruling: warn-and-proceed is not acceptable. A
+# starting identity that cannot be published fails closed
+# loudly - no helper without a complete proven identity,
+# no bare pidfile left as if valid, the refusal names the
+# failure. (a) is platform-independent and runs on Windows
+# too; (b) drives the public start_web caller, never the
+# private seat, so a caller-side fix cannot false-red.
+sub _complete617_local {
+    my ( $record, $pid, $paths, $expected ) = @_;
+    return 0 if ref $record ne 'HASH';
+    return ( ( $record->{pid} // 0 ) == $pid
+          && _token_exact( $record, $expected )
+          && ( $record->{kind} // '' ) eq 'serve'
+          && ( $record->{runtime} // '' ) eq $paths->state_root
+          && ( $record->{home} // '' ) eq $paths->home ) ? 1 : 0;
+}
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, $paths, $f ) = _manager($h);
+    my %id = $m->_record_identity_fields( $$, 'serve' );
+    my $calls = 0;
+    my ( $ok, $err, $warn );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::RuntimeManager::_write_web_state =
+          sub { $calls++; die "staged state publish failure\n" };
+        ( $ok, $err, $warn ) = _captured617( sub {
+            $m->prepare_serve_workers_start(
+                host => '127.0.0.1', port => _free_port(), workers => 1 );
+        } );
+    }
+    ok( $calls >= 1 && !$ok && $err =~ /staged state publish failure/,
+        '617 CR(a): a failed starting-identity publish fails closed, refusal naming the failure, never warn-and-proceed' )
+      or diag "calls=$calls ok=" . ( $ok // '' ) . " err=$err warn=$warn";
+    ok( !-e $f->resolve_file('web_pid')
+          && ( !$m->web_state || _complete617_local( $m->web_state, $$, $paths, \%id ) ),
+        '617 CR(a): no bare pidfile, and any record standing is complete exact pid token kind scope' )
+      or diag 'web_pid stands or record incomplete';
+}
+{
+    # The pidfile write road, named by CodeRabbit beside
+    # the state road.
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, $paths, $f ) = _manager($h);
+    my %id = $m->_record_identity_fields( $$, 'serve' );
+    my $calls = 0;
+    my $real = \&Developer::Dashboard::FileRegistry::write;
+    my ( $ok, $err, $warn );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::FileRegistry::write = sub {
+            my ( $self, $name, @rest ) = @_;
+            if ( $name eq 'web_pid' ) { $calls++; die "staged pidfile publish failure\n" }
+            return $real->( $self, $name, @rest );
+        };
+        ( $ok, $err, $warn ) = _captured617( sub {
+            $m->prepare_serve_workers_start(
+                host => '127.0.0.1', port => _free_port(), workers => 1 );
+        } );
+    }
+    ok( $calls >= 1 && !$ok && $err =~ /staged pidfile publish failure/
+          && !-e $f->resolve_file('web_pid')
+          && ( !$m->web_state || _complete617_local( $m->web_state, $$, $paths, \%id ) ),
+        '617 CR(a): a failed pidfile publish fails closed the same way, nothing incomplete standing' )
+      or diag "calls=$calls ok=" . ( $ok // '' ) . " err=$err warn=$warn";
+    my ( $ok2, $err2 ) = _captured617( sub {
+        $m->prepare_serve_workers_start(
+            host => '127.0.0.1', port => _free_port(), workers => 1 );
+    } );
+    ok( $ok2 && _complete617_local( $m->web_state, $$, $paths, \%id )
+          && _slurp617( $f->resolve_file('web_pid') ) eq "$$\n",
+        '617 CR(a) control: an unfaulted prepare publishes the complete exact record and pidfile' )
+      or diag "err=$err2";
+}
 SKIP: {
-    skip '617 CodeRabbit cells are POSIX; Windows leg owed named, never a pass', 4
+    skip '617 CR(b) and unproven-family cells are POSIX; Windows leg owed named, never a pass', 5
       if $^O eq 'MSWin32';
     {
         my $h = tempdir( CLEANUP => 1 );
-        my ( $m, undef, $f ) = _manager($h);
-        my ( $ok, $err, $warn );
-        {
-            no warnings 'redefine';
-            local *Developer::Dashboard::RuntimeManager::_write_web_state =
-              sub { die "staged state publish failure\n" };
-            ( $ok, $err, $warn ) = _captured617( sub {
-                $m->prepare_serve_workers_start(
-                    host => '127.0.0.1', port => _free_port(), workers => 1 );
-            } );
-        }
-        ok( !$ok || ( $warn // '' ) =~ /record|identity|publish|state/i,
-            '617 CR(a): a failed starting-identity publish dies or warns loud, never silent success' )
-          or diag "ok=" . ( $ok // '' ) . " err=$err warn=$warn";
-        ok( !-e $f->resolve_file('web_pid') || $m->web_state,
-            '617 CR(a): no bare live pidfile stands without the complete record' )
-          or diag 'bare web_pid: ' . _slurp617( $f->resolve_file('web_pid') );
-    }
-    {
-        my $h = tempdir( CLEANUP => 1 );
-        my ( $m, undef, $f ) = _manager($h);
+        my ( $m, $paths, $f ) = _manager($h);
         my $port = _free_port();
+        my %id = $m->_record_identity_fields( $$, 'serve' );
         my ( $ok, $err ) = _captured617( sub {
             $m->prepare_serve_workers_start(
                 host => '127.0.0.1', port => $port, workers => 1 );
         } );
-        my $before = $m->web_state;
-        ok( $ok && $before && ( $before->{pid} // 0 ) == $$
-              && ( $before->{status} // '' ) eq 'starting',
-            '617 CR(b) premise: the starter record stands complete before the launch' )
+        ok( $ok && _complete617_local( $m->web_state, $$, $paths, \%id )
+              && ( $m->web_state->{status} // '' ) eq 'starting',
+            '617 CR(b) premise: the starter record stands complete exact before the launch' )
           or diag "err=$err";
-        my $at_spawn = 'spawn never reached';
+        my $child = _sleeper();
+        my ( $at_spawn, $at_poll ) = ( 'spawn never reached', 'poll never reached' );
         {
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::spawn = sub {
                 $at_spawn = $m->web_state;
-                die "staged spawn stop\n";
+                return $child;
+            };
+            # First stability poll: a delete immediately
+            # after the spawn, inside the identity window,
+            # is judged here, not only at the spawn itself.
+            local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
+                $at_poll = $m->web_state;
+                die "staged poll stop\n";
             };
             _captured617( sub {
-                $m->_start_web_background(
-                    host => '127.0.0.1', port => $port, workers => 1, ssl => 0 );
+                $m->start_web( host => '127.0.0.1', port => $port, workers => 1 );
             } );
         }
-        ok( ref $at_spawn eq 'HASH' && ( $at_spawn->{pid} // 0 ) == $$
-              && ( $at_spawn->{status} // '' ) eq 'starting'
-              && ( defined $at_spawn->{startticks} || defined $at_spawn->{starttime} ),
-            '617 CR(b): the proven starter record still stands at the helper spawn, no identity window' )
+        ok( _complete617_local( $at_spawn, $$, $paths, \%id )
+              && ( $at_spawn->{status} // '' ) eq 'starting',
+            '617 CR(b): the proven starter record exact still stands at the helper spawn' )
           or diag 'at spawn: ' . ( ref $at_spawn ? json_encode($at_spawn) : ( $at_spawn // 'undef' ) );
+        ok( _complete617_local( $at_poll, $$, $paths, \%id )
+              || ( ref $at_poll eq 'HASH' && ( $at_poll->{pid} // 0 ) == $child ),
+            '617 CR(b): no identity window after the spawn either - starter record stands until a helper record replaces it' )
+          or diag 'at poll: ' . ( ref $at_poll ? json_encode($at_poll) : ( $at_poll // 'undef' ) );
+    }
+    {
+        # Unproven family, later stop. First stop captures
+        # the helper pre-TERM, cannot prove it, names and
+        # retains; descent then dies with the starter. A
+        # later stop must still answer for it - persisted
+        # AS UNPROVEN, re-judged on proven identity only,
+        # never signalled on the persisted claim, never a
+        # silent clean that forgot it.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my ( $starter, $helper ) = _seam_starter617( $h, 0 );
+        my %id = $m->_record_identity_fields( $starter, 'serve' );
+        my $port = _free_port();
+        _write_raw( $f->web_pid, "$starter\n" );
+        _write_raw( $f->web_state,
+            { pid => $starter, port => $port + 0, status => 'starting',
+              host => '127.0.0.1', %id } );
+        my ( undef, $e1, $w1 ) = _captured617( sub { $m->stop_web } );
+        my $stands = $helper && kill( 0, $helper );
+        ok( $stands && "$e1$w1" =~ /\b$helper\b/,
+            '617 unproven family premise: first stop leaves the unprovable helper standing, named by pid' )
+          or diag "helper=$helper stands=$stands err=$e1 warn=$w1";
+        my ( $m2 ) = _manager($h);
+        my ( undef, $e2, $w2 ) = _captured617( sub { $m2->stop_web } );
+        ok( $stands && kill( 0, $helper )
+              && ( "$e2$w2" =~ /\b$helper\b/ || -f $f->web_state ),
+            '617 unproven family: a later stop still names or retains the member, never silent clean, never signalled unproven' )
+          or diag "err=$e2 warn=$w2 state=" . ( -f $f->web_state ? 1 : 0 );
     }
 }
-
 # kill(0) never proved unsignalled: the innocent recorded
 # every trappable signal through the whole file.
 {

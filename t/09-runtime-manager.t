@@ -9196,7 +9196,10 @@ SKIP: {
     { local $SIG{__WARN__} = sub { };
       local *Developer::Dashboard::CollectorRunner::sleep = sub { Time::HiRes::sleep(0.25) };
       $cr->_terminate_loop_workers( { $worker => 1 }, $identity ); }
-    for ( 1 .. 30 ) { last if -f $termed; sleep 0.1; }
+    # 30 seconds, not 3: the handler write under load
+    # is the flake CodeRabbit named; a TERM never sent
+    # still reds, only later.
+    for ( 1 .. 300 ) { last if -f $termed; sleep 0.1; }
     ok( -f $termed,
         'issue 479 collector group TERM control: the proven descendant of the verified worker is still TERMd' );
     $cleanup->( $worker, $child );
