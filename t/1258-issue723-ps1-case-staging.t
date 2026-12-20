@@ -153,7 +153,7 @@ __END__
 
 =head1 NAME
 
-t/1253-issue723-ps1-case-staging.t - issue 723 AC1 Windows staging
+t/1258-issue723-ps1-case-staging.t - issue 723 AC1 Windows staging
 
 =head1 PURPOSE
 
