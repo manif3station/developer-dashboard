@@ -674,6 +674,12 @@ require Developer::Dashboard::WebSocket;
 my ($result_path) = @ARGV;
 my @warnings;
 $SIG{__WARN__} = sub { push @warnings, $_[0] };
+# Stderr to a file this child can read back: a loud word printed
+# there counts exactly as a die or a warning does, and silence
+# stays silence.
+my $stderr_path = "$result_path.stderr";
+open STDERR, '>', $stderr_path or die "stderr: $!";
+STDERR->autoflush(1);
 # Stdout is a pipe nobody reads: the wedged parent itself.
 pipe my $reader, my $writer or die "pipe: $!";
 open STDOUT, '>&', $writer or die "dup stdout: $!";
@@ -688,12 +694,21 @@ sub queued_bytes {
     $n += length $_ for @{ $cfg->{control}{queue} };
     return $n;
 }
+# Loud means WORDS naming the queue bound, in the die, a
+# warning or stderr. An eof or fault flag alone is a silent
+# drop wearing a flag and never counts; neither does a vague
+# word (cap, past, refused) that names no queue bound.
 sub loud {
     my ( $error, $cfg ) = @_;
-    my $text = join( ' ', $error // '', @warnings );
-    return 1 if $text =~ /queue|bound|full|cap|past|refus/i;
-    return 1 if $cfg->{control}{eof} || $cfg->{control}{fault};
-    return 0;
+    my $stderr = '';
+    if ( open my $ef, '<', $stderr_path ) {
+        local $/;
+        $stderr = <$ef> // '';
+        close $ef;
+    }
+    my $text = join( ' ', $error // '', @warnings, $stderr );
+    return ( $text =~ /queue/i
+          && $text =~ /bound|full|capacity|limit|overflow|exceed/i ) ? 1 : 0;
 }
 my %r;
 # Fill the pipe, queue one verdict, then publish 200 snapshots.
@@ -713,7 +728,7 @@ my %r;
 }
 # Verdict count flood.
 {
-    @warnings = ();
+    @warnings = (); open STDERR, '>', $stderr_path; STDERR->autoflush(1);
     my $cfg = fresh();
     my $error = '';
     for my $i ( 1 .. 5000 ) {
@@ -729,7 +744,7 @@ my %r;
 }
 # Verdict bytes flood: 300 frames of about 256 KiB each.
 {
-    @warnings = ();
+    @warnings = (); open STDERR, '>', $stderr_path; STDERR->autoflush(1);
     my $cfg = fresh();
     my $error = '';
     for my $i ( 1 .. 300 ) {
@@ -745,13 +760,24 @@ my %r;
     $r{bytes_loud}   = loud( $error, $cfg );
     $r{bytes_error}  = substr( join( ' ', $error, @warnings ), 0, 200 );
 }
+{
+    @warnings = (); open STDERR, '>', $stderr_path; STDERR->autoflush(1);
+    my $eof_cfg = fresh(); $eof_cfg->{control}{eof} = 1;
+    my $fault_cfg = fresh(); $fault_cfg->{control}{fault} = 1;
+    $r{loud_silent_eof}   = loud( '', $eof_cfg );
+    $r{loud_silent_fault} = loud( '', $fault_cfg );
+    $r{loud_vague}        = loud( 'past the cap, refused', fresh() );
+    $r{loud_named}        = loud( 'control queue bound reached', fresh() );
+    print STDERR "verdict queue full\n";
+    $r{loud_stderr}       = loud( '', fresh() );
+}
 open my $fh, '>', $result_path or die "result: $!";
 print {$fh} JSON::PP->new->canonical->encode( \%r );
 close $fh;
 PERL
 
 subtest 'queues: count and bytes bounded loud, registry latest-wins, verdicts never drop' => sub {
-    plan tests => 11;
+    plan tests => 12;
     my @seams = qw(_companion_send _publish_registry _request_registry _send_control _control_frames_from);
     my @missing = grep { !Developer::Dashboard::WebSocket->can($_) } @seams;
     is_deeply( \@missing, [],
@@ -768,7 +794,7 @@ subtest 'queues: count and bytes bounded loud, registry latest-wins, verdicts ne
       or diag "error: $@";
 
   SKIP: {
-        skip 'the child queue unit dups stdout onto an unread pipe, not proven to move the Windows standard handle; the platform-independent queue code is judged on POSIX legs, Windows judges the socket and parent cells', 6
+        skip 'the child queue unit dups stdout onto an unread pipe, not proven to move the Windows standard handle; the platform-independent queue code is judged on POSIX legs, Windows judges the socket and parent cells', 7
           if $WINDOWS;
         my $script = File::Spec->catfile( $SCRATCH, 'queue-child.pl' );
         my $result = File::Spec->catfile( $SCRATCH, 'queue-result.json' );
@@ -787,6 +813,10 @@ subtest 'queues: count and bytes bounded loud, registry latest-wins, verdicts ne
             'queues premise: the wedged-parent child ran whole and reported' )
           or diag "child rc $rc";
         $r ||= {};
+        ok( !$r->{loud_silent_eof} && !$r->{loud_silent_fault} && !$r->{loud_vague}
+              && $r->{loud_named} && $r->{loud_stderr},
+            'queues loud table: silent eof, silent fault flag and vague cap/past words are NOT loud; named queue-bound die and stderr words are' )
+          or diag "eof $r->{loud_silent_eof} fault $r->{loud_silent_fault} vague $r->{loud_vague} named $r->{loud_named} stderr $r->{loud_stderr}";
         ok( $r->{slot_latest} && !$r->{slot_middle} && ( $r->{slot_bytes} // 999999 ) <= 4096,
             'queues: 200 registry publishes leave the latest snapshot alone in one slot - latest-wins, no snapshot queue' )
           or diag "slot bytes $r->{slot_bytes} latest $r->{slot_latest} middle $r->{slot_middle}";

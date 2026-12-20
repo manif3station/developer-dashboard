@@ -111,10 +111,33 @@ require Developer::Dashboard::WebSocket;
 #    with itself - init, serve, status and stop must all work
 #    in that home and no sibling may appear; a library road list
 #    past the 32767 command-line bound refused loud, naming the
-#    length, nothing started; and the named-pipe DACL, which
-#    this file cannot observe honestly (the pipe name is random
-#    and same-user access proves nothing about the DACL), so it
-#    stands as a named skip for Hugo, never a pass.
+#    length, nothing started; and the named-pipe DACL plus
+#    PIPE_REJECT_REMOTE_CLIENTS, judged NOW through the named
+#    observable seam below, never deferred to Hugo and never a
+#    skip on Windows.
+#
+#    THE PIPE-SECURITY SEAM, NAMED (a Felix test-seam fault if
+#    absent, red by name on Windows, not a skip):
+#    Developer::Dashboard::GoRoutine::pipe_security_report($pid)
+#    answers, for the live stdin and stdout pipes this process
+#    spawned for $pid, { stdin => {...}, stdout => {...} } where
+#    each end carries name (the real random pipe name), sddl
+#    (the security descriptor READ BACK from the operating
+#    system for the held handle, e.g. GetSecurityInfo plus
+#    ConvertSecurityDescriptorToStringSecurityDescriptor, never
+#    a constant the code intended to set) and
+#    reject_remote_clients (1 only where the pipe was created
+#    with PIPE_REJECT_REMOTE_CLIENTS; no Windows call reads that
+#    mode back, so this one field is the creation record and the
+#    hostile read checks it against the CreateNamedPipe call).
+#    The cells do not take the report on trust: the random names
+#    must stand in the operating system's own pipe enumeration
+#    while the companion lives, and the SDDL is parsed here -
+#    a DACL must stand, at least one allow ACE for the current
+#    user SID (asked of the OS, not the report), and no allow
+#    ACE for anyone else (Everyone, Authenticated Users, Users,
+#    another SID, or a NULL/absent DACL all red). Same-user
+#    access alone proves nothing and is never the judgement.
 #
 # One fixture home, isolated ports (ephemeral where the driver
 # speaks, free ports elsewhere), every wait bounded, every
@@ -863,10 +886,53 @@ sub _ps_quote {
     return "'$value'";
 }
 
-subtest 'windows: real non-ANSI home, long command line loud, pipe DACL named' => sub {
-    plan tests => 10;
+
+# SDDL judgement, here and not in the product: a DACL stands,
+# at least one allow ACE grants the current user, and no allow
+# ACE grants anyone else. Deny ACEs for others are fine. A
+# missing, empty or NULL DACL, Everyone (WD), Authenticated
+# Users (AU), Builtin Users (BU) or any other SID allowed reds.
+sub _sddl_current_user_only {
+    my ( $sddl, $sid ) = @_;
+    return 0 if !defined $sddl || !defined $sid || $sid eq '';
+    return 0 if $sddl !~ /(?:\A|[^A-Z])D:([A-Z]*)((?:\([^)]*\))+)/;
+    my $aces = $2;
+    my $current_allowed = 0;
+    while ( $aces =~ /\(([^)]*)\)/g ) {
+        my @field = split /;/, $1, -1;
+        next if @field < 6;
+        my ( $type, $rights, $ace_sid ) = @field[ 0, 2, 5 ];
+        next if $type ne 'A';
+        return 0 if $rights eq '';
+        return 0 if $ace_sid ne $sid;
+        $current_allowed = 1;
+    }
+    return $current_allowed;
+}
+
+subtest 'windows: real non-ANSI home, long command line loud, pipe DACL current user only' => sub {
+    plan tests => 14;
+
+    {
+        my $me = 'S-1-5-21-111-222-333-1001';
+        my @table = (
+            [ "O:${me}D:P(A;;GA;;;$me)",            1, 'current alone' ],
+            [ "D:(D;;GA;;;WD)(A;;GA;;;$me)",       1, 'deny others, allow current' ],
+            [ "D:(A;;GA;;;WD)",                    0, 'Everyone' ],
+            [ "D:(A;;GA;;;$me)(A;;GR;;;AU)",       0, 'current plus Authenticated Users' ],
+            [ "D:(A;;GA;;;$me)(A;;GR;;;BU)",       0, 'current plus Builtin Users' ],
+            [ "D:(A;;GA;;;S-1-5-21-9-9-9-1002)",  0, 'another user' ],
+            [ "O:$me",                             0, 'no DACL (NULL)' ],
+            [ 'D:',                                0, 'empty DACL' ],
+            [ 'D:NO_ACCESS_CONTROL',               0, 'no access control' ],
+            [ '',                                  0, 'no report' ],
+        );
+        my @wrong = grep { _sddl_current_user_only( $_->[0], $me ) != $_->[1] } @table;
+        is_deeply( [ map { $_->[2] } @wrong ], [],
+            'dacl parser table: current alone passes; Everyone, AU, BU, another SID, NULL and empty DACLs all red' );
+    }
   SKIP: {
-        skip 'Windows deciding cells; this leg is ' . $^O . ', they judge on the Windows leg and are never passes here', 10
+        skip 'Windows deciding cells; this leg is ' . $^O . ', they judge on the Windows leg and are never passes here', 13
           if !$WINDOWS;
 
         # The home name by code point, so no file encoding can
@@ -968,9 +1034,44 @@ subtest 'windows: real non-ANSI home, long command line loud, pipe DACL named' =
         ok( _within( 5, sub { !_connectable($long_port) } ),
             'long -I: nothing stands on the port afterwards' );
 
-        _skip_cells(
-            'named-pipe DACL and remote-client refusal are not observable from outside without the random pipe name, and same-user access proves nothing about the DACL; Hugo by name at the security scan, never a pass',
-            1 );
+        # The DACL and remote-client refusal, on the live
+        # companion control pipes, through the named seam in
+        # the header. Absent seam reds by name; no skip.
+        my ( $driven, $ready ) = $SEAM ? _driven_up() : ( undef, undef );
+        my $report_sub =
+          Developer::Dashboard::GoRoutine->can('pipe_security_report');
+        my $report = $report_sub && $driven
+          ? eval { $report_sub->( $driven->{pid} ) } : undef;
+        my $report_error = $@ // '';
+        ok( $ready && $report_sub && ref $report eq 'HASH'
+              && ref $report->{stdin} eq 'HASH'
+              && ref $report->{stdout} eq 'HASH',
+            'dacl premise: companion up and GoRoutine::pipe_security_report(pid) answers both live control pipes - an absent seam is a Felix test-seam fault, never a Hugo skip' )
+          or diag "ready: " . ( $ready ? 1 : 0 ) . ", seam: "
+          . ( $report_sub ? 1 : 0 ) . ", error: $report_error";
+        $report ||= {};
+        my $sid = _powershell(
+            '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value' );
+        $sid =~ s/\s+//g;
+        ok( $sid =~ /\AS-1-[\d-]+\z/
+              && _sddl_current_user_only( $report->{stdin}{sddl},  $sid )
+              && _sddl_current_user_only( $report->{stdout}{sddl}, $sid ),
+            'dacl: both control pipes read back from the OS with a DACL allowing the current user alone - no Everyone, AU, BU, other SID or NULL DACL' )
+          or diag "sid $sid, stdin: " . ( $report->{stdin}{sddl} // 'none' )
+          . ", stdout: " . ( $report->{stdout}{sddl} // 'none' );
+        ok( $report->{stdin}{reject_remote_clients}
+              && $report->{stdout}{reject_remote_clients},
+            'dacl: both control pipes were created PIPE_REJECT_REMOTE_CLIENTS - a remote client can never reach the control channel' );
+        my $pipes = _powershell(
+            "[System.IO.Directory]::GetFiles('\\\\.\\pipe\\') | ForEach-Object { [System.IO.Path]::GetFileName(\$_) }" );
+        my @names = map { my $n = $report->{$_}{name} // ''; $n =~ s{.*[\\/]}{}; $n }
+          qw(stdin stdout);
+        ok( @names == 2 && $names[0] ne '' && $names[0] ne $names[1]
+              && index( $pipes, $names[0] ) >= 0
+              && index( $pipes, $names[1] ) >= 0,
+            'dacl: the reported random pipe names stand live in the OS pipe enumeration, distinct per end - the report is tied to real pipes, not a constant' )
+          or diag "names: @names";
+        _retire($driven) if $driven;
     }
 };
 
@@ -1003,9 +1104,11 @@ blocked state; SIGSTOP is the documented operating-system exception and is not
 pinned to the bound. On Windows, a home with real non-ANSI characters, created
 and read back through the operating system's Unicode road, must init, serve,
 answer status and stop with no mojibake sibling, and a command line past the
-32767 bound is refused loud, never silently truncated. The named-pipe DACL is
-not observable from outside and stands as a named skip for the security scan,
-never a pass.
+32767 bound is refused loud, never silently truncated. The named-pipe DACL
+and PIPE_REJECT_REMOTE_CLIENTS are judged on Windows through the named
+GoRoutine::pipe_security_report seam (OS read-back SDDL per live control pipe,
+current user alone, random names cross-checked against the OS pipe
+enumeration); an absent seam reds by name, never a skip and never deferred.
 
 =head1 WHY IT EXISTS
 
@@ -1047,7 +1150,7 @@ Phase 1 pins beside t/1230 to t/1237, t/1240 and t/1241.
 
 At the issue 595 implementation after the Phase 3 product round: all cells
 pass on threaded and threadless perls alike, with only the named skips (the
-Windows subtest off Windows, and the pipe DACL cell for the security scan). On
+Windows cells off Windows; the SDDL parser table runs everywhere). On
 the composed head cf4e6cab the opening run's exact reds stand in the record the
 parent keeps; the expected faults are the silent truncated and hello refusals
 and the sleeping companion outliving its killed parent, with the Windows cells
