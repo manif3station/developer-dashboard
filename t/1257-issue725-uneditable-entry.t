@@ -63,6 +63,7 @@
 use strict;
 use warnings;
 
+use Cwd ();
 use Encode qw(decode encode FB_CROAK LEAVE_SRC);
 use File::Find ();
 use File::Path qw(make_path);
@@ -168,13 +169,56 @@ sub tree_of {
         } }, $base );
     return \%seen;
 }
+# One pathname, however spelled (proof 1468, Windows): the
+# dashboards root is built with File::Spec, so on Windows the
+# staged entry carries backslashes, while File::Find reports
+# the same file with forward slashes, and a string exclusion
+# returned the standing entry itself as its own copy in every
+# non-empty cell - the refusal, byte and tree cells before it
+# were green, and the empty-entry cells, which search for no
+# bytes, passed. A test seam, not a product copy. Exclusion is
+# now the resolved pathname: realpath (Cwd::abs_path) settles
+# relative and absolute, dot and dot-dot segments, doubled
+# separators, trailing separators, symlinked or junction
+# parents and the true case; on Windows the long name settles
+# an 8.3 spelling and the whole path is case-folded (drive
+# case included), because that filesystem answers to any case.
+# The scan root and the entry are both derived from the same
+# home, so a drive spelling and its UNC twin never meet here;
+# either family canonicalises consistently within itself, and
+# a leading double slash is kept, never collapsed into a local
+# path. Deliberately the pathname, never dev and inode: a
+# hardlink backup is the same inode under another name and
+# must still red, and Windows stat inodes cannot be trusted
+# to tell files apart at all.
+sub canon_path {
+    my ($path) = @_;
+    return '' if !defined $path || $path eq '';
+    $path =~ s{\\}{/}g if $is_windows;
+    my $real = Cwd::abs_path($path);
+    $path = defined $real && length $real
+      ? $real : File::Spec->canonpath( File::Spec->rel2abs($path) );
+    if ($is_windows) {
+        my $long = eval { require Win32; Win32::GetLongPathName($path) };
+        $path = $long if defined $long && length $long;
+        $path =~ s{\\}{/}g;
+    }
+    my $unc = $path =~ m{\A//} ? '//' : '';
+    $path =~ s{\A//}{} if $unc;
+    $path =~ s{/+}{/}g;
+    $path =~ s{/\z}{} if length($path) > 1;
+    $path = $unc . $path;
+    return $is_windows ? lc $path : $path;
+}
 sub copies_of {
     my ( $needle, $except ) = @_;
     return [] if !defined $needle || $needle eq '';
+    my $standing = canon_path($except);
     my @found;
     File::Find::find(
         { no_chdir => 1, wanted => sub {
-            return if !-f $_ || -l $_ || $_ eq $except;
+            return if !-f $_ || -l $_;
+            return if $standing ne '' && canon_path($_) eq $standing;
             my $bytes = slurp_bytes($_);
             push @found, $_ if defined $bytes && index( $bytes, $needle ) >= 0;
         } }, $home );
@@ -285,6 +329,50 @@ sub pin_truthful_edit {
     ok( !blank_template('<p>This is not a Blank page and no editor is offered.</p>')
           && blank_template( '<textarea>' . "HTML:\n\nBlank page\n" . '</textarea>' ),
         '725 detector: Blank page is the served template, never the bare phrase in a truthful sentence' );
+}
+
+# The copy scan itself, staged (proof 1468): the standing
+# entry excluded however its pathname is spelled, and every
+# real copy still found by name. An empty copy carries no
+# bytes to search for, so that half is the tree identity the
+# refusal cells already assert, staged here so it is proven
+# to move rather than assumed.
+{
+    my $entry = "$home/scan725/entry725";
+    write_bytes( $entry, "SCANNEEDLE725 standing\n" );
+    my @spellings = (
+        $entry, "$home/scan725/./entry725", "$home//scan725//entry725",
+        "$home/scan725/sub/../entry725", 'scan725/./entry725',
+    );
+    make_path("$home/scan725/sub");
+    if ($is_windows) {
+        ( my $back = $entry ) =~ s{/}{\\}g;
+        push @spellings, $back, uc $entry, uc $back;
+    }
+    is_deeply(
+        [ map { scalar @{ copies_of( 'SCANNEEDLE725', $_ ) } } @spellings ],
+        [ (0) x @spellings ],
+        '725 scan detector: the standing entry is never its own copy, dot, doubled, relative'
+          . ( $is_windows ? ', backslash and any-case spellings included' : '' ) );
+    write_bytes( "$home/scan725/entry725.bak", "SCANNEEDLE725 standing\n" );
+    write_bytes( "$home/scan725/trash/renamed-wholly", "x SCANNEEDLE725 y\n" );
+    my $linked = eval { link $entry, "$home/scan725/history-hardlink" } ? 1 : 0;
+    my $found = copies_of( 'SCANNEEDLE725', "$home/scan725/./entry725" );
+    my %by_name = map { ( split m{/}, $_ )[-1] => 1 } @$found;
+    ok( $by_name{'entry725.bak'} && $by_name{'renamed-wholly'}
+          && ( !$linked || $by_name{'history-hardlink'} )
+          && @$found == ( $linked ? 3 : 2 ),
+        '725 scan detector: same-bytes backup, renamed trash copy and hardlink all still found by name' )
+      or diag "linked=$linked found=@$found";
+    my $tree_before = tree_of($root);
+    write_bytes( "$root/.staging-empty725", '' );
+    my $tree_with = tree_of($root);
+    unlink "$root/.staging-empty725";
+    ok( !exists $tree_before->{ ( grep { /staging-empty725/ } keys %$tree_with )[0] // 'none' }
+          && scalar( keys %$tree_with ) == scalar( keys %$tree_before ) + 1,
+        '725 scan detector: an empty staging file moves the tree identity every refusal cell asserts' );
+    require File::Path;
+    File::Path::remove_tree("$home/scan725");
 }
 
 # A real page the internal bookmark points at, proven served, so
