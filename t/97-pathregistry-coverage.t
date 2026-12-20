@@ -680,12 +680,20 @@ sub dies_like {
     is( $secure_calls, 1, 'identical, already-secured metadata is not rewritten' );
 
     my $metadata_encode_calls = 0;
-    my $json_encode_original = \&Developer::Dashboard::PathRegistry::json_encode;
+    # Issue 790: the hooked name is asserted to exist BEFORE any
+    # reference is taken to it - taking a reference to a missing sub
+    # creates a stub, which is how the issue 753 stored-JSON rename
+    # (PathRegistry now imports json_encode_stored only, sole encode
+    # site _write_state_metadata) left this counter structurally zero.
+    # The next rename reds here, by name.
+    ok( Developer::Dashboard::PathRegistry->can('json_encode_stored'),
+        'premise: PathRegistry json_encode_stored exists to hook' );
+    my $json_encode_original = \&Developer::Dashboard::PathRegistry::json_encode_stored;
     my $content_cache_dir = File::Spec->catdir( $metadata_dir, 'content-cache' );
     my $content_paths = Developer::Dashboard::PathRegistry->new( home => $paths->home );
     {
         local *Developer::Dashboard::PathRegistry::secure_file_permissions = $secure_permissions;
-        local *Developer::Dashboard::PathRegistry::json_encode = sub {
+        local *Developer::Dashboard::PathRegistry::json_encode_stored = sub {
             $metadata_encode_calls++;
             return $json_encode_original->(@_);
         };
