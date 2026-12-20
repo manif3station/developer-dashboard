@@ -658,6 +658,74 @@ if ( !$is_windows ) {
         ok( $get_nfd->[0] == 200 && $get_nfd->[1] =~ /wire-nfc-661/,
             '661 wire: the NFD route serves the same page, never a 404 or 400 for the spelling' );
     }
+
+    # --- 658 composition: inert edit/source gates x 661 ---
+    # 658 judges the mode before preparation on root, named,
+    # autosave, legacy and skill roads. No accepted, unknown or
+    # contradicted mode may open a face onto a reserved name:
+    # standing CON is never rendered, edited, sourced or written
+    # over, and an NFD instruction POST under an inert mode still
+    # stands NFC only. Judged on the composed 658 tree; the same
+    # 661 contract holds before it, so these pins travel.
+    {
+        my $con_path = File::Spec->catfile( $paths->dashboards_root, 'CON' );
+        my $standing = 0;
+        if ( !$is_windows ) {
+            open my $fh, '>', $con_path or die $!;
+            print {$fh} "TITLE: T\n$sep\nBOOKMARK: CON\n$sep\nHTML: <p>standing-con-661</p>\n";
+            close $fh;
+            $standing = 1;
+        }
+        my @before = tree_names( $paths->dashboards_root );
+        my $con_bytes = $standing ? do { local $/; open my $h,'<:raw',$con_path; <$h> } : undef;
+        my $con_instr = "TITLE: T\n$sep\nBOOKMARK: CON\n$sep\nHTML: <p>posted-con-661</p>\n";
+        for my $case (
+            ( map { [ "GET /app/CON mode=$_", path=>'/app/CON', method=>'GET', query=>"mode=$_" ] } qw(edit source render bogus) ),
+            [ 'GET /app/CON/edit',   path=>'/app/CON/edit',   method=>'GET' ],
+            [ 'GET /app/CON/source', path=>'/app/CON/source', method=>'GET' ],
+            [ 'GET /app/CON/source mode=render', path=>'/app/CON/source', method=>'GET', query=>'mode=render' ],
+            ( map { [ "POST / mode=$_ CON", path=>'/', method=>'POST',
+                      body=>"mode=$_&instruction=".uri_escape_utf8($con_instr) ] } qw(edit source render) ),
+            ( map { [ "POST /app/CON mode=$_", path=>'/app/CON', method=>'POST',
+                      body=>"mode=$_&instruction=".uri_escape_utf8($con_instr) ] } qw(edit source render) ),
+            [ 'POST /app/CON/edit', path=>'/app/CON/edit', method=>'POST',
+              body=>'instruction='.uri_escape_utf8($con_instr) ],
+            [ 'POST /app/CON dd_play', path=>'/app/CON', method=>'POST', query=>'dd_play=1',
+              body=>'mode=render&instruction='.uri_escape_utf8($con_instr) ],
+          )
+        {
+            my ( $label, %args ) = @$case;
+            my $r = $request->(%args);
+            ok( $r->[0] == 400 && $r->[1] !~ /standing-con-661/,
+                "661x658: $label answers 400, standing CON never disclosed" )
+              or diag "$label status $r->[0] " . show( substr $r->[1], 0, 80 );
+        }
+        # Legacy forward onto CON under an inert mode.
+        open my $lf, '>', File::Spec->catfile( $paths->dashboards_root, 'fwd661' ) or die $!;
+        print {$lf} "/app/CON?mode=source\n"; close $lf;
+        my $fwd = $request->( path=>'/app/fwd661', method=>'GET' );
+        ok( $fwd->[0] == 400 && $fwd->[1] !~ /standing-con-661/,
+            '661x658: a legacy forward to CON mode=source is 400, never the standing page' );
+        is_deeply( [ tree_names( $paths->dashboards_root ) ], [ sort @before, 'fwd661' ],
+            '661x658: no refused mode shape wrote anything' );
+        if ($standing) {
+            my $now = do { local $/; open my $h,'<:raw',$con_path; <$h> };
+            is( $now, $con_bytes, '661x658: standing CON bytes whole after every mode' );
+        }
+        my $src = $request->( path=>'/app/ordinary661', method=>'GET', query=>'mode=source' );
+        is( $src->[0], 200, '661x658 control: an ordinary page still sources' );
+        if ( !$is_windows ) {
+            my $m_nfd = NFD( decode( 'UTF-8', "caf\xc3\xa9661m" ) );
+            my $m_nfc = encode( 'UTF-8', NFC($m_nfd) );
+            my $r = $request->( path=>'/', method=>'POST',
+                body=>'mode=source&instruction=' . uri_escape_utf8(
+                    "TITLE: T\n$sep\nBOOKMARK: $m_nfd\n$sep\nHTML: <p>mode-nfc-661</p>\n") );
+            is( $r->[0], 200, '661x658: an NFD instruction under mode=source answers 200' );
+            ok( scalar( grep { $_ eq $m_nfc } tree_names( $paths->dashboards_root ) )
+                  && !scalar( grep { $_ eq encode('UTF-8',$m_nfd) } tree_names( $paths->dashboards_root ) ),
+                '661x658: and stands on disk NFC only, exactly once' );
+        }
+    }
 }
 
 # --- CodeRabbit 19 Dec 2026, judged by run: twins and Unicode edges ---
