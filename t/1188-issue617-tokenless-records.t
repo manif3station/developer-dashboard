@@ -1955,6 +1955,253 @@ for my $shape (qw(kind runtime)) {
     unlink $files->web_state;
 }
 
+# Seam pins, 617 composed with merged 619 and 620 (20 Dec
+# 2026, exact a1f972fbc667). 617 names a tokenless holder
+# and proceeds; 619 below it refuses an unprovable listener
+# on the recorded port; 620 moves the listener and
+# readiness judgements both consume. Neither ticket pinned
+# the composition: this file's holders above are sleepers,
+# never listeners. Grounds and prep:
+# records/617-seam-619-620.md in the tester's folder.
+# Pavel's recompose already trued the dead-master wording
+# and the false-as-composed 619 comment (5d2eff024), so
+# seam1 wording and seam7 green here and guard the truing.
+# Seam4 judged by hand before claiming: the real workers
+# starter writes the pidfile and the starting record
+# together (prepare_serve_workers_start), so the staging
+# carries both - without the pidfile running_web cleans
+# the starting record away and the stop reads silent
+# undef, a shape that writer cannot produce. With both,
+# the starter is proven and stopped, and its helper,
+# born in the window and standing in the table as its
+# descendant at stop entry, is left standing unnamed
+# under a clean verdict: the family census runs after
+# the teardown, when the root is dead and descent is
+# lost. That red is the product, not title or marker -
+# trusted and proven were both true at entry.
+sub _seam_listener617 {
+    my ($dir) = @_;
+    my $info = "$dir/listener.info";
+    my $pid  = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', q{
+            use IO::Socket::INET;
+            my $f = $ARGV[1];
+            for my $s (qw(TERM INT HUP USR1 USR2 PIPE)) {
+                $SIG{$s} = sub { open my $h, '>>', $f; print {$h} "$s\n"; close $h };
+            }
+            my $l = IO::Socket::INET->new( LocalAddr => '127.0.0.1',
+                LocalPort => 0, Listen => 5, ReuseAddr => 1 ) or die $!;
+            open my $h, '>', $ARGV[0]; print {$h} $l->sockport . "\n"; close $h;
+            while (1) { sleep 1 }
+          }, $info, $signal_file ], {} );
+    _register_own($pid);
+    push @strangers, $pid;
+    my $d = time() + 30;
+    sleep 0.05 while time() < $d && !-s $info;
+    die "i617 seam listener never bound\n" if !-s $info;
+    my ($port) = _slurp617($info) =~ /(\d+)/;
+    return ( $pid, $port );
+}
+
+# One own starter whose helper is spawned through the spawn
+# seam, never a direct fork: a listening helper when asked,
+# a plain one otherwise. Returns starter, helper, port.
+sub _seam_starter617 {
+    my ( $dir, $listening ) = @_;
+    my $info  = "$dir/helper.info";
+    my $inner = $listening ? q~
+        use IO::Socket::INET;
+        my $l = IO::Socket::INET->new( LocalAddr => '127.0.0.1',
+            LocalPort => 0, Listen => 5, ReuseAddr => 1 ) or die $!;
+        open my $h, '>', $ARGV[0];
+        print {$h} "$$\n" . $l->sockport . "\n"; close $h;
+        while (1) { sleep 1 } ~ : q~
+        open my $h, '>', $ARGV[0]; print {$h} "$$\n0\n"; close $h;
+        while (1) { sleep 1 } ~;
+    my $starter;
+    {
+        local $ENV{PERL5LIB} = _child_perl5lib();
+        $starter = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/lib", '-e',
+              'use Developer::Dashboard::GoRoutine ();'
+                . 'Developer::Dashboard::GoRoutine::spawn('
+                . '[$^X, q{-e}, $ARGV[1], $ARGV[0]], {});'
+                . 'while (1) { sleep 1 }',
+              $info, $inner ], {} );
+    }
+    _register_own($starter);
+    my $d = time() + 30;
+    sleep 0.05 while time() < $d && _slurp617($info) !~ /\d+\n\d+\n/;
+    my ( $helper, $port ) = _slurp617($info) =~ /(\d+)\n(\d+)/;
+    _register_own($helper) if $helper;
+    return ( $starter, $helper, $port );
+}
+
+SKIP: {
+    skip '617 seam cells are POSIX; Windows leg owed named, never a pass', 16
+      if $^O eq 'MSWin32';
+
+    # 1 and 3. Tokenless holder listening on the recorded
+    # port: same port refuses named, another port proceeds,
+    # and the workers starter dies named over it.
+    {
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my ( $pid, $port ) = _seam_listener617($h);
+        _write_raw( $f->web_state,
+            { pid => $pid, port => $port + 0, status => 'running', host => '127.0.0.1' } );
+        my @listed = $m->_listener_pids_for_port($port);
+        ok( ( grep { $_ == $pid } @listed ),
+            '617 seam1 premise: the tokenless holder really listens and is listed' )
+          or diag "listeners=@listed pid=$pid port=$port";
+        my ( $ok, $err, $warn ) = _captured617(
+            sub { $m->_refuse_start_over_standing_record( port => $port ) } );
+        ok( !$ok && $err =~ /\b$pid\b/ && $err =~ /\b$port\b/ && kill( 0, $pid ),
+            '617 seam1: a same-port start over a listening tokenless legacy refuses, named, holder standing' )
+          or diag "err=$err warn=$warn";
+        ok( $err !~ /master is dead/i,
+            '617 seam1: the refusal never calls a living tokenless holder a dead master' )
+          or diag "err=$err";
+        my ( $ok2, $err2 ) = _captured617(
+            sub { $m->_refuse_start_over_standing_record( port => _free_port() ) } );
+        ok( $ok2, '617 seam1: a different port proceeds, the deadlock stays closed' )
+          or diag $err2;
+        my ( $ok3, $err3 ) = _captured617(
+            sub { $m->_refuse_start_over_standing_record( port => $port ) } );
+        ok( !$ok3 && kill( 0, $pid ),
+            '617 seam1: a second drive refuses the same way, nothing signalled' )
+          or diag "err=$err3";
+        my $before = _slurp617( $f->web_state );
+        my ( $ok4, $err4 ) = _captured617(
+            sub { $m->prepare_serve_workers_start( host => '127.0.0.1', port => $port, workers => 1 ) } );
+        ok( !$ok4 && $err4 =~ /\b$pid\b/ && _slurp617( $f->web_state ) eq $before,
+            '617 seam3: the workers starter dies named over it, no record minted over the legacy' )
+          or diag "err=$err4";
+    }
+
+    # 2. Not listening: 617's deadlock fix stands composed.
+    {
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my $pid  = _sleeper();
+        my $port = _free_port();
+        _write_raw( $f->web_state,
+            { pid => $pid, port => $port + 0, status => 'running', host => '127.0.0.1' } );
+        my ( $ok, $err, $warn ) = _captured617(
+            sub { $m->_refuse_start_over_standing_record( port => $port ) } );
+        ok( $ok && $warn =~ /tokenless/i && $warn =~ /\b$pid\b/ && kill( 0, $pid ),
+            '617 seam2: a not-listening tokenless holder is named and the start proceeds' )
+          or diag "err=$err warn=$warn";
+    }
+
+    # 5. Legacy tokenless ajax: retained, named, and a 617
+    # writer round beside it never clobbers it.
+    {
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my $pid = _sleeper();
+        my $dir = $f->ajax_spawn_records_dir;
+        make_path($dir);
+        my $rec = File::Spec->catfile( $dir, "$pid.record" );
+        _write_raw( $rec, "pid=$pid\npgid=$pid\nstarttime=\n" );
+        my $before = _slurp617($rec);
+        my $other  = _sleeper();
+        my %fields = $m->_record_identity_fields( $other, 'ajax' );
+        eval {
+            $m->_write_ajax_spawn_record(
+                { file => File::Spec->catfile( $dir, "$other.record" ),
+                  pid => $other, pgid => $other, %fields } );
+        };
+        my ( undef, undef, $warn ) = _captured617( sub { $m->_name_unproven_identity_records } );
+        ok( -f $rec && _slurp617($rec) eq $before
+              && $warn =~ /tokenless/i && $warn =~ /\b$pid\b/ && kill( 0, $pid ),
+            '617 seam5: a legacy tokenless ajax record is retained unclobbered, named, unsignalled' )
+          or diag "warn=$warn rec=" . _slurp617($rec);
+    }
+
+    # 4. The pre-helper starter is a proven root at last:
+    # its helper, standing as its descendant at stop entry,
+    # is reached or named, never clean over it.
+    {
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my ( $starter, $helper ) = _seam_starter617( $h, 0 );
+        my %id   = $m->_record_identity_fields( $starter, 'serve' );
+        my $port = _free_port();
+        _write_raw( $f->web_pid, "$starter\n" );
+        _write_raw( $f->web_state,
+            { pid => $starter, port => $port + 0, status => 'starting',
+              host => '127.0.0.1', %id } );
+        my $row = $helper ? _row617($helper) : undef;
+        ok( $helper && kill( 0, $helper )
+              && $row && ( $row->{ppid} // 0 ) == $starter
+              && $m->_proven_own_pid( $starter, kind => 'serve' )
+              && $m->_recorded_web_pid_trusted($starter),
+            '617 seam4 premise: proven trusted starter, helper its standing descendant' )
+          or diag "starter=$starter helper=" . ( $helper // 'undef' )
+          . ' ppid=' . ( $row ? ( $row->{ppid} // 'undef' ) : 'no row' );
+        my $verdict;
+        my ( undef, $err, $warn ) = _captured617( sub { $verdict = $m->stop_web } );
+        my $stands = $helper && kill( 0, $helper );
+        ok( ( !$stands && !kill( 0, $starter ) )
+              || "$err$warn" =~ /\b$helper\b|family|standing|unfinished|retained/i,
+            '617 seam4: the stop reaches or names the helper, never clean over it' )
+          or diag 'verdict=' . ( $verdict // 'undef' )
+          . " helper_stands=$stands starter_stands=" . ( kill( 0, $starter ) ? 1 : 0 )
+          . " err=$err warn=$warn";
+    }
+
+    # 6, after 620. A foreign acceptor on the recorded port
+    # beside a tokenless record naming somebody else is
+    # never ready and never spawned beside; own starter,
+    # complete record before bind, is never foreign and its
+    # listening helper is proven ready by descent.
+    {
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my ( $foreign, $port ) = _seam_listener617($h);
+        my $named = _sleeper();
+        _write_raw( $f->web_state,
+            { pid => $named, port => $port + 0, status => 'running', host => '127.0.0.1' } );
+        my ( $ok, $err, $warn ) = _captured617(
+            sub { $m->_refuse_start_over_standing_record( port => $port ) } );
+        ok( !$ok && $err =~ /\b$foreign\b/ && kill( 0, $foreign ),
+            '617 seam6: a foreign acceptor beside a tokenless record refuses the same-port start, named' )
+          or diag "err=$err warn=$warn";
+        my $ready = $m->_proven_ready_listener( undef, $named, $foreign );
+        ok( !defined $ready,
+            '617 seam6: the foreign acceptor is never proven ready on a tokenless record' )
+          or diag 'ready=' . ( $ready // 'undef' );
+    }
+    {
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my ( $starter, $helper, $port ) = _seam_starter617( $h, 1 );
+        my %id = $m->_record_identity_fields( $starter, 'serve' );
+        _write_raw( $f->web_pid, "$starter\n" );
+        _write_raw( $f->web_state,
+            { pid => $starter, port => $port + 0, status => 'starting',
+              host => '127.0.0.1', %id } );
+        ok( $helper && $m->_proven_own_pid( $starter, kind => 'serve' ),
+            '617 seam6 premise: own starter proven by its complete record, helper listening' )
+          or diag "starter=$starter helper=" . ( $helper // 'undef' ) . " port=$port";
+        my @foreign = $m->_foreign_listener_pids( $starter, $helper );
+        ok( !@foreign, '617 seam6: own listening helper is never foreign' )
+          or diag "foreign=@foreign";
+        my $ready = $m->_proven_ready_listener( undef, $starter, $helper );
+        ok( defined $ready && $ready == $helper,
+            '617 seam6: the helper is proven ready by descent from the recorded starter' )
+          or diag 'ready=' . ( $ready // 'undef' );
+    }
+
+    # 7. The 619 comment, false as composed, stays trued.
+    {
+        my $src = _slurp617('lib/Developer/Dashboard/RuntimeManager.pm');
+        ok( $src !~ /A tokenless, unreadable or incomparable\s*\n\s*# holder is unprovable, never recycled, and stands/,
+            '617 seam7: the false-as-composed tokenless comment stays trued' );
+    }
+}
+
 # kill(0) never proved unsignalled: the innocent recorded
 # every trappable signal through the whole file.
 {
