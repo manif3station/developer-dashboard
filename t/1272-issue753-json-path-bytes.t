@@ -92,11 +92,20 @@ for my $shape (@shapes) {
     my $dir = staged_root( "live-$name", $root );
     $expect{$dir} = [ 1, "$name: standing runtime retained byte-identical past threshold" ];
 }
-my $gone = staged_root( 'gone', File::Spec->catdir( $base, "caf\xc3\xa9-gone753", '.developer-dashboard' ) );
-$expect{$gone} = [ 0, 'genuinely gone non-ASCII runtime still cleans normally' ];
+my %exact;
+for my $d ( keys %expect ) { $exact{$d} = [ slurp( File::Spec->catfile( $d, 'keep.txt' ) ), slurp( File::Spec->catfile( $d, 'runtime.json' ) ) ] if $expect{$d}[0] }
+for my $g ( [ 'gone', "caf\xc3\xa9-gone753" ], [ 'gone-latin1', "lat\xe9-gone753" ], [ 'gone-invalid', "x\xff\xfe-gone753" ] ) {
+    my $root = File::Spec->catdir( $base, $g->[1], '.developer-dashboard' );
+    ok( !-e $root, "premise: $g->[0] runtime truly absent" );
+    my $dir = staged_root( $g->[0], $root );
+    $expect{$dir} = [ 0, "$g->[0]: genuinely gone runtime still cleans (retain-all-invalid reds)" ];
+}
 my $active = File::Spec->catdir( $paths->state_base_root, '753active' );
 make_path($active);
+write_raw( File::Spec->catfile( $active, 'keep.txt' ), 'keep-active' );
+ok( !-e File::Spec->catdir( $base, 'no-such-753' ), 'premise: young root names an absent runtime' );
 $paths->_write_state_metadata( $active, File::Spec->catdir( $base, 'no-such-753' ) );
+$exact{$active} = [ 'keep-active', slurp( File::Spec->catfile( $active, 'runtime.json' ) ) ];
 $expect{$active} = [ 1, 'young root untouched whatever its metadata says' ];
 
 # C agreement, UTF-8 deciding shape: the C ps1 writer puts the raw
@@ -140,9 +149,13 @@ sub c_form {
     my $root = File::Spec->catdir( $base, "\xe4\xb8\xad\xe6\x96\x87" . '753', '.developer-dashboard' );
     my $double = json_encode( { runtime_root => $root, app_name => 'developer-dashboard' } );
     my $mojibake = fs_bytes( json_decode($double)->{runtime_root} );
-    ok( -d $root && !-e $mojibake, 'premise: true runtime stands, mojibake twin absent' );
+    ok( !-e $mojibake, 'premise: mojibake twin absent (true dir staged or filesystem-normalised)' );
     my $dir = staged_root( 'double', $root, file => $double );
     $expect{$dir} = [ 1, 'standing double-encoded runtime.json is not deleted' ];
+    my $meta = $hk->_read_state_metadata($dir);
+    is( hexs( fs_bytes( $meta && $meta->{runtime_root} ) ), hexs($root),
+        'double-encoded metadata read TRUE (repair), not retained-unrepaired forever' );
+    $main::double_dir = $dir; $main::double_root = $root;
 }
 # Unrecoverable-as-JSON metadata (C raw Latin-1 bytes) beside a
 # standing runtime: unknown is not gone.
@@ -152,19 +165,33 @@ sub c_form {
     if ( -d $root ) {
         my $dir = staged_root( 'rawlatin', $root, file => c_form($root) );
         $expect{$dir} = [ 1, 'raw non-UTF-8 metadata: unknown is not gone, root retained' ];
+        $main::raw_dir = $dir; $main::raw_root = $root;
     }
     else {
       SKIP: { skip 'raw Latin-1 directory unstageable on this filesystem', 1 }
     }
 }
 
-my $result = $hk->run( min_age_seconds => 60 );
+my @hk_warnings;
+my $result = do { local $SIG{__WARN__} = sub { push @hk_warnings, $_[0] }; $hk->run( min_age_seconds => 60 ) };
+# Raw non-UTF-8: read true, or retained LOUDLY (warning or result
+# naming it) - silent retention greens nothing.
+if ( $main::raw_dir ) {
+    my $meta = $hk->_read_state_metadata( $main::raw_dir );
+    my $true = $meta && hexs( fs_bytes( $meta->{runtime_root} ) ) eq hexs( $main::raw_root );
+    require Data::Dumper;
+    my $loud = join( '', @hk_warnings ) . Data::Dumper::Dumper($result);
+    ok( $true || join('',@hk_warnings) =~ /unknown|unreadable|metadata/i || $loud =~ /retained|unknown_roots|unreadable/i,
+        'raw non-UTF-8 metadata read true or retained loudly, never silent' );
+}
 ok( $result->{ok}, 'housekeeper run reports success' );
 for my $dir ( sort keys %expect ) {
     my ( $want, $label ) = @{ $expect{$dir} };
     if ($want) {
         my $keep = File::Spec->catfile( $dir, 'keep.txt' );
-        ok( -d $dir && ( !-f $keep || slurp($keep) =~ /\Akeep-/ ), $label );
+        my $ex = $exact{$dir};
+        ok( -d $dir && ( !$ex || ( -f $keep && slurp($keep) eq $ex->[0]
+                && slurp( File::Spec->catfile( $dir, 'runtime.json' ) ) eq $ex->[1] ) ), $label );
     }
     else { ok( !-e $dir, $label ) }
 }
@@ -201,7 +228,13 @@ for my $dir ( sort keys %expect ) {
     my $text = decode_utf8("\xe4\xb8\xad\xe6\x96\x87 caf\xc3\xa9");
     is( json_decode( json_encode( { t => $text } ) )->{t}, $text, 'Unicode text still encodes as text' );
     my $root = File::Spec->catdir( $base, "caf\xc3\xa9753", '.developer-dashboard' );
-    is( $paths->_state_root_key($root), $paths->_state_root_key($root), 'hashed identity deterministic' );
+    require Digest::MD5;
+    is( $paths->_state_root_key('/tmp/caf' . "\xc3\xa9" . '753/.developer-dashboard'),
+        Digest::MD5::md5_hex( $paths->_path_identity( '/tmp/caf' . "\xc3\xa9" . '753/.developer-dashboard' ) ),
+        'hashed identity is the md5 of the path identity (Perl=C seat)' );
+    if ( $^O eq 'MSWin32' ) { ok( 1, 'golden key POSIX seat; Windows identity judged at proof' ) }
+    else { is( $paths->_state_root_key('/plain753/.developer-dashboard'),
+        '2d3646ad67805fdf4912d461c5a10ae3', 'golden ASCII state key unchanged by the encoding fix' ) }
     isnt( $paths->_state_root_key($root),
         $paths->_state_root_key( File::Spec->catdir( $base, "caf\xe9753", '.developer-dashboard' ) ),
         'UTF-8 cafe and Latin-1 cafe keep distinct state roots' );
@@ -240,6 +273,87 @@ for my $dir ( sort keys %expect ) {
         is( hexs( fs_bytes( $indicators->get_indicator('project')->{label} ) ), hexs($cwd),
             "project indicator label path $name byte-identical" );
     }
+}
+
+# Maya faults 1-4: command/code/env IN scope whole (Ryan ruling),
+# config roads, EnvAudit, indicator text+C, C agreement invalid.
+{
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $collectors = Developer::Dashboard::Collector->new( paths => $paths );
+    my $runner = Developer::Dashboard::CollectorRunner->new( collectors => $collectors, files => $files, paths => $paths );
+    my $text = decode_utf8("caf\xc3\xa9 \xe4\xb8\xad\xe6\x96\x87");
+    for my $shape ( [ 'utf8', "caf\xc3\xa9753" ], [ 'latin1', "caf\xe9753" ], [ 'invalid', "x\xff\xfe\x80753" ] ) {
+        my ( $name, $leaf ) = @{$shape};
+        my $cwd = File::Spec->catdir( $base, $leaf, 'work' );
+        my $cmd = File::Spec->catfile( $cwd, 'run.pl' ) . ' --flag';
+        $collectors->write_job( "j753$name", { name => "j753$name", cwd => $cwd, command => $cmd,
+            code => "open my \$f, '<', '$cwd';", env => { HOME753 => $cwd }, environment => { P753 => $cmd }, note => $text } );
+        my $job = $collectors->read_job("j753$name");
+        is( hexs( fs_bytes( $job->{command} ) ), hexs($cmd), "job command $name byte-exact (path-field-only fix reds)" );
+        is( hexs( fs_bytes( $job->{code} ) ), hexs("open my \$f, '<', '$cwd';"), "job code $name byte-exact" );
+        is( hexs( fs_bytes( $job->{env}{HOME753} ) ), hexs($cwd), "job env $name byte-exact" );
+        is( hexs( fs_bytes( $job->{environment}{P753} ) ), hexs($cmd), "job environment $name byte-exact" );
+        is( $job->{note}, $text, "job Unicode text control $name unchanged (eq is right for flagged text)" );
+        $runner->_write_loop_state( "j753$name", { pid => 999999, status => 'running', cwd => $cwd, command => $cmd } );
+        is( hexs( fs_bytes( $runner->loop_state("j753$name")->{command} ) ), hexs($cmd), "loop command $name byte-exact" );
+        # C agreement every shape, req3 unqualified
+        my $root = File::Spec->catdir( $base, $leaf, '.developer-dashboard' );
+        my $dir = File::Spec->catdir( $base, 'roots', "c-$name" ); make_path($dir);
+        my $file = File::Spec->catfile( $dir, 'runtime.json' );
+        write_raw( $file, c_form($root) ); chmod 0600, $file;
+        my $meta = $hk->_read_state_metadata($dir);
+        is( hexs( fs_bytes( $meta && $meta->{runtime_root} ) ), hexs($root), "C raw $name: Perl reads same bytes" );
+        my $dir2 = File::Spec->catdir( $base, 'roots', "p-$name" );
+        $paths->_write_state_metadata( $dir2, $root );
+        is( slurp( File::Spec->catfile( $dir2, 'runtime.json' ) ), c_form($root),
+            "Perl $name metadata byte-identical to C form (no rewrite each other)" );
+    }
+    # Indicator text label + C raw status.json
+    my $ind = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $ind->set_indicator( 'text753', label => $text, icon => 'T', status => 'ok' );
+    is( $ind->get_indicator('text753')->{label}, $text, 'Unicode text indicator label unmangled' );
+    my $cwd = File::Spec->catdir( $base, "caf\xe9753", 'work' );
+    my $idir = $paths->indicator_dir('c753'); make_path($idir);
+    write_raw( File::Spec->catfile( $idir, 'status.json' ),
+        '{"name":"c753","label":"' . $cwd . '","status":"ok"}' );
+    my $got = eval { $ind->get_indicator('c753') };
+    is( hexs( fs_bytes( $got && $got->{label} ) ), hexs($cwd), 'C raw indicator label read byte-exact by Perl' );
+    # Config roads: file alias, create hash, unrelated save preserves
+    my $cfg = Developer::Dashboard::Config->for_paths($paths);
+    my $target = File::Spec->catdir( $base, "caf\xe9753", 'target' );
+    $cfg->save_global_file_alias( 'f753', File::Spec->catfile( $target, 'x.txt' ) );
+    my $fa = Developer::Dashboard::Config->for_paths($paths)->file_aliases->{f753};
+    $fa = $fa->{path} if ref $fa eq 'HASH';
+    is( hexs( fs_bytes($fa) ), hexs( File::Spec->catfile( $target, 'x.txt' ) ), 'global file alias byte-exact' );
+    $cfg->save_global_path_alias( 'create753', $target, create => 1, mode => '0755' );
+    my $ca = Developer::Dashboard::Config->for_paths($paths)->path_aliases->{create753};
+    my $cap = ref $ca eq 'HASH' ? $ca->{path} : $ca;
+    is( hexs( fs_bytes($cap) ), hexs($target), 'create-hash alias path byte-exact' );
+    my $g = $cfg->_load_writable_global;
+    $g->{collectors} = [ { name => 'keep753', cwd => $target, command => "$target/run", env => { H => $target } } ];
+    $g->{docker} = { compose => "$target/docker.yml" };
+    $cfg->save_global($g);
+    $cfg->save_global_path_alias( 'unrelated753', File::Spec->catdir( $base, 'plain' ) );
+    my $g2 = Developer::Dashboard::Config->for_paths($paths)->_load_writable_global;
+    is( hexs( fs_bytes( $g2->{collectors}[0]{cwd} ) ), hexs($target), 'unrelated alias save preserves collector cwd' );
+    is( hexs( fs_bytes( $g2->{collectors}[0]{command} ) ), hexs("$target/run"), 'unrelated save preserves collector command' );
+    is( hexs( fs_bytes( $g2->{docker}{compose} ) ), hexs("$target/docker.yml"), 'unrelated save preserves docker path' );
+    # Skill alias depth-1 fallback
+    make_path( File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'alpha753' ) );
+    my $ok_skill = eval { $cfg->save_skill_path_alias( ['alpha753'], 's753', $target ); 1 };
+    if ($ok_skill) {
+        my $sa = Developer::Dashboard::Config->for_paths($paths)->path_aliases->{'alpha753.s753'};
+        $sa = $sa->{path} if ref $sa eq 'HASH';
+        is( hexs( fs_bytes($sa) ), hexs($target), 'skill path alias byte-exact' );
+    } else { fail("skill alias staging: $@") }
+    # EnvAudit envfile through a real child rehydration
+    require Developer::Dashboard::EnvAudit;
+    Developer::Dashboard::EnvAudit->clear;
+    Developer::Dashboard::EnvAudit->record( 'K753', 'v', File::Spec->catfile( File::Spec->catdir( $base, "caf\xc3\xa9753" ), '.env' ) );
+    my $child = File::Spec->catfile( $base, 'audit753.pl' );
+    write_raw( $child, "use Developer::Dashboard::EnvAudit; my \$e=Developer::Dashboard::EnvAudit->key('K753'); binmode STDOUT; my \$v=\$e?\$e->{envfile}:'NONE'; require Encode; print utf8::is_utf8(\$v)?Encode::encode_utf8(\$v):\$v;\n" );
+    my $out = qx{$^X -Ilib $child};
+    is( hexs( fs_bytes($out) ), hexs( File::Spec->catfile( File::Spec->catdir( $base, "caf\xc3\xa9753" ), '.env' ) ), 'EnvAudit envfile byte-exact in child' );
 }
 
 done_testing();
