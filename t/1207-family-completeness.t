@@ -1025,13 +1025,15 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_taskkill_command =
       sub { ( $^X, $fake_tk ) };
     my $serve_pid;
+    my $serve_fh;
     if ( $^O eq 'MSWin32' ) {
         $serve_pid = system( 1, $^X, $sleeper );
     }
     else {
-        $serve_pid = fork();
-        die "fork: $!" if !defined $serve_pid;
-        if ( !$serve_pid ) { exec $^X, $sleeper; exit 127 }
+        # Pipe open, the suite spawn shape (t/100): no direct
+        # Perl fork anywhere (t/246, proof 1379).
+        $serve_pid = open $serve_fh, '-|', $^X, $sleeper;
+        die "spawn sleeper: $!" if !$serve_pid;
     }
     $stage695->( serve => $serve_pid );
     $real_leaf = 1;
@@ -1062,7 +1064,7 @@ SKIP: {
         'issue 695 Q2: a second stop over the refusing serve makes a fresh forced taskkill attempt, names the serve, and repeats the verdict honestly' )
       or diag "returned=" . ( $returned // 'undef' ) . " error=$error warnings=@$warnings fresh_taskkill=$tk_fresh";
     if ( $^O eq 'MSWin32' ) { system( 'taskkill', '/PID', $serve_pid, '/F' ) }
-    else { kill 'KILL', $serve_pid; waitpid $serve_pid, 0 }
+    else { kill 'KILL', $serve_pid; close $serve_fh }
 }
 if ( $^O eq 'MSWin32' ) {
 
@@ -1150,7 +1152,15 @@ FIXTURE
     my $stage = sub {
         my ($kind) = @_;
         my $h = tempdir( CLEANUP => 1 );
-        local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} =
+        # NOT local (proof 1379 root cause): state_base_root
+        # reads this variable on EVERY call, so a local here
+        # expired on return and the manager then looked for
+        # its record under the file-level root - no record,
+        # nobody proven, and the premise loop burned full
+        # CIM scans in silence past the failsafe. The caller
+        # keeps this root for the whole scenario and the
+        # next scenario replaces it.
+        $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} =
           File::Spec->catdir( $h, 'state' );
         my $p = Developer::Dashboard::PathRegistry->new( home => $h );
         my $f = Developer::Dashboard::FileRegistry->new( paths => $p );
@@ -1204,15 +1214,21 @@ FIXTURE
         # the row to stand, so a slow listing is never a
         # product red.
         my ( $row, $premise );
-        for ( 1 .. 60 ) {
+        # Wall-clock bound, never a count of slow scans: one
+        # full CIM listing per try, handed to both gate
+        # judgements, and 60 seconds whole - a premise that
+        # cannot stand reds by name well inside any silence
+        # failsafe instead of hanging the file (proof 1379).
+        my $premise_end = time() + 60;
+        while (1) {
             my $rows = $m->_identity_rows || [];
             ($row) = grep { $child && $_->{pid} == $child } @$rows;
             $premise = $serve && $child && $token && $row
               && $row->{ppid} == $serve
               && kill( 0, $child )
-              && $m->_proven_own_pid( $serve, kind => 'serve' )
-              && $m->_proven_own_pid( $child, kind => 'serve' );
-            last if $premise;
+              && $m->_proven_own_pid( $serve, kind => 'serve', rows => $rows )
+              && $m->_proven_own_pid( $child, kind => 'serve', rows => $rows );
+            last if $premise || time() >= $premise_end;
             select undef, undef, undef, 0.25;
         }
         ok( $premise,
