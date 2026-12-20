@@ -24,7 +24,14 @@
 # scope with evidence: nav discovery dies on the whole render
 # ("Invalid installed skill entry"), a product-wide skill
 # identity question, not an ajax filename seat; nothing here
-# seeds one. Static file 0 is a different road, not ajax.
+# seeds one. Staged again on the review loop-back: with a skill
+# 0 standing, even an ORDINARY skill page dies in nav
+# discovery, and the skill road truth-tests the name in the app
+# guard, the dispatcher carrier, layers, bookmarks and page
+# location alike - no one-guard fix makes it a standing skill,
+# so no partial pin pretends otherwise; the record names it a
+# follow-up for a scope ruling. A routes.json ajax TARGET of 0
+# is this ticket whole and is pinned below. Static file 0 is a different road, not ajax.
 # Action id 0: dispatch runs whole beside a working control
 # (pinned green below, and t/1191 before it); the render seat
 # is NOT proven, because PageDocument::render_html never emits
@@ -140,6 +147,19 @@ my $request = sub {
     return $response || [ 0, "died: $@" ];
 };
 
+my $request_ct = sub {
+    my (%args) = @_;
+    my $response = eval {
+        my $r = $app->handle(
+            remote_addr => '127.0.0.1',
+            headers     => { host => '127.0.0.1' },
+            %args,
+        );
+        [ $r->[0], $r->[1] // '', _drain( $r->[2] ) ];
+    };
+    return $response || [ 0, '', "died: $@" ];
+};
+
 # Missing handler 0 first, before anything stands: 404 in
 # words on both roads, never the missing-token 400.
 {
@@ -243,6 +263,35 @@ for my $case (
     ok( $zero->[0] == 200 && index( $zero->[1], 'ZERO727' ) >= 0,
         '727 custom: a custom runtime route whose target is handler 0 runs it, never dispatched to an empty ajax path' )
       or diag "answered $zero->[0] " . substr( $zero->[1], 0, 160 );
+}
+
+# Review loop-back (Q): a skill routes.json entry whose target
+# is handler 0. The entry loads (target judged by length in the
+# normaliser) and its custom path answers with the declared
+# type, but the route-spec lookup behind the ordinary skill
+# ajax road still truth-tests the target, so handler 0 alone
+# loses its declared default type. The ordinary entry beside
+# it keeps its type on both roads.
+{
+    my $routes = File::Spec->catfile(
+        $paths->skills_root, 'skill727', 'config', 'routes.json' );
+    _write( $routes,
+        '{"ajax":{"0":{"path":"/v727/skillzero","type":"json"},'
+          . '"plain727":{"path":"/v727/skillplain","type":"json"}}}' );
+    my $ctl    = $request_ct->( path => '/ajax/skill727/plain727' );
+    my $custom = $request_ct->( path => '/v727/skillzero' );
+    my $zero   = $request_ct->( path => '/ajax/skill727/0' );
+    unlink $routes;
+    ok( $ctl->[0] == 200 && $ctl->[1] =~ m{\Aapplication/json}
+          && index( $ctl->[2], 'SKILLPLAIN727' ) >= 0
+          && $custom->[0] == 200 && $custom->[1] =~ m{\Aapplication/json}
+          && index( $custom->[2], 'SKILLZERO727' ) >= 0,
+        '727 routes target premise: the ordinary typed entry keeps its declared JSON type on the skill ajax road, and the target 0 entry itself loads and answers JSON on its custom path' )
+      or diag "control $ctl->[0] $ctl->[1]; custom $custom->[0] $custom->[1]";
+    ok( $zero->[0] == 200 && $zero->[1] =~ m{\Aapplication/json}
+          && index( $zero->[2], 'SKILLZERO727' ) >= 0,
+        '727 routes target: skill handler 0 keeps its declared JSON default type on the ordinary skill ajax road too, the route-spec lookup judged by length never truth' )
+      or diag "answered $zero->[0] $zero->[1] " . substr( $zero->[2], 0, 120 );
 }
 
 # Empty and absent stay the loud 400; a supplied token=0 is a
