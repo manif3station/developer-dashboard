@@ -121,9 +121,11 @@ static void ps1_localtime(time_t when, struct tm *out) {
 }
 
 /* ps1_realpath(path, resolved, size): realpath where it exists.
- * The Windows CRT has no realpath; its _fullpath resolves the
- * same way except that it does not require the path to exist, so
- * the existence check realpath implies is made explicitly. */
+ * The Windows CRT has no realpath; its _fullpath is lexical - it
+ * resolves no reparse point (issue 722: path_identity walks the
+ * links itself before it gets here) and does not require the
+ * path to exist, so the existence check realpath implies is
+ * made explicitly. */
 static char *ps1_realpath(const char *path, char *resolved, size_t size) {
 #ifdef _WIN32
     Stat_t st;
@@ -1114,11 +1116,159 @@ static char *spec_abs2rel(const char *path, const char *base) {
     return b.data;
 }
 
-/* PathIdentity::_path_identity with empty_fallback => 1: the resolved
- * path when it resolves, else the canonpath spelling. */
+#ifdef _WIN32
+/* Issue 722: PathIdentity::_resolve_symlinks, mirrored component
+ * by component. Perl walks the path root down with -l/readlink,
+ * which on Win32 covers directory junctions and symlinks, while
+ * _fullpath is lexical and kept the link spelling - one home,
+ * two md5 state trees. The target is read from the reparse data
+ * itself (FSCTL_GET_REPARSE_POINT), never the final path: a
+ * final-path answer spells on-disk case, expands 8.3 names and
+ * rewrites UNC, all spellings Perl's identity preserves, so it
+ * would trade the junction split for case, 8.3 and UNC splits.
+ * Only symlink and mount-point tags are links, as Perl's -l has
+ * it; other reparse data (cloud placeholders and the like) is
+ * left as spelled. A target is taken whole and never re-walked,
+ * hops through one component are bounded at forty with a seen
+ * set, and a loop or unreadable link answers NULL, exactly the
+ * Perl walk's undef, so the caller falls back to the supplied
+ * spelling instead of hanging or minting a silent tree. */
+#ifndef FSCTL_GET_REPARSE_POINT
+#define FSCTL_GET_REPARSE_POINT 0x000900A8
+#endif
+#ifndef IO_REPARSE_TAG_MOUNT_POINT
+#define IO_REPARSE_TAG_MOUNT_POINT 0xA0000003UL
+#endif
+#ifndef IO_REPARSE_TAG_SYMLINK
+#define IO_REPARSE_TAG_SYMLINK 0xA000000CUL
+#endif
+
+/* The reparse target of one component, spelled as Perl's
+ * readlink spells it: the substitute name with its NT prefix
+ * taken off (\??\C:\x is C:\x, \??\UNC\s\sh is \\s\sh), a
+ * relative symlink target left relative. NULL with *is_link
+ * clear means not a link; NULL with it set means a link whose
+ * target cannot be read. Wide target text converts through the
+ * ANSI code page, the same road every other path byte in this
+ * engine travelled, so a non-ASCII name round-trips whole. */
+static char *ps1_readlink(const char *path, int *is_link) {
+    *is_link = 0;
+    DWORD attrs = GetFileAttributesA(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES) return NULL;
+    if (!(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return NULL;
+    HANDLE h = CreateFileA(path, 0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) { *is_link = 1; return NULL; }
+    char buf[16384];
+    DWORD got = 0;
+    BOOL ok = DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0,
+                              buf, sizeof buf, &got, NULL);
+    CloseHandle(h);
+    if (!ok || got < 16) { *is_link = 1; return NULL; }
+    unsigned long tag;
+    unsigned short sub_off, sub_len;
+    memcpy(&tag, buf, 4);
+    if (tag != IO_REPARSE_TAG_MOUNT_POINT && tag != IO_REPARSE_TAG_SYMLINK)
+        return NULL;
+    *is_link = 1;
+    /* Substitute offset and length stand at the same seat in both
+       buffers; the path text starts four bytes later in the
+       symlink buffer, which carries flags the mount point does
+       not. */
+    memcpy(&sub_off, buf + 8, 2);
+    memcpy(&sub_len, buf + 10, 2);
+    size_t base = tag == IO_REPARSE_TAG_SYMLINK ? 20 : 16;
+    if (!sub_len || base + sub_off + sub_len > got) return NULL;
+    const WCHAR *wide = (const WCHAR *)(buf + base + sub_off);
+    int wlen = sub_len / (int)sizeof(WCHAR);
+    int need = WideCharToMultiByte(CP_ACP, 0, wide, wlen, NULL, 0, NULL, NULL);
+    if (need <= 0) return NULL;
+    char *target = (char *)malloc((size_t)need + 3);
+    if (WideCharToMultiByte(CP_ACP, 0, wide, wlen, target, need, NULL, NULL) != need) {
+        free(target);
+        return NULL;
+    }
+    target[need] = '\0';
+    if (starts_with(target, "\\??\\UNC\\") || starts_with(target, "\\\\?\\UNC\\")) {
+        memmove(target + 2, target + 8, strlen(target + 8) + 1);
+        target[0] = '\\'; target[1] = '\\';
+    } else if (starts_with(target, "\\??\\") || starts_with(target, "\\\\?\\")) {
+        memmove(target, target + 4, strlen(target + 4) + 1);
+    }
+    return target;
+}
+
+static char *ps1_resolve_symlinks(const char *path) {
+    char *abs;
+    if (spec_is_absolute(path)) {
+        abs = xstrdup(path);
+    } else {
+        char *cwd = process_cwd();
+        if (!cwd) return NULL;
+        abs = spec_rel2abs_base(path, cwd);
+        free(cwd);
+    }
+    size_t root = ps1_root_len(abs);
+    char *current = root ? xstrndup(abs, root) : xstrdup("\\");
+    int ncomp = 0;
+    char **comps = split_components(abs + root, &ncomp);
+    free(abs);
+    for (int i = 0; i < ncomp; i++) {
+        char *next = catdir2(current, comps[i]);
+        free(current);
+        current = next;
+        char **seen = NULL;
+        int n_seen = 0, hops = 0, failed = 0;
+        for (;;) {
+            int is_link = 0;
+            char *target = ps1_readlink(current, &is_link);
+            if (!is_link) { free(target); break; }
+            if (++hops > 40 || !target) { free(target); failed = 1; break; }
+            if (spec_is_absolute(target)) {
+                free(current);
+                current = target;
+            } else {
+                char *parent = spec_dirname(current);
+                char *joined = catdir2(parent, target);
+                free(parent); free(target); free(current);
+                current = joined;
+            }
+            int again = 0;
+            for (int j = 0; j < n_seen; j++)
+                if (strcmp(seen[j], current) == 0) again = 1;
+            if (again) { failed = 1; break; }
+            seen = (char **)realloc(seen, (n_seen + 1) * sizeof(char *));
+            seen[n_seen++] = xstrdup(current);
+        }
+        for (int j = 0; j < n_seen; j++) free(seen[j]);
+        free(seen);
+        if (failed) {
+            free(current);
+            free_components(comps, ncomp);
+            return NULL;
+        }
+    }
+    free_components(comps, ncomp);
+    return current;
+}
+#endif
+
+/* PathIdentity::_path_identity with empty_fallback => 1: links
+ * resolved component-wise first on Windows (issue 722, POSIX
+ * realpath already does it), then the resolved path when it
+ * resolves, else the canonpath spelling of the path as supplied. */
 static char *path_identity(const char *path) {
     if (!path || !*path) return xstrdup("");
+#ifdef _WIN32
+    char *unlinked = ps1_resolve_symlinks(path);
+    if (!unlinked) return spec_canonpath(path);
+    char *resolved = spec_abs_path(unlinked);
+    free(unlinked);
+#else
     char *resolved = spec_abs_path(path);
+#endif
     if (resolved) {
         char *canon = spec_canonpath(resolved);
         free(resolved);
@@ -1493,11 +1643,20 @@ static char *state_root_for_layer(Paths *p, const char *runtime_root_value) {
     char *identity = path_identity(runtime_root_value);
     char key[33];
     md5_hex(identity, key);
-    free(identity);
     char *base = state_base_root(p);
     char *dir = catdir2(base, key);
     free(base);
+#ifdef _WIN32
+    /* Issue 722 AC2: the metadata names the identity the tree is
+       hashed by, so a render through a junction neither rewrites
+       Perl's runtime.json with the link spelling nor leaves a
+       root that disagrees with its own key. POSIX spelling is
+       pre-existing behaviour, requirement 5, and stands. */
+    write_state_metadata(p, dir, identity);
+#else
     write_state_metadata(p, dir, runtime_root_value);
+#endif
+    free(identity);
     return dir;
 }
 
