@@ -2652,6 +2652,102 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
             'control: directory with no loop.json (ENOENT) beside dead clean, update scripts twice and stop rc0, no latch, never refuse-every-directory' )
           or diag "died=$died ran=$ran died2=$died2 ran2=$ran2 sdied=$sdied serr=$serr rc=" . ( $rc // 'undef' );
     }
+    # STANDING NON-REGULAR RECORDS (hostile f1a2a0b7):
+    # the denied judge asks stat and -f, so a record that
+    # stands but is not a regular file is still read as
+    # absent. A directory where a pidfile belongs: the
+    # update judge reads pidfiles only on -f, and both
+    # enumerators now take the directory road first, so an
+    # orphan c574orphan.pid/ with no loop.json is dropped
+    # whole - scripts over an invalid pidfile the matrix
+    # already refuses as zero/torn/empty. A dangling
+    # symlink record: stat says ENOENT while lstat stands,
+    # so loop.json, pidfile and supervisor state alike
+    # read nobody and are cleaned or scripted over. Only
+    # a record that does not stand at all is nobody;
+    # mechanism undictated. Symlinks are a named POSIX
+    # skip on MSWin32, never a pass.
+    {
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+            qq({"pid":$dead5,"status":"running"}) );
+        my $pf = File::Spec->catdir( $paths->collectors_root, 'c574clean.pid' );
+        File::Path::make_path($pf);
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( -d $pf && $died && $die_ok->($err) && !$ran,
+            'update directory pidfile configured: dies in substance, no script over an invalid pidfile record, never absent on -f' )
+          or diag "died=$died ran=$ran err=$err";
+    }
+    {
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+            qq({"pid":$dead5,"status":"running"}) );
+        $pidfile5->( $paths, 'c574clean', $dead5 );
+        my $pf = File::Spec->catdir( $paths->collectors_root, 'c574orphan.pid' );
+        File::Path::make_path($pf);
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( -d $pf && $died && $die_ok->($err) && !$ran,
+            'update directory pidfile orphan beside dead clean: dies in substance, no script, never dropped by the directory-first enumerator' )
+          or diag "died=$died ran=$ran err=$err";
+    }
+    SKIP: {
+        skip 'dangling symlink records: POSIX symlink, MSWin32 unpinned here, skip is never a pass', 4
+          if $^O eq 'MSWin32';
+        {
+            my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+                qq({"pid":$dead5,"status":"running"}) );
+            my $pf = File::Spec->catfile( $paths->collectors_root, 'c574clean.pid' );
+            symlink 'c574-gone', $pf or die "symlink $pf: $!";
+            my ( $died, $err, $ran ) = $update6->( $m, $paths );
+            ok( -l $pf && $died && $die_ok->($err) && !$ran,
+                'update dangling symlink pidfile: dies in substance, no script, standing record never ENOENT nobody' )
+              or diag "died=$died ran=$ran err=$err";
+        }
+        {
+            my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', undef );
+            symlink 'c574-gone', $loop or die "symlink $loop: $!";
+            my ( $died, $err, $ran ) = $update6->( $m, $paths );
+            ok( -l $loop && $died && $die_ok->($err) && !$ran,
+                'update dangling symlink loop.json: dies in substance, no script over an unknown record that stands' )
+              or diag "died=$died ran=$ran err=$err";
+        }
+        {
+            my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', undef );
+            symlink 'c574-gone', $loop or die "symlink $loop: $!";
+            my ( $died, $err ) = ( 0, '' );
+            capture { $died = !eval { $m->{runner}->stop_loop('c574clean'); 1 };
+                      $err = $@ // '' };
+            ok( -l $loop && $died && $die_ok->($err),
+                'direct stop_loop dangling symlink loop.json: qualified die, record retained, never quiet cleanup' )
+              or diag "died=$died err=$err";
+        }
+        {
+            my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+                qq({"pid":$dead5,"status":"running"}) );
+            $pidfile5->( $paths, 'c574clean', $dead5 );
+            my $ssf = $m->_collector_supervisor_statefile;
+            require File::Basename;
+            File::Path::make_path( File::Basename::dirname($ssf) );
+            symlink 'c574-gone', $ssf or die "symlink $ssf: $!";
+            my ( $r, $died, $err ) = ( undef, 0, '' );
+            capture { $died = !eval { $r = $m->stop_target( scope => 'collector' ); 1 };
+                      $err = $@ // '' };
+            my $ok = -l $ssf ? 1 : 0;
+            if ($died) { $ok &&= $die_ok->($err) }
+            else {
+                my ($rc) = $r ? run_lifecycle( 'stop', $r, 'collector' ) : (0);
+                $ok &&= rc_failure($rc);
+            }
+            ok( $ok,
+                'stop dangling symlink supervisor state: qualified die or failure rc 1..255, statefile retained, never silent delete' )
+              or diag "died=$died err=$err";
+        }
+    }
+    {
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+            qq({"pid":$dead5,"status":"running"}) );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( !$died && $ran,
+            'control: absent pidfile and dead record, update script runs, no latch from the standing-record judge' );
+    }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
 }
