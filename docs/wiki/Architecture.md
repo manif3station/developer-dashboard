@@ -1,4 +1,5 @@
 <!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
+<!-- partial pass at master 7ef67dbab30035a5a73d90f3f4f1f64bd7666dae: the legacy page names clause in the Doctor sentence only; the page stamp above, and the verified-at claim in the note below it, stand for the rest of this page, which was not re-verified in that pass. -->
 # Architecture
 
 > Authored in the repository under docs/wiki. Verified from the code

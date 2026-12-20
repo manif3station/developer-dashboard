@@ -167,6 +167,25 @@ saving works.
 
 =end html
 
+That picture is stale and is not credited as current. It was
+captured before the guidance panel gained its saving section
+and before a missing ICON became clickable in the rail, and it
+still shows an Add HEAD button under HEAD, as its alternative
+text says. The editor the words below describe has no such
+button: a missing HEAD or ICON is added by clicking its rail
+entry itself, and the guidance ends with how saving works.
+Where the picture and the words differ, the words govern. The
+picture stands owed a final recapture, and no replacement is
+claimed here until that recapture is made from the real editor
+and viewed. (Partial pass: the clickable ICON, the autosave
+bound, the keepalive and closing-carrier, and the direct Play
+and Save passages in this section were brought up to date
+against merged master
+7ef67dbab30035a5a73d90f3f4f1f64bd7666dae.
+This guide carries no whole-guide verification stamp and none
+is claimed: the rest of the guide was not re-verified in that
+pass, and the picture above was not recaptured in it.)
+
 The rail lists the page's sections in the order they are
 emitted - TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML,
 then CODE1 and upward - each with a one-line statement of
@@ -310,11 +329,17 @@ Keepalive accounting is per hold and timestamped, inside the
 one cumulative 64KiB quota, and judged on every read. A live
 autosave flight never decays; it releases its share when it
 settles, its 30 second bound included. A beacon hold decays
-once 120 seconds have passed, and so does a closing fetch
-hold once a back/forward-cache restore has shown it was
-frozen - each hold on its own clock, so a younger hold and a
-live flight still count. Decay frees this page's accounting
-only; it is not proof that anything was saved.
+once 120 seconds have passed from its own timestamp. A closing
+fetch hold does not decay at all while the page stands: a
+back/forward-cache restore only marks it as one that decays,
+the restore itself freeing nothing, and it is then still
+judged against its own original timestamp - so it leaves the
+accounting on a read only once 120 seconds have passed since
+the hold was taken, never 120 seconds from the restore, and
+not at the restore where that time has not yet passed. Each
+hold is on its own clock, so a younger hold and a live flight
+still count. Decay frees this page's accounting only; it is
+not proof that anything was saved.
 
 A closing handover is provisional, never saved. A closing
 carrier is recorded only when C<sendBeacon> returns true, or
@@ -360,9 +385,12 @@ transient page at 200 with nothing stored. A direct Play
 rename of a saved page lands where the page was written - a
 303 to the stored id under C</app/>, percent-encoded segment
 by segment, so CODE runs once, on the GET that lands - and a
-blank root editor named by its BOOKMARK and saved lands the
-same way, never rendering the new page at the root or the old
-address. An ordinary Play, a Save and a skill in-memory
+blank root editor named by its BOOKMARK and Played lands the
+same way, never rendering the new page at the root it was
+typed into. That landing is direct Play's alone: a direct
+Save from that same blank root editor stores the page and
+answers the editor at the root, with no redirect to the stored
+id. An ordinary Play, a Save and a skill in-memory
 render answer as they did; a skill Save is refused into the
 editor standing at its 409, below.
 

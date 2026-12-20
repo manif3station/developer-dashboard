@@ -36,13 +36,26 @@ listener only after a listener proven this serve's own, on the host being
 judged, accepts connections there; if no such listener stages inside the
 polls, the start tears the spawned child down as far as its identity can
 be proven, below, and dies reporting its exit status and log paths. If a
-listener contending this start's host - that host itself, a wildcard, or
-one whose address could not be read - is already held by processes that
+listener contending this start's host is already held by processes that
 are not part of the spawned serve, a previous serve's surviving processes
 above all, staging refuses the port and dies with a named staging failure
 that names the holders, rather than reporting the new serve staged on
-their answers; a listener on another specific address contends nothing
-and refuses nothing. That foreign refusal rests on positive evidence:
+their answers. Contending is narrower than it sounds, and only a dotted
+IPv4 host is compared at all - C<localhost> through the address the real
+resolver gives it. Against a specific IPv4 host, that address itself, a
+wildcard listener, or one whose address could not be read contends, and
+a listener on another specific address contends nothing and refuses
+nothing. Against C<0.0.0.0> every IPv4 listener contends, specific
+addresses included, since the wildcard bind fails while any of them
+stands, beside a wildcard or unreadable listener; a specific IPv6
+listener alone does not. Every other host form is uncomparable to this
+check and keeps the port-only judgement, every listener process id
+standing as contending - that takes in no host or an empty one, an IPv6 host C<::>
+included, C<*>, any hostname other than C<localhost>,
+and C<localhost> itself where the resolver gives it nothing. No other
+name is guessed into an address here, so a neighbour on another specific
+address is spared only where the host compared and its own address was
+proven another one. That foreign refusal rests on positive evidence:
 the holder standing in the process table outside the spawned family, or,
 only when the whole table read fails, in the platform's own process
 listing. A table that reads but omits the holder leaves it unjudged by
@@ -491,7 +504,11 @@ never proves C<::1> and C<::> never proves C<127.0.0.1>. The named
 limit: where the table genuinely carries no address for a proven
 listener, or the host resolves to nothing the read can compare, that
 listener stands on the port alone, with the connect still asked of the
-judged host.
+judged host. One residual beside it: a device or zone suffix after
+C<%> is dropped before addresses compare, in either family, so the
+zone itself is never judged - C<fe80::1> on one interface can still
+stand in the comparison for C<fe80::1> on another. Do not read a
+link-local serve ready as proof it bound the interface you named.
 
 The host judged is the one named anywhere, never loopback by
 assumption: the caller's where given, else the running record's, else
@@ -572,8 +589,14 @@ inside one round's TERM is seen by the next: descent by parent id from a
 stopped root, the root itself possibly gone with its number still naming
 the chain, and the members of a group a root led, which is how an orphan
 that kept its group is found. On Windows the listing carries no group,
-but a child keeps naming its parent after the parent ends, so descent
-still finds a refused or tokenless descendant there. Every candidate
+but a child keeps naming its parent after the parent ends, so the count
+is built to find a refused or tokenless descendant there by descent
+alone. That Windows case is not proven: a descendant refusing signals
+inside a live native Windows stop, against the real process listing
+and the real Job Object, has never been staged and passed, so read that
+case as the design standing in the code, not as a
+behaviour anyone has watched work, and check by hand for a survivor
+where a Windows stop matters. Every candidate
 found, proven or not, becomes a root for the next round, since an
 orphan's own child chains to the orphan and not to the stopped root.
 Discovery widens; proof never does.
@@ -584,9 +607,11 @@ the established ladder by its exact process id, never a group send:
 TERM with its generation captured first, the teardown bound as its
 grace, then KILL only for the same generation - token-exact where a
 token was read, the gate still proving it this runtime's serve where
-none was readable. That is what reaches a worker forked inside the TERM burst,
-one orphaned by its master's death, and a TERM-ignoring or refused
-proven descendant. A candidate the gate refuses - tokenless,
+none was readable. On POSIX that is what reaches a worker forked inside
+the TERM burst, one orphaned by its master's death, and a TERM-ignoring
+or refused proven descendant; the Windows branch runs the same ladder
+in code, with the refused-descendant case unproven on native Windows,
+above. A candidate the gate refuses - tokenless,
 environment-cleared, wrong role, unreadable - takes no signal on descent
 or group alone, and no signal is not no verdict: standing at the cleanup
 judgement it is warned by id, the record is retained, and the stop does
@@ -597,16 +622,27 @@ standing in no verdict, and no block on a clean stop for as long as the
 neighbour lives; what stands below it is judged on its own evidence,
 never released or taken with it.
 
-An unfinished count is named, never a silent clean. A listing lost after
-one that worked, in the count or earlier in the same stop, and a bound
-that expires still finding members, with no quiet round, each warn that
-a late worker may still stand unjudged and retain the record a later stop
-counts from again. Where a stop with roots to count from never had a
-listing - macOS, which has no
-process table this count can read - the limit is warned loud, that family
-cleanup is incomplete and a worker no route named may still stand, but it
-carries no standing verdict, or every Mac stop would be unfinished for
-ever. The bounds beyond that, stated plainly: a child born after the
+An unfinished count is named, never a silent clean, but lost is judged
+narrowly. A count listing that fails after an earlier round of the same
+count read one is lost, and so is a first count listing that fails where
+the stop carries its one earlier proof of a listing: on POSIX the process
+table read as the TERM went out, on Windows a start token standing in the
+stop's snapshot, which only its CIM listing could have given it. No other
+earlier read in the stop counts, however well it worked. A listing lost
+in that sense, a bound that expires still finding members with no quiet
+round, and on POSIX a late-generation watch still without its listing at
+the end, seeded the same way and cleared by any later listing that
+stands, each warn that a late worker or generation may still stand
+unjudged and retain the record a later stop counts from again. Where
+that proof does not stand and the count can read no listing at all -
+macOS in the ordinary run, which has no process table this count can
+read, a Windows stop whose CIM listing failed with no token captured,
+or any host whose table would not read - the limit is warned loud, that
+family cleanup is incomplete and a worker no route named may still
+stand, but the warning is all: it carries no standing verdict and does
+not by itself retain the record, or every Mac stop would be unfinished
+for ever. Take that warning at its word rather than as a clean stop.
+The bounds beyond that, stated plainly: a child born after the
 final count, and one that left both the group and the chain before any
 count ran, are outside this reach.
 
@@ -621,12 +657,27 @@ so a start asked for that same port refuses on every road, background,
 foreground and Windows alike, naming the process ids and the port, the
 record retained and nothing signalled on suspicion. The manual step is
 the operator's, and the refusal says so: end them by hand or start on
-another port. A different requested port is not blocked by the old
-recorded one. A holder another runtime's readable marker proves a
-neighbour retains no record of this runtime's; the staging check above
-is what names a held port on the start that actually tries to bind it.
-With no record behind it, a holder is likewise that staging check's to
-name, and nothing on the port keeps the clean start.
+another port. That way out is the unprovable holder's alone: a different
+requested port is not blocked by the old recorded one where nobody on it
+could be proven, but a proven listener there, or the recorded process
+itself still standing and neither a neighbour nor positively recycled,
+refuses the start whatever port was asked for, record retained - stop it
+first. A holder another runtime's readable marker proves a neighbour
+retains no record of this runtime's, and with no record behind it a
+holder is no refusal of this guard at all. What then names a held port
+depends on the road, because the staging check above is the POSIX
+background start's alone. There it names the web port's holders only on
+the positive evidence above; a holder it cannot judge earns no named
+refusal from it, and where nobody proven stages the start fails at the
+end of its polls on the child's exit status and log paths, unless the
+realtime companion's own failure ended it first. The Windows background
+start runs no foreign check: nobody proven on the judged host polls to
+exhaustion, and that failure names the unproven
+listeners the last poll still saw there, where any stood.
+A foreground start runs neither check - the standing-record guard, then
+the server itself - so a port somebody else holds surfaces only as the
+server's own error, with no holder named by the dashboard.
+Nothing on the port keeps the clean start on any road.
 
 The serve switches are negatable, and the positive forms are how a
 saved mode is turned back. C<d2 serve --endit> is C<--editor> under its

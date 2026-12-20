@@ -961,10 +961,25 @@ actions[].label; providers[].kind on a configured entry;
 indicator.stopped_at;
 DD_INSTALL_PREFERRED_SHELL on Windows; version in a flat
 routes.json. The ICON section and meta.icon are not inert either:
-trimmed, stored and written back, and exposed to Template Toolkit
-from meta.icon as icon, to be shown escaped where the page places
-it; nothing shows it unasked, and a request parameter named icon
-can shadow the value on disk for that request. Not inert, whatever
+a non-empty ICON is trimmed, stored and written back, where an
+empty or whitespace-only ICON is not written back at all, so it
+does not survive a save as an empty section; and meta.icon is
+exposed to Template Toolkit as icon when the page body is
+rendered, raw. Escaping is no property of that exposure: the
+template processor carries no automatic filter, so a bare
+`[% icon %]` puts the text into the page exactly as it stands,
+markup included. The author who shows it must escape it
+themselves, `[% icon | html %]`, and never write it bare.
+Nothing shows it unasked, and a request parameter named icon
+can shadow the value on disk for that request, request
+parameters merging into the page state that is laid over the
+template values last - so the bare form can put requester-supplied
+markup in the page, not only the author's own. (Partial pass:
+this ICON passage was checked against merged master
+7ef67dbab30035a5a73d90f3f4f1f64bd7666dae, after the stamp at
+the head of this file. The list as a whole was not re-enumerated
+or re-verified there, so that stamp stands where it stood and
+no whole-file move of it is claimed.) Not inert, whatever
 an earlier draft said:
 indicators[].indicator.macos, windows and ubuntu - the web start
 builds the menu runner for windows and ubuntu as well as macos, the

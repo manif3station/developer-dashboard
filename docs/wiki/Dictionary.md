@@ -1,5 +1,6 @@
 <!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
 <!-- routes and features claims re-read at master cdf579729e1ebc447b4efce60ac4f194222feaa3, the base of the documentation branch carrying them; the page stamp above stands, because the rest of this page was not re-verified in that pass and a stamp names the tree actually checked. -->
+<!-- partial pass at master 7ef67dbab30035a5a73d90f3f4f1f64bd7666dae: the legacy page name sentences of the Doctor entry only; the page stamp above stands, because the rest of this page was not re-verified in that pass. -->
 # Dictionary
 
 The documented domain terms the guides use, in alphabetical order. Each definition
@@ -216,12 +217,20 @@ with `--fix` repairs dashboard-managed helper content and
 dashboard-managed shell bootstrap lines in `~/.bashrc`. There is no
 operating system, distribution or shell check on that repair: any host
 carrying the guard and those lines after it gets the finding,
-Debian-family or not. It is also the only road to a saved page whose
-file name is legacy Latin-1 or CP1252 rather than valid UTF-8: an audit
-names it and renames nothing, `--fix` renames it to the UTF-8 spelling
-of its CP1252 reading where no standing name would be clobbered, and
-listing or opening a page never renames one silently. That check does
-not run on Windows or macOS. See
+Debian-family or not. Inside the product it is also the one explicit
+rescue for a saved page whose file name is legacy Latin-1 or CP1252
+rather than valid UTF-8 - renaming the file yourself outside the product
+was always open to you, and listing or opening a page never renames one
+silently. An audit names what it finds in the directories it can open
+and renames nothing; `--fix` needs no audit before it and renames a
+rescuable page to the UTF-8 spelling of its CP1252 reading in that same
+run. No-clobber is not the whole gate: a collision after normalisation,
+a legacy directory component, a backslash in the relative path, a byte
+CP1252 does not define, a UTF-8 basename over 255 bytes, a target the
+page id rules reject and a refused hard link are each refused named,
+and a legacy spelling that will not unlink leaves both spellings
+standing. That check returns nothing where Perl reports Windows or
+macOS, a bare platform gate with no filesystem test. See
 [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics),
 [Manual](Manual) and [Runtime](Runtime).
 

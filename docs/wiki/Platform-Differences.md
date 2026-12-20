@@ -1,4 +1,5 @@
 <!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- partial pass at master 7ef67dbab30035a5a73d90f3f4f1f64bd7666dae: the service staging and signals cells and the temp steward passage only; the page stamp above stands, because the rest of this page was not re-verified in that pass. -->
 # Platform Differences
 
 One product on macOS, Linux and Windows, with a short list of places where
@@ -71,52 +72,98 @@ stop unconfirmed; its collection stands pending`, the helper remembered
 for a later stop rather than reported gone. On Windows the compiled layer
 has no table, so no such census stands there and the worker reap confirms.
 
-**The temp steward, and what each platform lets it know.** Registered
-temp trees are reclaimed only once their owner is judged dead, and the
-judgement is not the same everywhere. On Windows `kill(0)` is never the
-authority, because it answers yes for an exited process whose object
-lingers while a handle to it is held: the native watch asks the process
-object's signalled state instead, and asks a second time whether a
-child this process spawned and never waited on has exited, so an exited
-owner reads dead with a handle standing or unwaited, while access
-denied reads alive. Where the native layer is unavailable there, or the
-watch answers nothing, the liveness check dies loudly -
+**The temp steward, and what each platform lets it know.** On a normal
+exit the owner's own `File::Temp` cleanup removes the directory first
+and its registry entry is dropped in the same exit sequence; the steward
+and registration sweeps are the abnormal-end road, and there a registered
+tree is reclaimed only once its owner is judged dead. The judgement is
+not the same everywhere, and one bound stands before all of it: a pid
+that is not digits, is below 1 or is over 2147483647 is returned dead at
+once, on every platform and whether or not the native layer can see -
+so a standing entry carrying an oversized pid is not covered by any
+no-verdict promise below, and a validated tree under one can be released
+by a sweep that could judge nothing else.
+
+On Windows `kill(0)` is never the authority for an in-range pid, because
+it answers yes for an exited process whose object lingers while a handle
+to it is held. The mechanism is two questions, and only the second always
+reaches the object. First, the running check: a pid standing in the
+asking process's own spawn registry answers running at once, without the
+process object being opened at all - the POSIX zombie shape, exited or
+not, until that child is waited on. Any other pid is opened natively:
+access denied reads alive, an invalid parameter reads dead, and every
+other `OpenProcess` failure also reads dead, silently - no warning, no
+refusal, a limit of the code as it stands, not a verdict to trust. An
+object that opens is judged by its signalled state, and a wait failure
+there croaks out of the liveness check. Second, where the first answer
+was running, the exited check is asked of that pid whatever it is, inside
+an `eval`: only a plain exited answer - the object signalled, or the pid
+now invalid - ends the life, which is what catches the registered,
+unwaited child the first question waved through. A croak from that second
+question is swallowed, access denied and wait failure alike, so a denied
+owner stays alive and no failure there is ever reported. Where the native
+layer is unavailable, or the running check answers nothing, the liveness
+check dies loudly -
 `TempSteward native watch unavailable, no liveness verdict guessed`,
 or `answered nothing for pid` with the pid named - rather than falling
-back to a guess, and a failure inside the sighted
-native call propagates the same way. Registration still never breaks
-its caller: a sweep that can get no verdict warns once,
-`TempSteward native watch gave no verdict, nothing released on a guess`,
-leaves every unjudged directory and its record standing, prunes only
-what needs no verdict (a directory already gone, a rejected entry over
-a minute old), records the new directory, and the caller's own work
-goes on; where the layer itself is unavailable it also starts no
-steward, since none could judge anything. A steward process that finds itself without
-the layer exits on that loud refusal, releasing nothing.
+back to a guess; the first question's wait-failure croak propagates the
+same way, and the second question's never does.
+
+A missing verdict still does not break registration's caller. A sweep
+catches the refusal per entry and warns
+`TempSteward native watch gave no verdict, nothing released on a guess`
+once per process, not once per sweep - later registrations in that same
+process get no second line, however long the layer stays blind. It leaves
+each unjudged in-range directory and its record standing and prunes what
+needs no verdict (a directory already gone, a rejected entry over a
+minute old), the oversized-pid road above excepted. Recording the new
+directory is best-effort, not a promise: a registry root that cannot be
+made ends the registration before sweep or record, an entry file that
+will not open is skipped in silence, and the writes and the close are
+unchecked. Where the layer itself is unavailable no steward is started,
+since none could judge an in-range owner. A steward process that finds
+itself without the layer dies on that loud refusal for an in-range owner,
+releasing nothing.
 
 On POSIX the standing evidence still starts the judgement: `kill(0)`
 failing for a reason other than a permission refusal reads dead, and a
 permission refusal is existence, never a death - that owner falls
-through to the start-time comparison, so a denied pid recycled since
-registration is still refused where `/proc` can be read, and reads
-alive where it cannot or where no start time was recorded. Where the
-native layer stands, its non-reaping exited answer also ends the life
-of a zombie that `kill(0)` alone would keep answering for; where the
-layer does not stand on POSIX, `kill(0)` and the start time are the
-whole answer, a zombie can still read alive to a sweep, and
-registration starts no steward, with the same one loud warning. A
-recorded start time that no longer matches `/proc` is a recycled pid
-and reads dead on any road that reaches the comparison; a `/proc` that
-cannot be read leaves the watch as the evidence.
+through to the start-time comparison with no exited question asked, so a
+denied pid recycled since registration is still refused where `/proc`
+can be read, and reads alive where it cannot or where no start time was
+recorded. Where `kill(0)` succeeds and the native layer stands, its
+non-reaping exited answer is asked too, a croak there swallowed as on
+Windows - but that answer ends only a zombie child of the asking process
+itself. A zombie is waitable by its own parent alone: asked by anyone
+else, the native check meets no child, falls back to existence, and the
+zombie still exists, so it reads not exited. That is the central case,
+not an edge: an owner that dies a zombie under its own non-reaping
+parent reads alive to its steward - the steward is the owner's child,
+never its parent - and to every other process's sweep, until that parent
+reaps it; only a sweep running in the parent that spawned the owner can
+see the exited answer. Where the layer does not stand on POSIX,
+`kill(0)` and the start time are the whole answer, even that child zombie
+can read alive, and registration starts no steward, with the same warning
+once per process. A recorded start time that no longer matches `/proc` is
+a recycled pid and reads dead on any road that reaches the comparison; a
+`/proc` that cannot be read leaves the watch as the evidence.
 
-Holders are still read from procfs alone. Where `/proc` stands, a
-process holding a descriptor inside the tree is named, the held
-directory and its entry stand for a later sweep, and nobody is ever
-signalled - a compiler the owner left, an editor and a stranger read
-identically there. On macOS and Windows, and on Linux without `/proc`,
-no holder can be named, so the validated tree removal is the whole
-release. That is a real difference in what a reclaim can promise, not
-a detail: off procfs, nothing checks who still has the tree open.
+Holders are still read from procfs alone, and only the visible part of
+it. Where `/proc` stands, the scan reads descriptor links under
+`/proc/*/fd/`: a link that will not read is skipped in silence, so a
+holder behind an unreadable descriptor directory - `hidepid`, another
+user's process in the ordinary case - is never seen, the asking process's
+own pid is excluded even where it holds the tree, and a process standing
+in the tree by working directory alone, holding no descriptor inside it,
+is unseen, since no `cwd` link is read. A holder the scan does see is
+named, the held directory and its entry stand for a later sweep, and
+nobody is ever signalled - a visible compiler the owner left, an editor
+and a stranger read identically there, and an invisible one does not hold
+the tree at all. On macOS and Windows, and on Linux without `/proc`, no
+holder can be named, so the validated tree removal is the whole release.
+That is a real difference in what a reclaim can promise, not a detail:
+a held tree stands only where procfs stands and the holder is visible in
+it, and everywhere else nothing checks who still has the tree open.
 
 **macOS fork safety.** The serve entries set the Objective-C fork-safety
 guard (`OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`, unless a value already

@@ -1,4 +1,5 @@
 <!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
+<!-- partial pass at master 7ef67dbab30035a5a73d90f3f4f1f64bd7666dae: the Doctor legacy page name passage only; the page stamp above, and the verified-at claim in the note below it, stand for the rest of this page, which was not re-verified in that pass. -->
 # Perl Modules
 
 > Authored in the repository under docs/wiki. Verified from the code
@@ -426,13 +427,19 @@ shell bootstrap, SSL certificates, doctor hook results and saved pages
 whose file names are legacy Latin-1 or CP1252 rather than valid UTF-8.
 The SSL audit is called without the fix flag, so `fix => 1` does not
 repair everything it reports. The legacy-name check does take the flag:
-an audit names each `legacy-page-name` issue and renames nothing, and
-`fix => 1` renames a page that can be rescued to the UTF-8 spelling of
-its CP1252 reading, NFC normalised, by hard link plus unlink, refusing
-named - file untouched - a collision after normalisation, an undefined
-CP1252 byte, a target over 255 bytes or rejected by the page id rules,
-a legacy directory component and a backslash in the relative path. It
-runs on neither Windows nor macOS, and a rescued page still stands in
+an audit names the `legacy-page-name` issues it finds in the directories
+it can open - one it cannot open is passed over in silence - and renames
+nothing, and `fix => 1`, with no audit required before it, renames a page
+that can be rescued to the UTF-8 spelling of its CP1252 reading, NFC
+normalised, by hard link plus unlink, refusing named - file untouched -
+a collision after normalisation, an undefined CP1252 byte, a UTF-8
+basename over 255 bytes (the basename alone, not the whole target path),
+a target rejected by the page id rules, a legacy directory component, a
+backslash in the relative path and a hard link the filesystem refuses.
+One ending is not untouched: where the new name links but the legacy
+spelling will not unlink, both spellings hold the one file and the report
+says so. It returns nothing where Perl reports Windows or macOS, a bare
+platform gate with no filesystem test, and a rescued page still stands in
 that run's report with `fixed` 1. The whole contract is in
 [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics).
 
