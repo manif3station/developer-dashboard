@@ -34,7 +34,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 58;
+use Test::More tests => 61;
 use URI::Escape qw(uri_escape uri_escape_utf8);
 
 use lib "$Bin/../lib";
@@ -846,6 +846,67 @@ for my $case (
     ok( !$again_close626 && $ace626 == Errno::EBADF(),
         '626 stream: repeat close after reopen false with EBADF' )
       or diag "close=" . ( $again_close626 // 'undef' ) . "/$ace626";
+}
+
+{
+    # Q round at 540eb4a46. Disconnect is TRUE and reachable:
+    # the Dancer stream writer answers defined 0 when the client
+    # has gone, transient stream_code_block ties STDOUT/STDERR
+    # over that writer, and writer-only _emit/WRITE dropped the
+    # answer - print and printf 1, syswrite its count - so user
+    # code could never see the client leave. Pre-existing on
+    # master, not a 626 regression, but this branch rewrote the
+    # handle under "never an invented answer": a real broken
+    # pipe answers undef with EPIPE for print and syswrite both
+    # (probed). Writer undef or true stays success, so collectors
+    # and the noop writer are not turned into disconnects.
+    require Errno; require Symbol;
+    my $gone626 = Symbol::gensym();
+    tie *$gone626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      writer => sub { 0 };
+    $! = 0; my $gp626 = print {$gone626} "X626\n";   my $gpe626 = $! + 0;
+    $! = 0; my $gf626 = printf {$gone626} "%s\n", 'Y626'; my $gfe626 = $! + 0;
+    $! = 0; my $gs626 = syswrite $gone626, "Z626\n"; my $gse626 = $! + 0;
+    ok( !$gp626 && $gpe626 == Errno::EPIPE()
+          && !$gf626 && $gfe626 == Errno::EPIPE()
+          && !defined $gs626 && $gse626 == Errno::EPIPE(),
+        '626 stream: writer disconnect answers false with EPIPE, syswrite included' )
+      or diag "print=" . ( $gp626 // 'undef' ) . "/$gpe626 printf="
+        . ( $gf626 // 'undef' ) . "/$gfe626 syswrite=" . ( $gs626 // 'undef' ) . "/$gse626";
+
+    my $kept626 = '';
+    my $live626 = Symbol::gensym();
+    tie *$live626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      writer => sub { $kept626 .= $_[0]; return };
+    my $lp626 = print {$live626} "A626\n";
+    my $ls626 = syswrite $live626, "B626\n";
+    my $one626 = Symbol::gensym();
+    tie *$one626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      writer => sub { $kept626 .= $_[0]; 1 };
+    my $op626 = print {$one626} "C626\n";
+    ok( $lp626 && $ls626 == 5 && $op626 && $kept626 eq "A626\nB626\nC626\n",
+        '626 stream: writer undef or true stays success whole' )
+      or diag "print=$lp626 syswrite=" . ( $ls626 // 'undef' ) . " kept=[$kept626]";
+
+    # Layered handle, same Q round: :crlf stacked with an
+    # encoding layer, either order. The character-layer guard
+    # stands before byte assembly, so the layer spells its own
+    # bytes exactly once and crlf still ends the line - never
+    # assembled bytes re-encoded.
+    my @stacked626;
+    for my $mode626 ( '>:crlf:encoding(UTF-8)', '>:encoding(UTF-8):crlf' ) {
+        my $buf626 = '';
+        open my $fh626, $mode626, \$buf626 or die $!;
+        my $th626 = Symbol::gensym();
+        tie *$th626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+          real => $fh626, fd => -1;
+        print {$th626} "\x{4e2d}\n";
+        close $th626;
+        push @stacked626, unpack( 'H*', $buf626 );
+    }
+    ok( "@stacked626" eq 'e4b8ad0d0a e4b8ad0d0a',
+        '626 stream: crlf with encoding either order encodes exactly once' )
+      or diag "stacked=@stacked626";
 }
 
 done_testing();
