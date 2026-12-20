@@ -428,15 +428,24 @@ sub _tmpdir_cell {
         close $fh;
         return $git;
     };
+    # Parent by splitpath, so the walk terminates at the volume
+    # root itself: C:\a\b, C:\a, C:\ and stops (probed against
+    # File::Spec::Win32; the old splitdir walk fell on to the
+    # current drive's \ after C:\), \\srv\share\x stops at the
+    # share, /a/b stops at /. Absolute directories only, which is
+    # all this is called with.
     my $no_git_ancestor = sub {
         my ($dir) = @_;
         while (1) {
             return 0 if -e File::Spec->catdir( $dir, '.git' );
-            my @parts = File::Spec->splitdir($dir);
+            my ( $vol, $dirs ) = File::Spec->splitpath( $dir, 1 );
+            my @parts = File::Spec->splitdir($dirs);
             pop @parts while @parts && $parts[-1] eq '';
             return 1 if !@parts;
             pop @parts;
-            my $parent = @parts ? File::Spec->catdir(@parts) : File::Spec->rootdir;
+            pop @parts while @parts && $parts[-1] eq '';
+            my $parent = File::Spec->catpath( $vol,
+                @parts ? File::Spec->catdir(@parts) : File::Spec->rootdir, '' );
             return 1 if $parent eq $dir;
             $dir = $parent;
         }
@@ -447,18 +456,41 @@ sub _tmpdir_cell {
     ok( -f File::Spec->catfile( $checkout, '.git', 'HEAD' ),
         'git cwd: premise, the process directory is a repository' );
 
-    my ( $base, $home, $work ) = _fresh_home();
-    ok( $no_git_ancestor->($work),
-        'git cwd: premise, no repository at or above the isolated cwd' );
+    # True isolation staged, never assumed (Iris attack): a CPAN
+    # TMPDIR inside a checkout put a repository above the default
+    # temp and the hard premise false-red the shipped file. Try
+    # the default temp first, then the system temp places by
+    # name; the proof legs' default temp is already clean, so the
+    # cells run there. Only where no candidate is repository-free
+    # do the isolated cells skip by name, never pass.
+    my @keep;
+    my $base;
+    for my $dir ( undef, '/tmp', $ENV{TEMP}, $ENV{TMP} ) {
+        next if defined $dir && !( -d $dir && -w $dir );
+        my $cand = eval { defined $dir ? File::Temp->newdir( DIR => $dir ) : File::Temp->newdir };
+        next if !$cand;
+        push @keep, $cand;
+        if ( $no_git_ancestor->("$cand") ) { $base = $cand; last }
+    }
+    my $isolated = defined $base;
+    $base = $keep[0] if !$isolated;
+    my $home = "$base";
+    my $work = File::Spec->catdir( $home, 'work' );
+    make_path($work);
     my $here = Cwd::getcwd();
-    for my $spelling ( [ native => $work ], [ slashes => do { ( my $s = $work ) =~ s{\\}{/}g; $s } ] ) {
-        chdir "$checkout" or die "chdir checkout: $!";
-        my $out = _renders( "git cwd $spelling->[0]", $home, $spelling->[1], '--mode', 'compact' );
-        chdir $here or die "chdir back: $!";
-        unlike( $out, qr/leak585process/,
-            "git cwd $spelling->[0]: the process checkout never leaks into an isolated cwd" );
-        unlike( $out, qr/\x{1F33F}/,
-            "git cwd $spelling->[0]: no git segment where no repository stands" );
+  SKIP: {
+        skip 'git cwd isolated: no repository-free temp place on this box', 13 if !$isolated;
+        ok( $no_git_ancestor->($work),
+            'git cwd: premise, no repository at or above the isolated cwd' );
+        for my $spelling ( [ native => $work ], [ slashes => do { ( my $s = $work ) =~ s{\\}{/}g; $s } ] ) {
+            chdir "$checkout" or die "chdir checkout: $!";
+            my $out = _renders( "git cwd $spelling->[0]", $home, $spelling->[1], '--mode', 'compact' );
+            chdir $here or die "chdir back: $!";
+            unlike( $out, qr/leak585process/,
+                "git cwd $spelling->[0]: the process checkout never leaks into an isolated cwd" );
+            unlike( $out, qr/\x{1F33F}/,
+                "git cwd $spelling->[0]: no git segment where no repository stands" );
+        }
     }
 
     # A repository an ancestor up is found by really climbing,
@@ -478,6 +510,119 @@ sub _tmpdir_cell {
     my $own = _renders( 'git cwd own', $home, $work, '--mode', 'compact' );
     like( $own, qr/\x{1F33F}real585/,
         'git cwd own: a real git segment still shows where it should' );
+
+    # More than one level up, and a trailing native separator:
+    # dirname must strip it and keep climbing, not fall to ".".
+    my $deep = File::Spec->catdir( $work, 'sub585', 'deep585' );
+    make_path($deep);
+    my $sep = $^O eq 'MSWin32' ? '\\' : '/';
+    chdir "$checkout" or die "chdir checkout: $!";
+    my $trail = _renders( 'git cwd trailing', $home, $deep . $sep, '--mode', 'compact' );
+    chdir $here or die "chdir back: $!";
+    like( $trail, qr/\x{1F33F}real585/,
+        'git cwd trailing: trailing separator, two climbs, the repository still found' );
+    unlike( $trail, qr/leak585process/, 'git cwd trailing: the process repository never answers' );
+
+    # 12b. spec_dirname is the shared seam, not project_root_for
+    # alone (Iris attack, Ryan ruling IN): the ancestor layers
+    # walk carries its own git walk and its layers walk, and
+    # make_path_mode recurses through it. A fix local to the
+    # project walk greens every git cell above while Windows
+    # layers are never found and a deep backslash ensure dies.
+    # A layer is judged by its config: a malformed config.json in
+    # a layer above the cwd must die loudly naming that file;
+    # the same tree without it renders clean first, so a layer
+    # never found reds here and nothing else can answer.
+    my $broken_layer = sub {
+        my ( $label, $layer_parent ) = @_;
+        my $dir = File::Spec->catdir( $layer_parent, '.developer-dashboard', 'config' );
+        make_path($dir);
+        my $file = File::Spec->catfile( $dir, 'config.json' );
+        open my $fh, '>', $file or die $!;
+        print {$fh} '{broken585';
+        close $fh;
+        return $file;
+    };
+    {
+        # Stop at home: layer between home and cwd.
+        my ( $b, $h ) = _fresh_home();
+        my $proj = File::Spec->catdir( $h, 'proj585' );
+        my $cwd  = File::Spec->catdir( $proj, 'sub', 'deep' );
+        make_path($cwd);
+        _renders( 'layer home control', $h, $cwd, '--mode', 'compact' );
+        $broken_layer->( 'home', $proj );
+        my ( $rc, $sig, $out, $err ) = _run_ps1( $h, $cwd, '--mode', 'compact' );
+        isnt( $rc, 0, 'layer home: a broken layer above the cwd is read, not skipped' );
+        is( $sig, 0, 'layer home: no signal' );
+        like( $err, qr/decode/i,  'layer home: stderr names the decode failure' );
+        like( $err, qr/proj585/,  'layer home: stderr names the ancestor layer file' );
+    }
+    {
+        # Stop at the project root, cwd outside home: this also
+        # judges the layers walk's own git walk, which must climb
+        # to the repository before any layer is in scope at all.
+        my ( $b, $h ) = _fresh_home();
+        my $t    = File::Temp->newdir;
+        my $proj = File::Spec->catdir( $t, 'proj585' );
+        my $mid  = File::Spec->catdir( $proj, 'mid585' );
+        my $cwd  = File::Spec->catdir( $mid, 'sub' );
+        make_path($cwd);
+        $git_head->( $proj, 'layer585' );
+        my $clean = _renders( 'layer project control', $h, $cwd, '--mode', 'compact' );
+        like( $clean, qr/\x{1F33F}layer585/, 'layer project control: repository above the cwd' );
+        $broken_layer->( 'project', $mid );
+        my ( $rc, $sig, $out, $err ) = _run_ps1( $h, $cwd, '--mode', 'compact' );
+        isnt( $rc, 0, 'layer project: a broken layer under the project root is read' );
+        is( $sig, 0, 'layer project: no signal' );
+        like( $err, qr/decode/i, 'layer project: stderr names the decode failure' );
+        like( $err, qr/mid585/,  'layer project: stderr names the ancestor layer file' );
+    }
+    {
+        # Deep ensure: a home three missing levels down, native
+        # spelling. make_path_mode must create the whole chain;
+        # a dirname that falls to "." mkdirs the leaf against a
+        # missing parent and dies.
+        my $t    = File::Temp->newdir;
+        my $cwd  = File::Spec->catdir( $t, 'work' );
+        make_path($cwd);
+        my $h = File::Spec->catdir( $t, 'deep585', 'a', 'b', 'home' );
+        ok( !-e File::Spec->catdir( $t, 'deep585' ), 'deep ensure: premise, the chain is missing whole' );
+        _renders( 'deep ensure', $h, $cwd, '--mode', 'compact' );
+        ok( -d File::Spec->catdir( $h, '.developer-dashboard' ),
+            'deep ensure: the whole missing chain and dashboard tree created' );
+    }
+    if ( $^O ne 'MSWin32' ) {
+        # POSIX backslash is a filename character, never a
+        # separator: the cwd is one component fake585\work under
+        # home, a fake parent fake585 carries its own repository,
+        # and home carries the real one. A backslash-separator-
+        # everywhere fix climbs into the fake parent and prints
+        # its branch; the honest walk reaches home.
+        my ( $b, $h ) = _fresh_home();
+        my $cwd = File::Spec->catdir( $h, 'fake585\work' );
+        make_path($cwd);
+        $git_head->( File::Spec->catdir( $h, 'fake585' ), 'fakeparent585' );
+        $git_head->( $h, 'realparent585' );
+        ok( -d $cwd && -d File::Spec->catdir( $h, 'fake585', '.git' ),
+            'backslash filename: premise, one-component cwd and fake parent both stand' );
+        my $out = _renders( 'backslash filename', $h, $cwd, '--mode', 'compact' );
+        like( $out, qr/\x{1F33F}realparent585/,
+            'backslash filename: the walk climbs to the real parent' );
+        unlike( $out, qr/fakeparent585/,
+            'backslash filename: never the fake parent a separator fix invents' );
+    }
+    # Named limits, plainly: a UNC cwd and a drive-root cwd
+    # cannot be staged on a proof leg without a share or writing
+    # at C:\, and C:work relative to a per-drive current
+    # directory is not a spelling the helper is handed; none is
+    # claimed here. Siblings judged on evidence, no silent
+    # expansion: spec_basename's only callers split git
+    # references, forward-slash by git's own format and a branch
+    # name cannot carry a backslash; spec_is_absolute's gitdir
+    # road is unreachable because both engines require .git to
+    # be a directory (C project_root_for, Perl PathRegistry), and
+    # its abs2rel callers prefix both sides alike. If a leg ever
+    # stages a share, the UNC cell belongs here.
 }
 
 # 13. Stat_t census over all of xlib: the crash returns the day
