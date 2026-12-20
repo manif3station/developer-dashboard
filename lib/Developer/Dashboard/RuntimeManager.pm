@@ -6397,6 +6397,23 @@ sub _collector_supervisor_targets_without {
     return grep { !$remove{$_} } @{ $state->{watched_names} || [] };
 }
 
+# _unknown_state_record($file)
+# Issue 574, the one judge: a statefile that stands and
+# is not a readable hash - torn, empty, or any non-hash
+# JSON - names an unknown holder, never nobody. A
+# readable hash is judged on its contents as before
+# (stopped, dead and unparseable pid are nobody).
+# Input: state file path. Output: boolean.
+sub _unknown_state_record {
+    my ( $self, $file ) = @_;
+    return 0 if !defined $file || !-f $file;
+    open my $fh, '<:raw', $file or die "Unable to read $file: $!";
+    local $/;
+    my $decoded = json_decode_state( scalar <$fh> );
+    CORE::close($fh);
+    return ref($decoded) ne 'HASH' ? 1 : 0;
+}
+
 # _collector_stop_targets($wanted)
 # Resolves the collector loops that a stop request should target, including
 # state-backed fallbacks when process-title discovery has not caught up yet.
@@ -6421,6 +6438,18 @@ sub _collector_stop_targets {
     for my $name ( $self->_collector_stop_fallback_names( \%wanted ) ) {
         next if $present{$name}++;
         next if !$self->{runner}->can('loop_state');
+        # Issue 574: an unreadable or non-hash loop record
+        # is an unknown holder on every stop road, as
+        # stop_loop's 479 contract already held behind a
+        # pidfile - loud, retained byte-identical, never
+        # dropped as nobody and never started beside.
+        my $loop_file = eval {
+            File::Spec->catfile( $self->{paths}->collector_dir($name), 'loop.json' );
+        };
+        die "d2 stop: collector '$name' loop state record is unreadable "
+          . "or not a hash ($loop_file); unknown holder left standing, "
+          . "record retained\n"
+          if $self->_unknown_state_record($loop_file);
         my $state = eval { $self->{runner}->loop_state($name) };
         $state = {} if !$state || ref($state) ne 'HASH';
         my $pidfile = File::Spec->catfile( $self->{paths}->collectors_root, "$name.pid" );
@@ -8440,6 +8469,11 @@ sub _stop_collector_supervisor {
         # Issue 574: the unconditional tail must not forget
         # a live unproven holder the running check retained.
         my $holder = $self->_collector_supervisor_live_holder;
+        die "d2 stop: collector supervisor state file record is unreadable "
+          . "or not a hash (" . $self->_collector_supervisor_statefile
+          . "); unknown holder left standing, record retained\n"
+          if !$holder
+          && $self->_unknown_state_record( $self->_collector_supervisor_statefile );
         if ($holder)
         {
             warn "d2 stop: collector supervisor pid $holder is unproven; "
@@ -8475,6 +8509,7 @@ sub _collector_supervisor_running {
     # start still spawns and overwrites by its own road.
     # Dead or torn records clean as before.
     return if $self->_collector_supervisor_live_holder;
+    return if $self->_unknown_state_record( $self->_collector_supervisor_statefile );
     $self->_cleanup_collector_supervisor_files;
     return;
 }
@@ -8588,7 +8623,11 @@ sub _collector_supervisor_state {
     return if !-f $file;
     open my $fh, '<:raw', $file or die "Unable to read $file: $!";
     local $/;
-    return json_decode_state( scalar <$fh> );
+    my $decoded = json_decode_state( scalar <$fh> );
+    # Issue 574: a non-hash record is no readable state
+    # to any caller - never a raw deref crash; the stop
+    # roads judge the standing file itself, loudly.
+    return ref($decoded) eq 'HASH' ? $decoded : undef;
 }
 
 # _pending_collector_supervisor_state_file($file)
