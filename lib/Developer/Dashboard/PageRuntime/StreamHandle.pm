@@ -125,8 +125,18 @@ sub _emit {
     $bytes .= _wire_bytes($\) if defined $\;
     return $self->_deliver($bytes) if !$self->{real};
     # A layer the code asked for - :crlf above all - spells its
-    # own bytes, and syswrite would walk straight past it.
+    # own bytes, and syswrite would walk straight past it. The
+    # separators stand in the assembled bytes already (say's
+    # newline rides $\, so it is there too), so they are put
+    # away for this one real print: with the caller's $, and $\
+    # still in force Perl appended $\ a second time, which is
+    # build 1433's doubled -R612 on the Windows child, whose
+    # bottom layer stands outside the syswrite whitelist. The
+    # character road above keeps them, because there Perl is
+    # the one applying them, exactly once.
     if ( grep { !/\A(?:unix|perlio|pending)\z/ } PerlIO::get_layers( $self->{real} ) ) {
+        local $,;
+        local $\;
         my $printed = print { $self->{real} } $bytes;
         return $printed;
     }
@@ -173,6 +183,12 @@ sub PRINT {
 sub PRINTF {
     my ( $self, $format, @parts ) = @_;
     _warn_undef($format);
+    # printf on a real handle ignores the separators (issue
+    # 626): _emit is print's road and appends $\, so both are
+    # put away here and no road - raw, crlf, encoding or
+    # writer - can carry one printf never asked for.
+    local $,;
+    local $\;
     return $self->_emit( sprintf( defined $format ? $format : '', @parts ) );
 }
 
