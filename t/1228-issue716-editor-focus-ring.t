@@ -43,6 +43,20 @@ use warnings;
 # judges the served editor stylesheet, not inline styles the
 # script might mint tomorrow; the script is separately refused
 # boxShadow and style.outline (AC7, no JavaScript).
+#
+# Attack round (Amara): a focus rule counts only bare or under
+# .editor-block, the wrapper the script premises prove holds
+# both seats - .modal .editor-stack:focus-within paints nothing
+# in the editor and must never satisfy exactly-one. The cascade
+# is judged as a class, not by spelling: no resting box-shadow
+# on either seat (a later .editor-block .editor-stack shadow
+# ties the focus rule at 0,2,0 and wins), no resting visible
+# outline, and no !important box-shadow or outline anywhere in
+# the stylesheet, since proving a selector cannot match a seat
+# needs a selector engine this harness does not fake. Both
+# focus rules clear the browser outline, so the title input
+# cannot double-ring. The census also catches outline-style:
+# none and outline-width: 0, not the shorthand alone.
 
 use Cwd qw(getcwd);
 use File::Temp qw(tempdir);
@@ -150,6 +164,8 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     # Premises: the script really mints every seat, and both
     # textareas go inside a stack while the title input does not.
     like( $html, qr/stack\.className = 'editor-stack'/, "$name premise: script mints the stack" );
+    like( $html, qr/wrapper\.className = 'editor-block'/,
+        "$name premise: both seats live in the .editor-block wrapper" );
     like( $html, qr/stack\.appendChild\(area\)/,  "$name premise: title area lives in a stack" );
     like( $html, qr/stack\.appendChild\(editor\)/, "$name premise: instruction editor lives in a stack" );
     like( $html, qr/input\.className = 'editor-title-input';.*?wrapper\.appendChild\(input\)/s,
@@ -157,7 +173,9 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
 
     my $find = sub {
         my ($want) = @_;
-        return grep { my $r = $_; grep { $_ eq $want || $_ =~ /\Q $want\E\z/ } @{ $r->{selectors} } } @$rules;
+        # Bare, or the one proven ancestor. Any other ancestor
+        # may match nothing in the editor and counts for nothing.
+        return grep { my $r = $_; grep { $_ eq $want || $_ eq ".editor-block $want" } @{ $r->{selectors} } } @$rules;
     };
     my @stack_focus = $find->('.editor-stack:focus-within');
     my @title_focus = $find->('.editor-title-input:focus');
@@ -171,6 +189,8 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
         is( scalar @plain, 1, "$name $label: exactly one unconditional rule" );
         is( @plain ? ( $plain[0]{decl}{'box-shadow'} // '(none)' ) : '(no rule)', $RING,
             "$name $label: 2px #2273c2 ring, exact" );
+        is( @plain ? ( $plain[0]{decl}{outline} // '(none declared)' ) : '(no rule)', 'none',
+            "$name $label: browser outline cleared, no double ring" );
         # AC3, CSS half: paint only. Any layout-affecting
         # declaration in a focus rule reds by name.
         my %paint = map { $_ => 1 } qw(box-shadow outline outline-color outline-offset outline-style outline-width border-color);
@@ -198,6 +218,30 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     }
     is_deeply( \@resting, [], "$name AC4: no ring at rest" ) or diag "@resting";
 
+    # Cascade, class-wide: nothing may outrank or tie-and-follow
+    # the focus rules on these seats, whatever its spelling.
+    my @cascade;
+    for my $r (@$rules) {
+        for my $s ( @{ $r->{selectors} } ) {
+            for my $prop ( grep { $_ eq 'box-shadow' || /\Aoutline/ } keys %{ $r->{decl} } ) {
+                push @cascade, "$s $prop: $r->{decl}{$prop} (!important anywhere)"
+                  if $r->{decl}{$prop} =~ /!\s*important/;
+            }
+            my ($target) = $s =~ /([^\s>+~]+)\z/;
+            next if $target =~ /::/;    # a pseudo-element is not the seat
+            next unless $target =~ /\.(?:editor-stack|editor-title-input)(?![\w-])/;
+            next if $s =~ /:focus/;     # focus ground judged exact above and in drift
+            push @cascade, "$s resting box-shadow: $r->{decl}{'box-shadow'}"
+              if defined $r->{decl}{'box-shadow'};
+            for my $prop ( grep { /\Aoutline/ } keys %{ $r->{decl} } ) {
+                push @cascade, "$s resting $prop: $r->{decl}{$prop}"
+                  unless $r->{decl}{$prop} =~ /\A(?:none|0(?:px)?)\z/;
+            }
+        }
+    }
+    is_deeply( \@cascade, [], "$name cascade: no resting shadow, visible outline or !important can kill the ring" )
+      or diag join "\n", @cascade;
+
     # AC5 drift: every focus rule naming a seat, media included,
     # either carries the exact ring or no box-shadow at all.
     my @drift;
@@ -217,10 +261,13 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
         '.editor-title-area'        => \@stack_focus,
         '.editor-title-input'       => \@title_focus,
     );
-    my ( @uncovered, $seats );
+    my @uncovered;
+    my $seats = 0;
     for my $r (@$rules) {
         my $o = $r->{decl}{outline} // '';
-        next unless $o =~ /\A(?:none|0(?:px)?)\b/;
+        next unless $o =~ /\A(?:none|0(?:px)?)\b/
+          || ( $r->{decl}{'outline-style'} // '' ) eq 'none'
+          || ( $r->{decl}{'outline-width'} // '' ) =~ /\A0(?:px)?\z/;
         for my $s ( @{ $r->{selectors} } ) {
             next if $s =~ /:focus/;    # the focus rule itself may clear the default
             $seats++;
