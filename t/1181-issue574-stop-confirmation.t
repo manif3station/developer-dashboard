@@ -63,6 +63,14 @@ sub run_lifecycle {
     return ( $rc, $out, $err );
 }
 
+# Ruth attack: isnt($rc,0) greens undef and 256, and the
+# caller exit()s this value - exit undef and exit 256 are
+# both rc=0. Failure is a defined integer 1..255 only.
+sub rc_failure {
+    my ($rc) = @_;
+    return defined $rc && $rc =~ /\A[0-9]+\z/ && $rc >= 1 && $rc <= 255;
+}
+
 sub web_result {
     my ($status) = @_;
     return {
@@ -81,12 +89,12 @@ sub web_result {
 
 {
     my ( $rc, $out ) = run_lifecycle( 'stop', web_result('left standing') );
-    isnt( $rc, 0, 'stop with a generation left standing is a non-zero exit, never rc=0 success' );
+    ok( rc_failure($rc), 'stop with a generation left standing is a non-zero exit, never rc=0 success' );
     like( $out, qr/left standing/, 'control: the survivor verdict is printed, not hidden' );
 }
 {
     my ( $rc, $out ) = run_lifecycle( 'stop', web_result('left standing'), '-o', 'json' );
-    isnt( $rc, 0, 'the JSON stop carries the same non-zero exit' );
+    ok( rc_failure($rc), 'the JSON stop carries the same non-zero exit' );
     like( $out, qr/left standing/, 'control: JSON still carries the verdict' );
 }
 {
@@ -102,7 +110,7 @@ sub web_result {
     $result->{action}     = 'restart';
     $result->{web_status} = 'left standing';
     my ($rc) = run_lifecycle( 'restart', $result );
-    isnt( $rc, 0, 'a restart that left the old generation standing is non-zero too' );
+    ok( rc_failure($rc), 'a restart that left the old generation standing is non-zero too' );
 }
 
 # Every scope and every entity in the result, not the web
@@ -112,20 +120,20 @@ sub web_result {
 {
     my $r = web_result('left standing'); $r->{scope}='web';
     my ($rc,$out)=run_lifecycle('stop',$r,'web');
-    isnt($rc,0,'stop web left standing is non-zero');
+    ok( rc_failure($rc),'stop web left standing is non-zero');
     like($out,qr/left standing/,'control: web scope prints the verdict');
 }
 {
     my $r = web_result('stopped');
     $r->{collectors}=[{name=>'c1',status=>'left standing',details=>'unproven'}];
     my ($rc)=run_lifecycle('stop',$r);
-    isnt($rc,0,'web stopped but a collector left standing is non-zero, never success whole');
+    ok( rc_failure($rc),'web stopped but a collector left standing is non-zero, never success whole');
 }
 {
     my $r={action=>'stop',scope=>'collector',target=>'all',
       collectors=>[{name=>'c1',status=>'failed',details=>'x'}]};
     my ($rc)=run_lifecycle('stop',$r,'collector');
-    isnt($rc,0,'a failed collector stop is non-zero');
+    ok( rc_failure($rc),'a failed collector stop is non-zero');
 }
 {
     my $r={action=>'stop',scope=>'collector',target=>'all',
@@ -143,7 +151,7 @@ sub web_result {
 {
     my $r=web_result('left standing'); $r->{action}='restart'; $r->{scope}='web';
     my ($rc)=run_lifecycle('restart',$r,'web','-o','json');
-    isnt($rc,0,'restart web JSON left standing is non-zero');
+    ok( rc_failure($rc),'restart web JSON left standing is non-zero');
 }
 
 
@@ -173,6 +181,7 @@ sub web_result {
             targets    => $a{targets},
             running    => $a{running} || {},
             proven     => $a{proven}  || [],
+            starts     => [],
         }, $class;
     }
     sub _collector_stop_targets { return map { +{%$_} } @{ $_[0]->{targets} } }
@@ -186,6 +195,14 @@ sub web_result {
         return @{ $self->{proven} } ? shift @{ $self->{proven} } : 0;
     }
     sub stop_web              { return 37629 }
+    sub _identity_snapshot    { return {} }
+    sub _reap_child_process   { return 1 }
+    sub _gated_signal { my ($s,$sig,$proof,$pid)=@_; $s->{running}{$pid}=0; return 1 }
+    sub start_named_collector {
+        my ($s,%a)=@_; push @{ $s->{starts} }, $a{name};
+        return { name=>$a{name}, pid=>555001 };
+    }
+    sub start_collectors { my $s=shift; push @{ $s->{starts} }, '(all)'; return () }
     sub stop_progress_tasks   { return [] }
     sub restart_progress_tasks { return [] }
 }
@@ -219,13 +236,13 @@ sub run_with {
 }
 {
     my ( $rc, $out, $err ) = run_with( unproven_manager(), 'stop', 'collector' );
-    isnt( $rc, 0, 'collector stop with an unproven survivor is non-zero' );
+    ok( rc_failure($rc), 'collector stop with an unproven survivor is non-zero' );
     like( $out, qr/left standing/, 'the table names the survivor' );
     unlike( $out, qr/c1\s+stopped/, 'the table never writes it stopped' );
 }
 {
     my ( $rc, $out ) = run_with( unproven_manager(), 'stop', 'collector', '-o', 'json' );
-    isnt( $rc, 0, 'JSON parity: the same survivor is non-zero' );
+    ok( rc_failure($rc), 'JSON parity: the same survivor is non-zero' );
     like( $out, qr/"status"\s*:\s*"left standing"/, 'JSON parity: status is left standing' );
 }
 {
@@ -235,7 +252,7 @@ sub run_with {
     is( $result->{collectors}[0]{status}, 'left standing',
         'all scope carries the collector verdict, not bare names mapped to stopped' );
     my ($rc) = run_with( unproven_manager(), 'stop' );
-    isnt( $rc, 0, 'all-scope stop over that survivor is non-zero' );
+    ok( rc_failure($rc), 'all-scope stop over that survivor is non-zero' );
 }
 {
     # Proof standing at the judgement, gone at the send:
@@ -259,6 +276,55 @@ sub run_with {
             targets => [ { name => 'c1', pid => 424242 } ], running => {} ),
         'stop', 'collector' );
     is( $rc, 0, 'control: that clean collector stop stays rc=0' );
+}
+
+{
+    # Progress truth: the board must not tick done over a
+    # survivor. 'failed' is the board's own vocabulary ([X]).
+    my @events;
+    capture { unproven_manager()->stop_target( scope=>'collector',
+        progress=>sub { push @events, { %{ $_[0] } } } ) };
+    my @mine = grep { $_->{task_id} eq 'stop_collector:c1' } @events;
+    ok( @mine >= 2, 'premise: progress events for the collector were emitted' );
+    is( $mine[-1]{status}, 'failed',
+        'final progress over a left-standing collector is failed, never done' );
+    my @clean;
+    Test::I574::Manager->make( targets=>[{name=>'c1',pid=>424242}], running=>{} )
+      ->stop_target( scope=>'collector', progress=>sub { push @clean, { %{ $_[0] } } } );
+    my @c = grep { $_->{task_id} eq 'stop_collector:c1' } @clean;
+    is( $c[-1]{status}, 'done', 'control: a clean stop still finishes done' );
+}
+{
+    # Restart collector over an unproven live survivor (Ryan
+    # ruling IN): no start over it, never restarted, truthful
+    # left standing, rc a real failure through the CLI.
+    my $m = unproven_manager();
+    my $result;
+    my ( undef, $err ) = capture { $result = $m->restart_target( scope=>'collector' ) };
+    like( $err, qr/unproven.*left standing/s, 'premise: restart stop half warned left standing' );
+    is_deeply( $m->{starts}, [], 'no collector is started over the survivor' );
+    is( $result->{collectors}[0]{status}, 'left standing',
+        'restart result is left standing, never restarted' );
+    my ($rc,$out) = run_with( unproven_manager(), 'restart', 'collector' );
+    ok( rc_failure($rc), 'restart collector over survivor exits defined 1..255' );
+    unlike( $out, qr/c1\s+restarted/, 'table never writes it restarted' );
+    my ($jrc,$jout) = run_with( unproven_manager(), 'restart', 'collector', '-o','json' );
+    ok( rc_failure($jrc), 'JSON restart over survivor same failure rc' );
+    like( $jout, qr/"status"\s*:\s*"left standing"/, 'JSON restart status left standing' );
+    # Named road starts by name regardless of stopped list.
+    my $n = unproven_manager(); my $nr;
+    capture { $nr = $n->restart_target( scope=>'collector', name=>'c1' ) };
+    is_deeply( $n->{starts}, [], 'named restart starts nothing over the survivor either' );
+    is( $nr->{collectors}[0]{status}, 'left standing', 'named restart left standing' );
+}
+{
+    # Proven control: proof stands at judgement and send, the
+    # gated TERM ends it, restart really starts once, rc=0.
+    my $m = unproven_manager( proven=>[1,1] );
+    my ($rc,$out) = run_with( $m, 'restart', 'collector' );
+    is( $rc, 0, 'control: proven collector restart is rc=0' );
+    is_deeply( $m->{starts}, ['c1'], 'control: proven collector started exactly once' );
+    like( $out, qr/restarted/, 'control: proven restart reported restarted' );
 }
 
 # Boundary (Ryan, 19 Dec 2026, confirmed 20 Dec): 619 owns
