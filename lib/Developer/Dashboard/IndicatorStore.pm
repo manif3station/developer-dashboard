@@ -1289,13 +1289,27 @@ sub _collector_sync_plan {
         next if !exists $comparison_existing->{$field};
         $comparison_candidate{$field} = $comparison_existing->{$field};
     }
+    # Issue 785: a present deepest file whose bytes decode to no
+    # hash - malformed and valid non-hash alike - reads as
+    # missing, so the comparison above may be against a matching
+    # inherited record and say no write, leaving those bytes
+    # standing forever. Present and undecodable is itself the
+    # need to write, and the write heals it in place. A missing
+    # file creates nothing for a matching inherited record, a
+    # valid file, an empty hash included, is never rewritten for
+    # this reason, and a real IO error is not turned into a heal
+    # decision here: the read and write roads surface it loud,
+    # naming the file, exactly as before.
+    my $deepest_undecodable = !%{$local_existing}
+      && ( eval { $self->_deepest_indicator_undecodable( $indicator_name, $roots ) } || 0 );
 
     return {
         candidate           => $candidate,
         comparison_existing => $comparison_existing,
         comparison_candidate => \%comparison_candidate,
         preserve_existing   => \@preserve_existing,
-        needs_write         => $self->_indicator_matches( $comparison_existing, \%comparison_candidate ) ? 0 : 1,
+        needs_write         => ( $deepest_undecodable
+          || !$self->_indicator_matches( $comparison_existing, \%comparison_candidate ) ) ? 1 : 0,
     };
 }
 
@@ -1333,6 +1347,24 @@ sub _local_indicator {
     my ($file) = $self->_indicator_file_candidates( $name, $roots );
     return if !defined $file;
     return $self->_read_indicator_file($file);
+}
+
+# _deepest_indicator_undecodable($name, $roots)
+# Tells whether the deepest layer holds a regular status file
+# whose bytes the one reader seam decodes to no hash: absent
+# bytes in an empty file, malformed bytes, and valid JSON that
+# is not a hash alike. Missing, a directory where the file
+# should be, and every valid hash, an empty one included, are
+# false. The read goes through _read_indicator_file, caches
+# and all, so a file that cannot be opened or closed still
+# dies there naming it; the caller decides what that means.
+# Input: indicator name string and optional ordered roots array reference.
+# Output: boolean true only for a present undecodable deepest file.
+sub _deepest_indicator_undecodable {
+    my ( $self, $name, $roots ) = @_;
+    my ($file) = $self->_indicator_file_candidates( $name, $roots );
+    return 0 if !defined $file || !-f $file;
+    return defined $self->_read_indicator_file($file) ? 0 : 1;
 }
 
 # _nearest_inherited_indicator($name)
@@ -1592,6 +1624,11 @@ C<collectors_need_sync> notes.
 Otherwise a job that is not a hash, declares no indicator hash, has no
 name, or is disabled takes no part, and each remaining job, in order, has
 its indicator written only when the plan says it needs writing. A
+present deepest status file that decodes to no hash, malformed or
+valid non-hash, always needs writing and heals in place, even when
+an inherited record beneath it already matches; a missing deepest
+file is not created for a matching inherited record, and a valid
+matching one is not rewritten. A
 collector-managed indicator on disk whose C<collector_name> no active job
 claims, a disabled job's included, is then deleted and reported in
 C<written> as a copy of the record with C<deleted> set. The plain return
