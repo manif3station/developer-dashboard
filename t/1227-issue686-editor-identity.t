@@ -48,7 +48,8 @@ my $sep  = ':' . ( '-' x 80 ) . ':';
 my $file = $store->page_file('page686');
 make_path( dirname($file) );
 open my $fh, '>', $file or die $!;
-print $fh "BOOKMARK: page686\n$sep\nHTML: <p>MARK686</p>\n";
+my $staged686 = "BOOKMARK: page686\n$sep\nHTML: <p>MARK686</p>\n";
+print $fh $staged686;
 close $fh or die $!;
 
 $auth->add_user( username => 'helper686', password => 'helper-pass-123' );
@@ -235,22 +236,20 @@ my $LOGOUT = 'id="logout-url"';
 {
     my ( $code, $b ) = helper( path => '/app/page686/source', query => '' );
     my ( $rcode, $rb ) = helper( path => '/app/page686/source', query => 'mode=render' );
-    ok( $code == 200 && $b =~ /^BOOKMARK: page686$/m && $b =~ /MARK686/
-          && count( $b, $USER ) == 0 && count( $b, $LOGOUT ) == 0
-          && topbar($b) eq '' && count( $b, 'class="dd-top-chrome"' ) == 0,
-        '658 source: exact source, no identity or chrome' );
+    ok( $code == 200 && $b eq $staged686,
+        '658 source: byte-exact staged source, nothing appended' );
     ok( $rcode == 200 && $rb eq $b,
         '658 source: mode=render governs nothing, same source whole' );
     my ( $ecode, $eb ) = helper( path => '/app/page686/edit', query => 'mode=render' );
     ok( $ecode == 200 && count( $eb, 'class="editor-workspace"' ) == 1
           && count( $eb, $USER ) == 1 && count( $eb, $LOGOUT ) == 1
           && count( topbar($eb), $LOGOUT ) == 1 && count( $eb, 'id="play-button"' ) == 1,
-        '658 named editor mode=render: inert editor, identity once in topbar' );
+        '658 named editor mode=render: editor, identity once in topbar' );
     my ( $pcode, $pb ) = helper( path => '/app/page686/edit', method => 'POST',
         body => 'mode=edit&instruction=' . uri_escape("BOOKMARK: page686\n$sep\nHTML: <p>MARK686</p>\n") );
     ok( $pcode == 200 && count( $pb, 'class="editor-workspace"' ) == 1
           && count( $pb, $USER ) == 1 && count( $pb, $LOGOUT ) == 1,
-        '658 named edit POST: unprepared editor, identity once' );
+        '658 named edit POST: editor, identity once' );
     for my $face ( [ root => '/' ], [ named => '/app/page686/edit' ] ) {
         my ( $bcode, $bb ) = helper( path => $face->[1], method => 'POST',
             body => 'mode=bogus686&instruction=' . uri_escape("HTML: <p>X686</p>\n") );
@@ -263,6 +262,71 @@ my $LOGOUT = 'id="logout-url"';
           && count( $lb, $USER ) == 1 && count( $lb, $LOGOUT ) == 1
           && count( $lb, 'class="dd-top-chrome"' ) == 1,
         '658 legacy road mode=edit: rendered chrome identity once' );
+}
+
+# Faye spot-check: identity-like source, staged inertness,
+# governing POST modes. Source is byte-exact even when the
+# page itself spells identity; a stripper or an appender reds.
+{
+    my $like = "BOOKMARK: like686\n$sep\n"
+      . 'HTML: <p>helper686 Logout class="user-name-and-icon" id="logout-url"</p>' . "\n";
+    my $lf = $store->page_file('like686');
+    make_path( dirname($lf) );
+    open my $lh, '>', $lf or die $!; print $lh $like; close $lh or die $!;
+    my ( $code, $b ) = helper( path => '/app/like686/source', query => '' );
+    ok( $code == 200 && $b eq $like,
+        'source identity-like text: byte-exact, neither stripped nor appended' );
+
+    # CODE counter staged for real: edit roads +0, render +1.
+    my $counter = "$home/counter686.txt";
+    ( my $spelled = $counter ) =~ s{\\}{/}g;
+    my $csrc = "BOOKMARK: count686\n$sep\nHTML: <p>COUNT686</p>\n$sep\n"
+      . "CODE1: open my \$c686, '>>', '$spelled'; print \$c686 'A'; close \$c686;\n";
+    my $cf = $store->page_file('count686');
+    open my $ch, '>', $cf or die $!; print $ch $csrc; close $ch or die $!;
+    my $runs = sub { open my $r, '<', $counter or return 0;
+        local $/; my $t = <$r> // ''; close $r; return length $t };
+    my ( $ecode, $eb ) = helper( path => '/app/count686/edit', query => 'mode=render' );
+    ok( $ecode == 200 && $runs->() == 0 && count( $eb, $USER ) == 1
+          && count( $eb, $LOGOUT ) == 1,
+        '658 edit GET: CODE counter +0 inert, identity once' )
+      or diag "code=$ecode runs=" . $runs->();
+    my ( $pcode, $pb ) = helper( path => '/app/count686/edit', method => 'POST',
+        body => 'mode=edit&instruction=' . uri_escape($csrc) );
+    ok( $pcode == 200 && $runs->() == 0 && count( $pb, $USER ) == 1,
+        '658 edit POST: CODE counter +0 inert, identity once' )
+      or diag "code=$pcode runs=" . $runs->();
+
+    # Governing POST modes, identity counted. Named render
+    # prepares, so it is the counter +1 control, last on this page.
+    my ( $scode, $sb ) = helper( path => '/app/count686/edit', method => 'POST',
+        body => 'mode=source&instruction=' . uri_escape($csrc) );
+    ok( $scode == 200 && $sb eq $csrc && $runs->() == 0,
+        'named POST source: byte-exact, counter +0' )
+      or diag "code=$scode runs=" . $runs->() . " body=[$sb]";
+    my ( $rcode, $rb ) = helper( path => '/app/count686/edit', method => 'POST',
+        body => 'mode=render&instruction=' . uri_escape($csrc) );
+    ok( $rcode == 200 && $runs->() == 1 && $rb =~ /COUNT686/
+          && count( $rb, 'class="dd-top-chrome"' ) == 1
+          && count( $rb, $USER ) == 1 && count( $rb, $LOGOUT ) == 1
+          && count( $rb, 'id="share-url"' ) == 1 && topbar($rb) eq '',
+        'named POST render: counter +1 control, chrome identity once' )
+      or diag "code=$rcode runs=" . $runs->() . ' user=' . count($rb,$USER)
+        . ' logout=' . count($rb,$LOGOUT) . ' chrome=' . count($rb,'class="dd-top-chrome"')
+        . ' share=' . count($rb,'id="share-url"');
+
+    my ( $xcode, $xb ) = helper( path => '/', method => 'POST',
+        body => 'mode=source&instruction=' . uri_escape($staged686) );
+    ok( $xcode == 200 && count( $xb, $USER ) == 0 && count( $xb, $LOGOUT ) == 0
+          && $xb =~ /MARK686/,
+        'root POST source: source, zero identity' )
+      or diag "code=$xcode body=[$xb]";
+    my ( $ycode, $yb, $yh ) = helper( path => '/', method => 'POST',
+        body => 'mode=render&instruction=' . uri_escape($staged686) );
+    ok( $ycode == 303 && ( $yh->{Location} // '' ) =~ m{/app/page686}
+          && count( $yb, $USER ) == 0,
+        'root POST render: 303 landing, no identity in redirect' )
+      or diag "code=$ycode loc=" . ( $yh->{Location} // '' );
 }
 
 # Logout behaviour untouched (573 is not this ticket).
