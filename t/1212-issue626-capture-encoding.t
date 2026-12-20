@@ -182,13 +182,22 @@ my $wire = sub {
     my $r = eval { $app->handle( remote_addr => '127.0.0.1',
         headers => { host => '127.0.0.1' }, %args ) };
     return ( undef, '', $@, '', { streamed => 0, chunks => 0 } ) if !$r;
-    my @chunks; my $stream_err = ''; my $streamed = 0; my $committed;
+    my @chunks; my $stream_err = ''; my $streamed = 0; my $committed; my $begin_calls = 0;
     if ( ref( $r->[2] ) eq 'HASH' && ref( $r->[2]{stream} ) eq 'CODE' ) {
         $streamed = 1;
         # Committed status through begin (656): the deferred
         # tuple 200 is not the answer a client gets.
-        eval { $r->[2]{stream}->( sub { push @chunks, $_[0] if defined $_[0] },
-                sub { $committed = $_[0]; 1 } ) };
+        # DancerApp model exactly: begin first-wins (later calls
+        # ignored, but counted), empty chunk commits nothing,
+        # first non-empty chunk auto-begins at deferred status.
+        # Client status is first of {begin, first non-empty chunk}.
+        my $begin = sub { $begin_calls++;
+            $committed = ( defined $_[0] && $_[0] ne '' ? $_[0] : $r->[0] )
+              if !defined $committed; 1 };
+        eval { $r->[2]{stream}->( sub { my ($c)=@_;
+                    return 1 if !defined $c || $c eq '';
+                    $begin->( $r->[0] ); push @chunks, $c; 1 },
+                $begin ) };
         $stream_err = $@;
     } else { @chunks = ( $r->[2] // '' ) }
     my $file = File::Spec->catfile( $home, 'wire626.bin' );
@@ -203,7 +212,7 @@ my $wire = sub {
     return ( defined $committed ? $committed : $r->[0],
         $written ? $disk_bytes->($file) : '', $write_err || $stream_err,
         $r->[1] // '', { streamed => $streamed, chunks => scalar @chunks,
-            committed => $committed, deferred => $r->[0] } );
+            committed => $committed, begin_calls => $begin_calls, deferred => $r->[0] } );
 };
 my $saved = sub {
     my ( $name, $code, $query ) = @_;
@@ -353,7 +362,7 @@ for my $case (
     my ( $status, $bytes, $error, $ctype, $meta ) = $run->();
     my $want_bytes = defined $want ? encode( 'UTF-8', $want )
       : "RAW626=\xe4\xb8\xad\xe6\x96\x87\xff=END626";
-    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1 && defined $meta->{committed} && $meta->{begin_calls} >= 1
           && defined $status && $status == 200 && ( $error // '' ) eq ''
           && ( $ctype // '' ) =~ /charset=utf-8/i
           && $count->( $bytes, $want_bytes ) == 1
@@ -381,7 +390,7 @@ for my $case (
 {
     my ( $label, $run, $want ) = @$case;
     my ( $status, $bytes, $error, $ctype, $meta ) = $run->();
-    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1 && defined $meta->{committed} && $meta->{begin_calls} >= 1
           && defined $status && $status == 200 && ( $error // '' ) eq ''
           && ( $ctype // '' ) =~ /charset=utf-8/i
           && $count->( $bytes, encode( 'UTF-8', $want ) ) == 1
@@ -443,7 +452,7 @@ for my $case (
 my $ajax_ok = sub {
     my ( $label, $run, $want_bytes, $raw ) = @_;
     my ( $status, $bytes, $error, $ctype, $meta ) = $run->();
-    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1 && defined $meta->{committed} && $meta->{begin_calls} >= 1
           && defined $status && $status == 200 && ( $error // '' ) eq ''
           && ( $ctype // '' ) =~ /charset=utf-8/i
           && $count->( $bytes, $want_bytes ) == 1
@@ -464,7 +473,7 @@ $ajax_ok->( 'saved plain syswrite',
 {
     my ( $status, $bytes, $error, $ctype, $meta ) = $saved->( 'smix626.pl',
         q{print "SMIX626=\xe4\xb8\xad\xe6\x96\x87\xff=END626";} );
-    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1 && defined $meta->{committed} && $meta->{begin_calls} >= 1
           && defined $status && $status == 200 && ( $error // '' ) eq ''
           && $bytes =~ /SMIX626=\xe4\xb8\xad\xe6\x96\x87.{0,3}=END626/s,
         '626 ajax: saved invalid byte beside valid Chinese keeps both halves' )
@@ -552,7 +561,7 @@ $ajax_ok->( 'saved character ending exactly at a syswrite boundary',
     my $want = 'BIG626=' . ( 'x' x 8184 ) . "\xe4\xb8\xad\xe6\x96\x87=END626";
     my ( $status, $bytes, $error, $ctype, $meta ) = $saved->( 'sbig626.pl',
         q{syswrite( STDOUT, 'BIG626=' . ( 'x' x 8184 ) . "\xe4\xb8\xad\xe6\x96\x87=END626" );} );
-    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1 && defined $meta->{committed} && $meta->{begin_calls} >= 1
           && defined $status && $status == 200 && ( $error // '' ) eq ''
           && $bytes eq $want
           && index( $bytes, encode( 'UTF-8', "\x{FFFD}" ) ) < 0
@@ -579,7 +588,7 @@ for my $case (
 {
     my ( $label, $marker, $run ) = @$case;
     my ( $status, $bytes, $error, $ctype, $meta ) = $run->();
-    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1 && defined $meta->{committed} && $meta->{begin_calls} >= 1
           && defined $status && $status == 500
           && defined $meta->{committed} && $meta->{committed} == 500
           && ( $error // '' ) eq ''
@@ -643,7 +652,7 @@ for my $case (
 {
     my ( $label, $run, $want ) = @$case;
     my ( $status, $bytes, $error, $ctype, $meta ) = $run->();
-    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1 && defined $meta->{committed} && $meta->{begin_calls} >= 1
           && defined $status && $status == 200 && ( $error // '' ) eq ''
           && $count->( $bytes, encode( 'UTF-8', $want ) ) == 1
           && $count->( $bytes, 'Wide character in my_function at work 626' ) == 1
@@ -1177,7 +1186,8 @@ A saved Ajax endpoint whose Chinese sequence straddles the
 8192 byte sysread streams the whole bytes exact with no
 replacement character, raw bytes with an invalid byte beside
 valid Chinese keep both halves, and a die after Chinese
-answers 200 with the text and the die message exact once.
+answers committed 500 with the partial text dropped and
+the Chinese warn and die message exact once (ruling A).
 
 A stream handle closed twice answers false with EBADF the
 second time, print and syswrite after close deliver nothing,
