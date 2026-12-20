@@ -89,6 +89,22 @@
 # may lawfully refuse allow_blessed on route (a) or encode
 # exact on route (b), never any other death.
 #
+# PRODUCT RAW AUDIT (776 re-pin ruling): every raw JSON::XS
+# encode seat in lib/bin/share outside JSON.pm house salvage:
+# System::Menu _json_command (click_stay true/false always,
+# public menu API and worker respawn - REACHABLE, cell 41),
+# Runtime::Result _set_channel encode_json (public set_current/
+# set_last_result hash, hook code can carry decoded booleans -
+# REACHABLE, cell 42), SkillManager package.json private=>true
+# (skill install in a process that ran routines - REACHABLE,
+# cell 43), SkillDispatcher bookmarks (skill string + filename
+# strings only, _skill_bookmark_entries sort keys - boolean-free
+# in code), SystemMenu::Runner items (items_for_platform !ref
+# name/icon/label/status + numeric counts only - boolean-free).
+# DataHelper routes house; _dashboard-core raw seats decode
+# only; Config/SystemMenu is_bool only. Clean refusal is for
+# direct third-party raw use (t/1078); our product must succeed.
+#
 # No Windows skip, no retry, no sleep masking: each child gets
 # one run and a hard bound, and a hang reds as a hang.
 #
@@ -581,7 +597,82 @@ elsif ( $shape eq 'json-second-lazy' ) {
     decode_all_roads('second-lazy');
     mark('encoded-after');
 }
+
+elsif ( $shape eq 'bool-product-menu' ) {
+    # Real _build_item wire (click_stay booleans) through real
+    # _json_command; only the native sink is captured, so no
+    # helper is needed and the encode road is whole.
+    require Developer::Dashboard::System::Menu;
+    my $captured;
+    no warnings 'redefine';
+    *Developer::Dashboard::System::Menu::_command_json = sub { $captured = $_[0]; 1 };
+    my $menu = Developer::Dashboard::System::Menu::menu();
+    my ( %seen, %items, @wire );
+    for my $spec ( { name => 'A', icon => $cafe, click_stay => 1 },
+                   { name => 'B', icon => 'x', click_stay => 0 } ) {
+        my ( $item, $native ) = $menu->_build_item( $spec, undef, \%seen, \%items, 0 );
+        push @wire, $native;
+    }
+    mark('product-calling');
+    Developer::Dashboard::System::Menu::_json_command( { op => 'run', items => \@wire } );
+    exact_bytes( 'menu wire', $captured,
+        '{"items":[{"click_stay":true,"icon":"caf' . "\xc3\xa9"
+        . '","name":"A"},{"click_stay":false,"icon":"x","name":"B"}],"op":"run"}' );
+    mark('encoded-after');
+}
+elsif ( $shape eq 'bool-product-result' ) {
+    require Developer::Dashboard::Runtime::Result;
+    mark('product-calling');
+    my $data = { hook => { flag => $bool, off => $falseb, label => $cafe, exit_code => 0 } };
+    Developer::Dashboard::Runtime::Result::set_current($data);
+    my $back = Developer::Dashboard::Runtime::Result::current();
+    die "result booleans null/plain/wrong\n"
+      if !blessed $back->{hook}{flag} || !blessed $back->{hook}{off}
+      || !$back->{hook}{flag} || $back->{hook}{off}
+      || $back->{hook}{label} ne $cafe || $back->{hook}{exit_code} != 0;
+    die "result env null\n" if ( $ENV{RESULT} // '' ) =~ /null/;
+    # File-backed channel and LAST_RESULT, same road.
+    Developer::Dashboard::Runtime::Result::set_last_result( $data->{hook}, max_inline_bytes => 1 );
+    my $last = Developer::Dashboard::Runtime::Result::last_result();
+    die "last result booleans\n" if !blessed $last->{flag} || !$last->{flag} || $last->{off};
+    mark('encoded-after');
+}
+elsif ( $shape eq 'bool-product-skillmanager' ) {
+    # Real _install_skill_package_json to the npm boundary:
+    # only the streaming command is stubbed, and it judges the
+    # workspace package.json the product just wrote.
+    require Developer::Dashboard::SkillManager;
+    require File::Path;
+    my $home = File::Spec->catdir( $dir, 'home' );
+    my $skill = File::Spec->catdir( $dir, 'skill' );
+    File::Path::make_path($home); File::Path::make_path($skill);
+    open my $pf, '>', File::Spec->catfile( $skill, 'package.json' ) or die $!;
+    print {$pf} '{"dependencies":{"left-pad":"1.0.0"}}'; close $pf;
+    my $paths = bless { home => $home }, 'I776Paths';
+    my $written;
+    no warnings 'redefine';
+    *Developer::Dashboard::SkillManager::_run_streaming_command = sub {
+        my ( $self, %a ) = @_;
+        open my $fh, '<:raw', File::Spec->catfile( $a{cwd}, 'package.json' ) or die $!;
+        local $/; $written = <$fh>; close $fh;
+        return { stdout => '', stderr => '', exit => 0, timed_out => 0 };
+    };
+    my $mgr = bless { paths => $paths }, 'Developer::Dashboard::SkillManager';
+    mark('product-calling');
+    my $r = $mgr->_install_skill_package_json($skill);
+    die "install error $r->{error}\n" if $r->{error} || !$r->{success};
+    # encode_json promised no key order; judge whole content:
+    # private true literal, never null, and decoded exact.
+    die "workspace package.json: $written\n"
+      if !defined $written || $written !~ /"private"\s*:\s*true/ || $written =~ /null/;
+    my $d = json_decode($written);
+    die "workspace decoded\n" if $d->{name} ne 'developer-dashboard-skill-runtime'
+      || $d->{version} ne '1.0.0' || !blessed $d->{private} || !$d->{private}
+      || keys %$d != 3;
+    mark('encoded-after');
+}
 mark('done');
+package I776Paths; sub home { $_[0]->{home} } sub home_runtime_root { $_[0]->{home} }
 CHILD
     close $fh or die $!;
 }
@@ -717,9 +808,15 @@ my @ladder = (
       'no JSON object before: every decode road lazy inside the inner routine' ],
     [ 'json-outer-decode-lazy', [qw(json-loaded inner-ran outer-decode-house outer-decode-canonical outer-decode-stored outer-decode-raw outer-decode-ok received waited done)],
       'no JSON object before: every decode road lazy in the outer after spawning the inner' ],
+    [ 'bool-product-menu', [qw(bool-before received waited product-calling encoded-after done)],
+      'product Menu _json_command after flip: click_stay true/false canonical byte-exact, never refusal' ],
+    [ 'bool-product-result', [qw(bool-before received waited product-calling encoded-after done)],
+      'product Result set_current/last file-backed after flip: booleans standing, never null or refusal' ],
+    [ 'bool-product-skillmanager', [qw(bool-before received waited product-calling encoded-after done)],
+      'product SkillManager package.json after flip: private true written, install succeeds' ],
 );
 
-plan tests => 40;    # fixed plan: cells 1-40, exact, every leg
+plan tests => 43;    # fixed plan: cells 1-43, exact, every leg
 
 for my $cell (@ladder) {
     my ( $shape, $want, $name ) = @$cell;
