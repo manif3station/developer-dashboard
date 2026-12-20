@@ -437,6 +437,72 @@ is_deeply( whole( request( path => '/app/real740/edit', method => 'POST', body =
     }
 }
 
+# --- Sana delta (20 Dec): doubt beside good, every carrier -----
+# A malformed text/html entry beside a good one is the same doubt
+# as a malformed entry alone: ignoring the bad entry, a naive
+# quote toggle, or first/last/any-positive quality must all red.
+# Lawful duplicate positives and a quoted positive still shell.
+{
+    for my $a ( 'text/html;q=bad, text/html',
+                'text/html, text/html;q=2',
+                'text/html;q=0.9x, text/html',
+                'text/html;foo="a,b',
+                'text/html;foo="a\" , b";q=0' )
+    {
+        is_deeply( whole( request( path => '/no-such-route',
+                headers => { host => '127.0.0.1', accept => $a } ) ), $NOT_FOUND,
+            "740 doubt beside good: malformed, unclosed or escaped-quote text/html [$a] keeps standing bytes whole" );
+    }
+    for my $a ( 'text/html;q=0.5, text/html;q=0.9',
+                'text/html;foo="a,b";q=0.5' )
+    {
+        my $r = request( path => '/no-such-route',
+            headers => { host => '127.0.0.1', accept => $a } );
+        ok( shell_ok( $r, 404, 'This page does not exist',
+                'Nothing is saved at /no-such-route. Check the address, or go to the dashboard.' ),
+            "740 lawful positive [$a]: duplicate or quoted non-zero quality still shells, no false red" )
+          or diag diag_r($r);
+    }
+    # handle() only, never wire proof: Dancer routes get/post only.
+    for my $m (qw(PUT DELETE OPTIONS PATCH)) {
+        is_deeply( whole( request( path => '/no-such-route', method => $m,
+                headers => browser() ) ), $NOT_FOUND,
+            "740 handle table $m: a non-GET method keeps standing bytes (not a wire claim)" );
+    }
+    # Carriers: every forward seat, GET control load-bearing first.
+    write_bytes( "$root/tokbook740", "/?token=garbage740\n" );
+    my $tg = request( path => '/app/tokbook740', headers => browser() );
+    ok( shell_ok( $tg, 403, 'This link needs token URLs switched on',
+            'The owner can switch them on with DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.',
+            ['garbage740'] ),
+        '740 carrier control: browser GET through a standing bookmark to the root token road shells' )
+      or diag diag_r($tg);
+    is_deeply( whole( request( path => '/app/tokbook740', method => 'POST',
+            body => 'x=1', headers => browser() ) ), $TOKEN_OFF,
+        '740 carrier token POST: outer POST through the bookmark keeps exact TOKEN_OFF bytes' );
+    write_bytes( "$root/nest740", "/app/book740\n" );
+    my $ng = request( path => '/app/nest740', headers => browser() );
+    ok( shell_ok( $ng, 404, 'This page does not exist',
+            'Nothing is saved at /gone740target. Check the address, or go to the dashboard.' ),
+        '740 carrier control: browser GET through nested bookmarks shells the missing target' )
+      or diag diag_r($ng);
+    is_deeply( whole( request( path => '/app/nest740', method => 'POST',
+            body => 'x=1', headers => browser() ) ), $NOT_FOUND,
+        '740 carrier nested POST: bookmark-to-bookmark forward never shells an outer POST' );
+    write_bytes( "$root/editbook740", "/app/real740/edit\n" );
+    $config->save_global_web_settings( no_editor => 1 );
+    my $eg = request( path => '/app/editbook740', headers => browser() );
+    ok( shell_ok( $eg, 403, 'Editing is switched off',
+            'This dashboard is running read-only, so pages can be viewed but not edited.',
+            ['REAL740'] ),
+        '740 carrier control: no-editor browser GET through a bookmark to edit shells' )
+      or diag diag_r($eg);
+    is_deeply( whole( request( path => '/app/editbook740', method => 'POST',
+            body => 'x=1', headers => browser() ) ), $NO_EDITOR,
+        '740 carrier edit POST: outer POST through the bookmark keeps exact NO_EDITOR bytes' );
+    $config->save_global_web_settings( no_editor => 0 );
+}
+
 done_testing();
 
 __END__
