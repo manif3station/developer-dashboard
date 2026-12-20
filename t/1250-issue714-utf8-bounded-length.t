@@ -63,8 +63,55 @@ sub _spew {
 
 my $scratch = tempdir( CLEANUP => 1 );
 my $source  = File::Spec->catfile( $scratch, 'harness.c' );
-_spew( $source, <<'C' );
-#include "Ps1Engine.h"
+
+# Ps1Engine.h is not a standalone header: the shipped unit is
+# xlib/HtmlEscape.xs, which includes EXTERN.h/perl.h/XSUB.h first, and
+# on Windows Perl's own headers supply the two-argument mkdir, flock
+# and LOCK_EX, lstat and geteuid the engine uses (proof 1397: the
+# Windows source build passed, this harness including the header
+# alone did not). Linking a standalone harness against libperl is not
+# portable either (no libperl on static Perls). So the harness
+# compiles the shipped seats extracted VERBATIM from the real header
+# at run time - Buf and its three helpers, utf8_char_len, utf8_count,
+# utf8_first_char - brace-matched, each exactly once, each asserted a
+# byte-for-byte substring of the header. A mutant in the header is
+# therefore the code this harness runs; the whole header is compiled
+# by the real XS build on every leg, and the tmux road below runs the
+# shipped binary.
+my $header = _slurp( File::Spec->catfile( $XLIB, 'Ps1Engine.h' ) );
+sub _seat {
+    my ($pattern) = @_;
+    my @starts;
+    while ( $header =~ /$pattern/g ) { push @starts, $-[0] }
+    return undef if @starts != 1;
+    my $open = index( $header, '{', $starts[0] );
+    return undef if $open < 0;
+    my $depth = 0;
+    for my $i ( $open .. length($header) - 1 ) {
+        my $c = substr( $header, $i, 1 );
+        $depth++ if $c eq '{';
+        $depth-- if $c eq '}';
+        if ( $depth == 0 ) {
+            my $end = $i + 1;
+            $end++ while $end < length($header)
+              && substr( $header, $end, 1 ) =~ /[A-Za-z0-9_ ;]/;
+            return substr( $header, $starts[0], $end - $starts[0] ) . "\n";
+        }
+    }
+    return undef;
+}
+my @seats = (
+    _seat(qr/^typedef struct \{[^}]*\} Buf;/m) ? ( $header =~ /^(typedef struct \{[^}]*\} Buf;)/m )[0] . "\n" : undef,
+    map { _seat(qr/^static \w+ \*?$_\s*\(/m) }
+      qw(buf_init buf_reserve buf_putn buf_free utf8_char_len utf8_count utf8_first_char)
+);
+is( scalar( grep { defined $_ && index( $header, $_ ) >= 0 } @seats ),
+    8, 'eight shipped seats extracted verbatim, each exactly once' );
+
+_spew( $source,
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n"
+      . join( "\n", map { defined $_ ? $_ : '' } @seats )
+      . <<'C' );
 
 static void count_case(const char *name, const unsigned char *buf) {
     printf("%s=%zu\n", name, utf8_count((const char *)buf));
@@ -145,7 +192,7 @@ my ( $cc_out, $cc_err, $cc_rc );
     };
     ( $cc_out, $cc_err ) = ( $o, $e );
 }
-is( $cc_rc, 0, 'harness compiles the real Ps1Engine.h with the perl compiler' )
+is( $cc_rc, 0, 'harness compiles the shipped seats with the perl compiler' )
   or diag $cc_out . $cc_err;
 ok( -e $exe, 'harness binary stands' );
 
