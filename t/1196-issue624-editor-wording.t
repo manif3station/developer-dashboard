@@ -158,7 +158,7 @@ sub _pin_tab_list {
 my ( $status, $html ) = _get('/');
 _pin_tab_list(
     'fresh page', $status, $html,
-    'Start your first page - here is what you actually have',
+    'Start a new page - here is what you actually have',
     'Getting started',
 );
 

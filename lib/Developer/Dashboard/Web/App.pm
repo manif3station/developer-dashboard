@@ -1133,6 +1133,24 @@ sub _refused_save_editor_response {
     # token in either config, or the typed text would leave the
     # body for history, logs and any later Referer.
     $page->{meta}{refused_unsaved} = 1;
+    # Issue 627 seam, every refusal alike: the editor a refusal
+    # lands the user in follows the base the refused carrier
+    # followed, never the disk as it stands now. An ordering
+    # refusal re-serving the moved disk would hand the stale tab
+    # the key, and so would a refusal for an invalid BOOKMARK or
+    # sectionless text over a moved disk - the correction is
+    # still stale text. The field is re-minted under a fresh
+    # editor token in _ordering_field_html, so the own-carrier
+    # road can never win a refused editor back over its own
+    # newer save, however its script sequences the next press.
+    my $incoming = $args{ordering};
+    if ( !defined $incoming && $args{body_params}
+        && ref( $self->_editor_ordering( $args{body_params} ) ) )
+    {
+        $incoming = $args{body_params}{dd_ordering} // '';
+        $incoming = $incoming->[-1] // '' if ref($incoming) eq 'ARRAY';
+    }
+    $page->{meta}{refused_ordering} = $incoming if defined $incoming;
     if ( defined $args{route_id} && $args{route_id} ne '' ) {
         $page->{id} = $args{route_id};
         if ( ( $args{source_kind} // '' ) eq 'skill' ) {
@@ -1410,6 +1428,7 @@ sub root_response {
                 path        => $path,
                 remote_addr => $args{remote_addr},
                 headers     => $headers,
+                body_params => $body_params,
             );
         }
         $page->{meta}{raw_instruction} = $instruction;
@@ -1436,12 +1455,14 @@ sub root_response {
                 path        => $path,
                 remote_addr => $args{remote_addr},
                 headers     => $headers,
+                body_params => $body_params,
             );
         }
         my $source_kind = 'transient';
+        my $revision;
         if ( exists $body_params->{instruction} && $page_id ne '' ) {
-            my $saved = eval { $self->{pages}->save_page($page); 1 };
-            if ( !$saved ) {
+            my @outcome = eval { $self->_save_editor_page( $page, $body_params ) };
+            if ( !@outcome ) {
                 my $invalid = $self->_saved_page_error_response($@);
                 die $@ if !$invalid;
                 return $invalid if ( $body_params->{dd_autosave} // '' ) eq '1';
@@ -1452,13 +1473,28 @@ sub root_response {
                     path        => $path,
                     remote_addr => $args{remote_addr},
                     headers     => $headers,
+                    body_params => $body_params,
                 );
             }
+            if ( !$outcome[0] ) {
+                return $self->_ordering_conflict_response(1)
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                my $refused = $self->_form_ordering_conflict_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    body_params => $body_params,
+                    path        => $path,
+                    remote_addr => $args{remote_addr},
+                    headers     => $headers,
+                );
+                return $refused || $self->_ordering_conflict_response(0);
+            }
+            $revision    = $outcome[1];
             $source_kind = 'saved';
         }
         if ( ( $body_params->{dd_autosave} // '' ) eq '1' ) {
             return $source_kind eq 'saved'
-              ? $self->_autosave_ack_response( 200, $page_id, undef )
+              ? $self->_autosave_ack_response( 200, $page_id, undef, $revision )
               : $self->_autosave_ack_response( 409, undef, 'no BOOKMARK to save' );
         }
         $page->{meta}{source_kind} = $source_kind;
@@ -2019,8 +2055,138 @@ sub _utf8_text {
     return defined $decoded ? $decoded : $text;
 }
 
+# Issue 627, autosave ordering. The served editor - its script
+# and its form alike - carries one dd_ordering field:
+# v1:<base>:<editor>:<started>:<carrier>. Base is the revision
+# of the page bytes the editor was served or last acked, or
+# 'absent'; editor is one token per served editor; started and
+# carrier are that editor's own sequence. Ordering is not auth:
+# the check sits in the save path after authorisation, the field
+# is in every param-strip list beside the other editor markers,
+# and a post carrying no field at all is the legacy road, saving
+# whole and advancing the revision by moving the page itself.
+# The words a conflict is refused in, plain wherever they land:
+# what happened, and the way out, never a code alone.
+my $ORDERING_CONFLICT_WORDS =
+  'This page has changed since you loaded it, so this edit was not saved. '
+  . 'Reload the page to see the newer version, then make your edit again.';
+
+# _editor_ordering($body_params)
+# The ordering one carrier carries, judged whole or not at all:
+# a field present but malformed is a refusal, never a quiet fall
+# into the legacy road, and a missing value never reads as zero
+# in a numeric compare.
+# Input: body parameter hash.
+# Output: undef for the legacy road, 'malformed', or a hash of
+# base, editor, started and carrier.
+sub _editor_ordering {
+    my ( $self, $body_params ) = @_;
+    return if !exists $body_params->{dd_ordering};
+    my $value = $body_params->{dd_ordering} // '';
+    $value = $value->[-1] // '' if ref($value) eq 'ARRAY';
+    return 'malformed'
+      if $value !~ /\Av1:(absent|[0-9a-f]{64}):([0-9a-f]{16,64}):([0-9]{1,15}):([0-9]{1,9})\z/;
+    return { base => $1, editor => $2, started => $3 + 0, carrier => $4 + 0 };
+}
+
+# _ordering_conflict_response($autosave)
+# Exactly 409, plain words, no saved acknowledgement: JSON with
+# the conflict named where the script stands to show it, the same
+# words as the page itself where a form navigation lands here.
+# Input: autosave boolean. Output: response array reference.
+sub _ordering_conflict_response {
+    my ( $self, $autosave ) = @_;
+    return [ 409, 'application/json; charset=utf-8',
+        json_encode( { saved => 0, conflict => 1, error => $ORDERING_CONFLICT_WORDS } ) ]
+      if $autosave;
+    return [ 409, 'text/plain; charset=utf-8', $ORDERING_CONFLICT_WORDS . "\n" ];
+}
+
+# _form_ordering_conflict_response(%args)
+# Issue 627 at the 651 seam: a form ordering refusal is a
+# refusal like every other, so it answers the refused editor
+# standing at 409, conflict in plain words, stale text whole
+# and unsaved, no token - carrying the ordering refused, so
+# posting it back whole is refused again. A malformed field
+# was never a served editor and keeps the plain refusal.
+# Input: page, instruction, body_params, route and request.
+# Output: editor response, or undef for the plain refusal.
+sub _form_ordering_conflict_response {
+    my ( $self, %args ) = @_;
+    my $body_params = delete $args{body_params} || {};
+    return if !ref( $self->_editor_ordering($body_params) );
+    my $value = $body_params->{dd_ordering} // '';
+    $value = $value->[-1] // '' if ref($value) eq 'ARRAY';
+    return $self->_refused_save_editor_response(
+        %args,
+        status   => 409,
+        words    => $ORDERING_CONFLICT_WORDS,
+        ordering => $value,
+    );
+}
+
+# _save_editor_page($page, $body_params)
+# One save through the ordered road where the store carries it,
+# the standing save where a store does not. Dies as the standing
+# save dies, so each door keeps its own error answer whole.
+# Input: page document, body parameter hash.
+# Output: (1, revision or undef) saved, (0, undef) conflict.
+# The revision rides back only where the carrier carried
+# ordering, so the legacy acknowledgement stands byte for byte.
+sub _save_editor_page {
+    my ( $self, $page, $body_params ) = @_;
+    my $ordering = $self->_editor_ordering($body_params);
+    return ( 0, undef ) if defined $ordering && !ref($ordering);
+    if ( $self->{pages}->can('save_page_with_ordering') ) {
+        my ( $saved, $revision ) = $self->{pages}->save_page_with_ordering( $page, $ordering );
+        return ( $saved, $ordering ? $revision : undef );
+    }
+    $self->{pages}->save_page($page);
+    return ( 1, undef );
+}
+
+my $_editor_token_seq = 0;
+
+# _ordering_field_html($page)
+# The hidden field the served form carries, script or none: the
+# revision standing for the page it names, or absent, one fresh
+# editor token, and the sequence at its start. The script takes
+# the sequence over from here; a no-script Save posts it as
+# served and is judged by its base alone.
+# Input: page document. Output: hidden input HTML.
+sub _ordering_field_html {
+    my ( $self, $page ) = @_;
+    # A refused editor keeps the refused carrier's base alone,
+    # under a fresh editor token below: keeping the old token
+    # would let its script sequence a new press after the very
+    # save that refused it (the own-carrier road), and reading
+    # the disk would hand stale text a fresh standing. A base
+    # still standing saves whole, so a correction over a disk
+    # nobody moved is never a brick; a moved disk refuses 409
+    # until the page is reloaded.
+    my $refused = $page->{meta}{refused_ordering};
+    my $base;
+    $base = $1
+      if defined $refused
+      && $refused =~ /\Av1:(absent|[0-9a-f]{64}):[0-9a-f]{16,64}:[0-9]{1,15}:[0-9]{1,9}\z/;
+    if ( !defined $base ) {
+        $base = 'absent';
+        my $id = eval { $page->id };
+        if ( defined $id && $id ne '' && $self->{pages}->can('saved_page_revision') ) {
+            my $revision = eval { $self->{pages}->saved_page_revision($id) };
+            $base = $revision if defined $revision;
+        }
+    }
+    my $editor = substr(
+        sha256_hex( join ':', Time::HiRes::time(), $$, rand(), ++$_editor_token_seq ),
+        0, 32 );
+    my $started = int( Time::HiRes::time() * 1000 );
+    return '<input type="hidden" name="dd_ordering" id="dd-ordering" value="'
+      . "v1:$base:$editor:$started:0" . '">';
+}
+
 sub _autosave_ack_response {
-    my ( $self, $status, $id, $error ) = @_;
+    my ( $self, $status, $id, $error, $revision ) = @_;
     # Ryan ruling 18 Dec 2026: the same-origin acknowledgement
     # is trusted, shape and destination validation only on the
     # client. No token, no pool, no refill: spoofing and binding
@@ -2047,7 +2213,8 @@ sub _autosave_ack_response {
     return [ $status, 'application/json; charset=utf-8',
         json_encode( { saved => $status == 200 ? 1 : 0,
             ( defined $id && $id ne '' ? ( id => _utf8_text($id), play_url => $self->_saved_page_href($id) ) : () ),
-            ( $error ? ( error => $error ) : () ) } ) ];
+            ( $error ? ( error => $error ) : () ),
+            ( $revision ? ( revision => $revision ) : () ) } ) ];
 }
 
 # page_edit_post_response(%args)
@@ -2089,6 +2256,7 @@ sub page_edit_post_response {
                 path        => $args{path},
                 remote_addr => $args{remote_addr},
                 headers     => $args{headers},
+                body_params => $body_params,
             );
         }
         $page->{meta}{raw_instruction} = $instruction;
@@ -2124,14 +2292,16 @@ sub page_edit_post_response {
                 path        => $args{path},
                 remote_addr => $args{remote_addr},
                 headers     => $args{headers},
+                body_params => $body_params,
               )
               if $mode eq 'edit';
             $self->_decorate_skill_page_routes($page);
         }
-        else {
+        my $revision;
+        if ( $source_kind ne 'skill' ) {
             $page->{meta}{source_kind} = 'saved';
-            my $saved = eval { $self->{pages}->save_page($page); 1 };
-            if ( !$saved ) {
+            my @outcome = eval { $self->_save_editor_page( $page, $body_params ) };
+            if ( !@outcome ) {
                 my $invalid = $self->_saved_page_error_response($@);
                 die $@ if !$invalid;
                 return $invalid if ( $body_params->{dd_autosave} // '' ) eq '1';
@@ -2143,10 +2313,26 @@ sub page_edit_post_response {
                     path        => $args{path},
                     remote_addr => $args{remote_addr},
                     headers     => $args{headers},
+                    body_params => $body_params,
                 );
             }
+            if ( !$outcome[0] ) {
+                return $self->_ordering_conflict_response(1)
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                my $refused = $self->_form_ordering_conflict_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    body_params => $body_params,
+                    route_id    => $args{id},
+                    path        => $args{path},
+                    remote_addr => $args{remote_addr},
+                    headers     => $args{headers},
+                );
+                return $refused || $self->_ordering_conflict_response(0);
+            }
+            $revision = $outcome[1];
         }
-        return $self->_autosave_ack_response( 200, $page->id, undef )
+        return $self->_autosave_ack_response( 200, $page->id, undef, $revision )
           if ( $body_params->{dd_autosave} // '' ) eq '1';
         # Issue 651, gated on the judged $mode above (issue 658:
         # a raw mode re-read never stands): a direct Play rename
@@ -2822,6 +3008,7 @@ sub _edit_html {
   __RAIL_HTML__
   <form method="post" action="__FORM_ACTION__" id="instruction-form">
     <input type="hidden" name="mode" id="instruction-mode" value="edit">
+    __ORDERING_HTML__
     __NOTICE_HTML__
     __INTRO_HTML__
     <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">__SOURCE__</textarea>
@@ -3692,10 +3879,45 @@ function ddCancelReleaseTimer() {
     ddReleaseTimer = null;
   }
 }
+// Issue 627: the ordering the server served this editor with,
+// in the one hidden field every carrier already carries whole -
+// fetch and beacon through ddEncodedForm, a form submit by the
+// form itself, script or none. Base is the revision of the page
+// bytes this editor was served or last acked; the sequence is
+// when this script started, then a counter every carrier made
+// here advances, so this editor's carriers order among
+// themselves however the network delivers them and an ack lost
+// on the wire never makes the next edit a false conflict. A
+// size check that encodes the form burns a number and costs
+// nothing: the carrier made after it is sequenced after every
+// carrier made before it, which is the whole of the contract.
+// No field, or a field this script cannot read whole, is the
+// standing editor untouched.
+const ddOrderingField = document.getElementById('dd-ordering');
+let ddOrdering = null;
+if (ddOrderingField) {
+  const served = String(ddOrderingField.value || '')
+    .match(/^v1:(absent|[0-9a-f]{64}):([0-9a-f]{16,64}):([0-9]{1,15}):([0-9]{1,9})$/);
+  if (served) ddOrdering = { base: served[1], editor: served[2],
+    started: Date.now(), carrier: 0 };
+}
+function ddWriteOrdering() {
+  if (ddOrdering && ddOrderingField)
+    ddOrderingField.value = 'v1:' + ddOrdering.base + ':'
+      + ddOrdering.editor + ':' + ddOrdering.started + ':'
+      + ddOrdering.carrier;
+}
+function ddNextCarrier() {
+  if (!ddOrdering) return;
+  ddOrdering.carrier += 1;
+  ddWriteOrdering();
+}
+ddWriteOrdering();
 function ddEncodedForm() {
   // Urlencoded, the spelling the server parses: FormData itself
   // leaves a browser as multipart, which nothing here reads, so
   // a beacon or fetch carrying it would lose the edit silently.
+  ddNextCarrier();
   const data = new URLSearchParams();
   new FormData(ddForm).forEach(function(value, key) { data.append(key, value); });
   data.append('dd_autosave', '1');
@@ -3925,6 +4147,11 @@ function ddFetchAutosave(force) {
           && (response.status === 401 || response.status === 407);
         failure.ddRefused = !response.redirected && !failure.ddUnauthenticated
           && response.status >= 400 && response.status < 500;
+        // A conflict the server named as one, never a bare 409:
+        // a skill page read only and a proxy's own 409 keep the
+        // standing words whole.
+        failure.ddConflict = !response.redirected && response.status === 409
+          && !!ack && ack.conflict === 1;
         // Issue 672: the missing BOOKMARK is named only when the
         // server named it - the structured JSON error, exact,
         // under its own content type. Never a status alone (a
@@ -3942,6 +4169,14 @@ function ddFetchAutosave(force) {
       ddSessionExpired = false;
       ddAutosavePlayUrl = ack.play_url;
       ddSavedInstruction = instruction;
+      // The ack names the revision it left standing: the next
+      // carrier follows that, never the bytes this editor was
+      // served, however the server normalised the text.
+      if (ddOrdering && typeof ack.revision === 'string'
+          && /^[0-9a-f]{64}$/.test(ack.revision)) {
+        ddOrdering.base = ack.revision;
+        ddWriteOrdering();
+      }
       // An ack outranks an unconfirmed submit: the server has
       // just confirmed this text, so the submitted text is no
       // longer the pending state. Standing, it made the acked
@@ -3993,10 +4228,18 @@ function ddFetchAutosave(force) {
         ddSubmittedInstruction = null; ddSubmittedMode = null;
       }
     }
-    // Only the explicit refusal may say the edit could not be
-    // saved. A timeout, abort, network loss, 5xx or a 2xx with
-    // no acknowledgement confirmed nothing either way.
-    if (error && error.ddRefused)
+    // A conflict the server named is shown in its plain words:
+    // the page changed, the edit was not saved, and the way out,
+    // and nothing here adopts the newer revision. Only an
+    // explicit refusal may say the edit could not be saved; a
+    // timeout, abort, network loss, 5xx or a 2xx with no
+    // acknowledgement confirmed nothing either way (issue 631).
+    // Issue 672's server-named missing BOOKMARK keeps its own
+    // teaching words inside the refusal road; the two names
+    // come from different structured answers, never one.
+    if (error && error.ddConflict)
+      window.alert('Save failed: this page has changed since you loaded it, so your edit was not saved. Reload the page to see the newer version - your text is still here.');
+    else if (error && error.ddRefused)
       window.alert(error.ddNoBookmark
         ? 'Save failed: this page has no BOOKMARK yet. Add a BOOKMARK first - it names the page and where it is saved - then save again. The edit is still here.'
         : 'Save failed: the edit could not be saved.');
@@ -4126,6 +4369,7 @@ function ddSubmitEditor(mode, action, explicit) {
       ddMode.value = 'render';
       ddComposeInstruction();
       ddBeginNavigation('render');
+      ddNextCarrier();
       ddForm.submit();
     } else if (ddSubmittedInstruction !== null && mode === 'render') {
       if (ddUnsavedInstruction() !== null) {
@@ -4279,6 +4523,7 @@ function ddSubmitEditor(mode, action, explicit) {
   if (action) ddForm.action = action;
   ddMode.value = mode;
   ddComposeInstruction();
+  ddNextCarrier();
   ddForm.submit();
 }
 function ddAutosaveEditor(released) {
@@ -4576,6 +4821,7 @@ ddForm.addEventListener('submit', function(event) {
   ddBeginNavigation('edit');
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
+  ddNextCarrier();
 });
 ddEditorActions.forEach(function(button) {
   // Intent before focus moves: some browsers never focus a button
@@ -4732,6 +4978,7 @@ HTML
         SOURCE      => $source,
         SOURCE_JSON => _json_for_inline_script($raw_source),
         FORM_ACTION => _escape_html_attr($form_action),
+        ORDERING_HTML => $self->_ordering_field_html($page),
     );
     $html =~ s/__([A-Z_]+)__/exists $template{$1} ? $template{$1} : "__$1__"/ge;
     return $html;
@@ -5094,8 +5341,8 @@ sub _editor_intro_html {
     my $text;
     if ($blank) {
         $text =
-            '<h1>Start your first page - here is what you actually have</h1>'
-          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>';
+            '<h1>Start a new page - here is what you actually have</h1>'
+          . '<p>This blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>';
     }
     else {
         $text =
@@ -6281,7 +6528,7 @@ sub _legacy_app_response {
         %incoming_params,
         %{ $args{body_params}  || {} },
     );
-    delete @forward_params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces)};
+    delete @forward_params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces dd_ordering)};
     _resolve_legacy_selected_params(\%forward_params);
     # Issue 658: the merge above lets the body silently win, so
     # a mode the bookmark, the incoming query or the body
@@ -7076,7 +7323,7 @@ sub _page_with_runtime_state {
         %{ $args{body_params}  || {} },
     );
     my $request_ctx = $self->{_current_request_context} || {};
-    delete @params{ grep { exists $params{$_} } qw(token atoken id mode instruction dd_play dd_render dd_autosave dd_autosave_token dd_ack_nonces) };
+    delete @params{ grep { exists $params{$_} } qw(token atoken id mode instruction dd_play dd_render dd_autosave dd_autosave_token dd_ack_nonces dd_ordering) };
     $page->merge_state(\%params) if %params;
     $page->{meta}{request_context} = {
         host        => $args{headers}{host} || $request_ctx->{host} || '',

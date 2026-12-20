@@ -76,7 +76,7 @@ sub _editor_marker_query {
         my $name = ( split /=/, $_[0], 2 )[0] // '';
         $name =~ s/\+/ /g;
         $name =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
-        return $name =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token|dd_ack_nonces)\z/;
+        return $name =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token|dd_ack_nonces|dd_ordering)\z/;
     };
     my @parts;
     my $stripped = 0;
