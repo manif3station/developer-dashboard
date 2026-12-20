@@ -32,12 +32,15 @@ use lib "$Bin/../blib/arch";
 # Exact fixed plan (777 AC3), arithmetic every leg. Skips emit
 # their exact named counts, so stageable or not never moves it:
 # POSIX 10 = 1 canonpath premise + 9 seam cells (build-fail skip 9).
-# Windows 184 = S1 52 (26/arm) + S2 18 + S2b 22 + drive-root 3
+# Windows 186 = S1 52 (26/arm) + S2 18 + S2b 22 + drive-root 3
 # + S3 15 + S4 3 + S5 6 + S6 2 + S7 8 + S8 8 + S9 3 + S10 10
 # (=150, proven on the leg by proof 1501, plan 1..150)
-# + S11 6 + S11b 6 + S12 2 + S13 20 (premise 1, tolerant 11,
-# sensitive HARD premise 1 + 7). A dropped cell reds the plan.
-plan tests => $^O eq 'MSWin32' ? 184 : 10;
+# + S11 6 + S11b 6 + S12 2 + S13 22 (premise 1, tolerant probe 1
+# + 11, rooted missing premise 1, sensitive premise 1 + 7; the
+# sensitive premise is HARD on proven x64, named skip 8 where a
+# leg is unproven and fsutil cannot stage it). A dropped cell
+# reds the plan.
+plan tests => $^O eq 'MSWin32' ? 186 : 10;
 
 # POSIX // parity (hostile fault 3): judged at the compiled C seam,
 # because staging a real / layer through the helper would chmod the
@@ -130,9 +133,11 @@ sub _run_ps1 {
     # so the child must really start there, not only take --cwd.
     my $back;
     if ($proc_dir) { require Cwd; $back = Cwd::getcwd(); chdir $proc_dir or die "chdir $proc_dir: $!"; }
-    my $pid = IPC::Open3::open3( undef, '>&' . fileno($out_fh), '>&' . fileno($err_fh),
-        $^X, $HELPER, '--cwd', $cwd, '--mode', 'compact' );
-    chdir $back if $back;
+    my $pid = eval { IPC::Open3::open3( undef, '>&' . fileno($out_fh), '>&' . fileno($err_fh),
+        $^X, $HELPER, '--cwd', $cwd, '--mode', 'compact' ) };
+    my $spawn_err = $@;
+    if ($back) { chdir $back or die "chdir back $back: $!"; }
+    die $spawn_err if $spawn_err;
     die "cannot run ps1 helper: $!" if !$pid;
     # Bounded: a hung helper reds by name, never eats the leg.
     require POSIX;
@@ -872,6 +877,10 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
         my $proc = File::Spec->catdir( $base, 'Tolerant777' );
         my $home = File::Spec->catdir( $base, 'Home777' );
         make_path($proc); make_path($home);
+        make_path( File::Spec->catdir( $proc, 'Probe777' ) );
+        my $tolerant = eval { make_path( File::Spec->catdir( $proc, 'probe777' ) );
+            opendir my ($dh), $proc or die; my @d = grep { /\Aprobe777\z/i } readdir $dh; closedir $dh; @d == 1 };
+        ok( $tolerant, '777 premise: governing directory really case-tolerant (one probe entry, never assumed)' );
         my ( $rc1, undef, $e1, $one ) = $rel->( $proc, $home, 'CaseHome\Gone777' );
         is( $rc1, 0, '777 tolerant control: one missing relative layer renders' ) or diag $e1;
         ok( !-e File::Spec->catdir( $proc, 'CaseHome' ), '777 tolerant premise: chain really missing, never created' );
@@ -885,11 +894,23 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
         is( scalar @$pair, scalar @$one,
             '777 AC2: tolerant directory dedups the miscased relative pair to exactly one' );
         # Rooted ordinary first component: governing directory is
-        # the drive root (tolerant on the leg), still one.
-        my ( undef, undef, undef, $rone ) = $rel->( $proc, $home, '\CaseHome777\Gone777' );
-        my ( $rc4, undef, $e4, $rpair ) = $rel->( $proc, $home, '\CaseHome777\Gone777', '\casehome777\gone777' );
-        is( $rc4, 0, '777 rooted: renders' ) or diag $e4;
-        is( scalar @$rpair, scalar @$rone, '777 rooted: tolerant drive root still dedups to one' );
+        # the drive root. Missing asserted; root tolerance judged
+        # by a READ-ONLY fsutil query (never writing at the root) -
+        # a sensitive or unqueryable root skips the two cells by
+        # name rather than pinning a wrong outcome.
+        my $drive = substr( $proc, 0, 2 );
+        ok( !-e "$drive\\CaseHome777" && !-e "$drive\\casehome777",
+            '777 rooted premise: chain really missing at the drive root, both spellings' );
+        my $q = qx{fsutil.exe file queryCaseSensitiveInfo "$drive\\" 2>&1};
+        diag "777 root query: $q";
+      SKIP: {
+            skip 'drive root case-sensitive or unqueryable, rooted cells unjudged never a pass', 2
+              if $q !~ /disabled/i;
+            my ( undef, undef, undef, $rone ) = $rel->( $proc, $home, '\CaseHome777\Gone777' );
+            my ( $rc4, undef, $e4, $rpair ) = $rel->( $proc, $home, '\CaseHome777\Gone777', '\casehome777\gone777' );
+            is( $rc4, 0, '777 rooted: renders' ) or diag $e4;
+            is( scalar @$rpair, scalar @$rone, '777 rooted: tolerant drive root still dedups to one' );
+        }
         # Existing tolerant control.
         make_path( File::Spec->catdir( $proc, 'RelHome777', 'Layer777' ) );
         my ( undef, undef, undef, $xone ) = $rel->( $proc, $home, 'RelHome777\Layer777' );
@@ -908,8 +929,21 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
         make_path( File::Spec->catdir( $proc, 'CaseHome' ) );
         my $distinct = eval { make_path( File::Spec->catdir( $proc, 'casehome' ) );
             opendir my ($dh), $proc or die; my @d = grep { /casehome/i } readdir $dh; closedir $dh; @d == 2 };
+        # HARD where proven, named where not: build 1533 Windows
+        # x64 console shows fsutil rc=0 case-sensitive enabled
+        # three times, ok120/121/138 ran not skipped, so x64 is
+        # the deciding leg and a staging failure there reds. Other
+        # legs (ARM64 unproven, Peter probing) run the cells real
+        # if fsutil stages them, else skip by name unjudged - never
+        # a pass, never machinery-red forever, and never a silent
+        # skip of the deciding x64.
+        my $arch = $ENV{PROCESSOR_ARCHITEW6432} || $ENV{PROCESSOR_ARCHITECTURE} || '';
+        my $proven = $arch =~ /\AAMD64\z/i;
+      SKIP: {
+            skip "case-sensitive staging unproven on this leg ($arch) and fsutil could not stage it, AC1 unjudged here never a pass, x64 decides", 8
+              if !$distinct && !$proven;
         ok( $distinct,
-            '777 premise HARD: real case-sensitive governing directory, both names exist (no skip for the deciding cells)' );
+            '777 premise HARD: real case-sensitive governing directory, both names exist (no skip for the deciding x64 cells)' );
       SKIP: {
             skip 'premise red above, deciding cells unjudged never a pass', 7 if !$distinct;
             my ( $rc1, undef, $e1, $one ) = $rel->( $proc, $home, 'CaseHome\Gone777' );
@@ -928,6 +962,7 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
             is( $rc3, 0, '777 existing sensitive: renders' ) or diag $e3;
             is( scalar @$xpair, scalar(@$xone) + 1,
                 '777 existing sensitive: both real directories retained' );
+        }
         }
     }
 }
