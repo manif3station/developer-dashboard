@@ -1,0 +1,336 @@
+// ws-744-driver.js - issue 744: plain unsubscribe after a
+// command closing, then immediate subscribe of the same
+// identity, must not lose the fresh stream.
+//
+// The served library runs unmodified in its own vm realm per
+// scenario, against a deterministic server MODEL, never a
+// script of frames the client is assumed to draw: the model
+// holds subscriptions, a command closing detaches and frees
+// the identity (a collector closing does not), a leave for
+// an identity not held draws the server's exact
+// not-subscribed refusal (WebSocket.pm), a leave held is
+// accepted silently, and a subscribe is accepted (and held)
+// unless the scenario stages a genuine refusal. Verbs queue
+// on the socket and are processed in wire order only when
+// the scenario pumps, so "same turn, before the refusal
+// arrives" is exact by construction, with no sleep and no
+// timing window. That shape is what lets either ruled fix
+// pass: sending no verb for an ended entry (no refusal is
+// then owed, and none is invented here) or arming the
+// stale-refusal shield (the refusal arrives, in order,
+// ahead of the fresh frames, and is recorded in the server
+// log - the frame build 1451 could not show).
+//
+// Usage: node ws-744-driver.js <library-file>
+// Output: lines of "OBS <phase> <json>".
+'use strict';
+const fs = require('fs');
+const vm = require('vm');
+const source = fs.readFileSync(process.argv[2], 'utf8');
+function obs(n, v) { process.stdout.write('OBS ' + n + ' ' + JSON.stringify(v) + '\n'); }
+
+function realm() {
+  const sockets = [];
+  let timerSeq = 0;
+  const timers = new Map();
+  class FakeWS {
+    constructor() { sockets.push(this); this.readyState = 0; this.sent = []; this.queue = []; this._l = {}; }
+    addEventListener(t, fn) { (this._l[t] = this._l[t] || []).push(fn); }
+    removeEventListener() {}
+    _fire(t, e) { const p = this['on' + t]; if (typeof p === 'function') p.call(this, e); for (const fn of this._l[t] || []) fn.call(this, e); }
+    send(d) { this.sent.push(String(d)); this.queue.push(String(d)); }
+    close() { this.readyState = 3; this._fire('close', {}); }
+    openNow() { this.readyState = 1; this._fire('open', {}); }
+    frame(identity, payload, extra) {
+      this._fire('message', { data: JSON.stringify(Object.assign({ identity, payload }, extra || {})) });
+    }
+  }
+  const ctx = {
+    console: { error() {}, log() {}, warn() {} },
+    location: { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1', href: 'http://127.0.0.1/' },
+    WebSocket: FakeWS,
+    setTimeout: (fn, ms) => { const id = ++timerSeq; timers.set(id, { fn, ms, kind: 'timeout' }); return id; },
+    setInterval: (fn, ms) => { const id = ++timerSeq; timers.set(id, { fn, ms, kind: 'interval' }); return id; },
+    clearTimeout: (id) => timers.delete(id),
+    clearInterval: (id) => timers.delete(id),
+  };
+  ctx.window = ctx; ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(source, ctx);
+  ctx.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
+  sockets[0].openNow();
+
+  // The server model. held is this connection's subscriptions;
+  // log is every frame the server emitted, in wire order;
+  // refuseNext stages one genuine subscribe refusal.
+  const server = {
+    held: new Set(), log: [], refuseNext: new Set(),
+    emit(sock, identity, payload, extra) {
+      this.log.push({ identity, payload, kind: (extra || {}).kind || null });
+      sock.frame(identity, payload, extra);
+    },
+    pump(sock) {
+      while (sock.queue.length) {
+        const verb = sock.queue.shift();
+        if (verb.indexOf('unsubscribe ') === 0) {
+          const id = verb.slice('unsubscribe '.length);
+          if (this.held.has(id)) this.held.delete(id);   // accepted silently
+          else this.emit(sock, id,
+            "Subscription refused: this connection is not subscribed to '" + id + "'",
+            { kind: 'refusal' });
+        } else if (verb.indexOf('ws:') === 0) {
+          if (this.refuseNext.has(verb)) {
+            this.refuseNext.delete(verb);
+            this.emit(sock, verb,
+              "Subscription refused: unknown command for '" + verb + "'",
+              { kind: 'refusal' });
+          } else this.held.add(verb);
+        }
+        // Anything else (liveness and the like) is not a
+        // subscription verb and draws nothing here.
+      }
+    },
+    // A producer's frames, only for an identity actually
+    // held - the premise is the caller's to record.
+    stream(sock, id, frames) {
+      for (const f of frames) {
+        if (f.kind === 'closing' && id.indexOf('ws:collector') !== 0) {
+          this.held.delete(id);   // command finalise frees it
+        }
+        this.emit(sock, id, f.payload, f.kind ? { kind: f.kind } : undefined);
+      }
+    },
+  };
+  return { ctx, lib: ctx.D2WS, sock: sockets[0], sockets, server,
+    flushTimeouts() {
+      // Run standing one-shot timers (the reconnect) in
+      // arming order; intervals (staleness) never run.
+      for (const [id, t] of [...timers]) {
+        if (t.kind === 'timeout' && timers.has(id)) { timers.delete(id); t.fn(); }
+      }
+    } };
+}
+
+const A = 'ws:cmd:a744:fix744.echo';
+const B = 'ws:cmd:b744:fix744.echo';
+const C = 'ws:collector:c744';
+// One handler per record list, reused on every subscribe:
+// a fresh arrow each time would register again and double
+// every later delivery.
+const handlers = new WeakMap();
+function handler(got) {
+  if (!handlers.has(got)) handlers.set(got, (f) => got.push(f.raw));
+  return handlers.get(got);
+}
+function ended(r, id, got, tag) {
+  // Subscribe, held, one output, command closing delivered.
+  r.lib.subscribe(id, handler(got));
+  r.server.pump(r.sock);
+  const heldBefore = r.server.held.has(id);
+  r.server.stream(r.sock, id, [
+    { payload: 'first-' + tag },
+    { payload: 'closing-' + tag, kind: 'closing' }]);
+  return { heldBefore, heldAfterClosing: r.server.held.has(id) };
+}
+
+// 1. The deciding road, twice over: a fix that shields once
+// and leaves the second cycle bare reds on cycle two.
+{
+  const r = realm(); const got = [];
+  const pre = ended(r, A, got, 'one');
+  const sentBefore = r.sock.sent.length;
+  r.lib.unsubscribe(A);
+  r.lib.subscribe(A, handler(got));   // same turn
+  const verbs = r.sock.sent.slice(sentBefore);
+  r.server.pump(r.sock);
+  const heldFresh = r.server.held.has(A);
+  const logAtFresh = r.server.log.map((f) => f.payload);
+  r.server.stream(r.sock, A, [
+    { payload: 'fresh-start-744' }, { payload: 'fresh-mid-744' },
+    { payload: 'fresh-terminal-744', kind: 'closing' }]);
+  // Cycle two, same identity, same turn again.
+  r.lib.unsubscribe(A);
+  r.lib.subscribe(A, handler(got));
+  r.server.pump(r.sock);
+  const heldSecond = r.server.held.has(A);
+  r.server.stream(r.sock, A, [
+    { payload: 'second-start-744' },
+    { payload: 'second-terminal-744', kind: 'closing' }]);
+  obs('deciding', { pre, verbs, heldFresh, heldSecond, got, logAtFresh,
+    log: r.server.log.map((f) => f.payload) });
+}
+
+// 2. Reconnect replay of the fresh entry: live entries
+// replay, so the falsely not-live entry is skipped whole.
+{
+  const r = realm(); const got = [];
+  const pre = ended(r, A, got, 'replay');
+  r.lib.unsubscribe(A);
+  r.lib.subscribe(A, handler(got));
+  r.server.pump(r.sock);
+  const heldFresh = r.server.held.has(A);
+  r.server.stream(r.sock, A, [{ payload: 'fresh-before-drop-744' }]);
+  r.sock.readyState = 3; r.sock._fire('close', {});
+  r.flushTimeouts();
+  const next = r.sockets[r.sockets.length - 1];
+  const made = r.sockets.length;
+  if (next !== r.sock) next.openNow();
+  obs('replay', { pre, heldFresh, got, sockets: made,
+    replay: next === r.sock ? [] : next.sent.slice() });
+}
+
+// 3. Genuine refusal, no closing anywhere: liveness clears,
+// proved two ways - a later frame is not delivered and a
+// fresh subscribe really sends its verb again.
+{
+  const r = realm(); const got = [];
+  r.server.refuseNext.add(A);
+  r.lib.subscribe(A, handler(got));
+  r.server.pump(r.sock);
+  const held = r.server.held.has(A);
+  r.sock.frame(A, 'after-genuine-744');
+  const sentBefore = r.sock.sent.length;
+  r.lib.subscribe(A, handler(got));
+  const resent = r.sock.sent.slice(sentBefore);
+  r.server.pump(r.sock);
+  r.server.stream(r.sock, A, [{ payload: 'accepted-after-744' }]);
+  obs('genuine', { held, got, resent });
+}
+
+// 4. The fresh subscribe itself genuinely refused, behind
+// whatever the ended leave drew: a shield may consume the
+// stale refusal, never this one.
+{
+  const r = realm(); const got = [];
+  const pre = ended(r, A, got, 'freshrefused');
+  r.server.refuseNext.add(A);
+  r.lib.unsubscribe(A);
+  r.lib.subscribe(A, handler(got));
+  r.server.pump(r.sock);
+  const held = r.server.held.has(A);
+  r.sock.frame(A, 'after-fresh-refusal-744');
+  const sentBefore = r.sock.sent.length;
+  r.lib.subscribe(A, handler(got));
+  const resent = r.sock.sent.slice(sentBefore);
+  r.server.pump(r.sock);
+  r.server.stream(r.sock, A, [{ payload: 'recovered-744' }]);
+  obs('freshRefused', { pre, held, got, resent,
+    log: r.server.log.map((f) => f.payload) });
+}
+
+// 5. resubscribe control, unchanged.
+{
+  const r = realm(); const got = [];
+  const pre = ended(r, A, got, 'resub');
+  r.lib.resubscribe(A);
+  r.server.pump(r.sock);
+  const held = r.server.held.has(A);
+  r.server.stream(r.sock, A, [
+    { payload: 'resub-start-744' },
+    { payload: 'resub-terminal-744', kind: 'closing' }]);
+  obs('resubscribe', { pre, held, got });
+}
+
+// 6. Live unsubscribe, unchanged: held, leave accepted
+// silently, delivery stops, a later subscribe works.
+{
+  const r = realm(); const got = [];
+  r.lib.subscribe(A, handler(got));
+  r.server.pump(r.sock);
+  r.server.stream(r.sock, A, [{ payload: 'live-one-744' }]);
+  r.lib.unsubscribe(A);
+  r.server.pump(r.sock);
+  const heldAfterLeave = r.server.held.has(A);
+  r.sock.frame(A, 'while-unsubscribed-744');
+  r.lib.subscribe(A, handler(got));
+  r.server.pump(r.sock);
+  r.server.stream(r.sock, A, [{ payload: 'live-again-744' }]);
+  obs('liveUnsub', { heldAfterLeave, got,
+    refusals: r.server.log.filter((f) => f.kind === 'refusal').length });
+}
+
+// 7. Collector closing: the producer stands and the
+// subscription stays held, so the leave is accepted and no
+// stale exception may be armed - proved by the genuine
+// refusal cell beside it.
+{
+  const r = realm(); const got = [];
+  r.lib.subscribe(C, handler(got));
+  r.server.pump(r.sock);
+  r.server.stream(r.sock, C, [
+    { payload: 'collector-one-744' },
+    { payload: 'collector-stop-744', kind: 'closing' }]);
+  const heldAfterStop = r.server.held.has(C);
+  r.lib.unsubscribe(C);
+  r.lib.subscribe(C, handler(got));
+  r.server.pump(r.sock);
+  const heldFresh = r.server.held.has(C);
+  r.server.stream(r.sock, C, [{ payload: 'collector-fresh-744' }]);
+  obs('collector', { heldAfterStop, heldFresh, got,
+    refusals: r.server.log.filter((f) => f.kind === 'refusal').length });
+}
+{
+  const r = realm(); const got = [];
+  r.lib.subscribe(C, handler(got));
+  r.server.pump(r.sock);
+  r.server.stream(r.sock, C, [{ payload: 'collector-stop-744', kind: 'closing' }]);
+  r.server.refuseNext.add(C);
+  r.lib.unsubscribe(C);
+  r.lib.subscribe(C, handler(got));
+  r.server.pump(r.sock);
+  r.sock.frame(C, 'after-collector-refusal-744');
+  const sentBefore = r.sock.sent.length;
+  r.lib.subscribe(C, handler(got));
+  obs('collectorRefused', { got, resent: r.sock.sent.slice(sentBefore) });
+}
+
+// 8. Delayed subscribe: the leave's answer, if one was
+// owed, lands before the subscribe is made.
+{
+  const r = realm(); const got = [];
+  const pre = ended(r, A, got, 'delayed');
+  r.lib.unsubscribe(A);
+  r.server.pump(r.sock);          // refusal arrives here
+  r.lib.subscribe(A, handler(got));
+  r.server.pump(r.sock);
+  const held = r.server.held.has(A);
+  r.server.stream(r.sock, A, [{ payload: 'delayed-fresh-744' }]);
+  obs('delayed', { pre, held, got });
+}
+
+// 9. Different identity in the same turn.
+{
+  const r = realm(); const gotA = []; const gotB = [];
+  const pre = ended(r, A, gotA, 'other');
+  r.lib.unsubscribe(A);
+  r.lib.subscribe(B, handler(gotB));
+  r.server.pump(r.sock);
+  const heldB = r.server.held.has(B);
+  r.server.stream(r.sock, B, [{ payload: 'other-fresh-744' }]);
+  obs('other', { pre, heldB, gotA, gotB });
+}
+
+// 10. Double unsubscribe after closing, then subscribe.
+{
+  const r = realm(); const got = [];
+  const pre = ended(r, A, got, 'double');
+  r.lib.unsubscribe(A);
+  r.lib.unsubscribe(A);
+  r.lib.subscribe(A, handler(got));
+  r.server.pump(r.sock);
+  const held = r.server.held.has(A);
+  r.server.stream(r.sock, A, [{ payload: 'double-fresh-744' }]);
+  obs('double', { pre, held, got });
+}
+
+// 11. Ended and left, never revived: nothing delivered
+// afterwards, nothing throws.
+{
+  const r = realm(); const got = [];
+  const pre = ended(r, A, got, 'left');
+  let err = null;
+  try { r.lib.unsubscribe(A); r.server.pump(r.sock); }
+  catch (e) { err = String(e && e.message || e); }
+  r.sock.frame(A, 'after-left-744');
+  obs('left', { pre, err, got });
+}
