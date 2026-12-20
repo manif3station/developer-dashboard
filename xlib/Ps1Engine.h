@@ -885,6 +885,22 @@ static int fs_write_all(const char *path, const char *data, size_t len) {
  * filename character, never a separator. A drive root and a UNC
  * share root terminate as themselves, so no absolute walk ever
  * falls to "." or to a bare drive-relative "C:". */
+/* Proof 1402: splitting both spellings is only half the contract.
+ * Rejoining with '/' made the C identity C:/Users/... where Perl
+ * File::Spec::Win32 canonpath spells C:\Users\..., so the md5
+ * state root split into a second tree and the persisted
+ * runtime.json spelling differed too. The seam therefore writes
+ * the native separator under _WIN32, in cat and canonpath alike,
+ * so hashed and persisted seats agree with Perl by construction,
+ * not by a hash-only flip. abs2rel stays forward: it is internal
+ * (split again by its path caller) and names git branches, whose
+ * references are forward on every platform; ~/work display
+ * normalises to forward at its own seat. */
+#ifdef _WIN32
+#define PS1_SEP '\\'
+#else
+#define PS1_SEP '/'
+#endif
 static int ps1_is_sep(char c) {
 #ifdef _WIN32
     return c == '/' || c == '\\';
@@ -935,8 +951,8 @@ static void free_components(char **parts, int n) {
     free(parts);
 }
 
-/* File::Spec->catdir/catfile: join with single slashes, no trailing
- * slash (except the root itself), empty parts skipped. */
+/* File::Spec->catdir/catfile: join with single native separators,
+ * no trailing separator (except the root itself), empty parts skipped. */
 static char *spec_cat(int is_file, const char *first, ...) {
     Buf b; buf_init(&b);
     va_list ap;
@@ -948,11 +964,11 @@ static char *spec_cat(int is_file, const char *first, ...) {
             int ncomp = 0;
             char **comps = split_components(part, &ncomp);
             if (!first_done && ps1_is_sep(part[0]) && b.len == 0) {
-                buf_putc(&b, '/');
-                if (ps1_is_sep(part[1])) buf_putc(&b, '/');
+                buf_putc(&b, PS1_SEP);
+                if (ps1_is_sep(part[1])) buf_putc(&b, PS1_SEP);
             }
             for (int i = 0; i < ncomp; i++) {
-                if (b.len > 0 && b.data[b.len - 1] != '/') buf_putc(&b, '/');
+                if (b.len > 0 && !ps1_is_sep(b.data[b.len - 1])) buf_putc(&b, PS1_SEP);
                 buf_puts(&b, comps[i]);
             }
             free_components(comps, ncomp);
@@ -984,21 +1000,24 @@ static char *spec_canonpath(const char *path) {
     /* A drive keeps its own first component ("C:"), so only a
        separator root is written here; a UNC share keeps both. */
     if (ps1_is_sep(path[0])) {
-        buf_putc(&b, '/');
-        if (ps1_is_sep(path[1])) buf_putc(&b, '/');
+        buf_putc(&b, PS1_SEP);
+        if (ps1_is_sep(path[1])) buf_putc(&b, PS1_SEP);
     }
     int written = 0;
     for (int i = 0; i < ncomp; i++) {
         if (strcmp(comps[i], ".") == 0) continue;
-        if (written) buf_putc(&b, '/');
+        if (written) buf_putc(&b, PS1_SEP);
         buf_puts(&b, comps[i]);
         written = 1;
     }
     free_components(comps, ncomp);
-    if (b.len == 0) return xstrdup(absolute ? "/" : ".");
+    if (b.len == 0) {
+        if (absolute) { char root_only[2] = { PS1_SEP, 0 }; return xstrdup(root_only); }
+        return xstrdup(".");
+    }
     /* A bare drive root must not shrink to the drive-relative
        "C:", which names that drive's current directory. */
-    if (absolute && b.len == 2 && b.data[1] == ':') buf_putc(&b, '/');
+    if (absolute && b.len == 2 && b.data[1] == ':') buf_putc(&b, PS1_SEP);
     return b.data;
 }
 
@@ -1114,8 +1133,8 @@ static int same_or_descendant_identity(const char *path_id, const char *root_id)
     if (strcmp(path_id, root_id) == 0) return 1;
     size_t rl = strlen(root_id);
     if (strncmp(path_id, root_id, rl) != 0) return 0;
-    if (root_id[rl - 1] == '/') return 1;
-    return path_id[rl] == '/';
+    if (ps1_is_sep(root_id[rl - 1])) return 1;
+    return ps1_is_sep(path_id[rl]);
 }
 
 static int same_or_descendant_path(const char *path, const char *root) {
@@ -1516,7 +1535,7 @@ static char *prefer_reference_style(Paths *p, const char *path, const char *refe
     char *ref_id = path_identity(reference);
     Buf prefix; buf_init(&prefix);
     buf_puts(&prefix, ref_id);
-    if (prefix.len == 0 || prefix.data[prefix.len - 1] != '/') buf_putc(&prefix, '/');
+    if (prefix.len == 0 || !ps1_is_sep(prefix.data[prefix.len - 1])) buf_putc(&prefix, PS1_SEP);
     if (!starts_with(path_id, prefix.data)) {
         buf_free(&prefix); free(path_id); free(ref_id);
         return xstrdup(path);
