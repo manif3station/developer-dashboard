@@ -247,9 +247,10 @@ for my $case (
 {
     my ( $name, $path ) = @$case;
     my $r = request( path => $path );
-    is( $r->[0], 400, "698/661: $name is refused 400, not opened as a missing page" );
-    ok( length $r->[2],
-        "698/661 premise: $name refusal body is not empty, so the zero cells cannot pass vacuously" );
+    is_deeply(
+        [ $r->[0], $r->[1], $r->[2] ],
+        [ 400, 'text/plain; charset=utf-8', "Invalid page id\n" ],
+        "698/661: $name refusal exact whole, status, text/plain and fixed body, so no id reflection in any spelling can green" );
     is_deeply(
         { intro    => count_of( $r->[2], '<section class="editor-intro">' ),
           heading  => count_of( $r->[2], 'This page does not exist yet' ),
@@ -551,9 +552,12 @@ does not exist yet, create-by-URL exact
 
 Pin the ruled missing-page intro exact apart from the canonical
 address, encoded once for nested, non-ASCII, space, hash,
-ampersand, quote, literal-percent and script-shaped ids, with
-no query, token or filesystem path; prove a GET stores nothing
-from the store tree; map which first action creates the page
+ampersand and literal-percent ids, with no query, token or
+filesystem path; hold invalid ids carrying less-than,
+greater-than, the double quote or a script shape refused 400
+exact whole, text/plain with the fixed Invalid page id body,
+never a missing editor and never the id reflected; prove a
+GET stores nothing from the store tree; map which first action creates the page
 (blur autosave, Save and Play each do); and hold real saved,
 skill, blank root, editor-disabled, helper, missing source and
 bare nested roads unchanged; and hold standing raw, corrupt,
@@ -598,6 +602,6 @@ Unknown /app/typoedpage says "This page does not exist yet"
 with that address and stores nothing; blur autosave creates
 it, and reopening says "Editing this page" word for word. A
 Chinese id is shown percent-encoded once, and a script-shaped
-id breaks out nowhere.
+id is refused 400 with the fixed plain-text body.
 
 =cut
