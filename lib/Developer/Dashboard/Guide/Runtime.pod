@@ -32,49 +32,76 @@ C<d2 serve> starts the web service in the background by default
 
 On POSIX, background web startup launches the private C<web-foreground>
 helper through GoRoutine's shell-free process API. The runtime records the
-listener only after the configured port accepts connections; if readiness
-times out, it terminates and reaps the child and reports its exit status and
-log paths. The accepting listener must be the spawned serve's own: if the
-port is already held by processes that are not part of the spawned serve -
-a previous serve's surviving processes, above all - staging refuses the
-port and dies with a named staging failure that names the holders, rather
-than reporting the new serve staged on their answers. The refusal rests on
-the holder's ancestry being readable - from the process table, or, only
-when the whole table read fails, from the platform's own process listing;
-a table that reads but omits the holder leaves it unjudged, the listing is
-not tried, and when neither read succeeds, the check judges nothing and
-staging proceeds on the listener it finds.
+listener only after a listener proven this serve's own, on the host being
+judged, accepts connections there; if no such listener stages inside the
+polls, the start tears the spawned child down as far as its identity can
+be proven, below, and dies reporting its exit status and log paths. If a
+listener contending this start's host - that host itself, a wildcard, or
+one whose address could not be read - is already held by processes that
+are not part of the spawned serve, a previous serve's surviving processes
+above all, staging refuses the port and dies with a named staging failure
+that names the holders, rather than reporting the new serve staged on
+their answers; a listener on another specific address contends nothing
+and refuses nothing. That foreign refusal rests on positive evidence:
+the holder standing in the process table outside the spawned family, or,
+only when the whole table read fails, in the platform's own process
+listing. A table that reads but omits the holder leaves it unjudged by
+that check, the listing is not tried, and when neither read succeeds the
+check judges nothing - but judging nothing is not acceptance. Recording
+still stands at the identity gate anchored on the spawn: only a proven
+listener on the judged host, accepting there and still the generation the
+gate approved after the probe, is recorded. Nobody proven keeps the
+start polling to its bound and then fails it, whatever else answers the
+port.
 
-A staging refused this way, or because the realtime port could not be
-bound by this serve's companion, takes the spawned child down with it
-rather than leaving half a serve standing. Where procfs can be read -
-Linux, in practice - the child is stopped before its family is counted,
-every worker found is stopped as it is found, and the count repeats
-until nobody new appears twice running, so a worker forked while the
-start was being abandoned is caught with the rest rather than left
-holding the web port after the failure. That reach has edges: a worker
-already outside the sampled ancestry when the count ran, or one that
-appears after the count expires, is not signalled by this cleanup. The
-collected family is then killed, workers first. A member other than
-the child itself is gated on the process id and start time the last
-count read, and the foreign holders that caused the refusal are never
-signalled. That gate reads a snapshot, so a narrow window remains: an
-id recycled between that count and its signal can expose the
-replacement process to the signal, with the members standing stopped
-across the window keeping it narrow. Both loops are bounded - ten
-seconds to close the family, five to check it dead, killing survivors
-again inside that check - but the bounds are the loops' alone, not the
-whole teardown's: the wait for the child between them blocks, so a
-child wedged in the kernel can delay the failure beyond both. The
-check is an attempt, not a confirmation: a member still standing when
-its five seconds expire is left standing, with no warning for that
-alone. The warning belongs to closure: if the family cannot be proved
-closed, the command says so before it dies:
+A staging refused this way, because the realtime port could not be
+bound by this serve's companion, or because the polls ran out, takes the
+spawned child down with it rather than leaving half a serve standing -
+where the child can be proven. Its start token is captured at spawn and
+rechecked before anything is signalled: a token never captured signals
+nobody, and a holder that cannot be proven the spawned generation has
+its family neither counted nor ended. Neither is silent; each warns
+C<Dashboard web staging cleanup incomplete> naming what may still stand,
+and the start still dies on its own failure. Where procfs can be read -
+Linux, in practice - the proven child is stopped before its family is
+counted, every worker found is stopped as it is found, and the count
+repeats until nobody new appears twice running with no member still
+running, so a worker forked while the start was being abandoned is
+caught with the rest rather than left holding the web port after the
+failure. Descent is bound, not bare parentage: a child older than the
+process holding its parent id names a reused id and is left out, and
+another runtime's marked process launched from this spawn's worker
+breaks the family there - never stopped, never killed, and no block on
+the count closing. That reach has edges still: a worker already outside
+the sampled ancestry when the count ran, or one that appears after the
+count expires, is not signalled by this cleanup. The collected family
+is then killed, workers first. A member other than the child itself is
+gated on the start ticks captured at first sight still standing in the
+last count; a live member whose ticks were never readable is named in
+an incomplete-cleanup warning and never killed by bare process id, a
+changed token is a new process, and the foreign holders that caused the
+refusal are never signalled. That gate reads a snapshot, so a narrow
+window remains: an id recycled between that count and its signal can
+expose the replacement process to the signal, with the members standing
+stopped across the window keeping it narrow. Both loops are bounded -
+ten seconds to close the family, five to check it dead, killing
+survivors again inside that check - but the bounds are the loops' alone,
+not the whole teardown's: the wait for the child between them blocks, so
+a child wedged in the kernel can delay the failure beyond both. No
+ending of this cleanup is a silent complete. A family that cannot be
+proved closed, a count whose listing failed inside it included, warns
 C<Dashboard web staging cleanup incomplete: the spawned child's family
 did not close inside the census bound, so a late worker may still
-stand>. Take that warning at its word and check for a surviving worker
-on the web port before starting again. Without procfs the spawned
-child alone is killed, which is the reach the abort has there.
+stand>; a member still standing token-exact when the five seconds
+expire is warned by id as still standing after KILL, and a verify
+listing that fails warns that a worker may still stand unjudged. Take
+any of those warnings at its word and check for a surviving worker on
+the web port before starting again. Without procfs - macOS, and the
+Windows start's own teardown - there is no family count to stop a
+family from: the proven spawned child alone is ended, nobody else is
+touched on suspicion, and the limit is warned in the same incomplete
+shape rather than read as complete, since a worker the child already
+forked may still stand.
 
 =item *
 
@@ -330,12 +357,16 @@ by default or JSON with C<-o json>, and only reports success after the
 replacement collector loops and web runtime become visible and survive a short
 post-ready confirmation window, with the web side still holding a live managed
 pid and an accepting listener on the requested port. That listener must be
-the replacement's own: on POSIX, staging refuses a port held by processes
-outside the spawned serve and dies naming the holders, where the holders'
-ancestry can be read, so a restart cannot report success on a previous
-serve's answers; when the ancestry cannot be read, the check judges
-nothing. The Windows start applies no
-such check and accepts any listener on the port.
+the replacement's own, on every platform: on POSIX, staging refuses a
+contending port positively held by processes outside the spawned serve
+and dies naming the holders, and where that check can judge nothing the
+record still waits on a listener the identity gate proves, so a restart
+cannot report success on a previous serve's answers. The Windows start
+stands at the same gate anchored on its spawn, the listener set judged
+on the host asked for before the gate: a stranger accepting on that host
+beside an own listener bound elsewhere mints nothing, nobody foreign is
+killed for standing there, and nobody proven on the judged host polls to
+the loud failure, naming the unproven listeners where any stood.
 
 Restart now also reuses
 the saved listener port to recover the real serving pid when the web process
@@ -443,6 +474,40 @@ a concurrent start does not fork a second loop.
 
 =back
 
+=head2 Readiness is identity plus a connect
+
+A serve is ready only where both halves stand in the same poll: a
+listener the identity gate proves this runtime's serve, and a connect
+that succeeds on the host being judged. Never either alone. A bare TCP
+answer where discovery proved no listener is not ready, however well
+the port answers - the acceptor may be a stranger's, and discovery
+naming nobody is not readiness at all. A proven listener that stopped
+accepting is not ready either, and neither, where the listener table
+carries its address, is one answering only on another specific address
+or in the other address family: it never reads ready on a stranger's
+answer and is never adopted into the record from there. Wildcards are
+family-strict without dual-stack evidence in the table, so C<0.0.0.0>
+never proves C<::1> and C<::> never proves C<127.0.0.1>. The named
+limit: where the table genuinely carries no address for a proven
+listener, or the host resolves to nothing the read can compare, that
+listener stands on the port alone, with the connect still asked of the
+judged host.
+
+The host judged is the one named anywhere, never loopback by
+assumption: the caller's where given, else the running record's, else
+the configured web host, and loopback only where no host stands at all.
+A serve bound to a specific non-loopback address is therefore judged,
+probed and waited on at its own address, in readiness and in the stop's
+port-release waits alike, rather than read absent, or released, from a
+loopback nobody bound. A wildcard host is asked on its own family's
+loopback, the address the probe actually reaches; a hostname on the
+address the resolver gives it. An IPv6 host is asked in its own family
+where the optional socket support loads, and where it does not the
+answer is no connect, never a loopback stand-in. Readiness then holds
+for the short confirmation window: a listener that answers and vanishes
+inside it is not ready, which is how an immediate post-ready crash is
+caught rather than reported as a serve.
+
 =head2 Named, not killed
 
 A stop ends its own serve only. No sweep signals on shape, so a neighbouring
@@ -458,12 +523,18 @@ it standing rather than guess - stop that one where you started it. An own
 survivor reported beats a neighbour killed.
 
 The return is truthful with it. Where a proven generation stands through
-TERM and KILL, an unproven listener still holds the recorded port, or a pid
-dropped unproven at the TERM is still standing, the process is warned by
-name, the record is retained rather than cleaned away - it holds the identity
-a later stop needs - and the stop returns no stopped pid over it. An unknown
-token over a live holder counts as standing; only a positively changed token
-releases the record.
+TERM and KILL, an unproven listener still holds the recorded port, a pid
+dropped unproven at the TERM is still standing, an unprovable family
+member stands, a recorded Ajax tree is left standing, or the family count
+itself never judged the family whole, below, what stands is warned by
+name where there is a name, the record is retained rather than cleaned
+away - it holds the identity a later stop needs - and the stop returns no
+stopped pid over it. In every dropped and unproven set, a holder another
+runtime's marker proves a neighbour is not this stop's survivor, however
+it was discovered; a proven generation is judged by its token, never
+released by a marker. An unknown token over a live
+holder counts as standing; only a positively changed token releases the
+record.
 
 Kind matters as well as runtime. The root marker alone proves no kind: serve,
 collector loop, ajax worker, collector worker and collector supervisor each
@@ -490,6 +561,72 @@ own session it dies by name and the command never runs. Named limits: a
 session emptied, reissued and leaderless again inside one file read after the
 reap would read as ours - pid reissue needs a full wrap - and a command that
 starts its own new session escapes the session teardown.
+
+=head2 The stopped family, whole
+
+The generations a stop can name - the record, the listeners, the titled
+and legacy shapes, a late generation the watch caught - are not assumed
+to be the whole serve. After them, on POSIX and Windows alike, the stop
+counts their family whole in up to three bounded rounds, so a child born
+inside one round's TERM is seen by the next: descent by parent id from a
+stopped root, the root itself possibly gone with its number still naming
+the chain, and the members of a group a root led, which is how an orphan
+that kept its group is found. On Windows the listing carries no group,
+but a child keeps naming its parent after the parent ends, so descent
+still finds a refused or tokenless descendant there. Every candidate
+found, proven or not, becomes a root for the next round, since an
+orphan's own child chains to the orphan and not to the stopped root.
+Discovery widens; proof never does.
+
+Candidacy is never proof. Each candidate stands at the central identity
+gate under the serve kind before any signal, and a proven member takes
+the established ladder by its exact process id, never a group send:
+TERM with its generation captured first, the teardown bound as its
+grace, then KILL only for the same generation - token-exact where a
+token was read, the gate still proving it this runtime's serve where
+none was readable. That is what reaches a worker forked inside the TERM burst,
+one orphaned by its master's death, and a TERM-ignoring or refused
+proven descendant. A candidate the gate refuses - tokenless,
+environment-cleared, wrong role, unreadable - takes no signal on descent
+or group alone, and no signal is not no verdict: standing at the cleanup
+judgement it is warned by id, the record is retained, and the stop does
+not return clean over it. Only death, or a positively reissued id,
+releases it. Another runtime's marked process in the chain or the group
+is the opposite case, refused on positive evidence: never signalled,
+standing in no verdict, and no block on a clean stop for as long as the
+neighbour lives; what stands below it is judged on its own evidence,
+never released or taken with it.
+
+An unfinished count is named, never a silent clean. A listing lost after
+one that worked, in the count or earlier in the same stop, and a bound
+that expires still finding members, with no quiet round, each warn that
+a late worker may still stand unjudged and retain the record a later stop
+counts from again. Where a stop with roots to count from never had a
+listing - macOS, which has no
+process table this count can read - the limit is warned loud, that family
+cleanup is incomplete and a worker no route named may still stand, but it
+carries no standing verdict, or every Mac stop would be unfinished for
+ever. The bounds beyond that, stated plainly: a child born after the
+final count, and one that left both the group and the chain before any
+count ran, are outside this reach.
+
+A dead master over a standing listener is the same discipline at the
+next start. Where the master the record names is gone and a listener on the
+recorded port is proven this runtime's serve, the record is retained and
+no second serve is spawned beside it; stop it first. Where the listener
+is merely unprovable - no process table, a holder the table does not
+name, an environment-cleared or unreadable worker, a Windows holder no
+marker can be read from - it may be this runtime's own orphaned worker,
+so a start asked for that same port refuses on every road, background,
+foreground and Windows alike, naming the process ids and the port, the
+record retained and nothing signalled on suspicion. The manual step is
+the operator's, and the refusal says so: end them by hand or start on
+another port. A different requested port is not blocked by the old
+recorded one. A holder another runtime's readable marker proves a
+neighbour retains no record of this runtime's; the staging check above
+is what names a held port on the start that actually tries to bind it.
+With no record behind it, a holder is likewise that staging check's to
+name, and nothing on the port keeps the clean start.
 
 The serve switches are negatable, and the positive forms are how a
 saved mode is turned back. C<d2 serve --endit> is C<--editor> under its
