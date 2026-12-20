@@ -102,6 +102,7 @@ my %REGISTER = (
     '1225-issue687-icon-rail-add.t'             => 'node',
     '1261-issue728-ws-proto-identity.t'         => 'node',
     '1268-issue741-collector-labels.t'          => 'node',
+    '1271-issue744-unsub-after-closing.t'       => 'node',
     '19-skill-system.t'                         => 'node',
     '35-js-fast-check.t'                        => 'excluded:npm',
 );
