@@ -1884,19 +1884,41 @@ static char **runtime_layers(Paths *p, int *n_out) {
     for (int i = 0; i < na; i++) str_list_push(&candidates, &ncand, ancestors[i]);
     free(env_layers); free(home_layers); free(ancestors);
 
+    /* Issue 723: a discovered layer (home, home runtime root,
+       ancestor) keeps its case-preserving spelling, the one
+       Perl writes collector status under. An env layer that is
+       the same directory in other case must never discard it
+       through the folded dedup below, so such an env candidate
+       drops out here and the discovered spelling stands at its
+       natural place. Env layers with no discovered twin keep
+       the folded env-env dedup (a vanished miscased pair is
+       still one layer), and identity_equal stays exact under
+       a case-sensitive directory, so a distinct sibling is
+       never folded away. An exactly spelled env twin keeps
+       its place, as in Perl: only a differently cased
+       identity yields. */
+    char **cand_ids = (char **)malloc((ncand > 0 ? ncand : 1) * sizeof(char *));
+    for (int i = 0; i < ncand; i++)
+        cand_ids[i] = candidates[i] && *candidates[i] ? path_identity(candidates[i]) : NULL;
     char **seen_ids = NULL;
     int n_seen = 0;
     for (int i = 0; i < ncand; i++) {
         char *root = candidates[i];
         if (!root || !*root) { free(root); continue; }
-        char *identity = path_identity(root);
+        char *identity = cand_ids[i];
+        cand_ids[i] = NULL;
         int seen = 0;
+        if (i < ne)
+            for (int j = ne; j < ncand; j++)
+                if (cand_ids[j] && strcmp(cand_ids[j], identity) != 0 && identity_equal(cand_ids[j], identity)) seen = 1;
         for (int j = 0; j < n_seen; j++) if (identity_equal(seen_ids[j], identity)) seen = 1;
         if (seen) { free(identity); free(root); continue; }
         str_list_push(&seen_ids, &n_seen, identity);
         str_list_push(&roots, &n, root);
     }
     free(candidates);
+    for (int i = 0; i < ncand; i++) free(cand_ids[i]);
+    free(cand_ids);
     for (int i = 0; i < n_seen; i++) free(seen_ids[i]);
     free(seen_ids);
     p->layers = roots;
