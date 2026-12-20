@@ -335,22 +335,27 @@ sub _slurp_raw_file {
 # Issue 781: runs one icacls or whoami spawn under
 # $WINDOWS_ACL_TIMEOUT_MS and captures its output through
 # _capture, so byte-exactness and handle restoration keep the
-# standing guarantees. The spawn is asynchronous on every
-# platform and polled against the deadline: no alarm guards
-# anything here, because Windows alarm emulation cannot
-# interrupt a synchronous system(). POSIX forks a child in
-# its own session, so expiry can end the whole group we
-# created and nobody else; Windows uses the asynchronous
-# system 1 shape and, on expiry, taskkill over the tree of
-# our own still-unreaped direct child - a number that cannot
-# have been reissued while we hold it unreaped, with the
-# taskkill spawn itself polled to a bound so the cleanup is
-# never a second unbounded wait. A grandchild that detaches
-# from that tree or session can still escape; that limit is
-# named, not hidden. Termination is TERM, a bounded grace,
-# then force, and the direct child is reaped so no zombie of
-# ours stands. Taskkill and stop bounds for the product's own
-# workers stay with issue 618; nothing of that seam is here.
+# standing guarantees: the child inherits the redirected raw
+# fd 1 and 2, and restore and slurp happen after the reap or
+# the bounded termination. The spawn is the standing
+# GoRoutine road, lazily loaded as Platform::TempSteward
+# loads it, never a direct process creation of our own (the
+# t/246 migration guard). POSIX asks for its own process
+# group, Windows for a Job Object, so expiry ends the tree
+# we created and nobody else; a member that leaves the group
+# can still escape on POSIX, and that limit is named, not
+# hidden. The child is polled against the deadline: no alarm
+# guards anything here, because Windows alarm emulation
+# cannot interrupt a synchronous wait. A spawn that cannot
+# start at all - a missing executable above all - answers
+# the raw -1 a failed system() answered, with the reason in
+# the captured stderr, never a fabricated exit status.
+# POSIX collects the raw wait status itself, retrying an
+# interrupted wait rather than abandoning a live child;
+# Windows asks the native layer and shapes the exit code as
+# the raw status callers have always read. Taskkill and stop
+# bounds for the product's own workers stay with issue 618;
+# nothing of that seam is here.
 # Input: the seat's argv list.
 # Output: (stdout, stderr, raw wait status, timed_out,
 # timeout_ms). A timeout never fabricates a success status.
@@ -364,28 +369,23 @@ sub _bounded_acl_capture {
     my $timed_out = 0;
     my ( $out, $err, $rc ) = _capture(
         sub {
-            my $pid;
-            if ($_REAL_OS_IS_WINDOWS) {
-                $pid = system 1, @argv;
-            }
-            else {
-                $pid = fork();
-                if ( defined $pid && $pid == 0 ) {
-                    require POSIX;
-                    POSIX::setsid();
-                    no warnings 'exec';
-                    exec { $argv[0] } @argv or POSIX::_exit(127);
-                }
-            }
+            my $pid = eval {
+                require Developer::Dashboard::GoRoutine;
+                Developer::Dashboard::GoRoutine::spawn(
+                    \@argv,
+                    { process_group => 1, job_object => 1 } );
+            };
             if ( !defined $pid || $pid < 1 ) {
+                my $reason = $@;
+                $reason = 'spawn answered no process' if !defined $reason || $reason eq '';
+                $reason =~ s/\s+\z//;
+                print STDERR "$argv[0]: $reason\n";
                 $? = -1;
                 return;
             }
             my $deadline = Time::HiRes::time() + $ms / 1000;
             while (1) {
-                my $reaped = waitpid( $pid, 1 );
-                return if $reaped > 0;
-                if ( $reaped < 0 ) { $? = -1; return }
+                return if _collect_acl_spawn($pid);
                 last if Time::HiRes::time() >= $deadline;
                 select undef, undef, undef, 0.02;
             }
@@ -398,50 +398,73 @@ sub _bounded_acl_capture {
     return ( $out, $err, $rc, $timed_out, $ms );
 }
 
+# _collect_acl_spawn($pid)
+# Collects one ACL spawn when it has ended, leaving its raw
+# wait status in $?. POSIX waits without blocking: an
+# interrupted wait is no verdict at all, so the child still
+# stands and the caller polls again; a child already
+# collected elsewhere answers -1. Windows asks the native
+# exited question first, so the collecting wait never
+# blocks, and shapes the exit code as a raw status.
+# Input: the spawned pid.
+# Output: 1 when collected, 0 while it still stands.
+sub _collect_acl_spawn {
+    my ($pid) = @_;
+    if ($_REAL_OS_IS_WINDOWS) {
+        return 0 if !Developer::Dashboard::GoRoutine::process_exited($pid);
+        my $code = Developer::Dashboard::GoRoutine::wait_process($pid);
+        $? = ( defined $code ? $code : 255 ) << 8;
+        return 1;
+    }
+    my $reaped = waitpid( $pid, 1 );
+    return 1 if $reaped > 0;
+    if ( $reaped < 0 ) {
+        return 0 if $!{EINTR};
+        $? = -1;
+        return 1;
+    }
+    return 0;
+}
+
 # _terminate_acl_spawn($pid)
 # Ends one ACL spawn this process created and still holds
-# unreaped, within a bound of its own. POSIX signals the
-# session group the child started (the direct pid alone when
+# uncollected, within a bound of its own. POSIX signals the
+# process group the spawn started (the direct pid alone when
 # the group is already gone), waits a bounded grace, forces
-# what stands, and reaps the direct child. Windows runs
-# taskkill over the unreaped child's tree, itself polled to
-# a bound, then forces and reaps the direct child when
-# anything stands.
+# what stands, and reaps the direct child so no zombie of
+# ours stands. Windows terminates over the Job Object, the
+# whole tree, then collects within a bound; anything still
+# standing is released, which closes the job under its
+# kill-on-close backstop.
 # Input: the spawned pid.
 # Output: none.
 sub _terminate_acl_spawn {
     my ($pid) = @_;
     local $?;
     if ($_REAL_OS_IS_WINDOWS) {
-        my $killer = system 1, 'taskkill', '/PID', $pid, '/T', '/F';
-        if ( defined $killer && $killer > 0 ) {
-            my $until  = Time::HiRes::time() + 1.5;
-            my $reaped = 0;
-            while ( Time::HiRes::time() < $until ) {
-                $reaped = 1 if waitpid( $killer, 1 ) != 0;
-                last if $reaped;
-                select undef, undef, undef, 0.02;
-            }
-            if ( !$reaped ) { kill 'KILL', $killer; waitpid( $killer, 1 ) }
-        }
-        kill 'KILL', $pid;
-    }
-    else {
-        kill 'TERM', -$pid or kill 'TERM', $pid;
+        eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' ) };
         my $until = Time::HiRes::time() + 1;
-        my $reaped = 0;
         while ( Time::HiRes::time() < $until ) {
-            $reaped = 1 if !$reaped && waitpid( $pid, 1 ) != 0;
-            last if $reaped && !kill( 0, -$pid );
+            return if eval { _collect_acl_spawn($pid) };
             select undef, undef, undef, 0.02;
         }
-        kill 'KILL', -$pid;
-        kill 'KILL', $pid if !$reaped;
-        return if $reaped;
+        eval { Developer::Dashboard::GoRoutine::release_child($pid) };
+        return;
     }
-    my $until = Time::HiRes::time() + 1;
+    kill 'TERM', -$pid or kill 'TERM', $pid;
+    my $until     = Time::HiRes::time() + 1;
+    my $collected = 0;
     while ( Time::HiRes::time() < $until ) {
-        return if waitpid( $pid, 1 ) != 0;
+        $collected = 1 if !$collected && _collect_acl_spawn($pid);
+        last if $collected && !kill( 0, -$pid );
+        select undef, undef, undef, 0.02;
+    }
+    kill 'KILL', -$pid;
+    kill 'KILL', $pid if !$collected;
+    return if $collected;
+    $until = Time::HiRes::time() + 1;
+    while ( Time::HiRes::time() < $until ) {
+        return if _collect_acl_spawn($pid);
         select undef, undef, undef, 0.02;
     }
     return;
