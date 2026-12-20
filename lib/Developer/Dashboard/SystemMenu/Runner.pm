@@ -969,6 +969,8 @@ sub _publish_instance_record {
 # Output: the token, or undef.
 sub _worker_token {
     my ( $self, $pid ) = @_;
+    my $orphan = $self->{_orphan_identity};
+    return $orphan->[1] if $orphan && $orphan->[0] == $pid;
     my $snapshot = $self->{_instance_record};
     return $snapshot->[1]
       if $snapshot && $snapshot->[0] == $pid && defined $snapshot->[1];
@@ -2172,7 +2174,28 @@ sub _end_own_orphan {
         unlink $items if $items;
         return 1;
     }
-    my ( $family, undef ) = $self->_close_worker_family($pid);
+    # 551: the family verdict is never discarded. An unclosed
+    # or retained family is retried while the proven worker
+    # still stands, and refused (0, items retained) rather
+    # than killing the worker beside a helper no census named;
+    # the callers' loops retry a refusal. A worker already gone
+    # can name nobody and its death is not ours to refuse.
+    # The note's token is the orphan's proven identity: the
+    # census STOP must not fail for want of an instance record.
+    local $self->{_orphan_identity} =
+      _watch_state_read($file) =~ /\A([0-9]+) ([^\s]+)/ && $1 == $pid
+      ? [ $pid, $2 ] : undef;
+    my ( $family, $state );
+    for ( 1 .. 10 ) {
+        ( $family, $state ) = $self->_close_worker_family($pid);
+        last if $state eq 'closed' || $self->_member_gone($pid)
+          || ( _noted_pid($file) || 0 ) != $pid;
+        Time::HiRes::sleep(0.1);
+    }
+    return 0
+      if $state ne 'closed'
+      && !$self->_member_gone($pid)
+      && ( _noted_pid($file) || 0 ) == $pid;
     if ( ( _noted_pid($file) || 0 ) != $pid ) { unlink $items if $items; return 1 }
     kill 'TERM', $pid;
     my $until = Time::HiRes::time() + 3;
