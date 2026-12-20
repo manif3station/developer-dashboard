@@ -660,8 +660,17 @@ if ( !$is_windows ) {
     }
 
     # --- 658 composition: inert edit/source gates x 661 ---
-    # 658 judges the mode before preparation on root, named,
-    # autosave, legacy and skill roads. No accepted, unknown or
+    # 658 judges the mode before preparation. Roads judged here:
+    # root, named, autosave (the real inert write road: autosave
+    # saves an ordinary page under source/render/bogus, twin
+    # below), dd_play, dd_render, legacy forward, and skill
+    # (/skill/CON 404 as it stands, never the page). A mode
+    # QUERY opens no face - query cells judge CON refused on the
+    # render road (ordinary 200 vs CON 400); the source face is
+    # /source, controlled with its body marker. Named POST does
+    # not save even an ordinary page, so its no-write is vacuous
+    # as write protection; its 400 refusal is the load-bearing
+    # half. No accepted, unknown or
     # contradicted mode may open a face onto a reserved name:
     # standing CON is never rendered, edited, sourced or written
     # over, and an NFD instruction POST under an inert mode still
@@ -692,6 +701,9 @@ if ( !$is_windows ) {
               body=>'instruction='.uri_escape_utf8($con_instr) ],
             [ 'POST /app/CON dd_play', path=>'/app/CON', method=>'POST', query=>'dd_play=1',
               body=>'mode=render&instruction='.uri_escape_utf8($con_instr) ],
+            ( map { [ "POST / dd_autosave mode=$_ CON", path=>'/', method=>'POST',
+                      body=>"mode=$_&dd_autosave=1&instruction=".uri_escape_utf8($con_instr) ] } qw(source render bogus) ),
+            [ 'GET /app/CON dd_render', path=>'/app/CON', method=>'GET', query=>'dd_render=1' ],
           )
         {
             my ( $label, %args ) = @$case;
@@ -712,8 +724,20 @@ if ( !$is_windows ) {
             my $now = do { local $/; open my $h,'<:raw',$con_path; <$h> };
             is( $now, $con_bytes, '661x658: standing CON bytes whole after every mode' );
         }
-        my $src = $request->( path=>'/app/ordinary661', method=>'GET', query=>'mode=source' );
-        is( $src->[0], 200, '661x658 control: an ordinary page still sources' );
+        my $skill = $request->( path=>'/skill/CON', method=>'GET', query=>'mode=source' );
+        ok( $skill->[0] == 404 && $skill->[1] !~ /standing-con-661/,
+            '661x658: /skill/CON is 404 as it stands, never the standing page' );
+        my $src = $request->( path=>'/app/ordinary661/source', method=>'GET' );
+        ok( $src->[0] == 200 && $src->[1] =~ /BOOKMARK: ordinary661/ && $src->[1] =~ /wire-ordinary-661/,
+            '661x658 control: the /source face serves the ordinary instruction, marker and all' );
+        # Autosave twin: the inert write road really writes.
+        my $twin = $request->( path=>'/', method=>'POST',
+            body=>'mode=source&dd_autosave=1&instruction=' . uri_escape_utf8(
+                "TITLE: T\n$sep\nBOOKMARK: autosrc661\n$sep\nHTML: <p>autosrc-661</p>\n") );
+        my $tack = $ack_of->($twin);
+        ok( $twin->[0] == 200 && $tack && ( $tack->{id} // '' ) eq 'autosrc661'
+              && scalar( grep { $_ eq 'autosrc661' } tree_names( $paths->dashboards_root ) ),
+            '661x658 control: autosave under mode=source saves and acks an ordinary page' );
         if ( !$is_windows ) {
             my $m_nfd = NFD( decode( 'UTF-8', "caf\xc3\xa9661m" ) );
             my $m_nfc = encode( 'UTF-8', NFC($m_nfd) );
