@@ -1,4 +1,5 @@
 <!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- partial pass at master 7ef67dbab30035a5a73d90f3f4f1f64bd7666dae: the legacy Latin-1/CP1252 page name check in the doctor section only; the page stamp above stands, because the rest of this page was not re-verified in that pass. -->
 # Upgrading and Diagnostics
 
 ## Upgrading
@@ -496,7 +497,7 @@ guard and those lines after it gets the finding, Debian-family or not.
 The comment in the code names Debian-family bash as where it was met; the
 code does not test for it.
 
-Two more checks ride in the same report. Where an SSL certificate stands,
+Three more checks ride in the same report. Where an SSL certificate stands,
 the doctor reports it expired as a failure, near expiry inside
 `web.ssl_warn_days` (30 days by default) as a warning, and a certificate
 `openssl` itself refuses as its own unknown. Two edges are defects, named
@@ -512,7 +513,79 @@ a non-zero exit code is counted in `hook_failures` and makes the run not ok,
 which is how a site-specific check joins the audit without the doctor knowing
 about your site.
 
-Run the plain audit first, read it, then `--fix`.
+The third is saved pages whose file names are not valid UTF-8 - a page
+written years ago under a Latin-1 or CP1252 name, which the report calls
+invisible in listing until rescued. Inside the product the doctor is the
+one explicit rescue - renaming the file yourself outside the product was
+always open to you - and listing or opening a page never renames one
+silently. A plain audit names the pages of that kind it finds as
+`legacy-page-name` issues and renames nothing; `--fix` needs no audit
+before it and renames a rescuable page, cold, in that same run, to the
+UTF-8 spelling of its CP1252 reading, normalised to NFC. CP1252, never
+Latin-1, so the quotes and the euro sign in bytes `0x80` to `0x9F` survive
+as themselves rather than as controls. A name that is already valid UTF-8
+stands, mojibake included: the doctor does not guess that a readable name
+was meant to be something else.
+
+The walk covers the dashboards roots the page store reads - the bookmarks
+root where `DEVELOPER_DASHBOARD_BOOKMARKS` sets one, every layered root's
+`dashboards/` otherwise - nested files included. A root that is itself a
+symlink to a directory is walked, since only the entries inside a walk are
+judged for that; it does not walk the static `public/` tree at a root, a
+staging home marked as one (or whose marker stands but cannot be opened),
+or any symlinked entry. Judgement is by location alone: any regular file
+standing in the walked tree is judged, whatever its extension or content,
+and nothing else is. A directory the walk cannot open is passed over in
+silence, its pages neither named nor rescued and no issue raised for the
+silence, so a clean report covers the directories that opened, never the
+whole tree by promise. The check returns nothing at all where Perl reports
+Windows or macOS: that is a bare platform gate on `$^O`, with no filesystem
+test behind it and no finding about what the filesystem under it could in
+fact hold, so no issue is raised there either way.
+
+Nothing standing is ever clobbered. The refusals judged before any rename
+are each named in the report with the file untouched: a standing UTF-8
+entry that already holds the rescued name after NFC normalisation - an
+NFD twin included - is a collision, refused with both untouched; so are a
+byte CP1252 does not define, a UTF-8 basename over the 255 byte component
+limit (the basename alone, not the whole target path), a target the page
+id rules reject, a legacy-encoded directory component above the page - an
+ASCII page under one is named too, where its directory opened - and a
+relative path carrying a backslash, which listing reads as a separator.
+The whitespace half of the page id rules judges the whole relative id, not
+each component: the id is trimmed at its two ends alone and a rescue must
+come back spelled exactly as it went in, so whitespace leading or trailing
+the whole id is refused, while a space at an inner component edge - a
+nested page whose own name starts with one - stands and can be rescued.
+Controls and rejected structure in the target are refused the same way.
+Those pre-rename refusals carry no `rescued_name`; a page that can be
+rescued carries the name it would get, in an audit as well as under
+`--fix`, so you can read the rename before allowing it - where you choose
+to audit first, which the code never requires.
+
+The rename itself is a hard link plus an unlink, so it cannot clobber
+anything that appeared after the check, and the inode, mode and content
+bytes are the same file throughout. If the filesystem refuses the link,
+the file stands untouched and the report says so, `rescued_name` still
+standing beside that refusal. One ending is not untouched, and no
+every-refusal promise covers it: if the new name links but the legacy
+spelling will not unlink, both spellings hold the one file, `fixed` stays
+0, and the report says that plainly rather than claiming a clean rescue.
+A rescued page still appears in that run's report, with `fixed` 1, so a
+`--fix` run that rescued something does not read `"ok" : 1`. Running the
+audit again earns the clean word where that re-run finds no issue and no
+hook failure - the same fix may also have repaired a helper or shell
+startup line, so the rescued page need not have been the only issue:
+any standing issue, refusal or hook failure on the re-run keeps `ok` at 0, and a directory that still will not open is still
+silent either way. The page name in the report is escaped ASCII, and
+printable ASCII does not all stand: a backslash is escaped as `\x5C` with
+the controls, DEL and every byte over ASCII, each spelled as a backslash-x
+escape, so the very name refused for its backslash is reported without a
+literal one. A path whose bytes are not UTF-8 is escaped the same way, so
+the report can always carry the very names it must name.
+
+Run the plain audit first, read it, then `--fix` - advice, not a gate:
+`--fix` on its own renames what it can rescue in that run.
 
 ## The housekeeper on demand
 

@@ -27,7 +27,7 @@ use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageRuntime;
-use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers separate_editor_markers);
+use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers separate_editor_markers page_request_mode);
 use Developer::Dashboard::Zipper ();
 use Developer::Dashboard::SkillDispatcher ();
 use Developer::Dashboard::Auth ();
@@ -1072,6 +1072,16 @@ sub _invalid_instruction_response {
         "Invalid instruction: no sections, nothing was saved\n" ];
 }
 
+# _invalid_mode_response()
+# Issue 658: an unknown mode, or a query and body mode that
+# disagree, refuses before anything is saved or prepared. The
+# words name no page and carry none of it, so the refusal can
+# never be the disclosure the mode was reaching for.
+# Input: none. Output: 400 plain-text response.
+sub _invalid_mode_response {
+    return [ 400, 'text/plain; charset=utf-8', "Invalid mode\n" ];
+}
+
 sub _saved_page_error_response {
     my ( $self, $error ) = @_;
     return if !defined $error || $error !~ /Invalid page (?:id|path)/;
@@ -1365,7 +1375,16 @@ sub root_response {
         return $self->_autosave_ack_response( 400, undef, 'instruction missing' );
     }
     if ( exists $body_params->{instruction} || exists $params->{instruction} ) {
+        # Issue 658: the mode is judged before the instruction
+        # is parsed, saved or prepared, autosave included, so a
+        # bad mode stores nothing and runs nothing, and before
+        # no-editor too: an invalid, contradicted or differing
+        # duplicate mode is 400 first, the 403 being the answer
+        # to a mode the route accepted.
+        my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
+        return _invalid_mode_response() if $bad_mode;
         return _no_editor_response() if $self->_editor_disabled;
+        $mode ||= 'edit';
         my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
         my $page = _instruction_page_or_undef($instruction);
         if ( !$page ) {
@@ -1429,9 +1448,10 @@ sub root_response {
               : $self->_autosave_ack_response( 409, undef, 'no BOOKMARK to save' );
         }
         $page->{meta}{source_kind} = $source_kind;
-        my $mode = $params->{mode} || $body_params->{mode} || 'edit';
-        # Issue 651: the blank editor is the rename fault one
-        # route earlier. A page that had no id at all, named by
+        # Issue 651, gated on the judged $mode above (issue 658:
+        # a raw mode re-read never stands): the blank editor is
+        # the rename fault one route earlier. A page that had
+        # no id at all, named by
         # its BOOKMARK and saved whole, lands where it was
         # written on the same terms as a page_edit rename, never
         # rendering the new page at the root it was typed into.
@@ -1450,21 +1470,33 @@ sub root_response {
             remote_addr  => $args{remote_addr},
             headers      => $headers,
         );
+        # Issue 658: only render prepares the page. Preparation
+        # runs the CODE blocks and the templates, EVAL_PERL and
+        # the eval helper included, so an editor or a source
+        # view that prepared first was a parameterised execution
+        # face, and hanging CODE made the editor unopenable.
         $page = $self->{runtime}->prepare_page(
             page            => $page,
             source          => $source_kind,
             runtime_context => { params => { %{$params}, %{$body_params} } },
-        );
+          )
+          if $mode eq 'render';
         return $self->_page_response( $page, $mode );
     }
 
     if ( my $token = $params->{token} ) {
         return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
-        my $page = $self->{pages}->load_transient_page($token);
-        $page->{meta}{raw_instruction} = $page->canonical_instruction;
-        my $mode = $params->{mode} || 'edit';
+        # Issue 658: judged before the page is even loaded, the
+        # body beside the query, so an unknown or contradicted
+        # mode refuses without executing first, no-editor
+        # included; source under no-editor keeps its 403.
+        my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
+        return _invalid_mode_response() if $bad_mode;
+        $mode ||= 'edit';
         return _no_editor_response() if $self->_editor_disabled && $mode eq 'source';
         $mode = 'render' if $self->_editor_disabled && $mode eq 'edit';
+        my $page = $self->{pages}->load_transient_page($token);
+        $page->{meta}{raw_instruction} = $page->canonical_instruction;
         $page = $self->_page_with_runtime_state(
             $page,
             query_params => $params,
@@ -1477,7 +1509,8 @@ sub root_response {
             page            => $page,
             source          => 'transient',
             runtime_context => { params => { %{$params}, %{$body_params} } },
-        );
+          )
+          if $mode eq 'render';
         return $self->_page_response( $page, $mode );
     }
 
@@ -1942,12 +1975,10 @@ sub page_source_response {
         remote_addr  => $args{remote_addr},
         headers      => $args{headers} || {},
     );
-    $page = $self->{runtime}->prepare_page(
-        page            => $page,
-        source          => $page->{meta}{source_kind} || 'saved',
-        runtime_context => { params => { %{$params}, %{$body_params} } },
-    );
-    # raw_instruction was forced non-empty above and prepare_page preserves it.
+    # Issue 658: the named source route governs, whatever mode
+    # or marker rides beside it, and it prepares nothing: the
+    # raw text forced non-empty above is the whole answer, so
+    # no CODE and no template runs on the way to it.
     return [ 200, 'text/plain; charset=utf-8', $page->{meta}{raw_instruction} ];
 }
 
@@ -1996,12 +2027,27 @@ sub _autosave_ack_response {
 # Output: response array reference.
 sub page_edit_post_response {
     my ( $self, %args ) = @_;
-    return _no_editor_response() if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
+    # Issue 658 ordering, whole: beside an instruction the mode
+    # is judged first, before no-editor, before the page is
+    # loaded, saved, refused read-only or prepared, the
+    # autosave and the marked dd_play save included, so an
+    # invalid, contradicted or differing duplicate mode is 400
+    # and stores and runs nothing. An accepted mode under
+    # no-editor is 403, the read-only skill 409s below being
+    # editor-enabled only. A lone render beside the instruction
+    # is Play and stands; a render contradicted by an edit is
+    # bad whole. No instruction is the named editor itself,
+    # no-editor judging it first as it always has.
+    my ( $mode, $bad_mode ) =
+      defined $instruction ? page_request_mode( $params, $body_params ) : ( undef, 0 );
+    return _invalid_mode_response() if $bad_mode;
+    return _no_editor_response() if $self->_editor_disabled;
     return $self->_autosave_ack_response( 400, undef, 'instruction missing' )
       if ( $body_params->{dd_autosave} // '' ) eq '1' && !defined $instruction;
     if ( defined $instruction ) {
+        $mode ||= 'edit';
         my $existing_page = $self->_load_editable_named_page( $args{id} );
         my $page = _instruction_page_or_undef($instruction);
         if ( !$page ) {
@@ -2033,7 +2079,11 @@ sub page_edit_post_response {
             # other - refused into the editor standing at the 409
             # it earned, typed whole on the skill routes, never a
             # plain line over the only copy. Play still renders
-            # in memory below.
+            # in memory below. Issue 658: the gate is the judged
+            # $mode above, no-mode default, identical duplicates
+            # and query/body agreement included, never a raw
+            # mode re-read; every bad mode already 400ed first
+            # and no-editor 403ed before this seat.
             return $self->_refused_save_editor_response(
                 page        => $page,
                 instruction => $instruction,
@@ -2046,7 +2096,7 @@ sub page_edit_post_response {
                 remote_addr => $args{remote_addr},
                 headers     => $args{headers},
               )
-              if ( $params->{mode} || $body_params->{mode} || 'edit' ) eq 'edit';
+              if $mode eq 'edit';
             $self->_decorate_skill_page_routes($page);
         }
         else {
@@ -2069,8 +2119,9 @@ sub page_edit_post_response {
         }
         return $self->_autosave_ack_response( 200, $page->id, undef )
           if ( $body_params->{dd_autosave} // '' ) eq '1';
-        my $mode = $params->{mode} || $body_params->{mode} || 'edit';
-        # Issue 651: a direct Play rename lands where the page
+        # Issue 651, gated on the judged $mode above (issue 658:
+        # a raw mode re-read never stands): a direct Play rename
+        # lands where the page
         # was written, never rendering the new content at the
         # old URL. The destination is the ack's own - the stored
         # id normalised by the server and percent-encoded segment
@@ -2099,11 +2150,15 @@ sub page_edit_post_response {
             remote_addr  => $args{remote_addr},
             headers      => $args{headers} || {},
         );
+        # Issue 658: Play renders the typed page once; answered
+        # in edit or source the same handler is a save, never an
+        # execution.
         $page = $self->{runtime}->prepare_page(
             page            => $page,
             source          => $source_kind,
             runtime_context => { params => { %{$params}, %{$body_params} } },
-        );
+          )
+          if $mode eq 'render';
         return $self->_page_response( $page, $mode );
     }
     return $self->page_edit_response(%args);
@@ -2128,11 +2183,10 @@ sub page_edit_response {
         remote_addr  => $args{remote_addr},
         headers      => $args{headers} || {},
     );
-    $page = $self->{runtime}->prepare_page(
-        page            => $page,
-        source          => $page->{meta}{source_kind} || 'saved',
-        runtime_context => { params => { %{$params}, %{$body_params} } },
-    );
+    # Issue 658: the named editor governs, whatever mode or
+    # marker rides beside it, and it prepares nothing, so a
+    # page whose CODE or template hangs still opens for the
+    # edit that fixes it.
     return [ 200, 'text/html; charset=utf-8', $self->_edit_html($page) ];
 }
 
@@ -2331,6 +2385,9 @@ sub _page_route_urls {
 
 # _page_response($page, $mode)
 # Builds a page response for edit, render, or source mode.
+# Issue 658: callers judge the mode through page_request_mode
+# and prepare the page only for render, so the edit and source
+# shapes here are built from the raw instruction alone.
 # Input: page document object and mode string.
 # Output: response array reference.
 sub _page_response {
@@ -6003,7 +6060,7 @@ sub _action_response {
         $self->{actions}->run_page_action(
             action => $action,
             page   => $page,
-            params => $args{params} || {},
+            params => _handler_params( $args{params} ),
             source => $args{source} || 'saved',
         );
     };
@@ -6026,7 +6083,7 @@ sub _encoded_action_response {
     my $result = eval {
         $self->{actions}->run_encoded_action(
             token  => $args{token},
-            params => $args{params} || {},
+            params => _handler_params( $args{params} ),
         );
     };
     if ($@) {
@@ -6147,6 +6204,22 @@ sub _legacy_app_response {
     );
     delete @forward_params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces)};
     _resolve_legacy_selected_params(\%forward_params);
+    # Issue 658: the merge above lets the body silently win, so
+    # a mode the bookmark, the incoming query or the body
+    # contradicts was gone before any judgement ran. Every mode
+    # value from all three travels whole instead, repeated
+    # pairs in the forwarded query, and the destination judges
+    # them as it judges any duplicates: a skill page refuses a
+    # contradicted or unknown mode 400 before execution in
+    # either order, agreement stands, and a saved render route,
+    # which reads no mode, renders exactly as it always has.
+    # Set after the selected-params resolve, so no companion
+    # field can collapse the evidence back to one value.
+    my @forward_modes =
+      map { ref($_) eq 'ARRAY' ? @{$_} : defined $_ ? ($_) : () }
+      ( $bookmark_params{mode}, $incoming_params{mode}, ( $args{body_params} || {} )->{mode} );
+    if (@forward_modes) { $forward_params{mode} = \@forward_modes }
+    else                { delete $forward_params{mode} }
     my $query = _build_query( \%forward_params );
     return $self->dispatch_request(
         path        => $path,
@@ -6385,10 +6458,17 @@ sub _missing_named_page_response {
 sub _build_query {
     my ($params) = @_;
     return '' if ref($params) ne 'HASH' || !%{$params};
-    return join '&',
-      map {
-          URI::Escape::uri_escape( _utf8_bytes($_) ) . '=' . URI::Escape::uri_escape( _utf8_bytes( defined $params->{$_} ? $params->{$_} : '' ) )
-      } sort keys %{$params};
+    # An array value stands as repeated pairs, never a
+    # stringified reference: duplicate mode keys travel whole
+    # through an internal bookmark forward for the destination
+    # to judge (issue 658).
+    return join '&', map {
+        my $key = $_;
+        map {
+            URI::Escape::uri_escape( _utf8_bytes($key) ) . '='
+              . URI::Escape::uri_escape( _utf8_bytes( defined $_ ? $_ : '' ) )
+          } ref( $params->{$key} ) eq 'ARRAY' ? @{ $params->{$key} } : ( $params->{$key} );
+    } sort keys %{$params};
 }
 
 # _legacy_ajax_response(%args)
@@ -6397,7 +6477,16 @@ sub _build_query {
 # Output: response array reference.
 sub _legacy_ajax_response {
     my ( $self, %args ) = @_;
-    my $params = $args{params} || {};
+    # Issue 658: Ajax is designed execution outside any mode
+    # judgement, so the duplicate mode array the parser keeps
+    # for that judgement never reaches a handler. Collapsed
+    # here, the one seat every Ajax route converges on, saved,
+    # skill, /ajax/<file>, custom and the transient token code
+    # block alike, the handler reads the last value a string in
+    # QUERY_STRING exactly once, the params JSON and params(),
+    # as it did before this issue. Nothing is judged: an unknown
+    # or recognised mode, differing or identical, executes.
+    my $params = _handler_params( $args{params} );
     my $type  = $params->{type} || 'text';
     my $code;
     my $saved_path = '';
@@ -6522,6 +6611,41 @@ sub ajax_singleton_stop_response {
     return [ 204, 'text/plain; charset=utf-8', '' ];
 }
 
+# _handler_params($params)
+# Issue 658: the handler-facing copy of one merged parameter
+# hash. Duplicate mode keys stand whole at the one parser only
+# so a mode judgement can refuse a contradiction; a consumer
+# outside that judgement must never inherit the array where a
+# last-wins string stood before this issue. The merge has
+# already let the body win whole over the query, so collapsing
+# a surviving array to its last element is exactly the old
+# last-wins reading, QUERY_STRING carrying the pair once.
+# Audit of every parser consumer (19 Dec 2026): Ajax collapses
+# at _legacy_ajax_response and the actions at _action_response
+# (the saved page action and the transient POST /action) and
+# _encoded_action_response (the encoded atoken action), though
+# no action runner reads the request params today, so no future
+# runner inherits the array. A prepared page already collapses
+# in PageRuntime, page state deletes mode outright, a skill
+# raw-URL merge already takes an array's last element, query
+# building expands an array to repeated pairs for the internal
+# bookmark forward whose destination must judge them whole and
+# for an external redirect, and the remaining readers (login,
+# singleton stop, the dd_play and dd_render markers, the named
+# editor and source) never hand mode to a handler at all. The
+# judged faces, instruction, token, editor POST and skill page,
+# keep the array whole until page_request_mode has read it.
+# Input: parameter hash reference, possibly missing.
+# Output: a copy with an array mode collapsed to its last value.
+sub _handler_params {
+    my ($params) = @_;
+    return {} if ref($params) ne 'HASH';
+    my %params = %{$params};
+    $params{mode} = @{ $params{mode} } ? $params{mode}[-1] : ''
+      if ref( $params{mode} ) eq 'ARRAY';
+    return \%params;
+}
+
 # _parse_query($query)
 # Parses a URL-encoded query/body string into a flat parameter hash.
 # Input: query string.
@@ -6547,7 +6671,21 @@ sub _parse_query {
         # where they become text, once, so an instruction, its
         # STASH and its title are stored and answered encoded
         # exactly once. Invalid bytes stand untouched.
-        $params{ _utf8_text($name) } = defined $v ? _utf8_text( uri_unescape($v) ) : '';
+        my $key   = _utf8_text($name);
+        my $value = defined $v ? _utf8_text( uri_unescape($v) ) : '';
+        # Issue 658: duplicate mode keys stand whole, an array
+        # in the order they arrived, so differing duplicates
+        # can be judged the contradiction they are instead of
+        # the last one silently winning; identical duplicates
+        # are the one mode they name. Every other duplicate key
+        # stands last-wins as it always has.
+        if ( $key eq 'mode' && exists $params{mode} ) {
+            $params{mode} = [ $params{mode} ] if ref( $params{mode} ) ne 'ARRAY';
+            push @{ $params{mode} }, $value;
+        }
+        else {
+            $params{$key} = $value;
+        }
     }
     return %params;
 }
