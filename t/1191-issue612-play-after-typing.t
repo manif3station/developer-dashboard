@@ -14474,10 +14474,20 @@ RACE627
     $r627x = $req627x->( path => '/app/ext627x', method => 'POST',
         body => 'mode=edit&mode=render&extra=11&dd_ordering=v1:secret627' );
     my $loc627x = $r627x->[3]{Location} // '';
+    # Issue 657 supersedes this 627 seam cell on external mode
+    # retention only (Ryan ruling, 20 Dec 2026): one shared strip
+    # list on every face, so mode never leaves the machine to an
+    # external site, duplicates or not. Internal mode travel and
+    # the nav stash stand elsewhere. The ordinary pairs and the
+    # fragment are the over-strip guard, asserted explicitly.
     ok( $r627x->[0] == 302 && $loc627x =~ /#section\z/
-          && $loc627x =~ /mode=edit&mode=render|mode=render&mode=edit/
+          && $loc627x =~ m{\Ahttps://example\.com/page\?}
+          && $loc627x =~ /(?:^|[?&;])a=1(?:[&#;]|\z)/
+          && $loc627x =~ /(?:^|[?&;])extra=11(?:[&#;]|\z)/
+          && $loc627x !~ /(?:^|[?&;])mode=/
           && $loc627x !~ /dd_ordering|secret627/,
-        '627 seam: fragment redirect keeps duplicate modes whole, ordering stripped' );
+        '657 over 627 seam: external fragment redirect keeps a=1 and extra=11 whole, mode absent entirely, ordering stripped' )
+      or diag "Location: $loc627x status $r627x->[0]";
 }
 
 # Issue 627 at the 661 and 628 composition seam (20 Dec 2026).
