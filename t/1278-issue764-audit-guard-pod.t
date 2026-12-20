@@ -500,19 +500,24 @@ _case(
     guard => $TEMP,
 );
 
-# Code resumes after every POD shape in the real tree, not
-# =cut alone.
+# Only =cut resumes code, exactly as Perl itself reads it:
+# =for and =begin/=end are POD directives and the compiler
+# stays in POD past them (probed: prints before and after
+# =cut run, prints after a =for paragraph and after =end do
+# not). The real tree is full of =for comment FULL-POD-DOC
+# inside POD, so a scanner that treats POD after =for as code
+# false-fires on a future example there - this ticket's own
+# trap. Activation prose there, with no =cut, must not fire;
+# code after =cut is pinned above and stays code.
 _case(
-    name  => 'code after a =for comment paragraph is code again',
-    file  => 'lib/AfterFor.pm',
-    text  => "package AfterFor;\n\n=for comment\nsession('user') is prose in this paragraph only.\n\nsession('user');\n1;\n",
-    guard => $SESSION,
+    name => 'activation prose after a =for comment paragraph, no =cut, is still POD',
+    file => 'lib/AfterFor.pm',
+    text => "package AfterFor;\n1;\n\n=for comment\nsession('user') is prose in this paragraph.\n\nsession('user');\nset session => 'Simple';\n",
 );
 _case(
-    name  => 'code after =begin and =end is code again',
-    file  => 'lib/AfterBegin.pm',
-    text  => "package AfterBegin;\n\n=begin html\n<p>session('user') is prose here.</p>\n\n=end html\n\nsession('user');\n1;\n",
-    guard => $SESSION,
+    name => 'activation prose after =begin and =end, no =cut, is still POD',
+    file => 'lib/AfterBegin.pm',
+    text => "package AfterBegin;\n1;\n\n=begin html\n<p>session('user') is prose here.</p>\n\n=end html\n\nsession('user');\nset session => 'Simple';\n",
 );
 
 # The per-guard path matrix whole: no guard may drop a seat.
