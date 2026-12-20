@@ -14,6 +14,17 @@
 # after. The nearest living shape beside the first dying shape
 # is the seam, on evidence from the leg that crashes.
 #
+# FINAL SEAM (builds 1531/1535/1537, Windows repeat 3 each):
+# nested clone, channels, wait_all and destruct all live; the
+# death is fresh JSON::XS construction itself in a bystander
+# flipped by a nested spawn it did not make - bare ->new does
+# not return (exit 5, or the same interval wedging as a HANG,
+# once with new returning and utf8 wedging: never a clean
+# setter seam). Cached/before-built encoders live; uncached
+# house, stored read/write and options roads all die, clean
+# payload, no boolean needed. Deciding pins 7,8,11,13,15,17,
+# 19-25; controls/diagnosis 1-6,9,10,12,14,16,18.
+#
 # No Windows skip, no retry, no sleep masking: each child gets
 # one run and a hard bound, and a hang reds as a hang.
 #
@@ -345,7 +356,7 @@ my @ladder = (
       'construction sub-step: new then utf8 setter after the flip, clean encode' ],
 );
 
-plan tests => scalar @ladder;
+plan tests => 25;    # fixed plan: cells 1-25, exact
 
 for my $cell (@ladder) {
     my ( $shape, $want, $name ) = @$cell;
