@@ -590,9 +590,11 @@ my @operator_local_files = qw(
         t/1124-design-conformance-editor-workspace.t
         t/1206-issue644-fork-scanner.t
         t/lib/Local/conformance-render-driver.js
+        t/lib/Local/ws-549-driver.js
         t/1191-issue612-play-after-typing.t
         t/1221-issue631-client-robustness.t
         t/1170-issue544-top-status-xss.t
+        t/1223-issue672-editor-saving-alerts.t
         updates/2026-01-01-migrate.pl
         script/coverage-gate
         integration/blank-env/run-integration.pl

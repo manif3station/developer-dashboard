@@ -12091,10 +12091,15 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             '651 transient: an explicit Save on an unnamed page in the default config meets the same editor standing, words, typed text and unsaved mark, never the plain line Play earned' )
           or diag 'answered ' . ( $transient_save651 ? "$transient_save651->[0] $transient_save651->[1]" : 'nothing' );
         my ($transient_auto651) = $post651->( '/', $unnamed651->('transient-auto-651'), dd_autosave => 1 );
+        my $transient_ack651 = $transient_auto651
+          ? eval { JSON::PP->new->decode( $transient_auto651->[2] ) } : undef;
         ok( $transient_auto651 && $transient_auto651->[0] == 403
-              && ( $transient_auto651->[1] // '' ) =~ m{text/plain}
+              && ( $transient_auto651->[1] // '' ) =~ m{application/json}
+              && ref($transient_ack651) eq 'HASH'
+              && !$transient_ack651->{saved}
+              && ( $transient_ack651->{error} // '' ) eq 'no BOOKMARK to save'
               && $transient_auto651->[2] !~ /id="instruction-form"/,
-            '651 transient: the unnamed autosave beside them stays a plain 403 machine answer, the editor for form saves alone' )
+            '651 transient: the unnamed autosave beside them stays a 403 machine answer, 672 structured JSON error exactly no BOOKMARK to save, the editor for form saves alone' )
           or diag 'answered ' . ( $transient_auto651 ? "$transient_auto651->[0] $transient_auto651->[1]" : 'nothing' );
         is( $dashboards651->(), $disk_before651,
             '651 transient: nothing reached the dashboards folder under any of the three refusals, no page invented for a page with no name' );
