@@ -1951,7 +1951,7 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
             $ok &&= $die_live->($err) && !$ran && kill( 0, $pid )
               && $kept5->( $cols, $oloop, 'c574orphan', $bytes );
         }
-        else { $ok &&= $wait_dead5->($pid) }
+        else { $ok &&= $ran && $wait_dead5->($pid) }
         ok( $ok,
             'update proven readable orphan no pidfile: qualified die before any script, or proven stopped first, never a script over the standing loop' );
     }
@@ -2029,18 +2029,32 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
           && ( !defined $pid_bytes  || ( $slurp5->($pf)   // "\0" ) eq "$pid_bytes" );
     };
     my $die6 = sub { $die_ok->( $_[0] ) || $die_live->( $_[0] ) };
+    # Zombie is not alive: kill 0 alone reads an unreaped
+    # own child live.
+    my $alive6 = sub {
+        my ($pid) = @_;
+        return 0 if !kill( 0, $pid );
+        if ( open my $fh, '<', "/proc/$pid/stat" ) {
+            my $stat = <$fh>; close $fh;
+            return ( $stat // '' ) =~ /\) Z / ? 0 : 1;
+        }
+        return 0 if $^O ne 'MSWin32' && !-d '/proc'
+          && qx(ps -o state= -p $pid 2>/dev/null) =~ /Z/;
+        return 1;
+    };
     # One live/unknown row: qualified die before any script,
     # holder or worker not killed unproven, files byte-identical.
     my $row6 = sub {
         my ( $label, $source, $loop_bytes, $pid_bytes, $live ) = @_;
         my ( $m, $cols, $paths, $name, $loop, $pf )
           = $stage6->( $source, $loop_bytes, $pid_bytes );
-        my $premise = ( !$live || kill( 0, $live ) )
+        my @live = !$live ? () : ref $live eq 'ARRAY' ? @{$live} : ($live);
+        my $premise = ( !grep { !$alive6->($_) } @live )
           && ( defined $loop_bytes ? -f $loop : !-e $loop )
           && ( defined $pid_bytes  ? -f $pf   : !-e $pf );
         my ( $died, $err, $ran ) = $update6->( $m, $paths );
         ok( $premise && $died && $die6->($err) && !$ran
-            && ( !$live || kill( 0, $live ) )
+            && ( !grep { !$alive6->($_) } @live )
             && $kept6->( $cols, $name, $loop, $loop_bytes, $pf, $pid_bytes ),
             "update matrix $label: qualified die before any script, not killed unproven, files byte-identical" );
     };
@@ -2109,18 +2123,16 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         my $pid_bytes = $presence eq 'loop-only' ? undef : $pid;
         $pidfile5->( $paths, $name, $pid_bytes ) if defined $pid_bytes;
         my ( $died, $err, $ran ) = $update6->( $m, $paths );
-        my $alive = kill( 0, $pid ) ? 1 : 0;
-        if ( $alive && open my $sfh, '<', "/proc/$pid/stat" ) {
-            my $stat = <$sfh>; close $sfh;
-            $alive = 0 if ( $stat // '' ) =~ /\) Z /;
-        }
-        elsif ( $alive && $^O ne 'MSWin32' && !-d '/proc' ) {
-            $alive = 0 if qx(ps -o state= -p $pid 2>/dev/null) =~ /Z/;
-        }
-        ok( $proven && !( $ran && $alive )
-            && ( !$alive
-              || ( $died && $die6->($err) && !$ran
-                && $kept6->( $cols, $name, $loop, $bytes, $pf, $pid_bytes ) ) ),
+        my $alive = $alive6->($pid);
+        # Both branches judged (Ruth c8801701): standing
+        # only behind a qualified die with no script, gone
+        # only with the script actually run - a dead holder
+        # with any die and no script is not a pass. A restart
+        # failure after the script is not this verdict.
+        ok( $proven
+            && ( ( $alive && $died && $die6->($err) && !$ran
+                && $kept6->( $cols, $name, $loop, $bytes, $pf, $pid_bytes ) )
+              || ( !$alive && $ran ) ),
             "update matrix $source proven $presence status $status: qualified die before any script, or proven stopped first, never a script over the standing loop" );
     }
 
@@ -2128,11 +2140,17 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
     # loop-only (ruled nobody), unparseable or zero state pid,
     # directory only. The script runs every time.
     my $control6 = sub {
-        my ( $label, $source, $loop_bytes, $pid_bytes ) = @_;
+        my ( $label, $source, $loop_bytes, $pid_bytes, $live ) = @_;
         my ( $m, $cols, $paths, $name, $loop, $pf )
           = $stage6->( $source, $loop_bytes, $pid_bytes );
+        # Liveness premise in-cell (Ruth c8801701): a dead
+        # sleeper must not make a stopped-live control
+        # vacuous, and ruled-nobody is never signalled.
+        my $premise = ( !$live || $alive6->($live) )
+          && ( defined $loop_bytes ? -f $loop : !-e $loop )
+          && ( defined $pid_bytes  ? -f $pf   : !-e $pf );
         my ( $died, $err, $ran ) = $update6->( $m, $paths );
-        ok( !$died && $ran,
+        ok( $premise && !$died && $ran && ( !$live || $alive6->($live) ),
             "control update matrix $label: script runs, no latch, no over-refusal" );
     };
     for my $source (qw(configured orphan)) {
@@ -2146,14 +2164,197 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         $control6->( "$source directory only", $source, undef, undef );
         my $holder = $spawn5->();
         $control6->( "$source stopped live holder loop-only", $source,
-            $json6->( pid => $holder, status => 'stopped' ), undef );
+            $json6->( pid => $holder, status => 'stopped' ), undef, $holder );
         my $worker = $spawn5->();
         $control6->( "$source stopped live worker loop-only", $source,
-            $json6->( pid => $dead5, status => 'stopped', worker => $worker ), undef );
+            $json6->( pid => $dead5, status => 'stopped', worker => $worker ), undef, $worker );
         $control6->( "$source unparseable state pid", $source,
             '{"pid":"abc","status":"running"}', undef );
         $control6->( "$source zero state pid", $source,
             '{"pid":0,"status":"running"}', undef );
+    }
+    # PIDFILE x STATE DISAGREEMENTS (Ruth c8801701, Ryan
+    # IN whole): every matrix row above makes the pidfile
+    # and the state agree, so a pidfile-first shortcut - a
+    # valid dead pidfile settles the loop, the state holder
+    # never judged - greens the table while the scripts run
+    # over a standing unproven loop in quiet success. That
+    # is exactly what _live_stop_holder is written for:
+    # zero/torn pidfile and dead pidfile never hide live
+    # state. This table crosses the axis: pidfile live
+    # (unproven or proven), dead, zero, torn, empty, absent
+    # against state live unproven, dead, live recorded
+    # worker, stopped, unknown and proven, both sources on
+    # the readable core and the orphan dead-pidfile beside
+    # live state named by the probe. Each file is judged on
+    # its own: an invalid pidfile is an unknown holder
+    # whatever the state says, a dead file settles only
+    # itself, and no live pid either file names - holder or
+    # recorded worker - is scripted over. Collapses by code
+    # path: status is running here, plus the probe's absent
+    # row, because status is read in one place (only stopped
+    # excluded) and every non-stopped status is already
+    # crossed with agreeing files above; absent pidfile is
+    # the loop-only column above, repeated only for proven
+    # plus worker; unknown bytes torn/[] as before.
+    # Mechanism undictated - judging every live pid both
+    # files name, recorded workers included, closes it as
+    # a class; _live_stop_holder alone returns only the
+    # first live pid, so a proven pidfile beside a live
+    # unproven state still needs the state pid judged.
+    my %pid_bytes6 = ( dead => $dead5, zero => '0',
+        torn => 'abc', empty => '' );
+    for my $source (qw(configured orphan)) {
+        for my $kind (qw(dead zero torn empty)) {
+            my $holder = $spawn5->();
+            $row6->( "$source live unproven state $kind pidfile", $source,
+                $json6->( pid => $holder, status => 'running' ),
+                $pid_bytes6{$kind}, $holder );
+        }
+        my $absent = $spawn5->();
+        $row6->( "$source live unproven state absent status dead pidfile",
+            $source, $json6->( pid => $absent ), $dead5, $absent );
+        # Two different live unproven pids, one per file:
+        # neither settles the other, neither is signalled.
+        my ( $state_pid, $file_pid ) = ( $spawn5->(), $spawn5->() );
+        $row6->( "$source live unproven state live unproven pidfile different pids",
+            $source, $json6->( pid => $state_pid, status => 'running' ),
+            $file_pid, [ $state_pid, $file_pid ] );
+        my $file_only = $spawn5->();
+        $row6->( "$source dead state live unproven pidfile", $source,
+            $json6->( pid => $dead5, status => 'running' ),
+            $file_only, $file_only );
+        for my $kind (qw(zero torn empty)) {
+            $row6->( "$source dead state $kind pidfile", $source,
+                $json6->( pid => $dead5, status => 'running' ),
+                $pid_bytes6{$kind}, 0 );
+        }
+        # Dead plus dead is the control above; stopped
+        # behind a dead pidfile is nobody twice over.
+        $control6->( "$source stopped state dead pidfile", $source,
+            $json6->( pid => $dead5, status => 'stopped' ), $dead5 );
+    }
+    # Live recorded worker against a disagreeing pidfile,
+    # stopped and unknown against an invalid or live one:
+    # the worker rows above carry a dead or absent pidfile
+    # only, and a judge that reads the pidfile first must
+    # still reach the record's workers.
+    for my $case (
+        [ configured => 'live worker live unproven pidfile', 'live' ],
+        [ configured => 'live worker zero pidfile',          'zero' ],
+        [ configured => 'live worker torn pidfile',          'torn' ],
+        [ orphan     => 'live worker zero pidfile',          'zero' ],
+        [ orphan     => 'live worker dead pidfile absent status', 'dead-absent' ],
+    ) {
+        my ( $source, $label, $kind ) = @$case;
+        my $worker = $spawn5->();
+        my $file_pid = $kind eq 'live' ? $spawn5->() : 0;
+        $row6->( "$source $label", $source,
+            $json6->( pid => $dead5, worker => $worker,
+                $kind eq 'dead-absent' ? () : ( status => 'running' ) ),
+            $kind eq 'live' ? $file_pid
+              : $kind eq 'dead-absent' ? $dead5 : $pid_bytes6{$kind},
+            $file_pid ? [ $worker, $file_pid ] : $worker );
+    }
+    for my $case (
+        [ 'stopped state zero pidfile',   $json6->( pid => $dead5, status => 'stopped' ), '0',   0 ],
+        [ 'stopped state torn pidfile',   $json6->( pid => $dead5, status => 'stopped' ), 'abc', 0 ],
+        [ 'unknown torn zero pidfile',    $torn, '0', 0 ],
+        [ 'unknown array torn pidfile',   '[]',  'abc', 0 ],
+    ) {
+        $row6->( "configured $case->[0]", 'configured',
+            $case->[1], $case->[2], $case->[3] );
+    }
+    {
+        my $holder = $spawn5->();
+        $row6->( 'orphan unknown array live unproven pidfile', 'orphan',
+            '[]', $holder, $holder );
+    }
+    # Proven crosses. A live recorded worker beside a
+    # proven loop is not swept away by listing the loop:
+    # qualified die before any script with the worker
+    # standing, or loop and worker both proven gone and
+    # only then a script - mechanism undictated, a script
+    # over either reds. A proven holder one file names
+    # while the other is dead or invalid may be stopped or
+    # refused the same way. An unproven live pid in either
+    # file is a die however proven the other file is.
+    my $proven6 = sub {
+        my ( $label, $source, %o ) = @_;
+        my ( $m, $cols, $paths, $name, $loop, $pf )
+          = $stage6->( $source, undef, undef );
+        my ( $pid, $proven ) = $spawn_proven5->( $m, $name );
+        my $other = ( $o{state} eq 'unproven' || $o{pidfile} eq 'unproven' )
+          ? $spawn5->() : 0;
+        my $worker = $o{worker} ? $spawn5->() : 0;
+        my $bytes = $json6->(
+            pid => $o{state} eq 'proven' ? $pid
+              : $o{state} eq 'unproven' ? $other : $dead5,
+            status => 'running',
+            $worker ? ( worker => $worker ) : () );
+        open my $fh, '>', $loop or die $!; print {$fh} $bytes; close $fh;
+        my $pid_bytes = $o{pidfile} eq 'proven' ? $pid
+          : $o{pidfile} eq 'unproven' ? $other
+          : $o{pidfile} eq 'absent'   ? undef
+          :                             $pid_bytes6{ $o{pidfile} };
+        $pidfile5->( $paths, $name, $pid_bytes ) if defined $pid_bytes;
+        my $premise = $proven && $alive6->($pid)
+          && ( !$other || ( $alive6->($other)
+                && !$m->{runner}->_is_managed_loop( $other, $name ) ) )
+          && ( !$worker || $alive6->($worker) );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        my $kept = $kept6->( $cols, $name, $loop, $bytes, $pf, $pid_bytes );
+        my $ok;
+        if ( $o{verdict} eq 'die-kept' ) {
+            $ok = $died && $die6->($err) && !$ran && $kept
+              && $alive6->($pid) && $alive6->($other);
+        }
+        elsif ( $o{verdict} eq 'die-other' ) {
+            # The proven loop may stand or be stopped first;
+            # the unproven pid is never signalled and no
+            # script runs over it.
+            $ok = $died && $die6->($err) && !$ran && $alive6->($other);
+        }
+        elsif ($worker) {
+            $ok = ( $died && $die6->($err) && !$ran && $alive6->($worker)
+                    && ( !$alive6->($pid) || $kept ) )
+              || ( $ran && !$alive6->($pid) && !$alive6->($worker) );
+        }
+        else {
+            $ok = ( $alive6->($pid) && $died && $die6->($err) && !$ran && $kept )
+              || ( !$alive6->($pid) && $ran );
+        }
+        ok( $premise && $ok,
+            "update matrix $label: qualified die before any script, or every live pid proven gone first, never a script over a standing loop or worker" );
+    };
+    for my $source (qw(configured orphan)) {
+        for my $pf (qw(proven absent)) {
+            $proven6->( "$source proven loop live worker $pf pidfile",
+                $source, state => 'proven', pidfile => $pf,
+                worker => 1, verdict => 'undictated' );
+        }
+        $proven6->( "$source proven state live unproven pidfile",
+            $source, state => 'proven', pidfile => 'unproven',
+            verdict => 'die-kept' );
+        $proven6->( "$source live unproven state proven pidfile",
+            $source, state => 'unproven', pidfile => 'proven',
+            verdict => 'die-other' );
+        $proven6->( "$source dead state proven pidfile",
+            $source, state => 'dead', pidfile => 'proven',
+            verdict => 'undictated' );
+    }
+    for my $case (
+        [ orphan     => 'proven loop live worker dead pidfile', 'proven', 'dead', 1 ],
+        [ orphan     => 'proven loop live worker zero pidfile', 'proven', 'zero', 1 ],
+        [ configured => 'proven loop live worker torn pidfile', 'proven', 'torn', 1 ],
+        [ orphan     => 'dead state live worker proven pidfile', 'dead', 'proven', 1 ],
+        [ orphan     => 'proven state dead pidfile', 'proven', 'dead', 0 ],
+        [ orphan     => 'proven state zero pidfile', 'proven', 'zero', 0 ],
+        [ configured => 'proven state torn pidfile', 'proven', 'torn', 0 ],
+    ) {
+        my ( $source, $label, $state, $pf, $worker ) = @$case;
+        $proven6->( "$source $label", $source, state => $state,
+            pidfile => $pf, worker => $worker, verdict => 'undictated' );
     }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
