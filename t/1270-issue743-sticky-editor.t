@@ -190,7 +190,7 @@ sub _media_blocks {
             my $off = $base + $sel_at + length $lead;
             my @decls;
             for my $one ( split /;/, $d ) {
-                next unless $one =~ /\A\s*([a-zA-Z-]+)\s*:\s*(.+?)\s*\z/s;
+                next unless $one =~ /\A\s*([a-zA-Z-][\w-]*)\s*:\s*(.+?)\s*\z/s;
                 my ( $prop, $val ) = ( lc $1, lc $2 );
                 # Spaced "! important" is valid CSS and wins.
                 my $imp = $val =~ s/\s*!\s*important\s*\z//i ? 1 : 0;
@@ -313,8 +313,9 @@ sub _media_blocks {
     # greened a px-exists cell). The effective declaration is
     # judged per width - cascade order, !important, media
     # min/max-width, shorthand collected - with every var()
-    # resolved to its fallback (a bare var resolves to
-    # nothing). Rail exactly under the standing 59px desktop
+    # resolved to its :root definition at that width, else
+    # its fallback (a bare undefined var resolves to nothing).
+    # Rail exactly under the standing 59px desktop
     # bar; margins clear the standing bar (59 desktop, 77
     # phone) within the same 32px slack the render cells
     # allow, so plain 75/96, var+16 with 59/77 fallbacks and
@@ -325,22 +326,73 @@ sub _media_blocks {
         return 0 if $blocks[$ctx][1] =~ /@/;
         for my $arm ( $arms->($ctx) ) {
             next if $arm =~ /\bprint\b/i || $arm =~ /\bnot\b/i;
+            # A feature beyond min/max-width is never judged as
+            # applying (visitor mutant: min-height:9999px over a
+            # 0px fallback was the effective rule), and neither
+            # is an arm naming any medium but screen/all.
+            my @f = $arm =~ /\(([^()]*)\)/g;
+            next if grep { !/\A\s*(?:min|max)-width\s*:\s*\d+px\s*\z/i } @f;
+            my $rest = $arm;
+            $rest =~ s/\([^()]*\)//g;
+            next if grep { !/\A(?:only|screen|all|and)\z/i } $rest =~ /[a-z-]+/gi;
             next if $arm =~ /min-width\s*:\s*(\d+)px/i && $w < $1;
             next if $arm =~ /max-width\s*:\s*(\d+)px/i && $w > $1;
             return 1;
         }
         return 0;
     };
-    my $resolve = sub {
-        my ($v) = @_;
-        return undef unless defined $v;
-        1 while $v =~ s/var\(\s*--[\w-]+\s*,\s*([^()]*(?:\([^()]*\)[^()]*)*)\)/$1/;
-        return undef if $v =~ /var\(/;
+    # Custom properties defined on :root stand in the
+    # stylesheet alone, per width: the natural road (:root 77px,
+    # desktop media 59px, bare var everywhere, script updates
+    # it) is lawful and must not false-red. A var() fallback
+    # counts only when the property is undefined at that width.
+    my $custom = sub {
+        my ( $name, $w ) = @_;
+        my @c;
+        for my $r (@rules) {
+            next unless $r->{sel} eq ':root' && $applies->( $r->{ctx}, $w );
+            push @c, grep { $_->{prop} eq $name } @{ $r->{decls} };
+        }
+        @c = sort { $a->{imp} <=> $b->{imp} || $a->{off} <=> $b->{off} } @c;
+        return @c ? $c[-1]{val} : undef;
+    };
+    my $resolve;
+    $resolve = sub {
+        my ( $v, $w, $depth ) = @_;
+        $depth //= 0;
+        return undef if !defined $v || $depth > 8;
+        while ( ( my $i = index $v, 'var(' ) >= 0 ) {
+            my ( $d, $j ) = ( 0, $i + 3 );
+            while ( $j < length $v ) {
+                my $c = substr $v, $j, 1;
+                $d++ if $c eq '('; $d-- if $c eq ')';
+                last if !$d;
+                $j++;
+            }
+            return undef if $j >= length $v;
+            my $inside = substr $v, $i + 4, $j - $i - 4;
+            my ( $dd, $comma ) = ( 0, undef );
+            for my $k ( 0 .. length($inside) - 1 ) {
+                my $c = substr $inside, $k, 1;
+                $dd++ if $c eq '('; $dd-- if $c eq ')';
+                $comma = $k, last if !$dd && $c eq ',';
+            }
+            my $name = defined $comma ? substr( $inside, 0, $comma ) : $inside;
+            my $fall = defined $comma ? substr( $inside, $comma + 1 ) : undef;
+            $name =~ s/\A\s+|\s+\z//g;
+            return undef unless $name =~ /\A--[\w-]+\z/;
+            my $def = $custom->( lc $name, $w );
+            my $rep = defined $def ? $def : $fall;
+            return undef unless defined $rep;
+            $rep = $resolve->( $rep, $w, $depth + 1 );
+            return undef unless defined $rep;
+            $v = substr( $v, 0, $i ) . $rep . substr( $v, $j + 1 );
+        }
         $v =~ s/calc\(/(/g;
         return $v;
     };
     my $px = sub {
-        my $v = $resolve->( $_[0] );
+        my $v = $resolve->( $_[0], $_[1] );
         return undef unless defined $v;
         $v =~ s/px\b//g;
         return undef unless $v =~ /\A[\d\s.+\-()]*\z/ && $v =~ /\d/;
@@ -358,28 +410,55 @@ sub _media_blocks {
         }
         return substr $v, 0, $i;
     };
+    # Specificity, bounded: ids, classes/attributes/pseudo-
+    # classes, elements. A functional selector (:not, :is) is
+    # not judged here and fails closed below, never ignored.
+    my $specificity = sub {
+        my ($s) = @_;
+        return undef if $s =~ /\(/;
+        my $ids = () = $s =~ /#[\w-]+/g;
+        my $cls = () = $s =~ /\.[\w-]+/g;
+        $cls += () = $s =~ /\[[^\]]*\]/g;
+        $cls += () = $s =~ /(?<!:):(?!:)[a-z-]+/gi;
+        my $el = 0;
+        for my $c ( split /[\s>+~]+/, $s ) { $el++ if $c =~ /\A[a-z][\w-]*/i }
+        return [ $ids, $cls, $el ];
+    };
     my $effective = sub {
         my ( $sel, $w, @props ) = @_;
         my @c;
         for my $r (@rules) {
-            next unless $r->{sel} eq $sel && $applies->( $r->{ctx}, $w );
+            next unless $applies->( $r->{ctx}, $w );
+            # Not exact-selector only (visitor mutant: body
+            # .editor-rail with a 0px fallback wins without
+            # script while every scripted render passes). Any
+            # selector whose last compound names the element is
+            # in the fight - div., doubled class, ancestor
+            # shapes alike - judged by importance, specificity,
+            # then order. Pseudo-elements are not the element.
+            my ($last) = $r->{sel} =~ /([^\s>+~]+)\z/;
+            next unless $last && $last !~ /::/ && $last =~ /\Q$sel\E(?![\w-])/;
             for my $d ( @{ $r->{decls} } ) {
                 next unless grep { $d->{prop} eq $_ } @props;
-                push @c, { %$d,
+                my $sp = $specificity->( $r->{sel} );
+                return undef unless $sp;
+                push @c, { %$d, sp => $sp,
                     val => $d->{prop} eq 'scroll-margin' ? $top_of->( $d->{val} ) : $d->{val} };
             }
         }
-        @c = sort { $a->{imp} <=> $b->{imp} || $a->{off} <=> $b->{off} } @c;
+        @c = sort { $a->{imp} <=> $b->{imp}
+              || $a->{sp}[0] <=> $b->{sp}[0] || $a->{sp}[1] <=> $b->{sp}[1]
+              || $a->{sp}[2] <=> $b->{sp}[2] || $a->{off} <=> $b->{off} } @c;
         return @c ? $c[-1]{val} : undef;
     };
-    my $rail_top = $px->( $effective->( '.editor-rail', 1280, 'top' ) );
-    my $rail_max = $resolve->( $effective->( '.editor-rail', 1280, 'max-height' ) ) // '';
+    my $rail_top = $px->( $effective->( '.editor-rail', 1280, 'top' ), 1280 );
+    my $rail_max = $resolve->( $effective->( '.editor-rail', 1280, 'max-height' ), 1280 ) // '';
     my $max_ok = $rail_max =~ /\A\(\s*100(?:dvh|svh|vh)\s*-\s*(.+)\)\z/s
-      && defined $px->($1) && $px->($1) == 59;
+      && defined $px->( $1, 1280 ) && $px->( $1, 1280 ) == 59;
     my $nojs = defined $rail_top && $rail_top == 59 && $max_ok;
     for my $case ( [ 1280, 59 ], [ 500, 77 ] ) {
         for my $sel ( '.editor-block', '.instruction-block-editor' ) {
-            my $m = $px->( $effective->( $sel, $case->[0], 'scroll-margin-top', 'scroll-margin' ) );
+            my $m = $px->( $effective->( $sel, $case->[0], 'scroll-margin-top', 'scroll-margin' ), $case->[0] );
             $nojs = 0 unless defined $m && $m >= $case->[1] && $m <= $case->[1] + 32;
         }
     }
@@ -415,13 +494,20 @@ if ( !$browser || !-x $browser ) {
 my $measure = <<'JS';
 <script>
 window.addEventListener('load', function(){
- if(window.__dd743_rewrap){ setTimeout(function(){
-   document.querySelector('.editor-topbar span').textContent=window.__dd743_rewrap;
-   var k=0, t=setInterval(function(){
-     var b=document.querySelector('.editor-topbar'), r=document.querySelector('.editor-rail');
-     window.scrollTo(0, (++k)*10); void b.offsetHeight;
-     if(parseFloat(getComputedStyle(r).top) === b.offsetHeight || k > 40){
-       clearInterval(t); dd743measure() } },100); },600); }
+ if(window.__dd743_rewrap){
+   var stages=[], titles=[window.__dd743_rewrap, window.__dd743_rewrap2];
+   var stage=function(n){
+     if(n>=titles.length || !titles[n]){ window.__dd743_stages=stages; dd743measure(); return; }
+     document.querySelector('.editor-topbar span').textContent=titles[n];
+     var k=0, t=setInterval(function(){
+       var b=document.querySelector('.editor-topbar'), r=document.querySelector('.editor-rail');
+       window.scrollTo(0, (++k)*10); void b.offsetHeight;
+       var followed=parseFloat(getComputedStyle(r).top) === b.offsetHeight;
+       if(followed || k > 40){ clearInterval(t);
+         stages.push({bar:b.offsetHeight, top:parseFloat(getComputedStyle(r).top),
+                      followed:followed?1:0});
+         stage(n+1); } },100); };
+   setTimeout(function(){ stage(0) },600); }
  else dd743measure();
 });
 function dd743measure(){
@@ -430,6 +516,7 @@ function dd743measure(){
  var rect=function(e){if(!e)return null;var r=e.getBoundingClientRect();
    return {t:r.top,b:r.bottom,l:r.left,r:r.right,h:r.height,w:r.width}};
  var bar=q('.editor-topbar'), rail=q('.editor-rail'), form=q('#instruction-form');
+ R.stages=window.__dd743_stages||null;
  R.vw=innerWidth; R.vh=innerHeight; R.docH=document.documentElement.scrollHeight;
  R.bar0=rect(bar); R.rail0=rect(rail); R.form0=rect(form);
  R.entries=qa('.editor-rail-entry').length;
@@ -466,7 +553,13 @@ function dd743measure(){
    bsh:bar.scrollHeight, bch:bar.clientHeight, bsw:bar.scrollWidth, bcw:bar.clientWidth,
    vis:[td,st,sp,q('#play-button'),q('#editor-save-button')].map(function(e){
      var c=getComputedStyle(e);
-     return {tr:c.transform, op:c.opacity, vi:c.visibility, lh:c.lineHeight}})};
+     return {tr:c.transform, op:c.opacity, vi:c.visibility, lh:c.lineHeight}}),
+   anc:(function(){var seen=[],out=[];
+     [td,st,sp,q('#play-button'),q('#editor-save-button')].forEach(function(e){
+       while(e){ if(seen.indexOf(e)<0){seen.push(e); var c=getComputedStyle(e);
+           out.push({tr:c.transform, op:c.opacity, vi:c.visibility});}
+         if(e===bar)break; e=e.parentElement; }});
+     return out})()};
  var bb=bar.getBoundingClientRect();
  var under=document.elementFromPoint(Math.min(innerWidth-5,400), Math.max(1,bb.top+bb.height/2));
  R.barHit=under?((under.closest&&under.closest('.editor-topbar'))?'topbar':(under.className||under.tagName)):null;
@@ -551,6 +644,14 @@ sub title_whole {
         my $v = $t->{vis}[$i];
         return 0 if $v->{op} ne '1' || $v->{vi} ne 'visible';
         return 0 if $i < 3 && $v->{tr} ne 'none';
+    }
+    # Ancestors too: opacity is not inherited, so a bar or
+    # actions container at opacity 0 leaves every judged
+    # element computing 1, visible and hit-testable while
+    # nothing is on screen (visitor mutant, 20 Dec).
+    return 0 unless $t->{anc} && @{ $t->{anc} } >= 7;
+    for my $v ( @{ $t->{anc} } ) {
+        return 0 if $v->{op} ne '1' || $v->{vi} ne 'visible' || $v->{tr} ne 'none';
     }
     for my $c ( [ 1, 17 ], [ 2, 13 ] ) {
         my $lh = $t->{vis}[ $c->[0] ]{lh};
@@ -721,31 +822,45 @@ SKIP: {
           && $vd->{siv} && below_bar( $vd->{siv}{blk}{t}, $vd->{siv}{bar}{b} )
           && title_whole( $vd, $vt_title ),
         'very long title 901px: however tall the bar wraps, rail under the real bar, title whole, actions hit-testable' );
-    # Rewrap after load: the title lengthens well after any
-    # load or load+setTimeout measure has run, frames pass,
-    # and the rail and margin must follow the new bar height.
-    # A measure-once shape is stale in real use and reds here;
-    # an observer (or equivalent) follows.
+    # Rewrap after load, two stages in one render: the title
+    # lengthens after load, and after the first stage is
+    # judged it lengthens again to a different bar
+    # height, which must be followed too. A load-only measure
+    # is stale at the first stage, and a one-shot settle timer
+    # (load plus setTimeout, no observer) is spent by the
+    # first and stale at the second (visitor mutant, 20 Dec:
+    # a 1000ms one-shot greened the single-stage cell).
     # Harness frame starvation, measured 20 Dec: headless
     # virtual time delivers no ResizeObserver frame in about
     # half of fresh renders however long the page polls, so
-    # the fresh render is retried bounded. A load-only shape
-    # is stale in every attempt; an observer follows in any
-    # render whose frame is delivered.
+    # the fresh render is retried bounded 8. Stated plainly,
+    # not claimed judged: accepting any 1 of 8 cannot
+    # distinguish harness frame starvation from a product
+    # that follows only sometimes.
     my ( $rw, $attempts );
     for my $try ( 1 .. 8 ) {
         $attempts = $try;
         $rw = render( $long_html, '901,600', 'rewrap',
-            "<script>window.__dd743_rewrap = '- $lt_title';</script>" );
-        last if $rw && near( $rw->{railB}{t}, $rw->{barB}{b} );
+            "<script>window.__dd743_rewrap = '- $lt_title';"
+              . "window.__dd743_rewrap2 = '- $vt_title';</script>" );
+        last if $rw && $rw->{stages} && @{ $rw->{stages} } == 2
+          && $rw->{stages}[0]{followed} && $rw->{stages}[1]{followed}
+          && near( $rw->{railB}{t}, $rw->{barB}{b} );
     }
     diag( 'rewrap bar h=' . ( $rw ? $rw->{barB}{h} : '?' )
-          . ' rail t=' . ( $rw ? $rw->{railB}{t} : '?' ) . " attempts=$attempts" );
-    ok( $rw && $rw->{vw} == 901 && $rw->{barB}{h} > 59 && near( $rw->{barB}{t}, 0 )
+          . ' rail t=' . ( $rw ? $rw->{railB}{t} : '?' ) . " attempts=$attempts stages="
+          . ( $rw && $rw->{stages}
+              ? join( ',', map { "$_->{bar}/$_->{top}/$_->{followed}" } @{ $rw->{stages} } )
+              : '?' ) );
+    ok( $rw && $rw->{vw} == 901 && $rw->{stages} && @{ $rw->{stages} } == 2
+          && $rw->{stages}[0]{bar} > 59
+          && $rw->{stages}[1]{bar} > $rw->{stages}[0]{bar}
+          && $rw->{stages}[0]{followed} && $rw->{stages}[1]{followed}
+          && near( $rw->{barB}{t}, 0 )
           && $rw->{railP} eq 'sticky' && near( $rw->{railB}{t}, $rw->{barB}{b} )
           && $rw->{siv} && below_bar( $rw->{siv}{blk}{t}, $rw->{siv}{bar}{b} )
-          && title_whole( $rw, $lt_title ),
-        'rewrap after load: title lengthened after load, rail and margin follow the new bar height, never a stale load-only measure' );
+          && title_whole( $rw, $vt_title ),
+        'rewrap after load twice: each new bar height followed, rail and margin never a stale load-only or one-shot-timer measure' );
     # Harness bound, named never claimed: --dump-dom renders at
     # one fixed window size, so a live resize across the
     # 901/900 breakpoint has no cell here. The hostile diff
