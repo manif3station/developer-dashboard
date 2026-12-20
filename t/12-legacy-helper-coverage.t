@@ -18,6 +18,7 @@ use lib 'lib';
 # Issue 772: absolute @INC before this file chdirs, so a wrapper child
 # loads the same code whatever directory it is spawned from.
 my @CHILD_INC = map { File::Spec->rel2abs($_) } grep { !ref $_ && -d $_ } @INC;
+use IO::Select;
 
 use Developer::Dashboard::DataHelper qw(j je);
 use Developer::Dashboard::Auth;
