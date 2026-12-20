@@ -14752,9 +14752,9 @@ RACE627
             '625 bookmark negative: a malformed percent spelling renders its standing literal page or is refused 4xx in words, never a blank 200, a 500 or a leaked path' )
           or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
         ( $response, $error ) = $jump625->( 'jumptrunc625', '/app/%E4%B8625' );
-        ok( $response && $response->[0] >= 400 && $response->[0] < 500
-              && $text625->( $response->[2] ) =~ /[A-Za-z]{3,}/ && !$leaks625->( $response->[2] ),
-            '625 bookmark negative: a truncated UTF-8 spelling is refused 4xx in words, never a blank 200, a 500 or a leaked path' )
+        ok( $response && $response->[0] == 400
+              && $text625->( $response->[2] ) eq "Invalid bookmark target\n" && !$leaks625->( $response->[2] ),
+            '625 bookmark negative: a truncated UTF-8 spelling is refused exact 400 Invalid bookmark target, never a 404 from dispatch, a blank 200, a 500 or a leaked path' )
           or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
     }
     {
@@ -14845,7 +14845,7 @@ RACE627
     # navigation to the render destination that renders whole
     # when followed, and the disk byte for byte after replay.
     SKIP: {
-        skip 'node is not available on this machine, the 625 clean Play cells cannot run and their skip is not a pass', 10
+        skip 'node is not available on this machine, the 625 clean Play cells cannot run and their skip is not a pass', 12
           if !command_in_path('node');
         my $decoded625 = sub {
             my ($value) = @_;
@@ -14869,6 +14869,7 @@ RACE627
             my ( $scenario, $extra, %where ) = @_;
             my ($edit) = $request625->(%where);
             my $html = $edit ? $text625->( $edit->[2] ) : '';
+            $extra ||= {}; if ( my $hook = delete $extra->{after_load} ) { $hook->() }
             my ($script) = grep { /ddPlayButton/ } ( $html =~ /<script>(.*?)<\/script>/gs );
             $script //= '';
             if ( !( $extra || {} )->{real_blocks} ) {
@@ -15185,6 +15186,49 @@ RACE627
               . " counter after capture [$after_capture] after render ["
               . $counter625->($counter) . ']; ' . $summary625->($f);
         }
+
+        {
+            # Moved disk (20 Dec): untouched editor, disk replaced
+            # after load. Bare GET must render newer disk, no
+            # carrier, no 409, nothing overwritten.
+            my $old = $instr625->( 'moved625', 'moved-old-625' );
+            my $new = $instr625->( 'moved625', 'moved-new-625' );
+            $stand625->( 'moved625', $old );
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_unknown',
+                { loaded_instruction => $old, real_blocks => 1,
+                  after_load => sub { $stand625->( 'moved625', $new ) } },
+                path => '/app/moved625/edit' );
+            $replay625->($f);
+            my ($followed) = $follow625->($f);
+            ok( $stood && !@{ [ $carriers625->($f) ] }
+                  && $renders625->( $followed, 'moved-new-625' )
+                  && index( $text625->( $followed->[2] ), 'moved-old-625' ) < 0
+                  && ( $disk625->('moved625') // '' ) eq $new
+                  && !@{ $f->{errors} || [] },
+                '625 seam: an untouched editor over a disk moved under it bare-GETs the newer disk whole, no carrier, no 409 and nothing overwritten' )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            # Refused then retyped identical: LOADED is null, so
+            # clean Play can never fire however exact the retype.
+            $stand625->( 'retype625', $instr625->( 'retype625', 'retype-old-625' ) );
+            $stand625->( 'retypedir625/child625', $instr625->( 'retypedir625/child625', 'retype-child-625' ) );
+            my $typed = $instr625->( 'retypedir625', 'refused-retype-625' );
+            my %refusal = ( path => '/app/retype625/edit', method => 'POST',
+                body => 'mode=render&instruction=' . uri_escape_utf8($typed) );
+            my ( $f, $err, $stood ) = $capture625->(
+                'capture_play',
+                { loaded_instruction => $typed, instruction => $typed, real_blocks => 1 },
+                %refusal );
+            my $answered = $replay625->($f);
+            ok( $stood && @{ $f->{submits} || [] } >= 1
+                  && !@{ $f->{navigations} || [] }
+                  && index( $disk625->('retype625') // '', 'retype-old-625' ) >= 0
+                  && !@{ $f->{errors} || [] },
+                '625 seam: a refused editor retyped byte-identical still posts its text and never bare-GETs, nothing loaded can never be clean' )
+              or diag "$err; answered " . ( $answered ? $answered->[0] : 'none' ) . '; ' . $summary625->($f);
+        }
     }
 
     # The 625/658 seam, 20 Dec 2026, server side and on every
@@ -15402,6 +15446,63 @@ RACE627
           or diag 'codes ' . ( $metacodes625 ? $metacodes625->[0] : 'none' )
           . ' head ' . ( $metahead625 ? $metahead625->[0] : 'none' )
           . ' icon ' . ( $metaicon625 ? $metaicon625->[0] : 'none' );
+
+        # Owed at recompose (20 Dec 2026, Faye grounds 1 and 4).
+        {
+            my $ajaxdir = File::Spec->catdir( $root625, 'ajax' );
+            make_path($ajaxdir);
+            my $counter = File::Spec->catfile( $home, 'counter-owed625.txt' );
+            my $spelled = $counter; $spelled =~ s{\\}{/}g; $spelled =~ s/'/\\'/g;
+            open my $hfh, '>', File::Spec->catfile( $ajaxdir, 'h625.pl' ) or die $!;
+            print {$hfh} "open my \$a,'>>','$spelled';print \$a 'A';close \$a;print 'HAND625';";
+            close $hfh;
+            my ($direct) = $request625->( path => '/ajax/h625.pl' );
+            my $before = $counter625->($counter);
+            my @faces;
+            for my $case ( [ 'ajaxff625', '/ajax/h625.pl%FF' ],
+                [ 'staticff625', '/static/%FF' ], [ 'ajaxctl625', '/ajax/h625.pl%01' ] )
+            {
+                $stand625->( $case->[0], $case->[1] . "\n" );
+                push @faces, ( $request625->( path => "/app/$case->[0]" ) )[0];
+            }
+            ok( $direct && $direct->[0] == 200 && $before eq 'A'
+                  && 3 == ( grep { $_ && $_->[0] == 400
+                        && $text625->( $_->[2] ) eq "Invalid bookmark target\n"
+                        && !$leaks625->( $_->[2] ) } @faces )
+                  && $counter625->($counter) eq $before,
+                '625 seam: bookmarks to invalid ajax, static and control targets are exact 400 Invalid bookmark target with the handler counter unmoved, the refusal route-blind never /app only' )
+              or diag 'answered ' . join( ',', map { $_ ? $_->[0] : 'none' } @faces )
+              . ' counter ' . $counter625->($counter);
+        }
+        {
+            my ($saved) = $request625->( path => '/app/plainsana625/edit' );
+            my ($blank) = $request625->( path => '/' );
+            my $sh = $saved ? $text625->( $saved->[2] ) : '';
+            my $bh = $blank ? $text625->( $blank->[2] ) : '';
+            ok( $saved && $saved->[0] == 200 && $blank && $blank->[0] == 200
+                  && $sh !~ /__ORDERING_HTML__|__SAVED_PAGE_ATTR__/
+                  && $bh !~ /__ORDERING_HTML__|__SAVED_PAGE_ATTR__/
+                  && $count625->( $sh, 'name="dd_ordering"' ) == 1
+                  && $count625->( $sh, 'data-dd-saved-page="1"' ) == 1
+                  && $count625->( $bh, 'data-dd-saved-page="1"' ) == 0,
+                '625/627 seam: the served editor whole carries no literal ordering or saved-page placeholder, ordering and the saved signal once on a saved page and no signal blank' )
+              or diag 'saved ' . ( $saved ? $saved->[0] : 'none' );
+        }
+        {
+            my $nfcid = "caf\x{e9}owed625";
+            $post625->( '/app/seeded625/edit', $instr625->( $nfcid, 'nfc-owed-625' ) );
+            my ($edit) = $request625->( path => '/app/' . encode( 'UTF-8', $nfcid ) . '/edit' );
+            my $nfdid = "cafe\x{301}legacy625";
+            $raw625->( encode( 'UTF-8', $nfdid ), $instr625->( $nfdid, 'nfd-legacy-625' ) );
+            my ($legacy) = $request625->( path => '/app/' . encode( 'UTF-8', $nfdid ) . '/edit' );
+            ok( $edit && $edit->[0] == 200
+                  && $count625->( $text625->( $edit->[2] ), 'data-dd-saved-page="1"' ) == 1
+                  && index( $text625->( $edit->[2] ), 'nfc-owed-625' ) >= 0
+                  && $legacy
+                  && $count625->( $text625->( $legacy->[2] ), 'data-dd-saved-page="1"' ) == 0,
+                '625/627/661 seam: a saved NFC page reloaded earns the saved signal, a standing NFD legacy disk earns none and falls back to submit safe' )
+              or diag 'nfc ' . ( $edit ? $edit->[0] : 'none' ) . ' legacy ' . ( $legacy ? $legacy->[0] : 'none' );
+        }
     }
 }
 
