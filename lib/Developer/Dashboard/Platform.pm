@@ -38,6 +38,23 @@ our $OS_NAME = $^O;
 our $EXEC_LAUNCHER = sub { exec @_ };
 our $SYSTEM_LAUNCHER = sub { system @_ };
 
+# Issue 781: the one deadline the icacls read, the icacls set
+# and the whoami fallback share, in milliseconds. Short enough
+# that a serial ensure_dir chain on a dead share is a delay,
+# long enough for a healthy icacls. A package variable so a
+# test can state the timeout it judges; the diagnostic names
+# the value that fired.
+our $WINDOWS_ACL_TIMEOUT_MS = 3000;
+
+# Issue 781: the ACL argv seam, mapping a seat's argv to the
+# argv actually spawned, identity by default. It exists
+# because a PATH fake cannot shadow System32 icacls.exe under
+# CreateProcess search order, so without it no leg could stage
+# an unanswering icacls. A package variable, never an
+# environment road: no environment value may choose the ACL
+# executable.
+our $WINDOWS_ACL_COMMAND = sub { @_ };
+
 # The real operating system, captured at load time. $OS_NAME above is a
 # localizable package variable: tests set it to MSWin32 to simulate Windows
 # on Linux (for shell argv, PowerShell quoting and the like). That simulation
@@ -314,18 +331,142 @@ sub _slurp_raw_file {
     return defined $contents ? $contents : '';
 }
 
-# _windows_current_user()
+# _bounded_acl_capture(@argv)
+# Issue 781: runs one icacls or whoami spawn under
+# $WINDOWS_ACL_TIMEOUT_MS and captures its output through
+# _capture, so byte-exactness and handle restoration keep the
+# standing guarantees. The spawn is asynchronous on every
+# platform and polled against the deadline: no alarm guards
+# anything here, because Windows alarm emulation cannot
+# interrupt a synchronous system(). POSIX forks a child in
+# its own session, so expiry can end the whole group we
+# created and nobody else; Windows uses the asynchronous
+# system 1 shape and, on expiry, taskkill over the tree of
+# our own still-unreaped direct child - a number that cannot
+# have been reissued while we hold it unreaped, with the
+# taskkill spawn itself polled to a bound so the cleanup is
+# never a second unbounded wait. A grandchild that detaches
+# from that tree or session can still escape; that limit is
+# named, not hidden. Termination is TERM, a bounded grace,
+# then force, and the direct child is reaped so no zombie of
+# ours stands. Taskkill and stop bounds for the product's own
+# workers stay with issue 618; nothing of that seam is here.
+# Input: the seat's argv list.
+# Output: (stdout, stderr, raw wait status, timed_out,
+# timeout_ms). A timeout never fabricates a success status.
+sub _bounded_acl_capture {
+    my (@seat_argv) = @_;
+    my @argv = $WINDOWS_ACL_COMMAND->(@seat_argv);
+    my $ms   = $WINDOWS_ACL_TIMEOUT_MS;
+    $ms = 3000 if !defined $ms || $ms !~ /\A\d+\z/ || $ms < 1;
+    $ms = 0 + $ms;
+    require Time::HiRes;
+    my $timed_out = 0;
+    my ( $out, $err, $rc ) = _capture(
+        sub {
+            my $pid;
+            if ($_REAL_OS_IS_WINDOWS) {
+                $pid = system 1, @argv;
+            }
+            else {
+                $pid = fork();
+                if ( defined $pid && $pid == 0 ) {
+                    require POSIX;
+                    POSIX::setsid();
+                    no warnings 'exec';
+                    exec { $argv[0] } @argv or POSIX::_exit(127);
+                }
+            }
+            if ( !defined $pid || $pid < 1 ) {
+                $? = -1;
+                return;
+            }
+            my $deadline = Time::HiRes::time() + $ms / 1000;
+            while (1) {
+                my $reaped = waitpid( $pid, 1 );
+                return if $reaped > 0;
+                if ( $reaped < 0 ) { $? = -1; return }
+                last if Time::HiRes::time() >= $deadline;
+                select undef, undef, undef, 0.02;
+            }
+            $timed_out = 1;
+            _terminate_acl_spawn($pid);
+            $? = 124 << 8;
+            return;
+        }
+    );
+    return ( $out, $err, $rc, $timed_out, $ms );
+}
+
+# _terminate_acl_spawn($pid)
+# Ends one ACL spawn this process created and still holds
+# unreaped, within a bound of its own. POSIX signals the
+# session group the child started (the direct pid alone when
+# the group is already gone), waits a bounded grace, forces
+# what stands, and reaps the direct child. Windows runs
+# taskkill over the unreaped child's tree, itself polled to
+# a bound, then forces and reaps the direct child when
+# anything stands.
+# Input: the spawned pid.
+# Output: none.
+sub _terminate_acl_spawn {
+    my ($pid) = @_;
+    local $?;
+    if ($_REAL_OS_IS_WINDOWS) {
+        my $killer = system 1, 'taskkill', '/PID', $pid, '/T', '/F';
+        if ( defined $killer && $killer > 0 ) {
+            my $until  = Time::HiRes::time() + 1.5;
+            my $reaped = 0;
+            while ( Time::HiRes::time() < $until ) {
+                $reaped = 1 if waitpid( $killer, 1 ) != 0;
+                last if $reaped;
+                select undef, undef, undef, 0.02;
+            }
+            if ( !$reaped ) { kill 'KILL', $killer; waitpid( $killer, 1 ) }
+        }
+        kill 'KILL', $pid;
+    }
+    else {
+        kill 'TERM', -$pid or kill 'TERM', $pid;
+        my $until = Time::HiRes::time() + 1;
+        my $reaped = 0;
+        while ( Time::HiRes::time() < $until ) {
+            $reaped = 1 if !$reaped && waitpid( $pid, 1 ) != 0;
+            last if $reaped && !kill( 0, -$pid );
+            select undef, undef, undef, 0.02;
+        }
+        kill 'KILL', -$pid;
+        kill 'KILL', $pid if !$reaped;
+        return if $reaped;
+    }
+    my $until = Time::HiRes::time() + 1;
+    while ( Time::HiRes::time() < $until ) {
+        return if waitpid( $pid, 1 ) != 0;
+        select undef, undef, undef, 0.02;
+    }
+    return;
+}
+
+# _windows_current_user($path)
 # Resolves the current Windows account as the DOMAIN\user identity icacls
 # prints. The environment names come first (a logon always sets them); whoami
 # is the fallback for a service logon without them. whoami lower-cases the
 # spelling, so callers must compare identities case-insensitively.
-# Input: none.
+# The whoami spawn is bounded (issue 781): a timeout answers
+# no user and warns one line naming the path concerned,
+# whoami and the timeout, never an invented identity.
+# Input: the path concerned, when the caller has one.
 # Output: DOMAIN\user string, or undef when neither source can answer.
 sub _windows_current_user {
+    my ($path) = @_;
     if ( defined $ENV{USERNAME} && $ENV{USERNAME} ne '' ) {
         return defined $ENV{USERDOMAIN} && $ENV{USERDOMAIN} ne '' ? "$ENV{USERDOMAIN}\\$ENV{USERNAME}" : $ENV{USERNAME};
     }
-    my ( $out, undef, $rc ) = _capture( sub { $SYSTEM_LAUNCHER->('whoami') } );
+    my ( $out, undef, $rc, $timed_out, $ms ) = _bounded_acl_capture('whoami');
+    if ($timed_out) {
+        warn 'whoami timed out after ' . $ms . ' ms for ' . ( defined $path && $path ne '' ? $path : 'the current user' ) . "\n";
+        return;
+    }
     return if $rc != 0;
     $out =~ s/\s+\z//;
     return $out ne '' ? $out : undef;
@@ -344,7 +485,14 @@ sub _windows_current_user {
 # fails (including a missing path), meaning the ACL cannot be verified.
 sub _windows_icacls_aces {
     my ($path) = @_;
-    my ( $out, $err, $rc ) = _capture( sub { $SYSTEM_LAUNCHER->( 'icacls', $path ) } );
+    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture( 'icacls', $path );
+    if ($timed_out) {
+        # Issue 781: exactly an icacls failure, so no path is
+        # verified owner-only on a read that never answered,
+        # with the path named instead of a silent hang.
+        warn "icacls read timed out after $ms ms for $path\n";
+        return;
+    }
     return if $rc != 0;
     my @aces;
     for my $line ( split /\r?\n/, $out ) {
@@ -379,7 +527,7 @@ sub windows_acl_is_owner_only {
     my ($path) = @_;
     return if !defined $path || $path eq '' || !-e $path;
     return if !is_real_windows();
-    my $user = _windows_current_user();
+    my $user = _windows_current_user($path);
     return if !defined $user;
     my $aces = _windows_icacls_aces($path);
     return if !defined $aces;
@@ -420,10 +568,11 @@ sub windows_acl_set_owner_only {
     my ($path) = @_;
     die "Missing path for Windows owner-only ACL\n" if !defined $path || $path eq '';
     return $path if _in_test_mode();
-    my $user = _windows_current_user();
+    my $user = _windows_current_user($path);
     die "Unable to determine the current Windows user for owner-only ACL on $path\n" if !defined $user;
     my $grant = -d $path ? "$user:(OI)(CI)F" : "$user:F";
-    my ( $out, $err, $rc ) = _capture( sub { $SYSTEM_LAUNCHER->( 'icacls', $path, '/inheritance:r', '/grant:r', $grant ) } );
+    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture( 'icacls', $path, '/inheritance:r', '/grant:r', $grant );
+    die "Unable to set owner-only ACL on $path: icacls timed out after $ms ms\n" if $timed_out;
     die sprintf "Unable to set owner-only ACL on %s: icacls exited %d: %s%s\n", $path, $rc, $out, $err if $rc != 0;
     return $path;
 }
