@@ -5850,7 +5850,13 @@ sub _stop_loop_failures {
     my @failures;
     for my $name (@names) {
         my $ok = eval { $self->{runner}->stop_loop($name); 1 };
-        next if $ok;
+        if ( $ok ) {
+            my $holder = $self->{runner}->can('_live_stop_holder')
+              ? $self->{runner}->_live_stop_holder($name) : undef;
+            push @failures,
+              "collector '$name' pid $holder unproven; left standing" if $holder;
+            next;
+        }
         my $error = $@ || 'unknown error';
         chomp $error;
         push @failures, "collector '$name' not proven stopped: $error";
@@ -6096,11 +6102,15 @@ sub stop_collectors {
     my %wanted = map { $_ => 1 } @{ $args{names} || [] };
     my @targets = $self->_collector_stop_targets( \%wanted, $args{structured} ? 1 : 0 );
     my @names = map { $_->{name} } @targets;
+    my $supervisor_survivor;
     if (%wanted) {
-        $self->_remove_collector_supervisor_targets( \@names );
+        my $verdict = $self->_remove_collector_supervisor_targets( \@names );
+        $supervisor_survivor = $self->_collector_supervisor_live_holder
+          if defined $verdict && !$verdict;
     }
     else {
         $self->_stop_collector_supervisor;
+        $supervisor_survivor = $self->_collector_supervisor_live_holder;
     }
     my @stopped;
     for my $loop (@targets) {
@@ -6208,8 +6218,16 @@ sub stop_collectors {
             status => $verdict,
         };
     }
+    if ($supervisor_survivor) {
+        push @stopped, {
+            name   => 'collector supervisor',
+            pid    => $supervisor_survivor,
+            status => 'left standing',
+        };
+    }
     return @stopped if $args{structured} || $args{rows};
-    return @names;
+    return ( @names,
+        $supervisor_survivor ? "collector supervisor left standing" : () );
 }
 
 # _collector_pid_proven($name, $pid)
@@ -6409,7 +6427,10 @@ sub _collector_stop_targets {
             my $pid_text = <$fh>;
             close $fh;
             chomp $pid_text if defined $pid_text;
-            $pid = $pid_text if defined $pid_text && $pid_text =~ /^\d+$/;
+            $pid = $pid_text if defined $pid_text && $pid_text =~ /^[1-9][0-9]*$/;
+            my $holder = $self->{runner}->can('_live_stop_holder')
+              ? $self->{runner}->_live_stop_holder($name) : undef;
+            $pid = $holder if $holder;
             push @targets, {
                 name  => $name,
                 pid   => $pid,
@@ -7246,6 +7267,8 @@ sub _set_collector_supervisor_targets {
     my @targets = $self->_normalized_collector_watch_names($names);
     if ( !@targets ) {
         $self->_stop_collector_supervisor;
+        # Issue 574: survivor is 0, never undef plain success.
+        return 0 if $self->_collector_supervisor_live_holder;
         return;
     }
 
@@ -8321,6 +8344,33 @@ sub _shutdown_collector_supervisor {
     POSIX::_exit( $exit_code || 0 );
 }
 
+# _collector_supervisor_live_holder()
+# Issue 574: live same-namespace supervisor holder from a
+# valid pidfile, else state claiming one. Zero/torn/dead
+# pidfile never hides live state. Output: pid or undef.
+sub _collector_supervisor_live_holder {
+    my ($self) = @_;
+    return if !$self->{paths};
+    my $pidfile = $self->_collector_supervisor_pidfile;
+    if ( -f $pidfile ) {
+        open my $fh, '<', $pidfile or die "Unable to read $pidfile: $!";
+        my $pid = <$fh>;
+        CORE::close($fh);
+        chomp $pid if defined $pid;
+        return $pid + 0
+          if defined $pid && $pid =~ /\A[1-9][0-9]*\z/
+          && $self->_same_pid_namespace($pid) && $self->_pid_is_running($pid);
+    }
+    my $state = eval { $self->_collector_supervisor_state };
+    return if ref($state) ne 'HASH';
+    return if ( $state->{status} // '' ) !~ /\A(?:starting|running|error)\z/;
+    my $pid = $state->{pid};
+    return $pid + 0
+      if defined $pid && "$pid" =~ /\A[1-9][0-9]*\z/
+      && $self->_same_pid_namespace($pid) && $self->_pid_is_running($pid);
+    return;
+}
+
 # _stop_collector_supervisor()
 # Stops the background collector watchdog process when it is running.
 # Input: none.
@@ -8368,17 +8418,8 @@ sub _stop_collector_supervisor {
     if ( !$pid ) {
         # Issue 574: the unconditional tail must not forget
         # a live unproven holder the running check retained.
-        my $pidfile = $self->_collector_supervisor_pidfile;
-        my $holder  = -f $pidfile ? do {
-            open my $fh, '<', $pidfile or die "Unable to read $pidfile: $!";
-            my $text = <$fh>;
-            CORE::close($fh);
-            chomp $text if defined $text;
-            $text;
-        } : undef;
-        if ( defined $holder && $holder =~ /\A[1-9][0-9]*\z/
-            && $self->_same_pid_namespace($holder)
-            && $self->_pid_is_running($holder) )
+        my $holder = $self->_collector_supervisor_live_holder;
+        if ($holder)
         {
             warn "d2 stop: collector supervisor pid $holder is unproven; "
               . "left standing, record retained\n";
@@ -8412,10 +8453,7 @@ sub _collector_supervisor_running {
     # its record; callers see no proven supervisor, and
     # start still spawns and overwrites by its own road.
     # Dead or torn records clean as before.
-    return
-      if defined $pid && $pid =~ /\A[1-9][0-9]*\z/
-      && $self->_same_pid_namespace($pid)
-      && $self->_pid_is_running($pid);
+    return if $self->_collector_supervisor_live_holder;
     $self->_cleanup_collector_supervisor_files;
     return;
 }

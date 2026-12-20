@@ -2632,6 +2632,32 @@ sub _check_loop_lifetime_owner {
     $self->_shutdown_loop( $name, 'lifetime-owner-gone', $active_workers );
 }
 
+# _live_stop_holder($name)
+# Issue 574: live same-namespace holder a stop must judge:
+# valid pidfile pid, else state pid while status claims a
+# holder (starting/running/error). Zero/torn pidfile and
+# dead pidfile never hide live state; stopped/unparseable/
+# zero state claims nobody. Output: pid or undef.
+sub _live_stop_holder {
+    my ( $self, $name ) = @_;
+    my $pidfile = $self->_pidfile($name);
+    if ( -f $pidfile ) {
+        my $pid = eval { slurp_file($pidfile) };
+        chomp $pid if defined $pid;
+        return $pid + 0
+          if defined $pid && $pid =~ /\A[1-9][0-9]*\z/
+          && $self->_same_pid_namespace($pid) && $self->_pid_is_running($pid);
+    }
+    my $state = eval { $self->loop_state($name) };
+    return if ref($state) ne 'HASH';
+    return if ( $state->{status} // '' ) !~ /\A(?:starting|running|error)\z/;
+    my $pid = $state->{pid};
+    return $pid + 0
+      if defined $pid && "$pid" =~ /\A[1-9][0-9]*\z/
+      && $self->_same_pid_namespace($pid) && $self->_pid_is_running($pid);
+    return;
+}
+
 # stop_loop($name)
 # Stops a managed collector loop by collector name.
 # Input: collector name string.
@@ -2837,12 +2863,11 @@ sub stop_loop {
         # row and the CLI its rc. Dead, absent and foreign
         # holders keep the cleanup below; start/adopt is a
         # separate design and is not changed here.
-        if ( $pid && !$already_reaped && $same_namespace
-            && $self->_pid_is_running($pid) )
-        {
-            warn "Collector '$name' pid $pid is unproven; "
+        my $holder = $self->_live_stop_holder($name);
+        if ( $holder && !( $pid && $already_reaped && $holder == $pid ) ) {
+            warn "Collector '$name' pid $holder is unproven; "
               . "left standing, record retained\n";
-            return $pid;
+            return $holder;
         }
     }
     $self->{collectors}->mark_stopped($name);
@@ -2891,7 +2916,7 @@ sub running_loops {
         # and judge it left standing. Dead holders clean
         # as before. Start/adopt cleans by its own road,
         # unchanged.
-        next if $pid =~ /\A[1-9][0-9]*\z/ && $self->_pid_is_running($pid);
+        next if $self->_live_stop_holder($name);
         $self->_cleanup_loop_files($name);
     }
     closedir $dh;
