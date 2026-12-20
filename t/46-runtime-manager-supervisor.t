@@ -116,6 +116,128 @@ my $manager = Developer::Dashboard::RuntimeManager->new(
     runner      => $runner,
 );
 
+# Issue 617: a spawn whose start token cannot be read
+# fails closed, and a live pid is published only with its
+# token, so a spawn or record mock handing over a bare
+# number no process stands behind stages a holder the
+# product rightly refuses - or, worse, passes only while
+# no stranger happens to occupy the number (a tokenless
+# record for a pid not running is left as written, a live
+# one drops the pid). The cells below that judge a spawn
+# or a standing record therefore stand a real live child:
+# a bounded sleeper holding no harness pipe, registered
+# with the start token captured at spawn, ended only by
+# that proven generation and reaped, never a bare number.
+# On Windows no table token stands; the spawn layer holds
+# a handle per child until it is collected, so an own
+# child not yet exited cannot have had its pid reissued,
+# and that is the only tokenless signal here (t/1254's
+# rule). The real spawn is captured before any cell stubs
+# GoRoutine::spawn, so a spawn stub can launch the child
+# it hands the product.
+my $real_goroutine_spawn = \&Developer::Dashboard::GoRoutine::spawn;
+my %own_child_token;
+
+# _own_sleeper()
+# Starts one real bounded sleeper, streams on the null
+# device, and registers its captured start token.
+# Input: none. Output: the child's real pid.
+sub _own_sleeper {
+    my $null = File::Spec->devnull;
+    my $pid  = $real_goroutine_spawn->(
+        [ $^X, '-e', q{for ( 1 .. 1200 ) { select undef, undef, undef, 0.1 }} ],
+        { stdin => $null, stdout => $null, stderr => $null },
+    );
+    die "i617 sleeper spawn returned no pid\n" if !$pid;
+    my $token;
+    for ( 1 .. 40 ) {
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        $token = $row->{start_token} if ref $row eq 'HASH';
+        last if defined $token && $token ne '';
+        last if $^O eq 'MSWin32';
+        sleep 0.05;
+    }
+    die "i617 sleeper $pid start token never read; no unproven child is staged\n"
+      if $^O ne 'MSWin32' && ( !defined $token || $token eq '' );
+    $own_child_token{$pid} = $token;
+    return $pid;
+}
+
+# _end_own_child($pid)
+# Ends one registered sleeper by its captured generation
+# exact and reaps it, bounded, so no dead child is left
+# standing for a later reap cell to count.
+# Input: registered pid. Output: true value.
+sub _end_own_child {
+    my ($pid) = @_;
+    return 1 if !$pid || !exists $own_child_token{$pid};
+    my $token = delete $own_child_token{$pid};
+    if ( !Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+        if ( defined $token && $token ne '' ) {
+            eval { Developer::Dashboard::GoRoutine::validate_and_signal( $pid, $token, 9 ) };
+        }
+        elsif ( $^O eq 'MSWin32' ) {
+            kill 9, $pid;
+        }
+    }
+    for ( 1 .. 100 ) {
+        last if Developer::Dashboard::GoRoutine::process_exited($pid);
+        sleep 0.05;
+    }
+    die "i617 sleeper $pid still standing after its proven KILL\n"
+      if !Developer::Dashboard::GoRoutine::process_exited($pid);
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    return 1;
+}
+
+END { _end_own_child($_) for keys %own_child_token }
+
+# _record_names_child_exact($record, $pid)
+# Whether a record names the live child and carries its
+# start token exact, ticks deciding where they stand and
+# the creation epoch otherwise, as the gate reads.
+# Input: record hash reference and live pid.
+# Output: boolean.
+sub _record_names_child_exact {
+    my ( $record, $pid ) = @_;
+    return 0 if ref $record ne 'HASH' || ( $record->{pid} // 0 ) != $pid;
+    my $live = $manager->_identity_token($pid) or return 0;
+    return defined $record->{startticks} && "$record->{startticks}" eq $live->{ticks} ? 1 : 0
+      if defined $live->{ticks};
+    return defined $live->{started}
+      && defined $record->{starttime}
+      && "$record->{starttime}" eq $live->{started} ? 1 : 0;
+}
+
+# _supervisor_pidfile_text()
+# The collector supervisor pidfile exactly as published.
+# Input: none. Output: file text, or the empty string.
+sub _supervisor_pidfile_text {
+    open my $fh, '<', $manager->_collector_supervisor_pidfile or return '';
+    local $/;
+    my $text = <$fh>;
+    close $fh;
+    return defined $text ? $text : '';
+}
+
+# _shaped_is_windows($want)
+# The is_windows answer a shaped spawn cell may stage.
+# The command shape is the perl and helper stubs; the
+# start road itself branches on is_windows only for the
+# identity listing, and since 617 that listing must read
+# the real child or the spawn rightly dies. A Windows
+# shape therefore stands where procfs is read first or
+# the host is Windows, never on a host with no Windows
+# listing to read (macOS), and a Unix shape never cuts a
+# real Windows leg off from its own listing.
+# Input: wanted boolean. Output: boolean to stage.
+sub _shaped_is_windows {
+    my ($want) = @_;
+    return 1 if $^O eq 'MSWin32';
+    return 0 if !$want;
+    return $manager->_procfs_available ? 1 : 0;
+}
+
 is(
     $manager->_collector_supervisor_process_title,
     'd2 collector supervisor',
@@ -236,30 +358,42 @@ ok(
 }
 
 {
-    my $state = $manager->_write_collector_supervisor_state(
-        {
-            pid           => 3210,
-            process_name  => $manager->_collector_supervisor_process_title,
-            status        => 'running',
-            watched_names => [ 'alpha', 'beta' ],
-        }
-    );
-    is( $state->{pid}, 3210, 'collector supervisor state write returns the persisted payload' );
+    # Issue 617: the record stands a real live child with
+    # its token exact. A bare number here passed only while
+    # no stranger occupied it: a live tokenless pid is
+    # dropped by the writer, a dead one left as written.
+    my $child   = _own_sleeper();
+    my $payload = {
+        pid           => $child + 0,
+        process_name  => $manager->_collector_supervisor_process_title,
+        status        => 'running',
+        watched_names => [ 'alpha', 'beta' ],
+        $manager->_record_identity_fields( $child, 'collector-supervisor' ),
+    };
+    my $state = $manager->_write_collector_supervisor_state($payload);
+    is( $state->{pid}, $child, 'collector supervisor state write returns the persisted payload' );
     is_deeply(
         $manager->_collector_supervisor_state,
-        {
-            pid           => 3210,
-            process_name  => $manager->_collector_supervisor_process_title,
-            status        => 'running',
-            watched_names => [ 'alpha', 'beta' ],
-        },
-        'collector supervisor state reads back the persisted payload',
+        $payload,
+        'collector supervisor state reads back the persisted payload, start token and scope included',
     );
     ok( $manager->_cleanup_collector_supervisor_files, 'collector supervisor cleanup returns a true value' );
     ok( !-f $manager->_collector_supervisor_statefile, 'collector supervisor cleanup removes the state file' );
+    _end_own_child($child);
 }
 
 {
+    # As above, and the child and its token are read before
+    # the Windows shape stands, so the identity listing is
+    # the host's own on every leg.
+    my $child   = _own_sleeper();
+    my $payload = {
+        pid           => $child + 0,
+        process_name  => $manager->_collector_supervisor_process_title,
+        status        => 'running',
+        watched_names => ['gamma'],
+        $manager->_record_identity_fields( $child, 'collector-supervisor' ),
+    };
     my $rename_attempt = 0;
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 1 };
@@ -276,26 +410,15 @@ ok(
         my ( undef, $source, $target ) = @_;
         return ( CORE::rename( $source, $target ) ? 1 : 0, $! );
     };
-    my $state = $manager->_write_collector_supervisor_state(
-        {
-            pid           => 6543,
-            process_name  => $manager->_collector_supervisor_process_title,
-            status        => 'running',
-            watched_names => ['gamma'],
-        }
-    );
-    is( $state->{pid}, 6543, '_write_collector_supervisor_state returns the payload after the Windows PowerShell replacement fallback' );
+    my $state = $manager->_write_collector_supervisor_state($payload);
+    is( $state->{pid}, $child, '_write_collector_supervisor_state returns the payload after the Windows PowerShell replacement fallback' );
     is_deeply(
         $manager->_collector_supervisor_state,
-        {
-            pid           => 6543,
-            process_name  => $manager->_collector_supervisor_process_title,
-            status        => 'running',
-            watched_names => ['gamma'],
-        },
-        '_write_collector_supervisor_state persists the payload after the Windows PowerShell replacement fallback',
+        $payload,
+        '_write_collector_supervisor_state persists the payload after the Windows PowerShell replacement fallback, start token and scope included',
     );
     ok( $manager->_cleanup_collector_supervisor_files, 'collector supervisor cleanup still works after the Windows replacement fallback path' );
+    _end_own_child($child);
 }
 
 {
@@ -438,10 +561,23 @@ ok(
 }
 
 {
+    # Issue 617: an already-running supervisor is a real
+    # child its standing record proves token exact, never a
+    # bare number the rewrite would drop the pid from while
+    # a stranger occupied it.
+    my $child = _own_sleeper();
+    $manager->_write_collector_supervisor_state(
+        {
+            pid           => $child + 0,
+            status        => 'running',
+            watched_names => ['alpha'],
+            $manager->_record_identity_fields( $child, 'collector-supervisor' ),
+        }
+    );
     no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return 7654 };
+    local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return $child };
     my $pid = $manager->_set_collector_supervisor_targets( [ 'beta', 'alpha' ] );
-    is( $pid, 7654, 'collector supervisor target updates keep an already-running supervisor' );
+    is( $pid, $child, 'collector supervisor target updates keep an already-running supervisor' );
     is_deeply(
         $manager->_collector_supervisor_state->{watched_names},
         [ 'alpha', 'beta' ],
@@ -452,6 +588,12 @@ ok(
         'running',
         'collector supervisor target updates mark existing watchdogs as running',
     );
+    ok(
+        _record_names_child_exact( $manager->_collector_supervisor_state, $child ),
+        'collector supervisor target updates keep the running generation pid and start token exact',
+    );
+    $manager->_cleanup_collector_supervisor_files;
+    _end_own_child($child);
 }
 
 {
@@ -507,9 +649,15 @@ ok(
 }
 
 {
-    my ( $spawned_argv, $spawned_options );
+    # Issue 617: the spawn stub records the Windows-shaped
+    # command and options, then stands a real live child
+    # behind the pid it hands back. The bare number it used
+    # to return has no start token, so the fail-closed spawn
+    # rightly died qualified and published nothing.
+    my ( $spawned_argv, $spawned_options, $child );
+    my $shaped = _shaped_is_windows(1);
     no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { $shaped };
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_current_perl_command = sub { return 'perl.exe' };
     local *Developer::Dashboard::RuntimeManager::_dashboard_core_helper_path = sub {
@@ -518,14 +666,14 @@ ok(
     };
     local *Developer::Dashboard::GoRoutine::spawn = sub {
         ( $spawned_argv, $spawned_options ) = @_;
-        return 5566;
+        return $child = _own_sleeper();
     };
     $manager->_write_collector_supervisor_state(
         {
             watched_names => ['alpha'],
         }
     );
-    is( $manager->_start_collector_supervisor, 5566, 'collector supervisor starts through the Windows detached helper path' );
+    is( $manager->_start_collector_supervisor, $child, 'collector supervisor starts through the Windows detached helper path' );
     is_deeply(
         $spawned_argv,
         [ 'perl.exe', $manager->_perl_library_args, 'C:/dd/collector-supervisor-foreground', 'collector-supervisor-foreground' ],
@@ -541,7 +689,14 @@ ok(
         },
         'collector supervisor start redirects helper standard streams',
     );
-    is( $manager->_collector_supervisor_state->{pid}, 5566, 'collector supervisor Windows start persists the supervisor pid' );
+    is( $manager->_collector_supervisor_state->{pid}, $child, 'collector supervisor Windows start persists the supervisor pid' );
+    ok(
+        _record_names_child_exact( $manager->_collector_supervisor_state, $child ),
+        'collector supervisor Windows start persists the live child start token exact, never a bare pid',
+    );
+    is( _supervisor_pidfile_text(), "$child", 'collector supervisor Windows start publishes the live child pidfile beside its complete record' );
+    $manager->_cleanup_collector_supervisor_files;
+    _end_own_child($child);
 }
 
 {
@@ -556,10 +711,15 @@ ok(
 }
 
 {
+    # The same real child behind the Unix-shaped spawn, for
+    # the same reason: a bare number is a tokenless spawn
+    # the product refuses, however the command is shaped.
     my $child_pid;
+    my $child;
+    my $shaped = _shaped_is_windows(0);
     no warnings 'redefine';
     my ( $spawned_argv, $spawned_options );
-    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { $shaped };
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_current_perl_command = sub { return 'perl' };
     local *Developer::Dashboard::RuntimeManager::_dashboard_core_helper_path = sub {
@@ -568,7 +728,7 @@ ok(
     };
     local *Developer::Dashboard::GoRoutine::spawn = sub {
         ( $spawned_argv, $spawned_options ) = @_;
-        return 6677;
+        return $child = _own_sleeper();
     };
     $manager->_write_collector_supervisor_state(
         {
@@ -576,13 +736,20 @@ ok(
         }
     );
     $child_pid = $manager->_start_collector_supervisor;
-    is( $child_pid, 6677, 'collector supervisor starts through the GoRoutine process path on Unix' );
+    is( $child_pid, $child, 'collector supervisor starts through the GoRoutine process path on Unix' );
     is_deeply(
         $spawned_argv,
         [ 'perl', $manager->_perl_library_args, '/tmp/collector-supervisor-foreground', 'collector-supervisor-foreground' ],
         'collector supervisor launches the private foreground helper on Unix',
     );
     is( $spawned_options->{stdout}, $files->collector_log, 'Unix supervisor output is redirected to the collector log' );
+    ok(
+        _record_names_child_exact( $manager->_collector_supervisor_state, $child ),
+        'collector supervisor Unix start persists the live child pid and start token exact, never a bare pid',
+    );
+    is( _supervisor_pidfile_text(), "$child", 'collector supervisor Unix start publishes the live child pidfile beside its complete record' );
+    $manager->_cleanup_collector_supervisor_files;
+    _end_own_child($child);
 }
 
 {
@@ -1382,7 +1549,23 @@ ok(
     # there, is candidacy only - a recycled pid listening on the port
     # would look exactly like this.
     $manager->_cleanup_web_files;
-    $manager->_write_web_state( { host => '127.0.0.1', pid => $web_pid + 0, port => $port, status => 'running', workers => 1 } );
+    # Written straight to disk: a pre-617 tokenless legacy
+    # record. The state writer itself now drops a live
+    # tokenless pid, so through it this cell would judge a
+    # pid-less record and the tokenless control would pass
+    # vacuously.
+    {
+        open my $fh, '>', $manager->{files}->web_state or die $!;
+        print {$fh} '{"host":"127.0.0.1","pid":' . ( $web_pid + 0 )
+          . ',"port":' . $port . ',"status":"running","workers":1}';
+        close $fh;
+    }
+    ok(
+        ( $manager->web_state->{pid} // 0 ) == $web_pid
+          && !defined $manager->web_state->{startticks}
+          && !defined $manager->web_state->{starttime},
+        'real route premise: the standing web record names the live pid with no start token at all',
+    );
     @listeners = ( $web_pid );
     $title     = undef;
     is( $class->_run_web_lifetime_owner_watcher( $web_pid, $watcher_log ), 0,

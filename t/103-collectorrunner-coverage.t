@@ -95,6 +95,130 @@ my $runner          = Developer::Dashboard::CollectorRunner->new(
     paths      => $paths,
 );
 
+
+# Issue 617: a spawn whose start token cannot be read
+# fails closed, and a live pid is published only with its
+# token, so a spawn mock handing over a bare number no
+# process stands behind stages a holder the product
+# rightly refuses. The spawn cells below therefore stand
+# a real live child: a bounded sleeper holding no harness
+# pipe, registered with the start token captured at
+# spawn, ended only by that proven generation and reaped,
+# never a bare number (t/46's discipline). On Windows no
+# table token stands; the spawn layer holds a handle per
+# child until it is collected, so an own child not yet
+# exited cannot have had its pid reissued, and that is
+# the only tokenless signal here. The real spawn is
+# captured before any cell stubs it, so a spawn stub can
+# launch the child it hands the product.
+my $i617_real_spawn = \&Developer::Dashboard::GoRoutine::spawn;
+my %i617_child_token;
+
+# _i617_sleeper()
+# Starts one real bounded sleeper, streams on the null
+# device, and registers its captured start token.
+# Input: none. Output: the child's real pid.
+sub _i617_sleeper {
+    my $null = File::Spec->devnull;
+    my $pid  = $i617_real_spawn->(
+        [ $^X, '-e', q{for ( 1 .. 1200 ) { select undef, undef, undef, 0.1 }} ],
+        { stdin => $null, stdout => $null, stderr => $null },
+    );
+    die "i617 sleeper spawn returned no pid\n" if !$pid;
+    my $token;
+    for ( 1 .. 40 ) {
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        $token = $row->{start_token} if ref $row eq 'HASH';
+        last if defined $token && $token ne '';
+        last if $^O eq 'MSWin32';
+        select undef, undef, undef, 0.05;
+    }
+    die "i617 sleeper $pid start token never read; no unproven child is staged\n"
+      if $^O ne 'MSWin32' && ( !defined $token || $token eq '' );
+    $i617_child_token{$pid} = $token;
+    return $pid;
+}
+
+# _i617_end_child($pid)
+# Ends one registered sleeper by its captured generation
+# exact and reaps it, bounded.
+# Input: registered pid. Output: true value.
+sub _i617_end_child {
+    my ($pid) = @_;
+    return 1 if !$pid || !exists $i617_child_token{$pid};
+    my $token = delete $i617_child_token{$pid};
+    if ( !Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+        if ( defined $token && $token ne '' ) {
+            eval { Developer::Dashboard::GoRoutine::validate_and_signal( $pid, $token, 9 ) };
+        }
+        elsif ( $^O eq 'MSWin32' ) {
+            Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
+        }
+    }
+    for ( 1 .. 100 ) {
+        last if Developer::Dashboard::GoRoutine::process_exited($pid);
+        select undef, undef, undef, 0.05;
+    }
+    die "i617 sleeper $pid still standing after its proven KILL\n"
+      if !Developer::Dashboard::GoRoutine::process_exited($pid);
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    return 1;
+}
+
+END { _i617_end_child($_) for keys %i617_child_token }
+
+# _i617_record_exact($record, $pid, \%live_fields)
+# Whether a record names the live child and carries every
+# start token field the live holder reads, exact, and at
+# least one token field at all.
+# Input: record, live pid, live identity fields.
+# Output: boolean.
+sub _i617_record_exact {
+    my ( $record, $pid, $live ) = @_;
+    return 0 if ref $record ne 'HASH' || ( $record->{pid} // 0 ) != $pid;
+    my @fields = grep { defined $live->{$_} } qw(startticks starttime);
+    return 0 if !@fields;
+    return 0 if grep { !defined $record->{$_} || "$record->{$_}" ne "$live->{$_}" } @fields;
+    return 1;
+}
+
+# _i617_raw_loop_state($runner, $name, \%record)
+# A pre-617 legacy loop record written straight to disk.
+# Through the state writer another live tokenless pid is
+# now dropped, so a tokenless legacy cell staged through
+# the writer judges a pid-less record and passes
+# vacuously, never the legacy one it names.
+# Input: runner, name, record. Output: true value.
+sub _i617_raw_loop_state {
+    my ( $runner, $name, $record ) = @_;
+    make_path( $runner->{paths}->collector_dir($name) );
+    open my $fh, '>', $runner->_statefile($name) or die $!;
+    print {$fh} json_encode($record);
+    close $fh or die $!;
+    return 1;
+}
+
+# _i617_loop_tokenless_premise($runner, $name, $pid)
+# Whether the standing loop record names the live pid
+# with no start token at all.
+# Input: runner, name, pid. Output: boolean.
+sub _i617_loop_tokenless_premise {
+    my ( $runner, $name, $pid ) = @_;
+    my $state = $runner->loop_state($name);
+    return ref $state eq 'HASH' && ( $state->{pid} // 0 ) == $pid
+      && !defined $state->{startticks} && !defined $state->{starttime} ? 1 : 0;
+}
+
+# _i617_loop_record_exact($runner, $name, $pid)
+# Whether the standing loop record names the live child
+# with its start token exact.
+# Input: runner, name, pid. Output: boolean.
+sub _i617_loop_record_exact {
+    my ( $runner, $name, $pid ) = @_;
+    return _i617_record_exact( $runner->loop_state($name), $pid,
+        { $runner->_loop_identity_fields($pid) } );
+}
+
 {
     my $cwd_marker = File::Spec->catfile( $home, 'goroutine-child-cwd.txt' );
     my $source = q{
@@ -964,7 +1088,13 @@ else {
         my ( $ok ) = $runner->_overwrite_state_file_in_place( $src, File::Spec->catfile( $home, 'no-such-dir', 'ovr-tgt' ) );
         is( $ok, 0, '_overwrite_state_file_in_place fails when the target cannot be opened' );
     }
-    {
+    SKIP: {
+        # Character device only, and absent is a named owed leg, never a
+        # pass (a plain open of a missing /dev/full on a root leg would
+        # recreate it as a regular file, and on Windows this cell once
+        # greened vacuously on the open failure alone).
+        skip '/dev/full absent or not a character device; in-place flush leg owed named, never a pass', 2
+          if !-c '/dev/full';
         # Writing more than one PerlIO buffer to /dev/full makes the mid-print
         # flush fail. The implicit close of the returned-from handle then re-tries
         # the flush and emits an expected ENOSPC close warning; tolerate exactly
@@ -977,8 +1107,21 @@ else {
         open my $sfh, '>', $src or die $!;
         print {$sfh} ( 'payload' x 5000 );    # larger than the PerlIO buffer so the write flushes mid-print
         close $sfh;
+        # Issue 617: the failure road once unlinked a target it had read
+        # no prior bytes from, and on a root leg this very cell DELETED
+        # /dev/full itself. _unlink_path is recorded and performs nothing
+        # here, so the cell keeps biting on that call without ever
+        # endangering the device, fixed code or not.
+        my @unlinks;
+        local *Developer::Dashboard::CollectorRunner::_unlink_path = sub {
+            push @unlinks, $_[1];
+            return 1;
+        };
         my ( $ok ) = $runner->_overwrite_state_file_in_place( $src, '/dev/full' );
         is( $ok, 0, '_overwrite_state_file_in_place fails when the target write cannot be flushed' );
+        ok( !grep( { $_ eq '/dev/full' } @unlinks ) && -c '/dev/full',
+            '_overwrite_state_file_in_place never unlinks a pre-existing device target on failure' )
+          or diag "unlinks=@unlinks";
     }
     {
         open my $sfh, '>', $src or die $!;
@@ -1536,25 +1679,44 @@ like( ( eval { $runner->start_loop( {} ); 1 } ? '' : $@ ), qr/missing name/, 'st
     make_path($dir_pidfile);
     no warnings 'redefine';
     local *Developer::Dashboard::CollectorRunner::_find_running_loop = sub { return undef };
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4242 };
-    like( ( eval { $runner->start_loop( { name => 'pidfiledir.loop', command => 'sleep 1', cwd => $home, interval => 5 } ); 1 } ? '' : $@ ), qr/Unable to write/, 'start_loop dies when the pidfile cannot be written' );
+    my $child;
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $child = _i617_sleeper() };
+    # Issue 617: the spawn is a real tokened child, so the
+    # failure judged is the atomic pidfile publish onto a
+    # directory, never the tokenless refusal ahead of it.
+    # Loud death, no pid returned as success, no pending
+    # litter beside the blocked pidfile.
+    my $returned;
+    my $err = eval { $returned = $runner->start_loop( { name => 'pidfiledir.loop', command => 'sleep 1', cwd => $home, interval => 5 } ); 1 } ? '' : $@;
+    like( $err, qr/Unable to write \Q$dir_pidfile\E: failed to publish/, 'start_loop dies when the pidfile cannot be written' );
+    is( $returned, undef, 'issue 617: a failed pidfile publish returns no pid as success' );
+    is_deeply( [ glob "$dir_pidfile.*.pending" ], [], 'issue 617: the failed publish leaves no pending litter' );
+    _i617_end_child($child);
 }
 {
     no warnings 'redefine';
     local *Developer::Dashboard::CollectorRunner::_find_running_loop = sub { return undef };
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 515151 };
-    is( $runner->start_loop( { name => 'parent.matching.loop', command => 'sleep 1', cwd => $home, interval => 5 } ), 515151, 'start_loop returns the GoRoutine process identifier' );
+    my $child;
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $child = _i617_sleeper() };
+    is( $runner->start_loop( { name => 'parent.matching.loop', command => 'sleep 1', cwd => $home, interval => 5 } ), $child, 'start_loop returns the GoRoutine process identifier' );
     my $state = $runner->loop_state('parent.matching.loop');
     ok( !exists $state->{configured_interval}, 'start_loop omits configured_interval when the effective interval matches' );
+    ok( _i617_loop_record_exact( $runner, 'parent.matching.loop', $child ),
+        'issue 617: start_loop records the live child start token exact, never a bare pid' );
     $runner->_cleanup_loop_files('parent.matching.loop');
+    _i617_end_child($child);
 }
 {
     no warnings 'redefine';
     local *Developer::Dashboard::CollectorRunner::_find_running_loop = sub { return undef };
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 525252 };
-    is( $runner->start_loop( { name => 'parent.floored.loop', command => 'dashboard status', cwd => $home, interval => 1 } ), 525252, 'start_loop returns the GoRoutine process identifier for a floored d2 collector' );
+    my $child;
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $child = _i617_sleeper() };
+    is( $runner->start_loop( { name => 'parent.floored.loop', command => 'dashboard status', cwd => $home, interval => 1 } ), $child, 'start_loop returns the GoRoutine process identifier for a floored d2 collector' );
     is( $runner->loop_state('parent.floored.loop')->{configured_interval}, 1, 'start_loop records configured_interval when the effective interval is floored' );
+    ok( _i617_loop_record_exact( $runner, 'parent.floored.loop', $child ),
+        'issue 617: the floored loop record carries the live child start token exact' );
     $runner->_cleanup_loop_files('parent.floored.loop');
+    _i617_end_child($child);
 }
 
 # start_loop existing-pidfile branch: an already-running loop recognized by
@@ -1602,9 +1764,13 @@ like( ( eval { $runner->start_loop( {} ); 1 } ? '' : $@ ), qr/missing name/, 'st
     local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return undef };
     local *Developer::Dashboard::CollectorRunner::_read_process_title      = sub { return 'unrelated' };
     local *Developer::Dashboard::CollectorRunner::_find_running_loop       = sub { return undef };
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 636363 };
-    is( $runner->start_loop( { name => $name, command => 'sleep 1', cwd => $home, interval => 5 } ), 636363, 'start_loop replaces a stale pidfile and starts a new loop' );
+    my $child;
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $child = _i617_sleeper() };
+    is( $runner->start_loop( { name => $name, command => 'sleep 1', cwd => $home, interval => 5 } ), $child, 'start_loop replaces a stale pidfile and starts a new loop' );
+    ok( _i617_loop_record_exact( $runner, $name, $child ),
+        'issue 617: the replacement loop record carries the live child start token exact' );
     $runner->_cleanup_loop_files($name);
+    _i617_end_child($child);
 }
 {
     my $name = 'existing.falsypid.loop';
@@ -1613,9 +1779,13 @@ like( ( eval { $runner->start_loop( {} ); 1 } ? '' : $@ ), qr/missing name/, 'st
     close $fh;
     no warnings 'redefine';
     local *Developer::Dashboard::CollectorRunner::_find_running_loop = sub { return undef };
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 646464 };
-    is( $runner->start_loop( { name => $name, command => 'sleep 1', cwd => $home, interval => 5 } ), 646464, 'start_loop discards a falsy recorded pid and starts a new loop' );
+    my $child;
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $child = _i617_sleeper() };
+    is( $runner->start_loop( { name => $name, command => 'sleep 1', cwd => $home, interval => 5 } ), $child, 'start_loop discards a falsy recorded pid and starts a new loop' );
+    ok( _i617_loop_record_exact( $runner, $name, $child ),
+        'issue 617: the replacement loop record carries the live child start token exact' );
     $runner->_cleanup_loop_files($name);
+    _i617_end_child($child);
 }
 
 # ===========================================================================
@@ -1639,36 +1809,47 @@ like( ( eval { $runner->_start_windows_loop_process( job => {} ); 1 } ? '' : $@ 
     make_path($dir_pidfile);
     no warnings 'redefine';
     local *Developer::Dashboard::CollectorRunner::_windows_background_loop_command  = sub { return ('cmd') };
-    local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command = sub { return 9191 };
-    like(
-        ( eval { $runner->_start_windows_loop_process( job => { name => 'winpiddir' }, name => 'winpiddir', title => 't', interval => 5, configured_interval => 10, schedule_mode => 'interval' ); 1 } ? '' : $@ ),
-        qr/Unable to write/,
-        '_start_windows_loop_process dies when the detached pidfile cannot be written',
-    );
+    my $child;
+    local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command = sub { return $child = _i617_sleeper() };
+    my $returned;
+    my $err = eval { $returned = $runner->_start_windows_loop_process( job => { name => 'winpiddir' }, name => 'winpiddir', title => 't', interval => 5, configured_interval => 10, schedule_mode => 'interval' ); 1 } ? '' : $@;
+    like( $err, qr/Unable to write \Q$dir_pidfile\E: failed to publish/,
+        '_start_windows_loop_process dies when the detached pidfile cannot be written' );
+    is( $returned, undef, 'issue 617: the detached failed publish returns no pid as success' );
+    is_deeply( [ glob "$dir_pidfile.*.pending" ], [], 'issue 617: the detached failed publish leaves no pending litter' );
+    _i617_end_child($child);
 }
 {
     no warnings 'redefine';
     local *Developer::Dashboard::CollectorRunner::_windows_background_loop_command  = sub { return ('cmd') };
-    local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command = sub { return 8181 };
+    my $child;
+    local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command = sub { return $child = _i617_sleeper() };
     is(
         $runner->_start_windows_loop_process( job => { name => 'windiff', command => 'x' }, name => 'windiff', title => 't', interval => 5, configured_interval => 10, schedule_mode => 'cron' ),
-        8181,
+        $child,
         '_start_windows_loop_process records a differing configured interval and returns the spawned pid',
     );
     is( $runner->loop_state('windiff')->{configured_interval}, 10, '_start_windows_loop_process persists a differing configured interval' );
+    ok( _i617_loop_record_exact( $runner, 'windiff', $child ),
+        'issue 617: the detached loop record carries the live child start token exact' );
     $runner->_cleanup_loop_files('windiff');
+    _i617_end_child($child);
 }
 {
     no warnings 'redefine';
     local *Developer::Dashboard::CollectorRunner::_windows_background_loop_command  = sub { return ('cmd') };
-    local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command = sub { return 7171 };
+    my $child;
+    local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command = sub { return $child = _i617_sleeper() };
     is(
         $runner->_start_windows_loop_process( job => { name => 'winsame', command => 'x' }, name => 'winsame' ),
-        7171,
+        $child,
         '_start_windows_loop_process defaults title/interval/schedule and returns the spawned pid',
     );
     ok( !exists $runner->loop_state('winsame')->{configured_interval}, '_start_windows_loop_process omits configured_interval when defaults match' );
+    ok( _i617_loop_record_exact( $runner, 'winsame', $child ),
+        'issue 617: the defaulted detached loop record carries the live child start token exact' );
     $runner->_cleanup_loop_files('winsame');
+    _i617_end_child($child);
 }
 
 # ===========================================================================
@@ -2298,13 +2479,15 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     open my $fh, '>', $pidfile or die $!;
     print {$fh} $child;
     close $fh;
-    $runner->_write_loop_state( $name, { pid => $child, name => $name, process_name => $runner->_process_title($name), status => 'running' } );
+    _i617_raw_loop_state( $runner, $name, { pid => $child, name => $name, process_name => $runner->_process_title($name), status => 'running' } );
     {
         no warnings 'redefine';
         local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
             my ( undef, undef, $key ) = @_;
             return $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME' ? $name : undef;
         };
+        ok( _i617_loop_tokenless_premise( $runner, $name, $child ),
+            'issue 617 premise: the stop record names the live pid tokenless, never dropped by the writer' );
         is( $runner->_is_managed_loop( $child, $name ), 0,
             'a bare name marker and tokenless record prove no loop to stop' );
         local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = _scoped_loop_markers( $runner, $name, $child );
@@ -2323,7 +2506,7 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     open my $fh, '>', $pidfile or die $!;
     print {$fh} $child;
     close $fh;
-    $runner->_write_loop_state( $name, { pid => $child, name => $name, process_name => $runner->_process_title($name), status => 'running' } );
+    _i617_raw_loop_state( $runner, $name, { pid => $child, name => $name, process_name => $runner->_process_title($name), status => 'running' } );
     {
         no warnings 'redefine';
         local *Developer::Dashboard::CollectorRunner::is_windows               = sub { return 1 };
@@ -2346,7 +2529,7 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     open my $fh, '>', $pidfile or die $!;
     print {$fh} $child;
     close $fh;
-    $runner->_write_loop_state( $name, { pid => $child, name => $name, process_name => $runner->_process_title($name), status => 'running' } );
+    _i617_raw_loop_state( $runner, $name, { pid => $child, name => $name, process_name => $runner->_process_title($name), status => 'running' } );
     select undef, undef, undef, 0.1;
     is( $runner->stop_loop($name), $child, 'stop_loop returns the pid of an already-exited loop it reaps' );
 }
@@ -2377,7 +2560,9 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     open my $fh, '>', $pidfile or die $!;
     print {$fh} $child;
     close $fh;
-    $runner->_write_loop_state( $name, { pid => $child, name => $name, process_name => 'unrelated-title', status => 'running', active_worker_pids => [ 2000000001 ] } );
+    _i617_raw_loop_state( $runner, $name, { pid => $child, name => $name, process_name => 'unrelated-title', status => 'running', active_worker_pids => [ 2000000001 ] } );
+    ok( _i617_loop_tokenless_premise( $runner, $name, $child ),
+        'issue 617 premise: the unrecognized record names the live pid tokenless, never dropped by the writer' );
     {
         no warnings 'redefine';
         local *Developer::Dashboard::CollectorRunner::_read_process_env_marker  = sub { return undef };

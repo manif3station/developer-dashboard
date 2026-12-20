@@ -7,7 +7,7 @@ use warnings;
 # test is compiled. They only misbehave for exact, explicitly registered
 # operations, so the failure paths run identically for root and non-root users
 # (chmod-based failures are not reliable when the suite runs as root).
-our ( %OPEN_FAIL, %OPEN_REDIRECT, %OPEN_AUTOFLUSH, $TIED_OPENED, $PIPE_FAIL, $SEEK_FAIL, $SYSREAD_UNDEF );
+our ( %OPEN_FAIL, %OPEN_REDIRECT, %OPEN_AUTOFLUSH, %PENDING_FAULT, $TIED_OPENED, $PIPE_FAIL, $SEEK_FAIL, $SYSREAD_UNDEF );
 
 BEGIN {
     require Symbol;
@@ -21,7 +21,23 @@ BEGIN {
                     return 0;
                 }
             }
-            if ( my $redirect = $OPEN_REDIRECT{ $_[2] } ) {
+            # Issue 617: a pidfile publishes atomically, a
+            # checked pending write beside it then
+            # replacement, so the pidfile path itself is
+            # never opened for writing. A fault registered
+            # for a pidfile lands on its actual publish
+            # seat, the pending file, and on nothing else.
+            my $redirect  = $OPEN_REDIRECT{ $_[2] };
+            my $autoflush = $OPEN_AUTOFLUSH{ $_[2] };
+            for my $base ( keys %PENDING_FAULT ) {
+                next if $_[1] ne '>' || $_[2] !~ /^\Q$base\E\.\d+\.\d+\.pending\z/;
+                my $fault = $PENDING_FAULT{$base};
+                if ( !ref $fault ) { $! = 13; return 0 }
+                $redirect  = [ @{$fault}[ 0 .. 1 ] ];
+                $autoflush = $fault->[2];
+                last;
+            }
+            if ($redirect) {
                 if ( $redirect->[0] eq 'TIED_CLOSE_FAIL' || $redirect->[0] eq 'TIED_PRINT_FAIL' ) {
                     $TIED_OPENED++;
                     $_[0] = Symbol::gensym() if !defined $_[0];
@@ -30,7 +46,7 @@ BEGIN {
                     return 1;
                 }
                 my $opened = CORE::open( $_[0], $redirect->[0], @{$redirect}[ 1 .. $#{$redirect} ] );
-                if ( $opened && $OPEN_AUTOFLUSH{ $_[2] } ) {
+                if ( $opened && $autoflush ) {
                     my $selected = select( $_[0] );
                     $| = 1;
                     select($selected);
@@ -149,6 +165,111 @@ my %new_args = (
     runner      => Local::FailRunner->new,
 );
 my $manager = Developer::Dashboard::RuntimeManager->new(%new_args);
+
+# Issue 617: a spawn whose start token cannot be read
+# fails closed, and a live pid is published only with its
+# token, so a spawn mock handing over a bare number no
+# process stands behind stages a holder the product
+# rightly refuses. The spawn cells below therefore stand
+# a real live child: a bounded sleeper holding no harness
+# pipe, registered with the start token captured at
+# spawn, ended only by that proven generation and reaped,
+# never a bare number (t/46's discipline). On Windows no
+# table token stands; the spawn layer holds a handle per
+# child until it is collected, so an own child not yet
+# exited cannot have had its pid reissued, and that is
+# the only tokenless signal here. The real spawn is
+# captured before any cell stubs it, so a spawn stub can
+# launch the child it hands the product.
+my $i617_real_spawn = \&Developer::Dashboard::GoRoutine::spawn;
+my %i617_child_token;
+
+# _i617_sleeper()
+# Starts one real bounded sleeper, streams on the null
+# device, and registers its captured start token.
+# Input: none. Output: the child's real pid.
+sub _i617_sleeper {
+    my $null = File::Spec->devnull;
+    my $pid  = $i617_real_spawn->(
+        [ $^X, '-e', q{for ( 1 .. 1200 ) { select undef, undef, undef, 0.1 }} ],
+        { stdin => $null, stdout => $null, stderr => $null },
+    );
+    die "i617 sleeper spawn returned no pid\n" if !$pid;
+    my $token;
+    for ( 1 .. 40 ) {
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        $token = $row->{start_token} if ref $row eq 'HASH';
+        last if defined $token && $token ne '';
+        last if $^O eq 'MSWin32';
+        select undef, undef, undef, 0.05;
+    }
+    die "i617 sleeper $pid start token never read; no unproven child is staged\n"
+      if $^O ne 'MSWin32' && ( !defined $token || $token eq '' );
+    $i617_child_token{$pid} = $token;
+    return $pid;
+}
+
+# _i617_end_child($pid)
+# Ends one registered sleeper by its captured generation
+# exact and reaps it, bounded.
+# Input: registered pid. Output: true value.
+sub _i617_end_child {
+    my ($pid) = @_;
+    return 1 if !$pid || !exists $i617_child_token{$pid};
+    my $token = delete $i617_child_token{$pid};
+    if ( !Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+        if ( defined $token && $token ne '' ) {
+            eval { Developer::Dashboard::GoRoutine::validate_and_signal( $pid, $token, 9 ) };
+        }
+        elsif ( $^O eq 'MSWin32' ) {
+            Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
+        }
+    }
+    for ( 1 .. 100 ) {
+        last if Developer::Dashboard::GoRoutine::process_exited($pid);
+        select undef, undef, undef, 0.05;
+    }
+    die "i617 sleeper $pid still standing after its proven KILL\n"
+      if !Developer::Dashboard::GoRoutine::process_exited($pid);
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    return 1;
+}
+
+END { _i617_end_child($_) for keys %i617_child_token }
+
+# _i617_record_exact($record, $pid, \%live_fields)
+# Whether a record names the live child and carries every
+# start token field the live holder reads, exact, and at
+# least one token field at all.
+# Input: record, live pid, live identity fields.
+# Output: boolean.
+sub _i617_record_exact {
+    my ( $record, $pid, $live ) = @_;
+    return 0 if ref $record ne 'HASH' || ( $record->{pid} // 0 ) != $pid;
+    my @fields = grep { defined $live->{$_} } qw(startticks starttime);
+    return 0 if !@fields;
+    return 0 if grep { !defined $record->{$_} || "$record->{$_}" ne "$live->{$_}" } @fields;
+    return 1;
+}
+
+# _i617_seed_text($path, $text) / _i617_text($path)
+# Seeds and reads one small file exact, for the prior
+# pidfile a failed atomic publish must leave untouched.
+sub _i617_seed_text {
+    my ( $path, $text ) = @_;
+    CORE::open( my $fh, '>', $path ) or die $!;
+    print {$fh} $text;
+    close $fh or die $!;
+    return 1;
+}
+sub _i617_text {
+    my ($path) = @_;
+    CORE::open( my $fh, '<', $path ) or return undef;
+    local $/;
+    my $text = <$fh>;
+    close $fh;
+    return $text;
+}
 my $stub_collectors = bless {}, 'Local::StubCollectors';
 is( Developer::Dashboard::RuntimeManager->new( %new_args, collectors => $stub_collectors )->{collectors}, $stub_collectors, 'an injected collectors object is kept' );
 isa_ok( $manager->{collectors}, 'Developer::Dashboard::Collector', 'a default collectors object is built when none is injected' );
@@ -192,7 +313,16 @@ sub capture_failure {
         ];
     };
     my @terminated;
-    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    # Hostile ten, as t/100: on Windows the gated terminate
+    # takes the exact-pid transport, never the job-wide
+    # leaf. This cell never took that update, so it reds on
+    # master 9bb5f402 too - pre-existing, not 617 - and the
+    # real exact transport ran at a synthetic number. The
+    # job leaf is captured under its own name, so reaching
+    # it reds here.
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, "job:$_[0]"; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids =
+      sub { my ( undef, @p ) = @_; push @terminated, @p; return scalar @p };
     local *Developer::Dashboard::GoRoutine::wait_process      = sub { return 255 };
     my $err = eval { $manager->_start_web_windows_background( host => '127.0.0.1', port => 47993, workers => 1, ssl => 0 ); 1 } ? '' : $@;
     like( $err, qr/Unable to start dashboard web service/, 'issue 479: a falsy Windows listener is a named failure, never the spawn as success' );
@@ -218,35 +348,59 @@ sub capture_failure {
         like( $@, qr/native spawn failure/, 'the collector supervisor reports native GoRoutine spawn failures' );
     }
     {
-        local *Developer::Dashboard::GoRoutine::spawn = sub { return 5151 };
-        local $OPEN_FAIL{"> $pidfile"} = ['fail'];
-        eval { $manager->_start_collector_supervisor };
-        like( $@, qr/Unable to write \Q$pidfile\E/, 'the supervisor start dies when its pidfile cannot be written' );
+        # Issue 617: a real tokened child, so the failure
+        # judged is the atomic publish, never the tokenless
+        # refusal ahead of it; the fault lands on the
+        # pending seat. Loud death, no pid as success, the
+        # prior pidfile exact, no pending litter.
+        my $child;
+        local *Developer::Dashboard::GoRoutine::spawn = sub { return $child = _i617_sleeper() };
+        _i617_seed_text( $pidfile, '1111' );
+        local $PENDING_FAULT{$pidfile} = 'FAIL';
+        my $returned;
+        my $err = eval { $returned = $manager->_start_collector_supervisor; 1 } ? '' : $@;
+        like( $err, qr/Unable to write \Q$pidfile\E/, 'the supervisor start dies when its pidfile cannot be written' );
+        is( $returned, undef, 'issue 617: a failed pidfile open returns no supervisor pid as success' );
+        is( _i617_text($pidfile), '1111', 'issue 617: the failed publish leaves the prior pidfile exact' );
+        is_deeply( [ glob "$pidfile.*.pending" ], [], 'issue 617: the failed publish leaves no pending litter' );
+        $manager->_cleanup_collector_supervisor_files;
+        _i617_end_child($child);
+        $manager->_write_collector_supervisor_state( { watched_names => ['alpha'] } );
     }
     {
         my $full = File::Spec->catfile( $work, 'collector-supervisor-full-device' );
         my $sink = File::Spec->catfile( $work, 'collector-supervisor-full-device-sink' );
         local *Developer::Dashboard::RuntimeManager::_collector_supervisor_pidfile = sub { return $full };
         local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return undef };
-        local *Developer::Dashboard::GoRoutine::spawn = sub { return 5152 };
-        local $OPEN_REDIRECT{$full} = [ '>:via(Local::FullDevice):perlio', $sink ];
-        local $OPEN_AUTOFLUSH{$full} = 1;
-        my ( $write_error, $write_stderr );
+        my $child;
+        local *Developer::Dashboard::GoRoutine::spawn = sub { return $child = _i617_sleeper() };
+        _i617_seed_text( $full, '1111' );
+        local $PENDING_FAULT{$full} = [ '>:via(Local::FullDevice):perlio', $sink, 1 ];
+        my ( $write_error, $write_stderr, $returned );
         ( undef, $write_stderr ) = capture {
-            eval { $manager->_start_collector_supervisor };
+            eval { $returned = $manager->_start_collector_supervisor };
             $write_error = $@;
         };
-        like( $write_error, qr/Unable to write collector supervisor pid to/, 'the supervisor start surfaces an immediate pidfile print failure' );
+        like( $write_error, qr/Unable to write \Q$full\E/, 'the supervisor start surfaces an immediate pidfile print failure' );
         is( $write_stderr, '', 'the supervisor closes a failed pidfile write without leaking a close warning' );
+        is( $returned, undef, 'issue 617: a failed pidfile print returns no supervisor pid as success' );
+        is( _i617_text($full), '1111', 'issue 617: a torn pending print never truncates the prior pidfile' );
+        is_deeply( [ glob "$full.*.pending" ], [], 'issue 617: the failed print leaves no pending litter' );
         $manager->_cleanup_collector_supervisor_files;
+        _i617_end_child($child);
 
         $manager->_write_collector_supervisor_state( { watched_names => ['alpha'] } );
-        $OPEN_REDIRECT{$full} = ['TIED_CLOSE_FAIL'];
+        _i617_seed_text( $full, '1111' );
+        $PENDING_FAULT{$full} = ['TIED_CLOSE_FAIL'];
         local $TIED_OPENED = 0;
-        eval { $manager->_start_collector_supervisor };
-        like( $@, qr/Unable to close collector supervisor pidfile/, 'the supervisor start surfaces a buffered pidfile close failure' );
+        my $close_returned;
+        my $close_err = eval { $close_returned = $manager->_start_collector_supervisor; 1 } ? '' : $@;
+        like( $close_err, qr/Unable to write \Q$full\E: failed to close/, 'the supervisor start surfaces a buffered pidfile close failure' );
         is( $TIED_OPENED, 1, 'the close-failure filehandle was opened through the deterministic tie' );
+        is( $close_returned, undef, 'issue 617: a failed pidfile close returns no supervisor pid as success' );
+        is( _i617_text($full), '1111', 'issue 617: a buffered close failure leaves the prior pidfile exact' );
         $manager->_cleanup_collector_supervisor_files;
+        _i617_end_child($child);
     }
 }
 
@@ -256,20 +410,35 @@ sub capture_failure {
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return undef };
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 5153 };
+    my $child;
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $child = _i617_sleeper() };
     $manager->_write_collector_supervisor_state( { watched_names => ['alpha'] } );
     my $pidfile = $manager->_collector_supervisor_pidfile;
     {
-        local $OPEN_REDIRECT{$pidfile} = ['TIED_PRINT_FAIL'];
-        my $error = capture_failure(sub { $manager->_start_collector_supervisor });
-        like( $error, qr/Unable to write collector supervisor pid to/,
+        _i617_seed_text( $pidfile, '1111' );
+        local $PENDING_FAULT{$pidfile} = ['TIED_PRINT_FAIL'];
+        my $returned;
+        my $error = capture_failure(sub { $returned = $manager->_start_collector_supervisor });
+        like( $error, qr/Unable to write \Q$pidfile\E/,
             'supervisor reports immediate pidfile print failure on all hosts' );
+        is( $returned, undef, 'issue 617: the tied print failure returns no pid as success' );
+        is( _i617_text($pidfile), '1111', 'issue 617: the tied print failure leaves the prior pidfile exact' );
+        $manager->_cleanup_collector_supervisor_files;
+        _i617_end_child($child);
+        $manager->_write_collector_supervisor_state( { watched_names => ['alpha'] } );
     }
     {
-        local $OPEN_REDIRECT{$pidfile} = ['TIED_CLOSE_FAIL'];
-        my $error = capture_failure(sub { $manager->_start_collector_supervisor });
-        like( $error, qr/Unable to close collector supervisor pidfile/,
+        _i617_seed_text( $pidfile, '1111' );
+        local $PENDING_FAULT{$pidfile} = ['TIED_CLOSE_FAIL'];
+        my $returned;
+        my $error = capture_failure(sub { $returned = $manager->_start_collector_supervisor });
+        like( $error, qr/Unable to write \Q$pidfile\E: failed to close/,
             'supervisor reports pidfile close failure on all hosts' );
+        is( $returned, undef, 'issue 617: the tied close failure returns no pid as success' );
+        is( _i617_text($pidfile), '1111', 'issue 617: the tied close failure leaves the prior pidfile exact' );
+        is_deeply( [ glob "$pidfile.*.pending" ], [], 'issue 617: the tied close failure leaves no pending litter' );
+        $manager->_cleanup_collector_supervisor_files;
+        _i617_end_child($child);
     }
 }
 

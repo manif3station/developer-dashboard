@@ -352,6 +352,7 @@ sub _write_raw {
 # release cell cannot be passed by the bound expiring.
 sub _spawn_held_starter {
     my ( $home, $port, $hold, $bound, $mode ) = @_;
+    _isolate_realtime617( $home, $port );
     my $starter;
     {
         local $ENV{HOME} = $home;
@@ -408,6 +409,49 @@ sub _hold_output {
         sleep 0.25;
     }
     return $out;
+}
+
+# Every real serve home gets its own realtime port, probed
+# free just before the spawn and written through the
+# product's own web settings (the t/09 proof 1145 shape).
+# Unseeded, a fresh home binds the box-wide default 7531,
+# so any neighbour serve standing on it - a parallel copy
+# of this file above all, whose foreground serves hold it
+# for seconds - makes this serve's companion bind fail,
+# and the staging parent then terminates its own child
+# before the web listener ever stands: the release cell
+# read exactly that on 20 Dec 2026, no listener in 120
+# seconds beside green premises, reproduced controlled by
+# occupying the configured realtime port (starter dead in
+# about 2 seconds, staging naming the realtime port, web
+# listener never; free, listener in about 3 seconds).
+# The web port itself was never the collision: it is an
+# OS ephemeral, and a foreign listener there would have
+# answered the poll, not silenced it. Named residual, as
+# t/09: a probed port is unreserved through a hold, so an
+# ephemeral redraw by a neighbour inside that window can
+# still take it - the starter diag below names that death
+# instead of leaving a bare red.
+sub _isolate_realtime617 {
+    my ( $home, $web_port ) = @_;
+    my $port = _free_port();
+    $port = _free_port() while defined $web_port && $port == $web_port;
+    my ( undef, undef, undef, $config ) = _manager($home);
+    $config->save_global_web_settings( websocket_port => $port );
+    return $port;
+}
+
+# A workers serve that never listens must say why: the
+# starter's own output carries the staging death (a held
+# realtime or web port, a build failure), and its exited
+# state splits a dead starter from a slow one. Without
+# this, a 120 second no-listener red is undiagnosable.
+sub _starter_diag617 {
+    my ( $home, $starter ) = @_;
+    return 'starter=' . ( $starter // 'undef' )
+      . ' exited='
+      . ( $starter && Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0 )
+      . ' output: ' . _slurp617( "$home/out", "$home/err" );
 }
 
 sub _free_port {
@@ -622,6 +666,7 @@ sub _captured617 {
 # sequence never reads an earlier run's naming.
 sub _real_foreground_serve {
     my ( $h, $port, $tag ) = @_;
+    _isolate_realtime617( $h, $port );
     my $serve;
     {
         local $ENV{HOME} = $h;
@@ -1144,7 +1189,8 @@ SKIP: {
       or diag "starter output: $warn6";
     _write_raw( "$home6/hold.release", "release\n" ) if $held6;
     ok( $held6 && _listens_within( $port6, 120 ),
-        '617 seam: the release file frees the starter to a real listener' );
+        '617 seam: the release file frees the starter to a real listener' )
+      or diag _starter_diag617( $home6, $starter6 );
     ok( $held6 && _own_record617( $m6, $port6, undef ),
         '617 seam: the listener is this instance by its own record, not a stranger on a bare TCP number' );
     my ($stopped6) = _real_d2_stop($home6);
@@ -1459,6 +1505,7 @@ SKIP: {
 SKIP: {
     skip 'real workers road is POSIX here; Windows owed named', 2 if $^O eq 'MSWin32';
     my $h = tempdir( CLEANUP => 1 ); my $port = _free_port();
+    _isolate_realtime617( $h, $port );
     my $starter;
     {
         local $ENV{HOME} = $h; local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
@@ -1472,7 +1519,8 @@ SKIP: {
     }
     _register_own($starter);
     ok( _listens_within( $port, 120 ) && !-e "$h/hold.held",
-        '617 seam: without DD_TEST_MODE the hold variable is ignored and the road serves' );
+        '617 seam: without DD_TEST_MODE the hold variable is ignored and the road serves' )
+      or diag _starter_diag617( $h, $starter );
     my ($m) = _manager($h);
     my ($e) = _real_d2_stop($h);
     ok( $e && _listener_gone_within($port), '617 seam: that serve stops and is gone' );
@@ -1735,7 +1783,8 @@ SKIP: {
         my ($m) = _manager($h);
         my ($e) = _real_d2_stop($h);
         ok( !$held && !-e "$h/hold.held" && $served && $e && _listener_gone_within($port),
-            "617 safeguard: DD_TEST_MODE='$mode' never arms the hold, the road serves and stops" );
+            "617 safeguard: DD_TEST_MODE='$mode' never arms the hold, the road serves and stops" )
+          or diag _starter_diag617( $h, $starter );
         _cleanup_instance( $m, $starter );
     }
     for my $case ( [ 99999, 'an override past the default is capped at bound 600' ],
@@ -1754,7 +1803,8 @@ SKIP: {
         my $served = $held && _listens_within( $port, 120 );
         my ($e) = _real_d2_stop($h);
         ok( $served && $e && _listener_gone_within($port),
-            "617 safeguard: $name, and the release still serves and stops bounded" );
+            "617 safeguard: $name, and the release still serves and stops bounded" )
+          or diag _starter_diag617( $h, $starter );
         _cleanup_instance( $m, $starter );
     }
 }
@@ -4069,7 +4119,16 @@ I617CHILDB
     # test-only.
     SKIP: {
         my $full617 = 0;
-        if ( -e '/dev/full' && open my $pf, '>', '/dev/full' ) {
+        # Character device only, never -e: on 20 Dec 2026 a
+        # parallel root run unlinked /dev/full itself (a
+        # failed in-place overwrite removing a non-regular
+        # target it had read no prior bytes from), and the
+        # next plain open recreated it as a regular file
+        # whose close succeeds. Probing that file would
+        # truncate a stranger's bytes and read as a leg
+        # without the device; missing or non-device skips
+        # named, exactly as no device at all.
+        if ( -c '/dev/full' && open my $pf, '>', '/dev/full' ) {
             print {$pf} "port=1\nkind=bind\nattempt=$$\n";
             $full617 = CORE::close($pf) ? 0 : 1;
         }
@@ -4196,6 +4255,190 @@ I617CHILDB
                 '617 companion caller: an unpublishable bind failure warns loud and returns 0, the web start neither dies nor proceeds as recorded' )
               or diag "ret=" . ( $ret // 'undef' ) . " err=$err warn=$warn";
         }
+    }
+}
+
+# 617 in-place overwrite unlink (hostile, 20 Dec 2026).
+# _overwrite_state_file_in_place read the prior only when
+# -f the target, and its failure road unlinked the target
+# unconditionally whenever no prior bytes stood: on a root
+# leg that DELETED /dev/full itself (t/103's flush cell,
+# the device still missing on that box), and a regular
+# prior whose read failed is unlinked the same way. The
+# contract: a target entry that stood before the call -
+# character device, dangling symlink, unreadable regular -
+# is never unlinked on failure (refusing before the write
+# stands too); only a target the call itself created may
+# be cleaned away, and no torn file is left for it; a
+# readable prior still stands exact. In-place is this
+# helper's whole contract (it is called when rename was
+# denied), so the fault lands at its own close. No device
+# is ever at risk here and /dev/full is never touched: the
+# device shape is a tempdir symlink to /dev/null, the
+# buffered close failure and the prior-read failure are
+# CORE::GLOBAL open/close faults installed in a child
+# before the modules compile (the t/301 shape; chmod
+# proves nothing as root, and a FIFO open blocks, so the
+# device cell stands for the whole non-regular -f branch,
+# named), and the child's _unlink_path records every call
+# and refuses any path outside its own tempdir.
+SKIP: {
+    skip '617 in-place unlink cells are POSIX (symlinks, /dev/null, CORE fault child); Windows leg owed named, never a pass', 6
+      if $^O eq 'MSWin32';
+    my $child617u = <<'I617U';
+        our ( $TGT617U, $FAULT617U, $FAILREAD617U, $WFD617U, $FIRED617U );
+        BEGIN {
+            ( $TGT617U, $FAULT617U, $FAILREAD617U ) = @ARGV[ 2, 3, 4 ];
+            require Symbol;
+            *CORE::GLOBAL::open = sub (*;$@) {
+                if ( defined $_[0] && !ref $_[0] ) {
+                    my $g = Symbol::qualify_to_ref( $_[0], scalar caller );
+                    return @_ >= 3 ? CORE::open( $g, $_[1], @_[ 2 .. $#_ ] )
+                      : CORE::open( $g, $_[1] );
+                }
+                if ( $FAILREAD617U && @_ >= 3 && $_[1] eq '<'
+                    && defined $_[2] && !ref $_[2] && $_[2] eq $TGT617U ) {
+                    $! = 13;
+                    return 0;
+                }
+                my $r = @_ >= 3 ? CORE::open( $_[0], $_[1], @_[ 2 .. $#_ ] )
+                  : @_ == 2 ? CORE::open( $_[0], $_[1] )
+                  :           CORE::open( $_[0] );
+                if ( $r && @_ >= 3 && $_[1] eq '>' && defined $_[2]
+                    && !ref $_[2] && $_[2] eq $TGT617U && !defined $WFD617U ) {
+                    $WFD617U = fileno( $_[0] );
+                }
+                return $r;
+            };
+            *CORE::GLOBAL::close = sub (;*) {
+                if ( $FAULT617U && defined $WFD617U && !$FIRED617U && @_
+                    && defined fileno( $_[0] ) && fileno( $_[0] ) == $WFD617U ) {
+                    $FIRED617U = 1;
+                    CORE::close( $_[0] );
+                    print "I617U CLOSEFAULT\n";
+                    $! = 28;
+                    return 0;
+                }
+                return @_ ? CORE::close( $_[0] ) : CORE::close();
+            };
+        }
+        use Developer::Dashboard::Collector;
+        use Developer::Dashboard::CollectorRunner;
+        use Developer::Dashboard::Config;
+        use Developer::Dashboard::FileRegistry;
+        use Developer::Dashboard::PathRegistry;
+        my ( $h, $src, $tgt ) = @ARGV[ 0, 1, 2 ];
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $h );
+        my $f = Developer::Dashboard::FileRegistry->new( paths => $paths );
+        my $runner = Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+            files => $f, paths => $paths );
+        no warnings 'redefine';
+        *Developer::Dashboard::CollectorRunner::is_windows = sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_unlink_path = sub {
+            my ($p) = $_[1];
+            print "I617U UNLINK $p\n";
+            return 0 if index( $p, "$h/" ) != 0;
+            return CORE::unlink($p);
+        };
+        my @r;
+        my $ok = eval { @r = $runner->_overwrite_state_file_in_place( $src, $tgt ); 1 };
+        my $err = $@ // '';
+        $err =~ s/\s+/ /g;
+        my $text = $r[1] // '';
+        $text =~ s/\s+/ /g;
+        print $ok ? "I617U RESULT " . ( $r[0] ? 1 : 0 ) . "|$text\n"
+          : "I617U DIED " . substr( $err, 0, 300 ) . "\n";
+I617U
+    my $run617u = sub {
+        my ( $h, $src, $tgt, $fault, $failread ) = @_;
+        my $words = '';
+        {
+            local $ENV{PERL5LIB} = _child_perl5lib();
+            open my $ph, '-|', '/bin/sh', '-c', 'exec "$@" 2>&1', 'sh',
+              $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch",
+              '-e', $child617u, $h, $src, $tgt, $fault, $failread
+              or die "i617 unlink child: $!";
+            local $/;
+            $words = <$ph> // '';
+            CORE::close $ph;
+        }
+        return $words;
+    };
+    my $failed617u = sub {
+        return $_[0] =~ /I617U RESULT 0\|[^\n]*(?:Unable|failed|refus|not a regular|unreadable)/i
+          || $_[0] =~ /I617U DIED .*(?:Unable|failed|refus|not a regular|unreadable)/i
+          ? 1 : 0;
+    };
+    my $prior617u   = '{"pid":9}';
+    my $payload617u = '{"pid":617,"note":"in-place"}';
+    my $stage617u   = sub {
+        my $h = tempdir( CLEANUP => 1 );
+        _write_raw( "$h/state.pending", $payload617u );
+        return ( $h, "$h/state.pending", "$h/state.json" );
+    };
+    SKIP: {
+        skip '617 device unlink cell needs /dev/null as a character device; leg owed named, never a pass', 1
+          if !-c '/dev/null';
+        my ( $h, $src, $tgt ) = $stage617u->();
+        my $linked = symlink '/dev/null', $tgt;
+        my $words = $run617u->( $h, $src, $tgt, 1, 0 );
+        ok( $linked && $failed617u->($words)
+              && index( $words, "I617U UNLINK $tgt\n" ) < 0
+              && -l $tgt && ( readlink($tgt) // '' ) eq '/dev/null'
+              && -c '/dev/null' && _slurp617($src) eq $payload617u,
+            '617 in-place: a faulted overwrite of a pre-existing character-device target fails named and never unlinks the entry, the source unconsumed' )
+          or diag "words=$words";
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617u->();
+        my $linked = symlink "$h/backing.json", $tgt;
+        my $words = $run617u->( $h, $src, $tgt, 1, 0 );
+        ok( $linked && $failed617u->($words)
+              && index( $words, "I617U UNLINK $tgt\n" ) < 0
+              && -l $tgt && ( readlink($tgt) // '' ) eq "$h/backing.json"
+              && _slurp617($src) eq $payload617u,
+            '617 in-place: a faulted overwrite through a pre-existing dangling symlink fails named and never unlinks the entry, the source unconsumed' )
+          or diag "words=$words";
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617u->();
+        _write_raw( $tgt, $prior617u );
+        my $words = $run617u->( $h, $src, $tgt, 1, 1 );
+        ok( $failed617u->($words)
+              && index( $words, "I617U UNLINK $tgt\n" ) < 0
+              && -f $tgt && _slurp617($src) eq $payload617u,
+            '617 in-place: a regular prior whose read failed is never unlinked when the write then faults, the failure named, the source unconsumed' )
+          or diag "words=$words target=" . _slurp617($tgt);
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617u->();
+        my $words = $run617u->( $h, $src, $tgt, 1, 0 );
+        ok( $words =~ /I617U CLOSEFAULT/ && $failed617u->($words)
+              && !-e $tgt && !-l $tgt
+              && _slurp617($src) eq $payload617u,
+            '617 in-place: a faulted overwrite of an absent target leaves no torn file the call itself created, the source unconsumed' )
+          or diag "words=$words";
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617u->();
+        _write_raw( $tgt, $prior617u );
+        my $words = $run617u->( $h, $src, $tgt, 1, 0 );
+        ok( $words =~ /I617U CLOSEFAULT/ && $failed617u->($words)
+              && index( $words, "I617U UNLINK $tgt\n" ) < 0
+              && _slurp617($tgt) eq $prior617u
+              && _slurp617($src) eq $payload617u,
+            '617 in-place control: a faulted overwrite over a readable prior stands the prior exact, never unlinked' )
+          or diag "words=$words target=" . _slurp617($tgt);
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617u->();
+        _write_raw( $tgt, $prior617u );
+        my $words = $run617u->( $h, $src, $tgt, 0, 0 );
+        ok( $words =~ /I617U RESULT 1\|/
+              && _slurp617($tgt) eq $payload617u && !-e $src,
+            '617 in-place control: an unfaulted overwrite publishes the payload exact and consumes the source' )
+          or diag "words=$words target=" . _slurp617($tgt);
     }
 }
 
