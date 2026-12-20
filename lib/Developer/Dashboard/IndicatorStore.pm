@@ -7,6 +7,7 @@ use utf8;
 our $VERSION = '6.59';
 
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
+use Digest::SHA qw(sha256_hex);
 use Encode qw(encode);
 use Fcntl qw(:flock);
 use File::Spec;
@@ -1415,7 +1416,18 @@ sub _read_indicator_file {
 # Returns a high-resolution identity for one status file so a collector sync can
 # reuse cached raw bytes only while the same file state remains on disk.
 # Input: absolute indicator status file path.
-# Output: stable stat-signature string, or the literal missing marker for ENOENT.
+# Output: stable signature string, or the literal missing marker for ENOENT.
+# Ctime (field 10) is deliberately not signed: a just-closed file can see its
+# ctime refine forward with no write (overlay filesystems), which would
+# invalidate the stable fast path by itself, and no bucket or tolerance can
+# tell that refinement from a disguised edit. Content is decided instead by
+# a SHA-256 digest of the whole file, read once through the observable
+# _read_indicator_file_bytes_uncached seam, so a same-size edit with mtime
+# restored is still caught. Unchanged validation is therefore not
+# metadata-only: it reads each file once, but decodes no JSON and runs no
+# reconciliation. A non-regular file is never opened, an unreadable file
+# reconciles instead of dying here, and a file vanishing between stat and
+# read differs from any capture.
 sub _indicator_file_signature {
     my ( $self, $file ) = @_;
     $! = 0;
@@ -1424,7 +1436,19 @@ sub _indicator_file_signature {
         return 'missing' if $! == ENOENT || $! == ENOTDIR;
         die "Unable to inspect indicator file $file: $!";
     }
-    return join "\0", @stat[ 0, 1, 2, 3, 4, 5, 7, 9, 10 ];
+    my $identity = join "\0", @stat[ 0, 1, 2, 3, 4, 5, 7, 9 ];
+    return $identity . "\0non-regular" if ( $stat[2] & 0170000 ) != 0100000;
+    my $raw = eval { $self->_read_indicator_file_bytes_uncached($file) };
+    return $identity . "\0unreadable" if $@;
+    if ( !defined $raw ) {
+
+        # The seam returns undef both for an empty file and for one that
+        # vanished after the stat; a second stat tells them apart.
+        my @again = Time::HiRes::stat($file);
+        return $identity . "\0vanished" if !@again;
+        $raw = '';
+    }
+    return $identity . "\0" . sha256_hex($raw);
 }
 
 # _read_indicator_file_uncached($file)
