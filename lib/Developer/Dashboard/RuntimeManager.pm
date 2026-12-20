@@ -6398,6 +6398,26 @@ sub _collector_supervisor_targets_without {
     return grep { !$remove{$_} } @{ $state->{watched_names} || [] };
 }
 
+# _standing_record($file)
+# Issue 574, the standing-record judge (the runner
+# carries the same judge for its own records): only a record
+# that does not stand at all is nobody. lstat decides
+# standing, so a dangling symlink stands where stat says
+# ENOENT; a record that then cannot be stat'ed (dangling,
+# ELOOP, a denied target) or is not a regular file
+# (directory, FIFO, socket, device, or a link to any of
+# those) is standing-not-regular by class, never a list
+# of named shapes, and is never opened. A lawful link to
+# a regular file reads through as that file. Only a
+# lstat ENOENT is absent; denied is unknown.
+# Input: record path. Output: 'absent', 'regular' or 'other'.
+sub _standing_record {
+    my ( $self, $file ) = @_;
+    if ( !lstat $file ) { return $!{ENOENT} ? 'absent' : 'other' }
+    return 'other' if !stat $file;
+    return -f _ ? 'regular' : 'other';
+}
+
 # _unknown_state_record($file)
 # Issue 574, the one judge: a statefile that stands and
 # is not a readable hash - torn, empty, or any non-hash
@@ -6408,9 +6428,9 @@ sub _collector_supervisor_targets_without {
 sub _unknown_state_record {
     my ( $self, $file ) = @_;
     return 0 if !defined $file;
-    # Issue 574: denied is unknown, only ENOENT is nobody.
-    if ( !stat $file ) { return $!{ENOENT} ? 0 : 1 }
-    return 1 if !-f _;
+    my $standing = $self->_standing_record($file);
+    return 0 if $standing eq 'absent';
+    return 1 if $standing ne 'regular';
     open my $fh, '<:raw', $file or die "Unable to read $file: $!";
     local $/;
     my $decoded = json_decode_state( scalar <$fh> );
@@ -6574,10 +6594,20 @@ sub _collector_stop_fallback_names {
                 # Issue 574: a collector removed from config
                 # with only loop.json standing is still a
                 # stop target, whatever its name ends in
-                # (.pid included); denied loop.json is judged,
-                # only ENOENT claims nobody.
+                # (.pid included); a loop.json that stands
+                # (lstat: dangling included) or is denied is
+                # judged, only a record that does not stand
+                # claims nobody.
                 my $loop = File::Spec->catfile( $collectors_root, $entry, 'loop.json' );
-                $name = $entry if stat($loop) || !$!{ENOENT};
+                if ( $self->_standing_record($loop) ne 'absent' ) {
+                    $name = $entry;
+                }
+                elsif ( $entry =~ /\A(.*)\.pid\z/ ) {
+                    # A .pid directory with no loop record is
+                    # a standing pidfile record under the name
+                    # it records, never dropped whole.
+                    $name = $1;
+                }
             }
             elsif ( $entry =~ /\A(.*)\.pid\z/ ) { $name = $1 }
             next if !defined $name || $name eq '' || $seen{$name}++;

@@ -2659,6 +2659,25 @@ sub _live_stop_holder {
     return;
 }
 
+# _standing_record($file)
+# Issue 574, the standing-record judge: only a record
+# that does not stand at all is nobody. lstat decides
+# standing, so a dangling symlink stands where stat says
+# ENOENT; a record that then cannot be stat'ed (dangling,
+# ELOOP, a denied target) or is not a regular file
+# (directory, FIFO, socket, device, or a link to any of
+# those) is standing-not-regular by class, never a list
+# of named shapes, and is never opened. A lawful link to
+# a regular file reads through as that file. Only a
+# lstat ENOENT is absent; denied is unknown.
+# Input: record path. Output: 'absent', 'regular' or 'other'.
+sub _standing_record {
+    my ( $self, $file ) = @_;
+    if ( !lstat $file ) { return $!{ENOENT} ? 'absent' : 'other' }
+    return 'other' if !stat $file;
+    return -f _ ? 'regular' : 'other';
+}
+
 # _unknown_loop_record($name)
 # Issue 574, the runner judge: a loop record that stands
 # and is not a readable hash - torn, empty, or any
@@ -2670,9 +2689,9 @@ sub _live_stop_holder {
 sub _unknown_loop_record {
     my ( $self, $name ) = @_;
     my $file = $self->_statefile($name);
-    # Issue 574: denied is unknown, only ENOENT is nobody.
-    if ( !stat $file ) { return $!{ENOENT} ? 0 : 1 }
-    return 1 if !-f _;
+    my $standing = $self->_standing_record($file);
+    return 0 if $standing eq 'absent';
+    return 1 if $standing ne 'regular';
     open my $fh, '<:raw', $file or die "Unable to read $file: $!";
     local $/;
     my $decoded = json_decode_state( scalar <$fh> );
@@ -2925,7 +2944,14 @@ sub running_loops {
         # loudness is the stop judge's job, and the retained
         # record is what that judge dies on.
         next if $self->_unknown_loop_record($name);
-        my $pid  = eval { slurp_file( File::Spec->catfile( $root, $entry ) ) };
+        # Issue 574: never open a standing-not-regular
+        # pidfile - slurping a FIFO blocks until a writer
+        # comes, so a real stop hung forever. The record
+        # is retained unlisted; the stop and update judges
+        # decide it, this scan only completes.
+        my $pidfile = File::Spec->catfile( $root, $entry );
+        next if $self->_standing_record($pidfile) ne 'regular';
+        my $pid = eval { slurp_file($pidfile) };
         next if !$pid;
         chomp $pid;
         if ( $pid && $self->_reap_child_process($pid) ) {
@@ -2990,11 +3016,21 @@ sub loops_for_update {
             my $name;
             # Issue 574: a standing directory is a collector
             # whatever its name ends in (.pid included); a
-            # loop.json that stands or cannot be stat'ed
-            # (denied) is judged, only ENOENT claims nobody.
+            # loop.json that stands (lstat: dangling included)
+            # or cannot be stat'ed (denied) is judged, only a
+            # record that does not stand claims nobody.
             if ( -d File::Spec->catdir( $root, $entry ) ) {
                 my $loop = File::Spec->catfile( $root, $entry, 'loop.json' );
-                $name = $entry if stat($loop) || !$!{ENOENT};
+                if ( $self->_standing_record($loop) ne 'absent' ) {
+                    $name = $entry;
+                }
+                elsif ( $entry =~ /^(.*)\.pid$/ ) {
+                    # A .pid directory with no loop record is
+                    # a standing-not-regular pidfile, judged
+                    # under the name it records, never dropped
+                    # by the directory-first road.
+                    $name = $1;
+                }
             }
             elsif ( $entry =~ /^(.*)\.pid$/ ) { $name = $1 }
             push @names, $name if defined $name && $name ne '' && !$seen{$name}++;
@@ -3011,7 +3047,10 @@ sub loops_for_update {
           if $self->_unknown_loop_record($name);
         my $pidfile_pid;
         my $pidfile = $self->_pidfile($name);
-        if ( -f $pidfile ) {
+        my $pidfile_standing = $self->_standing_record($pidfile);
+        $refuse->('pidfile record stands but is not a regular file, so its holder cannot be proven stopped')
+          if $pidfile_standing eq 'other';
+        if ( $pidfile_standing eq 'regular' ) {
             my $text = eval { slurp_file($pidfile) };
             chomp $text if defined $text;
             $refuse->('pidfile record is invalid, so its holder cannot be proven stopped')
