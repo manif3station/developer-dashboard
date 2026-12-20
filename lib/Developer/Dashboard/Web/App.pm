@@ -6771,7 +6771,7 @@ sub _skill_dispatcher {
 # Output: route spec hash reference or undef.
 sub _skill_route_spec {
     my ( $self, $kind, $skill_name, $target ) = @_;
-    return if !$kind || !$skill_name || !$target;
+    return if !defined $kind || !length $kind || !defined $skill_name || !length $skill_name || !defined $target || !length $target;
     return $self->_skill_dispatcher->skill_route_spec( $kind, $skill_name, $target );
 }
 

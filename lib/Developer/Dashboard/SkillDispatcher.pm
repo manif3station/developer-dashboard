@@ -2340,7 +2340,7 @@ sub _page_location {
 # Output: normalized route spec hash reference or undef when no custom route exists.
 sub skill_route_spec {
     my ( $self, $kind, $skill_name, $target ) = @_;
-    return if !$kind || !$skill_name || !$target;
+    return if !defined $kind || !length $kind || !defined $skill_name || !length $skill_name || !defined $target || !length $target;
     my $routes = $self->_skill_routes_for( $skill_name, $kind );
     return $routes->{$target};
 }
