@@ -135,6 +135,13 @@ use Test::More;
 use Capture::Tiny qw( capture );
 use JSON::PP ();
 
+use lib File::Spec->catdir( $Bin, '..', 'lib' );
+# Shared resolver only (633): Platform carries the Windows PATHEXT
+# candidates, so node.exe and GNU timeout.exe are seen on a
+# provisioned Windows leg. A local exact-name twin here skipped
+# all 62 cells under a green census (Nora, 19 Dec 2026).
+use Developer::Dashboard::Platform qw(command_in_path);
+
 my $JSON = JSON::PP->new->canonical(1);
 
 sub _write {
@@ -153,15 +160,6 @@ sub _read {
     return $content;
 }
 
-sub command_in_path {
-    my ($command) = @_;
-    for my $dir ( File::Spec->path ) {
-        my $candidate = File::Spec->catfile( $dir, $command );
-        return 1 if -x $candidate && !-d $candidate;
-    }
-    return 0;
-}
-
 my $root = abs_path( File::Spec->catdir( dirname(__FILE__), '..' ) );
 my $lib_source = _read( File::Spec->catfile( $root, 'share', 'public', 'js', 'websocket.js' ) );
 my $served = defined $lib_source && $lib_source =~ /D2WS/;
@@ -169,6 +167,7 @@ ok( $served, 'setup: the bridge library stands in the tree at share/public/js/we
 
 SKIP: {
     skip 'the library was not found, so the driver cannot run', 62 if !$served;
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
     skip 'node is not available on this machine', 62 if !command_in_path('node');
     skip 'timeout is not available on this machine', 62 if !command_in_path('timeout');
 

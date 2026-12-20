@@ -2583,11 +2583,86 @@ sub _escalate_proven_pids {
     my @unchanged = @standing
       ? $self->_identity_unchanged( $snapshot, @standing, { kind => 'serve' } )
       : ();
-    $self->_gated_signal( 'KILL',
-        $self->_checked_proof( 'gate-then-token-exact', @unchanged ),
-        @unchanged )
-      if @standing;
+    if (@standing) {
+        # Issue 695: a denied KILL dies at the leaf; the
+        # caller catches it into the standing verdict the
+        # cleanup judgement names, never a die out of stop.
+        my $sent = eval {
+            $self->_gated_signal( 'KILL',
+                $self->_checked_proof( 'gate-then-token-exact', @unchanged ),
+                @unchanged );
+            1;
+        };
+        if ( !$sent ) {
+            my $error = $@ || 'unknown error'; chomp $error;
+            warn "d2 stop: KILL refused for proven pid(s) "
+              . join( ',', @unchanged ) . " ($error); left standing\n";
+        }
+    }
     return @own;
+}
+
+# _capture_proven_serve_family(\@roots, $snapshot, \@known)
+# Issue 695: proof available before the serve ends may not
+# be thrown away. On Windows a plain descendant has no
+# marker and no record, so descent proves it only while
+# its serve stands in the listing; a census after the
+# serve KILL can find it but never prove it, and every
+# such stop was unfinished for ever. This discovers
+# descent from the stopped roots in one listing, stands
+# every candidate at the central gate under the serve
+# kind, and captures the proven members' creation tokens
+# into the stop's snapshot, so the caller may signal
+# exactly those generations - identity rechecked token
+# exact before any KILL. Unproven candidates take nothing
+# here and stand for the later census to name; a proven
+# member with no readable token is not captured either,
+# since no recheck could ever judge its KILL.
+# Input: root pids, snapshot (mutated), pids already judged.
+# Output: proven family pids captured.
+sub _capture_proven_serve_family {
+    my ( $self, $roots, $snapshot, $known ) = @_;
+    my %root = map { $_ => 1 }
+      grep { defined $_ && /^\d+$/ && $_ > 1 } @{ $roots || [] };
+    return () if !%root;
+    my $rows = eval { $self->_identity_rows };
+    return () if !defined $rows;
+    my %known = map { $_ => 1 } grep { defined $_ } @{ $known || [] };
+    $known{$_} = 1 for keys %root;
+    my %by_pid = map { $_->{pid} => $_ } @$rows;
+    my @candidates;
+    for my $row (@$rows) {
+        my $candidate = $row->{pid};
+        next
+          if !defined $candidate || $candidate <= 1
+          || $candidate == $$ || $known{$candidate}
+          || ( $row->{state} || '' ) eq 'Z'
+          || !$self->_pid_is_running($candidate);
+        my $family = 0;
+        my %seen;
+        my $walk = $row;
+        while ( !$family && $walk && defined $walk->{ppid}
+            && !$seen{ $walk->{ppid} }++ )
+        {
+            $family = 1 if $root{ $walk->{ppid} };
+            $walk = $by_pid{ $walk->{ppid} };
+        }
+        push @candidates, $candidate if $family;
+    }
+    @candidates =
+      grep { !$self->_positively_foreign_pid($_) } @candidates;
+    return () if !@candidates;
+    my $proven = $self->_identity_gate( \@candidates,
+        kind => 'serve', rows => $rows );
+    my @captured;
+    for my $candidate ( grep { $proven->{$_} } @candidates ) {
+        my $row   = $by_pid{$candidate};
+        my $token = $row ? ( $row->{ticks} // $row->{started} ) : undef;
+        next if !defined $token;
+        $snapshot->{$candidate} = "$token";
+        push @captured, $candidate;
+    }
+    return @captured;
 }
 
 # _complete_serve_family(\@roots, $snapshot, \@known)
@@ -2854,12 +2929,31 @@ sub stop_web {
       : ();
     my @dropped_at_term;
     my @unprovable_family;
+    my @identity_moved_family;
     my $family_incomplete   = 0;
     my $ajax_trees_standing = 0;
     my $send_checked = sub {
         my ( $signal, $basis, @pids ) = @_;
-        return $self->_gated_signal( $signal,
-            $self->_checked_proof( $basis, @pids ), @pids );
+        # Issue 695: the caller catches the leaf die. A
+        # KILL taskkill refuses (the DACL shape) dies in
+        # _send_signal; that is a standing generation for
+        # the cleanup judgement to name and retain, serve
+        # and descendant alike, never a die out of the stop
+        # and never a reason the rest of the stop is skipped.
+        my $sent;
+        my $ok = eval {
+            $sent = $self->_gated_signal( $signal,
+                $self->_checked_proof( $basis, @pids ), @pids );
+            1;
+        };
+        if ( !$ok ) {
+            my $error = $@ || 'unknown error'; chomp $error;
+            warn "d2 stop: $signal refused for proven pid(s) "
+              . join( ',', grep { defined $_ } @pids )
+              . " ($error); left standing\n";
+            return 0;
+        }
+        return $sent;
     };
     my $cleanup_unless_standing = sub {
         my ( $snapshot, @pids ) = @_;
@@ -2918,6 +3012,18 @@ sub stop_web {
         warn "d2 stop: unprovable family pid $_ still standing, "
           . "never signalled on descent or group alone; record retained\n"
           for @family_standing;
+        # Issue 695: a captured descendant whose identity
+        # moved inside the grace took no KILL - the holder
+        # is nobody this stop proved - but the family was
+        # never judged finished either: named, retained,
+        # not released by the changed token alone.
+        my @moved = grep {
+            $self->_pid_is_running($_)
+              && !$self->_positively_foreign_pid($_)
+        } @identity_moved_family;
+        warn "d2 stop: proven family pid $_ identity moved inside "
+          . "the grace, never KILLd on the captured proof; record retained\n"
+          for @moved;
         # Issue 619: a recorded ajax tree left standing is
         # this stop's survivor too - its verdict was
         # discarded beside a clean cleanup.
@@ -2934,7 +3040,7 @@ sub stop_web {
           . "not cleaned away\n"
           if $family_incomplete;
         return 0
-          if @standing || @holders || @dropped || @family_standing
+          if @standing || @holders || @dropped || @family_standing || @moved
           || $family_incomplete || $companion_error
           || $ajax_trees_standing;
         $self->_cleanup_web_files;
@@ -3130,6 +3236,11 @@ sub stop_web {
             my $term = $_;
             grep { defined $_ && $_ == $term } @listener_pids
         } @listener_terms;
+        # Issue 695: family proof captured while the serve
+        # still stands, before any signal can end it.
+        my @captured_family = $self->_capture_proven_serve_family(
+            [ $pid, @listener_pids, @legacy_web_pids ], $win_snapshot,
+            [ $pid, @listener_pids, @ajax_worker_pids, @legacy_web_pids ] );
         $send_checked->( 'TERM', 'regate-at-TERM:serve', $pid ) if $pid;
         $send_checked->( 'TERM', 'regate-at-TERM:serve', @listener_terms )
           if @listener_terms;
@@ -3137,6 +3248,8 @@ sub stop_web {
           if @ajax_worker_pids;
         $send_checked->( 'TERM', 'regate-at-TERM:serve', @legacy_web_pids )
           if @legacy_web_pids;
+        $send_checked->( 'TERM', 'gate-bound-descent', @captured_family )
+          if @captured_family;
         # Issue 343, arm one: the shutdown wait is the web
         # pid's teardown bound - it polls until the shutdown
         # completes or ten seconds of polling have passed,
@@ -3158,6 +3271,20 @@ sub stop_web {
         $send_checked->( 'KILL', 'token-exact-unchanged', @lingering_ajax ) if @lingering_ajax;
         my @lingering_legacy = $win_unchanged->( 'serve', grep { $self->_pid_is_running($_) } @legacy_web_pids );
         $send_checked->( 'KILL', 'token-exact-unchanged', @lingering_legacy ) if @lingering_legacy;
+        # Issue 695: captured members still standing take
+        # the KILL only on the exact captured token, one
+        # pid at a time so one denied send ends nobody
+        # else's ladder; a moved identity takes no KILL
+        # and stands named in the cleanup judgement.
+        my @family_standing_win =
+          grep { $self->_pid_is_running($_) } @captured_family;
+        my @family_unchanged = @family_standing_win
+          ? $win_unchanged->( 'serve', @family_standing_win ) : ();
+        my %family_unchanged = map { $_ => 1 } @family_unchanged;
+        push @identity_moved_family,
+          grep { !$family_unchanged{$_} } @family_standing_win;
+        $send_checked->( 'KILL', 'token-exact-unchanged', $_ )
+          for @family_unchanged;
         # Finding 4912894298: on a configuration-only port
         # the release waits judge the proven listeners, not
         # the port number alone; on a recorded port the
@@ -3205,7 +3332,7 @@ sub stop_web {
             [ $pid, @listener_pids, @legacy_web_pids, @late_escalated_win ],
             $win_snapshot,
             [ $pid, @listener_pids, @ajax_worker_pids, @legacy_web_pids,
-              @late_escalated_win ],
+              @late_escalated_win, @captured_family ],
 
             # A token in the snapshot is a CIM listing this
             # stop already read, so a census listing that
@@ -3221,11 +3348,12 @@ sub stop_web {
         # running after stop_web (build #261 failed t/09 test 348 on
         # Windows; micro t/989 proved the child was dead and only the
         # registry entry survived). Mirror the reap here.
-        $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids, @{$win_family} );
+        $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids, @captured_family, @{$win_family} );
         $ajax_trees_standing = !$self->_terminate_recorded_ajax_trees;
         my $win_clean = $cleanup_unless_standing->(
             $win_snapshot, $pid, @listener_pids, @ajax_worker_pids,
-            @legacy_web_pids, @late_escalated_win, @{$win_family} );
+            @legacy_web_pids, @late_escalated_win, @captured_family,
+            @{$win_family} );
         $self->_progress_emit(
             $progress,
             {

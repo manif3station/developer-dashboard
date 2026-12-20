@@ -595,20 +595,93 @@ subtest 'item 99: the collector name is never displayed' => sub {
 };
 
 subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
+
+    # Issue 585, proof 1411: this subtest was the first Windows
+    # judgement of the priming road and it found the product and
+    # the fixture both Windows-broken. The C spawn stood wholly
+    # behind #ifndef _WIN32, so on Windows the priming returned
+    # after its environment checks and tmux was never consulted,
+    # where the Perl engine runs tmux show-environment on every
+    # platform. The fixture was a #!/bin/sh script joined into
+    # PATH with a hard-coded colon, which no Windows spawn could
+    # have run either. The fixture is now staged in the leg's own
+    # executable shape (a .bat through the command interpreter
+    # on Windows, as Perl's own system list form resolves it, a
+    # shell script elsewhere) and PATH is joined with the leg's
+    # separator, so a red here is the product's. The failure
+    # shapes are pinned beside the success: a tmux that fails,
+    # answers garbage, or is absent leaves the bare prompt at
+    # exit 0, never a crash, a hang or a half ticket.
     my ($home) = _fixture_home();
-    my $bin = File::Spec->catdir( $home, 'fakebin' );
+
+    # The fake bin's own name carries the command-construction
+    # class, so every cell below rides it: spaces (tmux under a
+    # Program Files shaped directory, which Perl's list form
+    # handled), an ampersand (the command interpreter's command
+    # separator, the injection neighbour), an unmatched percent
+    # and a caret (its expansion and escape characters). A road
+    # that resolves PATH safely and then builds an unquoted
+    # command line loses the ticket or runs the tail of the
+    # name as a second command here, where a plain fakebin let
+    # it green whole. Shapes deliberately not staged, judged
+    # in the 585 record: a paired %NAME% directory (the command
+    # interpreter expands it even inside quotes, so a batch
+    # file there is unreachable through it for Perl too), a
+    # double quote (illegal in a Windows name), the PATH
+    # separator itself (unrepresentable in PATH), a quoted
+    # PATH entry and empty or dot entries (user-stated, Perl
+    # parity unproven), and a non-ASCII PATH entry (the spawn
+    # is ANSI-codepage bound on Windows, the same limit Perl
+    # carries; non-ASCII home and cwd are pinned in t/1186).
+    my $bin = File::Spec->catdir( $home, 'fake bin & %^ co' );
     make_path($bin);
+    ok( $bin =~ / / && $bin =~ /&/ && $bin =~ /%/ && $bin =~ /\^/,
+        'tmux path shape: the fake bin really carries space, ampersand, percent and caret' );
     my $log = File::Spec->catfile( $home, 'tmux-calls.log' );
-    my $fake = File::Spec->catfile( $bin, 'tmux' );
-    open my $fh, '>', $fake or die $!;
-    print {$fh} "#!/bin/sh\nprintf '%s\\n' \"\$@\" >> \"$log\"\nif [ \"\$1\" = \"show-environment\" ]; then printf 'TICKET_REF=ABC-123\\n'; fi\n";
-    close $fh;
-    chmod 0755, $fake or die $!;
-    {
-        local $ENV{PATH} = "$bin:$ENV{PATH}";
+    my $stage = sub {
+        my ($kind) = @_;
+        unlink File::Spec->catfile( $bin, $_ ) for qw(tmux tmux.bat);
+        unlink $log;
+        return if $kind eq 'absent';
+        if ( $^O eq 'MSWin32' ) {
+            my $fake = File::Spec->catfile( $bin, 'tmux.bat' );
+            open my $fh, '>', $fake or die $!;
+            print {$fh} "\@echo off\r\necho %* >> \"$log\"\r\n";
+            print {$fh} "if \"%1\"==\"show-environment\" echo TICKET_REF=ABC-123\r\n"
+              if $kind eq 'ticket';
+            # A failing tmux that still prints a ticket on stdout:
+            # the Perl engine returns before reading a line when
+            # the exit is non-zero, so a spawn that ignores the
+            # exit code renders EVIL and reds the bare prompt.
+            print {$fh} "echo TICKET_REF=EVIL\r\necho unknown variable 1>&2\r\nexit /b 1\r\n"
+              if $kind eq 'fails';
+            print {$fh} "echo junk\r\necho -TICKET_REF\r\necho OTHER=1\r\n"
+              if $kind eq 'garbage';
+            close $fh;
+        }
+        else {
+            my $fake = File::Spec->catfile( $bin, 'tmux' );
+            open my $fh, '>', $fake or die $!;
+            print {$fh} "#!/bin/sh\nprintf '%s\\n' \"\$@\" >> \"$log\"\n";
+            print {$fh} "if [ \"\$1\" = \"show-environment\" ]; then printf 'TICKET_REF=ABC-123\\n'; fi\n"
+              if $kind eq 'ticket';
+            print {$fh} "printf 'TICKET_REF=EVIL\\n'\nprintf 'unknown variable\\n' >&2\nexit 1\n"
+              if $kind eq 'fails';
+            print {$fh} "printf 'junk\\n-TICKET_REF\\nOTHER=1\\n'\n"
+              if $kind eq 'garbage';
+            close $fh;
+            chmod 0755, $fake or die $!;
+        }
+    };
+    my $run = sub {
+        local $ENV{PATH} = join $PATH_SEP, $bin, $ENV{PATH};
         local $ENV{TMUX} = '/tmp/fake-tmux,1,0';
         delete local $ENV{TICKET_REF};
-        my ( $out, $err, $exit ) = _run_ps1( $home, args => ['--mode', 'compact'] );
+        return _run_ps1( $home, args => ['--mode', 'compact'] );
+    };
+    $stage->('ticket');
+    {
+        my ( $out, $err, $exit ) = $run->();
         is( $exit, 0, 'tmux priming: exit 0' );
         is( _normalise($out), "(TIMESTAMP) \x{1F3AB}:ABC-123 [~/work]\n> ",
             'tmux priming: the ticket from tmux is rendered' );
@@ -616,7 +689,7 @@ subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
     }
     unlink $log;
     {
-        local $ENV{PATH} = "$bin:$ENV{PATH}";
+        local $ENV{PATH} = join $PATH_SEP, $bin, $ENV{PATH};
         local $ENV{TMUX} = '/tmp/fake-tmux,1,0';
         local $ENV{TICKET_REF} = 'XYZ-9';
         my ( $out, $err, $exit ) = _run_ps1( $home, args => ['--mode', 'compact'] );
@@ -624,6 +697,164 @@ subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
         is( _normalise($out), "(TIMESTAMP) \x{1F3AB}:XYZ-9 [~/work]\n> ",
             'tmux preset: the exported ticket is rendered' );
         ok( !-f $log, 'tmux preset: tmux was not consulted when the ticket is already set' );
+    }
+    for my $kind (qw(fails garbage absent)) {
+        $stage->($kind);
+        my ( $out, $err, $exit );
+        if ( $kind eq 'absent' ) {
+
+            # Absent staged deterministically: PATH is the empty
+            # fake bin alone, so no real tmux on the leg can
+            # answer and silence is judged too. The helper is
+            # launched by absolute perl and script paths and the
+            # command interpreter, where one is used, by its
+            # absolute COMSPEC, so an empty PATH starves nothing
+            # but the probe. An unredirected Windows spawn says
+            # tmux is not recognized into the prompt here.
+            local $ENV{PATH} = $bin;
+            local $ENV{TMUX} = '/tmp/fake-tmux,1,0';
+            delete local $ENV{TICKET_REF};
+            ( $out, $err, $exit ) = _run_ps1( $home, args => ['--mode', 'compact'] );
+        }
+        else {
+            ( $out, $err, $exit ) = $run->();
+        }
+        is( $exit, 0, "tmux $kind: exit 0" );
+        is( _normalise($out), "(TIMESTAMP) [~/work]\n> ",
+            "tmux $kind: the bare prompt, no half ticket" );
+
+        # The Perl engine captures and drops the probe's stderr;
+        # a failing tmux (unknown variable is the ordinary case)
+        # and an absent one must not print into the prompt.
+        is( $err, '', "tmux $kind: nothing on stderr" );
+        ok( -f $log, "tmux $kind: the fake was really consulted" )
+          if $kind ne 'absent';
+    }
+
+    # The planted-repository safety cell. The real helper's
+    # process directory is the user's shell directory, and the
+    # Windows command interpreter searches the current
+    # directory before PATH, so a spawn routed through it with
+    # a bare name executes a tmux planted in a cloned
+    # repository at every prompt inside tmux. The probe must
+    # answer from PATH alone, whatever road it takes there.
+    # The runner's --cwd argument never moves the process, so
+    # this cell chdirs for real: process directory planted,
+    # --cwd still the fixture work directory, PATH fake giving
+    # a different ticket from either plant.
+    $stage->('ticket');
+    my $planted = File::Spec->catdir( $home, 'planted-repo' );
+    make_path($planted);
+    my $plant_log = File::Spec->catfile( $home, 'plant-ran.log' );
+    require Cwd;
+    my $was = Cwd::getcwd();
+    my $run_planted = sub {
+        chdir $planted or die "chdir $planted: $!";
+        my $here = Cwd::getcwd();
+        my @got = $run->();
+        chdir $was or die "chdir $was: $!";
+        return ( $here, @got );
+    };
+    {
+        my $plant = File::Spec->catfile( $planted,
+            $^O eq 'MSWin32' ? 'tmux.bat' : 'tmux' );
+        open my $fh, '>', $plant or die $!;
+        if ( $^O eq 'MSWin32' ) {
+            print {$fh} "\@echo off\r\necho ran >> \"$plant_log\"\r\n"
+              . "echo TICKET_REF=PLANT-1\r\n";
+        }
+        else {
+            print {$fh} "#!/bin/sh\nprintf 'ran\\n' >> \"$plant_log\"\n"
+              . "printf 'TICKET_REF=PLANT-1\\n'\n";
+        }
+        close $fh;
+        chmod 0755, $plant or die $!;
+        ok( -f $plant, 'tmux plant: the script plant is staged' );
+        my ( $here, $out, $err, $exit ) = $run_planted->();
+        like( $here, qr/planted-repo\z/,
+            'tmux plant: the helper process really stood in the planted directory' );
+        is( $exit, 0, 'tmux plant: exit 0' );
+        is( _normalise($out), "(TIMESTAMP) \x{1F3AB}:ABC-123 [~/work]\n> ",
+            'tmux plant: the PATH ticket renders, never the plant ticket' );
+        is( $err, '', 'tmux plant: nothing on stderr' );
+        ok( !-f $plant_log, 'tmux plant: the planted tmux was never executed' );
+        ok( -f $log, 'tmux plant: the PATH fake was really consulted' );
+        unlink $plant;
+    }
+    {
+        # The .exe shape beside the script: the command
+        # interpreter takes .exe before .bat, so a planted
+        # tmux.exe is the first thing an unsafe road reaches
+        # for. This one is not a program at all, which is the
+        # point - reaching for it can only lose the PATH ticket
+        # or speak into the prompt, and both red here.
+        unlink $log, $plant_log;
+        my $plant = File::Spec->catfile( $planted, 'tmux.exe' );
+        open my $fh, '>', $plant or die $!;
+        print {$fh} "not a program\n";
+        close $fh;
+        chmod 0755, $plant or die $!;
+        ok( -f $plant, 'tmux plant exe: the exe plant is staged' );
+        my ( $here, $out, $err, $exit ) = $run_planted->();
+        is( $exit, 0, 'tmux plant exe: exit 0' );
+        is( _normalise($out), "(TIMESTAMP) \x{1F3AB}:ABC-123 [~/work]\n> ",
+            'tmux plant exe: the PATH ticket renders whole' );
+        is( $err, '', 'tmux plant exe: nothing on stderr' );
+        ok( !-f $plant_log, 'tmux plant exe: nothing planted ran' );
+        ok( -f $log, 'tmux plant exe: the PATH fake was really consulted' );
+        unlink $plant;
+    }
+
+    # The rest of the PATH-shape class a hand-rolled resolver
+    # can get wrong while every cell above greens: entries are
+    # honoured in order, not by existence; a missing entry
+    # ahead of the real one is skipped, not fatal; and an
+    # entry spelled with a trailing separator still answers.
+    # The decoy gives a different ticket, so order is read off
+    # the render itself in both directions.
+    $stage->('ticket');
+    my $decoy = File::Spec->catdir( $home, 'decoy bin' );
+    make_path($decoy);
+    {
+        my $fake = File::Spec->catfile( $decoy,
+            $^O eq 'MSWin32' ? 'tmux.bat' : 'tmux' );
+        open my $fh, '>', $fake or die $!;
+        if ( $^O eq 'MSWin32' ) {
+            print {$fh} "\@echo off\r\necho TICKET_REF=DECOY-2\r\n";
+        }
+        else {
+            print {$fh} "#!/bin/sh\nprintf 'TICKET_REF=DECOY-2\\n'\n";
+        }
+        close $fh;
+        chmod 0755, $fake or die $!;
+    }
+    my $run_path = sub {
+        my (@entries) = @_;
+        local $ENV{PATH} = join $PATH_SEP, @entries, $ENV{PATH};
+        local $ENV{TMUX} = '/tmp/fake-tmux,1,0';
+        delete local $ENV{TICKET_REF};
+        return _run_ps1( $home, args => ['--mode', 'compact'] );
+    };
+    my $native = $^O eq 'MSWin32' ? '\\' : '/';
+    for my $case (
+        [ 'order', [ $bin, $decoy ], 'ABC-123',
+            'the first PATH entry answers, never a later one' ],
+        [ 'order reversed', [ $decoy, $bin ], 'DECOY-2',
+            'reversing the entries reverses the answer, so order is honoured' ],
+        [ 'missing entry',
+            [ File::Spec->catdir( $home, 'no such bin' ), $bin ], 'ABC-123',
+            'a missing entry ahead of the real one is skipped' ],
+        [ 'trailing separator', [ $bin . $native ], 'ABC-123',
+            'an entry spelled with a trailing separator still answers' ],
+      )
+    {
+        my ( $name, $entries, $ticket, $label ) = @{$case};
+        my ( $out, $err, $exit ) = $run_path->( @{$entries} );
+        is( $exit, 0, "tmux path $name: exit 0" );
+        is( _normalise($out),
+            "(TIMESTAMP) \x{1F3AB}:$ticket [~/work]\n> ",
+            "tmux path $name: $label" );
+        is( $err, '', "tmux path $name: nothing on stderr" );
     }
 };
 
