@@ -112,6 +112,24 @@ use warnings;
 # nothing. Master CSS is flat rules plus one @media, so
 # fail-closed costs nothing legitimate; a future construct
 # reds here and gets judged properly then, never skipped.
+#
+# Fourth round, allowlist, not killer enumeration. Transition
+# delay and clip-path greened because only named ring-affecting
+# properties were judged; visibility, opacity, filter, mask,
+# transform and roads not yet named would be the next round.
+# Inverted: a rule that may match a seat, or a proven container
+# (body, main, form, .editor-workspace, .editor-blocks,
+# .editor-block - a clip or fade there hides the ring too), may
+# carry only the exact standing declaration pairs censused on
+# master, plus the exact ring and outline: none, which the
+# cascade cell still places. Pairs, not bare properties:
+# display is standing, display: none is not. Any other property
+# or value fails closed loudly; a future legitimate change gets
+# named in the census deliberately, never silently greened.
+# The script likewise: every .style road, setAttribute,
+# className and id assignment must be an exact standing shape,
+# so inline style, a minted class or an id cannot break the
+# sole-class premises the CSS judgement stands on.
 
 use Cwd qw(getcwd);
 use File::Temp qw(tempdir);
@@ -364,6 +382,42 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     is_deeply( \@cascade, [], "$name cascade: no shadow or visible outline may match a seat, in any spelling" )
       or diag join "\n", @cascade;
 
+    # Allowlist census: exact standing pairs on may-match seats
+    # and proven containers, plus the ring itself. Nothing else.
+    my %allowed = map { $_ => 1 } (
+        'margin: 0', 'margin: 0 auto', 'margin: 12px',
+        'font-family: arial, helvetica, sans-serif', 'font-size: 15px',
+        'background: #eef1f4', 'background: transparent', 'background: #1f2328',
+        'background: #fff', 'background: #f7f9fb', 'color: #1c2733',
+        'max-width: 1440px', 'min-width: 0', 'min-height: 640px', 'width: 100%',
+        'border: 0', 'border: 1px solid #2a2f36', 'border: 1px solid #d5dde5',
+        'padding: 0', 'padding: 12px 14px', 'padding: 20px',
+        'position: relative', 'overflow: hidden', 'box-sizing: border-box',
+        'display: grid', 'display: block', 'display: flex', 'flex-direction: column',
+        'gap: 16px', 'gap: 0', 'align-items: start', 'order: -1',
+        'grid-template-columns: 240px minmax(0, 1fr) 270px',
+        'grid-template-columns: minmax(0, 1fr)',
+        "box-shadow: $RING", 'outline: none',
+    );
+    my @unallowed;
+    for my $r (@$rules) {
+        for my $s ( @{ $r->{selectors} } ) {
+            my $target = _target( _unescape($s) );
+            my $outside = $target;
+            1 while $outside =~ s/\([^()]*\)//g;
+            $outside =~ s/\[[^\]]*\]//g;
+            my ($el) = $outside =~ /\A([a-zA-Z][\w-]*)/;
+            my $container = ( $el && lc $el =~ /\A(?:body|html|main|form)\z/ )
+              || $target =~ /:root(?![\w-])/
+              || $target =~ /\.editor-(?:workspace|blocks|block)(?![\w-])/;
+            next if _disjoint($s) && !$container;
+            push @unallowed, "$s [$r->{cond}] $_->[0]: $_->[1]"
+              for grep { !$allowed{"$_->[0]: $_->[1]"} } @{ $r->{decls} };
+        }
+    }
+    is_deeply( \@unallowed, [], "$name allowlist: seats and containers carry only censused declarations" )
+      or diag join "\n", @unallowed;
+
     # AC5 drift: every focus rule naming a seat, media included,
     # either carries the exact ring or no box-shadow at all.
     my @drift;
@@ -407,8 +461,31 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     # focusin/focusout autosave listeners set no style.
     my ($script) = $html =~ m{<script[^>]*>(.*)</script>}s;
     ok( defined $script && length $script > 1000, "$name premise: editor script served" );
-    unlike( $script // '', qr/boxShadow|style\.outline|2273c2|setProperty|cssText/,
+    unlike( $script // '', qr/boxShadow|box-shadow|outline|2273c2|setProperty|removeProperty|cssText|classList|insertRule|styleSheets|adoptedStyleSheets|CSSStyleSheet|\[\s*['"`]style['"`]\s*\]/,
         "$name AC7: script paints no ring and touches no outline" );
+    # Script census, fail closed: every style, attribute, class
+    # and id road is an exact standing shape or it reds.
+    my $js = $script // '';
+    my @js_bad;
+    ( my $rest = $js ) =~ s/(?:highlight\.style\.(?:minWidth|minHeight|transform)|editor\.style\.height)\b//g;
+    push @js_bad, "style road: $1" while $rest =~ /(\S{0,30}\.style\b\S{0,20})/g;
+    for my $a ( $js =~ /\.setAttribute\(\s*([^,)]+)/g ) {
+        push @js_bad, "setAttribute($a" unless $a =~ /\A'(?:aria-labelledby|aria-hidden|role)'\z/;
+    }
+    my %classes = map { $_ => 1 } (
+        "wrapper=editor-block", "label=editor-block-label", "nameSpan=editor-block-name",
+        "stateSpan=editor-block-state", "input=editor-title-input", "stack=editor-stack",
+        "area=editor-title-area", "viewport=editor-overlay-viewport", "highlight=editor-overlay",
+        "editor=instruction-block-editor", "ddNavigationNotice=editor-navigation-notice" );
+    while ( $js =~ /([A-Za-z0-9_]+)\.className\s*=\s*([^;]+);/g ) {
+        my ( $v, $val ) = ( $1, $2 );
+        push @js_bad, "$v.className = $val"
+          unless $val =~ /\A'([\w-]+)'\z/ && $classes{"$v=$1"};
+    }
+    push @js_bad, "className road" if ( () = $js =~ /\.className\b/g ) != ( () = $js =~ /\.className\s*=/g );
+    while ( $js =~ /([A-Za-z0-9_]+)\.id\s*=(?!=)/g ) { push @js_bad, "$1.id assignment" unless $1 eq 'label' }
+    is_deeply( \@js_bad, [], "$name AC7 census: only standing style, attribute, class and id roads" )
+      or diag join "\n", @js_bad;
 }
 
 chdir $cwd or die "Unable to chdir back to $cwd: $!";
