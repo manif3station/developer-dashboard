@@ -76,34 +76,77 @@ require Developer::Dashboard::PathRegistry;
 require Developer::Dashboard::Config;
 require Developer::Dashboard::Collector;
 require Developer::Dashboard::IndicatorStore;
+require Developer::Dashboard::PathIdentity;
+require Cwd;
 
-sub _run {
-    my (@cmd) = @_;
+# Bounded poll and kill on every leg, the CommandRunner
+# await_windows_command shape: Windows dispatches Perl alarm
+# emulation only at operation boundaries (t/122), so an alarm
+# around a blocking pipe read decides nothing there and a
+# looping render would eat the leg. Output goes to files, never
+# a pipe this process must drain, the child is polled with
+# waitpid WNOHANG against a deadline, and expiry kills the tree
+# (taskkill /T on Windows, kill 9 elsewhere) and names TIMED OUT.
+sub _run_limit {
+    my ( $limit, @cmd ) = @_;
+    my ( $out_fh, $out_name ) = File::Temp::tempfile( UNLINK => 1 );
     my ( $err_fh, $err_name ) = File::Temp::tempfile( UNLINK => 1 );
-    binmode $err_fh, ':raw';
-    my $pid = IPC::Open3::open3( undef, my $out_fh, '>&' . fileno($err_fh), @cmd );
+    binmode $out_fh, ':raw'; binmode $err_fh, ':raw';
+    my $pid = IPC::Open3::open3( undef, '>&' . fileno($out_fh),
+                                 '>&' . fileno($err_fh), @cmd );
     die "cannot run @cmd: $!" if !$pid;
-    binmode $out_fh, ':raw';
-    my ( $out, $err );
-    # No hang is part of the loop cells: a render that walks a
-    # loop for ever dies here by name instead of eating the leg.
-    my $timed_out = 0;
-    {
-        local $SIG{ALRM} = sub { $timed_out = 1; kill 9, $pid };
-        alarm 60;
-        { local $/; $out = <$out_fh>; }
-        alarm 0;
+    my $deadline = time() + $limit;
+    my ( $status, $timed_out );
+    while (1) {
+        my $reaped = waitpid( $pid, 1 );
+        if ( $reaped > 0 ) { $status = $?; last }
+        if ( time() >= $deadline ) {
+            $timed_out = 1;
+            if ( $WIN && $pid =~ /\A\d+\z/ ) {
+                system "taskkill /PID $pid /T /F >NUL 2>&1";
+            }
+            kill 9, $pid;
+            my $reap_by = time() + 10;
+            while ( time() < $reap_by ) {
+                my $r = waitpid( $pid, 1 );
+                if ( $r > 0 ) { $status = $?; last }
+                select undef, undef, undef, 0.05;
+            }
+            $status = 9 if !defined $status;
+            last;
+        }
+        select undef, undef, undef, 0.02;
     }
-    waitpid $pid, 0;
-    my $status = $?;
-    seek $err_fh, 0, 0;
-    { local $/; $err = <$err_fh>; }
-    $out = '' if !defined $out;
-    $err = '' if !defined $err;
-    $err .= "\nTIMED OUT after 60 seconds\n" if $timed_out;
+    my %got;
+    for my $pair ( [ out => $out_fh ], [ err => $err_fh ] ) {
+        seek $pair->[1], 0, 0;
+        local $/; $got{ $pair->[0] } = readline $pair->[1];
+        $got{ $pair->[0] } = '' if !defined $got{ $pair->[0] };
+    }
+    my ( $out, $err ) = @got{qw(out err)};
+    $err .= "\nTIMED OUT after $limit seconds\n" if $timed_out;
     utf8::decode($out) if !utf8::is_utf8($out);
     utf8::decode($err) if !utf8::is_utf8($err);
     return ( $status >> 8, $status & 127, $out, $err );
+}
+
+sub _run { return _run_limit( 60, @_ ) }
+
+# Path spelling normalised for premise comparison only: extended
+# prefix off, one separator, no trailing separator, case folded
+# on Windows where the volume folds it.
+sub _norm {
+    my ($p) = @_;
+    return '<undef>' if !defined $p;
+    $p =~ s{\A\\\\\?\\}{};
+    $p =~ tr{/}{\\} if $WIN;
+    $p =~ s{[\\/]+\z}{};
+    return $WIN ? lc $p : $p;
+}
+
+sub _identity {
+    return Developer::Dashboard::PathIdentity::_path_identity(
+        $_[0], empty_fallback => 1 );
 }
 
 sub _run_ps1 {
@@ -236,7 +279,9 @@ sub _broken_layer_read {
     isnt( $rc, 0, "$label: a broken ancestor layer above the cwd is read, not lost" );
     is( $sig, 0, "$label: no signal" );
     like( $err, qr/decode/i, "$label: stderr names the decode failure" );
-    like( $err, qr/\Q$marker\E/, "$label: stderr names the ancestor layer file" );
+    like( $err,
+        qr/\Q$marker\E[\\\/]\.developer-dashboard[\\\/]config[\\\/]config\.json/,
+        "$label: stderr names the ancestor layer file whole" );
 }
 
 sub _link {
@@ -269,6 +314,22 @@ sub _perl_key {
 my $base = '' . File::Temp->newdir( CLEANUP => 0 );
 my $seq  = 0;
 sub _cell_base { my $d = File::Spec->catdir( $base, 'c' . ++$seq ); make_path($d); $d }
+
+# 0. The hang guard itself, on this leg: a helper that prints
+#    and then loops for ever is killed at the limit and named,
+#    in bounded wall time. Without this the loop cells below
+#    could green by never returning, or eat the leg.
+{
+    my $t0 = time();
+    my ( $rc, $sig, $out, $err ) = _run_limit( 3, $^X, '-e',
+        '$| = 1; print "looping722 ready\n"; 1 while 1' );
+    my $elapsed = time() - $t0;
+    diag "hang guard: rc=$rc sig=$sig elapsed=$elapsed err=$err";
+    like( $out, qr/looping722 ready/, 'hang guard: the looping helper really ran' );
+    like( $err, qr/TIMED OUT after 3 seconds/, 'hang guard: expiry is named, never a silent return' );
+    ok( $elapsed >= 3 && $elapsed < 20,
+        "hang guard: killed at the limit in bounded time (${elapsed}s)" );
+}
 
 # 1. AC1/AC2, the reproduced cell: junction home, control first.
 {
@@ -336,14 +397,33 @@ for my $arm ( [ 'physical cwd, linked home', 1 ], [ 'linked cwd, physical home',
     my $fx = _fixture( label => 'chain', home => $home, cwd => $cwd,
                        state => File::Spec->catdir( $b, 'state' ) );
     my $target = $home;
-    my $link;
+    my ( $link, $collapsed );
     for my $n ( 1 .. 4 ) {
         $link = _link( File::Spec->catdir( $b, "chain722-$n" ), $target, "chain $n" );
+        # Each hop must name the previous link, or a collapsed
+        # chain would green a one-hop fix as four hops.
+        my $stored = _norm( readlink $link );
+        if ( $stored eq _norm($target) ) {
+            pass("premise chain $n: readlink names the previous link whole");
+        }
+        elsif ( $WIN && $stored eq _norm($home) ) {
+            $collapsed = 1;
+            diag "premise chain $n: NTFS collapsed the hop to the real home";
+        }
+        else {
+            is( $stored, _norm($target),
+                "premise chain $n: readlink names the previous link whole" );
+        }
         $target = $link;
     }
-    my $lcwd = File::Spec->catdir( $link, 'work' );
-    is( _perl_key( $fx, $link, $lcwd ), $fx->{key}, 'premise chain: Perl key through four links' );
-    _judge( $fx, 'chained links', $link, $lcwd );
+    if ($collapsed) {
+        skip 'chained links unstageable: NTFS collapsed a junction hop to the real home, named unrun', 1;
+    }
+    else {
+        my $lcwd = File::Spec->catdir( $link, 'work' );
+        is( _perl_key( $fx, $link, $lcwd ), $fx->{key}, 'premise chain: Perl key through four links' );
+        _judge( $fx, 'chained links', $link, $lcwd );
+    }
 }
 
 # 6. Relative target. POSIX: the symlink target itself is
@@ -374,6 +454,9 @@ for my $arm ( [ 'physical cwd, linked home', 1 ], [ 'linked cwd, physical home',
     chdir $here or die "chdir back: $!";
     ok( -l $link && -d $link, 'premise relative: the link stands as a directory' );
     diag 'premise relative: readlink=' . ( readlink($link) // '<undef>' );
+    is( _norm( readlink $link ), _norm($home),
+        'premise relative: stored target judged whole (junction absolute, POSIX relative resolved by the link)'
+      ) if $WIN;
     my $lcwd = File::Spec->catdir( $link, 'work' );
     is( _perl_key( $fx, $link, $lcwd ), $fx->{key}, 'premise relative: Perl key is the real key' );
     _judge( $fx, 'relative target', $link, $lcwd );
@@ -403,6 +486,15 @@ sub _loud_no_tree {
     my $state = File::Spec->catdir( $b, 'state-loud' );
     my $cwd = File::Spec->catdir( $b, 'work' );
     make_path($cwd);
+    # Real-home control in this same fixture first, so a broken
+    # helper or environment can never green the loud cell.
+    my $real = File::Spec->catdir( $b, 'loudcontrol722' );
+    make_path( File::Spec->catdir( $real, 'work' ) );
+    my ( $crc, $csig, $cout, $cerr ) = _run_ps1(
+        File::Spec->catdir( $b, 'state-control' ), $real,
+        File::Spec->catdir( $real, 'work' ) );
+    is( $crc, 0, "$label control: the same helper renders a real home" );
+    like( $cout, $STAMP, "$label control: a real render, timestamp whole" );
     my ( $rc, $sig, $out, $err ) = _run_ps1( $state, $h, $cwd );
     diag "$label rc=$rc err=$err";
     isnt( $rc, 0, "$label: loud failure, never a silent render" );
@@ -436,7 +528,7 @@ sub _loud_no_tree {
             _loud_no_tree( 'junction loop home', $b, $l );
         }
         else {
-            skip 'true unresolvable junction loop unstageable: mklink refused the second junction, named unrun', 5;
+            skip 'true unresolvable junction loop unstageable: mklink refused the second junction, named unrun', 7;
         }
     }
     else {
@@ -462,6 +554,8 @@ sub _loud_no_tree {
     my $h = $link; $h =~ tr{\\}{/};
     my $c = "$h/work";
     diag "premise separators: HOME=$h";
+    is( _perl_key( $fx, $h, $c ), $fx->{key},
+        'premise separators: Perl key through the forward-slash link is the real key' );
     _judge( $fx, 'forward-slash linked home', $h, $c );
 }
 
@@ -501,6 +595,24 @@ sub _loud_no_tree {
     my $supplied = $WIN ? uc($ondisk) : $ondisk;
     diag "premise case: on disk=$ondisk supplied=$supplied";
     ok( -d $supplied, 'premise case: the supplied spelling is a directory on this leg' );
+    if ($WIN) {
+        # Settled by 723 staging build 1455: Windows abs_path and
+        # Perl identity preserve the SUPPLIED case (lower stayed
+        # lower, upper stayed upper, disk MixedCase723 different;
+        # drive letter uppercased, already upper here - drive-
+        # letter case itself is issue 723, never gated in 722).
+        # Asserted,
+        # so a leg answering on-disk case reds loudly here rather
+        # than silently reversing what the cell below demands.
+        my $abs = Cwd::abs_path($supplied);
+        my $id  = _identity($supplied);
+        diag "premise case: abs_path=$abs identity=$id";
+        is( $id, $supplied,
+            'premise case: Perl identity hashes the supplied spelling whole (1455)' );
+        my $fwd = $supplied; $fwd =~ tr{\\}{/};
+        is( $abs, $fwd, 'premise case: abs_path preserves supplied case (1455)' );
+        isnt( $id, $ondisk, 'premise case: identity is not the on-disk spelling' );
+    }
     my $cwd = File::Spec->catdir( $supplied, $WIN ? 'WORK' : 'Work' );
     my $fx = _fixture( label => 'case', home => $supplied, cwd => $cwd,
                        state => File::Spec->catdir( $b, 'state' ) );
@@ -515,11 +627,22 @@ SKIP: {
     my $b = _cell_base();
     my $ondisk = File::Spec->catdir( $b, 'longhome722directory' );
     make_path( File::Spec->catdir( $ondisk, 'work' ) );
-    my ( $rc, $sig, $out, $err ) = _run( 'cmd', '/c', "for %I in (\"$ondisk\") do \@echo %~sI" );
-    my ($short) = $out =~ /(\S+~\d+\S*)/;
-    diag "premise 8.3: long=$ondisk short=" . ( $short // '<none>' ) . " raw=$out $err";
+    my $short = eval { require Win32; Win32::GetShortPathName($ondisk) };
+    diag "premise 8.3: long=$ondisk short=" . ( $short // '<none>' )
+      . ' Win32::GetShortPathName' . ( $@ ? " error=$@" : '' );
     skip '8.3 unstageable: this volume made no short name, named unrun', 10
       if !defined $short || $short eq $ondisk || !-d $short;
+    # Unsettled until this leg answers: does Perl identity keep
+    # the short spelling or expand it? Diagged and asserted to
+    # be one of the two known spellings, so the direction the
+    # fix must take is read off this run, and a third spelling
+    # reds loudly. The cell demands engine agreement either way.
+    my $id = _identity($short);
+    diag "premise 8.3: abs_path=" . ( Cwd::abs_path($short) // '<undef>' )
+      . " identity=$id direction="
+      . ( $id eq $short ? 'short preserved' : $id eq $ondisk ? 'expanded long' : 'OTHER' );
+    ok( $id eq $short || $id eq $ondisk,
+        'premise 8.3: Perl identity is the short or the long spelling, direction diagged above' );
     my $cwd = File::Spec->catdir( $short, 'work' );
     my $fx = _fixture( label => '8.3', home => $short, cwd => $cwd,
                        state => File::Spec->catdir( $b, 'state' ) );
@@ -539,6 +662,15 @@ SKIP: {
     skip 'UNC unstageable: no localhost administrative share on this leg, named unrun', 10
       if !defined $unc_base || !-d $unc_base;
     my $home = File::Spec->catdir( $unc_base, 'unchome722' );
+    make_path( File::Spec->catdir( $home, 'work' ) );
+    my $id = _identity($home);
+    my $drive_home = File::Spec->catdir( $b, 'unchome722' );
+    diag "premise UNC: abs_path=" . ( Cwd::abs_path($home) // '<undef>' )
+      . " identity=$id drive=$drive_home direction="
+      . ( _norm($id) eq _norm($home) ? 'UNC preserved'
+        : _norm($id) eq _norm($drive_home) ? 'drive spelling' : 'OTHER' );
+    ok( _norm($id) eq _norm($home) || _norm($id) eq _norm($drive_home),
+        'premise UNC: Perl identity is the UNC or the drive spelling, direction diagged above' );
     my $cwd  = File::Spec->catdir( $home, 'work' );
     my $fx = _fixture( label => 'UNC', home => $home, cwd => $cwd,
                        state => File::Spec->catdir( $b, 'state' ) );
