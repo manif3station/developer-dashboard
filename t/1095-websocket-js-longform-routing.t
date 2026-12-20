@@ -153,7 +153,9 @@ my @OTHER = ( map { "other $_" } 1 .. 12 );
 my $DONE_OTHER = "Command 'wsfixture.otherlines' finished - stream ended";
 
 SKIP: {
-    skip 'node is not available', 5 if !$NODE || !$started;
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !$NODE;
+    skip 'node is not available', 5 if !$NODE;
+    skip 'the WebSocket server did not start', 5 if !$started;
 
     subtest 'the long form with the name equal to the command delivers' => sub {
         my $got = _run_driver( $port, $WAIT_MS,

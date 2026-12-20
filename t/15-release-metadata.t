@@ -595,6 +595,7 @@ my @operator_local_files = qw(
         t/1221-issue631-client-robustness.t
         t/1170-issue544-top-status-xss.t
         t/1223-issue672-editor-saving-alerts.t
+        t/1218-issue633-node-census.t
         updates/2026-01-01-migrate.pl
         script/coverage-gate
         integration/blank-env/run-integration.pl
