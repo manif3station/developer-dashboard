@@ -46,7 +46,7 @@ Identification for the harness: the leftmost region of the three-column layout, 
 | --- | --- | --- | --- |
 | 1 | TITLE | present | Already on this page: Developer Dashboard |
 | 1 | TITLE | missing | The title of the page. |
-| 2 | ICON | missing | An icon for the page. |
+| 2 | ICON | missing | An icon for the page - click to add it, Tab never creates it |
 | 3 | HEAD | missing | Browser and search settings - click to add it, Tab never creates it |
 | 4 | BOOKMARK | missing | A saved link that appears on the page. |
 | 5 | NOTE | missing | A note kept with the page. |
@@ -154,3 +154,5 @@ Update, issues 598 and 611 (18 Dec 2026): the missing HEAD entry reads click to 
 Update, issue 624 (18 Dec 2026): updated to Ada passes 25 and 26 (branch design/issue624-after-mock). The How Tab works ordered list ends "CODE2, then CODE3 upward" in both views, Tab seeding CODE3 upward rather than stopping at a bare CODE2. The present single-line TITLE, an input with its prefix stripped, reads "Present - the title of the page", and empty "Present - empty, the title of the page"; multi-line TITLE and every other block keep the first-line wording unchanged. Earlier notes are history and keep the sentences they recorded.
 
 Update, issue 672 (19 Dec 2026), Ada passes 30 and 32 with Ryan rulings of 19 Dec 2026: the guidance panel ends with a final section, h3 "How saving works" and one state paragraph in the same styling, element 9 above in its three forms. Exactly one ever renders; nothing else in the panel changes. Earlier notes are history and keep the sentences they recorded.
+
+Update, issue 708 (20 Dec 2026): trued up to issue 687 - a missing ICON reads "An icon for the page - click to add it, Tab never creates it" and, like missing HEAD, the missing ICON entry is click to add with the pointer and underline affordance; Tab never creates it. Nothing visible changes under issue 708; earlier notes are history and keep the sentences they recorded.
