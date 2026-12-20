@@ -147,7 +147,7 @@ sub _media_blocks {
             $depth-- if $ch eq '}';
             $i++;
         }
-        push @blocks, [ $cond, substr( $css, $start, $i - $start - 1 ), $start, $i ];
+        push @blocks, [ $cond, substr( $css, $start, $i - $start - 1 ), $start, $i, $-[0] ];
         pos($css) = $i;
     }
     return @blocks;
@@ -155,46 +155,115 @@ sub _media_blocks {
 {
     my ($css) = $long_html =~ m{<style>(.*?)</style>}s;
     $css //= '';
+    # Cascade, not text presence (visitor mutants, 20 Dec): a
+    # reset inside a comment, before the rules it resets, beaten
+    # by !important, or beaten by a more specific sticky selector
+    # resets nothing on paper. Comments go first, both roads.
+    $css =~ s{/\*.*?\*/}{}gs;
+    $css =~ s{/\*.*\z}{}s;
     my @blocks = _media_blocks($css);
-    # Exact selectors only, aggregated across rules: a reset on
-    # .editor-topbar button or .editor-rail-entry resets nothing
-    # that sticks or clips (visitor mutant, 20 Dec).
-    my $decls = sub {
-        my ( $text, $want ) = @_;
-        my $all = '';
+    # Rules with their media context and stylesheet offset. Exact
+    # selectors only on the print road: a reset on a descendant
+    # resets nothing that sticks, and the sticky side is exact
+    # too (the product rules are exact today), so specificity
+    # can never silently beat the reset.
+    my @rules;
+    my $parse = sub {
+        my ( $text, $base, $ctx ) = @_;
         while ( $text =~ /([^{}]+)\{([^{}]*)\}/g ) {
-            my ( $sels, $d ) = ( $1, $2 );
+            my ( $sels, $d, $off ) = ( $1, $2, $base + $-[0] );
+            my @decls;
+            for my $one ( split /;/, $d ) {
+                next unless $one =~ /\A\s*([a-zA-Z-]+)\s*:\s*(.+?)\s*\z/s;
+                my ( $prop, $val ) = ( lc $1, $2 );
+                my $imp = $val =~ s/\s*!important\s*\z//i ? 1 : 0;
+                push @decls, { prop => $prop, val => $val, imp => $imp, off => $off };
+            }
             for my $sel ( split /,/, $sels ) {
                 $sel =~ s/\A\s+|\s+\z//g;
-                $all .= " $d" if $sel eq $want;
+                $sel =~ s/\s+/ /g;
+                push @rules, { sel => $sel, ctx => $ctx, decls => \@decls } if length $sel;
             }
         }
-        return $all;
+    };
+    my $base_css = $css;
+    for my $b (@blocks) {
+        substr( $base_css, $b->[4], $b->[3] - $b->[4] ) = ' ' x ( $b->[3] - $b->[4] );
+    }
+    $parse->( $base_css, 0, 'base' );
+    $parse->( $blocks[$_][1], $blocks[$_][2], $_ ) for 0 .. $#blocks;
+    my $is_print = sub { $_[0] ne 'base' && $blocks[ $_[0] ][0] =~ /\bprint\b/ };
+    my $is_screen = sub {
+        $_[0] ne 'base' && $blocks[ $_[0] ][0] =~ /\bscreen\b/ && !$is_print->( $_[0] );
+    };
+    # The declarations print must undo, by element and property
+    # group (overflow and overflow-y are one cascade fight).
+    # A selector targets the element when its last compound
+    # names it; descendants and -entry/-actions never count.
+    my @relevant;
+    for my $r (@rules) {
+        my ($last) = $r->{sel} =~ /([^\s>+~]+)\z/;
+        my $el = $last =~ /\.editor-topbar(?![\w-])/ ? '.editor-topbar'
+          : $last =~ /\.editor-rail(?![\w-])/ ? '.editor-rail' : next;
+        for my $d ( @{ $r->{decls} } ) {
+            my $g = $d->{prop} =~ /\Aoverflow(?:-y)?\z/ ? 'overflow' : $d->{prop};
+            next unless $g eq 'position'
+              || ( $el eq '.editor-rail' && $g =~ /\A(?:max-height|height|overflow)\z/ );
+            push @relevant, { %$d, el => $el, group => $g,
+                sel => $r->{sel}, ctx => $r->{ctx} };
+        }
+    }
+    my $reset_val = sub {
+        my ( $g, $v ) = @_;
+        return $v =~ /\Astatic\z/                if $g eq 'position';
+        return $v =~ /\A(?:none|unset)\z/        if $g eq 'max-height';
+        return $v =~ /\A(?:auto|unset)\z/        if $g eq 'height';
+        return $v =~ /\Avisible(?:\s+visible)?\z/;
     };
     my $print_reset = 0;
-    for my $b (@blocks) {
-        next unless $b->[0] =~ /\bprint\b/;
-        my $bar  = $decls->( $b->[1], '.editor-topbar' );
-        my $rail = $decls->( $b->[1], '.editor-rail' );
+    for my $i ( 0 .. $#blocks ) {
+        next unless $is_print->($i);
         # Static alone clips the rail on paper: its viewport
-        # height and own scroll must go too.
-        $print_reset = 1
-          if $bar =~ /position:\s*static/
-          && $rail =~ /position:\s*static/
-          && $rail =~ /max-height:\s*(?:none|unset)/
-          && $rail =~ /(?:\A|[;\s])height:\s*(?:auto|unset)/
-          && $rail =~ /overflow(?:-y)?:\s*visible/;
+        # height and own scroll must go too. The LAST print
+        # declaration per group is the one paper sees.
+        my %last;
+        for my $d ( grep { $_->{ctx} eq $i && $_->{sel} eq $_->{el} } @relevant ) {
+            $last{ $d->{el} }{ $d->{group} } = $d;
+        }
+        my @want = ( [ '.editor-topbar', 'position' ],
+            map { [ '.editor-rail', $_ ] } qw(position max-height height overflow) );
+        my $ok = 1;
+        for my $w (@want) {
+            my $d = $last{ $w->[0] }{ $w->[1] };
+            $ok = 0, last unless $d && $reset_val->( $w->[1], $d->{val} );
+            # Every declaration this one resets: exact selector
+            # (no higher specificity), standing before it (equal
+            # specificity, later wins), and !important only when
+            # the reset matches it.
+            for my $o ( grep { $_->{ctx} ne $i && $_->{el} eq $w->[0]
+                    && $_->{group} eq $w->[1] } @relevant ) {
+                $ok = 0 if $o->{sel} ne $o->{el}
+                  || $o->{off} > $d->{off}
+                  || ( $o->{imp} && !$d->{imp} );
+            }
+        }
+        $print_reset = 1 if $ok;
     }
-    my $outside = $css;
-    for my $b ( reverse @blocks ) {
-        substr( $outside, $b->[2], $b->[3] - $b->[2] ) = ''
-          if $b->[0] =~ /\bscreen\b/;
-    }
-    my $rail_out = $decls->( $outside, '.editor-rail' );
-    my $screen_only = $css =~ /position:\s*sticky/ && $outside !~ /position:\s*sticky/
-      && $rail_out !~ /max-height|overflow|height:\s*(?:calc|[0-9.]+(?:vh|dvh|svh))/;
+    # Screen road: sticky really confined to screen, and nothing
+    # print can see sticks, clips or scrolls the chrome (a
+    # harmless in-flow value standing in base is fine).
+    my $harmless = sub {
+        my ($d) = @_;
+        return $d->{val} =~ /\A(?:static|relative)\z/ if $d->{group} eq 'position';
+        return $reset_val->( $d->{group}, $d->{val} );
+    };
+    my $screen_only =
+      ( grep { $is_screen->( $_->{ctx} ) && $_->{group} eq 'position'
+            && $_->{val} =~ /\Asticky\z/ } @relevant )
+      && !( grep { !$is_screen->( $_->{ctx} ) && !$is_print->( $_->{ctx} )
+            && !$harmless->($_) } @relevant );
     ok( $print_reset || $screen_only,
-        'print: exact bar and rail reset in print (static, height and scroll gone), or all of it confined to screen' );
+        'print: exact bar and rail reset wins the cascade in print (after what it resets, importance matched, no comment), or all of it confined to screen' );
     ok( $css !~ /https?:\/\//, 'no external asset in the editor stylesheet' );
 }
 
