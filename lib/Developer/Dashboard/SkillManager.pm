@@ -22,7 +22,11 @@ use IO::Select;
 # the wrong operating system, which is what the Windows-shaped
 # tests rely on this load to prevent.
 use IPC::Open3 ();
-use JSON::XS qw(decode_json encode_json);
+use JSON::XS qw(decode_json);
+# Issue 776: product encode goes through the house salvage road, never
+# the raw XS encoder, whose blessed-boolean test reads process-wide
+# statics the clone hook zeroes - after any routine it would refuse.
+use Developer::Dashboard::JSON qw(json_encode_with_options);
 use Symbol qw(gensym);
 use Time::HiRes ();
 use Developer::Dashboard::Platform qw(command_in_path command_in_path_direct passwd_home_directory);
@@ -2897,12 +2901,13 @@ sub _install_skill_package_json {
     my $workspace = tempdir( 'npm-install-XXXXXX', DIR => $workspace_parent, CLEANUP => 1 );
     my $workspace_package_json = File::Spec->catfile( $workspace, 'package.json' );
     open my $workspace_fh, '>', $workspace_package_json or die "Unable to write $workspace_package_json: $!";
-    print {$workspace_fh} encode_json(
+    print {$workspace_fh} json_encode_with_options(
         {
             name    => 'developer-dashboard-skill-runtime',
             version => '1.0.0',
             private => JSON::XS::true(),
-        }
+        },
+        utf8 => 1
     );
     close $workspace_fh;
 
