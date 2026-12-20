@@ -403,7 +403,84 @@ sub _tmpdir_cell {
     is_deeply( \%ENV, \%before, 'poisoned env: caller environment restored whole' );
 }
 
-# 12. Stat_t census over all of xlib: the crash returns the day
+# 12. Git discovery stays in the named cwd (proof 1395): with
+# Stat_t fixed, Windows t/1081 rendered the build checkout's own
+# detached commit after [~/work], though its fixture stood under
+# AppData\Local\Temp with no repository anywhere above it. The
+# engine's dirname knows only the forward slash, so a backslash
+# cwd has no slash at all and its parent reads as "." - the
+# project walk then judges the process's own directory, the
+# checkout, and prints its HEAD. A forward-slash drive path ends
+# the same way: the walk climbs to the bare drive, finds no
+# slash, and falls to "." again. So the segment must be absent
+# for an isolated cwd in either spelling while the process
+# stands in a repository, present for a repository at the cwd,
+# and present for one an ancestor up - suppressing the leak
+# without really climbing reds the ancestor cell.
+{
+    require Cwd;
+    my $git_head = sub {
+        my ( $root, $branch ) = @_;
+        my $git = File::Spec->catdir( $root, '.git' );
+        make_path($git);
+        open my $fh, '>', File::Spec->catfile( $git, 'HEAD' ) or die $!;
+        print {$fh} "ref: refs/heads/$branch\n";
+        close $fh;
+        return $git;
+    };
+    my $no_git_ancestor = sub {
+        my ($dir) = @_;
+        while (1) {
+            return 0 if -e File::Spec->catdir( $dir, '.git' );
+            my @parts = File::Spec->splitdir($dir);
+            pop @parts while @parts && $parts[-1] eq '';
+            return 1 if !@parts;
+            pop @parts;
+            my $parent = @parts ? File::Spec->catdir(@parts) : File::Spec->rootdir;
+            return 1 if $parent eq $dir;
+            $dir = $parent;
+        }
+    };
+
+    my $checkout = File::Temp->newdir;
+    $git_head->( "$checkout", 'leak585process' );
+    ok( -f File::Spec->catfile( $checkout, '.git', 'HEAD' ),
+        'git cwd: premise, the process directory is a repository' );
+
+    my ( $base, $home, $work ) = _fresh_home();
+    ok( $no_git_ancestor->($work),
+        'git cwd: premise, no repository at or above the isolated cwd' );
+    my $here = Cwd::getcwd();
+    for my $spelling ( [ native => $work ], [ slashes => do { ( my $s = $work ) =~ s{\\}{/}g; $s } ] ) {
+        chdir "$checkout" or die "chdir checkout: $!";
+        my $out = _renders( "git cwd $spelling->[0]", $home, $spelling->[1], '--mode', 'compact' );
+        chdir $here or die "chdir back: $!";
+        unlike( $out, qr/leak585process/,
+            "git cwd $spelling->[0]: the process checkout never leaks into an isolated cwd" );
+        unlike( $out, qr/\x{1F33F}/,
+            "git cwd $spelling->[0]: no git segment where no repository stands" );
+    }
+
+    # A repository an ancestor up is found by really climbing,
+    # with the process standing in its own different repository:
+    # the ancestor's branch, never the process one.
+    $git_head->( $home, 'ancestor585' );
+    chdir "$checkout" or die "chdir checkout: $!";
+    my $up = _renders( 'git cwd ancestor', $home, $work, '--mode', 'compact' );
+    chdir $here or die "chdir back: $!";
+    like( $up, qr/\x{1F33F}ancestor585/,
+        'git cwd ancestor: the walk climbs to the repository above the cwd' );
+    unlike( $up, qr/leak585process/,
+        'git cwd ancestor: the process repository still never answers' );
+
+    # And a repository at the cwd itself, the nearest one, wins.
+    $git_head->( $work, 'real585' );
+    my $own = _renders( 'git cwd own', $home, $work, '--mode', 'compact' );
+    like( $own, qr/\x{1F33F}real585/,
+        'git cwd own: a real git segment still shows where it should' );
+}
+
+# 13. Stat_t census over all of xlib: the crash returns the day
 # one plain struct stat or fstat buffer lands in any unit Perl
 # headers reach. Comments stripped, floors so an empty scan
 # cannot pass.
