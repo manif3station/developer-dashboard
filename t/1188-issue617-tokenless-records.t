@@ -2445,7 +2445,7 @@ SKIP: {
     # driven here with only its spawn and discovery
     # stubbed. A Windows run of this file still owes the
     # real legs.
-    skip '617 CR2 cells are POSIX; Windows leg owed named, never a pass', 61
+    skip '617 CR2 cells are POSIX; Windows leg owed named, never a pass', 68
       if $^O eq 'MSWin32';
 
     # One buffered-failure staging helper for the whole
@@ -4033,20 +4033,170 @@ I617CHILDB
         }
     }
 
-    # Named seat, NOT pinned, needing a ruling first (part B
-    # audit, hostile 09b249d0): RuntimeManager
-    # _record_companion_bind_failure opens direct, truncating
-    # any prior, with print and close unchecked and success
-    # returned; its fallback path is tried only on OPEN
-    # failure, so a buffered close failure reads as no bind
-    # failure - the exact thing its own comment says must not
-    # happen. No fair pin stands yet: its contract names a
-    # residual when neither path can take the record, and a
-    # file-size limit faults both paths equally on the same
-    # payload. The ruling owed is the shape itself (checked
-    # close, then fallback, then loud?), and the pin follows
-    # the ruling. Named here so the seat is never read as
-    # covered by the cells above.
+    # Companion bind-failure record (Ruth attack, 20 Dec
+    # 2026; Ryan ruling same day). _record_companion_bind_
+    # failure opened direct, print and close unchecked,
+    # success returned, fallback tried only on OPEN failure:
+    # a buffered close failure read as no bind failure, the
+    # exact thing its own comment says must not happen. The
+    # earlier named-unpinned claim was false: a symlink to
+    # /dev/full faults the primary close alone while the
+    # fallback stands a regular file. Judged by outcome,
+    # never mechanism: a checked direct write falling back
+    # and an atomic temp-and-rename replacing the symlink
+    # are both correct, so each cell demands the record
+    # exact on a path the staging read checks, or no
+    # success at all. NEITHER PATH, ruled: never success.
+    # Loud is a WARNING and a false return, never a death,
+    # judged from the caller: _start_websocket_companion
+    # states a companion that cannot start never fails the
+    # web start itself, its return is discarded by the
+    # foreground serve, and a die here would kill a serving
+    # dashboard over a sidecar record; the staging parent
+    # already holds the port-table residue check for the
+    # unrecorded shape. So: false, a warning naming the
+    # companion record and its port, no exception, and the
+    # caller still returns 0 - never recorded, never
+    # success. A prior record is cleared before a spawn
+    # (_cleanup_web_files); an overlapping attempt's record
+    # truncated by a direct write that then fails reads
+    # false to the staging, which always names its attempt,
+    # and the loud false stands - named, not a gate. No
+    # file registry (undef path) has no staging reader
+    # either and is not pinned here. Whole class otherwise
+    # audited at the attack: ajax, CommandRunner and
+    # SystemMenu writers checked or atomic, the test hold
+    # test-only.
+    SKIP: {
+        my $full617 = 0;
+        if ( -e '/dev/full' && open my $pf, '>', '/dev/full' ) {
+            print {$pf} "port=1\nkind=bind\nattempt=$$\n";
+            $full617 = CORE::close($pf) ? 0 : 1;
+        }
+        skip '617 companion cells need /dev/full close failure; leg owed named, never a pass', 7
+          if !$full617;
+        ok( $full617,
+            '617 companion premise: /dev/full opens, takes the buffered record, and fails the close' );
+        my $port617c = 46173;
+        my $exact617c = "port=$port617c\nkind=bind\nattempt=$$\n";
+        my $stage617c = sub {
+            my $h = tempdir( CLEANUP => 1 );
+            my ($m) = _manager($h);
+            my $file = $m->_companion_bind_failure_file;
+            my ($dir) = $file =~ m{\A(.*)/[^/]+\z};
+            make_path($dir) if $dir && !-d $dir;
+            return ( $m, $file );
+        };
+        my $loud617c = sub {
+            my ($words) = @_;
+            return ( $words =~ /companion/i && $words =~ /\b$port617c\b/
+                  && $words =~ /(?:record|publish|write)/i ) ? 1 : 0;
+        };
+        # /dev/full reads as endless zeros: only a regular
+        # file is ever slurped here.
+        my $read617c = sub { return -f $_[0] ? _slurp617( $_[0] ) : '' };
+        my $published617c = sub {
+            my ( $m, $file ) = @_;
+            return ( ( $read617c->($file) eq $exact617c
+                    || $read617c->("$file.fallback") eq $exact617c )
+                  && $m->_companion_bind_failure_for( $port617c, $$ ) ) ? 1 : 0;
+        };
+        {
+            my ( $m, $file ) = $stage617c->();
+            my $ret;
+            my ( $ok, $err, $warn ) = _captured617(
+                sub { $ret = $m->_record_companion_bind_failure($port617c) } );
+            ok( $ok && $ret && $read617c->($file) eq $exact617c
+                  && $m->_companion_bind_failure_for( $port617c, $$ )
+                  && !$m->_companion_bind_failure_for( $port617c, $$ + 617 )
+                  && !$m->_companion_bind_failure_for( $port617c + 1, $$ ),
+                '617 companion control: an unfaulted record stands exact, read back for its own port and attempt only' )
+              or diag "ret=" . ( $ret // 'undef' ) . " err=$err warn=$warn file="
+                . $read617c->($file);
+        }
+        {
+            my ( $m, $file ) = $stage617c->();
+            my $linked = symlink '/dev/full', $file;
+            my $ret;
+            my ( $ok, $err, $warn ) = _captured617(
+                sub { $ret = $m->_record_companion_bind_failure($port617c) } );
+            ok( $linked && $ok && $ret && $published617c->( $m, $file ),
+                '617 companion: a buffered close failure on the primary still publishes the bind failure exact where the staging reads, never success over nothing' )
+              or diag "linked=$linked ret=" . ( $ret // 'undef' )
+                . " err=$err warn=$warn primary=" . $read617c->($file)
+                . " fallback=" . $read617c->("$file.fallback");
+        }
+        {
+            my ( $m, $file ) = $stage617c->();
+            my $squat = mkdir $file;
+            my $ret;
+            my ( $ok, $err, $warn ) = _captured617(
+                sub { $ret = $m->_record_companion_bind_failure($port617c) } );
+            ok( $squat && $ok && $ret
+                  && $read617c->("$file.fallback") eq $exact617c
+                  && $m->_companion_bind_failure_for( $port617c, $$ ),
+                '617 companion control: a directory on the primary still publishes the fallback exact' )
+              or diag "ret=" . ( $ret // 'undef' ) . " err=$err warn=$warn";
+        }
+        {
+            my ( $m, $file ) = $stage617c->();
+            my $linked = ( symlink '/dev/full', $file )
+              && ( symlink '/dev/full', "$file.fallback" );
+            my $ret;
+            my ( $ok, $err, $warn ) = _captured617(
+                sub { $ret = $m->_record_companion_bind_failure($port617c) } );
+            ok( $linked && $ok
+                  && ( ( $ret && $published617c->( $m, $file ) )
+                    || ( !$ret && $loud617c->($warn)
+                      && !$m->_companion_bind_failure_for( $port617c, $$ ) ) ),
+                '617 companion: both closes faulted is the record exact or a loud false, never a silent success' )
+              or diag "ret=" . ( $ret // 'undef' ) . " err=$err warn=$warn";
+        }
+        {
+            my ( $m, $file ) = $stage617c->();
+            my $squat = ( mkdir $file ) && ( mkdir "$file.fallback" );
+            my $ret;
+            my ( $ok, $err, $warn ) = _captured617(
+                sub { $ret = $m->_record_companion_bind_failure($port617c) } );
+            ok( $squat && $ok && !$ret && $loud617c->($warn)
+                  && !$m->_companion_bind_failure_for( $port617c, $$ ),
+                '617 companion: neither path taking the record returns false and warns naming the companion record and port, no death, never success' )
+              or diag "ret=" . ( $ret // 'undef' ) . " err=$err warn=$warn";
+        }
+        {
+            # The caller, real: the companion bind dies, the
+            # record can publish nowhere, and the web start
+            # must neither die nor proceed as recorded. Only
+            # the WebSocket start, its port read and the
+            # close-hook registration are staged; the record
+            # road and the verdict are the real code. The
+            # staged bind error names no port and no record,
+            # so the loud half cannot green on it.
+            require Developer::Dashboard::WebSocket;
+            require Developer::Dashboard::Web::StarmanServer;
+            my ( $m, $file ) = $stage617c->();
+            my $squat = ( mkdir $file ) && ( mkdir "$file.fallback" );
+            my $ret;
+            my ( $ok, $err, $warn ) = _captured617( sub {
+                no warnings qw(redefine once);
+                local *Developer::Dashboard::WebSocket::new =
+                  sub { bless {}, 'Developer::Dashboard::WebSocket' };
+                local *Developer::Dashboard::WebSocket::start =
+                  sub { die "Unable to bind the websocket listener\n" };
+                local *Developer::Dashboard::Web::StarmanServer::set_close_hook =
+                  sub { 1 };
+                local *Developer::Dashboard::RuntimeManager::_configured_websocket_port =
+                  sub { $port617c };
+                $ret = $m->_start_websocket_companion;
+            } );
+            ok( $squat && $ok && defined $ret && !$ret
+                  && $warn =~ /companion did not start/i
+                  && $loud617c->($warn)
+                  && !$m->_companion_bind_failure_for( $port617c, $$ ),
+                '617 companion caller: an unpublishable bind failure warns loud and returns 0, the web start neither dies nor proceeds as recorded' )
+              or diag "ret=" . ( $ret // 'undef' ) . " err=$err warn=$warn";
+        }
+    }
 }
 # kill(0) never proved unsignalled: the innocent recorded
 # every trappable signal through the whole file.
