@@ -1,0 +1,357 @@
+# Issue 743 pins: sticky editor top bar, desktop rail scrolling
+# its own column (Ada pass 41, picture on the issue, Michael IN
+# 6.59 P2). The unproven half is the rail, so geometry is judged
+# in a real Chromium render of the served editor, never CSS text
+# alone: the served page is written whole, a test-only measuring
+# script is appended (it changes no product road; it scrolls,
+# focuses and reports rectangles), and every cell judges the
+# outcome - bar at the viewport top at the bottom of a long page,
+# Play hit-testable, rail under the bar with its own scroll,
+# first and last entries reachable, caret block not under the
+# bar. Mechanism is undictated except where the ticket dictates:
+# CSS only, phone position only, desktop rail above the standing
+# 900px breakpoint, print never repeats the bar.
+#
+# Stated honestly, judged on master 8f50df56b74e:
+# - Rail entries are mostly <a> without href on master, so they
+#   are not keyboard-focusable; focus order unchanged binds, and
+#   the keyboard cell judges the focusable add entry (ICON)
+#   scrolled into view inside the rail. Making every entry
+#   focusable would be a focus-order change this ticket forbids.
+# - The editor carries no modal or dialog element (native alert
+#   only, above everything by the browser). Layering is proven
+#   by hit-testing the bar over editor blocks; no modal cell is
+#   faked. A dialog appearing on this surface reds the premise.
+# - Headless Chromium will not open narrower than 500px here, so
+#   the phone render is 500px (below the 900px breakpoint); the
+#   390px eyeball at 99 percent is Ada's gate, not claimed here.
+# - Short-page pixel identity is likewise the eyeball gate; here
+#   the short page judges in-flow geometry: sticky chrome takes
+#   exactly its standing place and the rail does not scroll.
+# - Print is judged on the stylesheet roads (a print reset, or
+#   sticky confined to screen), because a headless PDF's subset
+#   glyphs cannot honestly count a repeated bar.
+# - No Chromium: the render cells skip named, never passes. The
+#   gate leg must carry Chromium for this file to decide.
+# - Browser automation never ships in the CPAN release: this
+#   file must stand excluded in MANIFEST.SKIP and dist.ini.
+use strict;
+use warnings;
+use Config ();
+use File::Basename qw(dirname);
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use JSON::PP ();
+use Test::More;
+use lib "$Bin/../blib/arch";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../lib";
+use lib "$Bin/lib";
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+use Local::BoundedCommand qw(run_bounded);
+use Capture::Tiny qw(capture);
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+local $ENV{USER} = 'r743';
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+chdir $home or die "chdir $home: $!";
+
+my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files    = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $auth     = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $app      = Developer::Dashboard::Web::App->new(
+    auth => $auth, config => $config, pages => $store, sessions => $sessions );
+
+my $sep = ':' . ( '-' x 80 ) . ':';
+sub stage {
+    my ( $id, $src ) = @_;
+    my $f = $store->page_file($id);
+    make_path( dirname($f) );
+    open my $h, '>:raw', $f or die "$f: $!";
+    print $h $src;
+    close $h or die "$f: $!";
+}
+# Long page: TITLE through CODE12, HEAD and ICON missing (their
+# rail entries are the focusable add links), CODE6 one line so a
+# focused caret block is shorter than the viewport.
+my $long = "TITLE: Long page\n$sep\nBOOKMARK: long743\n$sep\nHTML: <p>hi</p>\n";
+for my $n ( 1 .. 12 ) {
+    my $body = $n == 6 ? 'my $small = 6;'
+      : join( "\n", map { "my \$x${n}_$_ = $_;" } 1 .. 14 );
+    $long .= "$sep\nCODE$n: $body\n";
+}
+stage( 'long743',  $long );
+stage( 'short743', "TITLE: Short\n$sep\nBOOKMARK: short743\n$sep\nHTML: <p>hi</p>\n" );
+
+sub get {
+    my ($path) = @_;
+    my $r = $app->handle(
+        path => $path, query => '', remote_addr => '127.0.0.1',
+        headers => { host => '127.0.0.1' } );
+    return ( $r->[0], ref $r->[2] ? '' : ( $r->[2] // '' ) );
+}
+my ( $lc, $long_html )  = get('/app/long743/edit');
+my ( $sc, $short_html ) = get('/app/short743/edit');
+is( $lc, 200, 'premise: long editor serves 200' );
+is( $sc, 200, 'premise: short editor serves 200' );
+ok( $long_html =~ /class="editor-topbar"/ && $long_html =~ /class="editor-rail"/
+      && $long_html =~ /id="play-button"/ && $long_html =~ /id="editor-save-button"/
+      && $long_html =~ /CODE12/,
+    'premise: top bar, rail, Play, Save and CODE12 all stand' );
+ok( $long_html !~ /<dialog[\s>]/ && $long_html !~ /showModal/,
+    'premise: no modal or dialog on the editor surface (native alert only)' );
+
+# Untouched surfaces: rendered page carries no editor chrome.
+{
+    my ( $c, $b ) = get('/app/long743');
+    ok( $c == 200 && $b !~ /editor-topbar|editor-rail/,
+        'rendered page: no editor chrome, sticky or otherwise' );
+    my ( $c2, $b2 ) = get('/app/no-such-743');
+    ok( $b2 !~ /position:\s*sticky/ || $b2 =~ /editor-topbar/,
+        'missing page: sticky never appears without the editor itself' );
+}
+
+# Print roads, on the served stylesheet: either a print reset
+# puts bar and rail back in flow, or every sticky declaration
+# stands inside a screen media block. Anything else can repeat
+# the bar on printed pages.
+sub _media_blocks {
+    my ($css) = @_;
+    my @blocks;
+    while ( $css =~ /\@media\s*([^{]+)\{/g ) {
+        my ( $cond, $start, $depth ) = ( $1, pos($css), 1 );
+        my $i = $start;
+        while ( $i < length $css && $depth ) {
+            my $ch = substr $css, $i, 1;
+            $depth++ if $ch eq '{';
+            $depth-- if $ch eq '}';
+            $i++;
+        }
+        push @blocks, [ $cond, substr( $css, $start, $i - $start - 1 ), $start, $i ];
+        pos($css) = $i;
+    }
+    return @blocks;
+}
+{
+    my ($css) = $long_html =~ m{<style>(.*?)</style>}s;
+    $css //= '';
+    my @blocks = _media_blocks($css);
+    my $print_reset = 0;
+    for my $b (@blocks) {
+        next unless $b->[0] =~ /\bprint\b/;
+        $print_reset = 1
+          if $b->[1] =~ /\.editor-topbar[^{}]*\{[^{}]*position:\s*static/s
+          && $b->[1] =~ /\.editor-rail[^{}]*\{[^{}]*position:\s*static/s;
+    }
+    my $outside = $css;
+    for my $b ( reverse @blocks ) {
+        substr( $outside, $b->[2], $b->[3] - $b->[2] ) = ''
+          if $b->[0] =~ /\bscreen\b/;
+    }
+    my $screen_only = $css =~ /position:\s*sticky/ && $outside !~ /position:\s*sticky/;
+    ok( $print_reset || $screen_only,
+        'print: sticky chrome reset in print, or confined to screen - the bar never repeats on paper' );
+    ok( $css !~ /https?:\/\//, 'no external asset in the editor stylesheet' );
+}
+
+# Packaging: browser automation never ships in CPAN.
+{
+    for my $f ( 'MANIFEST.SKIP', 'dist.ini' ) {
+        my $p = File::Spec->catfile( $Bin, '..', $f );
+        my $t = '';
+        if ( open my $h, '<', $p ) { local $/; $t = <$h> // ''; close $h }
+        ok( $t =~ /1270-issue743-sticky-editor/,
+            "packaging: t/1270 excluded in $f" );
+    }
+}
+
+# --- Real render -------------------------------------------------
+my $browser = $ENV{DD_743_BROWSER};
+if ( !$browser || !-x $browser ) {
+    $browser = undef;
+    CANDIDATE:
+    for my $name (qw(google-chrome-stable google-chrome chromium-browser chromium chrome)) {
+        for my $dir ( File::Spec->path() ) {
+            my $p = File::Spec->catfile( $dir, $name );
+            if ( -x $p ) { $browser = $p; last CANDIDATE }
+        }
+    }
+}
+
+my $measure = <<'JS';
+<script>
+window.addEventListener('load', function(){
+ var R={}, q=function(s){return document.querySelector(s)},
+     qa=function(s){return [].slice.call(document.querySelectorAll(s))};
+ var rect=function(e){if(!e)return null;var r=e.getBoundingClientRect();
+   return {t:r.top,b:r.bottom,l:r.left,r:r.right,h:r.height,w:r.width}};
+ var bar=q('.editor-topbar'), rail=q('.editor-rail'), form=q('#instruction-form');
+ R.vw=innerWidth; R.vh=innerHeight; R.docH=document.documentElement.scrollHeight;
+ R.bar0=rect(bar); R.rail0=rect(rail); R.form0=rect(form);
+ R.entries=qa('.editor-rail-entry').length;
+ R.names=qa('.editor-rail-name').map(function(e){return e.textContent});
+ R.railSH=rail.scrollHeight; R.railCH=rail.clientHeight;
+ R.barP=getComputedStyle(bar).position; R.railP=getComputedStyle(rail).position;
+ R.railOv=getComputedStyle(rail).overflowY;
+ R.railOver=getComputedStyle(rail).overscrollBehaviorY;
+ R.buttons=qa('.editor-topbar button,.editor-topbar a').map(function(e){
+   return (e.id||e.className)+':'+e.textContent.trim()});
+ R.barKids=bar.children.length;
+ R.user=!!q('.editor-topbar .user-name-and-icon');
+ window.scrollTo(0, document.documentElement.scrollHeight);
+ R.scrollY=window.scrollY; R.barB=rect(bar); R.railB=rect(rail);
+ R.play=rect(q('#play-button')); R.save=rect(q('#editor-save-button'));
+ var p=q('#play-button').getBoundingClientRect();
+ var el=document.elementFromPoint(p.left+p.width/2, Math.max(1,p.top+p.height/2));
+ R.playHit=el?(el.id||el.className||el.tagName):null;
+ var bb=bar.getBoundingClientRect();
+ var under=document.elementFromPoint(Math.min(innerWidth-5,400), Math.max(1,bb.top+bb.height/2));
+ R.barHit=under?((under.closest&&under.closest('.editor-topbar'))?'topbar':(under.className||under.tagName)):null;
+ rail.scrollTop=rail.scrollHeight; R.railST=rail.scrollTop;
+ var ents=qa('.editor-rail-entry');
+ R.last=rect(ents[ents.length-1]); R.railAtEnd=rect(rail);
+ rail.scrollTop=0; R.first=rect(ents[0]); R.railAtStart=rect(rail);
+ rail.scrollTop=rail.scrollHeight;
+ var f=qa('.editor-rail-entry').filter(function(e){return e.hasAttribute('href')})[0];
+ if(f){ f.focus(); R.focused={name:f.querySelector('.editor-rail-name').textContent,
+   rect:rect(f), rail:rect(rail), active:document.activeElement===f}; }
+ // Caret block: from the bottom, focus the one-line CODE6 editor;
+ // the browser scrolls it into view and the bar must not cover it.
+ window.scrollTo(0, document.documentElement.scrollHeight);
+ var blk=qa('.editor-block').filter(function(b){
+   var n=b.querySelector('.editor-block-name'); return n&&n.textContent.trim()==='CODE6'})[0];
+ if(blk){ var ta=blk.querySelector('.instruction-block-editor');
+   ta.focus(); ta.setSelectionRange(0,0);
+   R.caret={ta:rect(ta), blk:rect(blk), bar:rect(bar), active:document.activeElement===ta};
+   window.scrollTo(0, document.documentElement.scrollHeight);
+   blk.scrollIntoView();
+   R.siv={blk:rect(blk), bar:rect(bar)}; }
+ var d=document.createElement('pre'); d.id='dd743';
+ d.textContent='DD743'+JSON.stringify(R)+'END743'; document.body.appendChild(d);
+});
+</script>
+JS
+
+sub render {
+    my ( $html, $size, $label ) = @_;
+    my $dir = tempdir( CLEANUP => 1 );
+    my $f = File::Spec->catfile( $dir, 'page.html' );
+    open my $h, '>:raw', $f or die "$f: $!";
+    print $h $html, $measure;
+    close $h or die "$f: $!";
+    my $url = 'file://' . $f;
+    $url =~ s{\\}{/}g;
+    my ( $out, $err, $res ) = capture {
+        run_bounded(
+            command => [ $browser, '--headless=new', '--no-sandbox',
+                '--disable-gpu', '--hide-scrollbars',
+                "--window-size=$size", '--virtual-time-budget=8000',
+                '--dump-dom', $url ],
+            seconds => 90, label => "743 render $label" );
+    };
+    return undef if $res->{timed_out};
+    return undef unless $out =~ m{<pre id="dd743">DD743(.*?)END743}s;
+    my $json = $1;
+    $json =~ s/&quot;/"/g; $json =~ s/&amp;/&/g;
+    return eval { JSON::PP->new->decode($json) };
+}
+sub near { abs( $_[0] - $_[1] ) <= 2 }
+
+SKIP: {
+    skip 'no Chromium on this host: 743 render cells unrun, never passes (gate leg must carry Chromium)', 1
+      if !$browser;
+
+    my $d = render( $long_html, '1280,600', 'desktop' );
+    ok( $d, 'desktop: real render measured' ) or skip 'desktop render failed', 1;
+    ok( $d->{entries} == 19 && $d->{names}[-1] eq 'CODE12' && $d->{docH} > $d->{vh} * 4,
+        'desktop premise: 19 rail entries to CODE12, page many viewports tall' );
+    ok( $d->{railSH} > $d->{vh},
+        'desktop premise: rail content taller than the viewport' );
+    ok( $d->{scrollY} > $d->{vh} * 3, 'desktop premise: scrolled to the bottom' );
+    ok( near( $d->{barB}{t}, 0 ) && $d->{barB}{h} == $d->{bar0}{h},
+        'desktop: top bar stands at the viewport top at the bottom, same height' );
+    ok( $d->{play}{t} >= 0 && $d->{play}{b} <= $d->{vh}
+          && $d->{save}{t} >= 0 && $d->{save}{b} <= $d->{vh} && $d->{user},
+        'desktop: Play, Save and user visible at the bottom' );
+    is( $d->{playHit}, 'play-button',
+        'desktop: Play is the hit target, no block or overlay painted over it' );
+    is( $d->{barHit}, 'topbar',
+        'desktop: the bar itself wins hit-testing over the blocks beneath' );
+    ok( near( $d->{barB}{t}, 0 ) && near( $d->{railB}{t}, $d->{barB}{b} ),
+        'desktop: rail sticky exactly under the real bar, no gap, no overlap' );
+    ok( $d->{railB}{b} <= $d->{vh} + 2 && $d->{railCH} < $d->{railSH} && $d->{railST} > 0,
+        'desktop: rail fits the remaining viewport and scrolls its own column' );
+    ok( $d->{railAtEnd}{t} >= 0 && $d->{railAtEnd}{b} <= $d->{vh} + 2 && $d->{last}{t} >= $d->{railAtEnd}{t} - 2 && $d->{last}{b} <= $d->{railAtEnd}{b} + 2,
+        'desktop: last rail entry CODE12 reachable inside the rail scroll' );
+    ok( $d->{railAtStart}{t} >= 0 && $d->{first}{t} >= $d->{railAtStart}{t} - 2 && $d->{first}{b} <= $d->{railAtStart}{b} + 2,
+        'desktop: first rail entry reachable again at rail top' );
+    ok( $d->{focused} && $d->{focused}{active} && $d->{focused}{rail}{t} >= 0
+          && $d->{focused}{rect}{t} >= $d->{focused}{rail}{t} - 2
+          && $d->{focused}{rect}{b} <= $d->{focused}{rail}{b} + 2,
+        'desktop: focused rail add entry scrolled into view inside the rail' );
+    ok( ( $d->{railOver} // 'auto' ) !~ /contain|none/,
+        'desktop: no scroll trap - the rail never contains overscroll' );
+    ok( $d->{caret} && $d->{caret}{active} && near( $d->{caret}{bar}{t}, 0 ) && $d->{caret}{ta}{t} >= $d->{caret}{bar}{b} - 2,
+        'desktop: focused caret block never hidden under the bar' );
+    ok( $d->{siv} && near( $d->{siv}{bar}{t}, 0 ) && $d->{siv}{blk}{t} >= $d->{siv}{bar}{b} - 2,
+        'desktop: a block scrolled into view lands below the bar, not under it' );
+    ok( $d->{barP} eq 'sticky' && $d->{railP} eq 'sticky',
+        'desktop: sticky, not fixed - chrome stays in flow (ticket-dictated)' );
+    is_deeply( $d->{buttons}, [ 'play-button:Play', 'editor-save-button:Save page' ],
+        'desktop: same buttons, same order, same words' );
+
+    my $d901 = render( $long_html, '901,600', '901' );
+    ok( $d901 && near( $d901->{barB}{t}, 0 ) && near( $d901->{railB}{t}, $d901->{barB}{b} )
+          && $d901->{railST} > 0,
+        '901px: desktop side of the breakpoint, rail sticky and scrolling' );
+
+    my $d900 = render( $long_html, '900,600', '900' );
+    ok( $d900 && near( $d900->{barB}{t}, 0 ) && $d900->{railP} ne 'sticky'
+          && $d900->{railP} ne 'fixed',
+        '900px: phone side, bar sticky, rail keeps its standing layout' );
+
+    my $p = render( $long_html, '500,700', 'phone' );
+    ok( $p, 'phone: real render measured' ) or skip 'phone render failed', 1;
+    ok( near( $p->{barB}{t}, 0 ) && $p->{play}{t} >= 0 && $p->{save}{b} <= $p->{vh},
+        'phone: Play and Save in reach at the bottom' );
+    is( $p->{playHit}, 'play-button', 'phone: Play hit-testable at the bottom' );
+    ok( $p->{railP} ne 'sticky' && $p->{railP} ne 'fixed'
+          && $p->{rail0}{t} > $p->{form0}{t},
+        'phone: rail not sticky, standing order after the form' );
+    is_deeply( $p->{buttons}, [ 'play-button:Play', 'editor-save-button:Save page' ],
+        'phone: position only - same buttons, order and words, no restructure' );
+    is( $p->{barP}, 'sticky', 'phone: sticky, not fixed' );
+    is( $p->{barKids}, 2, 'phone: same two bar groups, no second row of chrome' );
+    ok( $p->{caret} && near( $p->{caret}{bar}{t}, 0 ) && $p->{caret}{ta}{t} >= $p->{caret}{bar}{b} - 2,
+        'phone: focused caret block never hidden under the taller phone bar' );
+    ok( $p->{siv} && near( $p->{siv}{bar}{t}, 0 ) && $p->{siv}{blk}{t} >= $p->{siv}{bar}{b} - 2,
+        'phone: block scrolled into view lands below the bar' );
+
+    my ( $rc, $root_html ) = get('/');
+    my $r = $rc == 200 ? render( $root_html, '1280,500', 'root' ) : undef;
+    ok( $r && $r->{scrollY} > 0 && near( $r->{barB}{t}, 0 ),
+        'root editor: bar sticky over the chrome strip too, not only the named route' );
+
+    my $s = render( $short_html, '1280,1400', 'short' );
+    ok( $s, 'short: real render measured' ) or skip 'short render failed', 1;
+    ok( near( $s->{bar0}{t}, 0 ) && near( $s->{rail0}{t}, $s->{bar0}{b} )
+          && $s->{railSH} <= $s->{railCH} + 1,
+        'short page: chrome in its standing place, rail does not scroll' );
+    ok( $s->{rail0}{h} < $s->{vh} - $s->{bar0}{h},
+        'short page: rail keeps its content height, never stretched to the viewport' );
+}
+
+done_testing();
