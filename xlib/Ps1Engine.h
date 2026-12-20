@@ -1018,6 +1018,16 @@ static char *spec_canonpath(const char *path) {
     /* A bare drive root must not shrink to the drive-relative
        "C:", which names that drive's current directory. */
     if (absolute && b.len == 2 && b.data[1] == ':') buf_putc(&b, PS1_SEP);
+#ifdef _WIN32
+    /* Issue 723: File::Spec::Win32 canonpath uppercases a plain
+       ASCII drive letter on an absolute drive path, and nothing
+       else in the spelling changes. Without this a lowercase-drive
+       HOME hashed to a different state tree in C than in Perl.
+       Extended-length and UNC shapes start with a separator, so
+       they are never touched here; drive-relative (root 2) neither. */
+    if (root == 3 && b.len >= 2 && b.data[0] >= 'a' && b.data[0] <= 'z' && b.data[1] == ':')
+        b.data[0] = (char)(b.data[0] - 'a' + 'A');
+#endif
     return b.data;
 }
 
@@ -1118,6 +1128,13 @@ static char *spec_abs2rel(const char *path, const char *base) {
  * path when it resolves, else the canonpath spelling. */
 static char *path_identity(const char *path) {
     if (!path || !*path) return xstrdup("");
+#ifdef _WIN32
+    /* Issue 723: an extended-length (or device) spelling is
+       spelling-faithful, never silently folded to plain by the
+       CRT resolver, so its identity is its canonpath as supplied. */
+    if (ps1_is_sep(path[0]) && ps1_is_sep(path[1]) && (path[2] == '?' || path[2] == '.') && ps1_is_sep(path[3]))
+        return spec_canonpath(path);
+#endif
     char *resolved = spec_abs_path(path);
     if (resolved) {
         char *canon = spec_canonpath(resolved);
@@ -1127,14 +1144,114 @@ static char *path_identity(const char *path) {
     return spec_canonpath(path);
 }
 
-/* PathIdentity::_same_or_descendant_identity on Unix spellings. */
-static int same_or_descendant_identity(const char *path_id, const char *root_id) {
+/* Issue 723: Windows path-identity comparisons. Perl folds ASCII
+ * case on a case-tolerant volume (byte-road lc is ASCII-only, so
+ * ASCII folding here is parity, not a shortfall; miscased
+ * non-ASCII pairs are not claimed). Requirement 3 is
+ * per-directory, not volume-only: a component whose governing
+ * parent directory reports case-sensitive is compared exactly.
+ * The identity spelling itself (and so every hash) is untouched;
+ * only comparisons fold. POSIX/macOS compare exactly as before. */
+#ifdef _WIN32
+static int ps1_ascii_fold_equal(const char *a, const char *b) {
+    while (*a && *b) {
+        char x = *a++, y = *b++;
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return 0;
+    }
+    return *a == *b;
+}
+
+static int ps1_dir_case_sensitive(const char *dir) {
+#ifdef _WIN32
+    HANDLE h = CreateFileA(dir, 0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    /* FILE_CASE_SENSITIVE_INFORMATION; class 23 is
+       FileCaseSensitiveInfo, spelled numerically so an older SDK
+       header still builds. Flag 1 is
+       FILE_CS_FLAG_CASE_SENSITIVE_DIR. A failed query (old
+       Windows, vanished directory) answers tolerant, which is
+       Perl's volume answer and the pre-723 platform default. */
+    struct { ULONG Flags; } info;
+    info.Flags = 0;
+    int ok = GetFileInformationByHandleEx(h,
+        (FILE_INFO_BY_HANDLE_CLASS)23, &info, sizeof info) != 0;
+    CloseHandle(h);
+    return ok && (info.Flags & 1) != 0;
+#else
+    (void)dir;
+    return 0;
+#endif
+}
+#endif
+
+/* Leading-separator class: 2 UNC/extended, 1 rooted, 0 plain.
+ * Identities in different classes never compare equal, so an
+ * extended-length spelling is never folded onto the plain one. */
+static int ps1_identity_root_class(const char *path) {
+    if (!ps1_is_sep(path[0])) return 0;
+    return ps1_is_sep(path[1]) ? 2 : 1;
+}
+
+/* One component pair at index i, governed by the root side's
+ * parent directory (root comps before i). */
+static int ps1_component_equal(const char *root_id, char **rcomps, int i,
+                               const char *a, const char *b) {
+    if (strcmp(a, b) == 0) return 1;
+#ifndef _WIN32
+    (void)root_id; (void)rcomps; (void)i;
+    return 0;
+#else
+    if (!ps1_ascii_fold_equal(a, b)) return 0;
+    if (i == 0) return 1; /* drive letter or UNC server: no parent */
+    Buf parent; buf_init(&parent);
+    int cls = ps1_identity_root_class(root_id);
+    for (int k = 0; k < cls; k++) buf_putc(&parent, PS1_SEP);
+    for (int k = 0; k < i; k++) {
+        if (parent.len > 0 && !ps1_is_sep(parent.data[parent.len - 1])) buf_putc(&parent, PS1_SEP);
+        buf_puts(&parent, rcomps[k]);
+    }
+    /* A bare drive parent must name the drive root, not the
+       drive-relative current directory. */
+    if (parent.len == 2 && parent.data[1] == ':') buf_putc(&parent, PS1_SEP);
+    int sensitive = parent.data && ps1_dir_case_sensitive(parent.data);
+    buf_free(&parent);
+    return !sensitive;
+#endif
+}
+
+static int ps1_identity_compare(const char *path_id, const char *root_id, int exact) {
     if (!path_id || !*path_id || !root_id || !*root_id) return 0;
     if (strcmp(path_id, root_id) == 0) return 1;
-    size_t rl = strlen(root_id);
-    if (strncmp(path_id, root_id, rl) != 0) return 0;
-    if (ps1_is_sep(root_id[rl - 1])) return 1;
-    return ps1_is_sep(path_id[rl]);
+    if (ps1_identity_root_class(path_id) != ps1_identity_root_class(root_id)) return 0;
+    int np = 0, nr = 0;
+    char **pc = split_components(path_id, &np);
+    char **rc = split_components(root_id, &nr);
+    int ok = exact ? np == nr : np >= nr;
+    /* A bare separator root has no components and is an ancestor
+       of everything in its own class; a componentless plain
+       spelling ("." after canonpath never reaches here empty)
+       judges nothing. */
+    if (nr == 0) ok = ps1_identity_root_class(root_id) > 0 && (!exact || np == 0);
+    for (int i = 0; ok && i < nr; i++)
+        ok = ps1_component_equal(root_id, rc, i, pc[i], rc[i]);
+    free_components(pc, np);
+    free_components(rc, nr);
+    return ok;
+}
+
+static int identity_equal(const char *a, const char *b) {
+    return ps1_identity_compare(a, b, 1);
+}
+
+/* PathIdentity::_same_or_descendant_identity: component-boundary
+ * descendant, so a sibling sharing a name prefix is refused and a
+ * drive root is an ancestor of its own drive only. */
+static int same_or_descendant_identity(const char *path_id, const char *root_id) {
+    return ps1_identity_compare(path_id, root_id, 0);
 }
 
 static int same_or_descendant_path(const char *path, const char *root) {
@@ -1169,7 +1286,7 @@ static char *path_identity_cwd(void) {
             }
             char *lid = path_identity(logical);
             char *cid = path_identity(".");
-            int same = lid && cid && *lid && strcmp(lid, cid) == 0;
+            int same = lid && cid && *lid && identity_equal(lid, cid);
             free(lid); free(cid);
             if (same) {
                 char *c = spec_canonpath(logical);
@@ -1520,7 +1637,7 @@ static char *display_path(Paths *p, const char *path) {
         buf_puts(&cand, path + strlen(prefixes[i]));
         char *a = path_identity(cand.data);
         char *b = path_identity(path);
-        int same = strcmp(a, b) == 0;
+        int same = identity_equal(a, b);
         free(a); free(b);
         if (same) return cand.data;
         buf_free(&cand);
@@ -1578,7 +1695,7 @@ static char **ancestor_runtime_layers(Paths *p, int *n_out) {
         for (int i = 0; i < nh; i++) {
             char *lid = path_identity(hl[i]);
             int seen = 0;
-            for (int j = 0; j < n_home_ids; j++) if (strcmp(home_ids[j], lid) == 0) seen = 1;
+            for (int j = 0; j < n_home_ids; j++) if (identity_equal(home_ids[j], lid)) seen = 1;
             if (!seen) str_list_push(&home_ids, &n_home_ids, lid); else free(lid);
             free(hl[i]);
         }
@@ -1618,7 +1735,7 @@ static char **ancestor_runtime_layers(Paths *p, int *n_out) {
         for (int i = 0; i < nc; i++) {
             char *cid = path_identity(cands[i]);
             int excluded = 0;
-            for (int j = 0; j < n_home_ids; j++) if (strcmp(home_ids[j], cid) == 0) excluded = 1;
+            for (int j = 0; j < n_home_ids; j++) if (identity_equal(home_ids[j], cid)) excluded = 1;
             free(cid);
             if (!excluded) {
                 char *visible = display_path(p, cands[i]);
@@ -1634,7 +1751,7 @@ static char **ancestor_runtime_layers(Paths *p, int *n_out) {
         if (strcmp(dir, stop_dir) == 0) break;
         if (!stop_identity) stop_identity = path_identity(stop_dir);
         char *did = path_identity(dir);
-        int at_stop = strcmp(did, stop_identity) == 0;
+        int at_stop = identity_equal(did, stop_identity);
         free(did);
         if (at_stop) break;
         char *parent = spec_dirname(dir);
@@ -1716,7 +1833,7 @@ static char **runtime_layers(Paths *p, int *n_out) {
         if (!root || !*root) { free(root); continue; }
         char *identity = path_identity(root);
         int seen = 0;
-        for (int j = 0; j < n_seen; j++) if (strcmp(seen_ids[j], identity) == 0) seen = 1;
+        for (int j = 0; j < n_seen; j++) if (identity_equal(seen_ids[j], identity)) seen = 1;
         if (seen) { free(identity); free(root); continue; }
         str_list_push(&seen_ids, &n_seen, identity);
         str_list_push(&roots, &n, root);
