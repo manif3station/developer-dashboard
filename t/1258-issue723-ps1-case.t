@@ -29,6 +29,16 @@ use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 
 
+# Exact fixed plan (777 AC3), arithmetic every leg. Skips emit
+# their exact named counts, so stageable or not never moves it:
+# POSIX 10 = 1 canonpath premise + 9 seam cells (build-fail skip 9).
+# Windows 184 = S1 52 (26/arm) + S2 18 + S2b 22 + drive-root 3
+# + S3 15 + S4 3 + S5 6 + S6 2 + S7 8 + S8 8 + S9 3 + S10 10
+# (=150, proven on the leg by proof 1501, plan 1..150)
+# + S11 6 + S11b 6 + S12 2 + S13 20 (premise 1, tolerant 11,
+# sensitive HARD premise 1 + 7). A dropped cell reds the plan.
+plan tests => $^O eq 'MSWin32' ? 184 : 10;
+
 # POSIX // parity (hostile fault 3): judged at the compiled C seam,
 # because staging a real / layer through the helper would chmod the
 # leg's root. same_or_descendant_path, so either fix road passes
@@ -74,7 +84,6 @@ if ( $^O ne 'MSWin32' ) {
         is( $r[7], 1, 'POSIX // class: plain /nonexist723/x descends from //nonexist723' );
         is( $r[8], 0, 'POSIX // class: // sibling prefix still refused, collapse never widens' );
     }
-    done_testing();
     exit 0;
 }
 
@@ -923,7 +932,6 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     }
 }
 
-done_testing();
 
 
 __END__
