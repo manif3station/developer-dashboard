@@ -10,7 +10,11 @@ use Encode qw(encode);
 use File::Basename qw(basename dirname);
 use File::Temp qw(tempfile);
 use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC SEEK_SET);
-use JSON::XS qw(decode_json encode_json);
+use JSON::XS qw(decode_json);
+# Issue 776: product encode goes through the house salvage road, never
+# the raw XS encoder, whose blessed-boolean test reads process-wide
+# statics the clone hook zeroes - after any routine it would refuse.
+use Developer::Dashboard::JSON qw(json_encode_with_options);
 
 use Developer::Dashboard::Platform qw(is_windows);
 
@@ -319,7 +323,7 @@ sub _channel_json {
 # Output: storage mode string.
 sub _set_channel {
     my ( $env_name, $file_env_name, $data, %args ) = @_;
-    my $json = encode_json($data);
+    my $json = json_encode_with_options( $data, utf8 => 1 );
     if ( length($json) <= _max_inline_bytes(%args) ) {
         _clear_channel_file($file_env_name);
         $ENV{$env_name} = $json;
