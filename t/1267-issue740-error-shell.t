@@ -174,9 +174,9 @@ sub shell_ok {
     return 0 if count_of( $b, "<h1>$heading</h1>" ) != 1;
     return 0 if ( () = $b =~ /<h1\b/g ) != 1;
     return 0 if count_of( $b, $sentence ) != 1;
-    return 0 if $b !~ m{<a\b(?=[^>]*\bhref="/")(?![^>]*\btabindex\s*=\s*["']?-1\b)[^>]*>Go to the dashboard</a>};
+    return 0 if $b !~ m{<a\b(?=[^>]*\bhref="/")(?![^>]*\btabindex\s*=\s*["']?-\d+)[^>]*>Go to the dashboard</a>};
     return 0 if $b =~ /<script\b/i || $b =~ m{(?:src|href)\s*=\s*["']\s*(?:https?:)?//}i
-          || $b =~ /\burl\s*\(/i;
+          || $b =~ /\burl\s*\(/i || $b =~ /\@import\b/i;
     return 0 if $b =~ /outline\s*:\s*(?:none|0(?:px|em|rem|%)?)\b/i
           || $b =~ /outline-(?:style\s*:\s*none|width\s*:\s*0(?:px|em|rem|%)?\b)/i;
     for my $s ( @{ $secrets || [] }, $home ) {
@@ -324,7 +324,9 @@ for my $case (
           && $l->[2] eq "Redirecting\n" && ( $l->[3]{Location} // '' ) eq '/',
         '740 control: loopback login stands 302 Redirecting to / whole, never shelled' )
       or diag diag_r($l);
-    for my $accept ( 'TEXT/HTML', 'text/html, text/html', 'text/html;level=1' ) {
+    for my $accept ( 'TEXT/HTML', 'text/html, text/html', 'text/html;level=1',
+        'text/html;q=0.9', 'text/html;q=1', 'text/html; q=0.001',
+        'text/html;level=1;q=0.5' ) {
         my $r = request( path => '/no-such-route',
             headers => { host => '127.0.0.1', accept => $accept } );
         ok( shell_ok( $r, 404, 'This page does not exist',
