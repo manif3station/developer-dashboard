@@ -116,6 +116,7 @@ function realm() {
 const A = 'ws:cmd:a744:fix744.echo';
 const B = 'ws:cmd:b744:fix744.echo';
 const C = 'ws:collector:c744';
+const D = 'ws:cmd:d744:fix744.echo';
 // Real genuine refusals, WebSocket.pm: unknown command
 // names the command, a just-run command could not be
 // started, unknown collector names the collector.
@@ -411,4 +412,35 @@ function ended(r, id, got, tag) {
   r.server.pump(r.sock);
   r.server.stream(r.sock, B, [{ payload: 'cross-recovered-744' }]);
   obs('crosstalk', { pre, verbs, heldA, heldB, refusals, gotA, gotB, resent });
+}
+
+// 13. Two ended commands (Iris): A and D both held then
+// closing, same turn unsubscribe both then subscribe both.
+// The only cell arming two shields in one realm: a
+// single-slot shield (arming one clears the other, or
+// consuming one stale refusal clears all) loses one fresh
+// stream, while per-entry, no-verb and shape-correlated
+// fixes deliver both.
+{
+  const r = realm(); const gotA = []; const gotD = [];
+  const preA = ended(r, A, gotA, 'two-a');
+  const preD = ended(r, D, gotD, 'two-d');
+  const sentBefore = r.sock.sent.length;
+  r.lib.unsubscribe(A);
+  r.lib.unsubscribe(D);
+  r.lib.subscribe(A, handler(gotA));
+  r.lib.subscribe(D, handler(gotD));   // same turn
+  const verbs = r.sock.sent.slice(sentBefore);
+  r.server.pump(r.sock);
+  const heldA = r.server.held.has(A);
+  const heldD = r.server.held.has(D);
+  const refusals = r.server.log.filter((f) => f.kind === 'refusal')
+    .map((f) => f.identity + '|' + f.payload);
+  r.server.stream(r.sock, A, [
+    { payload: 'two-a-fresh-744' },
+    { payload: 'two-a-terminal-744', kind: 'closing' }]);
+  r.server.stream(r.sock, D, [
+    { payload: 'two-d-fresh-744' },
+    { payload: 'two-d-terminal-744', kind: 'closing' }]);
+  obs('twoEnded', { preA, preD, verbs, heldA, heldD, refusals, gotA, gotD });
 }

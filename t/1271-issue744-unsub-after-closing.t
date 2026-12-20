@@ -103,7 +103,8 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 my $A = 'ws:cmd:a744:fix744.echo';
 my $B = 'ws:cmd:b744:fix744.echo';
 my $C = 'ws:collector:c744';
-my $CELLS = 17;
+my $D = 'ws:cmd:d744:fix744.echo';
+my $CELLS = 18;
 
 SKIP: {
     skip 'the library was not served', $CELLS if !$served;
@@ -303,6 +304,34 @@ SKIP: {
               . 'delivered whole (socket-wide shield reds here)' )
           or diag $JSON->encode($k);
     }
+
+    my $w = $obs{twoEnded} || {};
+    {
+        my @verbs = @{ $w->{verbs} || [] };
+        my $leaveA = grep { $_ eq "unsubscribe $A" } @verbs;
+        my $leaveD = grep { $_ eq "unsubscribe $D" } @verbs;
+        my @want_verbs = (
+            ( $leaveA ? "unsubscribe $A" : () ),
+            ( $leaveD ? "unsubscribe $D" : () ), $A, $D );
+        my @want_refusals = (
+            ( $leaveA ? "$A|Subscription refused: this connection is not subscribed to '$A'" : () ),
+            ( $leaveD ? "$D|Subscription refused: this connection is not subscribed to '$D'" : () ) );
+        my $pre_ok = sub { my $p = $_[0] || {}; $p->{heldBefore} && !$p->{heldAfterClosing} };
+        ok( $pre_ok->( $w->{preA} ) && $pre_ok->( $w->{preD} )
+              && $w->{heldA} && $w->{heldD}
+              && join( ',', @verbs ) eq join( ',', @want_verbs )
+              && join( "\n", @{ $w->{refusals} || [] } ) eq join( "\n", @want_refusals )
+              && join( ',', @{ $markers->( $w->{gotA} ) } )
+                eq 'first-two-a,closing-two-a,two-a-fresh-744,two-a-terminal-744'
+              && join( ',', @{ $markers->( $w->{gotD} ) } )
+                eq 'first-two-d,closing-two-d,two-d-fresh-744,two-d-terminal-744',
+            'two ended commands, both leaves and fresh subscribes '
+              . 'same turn: premises held/ended, refusal log whole '
+              . 'either shape (A,D stale in order, or none no-verb), '
+              . 'both fresh and terminal delivered '
+              . '(single-slot shield reds here)' )
+          or diag $JSON->encode($w);
+    }
 }
 
 done_testing();
@@ -325,9 +354,10 @@ answer, after a live held command leave, or after a
 collector stop. Resubscribe, live
 unsubscribe, collector closing, delayed subscribe, a
 different identity, double unsubscribe, ended-and-left
-and cross-identity (a genuine refusal for another
-identity queued ahead of the ended leave - a socket-wide
-shield reds there) stand as controls.
+cross-identity (a genuine refusal for another identity
+queued ahead of the ended leave - a socket-wide shield
+reds there), and two ended commands revived in one turn
+(a single-slot shield reds there) stand as controls.
 
 =head1 WHY IT EXISTS
 
@@ -367,8 +397,8 @@ subscribe still clears liveness and must be resent.
 
 =head1 EXPECTED STATE
 
-On master 451ed43bf9ec the deciding, replay and double
-and cross-identity cells red for the reasons named in
+On master 451ed43bf9ec the deciding, replay, double,
+cross-identity and two-ended cells red for the reasons named in
 the file head; premises
 and controls green. Either ruled fix - no verb for an ended
 entry, or the stale-refusal shield - passes whole, and a
