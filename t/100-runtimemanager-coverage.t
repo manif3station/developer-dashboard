@@ -2834,10 +2834,14 @@ is( $manager->_looks_like_collector_supervisor_process( {} ),  0, '_looks_like_c
     );
     my $st_manager = build_manager( runner => $st_runner );
     my @targets = $st_manager->_collector_stop_targets(
-        { 'st.ok' => 1, 'st.ok2' => 1, 'st.badpid' => 1, 'st.name' => 1, 'st.status' => 1, 'st.nonhash' => 1 } );
+        { 'st.ok' => 1, 'st.ok2' => 1, 'st.badpid' => 1, 'st.name' => 1, 'st.status' => 1 } );
     # Issue 574: the directory names the record - a mismatched
     # name field on a live running pid is a target, never dropped
-    # whole; stopped, no pid and non-hash still stay out.
+    # whole; stopped and no pid stay out. Non-hash is NOT judged
+    # here: this fake runner bypasses loop_state, and the real
+    # contract (unknown holder, loud die or failure row, shape
+    # undictated) stands in t/1181 - pinning it out here would
+    # contradict that, pinning it in would dictate the shape.
     is_deeply( [ sort map { $_->{name} } @targets ], [ 'st.name', 'st.ok', 'st.ok2' ], '_collector_stop_targets keeps live state collectors by directory name, mismatched name field included' );
 
     my @all = $st_manager->_collector_stop_targets( {} );

@@ -865,8 +865,8 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
     # Bare internal return: names-only success is not truth.
     {
         my ($m) = $make->( $live2, 'pidfile' );
-        my ( @ret, $died );
-        capture { $died = !eval { @ret = $m->stop_collectors; 1 } };
+        my ( @ret, $died, $err ) = ( (), 0, '' );
+        capture { $died = !eval { @ret = $m->stop_collectors; 1 }; $err = $@ // '' };
         ok( $died || $registers->( \@ret ),
             'bare stop_collectors registers the supervisor survivor or dies, never names-only success' );
     }
@@ -1232,6 +1232,8 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         return kill( 0, $live5 ) && $st->{running} && !$st->{stopped_at}
           && ( $slurp5->($loop) // "\0" ) eq $bytes;
     };
+    # A die must name the record in substance, never any die.
+    my $die_ok = sub { $_[0] =~ /torn|unreadable|cannot be read|record|loop state|state ?file|unknown|invalid|not a hash/i };
     # Loud die, or a failure row by name with CLI rc 1..255.
     # Warnings captured away, so warn-only cannot pass.
     my $cell5 = sub {
@@ -1240,7 +1242,7 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         my ( $r, $died, $err ) = ( undef, 0, '' );
         capture { $died = !eval { $r = $drive->($m); 1 }; $err = $@ // '' };
         my $ok = $kept5->( $cols, $loop, $name, $bytes );
-        if ($died) { $ok &&= length $err }
+        if ($died) { $ok &&= $die_ok->($err) }
         else {
             my ($rc) = run_lifecycle( 'stop', $r,
                 $label =~ /all stop/ ? () : ('collector') );
@@ -1265,11 +1267,11 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
     # Bare internal, orphan and configured.
     for my $name ( 'c574torn', 'c574clean' ) {
         my ( $m, $cols, $loop ) = $make5->( $name, $torn );
-        my ( @ret, $died );
-        capture { $died = !eval { @ret = $m->stop_collectors; 1 } };
+        my ( @ret, $died, $err ) = ( (), 0, '' );
+        capture { $died = !eval { @ret = $m->stop_collectors; 1 }; $err = $@ // '' };
         my $text = join ' ', map { ref $_ eq 'HASH'
             ? join( ' ', grep defined, values %$_ ) : $_ } @ret;
-        ok( ( $died || $text =~ /\Q$name\E.*(?:left standing|failed)|(?:left standing|failed).*\Q$name\E/s )
+        ok( ( ( $died && $die_ok->($err) ) || $text =~ /\Q$name\E.*(?:left standing|failed)|(?:left standing|failed).*\Q$name\E/s )
             && $kept5->( $cols, $loop, $name, $torn ),
             "bare stop_collectors torn $name registers failure or dies, record retained, never plain success" );
     }
@@ -1285,7 +1287,7 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         my ( $r, $died, $err ) = ( undef, 0, '' );
         capture { $died = !eval { $r = $m->stop_target( scope => 'collector' ); 1 }; $err = $@ // '' };
         my $ok = ( $slurp5->($ssf) // "\0" ) eq $torn && kill( 0, $live5 );
-        if ($died) { $ok &&= length $err }
+        if ($died) { $ok &&= $die_ok->($err) }
         else {
             my $text = join ' ', map { join ' ', grep defined, values %$_ }
               @{ $r->{collectors} || [] };
@@ -1295,6 +1297,59 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
               && rc_failure($rc);
         }
         ok( $ok, 'torn supervisor: loud die or registered failure rc 1..255, statefile byte-identical, never silent delete' );
+    }
+    # READABLE NON-HASH (Ruth, Ryan IN): [] or "x" decodes
+    # truthy, targets coerces {} and drops it quiet rc0.
+    # Unknown holder, not nobody - same contract as torn.
+    # (null/0/false decode falsy and loop_state dies: torn
+    # class already.) Real runner, orphan and configured.
+    $cell5->( 'non-hash array orphan structured collector stop', 'c574torn', '[]',
+        sub { $_[0]->stop_target( scope => 'collector' ) }, 1 );
+    $cell5->( 'non-hash string configured all stop', 'c574clean', '"x"',
+        sub { $_[0]->stop_target( scope => 'all' ) } );
+    $cell5->( 'non-hash array configured named stop', 'c574clean', '[]',
+        sub { $_[0]->stop_target( scope => 'collector', name => 'c574clean' ) } );
+    {
+        my ( $m, $cols, $loop ) = $make5->( 'c574torn', '"x"' );
+        my ( @ret, $died, $err ) = ( (), 0, '' );
+        capture { $died = !eval { @ret = $m->stop_collectors; 1 }; $err = $@ // '' };
+        my $text = join ' ', map { ref $_ eq 'HASH'
+            ? join( ' ', grep defined, values %$_ ) : $_ } @ret;
+        ok( ( ( $died && $die_ok->($err) )
+              || $text =~ /c574torn.*(?:left standing|failed)|(?:left standing|failed).*c574torn/s )
+            && $kept5->( $cols, $loop, 'c574torn', '"x"' ),
+            'bare stop_collectors non-hash orphan registers failure or dies in substance, record retained' );
+    }
+    # TORN RESTART (Ruth, Ryan IN): restart must not start
+    # beside an unknown live holder if stop returns a row
+    # restart ignores. No start of any shape, rc 1..255 or
+    # loud die in substance, record standing.
+    for my $case (
+        [ 'collector', sub { $_[0]->restart_target( scope => 'collector' ) } ],
+        [ 'named', sub { $_[0]->restart_target( scope => 'collector', name => 'c574clean' ) } ],
+        [ 'non-hash collector', sub { $_[0]->restart_target( scope => 'collector' ) }, '[]' ],
+    ) {
+        my ( $label, $drive, $bytes ) = @$case; $bytes //= $torn;
+        my ( $m, $cols, $loop ) = $make5->( 'c574clean', $bytes );
+        my ( $r, $died, $err ) = ( undef, 0, '' );
+        capture { $died = !eval { $r = $drive->($m); 1 }; $err = $@ // '' };
+        my $ok = $kept5->( $cols, $loop, 'c574clean', $bytes )
+          && !@{ $m->{starts} };
+        if ($died) { $ok &&= $die_ok->($err) }
+        else {
+            my ($rc) = run_lifecycle( 'restart', $r, 'collector' );
+            $ok &&= ( status_of( $r, 'c574clean' ) // '' ) =~ /\A(?:left standing|failed)\z/
+              && rc_failure($rc);
+        }
+        ok( $ok, "torn restart $label: no start beside unknown live, loud die or failure rc 1..255, record standing" );
+    }
+    {
+        my ( $m, $cols, $loop ) = $make5->( 'c574clean',
+            qq({"pid":$dead5,"status":"running"}) );
+        my $r; capture { $r = $m->restart_target( scope => 'collector' ) };
+        my ($rc) = run_lifecycle( 'restart', $r, 'collector' );
+        ok( $rc == 0 && @{ $m->{starts} },
+            'control: clean dead restart starts rc0, no latch' );
     }
     # Readable controls, no over-refusal, no latch: dead,
     # absent, stopped (ruled nobody), unparseable pid in a
