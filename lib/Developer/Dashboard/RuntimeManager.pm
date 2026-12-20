@@ -4886,7 +4886,7 @@ sub _read_ajax_spawn_records {
         my @stored_pairs;
         while ( my $line = <$fh> ) {
             chomp $line;
-            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime|startticks|singleton|runtime|home|kind|root|host|port)=(.*)\z/;
+            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime|startticks|singleton|runtime|home|kind|root|host|port|census_unjudged)=(.*)\z/;
             if ( $line =~ /\Apair=(\d+):(\d+)(?::(\d+))?\z/ ) {
                 push @stored_pairs,
                   [ $1 + 0, $2 + 0, defined $3 ? $3 + 0 : undef ];
@@ -4904,6 +4904,9 @@ sub _read_ajax_spawn_records {
           if !defined $rec{pgid} || $rec{pgid} !~ /^\d+\z/ || $rec{pgid} <= 1;
         delete $rec{startticks}
           if defined $rec{startticks} && $rec{startticks} !~ /^\d+\z/;
+        # Issue 618: only the latch's own spelling stands.
+        delete $rec{census_unjudged}
+          if defined $rec{census_unjudged} && $rec{census_unjudged} ne '1';
         $rec{file}         = $path;
         $rec{stored_pairs} = \@stored_pairs;
         push @records, \%rec;
@@ -4970,6 +4973,14 @@ sub _write_ajax_spawn_record {
             push @merged, $pair if !$used{ $pair->[0] };
         }
         $rec->{stored_pairs} = \@merged;
+
+        # Issue 618: the census latch merges the same way. A
+        # writer from an older read never drops a latch a
+        # newer census published; only a census that listed
+        # the live validated worker whole clears it, and it
+        # says so in memory before writing.
+        $rec->{census_unjudged} = 1
+          if $current->{census_unjudged} && !$rec->{_census_cleared};
     }
     my $tmp = "$path.tmp-$$";
     open my $fh, '>', $tmp or return 0;
@@ -4978,6 +4989,7 @@ sub _write_ajax_spawn_record {
     print {$fh} "starttime=$rec->{starttime}\n";
     print {$fh} "startticks=$rec->{startticks}\n" if defined $rec->{startticks};
     print {$fh} "singleton=$rec->{singleton}\n" if defined $rec->{singleton};
+    print {$fh} "census_unjudged=1\n" if $rec->{census_unjudged};
     for my $key (qw(runtime home kind root host port)) {
         print {$fh} "$key=$rec->{$key}\n" if defined $rec->{$key};
     }
@@ -5448,6 +5460,23 @@ sub _ajax_record_signal_pids {
       ( keys %$roots, @target_pids, @retained_pids );
 }
 
+# _latch_unjudged_ajax_census($rec)
+# Issue 618: one latch for every face where a live recorded
+# worker meets no listing - the stop census, a cash-out's
+# own entry, an admit whose listing failed. Persisted in
+# the record, carried in memory where the write fails.
+# Input: record. Output: true where latched.
+sub _latch_unjudged_ajax_census {
+    my ( $self, $rec ) = @_;
+    return 0 if !$self->_pid_is_running( $rec->{pid} );
+    $rec->{census_unjudged} = 1;
+    $self->{_ajax_census_unjudged}{ $rec->{file} } = 1;
+    if ( !$self->_write_ajax_spawn_record($rec) ) {
+        warn "Dashboard ajax spawn record $rec->{file} could not be updated with the unjudged census latch; it is carried in memory for this stop only\n";
+    }
+    return 1;
+}
+
 # _census_recorded_ajax_trees()
 # The stop path's first recorded census (issue 343,
 # CodeRabbit finding 4903789167): taken before any of the
@@ -5474,13 +5503,39 @@ sub _census_recorded_ajax_trees {
     my @records = $self->_read_ajax_spawn_records;
     return 1 if !@records;
     my $rows = $self->_proc_tree_rows;
-    # Issue 618: no listing is unknown, never a census taken.
-    return 0 if !defined $rows;
+    if ( !defined $rows ) {
+
+        # Issue 618, Q census: no listing is unknown, never
+        # a census taken, and the unknown is latched into
+        # the record itself where its worker stands live -
+        # the caller discards this return, the sweeps may
+        # fell the worker a moment later, and a cash-out
+        # with no listing, or with one back after the worker
+        # died, reaches nobody out of group and would
+        # consume the record clean over a child no census
+        # ever named. The latch lives in the record (and in
+        # this process, where the write fails), so a later
+        # cash-out in any process judges it; only a census
+        # listing the live validated worker whole clears it.
+        # A worker already dead here latches nothing: a dead
+        # record carrying nothing retained must still stop
+        # clean on a host with no listing ever.
+        $self->_latch_unjudged_ajax_census($_) for @records;
+        return 0;
+    }
     for my $rec (@records) {
-        next if $self->_ajax_record_state( $rows, $rec ) eq 'recycled';
+        my $state = $self->_ajax_record_state( $rows, $rec );
+        next if $state eq 'recycled';
         $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
         $rec->{roots}   = $self->_ajax_record_roots( $rows, $rec );
-        next if !%{ $rec->{roots} } && !@{ $rec->{targets} };
+        if ( $state eq 'live' ) {
+            delete $rec->{census_unjudged};
+            $rec->{_census_cleared} = 1;
+            delete $self->{_ajax_census_unjudged}{ $rec->{file} };
+        }
+        next
+          if !%{ $rec->{roots} } && !@{ $rec->{targets} }
+          && !$rec->{_census_cleared};
         if ( !$self->_write_ajax_spawn_record($rec) ) {
             warn "Dashboard ajax spawn record $rec->{file} could not be updated with the census's retained pairs; they are carried in memory for this stop only\n";
         }
@@ -5520,10 +5575,23 @@ sub _admit_ajax_records_published_since {
       grep { !$seen->{ $_->{file} } } $self->_read_ajax_spawn_records;
     return ( [], undef, 0 ) if !@pending;
     my $rows = $self->_proc_tree_rows;
-    return ( [], undef, 1 ) if !defined $rows;
+    if ( !defined $rows ) {
+        # Issue 618: pending live records latch too - the
+        # listing-lost verdict retains them this call, and
+        # the latch is what a later dead-worker road judges.
+        $self->_latch_unjudged_ajax_census($_) for @pending;
+        return ( [], undef, 1 );
+    }
     my @admitted;
     for my $rec (@pending) {
         $seen->{ $rec->{file} } = 1;
+        $rec->{census_unjudged} = 1
+          if $self->{_ajax_census_unjudged}{ $rec->{file} };
+        if ( $self->_ajax_record_state( $rows, $rec ) eq 'live' ) {
+            delete $rec->{census_unjudged};
+            $rec->{_census_cleared} = 1;
+            delete $self->{_ajax_census_unjudged}{ $rec->{file} };
+        }
         $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
         $rec->{roots}   = $self->_ajax_record_roots( $rows, $rec );
         if ( !$self->_write_ajax_spawn_record($rec) ) {
@@ -5751,6 +5819,8 @@ sub _terminate_recorded_ajax_trees {
         return $finish->();
     }
     my @records = $self->_read_ajax_spawn_records;
+    $_->{census_unjudged} = 1
+      for grep { $self->{_ajax_census_unjudged}{ $_->{file} } } @records;
     return 1 if !@records;
     my $own_group = getpgrp(0);
 
@@ -5764,7 +5834,6 @@ sub _terminate_recorded_ajax_trees {
     # escalation where it stands and preserves the records.
     my $rows = $self->_proc_tree_rows;
     if ( !defined $rows ) {
-
         # Issue 619: nothing judged is not finished. A live
         # recorded pid or retained pair no listing could
         # judge - the macOS shape - keeps its file and
@@ -5784,7 +5853,12 @@ sub _terminate_recorded_ajax_trees {
         warn "d2 stop: recorded ajax pid $_ is live and no listing "
           . "could judge it; record retained, nothing signalled\n"
           for @live;
-        my $group_standing = 0;
+        # Issue 618: a cash-out meeting a live worker with
+        # no listing is the census face again - refusing
+        # this call alone would let the next, worker dead,
+        # consume clean. Latch first, then judge.
+        $self->_latch_unjudged_ajax_census($_) for @records;
+        my $unknown = 0;
         for my $rec (@records) {
             my $pgid = $rec->{pgid};
             $pgid = $rec->{pid}
@@ -5800,8 +5874,32 @@ sub _terminate_recorded_ajax_trees {
                 local $! = 0;
                 $group_standing = 1 if kill( 0, -$group ) || $!{EPERM};
             }
+            my $record_live = $self->_pid_is_running( $rec->{pid} )
+              && !$self->_positively_foreign_pid( $rec->{pid} );
+            $record_live ||= grep {
+                $self->_pid_is_running( $_->[0] )
+                  && !$self->_positively_foreign_pid( $_->[0] )
+            } @{ $rec->{stored_pairs} || [] };
+            if ( !$rec->{census_unjudged}
+                && !$self->_pid_is_running( $rec->{pid} )
+                && !$record_live
+                && !$group_standing
+                && !@{ $rec->{stored_pairs} || [] } )
+            {
+                unlink $rec->{file};
+            }
+            else {
+                $unknown = 1;
+                warn "d2 stop: recorded ajax pid $rec->{pid} census unjudged - no listing ever named its tree while it stood live; record retained, refusing clean\n"
+                  if $rec->{census_unjudged};
+            }
         }
-        return @live || $group_standing ? 0 : 1;
+        return $unknown ? 0 : 1;
+    }
+    if ( !@{$rows} ) {
+        $self->_latch_unjudged_ajax_census($_) for @records;
+        warn "d2 stop: process census returned no rows; records retained and stop refuses clean\n";
+        return 0;
     }
     my @active;
     for my $rec (@records) {
@@ -5815,6 +5913,15 @@ sub _terminate_recorded_ajax_trees {
         # and the retained pairs are signalled on their own
         # tokens. Unlinking at first sight of the recycling
         # would discard the pairs with the record.
+        # Issue 618: this listing censuses a live validated
+        # worker whole, so its latch clears here; a latched
+        # worker gone or recycled was never censused, and
+        # no walk now reaches a child out of every group.
+        if ( $self->_ajax_record_state( $rows, $rec ) eq 'live' ) {
+            delete $rec->{census_unjudged};
+            $rec->{_census_cleared} = 1;
+            delete $self->{_ajax_census_unjudged}{ $rec->{file} };
+        }
         $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
         $rec->{roots}   = $self->_ajax_record_roots( $rows, $rec );
         push @active, $rec;
@@ -5885,8 +5992,12 @@ sub _terminate_recorded_ajax_trees {
         return $listing_lost->() if !defined $rows;
         my $escape_standing = 0;
         for my $rec (@active) {
-            if ( $self->_ajax_record_anything_standing( $rows, $rec ) ) {
+            if ( $rec->{census_unjudged}
+                || $self->_ajax_record_anything_standing( $rows, $rec ) )
+            {
                 $escape_standing = 1;
+                warn "d2 stop: recorded ajax pid $rec->{pid} census unjudged - no listing ever named its tree while it stood live; record retained, refusing clean\n"
+                  if $rec->{census_unjudged};
             }
             else {
                 unlink $rec->{file};
@@ -6064,7 +6175,11 @@ sub _terminate_recorded_ajax_trees {
     return $listing_lost->() if !defined $rows;
     my $standing = 0;
     for my $rec (@active) {
-        if ( $self->_ajax_record_anything_standing( $rows, $rec ) ) {
+        if ( $rec->{census_unjudged} ) {
+            $standing = 1;
+            warn "d2 stop: recorded ajax pid $rec->{pid} census unjudged - no listing ever named its tree while it stood live, so an out-of-group child may stand unknown; record retained, refusing clean\n";
+        }
+        elsif ( $self->_ajax_record_anything_standing( $rows, $rec ) ) {
             $standing = 1;
 
             # Issue 619: standing is named, pid by pid, not a
