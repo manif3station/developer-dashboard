@@ -1,4 +1,5 @@
 <!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- partial pass at master 7ef67dbab30035a5a73d90f3f4f1f64bd7666dae: the `d2 doctor` legacy page name bullet only; the page stamp above stands, because the rest of this page was not re-verified in that pass. -->
 # Setup
 
 Setup in depth, in the order it actually happens. Each step says what it
@@ -219,9 +220,19 @@ What it configures: the runtime the browser, prompt and CLI share.
   file alias creates only the target's parent directories, never the
   file itself, so the file is safe to open for writing but a missing
   file is still missing for reading.
-- `d2 doctor` audits runtime permissions and staged helper drift;
-  `--fix` repairs managed content. Worth one run here, before anything is
-  shared.
+- `d2 doctor` audits runtime permissions and staged helper drift, and
+  names the saved pages it finds, in the directories it can open, still
+  carrying a legacy Latin-1 or CP1252 file name - a directory it cannot
+  open is passed over in silence. `--fix` repairs managed content and,
+  with no audit required before it, renames a rescuable such page to
+  UTF-8 in that same run. No-clobber is not the whole gate: a collision
+  after normalisation, a legacy directory component, a backslash in the
+  relative path, a byte CP1252 does not define, a UTF-8 basename over
+  255 bytes, a target the page id rules reject and a refused hard link
+  are each refused named, and a legacy spelling that will not unlink
+  leaves both spellings standing. The check returns nothing where Perl
+  reports Windows or macOS - a bare platform gate, no filesystem test
+  behind it. Worth one run here, before anything is shared.
 - `d2 serve` starts the web interface with the configured collector loops:
   `127.0.0.1:7890` on a fresh runtime, and the saved host, port, workers and
   SSL wherever an earlier serve saved them, because every serve saves the
