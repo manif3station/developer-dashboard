@@ -1961,9 +1961,19 @@ SKIP: {
     # No verdict is honest, an orphan is not: the watcher
     # blocked clearing its record under a held arbiter, no
     # shutdown verdict lands, the stop bounds out unconfirmed
-    # over the result - and still ends its own worker and
-    # clears a record that names only that worker, token
-    # checked, instead of leaving both behind the die.
+    # over the result, and still ends its own worker.
+    # SUPERSEDED PIN (Ryan Q4 fail-closed ruling, 20 Dec
+    # 2026): this cell once also required the record cleared
+    # behind the die, but the test process holds the arbiter
+    # flock for the whole stop and releases it only after, so
+    # that required exactly the unlink without the arbiter the
+    # ruling forbids. No AC requires clearing under a held
+    # arbiter. The ruling substance instead: the record left
+    # standing is only the own dead worker, token carrying,
+    # the stop bounded and loud, and once the arbiter frees
+    # the next contender judges it and is never latched. A
+    # successor is never cleared: the arbiter cells at the
+    # end of this file.
     {
         my $dir = tempdir( CLEANUP => 1 );
         my $lock = File::Spec->catfile( $dir, 'menu.lock' );
@@ -1989,9 +1999,21 @@ SKIP: {
         ok( _gone_inside( 10, grep { $_ != $$ } _entries($entries) ),
             'no verdict: no worker is left standing behind '
               . 'the honest die' );
-        ok( _record_clear($lock),
-            'no verdict cleanup: no instance record claims '
-              . 'the ended worker' );
+        my ($worker_pid) = grep { $_ != $$ } _entries($entries);
+        my $standing = _slurp($lock);
+        ok( $worker_pid
+              && $standing =~ /^\Q$worker_pid\E[ \t]+\S+/,
+            'no verdict cleanup: under the held arbiter nothing '
+              . 'is cleared, and what stands is only the own dead '
+              . 'worker, token carrying' )
+          or diag "worker=$worker_pid record=[$standing]";
+        my ($claim) = eval { _runner($command)->_take_instance_lock };
+        ok( $claim,
+            'no verdict cleanup: once the arbiter frees, the next '
+              . 'contender judges the dead record and is not '
+              . 'latched by it' )
+          or diag "record=[$standing] err=$@";
+        close $claim if $claim;
         kill 'KILL', grep { $_ && $_ != $$ }
           ( _entries($entries), _entry_parents($entries) );
     }
