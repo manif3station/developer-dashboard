@@ -1288,6 +1288,8 @@ sub _handle_login {
             'text/html; charset=utf-8',
             $self->{auth}->login_page(
                 message     => 'Invalid username or password.',
+                failed      => 1,
+                username    => $form{username},
                 redirect_to => $redirect_to,
             ),
         ];
@@ -1534,7 +1536,7 @@ sub root_response {
         return $self->_page_response( $page, $mode );
     }
 
-    if ( my $token = $params->{token} ) {
+    if ( defined $params->{token} && length $params->{token} ) { my $token = $params->{token};
         return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
         # Issue 658: judged before the page is even loaded, the
         # body beside the query, so an unknown or contradicted
@@ -1613,7 +1615,7 @@ sub legacy_ajax_response {
 # Output: response array reference.
 sub legacy_ajax_file_response {
     my ( $self, %args ) = @_;
-    my $ajax_file = $args{ajax_file} || '';
+    my $ajax_file = $args{ajax_file} // '';
     my ( $params, $body_params ) = $self->_request_params(%args);
     my %request_params = ( %{$params}, %{$body_params}, file => $ajax_file );
     return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%request_params );
@@ -1631,8 +1633,8 @@ sub legacy_ajax_file_response {
 # Output: response array reference.
 sub skill_ajax_file_response {
     my ( $self, %args ) = @_;
-    my $skill_name = $args{skill_name} || '';
-    my $ajax_file  = $args{ajax_file}  || '';
+    my $skill_name = $args{skill_name} // '';
+    my $ajax_file  = $args{ajax_file}  // '';
     return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if $skill_name eq '';
     my %params = _parse_query( $args{query} || '' );
     my %body_params = _parse_query( $args{body} || '' );
@@ -1664,7 +1666,7 @@ sub skill_ajax_file_response {
 # Output: response array reference.
 sub prefixed_ajax_file_response {
     my ( $self, %args ) = @_;
-    my $ajax_path = $args{ajax_path} || '';
+    my $ajax_path = $args{ajax_path} // '';
     my @segments = grep { $_ ne '' } split m{/+}, $ajax_path;
     if ( my $spec = $self->_resolve_skill_route_spec(@segments) ) {
         my $ajax_file = join '/', @{ $spec->{route_segments} || [] };
@@ -1925,7 +1927,7 @@ sub legacy_app_response {
 # Output: response array reference.
 sub skill_route_response {
     my ( $self, %args ) = @_;
-    my $skill_name = $args{skill_name} || '';
+    my $skill_name = $args{skill_name} // '';
     my $route = $args{route} || '';
     
     return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if !$skill_name;
@@ -1956,7 +1958,7 @@ sub skill_route_response {
 # Output: response array reference.
 sub skill_static_file_response {
     my ( $self, %args ) = @_;
-    my $skill_name = $args{skill_name} || '';
+    my $skill_name = $args{skill_name} // '';
     my $type       = $args{type}       || '';
     my $file       = $args{file}       || '';
     return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if $skill_name eq '';
@@ -1978,7 +1980,7 @@ sub transient_action_response {
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $headers = $args{headers} || {};
     my $path = $args{path} || '/action';
-    if ( my $atoken = $params->{atoken} ) {
+    if ( defined $params->{atoken} && length $params->{atoken} ) { my $atoken = $params->{atoken};
         return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
         return $self->_encoded_action_response(
             token  => $atoken,
@@ -1986,9 +1988,9 @@ sub transient_action_response {
         );
     }
 
-    my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} || '' );
+    my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} // '' );
     return _transient_url_forbidden_response() if $token ne '' && !_transient_url_tokens_allowed();
-    my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} || '' );
+    my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} // '' );
     my $page = $self->{pages}->load_transient_page($token);
     $page = $self->_page_with_runtime_state(
         $page,
@@ -6706,10 +6708,10 @@ sub _custom_skill_route_response {
         my $kind = $spec->{kind} || '';
         my $dispatch_path = '';
         if ( $kind eq 'app' ) {
-            $dispatch_path = '/app/' . ( $spec->{route_id} || '' );
+            $dispatch_path = '/app/' . ( $spec->{route_id} // '' );
         }
         elsif ( $kind eq 'ajax' ) {
-            $dispatch_path = '/ajax/' . ( $spec->{ajax_file} || '' );
+            $dispatch_path = '/ajax/' . ( $spec->{ajax_file} // '' );
         }
         elsif ( grep { $_ eq $kind } qw(js css others) ) {
             $dispatch_path = '/' . $kind . '/' . ( $spec->{file} || '' );
@@ -6771,7 +6773,7 @@ sub _skill_dispatcher {
 # Output: route spec hash reference or undef.
 sub _skill_route_spec {
     my ( $self, $kind, $skill_name, $target ) = @_;
-    return if !$kind || !$skill_name || !$target;
+    return if !defined $kind || !length $kind || !defined $skill_name || !length $skill_name || !defined $target || !length $target;
     return $self->_skill_dispatcher->skill_route_spec( $kind, $skill_name, $target );
 }
 
@@ -7132,17 +7134,17 @@ sub _legacy_ajax_response {
     my $type  = $params->{type} || 'text';
     my $code;
     my $saved_path = '';
-    if ( my $token = $params->{token} ) {
+    if ( defined $params->{token} && length $params->{token} ) { my $token = $params->{token};
         $code = eval { decode_payload($token) };
         # Issue 656: never the raw $@, which names the module by
         # its absolute install path.
         return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
     }
-    elsif ( ( $args{saved_ajax_path} || '' ) ne '' ) {
+    elsif ( ( $args{saved_ajax_path} // '' ) ne '' ) {
         $saved_path = $args{saved_ajax_path};
         return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ] if !-f $saved_path;
     }
-    elsif ( ( $params->{file} || '' ) ne '' ) {
+    elsif ( ( $params->{file} // '' ) ne '' ) {
         my $runtime_root = $self->{pages}{paths} ? $self->{pages}{paths}->runtime_root : '';
         $saved_path = eval {
             Developer::Dashboard::Zipper::saved_ajax_file_path(
@@ -7230,7 +7232,7 @@ sub _ajax_content_type {
 sub _legacy_ajax_allowed {
     my ( $self, $params ) = @_;
     return 1 if ref($params) ne 'HASH';
-    return 1 if ( $params->{token} || '' ) eq '';
+    return 1 if ( $params->{token} // '' ) eq '';
     return _transient_url_tokens_allowed();
 }
 
@@ -7593,6 +7595,12 @@ sub _top_chrome_html {
     }
     return escapeTopText(text);
   }
+  function escapeTopAttr(value) {
+    // Double-quoted attribute text (issue 741): the text
+    // escapes plus the quote that would close it. No numeric
+    // reference is ever restored into an attribute.
+    return escapeTopText(value).replace(/"/g, '&quot;');
+  }
   function renderTopStatus(items) {
     return (items || []).map(function(row) {
       // The id carries the name percent-encoded outside a
@@ -7603,7 +7611,10 @@ sub _top_chrome_html {
           var h = c.charCodeAt(0).toString(16).toUpperCase();
           return '%' + (h.length < 2 ? '0' + h : h);
         });
-      return '<span id="status-' + prog + '">' + escapeTopStatus(row.status) + escapeTopAlias(row.alias) + '</span> ';
+      var name = String(row.prog == null ? '' : row.prog);
+      var state = String(row.state == null ? '' : row.state);
+      var label = escapeTopAttr(state ? name + ': ' + state : name);
+      return '<span id="status-' + prog + '" role="img" title="' + label + '" aria-label="' + label + '">' + escapeTopStatus(row.status) + escapeTopAlias(row.alias) + '</span> ';
     }).join('');
   }
   function paintTopStatus() {
@@ -7949,6 +7960,47 @@ sub _escape_top_alias {
     return _escape_html($text);
 }
 
+# _top_status_element($row)
+# Renders one top-bar indicator element (issue 741), the exact twin of
+# the header script's renderTopStatus element: percent-encoded id (UTF-16
+# code units, as the script's charCodeAt), role img, and title and
+# aria-label identical - "<name>: <state>", or the name alone when the
+# server state is empty. Attribute text is escaped with no numeric
+# reference restored; visible icon and alias keep the 544 rules.
+# Input: page-header row hash reference.
+# Output: span element string.
+sub _top_status_element {
+    my ($row) = @_;
+    $row = {} if ref($row) ne 'HASH';
+    my $name  = defined $row->{prog}  && !ref( $row->{prog} )  ? $row->{prog}  : '';
+    my $state = defined $row->{state} && !ref( $row->{state} ) ? $row->{state} : '';
+    my $prog  = $name;
+    $prog =~ s/([^A-Za-z0-9_.-])/_top_id_escape($1)/ge;
+    my $label = _escape_html( $state ne '' ? "$name: $state" : $name );
+    $label =~ s/"/&quot;/g;
+    return
+        '<span id="status-' . $prog
+      . '" role="img" title="' . $label
+      . '" aria-label="' . $label . '">'
+      . _escape_top_status( $row->{status} )
+      . _escape_top_alias( $row->{alias} )
+      . '</span>';
+}
+
+# _top_id_escape($char)
+# Percent-escapes one character as the header script does: one escape
+# per UTF-16 code unit, at least two upper-case hex digits.
+# Input: single character.
+# Output: percent escape string.
+sub _top_id_escape {
+    my ($char) = @_;
+    my $cp = ord $char;
+    my @units = $cp > 0xFFFF
+      ? ( 0xD800 + ( ( $cp - 0x10000 ) >> 10 ), 0xDC00 + ( ( $cp - 0x10000 ) & 0x3FF ) )
+      : ($cp);
+    return join '', map { sprintf '%%%02X', $_ } @units;
+}
+
 # _prompt_summary()
 # Renders the older page-header indicator summary for page chrome without
 # copying the payload array or building a second intermediate list. Reuses the
@@ -7964,7 +8016,7 @@ sub _prompt_summary {
     return $cached_summary if $unchanged && defined $cached_summary;
 
     my $summary = join ' ',
-      map { _escape_top_status( $_->{status} ) . _escape_top_alias( $_->{alias} ) }
+      map { _top_status_element($_) }
       @{ $payload->{array} || [] };
     $self->{_prompt_summary_cache} = $summary;
     return $summary;
@@ -8133,7 +8185,7 @@ sub _serve_static_file_from_roots {
 # Output: absolute file path string or empty string.
 sub _skill_ajax_file_path {
     my ( $self, $skill_name, $ajax_file ) = @_;
-    return '' if !$skill_name || !$ajax_file;
+    return '' if !defined $skill_name || $skill_name eq '' || !defined $ajax_file || $ajax_file eq '';
     return $self->_skill_dispatcher->skill_ajax_file_path( $skill_name, $ajax_file ) || '';
 }
 
