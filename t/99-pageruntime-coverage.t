@@ -13,6 +13,10 @@ use Capture::Tiny qw(capture);
 
 use lib 'lib';
 
+# Issue 772: absolute @INC before this file chdirs, so a wrapper child
+# loads the same code whatever directory it is spawned from.
+my @CHILD_INC = map { File::Spec->rel2abs($_) } grep { !ref $_ && -d $_ } @INC;
+
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageRuntime;
 use Developer::Dashboard::PathRegistry;
@@ -626,6 +630,26 @@ is( $runtime->_system_context( runtime_context => {}, source => '' )->{cwd}, '.'
         '_drain_saved_ajax_post_exit_handles skips undefined handles',
     );
 
+    # Issue 772: since 656 the post-exit drain is ready-only. The product
+    # Windows caller passes ready_handles built on PeekNamedPipe (select()
+    # never answers ready for Windows pipes); POSIX passes none and the
+    # select road stands. Mirror the product caller exactly, never a
+    # ready-everything stub.
+    my %drain_ready;
+    if ( $^O eq 'MSWin32' ) {
+        require Win32API::File;
+        require Win32::API;
+        my $peek = Win32::API->new( 'kernel32', 'PeekNamedPipe', 'QPIPPP', 'I' );
+        die 'Could not import PeekNamedPipe from kernel32' if !defined $peek;
+        $drain_ready{ready_handles} = sub {
+            my (@handles) = @_;
+            return grep {
+                my $avail = $runtime->_saved_ajax_windows_pipe_available( $peek, $_ );
+                !defined $avail || $avail > 0;
+            } @handles;
+        };
+    }
+
     # A live handle drained to EOF (L514 both-true then fileno-undef, L516 not taken).
     my ( $r, $w );
     pipe $r, $w or die "pipe: $!";
@@ -639,6 +663,7 @@ is( $runtime->_system_context( runtime_context => {}, source => '' )->{cwd}, '.'
             stdout        => $r,
             stdout_writer => sub { $got .= defined $_[0] ? $_[0] : ''; return 1 },
             stderr_writer => sub { 1 },
+            %drain_ready,
         ),
         1,
         '_drain_saved_ajax_post_exit_handles drains a ready handle to EOF',
@@ -657,6 +682,7 @@ is( $runtime->_system_context( runtime_context => {}, source => '' )->{cwd}, '.'
             stdout        => $r2,
             stdout_writer => sub { return 0 },
             stderr_writer => sub { 1 },
+            %drain_ready,
         ),
         0,
         '_drain_saved_ajax_post_exit_handles stops when a writer signals disconnect',
@@ -936,16 +962,49 @@ is( $runtime->_system_context( runtime_context => {}, source => '' )->{cwd}, '.'
     eval { Developer::Dashboard::PageRuntime->_run_saved_ajax_perl_file(''); 1 };
     like( $@, qr/Missing saved ajax Perl file path/, '_run_saved_ajax_perl_file dies for an empty path' );
 
+    # Issue 772: since 626 the wrapper ties STDOUT/STDERR for the real
+    # child process it only ever runs in (the sole product callers spawn
+    # it) and never unties, so calling it in-process inside Capture::Tiny
+    # spins the restore forever - t/99 hung whole after ok 138. Run it in
+    # a real child, the product shape; the child writes the return value
+    # to a file so it is judged exact, never inferred from the exit code.
+    my ( $child_fh, $child_path ) = tempfile( SUFFIX => '.pl' );
+    print {$child_fh} <<'CHILD';
+use strict;
+use warnings;
+use Developer::Dashboard::PageRuntime;
+my $rv = Developer::Dashboard::PageRuntime->_run_saved_ajax_perl_file( $ARGV[0] );
+open my $fh, '>', $ARGV[1] or die $!;
+print {$fh} $rv;
+close $fh or die $!;
+CHILD
+    close $child_fh or die $!;
+    my $run_wrapper_child = sub {
+        my ($file) = @_;
+        my ( $rv_fh, $rv_path ) = tempfile();
+        close $rv_fh;
+        unlink $rv_path;
+        my @cmd = (
+            $^X, ( map { "-I$_" } @CHILD_INC ),
+            $child_path, $file, $rv_path,
+        );
+        my ( $out, $err, $status ) = capture { system @cmd; return $?; };
+        my $rv;
+        if ( open my $fh, '<', $rv_path ) { local $/; $rv = <$fh>; close $fh; }
+        return ( $out, $err, $status, $rv );
+    };
+
     my $die_file = write_file( File::Spec->catfile( $home, 'wrapper-die.pl' ), 'die "kaboom\n";' );
-    my $err = eval {
-        capture { Developer::Dashboard::PageRuntime->_run_saved_ajax_perl_file($die_file) };
-        1;
-    } ? '' : $@;
+    my ( undef, $err, $die_status, $die_rv ) = $run_wrapper_child->($die_file);
     like( $err, qr/kaboom/, '_run_saved_ajax_perl_file surfaces errors raised by the wrapped file' );
+    ok( $die_status != 0 && !defined $die_rv,
+        '_run_saved_ajax_perl_file child exits non-zero and returns nothing when the wrapped file dies' );
 
     my $ok_file = write_file( File::Spec->catfile( $home, 'wrapper-ok.pl' ), 'print "hi";' );
-    my ( undef, undef, $rv ) = capture { return Developer::Dashboard::PageRuntime->_run_saved_ajax_perl_file($ok_file); };
+    my ( $ok_out, undef, $ok_status, $rv ) = $run_wrapper_child->($ok_file);
     is( $rv, 1, '_run_saved_ajax_perl_file returns true after evaluating a clean wrapped file' );
+    is( $ok_out, 'hi', '_run_saved_ajax_perl_file child prints the wrapped file output on stdout' );
+    is( $ok_status, 0, '_run_saved_ajax_perl_file child exits zero for a clean wrapped file' );
 }
 
 # ---- _code_header (L895) ------------------------------------------------------
@@ -1012,7 +1071,7 @@ is( $runtime->_system_context( runtime_context => {}, source => '' )->{cwd}, '.'
     my $bare_res = $runtime->stream_saved_ajax_file( path => $ok_file );
     is_deeply(
         $bare_res,
-        { disconnected => 0, exit_code => 0, status => 0 },
+        { disconnected => 0, exit_code => 0, status => 0, timed_out => 0 },  # Issue 772: timed_out joined the result while this cell stood behind the hang; the whole hash stays exact.
         'stream_saved_ajax_file runs with defaulted params, writers, page, and type',
     );
 
