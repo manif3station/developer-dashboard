@@ -34,7 +34,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 54;
+use Test::More tests => 58;
 use URI::Escape qw(uri_escape uri_escape_utf8);
 
 use lib "$Bin/../lib";
@@ -761,6 +761,91 @@ for my $case (
         '626 stream: real write after close false EBADF, nothing delivered' )
       or diag "print=" . ( $rp626 // 'undef' ) . "/$rpe626 sys="
       . ( $rs626 // 'undef' ) . "/$rse626 got=[$got626]";
+}
+
+{
+    # Whole closed-handle surface, probed against a real closed
+    # pipe and file (Perl 5.40.5): print/printf/syswrite/binmode/
+    # seek/read/sysread/getc false or undef with EBADF, tell -1
+    # with EBADF, eof true, fileno undef, readline undef and an
+    # EMPTY list, buffers untouched. $! cleared before every
+    # face so stale error cannot pass a cell. Writer-only OPEN is
+    # not pinned: a full tied handle was ruled out in writing,
+    # issue 626 comment 7866091661; the real face reopens, below.
+    require Errno; require Symbol;
+    my $surface626 = sub {
+        my ($h) = @_;
+        no warnings;
+        my %o;
+        $! = 0; $o{printf} = printf {$h} "%s", "X626"; $o{printf_e} = $! + 0;
+        $! = 0; $o{binmode} = binmode $h;               $o{binmode_e} = $! + 0;
+        $! = 0; $o{seek} = seek $h, 0, 0;               $o{seek_e} = $! + 0;
+        $! = 0; $o{tell} = tell $h;                      $o{tell_e} = $! + 0;
+        $o{eof} = eof $h; $o{fileno} = fileno $h;
+        my $b = 'OLD626';
+        $! = 0; $o{read} = read $h, $b, 10;    $o{read_e} = $! + 0; $o{read_b} = $b;
+        $b = 'OLD626';
+        $! = 0; $o{sysread} = sysread $h, $b, 10; $o{sysread_e} = $! + 0; $o{sysread_b} = $b;
+        $! = 0; $o{getc} = getc $h;            $o{getc_e} = $! + 0;
+        $o{line} = scalar readline $h;
+        my @lines = <$h>; $o{lines} = scalar @lines;
+        return \%o;
+    };
+    my $real_answer626 = sub {
+        my ($o) = @_;
+        my $e = Errno::EBADF();
+        return !$o->{printf} && $o->{printf_e} == $e
+          && !$o->{binmode} && $o->{binmode_e} == $e
+          && !$o->{seek} && $o->{seek_e} == $e
+          && $o->{tell} == -1 && $o->{tell_e} == $e
+          && $o->{eof} && !defined $o->{fileno}
+          && !defined $o->{read} && $o->{read_e} == $e && $o->{read_b} eq 'OLD626'
+          && !defined $o->{sysread} && $o->{sysread_e} == $e && $o->{sysread_b} eq 'OLD626'
+          && !defined $o->{getc} && $o->{getc_e} == $e
+          && !defined $o->{line} && $o->{lines} == 0;
+    };
+    my $spell626 = sub { join ' ', map { "$_=" . ( $_[0]{$_} // 'undef' ) } sort keys %{ $_[0] } };
+
+    pipe my $r626, my $w626 or die $!;
+    my $rt626 = Symbol::gensym();
+    tie *$rt626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      real => $w626, fd => fileno $w626;
+    print {$rt626} "BEFORE626\n";
+    close $rt626;
+    my $ro626 = $surface626->($rt626);
+    my $got626 = do { local $/; <$r626> } // '';
+    ok( $real_answer626->($ro626) && $got626 eq "BEFORE626\n",
+        '626 stream: real closed surface is the real answer whole' )
+      or diag $spell626->($ro626) . " got=[$got626]";
+
+    my $sink626 = '';
+    my $wt626 = Symbol::gensym();
+    tie *$wt626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      writer => sub { $sink626 .= $_[0] };
+    print {$wt626} "BEFORE626\n";
+    close $wt626;
+    my $wo626 = $surface626->($wt626);
+    ok( $real_answer626->($wo626) && $sink626 eq "BEFORE626\n",
+        '626 stream: writer-only closed surface is the real answer whole' )
+      or diag $spell626->($wo626) . " sink=[$sink626]";
+
+    # Open after close, real face: a real handle reopens and the
+    # new destination takes the bytes; closed state must clear.
+    my $file626 = "$home/reopen626.txt";
+    my $opened626 = open $rt626, '>', $file626;
+    my $printed626 = $opened626 ? print {$rt626} "AGAIN626\n" : undef;
+    my $closed626 = $opened626 ? close $rt626 : undef;
+    my $again626 = do { open my $q, '<', $file626 or return ''; local $/; <$q> } // '';
+    ok( $opened626 && $printed626 && $closed626 && $again626 eq "AGAIN626\n",
+        '626 stream: real handle reopens after close, bytes land' )
+      or diag "open=" . ( $opened626 // 'undef' ) . " file=[$again626]";
+
+    # Repeat close after that reopen is still EBADF, not success
+    # carried from the first life.
+    $! = 0; my $again_close626 = close $rt626; my $ace626 = $! + 0;
+    ok( !$again_close626 && $ace626 == Errno::EBADF(),
+        '626 stream: repeat close after reopen false with EBADF' )
+      or diag "close=" . ( $again_close626 // 'undef' ) . "/$ace626";
 }
 
 done_testing();
