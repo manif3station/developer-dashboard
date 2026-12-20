@@ -1668,9 +1668,19 @@
       // refusal it waits for, and cleared with the socket
       // by the close paths. A collector never stands
       // ended, so no exception is armed there, and a leave
-      // never sent owes no refusal.
-      sub.staleUnsubRefusal = !!(sub.serverEnded
-        && socket && socket.readyState === 1);
+      // never sent owes no refusal. An exception already
+      // armed is preserved, never cleared here: in the
+      // ended cycle - leave, subscribe, leave, subscribe,
+      // all before the first leave's refusal lands - the
+      // second leave is for a subscription the server
+      // holds, so it draws no refusal of its own, and the
+      // one refusal still owed is the first leave's. The
+      // mark stays a boolean, not a count: counting this
+      // leave too would shield a genuine refusal standing
+      // behind the stale one.
+      sub.staleUnsubRefusal = sub.staleUnsubRefusal
+        || !!(sub.serverEnded
+          && socket && socket.readyState === 1);
       sub.serverEnded = false;
       // The entry's leave has gone out under this call:
       // a helper settling on the entry afterwards owes
