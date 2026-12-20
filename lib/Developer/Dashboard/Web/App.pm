@@ -4731,7 +4731,12 @@ HTML
 # and a transient page's share link is the token URL, so it
 # is advertised only when transient token URLs are allowed,
 # the same guard the rendered path applies first in
-# _render_page_html.
+# _render_page_html. Identity gets the same treatment
+# (issue 686): the editor topbar already shows the user
+# once and, for a helper, Logout with id="logout-url", so
+# this caller tells the chrome identity_in_caller and the
+# strip carries machine status and the share link only -
+# and no strip at all when nothing is left to show.
 # Input: page document object and the page route URLs hash
 # reference from _page_route_urls.
 # Output: chrome HTML string, or an empty string when the
@@ -4750,6 +4755,7 @@ sub _editor_root_chrome_html {
             render => '',
             source => $urls->{source} || '',
         },
+        { identity_in_caller => 1 },
     );
 }
 
@@ -6915,13 +6921,21 @@ sub _saved_render_redirect_response {
         { Location => $destination . '?dd_render=1' } ];
 }
 
-# _top_chrome_html($page, $urls)
+# _top_chrome_html($page, $urls, $options)
 # Builds the shared top-of-page chrome for edit and render views.
-# Input: page document object and hash reference of edit/render/source URLs.
+# Input: page document object, hash reference of edit/render/source
+# URLs, and an optional options hash reference. Under
+# identity_in_caller the caller already shows the user and
+# Logout (the root editor topbar, issue 686), so the strip
+# emits neither, and emits nothing at all rather than an
+# empty bordered row when no share, nav or status stands.
+# Rendered pages pass no options and keep identity here.
 # Output: HTML snippet string.
 sub _top_chrome_html {
-    my ( $self, $page, $urls ) = @_;
-    $urls ||= {};
+    my ( $self, $page, $urls, $options ) = @_;
+    $urls    ||= {};
+    $options ||= {};
+    my $identity_in_caller = $options->{identity_in_caller} ? 1 : 0;
     my $readonly = $self->_editor_disabled;
     my $share = $readonly ? '' : ( $urls->{edit}   || '' );
     my $play  = $readonly ? '' : ( $urls->{render} || '' );
@@ -6932,11 +6946,11 @@ sub _top_chrome_html {
     push @links, qq{<button type="button" class="chrome-button" id="play-button" data-play-url="} . _escape_html_attr($play) . qq{" title="Open the rendered page" aria-label="Open the rendered page">Play</button>} if $mode ne 'render' && $play ne '';
     push @links, qq{<a href="} . _escape_html_attr($src) . qq{" id="view-source-url">View Source</a>} if $mode ne 'edit' && $src ne '';
     push @links, q{<a href="/logout" id="logout-url">Logout</a>}
-      if ( $ctx->{tier} || '' ) eq 'helper';
+      if !$identity_in_caller && ( $ctx->{tier} || '' ) eq 'helper';
     my $nav = join ' ', @links;
     my $hide_indicators = $self->_indicators_disabled;
     my $status = $hide_indicators ? q{} : $self->_prompt_summary;
-    my $context = $hide_indicators ? q{} : $self->_top_context_html($page);
+    my $context = $hide_indicators ? q{} : $self->_top_context_html( $page, $options );
     my $share_html = $share ne ''
       ? qq{<div><a href="} . _escape_html_attr($share) . qq{" id="share-url">Right Click Copy &amp; Share or Bookmark This Page</a></div>}
       : q{};
@@ -7049,6 +7063,10 @@ sub _top_chrome_html {
 </script>
 HTML
     $script_html =~ s/__WS_PORT__/$ws_port/;
+    return q{}
+      if $identity_in_caller
+      && $share_html eq '' && $nav_html eq ''
+      && $right_html eq '' && $script_html eq '';
     # flex-wrap:wrap lets the two columns stack instead of being squeezed onto
     # one line, and min-width:0 lets each of them shrink below its min-content
     # width, so a narrow phone viewport never gains a horizontal scrollbar.
@@ -7064,12 +7082,15 @@ HTML
 HTML
 }
 
-# _top_context_html($page)
+# _top_context_html($page, $options)
 # Builds the old-style top-right user, host, and date context line for browser chrome.
-# Input: page document object.
+# Input: page document object and the chrome options hash
+# reference; under identity_in_caller the user span is the
+# caller's (issue 686) and only host and date stand here.
 # Output: HTML snippet string.
 sub _top_context_html {
-    my ( $self, $page ) = @_;
+    my ( $self, $page, $options ) = @_;
+    $options ||= {};
     my $ctx = $page->{meta}{request_context} || {};
     my $user = (
         ( $ctx->{tier} || '' ) eq 'helper' && ( $ctx->{username} || '' ) ne ''
@@ -7087,8 +7108,12 @@ sub _top_context_html {
     my $machine_ip = $self->_machine_ip || $host_only || $ctx->{remote_addr} || '127.0.0.1';
     my $host_href = 'http://' . $machine_ip . ( defined $port && $port ne '' ? ':' . $port : '' );
     my $now = strftime '%Y-%m-%d %H:%M:%S', localtime;
-    return sprintf q{<span class="user-name-and-icon">&#128129;&#127996; %s</span> <span id="status-server">&#128187; <a href="%s">%s</a></span> &#128467; <span id="status-datetime">%s</span><br>},
-      _escape_html($user),
+    my $user_html = $options->{identity_in_caller}
+      ? q{}
+      : sprintf q{<span class="user-name-and-icon">&#128129;&#127996; %s</span> },
+        _escape_html($user);
+    return sprintf q{%s<span id="status-server">&#128187; <a href="%s">%s</a></span> &#128467; <span id="status-datetime">%s</span><br>},
+      $user_html,
       _escape_html_attr($host_href),
       _escape_html($machine_ip),
       _escape_html($now);
