@@ -42,17 +42,33 @@ function realm() {
   };
   ctx.window = ctx; ctx.globalThis = ctx;
   vm.createContext(ctx);
-  const census = () => vm.runInContext(`JSON.stringify({
-    proto: Object.getOwnPropertyNames(Object.prototype).sort(),
-    object: Object.getOwnPropertyNames(Object).sort(),
-    toString: Object.getOwnPropertyNames(Object.prototype.toString).sort(),
-    hasOwn: Object.getOwnPropertyNames(Object.prototype.hasOwnProperty).sort(),
-    valueOf: Object.getOwnPropertyNames(Object.prototype.valueOf).sort(),
-    fresh: Object.keys({}),
-    stamps: [({}).wireSpelling, ({}).live, ({}).serverEnded,
-      ({}).handlers, ({}).pageHandlers, ({}).retainedPageHandlers]
-      .map(function (v) { return v === undefined ? null : String(v); })
-  })`, ctx);
+  // Generic census: Object.prototype, Object, and EVERY
+  // inherited member a bare identity can resolve to - the
+  // member list is derived in-realm from
+  // Object.getOwnPropertyNames(Object.prototype) (constructor
+  // included there, and named again below), never a hand list,
+  // so a stamp on any inherited function, or on the __proto__
+  // accessor pair, is seen.
+  const census = () => vm.runInContext(`(function () {
+    function own(v) { return (typeof v === 'function' || (v && typeof v === 'object'))
+      ? Object.getOwnPropertyNames(v).sort() : String(v); }
+    var members = Object.create(null);
+    Object.getOwnPropertyNames(Object.prototype).sort().forEach(function (n) {
+      var d = Object.getOwnPropertyDescriptor(Object.prototype, n);
+      members[n] = d.get || d.set
+        ? { get: own(d.get), set: own(d.set) } : own(d.value);
+    });
+    return JSON.stringify({
+      proto: Object.getOwnPropertyNames(Object.prototype).sort(),
+      object: Object.getOwnPropertyNames(Object).sort(),
+      constructor: own(({}).constructor),
+      members: members,
+      fresh: Object.keys({}),
+      stamps: [({}).wireSpelling, ({}).live, ({}).serverEnded,
+        ({}).handlers, ({}).pageHandlers, ({}).retainedPageHandlers]
+        .map(function (v) { return v === undefined ? null : String(v); })
+    });
+  })()`, ctx);
   const before = census();
   vm.runInContext(source, ctx);
   ctx.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
@@ -71,7 +87,13 @@ function control(r, tag) {
   return got;
 }
 
-const HOSTILE = ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf'];
+// Derived, not listed: every own name of Object.prototype
+// plus constructor (already among them; the union is kept so
+// the class is whole by construction). A blocklist of the
+// five words first probed reds on the rest.
+const HOSTILE = [...new Set(
+  Object.getOwnPropertyNames(Object.prototype).concat(['constructor']))].sort();
+obs('hostileList', { list: HOSTILE });
 const FRAMES = {
   ordinary: (r, id) => r.sock.frame(id, 'ordinary-728'),
   closing: (r, id) => r.sock.frame(id, 'closing-728', { kind: 'closing' }),
@@ -180,6 +202,21 @@ for (const [tag, id] of [
     if (next !== r2.sock) { next.openNow(); replay = next.sent.slice(); }
   });
   obs('replay_' + tag, { err: err2, got: got2, replay, clean: r2.clean() });
+}
+
+// One plain bare control: a non-ws: identity that is not an
+// inherited member subscribes, is sent, delivers, and
+// unsubscribe stops it - so a fix dropping every non-ws:
+// identity reds. Hostile delivery itself is not required.
+{
+  const r = realm(); const got = [];
+  const err = attempt(() => {
+    r.lib.subscribe('plainbare728', (f) => got.push(f.raw));
+    r.sock.frame('plainbare728', 'hello-bare');
+    r.lib.unsubscribe('plainbare728');
+    r.sock.frame('plainbare728', 'after-unsubscribe-bare');
+  });
+  obs('bare', { err, got, sent: r.sock.sent, clean: r.clean() });
 }
 
 // Console hygiene: the identity is its own argument, never

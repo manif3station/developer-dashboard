@@ -1,8 +1,12 @@
 # t/1261-issue728-ws-proto-identity.t
 #
 # Issue 728 pins (t/1261 assigned by Ryan, 20 Dec 2026): the bridge library's subscriptions is a plain
-# object, so a bare __proto__, constructor, toString,
-# hasOwnProperty or valueOf identity resolves to an inherited
+# object, so any bare inherited-member identity - the whole
+# class derived from Object.getOwnPropertyNames(
+# Object.prototype) plus constructor, never a hand list (the
+# first five words probed left __defineGetter__ and six more
+# polluting and throwing; a five-word blocklist reds here) -
+# resolves to an inherited
 # member and ordinary, closing and refusal frames stamp
 # wireSpelling, live and serverEnded onto Object.prototype or
 # the inherited functions; subscribe with a handler throws,
@@ -110,14 +114,28 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
     my @inline = ( $rbody // '' ) =~ /(\w+):\s*\{\}/g;
     is_deeply( \@inline, ['tracks'],
         'census: the one inline dictionary is the named tracks' );
+    # Nested assignment dictionaries too (spellingMarks[x] =
+    # {} was invisible to the declaration regex): every such
+    # seat must be one already judged - removal by a Map fix
+    # is fine, a new unjudged seat reds. Its kinds are the
+    # literals rebased/retired, so no identity reaches it.
+    my %judged = map { $_ => 1 } @dicts, 'tracks';
+    my @assigned = grep { !$judged{$_} } ( $rbody // '' ) =~
+        /(\w+)\[[^\]]*\]\s*=\s*(?:\{\}|Object\.create\(null\)|new Map\(\))/g;
+    is_deeply( \@assigned, [],
+        'census: no nested assignment dictionary beyond the judged set' );
 }
 
-my @HOSTILE = qw(__proto__ constructor toString hasOwnProperty valueOf);
+# Baseline for the skip count only; the judged list is the
+# driver's derived one, asserted a superset of these twelve.
+my @HOSTILE = qw(__defineGetter__ __defineSetter__ __lookupGetter__
+    __lookupSetter__ __proto__ constructor hasOwnProperty
+    isPrototypeOf propertyIsEnumerable toLocaleString toString valueOf);
 my @FRAMES  = qw(ordinary closing refusal sendRefusal legacyRefusal);
 my @ACTS    = qw(subscribe subscribeBare unsubscribeUnheld
                  subscribeUnsubscribe heldFrames);
 # setup+census stand outside; driver cells:
-my $CELLS = @HOSTILE * ( @FRAMES + @ACTS ) + 1 + 4 + 4 + 5 + 1;
+my $CELLS = @HOSTILE * ( @FRAMES + @ACTS ) + 1 + 1 + 1 + 4 + 4 + 5 + 1;
 
 SKIP: {
     skip 'the library was not served', $CELLS if !$served;
@@ -147,7 +165,13 @@ SKIP: {
     }
     is( $status, 0, 'driver: exits clean' ) or diag $err;
 
-    for my $id (@HOSTILE) {
+    my @derived = @{ ( $obs{hostileList} || {} )->{list} || [] };
+    my %derived = map { $_ => 1 } @derived;
+    ok( @derived >= @HOSTILE && !( grep { !$derived{$_} } @HOSTILE ),
+        'hostile class derived whole from Object.prototype plus '
+          . 'constructor, at least the twelve standing members' )
+      or diag join ',', @derived;
+    for my $id (@derived) {
         for my $kind (@FRAMES) {
             my $o = $obs{"frame_${id}_$kind"} || {};
             ok( $o->{preClean} && !$o->{err} && $o->{clean}
@@ -196,6 +220,14 @@ SKIP: {
           or diag $JSON->encode($r);
     }
 
+    my $b = $obs{bare} || {};
+    is_deeply(
+        [ $b->{err}, $b->{got}, $b->{sent}, $b->{clean} ? 1 : 0 ],
+        [ undef, ['hello-bare'],
+          [ 'plainbare728', 'unsubscribe plainbare728' ], 1 ],
+        'plain bare control: non-ws: identity subscribes, is sent '
+          . 'bare, delivers, unsubscribe stops it, realm clean' );
+
     for my $tag (qw(s o c all plain)) {
         my $o  = $obs{"console_$tag"} || {};
         my $id = $o->{identity} // '';
@@ -220,11 +252,13 @@ t/1261-issue728-ws-proto-identity.t - issue 728: hostile bare identities never r
 
 =head1 PURPOSE
 
-Pin that __proto__, constructor, toString, hasOwnProperty and
-valueOf identities - ordinary, closing, refusal, send-refusal
+Pin that every inherited-member identity (derived from
+Object.getOwnPropertyNames(Object.prototype) plus constructor)
+- ordinary, closing, refusal, send-refusal
 and legacy-refusal frames, subscribe and unsubscribe held and
 unheld - neither throw nor stamp Object.prototype or the
-inherited functions, that normal prefixed behaviour stands,
+inherited functions, that normal prefixed and plain bare behaviour stands (hostile
+delivery itself is not required; silent refusal is allowed),
 that the other identity dictionaries stay clean under hostile
 names and bases, and that console.error takes the identity as
 its own argument so %s, %o and %c can never eat the error.
