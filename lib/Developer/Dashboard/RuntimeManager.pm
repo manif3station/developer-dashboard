@@ -212,6 +212,41 @@ sub start_web {
       if $running
       && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl );
 
+    # Issue 547 criterion 3: a background SSL start judges
+    # the standing dashboard pair in this parent, before any
+    # child spawns. The child died pre-bind naming the
+    # certificate, but the poll only ever saw exhaustion, so
+    # the caller was returned pid, status and log paths alone
+    # (and on Windows only after the whole 33 second window).
+    # The one proof WebSocket runs decides it here: an expired
+    # or not-yet-valid or unusable pair is a named death to
+    # the caller, in its own wording, and nothing spawns,
+    # binds or records behind it. A pair that does not stand
+    # yet is not judged: the child's server build generates a
+    # fresh one, exactly as before.
+    if ($ssl) {
+        require Developer::Dashboard::Web::Server;
+        my @pair = eval {
+            Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+        };
+        if ( @pair == 2 ) {
+            require Developer::Dashboard::WebSocket;
+            my $proved = eval {
+                Developer::Dashboard::WebSocket::_prove_ssl_pair(@pair);
+                1;
+            };
+            if ( !$proved ) {
+                my $error = $@ || 'the dashboard certificate pair is unusable';
+                my $sentinel =
+                  Developer::Dashboard::WebSocket::CERTIFICATE_DEATH();
+                $error = substr( $error, length $sentinel )
+                  if index( $error, $sentinel ) == 0;
+                chomp $error;
+                die "Dashboard SSL start refused: $error\n";
+            }
+        }
+    }
+
     if (is_windows()) {
         return $self->_start_web_windows_background(
             host    => $host,
