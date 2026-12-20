@@ -487,15 +487,77 @@ SKIP: {
     $store->{_indicator_sync_directory_inventory_signature} = $inventory;
     $store->{_indicator_sync_directory_inventory_current}   = $inventory;
     $store->{_indicator_file_bytes_cache}                    = \%cache;
-    my $started = Time::HiRes::time();
-    my $hits    = 0;
+    my $iterations = 20;
+    my $started    = Time::HiRes::time();
+    my $hits       = 0;
     $hits += $store->_collector_sync_files_unchanged( [$root], \@jobs, skip_watcher => 1 )
       ? 1 : 0
-      for 1 .. 20;
+      for 1 .. $iterations;
     my $elapsed = Time::HiRes::time() - $started;
-    diag sprintf 'issue 788 measurement: 20 validations of 24 status files in %.1f ms (%.2f ms per validation)',
-      $elapsed * 1000, $elapsed * 50;
-    is( $hits, 20, 'measurement: every many-file validation hits the fast path' );
+    diag sprintf 'issue 788 measurement: %d validations of 24 status files in %.1f ms (%.2f ms per validation)',
+      $iterations, $elapsed * 1000, $elapsed * 1000 / $iterations;
+    is( $hits, $iterations, 'measurement: every many-file validation hits the fast path' );
 }
 
 done_testing();
+
+__END__
+
+=pod
+
+=head1 NAME
+
+1285-issue788-indicator-ctime.t - indicator signature ignores ctime-only moves
+
+=head1 PURPOSE
+
+Verifies that the indicator status-file signature used by the Problem 48
+stable fast path does not sign ctime, so a file whose ctime moves with no
+write keeps the fast path, while content is still decided whole: a same-size
+edit with mtime restored exactly, including a transposition in the middle of
+an about-256K file, reconciles and never serves stale bytes. It also pins the
+honest seam contract - unchanged validation decodes no JSON, runs no
+reconciliation, and reads each file at most once through the observable read
+seam - and the unreadable, non-regular, missing, race and hardlink edges.
+
+=head1 WHY IT EXISTS
+
+A just-closed file on an overlay filesystem can have its ctime refined
+forward with no write at all, which invalidated the stable fast path and
+flaked the collector-sync roots test. Issue 761 already ruled this class:
+ctime is not signed, and no bucket, tolerance or settle sleep can tell
+refinement from a disguised edit, so content must be decided another way.
+This test holds both halves at once, so merely dropping the ctime field, or
+signing a byte sum or a truncated prefix, reds by name.
+
+=head1 WHEN TO USE
+
+Run this test after changing the indicator file signature, the stable
+fast-path validator, the persistent status-file read, or the read seam they
+share in C<Developer::Dashboard::IndicatorStore>.
+
+=head1 HOW TO USE
+
+Run it directly from the repository root with the test harness; it stages its
+own temporary homes, roots and status files, disables the native watcher as
+the collector-sync roots test does, and needs no network, server or running
+dashboard. The ctime-move cells are a named skip on Windows, where ctime is
+creation time, while the disguised same-size mtime-restored rewrite runs
+there too. Read a failure by its cell name: premises are asserted before
+outcomes, so a red premise means the fixture could not stage the claimed
+state on that leg, and a red outcome means the signature contract moved.
+
+  prove -lv t/1285-issue788-indicator-ctime.t
+
+=head1 WHAT USES IT
+
+The repository test suite runs this contract test. Production collector
+synchronization uses the same signature and validator on every dashboard
+request that declares collector-backed indicators.
+
+=head1 EXAMPLES
+
+  prove -lv t/1285-issue788-indicator-ctime.t
+  prove -lv t/667-problem48-collector-sync-roots.t t/1285-issue788-indicator-ctime.t
+
+=cut
