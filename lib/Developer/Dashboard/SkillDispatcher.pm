@@ -12,7 +12,11 @@ use IPC::Open3 qw(open3);
 use File::Spec;
 use IO::Handle ();
 use IO::Select;
-use JSON::XS qw(encode_json decode_json);
+use JSON::XS qw(decode_json);
+# Issue 776: product encode goes through the house salvage road, never
+# the raw XS encoder, whose blessed-boolean test reads process-wide
+# statics the clone hook zeroes - after any routine it would refuse.
+use Developer::Dashboard::JSON qw(json_encode_with_options);
 use Capture::Tiny qw(capture);
 use File::Basename qw(dirname basename);
 use Scalar::Util qw(refaddr);
@@ -1188,7 +1192,7 @@ sub route_response {
         if ( @parts == 1 ) {
             my @items = $self->_skill_bookmark_entries($skill_name);
             return [ 404, 'text/plain; charset=utf-8', "Skill '$skill_name' does not provide dashboards\n" ] if !@items;
-            return [ 200, 'application/json; charset=utf-8', encode_json( { skill => $skill_name, bookmarks => \@items } ) ];
+            return [ 200, 'application/json; charset=utf-8', json_encode_with_options( { skill => $skill_name, bookmarks => \@items }, utf8 => 1 ) ];
         }
 
         my $legacy_id = join '/', @parts[ 1 .. $#parts ];
