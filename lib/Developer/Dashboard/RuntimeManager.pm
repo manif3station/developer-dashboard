@@ -1042,8 +1042,24 @@ sub _start_web_background {
             ( $proven, $generations ) = $self->_identity_gate_generations(
                 \@listener_pids, anchors => [$anchor], kind => 'serve' );
             @own_listeners = grep { $proven->{$_} } @listener_pids;
+
+            # Issue 620 seat 7 (Hugo PR 688): the foreign
+            # refusal above judges the contending set, but
+            # it cannot save a start whose stranger is
+            # absent from discovery while the proven
+            # listener stands off the judged address or in
+            # the other family - the probe then answers on
+            # the stranger and the record mints the proven
+            # pid at a host it never bound. The proven set
+            # itself stands on the judged host, exactly as
+            # readiness judges it. Nobody is killed for
+            # standing elsewhere: the poll runs on and
+            # exhaustion is the loud failure.
+            @own_listeners = $self->_listeners_on_judged_host(
+                $port, $host, @own_listeners )
+              if @own_listeners;
         }
-        if (@own_listeners && $self->_port_accepting_connections($port)) {
+        if (@own_listeners && $self->_port_accepting_connections( $port, $host )) {
             # The recorded pid is the one stop_web signals first, so it
             # must be the serve's master: every worker also holds the
             # listen socket, and an enumeration may list a worker first.
@@ -1147,7 +1163,25 @@ sub _start_web_windows_background {
         # runs at most once, for a live listener netstat cannot see
         # (build #98). The flag changes nothing when the port already
         # accepts, and nothing when netstat sees the listener.
-        my @listener_pids = $self->_listener_pids_for_port( $port, 1 );
+        my @listener_pids = $self->_listener_pids_for_port( $port, 1, $host );
+
+        # Issue 620 seat 7 (Hugo PR 688, the blocker):
+        # readiness binds the proven pid to the judged
+        # address, this start never did. An own listener
+        # bound off the judged address or in the other
+        # family, beside a stranger accepting on the
+        # judged one, minted host judged, status running,
+        # on the stranger answer - the record a later stop
+        # proves from. The listener set stands on the
+        # judged host before the gate, exactly as
+        # readiness judges it; a foreign neighbour on
+        # another address is neither minted nor a refusal,
+        # and nobody foreign is ever killed - a set with
+        # nobody proven on the judged host polls to the
+        # loud exhaustion below.
+        @listener_pids = $self->_listeners_on_judged_host(
+            $port, $host, @listener_pids )
+          if @listener_pids;
 
         # Issue 479 F-B: as the POSIX start, at the central
         # gate anchored on the spawn. Any listener the port
@@ -1174,7 +1208,7 @@ sub _start_web_windows_background {
                 workers      => $workers + 0,
                 ssl          => $ssl + 0,
             };
-            if ( $self->_port_accepting_connections($port) ) {
+            if ( $self->_port_accepting_connections( $port, $host ) ) {
 
                 # Issue 479, PR 582 review: as the POSIX
                 # start. The descendant's generation stands
@@ -2783,6 +2817,11 @@ sub stop_web {
     }
     my $port = $state->{port};
     my $port_from_record = defined $port;
+    # Issue 620: the waits below ask the host this serve
+    # was recorded or configured on, never loopback by
+    # assumption, or a specific-address listener netstat
+    # cannot see reads released while it stands.
+    my $host = $self->_resolved_web_host( $state->{host} );
     # Issue 479: a pidfile or listener synthesis naming a
     # positively foreign process (a python stranger, nginx)
     # is never signalled; the number alone is not identity.
@@ -3105,7 +3144,7 @@ sub stop_web {
         # pid, so the companion teardown the TERM triggered
         # inside the web process gets its bound first.
         my $shutdown_waited = 0;
-        while ( $self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids, !$port_from_record ) ) {
+        while ( $self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids, !$port_from_record, $host ) ) {
             last if $shutdown_waited >= 10;
             sleep $self->_runtime_poll_interval;
             $shutdown_waited += $self->_runtime_poll_interval;
@@ -3125,8 +3164,8 @@ sub stop_web {
         # established port wait stands.
         my @late_escalated_win;
         my $port_released = !$port ? 1
-          : $port_from_record ? $self->_wait_for_port_release($port)
-          : $self->_wait_for_windows_proven_port_release($port);
+          : $port_from_record ? $self->_wait_for_port_release( $port, $host )
+          : $self->_wait_for_windows_proven_port_release( $port, $host );
         if ( $port && !$port_released ) {
             my @late_listeners = grep { kill 0, $_ } $self->_listener_pids_for_port($port);
             # Issue 384, third CodeRabbit round, finding
@@ -3148,10 +3187,10 @@ sub stop_web {
                   grep { !$own{$_} } @late_listeners;
             }
             if ($port_from_record) {
-                $self->_wait_for_port_release($port);
+                $self->_wait_for_port_release( $port, $host );
             }
             else {
-                $self->_wait_for_windows_proven_port_release($port);
+                $self->_wait_for_windows_proven_port_release( $port, $host );
             }
         }
         # Issue 619: the family census is this branch's too,
@@ -3385,7 +3424,7 @@ sub stop_web {
     $send_checked->( 'KILL', 'token-exact-unchanged', $unchanged->( 'serve', grep { $self->_pid_is_running($_) } @legacy_web_pids ) );
     $send_checked->( 'KILL', 'token-exact-unchanged', $unchanged->( 'serve', grep { $self->_pid_is_running($_) } @titled_web_pids ) );
     sleep $self->_runtime_poll_interval;
-    my $released = $self->_wait_for_port_release($port);
+    my $released = $self->_wait_for_port_release( $port, $host );
     my @late_escalated;
     if ( !$released && $port ) {
         my @late_listeners = grep { kill 0, $_ } $self->_listener_pids_for_port($port);
@@ -3407,7 +3446,7 @@ sub stop_web {
             [ $pid, @listener_pids, @titled_web_pids, @ajax_worker_pids,
               @legacy_web_pids ] );
         $self->_reap_child_processes(@late_listeners);
-        $self->_wait_for_port_release($port);
+        $self->_wait_for_port_release( $port, $host );
     }
     $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids, @titled_web_pids );
 
@@ -5584,14 +5623,15 @@ sub _reap_any_child_processes {
     return $count;
 }
 
-# _wait_for_windows_web_shutdown($pid, $port, $listener_pids)
+# _wait_for_windows_web_shutdown($pid, $port, $listener_pids, $proven_only, $host)
 # Checks whether the Windows-managed web process and its listener port have
 # both gone away after shutdown signals were sent.
 # Input: optional saved pid, optional listen port, and array reference of
 # listener pids discovered from persisted state.
 # Output: boolean true while the web runtime still appears alive.
 sub _wait_for_windows_web_shutdown {
-    my ( $self, $pid, $port, $listener_pids, $proven_only ) = @_;
+    my ( $self, $pid, $port, $listener_pids, $proven_only, $host ) = @_;
+    $host = $self->_resolved_web_host($host);
     my @listener_pids = ref($listener_pids) eq 'ARRAY' ? @{$listener_pids} : ();
     return 1 if $pid && kill 0, $pid;
     return 1 if grep { kill 0, $_ } @listener_pids;
@@ -5611,7 +5651,7 @@ sub _wait_for_windows_web_shutdown {
     # wait out. On a port the record named, the port's own
     # listeners are the serve's by the record, as before.
     if ($port) {
-        my @standing = $self->_listener_pids_for_port( $port, 1 );
+        my @standing = $self->_listener_pids_for_port( $port, 1, $host );
         @standing = $self->_proven_serve_listeners( $port, \@standing )
           if $proven_only;
         return 1 if scalar @standing;
@@ -5635,7 +5675,7 @@ sub _wait_for_windows_web_shutdown {
     return 0;
 }
 
-# _wait_for_windows_proven_port_release($port)
+# _wait_for_windows_proven_port_release($port, $host)
 # The Windows branch's port-release wait on a port taken
 # from the configuration alone (finding 4912894298): the
 # same polling shape as _wait_for_port_release, judged on
@@ -5645,20 +5685,21 @@ sub _wait_for_windows_web_shutdown {
 # Input: TCP port integer.
 # Output: true when no proven listener stands on the port.
 sub _wait_for_windows_proven_port_release {
-    my ( $self, $port ) = @_;
+    my ( $self, $port, $host ) = @_;
     return 1 if !$port;
+    $host = $self->_resolved_web_host($host);
     # Finding 4915492859, as in the shutdown wait above:
     # the port is not released while a positively
     # identified start for it is still in flight, even
     # where no proven listener stands yet.
     for ( 1 .. 50 ) {
-        my @standing = $self->_listener_pids_for_port( $port, 1 );
+        my @standing = $self->_listener_pids_for_port( $port, 1, $host );
         return 1
           if !scalar $self->_proven_serve_listeners( $port, \@standing )
           && !$self->_web_start_processes_for_port($port);
         sleep 0.1;
     }
-    my @standing = $self->_listener_pids_for_port( $port, 1 );
+    my @standing = $self->_listener_pids_for_port( $port, 1, $host );
     return !scalar $self->_proven_serve_listeners( $port, \@standing )
       && !$self->_web_start_processes_for_port($port);
 }
@@ -9835,7 +9876,7 @@ sub _managed_listener_pids_for_port {
     return grep { $self->_is_managed_web($_) } $self->_listener_pids_for_port($port);
 }
 
-# _listener_pids_for_port($port, $fallback_when_accepting)
+# _listener_pids_for_port($port, $fallback_when_accepting, $host)
 # Returns TCP listener process ids bound to one port.
 # Input: TCP port integer and optional flag: when true, the Windows
 # PowerShell fallback runs only while the port accepts connections (a
@@ -9843,7 +9884,7 @@ sub _managed_listener_pids_for_port {
 # pre-bind poll for a listener that cannot exist yet).
 # Output: list of process ids.
 sub _listener_pids_for_port {
-    my ( $self, $port, $fallback_when_accepting ) = @_;
+    my ( $self, $port, $fallback_when_accepting, $host ) = @_;
 
     # DD-597: system() below mutates the caller's global $? as a side effect;
     # without this guard that stays set in the caller's process after this
@@ -9872,26 +9913,12 @@ sub _listener_pids_for_port {
         # waits pass the flag too (R290): while the port is free there is
         # no live listener for the fallback to find, so returning () is
         # correct and saves the ~5s per poll that stalled proof 263.
-        if ( $fallback_when_accepting && !$self->_port_accepting_connections($port) ) {
+        if ( $fallback_when_accepting && !$self->_port_accepting_connections( $port, $host ) ) {
             return ();
         }
-        my $powershell = _powershell_command;
-        return () if !length $powershell;
-        my ( $stdout, undef, $exit_code ) = capture {
-            system(
-                $powershell,
-                '-NoLogo',
-                '-NoProfile',
-                '-Command',
-                qq{\$ErrorActionPreference = 'Stop'; Get-NetTCPConnection -LocalPort $port -State Listen | Select-Object -ExpandProperty OwningProcess},
-            );
-            return $? >> 8;
-        };
-        if ( $exit_code == 0 && defined $stdout && $stdout ne '' ) {
-            my %seen;
-            return grep { !$seen{$_}++ } map { /^\s*(\d+)\s*$/ ? ($1 + 0) : () } split /\n/, $stdout;
-        }
-        return ();
+        my $rows = $self->_powershell_listener_table( $port, 1 );
+        my %seen;
+        return grep { !$seen{$_}++ } map { $_->{pid} } @{$rows};
     }
     if ( !command_in_path('ss') ) {
         my @pids = $self->_listener_pids_for_port_via_lsof($port);
@@ -9906,7 +9933,7 @@ sub _listener_pids_for_port {
     my $has_stdout = defined $stdout && $stdout ne '';
     if ( $exit_code == 0 && $has_stdout ) {
         my %seen;
-        @pids = grep { !$seen{$_}++ } ( $stdout =~ /pid=(\d+)/g );
+        @pids = grep { !$seen{$_}++ } _ss_listener_pids($stdout);
         @pids = $self->_listener_pids_with_proc_holders( \@pids, $port ) if @pids;
     }
     else {
@@ -10214,6 +10241,222 @@ sub _pid_parent {
     return $fields[1] + 0;
 }
 
+
+# _powershell_listener_table($port, $fresh)
+# Issue 620 seat 6: Get-NetTCPConnection carries the local
+# address beside the owning pid, and expanding the pid alone
+# discarded it. One table read serves discovery and the
+# address judgement that follows it in the same poll: the
+# fresh read discovery makes is held briefly, so readiness
+# never pays the PowerShell price twice per poll. A single
+# listener answers ConvertTo-Json as a bare object, never
+# an array unasked, and both shapes are read. Plain pid
+# lines (an older table shape) still name the listener,
+# with no address carried.
+# Input: TCP port and a fresh-read flag.
+# Output: array reference of { pid, addr } rows.
+sub _powershell_listener_table {
+    my ( $self, $port, $fresh ) = @_;
+    local $?;
+    return [] if !$port;
+    my $held = $self->{_powershell_listener_table};
+    return $held->{rows}
+      if !$fresh && $held && $held->{port} == $port
+      && time() - $held->{at} < 5;
+    my $powershell = _powershell_command;
+    return [] if !length $powershell;
+    my ( $stdout, undef, $exit_code ) = capture {
+        system(
+            $powershell,
+            '-NoLogo',
+            '-NoProfile',
+            '-Command',
+            qq{\$ErrorActionPreference = 'Stop'; Get-NetTCPConnection -LocalPort $port -State Listen | Select-Object LocalAddress,LocalPort,State,OwningProcess | ConvertTo-Json -Compress},
+        );
+        return $? >> 8;
+    };
+    my @rows;
+    if ( $exit_code == 0 && defined $stdout && $stdout =~ /\S/ ) {
+        my $decoded = eval { json_decode($stdout) };
+        if ( ref $decoded eq 'HASH' || ref $decoded eq 'ARRAY' ) {
+            for my $row ( ref $decoded eq 'ARRAY' ? @{$decoded} : ($decoded) ) {
+                next if ref $row ne 'HASH';
+                my $pid = $row->{OwningProcess};
+                next if !defined $pid || $pid !~ /^\d+$/;
+                push @rows,
+                  { pid => $pid + 0, addr => $row->{LocalAddress} };
+            }
+        }
+        else {
+            @rows = map { /^\s*(\d+)\s*$/ ? ( { pid => $1 + 0 } ) : () }
+              split /\n/, $stdout;
+        }
+    }
+    $self->{_powershell_listener_table} =
+      { port => $port + 0, at => time(), rows => \@rows };
+    return \@rows;
+}
+
+# _ss_listener_pids($text)
+# The structural pids of ss users tuples, never every
+# pid= in the line (issue 620 seat 8): the quoted comm is
+# a name a stranger chooses, so a comm spelled pid=own
+# attributed the stranger listener, and its address, to
+# the own pid in discovery and in the address read alike.
+# Real ss does not escape a quote in comm either, so a
+# comm closing the quote and spelling pid=own (or even a
+# short pid with fd= and a bracket, inside the 15 byte
+# Linux comm bound) must not be read as the tuple. Each
+# line is therefore parsed whole from the tuple end: the
+# pid standing with fd= at the end of a tuple, tuples
+# standing in sequence and nothing left over. An ordinary
+# line parses with no quote inside any comm; a line a
+# quote has spoiled parses only where every comm stands
+# inside the real 15 byte bound, and only where exactly
+# one reading of the line stands - an ambiguous line
+# names nobody rather than a pid a stranger chose.
+# Input: ss output or one line. Output: pid list.
+sub _ss_listener_pids {
+    my ($text) = @_;
+    return () if !defined $text;
+    my @pids;
+    for my $line ( split /\n/, $text ) {
+        $line =~ s/\r\z//;
+        next if $line !~ /users:\((.*)\)[ \t]*\z/;
+        my $tuples = $1;
+        for my $quoted ( 0, 1 ) {
+            my $parse;
+            $parse = sub {
+                my ($rest) = @_;
+                return ( [] ) if $rest eq '';
+                return ()
+                  if $rest !~ /",pid=(\d+),fd=\d+\)\z/;
+                my $pid = $1;
+                my ( @lists, %seen );
+                while ( $rest =~ /\(\"/g ) {
+                    my $at = $-[0];
+                    next
+                      if $at
+                      && substr( $rest, $at - 1, 1 ) ne ',';
+                    my $before =
+                      $at ? substr( $rest, 0, $at - 1 ) : '';
+                    next if $before ne '' && $before !~ /\)\z/;
+                    next
+                      if substr( $rest, $at )
+                      !~ /\A\("(.*)",pid=\d+,fd=\d+\)\z/s;
+                    my $comm = $1;
+                    next if $quoted ? length($comm) > 15
+                      : $comm =~ /"/;
+                    for my $head ( $parse->($before) ) {
+                        my @list = ( @{$head}, $pid );
+                        push @lists, \@list
+                          if !$seen{ join ',', @list }++;
+                    }
+                }
+                return @lists;
+            };
+            my @parses = $parse->($tuples);
+            next if !@parses;
+            push @pids, @{ $parses[0] } if @parses == 1;
+            last;
+        }
+    }
+    return @pids;
+}
+
+# _resolver_ipv4($host)
+# The IPv4 address the real resolver gives a name - the
+# same Socket::inet_aton road the INET probe connects by,
+# localhost included (issue 620 seat 8): hard-coding
+# localhost to 127.0.0.1 while the probe resolves it
+# reopens the two-facts gap wherever a hosts file points
+# the name elsewhere.
+# Input: host name. Output: dotted IPv4 or undef.
+sub _resolver_ipv4 {
+    my ($host) = @_;
+    my $packed = eval { require Socket; Socket::inet_aton($host) };
+    return $packed ? Socket::inet_ntoa($packed) : undef;
+}
+
+# _unnamed_listeners(\%addrs, @pids)
+# The candidate pids a table read has named no address
+# for yet, so tables merge until every candidate is named
+# or the tables are exhausted (issue 620 seat 8).
+# Input: address hash reference, candidate pids.
+# Output: the still unnamed pids.
+sub _unnamed_listeners {
+    my ( $addrs, @pids ) = @_;
+    return grep { !$addrs->{$_} || !@{ $addrs->{$_} } } @pids;
+}
+
+# _parsed_ip($addr)
+# One IP address in any spelling the tables or the
+# configuration carry - dotted IPv4 with leading zeros,
+# IPv6 compressed, expanded or bracketed - as its family
+# and one normalised form, so spellings judge as the
+# address, never the string (issue 620 seat 6).
+# Input: address string or undef.
+# Output: (family, normalised) or an empty list.
+sub _parsed_ip {
+    my ($addr) = @_;
+    return if !defined $addr;
+    $addr =~ s/^\s+|\s+$//g;
+    $addr = $1 if $addr =~ /^\[(.+)\]$/;
+    # A device or zone suffix (ss 127.0.0.2%lo, a link-local
+    # zone) is not part of the address compared here, in
+    # either family: discarding the whole IPv4 address for
+    # its suffix read the pid unread and kept port-only
+    # (issue 620 seat 8). The zone itself stays the named
+    # residual - fe80::1 on one interface can still prove
+    # another until a leg can stage it honestly.
+    $addr =~ s/%.*$//;
+    if ( $addr =~ /\A(\d+)\.(\d+)\.(\d+)\.(\d+)\z/ ) {
+        my @octets = map { $_ + 0 } ( $1, $2, $3, $4 );
+        return if grep { $_ > 255 } @octets;
+        return ( 4, join '.', @octets );
+    }
+    return if $addr !~ /:/;
+    if ( $addr =~ /^(.*:)(\d+\.\d+\.\d+\.\d+)$/ ) {
+        my ( $head, $tail ) = ( $1, $2 );
+        my ( undef, $v4 ) = _parsed_ip($tail);
+        return if !defined $v4;
+        my @o = split /\./, $v4;
+        $addr = $head
+          . sprintf( '%02x%02x:%02x%02x', @o );
+    }
+    return if $addr !~ /\A[0-9a-fA-F:]+\z/ || $addr =~ /:::/;
+    my @groups;
+    if ( $addr =~ /::/ ) {
+        my ( $left, $right ) = split /::/, $addr, 2;
+        return if defined $right && $right =~ /::/;
+        my @l = length $left  ? split /:/, $left  : ();
+        my @r = length $right ? split /:/, $right : ();
+        return if @l + @r > 7;
+        @groups = ( @l, (0) x ( 8 - @l - @r ), @r );
+    }
+    else {
+        @groups = split /:/, $addr;
+        return if @groups != 8;
+    }
+    return if grep { $_ !~ /\A[0-9a-fA-F]{1,4}\z/ } @groups;
+    return ( 6, join ':', map { sprintf '%04x', hex $_ } @groups );
+}
+
+# _add_listener_addr(\%addrs, $pid, $addr)
+# Holds one table address for one pid, normalised, every
+# listener of a pid kept whole - no first or last row wins.
+# Input: hash reference, pid and address string.
+# Output: none.
+sub _add_listener_addr {
+    my ( $addrs, $pid, $addr ) = @_;
+    return if !defined $pid || $pid !~ /^\d+$/;
+    my ( $family, $normal ) = _parsed_ip($addr);
+    return if !defined $family;
+    push @{ $addrs->{ $pid + 0 } }, $normal
+      if !grep { $_ eq $normal } @{ $addrs->{ $pid + 0 } || [] };
+    return;
+}
+
 # _listener_pids_for_port_via_lsof($port)
 # Resolves TCP listener process ids from lsof output on hosts that do not ship
 # the Linux ss utility, such as macOS.
@@ -10285,16 +10528,19 @@ sub _listener_pids_for_port_via_proc {
 }
 
 # _listener_addrs_for_port($port)
-# Reads the /proc TCP tables and returns, per listening
-# process, the local addresses its listeners on the port
-# are bound to: a hash reference of pid to a list of
-# address strings, IPv4 in dotted form, IPv6 as the raw
-# table hex. A pid absent from the hash has listeners
-# the tables could not attribute.
+# Returns, per listening process, the local addresses its
+# listeners on the port are bound to, from the table the
+# road already runs (issue 620 seat 6): procfs where it
+# attributes (IPv6 hex decoded, never waved through), else
+# ss or lsof with its name and type fields on POSIX, and
+# netstat else the Get-NetTCPConnection table on Windows.
+# Addresses stand normalised, every listener of a pid
+# whole. A pid absent from the hash is the narrow case the
+# table genuinely names with no address at all.
 # Input: TCP port integer.
 # Output: hash reference, possibly empty.
 sub _listener_addrs_for_port {
-    my ( $self, $port ) = @_;
+    my ( $self, $port, @candidates ) = @_;
     return {} if !$port;
     my $hex_port = sprintf '%04X', $port;
     my %addr_of_inode;
@@ -10314,7 +10560,6 @@ sub _listener_addrs_for_port {
         }
         close $fh;
     }
-    return {} if !%addr_of_inode;
     my %addrs;
     for my $fd_path ( $self->_process_fd_paths ) {
         next if $fd_path !~ m{/(?:proc/)?(\d+)/fd/[^/]+$};
@@ -10328,11 +10573,118 @@ sub _listener_addrs_for_port {
             $addr = join '.',
               map { hex $_ } ( $addr_hex =~ /(..)(..)(..)(..)/ )[ 3, 2, 1, 0 ];
         }
-        else {
-            $addr = lc $addr_hex;
+        elsif ( length($addr_hex) == 32 ) {
+
+            # Each 32-bit word stands little-endian as the
+            # kernel writes it.
+            my $bytes = join '',
+              map { join '', reverse( $_ =~ /(..)(..)(..)(..)/ ) }
+              ( $addr_hex =~ /(.{8})(.{8})(.{8})(.{8})/ );
+            $addr = join ':', ( $bytes =~ /(.{4})/g );
         }
-        push @{ $addrs{$pid} }, $addr
-          if !grep { $_ eq $addr } @{ $addrs{$pid} || [] };
+        _add_listener_addr( \%addrs, $pid, $addr );
+    }
+    # Issue 620 seat 8: a partial first table never
+    # short-circuits the next. Procfs attributing the
+    # foreign pid only (hidepid, unreadable fds, another
+    # uid, a parser miss) read the proven pid genuinely
+    # addressless and kept port-only where ss names it
+    # whole. Tables merge until every candidate the
+    # caller judges is named or the tables are exhausted;
+    # a read naming every candidate pays no second table,
+    # so the ordinary poll costs what it cost.
+    my @missing = _unnamed_listeners( \%addrs, @candidates );
+    return \%addrs if @candidates && !@missing;
+    return \%addrs if !@candidates && %addrs;
+    my $table = $self->_listener_addrs_from_table( $port, @missing );
+    for my $pid ( keys %{$table} ) {
+        _add_listener_addr( \%addrs, $pid, $_ ) for @{ $table->{$pid} };
+    }
+    return \%addrs;
+}
+
+# _listener_addrs_from_table($port)
+# Issue 620 seat 6: the address column of the enumeration
+# table where procfs attributes nothing - Windows netstat,
+# else the PowerShell table discovery just read; POSIX ss
+# where it stands, else lsof asked for pid, type and name
+# (a pid-only ask discarded the address, and lsof * takes
+# its family from the type field). A row naming a pid with
+# no address adds nothing, keeping that pid unread.
+# Input: TCP port integer. Output: hash reference.
+sub _listener_addrs_from_table {
+    my ( $self, $port, @candidates ) = @_;
+    local $?;
+    my %addrs;
+    if ( is_windows() ) {
+        my ( $stdout, undef, $exit_code ) = capture {
+            system 'netstat', '-ano', '-p', 'tcp';
+            return $? >> 8;
+        };
+        if ( $exit_code == 0 && defined $stdout ) {
+            for my $line ( split /\n/, $stdout ) {
+                next
+                  if $line !~ /^\s*TCP\s+(\S+):$port\s+\S+\s+LISTENING\s+(\d+)\s*$/i;
+                _add_listener_addr( \%addrs, $2, $1 );
+            }
+        }
+        return \%addrs
+          if ( @candidates && !_unnamed_listeners( \%addrs, @candidates ) )
+          || ( !@candidates && %addrs );
+        _add_listener_addr( \%addrs, $_->{pid}, $_->{addr} )
+          for @{ $self->_powershell_listener_table($port) };
+        return \%addrs;
+    }
+    if ( command_in_path('ss') ) {
+        my ( $stdout, undef, $exit_code ) = capture {
+            system 'ss', '-ltnp', "( sport = :$port )";
+            return $? >> 8;
+        };
+        if ( $exit_code == 0 && defined $stdout ) {
+            for my $line ( split /\n/, $stdout ) {
+                next if $line !~ /LISTEN/;
+                my @fields = split ' ', $line;
+                my ($at) = grep { $fields[$_] =~ /:$port$/ } 0 .. $#fields;
+                next if !defined $at;
+                my $local = $fields[$at];
+                $local =~ s/:$port$//;
+                if ( $local eq '*' ) {
+
+                    # Real ss spells 0.0.0.0 whole and stands
+                    # the IPv6 wildcard as * with peer *:*;
+                    # the row carries the family, never a
+                    # guess (issue 620 seat 8). Mapping * to
+                    # 0.0.0.0 let an own :: listener prove a
+                    # foreign 127.0.0.1 answer.
+                    my $peer = $fields[ $at + 1 ] // '';
+                    $local =
+                      $peer =~ /\A\d+\.\d+\.\d+\.\d+:/ ? '0.0.0.0' : '::';
+                }
+                _add_listener_addr( \%addrs, $_, $local )
+                  for _ss_listener_pids($line);
+            }
+        }
+        return \%addrs
+          if ( @candidates && !_unnamed_listeners( \%addrs, @candidates ) )
+          || ( !@candidates && %addrs );
+    }
+    my ( $stdout, undef, $exit_code ) = capture {
+        system 'lsof', '-nP', "-iTCP:$port", '-sTCP:LISTEN', '-Fptn';
+        return $? >> 8;
+    };
+    return \%addrs if $exit_code != 0 || !defined $stdout;
+    my ( $pid, $type );
+    for my $line ( split /\n/, $stdout ) {
+        if    ( $line =~ /^p(\d+)$/ ) { $pid = $1 + 0; $type = undef }
+        elsif ( $line =~ /^t(\S+)$/ ) { $type = $1 }
+        elsif ( $line =~ /^n(.+)$/ && defined $pid ) {
+            my $name = $1;
+            $name =~ s/\s+\(LISTEN\)$//;
+            next if $name !~ s/:$port$//;
+            $name = ( $type && $type eq 'IPv6' ) ? '::' : '0.0.0.0'
+              if $name eq '*';
+            _add_listener_addr( \%addrs, $pid, $name );
+        }
     }
     return \%addrs;
 }
@@ -10353,27 +10705,33 @@ sub _listener_addrs_for_port {
 # can compare: the port-only judgement is the fallback,
 # never a weaker one (eighth CodeRabbit round, finding
 # 4916794763). Only a dotted IPv4 host compares, with
-# localhost read as 127.0.0.1 and leading zeros dropped,
-# so an IPv6 host (::1 or ::, whose table form is raw
-# proc hex), a bare wildcard word, an empty host and
+# localhost read through the real resolver (seat 8) and
+# leading zeros dropped,
+# so an IPv6 host, a bare wildcard word, an empty host
+# and
 # any other hostname - whose resolved address this read
 # never guesses, since a specific listener never equals
 # a name and would have been waved through - all keep
 # the port-only judgement (issue 479 hostile ten). The
-# address read is procfs, so where no table stands
-# (macOS) every listener is unread and contends: the
-# neighbour is spared only where its address is proven
-# another specific one, never on a guess.
+# address read carries every table since issue 620 seat 6,
+# but the neighbour is still spared only where its address
+# is proven another specific one, never on a guess. This
+# is the bind-conflict judgement; readiness takes the
+# family-strict one in _listeners_on_judged_host.
 # Input: port, host string or undef, listener pids.
 # Output: list of contending pids.
 sub _port_listeners_contending {
     my ( $self, $port, $host, @pids ) = @_;
     return @pids if !defined $host;
-    $host = '127.0.0.1' if $host eq 'localhost';
+    if ( lc $host eq 'localhost' ) {
+        my $resolved = _resolver_ipv4($host);
+        return @pids if !defined $resolved;
+        $host = $resolved;
+    }
     return @pids if $host !~ /\A\d+\.\d+\.\d+\.\d+\z/;
     $host = join '.', map { $_ + 0 } split /\./, $host;
     my $wildcard_host = $host eq '0.0.0.0';
-    my $addrs = $self->_listener_addrs_for_port($port);
+    my $addrs = $self->_listener_addrs_for_port( $port, @pids );
     my @contending;
     for my $pid (@pids) {
         my $bound = $addrs->{$pid};
@@ -10386,7 +10744,7 @@ sub _port_listeners_contending {
                 || $addr eq '0.0.0.0'
                 || $addr eq '::'
                 || $addr eq '*'
-                || $addr =~ /^0+$/
+                || $addr =~ /^0+(?::0+)*$/
                 || ( $wildcard_host && $addr =~ /^\d+\.\d+\.\d+\.\d+$/ ) )
             {
                 push @contending, $pid;
@@ -10395,6 +10753,60 @@ sub _port_listeners_contending {
         }
     }
     return @contending;
+}
+
+# _listeners_on_judged_host($port, $host, @pids)
+# Issue 620 seats 5 and 6: the listeners that could be the
+# one a connect to the judged host reaches. Where the
+# table carries an address, readiness matches address as
+# well as port, family included: a proven listener on
+# another specific address, or the other family, never
+# reads ready on a stranger's answer nor reaches adoption.
+# Wildcards are family-strict without dual-stack evidence
+# in the table (Ryan, 19 Dec 2026): 0.0.0.0 never proves
+# ::1 and :: never proves 127.0.0.1. A wildcard host is
+# judged on its own family's loopback, the address the
+# probe actually asks; a hostname on the address the real
+# resolver gives it. Port-only stands only where the table
+# genuinely carries no address for the pid, or the host
+# resolves to nothing this read can compare.
+# Input: port, host string, listener pids.
+# Output: list of pids that could answer the judged host.
+sub _listeners_on_judged_host {
+    my ( $self, $port, $host, @pids ) = @_;
+    return @pids if !@pids || !defined $host || $host eq '';
+    $host = $1 if $host =~ /^\[(.+)\]$/;
+    $host = '127.0.0.1' if $host eq '0.0.0.0' || $host eq '*';
+    $host = '::1' if $host eq '::';
+    my ( $family, $judged ) = _parsed_ip($host);
+    if ( !defined $family ) {
+        my $resolved = _resolver_ipv4($host);
+        return @pids if !defined $resolved;
+        ( $family, $judged ) = _parsed_ip($resolved);
+        return @pids if !defined $family;
+    }
+    my $wildcard =
+      $family == 4 ? '0.0.0.0' : join( ':', ('0000') x 8 );
+    my $addrs = $self->_listener_addrs_for_port( $port, @pids );
+    my @standing;
+    for my $pid (@pids) {
+        my $bound = $addrs->{$pid};
+        if ( !$bound || !@{$bound} ) {
+            push @standing, $pid;
+            next;
+        }
+        for my $addr ( @{$bound} ) {
+            my ( $bound_family, $normal ) = _parsed_ip($addr);
+            next if !defined $bound_family;
+            if ( $bound_family == $family
+                && ( $normal eq $judged || $normal eq $wildcard ) )
+            {
+                push @standing, $pid;
+                last;
+            }
+        }
+    }
+    return @standing;
 }
 
 # _listener_socket_inodes_for_port($port)
@@ -10463,13 +10875,14 @@ sub _process_fd_paths {
     return glob '/proc/[0-9]*/fd/*';
 }
 
-# _wait_for_port_release($port)
+# _wait_for_port_release($port, $host)
 # Waits for a TCP port listener set to disappear after shutdown signals are sent.
 # Input: TCP port integer.
 # Output: true when the port is no longer listening.
 sub _wait_for_port_release {
-    my ( $self, $port ) = @_;
+    my ( $self, $port, $host ) = @_;
     return 1 if !$port;
+    $host = $self->_resolved_web_host($host);
     # R290: gate the PowerShell fallback on the port accepting, as the
     # readiness waits already do. Without the flag every poll while the
     # port is free pays the ~5s Get-NetTCPConnection fallback, and this
@@ -10479,10 +10892,10 @@ sub _wait_for_port_release {
     # poll; a live listener netstat cannot see is still found once the
     # port accepts.
     for ( 1 .. 50 ) {
-        return 1 if !scalar $self->_listener_pids_for_port( $port, 1 );
+        return 1 if !scalar $self->_listener_pids_for_port( $port, 1, $host );
         sleep 0.1;
     }
-    return !scalar $self->_listener_pids_for_port( $port, 1 );
+    return !scalar $self->_listener_pids_for_port( $port, 1, $host );
 }
 
 # _restart_time_budget()
@@ -10550,7 +10963,7 @@ sub _restart_web_with_retry {
         my $pid = eval { $self->start_web( host => $host, port => $port, workers => $workers, ssl => $ssl ) };
         my $error = $@;
         if ( defined $pid ) {
-            if ( $self->_web_runtime_ready( $pid, $port ) ) {
+            if ( $self->_web_runtime_ready( $pid, $port, $host ) ) {
                 $self->_progress_emit(
                     $progress,
                     {
@@ -10612,18 +11025,23 @@ sub _progress_emit {
     return 1;
 }
 
-# _web_runtime_ready($pid, $port)
+# _web_runtime_ready($pid, $port, $host)
 # Confirms that one reported web pid is still the active managed web process
 # and that the configured listen port is actually bound, then keeps checking
 # only long enough to catch an immediate post-ready crash.
 # Input: process id integer and configured TCP port integer.
 # Output: boolean true when the runtime exposed its listener and survived the
 # short confirmation window afterwards.
-# Named residual (issue 479 register, at the signal seam):
-# readiness is host-blind - the port answering on loopback
-# is not the configured host proven bound.
+# Issue 620: readiness is the identity gate plus a
+# host-correct connect, never either alone. A bare TCP
+# answer where discovery proved no listener is a stranger
+# as easily as a lagging table, and a proven listener that
+# stopped accepting, or answers only on another address,
+# is not ready. The host is the caller's where given, else
+# the running record's, else the configured host, else
+# loopback.
 sub _web_runtime_ready {
-    my ( $self, $pid, $port ) = @_;
+    my ( $self, $pid, $port, $given_host ) = @_;
     $pid = $self->_normalized_process_id($pid);
     return 0 if !defined $pid;
     return 0 if $pid !~ /^\d+$/;
@@ -10647,6 +11065,8 @@ sub _web_runtime_ready {
             # (build #258 failed t/09 test 237 on Windows because the
             # listener was checked first and never saw the disappearance).
             my $running = $self->running_web;
+            my $host = $self->_resolved_web_host(
+                $given_host, $running ? $running->{host} : undef );
             # Gate the PowerShell fallback on the port accepting, as
             # _start_web_windows_background already does: without the flag
             # every poll while the listener is absent pays the ~5s
@@ -10657,8 +11077,9 @@ sub _web_runtime_ready {
             # listener costs one fast netstat probe per poll and the budget
             # is the ~45s it was designed to be; a live listener netstat
             # cannot see is still found once the port accepts, and the
-            # _port_accepting_connections check below covers the rest.
-            my @listener_pids = $self->_listener_pids_for_port( $port, 1 );
+            # required connect below judges the same host.
+            my @listener_pids = $self->_listeners_on_judged_host(
+                $port, $host, $self->_listener_pids_for_port( $port, 1, $host ) );
             # The POSIX branch below adopts the real listener pid once
             # Starman replaces the startup wrapper; the Windows branch
             # never did, so the adopted pid was never persisted and the
@@ -10670,24 +11091,19 @@ sub _web_runtime_ready {
             my $listener_pid = @listener_pids
               ? $self->_proven_ready_listener( $running, $pid, @listener_pids, { discovery_proven => 1 } )
               : undef;
-            if ( defined $listener_pid && $running
+            # Issue 479 F-A and issue 620: only a gate-proven
+            # listener accepting on the judged host is this
+            # runtime ready, and only it is adopted. No bare
+            # connect stands in for a listener discovery
+            # could not prove.
+            my $listening = defined $listener_pid
+              && $self->_port_accepting_connections( $port, $host ) ? 1 : 0;
+            if ( $listening && $running
                 && ( $matches_runtime || $self->_same_pid_namespace($pid) ) )
             {
                 $self->_adopt_ready_listener( $listener_pid, $running );
                 $running->{pid} = $listener_pid;
             }
-
-            # Issue 479 F-A: readiness is a gate road. An
-            # enumerated listener nobody proved, and its TCP
-            # answer, never read as this runtime ready. The
-            # TCP probe stands only where discovery named no
-            # listener at all and the gated running record
-            # matches this startup - a lagging socket table,
-            # not an identity.
-            my $listening = defined $listener_pid ? 1 : 0;
-            $listening = 1
-              if !$listening && !@listener_pids && $matches_runtime
-              && $self->_port_accepting_connections($port);
             if ($listening) {
                 $ready_polls++;
                 return 1 if $ready_polls >= $self->_runtime_confirmation_polls;
@@ -10708,6 +11124,8 @@ sub _web_runtime_ready {
         # $self->{_restart_deadline} while a restart is running.
         return 0 if defined $self->{_restart_deadline} && time() >= $self->{_restart_deadline};
         my $running = $self->running_web;
+        my $host = $self->_resolved_web_host(
+            $given_host, $running ? $running->{host} : undef );
         my $listening = 0;
         my $matches_runtime = 0;
         my $listener_pid;
@@ -10718,7 +11136,10 @@ sub _web_runtime_ready {
         $listener_port = $port if $port;
         $listener_port = $running->{port} if !$listener_port && $running && $running->{port};
         if ($listener_port) {
-            my @listener_pids = grep { $self->_same_pid_namespace($_) } $self->_listener_pids_for_port($listener_port);
+            my @listener_pids = $self->_listeners_on_judged_host(
+                $listener_port, $host,
+                grep { $self->_same_pid_namespace($_) }
+                  $self->_listener_pids_for_port($listener_port) );
             if (@listener_pids) {
 
                 # Issue 479 F-A: as the Windows branch - only
@@ -10727,7 +11148,9 @@ sub _web_runtime_ready {
                 # the record a later stop would prove.
                 $listener_pid =
                   $self->_proven_ready_listener( $running, $pid, @listener_pids, { discovery_proven => 1 } );
-                if ( defined $listener_pid ) {
+                if ( defined $listener_pid
+                    && $self->_port_accepting_connections( $listener_port, $host ) )
+                {
                     $listening = 1;
                     if ( $running
                         && ( $matches_runtime || $self->_same_pid_namespace($pid) ) )
@@ -10738,9 +11161,8 @@ sub _web_runtime_ready {
                     }
                 }
             }
-            else {
-                $listening = 1 if $matches_runtime && $self->_port_accepting_connections($listener_port);
-            }
+            # Issue 620: discovery naming nobody is not
+            # readiness, whatever answers the port.
         }
         if ($listening) {
             $ready_polls++;
@@ -11020,15 +11442,49 @@ sub _runtime_poll_interval {
     return 0.1;
 }
 
-# _port_accepting_connections($port)
-# Checks whether one TCP port is currently accepting local connections.
-# Input: TCP port integer.
-# Output: boolean true when a local TCP connection succeeds.
+# _resolved_web_host(@candidates)
+# Issue 620: the host a probe or wait must ask - the first
+# candidate standing (an explicit argument, then a record),
+# else the configured web host, else loopback. Never
+# loopback by assumption where a host was named anywhere.
+# Input: candidate host strings or undefs.
+# Output: host string.
+sub _resolved_web_host {
+    my ( $self, @candidates ) = @_;
+    for my $candidate (@candidates) {
+        return $candidate if defined $candidate && $candidate ne '';
+    }
+    my $configured = $self->_configured_web_host;
+    return defined $configured && $configured ne '' ? $configured : '127.0.0.1';
+}
+
+# _port_accepting_connections($port, $host)
+# Checks whether one TCP port is currently accepting
+# connections on the host judged (issue 620), loopback
+# only where no host was given. A wildcard is asked on its
+# own family's loopback, since a literal wildcard connect
+# is routed there on some boxes and refused on others; a
+# name is resolved as given, in the case given. An IPv6
+# host is asked in its own family where IO::Socket::IP
+# loads - optional, never a compile-time demand, and where
+# it does not load the answer is no connect, never a
+# loopback stand-in.
+# Input: TCP port integer and optional host string.
+# Output: boolean true when a TCP connection succeeds.
 sub _port_accepting_connections {
-    my ( $self, $port ) = @_;
+    my ( $self, $port, $host ) = @_;
     return 0 if !defined $port || $port !~ /^\d+$/ || $port < 1;
-    my $socket = IO::Socket::INET->new(
-        PeerAddr => '127.0.0.1',
+    $host = '127.0.0.1' if !defined $host || $host eq '';
+    $host = $1 if $host =~ /^\[(.+)\]$/;
+    $host = '127.0.0.1' if $host eq '0.0.0.0' || $host eq '*';
+    $host = '::1' if $host eq '::';
+    my $class = 'IO::Socket::INET';
+    if ( $host =~ /:/ ) {
+        return 0 if !eval { require IO::Socket::IP; 1 };
+        $class = 'IO::Socket::IP';
+    }
+    my $socket = $class->new(
+        PeerAddr => $host,
         PeerPort => $port,
         Proto    => 'tcp',
         Timeout  => 1,
