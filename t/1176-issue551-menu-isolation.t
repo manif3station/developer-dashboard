@@ -5027,7 +5027,7 @@ SKIP: {
 # a pid recycle cannot be ordered, so the live successor
 # stands at the noted pid with its own real token.
 SKIP: {
-    skip 'rollback claim cells need POSIX flock and tokens', 33
+    skip 'rollback claim cells need POSIX flock and tokens', 38
       if $^O eq 'MSWin32' || _runner( [ $^X, '-e', '1' ] )->_token_mode eq 'none';
     my $sleeper = sub {
         open my $pipe, '-|', '/bin/sh', '-c',
@@ -5311,6 +5311,53 @@ CHILD
               && $said =~ /not cleared|left standing|nothing (?:was )?cleared|skipp|refus|held|busy|unavailable/i,
             'stop held: the skip is loud, naming the arbiter' )
           or diag "warnings=[$said]";
+    }
+    {    # arbiter unopenable, not only held (hostile
+         # a0dea4576): open failure skipped the clear in
+         # silence, against the loud-skip ruling; a directory
+         # at the arbiter path stages it for real
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        $put->( $lock, "$succ $stok\n" );
+        mkdir "$lock-arbiter" or die $!;
+        my @w;
+        {
+            local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+            local $SIG{__WARN__} = sub { push @w, @_ };
+            my $r = _runner( [ $^X, '-e', '1' ] );
+            $r->{menu_pid} = $succ; $r->{menu_pid_token} = $stok;
+            $r->_clear_own_claim($succ);
+        }
+        is( _slurp($lock), "$succ $stok\n",
+            'arbiter unopenable rollback: nothing cleared without it' );
+        ok( "@w" =~ /arbiter/i,
+            'arbiter unopenable rollback: the skip is loud, naming the arbiter' )
+          or diag "warnings=[@w]";
+        my $worker = $sleeper->('sleep 300');
+        my $wtok   = $token_of->($worker);
+        my $dir2   = tempdir( CLEANUP => 1 );
+        my $lock2  = File::Spec->catfile( $dir2, 'menu.lock' );
+        $put->( $lock2, "$worker $wtok\n" );
+        mkdir "$lock2-arbiter" or die $!;
+        @w = ();
+        my $stopped;
+        {
+            local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock2;
+            local $SIG{__WARN__} = sub { push @w, @_ };
+            my $r = _runner( [ $^X, '-e', '1' ] );
+            $r->{menu_pid} = $worker; $r->{menu_pid_token} = $wtok;
+            $r->{_instance_record} = [ $worker, $wtok, undef ];
+            $stopped = $r->stop;
+        }
+        ok( $wtok && !defined $stopped,
+            'arbiter unopenable stop: never success to the failure caller' )
+          or diag "stopped=", $stopped // 'undef', " warnings=[@w]";
+        is( _slurp($lock2), "$worker $wtok\n",
+            'arbiter unopenable stop: the own record stands uncleared' );
+        ok( "@w" =~ /arbiter/i,
+            'arbiter unopenable stop: loud, naming the arbiter' )
+          or diag "warnings=[@w]";
+        kill 'KILL', $worker;
     }
     kill 'KILL', $succ;
 }
