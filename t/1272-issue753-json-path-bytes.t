@@ -5,7 +5,7 @@ use Encode qw(encode_utf8 decode_utf8);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
-use Test::More tests => 116;  # fixed plan; red record: master 7a67221382ba 72 defect reds in 104 (753-delta-run.log); hostile cells 105-106 red on ba982a958, signature swaps red there too, cycle/sharing guards
+use Test::More tests => 120;  # fixed plan; red record: master 7a67221382ba 72 defect reds in 104 (753-delta-run.log); hostile cells 105-106 red on ba982a958, signature swaps red there too, cycle/sharing guards
 
 use Developer::Dashboard::Collector;
 use Developer::Dashboard::CollectorRunner;
@@ -438,6 +438,16 @@ for my $dir ( sort keys %expect ) {
         my $err;
         {
             local $SIG{ALRM} = sub { die "753HANG\n" };
+            # alarm is a no-op on Windows, so the bound that
+            # stands on every leg is Perl's own deep-recursion
+            # warning: a regressed cycle walk recurses without
+            # end and dies here at depth 100, never hangs the
+            # file. The product die itself is pure Perl
+            # (refaddr in a hash), platform-independent.
+            local $SIG{__WARN__} = sub {
+                die "753HANG\n" if $_[0] =~ /Deep recursion/;
+                warn @_;
+            };
             alarm 15;
             eval { $cfg->save_global($g); 1 } or $err = $@;
             alarm 0;
@@ -466,7 +476,8 @@ for my $dir ( sort keys %expect ) {
     my $lat = File::Spec->catdir( $base, "caf\xe9753" );
     my $job = sub { [ { name => $_[1] || 'c753', command => 'true', indicator => { label => $_[0] } } ] };
     # The flag alone is not the update: _indicator_matches compares
-    # with Perl ne/eq, under which the flagged UTF-8 cafe and the
+    # PRE-FIX with Perl ne/eq (now _same_stored_bytes), under
+    # which the flagged UTF-8 cafe and the
     # unflagged Latin-1 cafe are EQUAL, so a distinct signature can
     # still read changed while needs_write stays 0 and the stored
     # indicator keeps the old twin's bytes. Judge the stored record
@@ -500,6 +511,24 @@ for my $dir ( sort keys %expect ) {
     is( $else[2], 0, 'no-snapshot seat: label swapped Latin-1 to UTF-8 twin is a change' );
     is( $stored->('c753n'), join( '/', ( hexs( fs_bytes($utf) ) ) x 2 ),
         'no-snapshot seat: stored label and configured_label are the UTF-8 twin byte-exact, not the old Latin-1 bytes' );
+}
+
+# Stored escapes (Q round): a \u escape names a character, never a
+# byte. Non-ASCII escapes must land as that character's UTF-8
+# bytes (distinct from a raw Latin-1 byte), ASCII pairs and valid
+# surrogate pairs whole, and a lone surrogate dies loud in the
+# backend exactly as the house decoder dies, never mojibake.
+{
+    my $dec = sub { my $v = eval { Developer::Dashboard::JSON::json_decode_stored( $_[0] ) };
+        return $@ ? undef : $v };
+    my $p = sub { my $v = $dec->( $_[0] ); return $v ? hexs( fs_bytes( $v->{p} ) ) : 'DIED' };
+    is( $p->('{"p":"\\u0041\\u0042"}') . ':' . $p->('{"p":"\\u0041\\u00e9"}'),
+        '4142:41c3a9', 'escape: two ASCII escapes and ASCII+non-ASCII whole, no pair misread' );
+    is( $p->('{"p":"\\u00e9"}') . ':' . $p->("{\"p\":\"\xe9\"}") . ':' . $p->('{"p":"\\u4e2d\\u6587"}'),
+        'c3a9:e9:e4b8ade69687', 'escape: \u00e9 is the character (UTF-8 bytes), raw e9 stays the byte, Chinese escapes true' );
+    is( $p->('{"p":"\\ud83d\\ude00"}'), 'f09f9880', 'escape: valid surrogate pair combines whole' );
+    ok( !$dec->('{"p":"\\ud83dX"}') && !$dec->('{"p":"\\ude00"}') && !$dec->('{"p":"\\ud83d\\u0041"}'),
+        'escape: lone high, lone low and high+ASCII all die loud, never silent mojibake' );
 }
 
 # Red record, master 7a67221382ba, Linux: see record 753-maya-delta
