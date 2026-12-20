@@ -27,7 +27,7 @@ use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageRuntime;
-use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers separate_editor_markers page_request_mode);
+use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers separate_editor_markers strip_transient_query page_request_mode);
 use Developer::Dashboard::Zipper ();
 use Developer::Dashboard::SkillDispatcher ();
 use Developer::Dashboard::Auth ();
@@ -5921,6 +5921,7 @@ sub _nav_items_html {
                         headers      => { host => $self->{_current_request_context}{host} || '' },
                     ),
                     source          => $nav_page->{meta}{source_kind} || 'saved',
+                    params_are_state => 1,
                     runtime_context => {
                         %{ $runtime_context },
                         current_page => $current_page,
@@ -5960,6 +5961,7 @@ sub _nav_items_html {
                     headers      => { host => $self->{_current_request_context}{host} || '' },
                 ),
                 source          => 'skill',
+                params_are_state => 1,
                 runtime_context => {
                     %{ $runtime_context },
                     current_page => $current_page,
@@ -6519,7 +6521,11 @@ sub _legacy_app_response {
         $parsed = $self->{runtime}->prepare_page(
             page            => $parsed,
             source          => 'saved',
-            runtime_context => { params => {} },
+            # Issue 657: the request the template state already
+            # merged, body over query; prepare_page strips the
+            # transient keys, so saved and provider CODE sees
+            # the ordinary pairs exact.
+            runtime_context => { params => { %{ $args{query_params} || {} }, %{ $args{body_params} || {} } } },
         );
         return [ 200, 'text/html; charset=utf-8', $self->_render_page_html( $parsed, 'render' ) ];
     }
@@ -6631,7 +6637,7 @@ sub _legacy_external_redirect_response {
       : _build_query( $args{params} || {} );
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark query\n" ]
       if $incoming =~ /[\x00-\x1f\x7f]/;
-    $incoming = _strip_editor_markers($incoming);
+    $incoming = strip_transient_query($incoming);    # 657: nothing transient leaves
     # Issue 659: the fragment stands aside whole before any
     # query work. Everything from the first hash is fragment
     # text - a question mark or ampersand inside it is no
@@ -6644,7 +6650,7 @@ sub _legacy_external_redirect_response {
     # The saved target's own query answers to the same rule, a
     # marker alone included; no marker leaves it byte for byte.
     if ( $target =~ /\A([^?]*)\?(.*)\z/s ) {
-        my ( $base, $query ) = ( $1, _strip_editor_markers($2) );
+        my ( $base, $query ) = ( $1, strip_transient_query($2) );
         $target = $base . ( $query ne '' ? '?' . $query : '' );
     }
     if ( $incoming ne '' ) {
