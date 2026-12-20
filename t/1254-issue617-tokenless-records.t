@@ -4430,16 +4430,36 @@ I617CHILDB
                     && defined $tok_b->{ticks}
                     && $tok_a->{ticks} ne $tok_b->{ticks} );
             for my $replaced ( 1, 0 ) {
-                # The control drives a fresh home: no latch
-                # from the refused spawn may ride into it.
-                my $h2 = $replaced ? $h : tempdir( CLEANUP => 1 );
-                my ( $m2, $p2, undef, undef, $r2 ) =
-                  $replaced ? ( $m, $paths, undef, undef, $runner ) : _manager($h2);
-                make_path( $p2->collectors_root );
-                make_path( $p2->collector_dir('i617.anchor') );
-                $m2->_write_collector_supervisor_state( { status => 'starting',
-                    watched_names => ['i617.anchor'] } )
-                  if !$replaced;
+                # Ruth d74b60a8: the second cell is a RETRY in
+                # the SAME home the refused spawn left, never
+                # a fresh one. A fix leaving refused state
+                # that blocks or poisons the retry (loop: a
+                # record or pidfile claim; supervisor: more
+                # than the pid-less starting watched state
+                # that stood before) must red here, and the
+                # matching retry standing exact proves no
+                # latch and no over-refusal in one cell.
+                my ( $m2, $p2, $r2 ) = ( $m, $paths, $runner );
+                my $before;
+                if ( !$replaced ) {
+                    my $pre = $road eq 'loop'
+                      ? _read617( sub { $r2->loop_state('i617.anchor') } )
+                      : _read617( sub { $m2->_collector_supervisor_state } );
+                    my $pre_pidfile = $road eq 'loop'
+                      ? $r2->_pidfile('i617.anchor')
+                      : $m2->_collector_supervisor_pidfile;
+                    $before = !( $pre->{pid} // 0 ) && !-e $pre_pidfile
+                      && ( $road eq 'loop'
+                        ? ( $pre->{status} // '' ) !~ /\A(?:running|starting)\z/
+                        : ( $pre->{status} // '' ) eq 'starting'
+                          && !( $pre->{startticks} // '' )
+                          && join( ',', @{ $pre->{watched_names} || [] } )
+                            eq 'i617.anchor' );
+                    diag "road=$road pre-retry pid=" . ( $pre->{pid} // 'none' )
+                      . " status=" . ( $pre->{status} // 'none' )
+                      . " pidfile=" . ( -e $pre_pidfile ? 'standing' : 'none' )
+                      if !$before;
+                }
                 my $reads = 0;
                 my $ret;
                 my ( $ok, $err, $warn ) = _captured617( sub {
@@ -4491,7 +4511,18 @@ I617CHILDB
                     ok( $reads >= 2 && !$ok
                           && $err =~ /(?:token|identity|unproven|proven|reissued|replaced|generation|anchor)/i
                           && !( $record->{pid} // 0 )
-                          && ( $record->{status} // '' ) ne 'running'
+                          && ( $road eq 'loop'
+                            # A pid-less starting claim is a
+                            # claim all the same (Ruth minor):
+                            # loop had no prior, so neither
+                            # running nor starting may stand.
+                            ? ( $record->{status} // '' ) !~ /\A(?:running|starting)\z/
+                            # Supervisor starting IS the prior:
+                            # pid-less, tokenless, watched exact.
+                            : ( $record->{status} // '' ) eq 'starting'
+                              && !( $record->{startticks} // '' )
+                              && join( ',', @{ $record->{watched_names} || [] } )
+                                eq 'i617.anchor' )
                           && !-e $pidfile
                           && kill( 0, $holder ) && kill( 0, $stranger ),
                         "617 hostile: a $road spawn holder replaced between the anchor and the identity read mints no proven record or pidfile for the stranger, dies qualified loud, and the anchored teardown signals nobody" )
@@ -4504,12 +4535,12 @@ I617CHILDB
                         . _slurp617($pidfile);
                 }
                 else {
-                    ok( $ok && ( $ret // 0 ) == $holder
+                    ok( $before && $ok && ( $ret // 0 ) == $holder
                           && ( $record->{pid} // 0 ) == $holder
                           && ( $record->{startticks} // '' ) eq $tok_a->{ticks}
                           && _slurp617($pidfile) =~ /\A$holder\n?\z/
                           && kill( 0, $holder ),
-                        "617 hostile control: a $road spawn whose identity matches its anchor stands with its exact record and pidfile, no latch" )
+                        "617 hostile: a matching $road spawn retried in the SAME home the refused spawn left stands with its exact record and pidfile, no latch and no over-refusal" )
                       or diag "road=$road holder=$holder ret=" . ( $ret // 'undef' )
                         . " err=$err warn=$warn record pid="
                         . ( $record->{pid} // 'none' ) . " ticks="
@@ -4546,7 +4577,7 @@ __END__
 
 =head1 NAME
 
-t/1253-issue617-tokenless-records.t - pins tokenless records and the serve workers starter (issue 617)
+t/1254-issue617-tokenless-records.t - pins tokenless records and the serve workers starter (issue 617)
 
 =head1 PURPOSE
 
@@ -4596,7 +4627,7 @@ macOS legs are owed named; a skip is never a pass.
 
 =head1 HOW TO USE
 
-prove -Ilib -Iblib/lib -Iblib/arch t/1253-issue617-tokenless-records.t
+prove -Ilib -Iblib/lib -Iblib/arch t/1254-issue617-tokenless-records.t
 
 Real serves, stops and streams run in isolated homes on
 free ports. Innocent sleepers record every trappable
