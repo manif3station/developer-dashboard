@@ -381,7 +381,12 @@ sub _spawn_held_starter {
         last if $content =~ /\n\z/ || time() >= $flush || !-e "$hold.held";
         sleep 0.05;
     }
-    my $held_at = time();
+    # CodeRabbit 4991033163: the bound is the child's, so
+    # it is measured from the child's own marker timestamp,
+    # never from when a loaded parent finished reading it.
+    # The timer starts just after the marker write, so a
+    # floor from the mtime can only understate the wait.
+    my $held_at = ( Time::HiRes::stat("$hold.held") )[9] // time();
     my $held = $content eq "$starter\n"
       && !Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0;
     return ( $starter, $held, $content, $held_at );
@@ -2199,6 +2204,78 @@ SKIP: {
         my $src = _slurp617('lib/Developer/Dashboard/RuntimeManager.pm');
         ok( $src !~ /A tokenless, unreadable or incomparable\s*\n\s*# holder is unprovable, never recycled, and stands/,
             '617 seam7: the false-as-composed tokenless comment stays trued' );
+    }
+}
+
+
+# CodeRabbit PR675, judged tester-first. (a) Major true:
+# a readable token whose state publish fails is swallowed
+# by a bare eval, success returned silent, and the bare
+# web pidfile written first stands alone - the tokenless
+# shape this ticket closes, on the starter road itself.
+# (b) True: _start_web_background cleans the web files
+# before the spawn, so the starter record minted pre-helper
+# is deleted at exactly the helper launch it exists for;
+# a stop in that window can neither prove nor name the
+# starter. Windows road carries the same cleanup, owed
+# named on its leg. (c) Requested port not passed to the
+# prepare guard: refusing a different port is fail-closed
+# availability only, nothing unproven is signalled or
+# adopted, deferred out of 617 by Ryan's safety-only
+# ruling, not pinned here.
+SKIP: {
+    skip '617 CodeRabbit cells are POSIX; Windows leg owed named, never a pass', 4
+      if $^O eq 'MSWin32';
+    {
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my ( $ok, $err, $warn );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::_write_web_state =
+              sub { die "staged state publish failure\n" };
+            ( $ok, $err, $warn ) = _captured617( sub {
+                $m->prepare_serve_workers_start(
+                    host => '127.0.0.1', port => _free_port(), workers => 1 );
+            } );
+        }
+        ok( !$ok || ( $warn // '' ) =~ /record|identity|publish|state/i,
+            '617 CR(a): a failed starting-identity publish dies or warns loud, never silent success' )
+          or diag "ok=" . ( $ok // '' ) . " err=$err warn=$warn";
+        ok( !-e $f->resolve_file('web_pid') || $m->web_state,
+            '617 CR(a): no bare live pidfile stands without the complete record' )
+          or diag 'bare web_pid: ' . _slurp617( $f->resolve_file('web_pid') );
+    }
+    {
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my $port = _free_port();
+        my ( $ok, $err ) = _captured617( sub {
+            $m->prepare_serve_workers_start(
+                host => '127.0.0.1', port => $port, workers => 1 );
+        } );
+        my $before = $m->web_state;
+        ok( $ok && $before && ( $before->{pid} // 0 ) == $$
+              && ( $before->{status} // '' ) eq 'starting',
+            '617 CR(b) premise: the starter record stands complete before the launch' )
+          or diag "err=$err";
+        my $at_spawn = 'spawn never reached';
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::spawn = sub {
+                $at_spawn = $m->web_state;
+                die "staged spawn stop\n";
+            };
+            _captured617( sub {
+                $m->_start_web_background(
+                    host => '127.0.0.1', port => $port, workers => 1, ssl => 0 );
+            } );
+        }
+        ok( ref $at_spawn eq 'HASH' && ( $at_spawn->{pid} // 0 ) == $$
+              && ( $at_spawn->{status} // '' ) eq 'starting'
+              && ( defined $at_spawn->{startticks} || defined $at_spawn->{starttime} ),
+            '617 CR(b): the proven starter record still stands at the helper spawn, no identity window' )
+          or diag 'at spawn: ' . ( ref $at_spawn ? json_encode($at_spawn) : ( $at_spawn // 'undef' ) );
     }
 }
 
