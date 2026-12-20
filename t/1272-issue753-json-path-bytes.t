@@ -5,7 +5,7 @@ use Encode qw(encode_utf8 decode_utf8);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
-use Test::More tests => 120;  # fixed plan; red record: master 7a67221382ba 72 defect reds in 104 (753-delta-run.log); hostile cells 105-106 red on ba982a958, signature swaps red there too, cycle/sharing guards
+use Test::More tests => 122;  # fixed plan; red record: master 7a67221382ba 72 defect reds in 104 (753-delta-run.log); hostile cells 105-106 red on ba982a958, signature swaps red there too, cycle/sharing guards
 
 use Developer::Dashboard::Collector;
 use Developer::Dashboard::CollectorRunner;
@@ -527,8 +527,58 @@ for my $dir ( sort keys %expect ) {
     is( $p->('{"p":"\\u00e9"}') . ':' . $p->("{\"p\":\"\xe9\"}") . ':' . $p->('{"p":"\\u4e2d\\u6587"}'),
         'c3a9:e9:e4b8ade69687', 'escape: \u00e9 is the character (UTF-8 bytes), raw e9 stays the byte, Chinese escapes true' );
     is( $p->('{"p":"\\ud83d\\ude00"}'), 'f09f9880', 'escape: valid surrogate pair combines whole' );
-    ok( !$dec->('{"p":"\\ud83dX"}') && !$dec->('{"p":"\\ude00"}') && !$dec->('{"p":"\\ud83d\\u0041"}'),
-        'escape: lone high, lone low and high+ASCII all die loud, never silent mojibake' );
+    # Dying loud judged as dying, per case: a decoder silently
+    # returning undef (or any false value) for malformed stored
+    # JSON would read to callers as no data, so each case must
+    # carry a non-empty error and no value at all.
+    my @lone;
+    for my $json ( '{"p":"\\ud83dX"}', '{"p":"\\ude00"}', '{"p":"\\ud83d\\u0041"}' ) {
+        my $value = eval { Developer::Dashboard::JSON::json_decode_stored($json) };
+        my $error = $@;
+        push @lone, ( !defined $value && defined $error && $error =~ /\S/ ) ? 1 : 0;
+        diag "lone surrogate $json: value=" . ( defined $value ? 'defined' : 'undef' )
+          . ' error=' . ( defined $error && $error =~ /\S/ ? 'non-empty' : 'empty' )
+          if !$lone[-1];
+    }
+    is( join( '', @lone ), '111',
+        'escape: lone high, lone low and high+ASCII each die loud (non-empty error, no value), never silent undef or mojibake' );
+    # One joined cell for the preprocessing shapes a naive \u
+    # rewrite corrupts: a literal escaped backslash (the Windows
+    # command/path shape) stays backslash+u00e9 text, uppercase
+    # hex is the same character, and an escape in a KEY lands as
+    # the character's bytes with its value whole.
+    my $keyed = $dec->('{"caf\\u00e9":"v753"}');
+    my ($key) = $keyed ? keys %{$keyed} : ();
+    is( join( ':', $p->('{"p":"\\\\u00e9"}'), $p->('{"p":"\\u00E9"}'),
+            defined $key ? hexs( fs_bytes($key) ) . '=' . hexs( fs_bytes( $keyed->{$key} ) ) : 'DIED' ),
+        '5c7530306539:c3a9:636166c3a9=76373533',
+        'escape: literal escaped backslash stays text, uppercase \\u00E9 true, escape in a key byte-exact' );
+}
+
+# Lawful depth: an acyclic structure past 100, under the backend
+# maximum, is data, not a cycle. Judged outside the cycle cells'
+# 753HANG handler (only Perl's own recursion warning is silenced
+# here, lawful depth being the point), depth counted back whole
+# and the leaf byte-exact, so a depth cap at 100, a truncation
+# or a silent drop reds by name. Stored depth is not ruled
+# bounded.
+{
+    my $leaf = { p => "caf\xe9753deep", t => decode_utf8("\xe4\xb8\xad\xe6\x96\x87") };
+    my $deep = $leaf;
+    $deep = { n => $deep } for 1 .. 200;
+    my $round = eval {
+        local $SIG{__WARN__} = sub { warn $_[0] if $_[0] !~ /Deep recursion/ };
+        Developer::Dashboard::JSON::json_decode_stored(
+            Developer::Dashboard::JSON::json_encode_stored($deep) );
+    };
+    my $error = $@;
+    my $depth = 0;
+    my $node  = $round;
+    while ( ref $node eq 'HASH' && exists $node->{n} ) { $depth++; $node = $node->{n} }
+    is( $error ? 'DIED' : join( ':', $depth, hexs( fs_bytes( ref $node eq 'HASH' ? $node->{p} : undef ) ), hexs( fs_bytes( ref $node eq 'HASH' ? $node->{t} : undef ) ) ),
+        '200:636166e937353364656570:e4b8ade69687',
+        'lawful deep200 acyclic stored JSON round-trips whole, leaf Latin-1 and Chinese byte-exact' )
+      or diag "deep200 error: $error";
 }
 
 # Red record, master 7a67221382ba, Linux: see record 753-maya-delta
