@@ -177,15 +177,17 @@ sub OPEN {
 # Closes the real destination, a pipe child seeing end of file; a
 # second close kills nothing, a reused descriptor included, and
 # answers as the real handle would: false, with $! set to EBADF
-# rather than whatever error stood before it.
+# rather than whatever error stood before it. A writer-only handle
+# has no descriptor, but its closed state is still tracked, so a
+# repeat close answers the same way, never invented success.
 # Input: none.
-# Output: the real close result; undef with $! EBADF when already
-# closed.
+# Output: the real close result, or true for a writer-only first
+# close; undef with $! EBADF when already closed.
 sub CLOSE {
     my ($self) = @_;
-    return 1 if !$self->{real};
     if ( $self->{closed} ) { $! = EBADF; return undef }
     $self->{closed} = 1;
+    return 1 if !$self->{real};
     my $result = close $self->{real};
     $self->_let_go_original;
     return $result;
