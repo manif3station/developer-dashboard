@@ -77,6 +77,16 @@ my $JSON = JSON::PP->new->allow_nonref;
 
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
+# The required-node guard stands here, at the top, before the
+# certificate premise, any server and the collector loop: the
+# teardown in this file is inline at the end by design, with no
+# END block, so a bail deep in the node section leaked the
+# detached collector loop and the servers on a required leg
+# without node, and burned the whole TLS half first. The five
+# jsdom cells still skip on a required node leg when the jsdom
+# staging is absent - named in the t/1218 register, never judged.
+my $required_node = command_in_path_direct('node');
+BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !$required_node;
 # IO::Socket::SSL is a product dependency (the SSL frontend
 # loads it), so its absence is a failure on every leg, never
 # a skip that reads as a pass.
@@ -1118,8 +1128,13 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
           if -d File::Spec->catfile( $repo_modules, 'jsdom' );
     }
   SKIP: {
+        # The direct resolver, and its path kept: the driver
+        # is spawned natively, so on Windows an extensionless
+        # shim is no executable, and a bare name would be
+        # searched again by whoever launched it.
+        my $node = command_in_path_direct('node');
         skip 'node and the jsdom staging (DD_JSDOM_NODE_MODULES, the t/1124 pattern), named prerequisites for the DOM cells, are not available on this leg', 5
-          if !command_in_path('node') || !$modules;
+          if !$node || !$modules;
         my $dir       = tempdir( CLEANUP => 1 );
         my $page_file = File::Spec->catfile( $dir, 'page.html' );
         open my $fh, '>', $page_file or die $!;
