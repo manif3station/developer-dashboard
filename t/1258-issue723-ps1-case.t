@@ -206,7 +206,7 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     like( $err3, qr/MidLayer723/i, "$label forward: layer named" );
     like( $err3, qr/decode/i, "$label forward: decode named" );
     # Drive case alone: rest exact, drive letters opposite.
-    ( my $h_drive = $home ) =~ s/\A([A-Za-z])/$1 =~ tr|A-Z|a-z|r/e;
+    ( my $h_drive = $home ) =~ s/\A([A-Za-z])/$1 =~ m{[A-Z]} ? lc $1 : uc $1/e;
     isnt( $h_drive, $home, "$label drive-case premise: drive really differs" );
     my ( $rc4, undef, $err4 ) = _run_ps1( $h_drive, $cwd, $state . '-drive' );
     isnt( $rc4, 0, "$label drive-case alone: layer found" );
@@ -291,17 +291,18 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     is_deeply( _roots($state), [$pkey], "$label valid miscased: Perl's one root" );
 }
 
-# Drive-root boundary: staging at the real drive root would write
-# C:\.developer-dashboard on the leg, bounded named skip; the
-# identity seam is judged exactly here.
+# Drive-root boundary: the two cells below are PERL CONTROLS only
+# (PathIdentity, already correct on master); they judge nothing in
+# Ps1Engine. The bounded named skip is the WHOLE C drive-root
+# statement: C at a real drive root is unrun, never claimed.
 {
     ok( Developer::Dashboard::PathIdentity::_same_or_descendant_identity(
             'C:\Work723\Sub', 'c:\\', separator => '\\', case_tolerant => 1 ),
-        'drive-root seam: miscased drive root is an ancestor, root kept' );
+        'drive-root PERL control: miscased drive root is an ancestor, root kept (not C coverage)' );
     ok( !Developer::Dashboard::PathIdentity::_same_or_descendant_identity(
             'D:\Work723', 'c:\\', separator => '\\', case_tolerant => 1 ),
-        'drive-root seam: other drive never a descendant' );
-  SKIP: { skip 'drive-root helper staging would write the real drive root on the leg, bounded named unrun never a pass', 1; }
+        'drive-root PERL control: other drive never a descendant (not C coverage)' );
+  SKIP: { skip 'C drive-root whole: helper staging would write the real drive root on the leg, bounded named unrun never a pass', 1; }
 }
 
 # 3. Drive parity and hash controls (ruling: lowercase drive
@@ -312,7 +313,8 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     my $home = File::Spec->catdir( $base, 'DriveHome723' );
     my $cwd  = File::Spec->catdir( $home, 'work' );
     make_path($cwd);
-    ( my $home_lc_drive = $home ) =~ s/\A([A-Z])/$1 =~ tr|A-Z|a-z|r/e;
+    $home =~ s/\A([A-Za-z])/uc $1/e; $cwd =~ s/\A([A-Za-z])/uc $1/e;
+    ( my $home_lc_drive = $home ) =~ s/\A([A-Z])/lc $1/e;
     isnt( $home_lc_drive, $home, 'drive: premise, drive letter really lowercase supplied' );
     my $state = File::Spec->catdir( $base, 'state723' );
     my $key = _collectors( $home_lc_drive, $cwd, $state );
@@ -427,12 +429,24 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     # state for the extended spelling itself; C must render its
     # collector from exactly that root, no silent extra root.
     my $ext = '\\\\?\\' . $home;
-    my $pkey = _collectors( $ext, $cwd, File::Spec->catdir( $base, 'st' ) );
-    my ( $rc, $out, $err ) = _run_ps1( $ext, $cwd, File::Spec->catdir( $base, 'st' ) );
-    is( $rc, 0, 'extended-length HOME: renders exactly as Perl' ) or diag "err=$err";
-    like( $out, qr/\x{2705}K/, 'extended-length: home collector read, not lost' );
-    is_deeply( _roots( File::Spec->catdir( $base, 'st' ) ), [$pkey],
-        'extended-length: exactly Perl root, no silent folded root' );
+    my $plain_key = _collectors( $home, $cwd, File::Spec->catdir( $base, 'st-plain' ) );
+    unlink "$home\\.developer-dashboard\\config\\config.json";
+    my $pkey = eval { _collectors( $ext, $cwd, File::Spec->catdir( $base, 'st' ) ) };
+    my $ext_err = $@;
+    ok( !$ext_err && defined $pkey, 'extended-length premise: Perl builds extended state' )
+      or diag "extended Perl road died: $ext_err";
+  SKIP: {
+        skip 'Perl extended road died above, C parity unjudged never a pass', 5 if $ext_err || !defined $pkey;
+        isnt( $pkey, $plain_key,
+            'extended-length premise: Perl ext key differs from plain, folding is observable' );
+        ok( -f "$ext\\.developer-dashboard\\config\\config.json",
+            'extended-length premise: config actually under the extended spelling' );
+        my ( $rc, $out, $err ) = _run_ps1( $ext, $cwd, File::Spec->catdir( $base, 'st' ) );
+        is( $rc, 0, 'extended-length HOME: renders exactly as Perl' ) or diag "err=$err";
+        like( $out, qr/\x{2705}K/, 'extended-length: home collector read, not lost' );
+        is_deeply( _roots( File::Spec->catdir( $base, 'st' ) ), [$pkey],
+            'extended-length: exactly Perl root, no silent folded root' );
+    }
   SKIP: {
         skip 'UNC cwd needs a share and drive-relative cwd is not a helper spelling, named unrun never passes', 2;
     }
