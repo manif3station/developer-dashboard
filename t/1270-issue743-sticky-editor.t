@@ -94,6 +94,9 @@ for my $n ( 1 .. 12 ) {
     $long .= "$sep\nCODE$n: $body\n";
 }
 stage( 'long743',  $long );
+( my $lt = $long ) =~ s/TITLE: Long page/TITLE: A very long dashboard page title that a real user could easily write for a deployment and release checklist page/;
+$lt =~ s/BOOKMARK: long743/BOOKMARK: longtitle743/;
+stage( 'longtitle743', $lt );
 stage( 'short743', "TITLE: Short\n$sep\nBOOKMARK: short743\n$sep\nHTML: <p>hi</p>\n" );
 
 sub get {
@@ -408,15 +411,15 @@ sub render {
 sub near { abs( $_[0] - $_[1] ) <= 2 }
 
 SKIP: {
-    # 38 render cells stand below (21 desktop, 901, 900,
+    # 40 render cells stand below (21 desktop, 901, 900, 2 long-title,
     # 10 phone, root, 3 short, short phone). A skip names
     # every one: a leg without Chromium never greens by
     # losing cells from the count.
-    skip 'no Chromium on this host: 743 render cells unrun, never passes (gate leg must carry Chromium)', 38
+    skip 'no Chromium on this host: 743 render cells unrun, never passes (gate leg must carry Chromium)', 40
       if !$browser;
 
     my $d = render( $long_html, '1280,600', 'desktop' );
-    ok( $d, 'desktop: real render measured' ) or skip 'desktop render failed', 37;
+    ok( $d, 'desktop: real render measured' ) or skip 'desktop render failed', 39;
     ok( $d->{entries} == 19 && $d->{names}[-1] eq 'CODE12' && $d->{docH} > $d->{vh} * 4,
         'desktop premise: 19 rail entries to CODE12, page many viewports tall' );
     ok( $d->{railSH} > $d->{vh},
@@ -513,6 +516,77 @@ SKIP: {
           && $sp->{barP} eq 'sticky' && $sp->{railP} ne 'sticky' && $sp->{railP} ne 'fixed'
           && $sp->{rail0}{t} > $sp->{form0}{t},
         'short phone: bar in its standing place, rail standing after the form' );
+
+    # Hostile round: a realistic long page title wraps the bar
+    # taller than any number derived from a short page. The
+    # rail must never stick underneath the real bar, and a
+    # block scrolled into view must land below it, at the
+    # desktop breakpoint and on the phone alike. Outcome only:
+    # how the bar keeps a knowable height is the design's.
+    my ( $ltc, $lt_html ) = get('/app/longtitle743/edit');
+    my $ld = $ltc == 200 ? render( $lt_html, '901,600', 'long title 901' ) : undef;
+    diag( 'long title 901 bar h=' . ( $ld ? $ld->{barB}{h} : '?' )
+          . ' rail t=' . ( $ld ? $ld->{railB}{t} : '?' ) );
+    ok( $ld && $ld->{vw} == 901 && near( $ld->{barB}{t}, 0 )
+          && $ld->{railP} eq 'sticky' && $ld->{railB}{t} >= $ld->{barB}{b} - 2
+          && $ld->{railB}{t} <= $ld->{barB}{b} + 2,
+        'long title 901px: rail sticks exactly under the real bar, never beneath it' );
+    my $lp = $ltc == 200 ? render( $lt_html, '500,600', 'long title phone' ) : undef;
+    diag( 'long title phone bar h=' . ( $lp ? $lp->{barB}{h} : '?' )
+          . ' siv blk t=' . ( $lp && $lp->{siv} ? $lp->{siv}{blk}{t} : '?' ) );
+    ok( $lp && $lp->{vw} == 500 && near( $lp->{barB}{t}, 0 )
+          && $lp->{siv} && $lp->{siv}{blk}{t} >= $lp->{siv}{bar}{b} - 2
+          && $lp->{play}{t} >= 0,
+        'long title phone: block scrolled into view lands below the real bar, Play in reach' );
 }
 
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1270-issue743-sticky-editor.t - pins for the sticky editor top bar and the desktop rail scrolling its own column
+
+=head1 PURPOSE
+
+Pin in a real Chromium render that Play and Save stay in reach
+at the bottom of a long editor page, that the desktop rail
+sticks exactly under the real bar and scrolls its own column
+with first and last entries reachable, that focused and
+scrolled-into-view blocks never land under the bar, that the
+phone change is position only, that print puts the chrome back
+in flow whole, and that this browser test never ships in the
+CPAN release.
+
+=head1 WHY IT EXISTS
+
+Issue 743: on a long page the top bar scrolled away and the
+rail with it, so Play, Save and the block list were out of
+reach exactly where the work is. Geometry judged from CSS
+text alone greens bars a person cannot use, so the served
+editor is rendered whole and measured.
+
+=head1 WHEN TO USE
+
+Run when the editor stylesheet, top bar, rail, workspace
+layout or print rules change, and as part of the issue 743
+branch proof on a leg carrying Chromium.
+
+=head1 HOW TO USE
+
+Run it with prove from the repository root. It finds Chromium
+through DD_743_BROWSER or the PATH names; without one the
+render cells skip named, never passes. Excluded from the CPAN
+release in MANIFEST.SKIP and dist.ini.
+
+=head1 WHAT USES IT
+
+The issue 743 test branch, and the branch proofs that run the
+t/ suite on a Chromium leg.
+
+=head1 EXAMPLES
+
+    prove -Ilib t/1270-issue743-sticky-editor.t
+
+=cut
