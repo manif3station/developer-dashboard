@@ -449,6 +449,89 @@ sub _make_pair {
     return ( $cert_file, $key_file );
 }
 
+# The paper tells the bridge truth (loop-back 11, CodeRabbit,
+# PR 557), node-free: the Guide and the bridge library's own
+# comments still carried the pre-547 account beside the true
+# one - a fixed one second reconnect, no lengthening backoff,
+# no disconnected surface, states running stale, close,
+# reconnecting - so a reader could believe either. Judged by
+# named false-claim shapes over whitespace-normalised text
+# (comment leaders stripped, so a claim wrapped across //
+# lines is one claim), never by whole-file wording: the true
+# "no fixed one-second loop" greens, because loop is not a
+# timer, reconnect or retry standing fixed. Synthetic false
+# and true strings prove the checker faults and forgives
+# before either real file is judged, and the positive half is
+# scoped to Connection Liveness alone, so the true account
+# elsewhere in the Guide cannot stand in for the section a
+# liveness reader lands on.
+{
+    my @false_shapes = (
+        [ 'a fixed one second timer, reconnect or retry',
+          qr/\bfixed (?:1|one)[ -]seconds? (?:timer|reconnect|retry)\b/i ],
+        [ 'a standing one second timer, reconnect or retry',
+          qr/\bstanding (?:1|one)[ -]seconds? (?:timer|reconnect|retry)\b/i ],
+        [ 'no lengthening backoff', qr/\bno lengthening backoff\b/i ],
+        [ 'no disconnected display, surface or state',
+          qr/\bno disconnected (?:display|surface|state)\b/i ],
+        [ 'states running stale, close, reconnecting with no disconnected',
+          qr/\bstale, close, reconnecting\b/i ],
+    );
+    my $normalise = sub {
+        my ($text) = @_;
+        $text //= '';
+        $text =~ s{^\s*//}{}gm;
+        $text =~ s/\s+/ /g;
+        return $text;
+    };
+    my $faults = sub {
+        my $text = $normalise->( $_[0] );
+        return map { $_->[0] } grep { $text =~ $_->[1] } @false_shapes;
+    };
+    is( scalar $faults->(
+            "the standing fixed 1 second timer;\n// the standing one second reconnect is armed. "
+              . 'There is no lengthening backoff and no disconnected display; '
+              . 'the states run stale, close, reconnecting, reconnected.' ),
+        scalar @false_shapes,
+        'premise: the checker faults every named false shape, wrapped comments included' );
+    is( scalar $faults->(
+            'There is no fixed one-second loop, and no silent one either: '
+              . 'the disconnected surface shows while the bridge is down, '
+              . 'the retry doubling with each failure and capped at 30 seconds; '
+              . 'the states run stale, disconnected, reconnecting, reconnected.' ),
+        0,
+        'premise: and forgives the true account whole, no fixed one-second loop included' );
+    my $root = Local::WebSocketProbe::repo_root();
+    my $read = sub {
+        my ($file) = @_;
+        open my $fh, '<', $file or return '';
+        local $/;
+        my $text = <$fh>;
+        close $fh;
+        return $text // '';
+    };
+    my $pod = $read->( File::Spec->catfile( $root, 'lib', 'Developer',
+        'Dashboard', 'Guide', 'WebSocket.pod' ) );
+    my $js = $read->( File::Spec->catfile( $root, 'share', 'public',
+        'js', 'websocket.js' ) );
+    ok( length $pod && !$faults->($pod),
+        'issue 547 paper: the Guide carries no pre-547 reconnect claim anywhere' )
+      or diag 'faults: ' . join( '; ', $faults->($pod) );
+    ok( length $js && !$faults->($js),
+        'issue 547 paper: and the bridge library comments carry none either' )
+      or diag 'faults: ' . join( '; ', $faults->($js) );
+    my ($liveness) =
+      $pod =~ /^=head1 Connection Liveness\s*$(.*?)(?:^=head1 |\z)/ms;
+    $liveness = $normalise->($liveness);
+    ok( length $liveness
+          && $liveness =~ /\b45 seconds\b/
+          && $liveness =~ /\bdisconnected\b/i
+          && $liveness =~ /\b(?:backoff|doubling)\b/i
+          && $liveness =~ /(?:\bcap\w*[^.]{0,60}\b(?:30|thirty)\b|\b(?:30|thirty)\b[^.]{0,60}\bcap)/i,
+        'issue 547 paper: Connection Liveness itself carries the true account - 45 seconds, disconnected, the doubling backoff and its 30 second cap' )
+      or diag 'section bytes ' . length $liveness;
+}
+
 # A real collector, ticking, whose run carries one large
 # line past any single TLS record, so the TLS cells judge
 # live product data and the pending buffer, not a refusal.
@@ -1477,6 +1560,134 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
             'issue 547: on the same fixed port' );
         eval { $server->stop };
     }
+
+    # Loop-back 11 (CodeRabbit, PR 557): a retirement whose
+    # teardown was never proven. The clean control above
+    # leaves through the force-exit seam; here the serving
+    # loop itself throws - _select_ready redefined before
+    # start, wrapping the original, dying one-shot when its
+    # flag file stands (the seam precedents in this file) -
+    # and the recovery then refuses the rotated pair's digest
+    # three times running and retires. No live producer is
+    # needed to stage the unconfirmed teardown: the loop
+    # throw itself is reported "not proven stopped" on the
+    # generation's stop channel, whatever producers stood.
+    # Today start() meets the retirement, clears running and
+    # the producer map without ever reading that channel, a
+    # restart replaces the channel whole, and stop() answers
+    # clean over a teardown nobody proved - and where the
+    # restart's certificate proof fails instead, stop() still
+    # answers 1. The invariant, never the mechanism: either
+    # start() dies naming the unconfirmed teardown, or the
+    # restart serves pair B and the stop() after it dies
+    # naming what was not proven stopped. Success with a
+    # clean unnamed stop is the fault, in both arms. These
+    # servers stand outside @servers on purpose: a retained
+    # stop error is the verdict being judged, and the inline
+    # teardown at the end of this file must not die over it.
+    {
+        my $flag_dir = tempdir( CLEANUP => 1 );
+        my $throw_flag = File::Spec->catfile( $flag_dir, 'throw-in-loop' );
+        my $real_select = \&Developer::Dashboard::WebSocket::_select_ready;
+        {
+            no warnings qw(redefine once);
+            *Developer::Dashboard::WebSocket::_select_ready = sub {
+                if ( -e $throw_flag ) {
+                    unlink $throw_flag;
+                    die "issue547 staged serving loop explosion\n";
+                }
+                return $real_select->(@_);
+            };
+        }
+        my $unconfirmed =
+          qr/not proven stopped|did not stop cleanly|unconfirmed|teardown/i;
+        my $retire = sub {
+            my ($mode) = @_;
+            my $dir = tempdir( CLEANUP => 1 );
+            my ( $cert, $key ) = _make_pair( $dir, "issue547-thrown-a-$mode" );
+            my ( $b_cert, $b_key ) = _make_pair( $dir, "issue547-thrown-b-$mode" );
+            my $fp_a = _cert_fingerprint($cert);
+            my $fp_b = _cert_fingerprint($b_cert);
+            my $port = Local::WebSocketProbe::free_port();
+            Local::WebSocketProbe::set_web_config( $config,
+                { websocket_port => $port } );
+            my $server = Developer::Dashboard::WebSocket->new(
+                paths => $paths, ssl => 1, setup_seconds => 30,
+                ssl_cert_file => $cert, ssl_key_file => $key );
+            my $started = eval { $server->start; 1 };
+            my ( $sock, $status ) = $started ? _tls_handshake($port) : ();
+            my $served_a = $sock
+              && ( $status // '' ) =~ m{^HTTP/1\.1 101}
+              && ( $sock->get_fingerprint('sha256') // '' ) eq $fp_a;
+            close $sock if $sock;
+            $lay->( $cert, $slurp->($b_cert) );
+            $lay->( $key,  $slurp->($b_key) );
+            $lay->( $throw_flag, "throw\n" );
+            my $bound = Time::HiRes::time() + 30;
+            Time::HiRes::sleep(0.05)
+              while -e $throw_flag && Time::HiRes::time() < $bound;
+            my $threw = !-e $throw_flag ? 1 : 0;
+            if ( $mode eq 'certfail' ) {
+                my ( undef, $c_key ) = _make_pair( $dir, 'issue547-thrown-c' );
+                $lay->( $key, $slurp->($c_key) );
+            }
+            my ( $start_died, $start_error, $served_b ) = ( 0, '', 0 );
+            $bound = Time::HiRes::time() + 90;
+            while ( Time::HiRes::time() < $bound ) {
+                my $lived = eval { $server->start; 1 };
+                if ( !$lived ) {
+                    $start_died  = 1;
+                    $start_error = $@ // '';
+                    last;
+                }
+                if ( $mode eq 'restart' ) {
+                    my ( $probe, $probe_status ) = _tls_handshake( $port, 2 );
+                    $served_b = 1
+                      if $probe
+                      && ( $probe_status // '' ) =~ m{^HTTP/1\.1 101}
+                      && ( $probe->get_fingerprint('sha256') // '' ) eq $fp_b;
+                    close $probe if $probe;
+                    last if $served_b;
+                }
+                Time::HiRes::sleep(0.25);
+            }
+            my $stop_lived = eval { $server->stop; 1 };
+            my $stop_error = $@ // '';
+            eval { $server->stop };
+            return {
+                served_a => $served_a, threw => $threw,
+                start_died => $start_died, start_error => $start_error,
+                served_b => $served_b,
+                stop_lived => $stop_lived ? 1 : 0, stop_error => $stop_error,
+            };
+        };
+
+        my $arm = $retire->('restart');
+        ok( $arm->{served_a},
+            'premise: the worker serves pair A before the loop throws' );
+        ok( $arm->{threw} && ( $arm->{start_died} || $arm->{served_b} ),
+            'premise: the loop threw one-shot, recovery refused the rotated digest and retired, and start-before-stop reached a verdict inside the bound' )
+          or diag "start [$arm->{start_error}]";
+        ok( ( $arm->{start_died} && $arm->{start_error} =~ $unconfirmed )
+              || ( $arm->{served_b} && !$arm->{stop_lived}
+                && $arm->{stop_error} =~ /not proven stopped/i ),
+            'issue 547: an unconfirmed teardown is never lost - start dies naming it, or the restart serves pair B and stop dies naming what was not proven stopped, never success with a clean unnamed stop' )
+          or diag "start_died=$arm->{start_died} [$arm->{start_error}], "
+          . "served_b=$arm->{served_b}, stop_lived=$arm->{stop_lived} [$arm->{stop_error}]";
+
+        $arm = $retire->('certfail');
+        ok( $arm->{served_a} && $arm->{threw},
+            'premise: the second worker serves pair A and its loop throws, the pair then mismatched' );
+        ok( $arm->{start_died},
+            'issue 547: start-before-stop over the mismatched pair dies inside the bound' )
+          or diag "served_b=$arm->{served_b}";
+        ok( !$arm->{stop_lived} && $arm->{stop_error} =~ $unconfirmed,
+            'issue 547: and stop still dies naming the unconfirmed teardown behind that failed start, never 1' )
+          or diag "start [$arm->{start_error}], stop_lived=$arm->{stop_lived} [$arm->{stop_error}]";
+
+        no warnings qw(redefine once);
+        *Developer::Dashboard::WebSocket::_select_ready = $real_select;
+    }
 }
 
 # The page, staged real: the dashboard page as the product
@@ -2026,8 +2237,24 @@ sub _ac3_failure_names_certificate {
                 && $early_death =~ /Unable to start dashboard web service/ ),
             "premise: $label, the same window death was truly reached - named to the caller, or the child's own not-yet-valid death behind caller exhaustion" )
           or diag "death [$early_death], child stderr delta [$log_delta]";
-        unlike( $early_death, qr/expired/i,
-            "issue 547 criterion 3 control: $label, the failure returned to the caller says expired nowhere - an expiry claim appended without detection reds here in any wording" );
+        # Loop-back 11 (CodeRabbit, PR 557): the known staged
+        # paths come out first, exact and longest first - a
+        # temp root or home carrying the word expired in its
+        # own name rode into the death inside those paths and
+        # red this control for its address, not its claim. No
+        # generic path stripping: only the four paths this
+        # staging knows, so an expiry claim anywhere else in
+        # the death, a path nobody staged included, still reds.
+        my $early_claim = $early_death;
+        for my $staged ( sort { length $b <=> length $a }
+            grep { defined && length }
+            ( $child_log, $files->dashboard_log, $cert_file, $key_file ) )
+        {
+            $early_claim =~ s/\Q$staged\E/ /g;
+        }
+        unlike( $early_claim, qr/expired/i,
+            "issue 547 criterion 3 control: $label, the failure returned to the caller says expired nowhere outside the staged paths - an expiry claim appended without detection reds here in any wording" )
+          or diag "death [$early_death]";
         ok( !$listening->($web_port) && !$listening->($ws_port),
             "issue 547 criterion 3 control: $label, nothing serves plain on either port behind the failure" );
         my $early_state = eval { $manager->web_state };
@@ -2079,15 +2306,108 @@ sub _ac3_failure_names_certificate {
         ok( $stopped && !$listening->($web_port) && !$listening->($ws_port),
             "control: $label, and the serve stops clean, both ports released" )
           or diag "stop death [$stop_death]";
+
+        # Loop-back 11 (CodeRabbit, PR 557): a legacy pair the
+        # foreground regenerates, refused in background. An
+        # in-window certificate failing the expected profile
+        # (no SANs, the legacy shape) with a key that is not
+        # its own: the child's own server build would judge
+        # the profile, find a legacy pair and regenerate it
+        # whole, exactly as the foreground does - but the
+        # background parent proves the standing pair first,
+        # the mismatched key dies there, and the child that
+        # would have replaced both files never spawns. The
+        # parent may defer only what the child truly replaces:
+        # a profile-failing pair inside its window. The guard
+        # behind it stops defer-everything - a profile-passing
+        # certificate with a mismatched key is replaced by
+        # nobody, so the background start still fails naming
+        # the certificate. The expired and not-yet-valid arms
+        # above stand unweakened: outside the window, no
+        # profile reading may defer a thing.
+        diag "issue 547: $label legacy profile-failing pair with a mismatched key";
+        my ( $legacy_cert, undef ) = _make_pair( $dir, 'identity-legacy' );
+        my ( undef, $other_key ) = _make_pair( $dir, 'identity-other' );
+        $lay->( $cert_file, $slurp->($legacy_cert) );
+        $lay->( $key_file,  $slurp->($other_key) );
+        my $legacy_from  = $not_before->($cert_file);
+        my $legacy_until = $not_after->($cert_file);
+        ok( defined $legacy_from && defined $legacy_until
+              && $legacy_from <= time() && time() < $legacy_until,
+            "premise: $label, the legacy certificate stands inside its window, read back from its own file" )
+          or diag 'window ' . ( $legacy_from // 'unread' ) . ' to '
+          . ( $legacy_until // 'unread' ) . ', now ' . time();
+        ok( !Developer::Dashboard::Web::Server::_ssl_cert_has_expected_profile($cert_file),
+            "premise: $label, and it fails the expected profile - the SAN-lacking legacy shape the child regenerates" );
+        my $legacy_proved = eval {
+            Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert_file, $key_file );
+            1;
+        };
+        my $legacy_proof_death = $@ // '';
+        ok( !$legacy_proved && $legacy_proof_death =~ /\Q$cert_file\E/,
+            "premise: $label, and the standing pair truly does not prove - the key is not the certificate's" )
+          or diag "proof death [$legacy_proof_death]";
+        my $legacy_bytes = $slurp->($cert_file);
+        my $legacy_pid = eval {
+            $manager->start_web(
+                host => '127.0.0.1', port => $web_port,
+                workers => 1, ssl => 1 );
+        };
+        my $legacy_death = $@ // '';
+        ok( $legacy_pid,
+            "issue 547: $label, the background start over the legacy mismatched pair succeeds, as the foreground does" )
+          or diag "death [$legacy_death]";
+        my $regenerated_proved = eval {
+            Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert_file, $key_file );
+            1;
+        };
+        ok( $slurp->($cert_file) ne $legacy_bytes && $regenerated_proved,
+            "issue 547: $label, and the pair standing is a regenerated one that proves whole" )
+          or diag 'proof death [' . ( $@ // '' ) . ']';
+        ok( $legacy_pid && $listening->($web_port) && $listening->($ws_port),
+            "issue 547: $label, with both ports listening behind it" );
+        my $legacy_stopped = $legacy_pid ? eval { $manager->stop_web; 1 } : 0;
+        my $legacy_stop_death = $legacy_pid ? ($@ // '') : 'no serve stood to stop';
+        $deadline = Time::HiRes::time() + 30;
+        Time::HiRes::sleep(0.2)
+          while ( $listening->($web_port) || $listening->($ws_port) )
+          && Time::HiRes::time() < $deadline;
+        ok( $legacy_stopped && !$listening->($web_port) && !$listening->($ws_port),
+            "issue 547: $label, and that serve stops clean, both ports released" )
+          or diag "stop death [$legacy_stop_death]";
+        diag "issue 547: $label profile-passing guard behind the legacy arm";
+
+        $lay->( $cert_file, $valid{$cert_file} );
+        $lay->( $key_file,  $slurp->($other_key) );
+        my $guard_proved = eval {
+            Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert_file, $key_file );
+            1;
+        };
+        ok( Developer::Dashboard::Web::Server::_ssl_cert_has_expected_profile($cert_file)
+              && !$guard_proved,
+            "premise: $label, the product-generated certificate passes the profile and its mismatched key does not prove" );
+        my $guard_pid = eval {
+            $manager->start_web(
+                host => '127.0.0.1', port => $web_port,
+                workers => 1, ssl => 1 );
+        };
+        my $guard_death = $@ // '';
+        ok( !$guard_pid && $guard_death =~ /\Q$cert_file\E/,
+            "issue 547 guard: $label, a profile-passing pair nobody regenerates still fails the background start naming the certificate - deferral is the legacy shape alone" )
+          or diag "pid " . ( $guard_pid // 'none' ) . ", death [$guard_death]";
+        ok( !$listening->($web_port) && !$listening->($ws_port),
+            "issue 547 guard: $label, and nothing serves on either port behind it" );
+        eval { $manager->stop_web } if $guard_pid;
+        $lay->( $_, $valid{$_} ) for ( $cert_file, $key_file );
     };
 
     SKIP: {
-        skip 'the POSIX background road is judged on a POSIX leg, never a pass on Windows', 20
+        skip 'the POSIX background road is judged on a POSIX leg, never a pass on Windows', 30
           if $^O eq 'MSWin32';
         $road->('POSIX background');
     }
     SKIP: {
-        skip 'the Windows background road is judged on the Windows leg, unrun here, never a pass', 20
+        skip 'the Windows background road is judged on the Windows leg, unrun here, never a pass', 30
           if $^O ne 'MSWin32';
         $road->('Windows background');
     }
@@ -2158,7 +2478,7 @@ generator, which runs it, so a leg without it reds at that
 premise and stops there, before any collector or server
 starts. The explicit and expired pairs alone are staged
 with IO::Socket::SSL::Utils. Criterion 3 stages the real
-background start whole, twenty cells a road: the POSIX
+background start whole, thirty cells a road: the POSIX
 road on a POSIX leg, the Windows road on the Windows leg,
 the other skipping by name, never a pass. An expired
 dashboard pair must fail the start naming the certificate
@@ -2167,7 +2487,17 @@ nothing plain on either port and no running record, and a
 valid pair on the same ports must stage, serve wss and
 HTTPS, record running and stop clean. The expired arm runs
 at the product's own refusal budget, so it is as slow as
-that refusal is.
+that refusal is. Behind the window arms and the valid
+control, each road also judges a legacy profile-failing
+pair with a mismatched key - the background start must
+regenerate and serve it as the foreground does - and the
+profile-passing mismatched guard, which must still fail
+naming the certificate. A retirement whose serving loop
+threw must never lose its unconfirmed teardown to a
+start-before-stop, in the restart and certificate-failure
+arms alike, and the Guide and bridge comments carry no
+pre-547 reconnect claim, Connection Liveness carrying the
+true account itself.
 
 =head1 WHAT USES IT
 

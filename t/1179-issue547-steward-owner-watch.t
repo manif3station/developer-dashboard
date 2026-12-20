@@ -1143,102 +1143,151 @@ PERL
 # enumeration reads the directory, so the premise counts
 # what truly stands before the sweep. The sweep runs in a
 # child whose temp root is the stage, as a registration on
-# that box would meet it; the living owner is this process,
-# the dead one exited before either root, held against
-# reuse as below.
+# that box would meet it; the living owner is this process.
+#
+# Loop-back 11 (CodeRabbit, PR 557): one collected dead pid
+# judged across both sweeps was a reuse window - on a busy
+# POSIX leg the number could be a living stranger by the
+# second sweep, or the sweep child itself, and a root red
+# for a reuse, not a scan. So the dead owner is fresh per
+# case and per attempt, bounded re-staging mirroring the
+# collected-owner loop above: the pid is read dead before
+# the stage is built, and an attempt is spoiled, never
+# judged, only where POSIX, a dead-side artefact standing
+# after the sweep, and the pid reading alive again (or the
+# sweep child wearing it) all stand together - a scan that
+# sees nothing leaves the artefacts standing over a pid
+# still dead, so the fault reds every attempt, while a
+# reuse spoils only its own. The fifth attempt is judged
+# as it stands. Windows never re-stages: this file's own
+# OpenProcess handle, opened while the owner lives and held
+# uncollected across the sweep, holds the number, so no
+# reuse is possible and exit state must still read dead
+# under that handle - that is this ticket. POSIX is the
+# mirror: an uncollected zombie reads alive, so collected
+# is the only dead staging there. Counts stand as before:
+# one premise, eight cells a case, emitted over the final
+# attempt of each.
 {
-    my ( $dead, $dead_release, $dead_ready ) = _spawn_owner('space-dead');
-
-    # This file's own OpenProcess handle, opened while the
-    # owner lives and held explicitly across both sweeps,
-    # uncollected until the end of the block (issue 580):
-    # collected with no handle, its number could be a living
-    # stranger by the second sweep on a busy leg, and both
-    # roots would red for a reuse, not a scan. Exit state must
-    # still read dead under this handle - that is this ticket.
-    # POSIX is the mirror: an uncollected zombie reads alive,
-    # so collected is the only dead staging there.
-    my $dead_held = $^O eq 'MSWin32' ? _open_process_handle($dead) : undef;
-    _touch($dead_release);
-    my $dead_exited = _wait_until( 15,
-        sub { Developer::Dashboard::GoRoutine::process_exited($dead) } );
-    _collect($dead) if $^O ne 'MSWin32';
-    ok( $dead_ready && $dead_exited && ( $^O ne 'MSWin32' || $dead_held ),
-        'premise: the dead owner reported ready under its own pid and exited, its number held by this test handle on Windows and collected on POSIX' );
-
+    my @judged;
     for my $case ( [ 'plain-root', 'a plain temp root (control)' ],
         [ 'with space', 'a temp root containing a space' ] )
     {
         my ( $name, $label ) = @$case;
-        my $stage = File::Spec->catdir( $SCRATCH, $name );
-        my $root  = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
-        my $dead_dir   = File::Spec->catdir( $stage, 'dead-home' );
-        my $living_dir = File::Spec->catdir( $stage, 'living-home' );
-        make_path($root);
-        make_path($dead_dir);
-        make_path($living_dir);
-        _touch( File::Spec->catfile( $dead_dir,   'standing.txt' ) );
-        _touch( File::Spec->catfile( $living_dir, 'standing.txt' ) );
-
-        my $write_entry = sub {
-            my ( $file, $dir, $pid ) = @_;
-            open my $fh, '>', $file or die $!;
-            print {$fh} "format=percent-1\n";
-            print {$fh} 'path=' . Local::TempSteward::_encode_entry_value($dir) . "\n";
-            print {$fh} "pid=$pid\n";
-            close $fh;
-        };
-        my $dead_record   = File::Spec->catfile( $root, 'e-issue547-dead' );
-        my $living_record = File::Spec->catfile( $root, 'e-issue547-living' );
-        my $gone_record   = File::Spec->catfile( $root, 'e-issue547-gone' );
-        my $torn_record   = File::Spec->catfile( $root, 'e-issue547-torn' );
-        $write_entry->( $dead_record,   $dead_dir,   $dead );
-        $write_entry->( $living_record, $living_dir, $$ );
-        $write_entry->( $gone_record,
-            File::Spec->catdir( $stage, 'already-removed-home' ), $dead );
-        open my $th, '>', $torn_record or die $!;
-        print {$th} "format=percent-1\npath=/torn\n";
-        close $th;
-        my $old = time() - 3600;
-        utime $old, $old, $torn_record or die "utime $torn_record: $!";
-        my $err_log = File::Spec->catfile( $root, "steward-$dead.err" );
-        _touch($err_log);
-
-        is( scalar _registry_record_files($root), 4,
-            "premise: four records stand under $label, counted by directory reading" );
-
         my $tag = $name =~ s/\W+/-/gr;
-        my $child = Developer::Dashboard::GoRoutine::spawn(
-            [ $^X, "-I$Bin/lib", '-MLocal::TempSteward', '-e',
-              'Local::TempSteward::_sweep(undef)' ],
-            {   env => { %ENV, TMPDIR => $stage, TMP => $stage, TEMP => $stage },
-                stdout => File::Spec->catfile( $SCRATCH, "sweep-$tag.out" ),
-                stderr => File::Spec->catfile( $SCRATCH, "sweep-$tag.err" ),
-            } );
-        push @children, $child;
-        ok( _wait_until( 15, sub { _child_finished($child) } ),
-            "premise: the sweep under $label finished inside a bound" );
-        _collect($child);
+        my $out;
+        for my $attempt ( 1 .. 5 ) {
+            my ( $dead, $dead_release, $dead_ready ) =
+              _spawn_owner("space-$tag-$attempt");
+            my $dead_held =
+              $^O eq 'MSWin32' ? _open_process_handle($dead) : undef;
+            _touch($dead_release);
+            my $dead_exited = _wait_until( 15,
+                sub { Developer::Dashboard::GoRoutine::process_exited($dead) } );
+            _collect($dead) if $^O ne 'MSWin32';
+            $out = {
+                label   => $label,
+                premise => ( $dead_ready && $dead_exited
+                      && ( $^O ne 'MSWin32' || $dead_held ) ) ? 1 : 0,
+            };
+            if ( !$out->{premise} ) {
+                if ( $^O eq 'MSWin32' ) {
+                    _collect($dead);
+                    _close_process_handle($dead_held);
+                }
+                last;
+            }
+            if ( $^O ne 'MSWin32'
+                && Local::TempSteward::_owner_alive( $dead, undef )
+                && $attempt < 5 )
+            {
+                diag("collected pid read alive before the $tag stage, re-staged (attempt $attempt)");
+                next;
+            }
+            my $stage = File::Spec->catdir( $SCRATCH, "$name-$attempt" );
+            my $root  = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
+            my $dead_dir   = File::Spec->catdir( $stage, 'dead-home' );
+            my $living_dir = File::Spec->catdir( $stage, 'living-home' );
+            make_path($root);
+            make_path($dead_dir);
+            make_path($living_dir);
+            _touch( File::Spec->catfile( $dead_dir,   'standing.txt' ) );
+            _touch( File::Spec->catfile( $living_dir, 'standing.txt' ) );
 
-        ok( !-d $dead_dir,
-            "issue 547: under $label the dead owner's directory is released" );
-        ok( !-e $dead_record,
-            "issue 547: under $label the release removes its own record with it" );
-        ok( !-e $gone_record,
-            "issue 547: under $label a record whose directory is gone is pruned" );
-        ok( !-e $torn_record,
-            "issue 547: under $label an aged record the reader rejects is pruned" );
-        ok( !-e $err_log,
-            "issue 547: under $label a dead steward's error log is dropped" );
-        ok( -d $living_dir && -e $living_record,
-            "control: under $label the living owner's directory and record stand" );
+            my $write_entry = sub {
+                my ( $file, $dir, $pid ) = @_;
+                open my $fh, '>', $file or die $!;
+                print {$fh} "format=percent-1\n";
+                print {$fh} 'path=' . Local::TempSteward::_encode_entry_value($dir) . "\n";
+                print {$fh} "pid=$pid\n";
+                close $fh;
+            };
+            my $dead_record   = File::Spec->catfile( $root, 'e-issue547-dead' );
+            my $living_record = File::Spec->catfile( $root, 'e-issue547-living' );
+            my $gone_record   = File::Spec->catfile( $root, 'e-issue547-gone' );
+            my $torn_record   = File::Spec->catfile( $root, 'e-issue547-torn' );
+            $write_entry->( $dead_record,   $dead_dir,   $dead );
+            $write_entry->( $living_record, $living_dir, $$ );
+            $write_entry->( $gone_record,
+                File::Spec->catdir( $stage, 'already-removed-home' ), $dead );
+            open my $th, '>', $torn_record or die $!;
+            print {$th} "format=percent-1\npath=/torn\n";
+            close $th;
+            my $old = time() - 3600;
+            utime $old, $old, $torn_record or die "utime $torn_record: $!";
+            my $err_log = File::Spec->catfile( $root, "steward-$dead.err" );
+            _touch($err_log);
+            $out->{records} = scalar _registry_record_files($root);
+
+            my $child = Developer::Dashboard::GoRoutine::spawn(
+                [ $^X, "-I$Bin/lib", '-MLocal::TempSteward', '-e',
+                  'Local::TempSteward::_sweep(undef)' ],
+                {   env => { %ENV, TMPDIR => $stage, TMP => $stage, TEMP => $stage },
+                    stdout => File::Spec->catfile( $SCRATCH, "sweep-$tag-$attempt.out" ),
+                    stderr => File::Spec->catfile( $SCRATCH, "sweep-$tag-$attempt.err" ),
+                } );
+            push @children, $child;
+            $out->{finished} = _wait_until( 15, sub { _child_finished($child) } );
+            _collect($child);
+            $out->{dead_dir}      = -d $dead_dir      ? 1 : 0;
+            $out->{dead_record}   = -e $dead_record   ? 1 : 0;
+            $out->{gone_record}   = -e $gone_record   ? 1 : 0;
+            $out->{torn_record}   = -e $torn_record   ? 1 : 0;
+            $out->{err_log}       = -e $err_log       ? 1 : 0;
+            $out->{living} = ( -d $living_dir && -e $living_record ) ? 1 : 0;
+            my $spoiled = $^O ne 'MSWin32'
+              && ( $out->{dead_dir} || $out->{dead_record} || $out->{err_log} )
+              && ( $child == $dead
+                || Local::TempSteward::_owner_alive( $dead, undef ) );
+            if ( $^O eq 'MSWin32' ) {
+                _collect($dead);
+                _close_process_handle($dead_held);
+            }
+            last if !$spoiled || $attempt == 5;
+            diag("collected pid was reused under the $tag sweep, re-staged (attempt $attempt)");
+        }
+        push @judged, $out;
     }
-
-    # Only now, both sweeps judged: collect the held Windows
-    # owner, then close this file's handle on it.
-    if ( $^O eq 'MSWin32' ) {
-        _collect($dead);
-        _close_process_handle($dead_held);
+    ok( ( grep { $_->{premise} } @judged ) == @judged,
+        'premise: each dead owner reported ready under its own pid and exited, its number held by this test handle on Windows and collected on POSIX, fresh per case' );
+    for my $out (@judged) {
+        my $label = $out->{label};
+        is( $out->{records}, 4,
+            "premise: four records stand under $label, counted by directory reading" );
+        ok( $out->{finished},
+            "premise: the sweep under $label finished inside a bound" );
+        ok( !$out->{dead_dir},
+            "issue 547: under $label the dead owner's directory is released" );
+        ok( !$out->{dead_record},
+            "issue 547: under $label the release removes its own record with it" );
+        ok( !$out->{gone_record},
+            "issue 547: under $label a record whose directory is gone is pruned" );
+        ok( !$out->{torn_record},
+            "issue 547: under $label an aged record the reader rejects is pruned" );
+        ok( !$out->{err_log},
+            "issue 547: under $label a dead steward's error log is dropped" );
+        ok( $out->{living},
+            "control: under $label the living owner's directory and record stand" );
     }
 }
 

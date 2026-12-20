@@ -53,17 +53,38 @@ sub payloads_of {
     return @out;
 }
 
-# Bounded premise wait, the proof 1297 shape: poll a destructive
-# collect in slices of at most one second, accumulating everything
-# it returns (a collect drains the socket, so a slice thrown away
-# is a frame lost), and stop the moment the premise holds over the
-# whole accumulation. The deadline is named by the caller and is
-# the only bound: a premise that never arrives returns unmet at
-# the deadline, so the caller's assertion reds by name - never a
-# skip, and never a longer fixed sleep that load can outlast again.
-# The short pause between slices keeps a closed socket, whose
-# collect returns at once, from being polled in a tight loop for
-# the whole deadline. Returns (met, collected...).
+# Bounded premise wait, the proof 1297 shape, loop-back 11
+# (CodeRabbit, PR 557): the socket is never sliced. Each collect
+# is handed the whole time left to the deadline and reads one
+# frame whole, because a one second slice could cut a frame in
+# flight - ws_recv_frame discards a frame it cannot finish
+# inside its timeout, so the next slice read the remainder as a
+# new head and the stream was desynchronised for good, a fixture
+# fault wearing a product red. Everything returned accumulates
+# (a collect drains the socket, so a frame thrown away is lost),
+# and the wait stops the moment the premise holds over the whole
+# accumulation. The deadline is named by the caller and is the
+# only bound: a premise that never arrives - a frame still
+# partial at the deadline included - returns unmet there, so the
+# caller's assertion reds by name, never a skip and never a
+# longer fixed sleep that load can outlast again. The short pause
+# stands on an empty collect alone, so a closed socket, whose
+# collect returns at once, is not polled in a tight loop for the
+# whole deadline. Returns (met, collected...).
+# One text frame whole, inside the time handed in, as its
+# payload for the identity (loop-back 11): ws_collect_text over
+# a slice is what cut frames in flight, so the premise waits
+# below read frame by frame instead. A close, a non-text frame
+# or nothing inside the bound is an empty collect, never a
+# partial frame carried into the next read.
+sub one_payload {
+    my ( $sock, $identity, $seconds ) = @_;
+    my ( $opcode, $payload ) =
+      Local::WebSocketProbe::ws_recv_frame( $sock, $seconds );
+    return () if !defined $opcode || $opcode != 1;
+    return payloads_of( $identity, $payload );
+}
+
 sub collect_until_premise {
     my ( $deadline_seconds, $collect_slice, $premise_met ) = @_;
     my $end = Time::HiRes::time() + $deadline_seconds;
@@ -71,8 +92,10 @@ sub collect_until_premise {
     while (1) {
         my $left = $end - Time::HiRes::time();
         last if $left <= 0;
-        push @collected, $collect_slice->( $left < 1 ? $left : 1 );
+        my @frame = $collect_slice->($left);
+        push @collected, @frame;
         return ( 1, @collected ) if $premise_met->(@collected);
+        next if @frame;
         my $pause = $end - Time::HiRes::time();
         last if $pause <= 0;
         Time::HiRes::sleep( $pause < 0.2 ? $pause : 0.2 );
@@ -262,10 +285,7 @@ SKIP: {
     my $early_deadline = 30;
     my ( $early_met, @early ) = collect_until_premise(
         $early_deadline,
-        sub {
-            payloads_of( 'ws:collector:ws.demo',
-                Local::WebSocketProbe::ws_collect_text( $slow, $_[0] ) );
-        },
+        sub { one_payload( $slow, 'ws:collector:ws.demo', $_[0] ) },
         sub { grep { /^tick \d+$/ } @_ },
     );
     ok( ( grep { /^tick \d+$/ } @early ), 'finding 1: the slow client receives its stream' )
@@ -302,12 +322,14 @@ SKIP: {
         }
         Time::HiRes::sleep(0.5);
     }
-    my @later;
-    for ( 1 .. 15 ) {
-        push @later, payloads_of( 'ws:collector:ws.demo',
-            Local::WebSocketProbe::ws_collect_text( $slow, 1 ) );
-        last if grep { /^tick \d+$/ } @later;
-    }
+    # Loop-back 11: the same whole-frame wait, fifteen seconds
+    # whole, never fifteen one second slices that could cut a
+    # frame in flight and desynchronise the socket.
+    my ( undef, @later ) = collect_until_premise(
+        15,
+        sub { one_payload( $slow, 'ws:collector:ws.demo', $_[0] ) },
+        sub { grep { /^tick \d+$/ } @_ },
+    );
     ok( ( grep { /^tick \d+$/ } @later ),
         'finding 1: a live but slow client is untouched - still subscribed after a pause' )
       or diag "slow client: combined moved=$demo_moved frames="
