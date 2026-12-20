@@ -6,8 +6,8 @@
 # prepare_page is called with runtime_context params => {}, so
 # CODE is blind to GET, POST body and internal-bookmark params
 # while the template echo beside it is correct. Skill
-# (SkillDispatcher _skill_page_response), root instruction,
-# root transient token and the editor Play POST all pass the
+# (SkillDispatcher _skill_page_response), root transient
+# instruction and token and the editor Play POST all pass the
 # merged query and body whole; prepare_page in PageRuntime.pm
 # deletes only the dd_ editor markers (dd_render, dd_play,
 # dd_autosave, dd_autosave_token, dd_ack_nonces), so token,
@@ -141,7 +141,7 @@ my $request = sub {
             my $text = eval { decode( 'UTF-8', $body ) };
             $body = $text if defined $text;
         }
-        [ $r->[0], $body ];
+        [ $r->[0], $body, $r->[3] || {} ];
     };
     return ( $response, $@ );
 };
@@ -501,9 +501,27 @@ make_path($skill_dir);
         body   => 'mode=render&b=body&shared=body&extra=2&dd_ack_nonces=n657'
           . '&dd_render=x657&dd_play=x657&dd_autosave=x657&instruction='
           . uri_escape( $instruction_for->('root657') ) );
-    $check_render->( 'the root POST carrying the whole instruction, the huge dump itself',
-        $r, $e, 'T657=2/one657=TEND657',
-        { q => 'one', b => 'body', shared => 'body', extra => '2' } );
+    # Issue 651, merged since these pins: a named page posted
+    # for render at the root is saved whole and lands by 303 on
+    # its own saved route, never rendering at the root. The
+    # lawful road is judged as a browser walks it: the redirect
+    # itself must leak nothing (no instruction, token or marker
+    # in the Location), then the landing GET, whose only pair
+    # is the render marker, so params() there is empty exact -
+    # raw plumbing of the saved face reds on dd_render standing.
+    # The huge instruction dump itself is judged on the faces
+    # that still render it: transient query below and Play.
+    my $location = $r && $r->[2] ? $r->[2]{Location} : undef;
+    ok( $r && $r->[0] == 303
+          && defined $location
+          && $location eq '/app/root657?dd_render=1',
+        '657 premise: the root POST carrying the whole instruction saves it and 303s to the saved route exact, no instruction, token or marker in the Location' )
+      or diag $r ? "answered $r->[0]; Location " . ( $location // 'none' ) : "died: $e";
+    my ( $path, $query ) = defined $location ? split /\?/, $location, 2 : ();
+    my ( $landed, $landed_error ) =
+      defined $path ? $request->( path => $path, query => $query ) : ( undef, 'no Location' );
+    $check_render->( 'the root POST landing GET, the render marker its only pair',
+        $landed, $landed_error, 'T657=/one657=TEND657', {} );
 }
 {
     my ( $r, $e ) = $request->(
