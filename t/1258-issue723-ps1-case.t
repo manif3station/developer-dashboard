@@ -774,9 +774,16 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     print {$mfh} '{"collectors":[{"name":"midprobe723","command":"true","cwd":"home","interval":60,"indicator":{"name":"midprobe723","icon":"M","priority":1}}]}';
     close $mfh;
     my $state = File::Spec->catdir( $base, 'st' );
-    _collectors( $home, $cwd, $state, extra => ['midprobe723'] );
+    my $key = _collectors( $home, $cwd, $state, extra => ['midprobe723'] );
+    my $layer = File::Spec->catdir( $mid, '.developer-dashboard' );
+    ok( defined $key, 'CR major ancestor premise: Perl state built with midprobe' );
+    my ( $rc0, $out0, $err0 ) = _run_ps1( $home, $cwd, $state,
+        { DEVELOPER_DASHBOARD_RUNTIME_LAYERS => $layer } );
+    is( $rc0, 0, 'CR major ancestor control: exact env mid layer renders' ) or diag $err0;
+    like( $out0, qr/\x{2705}M/,
+        'CR major ancestor control: ok M, fixture really staged before the miscased arm' );
     my ( $rc, $out, $err ) = _run_ps1( $home, $cwd, $state,
-        { DEVELOPER_DASHBOARD_RUNTIME_LAYERS => uc File::Spec->catdir( $mid, '.developer-dashboard' ) } );
+        { DEVELOPER_DASHBOARD_RUNTIME_LAYERS => uc $layer } );
     is( $rc, 0, 'CR major ancestor: renders' ) or diag $err;
     like( $out, qr/\x{2705}M/, 'CR major ancestor: discovered spelling state still read' );
     unlike( $out, qr/[\x{2705}\x{1F6A8}]X/, 'CR major ancestor: stopped off' );
