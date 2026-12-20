@@ -14,7 +14,8 @@
 # judged on this master: the file guard and the path carriers
 # in Web::App (prefixed, legacy file, skill file), the skill
 # ajax path in App and SkillDispatcher, the Zipper Ajax() file
-# gate, the token presence and transient-policy seats, and a
+# gate, the token presence and transient-policy seats (ajax
+# disabled and allowed, root token, action atoken), and a
 # custom runtime route whose target is /ajax/0 are all pinned
 # below. Singleton 0 is already length-judged
 # (_normalize_saved_ajax_singleton) and pinned as a control.
@@ -206,6 +207,11 @@ for my $case (
         '727 file road: a posted file=0 reaches handler 0 too, the body road judged by length as the query is' )
       or diag "answered $post->[0] $post->[1]";
 
+    my $enc = $request->( path => '/ajax', query => 'file=%30' );
+    ok( $enc->[0] == 200 && index( $enc->[1], 'ZERO727' ) >= 0,
+        '727 file road: an encoded file=%30 decodes to the same seat and runs handler 0, the query spelling never re-hiding it' )
+      or diag "answered $enc->[0] $enc->[1]";
+
     my $typed = $request->( path => '/ajax/0', query => 'type=text&x=727' );
     ok( $typed->[0] == 200 && index( $typed->[1], 'ZERO727' ) >= 0,
         '727 path road: handler 0 beside ordinary parameters still runs, no parameter shape re-hides it' )
@@ -262,22 +268,78 @@ for my $case (
         '727 token: a supplied token=0 is a token, forbidden on the same terms, never read as no token into the file beside it' )
       or diag "answered $zero->[0] " . substr( $zero->[1], 0, 160 );
 
+    # Root and action seats, same policy: a supplied token=0 or
+    # atoken=0 disabled is the exact 403 an ordinary token gets,
+    # never the home page and never a fall-through death.
+    my $root_ctl = $request->( path => '/', query => 'token=junk727' );
+    my $root0    = $request->( path => '/', query => 'token=0' );
+    ok( $root_ctl->[0] == 403 && $root_ctl->[1] =~ /Transient token URLs are disabled/,
+        '727 root premise: an ordinary root token, transient URLs disabled, answers the exact 403 in words' )
+      or diag "answered $root_ctl->[0] " . substr( $root_ctl->[1], 0, 160 );
+    ok( $root0->[0] == 403 && $root0->[1] eq $root_ctl->[1],
+        '727 root: a supplied root token=0 answers that same 403 word for word, never read as no token into the home page' )
+      or diag "answered $root0->[0] " . substr( $root0->[1], 0, 160 );
+
+    my $act_ctl = $request->( path => '/action', method => 'POST',
+        query => 'atoken=junk727', body => '' );
+    my $act0 = $request->( path => '/action', method => 'POST',
+        query => 'atoken=0', body => '' );
+    ok( $act_ctl->[0] == 403 && $act_ctl->[1] =~ /Transient token URLs are disabled/,
+        '727 atoken premise: an ordinary action token, transient URLs disabled, answers the exact 403 in words' )
+      or diag "answered $act_ctl->[0] " . substr( $act_ctl->[1], 0, 160 );
+    ok( $act0->[0] == 403 && $act0->[1] eq $act_ctl->[1],
+        '727 atoken: a supplied atoken=0 answers that same 403 word for word, never a fall-through to a missing page' )
+      or diag "answered $act0->[0] " . substr( $act0->[1], 0, 160 );
+
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my $allowed = $request->( path => '/ajax', query => "token=$sound" );
     ok( $allowed->[0] == 200 && index( $allowed->[1], 'TOK727' ) >= 0,
         '727 token control: the sound token road itself still runs where transient URLs stand allowed' )
       or diag "answered $allowed->[0] " . substr( $allowed->[1], 0, 160 );
+
+    # Allowed road: token precedence over the file beside it.
+    # Token 0 decodes to empty code on this tree (no invalid-token
+    # 400 stands for any token: an ordinary junk token decodes to
+    # garbage code and errors in the child), so the honest judge
+    # is the empty-code token control beside the same file: the
+    # token road answers, the file never runs.
+    my $empty_tok = uri_escape( encode_payload('') );
+    my $before2   = _count('plain');
+    my $ectl = $request->( path => '/ajax', query => "token=$empty_tok&file=plain727" );
+    my $mid2 = _count('plain');
+    my $zero_allowed = $request->( path => '/ajax', query => 'token=0&file=plain727' );
+    ok( index( $ectl->[1], 'PLAIN727' ) < 0 && $mid2 == $before2,
+        '727 allowed premise: an empty-code token beside a file takes the token road and the file counter never moves' )
+      or diag "answered $ectl->[0] " . substr( $ectl->[1], 0, 160 );
+    ok( $zero_allowed->[0] == $ectl->[0] && $zero_allowed->[1] eq $ectl->[1]
+          && _count('plain') == $before2,
+        '727 allowed: a supplied token=0 beside a file answers exactly as the empty-code token does, token precedence whole, the file never runs' )
+      or diag "zero $zero_allowed->[0] " . substr( $zero_allowed->[1], 0, 160 )
+      . "; control $ectl->[0] " . substr( $ectl->[1], 0, 160 );
 }
 
 # Containment exactly as any other name: traversal refused in
 # words, and a symlink named 0 escaping the tree never runs.
 {
+    # Seeded escape targets, runnable with their own markers and
+    # counters, so removing traversal validation whole runs them
+    # and reds this cell instead of answering a missing 404.
+    _write( File::Spec->catfile( $paths->dashboards_root, '0' ),
+        _handler( 'ESCZERO727', 'esczero' ) );
+    _write( File::Spec->catfile( $paths->dashboards_root, 'plain727' ),
+        _handler( 'ESCPLAIN727', 'escplain' ) );
     my $trav = $request->( path => '/ajax', query => 'file=..%2F0' );
     my $ctl  = $request->( path => '/ajax', query => 'file=..%2Fplain727' );
-    ok( $trav->[0] >= 400 && index( $trav->[1], 'ZERO727' ) < 0
-          && $ctl->[0] >= 400 && index( $ctl->[1], 'PLAIN727' ) < 0,
-        '727 containment: parent traversal naming 0 is refused exactly as traversal naming an ordinary handler is' )
-      or diag "zero $trav->[0]; control $ctl->[0]";
+    unlink File::Spec->catfile( $paths->dashboards_root, '0' ),
+      File::Spec->catfile( $paths->dashboards_root, 'plain727' );
+    ok( $ctl->[0] == 400 && $ctl->[1] =~ /invalid parent traversal/
+          && _count('escplain') == 0,
+        '727 containment premise: traversal to a seeded runnable ordinary target answers the exact 400 in words, its counter unmoved' )
+      or diag "control $ctl->[0] $ctl->[1]";
+    ok( $trav->[0] == 400 && $trav->[1] =~ /invalid parent traversal/
+          && index( $trav->[1], 'ESCZERO727' ) < 0 && _count('esczero') == 0,
+        '727 containment: parent traversal naming 0 is refused with that same 400 in words, the seeded escape handler never running' )
+      or diag "zero $trav->[0] $trav->[1]; counter " . _count('esczero');
 
   SKIP: {
         my $target = File::Spec->catfile( $paths->dashboards_root, 'escape727.pl' );
@@ -380,8 +442,9 @@ for my $case (
         '727 action: action id 0 dispatches and runs whole beside the working control action, falsy never missing' )
       or diag "control $ctl->[0]; zero $zero->[0] " . substr( $zero->[1], 0, 120 );
     ok( $render->[0] == 200 && index( $render->[1], 'act body727' ) >= 0
-          && index( $render->[1], '/action/go727' ) < 0,
-        '727 action render verdict: the render emits no URL for the control action either, so a dropped action 0 URL is not proven and no render pin is claimed' )
+          && ( index( $render->[1], '/action/go727' ) < 0
+            || index( $render->[1], '/action/0' ) >= 0 ),
+        '727 action render verdict: either the render emits no control action URL, so a dropped action 0 URL is not proven, or action 0 stands beside it - a future action-URL feature never reds this ticket alone' )
       or diag "render $render->[0]";
 }
 
@@ -391,7 +454,7 @@ __END__
 
 =head1 NAME
 
-t/1290-issue727-ajax-handler-zero.t - ajax handler 0 is reachable
+t/1260-issue727-ajax-handler-zero.t - ajax handler 0 is reachable
 
 =head1 PURPOSE
 
@@ -440,7 +503,7 @@ and every later proof leg that runs the ordinary test list.
 
 =head1 EXAMPLES
 
-  prove -Iblib/lib -Iblib/arch -Ilib t/1290-issue727-ajax-handler-zero.t
-  prove -v -Iblib/lib -Iblib/arch -Ilib t/1290-issue727-ajax-handler-zero.t
+  prove -Iblib/lib -Iblib/arch -Ilib t/1260-issue727-ajax-handler-zero.t
+  prove -v -Iblib/lib -Iblib/arch -Ilib t/1260-issue727-ajax-handler-zero.t
 
 =cut
