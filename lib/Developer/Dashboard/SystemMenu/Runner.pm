@@ -2597,15 +2597,30 @@ sub _stop_watcher {
         };
         eval {
             open my $arbiter_fh, '>>', $self->_instance_arbiter_path or die "arbiter: $!";
-            # Bounded, never a hang: the no-verdict road
-            # stands exactly where a held arbiter blocked
-            # the watcher, and this stop must still clear a
-            # record proven its own by token rather than
-            # block behind the same holder for ever.
-            my $until = Time::HiRes::time() + 2;
-            Time::HiRes::sleep(0.05)
-              while !flock( $arbiter_fh, LOCK_EX | LOCK_NB )
-              && Time::HiRes::time() < $until;
+            # Bounded, never a hang, and never an unlink
+            # without the arbiter (issue 551, Ryan ruling):
+            # the no-verdict road stands exactly where a
+            # held arbiter blocked the watcher, so the wait
+            # expires rather than blocking behind the same
+            # holder for ever - but on expiry this stop
+            # clears nothing. An unlink outside the arbiter
+            # could drop a successor record replaced between
+            # the read and the unlink; the standing dead
+            # record is left for the next contender, which
+            # it never latches.
+            my $until  = Time::HiRes::time() + 2;
+            my $locked = flock( $arbiter_fh, LOCK_EX | LOCK_NB );
+            while ( !$locked && Time::HiRes::time() < $until ) {
+                Time::HiRes::sleep(0.05);
+                $locked = flock( $arbiter_fh, LOCK_EX | LOCK_NB );
+            }
+            if ( !$locked ) {
+                close $arbiter_fh;
+                warn "system menu instance arbiter is held by another "
+                  . "process, so the instance record was not cleared "
+                  . "and is left standing for the next contender\n";
+                return;
+            }
             my ( $record, $record_token, $spawning ) =
               $self->_read_instance_record( $self->_instance_lock_path );
             unlink $self->_instance_lock_path
