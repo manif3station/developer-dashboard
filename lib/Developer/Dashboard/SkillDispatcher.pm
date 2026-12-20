@@ -29,7 +29,7 @@ use Developer::Dashboard::PathIdentity qw(_same_or_descendant_path);
 use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::Runtime::Result;
 use Developer::Dashboard::SkillManager;
-use Developer::Dashboard::Codec qw(strip_editor_markers page_request_mode);
+use Developer::Dashboard::Codec qw(strip_editor_markers strip_transient_params strip_transient_query page_request_mode);
 use Developer::Dashboard::Platform qw(command_argv_for_path is_runnable_file resolve_runnable_file);
 our $MODULE_SOURCE_PATH = File::Spec->rel2abs(__FILE__);
 
@@ -1644,8 +1644,17 @@ sub _merge_saved_url_query {
     # The saved query through the one marker strip first: split
     # on the ampersand alone, a semicolon marker took the pair
     # beside it down or leaked inside its value.
+    # Issue 657: a target with an external authority answers
+    # to the whole transient strip list, saved and incoming
+    # alike; an internal target keeps its mode and token for
+    # the destination to judge, markers alone stripped.
+    my $external = ( defined $uri->scheme && $uri->scheme ne '' )
+      || ( $target // '' ) =~ m{\A//[^/]};
+    $params = strip_transient_params($params) if $external;
     my %merged;
-    for my $pair ( split /&/, strip_editor_markers( scalar( $uri->query // '' ) ) ) {
+    for my $pair ( split /&/,
+        ( $external ? strip_transient_query( scalar( $uri->query // '' ) )
+                    : strip_editor_markers( scalar( $uri->query // '' ) ) ) ) {
         next if $pair eq '';
         my ( $key, $value ) = split /=/, $pair, 2;
         $merged{ $bytes->( uri_unescape($key) ) } = uri_unescape( defined $value ? $value : '' );

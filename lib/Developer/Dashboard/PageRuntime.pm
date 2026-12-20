@@ -7,6 +7,7 @@ our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
 use Encode qw(decode encode LEAVE_SRC);
+use Developer::Dashboard::Codec qw(strip_transient_params);
 use Developer::Dashboard::DataHelper qw(j je);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -85,19 +86,18 @@ sub prepare_page {
     my $page   = $args{page} || die 'Missing page';
     my $source = $args{source} || 'saved';
     my $runtime_context = $args{runtime_context} || {};
-    # The editor's own markers are no page input: CODE params()
-    # and templates see the ordinary pairs whole, never dd_render
-    # or an autosave token beside them.
+    # Issue 657: one transient strip list on every face. CODE
+    # params() is the ordinary request exact, never a token,
+    # mode, instruction or editor marker; the mode judgement
+    # and routing have already read the whole request by here.
     if ( ref( $runtime_context->{params} ) eq 'HASH' ) {
-        my %params = %{ $runtime_context->{params} };
-        delete @params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces dd_ordering)};
-        # Issue 658: duplicate mode keys stand whole for the
-        # mode judgement before preparation; a page that is
-        # prepared, a saved render that reads no mode included,
-        # sees the last one in its params exactly as it always
-        # has, never an array where a string stood.
-        $params{mode} = @{ $params{mode} } ? $params{mode}[-1] : ''
-          if ref( $params{mode} ) eq 'ARRAY';
+        # Nav params are host STATE, not request: request
+        # transient keys were deleted before the state merge,
+        # so a stash mode/token stands; markers alone go.
+        my %params = $args{params_are_state}
+          ? do { my %p = %{ $runtime_context->{params} };
+                 delete @p{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces dd_ordering)}; %p }
+          : %{ strip_transient_params( $runtime_context->{params} ) };
         $runtime_context = { %{$runtime_context}, params => \%params };
     }
 
@@ -658,6 +658,10 @@ sub stream_code_block {
     my $code            = $args{code} // '';
     my $state           = $args{state} || {};
     my $runtime         = $args{runtime_context} || {};
+    # Issue 657: streamed code bypasses prepare_page, so the
+    # same strip stands at this boundary too.
+    $runtime = { %{$runtime}, params => strip_transient_params( $runtime->{params} ) }
+      if ref( $runtime->{params} ) eq 'HASH';
     my $sandpit         = $args{sandpit};
     my $destroy_sandpit = !$sandpit ? 1 : 0;
     my $stdout_writer   = $args{stdout_writer} || \&_noop_writer;
@@ -803,7 +807,10 @@ sub stream_saved_ajax_file {
     # what runs inside.
     local $?;
     my $path          = $args{path} || die 'Missing saved ajax file path';
-    my $params        = $args{params} || {};
+    # Issue 657: stripped before the environment is built, so
+    # params(), QUERY_STRING, the params JSON and the spilled
+    # file carriers are clean alike; routing keys stand.
+    my $params        = strip_transient_params( $args{params} );
     my $stdout_writer = $args{stdout_writer} || \&_noop_writer;
     my $stderr_writer = $args{stderr_writer} || \&_noop_writer;
     my $singleton     = $self->_normalize_saved_ajax_singleton( $params->{singleton} );
