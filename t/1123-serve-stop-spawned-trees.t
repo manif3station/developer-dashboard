@@ -2740,7 +2740,12 @@ sub _await_frame1 {
             if ( defined $tag ) { $tag = undef if $line =~ /^\Q$tag\E\s*$/; push @lines, q{}; next }
             if ( $line =~ /<<'(\w+)'/ ) { $tag = $1 }
             $line =~ s/^\s*#.*$//;
-            $line =~ s/\s#\s.*$//;
+            $line =~ s/\s#.*$//;
+            $line =~ s/\bq[qw]?\{[^{}]*\}//g;
+            $line =~ s/\bq[qw]?\([^()]*\)//g;
+            $line =~ s/\bq[qw]?\[[^\[\]]*\]//g;
+            $line =~ s/\bq[qw]?<[^<>]*>//g;
+            $line =~ s/\bq[qw]?([^\w\s{(\[<]).*?\1//g;
             $line =~ s/'(?:\\.|[^'\\])*'//g;
             $line =~ s/"(?:\\.|[^"\\])*"//g;
             push @lines, $line;
@@ -2752,7 +2757,7 @@ sub _await_frame1 {
         my $t = $hb_strip->($src);
         $t =~ s/^sub (?:_heartbeat\w*|_await_staging) \{.*?^\}//gms;
         my @loops;
-        while ( $t =~ /\b(?:while|until|for|foreach)\s*(?:\([^\n;]*?(?:\([^\n]*?\))?[^\n;]*?\))?\s*\{/g ) {
+        while ( $t =~ /\b(?:while|until|for|foreach)\b\s*(?:my\s+\$\w+\s*)?(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?\s*\{/g ) {
             my ( $start, $head, $brace ) = ( $-[0], $&, pos($t) - 1 );
             my $depth = 0;
             my $end   = length $t;
@@ -2823,6 +2828,12 @@ sub _await_frame1 {
             [ 'stacked sleep9', "Time::HiRes::sleep(9);\n" x 21 ],
             [ 'modifier',      "Time::HiRes::sleep(0.05) while !-e \$gate;\n" ],
             [ 'busy deadline', "my \$x = time() + 60;\nwhile (time() < \$x) { poll(); }\n" ],
+            [ 'tight comment', "while (time() < \$x) { #_heartbeat(1)\n sleep 1; }\n" ],
+            [ 'word comment',  "while (time() < \$x) { #x _heartbeat(1)\n sleep 1; }\n" ],
+            [ 'q string beat', "while (time() < \$x) { my \$s = q{_heartbeat(1)}; sleep 1; }\n" ],
+            [ 'for my',        "for my \$i (1 .. 240) { Time::HiRes::sleep(0.5); }\n" ],
+            [ 'c for',         "for (my \$i = 0; \$i < 240; \$i++) { Time::HiRes::sleep(0.5); }\n" ],
+            [ 'multiline while', "while (\n \$waited < 240\n) {\n Time::HiRes::sleep(1); \$waited++; }\n" ],
         );
         my @escaped = grep { !$hb_guard->( $_->[1] ) } @mutants;
         my @good = $hb_guard->(
@@ -2890,6 +2901,7 @@ sub _await_frame1 {
         # in order, comments already stripped.
         if ( defined $body{_await_http} ) {
             my $b = $body{_await_http};
+            $b = substr( $b, index( $b, 'while' ) ) if index( $b, 'while' ) >= 0;
             my $probe = index( $b, '_http_status(' );
             push @missing, '_await_http no beat before its probe'
               if $probe < 0 || substr( $b, 0, $probe ) !~ /_heartbeat\(/;
@@ -2908,10 +2920,39 @@ sub _await_frame1 {
         push @missing, 'ajax set is not the 12 trees at their counts'
           if join( q{,}, map { "$_=$trees{$_}" } sort keys %trees ) ne
           'daemon.pl=2,deep.pl=6,detached.pl=1,escapee.pl=3,leaf.pl=1,orphan.pl=2,slowterm.pl=2,stubborn-child.pl=2,stubborn-root.pl=2,tree.pl=3,two.pl=2,wide.pl=9';
-        for my $n ( 45, 60, 90, 120 ) {
-            push @missing, "inline $n s deadline gone"
-              if $t !~ /time\(\)\s*\+\s*$n\b/;
+        # Inline seats exact (Marta re-attack): every
+        # deadline assignment by variable and bound, counted,
+        # outside the drive helpers (their bounds pinned
+        # above as parameters) and the heartbeat helpers;
+        # cutting load 60 to 6 or settle 120 to 12 reds.
+        # Long sleep durations likewise, _heartbeat_sleep
+        # counting at its stated duration, so 20/40 cannot
+        # become 2/4.
+        my $census_src = $t;
+        $census_src =~ s/^sub (?:_drive_ajax|_drive_ws|_heartbeat\w*) \{.*?^\}//gms;
+        my %dl;
+        while ( $census_src =~ /\$(\w+)\s*=\s*(?:Time::HiRes::)?time\(\)\s*\+\s*([^;]+);/g ) {
+            my ( $v, $b ) = ( $1, $2 ); $b =~ s/\s+//g; $dl{"$v+$b"}++;
         }
+        my $dl_got = join( q{,}, map { "$_=$dl{$_}" } sort keys %dl );
+        push @missing, "deadline seats moved: $dl_got" if $dl_got ne 'adl+20=1,bdl+20=1,deadline+$bound=4,deadline+($bound||30)=1,deadline+($bound||40)=1,deadline+($bound||90)=1,deadline+10=1,deadline+180=1,deadline+20=1,deadline+30=2,deadline+40=1,dl+15=1,dl+20=3,dl+30=1,dl+5=1,dl+90=1,f_dl+20=1,hold_window+3=1,load_deadline+60=1,rdl+15=1,rdl+5=1,sdeadline+120=1,settle+10=2,settle+2=1,settle_deadline+120=1,settle_deadline+45=1,stand+20=1,title_deadline+30=1,udl+5=1,wdl+20=1,window_deadline+30=1,window_deadline+60=1,zdeadline+10=1';
+        my %sl;
+        while ( $census_src =~ /(?:_heartbeat_sleep|Time::HiRes::sleep|\bsleep)\s*\(?\s*(\d+(?:\.\d+)?)/g ) {
+            $sl{$1}++ if $1 >= 2;
+        }
+        my $sl_got = join( q{,}, map { "$_=$sl{$_}" } sort { $a <=> $b } keys %sl );
+        push @missing, "long sleep durations moved: $sl_got" if $sl_got ne '2=2,3=1,5=1,20=1,40=1';
+        push @missing, 'bystander 20s is not a heartbeat sleep'
+          if $census_src !~ /_heartbeat_sleep\(\s*20\b/;
+        push @missing, 'past-grace 40s is not a heartbeat sleep'
+          if $census_src !~ /_heartbeat_sleep\(\s*40\b/;
+        # _await_staging keeps its 479 beat at its seat: on
+        # every poll, after the poll count and before the
+        # sample skip, half the owed cadence, diag whole.
+        my ($staging) = $raw =~ /^sub _await_staging \{(.*?)^\}/ms;
+        if ( !defined $staging
+            || $staging !~ /\$poll\+\+;.*?\$beat_now - \$last_beat >= \( \$bound < 60 \? \$bound : 60 \) \/ 2.*?issue 479 staging heartbeat: port %d waiting.*?next if \$poll % \$sample_every;/s )
+        { push @missing, '_await_staging 479 heartbeat seat moved or gone' }
         ok( !@missing,
             '732: exact call, default, poll and scale seats unmoved, http beats both sides of its probe' )
           or diag( join( '; ', @missing ) );
