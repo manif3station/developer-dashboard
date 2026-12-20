@@ -9,6 +9,7 @@ use Capture::Tiny qw(capture);
 use lib 'lib';
 
 use Developer::Dashboard::CLI::RuntimeControl ();
+use Developer::Dashboard::RuntimeManager ();
 
 # Issue 574: d2 stop reported rc=0 on the 550 Mac rig while
 # the menu foreground and helper stood orphaned. Since 479
@@ -44,6 +45,7 @@ use Developer::Dashboard::CLI::RuntimeControl ();
 {
     package Test::I574::Collectors;
     sub new { return bless {}, $_[0] }
+    sub record_stopped { return 1 }
 }
 
 sub run_lifecycle {
@@ -142,6 +144,121 @@ sub web_result {
     my $r=web_result('left standing'); $r->{action}='restart'; $r->{scope}='web';
     my ($rc)=run_lifecycle('restart',$r,'web','-o','json');
     isnt($rc,0,'restart web JSON left standing is non-zero');
+}
+
+
+# The result itself must carry the survivor (Ryan ruling,
+# 20 Dec 2026: in 574, not a follow-up). stop_collectors
+# warns an unproven pidfile holder is left standing, then
+# pushes status 'stopped'; the all scope goes further and
+# maps bare names to 'stopped'; and proof lost between the
+# judgement and _ensure_collector_pid_stopped warns left
+# standing, returns 1 and is written stopped too. An rc fix
+# reading that result sees no survivor. Real
+# stop_collectors/stop_target/stop_all here; only discovery,
+# supervision, the process table and the runner are staged.
+{
+    package Test::I574::Runner;
+    sub new { return bless {}, $_[0] }
+    sub stop_loop { return undef }    # the runner refused it
+}
+{
+    package Test::I574::Manager;
+    our @ISA = ('Developer::Dashboard::RuntimeManager');
+    sub make {
+        my ( $class, %a ) = @_;
+        return bless {
+            runner     => Test::I574::Runner->new,
+            collectors => Test::I574::Collectors->new,
+            targets    => $a{targets},
+            running    => $a{running} || {},
+            proven     => $a{proven}  || [],
+        }, $class;
+    }
+    sub _collector_stop_targets { return map { +{%$_} } @{ $_[0]->{targets} } }
+    sub _stop_collector_supervisor            { return 1 }
+    sub _remove_collector_supervisor_targets  { return 1 }
+    sub _runtime_marker_judgement             { return undef }
+    sub _same_pid_namespace                   { return 1 }
+    sub _pid_is_running { return $_[0]->{running}{ $_[1] } ? 1 : 0 }
+    sub _collector_pid_proven {
+        my $self = shift;
+        return @{ $self->{proven} } ? shift @{ $self->{proven} } : 0;
+    }
+    sub stop_web              { return 37629 }
+    sub stop_progress_tasks   { return [] }
+    sub restart_progress_tasks { return [] }
+}
+sub unproven_manager {
+    my (%a) = @_;
+    return Test::I574::Manager->make(
+        targets => [ { name => 'c1', pid => 424242 } ],
+        running => { 424242 => 1 },
+        %a,
+    );
+}
+sub run_with {
+    my ( $manager, $command, @argv ) = @_;
+    my $rc;
+    my ( $out, $err ) = capture {
+        $rc = Developer::Dashboard::CLI::RuntimeControl::run_runtime_command(
+            command => $command, args => \@argv, runtime => $manager,
+            config => Test::I574::Config->new,
+            collectors => Test::I574::Collectors->new );
+    };
+    return ( $rc, $out, $err );
+}
+{
+    my ( $result, $err );
+    my ( undef, $e ) = capture { $result = unproven_manager()->stop_target( scope => 'collector' ) };
+    $err = $e;
+    like( $err, qr/unproven.*left standing/s,
+        'premise: the unproven holder really is warned left standing' );
+    is( $result->{collectors}[0]{status}, 'left standing',
+        'the result carries left standing, never a false stopped' );
+}
+{
+    my ( $rc, $out, $err ) = run_with( unproven_manager(), 'stop', 'collector' );
+    isnt( $rc, 0, 'collector stop with an unproven survivor is non-zero' );
+    like( $out, qr/left standing/, 'the table names the survivor' );
+    unlike( $out, qr/c1\s+stopped/, 'the table never writes it stopped' );
+}
+{
+    my ( $rc, $out ) = run_with( unproven_manager(), 'stop', 'collector', '-o', 'json' );
+    isnt( $rc, 0, 'JSON parity: the same survivor is non-zero' );
+    like( $out, qr/"status"\s*:\s*"left standing"/, 'JSON parity: status is left standing' );
+}
+{
+    my $result;
+    capture { $result = unproven_manager()->stop_target( scope => 'all' ) };
+    is( $result->{web}{status}, 'stopped', 'control: all scope web really stopped' );
+    is( $result->{collectors}[0]{status}, 'left standing',
+        'all scope carries the collector verdict, not bare names mapped to stopped' );
+    my ($rc) = run_with( unproven_manager(), 'stop' );
+    isnt( $rc, 0, 'all-scope stop over that survivor is non-zero' );
+}
+{
+    # Proof standing at the judgement, gone at the send:
+    # _ensure warns left standing and returns 1.
+    my $result;
+    my ( undef, $err ) = capture {
+        $result = unproven_manager( proven => [1] )->stop_target( scope => 'collector' ) };
+    like( $err, qr/unproven.*left standing/s,
+        'premise: proof lost before the send is warned left standing' );
+    is( $result->{collectors}[0]{status}, 'left standing',
+        'that survivor is left standing in the result too, never stopped' );
+}
+{
+    my $dead = Test::I574::Manager->make(
+        targets => [ { name => 'c1', pid => 424242 } ], running => {} );
+    my $result = $dead->stop_target( scope => 'collector' );
+    is( $result->{collectors}[0]{status}, 'stopped',
+        'control: a holder already gone is stopped' );
+    my ($rc) = run_with(
+        Test::I574::Manager->make(
+            targets => [ { name => 'c1', pid => 424242 } ], running => {} ),
+        'stop', 'collector' );
+    is( $rc, 0, 'control: that clean collector stop stays rc=0' );
 }
 
 # Boundary (Ryan, 19 Dec 2026, confirmed 20 Dec): 619 owns
