@@ -274,14 +274,43 @@ sub _csrf_forbidden_response {
 }
 
 
+# _accept_parts($text, $separator)
+# Issue 740: split one Accept list on a separator that stands
+# outside any quoted string, honouring quoted-pair escapes, so
+# a comma or semicolon inside a parameter value is data and
+# never a new entry or parameter. A quote left open keeps the
+# rest whole and is named, never guessed closed.
+# Input: text, one separator character.
+# Output: list of [part, unclosed-quote boolean].
+sub _accept_parts {
+    my ( $text, $separator ) = @_;
+    my @parts;
+    my $part   = '';
+    my $quoted = 0;
+    my @chars  = split //, $text;
+    while (@chars) {
+        my $char = shift @chars;
+        if ( $quoted && $char eq '\\' && @chars ) { $part .= $char . shift @chars; next }
+        if ( $char eq '"' ) { $quoted = !$quoted; $part .= $char; next }
+        if ( !$quoted && $char eq $separator ) { push @parts, [ $part, 0 ]; $part = ''; next }
+        $part .= $char;
+    }
+    push @parts, [ $part, $quoted ? 1 : 0 ];
+    return @parts;
+}
+
 # _browser_navigation()
 # Issue 740: a browser navigation is a GET whose Accept
-# explicitly lists text/html with a non-zero quality. No
-# Accept, wildcards, a q=0 refusal in any parameter position
-# and every other method keep the standing body byte for byte,
-# so no machine client is ever reshelled on a guess. The
-# request judged is the one dispatch_request or root_response
-# is serving, never a header reconstructed after the fact.
+# explicitly lists text/html with a non-zero quality. The
+# request judged is the outermost one that arrived, so an
+# internal bookmark forward re-dispatched as GET never shells
+# an outer POST or HEAD. Every text/html entry and every q
+# parameter on it, name case-insensitive, is judged whole:
+# any q=0, malformed quality or unclosed quote anywhere on
+# text/html is doubt, and doubt, no Accept, wildcards and
+# every other method keep the standing body byte for byte, so
+# no machine client is ever reshelled on a guess. A fault on
+# another media type says nothing about text/html.
 # Input: none. Output: boolean.
 sub _browser_navigation {
     my ($self) = @_;
@@ -289,22 +318,26 @@ sub _browser_navigation {
     return 0 if uc( $request->{method} || 'GET' ) ne 'GET';
     my $accept = ( $request->{headers} || {} )->{accept};
     return 0 if !defined $accept || ref $accept;
-    for my $entry ( split /,/, $accept ) {
-        my @parts = split /;/, $entry;
-        my $media = lc( _trim( shift @parts // '' ) );
+    my $html = 0;
+    for my $entry ( _accept_parts( $accept, ',' ) ) {
+        my @parts = _accept_parts( $entry->[0], ';' );
+        my $media = lc( _trim( ( shift @parts )->[0] // '' ) );
         next if $media ne 'text/html';
-        my $quality;
-        my $bad = 0;
+        return 0 if $entry->[1];
+        $html = 1;
         for my $param (@parts) {
-            next if $param !~ /\A\s*q\s*=\s*(.*?)\s*\z/i;
-            my $value = $1;
-            if ( $value =~ /\A(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)\z/ ) { $quality = $value + 0 }
-            else { $bad = 1 }
+            if ( $param->[0] !~ /\A\s*([^=\s]+)\s*=\s*(.*?)\s*\z/s ) {
+                return 0 if $param->[0] =~ /\A\s*q(?:\s|\z)/i;
+                next;
+            }
+            my ( $name, $value ) = ( $1, $2 );
+            next if lc($name) ne 'q';
+            return 0
+              if $value !~ /\A(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)\z/
+              || $value + 0 == 0;
         }
-        next if $bad;
-        return 1 if !defined $quality || $quality > 0;
     }
-    return 0;
+    return $html;
 }
 
 # _error_shell_response($status, $heading, $sentence)
@@ -1060,7 +1093,9 @@ sub dispatch_request {
     $args{path} = _utf8_text( $args{path} ) if defined $args{path};
     my $path   = $args{path} || '/';
     my $method = uc( $args{method} || 'GET' );
-    local $self->{_error_shell_request} = \%args;
+    # Issue 740: the outermost request decides the error shell;
+    # a bookmark forward re-dispatched as GET inherits it whole.
+    local $self->{_error_shell_request} = $self->{_error_shell_request} || \%args;
 
     if ( $path =~ m{^/app/(.+)$} ) {
         # PATH_INFO stands decoded once already, and validation
