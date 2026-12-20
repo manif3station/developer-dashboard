@@ -3936,7 +3936,7 @@ SKIP: {
             # (boolean, single-quoted, unquoted) on form, Play,
             # body and source, nameless inputs included, so a
             # saved-page signal is never lost by the harness.
-            my $all_attrs = sub { my %o; while ( ( $_[0] // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my $all_attrs = sub { my ($attr_text) = @_; my %o; while ( ( $attr_text // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
             my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
             my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
@@ -4373,7 +4373,7 @@ CHILD
             # (boolean, single-quoted, unquoted) on form, Play,
             # body and source, nameless inputs included, so a
             # saved-page signal is never lost by the harness.
-            my $all_attrs = sub { my %o; while ( ( $_[0] // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my $all_attrs = sub { my ($attr_text) = @_; my %o; while ( ( $attr_text // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
             my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
             my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
@@ -5665,7 +5665,7 @@ CHILD
             # (boolean, single-quoted, unquoted) on form, Play,
             # body and source, nameless inputs included, so a
             # saved-page signal is never lost by the harness.
-            my $all_attrs = sub { my %o; while ( ( $_[0] // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my $all_attrs = sub { my ($attr_text) = @_; my %o; while ( ( $attr_text // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
             my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
             my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
@@ -6029,7 +6029,7 @@ CHILD
             # (boolean, single-quoted, unquoted) on form, Play,
             # body and source, nameless inputs included, so a
             # saved-page signal is never lost by the harness.
-            my $all_attrs = sub { my %o; while ( ( $_[0] // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my $all_attrs = sub { my ($attr_text) = @_; my %o; while ( ( $attr_text // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
             my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
             my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
@@ -14855,6 +14855,77 @@ RACE627
           or diag "location $location $error";
     }
 
+
+    # CodeRabbit, PR 681, 20 Dec 2026: the one decode makes an
+    # encoded self bookmark reach itself, and the forward had no
+    # cycle or depth guard at all, literal cycles pre-existing.
+    # The class is pinned, never the encoded spelling alone. A
+    # dispatch counter is the hard guard in the test itself:
+    # forty dispatches and it dies, on every leg alike, so an
+    # unguarded product reds in seconds and no proof ever hangs
+    # on this cell. A correct refusal answers far under it.
+    {
+        my $guarded625 = sub {
+            my ($id, $query) = @_;
+            my $count = 0;
+            my $orig  = \&Developer::Dashboard::Web::App::dispatch_request;
+            my ( $response, $error );
+            {
+                no warnings 'redefine';
+                local *Developer::Dashboard::Web::App::dispatch_request = sub {
+                    die "CYCLEGUARD625\n" if ++$count > 40;
+                    return $orig->(@_);
+                };
+                ( $response, $error ) = $request625->(
+                    path => "/app/$id", query => $query // 'dd_render=1' );
+            }
+            return ( $response, $error, $count );
+        };
+        my $refused625 = sub {
+            my ( $response, $count ) = @_;
+            return $response && $response->[0] == 400
+              && $text625->( $response->[2] ) eq "Bookmark cycle\n"
+              && $count <= 12;
+        };
+        $stand625->( 'loop625e', "/app/%6Coop625e\n" );
+        $stand625->( 'loop625l', "/app/loop625l\n" );
+        my ( $enc, $enc_err, $enc_n ) = $guarded625->('loop625e');
+        my ( $lit, $lit_err, $lit_n ) = $guarded625->('loop625l');
+        ok( $refused625->( $enc, $enc_n ) && $refused625->( $lit, $lit_n )
+              && ( $disk625->('loop625e') // '' ) eq "/app/%6Coop625e\n"
+              && ( $disk625->('loop625l') // '' ) eq "/app/loop625l\n",
+            '625 bookmark cycle: an encoded self bookmark and its literal twin are each refused exact 400 Bookmark cycle well under the forty dispatch guard, no target reflected and both files byte for byte, never a request that never returns' )
+          or diag 'encoded ' . ( $enc ? $enc->[0] : "died $enc_err" ) . " dispatches $enc_n"
+          . '; literal ' . ( $lit ? $lit->[0] : "died $lit_err" ) . " dispatches $lit_n";
+        $stand625->( 'cyc a625', "/app/cyc%20b625\n" );
+        $stand625->( 'cyc b625', "/app/cyc%20a625\n" );
+        $stand625->( 'cycentry625', "/app/cyc%20a625\n" );
+        my ( $two, $two_err, $two_n )   = $guarded625->('cyc a625');
+        my ( $into, $into_err, $into_n ) = $guarded625->('cycentry625');
+        ok( $refused625->( $two, $two_n ) && $refused625->( $into, $into_n )
+              && ( $disk625->('cyc a625') // '' ) eq "/app/cyc%20b625\n"
+              && ( $disk625->('cyc b625') // '' ) eq "/app/cyc%20a625\n",
+            '625 bookmark cycle: a two entry encoded cycle and a plain entry chaining into it are refused exact 400 Bookmark cycle under the guard, the files whole, a self only check never passing here' )
+          or diag 'two ' . ( $two ? $two->[0] : "died $two_err" ) . " dispatches $two_n"
+          . '; into ' . ( $into ? $into->[0] : "died $into_err" ) . " dispatches $into_n";
+        $stand625->( 'hop5 625', "/app/plain625\n" );
+        $stand625->( "hop$_ 625", '/app/hop' . ( $_ + 1 ) . "%20625\n" ) for 1 .. 4;
+        my ( $chain, $chain_err, $chain_n ) = $guarded625->('hop1 625');
+        $stand625->( 'q2 625', "https://example.test/cycle625\n" );
+        $stand625->( 'q1 625', "/app/q2%20625?keep625=9&dd_render=1\n" );
+        my ( $out, $out_err, $out_n ) = $guarded625->( 'q1 625', 'incoming625=3&dd_play=1' );
+        my $location = $out ? ( $out->[3]{Location} // '' ) : '';
+        ok( $renders625->( $chain, 'plain-mk625' )
+              && $out && $out->[0] == 302
+              && $location =~ m{\Ahttps://example\.test/cycle625\?}
+              && $location =~ /[?&]keep625=9(?:&|\z)/
+              && $location =~ /[?&]incoming625=3(?:&|\z)/
+              && $location !~ /dd_render|dd_play/,
+            '625 bookmark cycle control: a legitimate five hop encoded acyclic chain renders its target whole and a chain out to an external target carries its own and the incoming pair with the markers stripped, the cycle guard never swallowing a real chain' )
+          or diag 'chain ' . ( $chain ? $chain->[0] : "died $chain_err" )
+          . " dispatches $chain_n; location $location $out_err";
+    }
+
     # Group B, clean Play in the Node vm, the real served script
     # and the real app through the bridge. The capture carries
     # the served form and Play attributes whole into the stubs,
@@ -14926,7 +14997,7 @@ RACE627
             my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
             return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err",
                 $edit && $script ne '' && defined $play_attrs ? 1 : 0,
-                ( $play->{'data-play-url'} // '' ) ne '' ? 1 : 0 );
+                ( $play->{'data-play-url'} // '' ) ne '' ? 1 : 0, \@inputs );
         };
         my $carriers625 = sub {
             my ($f) = @_;
@@ -14982,12 +15053,18 @@ RACE627
         {
             my ( $label, $id, $content, $marker ) = @$case;
             $stand625->( $id, $content );
-            my ( $f, $err, $stood, $has_url ) = $capture625->(
+            my ( $f, $err, $stood, $has_url, $inputs625 ) = $capture625->(
                 'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
                 path => "/app/$id/edit" );
+            my @ordering625 = grep { ( $_->{name} // '' ) eq 'dd_ordering'
+                  && ( $_->{id} // '' ) eq 'dd-ordering' && ( $_->{value} // '' ) ne '' }
+              @{ $inputs625 || [] };
             $replay625->($f);
             my ( $followed, $path ) = $follow625->($f);
-            ok( $stood && $has_url && !@{ [ $carriers625->($f) ] }
+            ok( $stood && $has_url && @ordering625 == 1
+                  && !@{ [ $carriers625->($f) ] }
+                  && @{ $f->{navigations} || [] } == 1
+                  && $f->{navigations}[0] eq "/app/$id?dd_render=1"
                   && $path eq "/app/$id"
                   && $renders625->( $followed, $marker )
                   && ( $disk625->($id) // '' ) eq $content
