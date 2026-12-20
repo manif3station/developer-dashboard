@@ -239,13 +239,51 @@ is_deeply(
     { _parse_harness("ascii=5\r\nfirst_trunc4=1:f0\r\n") },
     { ascii => '5', first_trunc4 => '1:f0' },
     'CRLF harness output parses whole, never zero cases' );
-my %got;
-if ( -e $exe ) {
-    my ( $out, $err ) = capture { system { $exe } $exe };
-    %got = _parse_harness($out);
-    diag "harness stderr: $err" if $err;
+# The harness result is judged WHOLE (this is a memory-overread
+# ticket): a crash or abort after the last line, a non-zero exit,
+# stderr noise, a duplicate case, a garbage line or junk after a
+# CR inside a line must all red, never green the case cells.
+sub _harness_faults {
+    my ( $out, $err, $rc, $want_pairs ) = @_;
+    my @faults;
+    push @faults, 'rc ' . ( defined $rc ? $rc : 'undef' )
+      if !defined $rc || $rc != 0;
+    push @faults, "stderr: $err" if length( $err // '' );
+    my @pairs = _parse_harness( $out // '' );
+    push @faults, 'pairs ' . ( @pairs / 2 ) . " want $want_pairs"
+      if @pairs / 2 != $want_pairs;
+    my %seen;
+    for ( my $i = 0; $i < @pairs; $i += 2 ) {
+        push @faults, "duplicate $pairs[$i]" if $seen{ $pairs[$i] }++;
+    }
+    for my $line ( split /\n/, _normalise_line_endings( $out // '' ), -1 ) {
+        next if $line eq '';
+        push @faults, "unparsed line: $line"
+          if $line !~ /^[a-z0-9_]+=\S+$/;
+    }
+    return @faults;
 }
-is( scalar keys %got, 32, 'harness answered every staged case' );
+ok( _harness_faults( "ascii=5\n", '', 6,    1 ), 'staged signal death reds' );
+ok( _harness_faults( "ascii=5\n", '', 256,  1 ), 'staged non-zero exit reds' );
+ok( _harness_faults( "ascii=5\n", "boom\n", 0, 1 ), 'staged stderr noise reds' );
+ok( _harness_faults( "ascii=9\nascii=5\n", '', 0, 1 ),
+    'staged wrong-then-right duplicate reds' );
+ok( _harness_faults( "ascii=5\ngarbage here\n", '', 0, 1 ),
+    'staged garbage line reds' );
+ok( _harness_faults( "ascii=5\rjunk\n", '', 0, 1 ),
+    'staged junk after a CR inside a line reds' );
+is_deeply( [ _harness_faults( "ascii=5\r\n", '', 0, 1 ) ], [],
+    'clean CRLF result has no faults' );
+my %got;
+my ( $h_out, $h_err, $h_rc ) = ( '', '', undef );
+if ( -e $exe ) {
+    ( $h_out, $h_err ) = capture { $h_rc = system { $exe } $exe };
+    %got = _parse_harness($h_out);
+}
+is( $h_rc, 0, 'harness exited 0, no crash or signal after printing' );
+is( $h_err, '', 'harness stderr is empty' );
+is_deeply( [ _harness_faults( $h_out, $h_err, $h_rc, 32 ) ], [],
+    'harness judged whole: 32 pairs, no duplicate, every line parses' );
 
 my %want = (
     ascii                   => 5,
