@@ -32,15 +32,16 @@ use lib "$Bin/../blib/arch";
 # Exact fixed plan (777 AC3), arithmetic every leg. Skips emit
 # their exact named counts, so stageable or not never moves it:
 # POSIX 10 = 1 canonpath premise + 9 seam cells (build-fail skip 9).
-# Windows 186 = S1 52 (26/arm) + S2 18 + S2b 22 + drive-root 3
+# Windows 194 = S1 52 (26/arm) + S2 18 + S2b 22 + drive-root 3
 # + S3 15 + S4 3 + S5 6 + S6 2 + S7 8 + S8 8 + S9 3 + S10 10
 # (=150, proven on the leg by proof 1501, plan 1..150)
-# + S11 6 + S11b 6 + S12 2 + S13 22 (premise 1, tolerant probe 1
-# + 11, rooted missing premise 1, sensitive premise 1 + 7; the
-# sensitive premise HARD both Windows legs, premise-red skip 7;
+# + S11 6 + S11b 6 + S12 2 + S13 30 (premise 1, tolerant probe 1
+# + 11 + drive-relative tolerant 2 + bare unused drive 2, rooted
+# missing premise 1, sensitive premise 1 + 11; the sensitive
+# premise HARD both Windows legs, premise-red skip 11;
 # rooted sensitive/unqueryable skip 2). A dropped cell
 # reds the plan.
-plan tests => $^O eq 'MSWin32' ? 186 : 10;
+plan tests => $^O eq 'MSWin32' ? 194 : 10;
 
 # POSIX // parity (hostile fault 3): judged at the compiled C seam,
 # because staging a real / layer through the helper would chmod the
@@ -931,6 +932,24 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
             is( $rc4, 0, '777 rooted: renders' ) or diag $e4;
             is( scalar @$rpair, scalar @$rone, '777 rooted: tolerant drive root still dedups to one' );
         }
+        # Hostile gap: drive-relative arm the fix names. For the
+        # CURRENT drive its current directory is the process
+        # directory, so it stages here exactly.
+        {
+            my $drv = substr( $proc, 0, 2 );
+            my ( undef, undef, undef, $done ) = $rel->( $proc, $home, $drv . 'CaseHome\Gone777' );
+            my ( $rcd, undef, $ed, $dpair ) = $rel->( $proc, $home, $drv . 'CaseHome\Gone777', $drv . 'casehome\gone777' );
+            is( $rcd, 0, '777 drive-relative tolerant: renders' ) or diag $ed;
+            is( scalar @$dpair, scalar @$done, '777 drive-relative tolerant: miscased filename dedups to one' );
+          SKIP: {
+                my ($free) = grep { !-e "$_:\\" } ( 'Q' .. 'Z' );
+                skip 'no unused drive letter on this leg, bare-drive arm named unrun', 2 if !$free;
+                my ( undef, undef, undef, $bone ) = $rel->( $proc, $home, "$free:" );
+                my ( $rcb, undef, $eb, $bpair ) = $rel->( $proc, $home, "$free:", lc($free) . ':' );
+                is( $rcb, 0, '777 bare unused drive: renders' ) or diag $eb;
+                is( scalar @$bpair, scalar @$bone, '777 bare drive letter carries no case: Q: and q: one layer' );
+            }
+        }
         # Existing tolerant control.
         make_path( File::Spec->catdir( $proc, 'RelHome777', 'Layer777' ) );
         my ( undef, undef, undef, $xone ) = $rel->( $proc, $home, 'RelHome777\Layer777' );
@@ -968,7 +987,7 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
         ok( $distinct,
             '777 premise HARD both Windows legs: real case-sensitive governing directory, both names exist, no skip' );
       SKIP: {
-            skip 'premise red above, deciding cells unjudged never a pass', 7 if !$distinct;
+            skip 'premise red above, deciding cells unjudged never a pass', 11 if !$distinct;
             my ( $rc1, undef, $e1, $one ) = $rel->( $proc, $home, 'CaseHome\Gone777' );
             is( $rc1, 0, '777 sensitive control: one missing relative layer renders' ) or diag $e1;
             my ( $rc2, $out2, $e2, $pair ) = $rel->( $proc, $home, 'CaseHome\Gone777', 'casehome\Gone777' );
@@ -985,6 +1004,18 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
             is( $rc3, 0, '777 existing sensitive: renders' ) or diag $e3;
             is( scalar @$xpair, scalar(@$xone) + 1,
                 '777 existing sensitive: both real directories retained' );
+            # Drive-relative sensitive: filename judged exactly,
+            # drive letter never carries case (strcmp a+2 arm).
+            my $drv = substr( $proc, 0, 2 );
+            my ( $rc4, undef, $e4, $done ) = $rel->( $proc, $home, $drv . 'CaseHome\Gone777' );
+            is( $rc4, 0, '777 drive-relative sensitive control: renders' ) or diag $e4;
+            my ( $rc5, undef, $e5, $dpair ) = $rel->( $proc, $home, $drv . 'CaseHome\Gone777', $drv . 'casehome\Gone777' );
+            is( $rc5, 0, '777 drive-relative sensitive miscased: renders' ) or diag $e5;
+            is( scalar @$dpair, scalar(@$done) + 1,
+                '777 drive-relative sensitive: distinct filenames keep BOTH lookups' );
+            my ( undef, undef, undef, $lpair ) = $rel->( $proc, $home, $drv . 'CaseHome\Gone777', ( $drv =~ /\A[A-Z]/ ? lc($drv) : uc($drv) ) . 'CaseHome\Gone777' );
+            is( scalar @$lpair, scalar @$done,
+                '777 drive-relative sensitive: miscased drive letter, exact filename, still one' );
         }
     }
 }
