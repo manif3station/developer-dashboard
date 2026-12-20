@@ -5797,9 +5797,8 @@ sub _m7_windows_api_with_fail {
 # second, so the two fileno calls in the helper see different
 # answers). The stream tests localise $^O to MSWin32 and drive
 # the section-6i fake peek for the real byte counts, a lying
-# peek (Call reports zero available while the pipes hold data)
-# for the post-exit drain cells - the data must be invisible to
-# the readiness poll but present for the drain - and a dying
+# peek (Call reports zero on the readiness poll, then ready in
+# the drain) for the post-exit drain cells, and a dying
 # peek for the fatal path. The worker pid is a GoRoutine child
 # that has already exited, polled through process_exited without
 # reaping so the child-exited check sees it. The write ends of
@@ -5825,18 +5824,30 @@ my $M7_PR = Developer::Dashboard::PageRuntime->new( paths => $M7_PATHS );
     }
 }
 
-# M7::LyingPeek: a PeekNamedPipe that always reports zero bytes
-# available, while the real pipes hold data. The post-exit drain
-# then sees the data the readiness poll could not.
+# M7::LatePeek (issue 760): a PeekNamedPipe that reports zero
+# bytes on the FIRST call for each handle, then ready. Issue 656
+# made the post-exit drain ready-only through this same peek, so
+# the old permanently-lying peek staged a premise real
+# PeekNamedPipe cannot produce (data in a pipe means available
+# above zero; a closed pipe fails the call and is ready for
+# EOF) and the drain rightly never ran. Lying only for the
+# readiness poll keeps the staging honest: the bytes are
+# invisible to that poll, the exited worker sends the stream
+# into the post-exit drain, and there the peek answers ready,
+# as it would for bytes that landed (or EOF) after the poll.
+# The answers are recorded so each cell can assert its premise:
+# a drain that is dropped never asks again, and reds.
 {
-    package M7::LyingPeek;
+    package M7::LatePeek;
     sub new {
         my ($class) = @_;
-        return bless {}, $class;
+        return bless { seen => {}, answers => [] }, $class;
     }
     sub Call {
-        my ($self) = @_;
-        $_[5] = pack 'L', 0;
+        my ( $self, $handle ) = @_;
+        my $avail = $self->{seen}{$handle}++ ? 1 : 0;
+        push @{ $self->{answers} }, $avail;
+        $_[5] = pack 'L', $avail;
         return 1;
     }
 }
@@ -6024,16 +6035,21 @@ sub _m7_ajax_pipes_with_data {
 }
 
 # 8d: B 982 true/false, B 986 true/false - the post-exit drain,
-# reached through a lying peek so the data is invisible to the
-# readiness poll but present for the drain.
+# reached through a late peek (issue 760): invisible to the
+# readiness poll, ready in the drain. The quiet
+# descendant-held pipe is not restaged here: t/1216 already
+# judges it end to end on each leg's own road (silent and
+# stderr-dripping descendants, bounded answer, descendant
+# unsignalled), and a blocking drain reds there by elapsed.
 {
     my ( $m7_pr_out, $m7_pr_err, $m7_pr_pid ) = _m7_ajax_pipes_with_data( "M7 ajax out\n", "M7 ajax err\n" );
     my ( @m7_pr_out_chunks, @m7_pr_err_chunks );
     my $m7_pr_result;
+    my $m7_pr_peek = M7::LatePeek->new();
     {
         local $^O = 'MSWin32';
         no warnings qw(redefine prototype);
-        local *Win32::API::new = sub { return M7::LyingPeek->new(); };
+        local *Win32::API::new = sub { return $m7_pr_peek; };
         $m7_pr_result = $M7_PR->_stream_saved_ajax_windows(
             pid           => $m7_pr_pid,
             path          => 'm7.pl',
@@ -6043,6 +6059,10 @@ sub _m7_ajax_pipes_with_data {
             stderr_writer => sub { push @m7_pr_err_chunks, $_[0]; return 1; },
         );
     }
+    is( join( ',', @{ $m7_pr_peek->{answers} }[ 0, 1 ] ), '0,0',
+        'section 8: premise - both handles were invisible to the readiness poll' );
+    ok( scalar( grep { $_ > 0 } @{ $m7_pr_peek->{answers} } ) >= 2,
+        'section 8: premise - the post-exit drain asked the peek again and found both handles ready' );
     is( $m7_pr_result->{disconnected}, 0, 'section 8: a clean post-exit drain does not disconnect' );
     is( join( '', @m7_pr_out_chunks ), "M7 ajax out\n", 'section 8: the post-exit drain delivers the stdout bytes' );
     is( join( '', @m7_pr_err_chunks ), "M7 ajax err\n", 'section 8: the post-exit drain delivers the stderr bytes' );
@@ -6050,37 +6070,41 @@ sub _m7_ajax_pipes_with_data {
 {
     my ( $m7_pr_out, $m7_pr_err, $m7_pr_pid ) = _m7_ajax_pipes_with_data( "M7 ajax out\n", "M7 ajax err\n" );
     my $m7_pr_result;
+    my $m7_pr_refused = 0;
     {
         local $^O = 'MSWin32';
         no warnings qw(redefine prototype);
-        local *Win32::API::new = sub { return M7::LyingPeek->new(); };
+        local *Win32::API::new = sub { return M7::LatePeek->new(); };
         $m7_pr_result = $M7_PR->_stream_saved_ajax_windows(
             pid           => $m7_pr_pid,
             path          => 'm7.pl',
             stdout        => $m7_pr_out,
             stderr        => $m7_pr_err,
-            stdout_writer => sub { return 0; },
+            stdout_writer => sub { $m7_pr_refused++; return 0; },
             stderr_writer => sub { return 1; },
         );
     }
+    is( $m7_pr_refused, 1, 'section 8: premise - the refusing writer was really called with post-exit bytes' );
     is( $m7_pr_result->{disconnected}, 1, 'section 8: a writer that refuses disconnects the stream' );
 }
 {
     my ( $m7_pr_out, $m7_pr_err, $m7_pr_pid ) = _m7_ajax_pipes_with_data( "M7 ajax out\n", "M7 ajax err\n" );
     my $m7_pr_result;
+    my $m7_pr_writer_calls = 0;
     {
         local $^O = 'MSWin32';
         no warnings qw(redefine prototype);
-        local *Win32::API::new = sub { return M7::LyingPeek->new(); };
+        local *Win32::API::new = sub { return M7::LatePeek->new(); };
         $m7_pr_result = $M7_PR->_stream_saved_ajax_windows(
             pid           => $m7_pr_pid,
             path          => 'm7.pl',
             stdout        => $m7_pr_out,
             stderr        => $m7_pr_err,
-            stdout_writer => sub { die "M7 writer die\n"; },
+            stdout_writer => sub { $m7_pr_writer_calls++; die "M7 writer die\n"; },
             stderr_writer => sub { return 1; },
         );
     }
+    is( $m7_pr_writer_calls, 1, 'section 8: premise - the dying writer was really called with post-exit bytes' );
     is( $m7_pr_result->{disconnected}, 0, 'section 8: a dying writer ends the stream through its error, not a disconnect' );
     like( $m7_pr_result->{error}, qr/M7 writer die/, 'section 8: a dying writer reports its error' );
 }
