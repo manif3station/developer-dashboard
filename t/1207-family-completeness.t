@@ -26,8 +26,10 @@ use warnings;
 # no-procfs staging abort, and skips only the POSIX roads
 # by name - the procfs tree, and the POSIX ajax cash-out,
 # whose getpgrp Windows Perl does not implement. The one
-# seat no seam drives, a refused descendant in a live
-# Standalone stop, is skipped by name on that leg.
+# seat no seam drove, a refused descendant in a live
+# Standalone stop, is issue 695 below: family proof
+# captured before the serve KILL, refusal at the seam
+# in the leaf die shape, the plain descendant live.
 # Bounds named: the escape cash-out is bounded and must
 # exit (TERM sweep only, KILL deferred to next cash-out),
 # and a child born after the final census is outside any
@@ -817,14 +819,447 @@ SKIP: {
     ok( @terminated == 1 && $terminated[0] == $MASTER,
         'issue 619 hostile control: the abort still ends the child itself, nobody else on suspicion' );
 }
-SKIP: {
-    # The one seat no seam in this file drives: a descendant
-    # refusing signals inside a live Standalone stop_web,
-    # real CIM table and real Job Object. Named owed on the
-    # leg that could stage it natively, never a green
-    # fiction; the seam cells above judge the verdicts.
-    skip 'issue 619 OWED native Windows: refused descendant in a live Standalone stop, real CIM and Job Object - skipped, not passed', 1
-      if $^O eq 'MSWin32';
+{
+    # Issue 695, Ryan ruling 19 Dec: proof available
+    # before the serve KILL may not be thrown away. The
+    # Windows census after the serve ends cannot prove a
+    # plain descendant (marker procfs-only, no descendant
+    # record, parent unlisted), so today a cooperating
+    # descendant proven by descent at entry is never ended
+    # and every such stop is unfinished for ever. Family
+    # proof is captured before the serve KILL (pid plus
+    # creation token, own scope), identity rechecked
+    # before any signal, cooperating proven descendants
+    # ended on the bounded ladder, standing ones named
+    # with the record retained, unproven or moved ones
+    # never signalled. A KILL the leaf refuses (the DACL
+    # shape: taskkill /F denied, _send_signal dies) is
+    # caught into the not-finished verdict, serve and
+    # descendant alike - a die is not the contract.
+    # Ryan shape ruling: caught means the CALLER catches
+    # the leaf die (the seam below stubs _send_signal
+    # dying, so a leaf returning 0 alone reds it).
+    # Elapsed deadline is NOT judged here (sleep is
+    # stubbed); that bound is owed to issue 618. What is
+    # judged is a bounded signal count.
+    # Live DACL limit, named: no DACL staging exists in
+    # the suite and none is proven bystander-safe on the
+    # Windows leg from here, so refusal is judged at this
+    # seam in the leaf's exact die shape, and the live
+    # cells below judge the plain descendant for real.
+    # Seam on every leg: CIM rows staged, no marker (the
+    # Windows truth), the record token proves the serve,
+    # descent alone proves its family while it stands.
+    my $GRANDCHILD = 613_904;
+    my ( $state, $rows, %live, @signals, $on_signal, $cleanups,
+        $real_leaf );
+    my $orig_send = \&Developer::Dashboard::RuntimeManager::_send_signal;
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
+    local *Developer::Dashboard::RuntimeManager::running_web = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_collector_supervisor_state = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { 7911 };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_managed_ajax_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_find_legacy_web_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+      sub { return [ grep { $live{ $_->{pid} } } @{ $rows || [] } ] };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { $live{ $_[1] } ? 1 : 0 };
+    local *Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { $cleanups++; 1 };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        my ( $self, $signal, @pids ) = @_;
+        return $orig_send->( $self, $signal, @pids ) if $real_leaf;
+        push @signals, [ $signal, @pids ];
+        $on_signal->( $signal, @pids ) if $on_signal;
+        return scalar @pids;
+    };
+    my $stage695 = sub {
+        my (%opt) = @_;
+        my $serve = $opt{serve} // $MASTER;
+        $state = { pid => $serve, host => '127.0.0.1', port => 7911,
+            status => 'running', kind => 'serve',
+            runtime => $paths->state_root, home => $paths->home,
+            startticks => '1000' };
+        $rows = [
+            { pid => $serve, ppid => 1, state => 'S', started => 1000 },
+            $opt{family} ? (
+                { pid => $CHILD, ppid => $serve, state => 'S',
+                  started => $opt{child_started} // 2000 },
+                $opt{grandchild}
+                ? { pid => $GRANDCHILD, ppid => $CHILD, state => 'S', started => 3000 }
+                : (),
+              ) : (),
+            { pid => $BYSTANDER, ppid => 1, state => 'S', started => 2000 },
+        ];
+        %live = map { $_->{pid} => 1 } @$rows;
+        @signals = (); ( $cleanups, $real_leaf ) = ( 0, 0 );
+        return $serve;
+    };
+    my $stop695 = sub {
+        my @warnings;
+        my $returned;
+        my $error = eval {
+            local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+            $returned = $manager->stop_web;
+            1;
+        } ? '' : $@;
+        return ( $returned, $error, \@warnings );
+    };
+    my $sent695 = sub {
+        my ( $pid, $signal ) = @_;
+        return grep {
+            ( !defined $signal || $_->[0] eq $signal )
+              && grep { $_ == $pid } @{$_}[ 1 .. $#{$_} ]
+        } @signals;
+    };
+
+    $stage695->( family => 1, grandchild => 1 );
+    ok( $manager->_proven_own_pid( $MASTER, kind => 'serve' )
+          && $manager->_proven_own_pid( $CHILD, kind => 'serve' )
+          && $manager->_proven_own_pid( $GRANDCHILD, kind => 'serve' )
+          && !$manager->_proven_own_pid( $BYSTANDER, kind => 'serve' ),
+        'issue 695 premise: record proves the Windows serve, bound descent its child and grandchild while it stands, bystander nobody' );
+
+    # Cooperating plain family: the serve dies on TERM,
+    # the family on whatever exact signal reaches it.
+    $on_signal = sub {
+        my ( $signal, @pids ) = @_;
+        delete $live{$_} for @pids;
+    };
+    my ( $returned, $error, $warnings ) = $stop695->();
+    ok( !$error && $returned && $returned == $MASTER && $cleanups
+          && !$live{$CHILD} && !$live{$GRANDCHILD}
+          && $sent695->($CHILD) && $sent695->($GRANDCHILD)
+          && !$live{$MASTER} && @signals <= 12,
+        'issue 695: a cooperating proven Windows family captured before the serve ends is ended with a bounded signal count and the stop finishes clean (elapsed deadline owed to 618)' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups error=$error warnings=@$warnings signals="
+      . join( ',', map { join ':', @$_ } @signals );
+    ok( $live{$BYSTANDER} && !$sent695->($BYSTANDER),
+        'issue 695 control: the unrecorded bystander takes no signal' );
+
+    # Refusing descendant, the leaf die shape: TERM
+    # reaches it and it stands, KILL is denied and the
+    # leaf dies exactly as taskkill /F denied does.
+    $stage695->( family => 1 );
+    $on_signal = sub {
+        my ( $signal, @pids ) = @_;
+        delete $live{$MASTER} if grep { $_ == $MASTER } @pids;
+        die "Failed to stop Windows process ids $CHILD: Access is denied\n"
+          if $signal eq 'KILL' && grep { $_ == $CHILD } @pids;
+    };
+    ( $returned, $error, $warnings ) = $stop695->();
+    ok( !$error && defined $returned && !$returned && !$cleanups
+          && $live{$CHILD} && !$live{$MASTER}
+          && $sent695->( $CHILD, 'TERM' ) && $sent695->( $CHILD, 'KILL' )
+          && grep( { /\b$CHILD\b/ } @$warnings )
+          && !$sent695->($BYSTANDER),
+        'issue 695: a proven descendant refusing TERM and a denied KILL is caught by the caller, named, retained, not finished, and the serve still ends - never a die, never clean' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups error=$error warnings=@$warnings signals="
+      . join( ',', map { join ':', @$_ } @signals );
+
+    # Identity moved inside the grace: the TERM went to
+    # the captured generation, the holder at the KILL
+    # recheck carries another token. No KILL may follow.
+    $stage695->( family => 1 );
+    $on_signal = sub {
+        my ( $signal, @pids ) = @_;
+        delete $live{$MASTER} if grep { $_ == $MASTER } @pids;
+        if ( $signal eq 'TERM' && grep { $_ == $CHILD } @pids ) {
+            $_->{started} = 9999 for grep { $_->{pid} == $CHILD } @$rows;
+        }
+    };
+    ( $returned, $error, $warnings ) = $stop695->();
+    ok( $sent695->( $CHILD, 'TERM' ) && !$sent695->( $CHILD, 'KILL' )
+          && $live{$CHILD} && !$live{$MASTER} && !$sent695->($BYSTANDER)
+          && !$error && defined $returned && !$returned && !$cleanups
+          && grep( { /\b$CHILD\b/ } @$warnings ),
+        'issue 695 control: a descendant pid reissued inside the grace takes no KILL on the captured proof, is named, and the stop is not finished with the record retained' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups error=$error warnings=@$warnings signals=" . join( ',', map { join ':', @$_ } @signals );
+
+    # Not proven before the KILL either: a child older
+    # than the serve it names is no bound descent.
+    $stage695->( family => 1, child_started => 500 );
+    ok( !$manager->_proven_own_pid( $CHILD, kind => 'serve' ),
+        'issue 695 premise: a descendant older than its named serve is unproven at entry' );
+    $on_signal = sub {
+        my ( $signal, @pids ) = @_;
+        delete $live{$MASTER} if grep { $_ == $MASTER } @pids;
+    };
+    ( $returned, $error, $warnings ) = $stop695->();
+    ok( !$sent695->($CHILD) && $live{$CHILD}
+          && defined $returned && !$returned && !$cleanups
+          && grep( { /\b$CHILD\b/ } @$warnings ),
+        'issue 695 control: an unproven descendant is named and retained, never signalled on descent alone' )
+      or diag "returned=" . ( $returned // 'undef' ) . " error=$error warnings=@$warnings";
+
+    # Q2 whole, real leaf: a proven serve whose taskkill
+    # is denied both steps. The serve pid is a real own
+    # bounded sleeper (kill 0 in the branch must see it);
+    # taskkill is a script file that logs its argv and
+    # denies, so _send_signal itself judges the failure.
+    my $sleeper = File::Spec->catfile( $home, 'i695-sleeper.pl' );
+    open my $sfh, '>', $sleeper or die "sleeper: $!";
+    print {$sfh} "sleep 120;\n";
+    close $sfh;
+    my $tk_log = File::Spec->catfile( $home, 'i695-taskkill.log' );
+    my $fake_tk = File::Spec->catfile( $home, 'i695-taskkill.pl' );
+    open my $tfh, '>', $fake_tk or die "taskkill: $!";
+    print {$tfh} 'open my $f, ">>", $ENV{I695TK} or exit 1;'
+      . ' print {$f} join(chr(32), @ARGV) . chr(10); close $f;'
+      . ' print STDERR "ERROR: Access is denied.\n"; exit 1;';
+    close $tfh;
+    local $ENV{I695TK} = $tk_log;
+    local *Developer::Dashboard::RuntimeManager::_taskkill_command =
+      sub { ( $^X, $fake_tk ) };
+    my $serve_pid;
+    my $serve_fh;
+    if ( $^O eq 'MSWin32' ) {
+        $serve_pid = system( 1, $^X, $sleeper );
+    }
+    else {
+        # Pipe open, the suite spawn shape (t/100): no direct
+        # Perl fork anywhere (t/246, proof 1379).
+        $serve_pid = open $serve_fh, '-|', $^X, $sleeper;
+        die "spawn sleeper: $!" if !$serve_pid;
+    }
+    $stage695->( serve => $serve_pid );
+    $real_leaf = 1;
+    ( $returned, $error, $warnings ) = $stop695->();
+    # A missing log is a red premise cell, never a fatal:
+    # this is a bare block, so return would die outside a
+    # subroutine. The reader sub yields '' as a value.
+    my $read_tk = sub {
+        open my $f, '<', $tk_log or return '';
+        local $/;
+        return <$f> // '';
+    };
+    my $tk = $read_tk->();
+    ok( $tk =~ m{/PID \Q$serve_pid\E\b[^\n]*/F},
+        'issue 695 premise: the forced KILL really reached taskkill for the proven serve' )
+      or diag "taskkill log=$tk";
+    ok( !$error && defined $returned && !$returned && !$cleanups
+          && grep( { /\b$serve_pid\b/ } @$warnings ),
+        'issue 695 Q2: a proven serve refusing taskkill /F returns not finished, named and retained, never a die' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups error=$error warnings=@$warnings";
+    my $tk_before = length $tk;
+    ( $returned, $error, $warnings ) = $stop695->();
+    my $tk_after = $read_tk->();
+    my $tk_fresh = length $tk_after > $tk_before ? substr( $tk_after, $tk_before ) : '';
+    ok( !$error && defined $returned && !$returned && !$cleanups
+          && grep( { /\b$serve_pid\b/ } @$warnings )
+          && $tk_fresh =~ m{/PID \Q$serve_pid\E\b[^\n]*/F},
+        'issue 695 Q2: a second stop over the refusing serve makes a fresh forced taskkill attempt, names the serve, and repeats the verdict honestly' )
+      or diag "returned=" . ( $returned // 'undef' ) . " error=$error warnings=@$warnings fresh_taskkill=$tk_fresh";
+    if ( $^O eq 'MSWin32' ) { system( 'taskkill', '/PID', $serve_pid, '/F' ) }
+    else { kill 'KILL', $serve_pid; close $serve_fh }
+}
+if ( $^O eq 'MSWin32' ) {
+
+    # Issue 695, the live Windows seat, real CIM and real
+    # taskkill, no seams. Probe of record
+    # (records/i695-staging-probe.md): the detached
+    # Standalone serve is Start-Process, in no Job Object;
+    # Windows TERM is taskkill without /F and KILL is /F,
+    # which a same-account process cannot refuse; and the
+    # family census runs after the serve is killed, when a
+    # plain descendant is unprovable by construction (the
+    # marker is procfs-only, no descendant record exists,
+    # descent needs the parent in the listing, no anchor is
+    # passed). A proven descendant refusing KILL inside
+    # this census is therefore unreachable, not skipped:
+    # that limit is named here. Ryan ruling 19 Dec: proof
+    # available before the serve KILL is captured there,
+    # so the live shape judged whole is a plain descendant
+    # proven by descent at entry, outliving its serve on
+    # its own, ENDED by the stop and clean (elapsed
+    # deadline owed to issue 618, not judged here),
+    # bystander untouched. The cooperating control is
+    # SAME-SHAPE, named: its kill 0 parent poll may see
+    # a held Windows handle as live, so self-end versus
+    # the family ladder is not discriminated live; it
+    # judges only clean plus record consumed again. Refusal (DACL-denied /F) has no
+    # staging proven bystander-safe on this leg and is
+    # judged at the seam above in the leaf die shape,
+    # never claimed judged live. Children end on their
+    # own stop
+    # file, so cleanup is exact even on failure; every
+    # fixture lifetime is bounded.
+    require IO::Socket::INET;
+    my $fixture = File::Spec->catfile( $home, 'i695-fixture.pl' );
+    open my $ffh, '>', $fixture or die "fixture: $!";
+    print {$ffh} <<'FIXTURE';
+use strict; use warnings;
+my ( $mode, @a ) = @ARGV;
+my $nap = sub { select undef, undef, undef, 0.1 };
+if ( $mode eq 'child' ) {
+    my ( $parent, $kind, $stop ) = @a;
+    my $end = time() + 300;
+    while ( time() < $end && !-e $stop ) {
+        last if $kind eq 'cooperating' && !kill 0, $parent;
+        $nap->();
+    }
+    exit 0;
+}
+if ( $mode eq 'sleeper' ) {
+    my ($stop) = @a;
+    my $end = time() + 300;
+    $nap->() while time() < $end && !-e $stop;
+    exit 0;
+}
+# serve: child first, so it inherits no listener, then bind.
+my ( $port, $ready, $kind, $stop ) = @a;
+my $child = system( 1, $^X, $0, 'child', $$, $kind, $stop );
+require IO::Socket::INET;
+my $sock = IO::Socket::INET->new( LocalAddr => '127.0.0.1',
+    LocalPort => $port, Proto => 'tcp', Listen => 5, ReuseAddr => 0 )
+  or exit 3;
+open my $rf, '>', $ready or exit 4;
+print {$rf} "$child\n"; close $rf;
+my $end = time() + 300;
+$nap->() while time() < $end;
+FIXTURE
+    close $ffh or die "fixture: $!";
+
+    my $end_fixture = sub {
+        my ( $stop, @pids ) = @_;
+        open my $sf, '>', $stop; close $sf if $sf;
+        for ( 1 .. 50 ) {
+            last if !grep { $_ && kill 0, $_ } @pids;
+            select undef, undef, undef, 0.1;
+        }
+        # Exact own pids only, never a tree.
+        system( 'taskkill', '/PID', $_, '/F' )
+          for grep { $_ && kill 0, $_ } @pids;
+    };
+
+    # Bystander: unrecorded, unrelated, same account.
+    my $by_stop = File::Spec->catfile( $home, 'i695-bystander.stop' );
+    my $bystander = system( 1, $^X, $fixture, 'sleeper', $by_stop );
+
+    my $stage = sub {
+        my ($kind) = @_;
+        my $h = tempdir( CLEANUP => 1 );
+        # NOT local (proof 1379 root cause): state_base_root
+        # reads this variable on EVERY call, so a local here
+        # expired on return and the manager then looked for
+        # its record under the file-level root - no record,
+        # nobody proven, and the premise loop burned full
+        # CIM scans in silence past the failsafe. The caller
+        # keeps this root for the whole scenario and the
+        # next scenario replaces it.
+        $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} =
+          File::Spec->catdir( $h, 'state' );
+        my $p = Developer::Dashboard::PathRegistry->new( home => $h );
+        my $f = Developer::Dashboard::FileRegistry->new( paths => $p );
+        my $c = Developer::Dashboard::Config->new( files => $f, paths => $p );
+        my $m = bless { paths => $p, files => $f, config => $c },
+          'Developer::Dashboard::RuntimeManager';
+        my $probe = IO::Socket::INET->new( LocalAddr => '127.0.0.1',
+            LocalPort => 0, Proto => 'tcp', Listen => 1 );
+        my $port = $probe->sockport;
+        close $probe;
+        my $ready = File::Spec->catfile( $h, 'ready' );
+        my $stop  = File::Spec->catfile( $h, 'child.stop' );
+        my $serve = system( 1, $^X, $fixture, 'serve', $port, $ready, $kind, $stop );
+        my $child;
+        for ( 1 .. 300 ) {
+            if ( -f $ready && open my $rf, '<', $ready ) {
+                my $line = <$rf>; close $rf;
+                $child = $1 if defined $line && $line =~ /(\d+)/;
+                last if $child;
+            }
+            select undef, undef, undef, 0.1;
+        }
+        my $token = $serve ? $m->_identity_token($serve) : undef;
+        if ( $serve && $token ) {
+            $m->_write_web_state( {
+                host => '127.0.0.1', port => $port + 0, pid => $serve + 0,
+                status => 'running', kind => 'serve',
+                runtime => $p->state_root, home => $p->home,
+                startticks => $token->{ticks},
+            } );
+            $f->write( 'web_pid', "$serve\n" );
+        }
+        return ( $m, $serve, $child, $port, $stop, $token );
+    };
+
+    my $drive = sub {
+        my ($m) = @_;
+        my @warnings;
+        my $verdict;
+        my $ok = eval {
+            local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+            $verdict = $m->stop_web;
+            1;
+        };
+        return ( $ok, $verdict, \@warnings, $ok ? '' : $@ );
+    };
+
+    for my $kind (qw(plain cooperating)) {
+        my ( $m, $serve, $child, $port, $stop, $token ) = $stage->($kind);
+        # CIM may lag a just-born child: wait bounded for
+        # the row to stand, so a slow listing is never a
+        # product red.
+        my ( $row, $premise );
+        # Wall-clock bound, never a count of slow scans: one
+        # full CIM listing per try, handed to both gate
+        # judgements, and 60 seconds whole - a premise that
+        # cannot stand reds by name well inside any silence
+        # failsafe instead of hanging the file (proof 1379).
+        my $premise_end = time() + 60;
+        while (1) {
+            my $rows = $m->_identity_rows || [];
+            ($row) = grep { $child && $_->{pid} == $child } @$rows;
+            $premise = $serve && $child && $token && $row
+              && $row->{ppid} == $serve
+              && kill( 0, $child )
+              && $m->_proven_own_pid( $serve, kind => 'serve', rows => $rows )
+              && $m->_proven_own_pid( $child, kind => 'serve', rows => $rows );
+            last if $premise || time() >= $premise_end;
+            select undef, undef, undef, 0.25;
+        }
+        ok( $premise,
+            "issue 695 live Windows $kind premise: real CIM names the descendant under the recorded serve and descent proves it before the stop" )
+          or diag "serve=$serve child=" . ( $child // 'none' )
+          . " port=$port token=" . ( $token ? 'yes' : 'none' )
+          . " ppid=" . ( $row ? $row->{ppid} : 'unlisted' );
+        my ( $ok, $verdict, $warnings, $error ) = $premise
+          ? $drive->($m) : ( 0, undef, [], 'premise failed' );
+        if ( $kind eq 'plain' ) {
+            ok( $ok && defined $verdict && $verdict == $serve
+                  && !( $child && kill 0, $child )
+                  && !( $serve && kill 0, $serve ),
+                'issue 695 live Windows: a plain proven descendant outliving its serve is ended by the stop and the stop finishes with the serve pid' )
+              or diag "verdict=" . ( $verdict // 'undef' ) . " error=$error warnings=@$warnings";
+            ok( !eval { $m->web_state },
+                'issue 695 live Windows: the clean family stop consumes the record' );
+        }
+        else {
+            ok( $ok && defined $verdict && $verdict == $serve
+                  && !( $child && kill 0, $child ),
+                'issue 695 live Windows same-shape control: a serve-polling descendant (self-end or ladder, not discriminated) stops clean with the serve pid' )
+              or diag "verdict=" . ( $verdict // 'undef' ) . " error=$error warnings=@$warnings";
+            ok( !eval { $m->web_state },
+                'issue 695 live Windows control: the clean stop consumes the record' );
+        }
+        ok( $bystander && kill( 0, $bystander ),
+            "issue 695 live Windows $kind control: the unrecorded bystander survives whole" );
+        $end_fixture->( $stop, $child, $serve );
+    }
+    $end_fixture->( $by_stop, $bystander );
 }
 done_testing();
 
@@ -861,10 +1296,13 @@ Run it against the checkout, in the same environment as the suite:
 
   prove -blv t/1207-family-completeness.t
 
-Cells are staged by the t/09 seams with fake pids, so nothing real is
-signalled. The Windows leg runs every seam cell it can drive and skips
-only the POSIX roads and the live Standalone refused descendant, each by
-name; the real Mac tree road is owed and named. A skip is not a pass.
+Seam cells use fake pids; the issue 695 Windows cells stage real
+bounded fixtures in isolated homes and clean up exact own pids only. The Windows leg runs every seam cell it can drive and skips
+only the POSIX roads, each by name, and judges the live plain
+descendant for real (issue 695; family proof captured before the
+serve KILL, DACL refusal judged at the seam in the leaf die shape
+and its live limit named in the file); the real Mac tree road is
+owed and named. A skip is not a pass.
 
 =head1 WHAT USES IT
 
