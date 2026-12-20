@@ -37,19 +37,30 @@ if ( $^O ne 'MSWin32' ) {
     my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
     my $tmp = File::Temp->newdir;
     open my $cfh, '>', "$tmp/p723.c" or die $!;
+    # Whole class, not root only (Priya attack4): a root-"/"-only
+    # special case must red the mixed-spelling shapes below. Both
+    # honest roads green them (Windows-only class split, or POSIX
+    # leading separators collapsed as Perl canonpath does).
+    is( File::Spec->canonpath('//nonexist723/x'), '/nonexist723/x',
+        'POSIX // premise: Perl canonpath collapses leading separators' );
     print {$cfh} "#define PERL_NO_GET_CONTEXT\n#include \"EXTERN.h\"\n#include \"perl.h\"\n#include \"XSUB.h\"\n#include \"Ps1Engine.h\"\n",
-      'int main(int argc,char**argv){ printf("%d %d %d %d\n",',
+      'int main(int argc,char**argv){ printf("%d %d %d %d %d %d %d %d %d\n",',
       ' same_or_descendant_path("//nonexist723/x","/"),',
       ' same_or_descendant_path("/nonexist723/x","/"),',
       ' same_or_descendant_path(argv[1],argv[2]),',
-      ' same_or_descendant_path("/nonexist723evil/x","/nonexist723")); return 0; }' . "\n";
+      ' same_or_descendant_path("/nonexist723evil/x","/nonexist723"),',
+      ' same_or_descendant_path("//nonexist723/x","/nonexist723"),',
+      ' same_or_descendant_path("///nonexist723/x","/"),',
+      ' same_or_descendant_path("//nonexist723/x","//"),',
+      ' same_or_descendant_path("/nonexist723/x","//nonexist723"),',
+      ' same_or_descendant_path("//nonexist723evil/x","/nonexist723")); return 0; }' . "\n";
     close $cfh;
     my $core = $Config::Config{archlibexp} . '/CORE';
     my $link = $^O eq 'darwin' ? '-Wl,-undefined,dynamic_lookup' : '-Wl,--unresolved-symbols=ignore-all';
     my $cc = ( split / /, $Config::Config{cc} )[0];
     my $build = qx{$cc -I$core -I$repo/xlib $tmp/p723.c -o $tmp/p723 $link -lm 2>&1};
   SKIP: {
-        skip "C seam harness did not build on this leg ($build), named unrun never a pass", 4 if !-x "$tmp/p723";
+        skip "C seam harness did not build on this leg ($build), named unrun never a pass", 9 if !-x "$tmp/p723";
         my $exist = File::Temp->newdir;
         my $out = qx{$tmp/p723 //${\substr("$exist",1)} $exist};
         chomp $out; my @r = split / /, $out;
@@ -57,6 +68,11 @@ if ( $^O ne 'MSWin32' ) {
         is( $r[1], 1, 'POSIX control: plain nonexistent descends from root' );
         is( $r[2], 1, 'POSIX control: existing // path resolves onto itself' );
         is( $r[3], 0, 'POSIX control: sibling prefix still refused' );
+        is( $r[4], 1, 'POSIX // class: //nonexist723/x descends from plain /nonexist723' );
+        is( $r[5], 1, 'POSIX // class: ///nonexist723/x descends from root' );
+        is( $r[6], 1, 'POSIX // class: //nonexist723/x descends from //' );
+        is( $r[7], 1, 'POSIX // class: plain /nonexist723/x descends from //nonexist723' );
+        is( $r[8], 0, 'POSIX // class: // sibling prefix still refused, collapse never widens' );
     }
     done_testing();
     exit 0;
@@ -534,11 +550,19 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     like( $outg, qr{origin/Case723Mixed}, 'git branch: case exact verbatim, abs2rel not folded there' );
 }
 
-# 9. Req3 wide API (hostile fault 4, Ryan: no tolerant bound): an
-# ASCII component under a case-sensitive NON-ASCII governing
-# parent. CreateFileA on UTF-8 bytes fails and folds; wide must not.
-# Denied/vanished: a vanished parent cannot be proven case-sensitive
-# and access-0 denied is not stageable as the leg user, named below.
+# 9. Req3 non-ASCII governing parent: an ASCII component under a
+# case-sensitive NON-ASCII parent, distinct entries proven, never
+# folded. NOT a wide-API proof and never claimed as one (Priya
+# attack4, bound stopped to Ryan with evidence): the helper's
+# inputs and every file road are ANSI bytes (Perl env/argv, CRT
+# _fullpath/stat/fopen), so a wide-created name outside the ACP
+# cannot be read by the product at all - the broken layer is
+# invisible whatever the comparison does - and under a UTF-8 ACP
+# CreateFileA succeeds on the same bytes. Any path the product can
+# read is ANSI-nameable in its own process codepage, so wide
+# versus ANSI in the sensitivity query is behaviourally
+# unstageable through this helper; it is judged by code read at
+# the hostile read, or Ryan widens the product roads himself.
 {
     my $base = File::Temp->newdir;
     my $leaf = "caf\x{e9}Sensitive723"; utf8::encode($leaf);
@@ -557,10 +581,58 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
         make_path($cwd);
         _broken_layer( File::Spec->catdir( $dir, 'casehome' ) );
         my ( $rc, $out, $err ) = _run_ps1( $home, $cwd, File::Spec->catdir( $base, 'st' ) );
-        is( $rc, 0, 'req3 wide: ASCII component under case-sensitive non-ASCII parent never folded' ) or diag $err;
-        like( $out, qr/\d{4}-\d{2}-\d{2}/, 'req3 wide: real render' );
+        is( $rc, 0, 'req3 non-ASCII parent: ASCII component under case-sensitive parent never folded' ) or diag $err;
+        like( $out, qr/\d{4}-\d{2}-\d{2}/, 'req3 non-ASCII parent: real render' );
     }
-  SKIP: { skip 'denied/vanished governing parent not stageable with proven sensitivity, named unrun never claimed', 1; }
+  SKIP: { skip 'wide versus ANSI sensitivity query unstageable through the ANSI byte road (bound above, stopped to Ryan), never claimed proven here', 1; }
+}
+
+# 10. Vanished governing parent, judged not silent (Priya attack4):
+# the query cannot open a nonexistent parent, and the lawful
+# outcome is Perl volume parity - tolerant fold. Perl folds by
+# volume alone (PathIdentity: File::Spec->case_tolerant($volume),
+# no per-directory query), proven in-cell below. Observable seat:
+# env runtime layers are deduped by identity and each surviving
+# layer creates its own hashed state root, while a nonexistent
+# layer chain is never created. Two miscased spellings of one
+# vanished layer must leave exactly the one-layer root count; a
+# fail-closed query (failed open = sensitive) keeps both and
+# reds. Distinct vanished layers prove the count really moves.
+{
+    my $run = sub {
+        my (@layers) = @_;
+        my $base = File::Temp->newdir;
+        my $home = File::Spec->catdir( $base, 'Home723' );
+        my $cwd  = File::Spec->catdir( $home, 'work' );
+        make_path($cwd);
+        my $gone = File::Spec->catdir( $base, 'Gone723' );
+        my $state = File::Spec->catdir( $base, 'st' );
+        my @spelled = map { $_->($gone) } @layers;
+        my ( $rc, $out, $err ) = _run_ps1( $home, $cwd, $state,
+            { DEVELOPER_DASHBOARD_RUNTIME_LAYERS => join( "\n", @spelled ) } );
+        return ( $base, $gone, $rc, $out, $err, _roots($state) );
+    };
+    my $layer = sub { File::Spec->catdir( $_[0], 'Layer723' ) };
+    ok( Developer::Dashboard::PathIdentity::_same_or_descendant_path(
+            'C:\BASE723\GONE723\LAYER723', 'c:\Base723\Gone723\Layer723',
+            empty_fallback => 0 ),
+        'vanished premise: Perl volume parity folds a nonexistent miscased chain' );
+    my ( $b1, $g1, $rc1, $out1, $err1, $one ) = $run->($layer);
+    is( $rc1, 0, 'vanished control: one nonexistent env layer renders' ) or diag $err1;
+    ok( !-e $g1, 'vanished control: layer chain never created' );
+    my ( $b2, $g2, $rc2, $out2, $err2, $distinct ) =
+      $run->( $layer, sub { File::Spec->catdir( $_[0], 'Other723' ) } );
+    is( $rc2, 0, 'vanished control: distinct nonexistent layers render' ) or diag $err2;
+    is( scalar @$distinct, scalar(@$one) + 1,
+        'vanished control: a distinct layer really adds one hashed root, count is load-bearing' );
+    my ( $b3, $g3, $rc3, $out3, $err3, $dup ) =
+      $run->( $layer, sub { uc $layer->( $_[0] ) } );
+    is( $rc3, 0, 'vanished miscased: renders' ) or diag $err3;
+    like( $out3, qr/\d{4}-\d{2}-\d{2}/, 'vanished miscased: real render' );
+    ok( !-e $g3, 'vanished miscased: governing parent stayed nonexistent throughout' );
+    is( scalar @$dup, scalar @$one,
+        'vanished miscased: tolerant fold dedups to the one-layer root count, fail-closed reds' );
+  SKIP: { skip 'denied access-0 governing parent not stageable as the leg user, bounded named unrun never claimed', 1; }
 }
 
 done_testing();
@@ -597,7 +669,8 @@ state trees and merge distinct paths. Cells here red each.
 =head1 WHEN TO USE
 
 Run on the Windows proof leg for any Ps1Engine identity, layer,
-canonpath or state-root change. POSIX skips whole by name.
+canonpath or state-root change. POSIX judges the // identity
+class at the compiled C seam only.
 
 =head1 HOW TO USE
 
