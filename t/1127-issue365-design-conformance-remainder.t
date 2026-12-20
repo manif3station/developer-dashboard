@@ -1637,6 +1637,41 @@ is( $i756_served_style->{id} . '|' . ( $i756_served_style->{inline}{'line-height
     'real|2',
     'issue 756: the served element is never a paragraph inside a style or a title' );
 
+# Delta attack (Iris), two bounded cells. The fake title above
+# stands only before the real attributes, so a last-wins hash
+# attribute parser (the natural lazy fix; first-match was the
+# standing fault) greens it. Fake after real must read real on
+# the ancestor and the served paragraph alike, staged on
+# separate pages so neither reader masks the other.
+my $i756_after_chain = _ancestor_chain(
+    '<html><body><main><div class="editor-workspace" id="ws"'
+      . ' style="line-height: 2" ' . $i756_fake_attrs . '>'
+      . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+      . '</main></body></html>', 'editor-guide-check' );
+my $i756_after_served = _served_element(
+    '<p class="editor-guide-check" id="real" style="line-height: 2" '
+      . $i756_fake_attrs . '>x</p>', 'editor-guide-check' );
+is( join( '|',
+        $i756_tags->($i756_after_chain),
+        $i756_after_chain->[1]{class} // '', $i756_after_chain->[1]{id} // '',
+        $i756_after_chain->[1]{inline}{'line-height'} // '',
+        $i756_after_served->{class}, $i756_after_served->{id},
+        $i756_after_served->{inline}{'line-height'} // '' ),
+    'aside,div,main,body,html|editor-workspace|ws|2|editor-guide-check|real|2',
+    'issue 756: fake attributes in a quoted title after the real ones are never the class, id or inline style read' );
+
+# A region search that does not skip ordinary tags takes a
+# script opener inside a quoted attribute as unclosed raw text
+# and swallows the page. Tag-like quoted text opens nothing,
+# raw openers included, and the tag carrying it keeps its class.
+my $i756_opener = _ancestor_chain(
+    '<html><body><main><div title="<script>" class="editor-workspace">'
+      . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+      . '</main></body></html>', 'editor-guide-check' );
+is( $i756_tags->($i756_opener) . '|' . ( $i756_opener->[1]{class} // '' ),
+    'aside,div,main,body,html|editor-workspace',
+    'issue 756: a script opener inside a quoted attribute opens no raw text' );
+
 done_testing();
 
 __END__
