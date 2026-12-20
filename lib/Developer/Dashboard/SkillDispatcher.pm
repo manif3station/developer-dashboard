@@ -2656,7 +2656,7 @@ sub skill_static_roots {
 # Output: absolute file path string or undef when missing or invalid.
 sub skill_static_file_path {
     my ( $self, $skill_name, $type, $file ) = @_;
-    return if !$skill_name || !$type || !$file;
+    return if !$skill_name || !$type || !defined $file || $file eq '';
     my @file_segments = Developer::Dashboard::PathRegistry::validated_path_segments($file);
     return if !@file_segments;
     for my $public_root ( $self->skill_static_roots( $skill_name, $type ) ) {
