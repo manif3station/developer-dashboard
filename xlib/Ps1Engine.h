@@ -873,16 +873,56 @@ static int fs_write_all(const char *path, const char *data, size_t len) {
     return ok;
 }
 
+/* Issue 585, proof 1395: the shared path seam knew only '/', so on
+ * Windows a backslash path was one component and spec_dirname fell
+ * straight to "." -- the git walk then answered from the process
+ * checkout, ancestor layers were never found (the descendant
+ * identity required a '/' that a backslash _fullpath never
+ * carries), and a deep backslash ensure died against a missing
+ * parent. Under _WIN32 both spellings are separators here, in
+ * split, canonpath, cat, dirname and is_absolute alike, so every
+ * caller climbs the same tree; on POSIX a backslash stays a
+ * filename character, never a separator. A drive root and a UNC
+ * share root terminate as themselves, so no absolute walk ever
+ * falls to "." or to a bare drive-relative "C:". */
+static int ps1_is_sep(char c) {
+#ifdef _WIN32
+    return c == '/' || c == '\\';
+#else
+    return c == '/';
+#endif
+}
+
+/* Length of the root a path stands on: "C:\" or "C:/" (3), a
+ * drive-relative "C:" (2), a UNC "\\server\share\" whole, a
+ * leading separator (1), else 0. POSIX knows the last two only. */
+static size_t ps1_root_len(const char *path) {
+#ifdef _WIN32
+    if (isalpha((unsigned char)path[0]) && path[1] == ':')
+        return ps1_is_sep(path[2]) ? 3 : 2;
+    if (ps1_is_sep(path[0]) && ps1_is_sep(path[1])) {
+        size_t i = 2;
+        for (int part = 0; part < 2; part++) {
+            while (ps1_is_sep(path[i])) i++;
+            if (!path[i]) return i;
+            while (path[i] && !ps1_is_sep(path[i])) i++;
+        }
+        return ps1_is_sep(path[i]) ? i + 1 : i;
+    }
+#endif
+    return ps1_is_sep(path[0]) ? 1 : 0;
+}
+
 /* Split a path into components (empty components dropped). */
 static char **split_components(const char *path, int *count_out) {
     char **parts = NULL;
     int n = 0, cap = 0;
     const char *p = path;
     while (*p) {
-        while (*p == '/') p++;
+        while (ps1_is_sep(*p)) p++;
         if (!*p) break;
         const char *start = p;
-        while (*p && *p != '/') p++;
+        while (*p && !ps1_is_sep(*p)) p++;
         if (n == cap) { cap = cap ? cap * 2 : 8; parts = (char **)realloc(parts, cap * sizeof(char *)); }
         parts[n++] = xstrndup(start, (size_t)(p - start));
     }
@@ -907,7 +947,10 @@ static char *spec_cat(int is_file, const char *first, ...) {
         if (part[0] != '\0') {
             int ncomp = 0;
             char **comps = split_components(part, &ncomp);
-            if (!first_done && part[0] == '/' && b.len == 0) buf_putc(&b, '/');
+            if (!first_done && ps1_is_sep(part[0]) && b.len == 0) {
+                buf_putc(&b, '/');
+                if (ps1_is_sep(part[1])) buf_putc(&b, '/');
+            }
             for (int i = 0; i < ncomp; i++) {
                 if (b.len > 0 && b.data[b.len - 1] != '/') buf_putc(&b, '/');
                 buf_puts(&b, comps[i]);
@@ -933,11 +976,17 @@ static char *spec_cat(int is_file, const char *first, ...) {
  * collapse them textually on Unix). */
 static char *spec_canonpath(const char *path) {
     if (!path || !*path) return xstrdup(".");
-    int absolute = path[0] == '/';
+    size_t root = ps1_root_len(path);
+    int absolute = ps1_is_sep(path[0]) || root == 3;
     int ncomp = 0;
     char **comps = split_components(path, &ncomp);
     Buf b; buf_init(&b);
-    if (absolute) buf_putc(&b, '/');
+    /* A drive keeps its own first component ("C:"), so only a
+       separator root is written here; a UNC share keeps both. */
+    if (ps1_is_sep(path[0])) {
+        buf_putc(&b, '/');
+        if (ps1_is_sep(path[1])) buf_putc(&b, '/');
+    }
     int written = 0;
     for (int i = 0; i < ncomp; i++) {
         if (strcmp(comps[i], ".") == 0) continue;
@@ -947,6 +996,9 @@ static char *spec_canonpath(const char *path) {
     }
     free_components(comps, ncomp);
     if (b.len == 0) return xstrdup(absolute ? "/" : ".");
+    /* A bare drive root must not shrink to the drive-relative
+       "C:", which names that drive's current directory. */
+    if (absolute && b.len == 2 && b.data[1] == ':') buf_putc(&b, '/');
     return b.data;
 }
 
@@ -958,16 +1010,28 @@ static char *spec_abs_path(const char *path) {
     return xstrdup(resolved);
 }
 
-/* File::Basename dirname/basename over Unix spellings. */
+/* File::Basename dirname over the shared seam above: both
+ * Windows spellings climb, a root terminates as itself, and
+ * only a relative name with no separator answers ".". */
 static char *spec_dirname(const char *path) {
     if (!path || !*path) return xstrdup(".");
     char *copy = xstrdup(path);
     size_t len = strlen(copy);
-    while (len > 1 && copy[len - 1] == '/') copy[--len] = '\0';
-    char *slash = strrchr(copy, '/');
-    if (!slash) { free(copy); return xstrdup("."); }
-    if (slash == copy) { copy[1] = '\0'; return copy; }
-    *slash = '\0';
+    size_t root = ps1_root_len(copy);
+    while (len > root && ps1_is_sep(copy[len - 1])) copy[--len] = '\0';
+    if (len <= root) { copy[len] = '\0'; return copy; }
+    size_t i = len;
+    while (i > 0 && !ps1_is_sep(copy[i - 1])) i--;
+    if (i == 0) {
+        if (root > 0) { copy[root] = '\0'; return copy; }
+        free(copy); return xstrdup(".");
+    }
+    /* i - 1 is the last separator; a parent that is only the
+       root keeps the root whole, separator and all. */
+    if (i - 1 < root) { copy[root] = '\0'; return copy; }
+    len = i - 1;
+    while (len > root && ps1_is_sep(copy[len - 1])) len--;
+    copy[len] = '\0';
     return copy;
 }
 
@@ -980,7 +1044,10 @@ static char *spec_basename(const char *path) {
     return xstrndup(slash, (size_t)(end - slash));
 }
 
-static int spec_is_absolute(const char *path) { return path && path[0] == '/'; }
+static int spec_is_absolute(const char *path) {
+    if (!path || !*path) return 0;
+    return ps1_is_sep(path[0]) || ps1_root_len(path) == 3;
+}
 
 /* File::Spec->rel2abs against an explicit base (the process cwd). */
 static char *spec_rel2abs_base(const char *path, const char *base) {
