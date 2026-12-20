@@ -4508,13 +4508,14 @@ I617U
 # unlink, the normal Windows collision case. The
 # unreadable never-unlink cell stands ruled beside it.
 SKIP: {
-    skip '617 Windows replace cells drive the Windows roads from POSIX (symlink, CORE fault child); Windows leg owed named, never a pass', 9
+    skip '617 Windows replace cells drive the Windows roads from POSIX (symlink, CORE fault child); Windows leg owed named, never a pass', 11
       if $^O eq 'MSWin32';
     require POSIX;
     my $child617r = <<'I617R';
-        our ( $TGT617R, $FAULT617R, $FAILREAD617R, $WFD617R );
+        our ( $TGT617R, $FAULT617R, $FAILREAD617R, $WFD617R, $RFD617R, $PARTIAL617R );
         BEGIN {
             ( $TGT617R, $FAULT617R, $FAILREAD617R ) = @ARGV[ 2, 3, 4 ];
+            $PARTIAL617R = $ARGV[6] // 0;
             require Symbol;
             *CORE::GLOBAL::open = sub (*;$@) {
                 if ( defined $_[0] && !ref $_[0] ) {
@@ -4534,9 +4535,15 @@ SKIP: {
                     && !ref $_[2] && $_[2] eq $TGT617R ) {
                     $WFD617R->{ fileno( $_[0] ) } = 1;
                 }
+                if ( $r && @_ >= 3 && $_[1] eq '<' && defined $_[2]
+                    && !ref $_[2] && $_[2] eq $TGT617R ) {
+                    $RFD617R->{ fileno( $_[0] ) } = 1;
+                }
                 return $r;
             };
             *CORE::GLOBAL::close = sub (;*) {
+                delete $RFD617R->{ fileno( $_[0] ) }
+                  if @_ && defined fileno( $_[0] );
                 if ( $FAULT617R && @_ && defined fileno( $_[0] )
                     && $WFD617R->{ fileno( $_[0] ) } ) {
                     delete $WFD617R->{ fileno( $_[0] ) };
@@ -4546,6 +4553,15 @@ SKIP: {
                     return 0;
                 }
                 return @_ ? CORE::close( $_[0] ) : CORE::close();
+            };
+            *CORE::GLOBAL::readline = sub (;*) {
+                if ( $PARTIAL617R && @_ && defined fileno( $_[0] )
+                    && $RFD617R->{ fileno( $_[0] ) } ) {
+                    print "I617R PARTIALREAD\n";
+                    $! = 5;
+                    return 'I617PARTIAL';
+                }
+                return @_ ? CORE::readline( $_[0] ) : CORE::readline();
             };
         }
         use Developer::Dashboard::Collector;
@@ -4584,16 +4600,16 @@ SKIP: {
         my $err = $@ // '';
         $err =~ s/\s+/ /g;
         print $ok ? "I617R RESULT " . ( $ret ? 1 : 0 ) . "\n"
-          : "I617R DIED " . substr( $err, 0, 400 ) . "\n";
+          : "I617R DIED " . substr( $err, 0, 4000 ) . "\n";
 I617R
     my $run617r = sub {
-        my ( $h, $src, $tgt, $fault, $failread, $rename_after ) = @_;
+        my ( $h, $src, $tgt, $fault, $failread, $rename_after, $partial ) = @_;
         my $words = '';
         {
             local $ENV{PERL5LIB} = _child_perl5lib();
             open my $ph, '-|', '/bin/sh', '-c', 'exec "$@" 2>&1', 'sh',
               $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch",
-              '-e', $child617r, $h, $src, $tgt, $fault, $failread, $rename_after // 0
+              '-e', $child617r, $h, $src, $tgt, $fault, $failread, $rename_after // 0, $partial // 0
               or die "i617 replace child: $!";
             local $/;
             $words = <$ph> // '';
@@ -4693,6 +4709,32 @@ I617R
               && -f $tgt && !-l $tgt && _slurp617($tgt) eq $payload617r,
             '617 replace control: a readable prior with the in-place close fault armed and rename denied only while the target exists still publishes the payload exact by rename after unlink, no in-place-only fix' )
           or diag "words=$words target=" . _slurp617($tgt);
+    }
+
+    {
+        # Hostile 20 Dec: a read that returns bytes AND an
+        # error is a partial prior, never whole. Holding it
+        # unlinks the proven record and restores the partial.
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( $tgt, $prior617r );
+        my $words = $run617r->( $h, $src, $tgt, 1, 0, 0, 1 );
+        ok( $words =~ /I617R PARTIALREAD/
+              && $words =~ /I617R DIED .*(?:Unable|failed|refus|unreadable)/i
+              && -f $tgt && _slurp617($tgt) eq $prior617r,
+            '617 replace: a partial prior read (bytes plus error) is never held as whole at caller or helper, the proven prior stands byte-exact and the publish dies loud' )
+          or diag "words=$words target=" . _slurp617($tgt);
+    }
+    {
+        # The restore write is publication too: its close
+        # fault must be named, never silent truncated prior.
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( $tgt, $prior617r );
+        my $words = $run617r->( $h, $src, $tgt, 1, 0 );
+        ok( $words =~ /I617R CLOSEFAULT/
+              && $words =~ /I617R DIED/
+              && $words =~ /(?:prior[^.]*could not be restored|restore[^.]*(?:fail|unable))/i,
+            '617 replace: a faulted restore close is named in the death, the held prior is never silently lost to an unchecked print or close' )
+          or diag "words=$words";
     }
 }
 
