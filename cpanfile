@@ -41,12 +41,18 @@ requires 'Template', '3.103';
 requires 'URI', '5.36';
 requires 'URI::Escape', '5.36';
 requires 'XML::Parser', '2.48';
+# Issue 628: the Windows link-count and reparse checks read through
+# these at runtime, so a production Windows install must carry them;
+# off MSWin32 neither is ever asked for.
+requires 'Win32::API' if $^O eq 'MSWin32';
+requires 'Win32API::File' if $^O eq 'MSWin32';
 
 on 'test' => sub {
     # Windows development installs retain an optional coverage dependency.
     # Windows CI explicitly installs Devel::Cover and fails if unavailable.
     # This keeps the production dependency tree independent of instrumentation.
     requires 'Devel::Cover' if $^O ne 'MSWin32';
+    requires 'Win32::API' if $^O eq 'MSWin32';    # issue 580 held-handle pins
     # R647: the channel type pins (t/1019) exercise a live database
     # handle crossing a channel, so DBI and DBD::SQLite are test
     # requirements, not optional develop recommendations.

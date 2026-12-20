@@ -25,10 +25,11 @@ use Developer::Dashboard::CLI::Suggest;
 use Developer::Dashboard::StreamDrain qw(_drain_ready_handle _drain_child_streams_windows);
 use Developer::Dashboard::EnvLoader;
 use Developer::Dashboard::PathRegistry ();
+use Developer::Dashboard::PathIdentity qw(_same_or_descendant_path);
 use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::Runtime::Result;
 use Developer::Dashboard::SkillManager;
-use Developer::Dashboard::Codec qw(strip_editor_markers);
+use Developer::Dashboard::Codec qw(strip_editor_markers page_request_mode);
 use Developer::Dashboard::Platform qw(command_argv_for_path is_runnable_file resolve_runnable_file);
 our $MODULE_SOURCE_PATH = File::Spec->rel2abs(__FILE__);
 
@@ -1233,6 +1234,24 @@ sub _skill_nav_pages_for_layers {
 
     my @pages;
     for my $entry ( sort keys %route_ids ) {
+        # Issue 655, the skill face of the saved-nav poison:
+        # inventory keeps an untrusted name marked unusable,
+        # but loading it died as not found and an undecodable
+        # name carried broken bytes into every render. Skip
+        # either here, by name with its reason, disk untouched;
+        # one warning per name per dispatcher, not per request.
+        if ( !defined $route_segments{$entry}
+            || ( !utf8::is_utf8($entry) && $entry =~ /[^\x00-\x7f]/
+                && !defined eval { decode( 'UTF-8', $entry, FB_CROAK | LEAVE_SRC ) } ) )
+        {
+            if ( !$self->{_warned_invalid_skill_nav}{ $skill_name . "\0" . $entry }++ ) {
+                my $named = $entry;
+                $named =~ s/([^\x20-\x7e])/sprintf '\\x%02X', ord $1/ge;
+                warn "Skipping invalid skill nav entry $named for $skill_name: "
+                  . "undecodable or invalid page id, file left untouched\n";
+            }
+            next;
+        }
         push @pages, $self->_load_skill_page(
             skill_name => $skill_name,
             route_id   => $route_ids{$entry},
@@ -1564,6 +1583,28 @@ sub _skill_page_response {
         return [ 200, 'text/plain; charset=utf-8', $instruction ];
     }
 
+    # Issue 658: this route reads the mode now, every entry
+    # point that converges here alike, the /app fallback, the
+    # /skill and bookmarks routes, a custom route and an
+    # internal bookmark forward. mode=source shows the source
+    # inertly, never a render with the mode ignored, and the
+    # app's own page response keeps source at 403 under
+    # no-editor, so no disclosure face opens. Edit is no mode
+    # this render route accepts, Ryan's strict ruling: an
+    # editor handed out here carries the Play CODE execution
+    # path, and the named editor, its designed Play included,
+    # is the standing way to it. Edit, an unknown mode and a
+    # contradicted mode, differing duplicates included, all
+    # refuse at the one mode contract's 400, in words naming
+    # no page, before anything is prepared and before the
+    # no-editor answer to an accepted mode. No mode is the
+    # render this route always was. A raw-URL bookmark above
+    # carries no CODE of its own and stands as it was.
+    my ( $mode, $bad_mode ) = page_request_mode( $args{query_params}, $args{body_params} );
+    return [ 400, 'text/plain; charset=utf-8', "Invalid mode\n" ]
+      if $bad_mode || ( $mode // '' ) eq 'edit';
+    $mode ||= 'render';
+
     my $app = $args{app};
     $page = $app->_decorate_skill_page_routes($page);
     my $page_path = $args{path};
@@ -1580,8 +1621,9 @@ sub _skill_page_response {
         page            => $page,
         source          => 'skill',
         runtime_context => { params => { %{ $args{query_params} || {} }, %{ $args{body_params} || {} } } },
-    );
-    return $app->_page_response( $page, 'render' );
+      )
+      if $mode eq 'render';
+    return $app->_page_response( $page, $mode );
 }
 
 # _merge_saved_url_query($target, $params)
@@ -1725,7 +1767,7 @@ sub _load_skill_page {
     {
         $self->_cache_literal_skill_nav_page(
             $cache_key,
-            $cache_fingerprint,
+            $self->_skill_nav_fingerprint_as_read( $file, $cache_fingerprint, $instruction ),
             $page,
             bytes::length($instruction),
         );
@@ -1763,13 +1805,50 @@ sub _read_skill_page_instruction {
 
 # _skill_nav_fingerprint($stat)
 # Converts a high-resolution stat result into a stable identity for one literal
-# skill-nav cache entry.
+# skill-nav cache entry. Ctime is deliberately left out: reading the file can
+# move it (a relatime or strictatime atime update), so a fingerprint carrying
+# it can miss on the very next load, and under strictatime no stat-read-stat
+# loop ever settles because every read moves it again. Device, inode, mode,
+# uid, gid, size, and high-resolution mtime name every ordinary edit,
+# rewrite, replace, chmod, or chown: ownership is not a read, so dropping
+# ctime must not lose it, and a settled fragment chowned away drops here
+# rather than standing cached. Whole-second timestamps keep the unsettled
+# byte compare in _load_skill_page. What this still cannot see is a
+# same-size rewrite whose mtime is then restored exactly, which ctime could
+# not separate from a read either, and metadata stat does not name at all,
+# such as an ACL or extended attribute change.
 # Input: stat array reference returned while resolving the existing page path.
-# Output: NUL-separated device, inode, mode, size, mtime, and ctime fingerprint.
+# Output: NUL-separated device, inode, mode, uid, gid, size, mtime fingerprint.
 sub _skill_nav_fingerprint {
     my ($stat) = @_;
     return if ref($stat) ne 'ARRAY' || @{$stat} < 11;
-    return join "\0", @{$stat}[ 0, 1, 2, 7, 9, 10 ];
+    return join "\0", @{$stat}[ 0, 1, 2, 4, 5, 7, 9 ];
+}
+
+# _skill_nav_fingerprint_as_read($file, $fingerprint, $instruction)
+# Returns the fingerprint a just-read literal nav page may be cached
+# under. The fingerprint carries no ctime, so a read moving atime
+# leaves it standing, but the file can still move between resolution
+# and the priming read, so it is re-statted after the read. A moved
+# fingerprint is never taken on
+# trust, because the file may have changed in the same window and
+# the page would then stand stale under the new identity: the bytes
+# on disk must first prove themselves the bytes the page was built
+# from, and the fingerprint kept is the one taken before that
+# confirming read, so a change after it still misses next load.
+# Input: resolved file path, pre-read fingerprint, instruction text.
+# Output: fingerprint describing the file as read, or undef when the
+# file cannot be statted or no longer holds the instruction, which
+# the cache store already refuses.
+sub _skill_nav_fingerprint_as_read {
+    my ( $self, $file, $fingerprint, $instruction ) = @_;
+    return if !defined $fingerprint;
+    my @stat = Time::HiRes::stat($file);
+    my $as_read = @stat ? _skill_nav_fingerprint( \@stat ) : undef;
+    return if !defined $as_read;
+    return $as_read if $as_read eq $fingerprint;
+    my $disk = eval { $self->_read_skill_page_instruction($file) };
+    return defined $disk && $disk eq $instruction ? $as_read : undef;
 }
 
 # _skill_nav_stat_is_unsettled($stat)
@@ -2526,8 +2605,13 @@ sub skill_ajax_file_path {
     my @segments = Developer::Dashboard::PathRegistry::validated_path_segments($ajax_file);
     return if !@segments;
     for my $skill_path ( $self->_skill_lookup_roots($skill_name) ) {
-        my $file = File::Spec->catfile( $skill_path, 'dashboards', 'ajax', @segments );
-        return $file if -f $file;
+        my $root = File::Spec->catdir( $skill_path, 'dashboards', 'ajax' );
+        my $file = File::Spec->catfile( $root, @segments );
+        next if !-f $file;
+        # Issue 656: a symlink escaping the skill ajax tree is
+        # refused whole, never shadowed by a deeper layer.
+        return if !_same_or_descendant_path( $file, $root, empty_fallback => 0 );
+        return $file;
     }
     return;
 }
@@ -2641,17 +2725,34 @@ sub _skill_nav_directory_fingerprint {
     my @stat = Time::HiRes::stat($directory);
     return if !@stat;
     return if !-d $directory;
-    my $identity = join "\0", @stat[ 0, 1, 2, 7, 9, 10 ];
+    # No ctime, as in _skill_nav_fingerprint: listing the directory can
+    # move its atime and so its ctime, and the child names below already
+    # name every add, removal, or rename. Uid and gid stay, as there: a
+    # chown is not a listing.
+    my $identity = join "\0", @stat[ 0, 1, 2, 4, 5, 7, 9 ];
     # Directory timestamps move coarsely on Windows: a file added in the same
     # tick leaves the stat identity unchanged, so the inventory kept serving
     # a stale file list. Fold the sorted child entry names into the
     # fingerprint so an add, removal or rename invalidates it even when the
     # directory timestamp does not move. The inventory only lists file ids,
     # so content changes are the file-level fingerprint's job, not this one.
+    # Each name carries the type the scan would judge it by, directory, file
+    # or other, following symlinks exactly as _relative_files does: names
+    # alone cannot see foo.tt the file becoming foo.tt the directory under a
+    # parent mtime restored exactly, and with no ctime held nothing else in
+    # this fingerprint moves, so the cached inventory kept serving the
+    # obsolete path. A child that vanishes between the listing and its type
+    # check reads other, which differs from any standing type and rescans.
     opendir my $dh, $directory or return $identity;
     my @children = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
     closedir $dh;
-    return $identity . "\0" . join( "\0", @children );
+    return $identity . "\0" . join(
+        "\0",
+        map {
+            my $path = File::Spec->catfile( $directory, $_ );
+            ( -d $path ? 'd' : -f $path ? 'f' : 'o' ) . ':' . $_
+        } @children
+    );
 }
 
 # _skill_nav_inventory($nav_root)
