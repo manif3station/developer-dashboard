@@ -1972,8 +1972,8 @@ SKIP: {
     # standing is only the own dead worker, token carrying,
     # the stop bounded and loud, and once the arbiter frees
     # the next contender judges it and is never latched. A
-    # successor is never cleared: the arbiter cells at the
-    # end of this file.
+    # successor under a held arbiter is judged in the
+    # arbiter cells at the end of this file (Nora attack).
     {
         my $dir = tempdir( CLEANUP => 1 );
         my $lock = File::Spec->catfile( $dir, 'menu.lock' );
@@ -1981,9 +1981,15 @@ SKIP: {
         my ( $command, $entries ) = _worker_command( $dir, 'standing' );
         my $arbiter;
         my $stood;
+        my $captured;
         my $result = eval {
             _runner($command)->run_with( sub {
                 $stood = _wait_entries( $entries, 1, 20 );
+                for ( 1 .. 400 ) {
+                    $captured = _slurp($lock);
+                    last if $captured =~ /^[0-9]+[ \t]+\S+/;
+                    select undef, undef, undef, 0.05;
+                }
                 open $arbiter, '>>', "$lock-arbiter" or die $!;
                 flock( $arbiter, 2 ) or die $!;
                 return 'served';
@@ -2001,8 +2007,9 @@ SKIP: {
               . 'the honest die' );
         my ($worker_pid) = grep { $_ != $$ } _entries($entries);
         my $standing = _slurp($lock);
-        ok( $worker_pid
-              && $standing =~ /^\Q$worker_pid\E[ \t]+\S+/,
+        ok( $worker_pid && $captured
+              && $captured =~ /^\Q$worker_pid\E[ \t]+\S+/
+              && $standing eq $captured,
             'no verdict cleanup: under the held arbiter nothing '
               . 'is cleared, and what stands is only the own dead '
               . 'worker, token carrying' )
@@ -4849,7 +4856,7 @@ SKIP: {
 # releases the next contender takes over. The free control
 # proves the clear itself still works.
 SKIP: {
-    skip 'arbiter fail-closed cells need POSIX flock', 5 if $^O eq 'MSWin32';
+    skip 'arbiter fail-closed cells need POSIX flock', 9 if $^O eq 'MSWin32';
     my $sleeper = sub {
         my ($code) = @_;
         open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" >/dev/null 2>&1 & echo $!',
@@ -4869,31 +4876,45 @@ SKIP: {
         my $dead = $sleeper->('sleep 300');
         my $r = eval { Developer::Dashboard::GoRoutine::process_row($dead) };
         my $tok = $r ? $r->{start_token} : undef;
-        kill 'KILL', $dead; _gone_inside( 10, $dead );
+        kill 'KILL', $dead;
+        my $gone = _gone_inside( 10, $dead );
         $put->( $w->{worker}, "$dead $tok\n" );
         $put->( $lock, "$dead $tok\n" );
-        return ( $dir, $lock, $w, $dead, $tok );
+        return ( $dir, $lock, $w, $dead, $tok, $gone );
     };
     {    # held arbiter: nothing cleared, bounded, no latch
-        my ( $dir, $lock, $w, $dead, $tok ) = $stage->();
+        my ( $dir, $lock, $w, $dead, $tok, $gone ) = $stage->();
         my $ready = File::Spec->catfile( $dir, 'held' );
         my $holder = $sleeper->(
             "open my \$a,'>>','$lock-arbiter' or die; flock(\$a,2) or die; "
           . "open my \$h,'>','$ready'; print {\$h} 1; close \$h; sleep 300" );
-        for ( 1 .. 200 ) { last if -e $ready; select undef, undef, undef, 0.05 }
-        ok( $tok && -e $ready && kill( 0, $holder ),
+        for ( 1 .. 600 ) { last if -e $ready; select undef, undef, undef, 0.05 }
+        ok( $tok && $gone && -e $ready && kill( 0, $holder ),
             'arbiter premise: holder flocked the arbiter over an own dead record' );
         my $began = Time::HiRes::time();
+        my ( @warnings, $timed_out );
         {
             local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+            local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+            local $SIG{ALRM} = sub { $timed_out = 1; die "arbiter stop hang\n" };
+            alarm 25;
             eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($w) };
+            alarm 0;
         }
         my $elapsed = Time::HiRes::time() - $began;
         is( _slurp($lock), "$dead $tok\n",
             'arbiter held: the stop clears nothing without the arbiter' )
           or diag "elapsed=$elapsed holder=$holder dead=$dead";
-        ok( $elapsed < 30, 'arbiter held: the stop stays bounded, never a hang' )
-          or diag "elapsed=$elapsed";
+        ok( !$timed_out && $elapsed < 30, 'arbiter held: the stop stays bounded, never a hang' )
+          or diag "elapsed=$elapsed timed_out=$timed_out";
+        # Loud, Ryan ruling: the skip names the arbiter and
+        # that the record was not cleared. Substance, in
+        # either order, never a bare silent return.
+        my $said = join '', @warnings;
+        ok( $said =~ /arbiter/i
+              && $said =~ /not cleared|left standing|nothing (?:was )?cleared|skipp|refus|held|busy|unavailable/i,
+            'arbiter held: the skip is loud, naming the arbiter and the uncleared record' )
+          or diag "warnings=[$said]";
         kill 'KILL', $holder; _gone_inside( 10, $holder );
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
         my ($claim) = eval { _runner( [ $^X, '-e', '1' ] )->_take_instance_lock };
@@ -4901,6 +4922,35 @@ SKIP: {
             'arbiter released: the standing dead record never latches the next contender' )
           or diag "record=[", _slurp($lock), "] dead=$dead err=$@";
         close $claim if $claim;
+    }
+    {    # successor under held arbiter (Nora attack)
+        my ( $dir, $lock, $w, $dead, $tok ) = $stage->();
+        my $succ = $sleeper->('sleep 300');
+        my $r = eval { Developer::Dashboard::GoRoutine::process_row($succ) };
+        my $stok = $r ? $r->{start_token} : undef;
+        $put->( $w->{worker}, "$succ dead-worker-token\n" );
+        $put->( $lock, "$succ $stok\n" );
+        my $ready = File::Spec->catfile( $dir, 'held2' );
+        my $holder = $sleeper->(
+            "open my \$a,'>>','$lock-arbiter' or die; flock(\$a,2) or die; "
+          . "open my \$h,'>','$ready'; print {\$h} 1; close \$h; sleep 300" );
+        for ( 1 .. 600 ) { last if -e $ready; select undef, undef, undef, 0.05 }
+        ok( $stok && $stok ne 'dead-worker-token' && -e $ready && kill( 0, $succ ),
+            'arbiter successor premise: live successor, own token, arbiter held' );
+        {
+            local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+            local $SIG{__WARN__} = sub { };
+            eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($w) };
+        }
+        is( _slurp($lock), "$succ $stok\n",
+            'arbiter held: a successor record stands byte-identical, no expiry road clears it' );
+        kill 'KILL', $holder; _gone_inside( 10, $holder );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ($claim) = eval { _runner( [ $^X, '-e', '1' ] )->_take_instance_lock };
+        ok( !$claim, 'arbiter held successor: the contender yields, no duplicate menu' )
+          or diag "record=[", _slurp($lock), "] succ=$succ";
+        close $claim if $claim;
+        kill 'KILL', $succ;
     }
     {    # free control
         my ( $dir, $lock, $w, $dead, $tok ) = $stage->();
