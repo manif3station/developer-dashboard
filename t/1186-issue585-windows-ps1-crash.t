@@ -29,7 +29,6 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp ();
 use IPC::Open3 ();
-use Symbol qw(gensym);
 use Test::More;
 
 use FindBin qw($Bin);
@@ -82,15 +81,24 @@ sub _run_ps1 {
     for my $k ( keys %$overrides ) {
         defined $overrides->{$k} ? ( $ENV{$k} = $overrides->{$k} ) : delete $ENV{$k};
     }
-    my $err_fh = gensym;
-    my $pid = IPC::Open3::open3( undef, my $out_fh, $err_fh, $^X, $HELPER, '--cwd', $cwd, @args );
+    # Stderr to a real file, never a second pipe read after stdout:
+    # one huge unknown option makes the engine warn past any pipe
+    # buffer (100017 bytes read live), and a parent draining stdout
+    # first deadlocks against a child blocked on stderr. The '>&'
+    # spelling is what makes Open3 dup the file; a bare handle
+    # still gets a pipe.
+    my ( $err_fh, $err_name ) = File::Temp::tempfile( UNLINK => 1 );
+    binmode $err_fh, ':raw';
+    my $err_dup = '>&' . fileno($err_fh);
+    my $pid = IPC::Open3::open3( undef, my $out_fh, $err_dup, $^X, $HELPER, '--cwd', $cwd, @args );
     die "cannot run ps1 helper: $!" if !$pid;
     binmode $out_fh, ':raw';
-    binmode $err_fh, ':raw';
     my ( $out, $err );
-    { local $/; $out = <$out_fh>; $err = <$err_fh>; }
+    { local $/; $out = <$out_fh>; }
     waitpid $pid, 0;
     my $status = $?;
+    seek $err_fh, 0, 0;
+    { local $/; $err = <$err_fh>; }
     $out = '' if !defined $out;
     $err = '' if !defined $err;
     utf8::decode($out) if !utf8::is_utf8($out);
@@ -267,6 +275,21 @@ my $fixture_cwd = File::Spec->catdir( $fixture_home, 'work' );
     make_path($cwd);
     my $out = _renders( 'cwd with spaces', $home, $cwd, '--mode', 'compact' );
     like( $out, qr/my work dir/, 'cwd with spaces: the directory stands on the line' );
+}
+
+# 9b. Stderr past a pipe buffer (Q, PR713): one huge unknown
+# option warns whole to stderr before the render. Sequential
+# pipe reads deadlock here (proven in scratch, timeout); the
+# file road must return both streams whole. Windows command
+# lines cap near 32767, so its cell is smaller by name.
+{
+    my ( $base, $home, $cwd ) = _fresh_home();
+    my $n = $^O eq 'MSWin32' ? 20000 : 100000;
+    my ( $rc, $sig, $out, $err ) = _run_ps1( $home, $cwd, '--' . ( 'z' x $n ) );
+    is( $sig, 0, 'huge stderr: no signal' );
+    like( $out, $STAMP, 'huge stderr: render still lands on stdout' );
+    like( $err, qr/Unknown option: z+/, 'huge stderr: warning named' );
+    ok( length($err) >= $n, "huge stderr: whole warning returned ($n+ bytes)" );
 }
 
 # 10. The tmpdir order, judged by where the state root actually
