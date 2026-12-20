@@ -1,0 +1,396 @@
+use strict;
+use warnings;
+
+# Issue 714: the C ps1 engine took a character length from the UTF-8
+# lead byte alone, so a truncated final sequence in a collector label
+# or icon stepped utf8_count over the NUL terminator into heap (proven
+# under AddressSanitizer in the investigation) and made utf8_first_char
+# copy bytes past the terminator. A crash pin would be heap-dependent
+# and flaky, so these pins are deterministic instead: a small harness
+# compiles the real Ps1Engine.h and calls the real helpers on buffers
+# whose bytes PAST the NUL are staged poison inside the same
+# allocation. A bounded helper never sees the poison and answers the
+# exact staged count; the old lead-only length walks into the poison
+# and answers a different, named number every run. Invalid
+# continuations inside the string decide the same rule without any
+# terminator involved. The tmux road then runs the real helper: an
+# invalid four-byte lead icon must count one per byte, so the width
+# decision at the exact boundary is reproducible, never heap-shaped.
+# Scope is bounded length only: refusing invalid UTF-8 in the C JSON
+# reader, and overlong or surrogate forms, are out of scope and are
+# deliberately not pinned here.
+
+use Test::More;
+use Capture::Tiny qw(capture);
+use Config ();
+use File::Find qw(find);
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use lib "$Bin/lib";
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+
+use Local::WebSocketProbe;
+
+my $REPO = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+my $XLIB = File::Spec->catdir( $REPO, 'xlib' );
+
+sub _slurp {
+    my ($file) = @_;
+    open my $fh, '<', $file or die "$file: $!";
+    binmode $fh;
+    local $/;
+    my $data = <$fh>;
+    close $fh;
+    return defined $data ? $data : '';
+}
+
+sub _spew {
+    my ( $file, $data ) = @_;
+    open my $fh, '>', $file or die "$file: $!";
+    binmode $fh;
+    print {$fh} $data;
+    close $fh;
+    return;
+}
+
+# ---------------------------------------------------------------------
+# The harness: real header, real helpers, poison past every NUL.
+# ---------------------------------------------------------------------
+
+my $scratch = tempdir( CLEANUP => 1 );
+my $source  = File::Spec->catfile( $scratch, 'harness.c' );
+_spew( $source, <<'C' );
+#include "Ps1Engine.h"
+
+static void count_case(const char *name, const unsigned char *buf) {
+    printf("%s=%zu\n", name, utf8_count((const char *)buf));
+}
+static void first_case(const char *name, const unsigned char *buf) {
+    Buf b; buf_init(&b);
+    utf8_first_char((const char *)buf, &b);
+    printf("%s=%zu:", name, b.len);
+    for (size_t i = 0; i < b.len; i++) printf("%02x", (unsigned char)b.data[i]);
+    printf("\n");
+    buf_free(&b);
+}
+#define COUNT(name, ...) do { \
+    static const unsigned char buf[] = { __VA_ARGS__ }; \
+    count_case(name, buf); } while (0)
+#define FIRST(name, ...) do { \
+    static const unsigned char buf[] = { __VA_ARGS__ }; \
+    first_case(name, buf); } while (0)
+
+int main(void) {
+    /* Valid controls, byte for byte as before. */
+    COUNT("ascii", 'h','e','l','l','o',0,'X','X',0);
+    COUNT("empty", 0,'X','X',0);
+    COUNT("valid2", 'c','a','f',0xC3,0xA9,0,'X',0);
+    COUNT("valid3", 0xE2,0x9C,0x85,'x',0,'X',0);
+    COUNT("valid4", 0xF0,0x9F,0x95,0x92,'x',0,'X',0);
+    COUNT("mixed", 'a',0xC3,0xA9,0xE2,0x9C,0x85,0xF0,0x9F,0x95,0x92,'z',0,'X',0);
+    COUNT("lone_continuations", 0x80,0xBF,'a',0,'X',0);
+    COUNT("never_lead", 0xFF,0xFE,0xF8,'a',0,'X',0);
+
+    /* Truncated leads at the terminator: poison stands past the NUL,
+       inside the allocation, so the old length answers a bigger
+       number deterministically instead of crashing or lucking out. */
+    COUNT("trunc2", 'A',0xC3,0,'X','X','X',0);
+    COUNT("trunc3", 'A',0xE2,0,'X','X','X','X','X',0);
+    COUNT("trunc4", 'A',0xF0,0,'X','X','X','X','X','X',0);
+    COUNT("partial3", 'A',0xE2,0x9C,0,'X','X','X','X',0);
+    COUNT("partial4_one", 'A',0xF0,0x9F,0,'X','X','X','X','X',0);
+    COUNT("partial4_two", 'A',0xF0,0x9F,0x95,0,'X','X','X','X',0);
+    COUNT("trunc_only", 0xF0,0,'X','X','X','X','X',0);
+
+    /* Invalid continuations inside the string: one per byte that
+       cannot start a complete sequence, nothing swallowed. */
+    COUNT("invalid2", 0xC3,'(',0,'X',0);
+    COUNT("invalid3_first", 0xE2,'(',0xA1,0,'X',0);
+    COUNT("invalid3_second", 0xE2,0x9C,'(',0,'X',0);
+    COUNT("invalid4", 0xF0,0x9F,'(',0x92,0,'X',0);
+    COUNT("invalid_then_valid", 0xF0,'X',0xC3,0xA9,0,'X',0);
+
+    /* The exact tmux candidate the real-road pin below stages:
+       check+AAAA, space, check+F0XYZ = 5 + 1 + 5. */
+    COUNT("tmux_candidate",
+        0xE2,0x9C,0x85,'A','A','A','A',' ',
+        0xE2,0x9C,0x85,0xF0,'X','Y','Z',0,'X',0);
+
+    /* Compact first character: exact bytes, never past the NUL. */
+    FIRST("first_ascii", 'a','b',0,'X',0);
+    FIRST("first_valid2", 0xC3,0xA9,'x',0,'X',0);
+    FIRST("first_valid3", 0xE2,0x9C,0x85,'x',0,'X',0);
+    FIRST("first_valid4", 0xF0,0x9F,0x95,0x92,'x',0,'X',0);
+    FIRST("first_empty", 0,'X',0);
+    FIRST("first_trunc2", 0xC3,0,'X','Y',0);
+    FIRST("first_trunc3", 0xE2,0,'X','Y','Z',0);
+    FIRST("first_trunc4", 0xF0,0,'X','Y','Z',0);
+    FIRST("first_partial4", 0xF0,0x9F,0,'X','Y',0);
+    FIRST("first_invalid", 0xF0,'X','Y','Z',0,'X',0);
+    FIRST("first_lone_continuation", 0x80,'a',0,'X',0);
+    return 0;
+}
+C
+
+my $exe = File::Spec->catfile( $scratch, 'harness' . $Config::Config{_exe} );
+my @cc  = split ' ', $Config::Config{cc};
+my ( $cc_out, $cc_err, $cc_rc );
+{
+    my ( $o, $e ) = capture {
+        $cc_rc = system( @cc, "-I$XLIB", $source, '-o', $exe, '-lm' );
+    };
+    ( $cc_out, $cc_err ) = ( $o, $e );
+}
+is( $cc_rc, 0, 'harness compiles the real Ps1Engine.h with the perl compiler' )
+  or diag $cc_out . $cc_err;
+ok( -e $exe, 'harness binary stands' );
+
+my %got;
+if ( -e $exe ) {
+    my ( $out, $err ) = capture { system($exe) };
+    %got = $out =~ /^([a-z0-9_]+)=(\S+)$/gm;
+    diag "harness stderr: $err" if $err;
+}
+is( scalar keys %got, 32, 'harness answered every staged case' );
+
+my %want = (
+    ascii                   => 5,
+    empty                   => 0,
+    valid2                  => 4,
+    valid3                  => 2,
+    valid4                  => 2,
+    mixed                   => 5,
+    lone_continuations      => 3,
+    never_lead              => 4,
+    trunc2                  => 2,
+    trunc3                  => 2,
+    trunc4                  => 2,
+    partial3                => 3,
+    partial4_one            => 3,
+    partial4_two            => 4,
+    trunc_only              => 1,
+    invalid2                => 2,
+    invalid3_first          => 3,
+    invalid3_second         => 3,
+    invalid4                => 4,
+    invalid_then_valid      => 3,
+    tmux_candidate          => 11,
+    first_ascii             => '1:61',
+    first_valid2            => '2:c3a9',
+    first_valid3            => '3:e29c85',
+    first_valid4            => '4:f09f9592',
+    first_empty             => '0:',
+    first_trunc2            => '1:c3',
+    first_trunc3            => '1:e2',
+    first_trunc4            => '1:f0',
+    first_partial4          => '1:f0',
+    first_invalid           => '1:f0',
+    first_lone_continuation => '1:80',
+);
+for my $name ( sort keys %want ) {
+    is( $got{$name}, $want{$name}, "bounded length: $name exact" );
+}
+
+# ---------------------------------------------------------------------
+# Census: one seat derives a length from lead-byte masks, and it is
+# the helper the harness above judges. The detector is held to a
+# staged offender first, so an empty result is not vacuous.
+# ---------------------------------------------------------------------
+
+sub _lead_mask_lines {
+    my ( $name, $text ) = @_;
+    my @hits;
+    my @lines = split /\n/, $text;
+    for my $i ( 0 .. $#lines ) {
+        push @hits, "$name:" . ( $i + 1 ) . ": $lines[$i]"
+          if $lines[$i] =~ /&\s*0x(?:E0|F0|F8)\b/
+          || $lines[$i] =~ />=\s*0x(?:C2|E0|F0)\b.*(?:return|len|\+=)/i;
+    }
+    return @hits;
+}
+
+my @staged = _lead_mask_lines( 'staged.c',
+    "static size_t bad(const unsigned char *s) {\n"
+      . "    if ((*s & 0xF0) == 0xE0) return 3;\n}\n" );
+is( scalar @staged, 1, 'census detector reds a staged lead-only length' );
+
+my $engine = _slurp( File::Spec->catfile( $XLIB, 'Ps1Engine.h' ) );
+my ($helper) = $engine =~ /(static size_t utf8_char_len\b.*?\n\}\n)/s;
+ok( $helper, 'utf8_char_len stands in Ps1Engine.h' );
+my $engine_rest = $engine;
+$engine_rest =~ s/\Q$helper\E// if $helper;
+
+my @offenders = _lead_mask_lines( 'Ps1Engine.h outside utf8_char_len', $engine_rest );
+opendir my $dh, $XLIB or die $!;
+my @sources = grep { /\.(?:h|xs|c)$/ && $_ ne 'Ps1Engine.h' } readdir $dh;
+closedir $dh;
+cmp_ok( scalar @sources, '>=', 8, 'census covers the whole xlib C surface' );
+for my $file ( sort @sources ) {
+    push @offenders,
+      _lead_mask_lines( $file, _slurp( File::Spec->catfile( $XLIB, $file ) ) );
+}
+is_deeply( \@offenders, [],
+    'no length is taken from a lead byte anywhere but the judged helper' )
+  or diag join "\n", @offenders;
+
+# ---------------------------------------------------------------------
+# The real tmux road. Alpha renders check+AAAA (5), beta check plus a
+# raw invalid F0XYZ icon (5, one per byte). The candidate is exactly
+# 11: at width 11 beta stands on top, at width 10 it must overflow.
+# The old length counted the candidate as 8 and kept beta on top at
+# width 10, so the boundary decides without any heap in the answer.
+# ---------------------------------------------------------------------
+
+my $home = Local::WebSocketProbe::make_home();
+make_path( File::Spec->catdir( $home, 'work' ) );
+my @roots = grep { -d } map { "$home/$_" } qw(projects src work);
+require Developer::Dashboard::PathRegistry;
+require Developer::Dashboard::Config;
+require Developer::Dashboard::IndicatorStore;
+my $paths = Developer::Dashboard::PathRegistry->new(
+    home            => $home,
+    cwd             => File::Spec->catdir( $home, 'work' ),
+    workspace_roots => \@roots,
+    project_roots   => \@roots,
+);
+my $config = Developer::Dashboard::Config->for_path_config($paths);
+my $global = $config->load_global;
+$global->{collectors} = [
+    {   name      => 'alpha',
+        command   => 'true',
+        cwd       => 'home',
+        interval  => 60,
+        indicator => { name => 'alpha', icon => 'AAAA', priority => 1 },
+    },
+    {   name      => 'beta',
+        command   => 'true',
+        cwd       => 'home',
+        interval  => 60,
+        indicator => { name => 'beta', icon => 'ICONPLACEHOLDER714', priority => 1 },
+    },
+];
+$config->save_global($global);
+my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+$store->sync_collectors( $config->collectors );
+
+# Status ok for both, through the records the helper reads, then the
+# placeholder becomes raw invalid bytes in every file that carries it
+# (config and record alike), the cloned-repository shape: the C JSON
+# reader copies raw bytes, so this is what a hostile config stages.
+require Developer::Dashboard::JSON;
+for my $name (qw(alpha beta)) {
+    my ($file) = grep { -f }
+      map { File::Spec->catfile( $_, $name, 'status.json' ) } $paths->indicators_roots;
+    die "no indicator record for $name" if !$file;
+    my $rec = Developer::Dashboard::JSON::json_decode( _slurp($file) );
+    $rec->{status} = 'ok';
+    _spew( $file, Developer::Dashboard::JSON::json_encode($rec) );
+}
+my $replaced = 0;
+find(
+    {   no_chdir => 1,
+        wanted   => sub {
+            return if !-f $_;
+            my $data = _slurp($_);
+            return if $data !~ /ICONPLACEHOLDER714/;
+            $data =~ s/ICONPLACEHOLDER714/\xF0XYZ/g;
+            _spew( $_, $data );
+            $replaced++;
+        },
+    },
+    $home
+);
+cmp_ok( $replaced, '>=', 1, 'raw invalid icon staged in the files the helper reads' );
+
+my $HELPER   = File::Spec->catfile( $REPO, 'share', 'private-cli', 'ps1' );
+my $PATH_SEP = $Config::Config{path_sep};
+
+sub _run_ps1 {
+    my (@args) = @_;
+    my ( $out, $err, $raw );
+    {
+        local $ENV{HOME} = $home;
+        local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
+        local $ENV{PERL5LIB} = join $PATH_SEP,
+          File::Spec->catdir( $REPO, 'blib', 'lib' ),
+          File::Spec->catdir( $REPO, 'blib', 'arch' ),
+          File::Spec->catdir( $REPO, 'lib' ),
+          ( $ENV{PERL5LIB} || '' );
+        ( $out, $err ) = capture {
+            $raw = system( $^X, $HELPER, '--cwd',
+                File::Spec->catdir( $home, 'work' ), @args );
+        };
+    }
+    return ( $out, $err, $raw );
+}
+
+my $check = "\xE2\x9C\x85";
+my ( $top11, $err11, $raw11 ) =
+  _run_ps1( '--mode', 'tmux-status-top', '--width', '11' );
+is( $raw11, 0, 'tmux width 11 helper exits clean' ) or diag $err11;
+is( $top11, "$check" . "AAAA $check\xF0XYZ",
+    'width 11: the exact 11-count candidate stands whole on top' );
+
+my ( $top10, $err10, $raw10 ) =
+  _run_ps1( '--mode', 'tmux-status-top', '--width', '10' );
+is( $raw10, 0, 'tmux width 10 helper exits clean' ) or diag $err10;
+is( $top10, $check . 'AAAA',
+    'width 10: invalid bytes count one each, so beta overflows off the top' );
+
+my ( $bottom10, undef, $rawb ) =
+  _run_ps1( '--mode', 'tmux-status-bottom', '--width', '10' );
+is( $rawb, 0, 'tmux bottom helper exits clean' );
+like( $bottom10, qr/^\Q$check\E\xF0XYZ /,
+    'width 10: beta stands first on the bottom line, bytes unaltered' );
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1250-issue714-utf8-bounded-length.t - C ps1 UTF-8 length bounded by continuations and NUL
+
+=head1 PURPOSE
+
+Pins issue 714: utf8_char_len in xlib/Ps1Engine.h must bound a
+character length by the continuation bytes actually present and by
+the NUL terminator, a truncated or invalid sequence counting 1, so
+utf8_count and utf8_first_char never read past the string and width
+decisions are exact.
+
+=head1 WHY IT EXISTS
+
+A truncated UTF-8 collector label from a repository config made the
+tmux width count walk past the terminator into heap, proven under
+AddressSanitizer. A crash pin would be heap-dependent; staged poison
+past the NUL makes the old length answer a named wrong number every
+run, on every leg, without AddressSanitizer.
+
+=head1 WHEN TO USE
+
+On every proof run. The harness compiles the real header with the
+perl compiler, so Windows, macOS and Linux all judge the same cases;
+a skipped leg is never a pass.
+
+=head1 HOW TO USE
+
+prove -Iblib/lib -Iblib/arch -Ilib t/1250-issue714-utf8-bounded-length.t
+
+=head1 WHAT USES IT
+
+The Jenkins proof legs, the cross-pair pin attack and the pair
+hostile read for issue 714, and the security re-scan that closes the
+585 pre-existing finding by evidence.
+
+=head1 EXAMPLES
+
+A buffer holding A, a lone F0, the NUL and staged poison counts
+exactly 2; an invalid F0XYZ icon counts one per byte, so at width 10
+the 11-count tmux candidate overflows and at width 11 it stands.
+
+=cut
