@@ -216,6 +216,32 @@ sub _collectors {
     return $key;
 }
 
+# Proof 1476 lesson: a substitution whose /e code runs a second
+# match can lose $1 (a captureless successful match clears it), so
+# the drive flip silently DELETED the drive letter and staged
+# HOME ":\..." - a test fault, not product. Drive spellings are
+# built by substr here, and every premise judges the exact shape:
+# same length, same tail, same letter in the wanted case, real dir.
+sub _drive_case {
+    my ( $path, $want ) = @_;
+    die "723 staging: no plain drive in $path" if $path !~ /\A[A-Za-z]:/;
+    my $d = substr $path, 0, 1;
+    return ( $want eq 'lc' ? lc $d : uc $d ) . substr $path, 1;
+}
+sub _drive_shape_ok {
+    my ( $new, $orig, $want ) = @_;
+    return length($new) == length($orig)
+      && substr( $new, 1 ) eq substr( $orig, 1 )
+      && substr( $new, 0, 1 ) eq ( $want eq 'lc' ? lc substr( $orig, 0, 1 ) : uc substr( $orig, 0, 1 ) )
+      && -d $new;
+}
+# Found is compound: nonzero alone greened the 1476 crash. A layer
+# is found only when the run fails AND names that layer AND decode.
+sub _layer_found {
+    my ( $rc, $err, $layer ) = @_;
+    return $rc != 0 && $err =~ $layer && $err =~ /decode/i;
+}
+
 # 1. The defect itself, both arms: miscased HOME/cwd must find the
 # ancestor layer (red on master, build 1455 proved it lost), with
 # same-case twins and the Perl control as premises.
@@ -230,37 +256,64 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
             $cwd_uc, $home_lc, empty_fallback => 0 ),
         "$label: Perl control, miscased cwd descends from miscased home" );
     my ( $rc0, $out0, $err0 ) = _run_ps1( $home, $cwd, $state . '-same' );
-    isnt( $rc0, 0, "$label same-case control: layer read loudly" );
+    ok( _layer_found( $rc0, $err0, qr/MidLayer723/i ), "$label same-case control: layer read loudly, not any crash" ) or diag "rc=$rc0 err=$err0";
     like( $err0, qr/MidLayer723/i, "$label same-case control: layer named" );
     my ( $rc, $out, $err ) = _run_ps1( $home_lc, $cwd_uc, $state );
-    isnt( $rc, 0, "$label miscased: ancestor layer found, not lost" );
+    ok( _layer_found( $rc, $err, qr/MidLayer723/i ), "$label miscased: ancestor layer found, not lost, not any crash" ) or diag "rc=$rc err=$err";
     like( $err, qr/MidLayer723/i, "$label miscased: stderr names the layer" );
     like( $err, qr/decode/i, "$label miscased: decode failure named" );
     # Trailing separators and forward slashes, same tree.
     my ( $rc2, undef, $err2 ) = _run_ps1( $home_lc . '\\', $cwd_uc . '\\', $state . '-trail' );
-    isnt( $rc2, 0, "$label miscased trailing separators: layer still found" );
+    ok( _layer_found( $rc2, $err2, qr/MidLayer723/i ), "$label miscased trailing separators: layer still found, not any crash" ) or diag "rc=$rc2 err=$err2";
     like( $err2, qr/MidLayer723/i, "$label trailing: layer named, not any crash" );
     like( $err2, qr/decode/i, "$label trailing: decode named" );
     # Redundant and mixed separators.
     ( my $red_h = $home_lc ) =~ s/\\/\\\\\\\\/g;
     ( my $red_c = $cwd_uc ) =~ s/\\(\w)/\/$1/;
     my ( $rcr, undef, $errr ) = _run_ps1( $red_h, $red_c, $state . '-red' );
-    isnt( $rcr, 0, "$label redundant/mixed separators: layer found" );
+    ok( _layer_found( $rcr, $errr, qr/MidLayer723/i ), "$label redundant/mixed separators: layer found, not any crash" ) or diag "rc=$rcr err=$errr";
     like( $errr, qr/MidLayer723/i, "$label redundant: layer named" );
     like( $errr, qr/decode/i, "$label redundant: decode named" );
     ( my $fwd_h = $home_lc ) =~ tr{\\}{/};
     ( my $fwd_c = $cwd_uc ) =~ tr{\\}{/};
     my ( $rc3, undef, $err3 ) = _run_ps1( $fwd_h, $fwd_c, $state . '-fwd' );
-    isnt( $rc3, 0, "$label miscased forward slashes: layer still found" );
+    ok( _layer_found( $rc3, $err3, qr/MidLayer723/i ), "$label miscased forward slashes: layer still found, not any crash" ) or diag "rc=$rc3 err=$err3";
     like( $err3, qr/MidLayer723/i, "$label forward: layer named" );
     like( $err3, qr/decode/i, "$label forward: decode named" );
-    # Drive case alone: rest exact, drive letters opposite.
-    ( my $h_drive = $home ) =~ s/\A([A-Za-z])/$1 =~ m{[A-Z]} ? lc $1 : uc $1/e;
-    isnt( $h_drive, $home, "$label drive-case premise: drive really differs" );
-    my ( $rc4, undef, $err4 ) = _run_ps1( $h_drive, $cwd, $state . '-drive' );
-    isnt( $rc4, 0, "$label drive-case alone: layer found" );
-    like( $err4, qr/MidLayer723/i, "$label drive-case: layer named" );
-    like( $err4, qr/decode/i, "$label drive-case: decode named" );
+    # Drive case alone, whole class: rest of each spelling exact.
+    # Both directions, both lowercase, and drive-case joined with
+    # forward slashes and trailing separators (the miscased cells
+    # above join drive case with component case; these isolate it).
+    my @drive_shapes = (
+        [ 'HOME lc drive, cwd uc',  _drive_case( $home, 'lc' ), 'lc', _drive_case( $cwd, 'uc' ), 'uc' ],
+        [ 'HOME uc drive, cwd lc',  _drive_case( $home, 'uc' ), 'uc', _drive_case( $cwd, 'lc' ), 'lc' ],
+        [ 'both lc drive',          _drive_case( $home, 'lc' ), 'lc', _drive_case( $cwd, 'lc' ), 'lc' ],
+    );
+    ( my $df_h = _drive_case( $home, 'lc' ) ) =~ tr{\\}{/};
+    ( my $df_c = _drive_case( $cwd,  'uc' ) ) =~ tr{\\}{/};
+    my $shape_n = 0;
+    for my $shape (@drive_shapes) {
+        my ( $name, $h, $hw, $c, $cw ) = @$shape; $shape_n++;
+        ok( _drive_shape_ok( $h, $home, $hw ) && _drive_shape_ok( $c, $cwd, $cw ),
+            "$label drive-case $name premise: exact length, tail, letter and case, real dirs" )
+          or diag "home=[$h] cwd=[$c]";
+        my ( $rc4, undef, $err4 ) = _run_ps1( $h, $c, $state . "-drive$shape_n" );
+        ok( _layer_found( $rc4, $err4, qr/MidLayer723/i ),
+            "$label drive-case $name: layer found and decode named, not any crash" )
+          or diag "rc=$rc4 err=$err4";
+    }
+    ok( $df_h =~ /\A[a-z]:\// && $df_c =~ /\A[A-Z]:\// && -d $df_h && -d $df_c,
+        "$label drive-case forward premise: lc/uc drive, forward slashes, real dirs" )
+      or diag "home=[$df_h] cwd=[$df_c]";
+    my ( $rc5, undef, $err5 ) = _run_ps1( $df_h, $df_c, $state . '-drivefwd' );
+    ok( _layer_found( $rc5, $err5, qr/MidLayer723/i ),
+        "$label drive-case forward slashes: layer found, not any crash" )
+      or diag "rc=$rc5 err=$err5";
+    my ( $rc6, undef, $err6 ) = _run_ps1( _drive_case( $home, 'lc' ) . '\\',
+        _drive_case( $cwd, 'uc' ) . '\\', $state . '-drivetrail' );
+    ok( _layer_found( $rc6, $err6, qr/MidLayer723/i ),
+        "$label drive-case trailing separators: layer found, not any crash" )
+      or diag "rc=$rc6 err=$err6";
 }
 
 # 2. Stop and home-exclusion seats (a descendant-only fix reds
@@ -373,9 +426,11 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     my $home = File::Spec->catdir( $base, 'DriveHome723' );
     my $cwd  = File::Spec->catdir( $home, 'work' );
     make_path($cwd);
-    $home =~ s/\A([A-Za-z])/uc $1/e; $cwd =~ s/\A([A-Za-z])/uc $1/e;
-    ( my $home_lc_drive = $home ) =~ s/\A([A-Z])/lc $1/e;
-    isnt( $home_lc_drive, $home, 'drive: premise, drive letter really lowercase supplied' );
+    $home = _drive_case( $home, 'uc' ); $cwd = _drive_case( $cwd, 'uc' );
+    my $home_lc_drive = _drive_case( $home, 'lc' );
+    ok( _drive_shape_ok( $home_lc_drive, $home, 'lc' ) && $home_lc_drive ne $home,
+        'drive: premise, exact lowercase drive supplied, same length and tail' )
+      or diag "home=[$home_lc_drive]";
     my $state = File::Spec->catdir( $base, 'state723' );
     my $key = _collectors( $home_lc_drive, $cwd, $state );
     is_deeply( _roots($state), [$key], 'drive: premise, Perl built its one root' );
@@ -443,7 +498,7 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     make_path($cwd);
     _broken_layer($mid);
     my ( $rc, $out, $err ) = _run_ps1( $home, $cwd, File::Spec->catdir( $base, 'st' ) );
-    isnt( $rc, 0, 'non-ASCII same spelling: layer read exactly' );
+    ok( _layer_found( $rc, $err, qr/Mid723/ ), 'non-ASCII same spelling: layer read exactly, not any crash' ) or diag "rc=$rc err=$err";
     like( $err, qr/Mid723/, 'non-ASCII: layer named, not any crash' );
     like( $err, qr/decode/i, 'non-ASCII: decode named' );
     ok( !utf8::is_utf8($leaf), 'non-ASCII premise: literal is bytes, utf8 flag off' );
