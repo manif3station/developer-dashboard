@@ -303,16 +303,35 @@ sub _response_from_result {
     );
 
     if ( ref($body) eq 'HASH' && ref( $body->{stream} ) eq 'CODE' ) {
-        my $stream = $body->{stream};
+        my $stream   = $body->{stream};
+        my $deferred = $body->{deferred_status} ? 1 : 0;
         return delayed {
             my @headers = ( 'Content-Type' => $type );
             push @headers, map { $_ => $merged_headers{$_} } sort keys %merged_headers;
             my $responder = $Dancer2::Core::Route::RESPONDER
               or die "Missing delayed response writer\n";
-            my $psgi_writer = $responder->([ $code, \@headers ]);
+            # Issue 656: a deferred stream decides its own status,
+            # so the responder is not called, and no header leaves,
+            # until the stream begins it - for an ajax handler, at
+            # its first stdout byte or its exit. That is the whole
+            # mechanism by which a handler that dies before
+            # printing answers a failure status on the status line
+            # itself while stdout still streams live. Every other
+            # stream keeps the status it was built with, sent at
+            # once exactly as before.
+            my $psgi_writer;
+            my $begin = sub {
+                my ($status) = @_;
+                return 1 if $psgi_writer;
+                $psgi_writer = $responder->(
+                    [ ( defined $status && $status ne '' ? $status : $code ), \@headers ] );
+                return 1;
+            };
+            $begin->($code) if !$deferred;
             my $writer = sub {
                 my ($chunk) = @_;
                 return 1 if !defined $chunk || $chunk eq '';
+                $begin->($code);
                 my $ok = eval {
                     $psgi_writer->write($chunk);
                     1;
@@ -323,13 +342,28 @@ sub _response_from_result {
             };
 
             eval {
-                $stream->($writer);
+                $stream->( $writer, $begin );
                 1;
             } or do {
                 my $error = $@ || "Streaming response failed\n";
-                $writer->($error);
+                if ($deferred) {
+                    # The deferred stream judges and sanitises its
+                    # own failures; a death escaping it is the
+                    # machinery, whose raw text names absolute
+                    # install paths, so it never reaches the
+                    # caller. Unbegun, it is a plain 500.
+                    $begin->(500);
+                    $writer->("Streaming response failed\n");
+                }
+                else {
+                    $writer->($error);
+                }
             };
 
+            # A deferred stream that wrote and decided nothing
+            # still owes the client a response, at the status it
+            # was built with, rather than a connection left open.
+            $begin->($code);
             eval { $psgi_writer->close };
         };
     }
