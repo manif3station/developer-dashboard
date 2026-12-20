@@ -3012,6 +3012,31 @@ sub _await_frame1 {
             push @missing, "_await_staging \$$var assigned $n times, want $hb_assign{$var}"
               if $n != $hb_assign{$var};
         }
+        # Mention census (Marta round five), the one census
+        # that ends this seat: direct-assignment counts
+        # alone admit list assignment, a my shadow, the
+        # closure form, unlisted compounds (**= &= >>= x=
+        # |= ^= <<=), $poll--, for/map $_ aliasing, =~ s///
+        # and ${var}. Exact mentions of each name in the
+        # stripped sub instead - comments and strings
+        # stripped, standing comparisons in the baseline,
+        # similar names ($poll_count, $started_at) outside
+        # the word boundary - so the standing seat greens
+        # and any added mention, any form, reds. The 479
+        # beat already stands, so no lawful round needs a
+        # new staging mention; a deliberate new use updates
+        # this pin in the open. Named limit, hostile diff
+        # owned: nested-brace string, dead branch,
+        # eval/select/goto, triple-paren parity, indirect
+        # refs.
+        my %hb_mentions = ( started => 7, cap_deadline => 7,
+            cap_seconds => 6, last_beat => 3, poll => 3,
+            quiet_since => 3 );
+        for my $var ( sort keys %hb_mentions ) {
+            my $n = () = $staging_code =~ /\b\Q$var\E\b/g;
+            push @missing, "_await_staging $var mentioned $n times, want $hb_mentions{$var}"
+              if $n != $hb_mentions{$var};
+        }
         ok( !@missing,
             '732: exact call, default, poll and scale seats unmoved, http beats both sides of its probe' )
           or diag( join( '; ', @missing ) );
