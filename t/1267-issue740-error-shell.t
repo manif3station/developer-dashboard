@@ -538,13 +538,23 @@ is_deeply( whole( request( path => '/app/real740/edit', method => 'POST', body =
 # important, duplicate selector or duplicate property, so no
 # second rule can override the mock values behind green pins.
 # Spelling that cannot move a pixel is canonicalised (whitespace,
-# hex case and length, quotes, bold for 700). h1 and p keep
-# browser defaults as in the mock. The only additions allowed
-# are non-pixel in Ada's cells: p overflow-wrap:anywhere alone
-# (every cell sentence fits with ordinary breaks, so it moves
-# nothing there; it only stops a hostile long path overflowing),
-# an a focus-visible outline (cells are unfocused), lang and
-# title. No phone inset: that is a design change, not drift.
+# hex case and length, bold for 700, quotes only around font
+# family names, never other values or generics - a quoted colour
+# is invalid CSS the browser drops). h1 and p keep browser
+# defaults as in the mock. The document itself is an exact
+# skeleton (Sana delta, 20 Dec): style with no attributes, metas
+# exact, no attributes anywhere except html lang and the button
+# class/href, nesting and closing order exact, text only in
+# header, h1, p, button and optional title, so media=print,
+# hidden, rtl, extra text or broken nesting cannot green behind
+# correct CSS text. Only additions allowed are a visible a
+# focus-visible outline (cells are unfocused; none, 0, hidden
+# and transparent all red), lang and title. overflow-wrap is
+# REFUSED (Ryan ruling, 20 Dec): it is not non-pixel - the mock
+# phone token cell overflows the 390 card and anywhere would
+# wrap it, add a line and move the button, re-failing Ada. The
+# standing mock overflow stays for Ada's later design loop, not
+# a silent improvement here. No phone inset either.
 my %MOCK_CSS = (
     body => { 'font-family' => '-apple-system,Segoe UI,Roboto,sans-serif',
               background => '#f7f9fb', margin => '0', color => '#1c2733' },
@@ -558,32 +568,34 @@ my %MOCK_CSS = (
 );
 sub _css_value {
     my ( $prop, $v ) = @_;
-    $v =~ s/\A\s+|\s+\z//g; $v =~ s/\s+/ /g; $v =~ s/\s*,\s*/,/g; $v =~ s/["']//g;
+    $v =~ s/\A\s+|\s+\z//g; $v =~ s/\s+/ /g; $v =~ s/\s*,\s*/,/g;
+    if ( $prop eq 'font-family' ) {
+        # Quotes only around family names; a quoted generic is a
+        # family name, not the generic, so it stays quoted and reds.
+        my %generic = map { $_ => 1 } qw(serif sans-serif monospace cursive fantasy system-ui ui-serif ui-sans-serif ui-monospace ui-rounded math emoji fangsong inherit initial unset);
+        $v = join ',', map {
+            my $f = $_;
+            $f =~ s/\A(["'])(.+)\1\z/$2/ if $f !~ /\A["']([^"']+)["']\z/ || !$generic{ lc $1 };
+            $f;
+        } split /,/, $v;
+    }
     $v =~ s/#([0-9a-fA-F]{3})\b/'#' . join '', map { lc($_) x 2 } split \/\/, $1/ge;
     $v =~ s/#([0-9a-fA-F]{6})\b/'#' . lc $1/ge;
     $v = '700' if $prop eq 'font-weight' && $v eq 'bold';
     return $v;
 }
 sub mock_css_verdict {
-    my ($b) = @_;
+    my ( $b, $want_h1, $want_p ) = @_;
     $b //= '';
-    return 'style/link/inline/id census'
-      if ( () = $b =~ /<style\b/gi ) != 1 || ( () = $b =~ m{</style>}gi ) != 1
-      || $b =~ /<link\b/i || $b =~ /\bstyle\s*=/i || $b =~ /\bid\s*=/i;
-    my @classes = $b =~ /\bclass\s*=\s*"([^"]*)"/gi;
-    push @classes, $b =~ /\bclass\s*=\s*'([^']*)'/gi;
-    return 'class census' if "@classes" ne 'btn';
-    my @tags = map { lc } $b =~ /<([a-z][a-z0-9]*)\b/gi;
-    return 'element census ' . join( ',', @tags )
-      if join( ',', @tags ) ne 'html,head,meta,meta,title,style,body,header,main,h1,p,a'
-      && join( ',', @tags ) ne 'html,head,meta,meta,style,body,header,main,h1,p,a';
-    return 'btn link' if $b !~ m{<a\b(?=[^>]*\bclass="btn")(?=[^>]*\bhref="/")[^>]*>Go to the dashboard</a>};
-    my ($meta) = $b =~ /(<meta\b[^>]*\bname="viewport"[^>]*>)/i;
-    my ($view) = ( $meta // '' ) =~ /\bcontent="([^"]*)"/i;
-    ( $view //= '' ) =~ s/\s+//g;
-    return 'viewport' if $view ne 'width=device-width,initial-scale=1';
-    my ($css) = $b =~ m{<style\b[^>]*>(.*?)</style>}si;
-    $css //= '';
+    # Exact skeleton whole: no attribute, element, text node or
+    # nesting beyond the mock can hide behind correct CSS text.
+    # Only ASCII whitespace may sit between tags.
+    my $ws = qr/[ \t\r\n]*/;
+    return 'document skeleton'
+      if $b !~ m{\A(?i:<!DOCTYPE html>)$ws<html(?: lang="[A-Za-z][A-Za-z-]*")?>$ws<head>$ws<meta charset="(?i:utf-8)" ?/?>$ws<meta (?:name="viewport" content="width=device-width,${ws}initial-scale=1"|content="width=device-width,${ws}initial-scale=1" name="viewport") ?/?>$ws(?:<title>[^<>]+</title>$ws)?<style>(.*?)</style>$ws</head>$ws<body>$ws<header>Developer Dashboard</header>$ws<main>$ws<h1>([^<>]+)</h1>$ws<p>([^<>]+)</p>$ws<a (?:class="btn" href="/"|href="/" class="btn")>Go to the dashboard</a>$ws</main>$ws</body>$ws</html>$ws\z}s;
+    my ( $css, $h1, $para ) = ( $1, $2, $3 );
+    return 'h1 text' if defined $want_h1 && $h1 ne $want_h1;
+    return 'p text'  if defined $want_p  && $para ne $want_p;
     $css =~ s{/\*.*?\*/}{}gs;
     return 'at-rule, important or open comment' if $css =~ /@|!|\/\*/;
     my %rules;
@@ -608,17 +620,17 @@ sub mock_css_verdict {
           if join( ';', map { "$_=$got->{$_}" } sort keys %$got )
           ne join( ';', map { "$_=$MOCK_CSS{$sel}{$_}" } sort keys %{ $MOCK_CSS{$sel} } );
     }
-    if ( my $p = delete $rules{p} ) {
-        return 'p beyond overflow-wrap' if "@{[sort keys %$p]}" ne 'overflow-wrap'
-          || $p->{'overflow-wrap'} ne 'anywhere';
-    }
     for my $sel ( 'a:focus-visible', 'a.btn:focus-visible' ) {
         my $f = delete $rules{$sel} or next;
         return 'focus beyond a visible outline'
           if grep { !/\Aoutline(?:-(?:color|offset|style|width))?\z/ } keys %$f;
         return 'focus outline removed'
-          if !keys %$f || grep { /\b(?:none|0(?:px|em|rem|%)?)\b/ && $_ !~ /offset/ }
+          if !keys %$f
+          || grep { /\b(?:none|hidden|transparent|0(?:px|em|rem|%)?)\b/ && $_ !~ /offset/ }
              map { "$_ $f->{$_}" } keys %$f;
+        return 'focus outline invisible colour'
+          if grep { /(?:rgba|hsla)\([^)]*[,\/]\s*0(?:\.0+)?\s*\)|#[0-9a-f]{6}00\b|#[0-9a-f]{3}0\b/i }
+             values %$f;
     }
     return 'extra selectors ' . join( ',', sort keys %rules ) if %rules;
     return '';
@@ -626,17 +638,17 @@ sub mock_css_verdict {
 {
     # The judge itself: mock-exact greens, one-value and override
     # mutants red by name, so the census cannot be vacuous.
-    my $good = '<html lang="en"><head><meta charset="utf-8">'
+    my $good = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
       . '<meta name="viewport" content="width=device-width,initial-scale=1"><title>x</title>'
       . '<style>body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#f7f9fb;margin:0;color:#1c2733}'
       . 'header{background:#16212e;color:#fff;padding:16px 20px;font-weight:700}'
       . 'main{max-width:460px;margin:60px auto;background:#fff;border:1px solid #d5dde5;border-radius:12px;padding:24px}'
       . 'a.btn{display:inline-block;margin-top:14px;background:#2273c2;color:#fff;text-decoration:none;border-radius:8px;padding:11px 18px;font-weight:600}'
-      . 'p{overflow-wrap:anywhere}a.btn:focus-visible{outline:3px solid #16212e;outline-offset:2px}</style>'
+      . 'a.btn:focus-visible{outline:3px solid #16212e;outline-offset:2px}</style>'
       . '</head><body><header>Developer Dashboard</header><main><h1>h</h1><p>s</p>'
       . '<a class="btn" href="/">Go to the dashboard</a></main></body></html>';
-    is( mock_css_verdict($good), '',
-        '740 mock judge: pass-39 CSS exact plus the non-pixel additions greens' );
+    is( mock_css_verdict( $good, 'h', 's' ), '',
+        '740 mock judge: pass-39 skeleton and CSS exact plus visible focus greens' );
     my %mutant = (
         colour       => sub { $_[0] =~ s/#f7f9fb/#f4f6f8/ },
         size         => sub { $_[0] =~ s/460px/512px/ },
@@ -654,25 +666,67 @@ sub mock_css_verdict {
         'extra class'  => sub { $_[0] =~ s/class="btn"/class="btn wide"/ },
         'box sizing'   => sub { $_[0] =~ s/main\{/main{box-sizing:border-box;/ },
         'wrapper element' => sub { $_[0] =~ s/<main>/<div><main>/ },
+        'style media print' => sub { $_[0] =~ s/<style>/<style media="print">/ },
+        'style disabled'    => sub { $_[0] =~ s/<style>/<style disabled>/ },
+        'style plain type'  => sub { $_[0] =~ s/<style>/<style type="text\/plain">/ },
+        'main hidden'       => sub { $_[0] =~ s/<main>/<main hidden>/ },
+        'button hidden'     => sub { $_[0] =~ s/<a /<a hidden / },
+        'html rtl'          => sub { $_[0] =~ s/<html /<html dir="rtl" / },
+        'p align centre'    => sub { $_[0] =~ s/<p>/<p align="center">/ },
+        'header align'      => sub { $_[0] =~ s/<header>/<header align="center">/ },
+        'extra main text'   => sub { $_[0] =~ s/<main>/<main>EXTRA740/ },
+        'extra header text' => sub { $_[0] =~ s/Developer Dashboard/Developer Dashboard EXTRA740/ },
+        'text after main'   => sub { $_[0] =~ s{</main>}{</main>EXTRA740} },
+        'text after html'   => sub { $_[0] .= 'EXTRA740' },
+        'nbsp before h1'    => sub { $_[0] =~ s/<main>/<main>&nbsp;/ },
+        'raw nbsp before h1' => sub { $_[0] =~ s/<main>/<main>\x{a0}/ },
+        'main closed early' => sub { $_[0] =~ s/<main>/<main><\/main>/ },
+        'header wraps main' => sub { $_[0] =~ s{</header><main>}{<main>}; $_[0] =~ s{</main>}{</main></header>} },
+        'meta refresh'      => sub { $_[0] =~ s/<meta charset="utf-8">/<meta http-equiv="refresh" content="0">/ },
+        'charset iso'       => sub { $_[0] =~ s/utf-8/iso-8859-1/ },
+        'unquoted class'    => sub { $_[0] =~ s/<main>/<main class=wide>/ },
+        'unquoted btn'      => sub { $_[0] =~ s/class="btn"/class=btn/ },
+        'extra p text'      => sub { $_[0] =~ s/<p>s/<p>s EXTRA740/ },
+        'quoted background' => sub { $_[0] =~ s/background:#f7f9fb/background:"#f7f9fb"/ },
+        'quoted padding'    => sub { $_[0] =~ s/padding:24px/padding:"24px"/ },
+        'quoted generic'    => sub { $_[0] =~ s/sans-serif/"sans-serif"/ },
+        'transparent focus' => sub { $_[0] =~ s/outline:3px solid #16212e/outline:3px solid transparent/ },
+        'hidden focus'      => sub { $_[0] =~ s/outline:3px solid/outline:3px hidden/ },
+        'overflow wrap kept' => sub { $_[0] =~ s{</style>}{p{overflow-wrap:anywhere}</style>} },
     );
     for my $name ( sort keys %mutant ) {
         my $m = $good; $mutant{$name}->($m);
-        ok( $m ne $good && mock_css_verdict($m) ne '',
+        ok( $m ne $good && mock_css_verdict( $m, 'h', 's' ) ne '',
             "740 mock judge mutant [$name]: reds by name, never behind green substrings" )
           or diag "mutant $name judged clean";
     }
+    for my $case (
+        [ 'quoted family', sub { $_[0] =~ s/Segoe UI/"Segoe UI"/ } ],
+        [ 'no lang or title', sub { $_[0] =~ s/ lang="en"//; $_[0] =~ s{<title>x</title>}{} } ],
+        [ 'pretty whitespace', sub { $_[0] =~ s/></>\n  </g } ],
+        [ 'href first', sub { $_[0] =~ s/class="btn" href="\/"/href="\/" class="btn"/ } ],
+      )
+    {
+        my $m = $good; $case->[1]->($m);
+        is( mock_css_verdict( $m, 'h', 's' ), '',
+            "740 mock judge lawful [$case->[0]]: no false red on a mock-exact shell" );
+    }
     my @shells = (
-        [ '404', request( path => '/no-such-route', headers => browser() ) ],
-        [ '400', request( path => '/app/a<b', headers => browser() ) ],
-        [ '403 token', request( path => '/', query => 'token=garbage740', headers => browser() ) ],
+        [ '404', request( path => '/no-such-route', headers => browser() ),
+          'This page does not exist', 'Nothing is saved at /no-such-route. Check the address, or go to the dashboard.' ],
+        [ '400', request( path => '/app/a<b', headers => browser() ),
+          'Invalid page id', 'That address cannot be a page. Check the address, or go to the dashboard.' ],
+        [ '403 token', request( path => '/', query => 'token=garbage740', headers => browser() ),
+          'This link needs token URLs switched on', 'The owner can switch them on with DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.' ],
     );
     $config->save_global_web_settings( no_editor => 1 );
-    push @shells, [ '403 no-editor', request( path => '/app/real740/edit', headers => browser() ) ];
+    push @shells, [ '403 no-editor', request( path => '/app/real740/edit', headers => browser() ),
+        'Editing is switched off', 'This dashboard is running read-only, so pages can be viewed but not edited.' ];
     $config->save_global_web_settings( no_editor => 0 );
     for my $c (@shells) {
-        is( mock_css_verdict( $c->[1][2] ), '',
+        is( mock_css_verdict( $c->[1][2], $c->[2], $c->[3] ), '',
             "740 mock CSS $c->[0]: pass-39 design exact whole, browser h1/p defaults, no phone media" )
-          or diag "verdict: " . mock_css_verdict( $c->[1][2] ) . ' ' . diag_r( $c->[1] );
+          or diag "verdict: " . mock_css_verdict( $c->[1][2], $c->[2], $c->[3] ) . ' ' . diag_r( $c->[1] );
     }
 }
 
