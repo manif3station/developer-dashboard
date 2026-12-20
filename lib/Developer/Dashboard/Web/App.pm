@@ -19,7 +19,7 @@ use URI::Escape qw(uri_escape uri_unescape);
 use Cwd qw(abs_path);
 use Time::HiRes ();
 use bytes ();
-use Developer::Dashboard::PathIdentity qw(current_working_directory);
+use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path);
 
 use Developer::Dashboard::JSON qw(json_encode);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
@@ -27,7 +27,7 @@ use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageRuntime;
-use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers separate_editor_markers page_request_mode);
+use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers separate_editor_markers strip_transient_query page_request_mode);
 use Developer::Dashboard::Zipper ();
 use Developer::Dashboard::SkillDispatcher ();
 use Developer::Dashboard::Auth ();
@@ -883,6 +883,13 @@ sub _request_trust_tier {
 # Output: undef when authorized, otherwise an HTTP response array reference.
 sub authorize_request {
     my ( $self, %args ) = @_;
+    # Issue 656: the same one text decode dispatch_request makes,
+    # made here too because the Dancer routes call this direct
+    # with PATH_INFO as bytes. Judged as bytes, a Chinese handler
+    # never met the allowlist entry naming it in text, and the
+    # spelling authorised was not the spelling dispatch executed.
+    # Flagged text and a path that is no UTF-8 stand as arrived.
+    $args{path} = _utf8_text( $args{path} ) if defined $args{path};
     my $headers = $args{headers} || {};
 
     # The cross-site rejection sits before tier classification so one
@@ -963,8 +970,15 @@ sub dispatch_request {
     return $self->apps_redirect_response(%args) if $path eq '/apps';
     return $self->legacy_ajax_response(%args) if $path eq '/ajax';
     return $self->ajax_singleton_stop_response(%args) if $path eq '/ajax/singleton/stop';
+    # Issue 656: PATH_INFO was percent-decoded exactly once by the
+    # server, and that is the only decode. Decoding the capture
+    # again here turned a wire %252F into a slash inside the app,
+    # so the file executed or served was never the file the
+    # authorised spelling named, and a literal percent in a
+    # static name was walked straight past. The capture stands
+    # as it arrived, ajax and static alike.
     if ( $path =~ m{^/ajax/(.+)$} ) {
-        return $self->prefixed_ajax_file_response( ajax_path => uri_unescape($1), %args );
+        return $self->prefixed_ajax_file_response( ajax_path => $1, %args );
     }
     return $self->status_response(%args) if $path eq '/system/status';
     return $self->jquery_js_response(%args) if $path eq '/js/jquery.js' || $path eq '/js/jquery-4.0.0.min.js';
@@ -973,7 +987,7 @@ sub dispatch_request {
     return $self->tiff_js_response(%args) if $path eq '/tiff.min.js';
     return $self->loading_image_response(%args) if $path eq '/loading.webp';
     if ( $path =~ m{^/(js|css|others)/(.+)$} ) {
-        return $self->prefixed_static_file_response( type => $1, file => uri_unescape($2), %args );
+        return $self->prefixed_static_file_response( type => $1, file => $2, %args );
     }
     # Issue 612: Play posts the typed instruction to the button's
     # data-play-url carrying its own dd_play marker in the query.
@@ -1119,6 +1133,24 @@ sub _refused_save_editor_response {
     # token in either config, or the typed text would leave the
     # body for history, logs and any later Referer.
     $page->{meta}{refused_unsaved} = 1;
+    # Issue 627 seam, every refusal alike: the editor a refusal
+    # lands the user in follows the base the refused carrier
+    # followed, never the disk as it stands now. An ordering
+    # refusal re-serving the moved disk would hand the stale tab
+    # the key, and so would a refusal for an invalid BOOKMARK or
+    # sectionless text over a moved disk - the correction is
+    # still stale text. The field is re-minted under a fresh
+    # editor token in _ordering_field_html, so the own-carrier
+    # road can never win a refused editor back over its own
+    # newer save, however its script sequences the next press.
+    my $incoming = $args{ordering};
+    if ( !defined $incoming && $args{body_params}
+        && ref( $self->_editor_ordering( $args{body_params} ) ) )
+    {
+        $incoming = $args{body_params}{dd_ordering} // '';
+        $incoming = $incoming->[-1] // '' if ref($incoming) eq 'ARRAY';
+    }
+    $page->{meta}{refused_ordering} = $incoming if defined $incoming;
     if ( defined $args{route_id} && $args{route_id} ne '' ) {
         $page->{id} = $args{route_id};
         if ( ( $args{source_kind} // '' ) eq 'skill' ) {
@@ -1396,6 +1428,7 @@ sub root_response {
                 path        => $path,
                 remote_addr => $args{remote_addr},
                 headers     => $headers,
+                body_params => $body_params,
             );
         }
         $page->{meta}{raw_instruction} = $instruction;
@@ -1422,12 +1455,14 @@ sub root_response {
                 path        => $path,
                 remote_addr => $args{remote_addr},
                 headers     => $headers,
+                body_params => $body_params,
             );
         }
         my $source_kind = 'transient';
+        my $revision;
         if ( exists $body_params->{instruction} && $page_id ne '' ) {
-            my $saved = eval { $self->{pages}->save_page($page); 1 };
-            if ( !$saved ) {
+            my @outcome = eval { $self->_save_editor_page( $page, $body_params ) };
+            if ( !@outcome ) {
                 my $invalid = $self->_saved_page_error_response($@);
                 die $@ if !$invalid;
                 return $invalid if ( $body_params->{dd_autosave} // '' ) eq '1';
@@ -1438,13 +1473,28 @@ sub root_response {
                     path        => $path,
                     remote_addr => $args{remote_addr},
                     headers     => $headers,
+                    body_params => $body_params,
                 );
             }
+            if ( !$outcome[0] ) {
+                return $self->_ordering_conflict_response(1)
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                my $refused = $self->_form_ordering_conflict_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    body_params => $body_params,
+                    path        => $path,
+                    remote_addr => $args{remote_addr},
+                    headers     => $headers,
+                );
+                return $refused || $self->_ordering_conflict_response(0);
+            }
+            $revision    = $outcome[1];
             $source_kind = 'saved';
         }
         if ( ( $body_params->{dd_autosave} // '' ) eq '1' ) {
             return $source_kind eq 'saved'
-              ? $self->_autosave_ack_response( 200, $page_id, undef )
+              ? $self->_autosave_ack_response( 200, $page_id, undef, $revision )
               : $self->_autosave_ack_response( 409, undef, 'no BOOKMARK to save' );
         }
         $page->{meta}{source_kind} = $source_kind;
@@ -2005,8 +2055,138 @@ sub _utf8_text {
     return defined $decoded ? $decoded : $text;
 }
 
+# Issue 627, autosave ordering. The served editor - its script
+# and its form alike - carries one dd_ordering field:
+# v1:<base>:<editor>:<started>:<carrier>. Base is the revision
+# of the page bytes the editor was served or last acked, or
+# 'absent'; editor is one token per served editor; started and
+# carrier are that editor's own sequence. Ordering is not auth:
+# the check sits in the save path after authorisation, the field
+# is in every param-strip list beside the other editor markers,
+# and a post carrying no field at all is the legacy road, saving
+# whole and advancing the revision by moving the page itself.
+# The words a conflict is refused in, plain wherever they land:
+# what happened, and the way out, never a code alone.
+my $ORDERING_CONFLICT_WORDS =
+  'This page has changed since you loaded it, so this edit was not saved. '
+  . 'Reload the page to see the newer version, then make your edit again.';
+
+# _editor_ordering($body_params)
+# The ordering one carrier carries, judged whole or not at all:
+# a field present but malformed is a refusal, never a quiet fall
+# into the legacy road, and a missing value never reads as zero
+# in a numeric compare.
+# Input: body parameter hash.
+# Output: undef for the legacy road, 'malformed', or a hash of
+# base, editor, started and carrier.
+sub _editor_ordering {
+    my ( $self, $body_params ) = @_;
+    return if !exists $body_params->{dd_ordering};
+    my $value = $body_params->{dd_ordering} // '';
+    $value = $value->[-1] // '' if ref($value) eq 'ARRAY';
+    return 'malformed'
+      if $value !~ /\Av1:(absent|[0-9a-f]{64}):([0-9a-f]{16,64}):([0-9]{1,15}):([0-9]{1,9})\z/;
+    return { base => $1, editor => $2, started => $3 + 0, carrier => $4 + 0 };
+}
+
+# _ordering_conflict_response($autosave)
+# Exactly 409, plain words, no saved acknowledgement: JSON with
+# the conflict named where the script stands to show it, the same
+# words as the page itself where a form navigation lands here.
+# Input: autosave boolean. Output: response array reference.
+sub _ordering_conflict_response {
+    my ( $self, $autosave ) = @_;
+    return [ 409, 'application/json; charset=utf-8',
+        json_encode( { saved => 0, conflict => 1, error => $ORDERING_CONFLICT_WORDS } ) ]
+      if $autosave;
+    return [ 409, 'text/plain; charset=utf-8', $ORDERING_CONFLICT_WORDS . "\n" ];
+}
+
+# _form_ordering_conflict_response(%args)
+# Issue 627 at the 651 seam: a form ordering refusal is a
+# refusal like every other, so it answers the refused editor
+# standing at 409, conflict in plain words, stale text whole
+# and unsaved, no token - carrying the ordering refused, so
+# posting it back whole is refused again. A malformed field
+# was never a served editor and keeps the plain refusal.
+# Input: page, instruction, body_params, route and request.
+# Output: editor response, or undef for the plain refusal.
+sub _form_ordering_conflict_response {
+    my ( $self, %args ) = @_;
+    my $body_params = delete $args{body_params} || {};
+    return if !ref( $self->_editor_ordering($body_params) );
+    my $value = $body_params->{dd_ordering} // '';
+    $value = $value->[-1] // '' if ref($value) eq 'ARRAY';
+    return $self->_refused_save_editor_response(
+        %args,
+        status   => 409,
+        words    => $ORDERING_CONFLICT_WORDS,
+        ordering => $value,
+    );
+}
+
+# _save_editor_page($page, $body_params)
+# One save through the ordered road where the store carries it,
+# the standing save where a store does not. Dies as the standing
+# save dies, so each door keeps its own error answer whole.
+# Input: page document, body parameter hash.
+# Output: (1, revision or undef) saved, (0, undef) conflict.
+# The revision rides back only where the carrier carried
+# ordering, so the legacy acknowledgement stands byte for byte.
+sub _save_editor_page {
+    my ( $self, $page, $body_params ) = @_;
+    my $ordering = $self->_editor_ordering($body_params);
+    return ( 0, undef ) if defined $ordering && !ref($ordering);
+    if ( $self->{pages}->can('save_page_with_ordering') ) {
+        my ( $saved, $revision ) = $self->{pages}->save_page_with_ordering( $page, $ordering );
+        return ( $saved, $ordering ? $revision : undef );
+    }
+    $self->{pages}->save_page($page);
+    return ( 1, undef );
+}
+
+my $_editor_token_seq = 0;
+
+# _ordering_field_html($page)
+# The hidden field the served form carries, script or none: the
+# revision standing for the page it names, or absent, one fresh
+# editor token, and the sequence at its start. The script takes
+# the sequence over from here; a no-script Save posts it as
+# served and is judged by its base alone.
+# Input: page document. Output: hidden input HTML.
+sub _ordering_field_html {
+    my ( $self, $page ) = @_;
+    # A refused editor keeps the refused carrier's base alone,
+    # under a fresh editor token below: keeping the old token
+    # would let its script sequence a new press after the very
+    # save that refused it (the own-carrier road), and reading
+    # the disk would hand stale text a fresh standing. A base
+    # still standing saves whole, so a correction over a disk
+    # nobody moved is never a brick; a moved disk refuses 409
+    # until the page is reloaded.
+    my $refused = $page->{meta}{refused_ordering};
+    my $base;
+    $base = $1
+      if defined $refused
+      && $refused =~ /\Av1:(absent|[0-9a-f]{64}):[0-9a-f]{16,64}:[0-9]{1,15}:[0-9]{1,9}\z/;
+    if ( !defined $base ) {
+        $base = 'absent';
+        my $id = eval { $page->id };
+        if ( defined $id && $id ne '' && $self->{pages}->can('saved_page_revision') ) {
+            my $revision = eval { $self->{pages}->saved_page_revision($id) };
+            $base = $revision if defined $revision;
+        }
+    }
+    my $editor = substr(
+        sha256_hex( join ':', Time::HiRes::time(), $$, rand(), ++$_editor_token_seq ),
+        0, 32 );
+    my $started = int( Time::HiRes::time() * 1000 );
+    return '<input type="hidden" name="dd_ordering" id="dd-ordering" value="'
+      . "v1:$base:$editor:$started:0" . '">';
+}
+
 sub _autosave_ack_response {
-    my ( $self, $status, $id, $error ) = @_;
+    my ( $self, $status, $id, $error, $revision ) = @_;
     # Ryan ruling 18 Dec 2026: the same-origin acknowledgement
     # is trusted, shape and destination validation only on the
     # client. No token, no pool, no refill: spoofing and binding
@@ -2033,7 +2213,8 @@ sub _autosave_ack_response {
     return [ $status, 'application/json; charset=utf-8',
         json_encode( { saved => $status == 200 ? 1 : 0,
             ( defined $id && $id ne '' ? ( id => _utf8_text($id), play_url => $self->_saved_page_href($id) ) : () ),
-            ( $error ? ( error => $error ) : () ) } ) ];
+            ( $error ? ( error => $error ) : () ),
+            ( $revision ? ( revision => $revision ) : () ) } ) ];
 }
 
 # page_edit_post_response(%args)
@@ -2075,6 +2256,7 @@ sub page_edit_post_response {
                 path        => $args{path},
                 remote_addr => $args{remote_addr},
                 headers     => $args{headers},
+                body_params => $body_params,
             );
         }
         $page->{meta}{raw_instruction} = $instruction;
@@ -2110,14 +2292,16 @@ sub page_edit_post_response {
                 path        => $args{path},
                 remote_addr => $args{remote_addr},
                 headers     => $args{headers},
+                body_params => $body_params,
               )
               if $mode eq 'edit';
             $self->_decorate_skill_page_routes($page);
         }
-        else {
+        my $revision;
+        if ( $source_kind ne 'skill' ) {
             $page->{meta}{source_kind} = 'saved';
-            my $saved = eval { $self->{pages}->save_page($page); 1 };
-            if ( !$saved ) {
+            my @outcome = eval { $self->_save_editor_page( $page, $body_params ) };
+            if ( !@outcome ) {
                 my $invalid = $self->_saved_page_error_response($@);
                 die $@ if !$invalid;
                 return $invalid if ( $body_params->{dd_autosave} // '' ) eq '1';
@@ -2129,10 +2313,26 @@ sub page_edit_post_response {
                     path        => $args{path},
                     remote_addr => $args{remote_addr},
                     headers     => $args{headers},
+                    body_params => $body_params,
                 );
             }
+            if ( !$outcome[0] ) {
+                return $self->_ordering_conflict_response(1)
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                my $refused = $self->_form_ordering_conflict_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    body_params => $body_params,
+                    route_id    => $args{id},
+                    path        => $args{path},
+                    remote_addr => $args{remote_addr},
+                    headers     => $args{headers},
+                );
+                return $refused || $self->_ordering_conflict_response(0);
+            }
+            $revision = $outcome[1];
         }
-        return $self->_autosave_ack_response( 200, $page->id, undef )
+        return $self->_autosave_ack_response( 200, $page->id, undef, $revision )
           if ( $body_params->{dd_autosave} // '' ) eq '1';
         # Issue 651, gated on the judged $mode above (issue 658:
         # a raw mode re-read never stands): a direct Play rename
@@ -2808,6 +3008,7 @@ sub _edit_html {
   __RAIL_HTML__
   <form method="post" action="__FORM_ACTION__" id="instruction-form">
     <input type="hidden" name="mode" id="instruction-mode" value="edit">
+    __ORDERING_HTML__
     __NOTICE_HTML__
     __INTRO_HTML__
     <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">__SOURCE__</textarea>
@@ -3678,10 +3879,45 @@ function ddCancelReleaseTimer() {
     ddReleaseTimer = null;
   }
 }
+// Issue 627: the ordering the server served this editor with,
+// in the one hidden field every carrier already carries whole -
+// fetch and beacon through ddEncodedForm, a form submit by the
+// form itself, script or none. Base is the revision of the page
+// bytes this editor was served or last acked; the sequence is
+// when this script started, then a counter every carrier made
+// here advances, so this editor's carriers order among
+// themselves however the network delivers them and an ack lost
+// on the wire never makes the next edit a false conflict. A
+// size check that encodes the form burns a number and costs
+// nothing: the carrier made after it is sequenced after every
+// carrier made before it, which is the whole of the contract.
+// No field, or a field this script cannot read whole, is the
+// standing editor untouched.
+const ddOrderingField = document.getElementById('dd-ordering');
+let ddOrdering = null;
+if (ddOrderingField) {
+  const served = String(ddOrderingField.value || '')
+    .match(/^v1:(absent|[0-9a-f]{64}):([0-9a-f]{16,64}):([0-9]{1,15}):([0-9]{1,9})$/);
+  if (served) ddOrdering = { base: served[1], editor: served[2],
+    started: Date.now(), carrier: 0 };
+}
+function ddWriteOrdering() {
+  if (ddOrdering && ddOrderingField)
+    ddOrderingField.value = 'v1:' + ddOrdering.base + ':'
+      + ddOrdering.editor + ':' + ddOrdering.started + ':'
+      + ddOrdering.carrier;
+}
+function ddNextCarrier() {
+  if (!ddOrdering) return;
+  ddOrdering.carrier += 1;
+  ddWriteOrdering();
+}
+ddWriteOrdering();
 function ddEncodedForm() {
   // Urlencoded, the spelling the server parses: FormData itself
   // leaves a browser as multipart, which nothing here reads, so
   // a beacon or fetch carrying it would lose the edit silently.
+  ddNextCarrier();
   const data = new URLSearchParams();
   new FormData(ddForm).forEach(function(value, key) { data.append(key, value); });
   data.append('dd_autosave', '1');
@@ -3911,6 +4147,11 @@ function ddFetchAutosave(force) {
           && (response.status === 401 || response.status === 407);
         failure.ddRefused = !response.redirected && !failure.ddUnauthenticated
           && response.status >= 400 && response.status < 500;
+        // A conflict the server named as one, never a bare 409:
+        // a skill page read only and a proxy's own 409 keep the
+        // standing words whole.
+        failure.ddConflict = !response.redirected && response.status === 409
+          && !!ack && ack.conflict === 1;
         // Issue 672: the missing BOOKMARK is named only when the
         // server named it - the structured JSON error, exact,
         // under its own content type. Never a status alone (a
@@ -3928,6 +4169,14 @@ function ddFetchAutosave(force) {
       ddSessionExpired = false;
       ddAutosavePlayUrl = ack.play_url;
       ddSavedInstruction = instruction;
+      // The ack names the revision it left standing: the next
+      // carrier follows that, never the bytes this editor was
+      // served, however the server normalised the text.
+      if (ddOrdering && typeof ack.revision === 'string'
+          && /^[0-9a-f]{64}$/.test(ack.revision)) {
+        ddOrdering.base = ack.revision;
+        ddWriteOrdering();
+      }
       // An ack outranks an unconfirmed submit: the server has
       // just confirmed this text, so the submitted text is no
       // longer the pending state. Standing, it made the acked
@@ -3979,10 +4228,18 @@ function ddFetchAutosave(force) {
         ddSubmittedInstruction = null; ddSubmittedMode = null;
       }
     }
-    // Only the explicit refusal may say the edit could not be
-    // saved. A timeout, abort, network loss, 5xx or a 2xx with
-    // no acknowledgement confirmed nothing either way.
-    if (error && error.ddRefused)
+    // A conflict the server named is shown in its plain words:
+    // the page changed, the edit was not saved, and the way out,
+    // and nothing here adopts the newer revision. Only an
+    // explicit refusal may say the edit could not be saved; a
+    // timeout, abort, network loss, 5xx or a 2xx with no
+    // acknowledgement confirmed nothing either way (issue 631).
+    // Issue 672's server-named missing BOOKMARK keeps its own
+    // teaching words inside the refusal road; the two names
+    // come from different structured answers, never one.
+    if (error && error.ddConflict)
+      window.alert('Save failed: this page has changed since you loaded it, so your edit was not saved. Reload the page to see the newer version - your text is still here.');
+    else if (error && error.ddRefused)
       window.alert(error.ddNoBookmark
         ? 'Save failed: this page has no BOOKMARK yet. Add a BOOKMARK first - it names the page and where it is saved - then save again. The edit is still here.'
         : 'Save failed: the edit could not be saved.');
@@ -4112,6 +4369,7 @@ function ddSubmitEditor(mode, action, explicit) {
       ddMode.value = 'render';
       ddComposeInstruction();
       ddBeginNavigation('render');
+      ddNextCarrier();
       ddForm.submit();
     } else if (ddSubmittedInstruction !== null && mode === 'render') {
       if (ddUnsavedInstruction() !== null) {
@@ -4265,6 +4523,7 @@ function ddSubmitEditor(mode, action, explicit) {
   if (action) ddForm.action = action;
   ddMode.value = mode;
   ddComposeInstruction();
+  ddNextCarrier();
   ddForm.submit();
 }
 function ddAutosaveEditor(released) {
@@ -4562,6 +4821,7 @@ ddForm.addEventListener('submit', function(event) {
   ddBeginNavigation('edit');
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
+  ddNextCarrier();
 });
 ddEditorActions.forEach(function(button) {
   // Intent before focus moves: some browsers never focus a button
@@ -4707,7 +4967,7 @@ HTML
         BAR_HTML    => _editor_topbar_html($title, $urls->{render} || '', $request_tier eq 'helper' ? 1 : 0, _editor_user_html($page)),
         CHROME_HTML => $self->_editor_root_chrome_html($page, $urls),
         RAIL_HTML   => _editor_rail_html($section_states, $first_section, $section_bodies),
-        INTRO_HTML  => _editor_intro_html($section_states),
+        INTRO_HTML  => _editor_intro_html( $section_states, $page->{meta}{missing_address} ),
         GUIDE_HTML  => _editor_guide_html( $section_states, $page->{meta}{source_kind} || '', $page->id // '' ),
         ADDABLES_HTML => _editor_addables_html($section_states),
         NOTICE_HTML => ( $page->{meta}{editor_notice}
@@ -4718,6 +4978,7 @@ HTML
         SOURCE      => $source,
         SOURCE_JSON => _json_for_inline_script($raw_source),
         FORM_ACTION => _escape_html_attr($form_action),
+        ORDERING_HTML => $self->_ordering_field_html($page),
     );
     $html =~ s/__([A-Z_]+)__/exists $template{$1} ? $template{$1} : "__$1__"/ge;
     return $html;
@@ -5063,14 +5324,28 @@ sub _editor_topbar_html {
       . '</div></header>';
 }
 
-# _editor_intro_html($states)
+# _editor_intro_html($states, $missing_address)
 # Renders the centre's introduction card. On the blank starting
 # point it states that starting point; on a page that already
-# holds its own blocks it says so in general words.
-# Input: section states hash reference.
+# holds its own blocks it says so in general words. Issue 698:
+# a missing named page is neither, and its template blocks must
+# never be read as existence, so the missing state travels in
+# whole from _missing_named_page_response as the canonical
+# address and is stated first, before any block inference.
+# Input: section states hash reference, and for a missing named
+# page its canonical percent-encoded /app/<id> address, else
+# undef.
 # Output: HTML string.
 sub _editor_intro_html {
-    my ($states) = @_;
+    my ( $states, $missing_address ) = @_;
+    if ( defined $missing_address && $missing_address ne '' ) {
+        return '<section class="editor-intro">'
+          . '<h1>This page does not exist yet</h1>'
+          . '<p>No page is saved at ' . _escape_html($missing_address)
+          . '. This is a blank starting point for that address. '
+          . 'Check the address if you expected an existing page; save this page to create it here.</p>'
+          . '</section>';
+    }
     $states = _editor_canonical_states($states);
     my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
     my $blank =
@@ -5080,8 +5355,8 @@ sub _editor_intro_html {
     my $text;
     if ($blank) {
         $text =
-            '<h1>Start your first page - here is what you actually have</h1>'
-          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>';
+            '<h1>Start a new page - here is what you actually have</h1>'
+          . '<p>This blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>';
     }
     else {
         $text =
@@ -5609,6 +5884,7 @@ sub _nav_items_html {
                         headers      => { host => $self->{_current_request_context}{host} || '' },
                     ),
                     source          => $nav_page->{meta}{source_kind} || 'saved',
+                    params_are_state => 1,
                     runtime_context => {
                         %{ $runtime_context },
                         current_page => $current_page,
@@ -5648,6 +5924,7 @@ sub _nav_items_html {
                     headers      => { host => $self->{_current_request_context}{host} || '' },
                 ),
                 source          => 'skill',
+                params_are_state => 1,
                 runtime_context => {
                     %{ $runtime_context },
                     current_page => $current_page,
@@ -6207,7 +6484,11 @@ sub _legacy_app_response {
         $parsed = $self->{runtime}->prepare_page(
             page            => $parsed,
             source          => 'saved',
-            runtime_context => { params => {} },
+            # Issue 657: the request the template state already
+            # merged, body over query; prepare_page strips the
+            # transient keys, so saved and provider CODE sees
+            # the ordinary pairs exact.
+            runtime_context => { params => { %{ $args{query_params} || {} }, %{ $args{body_params} || {} } } },
         );
         return [ 200, 'text/html; charset=utf-8', $self->_render_page_html( $parsed, 'render' ) ];
     }
@@ -6248,6 +6529,12 @@ sub _legacy_app_response {
     }
     my $path = $uri->path;
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark target\n" ] if !defined $path || $path eq '';
+    # Issue 656: a saved target never went through the server, so
+    # its ajax or static spelling still stands wire-encoded where
+    # PATH_INFO arrives decoded once. This is that one decode, for
+    # those routes alone: dispatch makes no second, and an /app
+    # target keeps the spelling it has always been judged by.
+    $path = uri_unescape($path) if $path =~ m{\A/(?:ajax|js|css|others)/};
     my %bookmark_params = _parse_query( _strip_editor_markers( scalar( $uri->query // '' ) ) );
     # The raw query, markers stripped before it is parsed: parsed
     # first, a semicolon marker is already swallowed into a value
@@ -6261,7 +6548,7 @@ sub _legacy_app_response {
         %incoming_params,
         %{ $args{body_params}  || {} },
     );
-    delete @forward_params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces)};
+    delete @forward_params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces dd_ordering)};
     _resolve_legacy_selected_params(\%forward_params);
     # Issue 658: the merge above lets the body silently win, so
     # a mode the bookmark, the incoming query or the body
@@ -6309,7 +6596,7 @@ sub _legacy_external_redirect_response {
       : _build_query( $args{params} || {} );
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark query\n" ]
       if $incoming =~ /[\x00-\x1f\x7f]/;
-    $incoming = _strip_editor_markers($incoming);
+    $incoming = strip_transient_query($incoming);    # 657: nothing transient leaves
     # Issue 659: the fragment stands aside whole before any
     # query work. Everything from the first hash is fragment
     # text - a question mark or ampersand inside it is no
@@ -6322,7 +6609,7 @@ sub _legacy_external_redirect_response {
     # The saved target's own query answers to the same rule, a
     # marker alone included; no marker leaves it byte for byte.
     if ( $target =~ /\A([^?]*)\?(.*)\z/s ) {
-        my ( $base, $query ) = ( $1, _strip_editor_markers($2) );
+        my ( $base, $query ) = ( $1, strip_transient_query($2) );
         $target = $base . ( $query ne '' ? '?' . $query : '' );
     }
     if ( $incoming ne '' ) {
@@ -6517,6 +6804,25 @@ sub _missing_named_page_response {
     my $page = Developer::Dashboard::PageDocument->from_instruction($instruction);
     $page->{meta}{raw_instruction} = $instruction;
     $page->{meta}{source_kind} = 'saved';
+    # Issue 698: this seat also serves ids the editable loaders
+    # could not open, which is not the same as nothing standing
+    # there. A raw, corrupt, empty, nested or non-ASCII saved
+    # entry, and a skill page through its bookmarks/ alias,
+    # stand at the address in the product's own standing check,
+    # so they never carry missing, no-page-saved or
+    # save-to-create words - an invite to save the blank template
+    # over them. Only where nothing stands must the editor say
+    # so rather than let the template read as a page that already
+    # holds blocks. The address named is the canonical browser
+    # href alone - percent-encoded once, segment by segment, no
+    # query, token or filesystem path - never the raw request
+    # path, so a script-shaped or query-carrying id shows nothing
+    # it should not. An id that normalises to no address names
+    # none.
+    if ( !$self->_named_page_exists($id) ) {
+        my $missing_address = $self->_saved_page_href($id);
+        $page->{meta}{missing_address} = $missing_address if $missing_address ne '';
+    }
     return [ 200, 'text/html; charset=utf-8', $self->_edit_html($page) ];
 }
 
@@ -6540,6 +6846,273 @@ sub _build_query {
     } sort keys %{$params};
 }
 
+# _ajax_error_bytes($text)
+# Issue 656: handler errors may reach the caller, absolute paths
+# never do. A death, a compile error, a shell or Python failure
+# and a raw module $@ all name the file by its absolute home or
+# install path, so every absolute spelling is replaced whole
+# before the text leaves: a Windows drive or UNC name, a rooted
+# backslash name, and a rooted forward-slash name. The slash rule
+# asks that no word character stand before the root, so ordinary
+# error words carrying a slash inside them survive, and it stops
+# at whitespace and quotes, so the message around the path, the
+# line number included, is kept. A path holding a space loses its
+# rooted head, so the absolute name itself never stands in the
+# body. Handler stdout is never put through here: that is the
+# handler's own answer, not an error body.
+# Input: error text or bytes, possibly undef.
+# Output: bytes with every absolute path replaced by [path].
+sub _ajax_error_bytes {
+    my ($text) = @_;
+    $text = _utf8_bytes( defined $text ? "$text" : '' );
+    $text =~ s{[A-Za-z]:[\\/][^\s'":;()\[\]<>]*}{[path]}g;
+    $text =~ s{\\\\[^\s'":;()\[\]<>]+}{[path]}g;
+    $text =~ s{(?<![A-Za-z0-9_.\-])\\(?:[^\s\\'":;()\[\]<>]+\\)+[^\s'":;()\[\]<>]*}{[path]}g;
+    $text =~ s{(?<![A-Za-z0-9_.\-])/[^\s'":;()\[\]<>]+}{[path]}g;
+    return $text;
+}
+
+# _ajax_deadline_ms($name, $default)
+# Issue 656, Ryan ruling 19 Dec 2026: one env-tunable ajax
+# deadline. Non-numeric, zero or negative falls to the shipped
+# default; zero is never no-limit and there is no off switch -
+# an operator who needs longer sets a larger number.
+# Input: env name, shipped default in milliseconds.
+# Output: positive milliseconds.
+sub _ajax_deadline_ms {
+    my ( $name, $default ) = @_;
+    my $value = $ENV{$name};
+    return $default if !defined $value || $value !~ /\A\s*\+?([0-9]+(?:\.[0-9]*)?)\s*\z/;
+    my $ms = $1 + 0;
+    return $ms > 0 ? $ms : $default;
+}
+
+# _run_ajax_stream(%args)
+# Runs one ajax handler, saved file or token code, against a
+# response whose status is not decided until it has to be.
+# Issue 656: the headers wait until the verdict is known on the
+# ordinary road, and for the first stdout byte or the exit on
+# the singleton streaming road; a handler that
+# dies, fails to compile, exits non-zero, is killed by a signal
+# or cannot launch before printing anything answers 500, never
+# the 200 that used to be sent before it even ran. Stderr is
+# held, capped, and appended sanitised at the end, because a
+# path split across two live chunks could not be recognised in
+# either, and because stderr alone must not commit a 200 over a
+# death. An ordinary handler is buffered whole (Ryan, 19 Dec
+# 2026), so output before a death answers 500 with the partial
+# output dropped; a singleton handler streams live and keeps
+# the 200 its first byte committed. A caller that supplies
+# no begin callback (a direct internal drain) gets the same
+# bytes with no status to decide.
+# Input: writer and optional begin callbacks, saved_path or code
+#        and page, params, type, and optional skill layer roots.
+# Output: none; the response is written through the callbacks.
+sub _run_ajax_stream {
+    my ( $self, %args ) = @_;
+    # Q defect, PR674: a direct drain with no writer, or a
+    # non-CODE one, is a clean no-op drain - the verdict still
+    # commits through begin, the bytes are discarded, never a
+    # raw death carrying this module's path.
+    my $writer = ref( $args{writer} ) eq 'CODE' ? $args{writer} : sub {1};
+    my $begin  = ref( $args{begin} ) eq 'CODE' ? $args{begin} : sub {1};
+    my $committed = 0;
+    my $commit    = sub {
+        my ($status) = @_;
+        return 1 if $committed;
+        $committed = 1;
+        return $begin->($status);
+    };
+    my $stderr     = '';
+    my $stderr_cut = 0;
+    my $stderr_writer = sub {
+        my ($chunk) = @_;
+        return 1 if !defined $chunk || $chunk eq '';
+        $chunk = _utf8_bytes($chunk);
+        my $room = 262_144 - length $stderr;
+        if ( $room <= 0 ) {
+            $stderr_cut = 1;
+        }
+        elsif ( length $chunk > $room ) {
+            $stderr .= substr( $chunk, 0, $room );
+            $stderr_cut = 1;
+        }
+        else {
+            $stderr .= $chunk;
+        }
+        return 1;
+    };
+    # Ryan, 19 Dec 2026: an ordinary handler is buffered whole,
+    # so output printed before a death still answers a failure
+    # status. The singleton parameter is the genuine streaming
+    # opt-in a page emits for a long handler, so that road alone
+    # keeps live streaming and commits at its first byte.
+    my $streaming = ( $args{saved_path} || '' ) ne ''
+      && defined $args{params}{singleton}
+      && $args{params}{singleton} ne '';
+    my @buffered;
+
+    # Issue 656, Ryan ruling 19 Dec 2026: silence is the hang
+    # signal and output is liveness. Ordinary gets an idle limit
+    # (no stdout AND no stderr chunk, either resets it) and a
+    # total ceiling whatever it prints, which also bounds the
+    # slow drip under the byte ceiling and the gone client the
+    # buffered writer cannot see. A singleton, the genuine
+    # long-streaming opt-in, gets idle only and no total. Token
+    # code takes the ordinary limits. No 30 second total: no
+    # such abort stands on this road and a long dashboard action
+    # has no per-handler field to say it is long.
+    my $idle_ms = $streaming
+      ? _ajax_deadline_ms( 'DEVELOPER_DASHBOARD_AJAX_SINGLETON_IDLE_TIMEOUT_MS', 300_000 )
+      : _ajax_deadline_ms( 'DEVELOPER_DASHBOARD_AJAX_IDLE_TIMEOUT_MS', 300_000 );
+    my $total_ms = $streaming
+      ? undef
+      : _ajax_deadline_ms( 'DEVELOPER_DASHBOARD_AJAX_TIMEOUT_MS', 1_800_000 );
+    my $timed_out_finish = sub {
+
+        # Silence after a committed 200 (a singleton) ends the
+        # stream; the status is neither taken back nor faked,
+        # and no failure body is appended to live output.
+        return if $committed;
+        $commit->(504);
+        $writer->("Ajax handler timed out\n");
+        return;
+    };
+
+    # Issue 656, Hugo medium: buffering whole needs a hard
+    # ceiling, or a large or input-amplifiable ordinary handler
+    # grows server memory without bound per concurrent request.
+    # Past 8 MiB the writer answers false, which stops a saved
+    # child at the ceiling on both legs (the streamer's
+    # disconnect road terminates it), and the answer is a small
+    # failure, never the held output. In-process token code
+    # cannot be stopped that way, so its later chunks are
+    # dropped and the same failure answers; memory is bounded
+    # either way. A singleton streams live and holds nothing,
+    # so no ceiling applies there.
+    my $stdout_bytes = 0;
+    my $over_ceiling = 0;
+    my $stdout_writer = sub {
+        my ($chunk) = @_;
+        return 1 if !defined $chunk || $chunk eq '';
+        if ( !$streaming ) {
+            return 0 if $over_ceiling;
+            $stdout_bytes += length _utf8_bytes($chunk);
+            if ( $stdout_bytes > 8_388_608 ) {
+                $over_ceiling = 1;
+                @buffered     = ();
+                return 0;
+            }
+            push @buffered, $chunk;
+            return 1;
+        }
+        $commit->(200);
+        my $continued = $writer->($chunk);
+        return defined $continued ? $continued : 1;
+    };
+    my $finish = sub {
+        my ( $failed, $error ) = @_;
+        my $held = _ajax_error_bytes($stderr);
+        $held .= "[stderr truncated]\n" if $stderr_cut;
+        $error = _ajax_error_bytes($error);
+        if ( $over_ceiling && !$committed ) {
+            $commit->(500);
+            $writer->("Ajax handler output exceeded the 8 MiB ceiling\n");
+            return;
+        }
+        if ( $failed && !$committed ) {
+            # Buffered partial output is dropped, never the body
+            # of a failure.
+            $commit->(500);
+            my $body = $held . $error;
+            $body = "Ajax handler failed\n" if $body =~ /\A\s*\z/;
+            $writer->($body);
+            return;
+        }
+        $commit->(200);
+        $writer->($_) for @buffered;
+        $writer->($held)  if $held ne '';
+        $writer->($error) if $error ne '';
+        return;
+    };
+
+    if ( ( $args{saved_path} || '' ) ne '' ) {
+        my $result = eval {
+            $self->{runtime}->stream_saved_ajax_file(
+                path          => $args{saved_path},
+                page          => $args{params}{page} // '',
+                type          => $args{type},
+                params        => $args{params},
+                skill_layers  => $args{skill_layers},
+                stdout_writer => $stdout_writer,
+                stderr_writer => $stderr_writer,
+                idle_timeout_ms  => $idle_ms,
+                total_timeout_ms => $total_ms,
+            );
+        };
+        my $error = $@;
+        return $finish->( 1, $error || "Ajax handler failed\n" ) if !$result;
+
+        # The ceiling stops the child through the same road, but
+        # that client stands and is owed the failure.
+        return $finish->( 1, '' ) if $over_ceiling;
+        return $timed_out_finish->() if $result->{timed_out};
+
+        # The client went away mid-stream and the worker was
+        # stopped for it: nobody stands to read a failure body,
+        # and the status that client saw was already committed.
+        return if $result->{disconnected};
+        return $finish->( ( $result->{status} || 0 ) != 0 ? 1 : 0, '' );
+    }
+
+    my @returned;
+    my $returned_bytes = 0;
+    my $result         = eval {
+        $self->{runtime}->stream_code_block(
+            code            => $args{code},
+            page            => $args{page},
+            source          => 'transient',
+            state           => {},
+            runtime_context => { params => $args{params} },
+            stdout_writer   => $stdout_writer,
+            stderr_writer   => $stderr_writer,
+
+            # The deadline arrives as an argument, never a
+            # global: stream_code_block also runs page CODE,
+            # which this ticket does not time.
+            idle_timeout_ms  => $idle_ms,
+            total_timeout_ms => $total_ms,
+            return_writer    => sub {
+
+                # Returned values are output under the same
+                # ceiling, judged as they arrive so the holding
+                # list itself never grows without bound.
+                return 0 if $over_ceiling;
+                $returned_bytes += length _utf8_bytes( $_[0] );
+                if ( $stdout_bytes + $returned_bytes > 8_388_608 ) {
+                    $over_ceiling = 1;
+                    @buffered     = ();
+                    @returned     = ();
+                    return 0;
+                }
+                push @returned, $_[0];
+                return 1;
+            },
+        );
+    };
+    my $error = $@;
+    return $finish->( 1, $error || "Ajax handler failed\n" ) if !$result;
+    return $timed_out_finish->() if $result->{timed_out};
+    $error = $result->{error} || '';
+    # Returned values are output, so they are judged with the
+    # verdict known: flushed on a clean run, and after output
+    # already committed, never as the body of a failure.
+    if ( $error eq '' || $committed ) {
+        $stdout_writer->($_) for @returned;
+    }
+    return $finish->( $error ne '' ? 1 : 0, $error );
+}
+
 # _legacy_ajax_response(%args)
 # Decodes and executes an older /ajax token payload.
 # Input: request params and metadata, including optional skill layer roots.
@@ -6561,7 +7134,9 @@ sub _legacy_ajax_response {
     my $saved_path = '';
     if ( my $token = $params->{token} ) {
         $code = eval { decode_payload($token) };
-        return [ 400, 'text/plain; charset=utf-8', "$@" ] if $@;
+        # Issue 656: never the raw $@, which names the module by
+        # its absolute install path.
+        return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
     }
     elsif ( ( $args{saved_ajax_path} || '' ) ne '' ) {
         $saved_path = $args{saved_ajax_path};
@@ -6575,8 +7150,18 @@ sub _legacy_ajax_response {
                 runtime_root => $runtime_root,
             );
         };
-        return [ 400, 'text/plain; charset=utf-8', "$@" ] if $@;
+        return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
         return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ] if $saved_path eq '' || !-f $saved_path;
+        # Issue 656, Ryan 19 Dec 2026: resolved containment as
+        # pages and static have it. A symlink inside the ajax
+        # tree pointing outside it never executes; identity
+        # resolution, not abs_path, so Windows links count too.
+        return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ]
+          if !_same_or_descendant_path(
+            $saved_path,
+            File::Spec->catdir( $runtime_root, 'dashboards', 'ajax' ),
+            empty_fallback => 0,
+          );
     }
     else {
         return [ 400, 'text/plain; charset=utf-8', "missing token\n" ];
@@ -6585,35 +7170,28 @@ sub _legacy_ajax_response {
         id    => ( defined $params->{page} && length $params->{page} ? $params->{page} : ( $params->{file} // '' ) ),
         title => 'Bookmark Ajax',
     );
+    # Issue 656: 200 here is the status a clean run commits, not
+    # one sent up front. deferred_status tells the Dancer seam to
+    # hold the headers until _run_ajax_stream decides, at the
+    # first stdout byte or the exit; a direct internal drain,
+    # which supplies no begin callback, reads the same bytes.
     return [
         200,
         _ajax_content_type($type),
         {
-            stream => sub {
-                my ($writer) = @_;
-                if ($saved_path ne '') {
-                    $self->{runtime}->stream_saved_ajax_file(
-                        path          => $saved_path,
-                        page          => $params->{page} // '',
-                        type          => $type,
-                        params        => $params,
-                        skill_layers  => $args{skill_layers},
-                        stdout_writer => $writer,
-                        stderr_writer => $writer,
-                    );
-                    return;
-                }
-                my $result = $self->{runtime}->stream_code_block(
-                    code            => $code,
-                    page            => $page,
-                    source          => 'transient',
-                    state           => {},
-                    runtime_context => { params => $params },
-                    stdout_writer   => $writer,
-                    stderr_writer   => $writer,
-                    return_writer   => $writer,
+            deferred_status => 1,
+            stream          => sub {
+                my ( $writer, $begin ) = @_;
+                $self->_run_ajax_stream(
+                    writer       => $writer,
+                    begin        => $begin,
+                    saved_path   => $saved_path,
+                    code         => $code,
+                    page         => $page,
+                    params       => $params,
+                    type         => $type,
+                    skill_layers => $args{skill_layers},
                 );
-                $writer->( _utf8_bytes( $result->{error} ) ) if $result->{error} ne '';
             },
         },
     ];
@@ -6784,7 +7362,7 @@ sub _page_with_runtime_state {
         %{ $args{body_params}  || {} },
     );
     my $request_ctx = $self->{_current_request_context} || {};
-    delete @params{ grep { exists $params{$_} } qw(token atoken id mode instruction dd_play dd_render dd_autosave dd_autosave_token dd_ack_nonces) };
+    delete @params{ grep { exists $params{$_} } qw(token atoken id mode instruction dd_play dd_render dd_autosave dd_autosave_token dd_ack_nonces dd_ordering) };
     $page->merge_state(\%params) if %params;
     $page->{meta}{request_context} = {
         host        => $args{headers}{host} || $request_ctx->{host} || '',
