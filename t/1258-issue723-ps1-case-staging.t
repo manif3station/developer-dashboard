@@ -49,6 +49,18 @@ delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
 require Developer::Dashboard::PathIdentity;
 require Developer::Dashboard::PathRegistry;
 
+# Diagnostics must never kill the staging (build 1453 died in a
+# diag before any deciding cell): every diag computation runs
+# guarded and reports its death by name instead. Assertions are
+# untouched.
+sub _diag {
+    my ( $label, $code ) = @_;
+    my $value = eval { $code->() };
+    my $err = $@;
+    diag $err ? "$label DIAG DIED: $err" : "$label=" . ( defined $value ? $value : 'undef' );
+    return;
+}
+
 sub _run_ps1 {
     my ( $home, $cwd, $state ) = @_;
     local %ENV = %ENV;
@@ -112,18 +124,21 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
         "$label: Perl control, miscased cwd is a descendant of miscased home" );
     diag "723 $label disk home=$home";
     diag "723 $label HOME supplied=$home_lc cwd supplied=$cwd_uc";
-    diag "723 $label Perl abs_path(HOME)=" . ( Cwd::abs_path($home_lc) // 'undef' );
-    diag "723 $label Perl abs_path(cwd)=" . ( Cwd::abs_path($cwd_uc) // 'undef' );
-    diag "723 $label Perl identity(HOME)="
-      . Developer::Dashboard::PathIdentity::_path_identity($home_lc);
-    diag "723 $label Perl identity(cwd)="
-      . Developer::Dashboard::PathIdentity::_path_identity($cwd_uc);
-    {
+    _diag( "723 $label Perl abs_path(HOME)", sub { Cwd::abs_path($home_lc) } );
+    _diag( "723 $label Perl abs_path(cwd)",  sub { Cwd::abs_path($cwd_uc) } );
+    # empty_fallback => 0: the staged road is EnvLoader ancestor
+    # layers, whose _path_identity wrapper passes exactly 0.
+    _diag( "723 $label Perl identity(HOME)",
+        sub { Developer::Dashboard::PathIdentity::_path_identity( $home_lc, empty_fallback => 0 ) } );
+    _diag( "723 $label Perl identity(cwd)",
+        sub { Developer::Dashboard::PathIdentity::_path_identity( $cwd_uc, empty_fallback => 0 ) } );
+    _diag( "723 $label Perl getcwd after chdir(HOME)", sub {
         my $here = Cwd::getcwd();
         chdir $home_lc or die $!;
-        diag "723 $label Perl getcwd after chdir(HOME)=" . Cwd::getcwd();
+        my $there = Cwd::getcwd();
         chdir $here or die $!;
-    }
+        return $there;
+    } );
     # Same-case twin: the broken layer is really read.
     my ( $rc0, $out0, $err0 ) = _run_ps1( $home, $cwd, $state . '-same' );
     isnt( $rc0, 0, "$label same-case control: the ancestor layer is read, loudly" );
@@ -131,17 +146,18 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     # Miscased: predicted broken today - layer lost, clean render.
     my ( $rc, $out, $err ) = _run_ps1( $home_lc, $cwd_uc, $state );
     diag "723 $label miscased rc=$rc out=$out err=$err";
-    if ( -d $state ) {
-        opendir my ($dh), $state; my @d = sort grep { /\A[0-9a-f]{32}\z/ } readdir $dh; closedir $dh;
-        diag "723 $label C hashed roots for supplied HOME: @d";
-    }
-    {
+    _diag( "723 $label C hashed roots for supplied HOME", sub {
+        return 'no state dir' if !-d $state;
+        opendir my ($dh), $state or die $!;
+        my @d = sort grep { /\A[0-9a-f]{32}\z/ } readdir $dh; closedir $dh;
+        return @d ? join( ' ', @d ) : 'none';
+    } );
+    _diag( "723 $label Perl state_root_key same spelling", sub {
         local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state;
-        my $paths = Developer::Dashboard::PathRegistry->new(
+        return Developer::Dashboard::PathRegistry->new(
             home => $home_lc, cwd => $cwd_uc,
-            workspace_roots => [$cwd_uc], project_roots => [$cwd_uc] );
-        diag "723 $label Perl state_root_key same spelling=" . $paths->state_root_key;
-    }
+            workspace_roots => [$cwd_uc], project_roots => [$cwd_uc] )->state_root_key;
+    } );
     is( $rc, 0, "$label miscased AC1 predicted: C loses the layer and renders clean (red = not reproduced, stop)" );
     like( $out, qr/\d{4}-\d{2}-\d{2}/, "$label miscased AC1: a real render, not an empty death" );
     unlike( $err, qr/MidLayer723/i, "$label miscased AC1 predicted: the layer file is never read" );
