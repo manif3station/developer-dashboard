@@ -687,6 +687,39 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
   }
 }
 
+# Hostile round (Faye, 20 Dec 2026): standing is not -f. A FIFO
+# and a socket leaf were each replaced whole by the atomic rename,
+# 200, and the FIFO opened as a saveable blank - _existing_page_file
+# answers regular files only, so the disk judgement never saw them.
+# The class is any non-regular leaf, directory excepted (Ryan, 698:
+# no page stands; its write already refuses 400 whole).
+{
+  SKIP: {
+    skip 'FIFO and socket staging on Windows is not judged here; not a pass', 6 if $is_windows;
+    require POSIX;
+    POSIX::mkfifo( "$root/fifo725", 0600 ) or die "mkfifo: $!";
+    ok( -p "$root/fifo725", '725 FIFO premise: a FIFO stands at the address' );
+    pin_truthful_edit( '725 FIFO edit', request( path => '/app/fifo725/edit' ) );
+    my $r = post_instruction( '/app/fifo725/edit', undef, mode => 'edit',
+        instruction => template_for('fifo725') );
+    ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && visible( $r->[2] ) =~ $STANDING
+          && visible( $r->[2] ) =~ $NOT_SAVED && -p "$root/fifo725",
+        '725 FIFO save: refused 4xx in words, the FIFO still stands, never renamed over' )
+      or diag "status=$r->[0] fifo=" . ( -p "$root/fifo725" ? 1 : 0 );
+    require IO::Socket::UNIX;
+    my $sock = IO::Socket::UNIX->new( Type => IO::Socket::UNIX::SOCK_STREAM(),
+        Local => "$root/sock725", Listen => 1 );
+    skip 'socket leaf could not be staged here; not a pass', 2 if !$sock;
+    ok( -S "$root/sock725", '725 socket premise: a socket stands at the address' );
+    $r = post_instruction( '/app/sock725/edit', undef, mode => 'edit',
+        instruction => template_for('sock725') );
+    ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && visible( $r->[2] ) =~ $STANDING
+          && visible( $r->[2] ) =~ $NOT_SAVED && -S "$root/sock725",
+        '725 socket save: refused 4xx in words, the socket still stands' )
+      or diag "status=$r->[0] socket=" . ( -S "$root/sock725" ? 1 : 0 );
+  }
+}
+
 done_testing();
 
 __END__
