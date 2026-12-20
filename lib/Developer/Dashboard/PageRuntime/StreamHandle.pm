@@ -58,9 +58,13 @@ sub _character_layer {
 
 # _emit(@parts)
 # Writes print parts flag-aware to the wire or the callback.
-# Output: true when the bytes were taken.
+# A closed handle delivers nothing and answers as a real one:
+# false, with $! EBADF, writer-only and real alike.
+# Output: true when the bytes were taken; undef with $! EBADF
+# when already closed.
 sub _emit {
     my ( $self, @parts ) = @_;
+    if ( $self->{closed} ) { $! = EBADF; return undef }
     if ( $self->{real} && $self->_character_layer ) {
         return print { $self->{real} } @parts;
     }
@@ -68,7 +72,6 @@ sub _emit {
         map { _wire_bytes($_) } @parts );
     $bytes .= _wire_bytes($\) if defined $\;
     if ( !$self->{real} ) { $self->{writer}->($bytes); return 1 }
-    return undef if $self->{closed};
     # A layer the code asked for - :crlf above all - spells its
     # own bytes, and syswrite would walk straight past it.
     if ( grep { !/\A(?:unix|perlio|pending)\z/ } PerlIO::get_layers( $self->{real} ) ) {
@@ -103,9 +106,12 @@ sub PRINTF {
 # syswrite is the real handle's: its offset, a negative one
 # included, its partial count on a nonblocking pipe, and its
 # refusals for a negative length, an offset past the string or a
-# wide character, all exactly as a real descriptor answers.
+# wide character, all exactly as a real descriptor answers. A
+# closed handle, writer-only or real, delivers nothing and
+# answers undef with $! EBADF before any of that is judged.
 sub WRITE {
     my ( $self, $buffer, $length, $offset ) = @_;
+    if ( $self->{closed} ) { $! = EBADF; return undef }
     if ( !$self->{real} ) {
         die "Wide character in syswrite\n"
           if utf8::is_utf8($buffer) && $buffer =~ /[^\x00-\xff]/;
