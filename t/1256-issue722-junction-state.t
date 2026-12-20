@@ -1034,8 +1034,29 @@ SKIP: {
 #     the link is walked) and are not this cell. The decoy
 #     layer exists, so the physical road resolves whole and
 #     reds by keying it, never by a missing-path fallback. No
-#     fix prescribed: any C answer landing on Perl's lexical
-#     key greens.
+#     identity fix prescribed: any C identity landing on
+#     Perl's lexical key is the outcome judged.
+#     Identity is lexical, file IO is physical (Lena pin
+#     attack, 20 Dec 2026): every open, stat and ensure through
+#     link722\..\realhome722 resolves the junction in the OS,
+#     climbs from its target and lands on the decoy, in BOTH
+#     engines - the registries keep runtime roots as spelled
+#     and the real ancestor layer is excluded because its
+#     identity equals the lexical home identity. Config is
+#     therefore read from the decoy layer, so the fixture
+#     collectors config is mirrored there byte for byte after
+#     _fixture: _judge stays whole, IO reads the decoy config,
+#     and state must still be the one real lexical tree. The
+#     physical identity road still mints the decoy hashed root
+#     beside the real one and reds. HOME is never canonicalised
+#     at registry intake here; nobody ruled that and it would
+#     diverge from Perl. Do not re-add the ok indicator blind
+#     without the mirrored config: parity without it is lexical
+#     key plus decoy IO plus no K.
+#     Bounds named for the hostile re-read, not pinned by this
+#     cell: the C collapse must match _canon_cat whole -
+#     repeated dot-dots, the root clamp, and a leading dot-dot
+#     against the drive current directory.
 SKIP: {
     skip 'junction before dot-dot is a Windows class, unrun on this leg', 34 if !$WIN;
     my $probe = _cell_base();
@@ -1053,6 +1074,21 @@ SKIP: {
         make_path( $target, File::Spec->catdir( $decoy, '.developer-dashboard' ) );
         my $fx = _fixture( label => $label, home => $home, cwd => $cwd,
                            state => File::Spec->catdir( $b, 'state' ) );
+        # IO through the spelling is physical (above), so the
+        # config the render reads is the decoy layer's. Mirror
+        # the fixture collectors config there byte for byte;
+        # state identity alone decides the tree.
+        my $cfg = _slurp( File::Spec->catfile(
+            $home, '.developer-dashboard', 'config', 'config.json' ) );
+        my $decoy_cfg_dir = File::Spec->catdir(
+            $decoy, '.developer-dashboard', 'config' );
+        make_path($decoy_cfg_dir);
+        my $decoy_cfg = File::Spec->catfile( $decoy_cfg_dir, 'config.json' );
+        open my $cfh, '>:raw', $decoy_cfg or die "$decoy_cfg: $!";
+        print {$cfh} $cfg or die "$decoy_cfg: $!";
+        close $cfh or die "$decoy_cfg: $!";
+        die "decoy collectors config mirror is not byte for byte"
+          if _slurp($decoy_cfg) ne $cfg;
         _link( File::Spec->catdir( $b, 'link722' ), $target, $label );
         my $restore = Cwd::getcwd();
         chdir $b or die "chdir $b: $!";
@@ -1098,7 +1134,11 @@ SKIP: {
     my $letter;
     my $evidence = '';
     for my $l ( reverse 'D' .. 'Z' ) {
-        next if -d "$l:\\" || exists $ENV{"=$l:"};
+        if ( -d "$l:\\" ) { $evidence .= " $l: root stands"; next }
+        if ( exists $ENV{"=$l:"} ) {
+            $evidence .= " $l: skipped, =$l: stands in env";
+            next;
+        }
         my $dcwd = eval { Cwd::getdcwd("$l:") };
         $evidence .= " $l: getdcwd=" . ( defined $dcwd && length $dcwd ? $dcwd : '<unanswerable>' )
           . ( $@ ? " error=$@" : '' );
