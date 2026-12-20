@@ -1452,15 +1452,23 @@ static eng_routine_t   *eng_routines = NULL;
 static void eng_json_statics_zero(pTHX)
 {
     CV *clone_cv = get_cv("JSON::XS::CLONE", 0);
-    if (!clone_cv) return;
+    /* Only the genuine XSUB is called, and never under an eval.
+     * Its whole body is four pointer writes: it cannot die,
+     * allocate, or call back into Perl, so it is safe at every
+     * seat here, the one under the registry mutex included.
+     * An eval would clear $@ at entry, destructing a blessed
+     * exception standing there - and a destructor that touches
+     * the registry would then hang on that mutex - and testing
+     * or clearing $@ afterwards is the same family. A Perl
+     * replacement for the hook is never called here: it could
+     * do anything, under that mutex included. */
+    if (!clone_cv || !CvISXSUB(clone_cv)) return;
     {
         dSP;
         ENTER;
         SAVETMPS;
         PUSHMARK(SP);
-        call_sv((SV *)clone_cv, G_VOID | G_EVAL);
-        if (SvTRUE(ERRSV))
-            sv_setsv(ERRSV, &PL_sv_undef);
+        call_sv((SV *)clone_cv, G_VOID);
         FREETMPS;
         LEAVE;
     }
