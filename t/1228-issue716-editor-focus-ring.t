@@ -1,0 +1,293 @@
+use strict;
+use warnings;
+
+# Issue 716: editor focus is invisible. Mapped on master
+# b090f1b06532 (658 in): App.pm .instruction-block-editor and
+# .editor-title-area carry outline: none, no :focus or
+# :focus-within rule stands in the editor stylesheet, and
+# .editor-stack has only a static 1px #2a2f36 border. The
+# mapping found one seat the ticket's evidence does not name:
+# a single-line TITLE is not the textarea at all - the script
+# mints an .editor-title-input directly in the block wrapper,
+# outside any .editor-stack, with no outline removal and so
+# only the browser default. A multi-line TITLE is the
+# .editor-title-area textarea inside a stack. AC2, the title
+# shows the same ring, therefore needs two rules, not one:
+# .editor-stack:focus-within (instruction blocks and the
+# multi-line title area both live in a stack) and
+# .editor-title-input:focus. A stack-only fix would leave the
+# common single-line title without the design ring.
+#
+# What this file proves and what it does not. It parses the CSS
+# actually served in both editor views (comments stripped,
+# @media recursed, selector lists split), so a substring in a
+# comment, a neighbour rule or a phone-media override cannot
+# pass or hide. Layout shift: box-shadow is paint-only by CSS
+# specification and the focus rules are refused every
+# layout-affecting declaration, which is stronger than one
+# measured width - but it is not a rendered measurement, and
+# this harness has no layout engine. AC3's measured cell and
+# AC6's eyeball (at least 99 percent, focused and unfocused,
+# phone width) stay Ada's on the final head; nothing here
+# fakes them. Keyboard and mouse alike needs no separate pin:
+# :focus and :focus-within do not distinguish input method,
+# unlike :focus-visible, and a :focus-visible-only rule reds
+# here because the exact selectors are required.
+#
+# Census guard (AC5), doable and done: every outline: none/0
+# selector in the served editor CSS must be a known seat whose
+# covering focus rule stands (its own :focus, or the stack
+# :focus-within for the two textareas the script puts in a
+# stack, premises asserted). A future outline-none seat, or
+# deleting a covering rule, reds by name. Bounded: the census
+# judges the served editor stylesheet, not inline styles the
+# script might mint tomorrow; the script is separately refused
+# boxShadow and style.outline (AC7, no JavaScript).
+
+use Cwd qw(getcwd);
+use File::Temp qw(tempdir);
+use Test::More;
+use FindBin qw($Bin);
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+my $RING = '0 0 0 2px #2273c2';
+
+sub _trim { my $s = shift // ''; $s =~ s/\A\s+//; $s =~ s/\s+\z//; $s =~ s/\s+/ /g; $s }
+
+# Recursive rule parser: style rules and @media/@supports/@layer
+# blocks (condition recorded, rules inside still judged, so a
+# media override cannot hide). Other at-rules skipped whole.
+sub _rules {
+    my ( $css, $cond, $out ) = @_;
+    $out //= [];
+    while ( $css =~ /\S/ ) {
+        $css =~ s/\A\s+//;
+        last unless $css =~ /\A([^{}]+)\{/s;
+        my $prelude = _trim($1);
+        my $rest = substr( $css, $+[0] );
+        my ( $depth, $i ) = ( 1, 0 );
+        while ( $i < length $rest ) {
+            my $ch = substr $rest, $i, 1;
+            $depth++ if $ch eq '{';
+            $depth-- if $ch eq '}';
+            last if $depth == 0;
+            $i++;
+        }
+        my $body = substr $rest, 0, $i;
+        $css = substr $rest, $i + 1;
+        if ( $prelude =~ /\A\@(?:media|supports|layer)\b/ ) {
+            _rules( $body, $prelude, $out );
+        }
+        elsif ( $prelude !~ /\A\@/ ) {
+            my %decl;
+            my @order;
+            for my $d ( split /;/, $body ) {
+                next unless $d =~ /\A\s*([-\w]+)\s*:\s*(.+?)\s*\z/s;
+                my ( $p, $v ) = ( lc $1, _trim( lc $2 ) );
+                push @order, $p;
+                $decl{$p} = $v;
+            }
+            push @$out, { selectors => [ map { _trim($_) } split /,/, $prelude ],
+                          decl => \%decl, props => \@order, cond => $cond // '' };
+        }
+    }
+    return $out;
+}
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+my $cwd = getcwd();
+chdir $home or die "Unable to chdir to $home: $!";
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store = Developer::Dashboard::PageStore->new( paths => $paths );
+my $app   = Developer::Dashboard::Web::App->new(
+    auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
+    config   => Developer::Dashboard::Config->new( files => $files, paths => $paths ),
+    pages    => $store,
+    sessions => Developer::Dashboard::SessionStore->new( paths => $paths ) );
+my $get = sub {
+    my ($path) = @_;
+    my $res  = $app->handle( path => $path, remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+    my $html = $res->[2];
+    if ( ref $html eq 'HASH' && ref $html->{stream} eq 'CODE' ) {
+        my $out = '';
+        $html->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+        $html = $out;
+    }
+    return ( $res->[0], $html // '' );
+};
+$store->save_page( Developer::Dashboard::PageDocument->new(
+    id => 'focuspage', title => 'Focus Page', description => 'A note',
+    layout => { body => '<p>body</p>' }, state => {}, meta => { codes => [] },
+) );
+
+for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edit' ] ) {
+    my ( $name, $path ) = @$view;
+    my ( $status, $html ) = $get->($path);
+    is( $status, 200, "$name: serves" );
+
+    my @styles = $html =~ m{<style[^>]*>(.*?)</style>}gs;
+    ok( @styles, "$name premise: a stylesheet is served" );
+    my $css = join "\n", @styles;
+    $css =~ s{/\*.*?\*/}{}gs;
+    my $rules = _rules($css);
+    ok( @$rules > 40, "$name premise: the editor stylesheet parsed whole (" . scalar(@$rules) . ' rules)' );
+
+    # Premises: the script really mints every seat, and both
+    # textareas go inside a stack while the title input does not.
+    like( $html, qr/stack\.className = 'editor-stack'/, "$name premise: script mints the stack" );
+    like( $html, qr/stack\.appendChild\(area\)/,  "$name premise: title area lives in a stack" );
+    like( $html, qr/stack\.appendChild\(editor\)/, "$name premise: instruction editor lives in a stack" );
+    like( $html, qr/input\.className = 'editor-title-input';.*?wrapper\.appendChild\(input\)/s,
+        "$name premise: single-line title input sits in the wrapper, outside any stack" );
+
+    my $find = sub {
+        my ($want) = @_;
+        return grep { my $r = $_; grep { $_ eq $want || $_ =~ /\Q $want\E\z/ } @{ $r->{selectors} } } @$rules;
+    };
+    my @stack_focus = $find->('.editor-stack:focus-within');
+    my @title_focus = $find->('.editor-title-input:focus');
+
+    # AC1 and AC2: the two rules, exact ring, unconditional
+    # (a media-only ring is not the ring).
+    for my $seat ( [ 'AC1 stack focus-within', \@stack_focus ],
+                   [ 'AC2 title input focus',  \@title_focus ] ) {
+        my ( $label, $found ) = @$seat;
+        my @plain = grep { !$_->{cond} } @$found;
+        is( scalar @plain, 1, "$name $label: exactly one unconditional rule" );
+        is( @plain ? ( $plain[0]{decl}{'box-shadow'} // '(none)' ) : '(no rule)', $RING,
+            "$name $label: 2px #2273c2 ring, exact" );
+        # AC3, CSS half: paint only. Any layout-affecting
+        # declaration in a focus rule reds by name.
+        my %paint = map { $_ => 1 } qw(box-shadow outline outline-color outline-offset outline-style outline-width border-color);
+        my @bad = map { grep { !$paint{$_} } @{ $_->{props} } } @$found;
+        is_deeply( \@bad, [], "$name $label: no layout-affecting declaration" )
+          or diag "layout props: @bad";
+        ok( @plain && !@bad, "$name $label: ring stands and cannot shift layout" );
+    }
+
+    # AC2 multi-line arm: the title area's only cover is its
+    # stack, so that cover must stand (premise above puts it there).
+    ok( ( grep { !$_->{cond} && ( $_->{decl}{'box-shadow'} // '' ) eq $RING } @stack_focus ),
+        "$name AC2: multi-line title area covered by the stack ring" );
+
+    # AC4: unfocused, no ring anywhere. No rule without a focus
+    # pseudo-class may carry the ring shadow on these seats.
+    my @resting;
+    for my $r (@$rules) {
+        next unless ( $r->{decl}{'box-shadow'} // '' ) =~ /2273c2/;
+        for my $s ( @{ $r->{selectors} } ) {
+            push @resting, $s
+              if $s =~ /editor-stack|editor-title|instruction-block-editor/
+              && $s !~ /:focus/;
+        }
+    }
+    is_deeply( \@resting, [], "$name AC4: no ring at rest" ) or diag "@resting";
+
+    # AC5 drift: every focus rule naming a seat, media included,
+    # either carries the exact ring or no box-shadow at all.
+    my @drift;
+    for my $r (@$rules) {
+        for my $s ( @{ $r->{selectors} } ) {
+            next unless $s =~ /:focus/ && $s =~ /editor-stack|editor-title|instruction-block-editor/;
+            my $v = $r->{decl}{'box-shadow'};
+            push @drift, "$s [$r->{cond}] box-shadow: $v" if defined $v && $v ne $RING;
+            push @drift, "$s is focus-visible only ground" if $s =~ /:focus-visible/;
+        }
+    }
+    is_deeply( \@drift, [], "$name AC5: no drifted or focus-visible-only ring" ) or diag join "\n", @drift;
+
+    # AC5 census: every outline-none seat covered, unknown reds.
+    my %cover = (
+        '.instruction-block-editor' => \@stack_focus,
+        '.editor-title-area'        => \@stack_focus,
+        '.editor-title-input'       => \@title_focus,
+    );
+    my ( @uncovered, $seats );
+    for my $r (@$rules) {
+        my $o = $r->{decl}{outline} // '';
+        next unless $o =~ /\A(?:none|0(?:px)?)\b/;
+        for my $s ( @{ $r->{selectors} } ) {
+            next if $s =~ /:focus/;    # the focus rule itself may clear the default
+            $seats++;
+            my ($class) = $s =~ /(\.[\w-]+)\z/;
+            if ( !$class || !$cover{$class} ) { push @uncovered, "$s (unknown outline-none seat)" }
+            elsif ( !grep { !$_->{cond} && ( $_->{decl}{'box-shadow'} // '' ) eq $RING } @{ $cover{$class} } ) {
+                push @uncovered, "$s (covering focus rule missing or drifted)";
+            }
+        }
+    }
+    ok( $seats >= 2, "$name census premise: outline-none seats actually found ($seats)" );
+    is_deeply( \@uncovered, [], "$name AC5 census: every outline-none seat has its focus rule" )
+      or diag join "\n", @uncovered;
+
+    # AC7: no JavaScript focus presentation. The standing
+    # focusin/focusout autosave listeners set no style.
+    my ($script) = $html =~ m{<script[^>]*>(.*)</script>}s;
+    ok( defined $script && length $script > 1000, "$name premise: editor script served" );
+    unlike( $script // '', qr/boxShadow|style\.outline|2273c2/,
+        "$name AC7: script paints no ring and touches no outline" );
+}
+
+chdir $cwd or die "Unable to chdir back to $cwd: $!";
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1228-issue716-editor-focus-ring.t - the focused editor block shows a 2px accent ring
+
+=head1 PURPOSE
+
+Pin issue 716: .editor-stack:focus-within and
+.editor-title-input:focus each carry exactly
+box-shadow: 0 0 0 2px #2273c2 in the served editor CSS of both
+views, paint-only, no ring at rest, no drifted or
+focus-visible-only override in any media block, a census over
+every outline-none seat, and no JavaScript focus presentation.
+
+=head1 WHY IT EXISTS
+
+The editor textareas removed the browser outline and nothing
+replaced it, so focus was invisible. Mapping also found the
+single-line title input outside any stack, so a stack-only fix
+would have left the common title uncovered.
+
+=head1 WHEN TO USE
+
+When changing editor CSS, the block-minting script, or adding
+any focusable editor seat.
+
+=head1 HOW TO USE
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1228-issue716-editor-focus-ring.t
+
+=head1 WHAT USES IT
+
+The issue 716 TDD cycle. Rendered measurement and the at-least
+99 percent eyeball, phone width included, stay Ada's final-head
+cells; this harness has no layout engine and does not fake one.
+
+=head1 EXAMPLES
+
+Deleting either ring rule, changing 2px or #2273c2, hiding a
+different shadow in a phone media block, adding margin to a
+focus rule, painting the ring at rest, or adding a new
+outline: none seat without a focus rule each red by name.
+
+=cut
