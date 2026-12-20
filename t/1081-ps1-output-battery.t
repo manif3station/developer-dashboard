@@ -613,8 +613,30 @@ subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
     # answers garbage, or is absent leaves the bare prompt at
     # exit 0, never a crash, a hang or a half ticket.
     my ($home) = _fixture_home();
-    my $bin = File::Spec->catdir( $home, 'fakebin' );
+
+    # The fake bin's own name carries the command-construction
+    # class, so every cell below rides it: spaces (tmux under a
+    # Program Files shaped directory, which Perl's list form
+    # handled), an ampersand (the command interpreter's command
+    # separator, the injection neighbour), an unmatched percent
+    # and a caret (its expansion and escape characters). A road
+    # that resolves PATH safely and then builds an unquoted
+    # command line loses the ticket or runs the tail of the
+    # name as a second command here, where a plain fakebin let
+    # it green whole. Shapes deliberately not staged, judged
+    # in the 585 record: a paired %NAME% directory (the command
+    # interpreter expands it even inside quotes, so a batch
+    # file there is unreachable through it for Perl too), a
+    # double quote (illegal in a Windows name), the PATH
+    # separator itself (unrepresentable in PATH), a quoted
+    # PATH entry and empty or dot entries (user-stated, Perl
+    # parity unproven), and a non-ASCII PATH entry (the spawn
+    # is ANSI-codepage bound on Windows, the same limit Perl
+    # carries; non-ASCII home and cwd are pinned in t/1186).
+    my $bin = File::Spec->catdir( $home, 'fake bin & %^ co' );
     make_path($bin);
+    ok( $bin =~ / / && $bin =~ /&/ && $bin =~ /%/ && $bin =~ /\^/,
+        'tmux path shape: the fake bin really carries space, ampersand, percent and caret' );
     my $log = File::Spec->catfile( $home, 'tmux-calls.log' );
     my $stage = sub {
         my ($kind) = @_;
@@ -781,6 +803,58 @@ subtest 'tmux priming: TICKET_REF is seeded from tmux only when unset' => sub {
         ok( !-f $plant_log, 'tmux plant exe: nothing planted ran' );
         ok( -f $log, 'tmux plant exe: the PATH fake was really consulted' );
         unlink $plant;
+    }
+
+    # The rest of the PATH-shape class a hand-rolled resolver
+    # can get wrong while every cell above greens: entries are
+    # honoured in order, not by existence; a missing entry
+    # ahead of the real one is skipped, not fatal; and an
+    # entry spelled with a trailing separator still answers.
+    # The decoy gives a different ticket, so order is read off
+    # the render itself in both directions.
+    $stage->('ticket');
+    my $decoy = File::Spec->catdir( $home, 'decoy bin' );
+    make_path($decoy);
+    {
+        my $fake = File::Spec->catfile( $decoy,
+            $^O eq 'MSWin32' ? 'tmux.bat' : 'tmux' );
+        open my $fh, '>', $fake or die $!;
+        if ( $^O eq 'MSWin32' ) {
+            print {$fh} "\@echo off\r\necho TICKET_REF=DECOY-2\r\n";
+        }
+        else {
+            print {$fh} "#!/bin/sh\nprintf 'TICKET_REF=DECOY-2\\n'\n";
+        }
+        close $fh;
+        chmod 0755, $fake or die $!;
+    }
+    my $run_path = sub {
+        my (@entries) = @_;
+        local $ENV{PATH} = join $PATH_SEP, @entries, $ENV{PATH};
+        local $ENV{TMUX} = '/tmp/fake-tmux,1,0';
+        delete local $ENV{TICKET_REF};
+        return _run_ps1( $home, args => ['--mode', 'compact'] );
+    };
+    my $native = $^O eq 'MSWin32' ? '\\' : '/';
+    for my $case (
+        [ 'order', [ $bin, $decoy ], 'ABC-123',
+            'the first PATH entry answers, never a later one' ],
+        [ 'order reversed', [ $decoy, $bin ], 'DECOY-2',
+            'reversing the entries reverses the answer, so order is honoured' ],
+        [ 'missing entry',
+            [ File::Spec->catdir( $home, 'no such bin' ), $bin ], 'ABC-123',
+            'a missing entry ahead of the real one is skipped' ],
+        [ 'trailing separator', [ $bin . $native ], 'ABC-123',
+            'an entry spelled with a trailing separator still answers' ],
+      )
+    {
+        my ( $name, $entries, $ticket, $label ) = @{$case};
+        my ( $out, $err, $exit ) = $run_path->( @{$entries} );
+        is( $exit, 0, "tmux path $name: exit 0" );
+        is( _normalise($out),
+            "(TIMESTAMP) \x{1F3AB}:$ticket [~/work]\n> ",
+            "tmux path $name: $label" );
+        is( $err, '', "tmux path $name: nothing on stderr" );
     }
 };
 
