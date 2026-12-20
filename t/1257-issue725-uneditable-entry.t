@@ -164,8 +164,14 @@ sub tree_of {
     my %seen;
     File::Find::find(
         { no_chdir => 1, wanted => sub {
-            return if !-f $_ || -l $_;
-            $seen{ substr( $_, length $base ) } = slurp_bytes($_);
+            # Symlinks recorded by target, other leaves by kind,
+            # never opened (a FIFO would block): a symlink or
+            # empty staging in dashboards moves this tree.
+            return if -d $_ && !-l $_;
+            $seen{ substr( $_, length $base ) } =
+                -l $_ ? 'SYMLINK' . chr(0) . ( readlink($_) // '' )
+              : -f $_ ? slurp_bytes($_)
+              :         'OTHER' . chr(0) . ( -p $_ ? 'fifo' : -S $_ ? 'socket' : 'leaf' );
         } }, $base );
     return \%seen;
 }
@@ -195,30 +201,58 @@ sub canon_path {
     my ($path) = @_;
     return '' if !defined $path || $path eq '';
     $path =~ s{\\}{/}g if $is_windows;
-    my $real = Cwd::abs_path($path);
-    $path = defined $real && length $real
-      ? $real : File::Spec->canonpath( File::Spec->rel2abs($path) );
+    $path =~ s{/\z}{} if length($path) > 1;
     if ($is_windows) {
+        # 8.3 leaf or parent spelling to the long name first;
+        # GetLongPathName does not resolve a symlink leaf.
         my $long = eval { require Win32; Win32::GetLongPathName($path) };
         $path = $long if defined $long && length $long;
         $path =~ s{\\}{/}g;
     }
+    # Identity is the resolved parent plus the leaf name, never
+    # the resolved leaf (Elif delta): resolving the leaf would
+    # call a symlink backup the entry itself and exclude it.
+    my ( $parent, $leaf ) = $path =~ m{\A(.*)/([^/]+)\z} ? ( $1, $2 ) : ( '.', $path );
+    $parent = '/' if $parent eq '';
+    my $real = Cwd::abs_path($parent);
+    $parent = defined $real && length $real
+      ? $real : File::Spec->canonpath( File::Spec->rel2abs($parent) );
+    if ($is_windows) {
+        my $long = eval { require Win32; Win32::GetLongPathName($parent) };
+        $parent = $long if defined $long && length $long;
+        $parent =~ s{\\}{/}g;
+    }
+    $path = $parent eq '/' ? "/$leaf" : "$parent/$leaf";
     my $unc = $path =~ m{\A//} ? '//' : '';
     $path =~ s{\A//}{} if $unc;
     $path =~ s{/+}{/}g;
-    $path =~ s{/\z}{} if length($path) > 1;
     $path = $unc . $path;
+    # Windows only folds case; a per-directory case-sensitive
+    # Windows twin is bound named, the temp home is not that seat.
     return $is_windows ? lc $path : $path;
 }
 sub copies_of {
     my ( $needle, $except ) = @_;
     return [] if !defined $needle || $needle eq '';
-    my $standing = canon_path($except);
+    my %standing = map { $_ => 1 } grep { length } canon_path($except);
+    # A standing symlink entry: its target in the home is the
+    # entry's own bytes, not a copy; a link under another leaf is.
+    if ( -l $except ) {
+        my $target = Cwd::abs_path($except);
+        $standing{ canon_path($target) } = 1 if defined $target;
+    }
     my @found;
     File::Find::find(
         { no_chdir => 1, wanted => sub {
-            return if !-f $_ || -l $_;
-            return if $standing ne '' && canon_path($_) eq $standing;
+            # Symlink leaves judged by the bytes they point at.
+            # Bound plainly: File::Find does not descend a
+            # symlinked parent, so a copy under one outside
+            # dashboards is not claimed; the dashboards tree
+            # records every symlink there, the product write
+            # seat. An unreadable copy outside dashboards reads
+            # undef here; inside, its tree key covers it.
+            return if !-f $_;
+            return if $standing{ canon_path($_) };
             my $bytes = slurp_bytes($_);
             push @found, $_ if defined $bytes && index( $bytes, $needle ) >= 0;
         } }, $home );
@@ -289,7 +323,7 @@ sub pin_refusal {
     is_deeply( tree_of($root), $tree_before,
         "$label: the dashboards tree whole byte-identical, nothing truncated or shadowed" );
     is_deeply( copies_of( $needle, $disk ), [],
-        "$label: no backup, history, trash or staging copy of the entry anywhere in the home" );
+        "$label: no backup, history, trash or staging copy in the home outside a symlinked parent, dashboards symlinks in the tree" );
     return;
 }
 sub pin_truthful_edit {
@@ -364,6 +398,53 @@ sub pin_truthful_edit {
           && @$found == ( $linked ? 3 : 2 ),
         '725 scan detector: same-bytes backup, renamed trash copy and hardlink all still found by name' )
       or diag "linked=$linked found=@$found";
+
+    # Elif delta mutants, each staged by name: basename exclusion,
+    # lc-everywhere, and a symlink backup invisible to both guards.
+    write_bytes( "$home/scan725/.trash/entry725", "TRASHNEEDLE725\n" );
+    is_deeply( [ map { s{\A.*scan725/}{}r } @{ copies_of( 'TRASHNEEDLE725', $entry ) } ],
+        ['.trash/entry725'],
+        '725 scan detector: a same-basename trash copy is found exact, never excluded by basename' );
+  SKIP: {
+    write_bytes( "$home/scan725/caseprobe/a725", "x\n" );
+    skip 'filesystem is case-insensitive here, no distinct case twin; not a pass', 1
+      if -e "$home/scan725/caseprobe/A725";
+    write_bytes( "$home/scan725/ENTRY725", "CASENEEDLE725\n" );
+    opendir my $dh, "$home/scan725" or die "opendir: $!";
+    my @names = readdir $dh; closedir $dh;
+    ok( ( grep { $_ eq 'entry725' } @names ) && ( grep { $_ eq 'ENTRY725' } @names )
+          && @{ copies_of( 'CASENEEDLE725', $entry ) } == 1,
+        '725 scan detector: premise two distinct entries, the case twin ENTRY725 found, never case-folded away' );
+  }
+  SKIP: {
+    skip 'symlink staging on Windows is not judged here; not a pass', 3 if $is_windows;
+    write_bytes( "$home/scan725/linkentry725", "LINKNEEDLE725\n" );
+    my $tree_clean = tree_of($root);
+    symlink "$home/scan725/linkentry725", "$root/.backup-link725" or die "symlink: $!";
+    my $link_found = copies_of( 'LINKNEEDLE725', "$home/scan725/linkentry725" );
+    my $tree_link  = tree_of($root);
+    unlink "$root/.backup-link725";
+    ok( @$link_found == 1 && $link_found->[0] =~ m{/\.backup-link725\z},
+        '725 scan detector: a symlink backup in dashboards is a copy, its leaf never resolved into the entry' )
+      or diag "found=@$link_found";
+    ok( scalar( keys %$tree_link ) == scalar( keys %$tree_clean ) + 1
+          && ( grep { /linkentry725/ } values %$tree_link ),
+        '725 scan detector: the dashboards tree records the symlink and its target' );
+    write_bytes( "$home/scan725/target725", "TARGETNEEDLE725\n" );
+    symlink "$home/scan725/target725", "$home/scan725/standing-link725" or die "symlink: $!";
+    is_deeply( copies_of( 'TARGETNEEDLE725', "$home/scan725/standing-link725" ), [],
+        '725 scan detector: a standing symlink and its home target are the entry, not its copies' );
+  }
+  SKIP: {
+    skip '8.3 spelling is a Windows seat, unrun here; not a pass', 1 if !$is_windows;
+    my $long_entry = "$home/scan725/long-entry-name725.txt";
+    write_bytes( $long_entry, "SHORTNEEDLE725\n" );
+    my $short = eval { require Win32; Win32::GetShortPathName($long_entry) };
+    skip 'no distinct 8.3 name on this Windows leg; not a pass', 1
+      if !defined $short || $short eq '' || lc( $short =~ s{\\}{/}gr ) eq lc $long_entry;
+    is_deeply( copies_of( 'SHORTNEEDLE725', $short ), [],
+        '725 scan detector: the 8.3 spelling is the standing entry itself, never its own copy' );
+  }
     my $tree_before = tree_of($root);
     write_bytes( "$root/.staging-empty725", '' );
     my $tree_with = tree_of($root);
@@ -823,7 +904,7 @@ Pin the server disk judgement for every uneditable standing
 shape across autosave, Save, Play, the root door, a rename onto
 the entry, a direct full page, a carrier with the standing
 revision and a stale absent form: 4xx in words, bytes and tree
-byte-identical, no copy anywhere in the home, a truthful edit
+byte-identical, no copy in the home outside a symlinked parent, a truthful edit
 road with no saveable blank, meta names by name, skill alias
 and direct valid and corrupt, and the working controls.
 
