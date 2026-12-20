@@ -10,7 +10,8 @@
 # instruction and token and the editor Play POST all pass the
 # merged query and body whole; prepare_page in PageRuntime.pm
 # deletes only the dd_ editor markers (dd_render, dd_play,
-# dd_autosave, dd_autosave_token, dd_ack_nonces), so token,
+# dd_autosave, dd_autosave_token, dd_ack_nonces, and since
+# 627 dd_ordering), so token,
 # atoken, mode and the whole instruction stand in params().
 # _legacy_ajax_response bypasses prepare_page altogether: the
 # streamed token code (stream_code_block) and the saved and
@@ -21,9 +22,20 @@
 #
 # Ryan ruling on the ticket: params() is not raw - one shared
 # strip list on every face. The list pinned here is token,
-# atoken, mode, instruction and the five dd_ editor markers
+# atoken, mode, instruction and the six dd_ editor markers
 # above, the only transient markers the code names (Codec.pm
-# _editor_marker_query, PageRuntime prepare_page). Template
+# _editor_marker_query, PageRuntime prepare_page; census
+# re-run whole against a4b83a5a, 20 Dec 2026: dd_ordering,
+# the 627 autosave-ordering carrier, is the one marker 627
+# added, and no other dd_* or editor marker stands in lib/
+# request handling - file/type/page/singleton are the routing
+# keys named unpinned in the POD, id is ruled below).
+# dd_ordering in a POST body steers the save it rides on
+# (_editor_ordering reads body params alone), so non-ordering
+# faces carry it in query or in an Ajax/external body that
+# saves nothing, and the ordering-steered Play face is pinned
+# with a valid carrier and its 409 refusals beside it, never
+# a malformed value blind. Template
 # state is judged unchanged beside every render, and the
 # semicolon marker cells of t/1191 are re-judged through
 # params() itself.
@@ -215,7 +227,7 @@ my $check_render = sub {
 };
 
 my @strip_keys =
-  qw(token atoken mode instruction dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces);
+  qw(token atoken mode instruction dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces dd_ordering);
 my %routing_key = map { $_ => 1 } qw(file type page singleton);
 
 # One Ajax call, three cells: the premise, the ordinary pairs
@@ -255,7 +267,7 @@ my $check_ajax = sub {
 my $strip_query =
   'token=tok657&atoken=at657&mode=render&instruction=HUGE657'
   . '&dd_render=x657&dd_play=x657&dd_autosave=x657'
-  . '&dd_autosave_token=as657&dd_ack_nonces=n657';
+  . '&dd_autosave_token=as657&dd_ack_nonces=n657&dd_ordering=o657';
 
 # --- Saved render -------------------------------------------------
 
@@ -273,7 +285,7 @@ $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
     my ( $r, $e ) = $request->(
         path   => '/app/saved657',
         method => 'POST',
-        query  => 'q=query&shared=query&extra=2&token=tok657',
+        query  => 'q=query&shared=query&extra=2&token=tok657&dd_ordering=o657',
         body   => 'b=body&shared=body&mode=render&instruction=HUGE657'
           . '&dd_autosave_token=as657&dd_ack_nonces=n657' );
     $check_render->( 'a saved page by POST, query and body together, the body over the query where both name one key',
@@ -336,7 +348,7 @@ for my $case (
 
     my ( $r, $e ) = $request->(
         path  => '/app/book657',
-        query => 'shared=incoming&q=one&token=tok657&mode=render&dd_autosave_token=as657' );
+        query => 'shared=incoming&q=one&token=tok657&mode=render&dd_autosave_token=as657&dd_ordering=o657' );
     $check_render->( 'an internal bookmark by GET, its own pairs standing and the incoming request over them',
         $r, $e, 'T657=9/one657=TEND657',
         { b => 'book', shared => 'incoming', extra => '9', q => 'one' } );
@@ -405,6 +417,63 @@ for my $case (
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
 }
 
+# The ordering-steered face itself (627, Sana re-attack 20 Dec
+# 2026): a dd_ordering carrier in a Play body is not inert, so
+# it is never spelled o657 on the saving cell. A valid carrier
+# on the revision actually standing, carrying changed text so
+# the duplicate road cannot wave it through, saves and renders
+# whole, the carrier out of params() beside the instruction;
+# a valid-shaped carrier on a base that never stood, and a
+# malformed field, each with changed text again, are the 627
+# refusals - 409, nothing saved over, never a strip that
+# quietly drops the field into the legacy road and saves stale
+# text. A shared strip list that eats dd_ordering before the
+# save is judged reds the 409 cells; one that leaves it in
+# code carriers reds the Ajax and environment cells below.
+{
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        $instruction_for->('ord657') ) );
+    my $revision = $store->saved_page_revision('ord657');
+    ok( defined $revision && $revision =~ /\A[0-9a-f]{64}\z/,
+        '657 premise: the ordering page stands with a real 627 revision to carry' )
+      or diag 'revision ' . ( $revision // 'none' );
+    my $changed = sub {
+        my ($title) = @_;
+        my $text = $instruction_for->('ord657');
+        $text =~ s/\ATITLE: T657/TITLE: $title/;
+        return $text;
+    };
+    my $play = sub {
+        my ( $carrier, $title ) = @_;
+        return $request->(
+            path   => '/app/ord657',
+            method => 'POST',
+            query  => 'dd_play=1&q=one',
+            body   => "mode=render&extra=2&dd_ordering=$carrier&instruction="
+              . uri_escape( $changed->($title) ) );
+    };
+    my ( $r, $e ) = $play->( "v1:$revision:0123456789abcdef:1:1", 'O657' );
+    $check_render->( 'the real Play with a valid dd_ordering carrier on the standing revision, changed text',
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+
+    my ( $stale, $stale_error ) =
+      $play->( 'v1:' . ( '0' x 64 ) . ':fedcba9876543210:1:1', 'X657' );
+    ok( $stale && $stale->[0] == 409,
+        '657 control: a carrier on a base that never stood refuses 409, the 627 ordering law whole, never stripped into a legacy save' )
+      or diag $stale ? "answered $stale->[0]: " . substr( $stale->[1], 0, 200 ) : "died: $stale_error";
+
+    my ( $bad, $bad_error ) = $play->( 'o657', 'Y657' );
+    ok( $bad && $bad->[0] == 409,
+        '657 control: a malformed dd_ordering field in a Play body refuses 409 plain, never a quiet legacy save' )
+      or diag $bad ? "answered $bad->[0]: " . substr( $bad->[1], 0, 200 ) : "died: $bad_error";
+
+    my ( $after, $after_error ) = $request->( path => '/app/ord657' );
+    ok( $after && $after->[0] == 200 && index( $after->[1], 'page657-mk' ) >= 0
+          && index( $after->[1], 'X657' ) < 0 && index( $after->[1], 'Y657' ) < 0,
+        '657 control: the page the valid carrier saved still stands whole after both refusals, no refused text on it' )
+      or diag $after ? "answered $after->[0]" : "died: $after_error";
+}
+
 # --- Skill render -------------------------------------------------
 
 my $skill_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
@@ -435,7 +504,7 @@ make_path($skill_dir);
         path   => '/app/skill657',
         method => 'POST',
         query  => 'q=one&shared=query&extra=2&token=tok657&atoken=at657'
-          . '&mode=render&dd_autosave_token=as657',
+          . '&mode=render&dd_autosave_token=as657&dd_ordering=o657',
         body => 'b=body&shared=body&instruction=HUGE657&dd_ack_nonces=n657'
           . '&dd_render=x657&dd_play=x657&dd_autosave=x657' );
     $check_render->( 'a skill page by POST under /app, unchanged minus the stripped keys',
@@ -452,7 +521,7 @@ make_path($skill_dir);
 {
     my ( $r, $e ) = $request->(
         path  => '/app/skill657',
-        query => '%74oken=tok657&dd_autosave%5Ftoken=as657&%6Dode=render'
+        query => '%74oken=tok657&dd_autosave%5Ftoken=as657&dd%5Fordering=o657&%6Dode=render'
           . '&q=one&extra=2&filter=size:L;color:red' );
     $check_render->( 'a skill page with percent-encoded stripped names, judged by the name they decode to',
         $r, $e, 'T657=2/one657=TEND657',
@@ -526,7 +595,7 @@ make_path($skill_dir);
 {
     my ( $r, $e ) = $request->(
         path  => '/',
-        query => 'mode=render&q=one&extra=2&dd_autosave_token=as657&instruction='
+        query => 'mode=render&q=one&extra=2&dd_autosave_token=as657&dd_ordering=o657&instruction='
           . uri_escape( $instruction_for->('rootg657') ) );
     $check_render->( 'a transient page carried as an instruction in the query',
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
@@ -571,7 +640,7 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
           . '&q=one&shared=query&atoken=at657&mode=render'
           . '&dd_autosave_token=as657&type=text',
         body => 'b=body&shared=body&instruction=HUGE657&dd_ack_nonces=n657'
-          . '&dd_render=x657&dd_play=x657&dd_autosave=x657' );
+          . '&dd_render=x657&dd_play=x657&dd_autosave=x657&dd_ordering=o657' );
     $check_ajax->( 'the streamed transient Ajax, which bypasses prepare_page whole',
         $r, $e, { q => 'one', b => 'body', shared => 'body' } );
 
@@ -592,7 +661,7 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
         query  => 'q=one&shared=query&atoken=at657&mode=render'
           . '&dd_autosave_token=as657&type=text',
         body => 'b=body&shared=body&instruction=HUGE657&dd_ack_nonces=n657'
-          . '&dd_render=x657&dd_play=x657&dd_autosave=x657' );
+          . '&dd_render=x657&dd_play=x657&dd_autosave=x657&dd_ordering=o657' );
     $check_ajax->( 'the saved Ajax child, a real process',
         $r, $e, { q => 'one', b => 'body', shared => 'body' } );
 
@@ -608,7 +677,7 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
         method => 'POST',
         query  => 'q=one&atoken=at657&mode=render&dd_autosave_token=as657',
         body   => 'b=body&instruction=HUGE657&dd_ack_nonces=n657'
-          . '&dd_render=x657&dd_play=x657&dd_autosave=x657' );
+          . '&dd_render=x657&dd_play=x657&dd_autosave=x657&dd_ordering=o657' );
     $check_ajax->( 'the skill-local Ajax child, every stripped key its route can carry',
         $r, $e, { q => 'one', b => 'body' } );
 }
@@ -628,7 +697,7 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
         path  => '/ajax/env657.pl',
         query => 'q=one&atoken=at657&mode=render&instruction=HUGE657'
           . '&dd_render=x657&dd_play=x657&dd_autosave=x657'
-          . '&dd_autosave_token=as657&dd_ack_nonces=n657' );
+          . '&dd_autosave_token=as657&dd_ack_nonces=n657&dd_ordering=o657' );
     my $body = $r ? $r->[1] : '';
     my ($inside) = $body =~ /E657\[(.*?)\]END657/s;
     $inside //= '';
@@ -636,7 +705,7 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
         '657 premise: the saved Ajax child carries the ordinary pair in QUERY_STRING and the params environment alike' )
       or diag $r ? "answered $r->[0]: " . substr( $body, 0, 300 ) : "died: $e";
     my @leaked = grep { index( $inside, $_ ) >= 0 }
-      qw(as657 at657 HUGE657 n657 x657 dd_render dd_play dd_autosave= dd_autosave_token dd_ack_nonces atoken instruction),
+      qw(as657 at657 HUGE657 n657 x657 o657 dd_render dd_play dd_autosave= dd_autosave_token dd_ack_nonces dd_ordering atoken instruction),
       '"dd_autosave"';
     ok( $inside ne '' && !@leaked && $inside !~ /\bmode\b/,
         '657 params: no editor marker, autosave token, atoken, mode, instruction or nonce in the saved Ajax environment carriers, never a clean accessor over a dirty process' )
@@ -650,7 +719,7 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
     my ( $r, $e ) = $request->(
         path   => '/ajax/h657.pl',
         method => 'POST',
-        query  => 'q=one&dd_autosave_token=as657',
+        query  => 'q=one&dd_autosave_token=as657&dd_ordering=o657',
         body   => 'instruction=' . ( 'H' x 200_000 ) );
     my $params = $r ? $dumped->( $r->[1] ) : undef;
     ok( $r && $r->[0] == 200 && $params && ( $params->{q} // '' ) eq 'one',
@@ -708,7 +777,7 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
         path   => '/app/prov657',
         method => 'POST',
         query  => 'q=' . uri_escape_utf8($zh)
-          . '&shared=query&extra=2&token=tok657&atoken=at657&mode=render',
+          . '&shared=query&extra=2&token=tok657&atoken=at657&mode=render&dd_ordering=o657',
         body => 'b=body&shared=body&instruction=HUGE657'
           . '&dd_autosave_token=as657&dd_ack_nonces=n657'
           . '&dd_render=x657&dd_play=x657&dd_autosave=x657' );
@@ -767,7 +836,7 @@ my $seed_bookmark = sub {
 {
     $seed_bookmark->( 'ext657',
         'https://example.com/p657?b=book&shared=bookmark&token=target657'
-          . '&mode=render&instruction=TARGET657&dd_autosave_token=tas657'
+          . '&mode=render&instruction=TARGET657&dd_autosave_token=tas657&dd_ordering=to657'
           . '&z=' . uri_escape_utf8($zh) . '#frag657' );
     my ( $r, $e ) = $request->(
         path  => '/app/ext657',
@@ -775,7 +844,7 @@ my $seed_bookmark = sub {
           . '&extra=2;token=semi657&c=' . uri_escape_utf8($cafe)
           . '&token=tok657&%74oken=enc657&atoken=at657&mode=render'
           . '&instruction=HUGE657&dd_render=x657&dd_play=x657&dd_autosave=x657'
-          . '&dd_autosave_token=as657&dd_ack_nonces=n657' );
+          . '&dd_autosave_token=as657&dd_ack_nonces=n657&dd_ordering=o657' );
     $check_redirect->( 'an https bookmark by GET, duplicates, a semicolon value and a semicolon token, Chinese and cafe, a fragment, every stripped key incoming and in the target',
         $r, $e, 'q=first',
         'https://example.com/p657?b=book&shared=bookmark&z=' . uri_escape_utf8($zh)
@@ -815,7 +884,7 @@ my $seed_bookmark = sub {
     my ( $r, $e ) = $request->(
         path => '/app/exth657', method => 'POST',
         body => 'q=one&b2=body&token=tok657&atoken=at657&mode=render'
-          . '&instruction=HUGE657&dd_autosave_token=as657&dd_ack_nonces=n657' );
+          . '&instruction=HUGE657&dd_autosave_token=as657&dd_ack_nonces=n657&dd_ordering=o657' );
     $check_redirect->( 'an external bookmark by POST with no query, the body built into the Location',
         $r, $e, 'q=one', 'http://example.com/h657?b=book&b2=body&q=one' );
 
@@ -832,7 +901,7 @@ my $seed_bookmark = sub {
     open my $fh, '>', File::Spec->catfile( $skill_dir, 'ext657' )
       or die "seed skill bookmark: $!";
     print {$fh} 'https://example.com/k657?b=book&shared=bookmark&token=target657'
-      . '&instruction=TARGET657&dd_autosave_token=tas657&z='
+      . '&instruction=TARGET657&dd_autosave_token=tas657&dd_ordering=to657&z='
       . uri_escape_utf8($zh) . "#frag657\n";
     close $fh or die "close skill bookmark: $!";
     my ( $r, $e ) = $request->(
@@ -841,7 +910,7 @@ my $seed_bookmark = sub {
         query  => 'q=one&shared=query&token=tok657&atoken=at657&mode=render'
           . '&c=' . uri_escape_utf8($cafe),
         body => 'b2=body&shared=body&instruction=HUGE657&dd_render=x657'
-          . '&dd_play=x657&dd_autosave=x657&dd_autosave_token=as657&dd_ack_nonces=n657' );
+          . '&dd_play=x657&dd_autosave=x657&dd_autosave_token=as657&dd_ack_nonces=n657&dd_ordering=o657' );
     $check_redirect->( 'a skill raw-url bookmark by POST, body over query over saved, Chinese and cafe, a fragment',
         $r, $e, 'q=one',
         'https://example.com/k657?b=book&b2=body&c=' . uri_escape_utf8($cafe)
@@ -934,7 +1003,8 @@ every face, one shared strip list
 Pin issue 657: CODE params() answers the ordinary request exact
 on every face - saved, provider, skill, root, bookmark, editor
 Play and Ajax - with one shared strip list (token, atoken, mode,
-instruction and the five dd_ editor markers), the template state
+instruction and the six dd_ editor markers,
+dd_ordering included), the template state
 unchanged beside it, and the unruled keys named, never guessed.
 
 =head1 WHY IT EXISTS
@@ -1040,6 +1110,15 @@ token there is the destination itself, and stripping it would
 break the return, not close a leak. The local token bookmark
 likewise carries its token to the root by design. The external
 bookmark roads, saved and skill, are pinned exact above.
+
+=item The autosave acknowledgement
+
+An autosave post renders nothing: it answers the saved
+acknowledgement or the 627 refusal alone, so no CODE params(),
+child environment or Location stands there for dd_ordering to
+leak through. Its ordering law is the 627 suites' ground; the
+steered render face, Play, is pinned above with a valid
+carrier and both 409 refusals.
 
 =item The wire
 

@@ -3987,12 +3987,12 @@ SKIP: {
     };
     $stand_forward->();
     my ( $plain, $plain_err ) =
-      $request->( path => '/app/forward612', method => 'POST', body => 'instruction=Keep+upright&keep612=1&token=t612&mode=render' );
+      $request->( path => '/app/forward612', method => 'POST', body => 'instruction=Keep+upright&keep612=1&token=t612&mode=render&dd_ordering=o612' );
     is( $plain && $plain->[0], 302, '612 ordinary POST: a forwarded instruction field still redirects' )
       or diag $plain_err;
     is( $plain ? ( $plain->[3]{Location} // '' ) : '',
         'https://example.test/bookmark?from=saved&keep612=1',
-        '612 ordinary POST: 657 - the external Location is the target and ordinary pair exact, no instruction, token or mode leaving the machine' );
+        '612 ordinary POST: 657 - the external Location is the target and ordinary pair exact, no instruction, token, mode or dd_ordering leaving the machine' );
     is( $store->read_saved_entry('forward612'), $forward_target,
         '612 ordinary POST: the URL bookmark stands untouched' );
 

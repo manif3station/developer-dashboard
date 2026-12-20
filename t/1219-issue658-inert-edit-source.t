@@ -2276,6 +2276,7 @@ print 'QS=[' . ( $ENV{QUERY_STRING} // '' ) . "]\n";
 print 'PJ=[' . ( $ENV{DEVELOPER_DASHBOARD_AJAX_PARAMS} // '' ) . "]\n";
 print 'PM=[' . ( exists params()->{mode} ? $show->( params()->{mode} ) : 'absent' ) . "]\n";
 print 'PX=[' . $show->( params()->{x} ) . "]\n";
+print 'PO=[' . ( exists params()->{dd_ordering} ? $show->( params()->{dd_ordering} ) : 'absent' ) . "]\n";
 PERL
     for my $case (
         [ 'echo658-saved-ran',
@@ -2302,12 +2303,19 @@ PERL
     # mode case stands last-wins exact, so a fix emptying the
     # carriers or collapsing ordinary pairs reds. Internal mode
     # travel (bookmark forward, source/edit, links) is untouched
-    # above and stands as 658 navigation.
+    # above and stands as 658 navigation. dd_ordering, the 627
+    # ordering carrier, rides every mode cell beside it (Sana
+    # re-attack, 20 Dec 2026): Ajax saves nothing, so the field
+    # steers nothing here, and a shared list built without it
+    # must red these carriers, not green leaving the ordering
+    # carrier in handler code and environment.
     # One Ajax cell, five judgements: status, the handler's own
     # marker, and the carriers exact - never ARRAY(0x, never a
     # JSON array, never a reference where a string stood.
     my $ajax_cell = sub {
         my (%args) = @_;
+        $args{request}{query} .= '&dd_ordering=o657'
+          if ( $args{key} || 'mode' ) eq 'mode';
         my ( $r, $err ) = _request( $main, %{ $args{request} } );
         $r ||= [ 0, '', '', {} ];
         my $label = $args{label};
@@ -2320,17 +2328,18 @@ PERL
         my ($qs) = $r->[2] =~ /^QS=\[(.*)\]$/m;
         my ($pj) = $r->[2] =~ /PJ=\[(.*?)\n\]\nPM=/s;
         if ( $key eq 'mode' ) {
-            ok( defined $qs && $qs !~ /(?:\A|&)mode(?:=|&|\z)/
+            ok( defined $qs && $qs !~ /(?:\A|&)(?:mode|dd_ordering)(?:=|&|\z)/
                   && $qs =~ /(?:\A|&)x=two(?:&|\z)/
                   && scalar( () = $qs =~ /(?:\A|&)x=/g ) == 1 && $qs !~ /ARRAY/,
-                "$label: QUERY_STRING carries no mode at all (657), ordinary duplicate x=two exactly once" )
+                "$label: QUERY_STRING carries no mode or dd_ordering at all (657), ordinary duplicate x=two exactly once" )
               or diag "QUERY_STRING was: " . ( $qs // '(none)' );
-            ok( defined $pj && $pj !~ /"mode"\s*:/ && $pj =~ /"x"\s*:\s*"two"/,
-                "$label: the params JSON carries no mode (657), ordinary x as the string two" )
+            ok( defined $pj && $pj !~ /"(?:mode|dd_ordering)"\s*:/ && $pj =~ /"x"\s*:\s*"two"/,
+                "$label: the params JSON carries no mode or dd_ordering (657), ordinary x as the string two" )
               or diag "params JSON was: " . ( $pj // '(none)' );
             ok( index( $r->[2], 'PM=[absent]' ) >= 0
+                  && index( $r->[2], 'PO=[absent]' ) >= 0
                   && index( $r->[2], 'PX=[scalar:two]' ) >= 0 && $r->[2] !~ /ARRAY/,
-                "$label: params() holds no mode (657), ordinary x the last-wins string two" )
+                "$label: params() holds no mode or dd_ordering (657), ordinary x the last-wins string two" )
               or diag "body was: " . substr( $r->[2], 0, 300 );
         }
         else {
@@ -2406,11 +2415,12 @@ print "echo658-token-ran\n";
 print 'PM=[' . ( $present ? ( ref($value) || 'scalar' ) . ':'
   . ( ref($value) eq 'ARRAY' ? join( ',', @{$value} ) : ( $value // '' ) ) : 'absent' ) . "]\n";
 print 'PX=[scalar:' . ( params()->{x} // '' ) . "]\n";
+print 'PO=[' . ( exists params()->{dd_ordering} ? params()->{dd_ordering} : 'absent' ) . "]\n";
 PERL
     my $ajax_token = encode_payload($code);
     for my $case (
-        [ 'differing duplicates mode=one and mode=two', 'mode=one&mode=two&x=one&x=two' ],
-        [ 'identical duplicates mode=two and mode=two', 'mode=two&mode=two&x=one&x=two' ],
+        [ 'differing duplicates mode=one and mode=two', 'mode=one&mode=two&x=one&x=two&dd_ordering=o657' ],
+        [ 'identical duplicates mode=two and mode=two', 'mode=two&mode=two&x=one&x=two&dd_ordering=o657' ],
       )
     {
         my ( $name, $query ) = @{$case};
@@ -2422,8 +2432,9 @@ PERL
             "658 ajax transient: $name, the code block really ran" )
           or diag "body starts: " . substr( $r->[2], 0, 300 );
         ok( index( $r->[2], 'PM=[absent]' ) >= 0
+              && index( $r->[2], 'PO=[absent]' ) >= 0
               && index( $r->[2], 'PX=[scalar:two]' ) >= 0 && $r->[2] !~ /ARRAY/,
-            "658 ajax transient: $name, params() holds no mode (657 supersedes), ordinary x last-wins two" )
+            "658 ajax transient: $name, params() holds no mode or dd_ordering (657 supersedes), ordinary x last-wins two" )
           or diag "body was: " . substr( $r->[2], 0, 300 );
     }
 }
