@@ -301,6 +301,46 @@ for my $page (@pages) {
     }
 }
 
+# The skill source stands in the same Zipper gate as saved, so it
+# is judged itself, never left a named residual: a named control,
+# then page 0, both owing a stored handler and the stable URL,
+# never a token. Real skill pages are namespaced by skill name
+# in the dispatcher, so this pins the shared gate and context
+# carrier for a falsy id, which is where the fork lived.
+{
+    my $runtime = Developer::Dashboard::PageRuntime->new( paths => $paths );
+    for my $case (
+        [ 'skill632/page', 'h632skillnamed.pl', 'OUT632-skillnamed' ],
+        [ '0',             'h632skillzero.pl',  'OUT632-skillzero' ],
+      )
+    {
+        my ( $id, $file, $out ) = @$case;
+        my $streamed = '';
+        my $result   = $runtime->stream_code_block(
+            code => $ajax_with_file->( $file, $out, 's632skill' ),
+            page => Developer::Dashboard::PageDocument->new( id => $id ),
+            source          => 'skill',
+            state           => {},
+            runtime_context => {},
+            stdout_writer   => sub { $streamed .= $_[0] if defined $_[0]; return 1 },
+            stderr_writer   => sub { $streamed .= $_[0] if defined $_[0]; return 1 },
+        );
+        my $url    = $emitted_url->($streamed);
+        my $answer = $follow->($url);
+        my $disk   = File::Spec->catfile( $paths->runtime_root, 'dashboards', 'ajax', $file );
+        ok( ( $result->{error} // '' ) eq ''
+              && $url =~ m{\A/ajax/\Q$file\E\?}
+              && $url !~ /token=/
+              && -e $disk
+              && $answer->[0] == 200
+              && index( $answer->[1], $out ) >= 0,
+            "632 skill: a skill-source code block for page $id stores its Ajax handler and emits the stable URL with no token, and that URL answers the handler output" )
+          or diag "error [" . ( $result->{error} // '' )
+          . "]; url [$url]; followed $answer->[0] ["
+          . substr( $answer->[1], 0, 160 ) . ']';
+    }
+}
+
 # The opposite control (pin attack): an id-less page is not a
 # saved page. A fix that only asks whether the id is defined, or
 # drops the length test whole, would put '' on the saved road,
