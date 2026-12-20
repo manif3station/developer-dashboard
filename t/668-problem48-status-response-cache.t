@@ -111,8 +111,16 @@ my $request = sub {
           && ref( $payload->[0] ) eq 'HASH' && exists $payload->[0]{indicator};
         return $original_json_encode_stored->(@_);
     };
+    # Status-shaped decodes only: the directory inventory
+    # signature decoded on every full reconciliation is a JSON
+    # array, and counting it would let the changed-request cell
+    # green even if the status file decodes moved to another
+    # seam while this import stayed live for the inventory.
+    # Status files are canonical hashes, so the first non-space
+    # byte being an opening brace names the real seat exactly.
     local *Developer::Dashboard::IndicatorStore::json_decode_stored = sub {
-        $status_decodes++;
+        my ($raw) = @_;
+        $status_decodes++ if defined $raw && !ref $raw && $raw =~ /\A\s*\{/;
         return $original_json_decode_stored->(@_);
     };
     local *Developer::Dashboard::IndicatorStore::page_header_payload = sub {
