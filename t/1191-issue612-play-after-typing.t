@@ -14272,6 +14272,245 @@ RACE627
         '627 seam: fragment redirect keeps duplicate modes whole, ordering stripped' );
 }
 
+# Issue 627 at the 661 and 628 composition seam (20 Dec 2026).
+# 661 settles a saved id to NFC inside the save, so the revision
+# an ordered carrier is acked with, the sequence left on disk and
+# the duplicate judgement must all be about the bytes that
+# actually stand - never the NFD spelling typed. Staged on the
+# real new-page road t/1211 proves: the root editor served whole,
+# its own form action, an NFD BOOKMARK typed into it, and the
+# client sequence the script makes (carrier advanced per carrier,
+# base adopted from the ack). A named-route text path is not used:
+# it mojibakes the id before the save, NFC of mojibake is itself,
+# and the seam would green vacuously. NFD gates on POSIX legs as
+# in t/1211; Windows Unicode is evidence there, a named skip here
+# and never a pass. The orphan sweep is not re-pinned: t/1215
+# already gates an unmarked directory beside the root standing
+# whole, which is the page-ordering class.
+{
+    require Unicode::Normalize;
+    local $ENV{HOME} = tempdir( CLEANUP => 1 );
+    my $home627n = $ENV{HOME};
+    my $paths627n = Developer::Dashboard::PathRegistry->new( home => $home627n );
+    my $files627n = Developer::Dashboard::FileRegistry->new( paths => $paths627n );
+    my $app627n = Developer::Dashboard::Web::App->new(
+        auth     => Developer::Dashboard::Auth->new( files => $files627n, paths => $paths627n ),
+        config   => Developer::Dashboard::Config->new( files => $files627n, paths => $paths627n ),
+        pages    => Developer::Dashboard::PageStore->new( paths => $paths627n ),
+        sessions => Developer::Dashboard::SessionStore->new( paths => $paths627n ),
+    );
+    my $root627n = $paths627n->dashboards_root;
+    make_path($root627n);
+    my $sep627n = ':' . ( '-' x 80 ) . ':';
+    my $instr627n = sub {
+        my ( $id, $v ) = @_;
+        "TITLE: T627\n$sep627n\nBOOKMARK: $id\n$sep627n\nHTML: <p>NFD627-$v</p>\n";
+    };
+    my $req627n = sub {
+        my %a = @_;
+        my $r = $app627n->handle(
+            remote_addr => '127.0.0.1',
+            headers => { host => '127.0.0.1', 'content-type' => 'application/x-www-form-urlencoded' },
+            %a );
+        my $b = $r->[2];
+        if ( ref $b eq 'HASH' && ref $b->{stream} eq 'CODE' ) {
+            my $o = ''; $b->{stream}->( sub { $o .= $_[0] if defined $_[0] } ); $b = $o;
+        }
+        [ $r->[0], $r->[1], $b // '', $r->[3] || {} ];
+    };
+    my $ack627n = sub {
+        my $b = $_[0][2];
+        $b = encode( 'UTF-8', $b ) if utf8::is_utf8($b);
+        eval { JSON::PP->new->utf8(1)->decode($b) } || {};
+    };
+    my $names627n = sub {
+        opendir my $d, $_[0] or return ();
+        sort grep { $_ ne '.' && $_ ne '..' } readdir $d;
+    };
+    my $slurp627n = sub { open my $f, '<:raw', $_[0] or return ''; local $/; <$f> // '' };
+
+    # One served root editor: its form action and its one ordering
+    # field, exactly as a new page is typed into it.
+    my $editor627n = sub {
+        my $r = $req627n->( path => '/' );
+        my @fields = $r->[2] =~ /name="dd_ordering"[^>]*value="([^"]+)"/g;
+        my ($action) = $r->[2] =~ /<form[^>]*action="([^"]*)"[^>]*id="instruction-form"/;
+        ( $r, \@fields, $action );
+    };
+    my $carrier627n = sub {
+        my ( $served, $base, $n ) = @_;
+        my $o = $served;
+        $o =~ s/\Av1:(?:absent|[0-9a-f]{64}):/v1:$base:/ if defined $base;
+        $o =~ s/:[0-9]+\z/:$n/;
+        $o;
+    };
+    my $post627n = sub {
+        my ( $action, $ordering, $id, $v ) = @_;
+        my $body = 'mode=edit&dd_autosave=1'
+          . ( defined $ordering ? '&dd_ordering=' . uri_escape($ordering) : '' )
+          . '&instruction=' . uri_escape_utf8( $instr627n->( $id, $v ) );
+        ( $req627n->( path => $action, method => 'POST', body => $body ), $body );
+    };
+
+    my ( $served627n, $fields627n, $action627n ) = $editor627n->();
+    ok( $served627n->[0] == 200 && @{$fields627n} == 1
+          && $fields627n->[0] =~ /\Av1:absent:[0-9a-f]{16,64}:[0-9]+:0\z/
+          && defined $action627n && length $action627n,
+        '627 NFD premise: the root editor is served with one ordering field at absent and a form action to post its carriers to' )
+      or diag "status $served627n->[0] fields [@{$fields627n}] action [" . ( $action627n // '-' ) . ']';
+
+    # 661 refuses the name before 627 may mint anything for it.
+    my ($con627n) = $post627n->( $action627n, $carrier627n->( $fields627n->[0], undef, 1 ), 'CON', 'con' );
+    my @state627n = $names627n->( File::Spec->catdir( dirname($root627n), 'page-ordering' ) );
+    my @conpages627n = $names627n->($root627n);
+    ok( $con627n->[0] == 400 && $con627n->[2] =~ /Invalid page/
+          && !@conpages627n && !@state627n,
+        '627 seam: an ordered carrier for a reserved name is refused 400 in words, no page and no ordering state minted for a name that may not stand' )
+      or diag "status $con627n->[0] state [@state627n]";
+
+  SKIP: {
+        skip 'NFD ordering gates on POSIX legs as in t/1211; Windows Unicode is evidence there, never a pass here', 11
+          if $^O eq 'MSWin32';
+        my $nfc627n = sub { decode( 'UTF-8', "caf\xc3\xa9627$_[0]" ) };
+        my $nfd627n = sub { Unicode::Normalize::NFD( $nfc627n->( $_[0] ) ) };
+        ok( encode( 'UTF-8', $nfd627n->('n') ) ne encode( 'UTF-8', $nfc627n->('n') )
+              && Unicode::Normalize::NFC( $nfd627n->('n') ) eq $nfc627n->('n'),
+            '627 NFD premise: the typed spelling differs from NFC in bytes and settles to it' );
+
+        # The editor's own next edit, base adopted from the ack.
+        my ( undef, $f627n, $a627n ) = $editor627n->();
+        my ($first627n) = $post627n->( $a627n, $carrier627n->( $f627n->[0], undef, 1 ), $nfd627n->('n'), 'one' );
+        my $ack1_627n = $ack627n->($first627n);
+        my @disk627n = $names627n->($root627n);
+        ok( $first627n->[0] == 200 && ( $ack1_627n->{id} // '' ) eq $nfc627n->('n')
+              && ( $ack1_627n->{revision} // '' ) =~ /\A[0-9a-f]{64}\z/
+              && ( grep { $_ eq encode( 'UTF-8', $nfc627n->('n') ) } @disk627n )
+              && !( grep { $_ eq encode( 'UTF-8', $nfd627n->('n') ) } @disk627n ),
+            '627 NFD: an NFD BOOKMARK ordered save acks 200 under the NFC id with a revision, NFC alone on disk, so the cells after it judge the seam and not a spelling nobody settled' )
+          or diag "status $first627n->[0] body $first627n->[2]";
+        my ($next627n) = $post627n->( $a627n,
+            $carrier627n->( $f627n->[0], $ack1_627n->{revision} // ( '0' x 64 ), 2 ),
+            $nfd627n->('n'), 'two' );
+        ok( $next627n->[0] == 200 && ( $ack627n->($next627n)->{saved} // 0 ) == 1
+              && $slurp627n->( File::Spec->catfile( $root627n, encode( 'UTF-8', $nfc627n->('n') ) ) ) =~ /NFD627-two/,
+            '627 NFD: the same editor next carrier on the revision it was acked with saves whole, never a false 409 against its own text because the acked revision was about the spelling typed' )
+          or diag "status $next627n->[0] body $next627n->[2]";
+
+        # Ordering still guards the page: a fix that simply stops
+        # judging NFD carriers reds here.
+        my ($moved627n) = $post627n->( $a627n, undef, $nfd627n->('n'), 'moved' );
+        my ($stale627n) = $post627n->( $a627n,
+            $carrier627n->( $f627n->[0], $ack1_627n->{revision} // ( '0' x 64 ), 9 ),
+            $nfd627n->('n'), 'stale' );
+        ok( $moved627n->[0] == 200 && $stale627n->[0] == 409
+              && $stale627n->[2] =~ /changed since you loaded it/
+              && $slurp627n->( File::Spec->catfile( $root627n, encode( 'UTF-8', $nfc627n->('n') ) ) ) =~ /NFD627-moved/,
+            '627 NFD: a carrier sequenced before a newer save is still refused 409 in plain words with the newer text standing, NFD judged and never waved through' )
+          or diag "moved $moved627n->[0] stale $stale627n->[0]";
+
+        # Duplicate delivery, byte for byte.
+        my ( undef, $fd627n, $ad627n ) = $editor627n->();
+        my ( $dupfirst627n, $dupbody627n ) =
+          $post627n->( $ad627n, $carrier627n->( $fd627n->[0], undef, 1 ), $nfd627n->('d'), 'one' );
+        my $dupack627n = $ack627n->($dupfirst627n);
+        my $dupfile627n = File::Spec->catfile( $root627n, encode( 'UTF-8', $nfc627n->('d') ) );
+        my $dupbytes627n = $slurp627n->($dupfile627n);
+        ok( $dupfirst627n->[0] == 200 && $dupbytes627n =~ /NFD627-one/,
+            '627 NFD duplicate premise: the first carrier stands whole under the NFC name' );
+        my $dupagain627n = $req627n->( path => $ad627n, method => 'POST', body => $dupbody627n );
+        ok( $dupagain627n->[0] == 200
+              && ( $ack627n->($dupagain627n)->{revision} // '' ) eq ( $dupack627n->{revision} // 'none' )
+              && $slurp627n->($dupfile627n) eq $dupbytes627n,
+            '627 NFD: an accepted NFD carrier delivered again byte for byte is idempotent, acked with the same revision and the disk byte for byte what it left, never a conflict against your own text' )
+          or diag "status $dupagain627n->[0] body $dupagain627n->[2]";
+
+        # The ack lost on the wire: base still absent, sequence on.
+        my ( undef, $fl627n, $al627n ) = $editor627n->();
+        my ($lostfirst627n) =
+          $post627n->( $al627n, $carrier627n->( $fl627n->[0], undef, 1 ), $nfd627n->('l'), 'one' );
+        my ($lostnext627n) =
+          $post627n->( $al627n, $carrier627n->( $fl627n->[0], undef, 2 ), $nfd627n->('l'), 'two' );
+        ok( $lostfirst627n->[0] == 200 && $lostnext627n->[0] == 200
+              && $slurp627n->( File::Spec->catfile( $root627n, encode( 'UTF-8', $nfc627n->('l') ) ) ) =~ /NFD627-two/,
+            '627 NFD: where the ack was lost, the same editor next carrier sequenced after its own save still lands whole, the sequence on disk about the bytes standing' )
+          or diag "first $lostfirst627n->[0] next $lostnext627n->[0] $lostnext627n->[2]";
+
+
+        # Nested, NFD in folder and leaf alike: the settled id is
+        # the whole id, never the leaf alone.
+        my ( undef, $fx627n, $ax627n ) = $editor627n->();
+        my $nested627n = Unicode::Normalize::NFD( $nfc627n->('x') ) . '/' . $nfd627n->('y');
+        my ($nxfirst627n) =
+          $post627n->( $ax627n, $carrier627n->( $fx627n->[0], undef, 1 ), $nested627n, 'one' );
+        my $nxack627n = $ack627n->($nxfirst627n);
+        my ($nxnext627n) = $post627n->( $ax627n,
+            $carrier627n->( $fx627n->[0], $nxack627n->{revision} // ( '0' x 64 ), 2 ),
+            $nested627n, 'two' );
+        ok( $nxfirst627n->[0] == 200 && $nxnext627n->[0] == 200
+              && $slurp627n->( File::Spec->catfile( $root627n,
+                    encode( 'UTF-8', $nfc627n->('x') ), encode( 'UTF-8', $nfc627n->('y') ) ) ) =~ /NFD627-two/,
+            '627 NFD: a nested page NFD in folder and leaf advances on its acked revision whole, standing NFC in both' )
+          or diag "first $nxfirst627n->[0] next $nxnext627n->[0] $nxnext627n->[2]";
+
+        # NFC typed: the harness and the settled spelling alike.
+        my ( undef, $fc627n, $ac627n ) = $editor627n->();
+        my ( $nfcfirst627n, $nfcbody627n ) =
+          $post627n->( $ac627n, $carrier627n->( $fc627n->[0], undef, 1 ), $nfc627n->('c'), 'one' );
+        my $nfcack627n = $ack627n->($nfcfirst627n);
+        my $nfcdup627n = $req627n->( path => $ac627n, method => 'POST', body => $nfcbody627n );
+        my ($nfcnext627n) = $post627n->( $ac627n,
+            $carrier627n->( $fc627n->[0], $nfcack627n->{revision} // ( '0' x 64 ), 2 ),
+            $nfc627n->('c'), 'two' );
+        ok( $nfcfirst627n->[0] == 200 && $nfcdup627n->[0] == 200 && $nfcnext627n->[0] == 200
+              && $slurp627n->( File::Spec->catfile( $root627n, encode( 'UTF-8', $nfc627n->('c') ) ) ) =~ /NFD627-two/,
+            '627 NFC control: the same sequence typed NFC duplicates and advances whole, so an NFD red is the spelling seam and not the staging' )
+          or diag "first $nfcfirst627n->[0] dup $nfcdup627n->[0] next $nfcnext627n->[0]";
+
+        # 628 refusals beside idempotency: an identical carrier
+        # writes nothing, so there is no overwrite to refuse.
+        my ( undef, $fr627n, $ar627n ) = $editor627n->();
+        my ( $rofirst627n, $robody627n ) =
+          $post627n->( $ar627n, $carrier627n->( $fr627n->[0], undef, 1 ), 'ordro627', 'one' );
+        my $rofile627n = File::Spec->catfile( $root627n, 'ordro627' );
+        chmod 0444, $rofile627n;
+        my $robytes627n = $slurp627n->($rofile627n);
+        my $rodup627n = $req627n->( path => $ar627n, method => 'POST', body => $robody627n );
+        ok( $rofirst627n->[0] == 200 && ( ( stat $rofile627n )[2] & 0777 ) == 0444
+              && $rodup627n->[0] == 200 && $slurp627n->($rofile627n) eq $robytes627n,
+            '627 seam: an identical carrier over a read-only page is idempotent with the bytes whole, nothing to write and no overwrite refused or made' )
+          or diag "first $rofirst627n->[0] dup $rodup627n->[0]";
+        chmod 0644, $rofile627n;
+
+        my ( undef, $fh627n, $ah627n ) = $editor627n->();
+        my ( $hlfirst627n, $hlbody627n ) =
+          $post627n->( $ah627n, $carrier627n->( $fh627n->[0], undef, 1 ), 'ordhl627', 'one' );
+        my $hlfile627n = File::Spec->catfile( $root627n, 'ordhl627' );
+        my $hllink627n = File::Spec->catfile( $home627n, 'ordhl627-link' );
+        my $linked627n = link $hlfile627n, $hllink627n;
+        my $hlbytes627n = $slurp627n->($hlfile627n);
+        my $hldup627n = $req627n->( path => $ah627n, method => 'POST', body => $hlbody627n );
+        ok( $hlfirst627n->[0] == 200 && $linked627n && ( stat $hlfile627n )[3] == 2
+              && $hldup627n->[0] == 200 && $slurp627n->($hlfile627n) eq $hlbytes627n
+              && $slurp627n->($hllink627n) eq $hlbytes627n,
+            '627 seam: an identical carrier over a hardlinked page is idempotent, both names byte for byte whole' )
+          or diag "first $hlfirst627n->[0] linked $linked627n dup $hldup627n->[0]";
+    }
+
+    my ( undef, $fa627n, $aa627n ) = $editor627n->();
+    my ( $ascfirst627n, $ascbody627n ) =
+      $post627n->( $aa627n, $carrier627n->( $fa627n->[0], undef, 1 ), 'ordascii627', 'one' );
+    my $ascack627n = $ack627n->($ascfirst627n);
+    my $ascdup627n = $req627n->( path => $aa627n, method => 'POST', body => $ascbody627n );
+    my ($ascnext627n) = $post627n->( $aa627n,
+        $carrier627n->( $fa627n->[0], $ascack627n->{revision} // ( '0' x 64 ), 2 ),
+        'ordascii627', 'two' );
+    ok( $ascfirst627n->[0] == 200 && $ascdup627n->[0] == 200 && $ascnext627n->[0] == 200
+          && $slurp627n->( File::Spec->catfile( $root627n, 'ordascii627' ) ) =~ /NFD627-two/,
+        '627 ASCII control: the same sequence in ASCII duplicates and advances whole on every leg' )
+      or diag "first $ascfirst627n->[0] dup $ascdup627n->[0] next $ascnext627n->[0]";
+}
+
+
 done_testing();
 
 __END__
@@ -15679,6 +15918,18 @@ those suites and that road together, never a quiet widening of
 legacy by the same scoping; and any
 merge or keep-mine road past the refusal, which no cell here
 attempts.
+
+The 661 and 628 composition seam, 20 Dec 2026. 661 settles a
+saved id to NFC inside the save, so an ordered carrier typed
+NFD must be acked, sequenced and duplicate-judged about the
+bytes that stand: the next carrier on the acked revision, a
+byte-for-byte duplicate, the carrier after a lost ack and a
+nested NFD page all red 409 where the revision is about the
+spelling typed, a stale NFD carrier still refuses, and NFC and
+ASCII controls stand beside them. A reserved name mints no
+ordering state, and an identical carrier over a read-only or
+hardlinked page is idempotent, nothing to write. The sweep is
+t/1215's unmarked-directory class, not re-pinned here.
 
 =head1 ISSUE 651, DIRECT PLAY RECOVERY
 
