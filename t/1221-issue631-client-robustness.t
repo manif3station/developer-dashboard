@@ -183,21 +183,16 @@ use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageStore;
 use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Platform qw(command_in_path_direct);
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
 
-# Node discovery by path, node and node.exe alike, never a shell
-# lookup a Windows leg spells differently.
-sub _find_node {
-    for my $dir ( File::Spec->path ) {
-        for my $name (qw(node node.exe)) {
-            my $candidate = File::Spec->catfile( $dir, $name );
-            return $candidate if -x $candidate;
-        }
-    }
-    return undef;
-}
-my $NODE = _find_node();
+# Node discovery through the shared Platform resolver (633):
+# direct, so a Windows leg gets node.exe itself, never an
+# extensionless file a list spawn cannot run, and the cwd is
+# never searched (File::Spec::Win32::path prepends '.'; the
+# hand-rolled search this replaces carried that hazard).
+my $NODE = command_in_path_direct('node');
 BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the editor cells cannot run, and their skip is not a pass')
   if $ENV{DD_REQUIRE_NODE} && !$NODE;
 
