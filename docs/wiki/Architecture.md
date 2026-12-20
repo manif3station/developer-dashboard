@@ -1,4 +1,5 @@
 <!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
+<!-- partial pass at master 7ef67dbab30035a5a73d90f3f4f1f64bd7666dae: the legacy page names clause in the Doctor sentence only; the page stamp above, and the verified-at claim in the note below it, stand for the rest of this page, which was not re-verified in that pass. -->
 # Architecture
 
 > Authored in the repository under docs/wiki. Verified from the code
@@ -178,7 +179,8 @@ reaches `CommandRunner` only for Windows background termination; its
 foreground path is its own system call with an alarm.
 
 Collectors and lifecycle. `Doctor` covers permissions, helper drift,
-shell bootstrap, SSL and hook results, and `Housekeeper` more than
+shell bootstrap, SSL, hook results and legacy Latin-1/CP1252 page
+names, and `Housekeeper` more than
 stale temp state; read their POD for scope. `CollectorRunner` loads
 `InternalCLI` and never calls it, and so does `RuntimeManager` - the
 scanned edges at the end of this page mark both load-only. The server

@@ -244,12 +244,29 @@ sub read {
 # Writes full content to a resolved file path.
 # Input: logical file name and content string.
 # Output: written file path string.
+my $_write_seq617 = 0;
+
 sub write {
     my ( $self, $name, $content ) = @_;
     my $file = $self->resolve_file($name);
-    open my $fh, '>', $file or die "Unable to write $file: $!";
-    print {$fh} defined $content ? $content : '';
-    close $fh;
+    # Issue 617: checked and atomic. A buffered failure
+    # (print or close) dies naming it and the prior file
+    # stands exact, never a truncation renamed as whole.
+    my $tmp = sprintf '%s.%s.%s.pending', $file, $$, ++$_write_seq617;
+    open my $fh, '>', $tmp or die "Unable to write $file: $!";
+    if ( !print {$fh} defined $content ? $content : '' ) {
+        my $e = $!; close $fh; unlink $tmp; die "Unable to write $file: $e";
+    }
+    if ( !close $fh ) {
+        my $e = $!; unlink $tmp; die "Unable to write $file: failed to close: $e";
+    }
+    if ( !rename $tmp, $file ) {
+        # Windows rename never replaces; one retry after
+        # removing a regular prior file, never a directory.
+        if ( !( -f $file && unlink $file && rename $tmp, $file ) ) {
+            my $e = $!; unlink $tmp; die "Unable to write $file: $e";
+        }
+    }
     $self->paths->secure_file_permissions($file);
     return $file;
 }

@@ -649,6 +649,26 @@ sub _adopt_existing_loop_if_running {
 }
 
 
+
+# Issue 617: a loop spawn whose identity cannot publish is
+# ended by its captured anchor exact; a tokenless anchor
+# signals nobody and names the incomplete cleanup.
+sub _teardown_spawned_loop {
+    my ( $self, $pid, $token ) = @_;
+    if ( !_token_carries_digits($token) ) {
+        warn "d2: collector loop cleanup incomplete: the spawned loop's token was never captured, so it could not be proven or ended unproven\n";
+        return 0;
+    }
+    my $proof = { kind => 'spawn-anchor', token => $token };
+    $self->_signal_proven( 'TERM', $pid, $proof );
+    my $until = time() + 5;
+    sleep 0.05 while time() < $until && $self->_pid_is_running($pid);
+    $self->_signal_proven( 'KILL', $pid, $proof ) if $self->_pid_is_running($pid);
+    $until = time() + 5;
+    sleep 0.05 while time() < $until && $self->_pid_is_running($pid);
+    return 1;
+}
+
 # _start_windows_loop_process(%args)
 # Launches one detached collector loop helper through the native GoRoutine
 # process API on every supported operating system.
@@ -715,7 +735,8 @@ sub _start_windows_loop_process {
         $pid = $self->_spawn_windows_background_command( @command, { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runtime_key, DEVELOPER_DASHBOARD_RUNTIME_ROOT => $self->{paths}->state_root } } );
     }
     die "Unable to launch collector '$name' on Windows\n" if !$pid;
-
+    my $anchor_token = eval { $self->_loop_start_token($pid) };
+    my $published = eval {
     $self->_write_loop_state(
         $name,
         {
@@ -738,11 +759,15 @@ sub _start_windows_loop_process {
             starttime  => undef,
             $self->_loop_identity_fields($pid),
         }
-    );
+    ); 1 };
+    if ( !$published ) {
+        my $error = $@ || 'Unable to write loop state';
+        $self->_teardown_spawned_loop( $pid, $anchor_token );
+        die $error;
+    }
     open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
-    print {$fh} $pid;
-    # CORE::close: plain close is POSIX::close in this file (raw, no flush).
-    CORE::close $fh;
+    if ( !print {$fh} $pid ) { my $e=$!; CORE::close $fh; die "Unable to write $pidfile: $e"; }
+    if ( !CORE::close $fh ) { my $e=$!; die "Unable to write $pidfile: failed to close: $e"; }
     $self->{paths}->secure_file_permissions($pidfile);
     return $pid;
 }
@@ -1470,6 +1495,12 @@ sub _signal_proof_holds {
         return 0
           if !$self->_is_managed_loop( $pid, $proof->{name} )
           && !$self->_state_confirms_managed_loop( $proof->{name}, $pid );
+        return _tokens_exact( $proof->{token},
+            $self->_loop_start_token($pid) ) ? 1 : 0;
+    }
+    if ( $kind eq 'spawn-anchor' ) {
+        # This process spawned it and captured its token at
+        # spawn; the live holder must match exact.
         return _tokens_exact( $proof->{token},
             $self->_loop_start_token($pid) ) ? 1 : 0;
     }
@@ -3579,13 +3610,13 @@ sub _write_loop_state {
     }
     my $tmp = $self->_pending_loop_state_file($file);
     open my $fh, '>', $tmp or die "Unable to write $tmp: $!";
-    print {$fh} json_encode( \%state );
+    if ( !print {$fh} json_encode( \%state ) ) { my $e = $!; CORE::close $fh; unlink $tmp; die "Unable to write $file: $e"; }
     # CORE::close, not the plain close: this file imports POSIX::close, which
     # shadows the built-in with the raw close(2) - it closes the descriptor
     # WITHOUT flushing the stdio buffer, so the state JSON stayed buffered and
     # the staging file on disk was empty (and held open) when _replace_state_file
     # read it, leaving loop.json empty and killing t/07 test 577.
-    CORE::close $fh;
+    if ( !CORE::close $fh ) { my $e = $!; unlink $tmp; die "Unable to write $file: failed to close: $e"; }
     if ( is_windows() ) {
         sleep 0.05;
     }

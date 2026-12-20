@@ -471,7 +471,9 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'node is not available', 77 if !$NODE || !$started;
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !$NODE;
+    skip 'node is not available', 78 if !$NODE;
+    skip 'the WebSocket server did not start', 78 if !$started;
 
     my $obs = _run_driver();
 

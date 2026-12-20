@@ -96,19 +96,45 @@ sub new {
 sub _write_web_starting_record {
     my ( $self, $host, $port, $workers, $ssl, $status ) = @_;
     $status = 'starting' if !defined $status;
-    eval {
-        $self->_write_web_state(
-            {
-                host => $host, pid => $$ + 0, port => $port + 0,
-                process_name => $self->_web_process_title( $host, $port ),
-                started_at => _now_iso8601( tz => 'utc' ),
-                status => $status, workers => $workers + 0,
-                ssl => $ssl + 0,
-                $self->_record_identity_fields( $$, 'serve' ),
-            }
-        );
-        1;
-    };
+    my %fields = $self->_record_identity_fields( $$, 'serve' );
+    # Issue 617: an unreadable own token replaces nothing.
+    # A valid, dead or foreign starter stands exact, never
+    # a pid-less or tokenless replacement.
+    if ( !defined $fields{startticks} && !defined $fields{starttime} ) {
+        warn "d2: serve pid $$ has no readable start token; "
+          . "no tokenless record is minted and any standing record is retained\n";
+        return 0;
+    }
+    # A faulted publish dies qualified, never eval-swallowed:
+    # nobody builds or serves over a faulted identity.
+    $self->_write_web_state(
+        {
+            host => $host, pid => $$ + 0, port => $port + 0,
+            process_name => $self->_web_process_title( $host, $port ),
+            started_at => _now_iso8601( tz => 'utc' ),
+            status => $status, workers => $workers + 0,
+            ssl => $ssl + 0, %fields,
+        }
+    );
+    return 1;
+}
+
+
+# Issue 617 teardown class: a detached spawn whose identity
+# record cannot publish is torn down by its captured anchor
+# exact (tokenless anchor signals nobody and the teardown
+# names the incomplete cleanup), then the publish death
+# stands. State first, pidfile after: a faulted pidfile
+# leaves the complete record, never an unrecorded orphan.
+sub _publish_web_identity_or_teardown {
+    my ( $self, $state, $spawn, $anchor ) = @_;
+    my $ok = eval { $self->_write_web_state($state); 1 };
+    if ( !$ok ) {
+        my $error = $@ || 'Unable to write web state';
+        $self->_terminate_spawned_web_child( $spawn, $anchor );
+        die $error;
+    }
+    $self->{files}->write( 'web_pid', "$state->{pid}\n" );
     return 1;
 }
 
@@ -1378,8 +1404,7 @@ sub _start_web_background {
                     ssl          => $ssl + 0,
                     %{$identity},
                 };
-                $self->{files}->write( 'web_pid', "$listener_pid\n" );
-                $self->_write_web_state($state);
+                $self->_publish_web_identity_or_teardown( $state, $pid, $anchor );
                 return $listener_pid;
             }
         }
@@ -1542,8 +1567,7 @@ sub _start_web_windows_background {
             ssl          => $ssl + 0,
             %{$identity},
         };
-        $self->{files}->write( 'web_pid', "$state->{pid}\n" );
-        $self->_write_web_state($state);
+        $self->_publish_web_identity_or_teardown( $state, $pid, $anchor );
         return $state->{pid};
     }
 
@@ -1858,8 +1882,16 @@ sub _identity_token {
 # Input: pid and kind. Output: hash of record fields.
 sub _record_identity_fields {
     my ( $self, $pid, $kind ) = @_;
-    return $self->_record_identity_fields_from_token( $kind,
-        scalar eval { $self->_identity_token($pid) } );
+    my $token = eval { $self->_identity_token($pid) };
+    if ( !$token && defined $pid && $pid == $$ && !is_windows() ) {
+        # Self absent from a listing is not self unknowable:
+        # its own creation epoch is self-knowledge.
+        my $epoch = eval {
+            Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($pid);
+        };
+        $token = { started => int($epoch) . '' } if defined $epoch;
+    }
+    return $self->_record_identity_fields_from_token( $kind, $token );
 }
 
 # _record_identity_fields_from_token($kind, $token)
@@ -2867,10 +2899,22 @@ sub _escalate_proven_pids {
     my @unchanged = @standing
       ? $self->_identity_unchanged( $snapshot, @standing, { kind => 'serve' } )
       : ();
-    $self->_gated_signal( 'KILL',
-        $self->_checked_proof( 'gate-then-token-exact', @unchanged ),
-        @unchanged )
-      if @standing;
+    if (@standing) {
+        # Issue 695: a denied KILL dies at the leaf; the
+        # caller catches it into the standing verdict the
+        # cleanup judgement names, never a die out of stop.
+        my $sent = eval {
+            $self->_gated_signal( 'KILL',
+                $self->_checked_proof( 'gate-then-token-exact', @unchanged ),
+                @unchanged );
+            1;
+        };
+        if ( !$sent ) {
+            my $error = $@ || 'unknown error'; chomp $error;
+            warn "d2 stop: KILL refused for proven pid(s) "
+              . join( ',', @unchanged ) . " ($error); left standing\n";
+        }
+    }
     return @own;
 }
 
@@ -2920,6 +2964,69 @@ sub _judge_pre_term_descendants {
     my @unprovable = grep { !$own{$_} } @candidates;
     $snapshot->{$_} = $pre->{$_} for @unprovable;
     return ( \@own, \@unprovable );
+}
+
+# _capture_proven_serve_family(\@roots, $snapshot, \@known)
+# Issue 695: proof available before the serve ends may not
+# be thrown away. On Windows a plain descendant has no
+# marker and no record, so descent proves it only while
+# its serve stands in the listing; a census after the
+# serve KILL can find it but never prove it, and every
+# such stop was unfinished for ever. This discovers
+# descent from the stopped roots in one listing, stands
+# every candidate at the central gate under the serve
+# kind, and captures the proven members' creation tokens
+# into the stop's snapshot, so the caller may signal
+# exactly those generations - identity rechecked token
+# exact before any KILL. Unproven candidates take nothing
+# here and stand for the later census to name; a proven
+# member with no readable token is not captured either,
+# since no recheck could ever judge its KILL.
+# Input: root pids, snapshot (mutated), pids already judged.
+# Output: proven family pids captured.
+sub _capture_proven_serve_family {
+    my ( $self, $roots, $snapshot, $known ) = @_;
+    my %root = map { $_ => 1 }
+      grep { defined $_ && /^\d+$/ && $_ > 1 } @{ $roots || [] };
+    return () if !%root;
+    my $rows = eval { $self->_identity_rows };
+    return () if !defined $rows;
+    my %known = map { $_ => 1 } grep { defined $_ } @{ $known || [] };
+    $known{$_} = 1 for keys %root;
+    my %by_pid = map { $_->{pid} => $_ } @$rows;
+    my @candidates;
+    for my $row (@$rows) {
+        my $candidate = $row->{pid};
+        next
+          if !defined $candidate || $candidate <= 1
+          || $candidate == $$ || $known{$candidate}
+          || ( $row->{state} || '' ) eq 'Z'
+          || !$self->_pid_is_running($candidate);
+        my $family = 0;
+        my %seen;
+        my $walk = $row;
+        while ( !$family && $walk && defined $walk->{ppid}
+            && !$seen{ $walk->{ppid} }++ )
+        {
+            $family = 1 if $root{ $walk->{ppid} };
+            $walk = $by_pid{ $walk->{ppid} };
+        }
+        push @candidates, $candidate if $family;
+    }
+    @candidates =
+      grep { !$self->_positively_foreign_pid($_) } @candidates;
+    return () if !@candidates;
+    my $proven = $self->_identity_gate( \@candidates,
+        kind => 'serve', rows => $rows );
+    my @captured;
+    for my $candidate ( grep { $proven->{$_} } @candidates ) {
+        my $row   = $by_pid{$candidate};
+        my $token = $row ? ( $row->{ticks} // $row->{started} ) : undef;
+        next if !defined $token;
+        $snapshot->{$candidate} = "$token";
+        push @captured, $candidate;
+    }
+    return @captured;
 }
 
 # _complete_serve_family(\@roots, $snapshot, \@known)
@@ -3205,12 +3312,31 @@ sub stop_web {
       : ();
     my @dropped_at_term;
     my @unprovable_family;
+    my @identity_moved_family;
     my $family_incomplete   = 0;
     my $ajax_trees_standing = 0;
     my $send_checked = sub {
         my ( $signal, $basis, @pids ) = @_;
-        return $self->_gated_signal( $signal,
-            $self->_checked_proof( $basis, @pids ), @pids );
+        # Issue 695: the caller catches the leaf die. A
+        # KILL taskkill refuses (the DACL shape) dies in
+        # _send_signal; that is a standing generation for
+        # the cleanup judgement to name and retain, serve
+        # and descendant alike, never a die out of the stop
+        # and never a reason the rest of the stop is skipped.
+        my $sent;
+        my $ok = eval {
+            $sent = $self->_gated_signal( $signal,
+                $self->_checked_proof( $basis, @pids ), @pids );
+            1;
+        };
+        if ( !$ok ) {
+            my $error = $@ || 'unknown error'; chomp $error;
+            warn "d2 stop: $signal refused for proven pid(s) "
+              . join( ',', grep { defined $_ } @pids )
+              . " ($error); left standing\n";
+            return 0;
+        }
+        return $sent;
     };
     my $cleanup_unless_standing = sub {
         my ( $snapshot, @pids ) = @_;
@@ -3269,6 +3395,18 @@ sub stop_web {
         warn "d2 stop: unprovable family pid $_ still standing, "
           . "never signalled on descent or group alone; record retained\n"
           for @family_standing;
+        # Issue 695: a captured descendant whose identity
+        # moved inside the grace took no KILL - the holder
+        # is nobody this stop proved - but the family was
+        # never judged finished either: named, retained,
+        # not released by the changed token alone.
+        my @moved = grep {
+            $self->_pid_is_running($_)
+              && !$self->_positively_foreign_pid($_)
+        } @identity_moved_family;
+        warn "d2 stop: proven family pid $_ identity moved inside "
+          . "the grace, never KILLd on the captured proof; record retained\n"
+          for @moved;
         # Issue 619: a recorded ajax tree left standing is
         # this stop's survivor too - its verdict was
         # discarded beside a clean cleanup.
@@ -3288,18 +3426,22 @@ sub stop_web {
             my %u = map { $_->{pid} + 0 => $_ } @persisted_claims;
             for my $m (@family_standing) {
                 next if $u{$m};
-                my $t = eval { $self->_identity_token($m) };
-                next if ref $t ne 'HASH';
-                my %c = ( pid => $m + 0 );
-                $c{startticks} = $t->{ticks}   if _valid_start_token( $t->{ticks} );
-                $c{starttime}  = $t->{started} if _valid_start_token( $t->{started} );
-                $u{$m} = \%c if $c{startticks} || $c{starttime};
+                # Judgement token only: a fresh read may name
+                # a replacement, so an unjudged member gets
+                # no claim and an incomparable one its
+                # snapshot token alone.
+                my $t = ref $snapshot eq 'HASH' ? $snapshot->{$m} : undef;
+                next if !_valid_start_token($t);
+                $u{$m} = { pid => $m + 0, startticks => "$t" };
             }
             my $cur = eval { $self->web_state } || $saved_state;
-            eval { $self->_write_web_state( { %$cur, unproven_family => [ values %u ] } ) };
+            if ( !eval { $self->_write_web_state( { %$cur, unproven_family => [ values %u ] } ); 1 } ) {
+                my $e = $@ || 'unknown error'; chomp $e;
+                warn "d2 stop: unproven family persist failed to write ($e); retained record exact, helper unsignalled\n";
+            }
         }
         return 0
-          if @persisted_unproven || @standing || @holders || @dropped || @family_standing
+          if @persisted_unproven || @standing || @holders || @dropped || @family_standing || @moved
           || $family_incomplete || $companion_error
           || $ajax_trees_standing;
         $self->_cleanup_web_files;
@@ -3498,6 +3640,11 @@ sub stop_web {
             my $term = $_;
             grep { defined $_ && $_ == $term } @listener_pids
         } @listener_terms;
+        # Issue 695: family proof captured while the serve
+        # still stands, before any signal can end it.
+        my @captured_family = $self->_capture_proven_serve_family(
+            [ $pid, @listener_pids, @legacy_web_pids ], $win_snapshot,
+            [ $pid, @listener_pids, @ajax_worker_pids, @legacy_web_pids ] );
         $send_checked->( 'TERM', 'regate-at-TERM:serve', $pid ) if $pid;
         $send_checked->( 'TERM', 'regate-at-TERM:serve', @listener_terms )
           if @listener_terms;
@@ -3505,6 +3652,8 @@ sub stop_web {
           if @ajax_worker_pids;
         $send_checked->( 'TERM', 'regate-at-TERM:serve', @legacy_web_pids )
           if @legacy_web_pids;
+        $send_checked->( 'TERM', 'gate-bound-descent', @captured_family )
+          if @captured_family;
         # Issue 343, arm one: the shutdown wait is the web
         # pid's teardown bound - it polls until the shutdown
         # completes or ten seconds of polling have passed,
@@ -3526,6 +3675,20 @@ sub stop_web {
         $send_checked->( 'KILL', 'token-exact-unchanged', @lingering_ajax ) if @lingering_ajax;
         my @lingering_legacy = $win_unchanged->( 'serve', grep { $self->_pid_is_running($_) } @legacy_web_pids );
         $send_checked->( 'KILL', 'token-exact-unchanged', @lingering_legacy ) if @lingering_legacy;
+        # Issue 695: captured members still standing take
+        # the KILL only on the exact captured token, one
+        # pid at a time so one denied send ends nobody
+        # else's ladder; a moved identity takes no KILL
+        # and stands named in the cleanup judgement.
+        my @family_standing_win =
+          grep { $self->_pid_is_running($_) } @captured_family;
+        my @family_unchanged = @family_standing_win
+          ? $win_unchanged->( 'serve', @family_standing_win ) : ();
+        my %family_unchanged = map { $_ => 1 } @family_unchanged;
+        push @identity_moved_family,
+          grep { !$family_unchanged{$_} } @family_standing_win;
+        $send_checked->( 'KILL', 'token-exact-unchanged', $_ )
+          for @family_unchanged;
         # Finding 4912894298: on a configuration-only port
         # the release waits judge the proven listeners, not
         # the port number alone; on a recorded port the
@@ -3573,7 +3736,7 @@ sub stop_web {
             [ $pid, @listener_pids, @legacy_web_pids, @late_escalated_win ],
             $win_snapshot,
             [ $pid, @listener_pids, @ajax_worker_pids, @legacy_web_pids,
-              @late_escalated_win ],
+              @late_escalated_win, @captured_family ],
 
             # A token in the snapshot is a CIM listing this
             # stop already read, so a census listing that
@@ -3584,7 +3747,7 @@ sub stop_web {
           $self->_judge_pre_term_descendants( $pre_term_family,
             $win_snapshot,
             [ $pid, @listener_pids, @ajax_worker_pids, @legacy_web_pids,
-              @late_escalated_win, @{$win_family}, @{$win_unprovable} ] );
+              @late_escalated_win, @captured_family, @{$win_family}, @{$win_unprovable} ] );
         push @{$win_family}, @{$win_pre};
         push @unprovable_family, @{$win_pre_unprovable};
         $family_incomplete = $win_incomplete;
@@ -3596,11 +3759,12 @@ sub stop_web {
         # running after stop_web (build #261 failed t/09 test 348 on
         # Windows; micro t/989 proved the child was dead and only the
         # registry entry survived). Mirror the reap here.
-        $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids, @{$win_family} );
+        $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids, @captured_family, @{$win_family} );
         $ajax_trees_standing = !$self->_terminate_recorded_ajax_trees;
         my $win_clean = $cleanup_unless_standing->(
             $win_snapshot, $pid, @listener_pids, @ajax_worker_pids,
-            @legacy_web_pids, @late_escalated_win, @{$win_family} );
+            @legacy_web_pids, @late_escalated_win, @captured_family,
+            @{$win_family} );
         $self->_progress_emit(
             $progress,
             {
@@ -7611,15 +7775,8 @@ sub _start_collector_supervisor {
     );
     die "Unable to launch detached collector supervisor process\n" if !$pid;
 
-    my $pidfile = $self->_collector_supervisor_pidfile;
-    open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
-    if ( !print {$fh} $pid ) {
-        my $error = $!;
-        CORE::close($fh);
-        die "Unable to write collector supervisor pid to $pidfile: $error";
-    }
-    CORE::close($fh) or die "Unable to close collector supervisor pidfile $pidfile: $!";
-    $self->{paths}->secure_file_permissions($pidfile);
+    my $anchor = $self->_spawn_anchor($pid);
+    my $published = eval {
     $self->_write_collector_supervisor_state(
         {
             %{$state},
@@ -7638,7 +7795,21 @@ sub _start_collector_supervisor {
             starttime  => undef,
             $self->_record_identity_fields( $pid, 'collector-supervisor' ),
         }
-    );
+    ); 1 };
+    if ( !$published ) {
+        my $error = $@ || 'Unable to write supervisor state';
+        $self->_terminate_spawned_web_child( $pid, $anchor );
+        die $error;
+    }
+    my $pidfile = $self->_collector_supervisor_pidfile;
+    open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
+    if ( !print {$fh} $pid ) {
+        my $error = $!;
+        CORE::close($fh);
+        die "Unable to write collector supervisor pid to $pidfile: $error";
+    }
+    CORE::close($fh) or die "Unable to close collector supervisor pidfile $pidfile: $!";
+    $self->{paths}->secure_file_permissions($pidfile);
     return $pid;
 }
 
@@ -8806,9 +8977,9 @@ sub _write_collector_supervisor_state {
     my $file = $self->_collector_supervisor_statefile;
     my $tmp = $self->_pending_collector_supervisor_state_file($file);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
-    print {$fh} json_encode( $data || {} );
+    if ( !print {$fh} json_encode( $data || {} ) ) { my $e = $!; CORE::close $fh; unlink $tmp; die "Unable to write $file: $e"; }
     # CORE::close: plain close is POSIX::close in this file (raw, no flush).
-    CORE::close $fh;
+    if ( !CORE::close $fh ) { my $e = $!; unlink $tmp; die "Unable to write $file: failed to close: $e"; }
     $self->{paths}->secure_file_permissions($tmp);
     $self->_replace_state_file( $tmp, $file );
     $self->{paths}->secure_file_permissions($file);
@@ -9427,9 +9598,9 @@ sub _write_web_state {
     my $file = $self->{files}->web_state;
     my $tmp = $self->_pending_web_state_file($file);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
-    print {$fh} json_encode($payload);
+    if ( !print {$fh} json_encode($payload) ) { my $e = $!; CORE::close $fh; unlink $tmp; die "Unable to write $file: $e"; }
     # CORE::close: plain close is POSIX::close in this file (raw, no flush).
-    CORE::close $fh;
+    if ( !CORE::close $fh ) { my $e = $!; unlink $tmp; die "Unable to write $file: failed to close: $e"; }
     $self->{paths}->secure_file_permissions($tmp);
     $self->_replace_state_file( $tmp, $file );
     $self->{paths}->secure_file_permissions($file);
@@ -11735,8 +11906,9 @@ sub _adopt_web_listener_pid {
     # pidfile included, and the caller keeps the record it
     # had; a later poll whose token read stands adopts then.
     return if !defined $state->{startticks} && !defined $state->{starttime};
-    $self->{files}->write( 'web_pid', "$listener_pid\n" );
+    # Adopt spawned nobody: state first, no teardown ever.
     $self->_write_web_state($state);
+    $self->{files}->write( 'web_pid', "$listener_pid\n" );
     return $listener_pid;
 }
 
