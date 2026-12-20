@@ -1387,6 +1387,198 @@ my $empty_value = _decl_for_box(
 is( $empty_value->{'line-height'}, '1.5',
     'a value left empty by the annotation strip fails the test' );
 
+# Issue 756: the ancestor-chain instrument judges markup only.
+# Cells 49-50 red on master itself because _ancestor_chain
+# parses the raw text inside script elements as markup: the
+# served chrome script's replace(/</g, ...) reads as a closing
+# tag g and empties the stack, so correct markup reports
+# aside,div. The cells below stage the whole class the helper
+# can meet in a served page, each with tag-like text that a
+# browser never puts in the element stack, and judge the exact
+# chain beside it. Raw text: script and style. RCDATA:
+# textarea (the editor serves the bookmark source inside one,
+# Web/App.pm instruction-source) and title (every served
+# page). Comments. Quoted attribute values holding angle
+# brackets, double and single quoted. The same readers in
+# _served_element, which can otherwise take a paragraph that
+# exists only inside a script, a comment or a textarea.
+# Named out, with the ground in the issue 756 record: xmp,
+# iframe, noembed, noframes, plaintext and noscript (none is
+# served anywhere in lib or share), CDATA and other bogus
+# comments, the script-data double-escape shape (a comment
+# opener and a nested script opener inside one script), and
+# the inline style and rail extractions above, which read the
+# served page alone and take no staged markup. No skip is
+# added and no product file is touched by this ticket.
+my $i756_tags = sub {
+    my ($chain) = @_;
+    return join( ',', map { $_->{tag} } @$chain );
+};
+my $i756_guide = '<div class="editor-workspace"><aside class="editor-guide">'
+  . '<p class="editor-guide-check">x</p></aside></div>';
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><head><title>T</title><style>.a { color: red; }</style>'
+          . '<script src="x.js"></script></head><body><main>&lt;/main&gt;'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756 control: an external script, a plain style and escaped tag text leave the chain whole' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script>var s = t.replace(/</g, \'&lt;\');'
+          . ' var h = "</main><div class=\"fake\">"; if (a < b) { go(); }</script>'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: script raw text holding a replace pattern and tag-like strings never enters the stack' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script>var h = \'<p class="editor-guide-check">fake</p>\';</script>'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a sought paragraph that exists only inside a script is not the element judged' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><style>.x::after { content: "</main><div>"; }'
+          . ' .a > .b { color: red; }</style>'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: style raw text holding tag-like content never enters the stack' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><!-- </main><div class="fake">'
+          . '<p class="editor-guide-check">fake</p> -->'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a comment holding closing tags and a fake paragraph is not markup' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><div class="editor-workspace">'
+          . '<textarea class="instruction-source"></main>'
+          . '<p class="editor-guide-check">source</p></textarea>'
+          . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+          . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: textarea source text holding tags is text, never the stack or the element' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><head><title>Notes </main><div class="fake"></title></head>'
+          . '<body><main>' . $i756_guide . '</main></body></html>',
+        'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: title text holding tag-like words leaves the body chain whole' );
+
+my $i756_quoted = _ancestor_chain(
+    '<html><body><main><div title="a > b" class="editor-workspace" id="ws">'
+      . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+      . '</main></body></html>', 'editor-guide-check' );
+is( $i756_tags->($i756_quoted) . '|' . $i756_quoted->[1]{class} . '|' . $i756_quoted->[1]{id},
+    'aside,div,main,body,html|editor-workspace|ws',
+    'issue 756: a greater-than inside a quoted attribute does not end the tag or lose its class and id' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><div title="</main><span>" class="editor-workspace">'
+          . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+          . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: tag-like text inside a quoted attribute opens and closes nothing' );
+
+is( $i756_tags->( _ancestor_chain(
+        q{<html><body><main><div title='a > </main><span>' class="editor-workspace">}
+          . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+          . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a single-quoted attribute holding angle brackets is one value' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script data-note="</script>">var h = "</main><div>";</script>'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a script end tag named inside its own quoted attribute does not end the raw text early' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><SCRIPT>var h = "</main>";</SCRIPT>'
+          . '<Style>.x { content: "<div>"; }</sTyLe>'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: raw text elements are read without regard to letter case' );
+
+is( $i756_tags->( _ancestor_chain(
+        "<html><body><main><script>var h = \"</main>\";</script >"
+          . "<style>.x { content: \"<div>\"; }</style\n>"
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a raw text end tag carrying trailing space still ends it' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script>var a = "</style></textarea><!--";</script>'
+          . '<style>.x { content: "</script></main>"; }</style>'
+          . '<div class="editor-workspace" style="line-height: 2">'
+          . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+          . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: one raw element naming another end tag does not cross their boundaries' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script>var h = \'<p class="editor-guide-check">x</p>\';',
+        'editor-guide-check' ) ),
+    '',
+    'issue 756: an unclosed script holds the rest of the page as raw text, so no element stands' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><!-- <p class="editor-guide-check">x</p>',
+        'editor-guide-check' ) ),
+    '',
+    'issue 756: an unclosed comment likewise yields no element' );
+
+# The instrument must still tell the truth the other way: with
+# the same script standing, a guide moved out of main reports
+# no main, and a rule scoped under main does not match. A fix
+# that fabricated or retained main would green cells 49-50 and
+# red here by name.
+my $i756_outside = _ancestor_chain(
+    '<html><body><script>var s = t.replace(/</g, \'&lt;\');</script>'
+      . '<main><p>elsewhere</p></main>' . $i756_guide . '</body></html>',
+    'editor-guide-check' );
+is( $i756_tags->($i756_outside), 'aside,div,body,html',
+    'issue 756: a guide moved out of main reports a chain with no main in it' );
+is( _decl_for_box(
+        _rules('main .editor-guide p.editor-guide-check { line-height: 2; }'),
+        { tag => 'p', class => 'editor-guide-check', id => '' }, $i756_outside
+    )->{'line-height'},
+    undef,
+    'issue 756: a rule scoped under main does not match a guide standing outside it' );
+
+my $i756_served_script = _served_element(
+    '<script>var h = \'<p class="editor-guide-check" id="fake" style="line-height: 9">f</p>\';</script>'
+      . '<p class="editor-guide-check" id="real" style="line-height: 2">x</p>',
+    'editor-guide-check' );
+is( $i756_served_script->{id} . '|' . ( $i756_served_script->{inline}{'line-height'} // '' ),
+    'real|2',
+    'issue 756: the served element is never a paragraph inside a script' );
+
+my $i756_served_comment = _served_element(
+    '<!-- <p class="editor-guide-check" id="fake" style="line-height: 9">f</p> -->'
+      . '<textarea><p class="editor-guide-check" id="source" style="line-height: 8">s</p></textarea>'
+      . '<p class="editor-guide-check" id="real" style="line-height: 2">x</p>',
+    'editor-guide-check' );
+is( $i756_served_comment->{id} . '|' . ( $i756_served_comment->{inline}{'line-height'} // '' ),
+    'real|2',
+    'issue 756: the served element is never a paragraph inside a comment or a textarea' );
+
+my $i756_served_quoted = _served_element(
+    '<p title="a > </main>" class="editor-guide-check" id="real" style="line-height: 2">x</p>',
+    'editor-guide-check' );
+is( $i756_served_quoted->{id} . '|' . ( $i756_served_quoted->{inline}{'line-height'} // '' ),
+    'real|2',
+    'issue 756: a quoted attribute holding angle brackets before the class does not hide the served element' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script data-note="</script>">'
+          . '<p class="editor-guide-check">x</p>',
+        'editor-guide-check' ) ),
+    '',
+    'issue 756: a script end tag inside a quoted attribute closes nothing, so the unclosed script holds the rest' );
+
 done_testing();
 
 __END__
