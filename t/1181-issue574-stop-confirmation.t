@@ -3,6 +3,27 @@
 use strict;
 use warnings;
 
+# Issue 574, opendir failure (Ruth 97c5e8c3): suite
+# precedent t/450. The CORE::GLOBAL override must exist
+# before the modules under test are compiled, so their own
+# opendir calls resolve through it. Failure is injected
+# only for an exact path registered in %I574_FAIL_OPENDIR,
+# every other call passes through untouched, and hits are
+# counted: a leg where the injection cannot take effect
+# counts zero hits and reds loudly, never a quiet skip.
+our ( %I574_FAIL_OPENDIR, %I574_OPENDIR_HITS );
+
+BEGIN {
+    *CORE::GLOBAL::opendir = sub (*$) {
+        if ( defined $_[1] && $I574_FAIL_OPENDIR{ $_[1] } ) {
+            $I574_OPENDIR_HITS{ $_[1] }++;
+            $! = 13;
+            return 0;
+        }
+        return CORE::opendir( $_[0], $_[1] );
+    };
+}
+
 use Test::More;
 use Capture::Tiny qw(capture);
 use File::Spec;
@@ -2419,6 +2440,56 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         my ( $died2, $err2, $ran2 ) = $update6->( $m, $paths );
         ok( $premise && !$died && $ran && !$died2 && $ran2,
             'control: dead .pid-named orphan, update runs twice, no latch' );
+    }
+    # OPENDIR FAILURE (Ruth 97c5e8c3): collectors_root
+    # ensures the directory, but other-owner/DACL deny, FD
+    # exhaustion or a deletion race after ensure can still
+    # make opendir fail where the root stands. loops_for_update
+    # read that as no names at all - silent empty, scripts
+    # over a standing torn orphan. A root that cannot be
+    # read names nobody and proves nobody stopped: the
+    # update must die qualified before any script.
+    # Mechanism undictated. Fault injection is the t/450
+    # CORE::GLOBAL::opendir override at the head of this
+    # file, keyed by the exact root path; hits are asserted
+    # in-cell, so a leg where the injection cannot take
+    # effect reds here rather than skipping quietly.
+    my $root_orphan6 = sub {
+        my ($bytes) = @_;
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+            qq({"pid":$dead5,"status":"running"}) );
+        $pidfile5->( $paths, 'c574clean', $dead5 );
+        $cols->update_status( 'c574orphan', sub { +{ running=>1, active_runs=>1 } } );
+        my $odir = $paths->collector_dir('c574orphan');
+        File::Path::make_path($odir);
+        my $oloop = File::Spec->catfile( $odir, 'loop.json' );
+        open my $fh, '>', $oloop or die $!; print {$fh} $bytes; close $fh;
+        return ( $m, $cols, $oloop, $paths, -f $oloop ? 1 : 0 );
+    };
+    {
+        my ( $m, $cols, $oloop, $paths, $premise ) = $root_orphan6->($torn);
+        my $root = $paths->collectors_root;
+        # Premise, visible: the standing torn orphan dies.
+        my ( $vdied, $verr, $vran ) = $update6->( $m, $paths );
+        $premise &&= $vdied && $die_ok->($verr) && !$vran;
+        # Same home, same record, only the root unreadable.
+        $I574_FAIL_OPENDIR{$root} = 1;
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        delete $I574_FAIL_OPENDIR{$root};
+        my $hits = $I574_OPENDIR_HITS{$root} || 0;
+        my $named = index( $err, $root ) >= 0
+          || $err =~ /collector|record/i;
+        ok( $premise && $hits >= 1 && $died && $named && !$ran
+            && $kept5->( $cols, $oloop, 'c574orphan', $torn ),
+            'update collectors root opendir failure: dies qualified naming the root or record, no script over the standing torn orphan, record retained, never silent empty' )
+          or diag "opendir hits=$hits died=$died ran=$ran err=$err";
+    }
+    {
+        my ( $m, $cols, $oloop, $paths, $premise ) =
+          $root_orphan6->( qq({"pid":$dead5,"status":"running"}) );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( $premise && !$died && $ran,
+            'control: unfaulted dead orphan beside dead clean, update script runs, no latch from the opendir judge' );
     }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
