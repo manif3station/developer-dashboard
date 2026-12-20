@@ -309,11 +309,30 @@ sub _overwrite_state_file_in_place {
     # prior bytes are held first and restored exact on any
     # failure; the source is consumed only on success, so
     # a retry can still stand. Close is checked: a small
-    # payload faults there, not at print.
+    # payload faults there, not at print. An entry that
+    # stood before the call is never unlinked or truncated
+    # on a guess: lstat sees a dangling symlink and a
+    # device where -e and -f do not, a non-regular entry
+    # is refused before any open can write through it, and
+    # a regular prior whose bytes cannot be read whole is
+    # refused before truncation, since bytes never held
+    # can never be restored. An empty prior is held as the
+    # defined empty string and its repair really attempted.
+    # Only a target this call itself created is cleaned
+    # away on failure, below.
     my $prior;
-    if ( -f $target && open my $prior_fh, '<', $target ) {
-        $prior = do { local $/; <$prior_fh> } // '';
+    if ( lstat $target ) {
+        return ( 0, "Unable to overwrite $target in place: not a regular file, refusing to write through or unlink a pre-existing entry" )
+          if !-f $target;
+        open my $prior_fh, '<', $target
+          or return ( 0, "Unable to overwrite $target in place: the prior record is unreadable ($!), refusing before truncation" );
+        $! = 0;
+        $prior = do { local $/; <$prior_fh> };
+        my $read_error = $!;
         close $prior_fh;
+        return ( 0, "Unable to overwrite $target in place: the prior record is unreadable ($read_error), refusing before truncation" )
+          if !defined $prior && $read_error;
+        $prior //= '';
     }
     my $fail = sub {
         my ($error) = @_;
