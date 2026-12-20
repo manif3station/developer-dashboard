@@ -2670,7 +2670,9 @@ sub _live_stop_holder {
 sub _unknown_loop_record {
     my ( $self, $name ) = @_;
     my $file = $self->_statefile($name);
-    return 0 if !-f $file;
+    # Issue 574: denied is unknown, only ENOENT is nobody.
+    if ( !stat $file ) { return $!{ENOENT} ? 0 : 1 }
+    return 1 if !-f _;
     open my $fh, '<:raw', $file or die "Unable to read $file: $!";
     local $/;
     my $decoded = json_decode_state( scalar <$fh> );
@@ -2979,12 +2981,22 @@ sub loops_for_update {
     my $root = $self->{paths}->collectors_root;
     my %seen;
     my @names = grep { defined && $_ ne '' && !$seen{$_}++ } @configured;
-    if ( opendir my $dh, $root ) {
+    opendir my $dh, $root
+      or die "Update not run: cannot read collectors root $root, "
+      . "so no collector record can be proven stopped; record retained\n";
+    {
         for my $entry ( sort readdir $dh ) {
             next if $entry eq '.' || $entry eq '..';
             my $name;
-            if ( $entry =~ /^(.*)\.pid$/ ) { $name = $1 }
-            elsif ( -f File::Spec->catfile( $root, $entry, 'loop.json' ) ) { $name = $entry }
+            # Issue 574: a standing directory is a collector
+            # whatever its name ends in (.pid included); a
+            # loop.json that stands or cannot be stat'ed
+            # (denied) is judged, only ENOENT claims nobody.
+            if ( -d File::Spec->catdir( $root, $entry ) ) {
+                my $loop = File::Spec->catfile( $root, $entry, 'loop.json' );
+                $name = $entry if stat($loop) || !$!{ENOENT};
+            }
+            elsif ( $entry =~ /^(.*)\.pid$/ ) { $name = $1 }
             push @names, $name if defined $name && $name ne '' && !$seen{$name}++;
         }
         closedir $dh;

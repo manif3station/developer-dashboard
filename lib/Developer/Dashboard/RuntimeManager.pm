@@ -1718,9 +1718,10 @@ sub _identity_records {
         if ( defined $root && -d $root && opendir( my $dh, $root ) ) {
             for my $entry ( readdir $dh ) {
                 next if $entry =~ /\A\.\.?\z/;
-                if ( $entry =~ /\A(.+)\.pid\z/ ) { $name{$1} = 1; next; }
-                $name{$entry} = 1
-                  if -f File::Spec->catfile( $root, $entry, 'loop.json' );
+                if ( -f File::Spec->catfile( $root, $entry, 'loop.json' ) ) {
+                    $name{$entry} = 1; next;
+                }
+                $name{$1} = 1 if $entry =~ /\A(.+)\.pid\z/;
             }
             closedir $dh;
         }
@@ -6406,7 +6407,10 @@ sub _collector_supervisor_targets_without {
 # Input: state file path. Output: boolean.
 sub _unknown_state_record {
     my ( $self, $file ) = @_;
-    return 0 if !defined $file || !-f $file;
+    return 0 if !defined $file;
+    # Issue 574: denied is unknown, only ENOENT is nobody.
+    if ( !stat $file ) { return $!{ENOENT} ? 0 : 1 }
+    return 1 if !-f _;
     open my $fh, '<:raw', $file or die "Unable to read $file: $!";
     local $/;
     my $decoded = json_decode_state( scalar <$fh> );
@@ -6564,15 +6568,18 @@ sub _collector_stop_fallback_names {
         opendir( my $dh, $collectors_root ) or die "Unable to read $collectors_root: $!";
         for my $entry ( sorted_dir_entries($dh) ) {
             my $name;
-            if ( $entry =~ /\A(.*)\.pid\z/ ) { $name = $1 }
-            elsif ( $entry !~ /\A\.\.?\z/
-                && -f File::Spec->catfile( $collectors_root, $entry, 'loop.json' ) )
+            if ( $entry !~ /\A\.\.?\z/
+                && -d File::Spec->catdir( $collectors_root, $entry ) )
             {
                 # Issue 574: a collector removed from config
                 # with only loop.json standing is still a
-                # stop target, as its pidfile orphan always was.
-                $name = $entry;
+                # stop target, whatever its name ends in
+                # (.pid included); denied loop.json is judged,
+                # only ENOENT claims nobody.
+                my $loop = File::Spec->catfile( $collectors_root, $entry, 'loop.json' );
+                $name = $entry if stat($loop) || !$!{ENOENT};
             }
+            elsif ( $entry =~ /\A(.*)\.pid\z/ ) { $name = $1 }
             next if !defined $name || $name eq '' || $seen{$name}++;
             push @names, $name;
         }
