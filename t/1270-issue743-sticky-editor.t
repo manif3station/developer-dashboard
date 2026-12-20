@@ -191,7 +191,15 @@ sub _media_blocks {
             my @decls;
             for my $one ( split /;/, $d ) {
                 next unless $one =~ /\A\s*([a-zA-Z-][\w-]*)\s*:\s*(.+?)\s*\z/s;
-                my ( $prop, $val ) = ( lc $1, lc $2 );
+                # Custom properties are case-sensitive (visitor
+                # mutant: --DDBAR defined, bare var(--ddbar)
+                # everywhere, script masks it and without script
+                # every offset is invalid at computed time).
+                # Case stands for -- properties and var names
+                # only; CSS keywords and units are folded.
+                my ( $raw, $rest ) = ( $1, $2 );
+                my $prop = $raw =~ /\A--/ ? $raw : lc $raw;
+                my $val = join '', map { /\A--/ ? $_ : lc } split /(--[\w-]+)/, $rest;
                 # Spaced "! important" is valid CSS and wins.
                 my $imp = $val =~ s/\s*!\s*important\s*\z//i ? 1 : 0;
                 push @decls, { prop => $prop, val => $val, imp => $imp, off => $off };
@@ -313,7 +321,7 @@ sub _media_blocks {
     # greened a px-exists cell). The effective declaration is
     # judged per width - cascade order, !important, media
     # min/max-width, shorthand collected - with every var()
-    # resolved to its :root definition at that width, else
+    # resolved to its :root/html definition at that width, else
     # its fallback (a bare undefined var resolves to nothing).
     # Rail exactly under the standing 59px desktop
     # bar; margins clear the standing bar (59 desktop, 77
@@ -341,19 +349,29 @@ sub _media_blocks {
         }
         return 0;
     };
-    # Custom properties defined on :root stand in the
+    # Custom properties defined on :root or html stand in the
     # stylesheet alone, per width: the natural road (:root 77px,
     # desktop media 59px, bare var everywhere, script updates
-    # it) is lawful and must not false-red. A var() fallback
-    # counts only when the property is undefined at that width.
+    # it) is lawful and must not false-red, and html is the same
+    # natural seat beside it (visitor false-red, 20 Dec). The
+    # two fight by importance, specificity (:root is a
+    # pseudo-class and beats the html element), then order -
+    # bounded to these two seats, no cascade engine. Names
+    # compare case-exact. A var() fallback counts only when
+    # the property is undefined at that width.
     my $custom = sub {
         my ( $name, $w ) = @_;
         my @c;
         for my $r (@rules) {
-            next unless $r->{sel} eq ':root' && $applies->( $r->{ctx}, $w );
-            push @c, grep { $_->{prop} eq $name } @{ $r->{decls} };
+            my $sp = $r->{sel} eq ':root' ? [ 0, 1, 0 ]
+              : $r->{sel} =~ /\Ahtml\z/i ? [ 0, 0, 1 ] : next;
+            next unless $applies->( $r->{ctx}, $w );
+            push @c, map { { %$_, sp => $sp } }
+              grep { $_->{prop} eq $name } @{ $r->{decls} };
         }
-        @c = sort { $a->{imp} <=> $b->{imp} || $a->{off} <=> $b->{off} } @c;
+        @c = sort { $a->{imp} <=> $b->{imp}
+              || $a->{sp}[0] <=> $b->{sp}[0] || $a->{sp}[1] <=> $b->{sp}[1]
+              || $a->{sp}[2] <=> $b->{sp}[2] || $a->{off} <=> $b->{off} } @c;
         return @c ? $c[-1]{val} : undef;
     };
     my $resolve;
@@ -381,7 +399,7 @@ sub _media_blocks {
             my $fall = defined $comma ? substr( $inside, $comma + 1 ) : undef;
             $name =~ s/\A\s+|\s+\z//g;
             return undef unless $name =~ /\A--[\w-]+\z/;
-            my $def = $custom->( lc $name, $w );
+            my $def = $custom->( $name, $w );
             my $rep = defined $def ? $def : $fall;
             return undef unless defined $rep;
             $rep = $resolve->( $rep, $w, $depth + 1 );
@@ -443,7 +461,8 @@ sub _media_blocks {
                 my $sp = $specificity->( $r->{sel} );
                 return undef unless $sp;
                 push @c, { %$d, sp => $sp,
-                    val => $d->{prop} eq 'scroll-margin' ? $top_of->( $d->{val} ) : $d->{val} };
+                    val => $d->{prop} =~ /\A(?:scroll-margin|inset)\z/
+                    ? $top_of->( $d->{val} ) : $d->{val} };
             }
         }
         @c = sort { $a->{imp} <=> $b->{imp}
@@ -451,7 +470,11 @@ sub _media_blocks {
               || $a->{sp}[2] <=> $b->{sp}[2] || $a->{off} <=> $b->{off} } @c;
         return @c ? $c[-1]{val} : undef;
     };
-    my $rail_top = $px->( $effective->( '.editor-rail', 1280, 'top' ), 1280 );
+    # inset and inset-block-start spell top too (visitor
+    # mutant: inset:var(--ddbar,0px) auto auto auto sticks
+    # the rail at 0 without script); same cascade.
+    my $rail_top = $px->(
+        $effective->( '.editor-rail', 1280, 'top', 'inset', 'inset-block-start' ), 1280 );
     my $rail_max = $resolve->( $effective->( '.editor-rail', 1280, 'max-height' ), 1280 ) // '';
     my $max_ok = $rail_max =~ /\A\(\s*100(?:dvh|svh|vh)\s*-\s*(.+)\)\z/s
       && defined $px->( $1, 1280 ) && $px->( $1, 1280 ) == 59;
@@ -558,7 +581,7 @@ function dd743measure(){
      [td,st,sp,q('#play-button'),q('#editor-save-button')].forEach(function(e){
        while(e){ if(seen.indexOf(e)<0){seen.push(e); var c=getComputedStyle(e);
            out.push({tr:c.transform, op:c.opacity, vi:c.visibility});}
-         if(e===bar)break; e=e.parentElement; }});
+         e=e.parentElement; }});
      return out})()};
  var bb=bar.getBoundingClientRect();
  var under=document.elementFromPoint(Math.min(innerWidth-5,400), Math.max(1,bb.top+bb.height/2));
@@ -645,10 +668,12 @@ sub title_whole {
         return 0 if $v->{op} ne '1' || $v->{vi} ne 'visible';
         return 0 if $i < 3 && $v->{tr} ne 'none';
     }
-    # Ancestors too: opacity is not inherited, so a bar or
-    # actions container at opacity 0 leaves every judged
-    # element computing 1, visible and hit-testable while
-    # nothing is on screen (visitor mutant, 20 Dec).
+    # Ancestors too, to the document root: opacity is not
+    # inherited, so a bar, actions container or main at
+    # opacity 0 leaves every judged element computing 1,
+    # visible and hit-testable while nothing is on screen
+    # (visitor mutants, 20 Dec; the walk stopping at the bar
+    # never judged what stands above it).
     return 0 unless $t->{anc} && @{ $t->{anc} } >= 7;
     for my $v ( @{ $t->{anc} } ) {
         return 0 if $v->{op} ne '1' || $v->{vi} ne 'visible' || $v->{tr} ne 'none';
