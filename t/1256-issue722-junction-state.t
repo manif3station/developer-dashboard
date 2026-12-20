@@ -1070,6 +1070,98 @@ SKIP: {
         is( Cwd::getcwd(), $restore, "$label: process cwd restored" );
     }
 }
+# 20. A drive the CRT cannot answer for (hostile read 3a9703f4,
+#     Ryan ruling 20 Dec 2026: neither copy the dangerous Perl
+#     fallback into C, nor park it). File::Spec::Win32 rel2abs,
+#     where getdcwd answers undef for the volume, falls back to
+#     the process cwd and strips the volume, so HOME=Q:leaf722
+#     with no Q: and cwd\leaf722\.developer-dashboard standing
+#     keys that cwd coincidence tree in Perl identity while C
+#     keeps the supplied spelling. The ruling is safe parity in
+#     this ticket: a drive-relative spelling whose drive is
+#     unanswerable leaves the supplied spelling standing in
+#     BOTH engines, never the volume stripped onto the process
+#     cwd and never a cwd tree adopted. The expected identity
+#     below is the supplied literal itself, derived from no code
+#     under test. Both registries then refuse loudly ensuring a
+#     home layer on a drive that is not there, so the C cells
+#     judge refusal, no hashed tree and the decoy untouched;
+#     the identity and key cells are where the old Perl road
+#     reds. Bound, named: a stale per-drive cwd where the CRT
+#     answers the same stale string to both engines - the walk
+#     misses and both fall back supplied - is not this cell and
+#     is not claimed run. No unused letter demonstrably is the
+#     named skip only, never a pass.
+SKIP: {
+    skip 'nonexistent drive is a Windows class, unrun on this leg', 18 if !$WIN;
+    my $b = _cell_base();
+    my $letter;
+    my $evidence = '';
+    for my $l ( reverse 'D' .. 'Z' ) {
+        next if -d "$l:\\" || exists $ENV{"=$l:"};
+        my $dcwd = eval { Cwd::getdcwd("$l:") };
+        $evidence .= " $l: getdcwd=" . ( defined $dcwd && length $dcwd ? $dcwd : '<unanswerable>' )
+          . ( $@ ? " error=$@" : '' );
+        next if defined $dcwd && length $dcwd;
+        $letter = $l;
+        last;
+    }
+    diag 'premise nonexistent drive staging:' . ( length $evidence ? $evidence : ' <every letter stands>' );
+    skip 'nonexistent drive unstageable on this leg: no demonstrably unused letter, evidence above, named unrun', 18
+      if !$letter;
+    my $decoy_layer = File::Spec->catdir( $b, 'leaf722', '.developer-dashboard' );
+    make_path($decoy_layer);
+    my $marker = File::Spec->catfile( $decoy_layer, 'decoy722.txt' );
+    open my $mfh, '>', $marker or die "$marker: $!";
+    print {$mfh} "decoy722 whole\n";
+    close $mfh or die "$marker: $!";
+    my $spelling = $letter . ':leaf722';
+    my $layer    = $letter . ':leaf722\.developer-dashboard';
+    my $restore  = Cwd::getcwd();
+    chdir $b or die "chdir $b: $!";
+    my $dcwd = eval { Cwd::getdcwd("$letter:") };
+    diag "premise nonexistent drive: spelling=$spelling process cwd=" . Cwd::getcwd()
+      . ' getdcwd=' . ( defined $dcwd && length $dcwd ? $dcwd : '<unanswerable>' )
+      . ' identity=' . _identity($layer) . " decoy=$decoy_layer";
+    ok( !-d "$letter:\\", "premise nonexistent drive: drive $letter does not stand" );
+    ok( !defined $dcwd || !length $dcwd,
+        'premise nonexistent drive: the CRT cannot answer a current directory for that drive' );
+    ok( -d $decoy_layer,
+        'premise nonexistent drive: the cwd coincidence tree stands whole, so stripping the volume would key it' );
+    ok( !-d $spelling, 'premise nonexistent drive: the supplied spelling is no directory' );
+    is( _identity($spelling), $spelling,
+        'nonexistent drive: Perl identity leaves the supplied home spelling standing whole' );
+    is( _identity($layer), $layer,
+        'nonexistent drive: Perl identity leaves the supplied layer spelling standing, volume never stripped' );
+    isnt( _identity($layer), _identity($decoy_layer),
+        'nonexistent drive: the identity is not the cwd decoy tree' );
+    require Digest::MD5;
+    is( Digest::MD5::md5_hex( _identity($layer) ), Digest::MD5::md5_hex($layer),
+        'nonexistent drive: the state key hashes the supplied spelling itself' );
+    isnt( Digest::MD5::md5_hex( _identity($layer) ),
+          Digest::MD5::md5_hex( _identity($decoy_layer) ),
+        'nonexistent drive: the state key is not the decoy key, so the old road reds by tree' );
+    my $real = File::Spec->catdir( $b, 'loudcontrol722' );
+    make_path( File::Spec->catdir( $real, 'work' ) );
+    my ( $crc, $csig, $cout, $cerr ) = _run_ps1(
+        File::Spec->catdir( $b, 'state-control' ), $real,
+        File::Spec->catdir( $real, 'work' ) );
+    is( $crc, 0, 'nonexistent drive control: the same helper renders a real home' );
+    like( $cout, $STAMP, 'nonexistent drive control: a real render, timestamp whole' );
+    my $state = File::Spec->catdir( $b, 'state' );
+    my ( $rc, $sig, $out, $err ) = _run_ps1( $state, $spelling,
+                                             File::Spec->catdir( $b, 'loudcontrol722', 'work' ) );
+    diag "nonexistent drive C: rc=$rc sig=$sig err=$err";
+    isnt( $rc, 0, 'nonexistent drive: C refuses loudly, never a silent cwd render' );
+    is( $sig, 0, 'nonexistent drive: no signal' );
+    like( $err, qr/\Q$letter:\E/, 'nonexistent drive: stderr names the supplied drive' );
+    unlike( $err, qr/TIMED OUT/, 'nonexistent drive: no hang' );
+    is_deeply( _roots( { state => $state } ), [],
+        'nonexistent drive: no hashed state tree minted, decoy or supplied' );
+    is( _slurp($marker), "decoy722 whole\n", 'nonexistent drive: the decoy tree is untouched' );
+    chdir $restore or die "chdir $restore: $!";
+    is( Cwd::getcwd(), $restore, 'nonexistent drive: process cwd restored' );
+}
 SKIP: {
     skip 'device spelling home unstageable in an isolated leg tree, named unrun', 1;
 }
@@ -1105,7 +1197,13 @@ and UNC controls, plus the 722 and 723 composition: an
 extended-length junction home, an extended 8.3 spelling with
 the Perl answer derived in-cell, and a drive-relative junction
 home same-drive, bare and on a different drive, which worked
-before the walk and must not regress. AC2 runtime.json bytes are
+before the walk and must not regress, a junction before a
+dot-dot in a non-absolute spelling judged by Perl lexical
+collapse, and a drive the CRT cannot answer for, where the
+supplied spelling stands in both engines and a cwd coincidence
+tree is never adopted (a stale per-drive cwd the CRT answers
+identically to both engines is named bound, not run). AC2
+runtime.json bytes are
 strict on Windows in every linked cell. Unstageable classes -
 device and extended UNC spellings, unreadable reparse
 data, drive-root home, UNC without a share, 8.3 without a short
