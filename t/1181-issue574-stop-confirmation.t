@@ -2516,14 +2516,14 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
     # loop.json at all (ENOENT) claims nobody, which the
     # control below holds against refuse-every-directory.
     # Mechanism undictated. chmod does not deny euid 0 or
-    # MSWin32, so the two denied cells are a named skip
+    # MSWin32, so the four denied cells are a named skip
     # there - never a pass; the deciding leg is non-root
     # POSIX, where the denied -f premise is asserted
     # in-cell so a leg where the denial cannot take effect
     # reds rather than passing quiet.
     my $denied_ok = sub { $_[0] =~ /c574orphan|torn|unreadable|cannot|record|unknown|invalid|permission|denied|access/i };
     SKIP: {
-        skip 'unreadable collector directory: chmod does not deny euid 0 or MSWin32, deciding leg is non-root POSIX, skip is never a pass', 2
+        skip 'unreadable collector directory: chmod does not deny euid 0 or MSWin32, deciding leg is non-root POSIX, skip is never a pass', 4
           if $^O eq 'MSWin32' || $> == 0;
         {
             my ( $m, $cols, $oloop, $paths, $premise ) = $root_orphan6->($torn);
@@ -2565,6 +2565,66 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
             }
             ok( $ok,
                 'stop unreadable collector directory: qualified die or left standing by name with rc 1..255, record retained after chmod back, never dropped whole by the fallback -f' )
+              or diag "premise=$premise denied=$denied died=$died err=$err";
+        }
+        # NAMED AND DIRECT ROADS (Ruth b87fb128): the two
+        # cells above are unfiltered, so a judge seated in
+        # the enumerators only greens them while named
+        # stop (fallback returns wanted keys, enumeration
+        # never runs) reads the denied orphan as not
+        # running rc0, and direct stop_loop reads !-f
+        # EACCES as absent and returns quiet success its
+        # callers take as stopped. Torn named/direct were
+        # pinned in earlier rounds for exactly this seat;
+        # denied meets the same bar. Mechanism undictated,
+        # but an enumerator-only fix reds here.
+        {
+            my ( $m, $cols, $oloop, $paths, $premise ) = $root_orphan6->($torn);
+            my $odir = $paths->collector_dir('c574orphan');
+            my $drive = sub {
+                my ($mgr) = @_;
+                my ( $r, $died, $err ) = ( undef, 0, '' );
+                capture { $died = !eval { $r = $mgr->stop_target( scope => 'collector', name => 'c574orphan' ); 1 };
+                          $err = $@ // '' };
+                return ( $r, $died, $err );
+            };
+            my $judged = sub {
+                my ( $r, $died, $err ) = @_;
+                return $denied_ok->($err) ? 1 : 0 if $died;
+                return 0 if !$r;
+                my ($rc) = run_lifecycle( 'stop', $r, 'collector' );
+                return ( status_of( $r, 'c574orphan' ) // '' ) eq 'left standing'
+                  && rc_failure($rc) ? 1 : 0;
+            };
+            $premise &&= $judged->( $drive->($m) );
+            chmod 0000, $odir or die "chmod $odir: $!";
+            my $denied = !-f $oloop && $!{EACCES} ? 1 : 0;
+            my ( $r, $died, $err ) = $drive->( $fresh6->( $paths, $cols ) );
+            chmod 0700, $odir;
+            ok( $premise && $denied && $judged->( $r, $died, $err )
+                && $kept5->( $cols, $oloop, 'c574orphan', $torn ),
+                'named stop unreadable collector directory orphan: qualified die or left standing by name with rc 1..255, record retained after chmod back, never not-running rc0 past the enumerators' )
+              or diag "premise=$premise denied=$denied died=$died err=$err";
+        }
+        {
+            my ( $m, $cols, $oloop, $paths, $premise ) = $root_orphan6->($torn);
+            my $odir = $paths->collector_dir('c574orphan');
+            my $drive = sub {
+                my ($runner) = @_;
+                my ( $died, $err ) = ( 0, '' );
+                capture { $died = !eval { $runner->stop_loop('c574orphan'); 1 };
+                          $err = $@ // '' };
+                return ( $died, $err );
+            };
+            my ( $vdied, $verr ) = $drive->( $m->{runner} );
+            $premise &&= $vdied && $die_ok->($verr);
+            chmod 0000, $odir or die "chmod $odir: $!";
+            my $denied = !-f $oloop && $!{EACCES} ? 1 : 0;
+            my ( $died, $err ) = $drive->( $fresh6->( $paths, $cols )->{runner} );
+            chmod 0700, $odir;
+            ok( $premise && $denied && $died && $denied_ok->($err)
+                && $kept5->( $cols, $oloop, 'c574orphan', $torn ),
+                'direct stop_loop unreadable collector directory: qualified die, record retained after chmod back, never quiet success its callers read as stopped' )
               or diag "premise=$premise denied=$denied died=$died err=$err";
         }
     }
