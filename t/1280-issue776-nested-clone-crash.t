@@ -53,6 +53,42 @@
 # roads must not lose booleans. Cells 22, 29 and 30 red on Linux
 # on master for this reason, not a fixture fault.
 #
+# DECODE MATRIX (Maya delta, structural not patches). Every
+# decode road x cache state x flip count, staged or named
+# unreachable in code. Roads in lib: house json_decode and
+# json_decode_state (one lexical lazy decoder, JSON.pm
+# _json_decoder), json_canonical_boolean and
+# json_normalize_booleans (one lexical boolean pair through
+# that decoder), json_decode_stored and
+# json_decode_stored_state (bare JSON::XS->new per call), raw
+# JSON::XS (the caller's own object). No other decode road
+# stands in JSON.pm; Menu/Runner fresh seats are encode seats
+# named before, macOS/CLI, not decode.
+#   house/state: cached-before 31, lazy-first 29, cached
+#     through second 26, lazy after second 36, cloned-cache
+#     inner 37 / outer 38, lazy inner 39 / outer 40.
+#     Fresh-after and before-built are not distinct states:
+#     the lexical cache is the only object, no constructor is
+#     exported, so before-built IS cached-before and a fresh
+#     build after IS lazy-first.
+#   canonical/normalize: cached-before 32, lazy-first 30,
+#     cached through second 26, lazy after second 36, cloned
+#     inner 37 / outer 38, lazy inner 39 / outer 40. Same
+#     lexical collapse as house.
+#   stored/stored_state: fresh per call always, so cached and
+#     before-built are unreachable in code; first flip 22/35,
+#     second 26, lazy-process second 36, inner/outer 37-40.
+#   raw: before-built 33, fresh-after 34, second fresh and
+#     built-between-flips 26, fresh after second 36, cloned
+#     before-built plus fresh inner/outer 37/38, fresh lazy
+#     inner/outer 39/40. Cached-before IS the caller's
+#     before-built object; lazy-first IS fresh-after.
+# Every decode judges booleans as blessed, distinct, true and
+# false (undef, 1/0 and strings red), label flagged cafe, n,
+# and re-encodes byte-exact through the house; a raw re-encode
+# may lawfully refuse allow_blessed on route (a) or encode
+# exact on route (b), never any other death.
+#
 # No Windows skip, no retry, no sleep masking: each child gets
 # one run and a hard bound, and a hang reds as a hang.
 #
@@ -88,6 +124,7 @@ my $child = File::Spec->catfile( $root, 'child.pl' );
 use strict;
 use warnings;
 use File::Spec;
+use Scalar::Util qw(blessed refaddr);
 my ( $shape, $dir ) = @ARGV;
 sub mark {
     my ( $name, $value ) = @_;
@@ -99,6 +136,8 @@ sub mark {
 use Developer::Dashboard::GoRoutine qw(go wait_all channel);
 my $bool;
 my $falseb;
+my $raw;
+my ( $canon_t, $canon_f );
 my $cafe = "caf\x{e9}";
 utf8::upgrade($cafe);
 my $pretty_bool = "{\n   \"a\" : \"caf\xc3\xa9\",\n   \"f\" : false,\n   \"t\" : true,\n   \"z\" : 1\n}\n";
@@ -121,9 +160,81 @@ sub raw_bool_judge {
     die "raw death is not the allow_blessed refusal: $err\n" if $err !~ /allow_blessed/;
     return 'raw-refuses';
 }
+my $decode_payload = '{"f":false,"label":"caf' . "\xc3\xa9" . '","n":1,"t":true}';
+sub decoded_judge {
+    my ( $what, $v ) = @_;
+    die "$what not a hash\n" if ref $v ne 'HASH';
+    die "$what n\n" if !defined $v->{n} || ref $v->{n} || $v->{n} != 1;
+    die "$what label not flagged cafe\n"
+      if !defined $v->{label} || $v->{label} ne $cafe || !utf8::is_utf8( $v->{label} );
+    die "$what booleans undef, plain or wrong\n"
+      if !blessed $v->{t} || !blessed $v->{f} || !$v->{t} || $v->{f}
+      || refaddr( $v->{t} ) == refaddr( $v->{f} );
+    return $v;
+}
+sub decode_reencode {
+    my ( $what, $v ) = @_;
+    decoded_judge( $what, $v );
+    exact_bytes( "$what house re-encode",
+        json_encode( { z => 1, a => $cafe, f => $v->{f}, t => $v->{t} } ), $pretty_bool );
+    return $v;
+}
+sub canonical_judge {
+    my ($what) = @_;
+    my $t = json_canonical_boolean(1);
+    my $f = json_canonical_boolean(0);
+    die "$what canonical undef/plain/wrong\n" if !blessed $t || !blessed $f || !$t || $f;
+    die "$what canonical not the cached pair\n"
+      if refaddr($t) != refaddr( json_canonical_boolean(1) )
+      || refaddr($f) != refaddr( json_canonical_boolean(0) );
+    exact_bytes( "$what canonical house",
+        json_encode( { z => 1, a => $cafe, f => $f, t => $t } ), $pretty_bool );
+    my $norm = json_normalize_booleans( { t => $t, f => $f, n => 1 } );
+    die "$what normalize booleans\n" if !blessed $norm->{t} || !blessed $norm->{f} || !$norm->{t} || $norm->{f};
+    exact_bytes( "$what normalize house",
+        json_encode( { z => 1, a => $cafe, f => $norm->{f}, t => $norm->{t} } ), $pretty_bool );
+}
+sub decode_all_roads {
+    # House, canonical, stored, stored_state and fresh raw in
+    # whatever interpreter calls this, markers naming each road
+    # so a death or null names its seat. A cloned before-built
+    # raw object rides in $raw where the shape staged one.
+    my ($where) = @_;
+    decode_reencode( "$where house", json_decode($decode_payload) );
+    decode_reencode( "$where state", json_decode_state($decode_payload) );
+    mark("$where-decode-house");
+    canonical_judge("$where");
+    mark("$where-decode-canonical");
+    decode_reencode( "$where stored", json_decode_stored($decode_payload) );
+    decode_reencode( "$where stored state", json_decode_stored_state($decode_payload) );
+    mark("$where-decode-stored");
+    require JSON::XS;
+    my $fresh = JSON::XS->new->utf8->canonical;
+    my $v = decode_reencode( "$where raw fresh", $fresh->decode($decode_payload) );
+    raw_bool_judge( $fresh, { flag => $v->{t} }, '{"flag":true}' );
+    if ($raw) {
+        my $b = decode_reencode( "$where raw before-built", $raw->decode($decode_payload) );
+        raw_bool_judge( $raw, { flag => $b->{t} }, '{"flag":true}' );
+    }
+    mark("$where-decode-raw");
+}
+sub second_nest {
+    channel( slot => 'i776inner2', 1 );
+    channel( slot => 'i776outer2', 1 );
+    go sub {
+        mark('outer2-ran');
+        go sub { mark('inner2-ran'); channel( send => 'i776inner2', 'inner2-ran' ) };
+        my $i = channel( receive => 'i776inner2' );
+        channel( send => 'i776outer2', $i );
+    };
+    my $note2 = channel( receive => 'i776outer2' );
+    die "wrong second value $note2\n" if $note2 ne 'inner2-ran';
+    mark( 'received2', $note2 );
+    wait_all(); mark('waited2');
+}
 if ( $shape =~ /json|bool|full/ ) {
     require Developer::Dashboard::JSON;
-    Developer::Dashboard::JSON->import(qw(json_encode json_decode json_encode_stored json_decode_stored json_encode_with_options json_canonical_boolean));
+    Developer::Dashboard::JSON->import(qw(json_encode json_decode json_decode_state json_encode_stored json_decode_stored json_decode_stored_state json_encode_with_options json_canonical_boolean json_normalize_booleans));
     mark('json-loaded');
 }
 if ( $shape =~ /bool|full/ ) {
@@ -141,8 +252,19 @@ if ( $shape eq 'json-uncached-flag' ) {
     $bool = $d->{flag}; $falseb = $d->{off};
     mark('flag-decoded');
 }
-my $raw;
 if ( $shape =~ /raw-before/ ) {
+    require JSON::XS;
+    $raw = JSON::XS->new->utf8->canonical;
+    mark('raw-built');
+}
+if ( $shape eq 'bool-decode-cached-canonical' || $shape eq 'bool-second-nest'
+    || $shape eq 'bool-inner-decode' || $shape eq 'bool-outer-decode' ) {
+    $canon_t = json_canonical_boolean(1);
+    $canon_f = json_canonical_boolean(0);
+    canonical_judge('before');
+    mark('canonical-before');
+}
+if ( $shape eq 'bool-inner-decode' || $shape eq 'bool-outer-decode' ) {
     require JSON::XS;
     $raw = JSON::XS->new->utf8->canonical;
     mark('raw-built');
@@ -179,7 +301,7 @@ elsif ( $shape eq 'nested-bare' ) {
     wait_all();
     mark('waited');
 }
-elsif ( $shape eq 'bool-inner-fresh' || $shape eq 'bool-outer-fresh' ) {
+elsif ( $shape =~ /-(inner|outer)-(fresh|decode|decode-lazy)\z/ ) {
     # Fresh construction inside a routine, not main only: the
     # inner routine, or the outer after it spawned the inner.
     # A native death there takes this child, markers missing, so
@@ -187,12 +309,17 @@ elsif ( $shape eq 'bool-inner-fresh' || $shape eq 'bool-outer-fresh' ) {
     channel( slot => 'i776inner', 1 );
     channel( slot => 'i776outer', 1 );
     mark('slots');
-    my $where = $shape eq 'bool-inner-fresh' ? 'inner' : 'outer';
+    my $where = $shape =~ /-inner-/ ? 'inner' : 'outer';
+    my $decoding = $shape =~ /decode/;
     go sub {
         mark('outer-ran');
         go sub {
             mark('inner-ran');
-            if ( $where eq 'inner' ) {
+            if ( $where eq 'inner' && $decoding ) {
+                decode_all_roads('inner');
+                mark('inner-decode-ok');
+            }
+            elsif ( $where eq 'inner' ) {
                 require JSON::XS;
                 my $e = JSON::XS->new->utf8->canonical;
                 exact_bytes( 'inner raw clean', $e->encode( { n => 1, label => $cafe } ), $clean_compact );
@@ -204,7 +331,11 @@ elsif ( $shape eq 'bool-inner-fresh' || $shape eq 'bool-outer-fresh' ) {
         mark('outer-spawned-inner');
         my $inner = channel( receive => 'i776inner' );
         mark( 'outer-received', $inner );
-        if ( $where eq 'outer' ) {
+        if ( $where eq 'outer' && $decoding ) {
+            decode_all_roads('outer');
+            mark('outer-decode-ok');
+        }
+        elsif ( $where eq 'outer' ) {
             require JSON::XS;
             my $e = JSON::XS->new->utf8->canonical;
             exact_bytes( 'outer raw clean', $e->encode( { n => 1, label => $cafe } ), $clean_compact );
@@ -354,25 +485,34 @@ elsif ( $shape eq 'bool-second-nest' ) {
     my $e1 = JSON::XS->new->utf8->canonical;
     exact_bytes( 'first fresh', $e1->encode( { n => 1, label => $cafe } ), $clean_compact );
     exact_bytes( 'first stored', json_encode_stored( bool_payload() ), $pretty_bool );
+    decode_reencode( 'first house decode', json_decode($decode_payload) );
     mark('first-fresh-ok');
-    channel( slot => 'i776inner2', 1 );
-    channel( slot => 'i776outer2', 1 );
-    go sub {
-        mark('outer2-ran');
-        go sub { mark('inner2-ran'); channel( send => 'i776inner2', 'inner2-ran' ) };
-        my $i = channel( receive => 'i776inner2' );
-        channel( send => 'i776outer2', $i );
-    };
-    my $note2 = channel( receive => 'i776outer2' );
-    die "wrong second value $note2\n" if $note2 ne 'inner2-ran';
-    mark( 'received2', $note2 );
-    wait_all(); mark('waited2');
+    second_nest();
     my $e2 = JSON::XS->new->utf8->canonical;
     mark('second-raw-built');
     exact_bytes( 'second fresh', $e2->encode( { n => 1, label => $cafe } ), $clean_compact );
     mark( 'raw-witness', raw_bool_judge( $e2, { flag => $bool }, '{"flag":true}' ) );
     exact_bytes( 'second stored', json_encode_stored( bool_payload() ), $pretty_bool );
     exact_bytes( 'second house', json_encode( bool_payload() ), $pretty_bool );
+    # Decode after the SECOND flip, every road: house and
+    # canonical caches carried through both flips, stored fresh,
+    # raw fresh ($e2) and built between the flips ($e1). A
+    # one-shot boolean repair nulls again here.
+    decode_reencode( 'second house decode', json_decode($decode_payload) );
+    decode_reencode( 'second state decode', json_decode_state($decode_payload) );
+    mark('second-decode-house');
+    canonical_judge('second');
+    die "canonical pair replaced across flips\n"
+      if refaddr( json_canonical_boolean(1) ) != refaddr($canon_t);
+    mark('second-decode-canonical');
+    decode_reencode( 'second stored decode', json_decode_stored($decode_payload) );
+    decode_reencode( 'second stored state', json_decode_stored_state($decode_payload) );
+    mark('second-decode-stored');
+    my $rf = decode_reencode( 'second raw fresh decode', $e2->decode($decode_payload) );
+    raw_bool_judge( $e2, { flag => $rf->{t} }, '{"flag":true}' );
+    my $rb = decode_reencode( 'second raw between decode', $e1->decode($decode_payload) );
+    raw_bool_judge( $e1, { flag => $rb->{t} }, '{"flag":true}' );
+    mark('second-decode-raw');
     mark('encoded-after');
 }
 elsif ( $shape eq 'json-decode-first' ) {
@@ -397,6 +537,48 @@ elsif ( $shape eq 'json-canonical-first' ) {
     die "canonical truth\n" if !$bool || $falseb;
     exact_bytes( 'canonical house', json_encode( bool_payload() ), $pretty_bool );
     exact_bytes( 'canonical stored', json_encode_stored( bool_payload() ), $pretty_bool );
+    mark('encoded-after');
+}
+elsif ( $shape eq 'bool-decode-cached-house' ) {
+    # The common road: config decoded before the nest, so the
+    # lexical decoder stands cached, config again after. A fix
+    # rebuilding only lazy/fresh decoders nulls booleans here.
+    mark('decoding');
+    decode_reencode( 'cached house', json_decode($decode_payload) );
+    decode_reencode( 'cached state', json_decode_state($decode_payload) );
+    mark('encoded-after');
+}
+elsif ( $shape eq 'bool-decode-cached-canonical' ) {
+    mark('canonical-calling');
+    canonical_judge('cached');
+    die "canonical pair replaced across the flip\n"
+      if refaddr( json_canonical_boolean(1) ) != refaddr($canon_t)
+      || refaddr( json_canonical_boolean(0) ) != refaddr($canon_f);
+    mark('encoded-after');
+}
+elsif ( $shape eq 'bool-decode-raw-before' || $shape eq 'bool-decode-raw-fresh' ) {
+    if ( !$raw ) { require JSON::XS; $raw = JSON::XS->new->utf8->canonical; mark('raw-built'); }
+    mark('decoding');
+    my $v = decode_reencode( 'raw decode', $raw->decode($decode_payload) );
+    mark( 'raw-witness', raw_bool_judge( $raw, { flag => $v->{t} }, '{"flag":true}' ) );
+    my $bare_t = $raw->decode('true');
+    my $bare_f = $raw->decode('false');
+    die "raw bare booleans undef/plain/wrong\n"
+      if !blessed $bare_t || !blessed $bare_f || !$bare_t || $bare_f;
+    mark('encoded-after');
+}
+elsif ( $shape eq 'bool-decode-stored-state' ) {
+    mark('decoding');
+    decode_reencode( 'stored state', json_decode_stored_state($decode_payload) );
+    mark('encoded-after');
+}
+elsif ( $shape eq 'json-second-lazy' ) {
+    # No JSON object of any kind before either nested spawn:
+    # every lazy cache and fresh object is first built after the
+    # second flip.
+    second_nest();
+    mark('decoding');
+    decode_all_roads('second-lazy');
     mark('encoded-after');
 }
 mark('done');
@@ -496,14 +678,14 @@ my @ladder = (
     [ 'bool-fresh-stored', [qw(bool-before received waited fresh-calling encoded-after done)],
       'json_encode_stored after the flip: fresh encoder per call, boolean true' ],
     [ 'bool-fresh-decode-stored', [qw(bool-before received waited fresh-calling encoded-after done)],
-      'json_decode_stored after the flip: fresh bare new per call, clean payload' ],
+      'json_decode_stored after the flip: fresh bare new per call, booleans and label exact' ],
     [ 'bool-fresh-options', [qw(bool-before received waited fresh-calling encoded-after done)],
       'json_encode_with_options after the flip: fresh encoder per call, boolean true' ],
     [ 'bool-step-new', [qw(bool-before received waited step-new encoded-after done)],
       'construction sub-step: bare JSON::XS->new after the flip, clean encode' ],
     [ 'bool-step-utf8', [qw(bool-before received waited step-new step-utf8 encoded-after done)],
       'construction sub-step: new then utf8 setter after the flip, non-ASCII byte-exact' ],
-    [ 'bool-second-nest', [qw(bool-before received waited first-fresh-ok inner2-ran received2 waited2 second-raw-built raw-witness encoded-after done)],
+    [ 'bool-second-nest', [qw(bool-before canonical-before received waited first-fresh-ok inner2-ran received2 waited2 second-raw-built raw-witness second-decode-house second-decode-canonical second-decode-stored second-decode-raw encoded-after done)],
       'second nested spawn after a first fresh success, fresh construction and stored/house byte-exact again' ],
     [ 'bool-inner-fresh', [qw(bool-before inner-ran inner-fresh-ok received waited done)],
       'fresh construction and stored encode inside the inner routine, byte-exact' ],
@@ -513,9 +695,31 @@ my @ladder = (
       'first json_decode of the process after the flip, lazy decoder, label and booleans exact' ],
     [ 'json-canonical-first', [qw(json-loaded inner-ran received waited canonical-calling encoded-after done)],
       'json_canonical_boolean first after the flip through the lazy decoder, true/false byte-exact' ],
+    # Decode matrix, see header: cached, raw, stored_state,
+    # lazy-second, and inner/outer cloned-cache and lazy.
+    [ 'bool-decode-cached-house', [qw(bool-before received waited decoding encoded-after done)],
+      'cached house decoder after the flip: config before, nest, config again, booleans not null, re-encode byte-exact' ],
+    [ 'bool-decode-cached-canonical', [qw(bool-before canonical-before received waited canonical-calling encoded-after done)],
+      'canonical pair cached before the flip: same pair after, normalize and encode byte-exact' ],
+    [ 'bool-decode-raw-before', [qw(bool-before raw-built received waited decoding raw-witness encoded-after done)],
+      'raw JSON::XS built before any routine decodes true/false after the flip, not null' ],
+    [ 'bool-decode-raw-fresh', [qw(bool-before received waited raw-built decoding raw-witness encoded-after done)],
+      'raw JSON::XS built after the flip decodes true/false, not null, bare literals too' ],
+    [ 'bool-decode-stored-state', [qw(bool-before received waited decoding encoded-after done)],
+      'json_decode_stored_state after the flip: booleans not null, re-encode byte-exact' ],
+    [ 'json-second-lazy', [qw(json-loaded received waited inner2-ran received2 waited2 decoding second-lazy-decode-house second-lazy-decode-canonical second-lazy-decode-stored second-lazy-decode-raw encoded-after done)],
+      'no JSON object before either nest: every decode road first built after the second flip' ],
+    [ 'bool-inner-decode', [qw(bool-before canonical-before raw-built inner-ran inner-decode-house inner-decode-canonical inner-decode-stored inner-decode-raw inner-decode-ok received waited done)],
+      'every decode road inside the inner routine, cloned caches and before-built raw' ],
+    [ 'bool-outer-decode', [qw(bool-before canonical-before raw-built inner-ran outer-decode-house outer-decode-canonical outer-decode-stored outer-decode-raw outer-decode-ok received waited done)],
+      'every decode road in the outer after it spawned the inner, cloned caches' ],
+    [ 'json-inner-decode-lazy', [qw(json-loaded inner-ran inner-decode-house inner-decode-canonical inner-decode-stored inner-decode-raw inner-decode-ok received waited done)],
+      'no JSON object before: every decode road lazy inside the inner routine' ],
+    [ 'json-outer-decode-lazy', [qw(json-loaded inner-ran outer-decode-house outer-decode-canonical outer-decode-stored outer-decode-raw outer-decode-ok received waited done)],
+      'no JSON object before: every decode road lazy in the outer after spawning the inner' ],
 );
 
-plan tests => 30;    # fixed plan: cells 1-30, exact
+plan tests => 40;    # fixed plan: cells 1-40, exact, every leg
 
 for my $cell (@ladder) {
     my ( $shape, $want, $name ) = @$cell;
