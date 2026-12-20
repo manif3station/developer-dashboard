@@ -2467,6 +2467,317 @@ sub _await_frame1 {
     return undef;
 }
 
+# ----------------------------------------------------------------
+# Issue 732 pins begin. Heartbeats in every long silent wait.
+# Michael's option 1 (20 Dec 2026): heartbeats plus one
+# dedicated-leg whole run in 6.59 before build 34 - no split,
+# no parallel staging, no scale cut. The census found the
+# silence wider than the ticket's two helpers: TIME_WAIT pairs
+# at 180s exactly, a 120s settle, stacked websocket drives at
+# 300s, census/http/frame/driver/window waits and inline
+# sleeps. The confirmed shape these pins judge:
+#   _heartbeat_seconds() - 20 default; DD1123_HEARTBEAT_SECONDS
+#     honoured only when a plain number in (0,60], anything
+#     else (invalid, zero, negative, huge, empty) answers 20,
+#     so the override can never silence the file.
+#   _heartbeat($label,$started,$bound) - ONE file-global clock,
+#     never reset per wait, so stacked waits each just under
+#     the interval still beat; diag only, in the shape
+#     "issue 732 heartbeat: <label> waiting <n>s of a <n>s
+#     bound at <epoch>", labels naming their helper.
+#   _heartbeat_sleep($seconds,$label) - inline sleeps sliced
+#     (no slice past 0.25s) through the same clock.
+#   Bound parameters on _drive_ws (7th, default 150) and
+#     _drive_ajax (7th/8th, defaults 60/10); every default,
+#     judgement, poll deadline and return byte-unchanged.
+# Beats are diag only: no bound, scale or premise moves.
+# DD1123_HEARTBEAT_PINS_ONLY=1 runs this block alone, fast.
+{
+    my $hb_capture = sub {
+        my ($code) = @_;
+        my $buf = q{};
+        open my $fh, '>', \$buf or die $!;
+        my $b   = Test::More->builder;
+        my $old = $b->failure_output;
+        $b->failure_output($fh);
+        my @r;
+        my $lived = eval { @r = $code->(); 1 };
+        my $err   = $lived ? q{} : ( $@ || 'died' );
+        $b->failure_output($old);
+        close $fh;
+        return ( $buf, \@r, $err );
+    };
+    my $hb_beats = sub {
+        my ( $buf, $label ) = @_;
+        my @beats;
+        while ( $buf =~ /issue 732 heartbeat: (\S.*?) waiting ([\d.]+)s of a ([\d.]+)s bound at (\d+(?:\.\d+)?)/g ) {
+            push @beats, [ $1, $2, $3, $4 ] if index( $1, $label ) >= 0;
+        }
+        return @beats;
+    };
+
+    # Interval: default and every silencing spelling.
+    {
+        my @cases = (
+            [ undef, 20 ], [ q{}, 20 ], [ '0', 20 ], [ '-5', 20 ],
+            [ 'abc', 20 ], [ '9999', 20 ], [ '61', 20 ],
+            [ '0.4', 0.4 ], [ '20', 20 ], [ '60', 60 ],
+        );
+        my @bad;
+        for my $c (@cases) {
+            local %ENV = %ENV;
+            if ( defined $c->[0] ) { $ENV{DD1123_HEARTBEAT_SECONDS} = $c->[0] }
+            else                   { delete $ENV{DD1123_HEARTBEAT_SECONDS} }
+            my $got = eval { _heartbeat_seconds() };
+            push @bad, ( defined $c->[0] ? $c->[0] : 'absent' ) . '=>'
+              . ( defined $got ? $got : 'undef/died' )
+              if !defined $got || $got != $c->[1];
+        }
+        ok( !@bad,
+            '732: heartbeat interval 20 by default and for every invalid, zero, negative or huge override, plain (0,60] honoured' )
+          or diag( 'bad intervals: ' . join( ', ', @bad ) );
+    }
+
+    local $ENV{DD1123_HEARTBEAT_SECONDS} = '0.4';
+    make_path( File::Spec->catdir( $home, 'wscratch' ) );
+    make_path( File::Spec->catdir( $home, 'census' ) );
+    my $hb_sleeper = spawn( [ $PERL, '-e', 'sleep 120;' ], {} );
+    _note_pid($hb_sleeper);
+    my $hb_pair = _pair( $hb_sleeper, '732:sleeper' );
+    ok( _alive( $hb_pair->[0], $hb_pair->[1] ),
+        '732 premise: the standing sleeper the exit and dead waits judge is alive' );
+
+    # Cadence whole on _await_exit: first beat promptly, gaps
+    # inside interval plus poll plus margin, return unchanged.
+    {
+        my $t0 = Time::HiRes::time();
+        my ( $buf, $r, $err ) = $hb_capture->( sub { _await_exit( $hb_sleeper, 4 ) } );
+        my @b = $hb_beats->( $buf, '_await_exit' );
+        my $gaps_ok = @b >= 2;
+        $gaps_ok = 0 if @b && $b[0][3] - $t0 > 1.2;
+        for my $i ( 1 .. $#b ) { $gaps_ok = 0 if $b[$i][3] - $b[ $i - 1 ][3] > 1.5 }
+        ok( !$err && $r->[0] == 0 && $gaps_ok
+              && ( grep { $_->[2] == 4 } @b ) == @b,
+            '732: _await_exit beats on the global clock with label, elapsed, bound and timestamp, first beat prompt, return 0 unchanged' )
+          or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
+        my $gone = spawn( [ $PERL, '-e', 'exit 0;' ], {} );
+        my ( $b2, $r2 ) = $hb_capture->( sub { _await_exit( $gone, 10 ) } );
+        ok( $r2->[0] == 1, '732 control: an exited pid still answers 1 at once' );
+    }
+
+    # Every other helper road, small bounds, returns unchanged.
+    my $hb_dead_port = _unique_free_port();
+    my @hb_roads = (
+        [ '_wait_dead',    sub { _wait_dead( [$hb_pair], 3 ); return 'returned' }, 'returned' ],
+        [ '_await_http',   sub { _await_http( $hb_dead_port, 3 ) },                  0 ],
+        [ '_await_census', sub { my $p = _await_census( $home, 'hb732none', 1, 3 ); return scalar @$p }, 0 ],
+        [ '_await_frame1', sub { my $f = _await_frame1( File::Spec->catfile( $home, 'wscratch', 'hb732-none.txt' ), 3 ); return defined $f ? $f : 'undef' }, 'undef' ],
+    );
+    for my $road (@hb_roads) {
+        my ( $buf, $r, $err ) = $hb_capture->( $road->[1] );
+        my @b = $hb_beats->( $buf, $road->[0] );
+        ok( !$err && defined $r->[0] && $r->[0] eq $road->[2] && @b >= 2,
+            "732: $road->[0] beats through a silent wait and answers unchanged" )
+          or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
+    }
+
+    # TIME_WAIT for real: the client closes first, so its own
+    # local port stands in TIME_WAIT in /proc/net/tcp.
+    {
+        require IO::Socket::INET;
+        my $srv = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Proto => 'tcp', Listen => 5 );
+        my $local = _unique_free_port();
+        my $cli   = $srv && IO::Socket::INET->new(
+            PeerHost => '127.0.0.1', PeerPort => $srv->sockport,
+            LocalAddr => '127.0.0.1', LocalPort => $local, Proto => 'tcp' );
+        my $acc = $cli && $srv->accept;
+        close $cli if $cli;
+        Time::HiRes::sleep(0.3);
+        close $acc if $acc;
+        close $srv if $srv;
+        Time::HiRes::sleep(0.3);
+        my $waiting = 0;
+        for my $table ( '/proc/net/tcp', '/proc/net/tcp6' ) {
+            open my $fh, '<', $table or next;
+            while ( my $line = <$fh> ) {
+                my @f = split ' ', $line;
+                next if @f < 4 || $f[3] ne '06';
+                my ($p) = $f[1] =~ /:([0-9A-Fa-f]+)$/;
+                $waiting = 1 if defined $p && hex($p) == $local;
+            }
+            close $fh;
+        }
+        ok( $waiting, '732 premise: a real TIME_WAIT stands on the staged port' );
+        my ( $buf, $r, $err ) =
+          $hb_capture->( sub { _await_port_timewait_clear( $local, 3 ) } );
+        my @b = $hb_beats->( $buf, '_await_port_timewait_clear' );
+        ok( !$err && $r->[0] == 0 && @b >= 2,
+            '732: _await_port_timewait_clear beats (the 180s stacked pairs) and answers 0 unchanged' )
+          or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
+        ok( _await_port_timewait_clear( _unique_free_port(), 3 ) == 1,
+            '732 control: a free port still clears at once' );
+    }
+
+    # Foreign holder: waited out, never signalled, beating.
+    {
+        my $fp    = _unique_free_port();
+        my $ready = File::Spec->catfile( $home, 'wscratch', 'hb732-ear.ready' );
+        my $ear   = spawn(
+            [ $PERL, '-MIO::Socket::INET', '-e',
+              'my $s=IO::Socket::INET->new(LocalAddr=>q{127.0.0.1},LocalPort=>$ARGV[0],Proto=>q{tcp},Listen=>5) or exit 3;'
+              . 'open my $f,q{>},$ARGV[1]; print {$f} q{r}; close $f; sleep 60;',
+              $fp, $ready ], {} );
+        my $dl = time() + 15;
+        Time::HiRes::sleep(0.1) while time() < $dl && !-e $ready;
+        ok( -e $ready && _listener_pids($fp),
+            '732 premise: the foreign listener stands before the clearing wait' );
+        my ( $buf, $r, $err ) =
+          $hb_capture->( sub { _clear_port_holders( $fp, _unique_free_port(), 3 ) } );
+        my @b = $hb_beats->( $buf, '_clear_port_holders' );
+        ok( !$err && $r->[0] == 0 && @b >= 2 && _listener_pids($fp),
+            '732: _clear_port_holders beats, answers 0, foreign holder unsignalled' )
+          or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
+        kill 'KILL', $ear;
+    }
+
+    # The drives, bound parameters small. The alarm keeps a
+    # branch without the parameters red in seconds, never a
+    # 150s hang: it is the pin's guard, not the product bound.
+    {
+        my $known_before = scalar @known_pairs;
+        my ( $buf, $r, $err ) = $hb_capture->(
+            sub {
+                local $SIG{ALRM} = sub { die "732 alarm\n" };
+                alarm 10;
+                my @out = _drive_ws( $home, _unique_free_port(),
+                    'ws:cmd@d2.ws.status', 'hb732ws', 'hb732', 'hb732', 3 );
+                alarm 0;
+                return @out;
+            } );
+        alarm 0;
+        my @b = $hb_beats->( $buf, '_drive_ws' );
+        ok( !$err && $r->[1] && !@{ $r->[1] } && @b >= 2,
+            '732: _drive_ws takes a bound, beats through it, empty pairs unchanged' )
+          or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
+        kill 'KILL', $r->[0] if $r->[0];
+        kill 'KILL', $_->[0] for @known_pairs[ $known_before .. $#known_pairs ];
+    }
+    {
+        my $known_before = scalar @known_pairs;
+        my ( $buf, $r, $err ) = $hb_capture->(
+            sub {
+                local $SIG{ALRM} = sub { die "732 alarm\n" };
+                alarm 12;
+                my @out = _drive_ajax( $home, _unique_free_port(),
+                    'tree.pl', q{}, 'hb732ajax', 1, 3, 2 );
+                alarm 0;
+                return @out;
+            } );
+        alarm 0;
+        my @b = $hb_beats->( $buf, '_drive_ajax' );
+        ok( !$err && $r->[1] && !@{ $r->[1] } && @b >= 2,
+            '732: _drive_ajax takes bounds, beats through census and record waits, empty pairs unchanged' )
+          or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
+        kill 'KILL', $_->[0] for @known_pairs[ $known_before .. $#known_pairs ];
+    }
+
+    # One global clock: three sleeps each just under the
+    # interval. A per-wait reset beats never; the global
+    # clock beats at least twice across the stack.
+    {
+        local $ENV{DD1123_HEARTBEAT_SECONDS} = '0.8';
+        my $t0 = Time::HiRes::time();
+        my ( $buf, $r, $err ) = $hb_capture->(
+            sub {
+                _heartbeat_sleep( 0.6, '732 stack one' );
+                _heartbeat_sleep( 0.6, '732 stack two' );
+                _heartbeat_sleep( 0.6, '732 stack three' );
+                return 1;
+            } );
+        my $took = Time::HiRes::time() - $t0;
+        my @b = $hb_beats->( $buf, '732 stack' );
+        ok( !$err && @b >= 2 && $took >= 1.7 && $took < 4,
+            '732: stacked sub-interval waits still beat - one file-global clock, sleep length honoured' )
+          or diag("err=$err beats=" . scalar(@b) . " took=$took buf=$buf");
+    }
+    kill 'KILL', $hb_sleeper;
+
+    # Source guard, with its own mutant in-cell: no long
+    # deadline loop without a beat in its block, no long
+    # inline sleep outside _heartbeat_sleep. Heredoc child
+    # programs are not parent silence and are stripped.
+    my $hb_guard = sub {
+        my ($src) = @_;
+        my @lines;
+        my $tag;
+        for my $line ( split /\n/, $src ) {
+            if ( defined $tag ) { $tag = undef if $line =~ /^\Q$tag\E\s*$/; next }
+            if ( $line =~ /<<'(\w+)'/ ) { $tag = $1 }
+            push @lines, $line;
+        }
+        my @bad;
+        for my $i ( 0 .. $#lines ) {
+            if ( $lines[$i] =~ /\$\w*(?:deadline|dl|until)\w*\s*=\s*(?:Time::HiRes::)?time\(\)\s*\+\s*(\d+)/
+                && $1 >= 40 )
+            {
+                my $end = $i + 20 < $#lines ? $i + 20 : $#lines;
+                my $window = join "\n", @lines[ $i .. $end ];
+                push @bad, "silent $1 s deadline: $lines[$i]"
+                  if $window !~ /_heartbeat\(|_await_staging\(|_await_serve_ready\(/;
+            }
+            if ( $lines[$i] =~ /Time::HiRes::sleep\(\s*(\d+(?:\.\d+)?)\s*\)/ && $1 >= 10 ) {
+                push @bad, "long inline sleep: $lines[$i]";
+            }
+        }
+        return @bad;
+    };
+    {
+        my @mutant = $hb_guard->(
+            "my \$deadline = time() + 120;\nwhile (time() < \$deadline) { Time::HiRes::sleep(0.5); }\n"
+              . "Time::HiRes::sleep(40);\n" );
+        ok( @mutant == 2,
+            '732: the source guard itself reds a planted silent deadline and a planted sleep 40 (mutant)' )
+          or diag( 'mutant findings: ' . join( '; ', @mutant ) );
+
+        my $path = File::Spec->catfile( $Bin, '1123-serve-stop-spawned-trees.t' );
+        open my $sfh, '<', $path or die $!;
+        my $src = do { local $/; <$sfh> };
+        close $sfh;
+        $src =~ s/\A.*?(?=^plan skip_all)//ms;    # child modes are not parent waits
+        $src =~ s/# Issue 732 pins begin\..*?# Issue 732 pins end\.//s;
+        $src =~ s/^__END__.*//ms;
+        my @bad = $hb_guard->($src);
+        ok( !@bad,
+            '732: no parent deadline of 40s or more without a beat in its block, no long inline sleep' )
+          or diag( join( "\n", @bad ) );
+
+        my %want = (
+            _wait_dead => [], _await_exit => [], _await_http => [],
+            _await_port_timewait_clear => [90], _clear_port_holders => [20],
+            _await_census => [30], _drive_ajax => [ 60, 10 ],
+            _drive_ws => [150], _await_frame1 => [40], _run_form => [180],
+        );
+        my @missing;
+        for my $sub ( sort keys %want ) {
+            my ($body) = $src =~ /^sub \Q$sub\E \{(.*?)^\}/ms;
+            if ( !defined $body ) { push @missing, "$sub absent"; next }
+            push @missing, "$sub never beats"
+              if $sub ne '_run_form' && $body !~ /_heartbeat\(/;
+            push @missing, '_await_http beats only one side of its long probe'
+              if $sub eq '_await_http' && ( () = $body =~ /_heartbeat\(/g ) < 2;
+            for my $n ( @{ $want{$sub} } ) {
+                push @missing, "$sub default $n moved" if $body !~ /\b$n\b/;
+            }
+        }
+        ok( !@missing,
+            '732: every helper beats (http both sides of the probe), every default bound unmoved' )
+          or diag( join( '; ', @missing ) );
+    }
+}
+# Issue 732 pins end.
+if ( $ENV{DD1123_HEARTBEAT_PINS_ONLY} ) { done_testing(); exit 0; }
+
 # The bystander runtime: a second home with its own serve,
 # standing across the first form section. It is created in
 # this process, not in a child: a fixture home is registered
