@@ -48,7 +48,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 46;
+use Test::More tests => 58;
 
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
@@ -387,6 +387,82 @@ for my $t (qw(js css others)) {
     ok( serves( $r, $BIN, "TYPEZERO750\n" ),
         '750 type direct: the direct serving core already answers type 0 with its own bytes today, unchanged and unclaimed by this ticket' )
       or diag diag_r($r);
+}
+
+# Composed 748 + 750 (recomposition onto master carrying 748):
+# a skill named 0 AND a file named 0 in one tree. Neither suite
+# alone stages both, so dispatch order, public shadow, custom
+# target and refusals through skill 0 are pinned here. Type 0
+# still refuses; the guards judge skill and file by defined and
+# length, type by truth.
+{
+    my $z_pub = File::Spec->catdir(
+        $paths->skills_root, '0', 'dashboards', 'public' );
+    write_bytes( "$z_pub/js/plain750",     "ZPLAIN750\n" );
+    write_bytes( "$z_pub/js/0",            "ZJSZERO750\n" );
+    write_bytes( "$z_pub/css/0",           "ZCSSZERO750\n" );
+    write_bytes( "$z_pub/others/0",        "ZOTHZERO750\n" );
+    write_bytes( "$z_pub/others/plain750", "ZOTHPLAIN750\n" );
+    write_bytes( "$z_pub/0/plain750",      "ZTYPEZERO750\n" );
+    ok( -f "$z_pub/js/0" && -f "$z_pub/css/0" && -f "$z_pub/others/0"
+          && -f "$z_pub/js/plain750" && -f "$z_pub/0/plain750",
+        '750 composed premise: skill 0 stands with file 0 in every type, ordinary controls and a type-0 file' );
+    my $ctl = request( path => '/js/0/plain750' );
+    ok( serves( $ctl, $JS, "ZPLAIN750\n" ),
+        '750 composed control: skill 0 ordinary name serves its own bytes (748 road honest)' )
+      or diag diag_r($ctl);
+    my $js = request( path => '/js/0/0' );
+    ok( serves( $js, $JS, "ZJSZERO750\n" ),
+        '750 composed js: /js/0/0 is skill 0 file 0, own bytes, never the standing public file 0' )
+      or diag diag_r($js);
+    my $oth = request( path => '/others/0/0' );
+    ok( serves( $oth, $BIN, "ZOTHZERO750\n" ),
+        '750 composed others: /others/0/0 serves skill 0 file 0 own bytes' )
+      or diag diag_r($oth);
+    my $pub = request( path => '/css/0' );
+    ok( serves( $pub, $CSS, $pub{css} ),
+        '750 composed public: public /css/0 still serves public bytes beside standing skill 0' )
+      or diag diag_r($pub);
+    # Public shadow needs a directory where the file stood; no
+    # later cell reads public css/0 as a file.
+    unlink "$public/css/0";
+    write_bytes( "$public/css/0/0", "ZSHADOW750\n" );
+    my $css = request( path => '/css/0/0' );
+    ok( serves( $css, $CSS, "ZCSSZERO750\n" ),
+        '750 composed shadow: skill 0 file 0 wins over the public shadow 0/0, wrong file at 200 impossible' )
+      or diag diag_r($css);
+    is_deeply(
+        direct( 'skill_static_file_response',
+            skill_name => '0', type => '0', file => 'plain750' ), $NF,
+        '750 composed type: type 0 inside skill 0 still refuses exact 404, composition never widening types' );
+    is_deeply( request( path => '/js/0/absent750' ), $NF,
+        '750 composed absent: a missing name through skill 0 keeps the exact 404' );
+    is_deeply( request( path => '/js/0/../../secret750' ), $BR,
+        '750 composed traversal: dot-dot through skill 0 is the exact 400, secret never served' );
+    # Direct-API empty/undef in skill 0 NOT gated: fallback
+    # join(skill, '') names public file 0, but no wire caller
+    # reaches it (prefixed needs non-empty skill file, custom
+    # specs normalised); /js/0 wire is public rightly. Adjacent
+    # direct-API seam named for Ryan, never a 750 residual.
+    my $routes = File::Spec->catfile(
+        $paths->skills_root, '0', 'config', 'routes.json' );
+    write_bytes( $routes,
+        '{"others":{"0":{"path":"/v750/z0","type":"json"},'
+          . '"plain750":{"path":"/v750/zp","type":"json"}}}' );
+    my $rctl = request( path => '/v750/zp' );
+    my $rz   = request( path => '/v750/z0' );
+    unlink $routes;
+    ok( serves( $rctl, 'application/json; charset=utf-8', "ZOTHPLAIN750\n" ),
+        '750 composed routes premise: skill 0 ordinary custom route keeps declared JSON' )
+      or diag diag_r($rctl);
+    ok( serves( $rz, 'application/json; charset=utf-8', "ZOTHZERO750\n" ),
+        '750 composed routes: custom route to target 0 inside skill 0 serves the real file, declared type' )
+      or diag diag_r($rz);
+    write_bytes( "$root/book750c", "/js/0/0\n" );
+    my $book = request( path => '/app/book750c' );
+    ok( serves( $book, $JS, "ZJSZERO750\n" ),
+        '750 composed bookmark: an internal bookmark naming /js/0/0 follows the same truth, own bytes' )
+      or diag diag_r($book);
 }
 
 __END__
