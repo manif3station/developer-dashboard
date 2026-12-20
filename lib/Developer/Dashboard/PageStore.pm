@@ -9,7 +9,8 @@ use utf8;
 use Config ();
 use Encode qw(decode encode FB_CROAK FB_DEFAULT LEAVE_SRC);
 use Cwd qw(abs_path);
-use Fcntl qw(:DEFAULT :mode);
+use Digest::SHA qw(sha256_hex);
+use Fcntl qw(:DEFAULT :mode :flock);
 use File::Find ();
 use File::Spec;
 use File::Basename qw(basename dirname);
@@ -264,6 +265,185 @@ sub _sweep_staging_orphans {
         rmdir $dir;
     }
     return;
+}
+
+# page_revision($text)
+# Issue 627: the revision an editor carrier is judged against is
+# the hash of the page bytes standing on disk, so it needs no
+# counter to keep true - a legacy post, an external edit and a
+# restart all move it by moving the page itself, and a tab loaded
+# before any of them is stale in fact. Text in, hex out; the
+# absent page is named by the caller, never a hash of nothing.
+# Input: page text string. Output: 64 hex characters.
+sub page_revision {
+    my ( $self, $text ) = @_;
+    $text = '' if !defined $text;
+    return sha256_hex( utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text );
+}
+
+# saved_page_revision($id)
+# The revision standing for one saved page, or undef where no
+# page stands. A page that stands but cannot be read dies, as
+# loading it would: unreadable is never absent, or an editor
+# served over it could overwrite what nobody could show it.
+# Input: page id string. Output: revision hex, or undef.
+sub saved_page_revision {
+    my ( $self, $id ) = @_;
+    return if !defined $id || $id eq '';
+    return if !$self->_existing_page_file($id);
+    return $self->page_revision( $self->read_saved_entry($id) );
+}
+
+# _ordering_state_file($validated_id)
+# One small state file per page, beside the dashboards root and
+# never inside it, so no state file can list as a saved page and
+# no valid bookmark id is invalidated or hidden by the spelling.
+# The file is named by the hash of the validated id: ids carry
+# slashes, dots and any length the page tree holds, and none of
+# that may shape a path here. The same file is the per-page lock.
+# Input: validated page id. Output: state file path, or undef
+# where the ordering home cannot be made at all.
+sub _ordering_state_file {
+    my ( $self, $id ) = @_;
+    my $dir = File::Spec->catdir( dirname( $self->{paths}->dashboards_root ), 'page-ordering' );
+    my $made = eval { $self->{paths}->ensure_dir($dir); 1 };
+    return if !$made || !-d $dir;
+    return File::Spec->catfile( $dir,
+        sha256_hex( utf8::is_utf8($id) ? encode( 'UTF-8', $id ) : $id ) . '.state' );
+}
+
+# save_page_with_ordering($page, $ordering)
+# Issue 627: one editor save, judged and written under the
+# per-page lock, so two processes off one base cannot both pass
+# the check before either writes - exactly one is sequenced and
+# the other is refused, never both acked and never a torn page.
+# The lock covers the check and the write alone, never any page
+# CODE, which runs after the answer is settled.
+#
+# $ordering is undef for the legacy road - a direct post carrying
+# no ordering saves whole as it always did, under the same lock,
+# and advances what editors are judged against by moving the
+# page bytes themselves - or a hash of base (the revision the
+# editor was served or last acked, or 'absent'), editor (one
+# token per served editor), started and carrier (that editor's
+# own sequence: when its script started, then a counter every
+# carrier it makes advances, so its carriers order among
+# themselves however the network delivers them).
+#
+# An ordered carrier lands where the page is absent (a create,
+# or a rename to an absent name), where its base is the revision
+# standing (the ordinary road), where its own text already
+# stands byte for byte (a duplicate delivery, idempotent, the
+# disk and the sequence left exactly as they stood), or where
+# the standing bytes are this same editor's own earlier carrier
+# and this carrier is sequenced after it - an ack lost on the
+# wire, a submit nobody answered, never turns the user's next
+# edit into a false conflict against their own text, while the
+# same editor's older carrier delivered late is refused. The
+# state file names that last editor carrier and the revision it
+# left, and it is believed only while that revision still
+# stands, so a legacy or external move voids it whole. A forged
+# future sequence can wedge only the editor token it names; a
+# fresh editor judges by base alone.
+# Input: page document, ordering hash or undef.
+# Output: (1, revision left standing) or (0, undef) on conflict.
+sub save_page_with_ordering {
+    my ( $self, $page, $ordering ) = @_;
+    if ( ref($page) ne 'Developer::Dashboard::PageDocument' ) {
+        $page = Developer::Dashboard::PageDocument->from_hash($page);
+    }
+    my $id = $page->as_hash->{id};
+    die 'Saved pages require an id' if !defined $id || $id eq '';
+    my $validated = $self->_validated_page_id($id);
+
+    # Issue 627 with 661: settle the NFC id before the content
+    # is made, exactly as save_page settles it before writing.
+    # Judged the other way round, the duplicate check and the
+    # acked revision hashed an NFD BOOKMARK line the disk never
+    # held - the editor's next carrier, its duplicate and a
+    # lost ack all met a false conflict against its own text.
+    # Validation stands first, so a reserved name mints no
+    # ordering state at all.
+    $page->{id} = _nfc_id_spelling($id);
+    my $content = $page->canonical_instruction;
+
+    my $state_file = $self->_ordering_state_file($validated);
+    my $lock;
+    if ( $state_file && open my $fh, '+>>', $state_file ) {
+        if ( flock $fh, LOCK_EX ) {
+            $lock = $fh;
+        }
+        else {
+            close $fh;
+        }
+    }
+    if ( $ordering && !$lock ) {
+
+        # No lock, no ordered save. Where the ordering home
+        # cannot be made, its state file cannot be opened, or
+        # the lock itself is refused, checking the base unlocked
+        # would let two same-base processes both pass and both
+        # be acked - the exact guarantee this road claims, lost
+        # in silence. Fail loud before anything is written, so
+        # the standing disk is unchanged and no carrier is ever
+        # acked without the lock. There is no degradation path.
+        # The legacy road, which checks nothing, stands as it
+        # always did.
+        die 'Unable to lock page ordering for an ordered save; '
+          . "nothing was written\n";
+    }
+    my $done = eval {
+        my $current = $self->_existing_page_file($id)
+          ? $self->read_saved_entry($id) : undef;
+        if ($ordering) {
+            return [ 1, $self->page_revision($current) ]
+              if defined $current && $current eq $content;
+            if ( defined $current ) {
+                my $standing = $self->page_revision($current);
+                my $own      = 0;
+                if ( $lock && seek $lock, 0, 0 ) {
+                    local $/;
+                    my $state = <$lock> // '';
+                    if ( $state =~ /\A([0-9a-f]{16,64}) ([0-9]{1,15}) ([0-9]{1,9}) ([0-9a-f]{64})\n?\z/ ) {
+                        my ( $editor, $started, $carrier, $left ) = ( $1, $2, $3, $4 );
+                        $own = 1
+                          if $left eq $standing
+                          && $editor eq $ordering->{editor}
+                          && ( $ordering->{started} > $started
+                            || ( $ordering->{started} == $started
+                                && $ordering->{carrier} > $carrier ) );
+                    }
+                }
+                return [ 0, undef ] if $ordering->{base} ne $standing && !$own;
+            }
+        }
+        $self->save_page($page);
+        my $revision = $self->page_revision($content);
+        if ($lock) {
+
+            # The sequence stands in the file before the lock
+            # goes, so the next process judges by what this save
+            # left. A legacy save clears it: the standing bytes
+            # are no editor's carrier. A state write that fails
+            # costs only the own-carrier road - the base revision
+            # still guards every editor - so it never fails a
+            # save the disk already holds.
+            eval {
+                seek $lock, 0, 0;
+                truncate $lock, 0;
+                print {$lock} join( ' ', $ordering->{editor}, $ordering->{started},
+                    $ordering->{carrier}, $revision ) . "\n"
+                  if $ordering;
+                $lock->flush if $lock->can('flush');
+                1;
+            };
+        }
+        return [ 1, $revision ];
+    };
+    my $error = $@;
+    close $lock if $lock;
+    die $error if !$done;
+    return @$done;
 }
 
 # _write_saved_page($root, $id, $content)

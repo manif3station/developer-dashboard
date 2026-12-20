@@ -90,7 +90,7 @@ sub prepare_page {
     # or an autosave token beside them.
     if ( ref( $runtime_context->{params} ) eq 'HASH' ) {
         my %params = %{ $runtime_context->{params} };
-        delete @params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces)};
+        delete @params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces dd_ordering)};
         # Issue 658: duplicate mode keys stand whole for the
         # mode judgement before preparation; a page that is
         # prepared, a saved render that reads no mode included,
