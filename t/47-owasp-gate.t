@@ -143,8 +143,8 @@ my $json_pm_path = File::Spec->catfile( $ROOT, 'lib', 'Developer', 'Dashboard', 
 my $json_pm_text = _slurp_absolute($json_pm_path);
 $json_pm_text =~ s/\n__END__\n.*\z//s;
 my @json_pp_lines = grep { /\bJSON::PP\b/ } split /\n/, $json_pm_text;
-is( scalar @json_pp_lines, 4,
-    'JSON.pm carries exactly the four known JSON::PP occurrences' );
+is( scalar @json_pp_lines, 5,
+    'JSON.pm carries exactly the five known JSON::PP occurrences' );
 is( scalar( grep { $_ eq 'use JSON::PP ();' } @json_pp_lines ), 1,
     'one of them is the module load' );
 is( scalar( grep { /JSON::PP->new->utf8->canonical->pretty->encode/ } @json_pp_lines ), 1,
@@ -153,8 +153,14 @@ is( scalar( grep { /JSON::PP->new->canonical\(1\)/ } @json_pp_lines ), 1,
     'one of them is the json_encode_with_options salvage call site' );
 is( scalar( grep { /^\s*#/ && /JSON::PP::Boolean/ } @json_pp_lines ), 1,
     'one of them is the comment mention of the boolean class' );
+# Issue 753: json_encode_stored carries the same salvage design -
+# XS primary, pure-Perl retry under identical settings (canonical
+# pretty, byte backend so no utf8 flag on either). Same file, same
+# scoped exception; pinned by exact shape so it cannot widen.
+is( scalar( grep { /JSON::PP->new->canonical->pretty->encode/ } @json_pp_lines ), 1,
+    'one of them is the json_encode_stored salvage call site (issue 753)' );
 my $body_json_pp_count = () = $source_code =~ /\bJSON::PP\b/g;
-is( $body_json_pp_count, 4,
+is( $body_json_pp_count, 5,
     'every JSON::PP occurrence in the repo code body is inside JSON.pm' );
 unlike( _code_only_repo_sources($json_pm_path), qr/\bJSON::PP\b/,
     'repo code body outside JSON.pm avoids forbidden security pattern: JSON::PP' );

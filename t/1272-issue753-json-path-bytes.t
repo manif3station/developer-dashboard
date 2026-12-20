@@ -5,7 +5,7 @@ use Encode qw(encode_utf8 decode_utf8);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
-use Test::More tests => 122;  # fixed plan; red record: master 7a67221382ba 72 defect reds in 104 (753-delta-run.log); hostile cells 105-106 red on ba982a958, signature swaps red there too, cycle/sharing guards
+use Test::More tests => 123;  # fixed plan; red record: master 7a67221382ba 72 defect reds in 104 (753-delta-run.log); hostile cells 105-106 red on ba982a958, signature swaps red there too, cycle/sharing guards
 
 use Developer::Dashboard::Collector;
 use Developer::Dashboard::CollectorRunner;
@@ -326,10 +326,16 @@ for my $dir ( sort keys %expect ) {
     $ind->set_indicator( 'text753', label => $text, icon => 'T', status => 'ok' );
     is( $ind->get_indicator('text753')->{label}, $text, 'Unicode text indicator label unmangled' );
     my $cwd = File::Spec->catdir( $base, "caf\xe9753", 'work' );
-    my $idir = $paths->indicator_dir('c753'); make_path($idir);
+    # A real C writer escapes backslash and quote (Ps1Engine.h
+    # buf_puts \\\\ / \\\"); raw path BYTES stand, separators
+    # escaped. Interpolating the path unescaped staged illegal
+    # JSON on Windows (\Users) no writer produces - proof 1505
+    # cell 94 and the decode death that left 111-122 unjudged.
+    my $esc = $cwd; $esc =~ s/\\/\\\\/g; $esc =~ s/"/\\"/g;
+    my $idir = $paths->indicator_dir('craw753'); make_path($idir);
     write_raw( File::Spec->catfile( $idir, 'status.json' ),
-        '{"name":"c753","label":"' . $cwd . '","status":"ok"}' );
-    my $got = eval { $ind->get_indicator('c753') };
+        '{"name":"craw753","label":"' . $esc . '","status":"ok"}' );
+    my $got = eval { $ind->get_indicator('craw753') };
     is( hexs( fs_bytes( $got && $got->{label} ) ), hexs($cwd), 'C raw indicator label read byte-exact by Perl' );
     # Config roads: file alias, create hash, unrelated save preserves
     my $cfg = Developer::Dashboard::Config->for_paths($paths);
@@ -579,6 +585,22 @@ for my $dir ( sort keys %expect ) {
         '200:636166e937353364656570:e4b8ade69687',
         'lawful deep200 acyclic stored JSON round-trips whole, leaf Latin-1 and Chinese byte-exact' )
       or diag "deep200 error: $error";
+}
+
+# Proof 1505 deciding shape on EVERY leg, not only Windows: a
+# backslash path with a raw Latin-1 byte, C-escaped separators,
+# read byte-exact and the file itself carrying the escaped form.
+{
+    my $label = "C:\\Users\\x753\\caf\xe9753\\work";
+    my $esc = $label; $esc =~ s/\\/\\\\/g; $esc =~ s/"/\\"/g;
+    my $ind = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    my $dir = $paths->indicator_dir('win753'); make_path($dir);
+    my $file = File::Spec->catfile( $dir, 'status.json' );
+    write_raw( $file, '{"name":"win753","label":"' . $esc . '","status":"ok"}' );
+    my $got = eval { $ind->get_indicator('win753') };
+    is( hexs( fs_bytes( $got && $got->{label} ) ) . ':' . ( slurp($file) =~ /C:\\\\Users/ ? 1 : 0 ),
+        hexs($label) . ':1',
+        'C raw Windows backslash label with raw Latin-1 byte read byte-exact, separators escaped in file' );
 }
 
 # Red record, master 7a67221382ba, Linux: see record 753-maya-delta
