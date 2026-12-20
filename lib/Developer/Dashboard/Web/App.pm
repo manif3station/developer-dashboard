@@ -346,7 +346,11 @@ sub _browser_navigation {
 # sentence arrive fixed by the seat (the 404 path already
 # percent-encoded once), so no query, token, cookie or
 # filesystem path can ride into it. No script, no external
-# asset, focus never removed.
+# asset. The style is Ada's pass-39 mock exact, browser
+# h1 and p defaults and all, plus the one prescribed
+# focus-visible outline: no phone media, no overflow-wrap
+# and no silent design improvement, so the built page is
+# the approved page (Ada FAIL and Ryan rulings, 20 Dec 2026).
 # Input: status, exact heading, exact sentence.
 # Output: HTML response array reference at that status.
 sub _error_shell_response {
@@ -364,14 +368,11 @@ sub _error_shell_response {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Developer Dashboard</title>
   <style>
-    body { margin: 0; font-family: Arial, Helvetica, sans-serif; background: #f4f6f8; color: #1c2733; }
-    header { background: #16222d; color: #ffffff; font-weight: bold; font-size: 15px; padding: 15px 20px; }
-    main { box-sizing: border-box; max-width: 512px; margin: 56px auto; background: #ffffff; border: 1px solid #d3dbe2; border-radius: 10px; padding: 26px; }
-    h1 { font-size: 28px; line-height: 1.2; margin: 8px 0 18px; }
-    p { font-size: 15px; line-height: 1.35; margin: 0 0 26px; overflow-wrap: anywhere; }
-    a { display: inline-block; background: #2273b8; color: #ffffff; font-weight: bold; font-size: 15px; text-decoration: none; border-radius: 7px; padding: 10px 16px; }
-    a:focus-visible { outline: 3px solid #16222d; outline-offset: 2px; }
-    \@media (max-width: 560px) { main { margin: 24px 16px; } }
+    body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; background: #f7f9fb; margin: 0; color: #1c2733; }
+    header { background: #16212e; color: #ffffff; padding: 16px 20px; font-weight: 700; }
+    main { max-width: 460px; margin: 60px auto; background: #ffffff; border: 1px solid #d5dde5; border-radius: 12px; padding: 24px; }
+    a.btn { display: inline-block; margin-top: 14px; background: #2273c2; color: #ffffff; text-decoration: none; border-radius: 8px; padding: 11px 18px; font-weight: 600; }
+    a.btn:focus-visible { outline: 3px solid #16212e; outline-offset: 2px; }
   </style>
 </head>
 <body>
@@ -379,7 +380,7 @@ sub _error_shell_response {
   <main>
     <h1>$heading</h1>
     <p>$sentence</p>
-    <a href="/">Go to the dashboard</a>
+    <a class="btn" href="/">Go to the dashboard</a>
   </main>
 </body>
 </html>
