@@ -15217,12 +15217,18 @@ RACE627
             my $typed = $instr625->( 'retypedir625', 'refused-retype-625' );
             my %refusal = ( path => '/app/retype625/edit', method => 'POST',
                 body => 'mode=render&instruction=' . uri_escape_utf8($typed) );
+            my ($refused) = $request625->(%refusal);
+            my $refused_html = $refused ? $text625->( $refused->[2] ) : '';
             my ( $f, $err, $stood ) = $capture625->(
                 'capture_play',
                 { loaded_instruction => $typed, instruction => $typed, real_blocks => 1 },
                 %refusal );
             my $answered = $replay625->($f);
-            ok( $stood && @{ $f->{submits} || [] } >= 1
+            ok( $refused && $refused->[0] == 400
+                  && $refused_html =~ /id="instruction-form"/
+                  && $refused_html =~ /ddLoadedInstruction = null;\s*<\/script>/
+                  && index( $refused_html, 'refused-retype-625' ) >= 0
+                  && $stood && @{ $f->{submits} || [] } >= 1
                   && !@{ $f->{navigations} || [] }
                   && index( $disk625->('retype625') // '', 'retype-old-625' ) >= 0
                   && !@{ $f->{errors} || [] },
@@ -15492,16 +15498,55 @@ RACE627
             my $nfcid = "caf\x{e9}owed625";
             $post625->( '/app/seeded625/edit', $instr625->( $nfcid, 'nfc-owed-625' ) );
             my ($edit) = $request625->( path => '/app/' . encode( 'UTF-8', $nfcid ) . '/edit' );
-            my $nfdid = "cafe\x{301}legacy625";
-            $raw625->( encode( 'UTF-8', $nfdid ), $instr625->( $nfdid, 'nfd-legacy-625' ) );
-            my ($legacy) = $request625->( path => '/app/' . encode( 'UTF-8', $nfdid ) . '/edit' );
             ok( $edit && $edit->[0] == 200
                   && $count625->( $text625->( $edit->[2] ), 'data-dd-saved-page="1"' ) == 1
-                  && index( $text625->( $edit->[2] ), 'nfc-owed-625' ) >= 0
-                  && $legacy
-                  && $count625->( $text625->( $legacy->[2] ), 'data-dd-saved-page="1"' ) == 0,
-                '625/627/661 seam: a saved NFC page reloaded earns the saved signal, a standing NFD legacy disk earns none and falls back to submit safe' )
-              or diag 'nfc ' . ( $edit ? $edit->[0] : 'none' ) . ' legacy ' . ( $legacy ? $legacy->[0] : 'none' );
+                  && index( $text625->( $edit->[2] ), 'nfc-owed-625' ) >= 0,
+                '625/627/661 seam: a saved NFC page reloaded earns the saved signal once with its marker whole' )
+              or diag 'nfc ' . ( $edit ? $edit->[0] : 'none' );
+
+          SKIP: {
+            # Ruling, Ryan 20 Dec 2026: 661 NFC everywhere stands.
+            # A standing NFD file is no page under NFC and there is
+            # no legacy load, so the editor serves a blank form,
+            # never the legacy text and never a saved signal. What
+            # must hold load-bearing is that neither that GET nor
+            # the submit/Play road from it destroys the standing
+            # bytes: Play settles to the NFC name and lands there,
+            # the NFD file byte-identical throughout. A filesystem
+            # that normalises names cannot stage the distinct file.
+            my $nfdid = "cafe\x{301}legacy625";
+            my $nfclegacy = "caf\x{e9}legacy625";
+            my $legacy_content = $instr625->( $nfdid, 'nfd-legacy-625' );
+            $raw625->( encode( 'UTF-8', $nfdid ), $legacy_content );
+            skip 'this filesystem normalises page names, a standing NFD page cannot stand distinct; owed on a leg that can, not a pass', 1
+              if -e File::Spec->catfile( $root625, encode( 'UTF-8', $nfclegacy ) );
+            my ($legacy) = $request625->( path => '/app/' . encode( 'UTF-8', $nfdid ) . '/edit' );
+            my $legacy_html = $legacy ? $text625->( $legacy->[2] ) : '';
+            my $after_get = $slurp625->( encode( 'UTF-8', $nfdid ) );
+            my ($played) = $request625->(
+                path => '/app/' . encode( 'UTF-8', $nfdid ) . '/edit',
+                method => 'POST',
+                body => 'mode=render&instruction='
+                  . uri_escape_utf8( $instr625->( $nfdid, 'nfd-play-625' ) ) );
+            ok( $legacy && $legacy->[0] == 200
+                  && $legacy_html =~ /id="instruction-form"/
+                  && index( $legacy_html, 'nfd-legacy-625' ) < 0
+                  && $count625->( $legacy_html, 'data-dd-saved-page="1"' ) == 0
+                  && ( $after_get // '' ) eq encode( 'UTF-8', $legacy_content )
+                  && $played && $played->[0] == 303
+                  && index( $text625->( $slurp625->( encode( 'UTF-8', $nfclegacy ) ) // '' ),
+                        'nfd-play-625' ) >= 0
+                  && ( $slurp625->( encode( 'UTF-8', $nfdid ) ) // '' )
+                     eq encode( 'UTF-8', $legacy_content ),
+                '625/661 seam: a standing NFD file is no page under NFC, the editor a blank 200 form with no legacy text and no saved signal, and neither the GET nor a Play submit that lands under the NFC name touches the standing NFD bytes, byte-identical throughout' )
+              or diag 'legacy ' . ( $legacy ? $legacy->[0] : 'none' )
+                . ' form ' . ( $legacy_html =~ /id="instruction-form"/ ? 1 : 0 )
+                . ' text ' . ( index( $legacy_html, 'nfd-legacy-625' ) >= 0 ? 1 : 0 )
+                . ' played ' . ( $played ? $played->[0] : 'none' )
+                . ' nfd-whole '
+                . ( ( $slurp625->( encode( 'UTF-8', $nfdid ) ) // '' )
+                    eq encode( 'UTF-8', $legacy_content ) ? 1 : 0 );
+          }
         }
     }
 }
