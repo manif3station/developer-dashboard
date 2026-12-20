@@ -4465,6 +4465,179 @@ I617U
     }
 }
 
+# 617 Windows replace loop (hostile, 20 Dec 2026). The
+# in-place helper now refuses to unlink or truncate a
+# pre-existing entry, but its caller _replace_state_file
+# still destroys the prior itself: when rename is denied
+# and the source is movable, the Windows retry loop
+# unlinks the existing target on the FIRST attempt,
+# before any road has succeeded. If rename and PowerShell
+# stay denied and the in-place write faults at close, the
+# call dies loud with the proven prior record gone
+# altogether (staged: readable {"pid":9} prior, target
+# absent after, source consumed too) - a failed publish
+# must stand the prior exact, the same contract as every
+# other 617 writer. Mechanism undictated (hold and
+# restore, in-place before any unlink, refuse the unlink
+# until a road stands); an unreadable prior can only be
+# preserved by never unlinking it. Controls: rename and
+# PowerShell denied but the in-place write unfaulted must
+# still publish the payload exact, so refusing every
+# replace reds; absent and dangling targets stand as
+# they stood. Scratch only, no device touched: rename
+# and PowerShell are stubbed denied in a child, the
+# buffered close failure and prior-read failure are
+# CORE::GLOBAL faults installed before the modules
+# compile, and the child's _unlink_path records every
+# call and refuses any path outside its own tempdir.
+SKIP: {
+    skip '617 Windows replace cells drive the Windows roads from POSIX (symlink, CORE fault child); Windows leg owed named, never a pass', 6
+      if $^O eq 'MSWin32';
+    my $child617r = <<'I617R';
+        our ( $TGT617R, $FAULT617R, $FAILREAD617R, $WFD617R );
+        BEGIN {
+            ( $TGT617R, $FAULT617R, $FAILREAD617R ) = @ARGV[ 2, 3, 4 ];
+            require Symbol;
+            *CORE::GLOBAL::open = sub (*;$@) {
+                if ( defined $_[0] && !ref $_[0] ) {
+                    my $g = Symbol::qualify_to_ref( $_[0], scalar caller );
+                    return @_ >= 3 ? CORE::open( $g, $_[1], @_[ 2 .. $#_ ] )
+                      : CORE::open( $g, $_[1] );
+                }
+                if ( $FAILREAD617R && @_ >= 3 && $_[1] eq '<'
+                    && defined $_[2] && !ref $_[2] && $_[2] eq $TGT617R ) {
+                    $! = 13;
+                    return 0;
+                }
+                my $r = @_ >= 3 ? CORE::open( $_[0], $_[1], @_[ 2 .. $#_ ] )
+                  : @_ == 2 ? CORE::open( $_[0], $_[1] )
+                  :           CORE::open( $_[0] );
+                if ( $r && @_ >= 3 && $_[1] eq '>' && defined $_[2]
+                    && !ref $_[2] && $_[2] eq $TGT617R ) {
+                    $WFD617R->{ fileno( $_[0] ) } = 1;
+                }
+                return $r;
+            };
+            *CORE::GLOBAL::close = sub (;*) {
+                if ( $FAULT617R && @_ && defined fileno( $_[0] )
+                    && $WFD617R->{ fileno( $_[0] ) } ) {
+                    delete $WFD617R->{ fileno( $_[0] ) };
+                    CORE::close( $_[0] );
+                    print "I617R CLOSEFAULT\n";
+                    $! = 28;
+                    return 0;
+                }
+                return @_ ? CORE::close( $_[0] ) : CORE::close();
+            };
+        }
+        use Developer::Dashboard::Collector;
+        use Developer::Dashboard::CollectorRunner;
+        use Developer::Dashboard::FileRegistry;
+        use Developer::Dashboard::PathRegistry;
+        my ( $h, $src, $tgt ) = @ARGV[ 0, 1, 2 ];
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $h );
+        my $f = Developer::Dashboard::FileRegistry->new( paths => $paths );
+        my $runner = Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+            files => $f, paths => $paths );
+        no warnings 'redefine';
+        *Developer::Dashboard::CollectorRunner::is_windows = sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_rename_path = sub { $! = 13; return 0 };
+        *Developer::Dashboard::CollectorRunner::_replace_path_via_powershell =
+          sub { return ( 0, 'ps denied' ) };
+        *Developer::Dashboard::CollectorRunner::_unlink_path = sub {
+            my ($p) = $_[1];
+            print "I617R UNLINK $p\n";
+            return 0 if index( $p, "$h/" ) != 0;
+            return CORE::unlink($p);
+        };
+        my $ret;
+        my $ok = eval { $ret = $runner->_replace_state_file( $src, $tgt ); 1 };
+        my $err = $@ // '';
+        $err =~ s/\s+/ /g;
+        print $ok ? "I617R RESULT " . ( $ret ? 1 : 0 ) . "\n"
+          : "I617R DIED " . substr( $err, 0, 400 ) . "\n";
+I617R
+    my $run617r = sub {
+        my ( $h, $src, $tgt, $fault, $failread ) = @_;
+        my $words = '';
+        {
+            local $ENV{PERL5LIB} = _child_perl5lib();
+            open my $ph, '-|', '/bin/sh', '-c', 'exec "$@" 2>&1', 'sh',
+              $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch",
+              '-e', $child617r, $h, $src, $tgt, $fault, $failread
+              or die "i617 replace child: $!";
+            local $/;
+            $words = <$ph> // '';
+            CORE::close $ph;
+        }
+        return $words;
+    };
+    my $prior617r   = '{"pid":9,"ticks":111}';
+    my $payload617r = '{"pid":617,"note":"replace"}';
+    my $stage617r   = sub {
+        my $h = tempdir( CLEANUP => 1 );
+        _write_raw( "$h/state.pending", $payload617r );
+        return ( $h, "$h/state.pending", "$h/state.json" );
+    };
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( $tgt, $prior617r );
+        my $words = $run617r->( $h, $src, $tgt, 1, 0 );
+        ok( $words =~ /I617R DIED .*(?:Unable|failed|refus)/i
+              && -f $tgt && _slurp617($tgt) eq $prior617r,
+            '617 replace: rename and PowerShell denied and the in-place write faulted, the call dies loud and the readable proven prior stands byte-exact, never unlinked away on a failed publish' )
+          or diag "words=$words target=" . _slurp617($tgt);
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( $tgt, $prior617r );
+        my $words = $run617r->( $h, $src, $tgt, 1, 1 );
+        ok( $words =~ /I617R DIED .*(?:Unable|failed|refus|unreadable)/i
+              && index( $words, "I617R UNLINK $tgt\n" ) < 0
+              && -f $tgt && _slurp617($tgt) eq $prior617r,
+            '617 replace: an unreadable prior is never unlinked by the retry loop, it stands byte-exact and the failed publish dies loud' )
+          or diag "words=$words target=" . _slurp617($tgt);
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( $tgt, '' );
+        my $words = $run617r->( $h, $src, $tgt, 1, 0 );
+        ok( $words =~ /I617R DIED .*(?:Unable|failed|refus)/i
+              && -f $tgt && _slurp617($tgt) eq '',
+            '617 replace: an empty readable prior stands empty exact after a wholly failed publish, no truthiness guard' )
+          or diag "words=$words target=" . _slurp617($tgt);
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        my $words = $run617r->( $h, $src, $tgt, 1, 0 );
+        ok( $words =~ /I617R CLOSEFAULT/
+              && $words =~ /I617R DIED .*(?:Unable|failed)/i
+              && !-e $tgt && !-l $tgt,
+            '617 replace control: a wholly failed publish over an absent target dies loud and leaves no torn file' )
+          or diag "words=$words";
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        my $linked = symlink "$h/backing.json", $tgt;
+        my $words = $run617r->( $h, $src, $tgt, 1, 0 );
+        ok( $linked && $words =~ /I617R DIED .*(?:Unable|failed|refus)/i
+              && -l $tgt && ( readlink($tgt) // '' ) eq "$h/backing.json"
+              && !-e "$h/backing.json" && !-l "$h/backing.json",
+            '617 replace control: a dangling symlink target stands exact with no backing after a wholly failed publish' )
+          or diag "words=$words";
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( $tgt, $prior617r );
+        my $words = $run617r->( $h, $src, $tgt, 0, 0 );
+        ok( $words =~ /I617R RESULT 1/
+              && _slurp617($tgt) eq $payload617r,
+            '617 replace control: rename and PowerShell denied but the in-place write unfaulted still publishes the payload exact, no over-refusal' )
+          or diag "words=$words target=" . _slurp617($tgt);
+    }
+}
+
 # Hostile cb8eb31e combination pass: two roads the checked
 # pidfile round left publishing a bare pid beside NO proven
 # record. (1) Loop adopt with the record lost: the state
