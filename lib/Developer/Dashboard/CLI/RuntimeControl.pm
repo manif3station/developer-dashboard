@@ -123,6 +123,17 @@ sub _run_lifecycle_command {
     else {
         print _lifecycle_summary_table($result);
     }
+    # Issue 574: the exit code carries the verdict. 0 only
+    # when every judged entity is proven clean/down; a
+    # survivor, a failure or a status this seam does not
+    # know is 1, a defined failure a caller can see.
+    my %clean = map { $_ => 1 } ( 'stopped', 'not running', 'restarted' );
+    my @statuses = (
+        ( $result->{web} ? $result->{web}{status} : () ),
+        ( defined $result->{web_status} ? $result->{web_status} : () ),
+        map { $_->{status} } grep { ref $_ eq 'HASH' } @{ $result->{collectors} || [] },
+    );
+    return 1 if grep { defined $_ && $_ ne '' && !$clean{$_} } @statuses;
     return 0;
 }
 

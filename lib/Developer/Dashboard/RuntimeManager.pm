@@ -6121,6 +6121,7 @@ sub stop_collectors {
           && !( defined $loop_marker && !$loop_marker )
           ? $self->_identity_snapshot( $loop->{pid} )
           : undef;
+        my $verdict = 'stopped';
         my $pid = eval { $self->{runner}->stop_loop($name) };
         if ($@) {
             my $error = $@;
@@ -6157,6 +6158,7 @@ sub stop_collectors {
         {
             warn "d2 stop: collector '$name' pidfile pid $loop->{pid} is unproven "
               . "(no own marker, no managed-loop proof); left standing\n";
+            $verdict = 'left standing';
         }
         else {
             # Issue 479 hostile nine A3: the runner-proven
@@ -6165,7 +6167,8 @@ sub stop_collectors {
             # snapshot captured before stop_loop, token exact
             # or nothing - never as a bare caller assertion
             # the escalation mints a basis from unchecked.
-            $self->_ensure_collector_pid_stopped(
+            $verdict = 'left standing'
+              if !$self->_ensure_collector_pid_stopped(
                 $name, $loop->{pid},
                 $proven_snapshot
                 ? { proof => $self->_checked_proof(
@@ -6189,21 +6192,23 @@ sub stop_collectors {
             # structured, and never record a user stop.
             $self->{collectors}->record_stopped($name);
         }
+        # Issue 574: a survivor is failed on the board and
+        # left standing in the result, never done/stopped.
         $self->_progress_emit(
             $progress,
             {
                 task_id => "stop_collector:$name",
-                status  => 'done',
+                status  => $verdict eq 'stopped' ? 'done' : 'failed',
                 label   => "Stop collector $name",
             }
         );
         push @stopped, {
             name   => $name,
             pid    => $pid,
-            status => 'stopped',
+            status => $verdict,
         };
     }
-    return @stopped if $args{structured};
+    return @stopped if $args{structured} || $args{rows};
     return @names;
 }
 
@@ -6315,7 +6320,7 @@ sub _ensure_collector_pid_stopped {
             warn "d2 stop: collector '$name' pid $pid is unproven "
               . "(no managed-loop proof standing, no token-exact "
               . "runner-proven generation); left standing\n";
-            return 1;
+            return 0;    # issue 574: left standing is never stopped
         }
     }
     # The generation the TERM goes to, captured at the send
@@ -6514,7 +6519,7 @@ sub stop_all {
     my ( $self, %args ) = @_;
     return {
         web_pid   => $self->stop_web( progress => $args{progress} ),
-        collectors => [ $self->stop_collectors( progress => $args{progress} ) ],
+        collectors => [ $self->stop_collectors( progress => $args{progress}, rows => 1 ) ],
     };
 }
 
@@ -6539,7 +6544,15 @@ sub restart_all {
     my $ssl = $args{ssl} ? 1 : 0;
     my %progress_args = defined $args{progress} ? ( progress => $args{progress} ) : ();
     my $stopped = $self->stop_all(%progress_args);
-    my @collectors = $self->start_collectors(%progress_args);
+    # Issue 574: no start over a survivor. An unfiltered
+    # start_collectors would start it (empty names is
+    # unfiltered), so any survivor aborts collector starts
+    # whole - fail-safe blanket, the clean ones stay
+    # truthfully stopped - and the rows ride back as judged.
+    my @stop_rows = grep { ref $_ eq 'HASH' } @{ $stopped->{collectors} || [] };
+    my @collectors = grep( { ( $_->{status} // '' ) eq 'left standing' } @stop_rows )
+      ? @stop_rows
+      : $self->start_collectors(%progress_args);
 
     # Issue 479 hostile nine A2: stop_web 0 is a generation
     # left standing, its record retained - never undef (down
@@ -6651,10 +6664,7 @@ sub stop_target {
     };
     $result{collectors} = [
         map {
-            {
-                name   => $_,
-                status => 'stopped',
-            }
+            ref $_ eq 'HASH' ? $_ : { name => $_, status => 'stopped' }
         } @{ $stopped->{collectors} || [] }
       ];
     return \%result;
@@ -6729,6 +6739,12 @@ sub restart_target {
             ( @names ? ( names => \@names ) : () ),
             structured => 1,
         );
+        if ( grep { ( $_->{status} // '' ) eq 'left standing' } @stopped ) {
+            # Issue 574: no start over a survivor, named or
+            # not; blanket fail-safe, rows as judged.
+            $result{collectors} = \@stopped;
+            return \%result;
+        }
         my @started;
         if (@names) {
             @started = ( $self->start_named_collector( name => $names[0], progress => $args{progress} ) );
@@ -6780,14 +6796,17 @@ sub restart_target {
         : 'stop left a generation standing; record retained, no second serve started',
     };
     my %stopped_collectors =
-      map { $_ => 1 } @{ $restarted->{stopped}{collectors} || [] };
+      map { ( ref $_ eq 'HASH' ? $_->{name} : $_ ) => 1 }
+      @{ $restarted->{stopped}{collectors} || [] };
     $result{collectors} = [
         map {
             {
                 name    => $_->{name},
                 pid     => $_->{pid},
-                status  => 'restarted',
-                details => $stopped_collectors{ $_->{name} }
+                status  => $_->{status} || 'restarted',
+                details => ( $_->{status} // '' ) eq 'left standing'
+                ? 'unproven survivor; no start over it'
+                : $stopped_collectors{ $_->{name} }
                 ? 'stopped then started'
                 : 'started',
             }
