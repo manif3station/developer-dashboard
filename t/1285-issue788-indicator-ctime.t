@@ -199,44 +199,48 @@ for my $road (qw(rename chmod)) {
 }
 
 # --- content identity whole-file, order-sensitive (Iris attack) ------------
-# One bounded cell: an about-8K status file, a same-size transposition well
-# past the first 1K and before the last 1K (near the end of the detail), mtime
-# restored exactly. Premises prove byte sum, first 1K and last 1K are all
-# unchanged, so a sum, truncated or first/last-block signature greens the
-# premises and reds the outcome by name; only whole-content identity passes.
+# One bounded cell, sized once and generously to the plausible truncation
+# class, not to the last mutant named: an about-256K status file, a same-size
+# transposition near the middle (about 128K), mtime restored exactly.
+# Premises prove byte sum and the first and last 64K are all unchanged, so
+# any buffer-scale cap (1K to 64K, first, last or first+last, 8192 included),
+# a byte sum, or a sampled/strided signature greens the premises and reds
+# the outcome by name; only whole-content identity passes. A cap above 64K
+# is contrived and hostile code-read territory, named OUT here, never silent.
 {
-    my $detail = '0123456789abcdefghijklmnopqrstuvwxyz' x 228;    # 8208 bytes
+    my $detail = '0123456789abcdefghijklmnopqrstuvwxyz' x 7282;    # 262152 bytes
     my $s      = _stage( detail => $detail );
     my $start  = index( $s->{raw}, substr( $detail, 0, 36 ) );
     die 'fixture detail not found' if $start < 0;
-    my $pos = $start + 6500;
+    my $pos = $start + 131072;
     my $edited = $s->{raw};
     my ( $a, $b ) = ( substr( $edited, $pos, 1 ), substr( $edited, $pos + 1, 1 ) );
     die 'fixture transposition characters identical' if $a eq $b;
     substr( $edited, $pos, 2 ) = $b . $a;
     my $edited_detail = $detail;
-    substr( $edited_detail, 6500, 2 ) = $b . $a;
+    substr( $edited_detail, 131072, 2 ) = $b . $a;
     _write( $s->{file}, $edited );
     Time::HiRes::utime( $s->{stat}[8], $s->{stat}[9], $s->{file} )
       or die "restore mtime: $!";
     my @now = Time::HiRes::stat( $s->{file} );
-    ok( length( $s->{raw} ) >= 8192 && $pos > 1024
-          && $pos + 2 <= length( $s->{raw} ) - 1024,
-        'large premise: about 8K, transposition past first 1K and before last 1K' );
+    ok( length( $s->{raw} ) >= 262144 && $pos > 65536
+          && $pos + 2 <= length( $s->{raw} ) - 65536,
+        'large premise: about 256K, transposition past first 64K and before last 64K' );
     is( _signed_fields( \@now ), _signed_fields( $s->{stat} ),
         'large premise: device/inode/mode/nlink/owner/size/mtime identical' );
     my $bytes = _slurp( $s->{file} );
-    isnt( $bytes, $s->{raw}, 'large premise: the bytes really differ' );
+    ok( $bytes ne $s->{raw}, 'large premise: the bytes really differ' );
     is( length($bytes), length( $s->{raw} ), 'large premise: size identical' );
     my $sum = sub { my $t = 0; $t += $_ for unpack 'C*', $_[0]; $t };
-    is( $sum->($bytes) . "\0" . substr( $bytes, 0, 1024 ) . "\0" . substr( $bytes, -1024 ),
-        $sum->( $s->{raw} ) . "\0" . substr( $s->{raw}, 0, 1024 ) . "\0" . substr( $s->{raw}, -1024 ),
-        'large premise: byte sum, first 1K and last 1K all unchanged' );
+    ok( $sum->($bytes) == $sum->( $s->{raw} )
+          && substr( $bytes, 0, 65536 ) eq substr( $s->{raw}, 0, 65536 )
+          && substr( $bytes, -65536 ) eq substr( $s->{raw}, -65536 ),
+        'large premise: byte sum, first 64K and last 64K all unchanged' );
     is( _unchanged($s), 0,
         'large: same-size transposition reconciles, never stale (not sum/truncated/first-last)' );
     local $s->{store}{_indicator_sync_persistent_read} = 1;
     my $item = $s->{store}->_read_indicator_file( $s->{file} );
-    is( $item->{detail}, $edited_detail,
+    ok( defined $item->{detail} && $item->{detail} eq $edited_detail,
         'large: the persistent read serves the new bytes, not the cache' );
 }
 
