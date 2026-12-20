@@ -91,6 +91,13 @@ sub prepare_page {
     if ( ref( $runtime_context->{params} ) eq 'HASH' ) {
         my %params = %{ $runtime_context->{params} };
         delete @params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces)};
+        # Issue 658: duplicate mode keys stand whole for the
+        # mode judgement before preparation; a page that is
+        # prepared, a saved render that reads no mode included,
+        # sees the last one in its params exactly as it always
+        # has, never an array where a string stood.
+        $params{mode} = @{ $params{mode} } ? $params{mode}[-1] : ''
+          if ref( $params{mode} ) eq 'ARRAY';
         $runtime_context = { %{$runtime_context}, params => \%params };
     }
 
