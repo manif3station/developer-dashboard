@@ -1,0 +1,337 @@
+use strict;
+use warnings;
+
+# Issue 761: a just-closed config file's ctime can refine forward by tens to
+# hundreds of microseconds with no write (btrfs/noatime), and the config
+# snapshot signature carries Time::HiRes stat field 10 for every directory
+# and file, so an unchanged snapshot rebuilds and t/03 reuse cells flake
+# (407/409 watcher, 549/550 portable, 804 native, 862 watcher-rejected
+# fallback; build 1480). It fails safe - an extra merge, never stale - and
+# a settle sleep is not a sound fix (2/200 still unstable, ticket evidence).
+#
+# The deciding cells stage the refinement deterministically through the
+# product's own _config_snapshot_stat/_lstat seams: ctime moves 0.5ms, across
+# a whole-second boundary so a floor-to-seconds coarse fix cannot pass by
+# bucket luck, with mtime, size, inode and content held. Unchanged must be
+# reused on every road: portable digest, metadata-only watcher, and the
+# watcher-rejected fallback, for the global file, a watched directory, a
+# skill config file, repeated refinements, and a refinement that lands
+# during the merge itself (the store road, where today no cache is stored).
+#
+# The other direction stands whole: a same-size in-place edit and a
+# utime-disguised edit (mtime restored exactly, ctime moved well past any
+# refinement window, watcher reporting no event yet) must rebuild and serve
+# the new content on every road, so blindly dropping ctime on the
+# metadata-only road reds by name. A disguised edit inside the sub-millisecond
+# refinement window itself, with the native event still delayed, is not
+# dictated here: metadata alone cannot tell it from refinement, the watcher
+# event is the invalidator for that window, and pinning it would prescribe
+# one internal fix over the ticket's stated options.
+#
+# AC1 runs the real filesystem: 200 fresh-write iterations per road, zero
+# rebuilds. That cell may pass on a quiet leg today; the staged cells are
+# the deterministic reds. Crash reds a cell, never the file.
+
+use Test::More;
+use File::Spec;
+use File::Path qw(make_path);
+use File::Temp qw(tempdir);
+use Time::HiRes ();
+
+use lib 'lib';
+
+use Developer::Dashboard::IndicatorStore::Watch;
+use Developer::Dashboard::Web::App;
+
+my $BASE = 1760000000.9999;    # refinement crosses a whole second
+my $STEP = 0.0005;
+
+{
+    package Local::I761Watch;
+    sub new { return bless { stable => 0, signature => undef, reject => $_[1] }, $_[0] }
+    sub configure {
+        my ( $self, $signature, $paths ) = @_;
+        return 0 if $self->{reject};
+        $self->{signature} = $signature;
+        $self->{stable}    = 1;
+        return 1;
+    }
+    sub unchanged {
+        my ( $self, $signature ) = @_;
+        return 0 if !defined $self->{signature} || $self->{signature} ne $signature;
+        return $self->{stable} ? 1 : 0;
+    }
+    sub invalidate { $_[0]->{stable} = 0; return 1 }
+    sub last_error { return 'injected rejection' }
+    sub close      { return 1 }
+}
+{
+    package Local::I761Paths;
+    sub installed_skill_entries { return @{ $_[0]->{skills} || [] } }
+    sub current_project_root    { return undef }
+}
+{
+    package Local::I761Config;
+    sub _global_config_files { return ( $_[0]->{file} ) }
+    sub merged {
+        my ($self) = @_;
+        my $s = $self->{state};
+        $s->{merges}++;
+        if ( $s->{refine_on_merge} ) {
+            $s->{refine_on_merge} = 0;
+            $s->{forced}{ $s->{file} }{ctime} += $STEP;
+        }
+        my $content = '';
+        for my $path ( $s->{file}, $s->{skill_file} ) {
+            if ( open my $fh, '<:raw', $path ) {
+                local $/;
+                $content .= '<' . ( <$fh> // '' ) . '>';
+                close $fh;
+            }
+            else { $content .= '<absent>' }
+        }
+        return { content => $content, merge => $s->{merges} };
+    }
+}
+
+sub write_file {
+    my ( $path, $content ) = @_;
+    open my $fh, '>:raw', $path or die "write $path: $!";
+    print {$fh} $content or die "write $path: $!";
+    close $fh or die "close $path: $!";
+    return;
+}
+
+# One fresh scenario per cell, so a red never cascades into the next count.
+sub scenario {
+    my ( $road, $code, $opts ) = @_;
+    $opts ||= {};
+    my $root       = tempdir( CLEANUP => 1 );
+    my $skill_root = File::Spec->catdir( $root, 'skill-one' );
+    my $skill_dir  = File::Spec->catdir( $skill_root, 'config' );
+    make_path($skill_dir);
+    my $s = {
+        root       => $root,
+        file       => File::Spec->catfile( $root, 'config.json' ),
+        skill_dir  => $skill_dir,
+        skill_file => File::Spec->catfile( $skill_dir, 'config.json' ),
+        merges     => 0,
+        forced     => {},
+        watch      => $road eq 'portable' ? undef : Local::I761Watch->new( $road eq 'reject' ? 1 : 0 ),
+    };
+    write_file( $s->{file},       '{"value":"a"}' );
+    write_file( $s->{skill_file}, '{"skill":"a"}' );
+    if ( !$opts->{real} ) {
+        $s->{forced}{$_} = { mtime => $BASE, ctime => $BASE }
+          for ( $root, $skill_dir, $s->{file}, $s->{skill_file} );
+    }
+    my $skills = [ { skill_name => 'skill-one', layers => [$skill_root] } ];
+    my $config = bless {
+        paths => bless( { skills => $skills }, 'Local::I761Paths' ),
+        file  => $s->{file},
+        state => $s,
+    }, 'Local::I761Config';
+    my $app = bless { config => $config, pages => {}, _request_config_snapshot => undef },
+      'Developer::Dashboard::Web::App';
+    $s->{app} = $app;
+
+    my $apply = sub {
+        my ( $path, @stat ) = @_;
+        return @stat if !@stat || !$s->{forced}{$path};
+        $stat[9]  = $s->{forced}{$path}{mtime};
+        $stat[10] = $s->{forced}{$path}{ctime};
+        return @stat;
+    };
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::IndicatorStore::Watch::new = sub { return $s->{watch} };
+    local *Developer::Dashboard::Web::App::_config_snapshot_environment_signature = sub { 'i761' };
+    local *Developer::Dashboard::Web::App::_config_snapshot_watch_paths = sub {
+        my ( $self, $entries ) = @_;
+        @{$entries} = @{$skills} if ref $entries eq 'ARRAY';
+        return [ $root, $skill_dir ];
+    };
+    local *Developer::Dashboard::Web::App::_config_snapshot_stat =
+      sub { return $apply->( $_[1], Time::HiRes::stat( $_[1] ) ) };
+    local *Developer::Dashboard::Web::App::_config_snapshot_lstat =
+      sub { return $apply->( $_[1], Time::HiRes::lstat( $_[1] ) ) };
+    $s->{request} = sub {
+        local $app->{_request_config_snapshot} = undef;
+        my $snapshot = eval { $app->_request_config_snapshot };
+        return $@ ? { error => "$@" } : $snapshot;
+    };
+    # The rejection warning is expected product noise on that road.
+    local $SIG{__WARN__} = sub { $s->{warnings} .= join '', @_ };
+    return $code->($s);
+}
+
+sub content_of { my ($snap) = @_; return ref $snap eq 'HASH' && $snap->{merged_config} ? $snap->{merged_config}{content} : 'ERROR:' . ( $snap->{error} // 'none' ) }
+
+for my $road (qw(portable watcher)) {
+    scenario( $road, sub {
+        my ($s) = @_;
+        my @stat = $s->{app}->_config_snapshot_stat( $s->{file} );
+        is( $stat[10], $BASE, "$road premise: the staged ctime is what the product seam reads" );
+        my $first = $s->{request}->();
+        $s->{forced}{ $s->{file} }{ctime} += $STEP;
+        my $second = $s->{request}->();
+        ok( $s->{merges} == 1 && content_of($second) eq content_of($first),
+            "$road: a 0.5ms ctime refinement across a second, nothing else moved, reuses the unchanged snapshot" )
+          or diag "merges=$s->{merges} content=" . content_of($second);
+    } );
+    scenario( $road, sub {
+        my ($s) = @_;
+        $s->{request}->();
+        $s->{forced}{ $s->{root} }{ctime} += $STEP;
+        $s->{request}->();
+        is( $s->{merges}, 1, "$road: a watched directory ctime refinement alone does not rebuild" );
+    } );
+    scenario( $road, sub {
+        my ($s) = @_;
+        $s->{request}->();
+        $s->{forced}{ $s->{skill_file} }{ctime} += $STEP;
+        $s->{request}->();
+        is( $s->{merges}, 1, "$road: a skill config ctime refinement alone does not rebuild" );
+    } );
+    scenario( $road, sub {
+        my ($s) = @_;
+        $s->{refine_on_merge} = 1;
+        $s->{request}->();
+        $s->{request}->();
+        is( $s->{merges}, 1, "$road: refinement landing during the merge still stores a reusable snapshot" );
+    } );
+    scenario( $road, sub {
+        my ($s) = @_;
+        $s->{request}->();
+        for ( 1 .. 3 ) {
+            $s->{forced}{ $s->{file} }{ctime} += 0.0004;
+            $s->{request}->();
+        }
+        is( $s->{merges}, 1, "$road: repeated small refinements never accumulate into a rebuild" );
+    } );
+    scenario( $road, sub {
+        my ($s) = @_;
+        $s->{request}->();
+        write_file( $s->{file}, '{"value":"b"}' );
+        $s->{forced}{ $s->{file} } = { mtime => $BASE + 1, ctime => $BASE + 1 };
+        my $snap = $s->{request}->();
+        ok( $s->{merges} == 2 && content_of($snap) =~ /"b"/,
+            "$road control: a same-size in-place edit rebuilds and serves the new content" )
+          or diag "merges=$s->{merges} content=" . content_of($snap);
+    } );
+    scenario( $road, sub {
+        my ($s) = @_;
+        $s->{request}->();
+        write_file( $s->{file}, '{"value":"b"}' );
+        # utime restored exactly; only ctime moved, well past refinement.
+        $s->{forced}{ $s->{file} } = { mtime => $BASE, ctime => $BASE + 2 };
+        my $snap = $s->{request}->();
+        ok( $s->{merges} == 2 && content_of($snap) =~ /value":"b/ && content_of($snap) !~ /value":"a/,
+            "$road: a utime-disguised same-size edit is detected, never stale (blind ctime drop reds here)" )
+          or diag "merges=$s->{merges} content=" . content_of($snap);
+        $s->{forced}{ $s->{file} }{ctime} += $STEP;
+        my $again = $s->{request}->();
+        ok( $s->{merges} == 2 && content_of($again) =~ /"b"/,
+            "$road: refinement after a real edit reuses the new snapshot, not the old" )
+          or diag "merges=$s->{merges} content=" . content_of($again);
+    } );
+    scenario( $road, sub {
+        my ($s) = @_;
+        $s->{request}->();
+        write_file( $s->{skill_file}, '{"skill":"b"}' );
+        $s->{forced}{ $s->{skill_file} } = { mtime => $BASE, ctime => $BASE + 2 };
+        my $snap = $s->{request}->();
+        ok( $s->{merges} == 2 && content_of($snap) =~ /skill":"b/,
+            "$road: a disguised skill config edit is detected too" )
+          or diag "merges=$s->{merges} content=" . content_of($snap);
+    } );
+    scenario( $road, sub {
+        my ($s) = @_;
+        $s->{request}->();
+        unlink $s->{file} or die "unlink: $!";
+        my $snap = $s->{request}->();
+        ok( $s->{merges} == 2 && content_of($snap) =~ /absent/,
+            "$road control: a removed config file rebuilds, no latch on the old snapshot" )
+          or diag "merges=$s->{merges} content=" . content_of($snap);
+    } );
+}
+
+scenario( 'reject', sub {
+    my ($s) = @_;
+    $s->{request}->();
+    $s->{forced}{ $s->{file} }{ctime} += $STEP;
+    $s->{request}->();
+    is( $s->{merges}, 1, 'watcher-rejected fallback: ctime refinement alone does not rebuild' );
+} );
+scenario( 'watcher', sub {
+    my ($s) = @_;
+    $s->{request}->();
+    $s->{watch}->invalidate;
+    $s->{request}->();
+    is( $s->{merges}, 2, 'watcher control: a native event still invalidates an otherwise unchanged snapshot' );
+} );
+
+# AC1, real filesystem, bounded: fresh write, two immediate requests.
+for my $road (qw(portable watcher)) {
+    my $rebuilds = 0;
+    my $errors   = 0;
+    for ( 1 .. 200 ) {
+        scenario( $road, sub {
+            my ($s) = @_;
+            my $first  = $s->{request}->();
+            my $second = $s->{request}->();
+            $errors++ if $first->{error} || $second->{error};
+            $rebuilds += $s->{merges} - 1;
+        }, { real => 1 } );
+    }
+    is( "$rebuilds/$errors", '0/0', "AC1 $road: 200 fresh-write iterations on the real filesystem, zero rebuilds" );
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1277-issue761-ctime-reuse.t - issue 761: ctime refinement never rebuilds an unchanged config snapshot
+
+=head1 PURPOSE
+
+Pin deterministic reuse when only ctime refines by sub-millisecond steps,
+across a second boundary, repeatedly, during the merge, for global, skill
+and directory inputs, on portable, watcher and rejected-fallback roads;
+same-size and utime-disguised edits, removal and native events still
+rebuild; 200 real fresh-write iterations per road rebuild zero times.
+
+=head1 WHY IT EXISTS
+
+Build 1480 flaked t/03 reuse cells because a just-closed file's ctime
+refined with no write and the signature carries stat field 10. A settle
+sleep was measured unsound, and blindly dropping ctime would lose
+disguised-edit detection on the metadata-only road.
+
+=head1 WHEN TO USE
+
+Run when the config snapshot signature, watcher, or cache store/reuse
+roads change.
+
+=head1 HOW TO USE
+
+prove -Ilib t/1277-issue761-ctime-reuse.t
+
+=head1 WHAT USES IT
+
+Nothing in the product. It is a test.
+
+=head1 EXAMPLES
+
+A config file written and immediately read twice merges once; the same
+file edited same-size with its mtime restored merges again and serves the
+new value.
+
+=head1 EXPECTED STATE
+
+On master 7a67221382ba the staged refinement cells red for the reasons
+named in the file head; premises, edit, removal and event controls green.
+Windows and Mac unrun locally are never passes.
+
+=cut
