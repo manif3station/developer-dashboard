@@ -35,7 +35,9 @@
 # stale answer; resubscribe, live unsubscribe, collector
 # stop and collector genuine refusal (no stale exception
 # may be armed there), delayed subscribe, a different
-# identity, double unsubscribe, ended and left. Reconnect
+# identity, double unsubscribe, ended and left, and the
+# cross-identity road (a genuine refusal queued ahead of
+# the ended leave, which a socket-wide shield swallows). Reconnect
 # replay judged, not assumed: replay carries live entries
 # only, so the falsely not-live fresh entry was skipped
 # whole - pinned as the exact attach form.
@@ -99,8 +101,9 @@ my ( $rstatus, undef, $rbody ) = $response ? @$response : ();
 my $served = ( $rstatus // 0 ) == 200 && ( $rbody // '' ) =~ /D2WS/;
 ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 my $A = 'ws:cmd:a744:fix744.echo';
+my $B = 'ws:cmd:b744:fix744.echo';
 my $C = 'ws:collector:c744';
-my $CELLS = 16;
+my $CELLS = 17;
 
 SKIP: {
     skip 'the library was not served', $CELLS if !$served;
@@ -274,6 +277,32 @@ SKIP: {
         'ended and left, never revived: nothing throws, nothing '
           . 'delivered afterwards' )
       or diag $JSON->encode($x);
+
+    my $k = $obs{crosstalk} || {};
+    {
+        my @verbs = @{ $k->{verbs} || [] };
+        my $leave = grep { $_ eq "unsubscribe $A" } @verbs;
+        my $genuine =
+          "$B|Subscription refused: command 'fix744.echo' could not be started";
+        my $stale =
+          "$A|Subscription refused: this connection is not subscribed to '$A'";
+        ok( $ended_ok->($k) && $k->{heldA} && !$k->{heldB}
+              && join( ',', @verbs )
+                eq ( $leave ? "$B,unsubscribe $A,$A" : "$B,$A" )
+              && join( "\n", @{ $k->{refusals} || [] } )
+                eq ( $leave ? "$genuine\n$stale" : $genuine )
+              && join( ',', @{ $markers->( $k->{gotA} ) } )
+                eq 'first-cross,closing-cross,cross-fresh-744,cross-terminal-744'
+              && join( ',', @{ $markers->( $k->{gotB} ) } )
+                eq 'cross-recovered-744'
+              && join( ',', @{ $k->{resent} || [] } ) eq $B,
+            'cross-identity: B genuinely refused first in wire '
+              . 'order (refusal log asserted whole, stale second '
+              . 'where a leave went out), B later frame '
+              . 'undelivered and verb resent exact, A fresh '
+              . 'delivered whole (socket-wide shield reds here)' )
+          or diag $JSON->encode($k);
+    }
 }
 
 done_testing();
@@ -295,8 +324,10 @@ shield swallows a genuine refusal - plain, behind the stale
 answer, after a live held command leave, or after a
 collector stop. Resubscribe, live
 unsubscribe, collector closing, delayed subscribe, a
-different identity, double unsubscribe and ended-and-left
-stand as controls.
+different identity, double unsubscribe, ended-and-left
+and cross-identity (a genuine refusal for another
+identity queued ahead of the ended leave - a socket-wide
+shield reds there) stand as controls.
 
 =head1 WHY IT EXISTS
 
@@ -337,7 +368,8 @@ subscribe still clears liveness and must be resent.
 =head1 EXPECTED STATE
 
 On master 451ed43bf9ec the deciding, replay and double
-cells red for the reasons named in the file head; premises
+and cross-identity cells red for the reasons named in
+the file head; premises
 and controls green. Either ruled fix - no verb for an ended
 entry, or the stale-refusal shield - passes whole, and a
 never-clear-live mutant reds the genuine cells. Windows and

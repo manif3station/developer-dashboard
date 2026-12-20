@@ -373,3 +373,42 @@ function ended(r, id, got, tag) {
   r.sock.frame(A, 'after-left-744');
   obs('left', { pre, err, got });
 }
+
+// 12. Cross-identity (Iris): a genuine refusal for B queued
+// AHEAD of the ended A leave and fresh A, same turn. The
+// existing different-identity cell subscribes B after the
+// leave and accepted, so the stale refusal is first and
+// consumes any shield; here B's genuine refusal is first in
+// wire order. A shield armed correctly on the ended leave
+// but consulted socket-wide swallows B's refusal (falsely
+// live, nothing resent) and A's stale refusal then clears A
+// - both identities wrong. Per-entry, no-verb and
+// shape-correlated fixes all stand: B cleared and resent
+// exact, A fresh delivered. This discharges command and
+// collector cross-talk at the seam (a socket-wide
+// exception), no collector twin.
+{
+  const r = realm(); const gotA = []; const gotB = [];
+  const pre = ended(r, A, gotA, 'cross');
+  r.server.refuseNext.set(B, NOT_STARTED);
+  const sentBefore = r.sock.sent.length;
+  r.lib.subscribe(B, handler(gotB));   // refused, first
+  r.lib.unsubscribe(A);
+  r.lib.subscribe(A, handler(gotA));   // same turn
+  const verbs = r.sock.sent.slice(sentBefore);
+  r.server.pump(r.sock);
+  const heldA = r.server.held.has(A);
+  const heldB = r.server.held.has(B);
+  const refusals = r.server.log.filter((f) => f.kind === 'refusal')
+    .map((f) => f.identity + '|' + f.payload);
+  r.sock.frame(B, 'after-cross-refusal-744');
+  r.server.stream(r.sock, A, [
+    { payload: 'cross-fresh-744' },
+    { payload: 'cross-terminal-744', kind: 'closing' }]);
+  const beforeResend = r.sock.sent.length;
+  r.lib.subscribe(B, handler(gotB));
+  const resent = r.sock.sent.slice(beforeResend);
+  r.server.pump(r.sock);
+  r.server.stream(r.sock, B, [{ payload: 'cross-recovered-744' }]);
+  obs('crosstalk', { pre, verbs, heldA, heldB, refusals, gotA, gotB, resent });
+}
