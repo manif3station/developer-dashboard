@@ -4393,6 +4393,133 @@ I617CHILDB
             . " stranger ticks=$id_b{startticks}";
     }
 }
+# Ruth 37dc55fe, same window on the spawn roads: the
+# anchor token is captured at spawn, then the identity is
+# read separately and published never compared to it. A
+# child that dies and whose pid is reissued between the
+# two reads mints the STRANGER's ticks proven starting or
+# running beside a pidfile, and a later stop proves that
+# record exact and signals the stranger. Modelled like
+# the adopt cell above, at the one token reader: the
+# anchor read is real, every later read of that number
+# answers the stranger's generation, so an anchored
+# teardown rechecks the moved holder and signals nobody.
+# Contract ruled: identity must match the anchor
+# generation, never minted from the anchor on a failed
+# or moved read; no record, no pidfile, qualified loud
+# death. Replacement before the anchor is a named
+# residual (no gate exists to recheck), not demanded.
+{
+    for my $road (qw(loop supervisor)) {
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, $paths, undef, undef, $runner ) = _manager($h);
+        make_path( $paths->collectors_root );
+        make_path( $paths->collector_dir('i617.anchor') );
+        $m->_write_collector_supervisor_state( { status => 'starting',
+            watched_names => ['i617.anchor'] } );
+        my $holder = _sleeper();
+        sleep 0.25;
+        my $stranger = _sleeper();
+        my $tok_a = $road eq 'loop'
+          ? $runner->_loop_start_token($holder) : $m->_identity_token($holder);
+        my $tok_b = $road eq 'loop'
+          ? $runner->_loop_start_token($stranger) : $m->_identity_token($stranger);
+        SKIP: {
+            skip "no distinct identity ticks on this leg; reissued $road spawn cells owed named, never a pass", 2
+              if !( $tok_a && $tok_b && defined $tok_a->{ticks}
+                    && defined $tok_b->{ticks}
+                    && $tok_a->{ticks} ne $tok_b->{ticks} );
+            for my $replaced ( 1, 0 ) {
+                # The control drives a fresh home: no latch
+                # from the refused spawn may ride into it.
+                my $h2 = $replaced ? $h : tempdir( CLEANUP => 1 );
+                my ( $m2, $p2, undef, undef, $r2 ) =
+                  $replaced ? ( $m, $paths, undef, undef, $runner ) : _manager($h2);
+                make_path( $p2->collectors_root );
+                make_path( $p2->collector_dir('i617.anchor') );
+                $m2->_write_collector_supervisor_state( { status => 'starting',
+                    watched_names => ['i617.anchor'] } )
+                  if !$replaced;
+                my $reads = 0;
+                my $ret;
+                my ( $ok, $err, $warn ) = _captured617( sub {
+                    no warnings qw(redefine once);
+                    local *Developer::Dashboard::Collector::write_job = sub { 1 };
+                    local *Developer::Dashboard::CollectorRunner::_windows_background_loop_command =
+                      sub { ( $^X, '-e', '1' ) };
+                    local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command =
+                      sub { $holder };
+                    local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running =
+                      sub { 0 };
+                    local *Developer::Dashboard::RuntimeManager::_background_collector_supervisor_command =
+                      sub { ( $^X, '-e', '1' ) };
+                    local *Developer::Dashboard::GoRoutine::spawn = sub { $holder };
+                    # The spawned child of the modelled road
+                    # already died; collecting it never blocks
+                    # on the live holder standing in for the
+                    # reissued number.
+                    local *Developer::Dashboard::GoRoutine::wait_process = sub { 255 };
+                    my $moved = sub {
+                        my ( $real, @args ) = @_;
+                        return $real->(@args)
+                          if !$replaced || ( $args[1] // 0 ) != $holder;
+                        return $real->(@args) if ++$reads == 1;
+                        return { %{$tok_b} };
+                    };
+                    my $real_loop = \&Developer::Dashboard::CollectorRunner::_loop_start_token;
+                    local *Developer::Dashboard::CollectorRunner::_loop_start_token =
+                      sub { $moved->( $real_loop, @_ ) };
+                    my $real_rm = \&Developer::Dashboard::RuntimeManager::_identity_token;
+                    local *Developer::Dashboard::RuntimeManager::_identity_token =
+                      sub { $moved->( $real_rm, @_ ) };
+                    $ret = $road eq 'loop'
+                      ? $r2->_start_windows_loop_process(
+                            job => { name => 'i617.anchor', command => 'true' },
+                            name => 'i617.anchor',
+                            title => 'd2 collector loop: i617.anchor',
+                            interval => 30, configured_interval => 30,
+                            schedule_mode => 'interval' )
+                      : $m2->_start_collector_supervisor;
+                } );
+                my $record = $road eq 'loop'
+                  ? _read617( sub { $r2->loop_state('i617.anchor') } )
+                  : _read617( sub { $m2->_collector_supervisor_state } );
+                my $pidfile = $road eq 'loop'
+                  ? $r2->_pidfile('i617.anchor')
+                  : $m2->_collector_supervisor_pidfile;
+                if ($replaced) {
+                    ok( $reads >= 2 && !$ok
+                          && $err =~ /(?:token|identity|unproven|proven|reissued|replaced|generation|anchor)/i
+                          && !( $record->{pid} // 0 )
+                          && ( $record->{status} // '' ) ne 'running'
+                          && !-e $pidfile
+                          && kill( 0, $holder ) && kill( 0, $stranger ),
+                        "617 hostile: a $road spawn holder replaced between the anchor and the identity read mints no proven record or pidfile for the stranger, dies qualified loud, and the anchored teardown signals nobody" )
+                      or diag "road=$road holder=$holder stranger=$stranger reads=$reads ret="
+                        . ( $ret // 'undef' ) . " err=$err warn=$warn record pid="
+                        . ( $record->{pid} // 'none' ) . " status="
+                        . ( $record->{status} // 'none' ) . " ticks="
+                        . ( $record->{startticks} // 'none' )
+                        . " stranger ticks=$tok_b->{ticks} pidfile="
+                        . _slurp617($pidfile);
+                }
+                else {
+                    ok( $ok && ( $ret // 0 ) == $holder
+                          && ( $record->{pid} // 0 ) == $holder
+                          && ( $record->{startticks} // '' ) eq $tok_a->{ticks}
+                          && _slurp617($pidfile) =~ /\A$holder\n?\z/
+                          && kill( 0, $holder ),
+                        "617 hostile control: a $road spawn whose identity matches its anchor stands with its exact record and pidfile, no latch" )
+                      or diag "road=$road holder=$holder ret=" . ( $ret // 'undef' )
+                        . " err=$err warn=$warn record pid="
+                        . ( $record->{pid} // 'none' ) . " ticks="
+                        . ( $record->{startticks} // 'none' )
+                        . " own ticks=$tok_a->{ticks}";
+                }
+            }
+        }
+    }
+}
 # kill(0) never proved unsignalled: the innocent recorded
 # every trappable signal through the whole file.
 {
@@ -4419,7 +4546,7 @@ __END__
 
 =head1 NAME
 
-t/1188-issue617-tokenless-records.t - pins tokenless records and the serve workers starter (issue 617)
+t/1253-issue617-tokenless-records.t - pins tokenless records and the serve workers starter (issue 617)
 
 =head1 PURPOSE
 
@@ -4469,7 +4596,7 @@ macOS legs are owed named; a skip is never a pass.
 
 =head1 HOW TO USE
 
-prove -Ilib -Iblib/lib -Iblib/arch t/1188-issue617-tokenless-records.t
+prove -Ilib -Iblib/lib -Iblib/arch t/1253-issue617-tokenless-records.t
 
 Real serves, stops and streams run in isolated homes on
 free ports. Innocent sleepers record every trappable
