@@ -1,0 +1,500 @@
+# Issue 781 pins: bound the icacls and whoami spawns.
+#
+# Mapped on master faa010c41a19, not done in any part: the
+# icacls read (Platform.pm _windows_icacls_aces), the icacls
+# set (windows_acl_set_owner_only) and the whoami fallback
+# (_windows_current_user) are synchronous _capture(system)
+# calls with no deadline, the read paid per path in every
+# ensure_dir chain, output swallowed so a dead UNC share is
+# a silent hang with no path named. The degrading wrappers
+# in PathRegistry catch a failure, never a hang.
+#
+# Scope holds exactly as ticketed: those three seats only.
+# Taskkill and stop bounds are issue 618 and are not touched
+# or staged here; the CIM, Move-Item, netstat and git seats
+# named in the ticket are out of scope and unpinned.
+#
+# The contract these pins name, because a deadline nobody
+# can stage is a deadline nobody can prove:
+#
+# - One shared timeout, the package variable
+#   $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS,
+#   defaulting between 1000 and 10000 milliseconds (short
+#   enough that a serial chain on a dead share is a delay,
+#   long enough for a healthy icacls), localizable so a test
+#   can state the timeout it judges. The diagnostic names
+#   that value in milliseconds.
+# - The argv seam
+#   $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND, a
+#   code reference mapping the seat's argv to the argv
+#   actually spawned, identity by default, in the standing
+#   $SYSTEM_LAUNCHER / $OS_NAME pattern. It exists because a
+#   PATH fake cannot shadow System32 icacls.exe under
+#   CreateProcess search order, so without it the Windows
+#   leg could never stage an unanswering icacls at all. It
+#   is a package variable, never an environment road: no
+#   environment value may choose the ACL executable.
+# - The bound applies wherever a seat is invoked, not only
+#   behind is_real_windows: the seats are called directly
+#   below on every leg, and a helper that bounds only on
+#   Windows leaves these cells hanging on POSIX. Alarm may
+#   guard the POSIX road; it must not be the Windows guard,
+#   where it cannot interrupt system() (the CommandRunner
+#   comment). That mechanism split is the hostile read's
+#   to verify in code; these pins judge the outcome.
+# - On timeout the read answers undef, exactly an icacls
+#   failure, so no path is verified owner-only on a read
+#   that never answered; the set keeps its fail-closed
+#   death; whoami answers no user. Each diagnostic names
+#   the path concerned, the spawn and the timeout. The
+#   spawned subtree is terminated, nothing left behind.
+# - The happy path is unchanged and silent: same parse,
+#   same set argv, same whoami identity, no new output.
+#
+# Every seat call runs in its own driver child under
+# Local::BoundedCommand, so on master a hanging seat reds
+# its own cells at the harness bound instead of hanging
+# the file, and a crash reds cells, never the plan. The
+# driver sets BOTH seams - $SYSTEM_LAUNCHER, which master
+# calls, and $WINDOWS_ACL_COMMAND, which the bounded
+# helper calls - to the same fake, so the fake really is
+# the spawn on master and on the fix alike, testified by
+# the marker it writes before it hangs. Public
+# windows_acl_is_owner_only is real-Windows gated, so its
+# cells skip by name off Windows; a skip is never a pass.
+
+use strict;
+use warnings;
+
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use Test::More;
+use Time::HiRes ();
+
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+use lib "$Bin/lib";
+
+use Local::BoundedCommand qw(run_bounded);
+
+my $work = tempdir( CLEANUP => 1 );
+my $TIMEOUT_MS = 800;
+
+sub write_file {
+    my ( $path, $text ) = @_;
+    open my $fh, '>', $path or die "write $path: $!";
+    print {$fh} $text;
+    close $fh or die "close $path: $!";
+    return $path;
+}
+
+sub slurp {
+    my ($path) = @_;
+    return '' if !-f $path;
+    open my $fh, '<:raw', $path or return '';
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return defined $text ? $text : '';
+}
+
+# The fake icacls/whoami. First argument is the seat's own
+# command name, the rest its real argv. It testifies in the
+# marker before doing anything else, so a cell can never
+# green on a spawn that did not run.
+my $fake = write_file(
+    File::Spec->catfile( $work, 'fake-acl-command.pl' ),
+    <<'FAKE'
+use strict;
+use warnings;
+my ( $command, @argv ) = @ARGV;
+my $mode = $ENV{DD781_MODE} || 'ok';
+if ( my $marker = $ENV{DD781_MARKER} ) {
+    open my $fh, '>>', $marker or die $!;
+    print {$fh} join( "\t", $$, $command, @argv ) . "\n";
+    close $fh;
+}
+if ( $mode eq 'hang' || $mode eq 'hang_tree' ) {
+    if ( $mode eq 'hang_tree' ) {
+        my $sleeper = $ENV{DD781_SLEEPER};
+        if ( $^O eq 'MSWin32' ) { system 1, $^X, $sleeper; }
+        else {
+            my $pid = open my $pipe, '-|', $^X, $sleeper;
+            die "sleeper: $!" if !$pid;
+        }
+        # Wait until the grandchild has testified, so the
+        # tree really stands when the deadline fires.
+        for ( 1 .. 100 ) {
+            last if -f $ENV{DD781_GRANDCHILD} && -s $ENV{DD781_GRANDCHILD};
+            select undef, undef, undef, 0.05;
+        }
+    }
+    sleep 45;
+    exit 0;
+}
+if ( $command eq 'whoami' ) {
+    print "dom\\user\n";
+    exit 0;
+}
+if ( $mode eq 'fail' ) {
+    print STDERR "icacls781 refused\n";
+    exit 3;
+}
+if ( grep { $_ eq '/inheritance:r' } @argv ) {
+    print "Successfully processed 1 files\n";
+    exit 0;
+}
+my ($path) = @argv;
+print "$path DOM\\user:(OI)(CI)(F)\n";
+print "    DOM\\other:(F)\n" if $mode eq 'other';
+print "Successfully processed 1 files; Failed processing 0 files\n";
+exit 0;
+FAKE
+);
+
+my $sleeper = write_file(
+    File::Spec->catfile( $work, 'sleeper781.pl' ),
+    <<'SLEEPER'
+use strict;
+use warnings;
+open my $fh, '>', $ENV{DD781_GRANDCHILD} or die $!;
+print {$fh} "$$\n";
+close $fh;
+sleep 45;
+SLEEPER
+);
+
+# The driver: one seat call (or the serial chain), both
+# seams on the fake, stderr to its own file so a warning
+# diagnostic is read exactly as a user would see it, the
+# verdict and the elapsed seconds to the result file.
+my $driver = write_file(
+    File::Spec->catfile( $work, 'driver781.pl' ),
+    <<'DRIVER'
+use strict;
+use warnings;
+use Time::HiRes ();
+my ( $seat, @paths ) = @ARGV;
+delete $ENV{DD_TEST_MODE};
+open STDERR, '>', $ENV{DD781_ERR} or die $!;
+require Developer::Dashboard::Platform;
+my $fake = $ENV{DD781_FAKE};
+no warnings 'once';
+$Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = $ENV{DD781_TIMEOUT_MS};
+$Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND    = sub { ( $^X, $fake, @_ ) };
+$Developer::Dashboard::Platform::SYSTEM_LAUNCHER        = sub { system { $^X } $^X, $fake, @_ };
+use warnings 'once';
+if ( $ENV{DD781_NO_USER} ) { delete @ENV{qw(USERNAME USERDOMAIN)} }
+else { @ENV{qw(USERNAME USERDOMAIN)} = qw(user DOM) }
+my $started = Time::HiRes::time();
+my @answers;
+my $ok = eval {
+    if ( $seat eq 'read' || $seat eq 'chain' ) {
+        for my $path (@paths) {
+            my $aces = Developer::Dashboard::Platform::_windows_icacls_aces($path);
+            push @answers,
+              defined $aces
+              ? 'aces=' . join( ',', map { "$_->[0]$_->[1]" } @$aces )
+              : 'undef';
+        }
+    }
+    elsif ( $seat eq 'public' ) {
+        my $verdict = Developer::Dashboard::Platform::windows_acl_is_owner_only( $paths[0] );
+        push @answers, defined $verdict ? "verdict=$verdict" : 'undef';
+    }
+    elsif ( $seat eq 'whoami' ) {
+        my $user = Developer::Dashboard::Platform::_windows_current_user();
+        push @answers, defined $user ? "user=$user" : 'undef';
+    }
+    elsif ( $seat eq 'set' ) {
+        push @answers, 'set=' . Developer::Dashboard::Platform::windows_acl_set_owner_only( $paths[0] );
+    }
+    else { die "unknown seat $seat\n" }
+    1;
+};
+my $error   = $ok ? '' : $@;
+my $elapsed = Time::HiRes::time() - $started;
+open my $fh, '>', $ENV{DD781_RESULT} or die $!;
+printf {$fh} "elapsed=%.3f\n", $elapsed;
+print {$fh} "answer=$_\n" for @answers;
+print {$fh} "error=$error" if $error ne '';
+close $fh;
+DRIVER
+);
+
+my $cell = 0;
+sub drive {
+    my (%args) = @_;
+    $cell++;
+    my $dir = File::Spec->catdir( $work, "cell$cell" );
+    make_path($dir);
+    my %file = map { $_ => File::Spec->catfile( $dir, $_ ) } qw(marker result err grandchild);
+    local %ENV = %ENV;
+    $ENV{DD781_MODE}       = $args{mode} || 'ok';
+    $ENV{DD781_MARKER}     = $file{marker};
+    $ENV{DD781_RESULT}     = $file{result};
+    $ENV{DD781_ERR}        = $file{err};
+    $ENV{DD781_GRANDCHILD} = $file{grandchild};
+    $ENV{DD781_FAKE}       = $fake;
+    $ENV{DD781_SLEEPER}    = $sleeper;
+    $ENV{DD781_TIMEOUT_MS} = $TIMEOUT_MS;
+    $ENV{DD781_NO_USER}    = $args{no_user} ? 1 : 0;
+    my $run = run_bounded(
+        command => [ $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+            $driver, $args{seat}, @{ $args{paths} } ],
+        seconds => $args{bound} || 8,
+        label   => "781 $args{seat}",
+    );
+    my $result = slurp( $file{result} );
+    my ($elapsed) = $result =~ /^elapsed=([0-9.]+)/m;
+    return {
+        %file,
+        harness_timed_out => $run->{timed_out} ? 1 : 0,
+        result            => $result,
+        err_text          => slurp( $file{err} ),
+        marker_text       => slurp( $file{marker} ),
+        elapsed           => defined $elapsed ? $elapsed + 0 : undef,
+    };
+}
+
+sub diag_run {
+    my ($run) = @_;
+    return "harness_timed_out=$run->{harness_timed_out} elapsed="
+      . ( defined $run->{elapsed} ? $run->{elapsed} : 'none' )
+      . " result=[$run->{result}] err=[$run->{err_text}] marker=[$run->{marker_text}]";
+}
+
+# A diagnostic names the path, the spawn, the timeout value
+# and that it was a timeout - in the warning or the death,
+# wherever the seat's own road puts it.
+sub names_timeout {
+    my ( $run, $path, $spawn ) = @_;
+    my $text = $run->{err_text} . $run->{result};
+    return index( $text, $path ) >= 0
+      && $text =~ /\b\Q$spawn\E\b/
+      && $text =~ /\b\Q$TIMEOUT_MS\E\b/
+      && $text =~ /timed?[ -]?out|timeout|deadline/i;
+}
+
+my $dir = File::Spec->catdir( $work, 'secured' );
+make_path($dir);
+my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
+
+# --- The named timeout itself ---
+{
+    require Developer::Dashboard::Platform;
+    no warnings 'once';
+    my $default = $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS;
+    ok( defined $default && $default =~ /\A\d+\z/ && $default >= 1000 && $default <= 10000,
+        'one named ACL timeout stands, 1000 to 10000 milliseconds by default' )
+      or diag 'WINDOWS_ACL_TIMEOUT_MS=' . ( defined $default ? $default : 'undef' );
+    my $seam = $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND;
+    ok( ref $seam eq 'CODE' && join( "\t", $seam->( 'icacls', $dir ) ) eq "icacls\t$dir",
+        'the ACL argv seam stands and is the identity by default' );
+    use warnings 'once';
+}
+
+# --- Happy path, unchanged and silent (controls) ---
+{
+    my $run = drive( seat => 'read', paths => [$dir], mode => 'ok' );
+    like( $run->{result}, qr/answer=aces=DOM\\user\(OI\)\(CI\)\(F\)\n/,
+        'control: an owner-only read parses exactly the one ACE' ) or diag diag_run($run);
+    is( $run->{err_text}, '', 'control: the happy read adds no output' );
+}
+{
+    my $run = drive( seat => 'read', paths => [$dir], mode => 'other' );
+    like( $run->{result}, qr/DOM\\user\(OI\)\(CI\)\(F\),DOM\\other\(F\)/,
+        'control: a non-owner-only read still shows the other identity whole' ) or diag diag_run($run);
+}
+{
+    my $run = drive( seat => 'read', paths => [$dir], mode => 'fail' );
+    like( $run->{result}, qr/answer=undef/, 'control: an icacls failure is undef, the road a timeout must degrade by' )
+      or diag diag_run($run);
+}
+{
+    my $run = drive( seat => 'whoami', paths => [$dir], mode => 'ok', no_user => 1 );
+    like( $run->{result}, qr/answer=user=dom\\user/, 'control: the whoami fallback still answers the identity' )
+      or diag diag_run($run);
+    is( $run->{err_text}, '', 'control: the happy whoami adds no output' );
+}
+{
+    my $run = drive( seat => 'set', paths => [$dir], mode => 'ok' );
+    like( $run->{result}, qr/answer=set=\Q$dir\E/, 'control: the set succeeds and answers the path' )
+      or diag diag_run($run);
+    like( $run->{marker_text}, qr/\ticacls\t\Q$dir\E\t\/inheritance:r\t\/grant:r\tDOM\\user:\(OI\)\(CI\)F\n/,
+        'control: the set argv is exactly the standing icacls grant' ) or diag diag_run($run);
+    is( $run->{err_text}, '', 'control: the happy set adds no output' );
+}
+{
+    my $run = drive( seat => 'set', paths => [$file], mode => 'fail' );
+    like( $run->{result}, qr/error=.*\Q$file\E/s, 'control: a set failure still dies naming the path' )
+      or diag diag_run($run);
+}
+
+# --- The read that never answers ---
+{
+    my $run = drive( seat => 'read', paths => [$dir], mode => 'hang' );
+    ok( $run->{marker_text} =~ /\ticacls\t\Q$dir\E/, 'premise: the unanswering icacls really was spawned' )
+      or diag diag_run($run);
+    ok( !$run->{harness_timed_out} && defined $run->{elapsed} && $run->{elapsed} < 5.5,
+        'an unanswering icacls read returns at the named timeout, not the redirector' )
+      or diag diag_run($run);
+    like( $run->{result}, qr/answer=undef/,
+        'a timed-out read is undef: never verified owner-only on a read that never answered' )
+      or diag diag_run($run);
+    ok( names_timeout( $run, $dir, 'icacls' ),
+        'the read timeout diagnostic names the path, icacls and the timeout' )
+      or diag diag_run($run);
+}
+
+# --- The set that never answers ---
+{
+    my $run = drive( seat => 'set', paths => [$dir], mode => 'hang' );
+    ok( $run->{marker_text} =~ /\/inheritance:r/, 'premise: the unanswering icacls set really was spawned' )
+      or diag diag_run($run);
+    ok( !$run->{harness_timed_out} && defined $run->{elapsed} && $run->{elapsed} < 5.5,
+        'an unanswering icacls set stops at the named timeout' )
+      or diag diag_run($run);
+    like( $run->{result}, qr/error=/, 'a timed-out set keeps the fail-closed death, never a silent success' )
+      or diag diag_run($run);
+    ok( names_timeout( $run, $dir, 'icacls' ),
+        'the set timeout diagnostic names the path, icacls and the timeout' )
+      or diag diag_run($run);
+}
+
+# --- The whoami fallback that never answers, on the set road
+# so the path concerned is a real one ---
+{
+    my $run = drive( seat => 'set', paths => [$dir], mode => 'hang', no_user => 1 );
+    ok( $run->{marker_text} =~ /\twhoami(?:\t|\n)/, 'premise: the unanswering whoami really was spawned' )
+      or diag diag_run($run);
+    ok( !$run->{harness_timed_out} && defined $run->{elapsed} && $run->{elapsed} < 5.5,
+        'an unanswering whoami stops at the named timeout' )
+      or diag diag_run($run);
+    like( $run->{result}, qr/error=/, 'no user on a whoami timeout: the set refuses, never invents an identity' )
+      or diag diag_run($run);
+    ok( names_timeout( $run, $dir, 'whoami' ),
+        'the whoami timeout diagnostic names the path concerned, whoami and the timeout' )
+      or diag diag_run($run);
+}
+
+# --- Nothing left behind: the spawned subtree ---
+{
+    my $run = drive( seat => 'read', paths => [$dir], mode => 'hang_tree' );
+    my ($fake_pid)  = $run->{marker_text} =~ /\A(\d+)\t/;
+    my ($grand_pid) = slurp( $run->{grandchild} ) =~ /(\d+)/;
+    ok( $fake_pid && $grand_pid, 'premise: the unanswering spawn and its grandchild both testified' )
+      or diag diag_run($run);
+    my $alive = sub {
+        my ($pid) = @_;
+        return 0 if !$pid || !kill( 0, $pid );
+        # A zombie is terminated, only unreaped: a container
+        # PID 1 that never waits keeps the slot for ever, and
+        # kill 0 alone would call that a survivor.
+        my $stat = slurp("/proc/$pid/stat");
+        return 0 if $stat =~ /\) Z /;
+        return 1;
+    };
+    my $deadline = Time::HiRes::time() + 5;
+    Time::HiRes::sleep(0.1)
+      while ( $alive->($fake_pid) || $alive->($grand_pid) ) && Time::HiRes::time() < $deadline;
+    ok( !$run->{harness_timed_out} && !$alive->($fake_pid) && !$alive->($grand_pid),
+        'the spawned subtree is terminated on expiry: no icacls or grandchild left behind' )
+      or diag diag_run($run) . " fake=$fake_pid grandchild=$grand_pid";
+}
+
+# --- The serial chain on a dead share ---
+{
+    my @chain = map { my $d = File::Spec->catdir( $work, "chain$_" ); make_path($d); $d } 1 .. 3;
+    my $run = drive( seat => 'chain', paths => \@chain, mode => 'hang', bound => 15 );
+    ok( !$run->{harness_timed_out} && defined $run->{elapsed} && $run->{elapsed} < 8,
+        'three directories against an unanswering icacls finish in bounded time' )
+      or diag diag_run($run);
+    is( scalar( () = $run->{result} =~ /answer=undef/g ), 3,
+        'every chain path degrades undef, none verified' )
+      or diag diag_run($run);
+    ok( !( grep { !names_timeout( $run, $_, 'icacls' ) } @chain ),
+        'each timed-out chain path is named in its diagnostic' )
+      or diag diag_run($run);
+}
+
+# --- The public road, real Windows only ---
+SKIP: {
+    skip 'windows_acl_is_owner_only is real-Windows gated; this leg does not judge it', 3
+      if $^O ne 'MSWin32';
+    my $owner = drive( seat => 'public', paths => [$dir], mode => 'ok' );
+    like( $owner->{result}, qr/answer=verdict=1/, 'Windows: an owner-only path verifies exactly as before' )
+      or diag diag_run($owner);
+    my $other = drive( seat => 'public', paths => [$dir], mode => 'other' );
+    like( $other->{result}, qr/answer=verdict=0/, 'Windows: a non-owner-only path still fails the check' )
+      or diag diag_run($other);
+    my $hung = drive( seat => 'public', paths => [$dir], mode => 'hang' );
+    ok( !$hung->{harness_timed_out} && $hung->{result} =~ /answer=undef/
+          && names_timeout( $hung, $dir, 'icacls' ),
+        'Windows: a timed-out public check is undef with the path named, never verified' )
+      or diag diag_run($hung);
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1283-issue781-icacls-timeout.t - icacls and whoami spawns are bounded
+
+=head1 PURPOSE
+
+Pins issue 781 on master faa010c41a19: the icacls read, the
+icacls set and the whoami fallback in Platform.pm each stop
+at one named timeout when the spawn never answers, the
+diagnostic names the path, the spawn and the timeout, a
+timed-out read degrades undef exactly as an icacls failure
+and never verifies a path owner-only, the set keeps its
+fail-closed death, the spawned subtree is terminated, a
+serial chain of three directories finishes bounded with
+each path named, and the happy path parses, grants and
+identifies exactly as before with no new output. The named
+timeout and argv seam contract, and why a PATH fake cannot
+stage this on Windows, stand in the file header. Taskkill
+and stop bounds stay with issue 618; the CIM, Move-Item,
+netstat and git seats are out of scope.
+
+=head1 WHY IT EXISTS
+
+The read runs first for every directory in every ensure_dir
+chain and every secured file, synchronously and unbounded,
+so a home on a dead UNC share was a silent hang per path
+with nothing named and Ctrl-C the only way out. The
+degrading wrappers catch a failure, never a hang.
+
+=head1 WHEN TO USE
+
+Run it when changing the Windows ACL seats in Platform.pm,
+the bounded spawn helper behind them, the timeout, or the
+degrading securing wrappers in PathRegistry.
+
+=head1 HOW TO USE
+
+Run it with prove from the checkout root, built first, as in
+the examples. Each seat call runs in its own bounded driver
+child against a fake command that testifies before it hangs,
+so no share, server or network is needed and a hanging seat
+reds its cells instead of the file. The public
+windows_acl_is_owner_only cells skip by name off real
+Windows; a skip is never a pass.
+
+=head1 WHAT USES IT
+
+The issue 781 pair, the pin attack and hostile read on the
+fix, and every later proof leg that runs the ordinary test
+list.
+
+=head1 EXAMPLES
+
+  prove -Iblib/lib -Iblib/arch -Ilib t/1283-issue781-icacls-timeout.t
+  prove -v -Iblib/lib -Iblib/arch -Ilib t/1283-issue781-icacls-timeout.t
+
+=cut
