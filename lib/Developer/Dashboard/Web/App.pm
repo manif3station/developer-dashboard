@@ -489,7 +489,7 @@ sub _request_config_snapshot {
     my @skill_entries;
     my $watch_paths;
     $watch_paths = $self->_config_snapshot_watch_paths( \@skill_entries );
-    $portable_signature = $self->_config_snapshot_portable_signature( $watch_paths, \@skill_entries, $watcher ? 1 : 0 );
+    $portable_signature = $self->_config_snapshot_portable_signature( $watch_paths, \@skill_entries );
     if ( !$watcher ) {
         if ( ref($cached) eq 'HASH' ) {
             if ( defined $cached->{environment_signature} ) {
@@ -561,7 +561,7 @@ sub _request_config_snapshot {
     if ($watch_ready) {
         my @fresh_skill_entries;
         my $fresh_paths = $self->_config_snapshot_watch_paths( \@fresh_skill_entries );
-        my $fresh_portable_signature = $self->_config_snapshot_portable_signature( $fresh_paths, \@fresh_skill_entries, 1 );
+        my $fresh_portable_signature = $self->_config_snapshot_portable_signature( $fresh_paths, \@fresh_skill_entries );
         if ( join( "\0", @{$fresh_paths} ) eq join( "\0", @{$watch_paths} )
             && defined $portable_signature
             && $fresh_portable_signature eq $portable_signature
@@ -599,19 +599,24 @@ sub _request_config_snapshot {
 
 # _config_snapshot_portable_signature($watch_paths, $skill_entries)
 # Builds a cross-platform freshness signature for configuration snapshots.
-# Directory metadata catches layer and skill additions/removals. When native
-# filesystem notifications are unavailable, SHA-256 of every exact config
-# input catches same-size in-place edits regardless of timestamp resolution.
-# With a native watcher, high-resolution metadata provides a cheap guard against
-# delayed event delivery while the watcher remains the primary invalidator.
+# Directory metadata catches layer and skill additions/removals, and SHA-256
+# of every exact config input catches same-size in-place and utime-disguised
+# edits regardless of timestamp resolution, on every road: portable, native
+# watcher, and the watcher-rejected fallback. ctime (stat field 10) is
+# deliberately not signed. A just-closed file's ctime can refine forward by
+# sub-millisecond steps with no write (issue 761), so signing it rebuilt
+# unchanged snapshots; no bucket, tolerance or settle sleep can tell that
+# refinement from a disguised edit inside the same window, which is exactly
+# what the content digest decides. Device, inode, mode, size and mtime still
+# sign every directory and file, and a native watcher event still
+# invalidates in _request_config_snapshot().
 # Input: array reference of existing directories returned by
 # _config_snapshot_watch_paths(), and optional array reference of installed
-# skill entries captured during that same discovery pass, plus an optional true
-# value to omit content reads when a native watcher is active.
+# skill entries captured during that same discovery pass.
 # Output: deterministic SHA-256 signature string; filesystem read failures die
 #         visibly rather than allowing stale configuration to be reused.
 sub _config_snapshot_portable_signature {
-    my ( $self, $watch_paths, $skill_entries, $metadata_only ) = @_;
+    my ( $self, $watch_paths, $skill_entries ) = @_;
     die "Config snapshot watch paths must be an array reference\n"
       if ref($watch_paths) ne 'ARRAY';
     die "Config snapshot skill entries must be an array reference\n"
@@ -638,6 +643,26 @@ sub _config_snapshot_portable_signature {
             } @{ $skill->{layers} };
         }
     }
+    if ( blessed($paths) && $paths->can('nested_skill_entries') ) {
+
+        # Nested skill config is merged at every depth: Config
+        # _skill_config_entries() walks this same recursive enumerator and
+        # skips only the top-level (fewer than two segments) entries, which
+        # the installed layers above already sign. Mirror that selection
+        # exactly, disabled nested skills included in neither, so every
+        # config/config.json the merge can read is digested here however
+        # deep it stands. Their watched directories do not move on an
+        # in-place edit, so without this a nested edit, plain or disguised,
+        # served the old snapshot until a native event (issue 761). A
+        # depth cap or a one-level skills scan would leave deeper skills
+        # stale in the same way.
+        for my $nested ( $paths->nested_skill_entries ) {
+            next if ref($nested) ne 'HASH' || ref( $nested->{segments} ) ne 'ARRAY';
+            next if @{ $nested->{segments} } < 2;
+            next if !defined $nested->{dir} || ref( $nested->{dir} ) || $nested->{dir} eq '';
+            push @files, File::Spec->catfile( $nested->{dir}, 'config', 'config.json' );
+        }
+    }
     if ( blessed($paths) && $paths->can('current_project_root') ) {
         my $project = $config->{repo_root} || $paths->current_project_root;
         push @files, File::Spec->catfile( $project, '.developer-dashboard.json' )
@@ -651,7 +676,7 @@ sub _config_snapshot_portable_signature {
         my @stat = $self->_config_snapshot_stat($directory);
         die "Unable to inspect config snapshot directory '$directory': $!\n" if !@stat;
         push @inventory,
-          [ 'directory', $directory, @link_stat[ 0, 1, 2, 7, 9, 10 ], @stat[ 0, 1, 2, 7, 9, 10 ] ];
+          [ 'directory', $directory, @link_stat[ 0, 1, 2, 7, 9 ], @stat[ 0, 1, 2, 7, 9 ] ];
     }
     my %seen;
     for my $file ( sort grep { defined $_ && !ref($_) && $_ ne '' && !$seen{$_}++ } @files ) {
@@ -663,7 +688,7 @@ sub _config_snapshot_portable_signature {
         my @stat = $self->_config_snapshot_stat($file);
         die "Unable to inspect config snapshot file '$file': $!\n" if !@stat;
         my $digest;
-        if ( -f $file && !$metadata_only ) {
+        if ( -f $file ) {
             my $fh = $self->_config_snapshot_open($file);
             die "Unable to read config snapshot file '$file': $!\n" if !$fh;
             my $sha = Digest::SHA->new(256);
@@ -673,7 +698,7 @@ sub _config_snapshot_portable_signature {
             $digest = $sha->hexdigest;
         }
         push @inventory,
-          [ 'file', $file, @link_stat[ 0, 1, 2, 7, 9, 10 ], @stat[ 0, 1, 2, 7, 9, 10 ], $digest ];
+          [ 'file', $file, @link_stat[ 0, 1, 2, 7, 9 ], @stat[ 0, 1, 2, 7, 9 ], $digest ];
     }
     return sha256_hex( json_encode(\@inventory) );
 }
