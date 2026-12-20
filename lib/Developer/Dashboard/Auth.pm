@@ -291,20 +291,37 @@ sub remove_user {
 }
 
 # login_page(%args)
-# Builds the helper login page HTML.
-# Input: optional message text and optional redirect_to path/query string.
+# Builds the helper login page HTML in the approved design (issue
+# 739). A failed attempt is a structured fact the caller states with
+# the failed flag, never a message string matched here: the failure
+# words handed over as an ordinary message stay an ordinary message.
+# The submitted username may be handed back to keep in the field,
+# escaped for the attribute exactly; a password is never taken or
+# shown in any state. Focus: the password on failure with a kept
+# username, the username otherwise, exactly one autofocus always.
+# The page stands alone: no script, no external asset, one form.
+# Input: optional message text, optional failed boolean, optional
+#        username to retain, optional redirect_to path/query string.
 # Output: HTML string.
 sub login_page {
     my ( $self, %args ) = @_;
-    my $message = $args{message} || 'Helper access requires login.';
+    my $failed   = $args{failed} ? 1 : 0;
+    my $username = defined $args{username} ? $args{username} : '';
+    my $message  = $args{message}
+      || ( $failed ? 'Invalid username or password.' : 'Helper access requires login.' );
     my $redirect_to = defined $args{redirect_to} ? $args{redirect_to} : '';
-    $message =~ s/&/&amp;/g;
-    $message =~ s/</&lt;/g;
-    $message =~ s/>/&gt;/g;
-    $redirect_to =~ s/&/&amp;/g;
-    $redirect_to =~ s/</&lt;/g;
-    $redirect_to =~ s/>/&gt;/g;
-    $redirect_to =~ s/"/&quot;/g;
+    for my $text ( $message, $username, $redirect_to ) {
+        $text =~ s/&/&amp;/g;
+        $text =~ s/</&lt;/g;
+        $text =~ s/>/&gt;/g;
+        $text =~ s/"/&quot;/g;
+    }
+    my $notice = $failed
+      ? qq{<p class="alert" role="alert">$message</p>}
+      : "<p>$message</p>";
+    my $password_focus = $failed && length $username;
+    my $username_autofocus = $password_focus ? '' : ' autofocus';
+    my $password_autofocus = $password_focus ? ' autofocus' : '';
     return <<"HTML";
 <!DOCTYPE html>
 <html lang="en">
@@ -313,23 +330,27 @@ sub login_page {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Developer Dashboard Login</title>
   <style>
-    body { margin: 0; font-family: Georgia, serif; background: #f6efe4; color: #1f2a2e; }
-    main { max-width: 520px; margin: 60px auto; background: #fffdf8; border: 1px solid #ddd3c2; padding: 28px; }
-    label { display: block; margin: 14px 0 6px; }
-    input { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; }
-    button { margin-top: 18px; padding: 10px 18px; font-size: 16px; }
+    body { margin: 0; font-family: -apple-system, Segoe UI, Roboto, sans-serif; background: #f7f9fb; color: #1c2733; }
+    header { background: #16212e; color: #ffffff; padding: 16px 20px; font-weight: 700; }
+    main { max-width: 380px; margin: 60px auto; background: #ffffff; border: 1px solid #d5dde5; border-radius: 12px; padding: 24px; }
+    .alert { background: #fdecec; border: 1px solid #e5a3a3; color: #7a1f1f; padding: 10px 12px; border-radius: 8px; }
+    label { display: block; margin: 14px 0 6px; font-size: 13px; }
+    input { width: 100%; box-sizing: border-box; padding: 10px; border: 1px solid #b9c7d6; border-radius: 8px; }
+    input:focus { outline: 2px solid #2273c2; }
+    button { margin: 18px 0 0; background: #2273c2; color: #ffffff; border: 0; border-radius: 8px; padding: 11px 18px; font-weight: 600; }
   </style>
 </head>
 <body>
+<header>Developer Dashboard</header>
 <main>
-  <h1>Developer Dashboard</h1>
-  <p>$message</p>
+  <h1>Login</h1>
+  $notice
   <form method="post" action="/login">
     <input name="redirect_to" type="hidden" value="$redirect_to">
     <label for="username">Username</label>
-    <input id="username" name="username" type="text" autocomplete="username">
+    <input id="username" name="username" type="text" autocomplete="username" value="$username" required$username_autofocus>
     <label for="password">Password</label>
-    <input id="password" name="password" type="password" autocomplete="current-password">
+    <input id="password" name="password" type="password" autocomplete="current-password" required$password_autofocus>
     <button type="submit">Login</button>
   </form>
 </main>
