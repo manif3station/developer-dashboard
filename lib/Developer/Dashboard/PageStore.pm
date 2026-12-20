@@ -168,8 +168,27 @@ sub save_page_with_ordering {
     my $state_file = $self->_ordering_state_file($validated);
     my $lock;
     if ( $state_file && open my $fh, '+>>', $state_file ) {
-        $lock = $fh;
-        flock $lock, LOCK_EX;
+        if ( flock $fh, LOCK_EX ) {
+            $lock = $fh;
+        }
+        else {
+            close $fh;
+        }
+    }
+    if ( $ordering && !$lock ) {
+
+        # No lock, no ordered save. Where the ordering home
+        # cannot be made, its state file cannot be opened, or
+        # the lock itself is refused, checking the base unlocked
+        # would let two same-base processes both pass and both
+        # be acked - the exact guarantee this road claims, lost
+        # in silence. Fail loud before anything is written, so
+        # the standing disk is unchanged and no carrier is ever
+        # acked without the lock. There is no degradation path.
+        # The legacy road, which checks nothing, stands as it
+        # always did.
+        die 'Unable to lock page ordering for an ordered save; '
+          . "nothing was written\n";
     }
     my $done = eval {
         my $current = $self->_existing_page_file($id)
