@@ -3,7 +3,7 @@
 use strict;
 use warnings;
 
-use Encode qw(encode_utf8);
+use Encode qw(encode_utf8 is_utf8);
 use File::Temp qw(tempdir);
 use Test::More;
 
@@ -88,25 +88,87 @@ sub _decls {
     my %d;
     for my $pair ( split /;/, $text ) {
         next if $pair !~ /\A\s*([a-z-]+)\s*:\s*(.+?)\s*\z/s;
-        $d{$1} = _norm($2);
+        my ( $prop, $value ) = ( $1, _norm($2) );
+        # background and background-color are one judgement, in the
+        # order written, within a rule and across rules alike.
+        $prop = 'background' if $prop eq 'background-color';
+        $d{$prop} = $value;
     }
-    # background and background-color are one judgement here.
-    $d{background} = $d{'background-color'} if !exists $d{background} && exists $d{'background-color'};
     return \%d;
+}
+
+# Fail closed, no cascade engine: this reader judges only single
+# compound selectors (tag or *, classes, ids, an optional trailing
+# :focus) with plain declarations. Anything it cannot judge --
+# at-rules (so no media rule can hide a phone design the base pins
+# green; the max-width card must stand without one), !important,
+# other pseudos, attribute selectors, combinators or ancestor
+# selectors whose nesting is unproven, var()/calc() and friends,
+# custom properties, unparseable text -- is a named fault the page
+# reds on, never silently skipped or miscounted. The implementer
+# styles this one small page inside that shape.
+sub _selector_ok {
+    my ($selector) = @_;
+    return $selector =~ /\A(?:[a-zA-Z][a-zA-Z0-9-]*|\*)?(?:[.#][A-Za-z0-9_-]+)*(?::focus)?\z/
+      && $selector ne '';
+}
+
+sub _css_blocks {
+    my ($html) = @_;
+    my @blocks;
+    while ( $html =~ m{<style[^>]*>(.*?)</style>}gs ) {
+        my $css = $1;
+        $css =~ s{/\*.*?\*/}{}gs;
+        push @blocks, $css;
+    }
+    return @blocks;
+}
+
+sub css_faults {
+    my ($html) = @_;
+    my @faults;
+    for my $css ( _css_blocks($html) ) {
+        push @faults, 'at-rule'     if $css =~ /\@/;
+        push @faults, '!important'  if $css =~ /!/;
+        push @faults, 'var/calc/env/attr' if $css =~ /\b(?:var|calc|env|attr)\s*\(/i;
+        push @faults, 'custom property'   if $css =~ /--[\w-]+\s*:/;
+        my $rest = $css;
+        while ( $rest =~ s/\A\s*([^{}]+)\{([^{}]*)\}//s ) {
+            my ( $selectors, $body ) = ( $1, $2 );
+            for my $selector ( split /,/, $selectors ) {
+                $selector =~ s/\A\s+|\s+\z//g;
+                push @faults, "unjudgeable selector '$selector'" if !_selector_ok($selector);
+            }
+            for my $pair ( split /;/, $body ) {
+                next if $pair =~ /\A\s*\z/;
+                push @faults, "unjudgeable declaration '$pair'"
+                  if $pair !~ /\A\s*[a-z-]+\s*:\s*\S.*?\s*\z/s;
+            }
+        }
+        push @faults, 'unparseable stylesheet text' if $rest =~ /\S/;
+    }
+    while ( $html =~ /\bstyle\s*=\s*"([^"]*)"/gi ) {
+        my $inline = $1;
+        push @faults, 'inline !important'       if $inline =~ /!/;
+        push @faults, 'inline var/calc/env/attr' if $inline =~ /\b(?:var|calc|env|attr)\s*\(/i;
+        push @faults, 'inline custom property'   if $inline =~ /--[\w-]+\s*:/;
+    }
+    return \@faults;
 }
 
 sub _rules {
     my ($html) = @_;
     my @rules;
-    while ( $html =~ m{<style[^>]*>(.*?)</style>}gs ) {
-        my $css = $1;
-        $css =~ s{/\*.*?\*/}{}gs;
-        # Media wrappers are not judged: the approved values must
-        # stand in the base rules every viewport starts from.
-        $css =~ s/\@media[^{]*\{(?:[^{}]|\{[^{}]*\})*\}//gs;
+    for my $css ( _css_blocks($html) ) {
         while ( $css =~ /([^{}]+)\{([^{}]*)\}/g ) {
             my ( $selectors, $body ) = ( $1, $2 );
-            push @rules, [ $_, _decls($body) ] for map { my $s = $_; $s =~ s/\A\s+|\s+\z//g; $s } split /,/, $selectors;
+            for my $selector ( split /,/, $selectors ) {
+                $selector =~ s/\A\s+|\s+\z//g;
+                # An unjudgeable selector counts for nothing here and
+                # reds in css_faults; it can never carry a mock value.
+                next if !_selector_ok($selector);
+                push @rules, [ $selector, _decls($body), scalar @rules ];
+            }
         }
     }
     return \@rules;
@@ -119,35 +181,46 @@ sub _attrs {
     return \%a;
 }
 
-# Declarations reaching one element, later rules winning, inline last.
-# A selector counts when its final compound names this tag, one of its
-# classes, or its id, and every part of that compound matches.
+# Declarations reaching one element, simple specificity first (ids,
+# then classes and :focus, then tag), source order inside one
+# specificity, inline style last.
 sub style_of {
     my ( $html, $tag_html, %opt ) = @_;
     return {} if !defined $tag_html;
     my ($tag) = $tag_html =~ /\A<\s*([a-zA-Z0-9]+)/;
     my $attrs = _attrs( substr $tag_html, length($tag) + 1 );
     my %class = map { $_ => 1 } split /\s+/, ( $attrs->{class} || '' );
-    my %out;
+    my @matching;
     for my $rule ( @{ _rules($html) } ) {
-        my ( $selector, $decls ) = @$rule;
-        my $focus = $selector =~ /:focus\b/ ? 1 : 0;
-        next if $focus != ( $opt{focus} ? 1 : 0 );
-        $selector =~ s/:[a-z-]+(?:\([^)]*\))?//g;
-        my ($compound) = $selector =~ /([^\s>+~]+)\s*\z/;
-        next if !defined $compound || $compound eq '';
+        my ( $selector, $decls, $order ) = @$rule;
+        my $focus = $selector =~ s/:focus\z// ? 1 : 0;
+        # Focused, the base rules stand too and :focus joins them by
+        # specificity; inline style below still wins, as in a browser.
+        next if $focus && !$opt{focus};
         my $ok = 1;
-        my $named = 0;
-        if ( $compound =~ /\A([a-zA-Z][a-zA-Z0-9]*|\*)/ ) {
+        my ( $ids, $classes, $tags ) = ( 0, $focus, 0 );
+        if ( $selector =~ /\A([a-zA-Z][a-zA-Z0-9-]*|\*)/ ) {
             $ok = 0 if $1 ne '*' && lc $1 ne lc $tag;
-            $named = 1 if $1 ne '*';
+            $tags = 1 if $1 ne '*';
         }
-        while ( $compound =~ /\.([A-Za-z0-9_-]+)/g ) { $ok = 0 if !$class{$1}; $named = 1 }
-        while ( $compound =~ /#([A-Za-z0-9_-]+)/g )  { $ok = 0 if ( $attrs->{id} || '' ) ne $1; $named = 1 }
-        next if !$ok || ( !$named && !$opt{focus} );
-        $out{$_} = $decls->{$_} for keys %$decls;
+        while ( $selector =~ /\.([A-Za-z0-9_-]+)/g ) { $ok = 0 if !$class{$1}; $classes++ }
+        while ( $selector =~ /#([A-Za-z0-9_-]+)/g )  { $ok = 0 if ( $attrs->{id} || '' ) ne $1; $ids++ }
+        next if !$ok;
+        push @matching, [ [ $ids, $classes, $tags ], $order, $decls ];
     }
-    if ( !$opt{focus} && $attrs->{style} ) {
+    my %out;
+    for my $m (
+        sort {
+            $a->[0][0] <=> $b->[0][0]
+              || $a->[0][1] <=> $b->[0][1]
+              || $a->[0][2] <=> $b->[0][2]
+              || $a->[1] <=> $b->[1]
+        } @matching
+      )
+    {
+        $out{$_} = $m->[2]{$_} for keys %{ $m->[2] };
+    }
+    if ( $attrs->{style} ) {
         my $inline = _decls( $attrs->{style} );
         $out{$_} = $inline->{$_} for keys %$inline;
     }
@@ -191,6 +264,12 @@ sub standalone {
     unlike( $html, qr/<script\b/i,          "$where: no JavaScript" );
     unlike( $html, qr/<link\b|\@import|url\s*\(/i, "$where: no external stylesheet or asset" );
     unlike( $html, qr/\b(?:src|href)\s*=\s*"(?:https?:)?\/\//i, "$where: nothing fetched from another origin" );
+    unlike( $html, qr/\son[a-z]+\s*=/i,     "$where: no inline event handler" );
+    unlike( $html, qr/javascript\s*:/i,     "$where: no javascript: URL" );
+    unlike( $html, qr/\b(?:src|srcset|poster)\s*=/i, "$where: no src of any origin" );
+    unlike( $html, qr/<(?:img|iframe|object|embed|video|audio|source|track)\b/i,
+        "$where: no embedded asset element" );
+    is_deeply( css_faults($html), [], "$where: the stylesheet stands inside what the pins can judge" );
 }
 
 # --- the plain page, through the outsider challenge ------------------
@@ -207,8 +286,8 @@ like( $plain, qr/<html lang="en">/, 'lang kept' );
 like( $plain, qr/<title>Developer Dashboard Login<\/title>/, 'title kept' );
 like( $plain, qr/name="viewport" content="width=device-width, initial-scale=1"/, 'viewport kept, phone included' );
 like( $plain, qr/<form method="post" action="\/login">/, 'form method and action kept' );
-like( $plain, qr/<label for="username">Username<\/label>/, 'username label wired' );
-like( $plain, qr/<label for="password">Password<\/label>/, 'password label wired' );
+like( $plain, qr/<label\b[^>]*\bfor="username"[^>]*>Username<\/label>/, 'username label wired' );
+like( $plain, qr/<label\b[^>]*\bfor="password"[^>]*>Password<\/label>/, 'password label wired' );
 
 my $hidden = input_tag( $plain, 'redirect_to' );
 ok( $hidden && $hidden =~ /type="hidden"/, 'hidden redirect_to kept' );
@@ -250,18 +329,22 @@ decl_has( $ms, 'border', 'card border as mocked', '1px', 'solid', '#d5dde5' );
 decl_is( $ms, 'border-radius', '12px', 'card radius as mocked' );
 decl_is( $ms, 'padding', '24px', 'card padding as mocked' );
 
-my $label_s = style_of( $plain, tag_for( $plain, qr/<label\b[^>]*>/ ) );
-decl_is( $label_s, 'font-size', '13px', 'labels 13px as mocked' );
-
-my $is = style_of( $plain, $user_tag );
-decl_is( $is, 'padding', '10px', 'input padding as mocked' );
-decl_has( $is, 'border', 'input border as mocked', '1px', 'solid', '#b9c7d6' );
-decl_is( $is, 'border-radius', '8px', 'input radius as mocked' );
-my $fs = style_of( $plain, $user_tag, focus => 1 );
-decl_has( $fs, 'outline', 'a visible focus outline, 2px in the dashboard blue', '2px', 'solid', '#2273c2' );
-unlike( $fs->{outline} || '', qr/\bnone\b/, 'focus is never outlined away' );
+for my $field (qw(username password)) {
+    my $label = tag_for( $plain, qr/<label\b[^>]*\bfor="$field"[^>]*>/ );
+    decl_is( style_of( $plain, $label ), 'font-size', '13px', "the $field label 13px as mocked" );
+    my $tag = $field eq 'username' ? $user_tag : $pass_tag;
+    my $is  = style_of( $plain, $tag );
+    decl_is( $is, 'padding', '10px', "the $field input padding as mocked" );
+    decl_has( $is, 'border', "the $field input border as mocked", '1px', 'solid', '#b9c7d6' );
+    decl_is( $is, 'border-radius', '8px', "the $field input radius as mocked" );
+    my $fs = style_of( $plain, $tag, focus => 1 );
+    decl_has( $fs, 'outline', "the $field focus outline, 2px in the dashboard blue", '2px', 'solid', '#2273c2' );
+    unlike( $fs->{outline} || '', qr/\bnone\b/, "the $field focus is never outlined away" );
+}
 
 my $button = tag_for( $plain, qr/<button\b[^>]*>/ );
+like( $plain, qr/<button\b[^>]*\btype="submit"[^>]*>\s*Login\s*<\/button>/,
+    'the button really submits and says Login' );
 my $bs = style_of( $plain, $button );
 decl_has( $bs, 'background', 'button in the dashboard blue', '#2273c2' );
 decl_is( $bs, 'color', '#ffffff', 'button text white' );
@@ -316,6 +399,9 @@ is( $ures->[1], $fres->[1], 'the same content type' );
 ( my $f_norm = $failed )  =~ s/helper739/USER739/g;
 ( my $u_norm = $unknown ) =~ s/unknown39/USER739/g;
 is( $u_norm, $f_norm, 'unknown user and wrong password are byte-identical apart from the typed username' );
+is_deeply( $ures->[3] || {}, $fres->[3] || {},
+    'and their response headers are identical whole, no header tells them apart' );
+ok( !( $fres->[3] || {} )->{'Set-Cookie'}, 'a failure sets no cookie' );
 
 # Hostile usernames are kept, escaped for the attribute exactly, and
 # cannot break out of the field. The password rides along unique.
@@ -342,6 +428,14 @@ for my $case (
     is( index( $html, 'Hostile-Pw-739!' ), -1, "$what: the password is absent" );
     is( autofocus_count($html), 1, "$what: exactly one autofocus" );
 }
+
+# A non-ASCII username survives the POST decode road exact, as UTF-8.
+my $unicode_name = "caf\x{e9}-\x{7528}\x{6236}739";
+my ( $ncode, $nhtml ) = post_login( username => $unicode_name, password => 'Wrong-739!', redirect_to => '/' );
+is( $ncode, 401, 'a non-ASCII username still the generic failure' );
+my $nbytes = is_utf8($nhtml) ? encode_utf8($nhtml) : $nhtml;
+ok( index( $nbytes, encode_utf8(qq{value="$unicode_name"}) ) >= 0,
+    'the non-ASCII username is kept exact, no mojibake and no loss' );
 
 # Empty and missing fields: required is the browser's courtesy, the
 # server refusal stands generic, and focus goes to the empty username.
@@ -425,7 +519,10 @@ application, helper verification, or the login route.
 
 Run C<prove -lv t/1266-issue739-login-design.t> while iterating, then
 keep it green under C<prove -lr t>. The Ada eyeball comparison is a
-separate gate; these pins judge the markup and the contract.
+separate gate; these pins judge the markup and the contract. The proof
+pack names the auth neighbours whole, including C<t/57-hunt-auth.t>
+whose derivation-count cell judges verification timing, beside t/08,
+t/123 and t/137; timing is that neighbour's, not re-pinned here.
 
 =head1 WHAT USES IT
 
