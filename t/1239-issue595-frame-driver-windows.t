@@ -130,14 +130,26 @@ require Developer::Dashboard::WebSocket;
 #    with PIPE_REJECT_REMOTE_CLIENTS; no Windows call reads that
 #    mode back, so this one field is the creation record and the
 #    hostile read checks it against the CreateNamedPipe call).
-#    The cells do not take the report on trust: the random names
-#    must stand in the operating system's own pipe enumeration
-#    while the companion lives, and the SDDL is parsed here -
-#    a DACL must stand, at least one allow ACE for the current
-#    user SID (asked of the OS, not the report), and no allow
-#    ACE for anyone else (Everyone, Authenticated Users, Users,
-#    another SID, or a NULL/absent DACL all red). Same-user
-#    access alone proves nothing and is never the judgement.
+#    TRUST, NAMED EXACTLY (Iris re-attack, 20 Dec 2026): the
+#    names tie the report to real live pipes (exact enumeration
+#    lines, four distinct names across two spawns), but they do
+#    NOT tie the descriptor to those pipes. An independent
+#    test-side read is not safely available: GetSecurityInfo
+#    needs a handle, and opening a named pipe from the test
+#    (CreateFile) connects as a client and consumes the pipe
+#    instance the companion is serving on, so the test would
+#    break the channel it judges. SDDL ORIGIN IS THEREFORE
+#    HOSTILE-CHECKED, exactly like reject_remote_clients: the
+#    hostile read must verify the report calls GetSecurityInfo
+#    on the HELD handle and converts that descriptor, never a
+#    constructed or intended string, and that CreateNamedPipe
+#    carries PIPE_REJECT_REMOTE_CLIENTS. What the cells judge
+#    here is the descriptor's content, parsed in the test:
+#    owner is the current user SID (asked of the OS), a DACL
+#    stands, every ACE is well-formed A or D (OA/XA or any
+#    other type, or a malformed ACE, reds), at least one allow
+#    for the current user, and no allow for anyone else.
+#    Same-user access alone proves nothing.
 #
 # One fixture home, isolated ports (ephemeral where the driver
 # speaks, free ports elsewhere), every wait bounded, every
@@ -895,15 +907,17 @@ sub _ps_quote {
 sub _sddl_current_user_only {
     my ( $sddl, $sid ) = @_;
     return 0 if !defined $sddl || !defined $sid || $sid eq '';
+    return 0 if $sddl !~ /(?:\A|[^A-Z])O:\Q$sid\E(?![\d-])/;
     return 0 if $sddl !~ /(?:\A|[^A-Z])D:([A-Z]*)((?:\([^)]*\))+)/;
     my $aces = $2;
     my $current_allowed = 0;
     while ( $aces =~ /\(([^)]*)\)/g ) {
         my @field = split /;/, $1, -1;
-        next if @field < 6;
+        return 0 if @field != 6;
         my ( $type, $rights, $ace_sid ) = @field[ 0, 2, 5 ];
-        next if $type ne 'A';
-        return 0 if $rights eq '';
+        return 0 if $type ne 'A' && $type ne 'D';
+        return 0 if $rights eq '' || $ace_sid eq '';
+        next if $type eq 'D';
         return 0 if $ace_sid ne $sid;
         $current_allowed = 1;
     }
@@ -911,13 +925,13 @@ sub _sddl_current_user_only {
 }
 
 subtest 'windows: real non-ANSI home, long command line loud, pipe DACL current user only' => sub {
-    plan tests => 14;
+    plan tests => 15;
 
     {
         my $me = 'S-1-5-21-111-222-333-1001';
         my @table = (
             [ "O:${me}D:P(A;;GA;;;$me)",            1, 'current alone' ],
-            [ "D:(D;;GA;;;WD)(A;;GA;;;$me)",       1, 'deny others, allow current' ],
+            [ "O:${me}D:(D;;GA;;;WD)(A;;GA;;;$me)", 1, 'deny others, allow current' ],
             [ "D:(A;;GA;;;WD)",                    0, 'Everyone' ],
             [ "D:(A;;GA;;;$me)(A;;GR;;;AU)",       0, 'current plus Authenticated Users' ],
             [ "D:(A;;GA;;;$me)(A;;GR;;;BU)",       0, 'current plus Builtin Users' ],
@@ -926,13 +940,20 @@ subtest 'windows: real non-ANSI home, long command line loud, pipe DACL current 
             [ 'D:',                                0, 'empty DACL' ],
             [ 'D:NO_ACCESS_CONTROL',               0, 'no access control' ],
             [ '',                                  0, 'no report' ],
+            [ "O:${me}D:(A;;GA;;;$me)(OA;;GA;;;WD)", 0, 'object allow Everyone' ],
+            [ "O:${me}D:(A;;GA;;;$me)(XA;;GA;;;WD)", 0, 'callback allow Everyone' ],
+            [ "O:${me}D:(A;;GA;;;$me)(A;;GA)",       0, 'malformed ACE under 6 fields' ],
+            [ "O:${me}D:(A;;GA;;;$me;extra)",        0, 'ACE over 6 fields' ],
+            [ "O:S-1-5-21-9-9-9-1002D:(A;;GA;;;$me)", 0, 'other owner' ],
+            [ "D:(A;;GA;;;$me)",                     0, 'no owner' ],
+            [ "O:${me}0D:(A;;GA;;;$me)",             0, 'owner SID prefix of another' ],
         );
         my @wrong = grep { _sddl_current_user_only( $_->[0], $me ) != $_->[1] } @table;
         is_deeply( [ map { $_->[2] } @wrong ], [],
             'dacl parser table: current alone passes; Everyone, AU, BU, another SID, NULL and empty DACLs all red' );
     }
   SKIP: {
-        skip 'Windows deciding cells; this leg is ' . $^O . ', they judge on the Windows leg and are never passes here', 13
+        skip 'Windows deciding cells; this leg is ' . $^O . ', they judge on the Windows leg and are never passes here', 14
           if !$WINDOWS;
 
         # The home name by code point, so no file encoding can
@@ -1062,15 +1083,34 @@ subtest 'windows: real non-ANSI home, long command line loud, pipe DACL current 
         ok( $report->{stdin}{reject_remote_clients}
               && $report->{stdout}{reject_remote_clients},
             'dacl: both control pipes were created PIPE_REJECT_REMOTE_CLIENTS - a remote client can never reach the control channel' );
-        my $pipes = _powershell(
-            "[System.IO.Directory]::GetFiles('\\\\.\\pipe\\') | ForEach-Object { [System.IO.Path]::GetFileName(\$_) }" );
-        my @names = map { my $n = $report->{$_}{name} // ''; $n =~ s{.*[\\/]}{}; $n }
-          qw(stdin stdout);
+        my $pipe_lines = sub {
+            my $out = _powershell(
+                "[System.IO.Directory]::GetFiles('\\\\.\\pipe\\') | ForEach-Object { [System.IO.Path]::GetFileName(\$_) }" );
+            my %line = map { s/\r\z//r => 1 } grep { $_ ne '' } split /\n/, $out;
+            return \%line;
+        };
+        my $names_of = sub {
+            my ($r) = @_;
+            return map { my $n = $r->{$_}{name} // ''; $n =~ s{.*[\\/]}{}; $n } qw(stdin stdout);
+        };
+        my @names = $names_of->($report);
+        my $lines = $pipe_lines->();
         ok( @names == 2 && $names[0] ne '' && $names[0] ne $names[1]
-              && index( $pipes, $names[0] ) >= 0
-              && index( $pipes, $names[1] ) >= 0,
-            'dacl: the reported random pipe names stand live in the OS pipe enumeration, distinct per end - the report is tied to real pipes, not a constant' )
+              && $lines->{ $names[0] } && $lines->{ $names[1] },
+            'dacl: the reported pipe names stand as EXACT lines in the OS pipe enumeration, distinct per end - no substring, tied to real pipes' )
           or diag "names: @names";
+        my ( $driven2, $ready2 ) = $SEAM ? _driven_up() : ( undef, undef );
+        my $report2 = $report_sub && $driven2
+          ? eval { $report_sub->( $driven2->{pid} ) } : undef;
+        $report2 = {} if ref $report2 ne 'HASH';
+        my @four = ( @names, $names_of->($report2) );
+        my %distinct = map { $_ => 1 } grep { $_ ne '' } @four;
+        my $lines2 = $pipe_lines->();
+        ok( $ready2 && @four == 4 && keys %distinct == 4
+              && !grep { !$lines2->{$_} } @four,
+            'dacl randomness: a second spawn gives four distinct pipe names in all, every one an exact live enumeration line - fixed names red' )
+          or diag "names: @four";
+        _retire($driven2) if $driven2;
         _retire($driven) if $driven;
     }
 };

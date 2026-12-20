@@ -706,9 +706,16 @@ sub loud {
         $stderr = <$ef> // '';
         close $ef;
     }
-    my $text = join( ' ', $error // '', @warnings, $stderr );
-    return ( $text =~ /queue/i
-          && $text =~ /bound|full|capacity|limit|overflow|exceed/i ) ? 1 : 0;
+    my $text = join( "\n", $error // '', @warnings, $stderr );
+    # Per sentence, word-bound, negation-aware: "queue
+    # unlimited", "unbounded queue", "queue bound not reached"
+    # and "no queue limit exceeded" are the opposite of loud.
+    for my $sentence ( split /[\n;.]/, $text ) {
+        next if $sentence !~ /\bqueue\b/i;
+        next if $sentence =~ /\b(?:not|never|no|without|unlimited|unbounded)\b/i;
+        return 1 if $sentence =~ /\b(?:bound|bounded|full|capacity|limit|limits|overflow|overflowed|exceed|exceeded|exceeds)\b/i;
+    }
+    return 0;
 }
 my %r;
 # Fill the pipe, queue one verdict, then publish 200 snapshots.
@@ -768,6 +775,11 @@ my %r;
     $r{loud_silent_fault} = loud( '', $fault_cfg );
     $r{loud_vague}        = loud( 'past the cap, refused', fresh() );
     $r{loud_named}        = loud( 'control queue bound reached', fresh() );
+    $r{loud_unlimited}    = loud( 'queue unlimited', fresh() );
+    $r{loud_unbounded}    = loud( 'unbounded queue, growing', fresh() );
+    $r{loud_not_reached}  = loud( 'queue bound not reached', fresh() );
+    $r{loud_no_limit}     = loud( 'no queue limit exceeded', fresh() );
+    $r{loud_fullness}     = loud( 'queue fullness noted', fresh() );
     print STDERR "verdict queue full\n";
     $r{loud_stderr}       = loud( '', fresh() );
 }
@@ -814,6 +826,8 @@ subtest 'queues: count and bytes bounded loud, registry latest-wins, verdicts ne
           or diag "child rc $rc";
         $r ||= {};
         ok( !$r->{loud_silent_eof} && !$r->{loud_silent_fault} && !$r->{loud_vague}
+              && !$r->{loud_unlimited} && !$r->{loud_unbounded}
+              && !$r->{loud_not_reached} && !$r->{loud_no_limit} && !$r->{loud_fullness}
               && $r->{loud_named} && $r->{loud_stderr},
             'queues loud table: silent eof, silent fault flag and vague cap/past words are NOT loud; named queue-bound die and stderr words are' )
           or diag "eof $r->{loud_silent_eof} fault $r->{loud_silent_fault} vague $r->{loud_vague} named $r->{loud_named} stderr $r->{loud_stderr}";
