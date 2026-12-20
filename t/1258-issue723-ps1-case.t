@@ -2,30 +2,18 @@ use strict;
 use warnings;
 use utf8;
 
-# Issue 723 full pins. AC1 staging reproduced on build 1455 (16/16, both arms lost the layer); Ryan ruled drive-letter parity IN and ASCII-only folding. Before that: Windows C ps1
-# descendant checks are case-sensitive (strcmp/strncmp in
-# same_or_descendant_identity) while Perl folds case on a
-# case-tolerant volume, so a miscased cwd may lose ancestor
-# layers. This file stages that on the Windows leg and records
-# resolver spellings; it is not the fix pin set. The miscased
-# cells assert today's PREDICTED broken actuals, so green here
-# means reproduced and red means stop and report to Ryan, never
-# pin a fix for an unreproduced defect. Once AC1 is judged this
-# file is replaced by the real pins.
+# Issue 723 real pins (not staging). AC1 reproduced on build 1455
+# (both arms lost the miscased ancestor layer); Ryan ruled
+# drive-letter canonpath parity IN 723 (not 722) and ASCII-only
+# folding. Cells assert the WANTED behaviour: defect cells red on
+# master, controls green. Hash spelling is asserted exactly
+# (drive letter only converges; miscased spellings keep their own
+# Perl key; orphan trees untouched). Junction identity is 722.
 #
-# A layer is judged by a malformed config.json, as t/1186 does:
-# a layer found dies loudly naming the file, a layer lost
-# renders clean. Same-case twins prove each tree really stages.
-# Git arm: the layer stands between home and the project root,
-# because the project root is derived from the cwd spelling
-# itself and layers under it share its case. No-git arm: the
-# layer stands between home and cwd, where the predicted C
-# road returns no ancestor layers whole.
-#
-# Hash untouched: resolver spellings and hashed roots are
-# recorded by diag, never asserted into a design here. If
-# abs_path and the C identity disagree on the SAME spelling,
-# that belongs with 722, not this ticket.
+# A broken layer is judged by malformed config.json (t/1186): found
+# dies naming the file and decode, lost renders clean. A valid
+# ancestor layer carries its own collector, rendered exactly once
+# beside home. Git arm layer stands between home and project root.
 
 use Config ();
 use Cwd ();
@@ -78,12 +66,24 @@ sub _run_ps1 {
       File::Spec->catdir( $REPO, 'lib' ), ( $ENV{PERL5LIB} || '' );
     my ( $err_fh, $err_name ) = File::Temp::tempfile( UNLINK => 1 );
     binmode $err_fh, ':raw';
-    my $pid = IPC::Open3::open3( undef, my $out_fh, '>&' . fileno($err_fh),
+    my ( $out_fh, $out_name ) = File::Temp::tempfile( UNLINK => 1 );
+    binmode $out_fh, ':raw';
+    my $pid = IPC::Open3::open3( undef, '>&' . fileno($out_fh), '>&' . fileno($err_fh),
         $^X, $HELPER, '--cwd', $cwd, '--mode', 'compact' );
     die "cannot run ps1 helper: $!" if !$pid;
-    binmode $out_fh, ':raw';
-    my $out; { local $/; $out = <$out_fh>; }
-    waitpid $pid, 0; my $status = $?;
+    # Bounded: a hung helper reds by name, never eats the leg.
+    require POSIX;
+    my $status; my $deadline = time + 60;
+    while (1) {
+        my $r = waitpid( $pid, POSIX::WNOHANG() );
+        if ( $r == $pid ) { $status = $?; last }
+        if ( time >= $deadline ) {
+            kill 'KILL', $pid; waitpid $pid, 0;
+            return ( 124, '', '723 TIMEOUT: ps1 helper hung past 60 seconds' );
+        }
+        select undef, undef, undef, 0.1;
+    }
+    seek $out_fh, 0, 0; my $out; { local $/; $out = <$out_fh>; }
     seek $err_fh, 0, 0; my $err; { local $/; $err = <$err_fh>; }
     $out //= ''; $err //= '';
     utf8::decode($out) if !utf8::is_utf8($out);
@@ -129,7 +129,7 @@ sub _roots {
 
 # Perl-built ok + stopped home collectors, t/1186's proven shape.
 sub _collectors {
-    my ( $home, $cwd, $state ) = @_;
+    my ( $home, $cwd, $state, %opt ) = @_;
     my $key;
     {
         local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state;
@@ -144,11 +144,11 @@ sub _collectors {
             [ 'okprobe723', 'K' ], [ 'stopprobe723', 'X' ] ];
         $config->save_global($global);
         my $collector = Developer::Dashboard::Collector->new( paths => $paths );
-        for my $n (qw(okprobe723 stopprobe723)) {
+        for my $n ( qw(okprobe723 stopprobe723), @{ $opt{extra} || [] } ) {
             $collector->mark_run_started( $n, { last_started_at => '2026-01-01T00:00:00' } );
             $collector->mark_run_finished( $n, exit_code => 0 );
         }
-        $collector->record_stopped('stopprobe723');
+        $collector->record_stopped('stopprobe723') if !$opt{unstopped};
         require Developer::Dashboard::JSON;
         my $f = File::Spec->catfile( $paths->collector_dir('stopprobe723'), 'status.json' );
         open my $rfh, '<', $f or die $!; local $/;
@@ -158,7 +158,7 @@ sub _collectors {
         print {$wfh} Developer::Dashboard::JSON::json_encode($rec); close $wfh;
         my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
         $store->sync_collectors( $config->collectors );
-        for my $n (qw(okprobe723 stopprobe723)) {
+        for my $n ( qw(okprobe723 stopprobe723), @{ $opt{extra} || [] } ) {
             my $r = $store->get_indicator($n);
             $store->set_indicator( $n, %{ $r || {} }, status => 'ok' );
         }
@@ -190,14 +190,28 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     # Trailing separators and forward slashes, same tree.
     my ( $rc2, undef, $err2 ) = _run_ps1( $home_lc . '\\', $cwd_uc . '\\', $state . '-trail' );
     isnt( $rc2, 0, "$label miscased trailing separators: layer still found" );
+    like( $err2, qr/MidLayer723/i, "$label trailing: layer named, not any crash" );
+    like( $err2, qr/decode/i, "$label trailing: decode named" );
+    # Redundant and mixed separators.
+    ( my $red_h = $home_lc ) =~ s/\\/\\\\\\\\/g;
+    ( my $red_c = $cwd_uc ) =~ s/\\(\w)/\/$1/;
+    my ( $rcr, undef, $errr ) = _run_ps1( $red_h, $red_c, $state . '-red' );
+    isnt( $rcr, 0, "$label redundant/mixed separators: layer found" );
+    like( $errr, qr/MidLayer723/i, "$label redundant: layer named" );
+    like( $errr, qr/decode/i, "$label redundant: decode named" );
     ( my $fwd_h = $home_lc ) =~ tr{\\}{/};
     ( my $fwd_c = $cwd_uc ) =~ tr{\\}{/};
     my ( $rc3, undef, $err3 ) = _run_ps1( $fwd_h, $fwd_c, $state . '-fwd' );
     isnt( $rc3, 0, "$label miscased forward slashes: layer still found" );
+    like( $err3, qr/MidLayer723/i, "$label forward: layer named" );
+    like( $err3, qr/decode/i, "$label forward: decode named" );
     # Drive case alone: rest exact, drive letters opposite.
     ( my $h_drive = $home ) =~ s/\A([A-Za-z])/$1 =~ tr|A-Z|a-z|r/e;
+    isnt( $h_drive, $home, "$label drive-case premise: drive really differs" );
     my ( $rc4, undef, $err4 ) = _run_ps1( $h_drive, $cwd, $state . '-drive' );
     isnt( $rc4, 0, "$label drive-case alone: layer found" );
+    like( $err4, qr/MidLayer723/i, "$label drive-case: layer named" );
+    like( $err4, qr/decode/i, "$label drive-case: decode named" );
 }
 
 # 2. Stop and home-exclusion seats (a descendant-only fix reds
@@ -240,6 +254,54 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     unlike( $out, qr/[\x{2705}\x{1F6A8}]X/, "$label miscased: stopped collector stays off" );
     is_deeply( _roots($state), [$pkey],
         "$label miscased: exactly Perl's one hashed root, no duplicate-case home root" );
+}
+
+# 2b. Valid ancestor layer exactly once (Priya fault 1), both arms:
+# mid layer carries its own collector M beside home K; stopped X
+# separated by an unstopped twin that really shows it.
+for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
+    my ( $label, $git ) = @$arm;
+    my $base = File::Temp->newdir;
+    my $home = File::Spec->catdir( $base, 'MixedCase723' );
+    my $mid  = File::Spec->catdir( $home, 'MidLayer723' );
+    my $proj = File::Spec->catdir( $mid, 'Proj723' );
+    my $cwd  = File::Spec->catdir( $proj, 'Sub', 'Deep' );
+    make_path($cwd);
+    if ($git) { make_path( File::Spec->catdir( $proj, '.git' ) );
+        open my $fh, '>', File::Spec->catfile( $proj, '.git', 'HEAD' ) or die $!;
+        print {$fh} "ref: refs/heads/case723\n"; close $fh; }
+    my $mdir = File::Spec->catdir( $mid, '.developer-dashboard', 'config' );
+    make_path($mdir);
+    open my $mfh, '>', File::Spec->catfile( $mdir, 'config.json' ) or die $!;
+    print {$mfh} '{"collectors":[{"name":"midprobe723","command":"true","cwd":"home","interval":60,"indicator":{"name":"midprobe723","icon":"M","priority":1}}]}';
+    close $mfh;
+    my $state = File::Spec->catdir( $base, 'state723' );
+    # Unstopped same-case twin: X and M really render.
+    _collectors( $home, $cwd, $state . '-twin', extra => ['midprobe723'], unstopped => 1 );
+    my ( $rc0, $out0, $err0 ) = _run_ps1( $home, $cwd, $state . '-twin' );
+    is( $rc0, 0, "$label valid twin: renders" ) or diag $err0;
+    like( $out0, qr/\x{2705}M/, "$label valid twin: ancestor collector renders same-case" );
+    like( $out0, qr/\x{2705}X/, "$label valid twin: unstopped X renders, so stopped absence is read not dropped" );
+    my $pkey = _collectors( lc $home, uc $cwd, $state, extra => ['midprobe723'] );
+    my ( $rc, $out, $err ) = _run_ps1( lc $home, uc $cwd, $state );
+    is( $rc, 0, "$label valid miscased: renders" ) or diag $err;
+    is( scalar( () = $out =~ /\x{2705}M/g ), 1, "$label valid miscased: ancestor layer exactly once" );
+    is( scalar( () = $out =~ /\x{2705}K/g ), 1, "$label valid miscased: home exactly once beside it" );
+    unlike( $out, qr/[\x{2705}\x{1F6A8}]X/, "$label valid miscased: stopped read and off" );
+    is_deeply( _roots($state), [$pkey], "$label valid miscased: Perl's one root" );
+}
+
+# Drive-root boundary: staging at the real drive root would write
+# C:\.developer-dashboard on the leg, bounded named skip; the
+# identity seam is judged exactly here.
+{
+    ok( Developer::Dashboard::PathIdentity::_same_or_descendant_identity(
+            'C:\Work723\Sub', 'c:\\', separator => '\\', case_tolerant => 1 ),
+        'drive-root seam: miscased drive root is an ancestor, root kept' );
+    ok( !Developer::Dashboard::PathIdentity::_same_or_descendant_identity(
+            'D:\Work723', 'c:\\', separator => '\\', case_tolerant => 1 ),
+        'drive-root seam: other drive never a descendant' );
+  SKIP: { skip 'drive-root helper staging would write the real drive root on the leg, bounded named unrun never a pass', 1; }
 }
 
 # 3. Drive parity and hash controls (ruling: lowercase drive
@@ -320,17 +382,24 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     _broken_layer($mid);
     my ( $rc, $out, $err ) = _run_ps1( $home, $cwd, File::Spec->catdir( $base, 'st' ) );
     isnt( $rc, 0, 'non-ASCII same spelling: layer read exactly' );
+    like( $err, qr/Mid723/, 'non-ASCII: layer named, not any crash' );
+    like( $err, qr/decode/i, 'non-ASCII: decode named' );
+    ok( !utf8::is_utf8($leaf), 'non-ASCII premise: literal is bytes, utf8 flag off' );
   SKIP: {
         skip 'miscased non-ASCII case pairs NOT claimed fixed or proven (Ryan ASCII bound)', 1;
     }
 }
 
 # 6. Case-sensitive directory: staged only if the leg allows it.
+# Perl folds volume-only, so NO Perl parity control here by design
+# (Ryan: req3 per-directory stands; Yusuf queries per-directory
+# or stops to Ryan before implementation).
 {
     my $base = File::Temp->newdir;
     my $dir = File::Spec->catdir( $base, 'Sensitive723' );
     make_path($dir);
-    my $set = system( 'fsutil.exe', 'file', 'setCaseSensitiveInfo', $dir, 'enable' );
+    my $set_out = qx{fsutil.exe file setCaseSensitiveInfo "$dir" enable 2>&1};
+    my $set = $?; diag "723 fsutil rc=$set $set_out";
     make_path( File::Spec->catdir( $dir, 'CaseHome' ) );
     my $distinct = eval { make_path( File::Spec->catdir( $dir, 'casehome' ) );
         opendir my ($dh), $dir or die; my @d = grep { /casehome/i } readdir $dh; closedir $dh; @d == 2 };
@@ -354,11 +423,16 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     my $home = File::Spec->catdir( $base, 'ExtHome723' );
     my $cwd  = File::Spec->catdir( $home, 'work' );
     make_path($cwd);
-    my ( $rc, $out, $err ) = _run_ps1( '\\\\?\\' . $home, $cwd, File::Spec->catdir( $base, 'st' ) );
-    ok( ( $rc == 0 && $out =~ /\d{4}-\d{2}-\d{2}/ ) || ( $rc != 0 && length $err ),
-        'extended-length HOME: correct render or loud error, never crash/empty' )
-      or diag "rc=$rc out=$out err=$err";
-    diag '723 extended roots: ' . join( ' ', @{ _roots( File::Spec->catdir( $base, 'st' ) ) } );
+    # One lawful outcome, Perl parity derived in-cell: Perl builds
+    # state for the extended spelling itself; C must render its
+    # collector from exactly that root, no silent extra root.
+    my $ext = '\\\\?\\' . $home;
+    my $pkey = _collectors( $ext, $cwd, File::Spec->catdir( $base, 'st' ) );
+    my ( $rc, $out, $err ) = _run_ps1( $ext, $cwd, File::Spec->catdir( $base, 'st' ) );
+    is( $rc, 0, 'extended-length HOME: renders exactly as Perl' ) or diag "err=$err";
+    like( $out, qr/\x{2705}K/, 'extended-length: home collector read, not lost' );
+    is_deeply( _roots( File::Spec->catdir( $base, 'st' ) ), [$pkey],
+        'extended-length: exactly Perl root, no silent folded root' );
   SKIP: {
         skip 'UNC cwd needs a share and drive-relative cwd is not a helper spelling, named unrun never passes', 2;
     }
@@ -371,7 +445,7 @@ __END__
 
 =head1 NAME
 
-t/1258-issue723-ps1-case-staging.t - issue 723 Windows C ps1 case identity
+t/1258-issue723-ps1-case.t - issue 723 Windows C ps1 case identity
 
 =head1 PURPOSE
 
