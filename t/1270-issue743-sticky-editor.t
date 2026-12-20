@@ -119,9 +119,16 @@ ok( $long_html !~ /<dialog[\s>]/ && $long_html !~ /showModal/,
     my ( $c, $b ) = get('/app/long743');
     ok( $c == 200 && $b !~ /editor-topbar|editor-rail/,
         'rendered page: no editor chrome, sticky or otherwise' );
-    my ( $c2, $b2 ) = get('/app/no-such-743');
-    ok( $b2 !~ /position:\s*sticky/ || $b2 =~ /editor-topbar/,
-        'missing page: sticky never appears without the editor itself' );
+    # A missing page IS the editor on this product, so no
+    # vacuous missing cell stands here; login and error are
+    # the untouched surfaces.
+    my $login = $auth->login_page( redirect_to => '/app/long743/edit' );
+    ok( $login =~ /<form/ && $login =~ /password/i
+          && $login !~ /editor-topbar|editor-rail|position:\s*sticky/,
+        'login page: real login form, no editor chrome, nothing sticky' );
+    my ( $c3, $b3 ) = get('/no-such-route-743');
+    ok( $c3 == 404 && $b3 =~ /Not found/ && $b3 !~ /editor-topbar|editor-rail|sticky/,
+        'error page: real 404, no editor chrome' );
 }
 
 # Print roads, on the served stylesheet: either a print reset
@@ -149,21 +156,45 @@ sub _media_blocks {
     my ($css) = $long_html =~ m{<style>(.*?)</style>}s;
     $css //= '';
     my @blocks = _media_blocks($css);
+    # Exact selectors only, aggregated across rules: a reset on
+    # .editor-topbar button or .editor-rail-entry resets nothing
+    # that sticks or clips (visitor mutant, 20 Dec).
+    my $decls = sub {
+        my ( $text, $want ) = @_;
+        my $all = '';
+        while ( $text =~ /([^{}]+)\{([^{}]*)\}/g ) {
+            my ( $sels, $d ) = ( $1, $2 );
+            for my $sel ( split /,/, $sels ) {
+                $sel =~ s/\A\s+|\s+\z//g;
+                $all .= " $d" if $sel eq $want;
+            }
+        }
+        return $all;
+    };
     my $print_reset = 0;
     for my $b (@blocks) {
         next unless $b->[0] =~ /\bprint\b/;
+        my $bar  = $decls->( $b->[1], '.editor-topbar' );
+        my $rail = $decls->( $b->[1], '.editor-rail' );
+        # Static alone clips the rail on paper: its viewport
+        # height and own scroll must go too.
         $print_reset = 1
-          if $b->[1] =~ /\.editor-topbar[^{}]*\{[^{}]*position:\s*static/s
-          && $b->[1] =~ /\.editor-rail[^{}]*\{[^{}]*position:\s*static/s;
+          if $bar =~ /position:\s*static/
+          && $rail =~ /position:\s*static/
+          && $rail =~ /max-height:\s*(?:none|unset)/
+          && $rail =~ /(?:\A|[;\s])height:\s*(?:auto|unset)/
+          && $rail =~ /overflow(?:-y)?:\s*visible/;
     }
     my $outside = $css;
     for my $b ( reverse @blocks ) {
         substr( $outside, $b->[2], $b->[3] - $b->[2] ) = ''
           if $b->[0] =~ /\bscreen\b/;
     }
-    my $screen_only = $css =~ /position:\s*sticky/ && $outside !~ /position:\s*sticky/;
+    my $rail_out = $decls->( $outside, '.editor-rail' );
+    my $screen_only = $css =~ /position:\s*sticky/ && $outside !~ /position:\s*sticky/
+      && $rail_out !~ /max-height|overflow|height:\s*(?:calc|[0-9.]+(?:vh|dvh|svh))/;
     ok( $print_reset || $screen_only,
-        'print: sticky chrome reset in print, or confined to screen - the bar never repeats on paper' );
+        'print: exact bar and rail reset in print (static, height and scroll gone), or all of it confined to screen' );
     ok( $css !~ /https?:\/\//, 'no external asset in the editor stylesheet' );
 }
 
@@ -210,6 +241,10 @@ window.addEventListener('load', function(){
  R.buttons=qa('.editor-topbar button,.editor-topbar a').map(function(e){
    return (e.id||e.className)+':'+e.textContent.trim()});
  R.barKids=bar.children.length;
+ R.play0=rect(q('#play-button')); R.save0=rect(q('#editor-save-button'));
+ R.focusable=qa('.editor-rail-entry').filter(function(e){return e.hasAttribute('href')})
+   .map(function(e){return e.querySelector('.editor-rail-name').textContent});
+ R.tabindex=qa('.editor-topbar[tabindex],.editor-topbar [tabindex],.editor-rail[tabindex],.editor-rail [tabindex]').length;
  R.user=!!q('.editor-topbar .user-name-and-icon');
  window.scrollTo(0, document.documentElement.scrollHeight);
  R.scrollY=window.scrollY; R.barB=rect(bar); R.railB=rect(rail);
@@ -271,11 +306,15 @@ sub render {
 sub near { abs( $_[0] - $_[1] ) <= 2 }
 
 SKIP: {
-    skip 'no Chromium on this host: 743 render cells unrun, never passes (gate leg must carry Chromium)', 1
+    # 38 render cells stand below (21 desktop, 901, 900,
+    # 10 phone, root, 3 short, short phone). A skip names
+    # every one: a leg without Chromium never greens by
+    # losing cells from the count.
+    skip 'no Chromium on this host: 743 render cells unrun, never passes (gate leg must carry Chromium)', 38
       if !$browser;
 
     my $d = render( $long_html, '1280,600', 'desktop' );
-    ok( $d, 'desktop: real render measured' ) or skip 'desktop render failed', 1;
+    ok( $d, 'desktop: real render measured' ) or skip 'desktop render failed', 37;
     ok( $d->{entries} == 19 && $d->{names}[-1] eq 'CODE12' && $d->{docH} > $d->{vh} * 4,
         'desktop premise: 19 rail entries to CODE12, page many viewports tall' );
     ok( $d->{railSH} > $d->{vh},
@@ -312,20 +351,29 @@ SKIP: {
         'desktop: sticky, not fixed - chrome stays in flow (ticket-dictated)' );
     is_deeply( $d->{buttons}, [ 'play-button:Play', 'editor-save-button:Save page' ],
         'desktop: same buttons, same order, same words' );
+    # Programmatic scrollTop works under overflow:hidden, so
+    # the computed value is the user-scroll pin (mouse, touch
+    # and keyboard all die under hidden).
+    ok( ( $d->{railOv} // '' ) =~ /\A(?:auto|scroll)\z/,
+        'desktop: rail overflow-y auto or scroll - a person can scroll it, not only a script' );
+    is_deeply( $d->{focusable}, [ 'ICON', 'HEAD' ],
+        'desktop: focusable rail entries exact, focus order unchanged' );
+    is( $d->{tabindex}, 0,
+        'desktop: no tabindex anywhere in the editor chrome (no behaviour change)' );
 
     my $d901 = render( $long_html, '901,600', '901' );
-    ok( $d901 && near( $d901->{barB}{t}, 0 ) && near( $d901->{railB}{t}, $d901->{barB}{b} )
+    ok( $d901 && $d901->{vw} == 901 && ( $d901->{railOv} // '' ) =~ /\A(?:auto|scroll)\z/ && near( $d901->{barB}{t}, 0 ) && near( $d901->{railB}{t}, $d901->{barB}{b} )
           && $d901->{railST} > 0,
         '901px: desktop side of the breakpoint, rail sticky and scrolling' );
 
     my $d900 = render( $long_html, '900,600', '900' );
-    ok( $d900 && near( $d900->{barB}{t}, 0 ) && $d900->{railP} ne 'sticky'
+    ok( $d900 && $d900->{vw} == 900 && near( $d900->{barB}{t}, 0 ) && $d900->{railP} ne 'sticky'
           && $d900->{railP} ne 'fixed',
         '900px: phone side, bar sticky, rail keeps its standing layout' );
 
     my $p = render( $long_html, '500,700', 'phone' );
-    ok( $p, 'phone: real render measured' ) or skip 'phone render failed', 1;
-    ok( near( $p->{barB}{t}, 0 ) && $p->{play}{t} >= 0 && $p->{save}{b} <= $p->{vh},
+    ok( $p, 'phone: real render measured' ) or skip 'phone render failed', 14;
+    ok( $p->{vw} == 500 && near( $p->{barB}{t}, 0 ) && $p->{play}{t} >= 0 && $p->{save}{b} <= $p->{vh},
         'phone: Play and Save in reach at the bottom' );
     is( $p->{playHit}, 'play-button', 'phone: Play hit-testable at the bottom' );
     ok( $p->{railP} ne 'sticky' && $p->{railP} ne 'fixed'
@@ -339,6 +387,12 @@ SKIP: {
         'phone: focused caret block never hidden under the taller phone bar' );
     ok( $p->{siv} && near( $p->{siv}{bar}{t}, 0 ) && $p->{siv}{blk}{t} >= $p->{siv}{bar}{b} - 2,
         'phone: block scrolled into view lands below the bar' );
+    ok( $p->{barB}{h} == $p->{bar0}{h}
+          && $p->{play}{w} == $p->{play0}{w} && $p->{play}{h} == $p->{play0}{h}
+          && $p->{save}{w} == $p->{save0}{w} && $p->{save}{h} == $p->{save0}{h}
+          && near( $p->{play}{t}, $p->{save}{t} )
+          && $p->{play}{r} <= $p->{save}{l} + 2,
+        'phone: position only - bar height and button sizes unchanged, buttons one row, no shrink or wrap' );
 
     my ( $rc, $root_html ) = get('/');
     my $r = $rc == 200 ? render( $root_html, '1280,500', 'root' ) : undef;
@@ -346,12 +400,17 @@ SKIP: {
         'root editor: bar sticky over the chrome strip too, not only the named route' );
 
     my $s = render( $short_html, '1280,1400', 'short' );
-    ok( $s, 'short: real render measured' ) or skip 'short render failed', 1;
+    ok( $s, 'short: real render measured' ) or skip 'short render failed', 3;
     ok( near( $s->{bar0}{t}, 0 ) && near( $s->{rail0}{t}, $s->{bar0}{b} )
           && $s->{railSH} <= $s->{railCH} + 1,
         'short page: chrome in its standing place, rail does not scroll' );
     ok( $s->{rail0}{h} < $s->{vh} - $s->{bar0}{h},
         'short page: rail keeps its content height, never stretched to the viewport' );
+    my $sp = render( $short_html, '500,900', 'short phone' );
+    ok( $sp && $sp->{vw} == 500 && near( $sp->{bar0}{t}, 0 )
+          && $sp->{barP} eq 'sticky' && $sp->{railP} ne 'sticky' && $sp->{railP} ne 'fixed'
+          && $sp->{rail0}{t} > $sp->{form0}{t},
+        'short phone: bar in its standing place, rail standing after the form' );
 }
 
 done_testing();
