@@ -889,6 +889,67 @@ sub _clear_instance_record {
     return unlink($lock_path) ? 1 : 0;
 }
 
+# _take_arbiter_bounded()
+# The takeover arbiter inside a bound, never a hang, and
+# never a clear without it (issue 551, Ryan ruling): a held
+# arbiter must not block a stop or a rollback behind the
+# same holder for ever, but on expiry the caller clears
+# nothing - a clear outside the arbiter could drop a
+# successor record replaced between the read and the clear.
+# The skip is loud, and the standing record is left for the
+# next contender, which an own dead record never latches.
+# Input: runner object.
+# Output: the locked arbiter handle, or undef.
+sub _take_arbiter_bounded {
+    my ($self) = @_;
+    my $arbiter_fh;
+    return undef if !open $arbiter_fh, '>>', $self->_instance_arbiter_path;
+    my $until  = Time::HiRes::time() + 2;
+    my $locked = flock( $arbiter_fh, LOCK_EX | LOCK_NB );
+    while ( !$locked && Time::HiRes::time() < $until ) {
+        Time::HiRes::sleep(0.05);
+        $locked = flock( $arbiter_fh, LOCK_EX | LOCK_NB );
+    }
+    if ( !$locked ) {
+        close $arbiter_fh;
+        warn "system menu instance arbiter is held by another "
+          . "process, so the instance record was not cleared "
+          . "and is left standing for the next contender\n";
+        return undef;
+    }
+    return $arbiter_fh;
+}
+
+# _own_record_identity($record_pid, $record_token, $own_pid, $own_token)
+# Whether a standing record is proven this start's own, by
+# pid and token exactly: a successor at a recycled pid, a
+# tokenless record, or no captured token clears nothing
+# where tokens exist. Only the none-token platform, where
+# no token can exist, keeps the pid match alone, or every
+# clear would latch there.
+# Input: runner object, the record's pid and token, and the
+#        pid and captured token it must match.
+# Output: true only on proven identity.
+sub _own_record_identity {
+    my ( $self, $record_pid, $record_token, $own_pid, $own_token ) = @_;
+    return 0 if !$record_pid || !$own_pid || $record_pid != $own_pid;
+    return 1 if $self->_token_mode eq 'none';
+    return ( defined $own_token && defined $record_token && $record_token eq $own_token )
+      ? 1 : 0;
+}
+
+# _own_spawning_marker($record_pid, $record_token)
+# Whether a spawning marker is this process's own: its pid
+# with the start token this process reads for itself, never
+# the pid alone where tokens exist.
+# Input: runner object and the marker's pid and token.
+# Output: true only on proven identity.
+sub _own_spawning_marker {
+    my ( $self, $record_pid, $record_token ) = @_;
+    return $self->_own_record_identity( $record_pid, $record_token, $$,
+        $self->_own_start_token( $self->_token_mode ) );
+}
+
 # _clear_own_claim($worker_pid)
 # Clears the instance record only when it still stands as
 # this start's own claim - its spawning marker, or the
@@ -912,13 +973,20 @@ sub _clear_instance_record {
 sub _clear_own_claim {
     my ( $self, $worker_pid ) = @_;
     my $lock_path = $self->_instance_lock_path;
-    my $arbiter_fh;
-    return if !open $arbiter_fh, '>>', $self->_instance_arbiter_path;
-    return if !flock( $arbiter_fh, LOCK_EX );
+    # Proven token only (issue 551 hostile seat 2): the pid
+    # alone cleared a successor at the reaped worker's pid, a
+    # tokenless record, or a marker carrying another token.
+    # The worker's token stands captured at spawn and the
+    # spawner's own is readable; what is not proven own is
+    # left for the next contender. Bounded arbiter, loud on
+    # expiry, nothing cleared without it.
+    my $arbiter_fh = $self->_take_arbiter_bounded or return;
     my ( $record_pid, $record_token, $spawning ) = $self->_read_instance_record($lock_path);
     if ($record_pid) {
-        my $own = ( $spawning && $record_pid == $$ )
-          || ( !$spawning && defined $worker_pid && $record_pid == $worker_pid );
+        my $own = $spawning
+          ? $self->_own_spawning_marker( $record_pid, $record_token )
+          : $self->_own_record_identity( $record_pid, $record_token,
+              $worker_pid, $self->{menu_pid_token} );
         $self->_clear_instance_record if $own;
     }
     close $arbiter_fh;
@@ -2022,14 +2090,21 @@ sub stop {
     # tokens the record is pid-only, and the check is the
     # pid match against the record this start left together
     # with that record's generation, which a successor's
-    # identical text cannot reproduce. Best effort
-    # throughout: stop is called on unwind paths and must
-    # not fail on the record's account.
+    # identical text cannot reproduce. A record judged not
+    # this start's own is no failure; an arbiter that cannot
+    # be taken is, below.
+    my $arbiter_taken = 1;
     eval {
-        my $lock_path    = $self->_instance_lock_path;
-        my $arbiter_path = $self->_instance_arbiter_path;
-        open my $arbiter_fh, '>>', $arbiter_path or die "arbiter: $!";
-        flock( $arbiter_fh, LOCK_EX ) or die "arbiter flock: $!";
+        my $lock_path = $self->_instance_lock_path;
+        # Bounded, loud, nothing cleared without the arbiter:
+        # an unbounded flock here hung service stop for ever
+        # behind a holder (issue 551). Bounded is not clean,
+        # though: the worker ended, but its claim could not
+        # even be judged, so the shutdown stands unconfirmed
+        # over the service result, never a silent success
+        # beside a standing record.
+        my $arbiter_fh = $self->_take_arbiter_bounded;
+        if ( !$arbiter_fh ) { $arbiter_taken = 0; die "arbiter held\n" }
         my ( $record_pid, $record_token, $spawning ) = $self->_read_instance_record($lock_path);
         my $snapshot = $self->{_instance_record};
         my $generation = $self->_record_generation($lock_path);
@@ -2059,11 +2134,12 @@ sub stop {
                         && _same_record_generation( $generation, $snapshot->[2] ) )
                       || ( defined $snapshot->[1] && defined $record_token
                            && $record_token eq $snapshot->[1] ) ) )
-               || ( $spawning && $record_pid == $$ ) );
+               || ( $spawning
+                    && $self->_own_spawning_marker( $record_pid, $record_token ) ) );
         $self->_clear_instance_record if $mine;
         close $arbiter_fh;
     };
-    return 1;
+    return $arbiter_taken ? 1 : undef;
 }
 
 # The spawned menu watcher (issue 551, Michael 17 Dec 2026).
@@ -2619,31 +2695,7 @@ sub _stop_watcher {
             return defined $own_token && defined $record_token && $record_token eq $own_token;
         };
         eval {
-            open my $arbiter_fh, '>>', $self->_instance_arbiter_path or die "arbiter: $!";
-            # Bounded, never a hang, and never an unlink
-            # without the arbiter (issue 551, Ryan ruling):
-            # the no-verdict road stands exactly where a
-            # held arbiter blocked the watcher, so the wait
-            # expires rather than blocking behind the same
-            # holder for ever - but on expiry this stop
-            # clears nothing. An unlink outside the arbiter
-            # could drop a successor record replaced between
-            # the read and the unlink; the standing dead
-            # record is left for the next contender, which
-            # it never latches.
-            my $until  = Time::HiRes::time() + 2;
-            my $locked = flock( $arbiter_fh, LOCK_EX | LOCK_NB );
-            while ( !$locked && Time::HiRes::time() < $until ) {
-                Time::HiRes::sleep(0.05);
-                $locked = flock( $arbiter_fh, LOCK_EX | LOCK_NB );
-            }
-            if ( !$locked ) {
-                close $arbiter_fh;
-                warn "system menu instance arbiter is held by another "
-                  . "process, so the instance record was not cleared "
-                  . "and is left standing for the next contender\n";
-                return;
-            }
+            my $arbiter_fh = $self->_take_arbiter_bounded or return;
             my ( $record, $record_token, $spawning ) =
               $self->_read_instance_record( $self->_instance_lock_path );
             unlink $self->_instance_lock_path
