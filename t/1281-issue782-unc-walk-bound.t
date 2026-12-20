@@ -66,11 +66,23 @@ use warnings;
 # The cells drive a real share with a runtime layer and a .git inside
 # it, so the positive must arrive on every road, and record every
 # _existing_layer_dirs_for examination with the candidates it actually
-# constructed: an examination that builds no candidate statted
-# nothing, so a bound inside that seam passes exactly as a bound in
-# the climb does. Bare home's own runtime lookup before the climb is
+# constructed, and every cell carries a recording positive - the
+# share root statted exactly once by the climb with home at the share
+# root, a statted examination inside the share on either rooted road
+# - so a concatenation or direct -d rewrite that constructs nothing
+# through the recorded seam reds even when the bare identity premise
+# skips. A climb or clamped-stop bound is required, by ruling: a
+# bound only inside the examination seam, statting nothing yet
+# letting the loop climb lexically through the bare server, reds on
+# the recorded dirname inputs and does not pass. dirname itself is
+# lexical, no IO, and is never claimed as a stat; the shape is
+# required so the loop never leaves the share at all. Home's own
+# runtime lookup before the climb is
 # home intake, not the walk: at most that one bare examination may
-# build candidates, the climb adds none. If path identity does not
+# build candidates, the climb adds none; the climb positives below
+# likewise drop that first home examination before counting, so the
+# share root is counted once for the climb, not twice with intake.
+# If path identity does not
 # see the UNC cwd under the bare home on a leg, that shape is
 # unreachable there and the cell is a named skip with the identities
 # printed, never an assumed spelling.
@@ -298,6 +310,16 @@ sub layer_drive {
 sub statted_exams {
     my ( $want, $exams ) = @_;
     return grep { $_->[0] eq $want && @{ $_->[1] } } @{$exams};
+}
+
+# The climb's own examinations: home's pre-climb runtime lookup is
+# the first examination and is home intake, not the walk, so drop it
+# when it stands. If no such lookup stands, nothing is dropped.
+sub climb_exams {
+    my ( $home, $exams ) = @_;
+    my @climb = @{$exams};
+    shift @climb if @climb && $climb[0][0] eq $home;
+    return \@climb;
 }
 
 sub exam_diag {
@@ -643,11 +665,12 @@ SKIP: {
     {
         my ( $r, $cand, $dirs, $exams ) = layer_drive( $real_share, $layer_cwd );
         ok( grep( { norm($_) eq norm($layer_want) } @{$r} )
+              && statted_exams( $share_norm, climb_exams( $share_norm, $exams ) ) == 1
               && !statted_exams( '//localhost', $exams )
               && !statted_exams( '/', $exams )
               && !forbidden( @{$dirs} )
               && !grep( { norm($_) !~ m{\A//localhost/} } @{$r} ),
-            'ancestor layers: home at the share root finds the layer inside the share, bare server and drive root never examined' )
+            'ancestor layers: home at the share root finds the layer inside the share, share root statted exactly once by the climb, bare server and drive root never examined' )
           or diag "layers=@{$r} exams=" . exam_diag($exams) . " dirnames=@{$dirs}";
     }
   SKIP: {
@@ -671,10 +694,11 @@ SKIP: {
     {
         my ( $r, $cand, $dirs, $exams ) = layer_drive( '\\', $layer_cwd );
         ok( grep( { norm($_) eq norm($layer_want) } @{$r} )
+              && statted_exams( norm("$realunc\\layers\\a"), climb_exams( '/', $exams ) ) == 1
               && !statted_exams( '//localhost', $exams )
               && !forbidden( @{$dirs} )
               && !grep( { norm($_) !~ m{\A//localhost/} } @{$r} ),
-            'ancestor layers: rooted home finds the layer inside the share on whichever road identity takes, bare server never examined by the climb' )
+            'ancestor layers: rooted home finds the layer inside the share on whichever road identity takes, a directory inside the share statted exactly once by the climb, bare server never examined by the climb' )
           or diag "layers=@{$r} exams=" . exam_diag($exams) . " dirnames=@{$dirs}";
     }
 }
