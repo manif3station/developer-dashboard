@@ -19,6 +19,19 @@ use warnings;
 # validator). Windows ctime is creation time, so the ctime-move cells are a
 # named skip there, while the disguised same-size mtime-restored rewrite runs
 # on Windows too and is the deciding same-tick cell. Unrun is never a pass.
+#
+# Seam contract (Ryan, 20 Dec 2026): deciding content means unchanged
+# validation is NOT metadata-only and never claims "without rereading".
+# The honest contract is exactly: no JSON decode, no reconciliation, and
+# at most one content read per file. Every physical status-file read,
+# including any digest/signature read, goes through the existing observable
+# seam _read_indicator_file_bytes_uncached, so the counters below see it;
+# a signature that opens the file elsewhere reads zero here and reds, one
+# that reads twice or decodes reds by name. Edges: an unreadable file
+# reconciles by name without the signature dying, a non-regular file is
+# never opened for content, missing is distinct from empty, a file that
+# vanishes between stat and read differs, and a new hardlink (nlink)
+# reconciles in the safe direction.
 
 use File::Spec;
 use File::Path qw(make_path);
@@ -282,6 +295,121 @@ SKIP: {
     my $result = $store->sync_collectors( \@jobs, %opts );
     is( $result->{unchanged} ? 1 : 0, 1,
         'sync: ctime-only moves keep the Problem 48 fast path' );
+}
+
+
+# --- seam contract: no decode, no reconciliation, one read per file -------
+{
+    my $s = _stage();
+    my $orig_bytes  = \&Developer::Dashboard::IndicatorStore::_read_indicator_file_bytes_uncached;
+    my $orig_decode = \&Developer::Dashboard::IndicatorStore::json_decode_stored;
+    my $orig_plan   = \&Developer::Dashboard::IndicatorStore::_collector_sync_plan;
+    my %reads;
+    my ( $decodes, $plans ) = ( 0, 0 );
+    my $result;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::IndicatorStore::_read_indicator_file_bytes_uncached = sub {
+            $reads{ $_[1] }++;
+            return $orig_bytes->(@_);
+        };
+        local *Developer::Dashboard::IndicatorStore::json_decode_stored = sub {
+            $decodes++;
+            return $orig_decode->(@_);
+        };
+        local *Developer::Dashboard::IndicatorStore::_collector_sync_plan = sub {
+            $plans++;
+            return $orig_plan->(@_);
+        };
+        $result = _unchanged($s);
+    }
+    is( $result, 1, 'seam: unchanged validation still hits the fast path' );
+    is( $reads{ $s->{file} } || 0, 1,
+        'seam: exactly one physical content read per file, through the observable seam' );
+    is( $decodes, 0, 'seam: unchanged validation decodes no JSON' );
+    is( $plans, 0, 'seam: unchanged validation runs no reconciliation plan' );
+}
+
+# --- edges ------------------------------------------------------------------
+SKIP: {
+    skip 'chmod 000 is POSIX here', 2 if $WINDOWS;
+    my $s = _stage();
+    chmod 0000, $s->{file} or die "chmod 000: $!";
+    my $readable = open my $probe, '<:raw', $s->{file};
+    close $probe if $readable;
+    if ($readable) {
+        chmod 0644, $s->{file};
+        skip 'this leg reads chmod 000 anyway (root); unreadable arm judged on a normal leg', 2;
+    }
+    my $result = eval { _unchanged($s) };
+    my $died = $@;
+    chmod 0644, $s->{file};
+    is( $died ? 1 : 0, 0, 'unreadable: the signature does not die or crash the validator' );
+    is( $result, 0, 'unreadable: chmod 000 reconciles by name' );
+}
+SKIP: {
+    skip 'FIFO is POSIX here', 2 if $WINDOWS;
+    my $s = _stage();
+    unlink $s->{file} or die "unlink: $!";
+    require POSIX;
+    POSIX::mkfifo( $s->{file}, 0644 ) or skip 'this leg may not mkfifo', 2;
+    my ( $result, $timed_out );
+    {
+        local $SIG{ALRM} = sub { $timed_out = 1; die "i788 alarm\n" };
+        alarm 5;
+        $result = eval { _unchanged($s) };
+        alarm 0;
+    }
+    is( $timed_out ? 1 : 0, 0, 'non-regular: a FIFO is never opened for content, no hang' );
+    is( $result, 0, 'non-regular: a FIFO in place of the status file reconciles' );
+}
+{
+    my $s = _stage();
+    unlink $s->{file} or die "unlink: $!";
+    make_path( $s->{file} );
+    my $result = eval { _unchanged($s) };
+    is( $@ ? 1 : 0, 0, 'non-regular: a directory does not crash the validator' );
+    is( $result, 0, 'non-regular: a directory in place of the status file reconciles' );
+}
+{
+    my $s = _stage( missing => 1 );
+    my $missing_sig = $s->{store}->_indicator_file_signature( $s->{file} );
+    _write( $s->{file}, '' );
+    isnt( $s->{store}->_indicator_file_signature( $s->{file} ), $missing_sig,
+        'missing is distinct from empty in the signature' );
+    is( _unchanged($s), 0, 'a cached-missing file appearing empty reconciles' );
+    $s->{store}{_indicator_file_bytes_cache}{ $s->{file} } = {
+        signature => $s->{store}->_indicator_file_signature( $s->{file} ),
+        raw       => '',
+    };
+    is( _unchanged($s), 1, 'a cached empty file is unchanged, not missing' );
+    unlink $s->{file} or die "unlink: $!";
+    is( _unchanged($s), 0, 'a cached empty file vanishing reconciles' );
+}
+{
+    # Race: stat sees the regular file, the content read finds it gone.
+    # Staged at the observable seam, the only deterministic road.
+    my $s = _stage();
+    my $result;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::IndicatorStore::_read_indicator_file_bytes_uncached = sub {
+            unlink $_[1];
+            return undef;
+        };
+        $result = eval { _unchanged($s) };
+    }
+    is( $@ ? 1 : 0, 0, 'race: vanishing between stat and read does not crash the validator' );
+    is( $result, 0, 'race: vanishing between stat and read differs, never a stable hit' );
+}
+SKIP: {
+    skip 'hardlink nlink is POSIX here', 2 if $WINDOWS;
+    my $s = _stage();
+    my $linked = link $s->{file}, $s->{file} . '.hardlink';
+    skip 'this filesystem may not hardlink', 2 if !$linked;
+    my @now = Time::HiRes::stat( $s->{file} );
+    isnt( $now[3], $s->{stat}[3], 'nlink premise: the link count really changed' );
+    is( _unchanged($s), 0, 'nlink: a new hardlink reconciles, safe direction named' );
 }
 
 # --- fast-path measurement, evidenced not assumed --------------------------
