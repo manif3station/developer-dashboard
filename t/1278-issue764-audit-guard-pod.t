@@ -15,14 +15,28 @@
 # in the other direction: a session call after return or inside
 # a condition is real DSL the statement anchor never sees.
 #
-# Contract pinned here, outcome only: documentation (POD blocks,
-# whole .pod files, text after __END__, full-line comments) never
-# fires a guard; every real activation shape in code fires its
-# guard by name and names the offending file; benign own-store,
-# tmux and hash-key session code stands; and the real tree passes
-# the guards and reaches the audit. How the detector tells code
-# from documentation is its own business. Reflowing the Ticket.pm
-# POD cannot green this file: the possessive is staged fresh.
+# Contract pinned here, outcome only: documentation (POD blocks
+# in lib, bin and share Perl, whole .pod files, text after
+# __END__ or __DATA__, full-line comments at any indent and
+# trailing comments after code) never fires a guard; every real
+# activation shape in code fires its guard by name and names the
+# offending file, share Perl included - share/private-cli is
+# production Perl, while share JavaScript is not Perl and its own
+# session() must stand; benign own-store, tmux and hash-key
+# session code stands; and the real tree passes the guards and
+# reaches the audit. How the detector tells code from
+# documentation, and Perl from JavaScript, is its own business.
+# Reflowing the Ticket.pm POD cannot green this file: the
+# possessive is staged fresh.
+#
+# Explicit bound, ruled by Ryan 20 Dec 2026, not silent:
+# activation shapes inside string literals and heredocs are OUT
+# of this ticket. Telling those from code needs a Perl parser,
+# which is parser scope, not a guard regex. The direction is
+# safe: a guard that fires on such a string refuses the audit
+# loudly, by guard and file, for a human to judge - it can never
+# silently miss a real activation behind it. No cell here pins
+# a string or heredoc green, and no fix may claim that ground.
 #
 # The audit itself is a deterministic clean shim, as in t/156, so
 # these cells judge the guards and prove a green run actually
@@ -101,7 +115,9 @@ sub _seed_root {
 
 sub _run {
     my ( $gate, $root ) = @_;
-    local $ENV{PATH} = "$SHIM:$ENV{PATH}";
+    # Join defined, non-empty entries only: a trailing colon
+    # would put the current directory on PATH.
+    local $ENV{PATH} = join ':', grep { defined && length } $SHIM, $ENV{PATH};
     local $ENV{DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT} = 1;
     my $out = `bash \Q$gate\E \Q$root\E 2>&1`;
     return ( ${^CHILD_ERROR_NATIVE} >> 8, defined $out ? $out : '' );
@@ -262,6 +278,85 @@ sub session_id { return $_[0] }
 PM
 );
 
+
+_case(
+    name => 'trailing comments naming every guard',
+    file => 'lib/Trailing.pm',
+    text => <<'PM',
+package Trailing;
+sub go {
+    my $x = 1; # Dancer2::Session is never used, no session('user')
+    my $y = 2; # Plack::Middleware::XSendfile and X-Accel-Mapping stay off
+    my $z = 3; # File::Temp->safe_level(1) is never called
+    return $x + $y + $z;
+}
+1;
+PM
+);
+_case(
+    name => 'indented full-line comments naming the guards',
+    file => 'lib/Indented.pm',
+    text => <<'PM',
+package Indented;
+sub go {
+        # Dancer2::Session is never used in this seat
+            # session (issue 549), the socket session only
+        # Plack::Middleware::XSendfile stays disabled
+        # File::Temp->safe_level(1) is never called
+    return 1;
+}
+1;
+PM
+);
+_case(
+    name => 'text after __DATA__',
+    file => 'lib/DataEnded.pm',
+    text => "package DataEnded;\n1;\n__DATA__\n\nsession 'user' => \$u;\nuse Dancer2::Session;\nFile::Temp->safe_level(1);\n",
+);
+_case(
+    name => 'POD in bin Perl',
+    file => 'bin/podtool',
+    text => <<'PM',
+#!/usr/bin/env perl
+use strict;
+print qq{ok\n};
+=head1 NOTES
+
+session's workspace is the tmux one. Dancer2::Session,
+Plack::Middleware::XSendfile and File::Temp->safe_level(1)
+are named only to say they are absent.
+
+=cut
+PM
+);
+_case(
+    name => 'POD in share Perl',
+    file => 'share/private-cli/podtool',
+    text => <<'PM',
+#!/usr/bin/env perl
+use strict;
+print qq{ok\n};
+=head1 NOTES
+
+session('user') is never called here and Dancer2::Session
+is not used; X-Accel-Mapping is never emitted.
+
+=cut
+PM
+);
+_case(
+    name => 'share JavaScript session stands',
+    file => 'share/public/js/app.js',
+    text => <<'JS',
+// session (issue 549).
+function who(session) {
+  var u = session("user");
+  var mark = session !== null;
+  return session("user") || (mark && u);
+}
+JS
+);
+
 # Every real activation shape fires, by name.
 my @session_code = (
     [ 'statement session single quotes', "    session 'user' => \$u;\n" ],
@@ -274,6 +369,12 @@ my @session_code = (
     [ 'set session bareword',            "set session => 'Simple';\n" ],
     [ 'set session quoted',              "set 'session' => 'Simple';\n" ],
     [ 'Dancer2::Session use',            "use Dancer2::Session::Simple;\n" ],
+    [ 'spaced session call',             "session ('user');\n" ],
+    [ 'returned spaced session call',    "sub who { return session ('user') }\n" ],
+    [ 'set parenthesised session',       "set(session => 'Simple');\n" ],
+    [ 'set session_engine',              "set session_engine => 'Simple';\n" ],
+    [ 'session object read',             "session->read('user');\n" ],
+    [ 'activation before trailing comment', "session('user'); # the user row\n" ],
 );
 my $n = 0;
 for my $shape (@session_code) {
@@ -334,6 +435,32 @@ _case(
     guard => $TEMP,
 );
 
+
+_case(
+    name  => 'session activation in share Perl',
+    file  => 'share/private-cli/sessiontool',
+    text  => "#!/usr/bin/env perl\nuse strict;\nmy \$u = session('user');\nprint \$u;\n",
+    guard => $SESSION,
+);
+_case(
+    name  => 'File::Temp safe_level in share Perl',
+    file  => 'share/private-cli/temptool',
+    text  => "#!/usr/bin/env perl\nuse strict;\nFile::Temp->safe_level(1);\n",
+    guard => $TEMP,
+);
+_case(
+    name  => 'enable_if XSendfile code',
+    file  => 'app.psgi',
+    text  => "use strict;\nenable_if sub { 1 } 'XSendfile';\nsub { [ 200, [], ['ok'] ] };\n",
+    guard => $XSEND,
+);
+_case(
+    name  => 'X-Accel-Mapping header code',
+    file  => 'lib/Accel.pm',
+    text  => "package Accel;\nsub h { return [ 'X-Accel-Mapping' => '/srv/=/files/' ] }\n1;\n",
+    guard => $XSEND,
+);
+
 # The real tree: guards pass and the audit is reached. This is
 # the cell the standing possessive reds today, and it also proves
 # a widened detector does not fire on the standing comments,
@@ -359,8 +486,12 @@ t/1278-issue764-audit-guard-pod.t - CPAN audit guards judge code, never document
 Pin both ways that the disposition guards in the isolated-root
 CPAN audit gate refuse real Dancer2 session, XSendfile and
 File::Temp safe_level activation in production code, and never
-fire on POD, guide files, text after __END__, full-line comments
-or the product's own session code.
+fire on POD in lib, bin or share Perl, guide files, text after
+__END__ or __DATA__, full-line or trailing comments, share
+JavaScript, or the product's own session code. Activation
+shapes inside string literals and heredocs are an explicit
+bound named in the file header: parser scope, loud refusal
+never a silent miss.
 
 =head1 WHY IT EXISTS
 
