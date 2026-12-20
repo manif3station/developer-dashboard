@@ -598,6 +598,8 @@ my @operator_local_files = qw(
         t/1218-issue633-node-census.t
         t/1261-issue728-ws-proto-identity.t
         t/lib/Local/ws-728-driver.js
+        t/1271-issue744-unsub-after-closing.t
+        t/lib/Local/ws-744-driver.js
         updates/2026-01-01-migrate.pl
         script/coverage-gate
         integration/blank-env/run-integration.pl

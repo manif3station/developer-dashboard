@@ -100,7 +100,7 @@ my $served = ( $rstatus // 0 ) == 200 && ( $rbody // '' ) =~ /D2WS/;
 ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 my $A = 'ws:cmd:a744:fix744.echo';
 my $C = 'ws:collector:c744';
-my $CELLS = 15;
+my $CELLS = 16;
 
 SKIP: {
     skip 'the library was not served', $CELLS if !$served;
@@ -216,6 +216,21 @@ SKIP: {
           . 'delivery stops, a later subscribe works' )
       or diag $JSON->encode($l);
 
+    my $lr = $obs{liveRefused} || {};
+    ok( $lr->{heldBefore} && !$lr->{held}
+          && join( ',', @{ $lr->{verbs} || [] } ) eq "unsubscribe $A,$A"
+          && join( ',', @{ $lr->{refusals} || [] } )
+            eq "Subscription refused: command 'fix744.echo' could not be started"
+          && join( ',', @{ $markers->( $lr->{got} ) } )
+            eq 'held-live-744,live-recovered-744'
+          && join( ',', @{ $lr->{resent} || [] } ) eq $A,
+        'no stale exception armed by a live command leave: held, '
+          . 'leave accepted silently (the one refusal is the genuine '
+          . 'could-not-be-started), later frame undelivered, verb '
+          . 'resent exact and recovery delivered '
+          . '(shield-on-any-command-unsubscribe reds here)' )
+      or diag $JSON->encode($lr);
+
     my $c = $obs{collector} || {};
     ok( $c->{heldAfterStop} && $c->{heldFresh} && !( $c->{refusals} // 1 )
           && join( ',', @{ $c->{got} || [] } )
@@ -277,7 +292,8 @@ delivers the fresh start, output and terminal whole and
 again on a second cycle, that the fresh entry stands live
 for reconnect replay (its exact attach form), and that no
 shield swallows a genuine refusal - plain, behind the stale
-answer, or after a collector stop. Resubscribe, live
+answer, after a live held command leave, or after a
+collector stop. Resubscribe, live
 unsubscribe, collector closing, delayed subscribe, a
 different identity, double unsubscribe and ended-and-left
 stand as controls.

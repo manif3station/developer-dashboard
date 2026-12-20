@@ -64,7 +64,7 @@ function realm() {
   // log is every frame the server emitted, in wire order;
   // refuseNext stages one genuine subscribe refusal.
   const server = {
-    held: new Set(), log: [], refuseNext: new Set(),
+    held: new Set(), log: [], refuseNext: new Map(),
     emit(sock, identity, payload, extra) {
       this.log.push({ identity, payload, kind: (extra || {}).kind || null });
       sock.frame(identity, payload, extra);
@@ -77,13 +77,15 @@ function realm() {
           if (this.held.has(id)) this.held.delete(id);   // accepted silently
           else this.emit(sock, id,
             "Subscription refused: this connection is not subscribed to '" + id + "'",
-            { kind: 'refusal' });
+            { kind: 'refusal', refusal_kind: 'subscription' });
         } else if (verb.indexOf('ws:') === 0) {
           if (this.refuseNext.has(verb)) {
+            // The scenario stages the server's real words
+            // (WebSocket.pm), in the real envelope.
+            const words = this.refuseNext.get(verb);
             this.refuseNext.delete(verb);
-            this.emit(sock, verb,
-              "Subscription refused: unknown command for '" + verb + "'",
-              { kind: 'refusal' });
+            this.emit(sock, verb, words,
+              { kind: 'refusal', refusal_kind: 'subscription' });
           } else this.held.add(verb);
         }
         // Anything else (liveness and the like) is not a
@@ -114,6 +116,12 @@ function realm() {
 const A = 'ws:cmd:a744:fix744.echo';
 const B = 'ws:cmd:b744:fix744.echo';
 const C = 'ws:collector:c744';
+// Real genuine refusals, WebSocket.pm: unknown command
+// names the command, a just-run command could not be
+// started, unknown collector names the collector.
+const UNKNOWN_CMD = "Subscription refused: unknown command 'fix744.echo'";
+const NOT_STARTED = "Subscription refused: command 'fix744.echo' could not be started";
+const UNKNOWN_COLL = "Subscription refused: unknown collector 'c744'";
 // One handler per record list, reused on every subscribe:
 // a fresh arrow each time would register again and double
 // every later delivery.
@@ -184,7 +192,7 @@ function ended(r, id, got, tag) {
 // fresh subscribe really sends its verb again.
 {
   const r = realm(); const got = [];
-  r.server.refuseNext.add(A);
+  r.server.refuseNext.set(A, UNKNOWN_CMD);
   r.lib.subscribe(A, handler(got));
   r.server.pump(r.sock);
   const held = r.server.held.has(A);
@@ -203,7 +211,7 @@ function ended(r, id, got, tag) {
 {
   const r = realm(); const got = [];
   const pre = ended(r, A, got, 'freshrefused');
-  r.server.refuseNext.add(A);
+  r.server.refuseNext.set(A, NOT_STARTED);
   r.lib.unsubscribe(A);
   r.lib.subscribe(A, handler(got));
   r.server.pump(r.sock);
@@ -249,6 +257,37 @@ function ended(r, id, got, tag) {
     refusals: r.server.log.filter((f) => f.kind === 'refusal').length });
 }
 
+// 6b. The command twin of the collector genuine cell
+// (Iris): live and held, no closing anywhere, plain
+// unsubscribe accepted silently, immediate subscribe
+// genuinely refused. No stale exception may be armed by
+// a live command leave - a shield armed on ANY command
+// unsubscribe swallows this refusal, delivers a later
+// frame to the falsely live entry and resends nothing.
+{
+  const r = realm(); const got = [];
+  r.lib.subscribe(A, handler(got));
+  r.server.pump(r.sock);
+  const heldBefore = r.server.held.has(A);
+  r.server.stream(r.sock, A, [{ payload: 'held-live-744' }]);
+  r.server.refuseNext.set(A, NOT_STARTED);
+  const sentBefore = r.sock.sent.length;
+  r.lib.unsubscribe(A);
+  r.lib.subscribe(A, handler(got));   // same turn
+  const verbs = r.sock.sent.slice(sentBefore);
+  r.server.pump(r.sock);
+  const held = r.server.held.has(A);
+  r.sock.frame(A, 'after-live-refusal-744');
+  const beforeResend = r.sock.sent.length;
+  r.lib.subscribe(A, handler(got));
+  const resent = r.sock.sent.slice(beforeResend);
+  r.server.pump(r.sock);
+  r.server.stream(r.sock, A, [{ payload: 'live-recovered-744' }]);
+  obs('liveRefused', { heldBefore, verbs, held, got, resent,
+    refusals: r.server.log.filter((f) => f.kind === 'refusal')
+      .map((f) => f.payload) });
+}
+
 // 7. Collector closing: the producer stands and the
 // subscription stays held, so the leave is accepted and no
 // stale exception may be armed - proved by the genuine
@@ -274,7 +313,7 @@ function ended(r, id, got, tag) {
   r.lib.subscribe(C, handler(got));
   r.server.pump(r.sock);
   r.server.stream(r.sock, C, [{ payload: 'collector-stop-744', kind: 'closing' }]);
-  r.server.refuseNext.add(C);
+  r.server.refuseNext.set(C, UNKNOWN_COLL);
   r.lib.unsubscribe(C);
   r.lib.subscribe(C, handler(got));
   r.server.pump(r.sock);
