@@ -4258,6 +4258,7 @@ I617CHILDB
         my $record = _read617( sub { $runner->loop_state('i617.adopt') } );
         ok( $ok && ( $ret // 0 ) == $standing && kill( 0, $standing )
               && ( $record->{pid} // 0 ) == $standing
+              && ( $record->{status} // '' ) eq 'running'
               && _token_exact( $record, $id )
               && ( $record->{kind} // '' ) eq 'collector'
               && ( $record->{runtime} // '' ) eq $paths->state_root
@@ -4271,11 +4272,17 @@ I617CHILDB
         my ( $r2, undef, $s2, undef, $ret2, $ok2, $err2, $warn2 ) =
           $adopt617h->(1);
         my $record2 = _read617( sub { $r2->loop_state('i617.adopt') } );
+        # Return load-bearing (Ruth attack): start_loop
+        # spawns on undef, so warn+nothing+undef duplicates
+        # the live unproven loop. Qualified death, or the
+        # exact standing pid - never undef, never another.
         ok( kill( 0, $s2 ) && !-e $r2->_pidfile('i617.adopt')
               && !( $record2->{pid} // 0 )
               && ( $record2->{status} // '' ) ne 'running'
+              && ( $ok2 ? ( $ret2 // 0 ) == $s2
+                        : $err2 =~ /(?:token|identity|unproven|proven)/i )
               && "$err2$warn2" =~ /(?:token|identity|unproven|proven)/i,
-            '617 hostile: a loop adopt whose token cannot be read publishes no bare pidfile and no false running claim, loud, the pre-existing loop unsignalled' )
+            '617 hostile: a loop adopt whose token cannot be read publishes no bare pidfile and no false running claim, loud, the pre-existing loop unsignalled, returning its exact pid or dying qualified, never undef to spawn a duplicate' )
           or diag "standing=$s2 ret=" . ( $ret2 // 'undef' )
             . " err=$err2 warn=$warn2 status=" . ( $record2->{status} // 'none' )
             . " pidfile=" . _slurp617( $r2->_pidfile('i617.adopt') );
