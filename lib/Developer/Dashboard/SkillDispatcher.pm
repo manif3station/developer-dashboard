@@ -1647,9 +1647,14 @@ sub _merge_saved_url_query {
     # Issue 657: a target with an external authority answers
     # to the whole transient strip list, saved and incoming
     # alike; an internal target keeps its mode and token for
-    # the destination to judge, markers alone stripped.
+    # the destination to judge, markers alone stripped. The
+    # boundary is the admission one, not a slash count: a
+    # raw-url bookmark is admitted as (?:https?:)?// plus
+    # non-space, so a scheme or a leading // is external
+    # however many slashes follow, every one of which a
+    # browser resolves to the external host.
     my $external = ( defined $uri->scheme && $uri->scheme ne '' )
-      || ( $target // '' ) =~ m{\A//[^/]};
+      || ( $target // '' ) =~ m{\A//};
     $params = strip_transient_params($params) if $external;
     my %merged;
     for my $pair ( split /&/,
