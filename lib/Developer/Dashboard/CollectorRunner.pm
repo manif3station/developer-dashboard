@@ -2829,6 +2829,21 @@ sub stop_loop {
             die "Collector '$name' workers did not stop; record retained\n"
               if !$workers_stopped;
         }
+        # Issue 574: a live same-namespace holder nobody
+        # proved this loop is left standing, loudly, with
+        # its status and pidfile retained - never marked
+        # stopped or cleaned away. Warning, not die, so
+        # stop_collectors still judges its left-standing
+        # row and the CLI its rc. Dead, absent and foreign
+        # holders keep the cleanup below; start/adopt is a
+        # separate design and is not changed here.
+        if ( $pid && !$already_reaped && $same_namespace
+            && $self->_pid_is_running($pid) )
+        {
+            warn "Collector '$name' pid $pid is unproven; "
+              . "left standing, record retained\n";
+            return $pid;
+        }
     }
     $self->{collectors}->mark_stopped($name);
     if ( $pid && !$same_namespace ) {
@@ -2870,6 +2885,13 @@ sub running_loops {
             next;
         }
         next if $pid && !$same_namespace;
+        # Issue 574: a live unrecognized holder keeps its
+        # pidfile (not listed as running - it is unproven),
+        # so stop targets calling this first still see it
+        # and judge it left standing. Dead holders clean
+        # as before. Start/adopt cleans by its own road,
+        # unchanged.
+        next if $pid =~ /\A[1-9][0-9]*\z/ && $self->_pid_is_running($pid);
         $self->_cleanup_loop_files($name);
     }
     closedir $dh;

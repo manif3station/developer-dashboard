@@ -8365,6 +8365,26 @@ sub _stop_collector_supervisor {
             return;
         }
     }
+    if ( !$pid ) {
+        # Issue 574: the unconditional tail must not forget
+        # a live unproven holder the running check retained.
+        my $pidfile = $self->_collector_supervisor_pidfile;
+        my $holder  = -f $pidfile ? do {
+            open my $fh, '<', $pidfile or die "Unable to read $pidfile: $!";
+            my $text = <$fh>;
+            CORE::close($fh);
+            chomp $text if defined $text;
+            $text;
+        } : undef;
+        if ( defined $holder && $holder =~ /\A[1-9][0-9]*\z/
+            && $self->_same_pid_namespace($holder)
+            && $self->_pid_is_running($holder) )
+        {
+            warn "d2 stop: collector supervisor pid $holder is unproven; "
+              . "left standing, record retained\n";
+            return;
+        }
+    }
     $self->_cleanup_collector_supervisor_files;
     return $pid;
 }
@@ -8388,6 +8408,14 @@ sub _collector_supervisor_running {
     if ( $pid && $pid =~ /^\d+$/ && kill( 0, $pid ) && $self->_same_pid_namespace($pid) && $self->_is_collector_supervisor($pid) ) {
         return $pid + 0;
     }
+    # Issue 574: live same-namespace but unproven keeps
+    # its record; callers see no proven supervisor, and
+    # start still spawns and overwrites by its own road.
+    # Dead or torn records clean as before.
+    return
+      if defined $pid && $pid =~ /\A[1-9][0-9]*\z/
+      && $self->_same_pid_namespace($pid)
+      && $self->_pid_is_running($pid);
     $self->_cleanup_collector_supervisor_files;
     return;
 }
