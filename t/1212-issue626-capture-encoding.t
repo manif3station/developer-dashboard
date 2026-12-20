@@ -182,10 +182,13 @@ my $wire = sub {
     my $r = eval { $app->handle( remote_addr => '127.0.0.1',
         headers => { host => '127.0.0.1' }, %args ) };
     return ( undef, '', $@, '', { streamed => 0, chunks => 0 } ) if !$r;
-    my @chunks; my $stream_err = ''; my $streamed = 0;
+    my @chunks; my $stream_err = ''; my $streamed = 0; my $committed;
     if ( ref( $r->[2] ) eq 'HASH' && ref( $r->[2]{stream} ) eq 'CODE' ) {
         $streamed = 1;
-        eval { $r->[2]{stream}->( sub { push @chunks, $_[0] if defined $_[0] } ) };
+        # Committed status through begin (656): the deferred
+        # tuple 200 is not the answer a client gets.
+        eval { $r->[2]{stream}->( sub { push @chunks, $_[0] if defined $_[0] },
+                sub { $committed = $_[0]; 1 } ) };
         $stream_err = $@;
     } else { @chunks = ( $r->[2] // '' ) }
     my $file = File::Spec->catfile( $home, 'wire626.bin' );
@@ -197,8 +200,10 @@ my $wire = sub {
     # stream route was actually taken and emitted. Observed chunk
     # boundaries are deliberately not pinned: a correct fix may
     # buffer a partial sequence and emit it whole.
-    return ( $r->[0], $written ? $disk_bytes->($file) : '', $write_err || $stream_err,
-        $r->[1] // '', { streamed => $streamed, chunks => scalar @chunks } );
+    return ( defined $committed ? $committed : $r->[0],
+        $written ? $disk_bytes->($file) : '', $write_err || $stream_err,
+        $r->[1] // '', { streamed => $streamed, chunks => scalar @chunks,
+            committed => $committed, deferred => $r->[0] } );
 };
 my $saved = sub {
     my ( $name, $code, $query ) = @_;
@@ -558,34 +563,35 @@ $ajax_ok->( 'saved character ending exactly at a syswrite boundary',
       . '; ' . substr( $error // '', 0, 160 );
 }
 
-# Die after non-ASCII on the Ajax faces, status contract probed
-# at this head: the stream answers 200 before the code runs, the
-# die message rides the body. Exact once each, prior text exact
-# once, no Wide line, no module or home path, nothing duplicated.
-# Order of stdout against stderr is not pinned on the saved face,
-# select decides it.
+# Die after non-ASCII, ruling A (Ryan, 20 Dec 2026): 656 stands.
+# Ordinary Ajax buffered whole, output before death answers
+# committed 500 with partial dropped; singleton different road,
+# not claimed here. Non-ASCII stays judged in warn and die message.
 for my $case (
-    [ 'transient die after Chinese',
-        sub { $token_req->( q{print 'TD626=' . ( params()->{q} // '' ) . '=END626'; die "USERDIE626\n";},
-            'q=' . uri_escape_utf8($zh) ) }, "TD626=$zh=END626" ],
-    [ 'saved die after Chinese',
+    [ 'transient die after Chinese', 'TD626=',
+        sub { $token_req->( q{print 'TD626=' . ( params()->{q} // '' ) . '=END626'; warn "WARN626 \x{4e2d}\n"; die "USERDIE626 \x{4e2d}\x{6587}\n";},
+            'q=' . uri_escape_utf8($zh) ) } ],
+    [ 'saved die after Chinese', 'SD626=',
         sub { $saved->( 'sdie626.pl',
-            q{print 'SD626=' . ( params()->{q} // '' ) . '=END626'; die "USERDIE626\n";},
-            'q=' . uri_escape_utf8($zh) ) }, "SD626=$zh=END626" ],
+            q{print 'SD626=' . ( params()->{q} // '' ) . '=END626'; warn "WARN626 \x{4e2d}\n"; die "USERDIE626 \x{4e2d}\x{6587}\n";},
+            'q=' . uri_escape_utf8($zh) ) } ],
   )
 {
-    my ( $label, $run, $want ) = @$case;
+    my ( $label, $marker, $run ) = @$case;
     my ( $status, $bytes, $error, $ctype, $meta ) = $run->();
     ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
-          && defined $status && $status == 200 && ( $error // '' ) eq ''
-          && ( $ctype // '' ) =~ /charset=utf-8/i
-          && $count->( $bytes, encode( 'UTF-8', $want ) ) == 1
-          && $count->( $bytes, 'USERDIE626' ) == 1
+          && defined $status && $status == 500
+          && defined $meta->{committed} && $meta->{committed} == 500
+          && ( $error // '' ) eq ''
+          && index( $bytes, $marker ) < 0 && index( $bytes, '=END626' ) < 0
+          && $count->( $bytes, encode( 'UTF-8', "USERDIE626 $zh" ) ) == 1
+          && $count->( $bytes, encode( 'UTF-8', "WARN626 \x{4e2d}" ) ) == 1
           && $bytes !~ /Wide character in/ && !$leaks->($bytes)
           && defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) },
-        "626 ajax: $label is 200, text and die message exact once, no Wide or path leak" )
-      or diag 'answered ' . ( $status // 'none' ) . '; hex '
-      . unpack( 'H*', substr( $bytes, 0, 140 ) ) . '; ' . substr( $error // '', 0, 160 );
+        "626 ajax: $label committed 500, partial dropped, Chinese warn and die exact once" )
+      or diag 'answered ' . ( $status // 'none' ) . '; committed '
+      . ( $meta->{committed} // 'none' ) . '; hex '
+      . unpack( 'H*', substr( $bytes, 0, 200 ) ) . '; ' . substr( $error // '', 0, 160 );
 }
 
 # Q round, PR691 19 Dec 2026: the discipline regex
