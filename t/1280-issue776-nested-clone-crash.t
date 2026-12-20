@@ -70,7 +70,18 @@ if ( $shape =~ /bool|full/ ) {
     die "boolean did not encode before\n" if $before !~ /"flag"\s*:\s*true/;
     mark('bool-before');
 }
+my $raw;
+if ( $shape =~ /raw-before/ ) {
+    require JSON::XS;
+    $raw = JSON::XS->new->utf8->canonical;
+    mark('raw-built');
+}
 mark('start');
+if ( $shape =~ /-prior\z/ ) {
+    go sub { mark('prior-ran') };
+    wait_all();
+    mark('prior-waited');
+}
 
 if ( $shape eq 'plain' || $shape eq 'plain-bool' ) {
     go sub { mark('outer-ran') };
@@ -123,11 +134,57 @@ else {
 }
 if ( $shape eq 'full' || $shape eq 'full-nowait' || $shape eq 'plain-bool' ) {
     require JSON::XS;
-    my $raw_ok = eval { JSON::XS->new->utf8->canonical->encode( { flag => $bool } ); 1 } ? 1 : 0;
+    $raw = JSON::XS->new->utf8->canonical;
+    mark('raw-built');
+    mark('raw-encoding');
+    my $raw_ok = eval { $raw->encode( { flag => $bool } ); 1 } ? 1 : 0;
     mark( 'raw-witness', $raw_ok ? 'raw-encodes' : 'raw-refuses' );
     my $after = json_encode( { flag => $bool } );
     die "house boolean not true after: $after\n" if $after !~ /"flag"\s*:\s*true/;
     mark('encoded-after');
+}
+elsif ( $shape eq 'bool-house-only' ) {
+    # The product question, unjudged in build 1531 because the
+    # raw witness died first: house json_encode alone after a
+    # bystander flip. Its encoder is the one cached by the
+    # boolean-before encode, and its salvage retry stands behind
+    # a refusal - but a native death in the primary encode would
+    # take the process, retry and all.
+    mark('house-encoding');
+    my $after = json_encode( { flag => $bool } );
+    die "house boolean not true after: $after\n" if $after !~ /"flag"\s*:\s*true/;
+    mark('encoded-after');
+    my $clean = json_encode( { n => 1, label => 'x' } );
+    die "house clean wrong after: $clean\n" if $clean !~ /"n"\s*:\s*1/;
+    mark('clean-after');
+}
+elsif ( $shape =~ /\Abool-raw-/ ) {
+    # One axis at a time off the dying full shape, and the whole
+    # factorial, because t/1078 lived differing on three axes at
+    # once: encoder built before any routine, the bare boolean
+    # rather than a hash carrying it, and a plain spawn (with its
+    # repair) before the nested one. Survival is the assertion;
+    # whether the raw encode encodes or refuses is recorded in
+    # the witness marker, never asserted, because a lawful fix
+    # may leave either. Markers split construction from encode.
+    if ( !$raw ) {
+        require JSON::XS;
+        $raw = JSON::XS->new->utf8->canonical;
+        mark('raw-built');
+    }
+    mark('raw-encoding');
+    if ( $shape eq 'bool-raw-after-clean' ) {
+        my $clean = $raw->encode( { n => 1, label => 'x' } );
+        die "raw clean wrong after: $clean\n" if $clean !~ /"n":1/;
+        mark( 'raw-witness', 'clean-encodes' );
+    }
+    else {
+        my $value = $shape =~ /-bare(?:-prior)?\z/ ? $bool : { flag => $bool };
+        my $out = eval { $raw->encode($value) };
+        my $err = $@;
+        die "raw encoded wrongly: $out\n" if defined $out && $out !~ /true/;
+        mark( 'raw-witness', defined $out ? 'raw-encodes' : 'raw-refuses' );
+    }
 }
 mark('done');
 CHILD
@@ -164,7 +221,9 @@ sub run_shape {
     closedir $dh;
     my $stderr = '';
     if ( open my $sfh, '<', $err ) { local $/; $stderr = <$sfh> // ''; }
-    return ( $status, \%marks, $stderr );
+    my $witness = '';
+    if ( open my $wfh, '<', File::Spec->catfile( $dir, 'raw-witness' ) ) { local $/; $witness = <$wfh> // ''; }
+    return ( $status, \%marks, $stderr, $witness );
 }
 
 my @ladder = (
@@ -186,20 +245,46 @@ my @ladder = (
       'the full shape without wait_all, so exit-time destruct is judged too' ],
     [ 'plain-bool',   [qw(bool-before outer-ran waited raw-witness encoded-after done)],
       'control: a plain spawn with a boolean before still encodes true after' ],
+    # Build 1531 (Windows x64, repeat 3): cells 1-6 and 9 green,
+    # 7 and 8 died 3 of 3 after received/waited, before the
+    # raw-witness marker, exit 5, stderr empty; t/1078 and t/1007
+    # passed whole. Nested clone, channels, loaded encoder,
+    # destruct and wait_all live; the death is inside the raw
+    # witness step. What follows separates its axes and judges
+    # the house road the witness masked.
+    [ 'bool-house-only', [qw(bool-before inner-ran received waited house-encoding encoded-after clean-after done)],
+      'product road: house json_encode of a boolean after a bystander flip, no raw witness first, returns true' ],
+    [ 'bool-raw-after-clean', [qw(bool-before received waited raw-built raw-encoding raw-witness done)],
+      'an encoder built after the flip encodes a clean payload' ],
+    [ 'bool-raw-before-hash', [qw(bool-before raw-built received waited raw-encoding raw-witness done)],
+      'encoder built before any routine, hash carrying the boolean, no prior plain spawn: survives' ],
+    [ 'bool-raw-after-bare', [qw(bool-before received waited raw-built raw-encoding raw-witness done)],
+      'encoder built after the flip, bare boolean, no prior plain spawn: survives' ],
+    [ 'bool-raw-before-bare', [qw(bool-before raw-built received waited raw-encoding raw-witness done)],
+      'encoder built before, bare boolean, no prior plain spawn: survives' ],
+    [ 'bool-raw-after-hash-prior', [qw(bool-before prior-ran prior-waited received waited raw-built raw-encoding raw-witness done)],
+      'the dying shape with one plain spawn and repair before the nested one: survives' ],
+    [ 'bool-raw-before-hash-prior', [qw(bool-before raw-built prior-waited received waited raw-encoding raw-witness done)],
+      'encoder before, hash, prior plain spawn: survives' ],
+    [ 'bool-raw-after-bare-prior', [qw(bool-before prior-waited received waited raw-built raw-encoding raw-witness done)],
+      'encoder after, bare boolean, prior plain spawn: survives' ],
+    [ 'bool-raw-before-bare-prior', [qw(bool-before raw-built prior-waited received waited raw-encoding raw-witness done)],
+      'the t/1078 axes in a child: encoder before, bare boolean, prior plain spawn: survives' ],
 );
 
 plan tests => scalar @ladder;
 
 for my $cell (@ladder) {
     my ( $shape, $want, $name ) = @$cell;
-    my ( $status, $marks, $stderr ) = run_shape($shape);
+    my ( $status, $marks, $stderr, $witness ) = run_shape($shape);
     my @missing = grep { !$marks->{$_} } @$want;
     my $ok = $status ne 'HANG' && $status == 0 && !@missing;
     ok( $ok, "776 $shape: $name" )
       or diag "shape=$shape status=$status (exit "
       . ( $status eq 'HANG' ? 'hang' : ( $status >> 8 ) . ' signal ' . ( $status & 127 ) )
       . ") markers=[" . join( ',', sort keys %$marks )
-      . "] missing=[" . join( ',', @missing ) . "] stderr=$stderr";
+      . "] missing=[" . join( ',', @missing ) . "] witness=$witness stderr=$stderr";
+    note "776 $shape witness=$witness" if length $witness;
 }
 
 __END__
