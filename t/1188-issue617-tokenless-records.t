@@ -4334,6 +4334,65 @@ I617CHILDB
         }
     }
 }
+
+# Hostile 04d53567 combination: the adopt gate proves the
+# holder, then its token is read after the judgement. A
+# holder that dies in that window and whose pid is reissued
+# mints the STRANGER's token proven under this loop - a
+# later stop rechecks the record exact and signals the
+# stranger (the CR claim re-read shape, here with no
+# snapshot). Modelled fairly: the replacement happens at
+# the identity read, so the gate is true before it and
+# false after; token-first-then-gate and gate-token-recheck
+# both green, gate-then-token-unrechecked reds.
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( undef, $paths, undef, undef, $runner ) = _manager($h);
+    make_path( $paths->collectors_root );
+    make_path( $paths->collector_dir('i617.reissued') );
+    my $standing = _sleeper();
+    sleep 0.25;
+    my $stranger = _sleeper();
+    my %id_a = $runner->_loop_identity_fields($standing);
+    my %id_b = $runner->_loop_identity_fields($stranger);
+    SKIP: {
+        skip 'no distinct identity tokens on this leg; reissued adopt cell owed named, never a pass', 1
+          if !( defined $id_a{startticks} && defined $id_b{startticks}
+                && $id_a{startticks} ne $id_b{startticks} );
+        my $replaced = 0;
+        my $ret;
+        my ( $ok, $err, $warn ) = _captured617( sub {
+            no warnings qw(redefine once);
+            local *Developer::Dashboard::CollectorRunner::_find_running_loop =
+              sub { $standing };
+            local *Developer::Dashboard::CollectorRunner::_is_managed_loop =
+              sub { $replaced ? 0 : 1 };
+            local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop =
+              sub { 0 };
+            my $real = \&Developer::Dashboard::CollectorRunner::_loop_identity_fields;
+            local *Developer::Dashboard::CollectorRunner::_loop_identity_fields = sub {
+                return $real->(@_) if ( $_[1] // 0 ) != $standing;
+                $replaced = 1;
+                return %id_b;
+            };
+            $ret = $runner->_adopt_existing_loop_if_running(
+                pidfile => $runner->_pidfile('i617.reissued'), name => 'i617.reissued',
+                title => 'd2 collector loop: i617.reissued', interval => 30,
+                schedule_mode => 'interval' );
+        } );
+        my $record = _read617( sub { $runner->loop_state('i617.reissued') } );
+        ok( kill( 0, $standing ) && kill( 0, $stranger )
+              && !( $record->{pid} // 0 )
+              && !-e $runner->_pidfile('i617.reissued')
+              && ( $ok ? !defined $ret
+                       : $err =~ /(?:token|identity|unproven|proven|reissued|replaced)/i ),
+            '617 hostile: a loop holder replaced between the adopt gate and the token read mints no proven record or pidfile for the stranger, and is never claimed adopted' )
+          or diag "standing=$standing stranger=$stranger ret=" . ( $ret // 'undef' )
+            . " err=$err warn=$warn record pid=" . ( $record->{pid} // 'none' )
+            . " ticks=" . ( $record->{startticks} // 'none' )
+            . " stranger ticks=$id_b{startticks}";
+    }
+}
 # kill(0) never proved unsignalled: the innocent recorded
 # every trappable signal through the whole file.
 {
