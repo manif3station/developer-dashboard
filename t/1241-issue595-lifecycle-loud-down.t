@@ -1063,7 +1063,7 @@ __END__
 
 =head1 NAME
 
-t/1238-issue595-lifecycle-loud-down.t - issue 595 Phase 1 lifecycle: mid-serve death loud unprompted, stop only on proven exit, supervision gone, 10 second bounds
+t/1241-issue595-lifecycle-loud-down.t - issue 595 Phase 1 lifecycle: mid-serve death loud unprompted, stop only on proven exit, supervision gone, 10 second bounds
 
 =head1 PURPOSE
 
@@ -1109,7 +1109,7 @@ Windows seat file; a skip is never a pass.
 
 =head1 HOW TO USE
 
-  prove -Ilib -Iblib/lib -Iblib/arch -lv t/1238-issue595-lifecycle-loud-down.t
+  prove -Ilib -Iblib/lib -Iblib/arch -lv t/1241-issue595-lifecycle-loud-down.t
 
 One fixture home, real background serves and direct companions on
 free loopback ports, every wait bounded. Seams are files in the

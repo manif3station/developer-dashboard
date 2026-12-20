@@ -1037,7 +1037,7 @@ and every process is cleaned up on every path.
 =head1 WHAT USES IT
 
 Nothing in the product uses this file; it is a test, part of the issue 595
-Phase 1 pins beside t/1230 to t/1238 and t/1240.
+Phase 1 pins beside t/1230 to t/1237, t/1240 and t/1241.
 
 =head1 EXAMPLES
 
