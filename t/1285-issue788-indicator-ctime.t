@@ -1,0 +1,325 @@
+use strict;
+use warnings;
+
+# Issue 788: the indicator file signature signs ctime (stat field 10), so a
+# just-closed file whose ctime refines forward with no write invalidates the
+# Problem 48 stable fast path and flakes t/667 on overlay filesystems. Issue
+# 761 already ruled this class: ctime is not signed, no bucket, tolerance or
+# settle sleep can tell refinement from a disguised edit, and content is
+# decided another way. These pins judge outcome only:
+#   - a ctime-only move with identical bytes keeps the fast path, staged
+#     deterministically (rename away and back, same-mode chmod), with the
+#     ctime move itself asserted as a premise, never sleep-and-hope;
+#   - a same-size edit with mtime restored exactly must not serve stale, so
+#     merely dropping field 10 reds here by name;
+#   - ordinary edit, replace, delete, creation, chmod, chown, missing and
+#     malformed all still reconcile by name.
+# Out of scope, named in the ticket: the PageStore and Web nav ctime seats,
+# and the native watcher (disabled here, as in t/667; this is the portable
+# validator). Windows ctime is creation time, so the ctime-move cells are a
+# named skip there, while the disguised same-size mtime-restored rewrite runs
+# on Windows too and is the deciding same-tick cell. Unrun is never a pass.
+
+use File::Spec;
+use File::Path qw(make_path);
+use File::Temp qw(tempdir);
+use FindBin;
+use Test::More;
+use Time::HiRes ();
+
+my $repo_root = File::Spec->catdir( $FindBin::Bin, '..' );
+require lib;
+lib->import( File::Spec->catdir( $repo_root, 'lib' ) );
+require Developer::Dashboard::IndicatorStore;
+require Developer::Dashboard::PathRegistry;
+require Developer::Dashboard::JSON;
+
+my $json_encode = \&Developer::Dashboard::JSON::json_encode;
+my $WINDOWS     = $^O eq 'MSWin32';
+my $FIXED_MTIME = 1_700_000_000.25;
+
+local $ENV{HOME} = tempdir( CLEANUP => 1 );
+my $seq = 0;
+
+sub _write {
+    my ( $file, $bytes ) = @_;
+    open my $fh, '>:raw', $file or die "write $file: $!";
+    print {$fh} $bytes or die "write $file: $!";
+    close $fh or die "close $file: $!";
+    return;
+}
+
+sub _slurp {
+    my ($file) = @_;
+    open my $fh, '<:raw', $file or die "read $file: $!";
+    local $/;
+    my $raw = <$fh>;
+    close $fh or die "close $file: $!";
+    return defined $raw ? $raw : '';
+}
+
+# One fresh store, root and status file per arm, so no arm can green on
+# another arm's cache. The cached signature and raw bytes are exactly what a
+# stable sync would hold; the inventory matches the staged root.
+sub _stage {
+    my (%opts) = @_;
+    $seq++;
+    my $paths = Developer::Dashboard::PathRegistry->new;
+    my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $store->{_indicator_sync_watcher_unavailable} = 1;
+    my $root = File::Spec->catdir( $ENV{HOME}, "i788-root-$seq" );
+    my $name = "i788-record-$seq";
+    make_path( File::Spec->catdir( $root, $name ) );
+    my $file = File::Spec->catfile( $root, $name, 'status.json' );
+    my $raw  = $json_encode->( { name => $name, status => 'ok', icon => 'x' } );
+    if ( !$opts{missing} ) {
+        _write( $file, $raw );
+        Time::HiRes::utime( $FIXED_MTIME, $FIXED_MTIME, $file )
+          or die "utime $file: $!";
+    }
+    my $inventory = $json_encode->( [ [ $root, [$name] ] ] );
+    $store->{_indicator_sync_directory_inventory_signature} = $inventory;
+    $store->{_indicator_sync_directory_inventory_current}   = $inventory;
+    $store->{_indicator_file_bytes_cache} = {
+        $file => {
+            signature => $store->_indicator_file_signature($file),
+            raw       => $opts{missing} ? undef : $raw,
+        }
+    };
+    return {
+        store => $store,
+        root  => $root,
+        name  => $name,
+        file  => $file,
+        raw   => $raw,
+        job   => { name => $name, indicator => { name => $name } },
+        stat  => [ Time::HiRes::stat($file) ],
+    };
+}
+
+sub _unchanged {
+    my ($s) = @_;
+    return $s->{store}
+      ->_collector_sync_files_unchanged( [ $s->{root} ], [ $s->{job} ],
+        skip_watcher => 1 ) ? 1 : 0;
+}
+
+# Fields a lawful signature may sign beside content: device, inode, mode,
+# nlink, uid, gid, size, mtime. Atime and ctime are the moving pair.
+sub _signed_fields {
+    my ($stat) = @_;
+    return join "\0", map { defined $_ ? $_ : '' } @{$stat}[ 0, 1, 2, 3, 4, 5, 7, 9 ];
+}
+
+# Move ctime and nothing else, or say so. The road runs until the premise is
+# actually true (a coarse clock can land the first touch in the captured
+# tick), bounded; this is a premise wait in the fixture, not a product
+# settle sleep.
+sub _move_ctime_only {
+    my ( $s, $road ) = @_;
+    my $before = $s->{stat}[10];
+    my $deadline = Time::HiRes::time() + 5;
+    while (1) {
+        if ( $road eq 'rename' ) {
+            my $away = $s->{file} . '.away';
+            rename $s->{file}, $away or die "rename away: $!";
+            rename $away, $s->{file} or die "rename back: $!";
+        }
+        else {
+            my $mode = ( Time::HiRes::stat( $s->{file} ) )[2] & 07777;
+            chmod $mode, $s->{file} or die "same-mode chmod: $!";
+        }
+        my @now = Time::HiRes::stat( $s->{file} );
+        return \@now if $now[10] != $before;
+        return undef if Time::HiRes::time() > $deadline;
+        Time::HiRes::sleep(0.02);
+    }
+}
+
+# --- control: untouched bytes keep the fast path, repeatedly ---------------
+{
+    my $s = _stage();
+    is( _unchanged($s), 1, 'control: untouched status file is unchanged' );
+    is( _unchanged($s), 1, 'control: and stays unchanged on revalidation' );
+}
+
+# --- requirement 1: ctime-only moves, both deterministic roads -------------
+for my $road (qw(rename chmod)) {
+  SKIP: {
+        skip 'Windows ctime is creation time; ctime-move cells judged on POSIX', 3
+          if $WINDOWS;
+        my $s   = _stage();
+        my $now = _move_ctime_only( $s, $road );
+        skip "ctime could not be moved by $road on this filesystem", 3 if !$now;
+        isnt( $now->[10], $s->{stat}[10],
+            "$road premise: ctime actually moved" );
+        is( _signed_fields($now) . "\0" . _slurp( $s->{file} ),
+            _signed_fields( $s->{stat} ) . "\0" . $s->{raw},
+            "$road premise: every signed field and the bytes are identical" );
+        is( _unchanged($s), 1,
+            "$road: a ctime-only move must not invalidate the fast path" );
+    }
+}
+
+# --- requirement 2: the disguised edit ctime was buying ---------------------
+{
+    my $s = _stage();
+    my $edited = $s->{raw};
+    $edited =~ s/"ok"/"no"/ or die 'fixture status not found';
+    die 'fixture edit changed size' if length($edited) != length( $s->{raw} );
+    _write( $s->{file}, $edited );
+    Time::HiRes::utime( $s->{stat}[8], $s->{stat}[9], $s->{file} )
+      or die "restore mtime: $!";
+    my @now = Time::HiRes::stat( $s->{file} );
+    is( _signed_fields( \@now ), _signed_fields( $s->{stat} ),
+        'disguised premise: device/inode/mode/nlink/owner/size/mtime identical' );
+    isnt( _slurp( $s->{file} ), $s->{raw},
+        'disguised premise: the bytes really differ' );
+    is( _unchanged($s), 0,
+        'disguised: same-size mtime-restored edit reconciles, never stale' );
+    local $s->{store}{_indicator_sync_persistent_read} = 1;
+    my $item = $s->{store}->_read_indicator_file( $s->{file} );
+    is( $item->{status}, 'no',
+        'disguised: the persistent read serves the new bytes, not the cache' );
+}
+
+# --- requirement 3: every ordinary change still reconciles by name ---------
+{
+    my $s = _stage();
+    _write( $s->{file}, $json_encode->( { name => $s->{name}, status => 'changed' } ) );
+    is( _unchanged($s), 0, 'ordinary edit reconciles' );
+}
+{
+    my $s = _stage();
+    my $new = $s->{file} . '.new';
+    _write( $new, $json_encode->( { name => $s->{name}, status => 'replaced' } ) );
+    rename $new, $s->{file} or die "replace: $!";
+    is( _unchanged($s), 0, 'replace with new bytes reconciles' );
+}
+SKIP: {
+    skip 'Windows Perl stat inode is not a file identity here', 2 if $WINDOWS;
+    my $s   = _stage();
+    my $new = $s->{file} . '.new';
+    _write( $new, $s->{raw} );
+    Time::HiRes::utime( $s->{stat}[8], $s->{stat}[9], $new ) or die "utime: $!";
+    rename $new, $s->{file} or die "replace identical: $!";
+    my @now = Time::HiRes::stat( $s->{file} );
+    isnt( $now[1], $s->{stat}[1],
+        'identical-replace premise: the inode really changed' );
+    is( _unchanged($s), 0,
+        'identical-bytes replace still reconciles: identity is signed' );
+}
+{
+    my $s = _stage();
+    unlink $s->{file} or die "unlink: $!";
+    is( _unchanged($s), 0, 'delete reconciles' );
+}
+{
+    my $s = _stage( missing => 1 );
+    _write( $s->{file}, $s->{raw} );
+    is( _unchanged($s), 0, 'a cached-missing file appearing reconciles' );
+}
+{
+    my $s = _stage();
+    _write( $s->{file}, '{not json' );
+    is( _unchanged($s), 0, 'malformed bytes reconcile, never a stable hit' );
+}
+{
+    my $s = _stage();
+    _write( $s->{file}, '' );
+    is( _unchanged($s), 0, 'truncation to empty reconciles' );
+}
+SKIP: {
+    skip 'chmod mode bits are POSIX here', 2 if $WINDOWS;
+    my $s    = _stage();
+    my $mode = $s->{stat}[2] & 07777;
+    chmod( $mode ^ 0100, $s->{file} ) or die "chmod: $!";
+    my @now = Time::HiRes::stat( $s->{file} );
+    isnt( $now[2], $s->{stat}[2], 'chmod premise: the mode really changed' );
+    is( _unchanged($s), 0, 'a real chmod reconciles' );
+}
+SKIP: {
+    skip 'chown is POSIX here', 2 if $WINDOWS;
+    my $s = _stage();
+    my $other_uid = $s->{stat}[4] == 65534 ? 0 : 65534;
+    my $done = chown $other_uid, -1, $s->{file};
+    skip 'this leg may not chown to another owner', 2 if !$done;
+    my @now = Time::HiRes::stat( $s->{file} );
+    isnt( $now[4], $s->{stat}[4], 'chown premise: the owner really changed' );
+    is( _unchanged($s), 0, 'a real chown reconciles' );
+}
+
+# --- the user outcome: a stable sync survives ctime-only moves -------------
+SKIP: {
+    skip 'Windows ctime is creation time; sync ctime cell judged on POSIX', 3
+      if $WINDOWS;
+    my $paths = Developer::Dashboard::PathRegistry->new;
+    my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $store->{_indicator_sync_watcher_unavailable} = 1;
+    my @jobs = map {
+        {   name      => "i788-sync-$_",
+            cwd       => 'home',
+            code      => 'return 0;',
+            indicator => { name => "i788-sync-$_", icon => 'x', priority => $_ },
+        }
+    } 1 .. 3;
+    my %opts = (
+        return_indicators            => 1,
+        return_unchanged             => 1,
+        skip_indicators_if_unchanged => 1,
+    );
+    $store->sync_collectors( \@jobs, %opts );
+    $store->sync_collectors( \@jobs, %opts );
+    my @files = grep { -f $_ } keys %{ $store->{_indicator_file_bytes_cache} || {} };
+    ok( scalar(@files) >= 3, 'sync premise: the stable cache holds the status files' );
+    my $moved = 0;
+    for my $file (@files) {
+        my $s = { file => $file, stat => [ Time::HiRes::stat($file) ] };
+        $moved++ if _move_ctime_only( $s, 'rename' );
+    }
+    skip 'ctime could not be moved on this filesystem', 2 if !$moved;
+    ok( $moved >= 1, 'sync premise: at least one status ctime actually moved' );
+    my $result = $store->sync_collectors( \@jobs, %opts );
+    is( $result->{unchanged} ? 1 : 0, 1,
+        'sync: ctime-only moves keep the Problem 48 fast path' );
+}
+
+# --- fast-path measurement, evidenced not assumed --------------------------
+# No timing threshold is asserted: a wall-clock bound would flake on a loaded
+# leg and prove nothing. The cell proves the many-file validation still hits
+# the fast path every time, and the diagnostic carries the measured cost so
+# the proof log shows what deciding content costs on that leg.
+{
+    my $paths = Developer::Dashboard::PathRegistry->new;
+    my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $store->{_indicator_sync_watcher_unavailable} = 1;
+    my $root = File::Spec->catdir( $ENV{HOME}, 'i788-measure-root' );
+    my ( @names, %cache, @jobs );
+    for my $i ( 1 .. 24 ) {
+        my $name = sprintf 'i788-measure-%02d', $i;
+        push @names, $name;
+        make_path( File::Spec->catdir( $root, $name ) );
+        my $file = File::Spec->catfile( $root, $name, 'status.json' );
+        my $raw = $json_encode->(
+            { name => $name, status => 'ok', icon => 'x', detail => 'd' x 400 } );
+        _write( $file, $raw );
+        Time::HiRes::utime( $FIXED_MTIME, $FIXED_MTIME, $file ) or die "utime: $!";
+        $cache{$file} = { signature => $store->_indicator_file_signature($file), raw => $raw };
+        push @jobs, { name => $name, indicator => { name => $name } };
+    }
+    my $inventory = $json_encode->( [ [ $root, [ sort @names ] ] ] );
+    $store->{_indicator_sync_directory_inventory_signature} = $inventory;
+    $store->{_indicator_sync_directory_inventory_current}   = $inventory;
+    $store->{_indicator_file_bytes_cache}                    = \%cache;
+    my $started = Time::HiRes::time();
+    my $hits    = 0;
+    $hits += $store->_collector_sync_files_unchanged( [$root], \@jobs, skip_watcher => 1 )
+      ? 1 : 0
+      for 1 .. 20;
+    my $elapsed = Time::HiRes::time() - $started;
+    diag sprintf 'issue 788 measurement: 20 validations of 24 status files in %.1f ms (%.2f ms per validation)',
+      $elapsed * 1000, $elapsed * 50;
+    is( $hits, 20, 'measurement: every many-file validation hits the fast path' );
+}
+
+done_testing();
