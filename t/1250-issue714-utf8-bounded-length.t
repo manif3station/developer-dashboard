@@ -34,7 +34,7 @@ use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 
 use Local::WebSocketProbe;
-use Local::NativeCommand qw(run_shell_command);
+use Local::NativeCommand qw(run_shell_command parse_posix_command);
 use Cwd qw(getcwd);
 
 my $REPO = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
@@ -533,12 +533,35 @@ my $PATH_SEP = $Config::Config{path_sep};
 # checkout, so a dirname walk that falls back to "." (585, still
 # unmerged) finds no repository and cannot add a git segment to
 # a width pin that judges UTF-8 counting only.
-sub _run_ps1 {
-    my (@args) = @_;
-    my $work = File::Spec->catdir( $home, 'work' );
-    my $quote = sub { my ($v) = @_; $v =~ s/'/'\\''/g; return "'$v'" };
+# One quote shape for both roads the bounded runner takes: POSIX
+# sh and Local::NativeCommand's Windows tokeniser. The POSIX-only
+# backslash sequence corrupts an apostrophe on the Windows parser
+# (a bare backslash is literal there, so O'Brien arrived as
+# O\'Brien and the helper was handed a directory that does not
+# exist); closing the single quotes and carrying the apostrophe
+# in double quotes is exact on both, judged by the cells below,
+# never asserted from memory.
+sub _quote_arg { my ($v) = @_; $v =~ s/'/'"'"'/g; return "'$v'" }
+
+my $TRICKY = q{C:\Users\O'Brien\Temp work $HOME ; & | work};
+my $win_plan = parse_posix_command( 'prog ' . _quote_arg($TRICKY), { windows => 1 } );
+is_deeply( $win_plan->{steps}[0]{stages}[0]{argv}, [ 'prog', $TRICKY ],
+    'apostrophe, spaces, dollar and shell separators exact on the Windows parser' );
+# The real-road echo carries the path-shaped half (apostrophe,
+# spaces, dollar, backslashes); separators are judged on the
+# parser above, where a command could actually split.
+my $TRICKY_PATH = q{C:\Users\O'Brien\Temp work $HOME\work};
+my ( $echo_out, $echo_err, $echo_exit ) = run_shell_command(
+    join( ' ', map { _quote_arg($_) } ( $^X, '-e', q{print $ARGV[0]}, $TRICKY_PATH ) ),
+    { timeout => 30 } );
+is( $echo_exit, 0, 'quoted echo exits clean on the real bounded road' );
+is( $echo_err, '', 'quoted echo writes no stderr' );
+is( $echo_out, $TRICKY_PATH, 'the same argument arrives byte-exact through the real road' );
+
+sub _run_ps1_in {
+    my ( $work, @args ) = @_;
     my $command = join ' ',
-      map { $quote->($_) } ( $^X, $HELPER, '--cwd', $work, @args );
+      map { _quote_arg($_) } ( $^X, $HELPER, '--cwd', $work, @args );
     my $orig = getcwd() or die "getcwd: $!";
     my ( $out, $err, $exit, $timed_out );
     {
@@ -558,24 +581,44 @@ sub _run_ps1 {
     return ( $out // '', $err // '', $timed_out ? -1 : $exit );
 }
 
+sub _run_ps1 {
+    return _run_ps1_in( File::Spec->catdir( $home, 'work' ), @_ );
+}
+
 my $check = "\xE2\x9C\x85";
 my ( $top11, $err11, $raw11 ) =
   _run_ps1( '--mode', 'tmux-status-top', '--width', '11' );
 is( $raw11, 0, 'tmux width 11 helper exits clean' ) or diag $err11;
+is( $err11, '', 'tmux width 11 helper writes no stderr' );
 is( $top11, "$check" . "AAAA $check\xF0XYZ",
     'width 11: the exact 11-count candidate stands whole on top' );
 
 my ( $top10, $err10, $raw10 ) =
   _run_ps1( '--mode', 'tmux-status-top', '--width', '10' );
 is( $raw10, 0, 'tmux width 10 helper exits clean' ) or diag $err10;
+is( $err10, '', 'tmux width 10 helper writes no stderr' );
 is( $top10, $check . 'AAAA',
     'width 10: invalid bytes count one each, so beta overflows off the top' );
 
-my ( $bottom10, undef, $rawb ) =
+my ( $bottom10, $errb, $rawb ) =
   _run_ps1( '--mode', 'tmux-status-bottom', '--width', '10' );
-is( $rawb, 0, 'tmux bottom helper exits clean' );
+is( $rawb, 0, 'tmux bottom helper exits clean' ) or diag $errb;
+is( $errb, '', 'tmux bottom helper writes no stderr' );
 like( $bottom10, qr/^\Q$check\E\xF0XYZ /,
     'width 10: beta stands first on the bottom line, bytes unaltered' );
+
+# The apostrophe reaches the helper itself, not only a parser: a
+# staged work directory whose name carries one (the Windows temp
+# profile shape) must give the same exact width answer, cleanly.
+my $apos_work = File::Spec->catdir( $home, q{O'Brien work} );
+make_path($apos_work);
+my ( $top_apos, $err_apos, $raw_apos ) =
+  _run_ps1_in( $apos_work, '--mode', 'tmux-status-top', '--width', '11' );
+is( $raw_apos, 0, 'helper exits clean from an apostrophe work directory' )
+  or diag $err_apos;
+is( $err_apos, '', 'helper writes no stderr from an apostrophe work directory' );
+is( $top_apos, "$check" . "AAAA $check\xF0XYZ",
+    'width 11 exact from an apostrophe work directory' );
 
 done_testing();
 
