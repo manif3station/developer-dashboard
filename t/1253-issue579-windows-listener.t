@@ -112,6 +112,7 @@ use File::Temp qw(tempdir);
 use File::Spec;
 use IO::Socket::INET;
 use Test::More;
+use Time::HiRes ();
 
 my $have_socket_ip = eval { require IO::Socket::IP; 1 } ? 1 : 0;
 
@@ -280,9 +281,9 @@ sub _staged {
       sub { return ('perl.exe') };
     local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command =
       sub { return $staged };
-    local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls    = sub { 3 };
+    local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls    = sub { $opts->{polls} // 3 };
     local *Developer::Dashboard::RuntimeManager::_runtime_confirmation_polls = sub { 2 };
-    local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval      = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval      = sub { $opts->{interval} // 0 };
     local *Developer::Dashboard::RuntimeManager::_configured_websocket_port  = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_configured_web_host =
       sub { return $opts->{config_host} };
@@ -864,6 +865,183 @@ sub _ready_world {
     close $socket;
 }
 
+# The 734 join (20 Dec 2026, recomposed tree). 734 put a
+# 33 second wall deadline at the top of this same Windows
+# loop, checked before a poll begins and never inside one.
+# That order is the whole safety of the composition, and
+# neither file pinned it: t/1255 slow cells stand an
+# unproven listener only, the cells above are fast. Here
+# discovery is empty on every cheap poll, so nothing is
+# carried over from an earlier poll, and the listener
+# appears for the first time inside one slow poll that
+# begins well before the deadline and is held until well
+# after it - one loaded netstat pair plus a PowerShell
+# refresh, priced as t/1255 prices it. A begun poll is
+# judged whole: the unparseable contender it first sees
+# is named in the refusal inside the 50 second budget,
+# and a generation changed behind its probe dies naming
+# both ticks through the restart caller, one spawn, never
+# a generic exhaustion the restart silently re-runs onto
+# the new generation. A deadline rechecked after discovery
+# or before the judgement reds both cells, because the
+# empty polls before it named nobody. The poll count is
+# raised so only the wall deadline can end these cells;
+# t/1255 pins the real count and budget. Discovery and
+# addresses are seams here, the socket and the accepting
+# probe are real, as the generation cells above.
+#
+# The judged limit, named and not claimed away: a change
+# that lands during the sleep after the deadline, or a
+# cleanup and spawn that eat the whole 33 seconds before
+# poll one (the deadline is set before both), is seen by
+# no poll at all. That road is the generic exhaustion -
+# no listener named, because none was ever read - with no
+# mint and the spawn torn down, which is safe but is NOT
+# the named 579 refusal. Named always is not pinned and
+# must not be claimed; a poll that began is judged whole,
+# a poll that never began names nobody.
+{
+    my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
+    my $port = $socket->sockport;
+    ok( _accepts( '127.0.0.1', $port ),
+        'premise (734 join): the listener accepts throughout, only discovery timing changes' );
+
+    # One slow-poll world: empty until 27 seconds after the
+    # first discovery call, then that call is held until
+    # 36.5 seconds - begun at least two seconds before the
+    # 33 second deadline however the seams before poll one
+    # were priced, ended at least three seconds after it,
+    # and far inside the 50 second refusal budget. Times
+    # are wall-based, so load moves which poll is slow, not
+    # the shape; a box suspended long enough to miss the
+    # window skips named below, never passes.
+    my $slow_world = sub {
+        my (@listeners) = @_;
+        my $world = { calls => 0, empty => 0 };
+        $world->{cb} = sub {
+            my $now = Time::HiRes::time();
+            $world->{t0} //= $now;
+            $world->{calls}++;
+            if ( !$world->{slow_began} && $now - $world->{t0} < 27 ) {
+                $world->{empty}++;
+                return ();
+            }
+            if ( !$world->{slow_began} ) {
+                $world->{slow_began} = $now - $world->{t0};
+                my $hold = $world->{t0} + 36.5 - Time::HiRes::time();
+                select undef, undef, undef, $hold if $hold > 0;
+                $world->{slow_ended} = Time::HiRes::time() - $world->{t0};
+            }
+            return @listeners;
+        };
+        return $world;
+    };
+    my $stood = sub {
+        my ($world) = @_;
+        return $world->{empty} >= 50
+          && defined $world->{slow_began}
+          && $world->{slow_began} >= 26 && $world->{slow_began} <= 31
+          && $world->{slow_ended} >= 35.5 ? 1 : 0;
+    };
+
+    # Slow poll, unparseable contender first seen inside it
+    # beside a valid own listener.
+    my $world = $slow_world->( $staged, $foreign );
+    my $began = Time::HiRes::time();
+    my $result = _start( '127.0.0.1', $port,
+        { listeners_cb => $world->{cb}, polls => 1000, interval => 0.1,
+          addrs => { $staged => ['127.0.0.1'], $foreign => ['999.999.999.999'] } } );
+    my $elapsed = Time::HiRes::time() - $began;
+    SKIP: {
+        skip 'this box was suspended out of the slow-poll window, so the 734 unparseable join is judged on a leg that stood it, never passed here', 6
+          if !$stood->($world);
+        ok( $stood->($world),
+            "premise (734 unparseable): $world->{empty} empty polls, then one poll begun $world->{slow_began}s in and held to $world->{slow_ended}s, across the 33s deadline" );
+        ok( !defined $result->{pid} && $result->{error} ne '',
+            '579/734 (slow unparseable): a contender first seen in a poll begun before the deadline still refuses the start' )
+          or diag( 'pid: ' . ( $result->{pid} // 'undef' ) . ' error: ' . $result->{error} );
+        like( $result->{error},
+            qr/listener\(s\) $foreign carry an address this code cannot parse/,
+            '579/734 (slow unparseable): and the refusal names the unparseable listener, the deadline never discards a begun poll into a generic exhaustion' );
+        ok( $elapsed < 50,
+            "579/734 (slow unparseable): and it lands inside the 50s budget (${elapsed}s, $world->{calls} discovery calls)" );
+        ok( !defined $result->{state} && !defined $result->{pidfile},
+            '579/734 (slow unparseable): and nothing is minted beside the unread contender' );
+        is_deeply( $result->{terminated}, [$staged],
+            '579/734 (slow unparseable): and the spawned family alone is torn down' );
+    }
+
+    # Slow poll, generation changed behind its real probe,
+    # through the restart caller: a generic exhaustion here
+    # is retryable, and the second spawn would succeed on
+    # the new generation, so the spawn count decides.
+    my $gworld = $slow_world->($staged);
+    my $ticks  = $old_ticks;
+    my $flips  = 0;
+    my $spawns = 0;
+    $manager->_cleanup_web_files;
+    my $gbegan = Time::HiRes::time();
+    my ( $gresult, $gterminated );
+    {
+        no warnings 'redefine';
+        my $real_probe =
+          \&Developer::Dashboard::RuntimeManager::_port_accepting_connections;
+        local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
+            my $answer = $_[0]->$real_probe( $_[1], $_[2] );
+            if ( $answer && !$flips ) { $flips++; $ticks = $new_ticks }
+            return $answer;
+        };
+        use warnings 'redefine';
+        ( $gresult, $gterminated ) = _staged(
+            { config_host => '127.0.0.1', port => $port,
+              listeners_cb => $gworld->{cb}, polls => 1000, interval => 0.1,
+              addrs   => { $staged => ['127.0.0.1'] },
+              rows_cb => sub {
+                  return [ { pid => $staged, ppid => 1, ticks => $ticks, started => 1000 } ];
+              } },
+            sub {
+                no warnings 'redefine';
+                local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command =
+                  sub { $spawns++; return $staged };
+                use warnings 'redefine';
+                my $pid = eval {
+                    $manager->_restart_web_with_retry(
+                        host => '127.0.0.1', port => $port, workers => 1 );
+                };
+                my $error   = $@ || '';
+                my $pidfile = $files->read('web_pid');
+                chomp $pidfile if defined $pidfile;
+                return { pid => $pid, error => $error,
+                    state => scalar $manager->web_state, pidfile => $pidfile };
+            },
+        );
+    }
+    my $gelapsed = Time::HiRes::time() - $gbegan;
+    $manager->_cleanup_web_files;
+    SKIP: {
+        skip 'this box was suspended out of the slow-poll window, so the 734 generation join is judged on a leg that stood it, never passed here', 8
+          if !$stood->($gworld) || $flips != 1;
+        ok( $stood->($gworld) && $flips == 1,
+            "premise (734 generation): $gworld->{empty} empty polls, one poll begun $gworld->{slow_began}s in and held to $gworld->{slow_ended}s, its real probe accepted and the generation changed behind it" );
+        ok( !defined $gresult->{pid} && $gresult->{error} ne '',
+            '579/734 (slow generation): a generation changed in a poll begun before the deadline refuses, never mints' )
+          or diag( 'pid: ' . ( $gresult->{pid} // 'undef' ) . ' error: ' . $gresult->{error} );
+        is( $spawns, 1,
+            '579/734 (slow generation): on exactly one spawn, the deadline never turns the refusal into a retryable exhaustion re-run onto the new generation' );
+        like( $gresult->{error}, qr/$old_ticks/,
+            '579/734 (slow generation): and the refusal names the approved old ticks' );
+        like( $gresult->{error}, qr/$new_ticks/,
+            '579/734 (slow generation): and the live new ticks' );
+        ok( $gelapsed < 50,
+            "579/734 (slow generation): and it lands inside the 50s budget (${gelapsed}s, $gworld->{calls} discovery calls)" );
+        ok( !defined $gresult->{state} && !defined $gresult->{pidfile},
+            '579/734 (slow generation): and no state or pidfile stands behind it' );
+        is_deeply( $gterminated, [$staged],
+            '579/734 (slow generation): and the one spawned family is torn down once' );
+    }
+    close $socket;
+}
+
 # The deciding real Windows cells: no shim, no forced road,
 # two real child listeners at one port. Only this file's own
 # children are ever signalled, by the pid the spawn returned
@@ -1020,7 +1198,16 @@ legs and skip named on MSWin32, where the real child
 listener cells decide instead; a box that will not bind ::1
 skips the IPv6 cells named, and a skip is not a pass. The
 config-root and editor-scope words of the ticket wait for
-the 546 composition and are not judged here.
+the 546 composition and are not judged here. The 734 join
+cells spend real seconds on purpose: one slow poll begun
+before the 33 second wall deadline and held past it must
+still name an unparseable contender, and die naming both
+ticks on a generation change, inside the 50 second budget.
+The judged limit stands in the file: a change no poll ever
+read - during the sleep after the deadline, or a spawn
+eating the whole window - is a safe generic exhaustion
+with no mint and the spawn torn down, never the named
+refusal, and named always must not be claimed.
 
 =head1 WHAT USES IT
 
