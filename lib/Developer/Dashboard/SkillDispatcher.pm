@@ -28,7 +28,7 @@ use Developer::Dashboard::PathRegistry ();
 use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::Runtime::Result;
 use Developer::Dashboard::SkillManager;
-use Developer::Dashboard::Codec qw(strip_editor_markers);
+use Developer::Dashboard::Codec qw(strip_editor_markers page_request_mode);
 use Developer::Dashboard::Platform qw(command_argv_for_path is_runnable_file resolve_runnable_file);
 our $MODULE_SOURCE_PATH = File::Spec->rel2abs(__FILE__);
 
@@ -1582,6 +1582,28 @@ sub _skill_page_response {
         return [ 200, 'text/plain; charset=utf-8', $instruction ];
     }
 
+    # Issue 658: this route reads the mode now, every entry
+    # point that converges here alike, the /app fallback, the
+    # /skill and bookmarks routes, a custom route and an
+    # internal bookmark forward. mode=source shows the source
+    # inertly, never a render with the mode ignored, and the
+    # app's own page response keeps source at 403 under
+    # no-editor, so no disclosure face opens. Edit is no mode
+    # this render route accepts, Ryan's strict ruling: an
+    # editor handed out here carries the Play CODE execution
+    # path, and the named editor, its designed Play included,
+    # is the standing way to it. Edit, an unknown mode and a
+    # contradicted mode, differing duplicates included, all
+    # refuse at the one mode contract's 400, in words naming
+    # no page, before anything is prepared and before the
+    # no-editor answer to an accepted mode. No mode is the
+    # render this route always was. A raw-URL bookmark above
+    # carries no CODE of its own and stands as it was.
+    my ( $mode, $bad_mode ) = page_request_mode( $args{query_params}, $args{body_params} );
+    return [ 400, 'text/plain; charset=utf-8', "Invalid mode\n" ]
+      if $bad_mode || ( $mode // '' ) eq 'edit';
+    $mode ||= 'render';
+
     my $app = $args{app};
     $page = $app->_decorate_skill_page_routes($page);
     my $page_path = $args{path};
@@ -1598,8 +1620,9 @@ sub _skill_page_response {
         page            => $page,
         source          => 'skill',
         runtime_context => { params => { %{ $args{query_params} || {} }, %{ $args{body_params} || {} } } },
-    );
-    return $app->_page_response( $page, 'render' );
+      )
+      if $mode eq 'render';
+    return $app->_page_response( $page, $mode );
 }
 
 # _merge_saved_url_query($target, $params)
