@@ -4,6 +4,16 @@ use warnings;
 use lib 'lib';
 use lib 't/lib';
 use Test::More;
+use Config ();
+
+# The whole file needs a real listener, and the WebSocket serving
+# loop is a plain go() that dies loud without ithreads, so a
+# threadless leg skips by name instead of bailing. A skip is never
+# a pass: the threadless judge stays unjudged until the 595
+# companion process lands; 595 and the 710 narrowing revisit this
+# guard. Threaded, every start failure below still BAIL_OUTs.
+plan skip_all => 'this perl is built without interpreter threads'
+  if !$Config::Config{useithreads};
 use IO::Socket::INET;
 use IO::Select;
 use MIME::Base64 qw(encode_base64);
