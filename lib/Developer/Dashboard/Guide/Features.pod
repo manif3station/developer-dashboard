@@ -61,6 +61,17 @@ above the page body. Non-C<.tt> files, subdirectories under C<nav/>, and junk
 files that do not look like TT or HTML fragments are ignored by that shared
 nav renderer.
 
+A nav file whose name no page can carry - undecodable legacy bytes,
+control bytes, or traversal on decode - is skipped by name with a
+warning naming it in backslash-x spelling, no raw controls or broken
+bytes in the log, the reason stated and the file left untouched on
+disk; valid fragments beside it render as before, and one legacy
+file never takes down every render. An invalid-id death in the
+direct loader, the race or a caller-supplied inventory, is skipped
+the same way; other load deaths still die. Skill nav has the same
+face: an unusable or undecodable entry is skipped by name with its
+reason, one warning per name per dispatcher, disk untouched.
+
 Under C<DD-OOP-LAYERS>, the shared nav renderer now scans every inherited
 F<dashboards/nav/> layer from F<~/.developer-dashboard> down to the current
 directory, keeps parent-only fragments visible, and lets a deeper layer
