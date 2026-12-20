@@ -2634,8 +2634,7 @@ sub _check_loop_lifetime_owner {
 
 # _live_stop_holder($name)
 # Issue 574: live same-namespace holder a stop must judge:
-# valid pidfile pid, else state pid while status claims a
-# holder (starting/running/error). Zero/torn pidfile and
+# valid pidfile pid, else state pid unless stopped. Zero/torn pidfile and
 # dead pidfile never hide live state; stopped/unparseable/
 # zero state claims nobody. Output: pid or undef.
 sub _live_stop_holder {
@@ -2650,7 +2649,9 @@ sub _live_stop_holder {
     }
     my $state = eval { $self->loop_state($name) };
     return if ref($state) ne 'HASH';
-    return if ( $state->{status} // '' ) !~ /\A(?:starting|running|error)\z/;
+    # Only stopped is nobody: absent, unknown and error
+    # status naming a live pid still claim a holder.
+    return if ( $state->{status} // '' ) eq 'stopped';
     my $pid = $state->{pid};
     return $pid + 0
       if defined $pid && "$pid" =~ /\A[1-9][0-9]*\z/

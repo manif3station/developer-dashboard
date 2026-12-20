@@ -6226,8 +6226,11 @@ sub stop_collectors {
         };
     }
     return @stopped if $args{structured} || $args{rows};
+    # Issue 574: names alone are plain success; every
+    # survivor rides beside them by name, warning or not.
     return ( @names,
-        $supervisor_survivor ? "collector supervisor left standing" : () );
+        ( map { "$_->{name} left standing" }
+            grep { ( $_->{status} // '' ) eq 'left standing' } @stopped ) );
 }
 
 # _collector_pid_proven($name, $pid)
@@ -6438,9 +6441,18 @@ sub _collector_stop_targets {
             };
             next;
         }
-        next if !defined $pid || $pid !~ /^\d+$/ || $pid < 1 || !kill 0, $pid;
-        next if ( $state->{name} || '' ) ne $name;
-        next if ( $state->{status} || '' ) !~ /^(?:starting|running|error)$/;
+        # Issue 574: the directory names the record - a
+        # missing or mismatched name field, and an absent
+        # or unknown status, never drop a live holder.
+        # _live_stop_holder is the one judge: only a
+        # stopped status, a dead or invalid pid is nobody.
+        $pid = $self->{runner}->can('_live_stop_holder')
+          ? $self->{runner}->_live_stop_holder($name)
+          : ( ( $state->{status} // '' ) ne 'stopped'
+              && defined $pid && "$pid" =~ /\A[1-9][0-9]*\z/
+              && $self->_same_pid_namespace($pid)
+              && $self->_pid_is_running($pid) ? $pid + 0 : undef );
+        next if !$pid;
         push @targets, {
             name  => $name,
             pid   => $pid,
@@ -6521,9 +6533,18 @@ sub _collector_stop_fallback_names {
     my $collectors_root = eval { $self->{paths}->collectors_root };
     if ( defined $collectors_root && $collectors_root ne '' && -d $collectors_root ) {
         opendir( my $dh, $collectors_root ) or die "Unable to read $collectors_root: $!";
-        for my $entry ( grep { /\.pid\z/ } sorted_dir_entries($dh) ) {
-            my ($name) = $entry =~ /\A(.*)\.pid\z/;
-            next if $name eq '' || $seen{$name}++;
+        for my $entry ( sorted_dir_entries($dh) ) {
+            my $name;
+            if ( $entry =~ /\A(.*)\.pid\z/ ) { $name = $1 }
+            elsif ( $entry !~ /\A\.\.?\z/
+                && -f File::Spec->catfile( $collectors_root, $entry, 'loop.json' ) )
+            {
+                # Issue 574: a collector removed from config
+                # with only loop.json standing is still a
+                # stop target, as its pidfile orphan always was.
+                $name = $entry;
+            }
+            next if !defined $name || $name eq '' || $seen{$name}++;
             push @names, $name;
         }
         closedir($dh);
@@ -8363,7 +8384,7 @@ sub _collector_supervisor_live_holder {
     }
     my $state = eval { $self->_collector_supervisor_state };
     return if ref($state) ne 'HASH';
-    return if ( $state->{status} // '' ) !~ /\A(?:starting|running|error)\z/;
+    return if ( $state->{status} // '' ) eq 'stopped';
     my $pid = $state->{pid};
     return $pid + 0
       if defined $pid && "$pid" =~ /\A[1-9][0-9]*\z/
