@@ -227,6 +227,44 @@ my $LOGOUT = 'id="logout-url"';
         'named editor: identity and Play once in topbar' );
 }
 
+
+# Issue 658 combination: inert edit/source and judged mode.
+# 658 removed prepare_page from these roads and refuses bad
+# mode before any editor; identity must hold exactly once on
+# editors, and never leak onto source or the 400.
+{
+    my ( $code, $b ) = helper( path => '/app/page686/source', query => '' );
+    my ( $rcode, $rb ) = helper( path => '/app/page686/source', query => 'mode=render' );
+    ok( $code == 200 && $b =~ /^BOOKMARK: page686$/m && $b =~ /MARK686/
+          && count( $b, $USER ) == 0 && count( $b, $LOGOUT ) == 0
+          && topbar($b) eq '' && count( $b, 'class="dd-top-chrome"' ) == 0,
+        '658 source: exact source, no identity or chrome' );
+    ok( $rcode == 200 && $rb eq $b,
+        '658 source: mode=render governs nothing, same source whole' );
+    my ( $ecode, $eb ) = helper( path => '/app/page686/edit', query => 'mode=render' );
+    ok( $ecode == 200 && count( $eb, 'class="editor-workspace"' ) == 1
+          && count( $eb, $USER ) == 1 && count( $eb, $LOGOUT ) == 1
+          && count( topbar($eb), $LOGOUT ) == 1 && count( $eb, 'id="play-button"' ) == 1,
+        '658 named editor mode=render: inert editor, identity once in topbar' );
+    my ( $pcode, $pb ) = helper( path => '/app/page686/edit', method => 'POST',
+        body => 'mode=edit&instruction=' . uri_escape("BOOKMARK: page686\n$sep\nHTML: <p>MARK686</p>\n") );
+    ok( $pcode == 200 && count( $pb, 'class="editor-workspace"' ) == 1
+          && count( $pb, $USER ) == 1 && count( $pb, $LOGOUT ) == 1,
+        '658 named edit POST: unprepared editor, identity once' );
+    for my $face ( [ root => '/' ], [ named => '/app/page686/edit' ] ) {
+        my ( $bcode, $bb ) = helper( path => $face->[1], method => 'POST',
+            body => 'mode=bogus686&instruction=' . uri_escape("HTML: <p>X686</p>\n") );
+        ok( $bcode == 400 && $bb eq "Invalid mode\n"
+              && count( $bb, $USER ) == 0 && count( $bb, 'class="editor-workspace"' ) == 0,
+            "658 $face->[0] bad mode: plain 400, no editor or identity" );
+    }
+    my ( $lcode, $lb ) = helper( path => '/app/page686', query => 'mode=edit' );
+    ok( $lcode == 200 && $lb =~ /MARK686/ && topbar($lb) eq ''
+          && count( $lb, $USER ) == 1 && count( $lb, $LOGOUT ) == 1
+          && count( $lb, 'class="dd-top-chrome"' ) == 1,
+        '658 legacy road mode=edit: rendered chrome identity once' );
+}
+
 # Logout behaviour untouched (573 is not this ticket).
 {
     my ( $code, undef, $headers ) = helper( path => '/logout', query => '' );
