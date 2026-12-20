@@ -34,7 +34,7 @@ use warnings;
 # Over-refusal is judged in the same file, because the
 # cheapest budget is refusing everything: a proven listener
 # at once, and a proven listener that only appears after
-# 22 seconds of an unproven one standing on the judged
+# 28 seconds of an unproven one standing on the judged
 # address (cheap polls, so a count cut or a fail-fast on
 # the unproven listener reds there), both mint the proven
 # generation exact. Identity is 479/620 whole: the
@@ -114,7 +114,9 @@ sub windows_start {
     local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 4242 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port          = sub {
         $calls++;
-        select undef, undef, undef, $opt{cost} if $opt{cost};
+        my $cost = ref $opt{cost} eq 'CODE'
+          ? $opt{cost}->( $calls, time() - $began ) : $opt{cost};
+        select undef, undef, undef, $cost if $cost;
         return $opt{listeners}->( $calls, time() - $began );
     };
     local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port = sub {
@@ -163,7 +165,7 @@ my $BUDGET = 50;
 {
     my $r = windows_start( accepting => 1, listeners => sub { return (4321) } );
     is( $r->{pid}, 4321, 'a proven Windows listener still starts at once' );
-    is( $r->{manager}->web_state->{startticks}, '1100',
+    is( ($r->{manager}->web_state || {})->{startticks}, '1100',
         'the minted record carries the proven listener generation exact' );
     ok( $r->{elapsed} < 15, "the proven start is not made to wait out a budget ($r->{elapsed}s)" );
 }
@@ -183,19 +185,26 @@ my $BUDGET = 50;
 # Late proven beside a standing unproven listener, cheap
 # polls: the designed window whole. A fail-fast on the
 # unproven listener, a count cut, or a budget under the
-# designed wait all red here.
+# designed wait all red here. 28s, not 22 (visitor
+# attack): a plain 24s deadline greened a 22s cell whole
+# yet refuses a listener appearing at 27-29s that the
+# 300 x 0.1s count window (at least 30s of sleep even
+# when every seam is instant) mints today. Appearance is
+# wall-based, so load only stretches the count window
+# further past 28s; a deadline leaving real margin over
+# the designed window mints on the next cheap poll.
 {
     my $r = windows_start(
         accepting => 1,
         listeners => sub {
             my ( $calls, $since ) = @_;
-            return $since < 22 ? (4322) : ( 4322, 4321 );
+            return $since < 28 ? (4322) : ( 4322, 4321 );
         } );
     is( $r->{pid}, 4321,
-        'a proven listener appearing after 22s of an unproven one standing is still minted' );
-    is( $r->{manager}->web_state->{startticks}, '1100',
+        'a proven listener appearing after 28s of an unproven one standing is still minted' );
+    is( ($r->{manager}->web_state || {})->{startticks}, '1100',
         'the late record is the proven generation, never the unproven listener' );
-    ok( $r->{elapsed} >= 22 && $r->{elapsed} < $BUDGET,
+    ok( $r->{elapsed} >= 28 && $r->{elapsed} < $BUDGET,
         "the late start waited the designed window and no more ($r->{elapsed}s, $r->{calls} discovery calls)" );
     ok( $r->{calls} >= 30, "discovery was really polled through the wait ($r->{calls} calls)" );
 }
@@ -246,6 +255,40 @@ my $BUDGET = 50;
         "the never-accepting refusal waited a real window first ($r->{elapsed}s)" );
     is( $r->{manager}->web_state, undef, 'no web state stands behind a listener that never accepted' );
     is_deeply( $r->{terminated}, [4242], 'the spawned child alone is torn down on the never-accepting road' );
+}
+
+{
+    # One slow poll whole (visitor attack): a real loaded
+    # poll is netstat twice, a 5-9s PowerShell refresh and
+    # the identity listing, no per-call timeout, so a
+    # deadline checked only at the loop top can still pay
+    # one whole slow poll past it. Discovery here costs 2s
+    # first (the port not yet accepting) then 8s a call,
+    # offset so polls do not align kindly with a round
+    # deadline: a 45s loop-top deadline starts a poll at
+    # about 42.6s and refuses past 50s, while real margin
+    # or a per-call bound lands inside. Cost stops after
+    # 60s so a count-only red finishes bounded (about 95s,
+    # under the FAIL-SAFE) instead of paying 300 slow
+    # polls; every honest refusal is judged long before.
+    # Teardown seams are instant here, named: the budget
+    # margin a fix leaves must also carry real teardown.
+    my $r = windows_start(
+        accepting => 1,
+        cost => sub {
+            my ( $calls, $since ) = @_;
+            return 0 if $since >= 60;
+            return $calls == 1 ? 2 : 8;
+        },
+        listeners => sub { return (4322) } );
+    like( $r->{err}, qr/Unable to start dashboard web service.*unproven listener\(s\) 4322/s,
+        'slow polls still refuse loud naming the unproven listener' );
+    ok( $r->{elapsed} < $BUDGET,
+        "one slow poll past a loop-top check cannot breach the ${BUDGET}s budget ($r->{elapsed}s, $r->{calls} discovery calls)" );
+    ok( $r->{elapsed} >= 15,
+        "the slow-poll refusal waited a real window first ($r->{elapsed}s)" );
+    is( $r->{manager}->web_state, undef, 'no web state stands behind the slow-poll refusal' );
+    is_deeply( $r->{terminated}, [4242], 'only the spawned child is torn down on the slow road' );
 }
 
 done_testing();
@@ -300,6 +343,6 @@ Example 1:
   prove -Ilib -Iblib/lib -Iblib/arch t/1255-issue734-windows-start-budget.t
 
 An unproven listener with slow discovery is named in a refusal inside the
-budget; a proven listener appearing after 22 seconds is still minted.
+budget; a proven listener appearing after 28 seconds is still minted.
 
 =cut
