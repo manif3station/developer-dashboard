@@ -46,7 +46,7 @@ use Test::More;
 #     exact dist.ini name-version, so a stale honest tarball from
 #     another version, or an old 1.00 one a glob picked up, reds.
 #     A SAME-version stale tarball cannot be closed by any pin
-#     (the inc plugin does not ship), and this pin does not claim
+#     (with the identical shipped inc plugin), and this pin does not claim
 #     to: freshness is Ryan's Peter dispatch verbatim - clean
 #     checkout at the exact named head, empty output directory
 #     with no pre-existing tarball, dzil build must exit 0 or the
@@ -55,12 +55,20 @@ use Test::More;
 #     build just produced by its exact path, never a glob, then
 #     t/1259 in that checkout.
 # (3) Checkout mode: what prove can decide without dzil is whether
-#     an honest MetaProvider stands at all - non-core [Metadata]
-#     carrying dynamic_config = 1, or a local inc plugin whose
-#     metadata returns it - judged by one judge that is itself
+#     an honest MetaProvider stands at all - the ruled road is a
+#     local inc plugin only, never non-core [Metadata] - judged
+#     by one judge that is itself
 #     run over staged vacuous and honest shapes first, so a
 #     dist.ini-only line reds here too and the judge cannot pass
-#     on an empty or commented claim.
+#     on an empty or commented claim. The judge resolves a class
+#     exactly as Dist::Zilla does: Config::MVP::Reader puts the
+#     CWD, never inc/, on @INC, so inc::DynamicConfig is
+#     inc/DynamicConfig.pm and [=DynamicMeta] beside
+#     inc/DynamicMeta.pm is unloadable, however honest its text.
+#     Only an inc:: class can be honest, it must not be excluded
+#     by GatherDir or MANIFEST.SKIP, and the tarball cells read
+#     that exact file back shipped, unindexed in provides, with
+#     no MetaNoIndex line demanded.
 #
 # Either way neither Windows module may land unconditional in
 # META or dist.ini, both carriers are run at both operating
@@ -342,14 +350,51 @@ sub _sub_body {
     return undef;
 }
 
-# An honest provider is [Metadata] with the one dynamic_config
-# line at 1, or a section whose class really stands in inc/ as a
-# MetaProvider returning dynamic_config 1. The root, [MetaConfig],
-# comments, POD and a plugin that returns 0 or nothing are not.
-# Exactly one dynamic_config claim may stand in the whole file:
-# a second provider or claim, at 1 or 0, is refused outright,
-# because which one the merged META takes is plugin order, and
-# [Metadata] 1 then [Metadata / Later] 0 can ship 0.
+# Is a tree-relative file kept out of the tarball? GatherDir
+# exclude_match and exclude_filename, prune_directory on any
+# directory above it, and MANIFEST.SKIP (ManifestSkip reads it
+# in the dzil build too). Patterns are the files' own regexes.
+sub _packaging_excluded {
+    my ( $dist_text, $root, $rel ) = @_;
+    my @parts = split m{/}, $rel;
+    my @dirs  = map { join '/', @parts[ 0 .. $_ ] } 0 .. $#parts - 1;
+    my $matches = sub {
+        my ( $pattern, $value ) = @_;
+        my $ok = eval { $value =~ /$pattern/ ? 1 : 0 };
+        return $ok ? 1 : 0;
+    };
+    for my $section ( @{ _parse_dist_ini($dist_text) } ) {
+        my $body = $section->[1];
+        return 1 if grep { $matches->( $_, $rel ) }
+          $body =~ /^\s*exclude_match\s*=\s*(.+?)\s*$/mg;
+        return 1 if grep { $_ eq $rel || $_ eq $parts[-1] }
+          $body =~ /^\s*exclude_filename\s*=\s*(.+?)\s*$/mg;
+        for my $pattern ( $body =~ /^\s*prune_directory\s*=\s*(.+?)\s*$/mg ) {
+            return 1 if grep { $matches->( $pattern, $_ ) } @dirs;
+        }
+    }
+    my $skip = File::Spec->catfile( $root, 'MANIFEST.SKIP' );
+    if ( -f $skip ) {
+        for my $line ( split /\r?\n/, _slurp($skip) ) {
+            $line =~ s/\A\s+//; $line =~ s/\s+\z//;
+            next if $line eq '' || $line =~ /\A#/;
+            return 1 if $matches->( $line, $rel );
+        }
+    }
+    return 0;
+}
+
+# The ruled road is a local inc MetaProvider only: non-core
+# [Metadata] is never honest here, however spelled, and no
+# release machine provisions it. A class is resolved as
+# Dist::Zilla resolves it - the CWD on @INC, so the class split
+# on :: under the root, inc::DynamicConfig to
+# inc/DynamicConfig.pm, never inc/ prepended a second time and
+# never inc/ searched for a bare name. Any loadable provider
+# file in the tree has its claim counted, so a second provider
+# beside the honest one reds; only an inc:: class whose file
+# ships unexcluded can be the honest one. Exactly one
+# dynamic_config claim may stand in the whole file.
 sub _honest_provider {
     my ( $dist_text, $root ) = @_;
     my @honest; my $claims = 0;
@@ -360,10 +405,11 @@ sub _honest_provider {
         if ( $class eq 'Dist::Zilla::Plugin::Metadata' ) {
             my @dynamic = $body =~ /^\s*dynamic_config\s*=\s*(\S+)\s*$/mg;
             $claims += @dynamic;
-            push @honest, $class if @dynamic == 1 && $dynamic[0] eq '1';
             next;
         }
-        my $path = File::Spec->catfile( $root, 'inc', split( /::/, $class ) ) . '.pm';
+        next if $class !~ /\A[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*\z/;
+        my $rel  = join( '/', split( /::/, $class ) ) . '.pm';
+        my $path = File::Spec->catfile( $root, split( m{/}, $rel ) );
         next if !-f $path;
         my $code = _code_only( _slurp($path) );
         next if $code !~ /^\s*package\s+\Q$class\E\s*;/m;
@@ -372,6 +418,8 @@ sub _honest_provider {
         next if !defined $metadata;
         my @dynamic = $metadata =~ /['"]?dynamic_config['"]?\s*=>/g;
         $claims += @dynamic;
+        next if $class !~ /\Ainc::/;
+        next if _packaging_excluded( $dist_text, $root, $rel );
         next if $metadata =~ /dynamic_config['"]?\s*=>\s*'?0'?\b/;
         next if $metadata =~ /\breturn\s*(?:\{\s*\}|undef|\(\s*\))\s*;/;
         push @honest, $class
@@ -404,12 +452,13 @@ sub _unconditional_win32 {
         return $dir;
     };
     my $honest = <<'PM';
-package DynamicMeta;
+package inc::DynamicMeta;
 use Moose;
 with 'Dist::Zilla::Role::MetaProvider';
 sub metadata { return { dynamic_config => 1 } }
 1;
 PM
+    my $bare = $honest =~ s/package inc::DynamicMeta;/package DynamicMeta;/r;
     my @shapes = (
         [ 'no provider at all, the master shape', "[MetaJSON]\n", undef, 0 ],
         [ 'a root dynamic_config line', "dynamic_config = 1\n[MetaJSON]\n", undef, 0 ],
@@ -417,39 +466,51 @@ PM
         [ 'Metadata at 0', "[Metadata]\ndynamic_config = 0\n", undef, 0 ],
         [ 'Metadata at 1 then 0', "[Metadata]\ndynamic_config = 1\ndynamic_config = 0\n", undef, 0 ],
         [ 'Metadata commented out', "; [Metadata]\n; dynamic_config = 1\n[MetaJSON]\n", undef, 0 ],
-        [ 'Metadata at 1', "[Metadata]\ndynamic_config = 1\n", undef, 1 ],
-        [ 'Metadata full class at 1', "[=Dist::Zilla::Plugin::Metadata]\ndynamic_config = 1\n", undef, 1 ],
-        [ 'a local section with no inc file', "[=DynamicMeta]\n", undef, 0 ],
-        [ 'a local MetaProvider returning 1', "[=DynamicMeta]\n", $honest, 1 ],
-        [ 'a local plugin returning 0', "[=DynamicMeta]\n",
+        [ 'non-core Metadata at 1, the ruled-out road', "[Metadata]\ndynamic_config = 1\n", undef, 0 ],
+        [ 'Metadata full class at 1, ruled out however spelled', "[=Dist::Zilla::Plugin::Metadata]\ndynamic_config = 1\n", undef, 0 ],
+        [ 'a local section with no inc file', "[=inc::DynamicMeta]\n", undef, 0 ],
+        [ 'a local inc MetaProvider returning 1, CWD-resolved', "[=inc::DynamicMeta]\n", $honest, 1 ],
+        [ 'the unloadable bare name beside inc/DynamicMeta.pm, Dist::Zilla puts the CWD never inc/ on the path',
+            "[=DynamicMeta]\n", $bare, 0 ],
+        [ 'the inc class without the equals, so Dist::Zilla::Plugin:: is prepended',
+            "[inc::DynamicMeta]\n", $honest, 0 ],
+        [ 'a local plugin returning 0', "[=inc::DynamicMeta]\n",
             $honest =~ s/=> 1/=> 0/r, 0 ],
-        [ 'a local plugin with no MetaProvider role', "[=DynamicMeta]\n",
+        [ 'a local plugin with no MetaProvider role', "[=inc::DynamicMeta]\n",
             $honest =~ s/with 'Dist::Zilla::Role::MetaProvider';//r, 0 ],
-        [ 'the claim only in a comment and POD', "[=DynamicMeta]\n",
-            "package DynamicMeta;\nuse Moose;\nwith 'Dist::Zilla::Role::MetaProvider';\n"
+        [ 'the claim only in a comment and POD', "[=inc::DynamicMeta]\n",
+            "package inc::DynamicMeta;\nuse Moose;\nwith 'Dist::Zilla::Role::MetaProvider';\n"
               . "# sub metadata { return { dynamic_config => 1 } }\nsub metadata { return {} }\n1;\n"
               . "=head1 X\n\nsub metadata { return { dynamic_config => 1 } }\n\n=cut\n", 0 ],
-        [ 'the claim after an empty return', "[=DynamicMeta]\n",
+        [ 'the claim after an empty return', "[=inc::DynamicMeta]\n",
             $honest =~ s/sub metadata \{ return/sub metadata { return {}; return/r, 0 ],
-        [ 'a package that is not the section class', "[=DynamicMeta]\n",
-            $honest =~ s/package DynamicMeta;/package Other;/r, 0 ],
-        [ 'a second provider at 0 after an honest 1',
-            "[Metadata]\ndynamic_config = 1\n[Metadata / Later]\ndynamic_config = 0\n", undef, 0 ],
-        [ 'two honest providers at 1',
-            "[Metadata]\ndynamic_config = 1\n[Metadata / Later]\ndynamic_config = 1\n", undef, 0 ],
+        [ 'a package that is not the section class', "[=inc::DynamicMeta]\n",
+            $honest =~ s/package inc::DynamicMeta;/package Other;/r, 0 ],
+        [ 'a second provider at 0 after an honest local 1',
+            "[=inc::DynamicMeta]\n[Metadata / Later]\ndynamic_config = 0\n", $honest, 0 ],
+        [ 'two claims at 1, local and Metadata',
+            "[=inc::DynamicMeta]\n[Metadata / Later]\ndynamic_config = 1\n", $honest, 0 ],
         [ 'Metadata at 1 beside a local MetaProvider at 1',
-            "[Metadata]\ndynamic_config = 1\n[=DynamicMeta]\n", $honest, 0 ],
-        [ 'an indented Metadata line at 1', "[Metadata]\n  dynamic_config = 1\n", undef, 1 ],
+            "[Metadata]\ndynamic_config = 1\n[=inc::DynamicMeta]\n", $honest, 0 ],
+        [ 'an indented Metadata line at 1, still the ruled-out road', "[Metadata]\n  dynamic_config = 1\n", undef, 0 ],
         [ 'a second provider at 0 under an indented header',
-            "[Metadata]\ndynamic_config = 1\n  [Metadata / Later]\ndynamic_config = 0\n", undef, 0 ],
+            "[=inc::DynamicMeta]\n  [Metadata / Later]\ndynamic_config = 0\n", $honest, 0 ],
         [ 'a second provider at 0 under a tab-indented header',
-            "[Metadata]\ndynamic_config = 1\n\t[Metadata / Later]\ndynamic_config = 0\n", undef, 0 ],
+            "[=inc::DynamicMeta]\n\t[Metadata / Later]\ndynamic_config = 0\n", $honest, 0 ],
         [ 'a second provider at 0 under a trailing-comment header',
-            "[Metadata]\ndynamic_config = 1\n[Metadata / Later] ; later wins\ndynamic_config = 0\n", undef, 0 ],
-        [ 'an honest provider under an indented header',
-            "  [Metadata]\ndynamic_config = 1\n", undef, 1 ],
-        [ 'an honest provider under a trailing-comment header, line comment too',
-            "[Metadata] ; honest\ndynamic_config = 1 ; because carriers are conditional\n", undef, 1 ],
+            "[=inc::DynamicMeta]\n[Metadata / Later] ; later wins\ndynamic_config = 0\n", $honest, 0 ],
+        [ 'an honest local provider under an indented header',
+            "  [=inc::DynamicMeta]\n", $honest, 1 ],
+        [ 'an honest local provider under a trailing-comment header',
+            "[=inc::DynamicMeta] ; honest, because carriers are conditional\n", $honest, 1 ],
+        [ 'the honest plugin kept out by GatherDir exclude_match',
+            "[GatherDir]\nexclude_match = ^inc/\n[=inc::DynamicMeta]\n", $honest, 0 ],
+        [ 'the honest plugin kept out by prune_directory',
+            "[GatherDir]\nprune_directory = ^inc\$\n[=inc::DynamicMeta]\n", $honest, 0 ],
+        [ 'the honest plugin kept out by exclude_filename',
+            "[GatherDir]\nexclude_filename = DynamicMeta.pm\n[=inc::DynamicMeta]\n", $honest, 0 ],
+        [ 'a GatherDir exclusion that touches no inc file',
+            "[GatherDir]\nexclude_match = ^logs/\nprune_directory = ^logs\$\n[=inc::DynamicMeta]\n", $honest, 1 ],
     );
     for my $i ( 0 .. $#shapes ) {
         my ( $label, $dist, $code, $wanted ) = @{ $shapes[$i] };
@@ -460,6 +521,26 @@ PM
         is( $got, $wanted,
             "726 judge: $label is " . ( $wanted ? 'an honest provider' : 'no honest provider, however the line is spelled' ) );
     }
+    # Shapes the one-file table cannot stage: a stray root module
+    # Dist::Zilla could load but the ruling refuses, a second
+    # loadable provider beside the honest one, the dead inc/inc
+    # copy, and MANIFEST.SKIP keeping the plugin out.
+    my $root_only = File::Spec->catdir( $stage, 'shape-root' );
+    $write->( File::Spec->catfile( $root_only, 'DynamicMeta.pm' ), $bare );
+    is( _honest_provider( "[=DynamicMeta]\n", $root_only ) ? 1 : 0, 0,
+        '726 judge: a stray root DynamicMeta.pm is no honest provider, the ruled road is inc only' );
+    $plugin->( $root_only, $honest );
+    is( _honest_provider( "[=inc::DynamicMeta]\n[=DynamicMeta]\n", $root_only ) ? 1 : 0, 0,
+        '726 judge: a second loadable provider beside the honest inc one is a second claim, never ignored for standing outside inc' );
+    my $dead = File::Spec->catdir( $stage, 'shape-dead' );
+    $write->( File::Spec->catfile( $dead, 'inc', 'inc', 'DynamicMeta.pm' ), $honest );
+    is( _honest_provider( "[=inc::DynamicMeta]\n", $dead ) ? 1 : 0, 0,
+        '726 judge: only a dead inc/inc copy standing is no provider, the judge reads the file Dist::Zilla loads' );
+    my $skipped = File::Spec->catdir( $stage, 'shape-skip' );
+    $plugin->( $skipped, $honest );
+    $write->( File::Spec->catfile( $skipped, 'MANIFEST.SKIP' ), "^inc/\n" );
+    is( _honest_provider( "[=inc::DynamicMeta]\n", $skipped ) ? 1 : 0, 0,
+        '726 judge: the honest plugin kept out by MANIFEST.SKIP is no honest provider, the plugin ships' );
 }
 
 {
@@ -552,6 +633,19 @@ if ( my $tarball = $ENV{DD_726_TARBALL} ) {
       or diag "dist.ini=" . ( $ini_name // 'none' ) . '-' . ( $ini_version // 'none' )
           . " tops=[@{[ sort keys %{ { map { $_ => 1 } @tops } } ]}] META version="
           . ( $tarball_meta->{version} // 'absent' );
+    my $ini_text = -f $ini_path ? _slurp($ini_path) : '';
+    my $shipped_provider = _honest_provider( $ini_text, $ROOT );
+    my $provider_rel = defined $shipped_provider
+      ? join( '/', split( /::/, $shipped_provider ) ) . '.pm' : '';
+    my $provides = ref $tarball_meta->{provides} eq 'HASH' ? $tarball_meta->{provides} : {};
+    ok( defined $shipped_provider && $entry{$provider_rel}
+          && $entry{$provider_rel}->get_content eq
+             _slurp( File::Spec->catfile( $ROOT, split( m{/}, $provider_rel ) ) )
+          && !( grep { /\Ainc::/ } keys %$provides ),
+        '726 tarball plugin: the exact checkout inc MetaProvider ships byte for byte in the archive, rebuildable and visible, and no inc class is indexed in META provides, so no exclusion and no MetaNoIndex line is needed or demanded' )
+      or diag "provider=" . ( $shipped_provider // 'none' ) . " file=$provider_rel shipped="
+          . ( $provider_rel && $entry{$provider_rel} ? 1 : 0 )
+          . " provides inc=[@{[ grep { /\Ainc::/ } keys %$provides ]}]";
     ok( $entry{'META.yml'},
         '726 tarball: META.yml ships beside META.json, as dist.ini MetaYAML stands, and was judged above rather than assumed' );
     ok( !$entry{'t/1218-issue633-node-census.t'} && $entry{'t/1215-issue628-pagestore-atomic-writer.t'},
@@ -614,7 +708,7 @@ ok( $section{'AutoPrereqs'} && $section{'Prereqs'} && $section{'Prereqs'} =~ /^\
 
 my $provider = _honest_provider( $dist, $ROOT );
 ok( defined $provider,
-    '726 provider: an honest MetaProvider stands in dist.ini - [Metadata] at dynamic_config 1, or a local inc MetaProvider returning it - never a root or MetaConfig line core Dist::Zilla ignores while META still says 0' )
+    '726 provider: the ruled local inc MetaProvider stands in dist.ini in the shape Dist::Zilla really loads, equals and inc class and matching package, returning dynamic_config 1 and shipping unexcluded - never non-core Metadata, a bare unloadable name, or a root or MetaConfig line core Dist::Zilla ignores while META still says 0' )
   or diag 'no honest provider; sections=[' . join( ', ', map { $_->[0] } @$sections ) . ']';
 
 ok( !( grep { /\A(?:Dist::Zilla::Plugin::)?(?:OSPrereqs|DynamicPrereqs|MakeMaker)\z/ } @classes ),
@@ -689,16 +783,23 @@ bypasses nothing and the checkout cells always judge the
 provider. Exactly one dynamic_config claim may stand, and the
 carriers are refused a Windows module in any phase on linux or
 darwin, configure and test included. The provider judge
-accepts the ticket's two shapes, non-core Metadata at 1 or a
-local inc MetaProvider whose metadata returns the literal 1;
-another honest mechanism wants the judge widened in the same
-pass, with its vacuous shapes staged beside it. The dist.ini
+accepts the ruled shape only, a local inc MetaProvider whose
+metadata returns the literal 1, resolved as Dist::Zilla
+resolves it: the CWD, never inc/, is on the path, so the
+section is [=inc::Name] beside inc/Name.pm with the matching
+package, and a bare [=DynamicMeta] is staged red so judge and
+loader cannot drift again. Non-core Metadata is ruled out and
+no release machine provisions it. The plugin ships in the
+tarball, unexcluded and unindexed in provides, no MetaNoIndex
+line demanded, and the tarball cells read the exact checkout
+file back. Another honest mechanism wants the judge widened in
+the same pass, with its vacuous shapes staged beside it. The dist.ini
 parser is Config::INI::Reader itself, comments and indented or
 trailing-comment headers included, and the tarball is tied to
 the checkout by exact dist.ini name-version in its single top
 directory and both META versions. A same-version stale tarball
-cannot be closed by any pin, the inc plugin does not ship, and
-this pin does not claim to: freshness is Ryan's Peter dispatch
+with the identical shipped inc plugin cannot be closed by any
+pin, and this pin does not claim to: freshness is Ryan's Peter dispatch
 verbatim - clean checkout at the exact named head, empty output
 directory with no pre-existing tarball, dzil build must exit 0
 or the gate stops, never a fallback to any existing archive,
