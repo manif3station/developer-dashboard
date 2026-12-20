@@ -34,7 +34,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 61;
+use Test::More tests => 65;
 use URI::Escape qw(uri_escape uri_escape_utf8);
 
 use lib "$Bin/../lib";
@@ -909,6 +909,107 @@ for my $case (
       or diag "stacked=@stacked626";
 }
 
+{
+    # Hostile read 20 Dec 2026 at fb79c7415, two narrow faults.
+    # (1) Partial write claimed success: _emit's real face did one
+    # syswrite and answered 1 for any defined count, so a
+    # nonblocking pipe took 65536 of 200000 bytes and the rest
+    # vanished in silence; a real handle beside it answered undef
+    # with EAGAIN. User code in the saved Ajax child can set STDOUT
+    # nonblocking, and a signal-interrupted large blocking write is
+    # the same shape. The fix loops until whole, retries EINTR, and
+    # on EAGAIN or error answers undef with $! preserved. syswrite
+    # itself keeps the real partial count (WRITE delegates), so no
+    # cell here demands syswrite loop. (2) print of an undef part
+    # lost its uninitialized warning, which master's join gave and
+    # a real handle gives; the bytes beside it must still stand.
+    # Location spelling is best effort, so only the warning's
+    # substance is demanded, never its file or line.
+    require Errno; require Symbol;
+    SKIP: {
+        skip 'nonblocking pipe is a POSIX face, Windows unjudged here', 1
+          if $^O eq 'MSWin32';
+        require Fcntl;
+        pipe my $pr626, my $pw626 or die $!;
+        binmode $pw626;
+        my $fl626 = fcntl( $pw626, Fcntl::F_GETFL(), 0 );
+        fcntl( $pw626, Fcntl::F_SETFL(), $fl626 | Fcntl::O_NONBLOCK() );
+        my $ph626 = Symbol::gensym();
+        tie *$ph626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+          real => $pw626, fd => fileno $pw626;
+        my $total626 = 4_000_000;
+        $! = 0;
+        my $pok626 = print {$ph626} ( 'x' x $total626 );
+        my $pe626 = $! + 0;
+        my $fr626 = fcntl( $pr626, Fcntl::F_GETFL(), 0 );
+        fcntl( $pr626, Fcntl::F_SETFL(), $fr626 | Fcntl::O_NONBLOCK() );
+        my $gotp626 = 0;
+        while (1) {
+            my $n626 = sysread( $pr626, my $b626, 65536 );
+            last if !$n626;
+            $gotp626 += $n626;
+        }
+        ok( !$pok626
+              && ( $pe626 == Errno::EAGAIN() || $pe626 == Errno::EWOULDBLOCK() )
+              && $gotp626 > 0 && $gotp626 < $total626,
+            '626 stream: partial nonblocking print answers false with EAGAIN, never success' )
+          or diag "print=" . ( $pok626 // 'undef' ) . "/$pe626 got=$gotp626 of $total626";
+        close $pr626;
+    }
+
+    # Control for the loop: a large print a file can take whole
+    # still lands byte for byte, Chinese tail included, so looping
+    # cannot truncate, repeat or re-spell the tail.
+    my $bigfile626 = "$home/big626.bin";
+    open my $bf626, '>:raw', $bigfile626 or die $!;
+    my $bh626 = Symbol::gensym();
+    tie *$bh626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      real => $bf626, fd => fileno $bf626;
+    my $bok626 = print {$bh626} ( 'y' x 1_000_000 ), "\x{4e2d}\n";
+    close $bh626;
+    my $big626 = do { open my $q, '<:raw', $bigfile626 or die $!; local $/; <$q> } // '';
+    ok( $bok626 && $big626 eq ( 'y' x 1_000_000 ) . "\xe4\xb8\xad\n",
+        '626 stream: large print taken whole lands byte for byte' )
+      or diag "print=" . ( $bok626 // 'undef' ) . " bytes=" . length $big626;
+
+    my $undef626;
+    my $usink626 = '';
+    my $uh626 = Symbol::gensym();
+    tie *$uh626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      writer => sub { $usink626 .= $_[0] };
+    my @uwarn626;
+    my $uok626 = do {
+        local $SIG{__WARN__} = sub { push @uwarn626, $_[0] };
+        print {$uh626} 'A626', $undef626, "B626\n";
+    };
+    my @cwarn626;
+    do {
+        local $SIG{__WARN__} = sub { push @cwarn626, $_[0] };
+        print {$uh626} "C626\n";
+    };
+    ok( $uok626 && @uwarn626 == 1 && $uwarn626[0] =~ /uninitialized/
+          && !@cwarn626 && $usink626 eq "A626B626\nC626\n",
+        '626 stream: print undef warns uninitialized once, bytes beside whole, plain print silent' )
+      or diag "warnings=[@uwarn626] control=[@cwarn626] sink=[$usink626]";
+
+    my $ufile626 = "$home/undef626.txt";
+    open my $uf626, '>:raw', $ufile626 or die $!;
+    my $urh626 = Symbol::gensym();
+    tie *$urh626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      real => $uf626, fd => fileno $uf626;
+    my @urwarn626;
+    my $urok626 = do {
+        local $SIG{__WARN__} = sub { push @urwarn626, $_[0] };
+        print {$urh626} 'D626', $undef626, "E626\n";
+    };
+    close $urh626;
+    my $ugot626 = do { open my $q, '<:raw', $ufile626 or die $!; local $/; <$q> } // '';
+    ok( $urok626 && @urwarn626 == 1 && $urwarn626[0] =~ /uninitialized/
+          && $ugot626 eq "D626E626\n",
+        '626 stream: real face print undef warns uninitialized once, bytes whole' )
+      or diag "warnings=[@urwarn626] file=[$ugot626]";
+}
+
 done_testing();
 
 =head1 RUN RECORD
@@ -959,7 +1060,7 @@ t/1212-issue626-capture-encoding.t - captured and streamed encoding for CODE and
 
 =head1 PURPOSE
 
-Pin issue 626 in 61 cells. Captured CODE: Chinese, flagged
+Pin issue 626 in 65 cells. Captured CODE: Chinese, flagged
 cafe alone, emoji, cafe in a later print than Chinese, an
 overloaded object and a saved Ajax cleanup name stand exact
 once on the page, with raw UTF-8 bytes, plain syswrite and
@@ -982,7 +1083,11 @@ close and the new destination takes the bytes; a writer that
 reports the client gone answers false with EPIPE, syswrite
 included, while a writer answering undef or true stays
 success; and crlf stacked with an encoding layer in either
-order encodes exactly once.
+order encodes exactly once. A partial
+nonblocking print answers false with EAGAIN, never success,
+a large print taken whole lands byte for byte, and print of
+an undef part warns uninitialized once with the bytes beside
+it whole, writer-only and real alike.
 
 =head1 WHY IT EXISTS
 
