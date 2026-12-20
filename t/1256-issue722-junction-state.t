@@ -203,7 +203,7 @@ __END__
 
 =head1 NAME
 
-t/1255-issue722-junction-state.t - a junction or symlink home keeps one C and Perl ps1 state tree
+t/1256-issue722-junction-state.t - a junction or symlink home keeps one C and Perl ps1 state tree
 
 =head1 PURPOSE
 
@@ -237,7 +237,7 @@ proves nothing about reparse points.
 
 Run it under prove from the repository root, in a built tree:
 
-  prove -Ilib -Iblib/lib -Iblib/arch t/1255-issue722-junction-state.t
+  prove -Ilib -Iblib/lib -Iblib/arch t/1256-issue722-junction-state.t
 
 =head1 WHAT USES IT
 
