@@ -5,7 +5,7 @@ use Encode qw(encode_utf8 decode_utf8);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
-use Test::More;
+use Test::More tests => 104;  # fixed plan; red record: master 7a67221382ba Linux 72 defect reds (753-delta-run.log), controls green
 
 use Developer::Dashboard::Collector;
 use Developer::Dashboard::CollectorRunner;
@@ -147,15 +147,26 @@ sub c_form {
 # green by naming the wrong directory.
 {
     my $root = File::Spec->catdir( $base, "\xe4\xb8\xad\xe6\x96\x87" . '753', '.developer-dashboard' );
-    my $double = json_encode( { runtime_root => $root, app_name => 'developer-dashboard' } );
-    my $mojibake = fs_bytes( json_decode($double)->{runtime_root} );
-    ok( !-e $mojibake, 'premise: mojibake twin absent (true dir staged or filesystem-normalised)' );
+    eval { make_path($root) };
+    if ( !-d $root ) { SKIP: { skip 'true UTF-8 runtime unstageable on this filesystem', 4 } }
+    else {
+    # Legacy bytes LITERALLY, independent of the product encoder
+    # (after the fix json_encode writes true bytes; a product-staged
+    # file would judge a true file with an unsatisfiable premise):
+    # master treated each path byte as Latin-1 and UTF-8-encoded it.
+    require Encode;
+    my $mojibake = Encode::encode_utf8( Encode::decode( 'iso-8859-1', $root ) );
+    my $double = c_form($mojibake);
+    ok( -d $root, 'premise: true runtime standing' );
+    ok( $mojibake ne $root && !-e $mojibake, 'premise: mojibake twin distinct and absent' );
     my $dir = staged_root( 'double', $root, file => $double );
-    $expect{$dir} = [ 1, 'standing double-encoded runtime.json is not deleted' ];
+    $exact{$dir} = [ 'keep-double', undef ];  # repair may lawfully rewrite runtime.json
+    $expect{$dir} = [ 1, 'standing double-encoded runtime.json is not deleted, keep exact' ];
     my $meta = $hk->_read_state_metadata($dir);
     is( hexs( fs_bytes( $meta && $meta->{runtime_root} ) ), hexs($root),
         'double-encoded metadata read TRUE (repair), not retained-unrepaired forever' );
     $main::double_dir = $dir; $main::double_root = $root;
+    }
 }
 # Unrecoverable-as-JSON metadata (C raw Latin-1 bytes) beside a
 # standing runtime: unknown is not gone.
@@ -164,7 +175,8 @@ sub c_form {
     eval { make_path($root) };
     if ( -d $root ) {
         my $dir = staged_root( 'rawlatin', $root, file => c_form($root) );
-        $expect{$dir} = [ 1, 'raw non-UTF-8 metadata: unknown is not gone, root retained' ];
+        $exact{$dir} = [ 'keep-rawlatin', undef ];
+        $expect{$dir} = [ 1, 'raw non-UTF-8 metadata: unknown is not gone, root retained, keep exact' ];
         $main::raw_dir = $dir; $main::raw_root = $root;
     }
     else {
@@ -181,9 +193,10 @@ if ( $main::raw_dir ) {
     my $true = $meta && hexs( fs_bytes( $meta->{runtime_root} ) ) eq hexs( $main::raw_root );
     require Data::Dumper;
     my $loud = join( '', @hk_warnings ) . Data::Dumper::Dumper($result);
-    ok( $true || join('',@hk_warnings) =~ /unknown|unreadable|metadata/i || $loud =~ /retained|unknown_roots|unreadable/i,
-        'raw non-UTF-8 metadata read true or retained loudly, never silent' );
-}
+    my $named = index( $loud, '753rawlatin' ) >= 0 || index( $loud, $main::raw_root ) >= 0;
+    ok( $true || ( $named && $loud =~ /unknown|unreadable|retained/i ),
+        'raw non-UTF-8 read true, or loud text NAMING the staged root/dir (any warning reds)' );
+} else { SKIP: { skip 'raw loud cell: directory unstageable here', 1 } }
 ok( $result->{ok}, 'housekeeper run reports success' );
 for my $dir ( sort keys %expect ) {
     my ( $want, $label ) = @{ $expect{$dir} };
@@ -191,7 +204,7 @@ for my $dir ( sort keys %expect ) {
         my $keep = File::Spec->catfile( $dir, 'keep.txt' );
         my $ex = $exact{$dir};
         ok( -d $dir && ( !$ex || ( -f $keep && slurp($keep) eq $ex->[0]
-                && slurp( File::Spec->catfile( $dir, 'runtime.json' ) ) eq $ex->[1] ) ), $label );
+                && ( !defined $ex->[1] || slurp( File::Spec->catfile( $dir, 'runtime.json' ) ) eq $ex->[1] ) ) ), $label );
     }
     else { ok( !-e $dir, $label ) }
 }
@@ -232,7 +245,7 @@ for my $dir ( sort keys %expect ) {
     is( $paths->_state_root_key('/tmp/caf' . "\xc3\xa9" . '753/.developer-dashboard'),
         Digest::MD5::md5_hex( $paths->_path_identity( '/tmp/caf' . "\xc3\xa9" . '753/.developer-dashboard' ) ),
         'hashed identity is the md5 of the path identity (Perl=C seat)' );
-    if ( $^O eq 'MSWin32' ) { ok( 1, 'golden key POSIX seat; Windows identity judged at proof' ) }
+    if ( $^O eq 'MSWin32' ) { SKIP: { skip 'golden POSIX key: Windows identity judged at proof, never a pass here', 1 } }
     else { is( $paths->_state_root_key('/plain753/.developer-dashboard'),
         '2d3646ad67805fdf4912d461c5a10ae3', 'golden ASCII state key unchanged by the encoding fix' ) }
     isnt( $paths->_state_root_key($root),
@@ -329,6 +342,8 @@ for my $dir ( sort keys %expect ) {
     my $ca = Developer::Dashboard::Config->for_paths($paths)->path_aliases->{create753};
     my $cap = ref $ca eq 'HASH' ? $ca->{path} : $ca;
     is( hexs( fs_bytes($cap) ), hexs($target), 'create-hash alias path byte-exact' );
+    is( ( ref $ca eq 'HASH' ? ( $ca->{create} // '' ) . '/' . ( $ca->{mode} // '' ) : 'bare' ), '1/0755',
+        'create-hash create and mode preserved beside the path' );
     my $g = $cfg->_load_writable_global;
     $g->{collectors} = [ { name => 'keep753', cwd => $target, command => "$target/run", env => { H => $target } } ];
     $g->{docker} = { compose => "$target/docker.yml" };
@@ -338,6 +353,7 @@ for my $dir ( sort keys %expect ) {
     is( hexs( fs_bytes( $g2->{collectors}[0]{cwd} ) ), hexs($target), 'unrelated alias save preserves collector cwd' );
     is( hexs( fs_bytes( $g2->{collectors}[0]{command} ) ), hexs("$target/run"), 'unrelated save preserves collector command' );
     is( hexs( fs_bytes( $g2->{docker}{compose} ) ), hexs("$target/docker.yml"), 'unrelated save preserves docker path' );
+    is( hexs( fs_bytes( $g2->{collectors}[0]{env}{H} ) ), hexs($target), 'unrelated save preserves collector env H' );
     # Skill alias depth-1 fallback
     make_path( File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'alpha753' ) );
     my $ok_skill = eval { $cfg->save_skill_path_alias( ['alpha753'], 's753', $target ); 1 };
@@ -350,13 +366,17 @@ for my $dir ( sort keys %expect ) {
     require Developer::Dashboard::EnvAudit;
     Developer::Dashboard::EnvAudit->clear;
     Developer::Dashboard::EnvAudit->record( 'K753', 'v', File::Spec->catfile( File::Spec->catdir( $base, "caf\xc3\xa9753" ), '.env' ) );
+    Developer::Dashboard::EnvAudit->record( 'L753', 'v', File::Spec->catfile( File::Spec->catdir( $base, "caf\xe9753" ), '.env' ) );
     my $child = File::Spec->catfile( $base, 'audit753.pl' );
-    write_raw( $child, "use Developer::Dashboard::EnvAudit; my \$e=Developer::Dashboard::EnvAudit->key('K753'); binmode STDOUT; my \$v=\$e?\$e->{envfile}:'NONE'; require Encode; print utf8::is_utf8(\$v)?Encode::encode_utf8(\$v):\$v;\n" );
-    my $out = qx{$^X -Ilib $child};
+    write_raw( $child, "use Developer::Dashboard::EnvAudit; my \$e=Developer::Dashboard::EnvAudit->key(\$ARGV[0]); binmode STDOUT; my \$v=\$e?\$e->{envfile}:'NONE'; require Encode; print utf8::is_utf8(\$v)?Encode::encode_utf8(\$v):\$v;\n" );
+    my $out = qx{$^X -Ilib $child K753};
     is( hexs( fs_bytes($out) ), hexs( File::Spec->catfile( File::Spec->catdir( $base, "caf\xc3\xa9753" ), '.env' ) ), 'EnvAudit envfile byte-exact in child' );
+    my $out2 = qx{$^X -Ilib $child L753};
+    is( hexs( fs_bytes($out2) ), hexs( File::Spec->catfile( File::Spec->catdir( $base, "caf\xe9753" ), '.env' ) ), 'EnvAudit Latin-1 envfile byte-exact in child' );
 }
 
-done_testing();
+# Red record, master 7a67221382ba, Linux: see record 753-maya-delta
+# (defect reds named there; controls green). Fixed plan below.
 
 __END__
 
