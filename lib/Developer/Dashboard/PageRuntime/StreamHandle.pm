@@ -6,7 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Encode qw(encode);
-use Errno qw(EBADF EPIPE);
+use Errno qw(EBADF EAGAIN EINTR EPIPE);
 
 # Issue 626, middle shape: a streamed wire carries bytes, and
 # only the print itself still knows which parts are characters.
@@ -95,12 +95,31 @@ sub _character_layer {
 # Output: true when the bytes were taken; undef with $! EBADF
 # when already closed, undef with $! EPIPE when the writer
 # reports the client gone.
+# _warn_undef(@parts)
+# An undef print part warns uninitialized once per part, as a
+# real handle does (issue 626): assembling the bytes ourselves
+# must not swallow that warning. Only the parts warn - an undef
+# $, or $\ is silent on a real handle too - and only where the
+# printing code has the category on. The character-layer road
+# never comes here; its real print warns for itself.
+sub _warn_undef {
+    my (@parts) = @_;
+    return if !warnings::enabled('uninitialized');
+    for my $part (@parts) {
+        warnings::warn( 'uninitialized',
+            'Use of uninitialized value in print' )
+          if !defined $part;
+    }
+    return;
+}
+
 sub _emit {
     my ( $self, @parts ) = @_;
     return $self->_ebadf(undef) if $self->{closed};
     if ( $self->{real} && $self->_character_layer ) {
         return print { $self->{real} } @parts;
     }
+    _warn_undef(@parts);
     my $bytes = join( defined $, ? _wire_bytes($,) : '',
         map { _wire_bytes($_) } @parts );
     $bytes .= _wire_bytes($\) if defined $\;
@@ -111,8 +130,29 @@ sub _emit {
         my $printed = print { $self->{real} } $bytes;
         return $printed;
     }
-    my $written = syswrite( $self->{real}, $bytes );
-    return defined $written ? 1 : undef;
+    # print is whole or false, never a partial success (issue
+    # 626): one syswrite answered 1 for any defined count, so a
+    # nonblocking pipe took 65536 of 4000000 bytes and the rest
+    # vanished in silence. Loop until the bytes stand whole,
+    # retry a signal interruption, and on EAGAIN or any other
+    # error answer undef with $! as the write left it. syswrite
+    # itself (WRITE) keeps the real partial count; the layered
+    # and character roads above delegate to the real print.
+    my $offset = 0;
+    while ( $offset < length $bytes ) {
+        my $written = syswrite( $self->{real}, $bytes,
+            length($bytes) - $offset, $offset );
+        if ( !defined $written ) {
+            next if $! == EINTR;
+            return undef;
+        }
+        if ( !$written ) {
+            $! = EAGAIN;
+            return undef;
+        }
+        $offset += $written;
+    }
+    return 1;
 }
 
 # PRINT(@parts)
@@ -132,6 +172,7 @@ sub PRINT {
 # Output: true value.
 sub PRINTF {
     my ( $self, $format, @parts ) = @_;
+    _warn_undef($format);
     return $self->_emit( sprintf( defined $format ? $format : '', @parts ) );
 }
 
