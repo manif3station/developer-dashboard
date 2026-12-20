@@ -635,6 +635,32 @@ sub _adopt_existing_loop_if_running {
                   . "the loop is left unsignalled and no duplicate is spawned\n";
                 return $pid;
             }
+
+            # Issue 617 hostile: the gate proved a generation,
+            # then the token was read after it. A holder that
+            # died in that window and whose pid was reissued
+            # minted the stranger's token proven under this
+            # loop, and a later stop rechecked that record
+            # exact and signalled the stranger. The gate is
+            # therefore judged again after the identity read,
+            # before anything is published: a holder no
+            # longer proven this runtime's loop mints no
+            # record and no pidfile, is never claimed adopted
+            # and never signalled, and the refusal dies
+            # qualified rather than returning undef beside a
+            # holder nobody judged. A change after this
+            # recheck can only mismatch the recorded token,
+            # which a later stop refuses. Nothing is cleaned
+            # up here, so a successor's files are never
+            # removed; a retry judges what then stands whole.
+            if ( !$self->_is_managed_loop( $pid, $name )
+                && !$self->_state_confirms_managed_loop( $name, $pid ) )
+            {
+                die "d2: collector loop '$name' pid $pid identity "
+                  . "replaced or unproven between the adopt gate and "
+                  . "the token read; no proven record or pidfile is "
+                  . "published and nobody is signalled\n";
+            }
             $self->_write_loop_state(
                 $name,
                 {
@@ -793,6 +819,29 @@ sub _start_windows_loop_process {
         die "d2: collector loop identity token unreadable; "
           . "the unproven spawn was refused and no record published
 ";
+    }
+    if ( !_tokens_exact( $anchor_token,
+            { ticks => $identity{startticks},
+              started => $identity{starttime} } ) )
+    {
+
+        # Issue 617 hostile: the anchor was captured at
+        # spawn and the identity read separately, never
+        # compared. A child that died and whose pid was
+        # reissued between the reads minted the stranger's
+        # ticks proven starting beside a pidfile. Identity
+        # must match the anchor generation exact - ticks
+        # where both carry them, else the epoch, and a
+        # tokenless anchor or nothing comparable is no
+        # match - never minted from the anchor on a failed
+        # or moved read. No record, no pidfile, qualified
+        # loud death; the anchored teardown rechecks the
+        # holder and signals nobody unproven, and nothing
+        # standing blocks a matching retry in this home.
+        $self->_teardown_spawned_loop( $pid, $anchor_token );
+        die "d2: collector loop identity replaced between the "
+          . "spawn anchor and the identity read; the unproven "
+          . "generation was refused and no record published\n";
     }
     my $published = eval {
     $self->_write_loop_state(

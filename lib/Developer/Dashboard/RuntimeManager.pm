@@ -7802,6 +7802,30 @@ sub _start_collector_supervisor {
         die "d2: collector supervisor identity token unreadable; "
           . "the unproven spawn was refused and no record published\n";
     }
+    if ( !_generation_unchanged( $anchor,
+            { ticks => $identity{startticks},
+              started => $identity{starttime} } ) )
+    {
+
+        # Issue 617 hostile: as the loop spawn. The anchor
+        # captured at spawn and the identity read after it
+        # were never compared, so a supervisor that died
+        # and whose pid was reissued between the reads
+        # minted the stranger's ticks proven running beside
+        # a pidfile. Identity must match the anchor
+        # generation exact, a tokenless anchor or nothing
+        # comparable included, never minted from the anchor
+        # on a failed or moved read. The prior record stands
+        # exact, no pidfile, qualified loud death; the
+        # anchored teardown rechecks the holder and signals
+        # nobody unproven, and the pid-less starting state
+        # left standing blocks no matching retry.
+        $self->_terminate_spawned_web_child( $pid, $anchor );
+        die "d2: collector supervisor identity replaced between "
+          . "the spawn anchor and the identity read; the "
+          . "unproven generation was refused and no record "
+          . "published\n";
+    }
     my $published = eval {
     $self->_write_collector_supervisor_state(
         {
