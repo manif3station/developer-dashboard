@@ -713,6 +713,184 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
     waitpid( $_->[0], 0 ) for @kids;
 }
 
+# IGNORED SUPERVISOR RETURN (Ruth 6327, Ryan ruling IN):
+# cells above accept warn+return from _stop_collector_
+# supervisor, but both callers ignore it - stop_collectors
+# unfiltered, and named via _remove/_set targets when none
+# remain - so collectors stopped plus a supervisor survivor
+# reads stopped rc0, and targets-empty plain success.
+# Warning alone is not enough, observable both ways, and
+# the prior ruling stands: the stop row/rc is preserved,
+# no whole abort over the clean collectors. Whole class
+# here: unfiltered structured, named targets-empty (state
+# holder, so registration is not pidfile-only), direct
+# targets-empty, all rows, collector restart, and the bare
+# internal stop_collectors return. Mechanism undictated
+# (a left-standing row, a failures entry the CLI reads, 0
+# from the targets seam); the survivor must register by
+# name and the CLI exit 1..255. Targets remaining keeps or
+# starts a supervisor - the start road, 733 separate.
+# Menu gated 551. Windows/Mac unrun never passes.
+{
+    local $ENV{HOME};
+    {
+        package Test::I574::SupConfig;
+        sub new { bless {}, $_[0] }
+        sub web_settings { +{ host=>'127.0.0.1', port=>7890, workers=>1, ssl=>0 } }
+        sub collectors { [ { name => 'c574clean' } ] }
+    }
+    {
+        package Test::I574::SupManager;
+        our @ISA = ('Developer::Dashboard::RuntimeManager');
+        # Web and starts staged counted only; supervisor,
+        # collectors, targets and verdict roads are real.
+        sub stop_web { return 37629 }
+        sub start_named_collector {
+            my ( $self, %a ) = @_;
+            push @{ $self->{starts} }, $a{name};
+            return { name => $a{name}, pid => $$ };
+        }
+        sub start_collectors {
+            my ( $self, %a ) = @_;
+            push @{ $self->{starts} }, '(all)';
+            return ( { name => 'c574clean', pid => $$ } );
+        }
+        sub stop_progress_tasks { return [] }
+        sub restart_progress_tasks { return [] }
+    }
+    my $flat;
+    $flat = sub {
+        my ($v) = @_;
+        return () if !defined $v;
+        return map { $flat->($_) } @{$v} if ref $v eq 'ARRAY';
+        return map { ( $_, $flat->( $v->{$_} ) ) } sort keys %{$v}
+          if ref $v eq 'HASH';
+        return "$v";
+    };
+    my $registers = sub {
+        my $text = join ' ', $flat->( $_[0] );
+        return $text =~ /supervisor/i
+          && $text =~ /left standing|still standing|unproven|failed/i;
+    };
+    my @kids2;
+    my $make = sub {
+        my ( $holder, $shape ) = @_;    # pid, pidfile|state|dead
+        my $home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $home;
+        delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
+        my $paths = Developer::Dashboard::PathRegistry->new;
+        my $cols  = Developer::Dashboard::Collector->new( paths => $paths );
+        my $runner = Developer::Dashboard::CollectorRunner->new(
+            collectors => $cols, paths => $paths,
+            files => Developer::Dashboard::FileRegistry->new( paths => $paths ) );
+        my $m = bless { paths=>$paths, runner=>$runner, collectors=>$cols,
+            config=>Test::I574::SupConfig->new, starts=>[] },
+          'Test::I574::SupManager';
+        my $spf = $m->_collector_supervisor_pidfile;
+        my $ssf = $m->_collector_supervisor_statefile;
+        File::Path::make_path( ( File::Spec->splitpath($spf) )[1] );
+        open my $fh, '>', $ssf or die $!;
+        print {$fh} qq{{"pid":$holder,"status":"running","watched_names":["c574clean"]}};
+        close $fh;
+        if ( $shape ne 'state' ) {
+            open my $ph, '>', $spf or die $!; print {$ph} $holder; close $ph;
+        }
+        return ( $m, $spf, $ssf );
+    };
+    my $sleeper2 = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'sleeper.pl' );
+    open my $sf3, '>', $sleeper2 or die $!; print {$sf3} "sleep 120;\n"; close $sf3;
+    my $spawn2 = sub {
+        my $fh; my $pid;
+        if ( $^O eq 'MSWin32' ) { $pid = system( 1, $^X, $sleeper2 ) }
+        else { $pid = open $fh, '-|', $^X, $sleeper2 }
+        push @kids2, [ $pid, $fh ]; return $pid;
+    };
+    my $live2 = $spawn2->();
+    my $dead2 = $spawn2->(); kill 'KILL', $dead2; waitpid( $dead2, 0 );
+
+    # Unfiltered structured: clean collector stopped beside
+    # a live unproven supervisor.
+    {
+        my ( $m, $spf ) = $make->( $live2, 'pidfile' );
+        my $r; capture { $r = $m->stop_target( scope => 'collector' ) };
+        is( status_of( $r, 'c574clean' ), 'stopped',
+            'premise: clean collector row preserved, no whole abort' );
+        ok( $registers->($r),
+            'supervisor survivor registers in the stop result by name, warning alone is not enough' );
+        my ($rc) = run_lifecycle( 'stop', $r, 'collector' );
+        ok( rc_failure($rc), 'collectors stopped plus supervisor survivor exits 1..255, never rc0' );
+        my ($jrc) = run_lifecycle( 'stop', $r, 'collector', '-o', 'json' );
+        ok( rc_failure($jrc), 'JSON carries the same failure exit' );
+        ok( kill( 0, $live2 ) && -f $spf,
+            'supervisor holder untouched, record retained' );
+    }
+    # Named, targets empty after removal, state-only holder.
+    {
+        my ( $m, undef, $ssf ) = $make->( $live2, 'state' );
+        my $r;
+        capture { $r = $m->stop_target( scope => 'collector', name => 'c574clean' ) };
+        is( status_of( $r, 'c574clean' ), 'stopped',
+            'premise: named clean row preserved through the targets road' );
+        ok( $registers->($r) && kill( 0, $live2 ) && -f $ssf,
+            'named targets-empty: state supervisor survivor registers, record retained' );
+        my ($rc) = run_lifecycle( 'stop', $r, 'collector' );
+        ok( rc_failure($rc), 'named stop over a supervisor survivor exits 1..255' );
+    }
+    # Direct targets-empty seam: never plain success.
+    {
+        my ( $m, $spf ) = $make->( $live2, 'pidfile' );
+        my ( $ret, $died );
+        capture { $died = !eval { $ret = $m->_set_collector_supervisor_targets( [] ); 1 } };
+        ok( $died || ( defined $ret && ( $registers->($ret) || $ret eq '0' ) ),
+            'targets-empty with a survivor: die or a survivor verdict, never plain success' );
+        ok( kill( 0, $live2 ) && -f $spf, 'targets-empty survivor untouched, retained' );
+    }
+    # All scope rows, and collector restart.
+    {
+        my ($m) = $make->( $live2, 'pidfile' );
+        my $r; capture { $r = $m->stop_target( scope => 'all' ) };
+        my ($rc) = run_lifecycle( 'stop', $r );
+        ok( ( $r->{web}{status} // '' ) eq 'stopped' && $registers->($r)
+            && rc_failure($rc),
+            'all stop: web stopped, supervisor survivor registers, rc 1..255' );
+    }
+    {
+        my ($m) = $make->( $live2, 'pidfile' );
+        my $r; capture { $r = $m->restart_target( scope => 'collector' ) };
+        my ($rc) = run_lifecycle( 'restart', $r, 'collector' );
+        ok( $registers->($r) && rc_failure($rc)
+            && !grep( { /supervisor/i } @{ $m->{starts} } ),
+            'collector restart: supervisor survivor truth and rc, nothing started over it by name' );
+    }
+    # Bare internal return: names-only success is not truth.
+    {
+        my ($m) = $make->( $live2, 'pidfile' );
+        my ( @ret, $died );
+        capture { $died = !eval { @ret = $m->stop_collectors; 1 } };
+        ok( $died || $registers->( \@ret ),
+            'bare stop_collectors registers the supervisor survivor or dies, never names-only success' );
+    }
+    # Dead controls: rc0, cleanup, no over-refusal.
+    {
+        my ( $m, $spf ) = $make->( $dead2, 'pidfile' );
+        my $r; capture { $r = $m->stop_target( scope => 'collector' ) };
+        my ($rc) = run_lifecycle( 'stop', $r, 'collector' );
+        ok( status_of( $r, 'c574clean' ) eq 'stopped' && $rc == 0
+            && !$registers->($r) && !-f $spf,
+            'control: dead supervisor cleaned, clean stop rc0, no survivor invented' );
+    }
+    {
+        my ( $m, $spf ) = $make->( $dead2, 'pidfile' );
+        my ( $ret, $died );
+        capture { $died = !eval { $ret = $m->_set_collector_supervisor_targets( [] ); 1 } };
+        ok( !$died && !defined $ret && !-f $spf,
+            'control: targets-empty dead supervisor is plain stopped, undef, cleaned' );
+    }
+    kill 'KILL', $_->[0] for @kids2;
+    waitpid( $_->[0], 0 ) for @kids2;
+}
+
+
 done_testing();
 
 __END__
