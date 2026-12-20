@@ -29,10 +29,17 @@
 #   blocks, not a saved page, but beside the new intro it can
 #   still read as existence. Named to Ryan as more than the
 #   intro; no guide wording is gated here without his word.
-# - 661 (NFD refusal) and 625 (mojibake bookmarks) are not in
-#   this master, so no cell here gates 698 on them or launders
-#   their roads into a missing editor; composition hostile
-#   reads must stage those seams when they land.
+# - 661 landed after these pins: reserved and invalid page ids,
+#   < > and the double quote among them, are refused 400
+#   everywhere. The script-shaped and quote cells were de-staled
+#   20 Dec 2026, strengthened not deleted: refusal 400, no
+#   editor, no missing claim, nothing created, so the XSS-shaped
+#   id is judged on the refusal road. 625 (mojibake bookmarks)
+#   is still not in master; its composition is owed at the gate.
+# - NFD address, named not gated (Ryan, 20 Dec 2026): a missing
+#   NFD intro shows the NFD address while a 661 save stores NFC.
+#   The URL still resolves through canonicalisation and nothing
+#   is lost, so no cell pins a canonical NFC address this round.
 #
 # GREEN controls beside the reds: real saved and skill pages
 # keep Editing this page word for word, blank root keeps its
@@ -195,8 +202,6 @@ my @missing = (
     [ 'hash id',             '/app/a#b698',                '/app/a%23b698' ],
     [ 'ampersand id',        '/app/a&b698',                '/app/a%26b698' ],
     [ 'literal percent id',  '/app/a%20b698',              '/app/a%2520b698' ],
-    [ 'script-shaped id',    '/app/<script>alert698',      '/app/%3Cscript%3Ealert698' ],
-    [ 'quote id',            '/app/a"b698',                '/app/a%22b698' ],
     [ 'non-ASCII id',        '/app/' . encode( 'UTF-8', $zh . '698' ),
                                                          '/app/%E4%B8%AD%E6%96%87698' ],
 );
@@ -224,6 +229,38 @@ for my $case (@missing) {
           already  => count_of( $r->[2], 'already holds its own blocks' ) },
         { sections => 1, heading => 1, para => 1, editing => 0, already => 0 },
         "698: $name one intro section, ruled words once whole body, old claims zero whole body" );
+}
+
+# --- Invalid ids refused, never a missing editor (661) ---------
+# < > and the double quote are refused 400 everywhere, so these
+# addresses open no editor and carry no missing or existing
+# claim. The tree snapshot below judges that the GETs created
+# nothing. XSS-shaped coverage stands here, on the refusal.
+for my $case (
+    [ 'script-shaped id', '/app/<script>alert698' ],
+    [ 'script-shaped edit', '/app/<script>alert698/edit' ],
+    [ 'less-than id',     '/app/a<b698' ],
+    [ 'greater-than id',  '/app/a>b698' ],
+    [ 'quote id',         '/app/a"b698' ],
+    [ 'quote edit',       '/app/a"b698/edit' ],
+  )
+{
+    my ( $name, $path ) = @$case;
+    my $r = request( path => $path );
+    is( $r->[0], 400, "698/661: $name is refused 400, not opened as a missing page" );
+    ok( length $r->[2],
+        "698/661 premise: $name refusal body is not empty, so the zero cells cannot pass vacuously" );
+    is_deeply(
+        { intro    => count_of( $r->[2], '<section class="editor-intro">' ),
+          heading  => count_of( $r->[2], 'This page does not exist yet' ),
+          missing  => count_of( $r->[2], 'No page is saved at' ),
+          create   => count_of( $r->[2], 'save this page to create it' ),
+          editing  => count_of( $r->[2], 'Editing this page' ),
+          form     => count_of( $r->[2], 'id="instruction-form"' ),
+          breakout => count_of( $r->[2], '<script>alert698' ) },
+        { intro => 0, heading => 0, missing => 0, create => 0,
+          editing => 0, form => 0, breakout => 0 },
+        "698/661: $name carries no editor, no missing claim, no save-to-create invitation, no script breakout" );
 }
 
 my $typo = $served{'unknown bare'}[2];
@@ -258,8 +295,6 @@ for my $case (
 }
 like( $typo, qr{\@media \(max-width: 900px\)\s*\{\s*\.editor-workspace \{ grid-template-columns: minmax\(0, 1fr\); \}\s*\.editor-workspace \{ display: flex; flex-direction: column; \}\s*\.editor-workspace form \{ order: -1; \}\s*\.editor-workspace \.editor-guide \{ order: 1; \}\s*\}},
     '698: phone-width layout unchanged, same topbar above the form' );
-is( count_of( $served{'script-shaped id'}[2], '<script>alert698' ), 0,
-    '698: a script-shaped id breaks out nowhere in the served page, intro included' );
 
 # Query, token and filesystem path never shown.
 my $q = request( path => '/app/typoedpage', query => 'token=SECRET698&extra=11' );
