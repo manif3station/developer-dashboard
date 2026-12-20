@@ -1,0 +1,439 @@
+#!/usr/bin/env perl
+
+use strict;
+use warnings;
+
+use Encode qw(encode_utf8);
+use File::Temp qw(tempdir);
+use Test::More;
+
+use lib 'lib';
+
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+# Issue 739: the helper login page in the approved design, a failed
+# login unmistakable, the username kept, the right field focused.
+# Everything is judged on the real roads: the outsider 401 challenge
+# and real POST /login submissions through the application. Class
+# names and stylesheet layout are the implementer's; the small CSS
+# reader below resolves the declarations that actually reach each
+# element (tag, class, id, inline style, and :focus rules) and the
+# pins quote Ada's approved mock values against those.
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files    = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $auth     = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $app      = Developer::Dashboard::Web::App->new(
+    auth => $auth, config => $config, pages => $store, sessions => $sessions,
+);
+
+$auth->add_user( username => 'helper739', password => 'Right-Pass-739!' );
+
+sub drain {
+    my ($body) = @_;
+    return defined $body ? $body : '' if ref($body) ne 'HASH' || ref( $body->{stream} ) ne 'CODE';
+    my $out = '';
+    $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+    return $out;
+}
+
+sub urlenc {
+    my ($s) = @_;
+    $s = encode_utf8($s);
+    $s =~ s/([^A-Za-z0-9_.-])/sprintf '%%%02X', ord $1/ge;
+    return $s;
+}
+
+sub post_login {
+    my (%form) = @_;
+    my $body = join '&', map { urlenc($_) . '=' . urlenc( $form{$_} ) } sort keys %form;
+    my $res = $app->handle(
+        path => '/login', method => 'POST', body => $body,
+        remote_addr => '203.0.113.7', headers => { host => 'helper739.test' },
+    );
+    return ( $res->[0], drain( $res->[2] ), $res );
+}
+
+# --- a small, honest CSS reader ---------------------------------------
+sub _norm {
+    my ($v) = @_;
+    $v = lc $v;
+    $v =~ s/\s+/ /g;
+    $v =~ s/\A //; $v =~ s/ \z//;
+    $v =~ s/\bwhite\b/#ffffff/g;
+    $v =~ s/#fff(?![0-9a-f])/#ffffff/g;
+    $v =~ s/\bbold\b/700/g;
+    return $v;
+}
+
+sub _decls {
+    my ($text) = @_;
+    my %d;
+    for my $pair ( split /;/, $text ) {
+        next if $pair !~ /\A\s*([a-z-]+)\s*:\s*(.+?)\s*\z/s;
+        $d{$1} = _norm($2);
+    }
+    # background and background-color are one judgement here.
+    $d{background} = $d{'background-color'} if !exists $d{background} && exists $d{'background-color'};
+    return \%d;
+}
+
+sub _rules {
+    my ($html) = @_;
+    my @rules;
+    while ( $html =~ m{<style[^>]*>(.*?)</style>}gs ) {
+        my $css = $1;
+        $css =~ s{/\*.*?\*/}{}gs;
+        # Media wrappers are not judged: the approved values must
+        # stand in the base rules every viewport starts from.
+        $css =~ s/\@media[^{]*\{(?:[^{}]|\{[^{}]*\})*\}//gs;
+        while ( $css =~ /([^{}]+)\{([^{}]*)\}/g ) {
+            my ( $selectors, $body ) = ( $1, $2 );
+            push @rules, [ $_, _decls($body) ] for map { my $s = $_; $s =~ s/\A\s+|\s+\z//g; $s } split /,/, $selectors;
+        }
+    }
+    return \@rules;
+}
+
+sub _attrs {
+    my ($tag) = @_;
+    my %a;
+    $a{ lc $1 } = defined $2 ? $2 : '' while $tag =~ /([a-zA-Z-]+)(?:\s*=\s*"([^"]*)")?/g;
+    return \%a;
+}
+
+# Declarations reaching one element, later rules winning, inline last.
+# A selector counts when its final compound names this tag, one of its
+# classes, or its id, and every part of that compound matches.
+sub style_of {
+    my ( $html, $tag_html, %opt ) = @_;
+    return {} if !defined $tag_html;
+    my ($tag) = $tag_html =~ /\A<\s*([a-zA-Z0-9]+)/;
+    my $attrs = _attrs( substr $tag_html, length($tag) + 1 );
+    my %class = map { $_ => 1 } split /\s+/, ( $attrs->{class} || '' );
+    my %out;
+    for my $rule ( @{ _rules($html) } ) {
+        my ( $selector, $decls ) = @$rule;
+        my $focus = $selector =~ /:focus\b/ ? 1 : 0;
+        next if $focus != ( $opt{focus} ? 1 : 0 );
+        $selector =~ s/:[a-z-]+(?:\([^)]*\))?//g;
+        my ($compound) = $selector =~ /([^\s>+~]+)\s*\z/;
+        next if !defined $compound || $compound eq '';
+        my $ok = 1;
+        my $named = 0;
+        if ( $compound =~ /\A([a-zA-Z][a-zA-Z0-9]*|\*)/ ) {
+            $ok = 0 if $1 ne '*' && lc $1 ne lc $tag;
+            $named = 1 if $1 ne '*';
+        }
+        while ( $compound =~ /\.([A-Za-z0-9_-]+)/g ) { $ok = 0 if !$class{$1}; $named = 1 }
+        while ( $compound =~ /#([A-Za-z0-9_-]+)/g )  { $ok = 0 if ( $attrs->{id} || '' ) ne $1; $named = 1 }
+        next if !$ok || ( !$named && !$opt{focus} );
+        $out{$_} = $decls->{$_} for keys %$decls;
+    }
+    if ( !$opt{focus} && $attrs->{style} ) {
+        my $inline = _decls( $attrs->{style} );
+        $out{$_} = $inline->{$_} for keys %$inline;
+    }
+    return \%out;
+}
+
+sub decl_is {
+    my ( $style, $prop, $want, $name ) = @_;
+    is( $style->{$prop}, $want, $name );
+}
+
+sub decl_has {
+    my ( $style, $prop, $name, @tokens ) = @_;
+    my $v = $style->{$prop} || '';
+    my @missing = grep { index( $v, $_ ) < 0 } @tokens;
+    ok( $v ne '' && !@missing, $name ) or diag "$prop is '$v', missing: @missing";
+}
+
+sub tag_for {
+    my ( $html, $re ) = @_;
+    return $html =~ /($re)/s ? $1 : undef;
+}
+
+sub input_tag {
+    my ( $html, $name ) = @_;
+    while ( $html =~ /(<input\b[^>]*>)/g ) {
+        my $t = $1;
+        return $t if $t =~ /\bname="\Q$name\E"/;
+    }
+    return undef;
+}
+
+sub autofocus_count {
+    my ($html) = @_;
+    my @tags = $html =~ /(<(?:input|button|select|textarea)\b[^>]*>)/g;
+    return scalar grep { /\bautofocus\b/ } @tags;
+}
+
+sub standalone {
+    my ( $html, $where ) = @_;
+    unlike( $html, qr/<script\b/i,          "$where: no JavaScript" );
+    unlike( $html, qr/<link\b|\@import|url\s*\(/i, "$where: no external stylesheet or asset" );
+    unlike( $html, qr/\b(?:src|href)\s*=\s*"(?:https?:)?\/\//i, "$where: nothing fetched from another origin" );
+}
+
+# --- the plain page, through the outsider challenge ------------------
+my $plain_res = $app->handle(
+    path => '/app/welcome', remote_addr => '127.0.0.1', headers => { host => 'helper739.test' },
+);
+my $plain = drain( $plain_res->[2] );
+is( $plain_res->[0], 401, 'premise: the outsider is challenged with the login page' );
+like( $plain, qr/Helper access requires login\./, 'plain wording kept' );
+unlike( $plain, qr/role="alert"/, 'the plain page shows no failure box' );
+unlike( $plain, qr/Invalid username or password/, 'the plain page claims no failure' );
+
+like( $plain, qr/<html lang="en">/, 'lang kept' );
+like( $plain, qr/<title>Developer Dashboard Login<\/title>/, 'title kept' );
+like( $plain, qr/name="viewport" content="width=device-width, initial-scale=1"/, 'viewport kept, phone included' );
+like( $plain, qr/<form method="post" action="\/login">/, 'form method and action kept' );
+like( $plain, qr/<label for="username">Username<\/label>/, 'username label wired' );
+like( $plain, qr/<label for="password">Password<\/label>/, 'password label wired' );
+
+my $hidden = input_tag( $plain, 'redirect_to' );
+ok( $hidden && $hidden =~ /type="hidden"/, 'hidden redirect_to kept' );
+my $user_tag = input_tag( $plain, 'username' );
+my $pass_tag = input_tag( $plain, 'password' );
+ok( $user_tag && $user_tag =~ /autocomplete="username"/,          'autocomplete username kept' );
+ok( $pass_tag && $pass_tag =~ /autocomplete="current-password"/,  'autocomplete current-password kept' );
+ok( $pass_tag && $pass_tag =~ /type="password"/, 'the password field stays a password field' );
+unlike( $pass_tag || '', qr/\bvalue=/, 'the password field carries no value, plain' );
+
+# Legacy design gone, approved design on the elements it belongs to.
+unlike( $plain, qr/Georgia|#f6efe4|#fffdf8|#ddd3c2|max-width:\s*520px/i, 'no legacy cream Georgia design stands' );
+
+my $header = tag_for( $plain, qr/<header\b[^>]*>/ );
+ok( $header, 'a header bar stands' );
+like( $plain, qr/<header\b[^>]*>(?:(?!<\/header>).)*Developer Dashboard/s, 'the header names Developer Dashboard' );
+my $hs = style_of( $plain, $header );
+decl_has( $hs, 'background', 'header bar is the approved dark', '#16212e' );
+decl_is( $hs, 'color', '#ffffff', 'header text white' );
+decl_is( $hs, 'font-weight', '700', 'header text bold' );
+decl_is( $hs, 'padding', '16px 20px', 'header padding as mocked' );
+
+like( $plain, qr/<h1\b[^>]*>\s*Login\s*<\/h1>/, 'the heading under the header is Login' );
+ok( index( $plain, '</header>' ) >= 0 && index( $plain, '</header>' ) < index( $plain, 'Login</h1>' ),
+    'the Login heading stands under the header, not inside it' );
+
+my $body_s = style_of( $plain, '<body>' );
+decl_has( $body_s, 'background', 'body background as mocked', '#f7f9fb' );
+decl_is( $body_s, 'color', '#1c2733', 'body text as mocked' );
+like( $body_s->{'font-family'} || '', qr/(?:-apple-system|system-ui)/, 'a system sans stack' );
+like( $body_s->{'font-family'} || '', qr/sans-serif/, 'the stack ends in sans-serif' );
+
+my $main = tag_for( $plain, qr/<main\b[^>]*>/ );
+my $ms = style_of( $plain, $main );
+decl_is( $ms, 'max-width', '380px', 'card width as mocked' );
+decl_is( $ms, 'margin', '60px auto', 'card margin as mocked' );
+decl_has( $ms, 'background', 'card white', '#ffffff' );
+decl_has( $ms, 'border', 'card border as mocked', '1px', 'solid', '#d5dde5' );
+decl_is( $ms, 'border-radius', '12px', 'card radius as mocked' );
+decl_is( $ms, 'padding', '24px', 'card padding as mocked' );
+
+my $label_s = style_of( $plain, tag_for( $plain, qr/<label\b[^>]*>/ ) );
+decl_is( $label_s, 'font-size', '13px', 'labels 13px as mocked' );
+
+my $is = style_of( $plain, $user_tag );
+decl_is( $is, 'padding', '10px', 'input padding as mocked' );
+decl_has( $is, 'border', 'input border as mocked', '1px', 'solid', '#b9c7d6' );
+decl_is( $is, 'border-radius', '8px', 'input radius as mocked' );
+my $fs = style_of( $plain, $user_tag, focus => 1 );
+decl_has( $fs, 'outline', 'a visible focus outline, 2px in the dashboard blue', '2px', 'solid', '#2273c2' );
+unlike( $fs->{outline} || '', qr/\bnone\b/, 'focus is never outlined away' );
+
+my $button = tag_for( $plain, qr/<button\b[^>]*>/ );
+my $bs = style_of( $plain, $button );
+decl_has( $bs, 'background', 'button in the dashboard blue', '#2273c2' );
+decl_is( $bs, 'color', '#ffffff', 'button text white' );
+decl_is( $bs, 'border-radius', '8px', 'button radius as mocked' );
+decl_is( $bs, 'padding', '11px 18px', 'button padding as mocked' );
+decl_is( $bs, 'font-weight', '600', 'button weight as mocked' );
+
+ok( $user_tag && $user_tag =~ /\brequired\b/, 'username required, client side' );
+ok( $pass_tag && $pass_tag =~ /\brequired\b/, 'password required, client side' );
+is( autofocus_count($plain), 1, 'exactly one autofocus on the plain page' );
+ok( $user_tag && $user_tag =~ /\bautofocus\b/, 'the plain page focuses the username' );
+standalone( $plain, 'plain page' );
+
+# --- a failed login, the real submission -----------------------------
+my $wrong_pw = 'Wrong-739-"><script>alert(1)</script>';
+my ( $fcode, $failed, $fres ) = post_login(
+    username => 'helper739', password => $wrong_pw, redirect_to => '/app/welcome',
+);
+is( $fcode, 401, 'a wrong password still answers 401' );
+my $alert = tag_for( $failed, qr/<[a-z]+\b[^>]*role="alert"[^>]*>/ );
+ok( $alert, 'the failure stands in an alert box' );
+like( $failed, qr/role="alert"[^>]*>\s*Invalid username or password\.\s*</,
+    'the alert carries the exact existing wording and nothing else' );
+is( scalar( () = $failed =~ /Invalid username or password\./g ), 1, 'the failure is said once' );
+unlike( $failed, qr/Helper access requires login/, 'the failure page is not the plain page in disguise' );
+my $as = style_of( $failed, $alert );
+decl_has( $as, 'background', 'alert background as mocked', '#fdecec' );
+decl_has( $as, 'border', 'alert border as mocked', '1px', 'solid', '#e5a3a3' );
+decl_is( $as, 'color', '#7a1f1f', 'alert text as mocked' );
+decl_is( $as, 'padding', '10px 12px', 'alert padding as mocked' );
+decl_is( $as, 'border-radius', '8px', 'alert radius as mocked' );
+
+my $f_user = input_tag( $failed, 'username' );
+my $f_pass = input_tag( $failed, 'password' );
+ok( $f_user && $f_user =~ /\bvalue="helper739"/, 'the submitted username is kept in the field' );
+unlike( $f_pass || '', qr/\bvalue=/, 'the password field carries no value, failed' );
+is( index( $failed, $wrong_pw ), -1, 'the submitted password is nowhere in the response' );
+is( index( $failed, 'Wrong-739-' ), -1, 'not even a fragment of it' );
+is( index( $failed, 'Right-Pass-739!' ), -1, 'and the real password never appears either' );
+is( autofocus_count($failed), 1, 'exactly one autofocus on failure' );
+ok( $f_pass && $f_pass =~ /\bautofocus\b/, 'failure with a kept username focuses the password' );
+ok( input_tag( $failed, 'redirect_to' ) =~ m{value="/app/welcome"}, 'the redirect target survives the failure' );
+standalone( $failed, 'failure page' );
+
+# No enumeration: unknown user and wrong password are one page apart
+# from the username the visitor themselves typed.
+my ( $ucode, $unknown, $ures ) = post_login(
+    username => 'unknown39', password => $wrong_pw, redirect_to => '/app/welcome',
+);
+is( $ucode, 401, 'an unknown user answers the same 401' );
+is( $ures->[1], $fres->[1], 'the same content type' );
+( my $f_norm = $failed )  =~ s/helper739/USER739/g;
+( my $u_norm = $unknown ) =~ s/unknown39/USER739/g;
+is( $u_norm, $f_norm, 'unknown user and wrong password are byte-identical apart from the typed username' );
+
+# Hostile usernames are kept, escaped for the attribute exactly, and
+# cannot break out of the field. The password rides along unique.
+for my $case (
+    [ 'a"b',                        'a&quot;b',                 'a double quote' ],
+    [ "a'b",                        undef,                      'a single quote' ],
+    [ '<script>alert(739)</script>', '&lt;script&gt;alert(739)&lt;/script&gt;', 'a script-shaped name' ],
+    [ 'a&b&amp;c',                  'a&amp;b&amp;amp;c',        'ampersands, escaped once each' ],
+    [ '"><img src=x onerror=739>',  '&quot;&gt;&lt;img src=x onerror=739&gt;', 'a breakout attempt' ],
+) {
+    my ( $name, $escaped, $what ) = @$case;
+    my ( $code, $html ) = post_login( username => $name, password => 'Hostile-Pw-739!', redirect_to => '/' );
+    is( $code, 401, "$what: still the generic failure" );
+    my $tag = input_tag( $html, 'username' );
+    if ( defined $escaped ) {
+        ok( $tag && index( $tag, qq{value="$escaped"} ) >= 0, "$what: kept, escaped exactly" )
+          or diag $tag || 'no username tag';
+    }
+    else {
+        ok( $tag && ( index( $tag, q{value="a'b"} ) >= 0 || index( $tag, 'value="a&#39;b"' ) >= 0 || index( $tag, 'value="a&apos;b"' ) >= 0 ),
+            "$what: kept inside the quoted attribute" ) or diag $tag || 'no username tag';
+    }
+    unlike( $html, qr/<script\b|<img\b/i, "$what: no markup injected" );
+    is( index( $html, 'Hostile-Pw-739!' ), -1, "$what: the password is absent" );
+    is( autofocus_count($html), 1, "$what: exactly one autofocus" );
+}
+
+# Empty and missing fields: required is the browser's courtesy, the
+# server refusal stands generic, and focus goes to the empty username.
+my ( $ecode, $empty ) = post_login( username => '', password => '', redirect_to => '/' );
+is( $ecode, 401, 'empty fields refused by the server still' );
+like( $empty, qr/role="alert"[^>]*>\s*Invalid username or password\./, 'the empty refusal is the same generic failure' );
+is( autofocus_count($empty), 1, 'exactly one autofocus with no username' );
+ok( input_tag( $empty, 'username' ) =~ /\bautofocus\b/, 'failure with no username focuses the username' );
+my ( $mcode, $missing ) = post_login( redirect_to => '/' );
+is( $mcode, 401, 'missing fields refused the same way' );
+like( $missing, qr/Invalid username or password\./, 'missing fields, generic wording' );
+
+# A username with no password keeps the name and focuses the password.
+my ( undef, $nopw ) = post_login( username => 'helper739', password => '', redirect_to => '/' );
+ok( input_tag( $nopw, 'username' ) =~ /value="helper739"/, 'the name is kept when only the password is missing' );
+ok( input_tag( $nopw, 'password' ) =~ /\bautofocus\b/, 'and the password takes the focus' );
+
+# The failure is a structured fact, never a string match: the same
+# words handed over as an ordinary message make no alert box, and an
+# ordinary message is still shown, escaped.
+my $words = $auth->login_page( message => 'Invalid username or password.', redirect_to => '/' );
+unlike( $words, qr/role="alert"/, 'the failure words alone mint no alert: the caller says it failed' );
+my $custom = $auth->login_page( message => 'Back <soon> & "quoted"', redirect_to => '/' );
+like( $custom, qr/Back &lt;soon&gt; &amp; /, 'an ordinary message is shown, escaped at least as strongly as master' );
+unlike( $custom, qr/role="alert"/, 'an ordinary message is no failure' );
+
+# Redirect validation untouched: a foreign target never rides the form.
+my ( undef, $evil ) = post_login(
+    username => 'helper739', password => 'Wrong-739!', redirect_to => 'https://evil739.test/steal',
+);
+unlike( $evil, qr/evil739/, 'a foreign redirect target is refused, failure or not' );
+
+# And the road still works: the right password logs in, session and
+# redirect as before, no page and no password in the answer.
+my ( $ocode, $obody, $ores ) = post_login(
+    username => 'helper739', password => 'Right-Pass-739!', redirect_to => '/app/welcome',
+);
+is( $ocode, 302, 'the right password still logs in' );
+is( ( $ores->[3] || {} )->{Location}, '/app/welcome', 'to the page that was asked for' );
+like( ( $ores->[3] || {} )->{'Set-Cookie'} || '', qr/\S/, 'with a session cookie' );
+is( index( $obody, 'Right-Pass-739!' ), -1, 'the password is absent from success too' );
+
+done_testing();
+
+__END__
+
+=pod
+
+=head1 NAME
+
+t/1266-issue739-login-design.t - the helper login page design, failure box, kept username and focus
+
+=head1 PURPOSE
+
+Pins issue 739 on the real roads: the outsider 401 challenge and real
+C<POST /login> submissions. The approved mock values are judged on the
+declarations that actually reach each element, so class names stay the
+implementer's; the failure is an alert box with the exact existing
+wording; the typed username is kept and escaped exactly; exactly one
+field is focused in every state; and the security contract stands
+whole - one generic failure byte-identical for an unknown user and a
+wrong password apart from the typed name, the password nowhere in any
+response, foreign redirects refused, the right password still logging
+in, and no JavaScript or external asset on the page.
+
+=head1 WHY IT EXISTS
+
+Ada's pass 38 measured the failed login 99.845 percent identical to
+the plain page, the username discarded and nothing focused, on a
+legacy cream page unlike the rest of the dashboard. Michael ruled the
+approved design into 6.59. An Auth surface reskin is exactly where an
+enumeration leak, an echoed password or an attribute breakout hides,
+so the design pins and the security pins stand in one file.
+
+=head1 WHEN TO USE
+
+Use this file when changing C<login_page>, its callers in the web
+application, helper verification, or the login route.
+
+=head1 HOW TO USE
+
+Run C<prove -lv t/1266-issue739-login-design.t> while iterating, then
+keep it green under C<prove -lr t>. The Ada eyeball comparison is a
+separate gate; these pins judge the markup and the contract.
+
+=head1 WHAT USES IT
+
+Developers during TDD and the repository test suite use this file to
+keep the login page's design and its security contract together.
+
+=head1 EXAMPLES
+
+    prove -lv t/1266-issue739-login-design.t
+
+=cut
