@@ -1,0 +1,383 @@
+# Issue 740 pins: browser 404, 400 and 403 get the approved
+# dashboard shell; every machine, empty-body and out-of-scope
+# road keeps its standing bytes.
+#
+# CONTRACT MAPPED ON MASTER 8f50df56 (20 Dec 2026), before pins:
+# - No Accept exists anywhere today: DancerApp _request_headers
+#   forwards host/cookie/origin/referer/sec-fetch-site/api keys
+#   only, so handle() pins alone could green while a real
+#   browser never sees the shell. The PSGI wire cells at the end
+#   are load-bearing: Accept must be plumbed through.
+# - Browser navigation, decided when in doubt for the standing
+#   body: a GET whose Accept explicitly lists text/html with a
+#   non-zero quality. No Accept, */*, text/*, application/json,
+#   text/html;q=0 and every non-GET keep the standing body byte
+#   for byte. That is why the standing suites, which send no
+#   Accept, need no move.
+# - In scope only: final-dispatch unknown route 404, no-editor
+#   missing named page 404, invalid page id 400, read-only
+#   no-editor 403 on browser GETs, and the transient token URL
+#   403 at the root token road.
+# - CENSUS OF OTHER BARE ROADS, named to Ryan, NOT widened and
+#   pinned standing here: missing source 404, bare nested
+#   missing 404 (skill fallback), custom skill 404s, static
+#   "Not Found" and "Bad Request", Ajax handler 404 / missing
+#   token 400 / ajax token 403, invalid mode, invalid
+#   instruction, invalid skill name/route, invalid bookmark
+#   target/query/scheme, action 404/403/501, ordering and
+#   skill 409, singleton 500, static 500, and the query-string
+#   instruction transient 403 (no token URL). A generic
+#   "shell every Not found" fix reds the standing cells.
+# - 400 words from Ada's after mock on the issue (comment
+#   7886222462): heading "Invalid page id", sentence "That
+#   address cannot be a page. Check the address, or go to the
+#   dashboard." 404 and both 403 words are requirement 2 exact.
+# - The 404 path is percent-encoded once, segment by segment
+#   (the 698 spelling), then HTML-escaped: hostile markup,
+#   quotes, spaces and non-ASCII can never reflect raw, and no
+#   query, token, cookie or filesystem path rides beside it.
+# - Design structure judged, not pixels: header, one h1, exact
+#   sentence once, a real link to /, viewport, no script, no
+#   external asset, focus never removed. Ada eyeball at least
+#   99 percent desktop and phone judges the built page; no cell
+#   here fakes it.
+
+use strict;
+use warnings;
+
+use Encode qw(decode encode FB_CROAK LEAVE_SRC);
+use File::Find ();
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use Test::More;
+use URI::Escape qw(uri_escape uri_unescape);
+
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+use lib "$Bin/lib";
+
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+use Developer::Dashboard::Web::DancerApp;
+use HTTP::Request::Common qw(GET);
+use Local::PSGITest;
+
+delete @ENV{ grep { /^DEVELOPER_DASHBOARD_/ } keys %ENV };
+my $home = tempdir( CLEANUP => 1 );
+$ENV{HOME} = $home;
+chdir $home or die "chdir $home: $!";
+my $is_windows = $^O eq 'MSWin32';
+diag "740 rig leg: $^O";
+
+my $zh  = "\x{4E2D}\x{6587}";
+my $sep = ':' . ( '-' x 80 ) . ':';
+
+sub write_bytes {
+    my ( $path, $content ) = @_;
+    my ( undef, $dir, undef ) = File::Spec->splitpath($path);
+    make_path($dir) if $dir;
+    open my $fh, '>', $path or die "write $path: $!";
+    binmode $fh;
+    print {$fh} $content;
+    close $fh or die "close $path: $!";
+}
+
+sub as_text {
+    my ($s) = @_;
+    $s //= '';
+    return $s if utf8::is_utf8($s);
+    return eval { decode( 'UTF-8', $s, FB_CROAK | LEAVE_SRC ) } // $s;
+}
+
+sub count_of {
+    my ( $haystack, $needle ) = @_;
+    return scalar( () = $haystack =~ /\Q$needle\E/g );
+}
+
+my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files    = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $app      = Developer::Dashboard::Web::App->new(
+    auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
+    config   => $config,
+    pages    => $store,
+    sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
+);
+my $root = $paths->dashboards_root;
+make_path($root);
+
+sub request {
+    my (%args) = @_;
+    my $r = eval {
+        $app->handle(
+            remote_addr => '127.0.0.1',
+            headers     => { host => '127.0.0.1' },
+            %args,
+        );
+    };
+    return [ 'DIED', '', $@ // '' ] if !$r;
+    my $body = $r->[2];
+    if ( ref($body) eq 'HASH' && ref( $body->{stream} ) eq 'CODE' ) {
+        my $out = '';
+        $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+        $body = $out;
+    }
+    return [ $r->[0], $r->[1], as_text( $body // '' ), $r->[3] || {} ];
+}
+
+
+$store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+    "TITLE: Real740\n$sep\nBOOKMARK: real740\n$sep\nHTML: <p>REAL740</p>\n" ) );
+my $token = $store->encode_page( Developer::Dashboard::PageDocument->from_instruction(
+    "TITLE: T740SECRETTITLE\n$sep\nHTML: <p>TOK740BODY</p>\n" ) );
+ok( length($token) > 20 && index( $store->load_transient_page($token)->canonical_instruction, 'T740SECRETTITLE' ) >= 0,
+    '740 premise: the token is a real transient token the store itself decodes, not a made-up string' );
+
+my $BROWSER = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+sub browser { return { host => '127.0.0.1', accept => $BROWSER, @{ $_[0] || [] } } }
+sub plain { my ($s,$b)=@_; return [ $s, 'text/plain; charset=utf-8', $b ] }
+sub whole { my ($r)=@_; return [ $r->[0], $r->[1], $r->[2] ] }
+
+my $NOT_FOUND = plain( 404, "Not found\n" );
+my $INVALID   = plain( 400, "Invalid page id\n" );
+my $NO_EDITOR = plain( 403, "Dashboard serve is running in read-only no-editor mode.\n" );
+my $TOKEN_OFF = plain( 403, "Transient token URLs are disabled. Save the page as a bookmark file or set DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.\n" );
+
+# One shell judgement, used whole for every in-scope road so no
+# road can carry half a shell: exact status and type, doctype,
+# viewport, dashboard header, one exact h1, exact sentence once,
+# a real keyboard link to /, no script, no external asset, focus
+# never removed, and none of the caller's secrets anywhere.
+sub shell_ok {
+    my ( $r, $status, $heading, $sentence, $secrets ) = @_;
+    my $b = $r->[2] // '';
+    return 0 if $r->[0] ne $status || $r->[1] ne 'text/html; charset=utf-8';
+    return 0 if $b !~ /\A<!DOCTYPE html>/i;
+    return 0 if $b !~ /<meta[^>]+name="viewport"[^>]*>/;
+    return 0 if $b !~ m{<header\b[^>]*>.*?Developer Dashboard.*?</header>}s;
+    return 0 if count_of( $b, "<h1>$heading</h1>" ) != 1;
+    return 0 if ( () = $b =~ /<h1\b/g ) != 1;
+    return 0 if count_of( $b, $sentence ) != 1;
+    return 0 if $b !~ m{<a\b(?=[^>]*\bhref="/")(?![^>]*\btabindex="-1")[^>]*>Go to the dashboard</a>};
+    return 0 if $b =~ /<script\b/i || $b =~ m{(?:src|href)\s*=\s*"https?://}i;
+    return 0 if $b =~ /outline\s*:\s*(?:none|0)\b/i;
+    for my $s ( @{ $secrets || [] }, $home ) {
+        return 0 if defined $s && $s ne '' && index( $b, $s ) >= 0;
+    }
+    return 1;
+}
+sub diag_r { my ($r)=@_; return "got $r->[0] [$r->[1]] " . substr( $r->[2] // '', 0, 240 ) }
+
+# --- 404 unknown route -------------------------------------------
+{
+    my $r = request( path => '/no-such-route', headers => browser() );
+    ok( shell_ok( $r, 404, 'This page does not exist',
+            'Nothing is saved at /no-such-route. Check the address, or go to the dashboard.' ),
+        '740 404: a browser unknown route gets the approved shell whole, exact heading, sentence and dashboard link' )
+      or diag diag_r($r);
+    my $q = request( path => '/no-such-route', query => 'token=Q740SECRET&x=1',
+        headers => browser( [ cookie => 'dd=C740SECRET' ] ) );
+    ok( shell_ok( $q, 404, 'This page does not exist',
+            'Nothing is saved at /no-such-route. Check the address, or go to the dashboard.',
+            [ 'Q740SECRET', 'C740SECRET', '?' ] )
+          && $q->[2] eq $r->[2],
+        '740 404: query, token and cookie change nothing and appear nowhere, the shell byte-identical' )
+      or diag diag_r($q);
+    my $h = request( path => '/x<script>alert740</script>', headers => browser() );
+    ok( shell_ok( $h, 404, 'This page does not exist',
+            'Nothing is saved at /x%3Cscript%3Ealert740%3C/script%3E. Check the address, or go to the dashboard.',
+            [ '<script>alert740' ] ),
+        '740 404 hostile: markup in the path is percent-encoded once, never reflected raw' )
+      or diag diag_r($h);
+    my $enc = join '', map { sprintf '%%%02X', $_ } unpack 'C*', encode( 'UTF-8', $zh );
+    my $n = request( path => "/$zh-740 a\"b", headers => browser() );
+    ok( shell_ok( $n, 404, 'This page does not exist',
+            "Nothing is saved at /$enc-740%20a%22b. Check the address, or go to the dashboard." ),
+        '740 404 non-ASCII: Chinese, space and quote are encoded once in the shown path' )
+      or diag diag_r($n);
+}
+
+# --- 400 invalid page id -----------------------------------------
+for my $case ( [ 'bare', '/app/a<b' ], [ 'edit', '/app/a<b/edit' ], [ 'quote', '/app/a"b' ] ) {
+    my $r = request( path => $case->[1], query => 'token=Q740SECRET', headers => browser() );
+    ok( shell_ok( $r, 400, 'Invalid page id',
+            'That address cannot be a page. Check the address, or go to the dashboard.',
+            [ 'Q740SECRET', 'a<b', 'a"b' ] ),
+        "740 400 $case->[0]: Ada exact heading and sentence in the shell, the invalid id itself never echoed" )
+      or diag diag_r($r);
+}
+
+# --- 403 token URLs off, real token ------------------------------
+{
+    my $r = request( path => '/', query => 'token=' . uri_escape($token),
+        headers => browser( [ cookie => 'dd=C740SECRET' ] ) );
+    ok( shell_ok( $r, 403, 'This link needs token URLs switched on',
+            'The owner can switch them on with DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.',
+            [ $token, 'T740SECRETTITLE', 'TOK740BODY', 'C740SECRET' ] ),
+        '740 403 token: exact shell, the real token, its title and its body nowhere in it' )
+      or diag diag_r($r);
+    my $g = request( path => '/', query => 'token=garbage740', headers => browser() );
+    ok( $g->[0] == 403 && $g->[2] eq $r->[2],
+        '740 403 token: a garbage token answers the byte-identical shell, existence never revealed by difference' )
+      or diag diag_r($g);
+}
+
+# --- No-editor roads ---------------------------------------------
+$config->save_global_web_settings( no_editor => 1 );
+{
+    my $r = request( path => '/app/typo740', headers => browser() );
+    ok( shell_ok( $r, 404, 'This page does not exist',
+            'Nothing is saved at /app/typo740. Check the address, or go to the dashboard.' ),
+        '740 404 no-editor missing: the shell names the address, no create invitation' )
+      or diag diag_r($r);
+    for my $case ( [ 'edit', '/app/real740/edit' ], [ 'source', '/app/real740/source' ], [ 'root', '/' ] ) {
+        my $e = request( path => $case->[1], headers => browser() );
+        ok( shell_ok( $e, 403, 'Editing is switched off',
+                'This dashboard is running read-only, so pages can be viewed but not edited.',
+                ['REAL740'] ),
+            "740 403 no-editor $case->[0]: exact shell, page content never carried into the refusal" )
+          or diag diag_r($e);
+    }
+    my $v = request( path => '/app/real740', headers => browser() );
+    ok( $v->[0] == 200 && count_of( $v->[2], 'REAL740' ) >= 1,
+        '740 control: read-only viewing of a real page stands 200 whole' );
+    is_deeply( whole( request( path => '/app/typo740' ) ), $NOT_FOUND,
+        '740 machine: no-editor missing without Accept is the standing plain 404 byte for byte' );
+    is_deeply( whole( request( path => '/app/real740/edit', method => 'POST', body => 'instruction=x', headers => browser() ) ),
+        $NO_EDITOR, '740 machine: a no-editor POST keeps the standing 403 even with a browser Accept' );
+}
+$config->save_global_web_settings( no_editor => 0 );
+
+# --- Machine discrimination, bytes not presence ------------------
+for my $accept ( undef, '*/*', 'text/*', 'application/json', 'text/plain',
+    'text/html;q=0, */*;q=0.8', 'text/html;q=0.000', 'text/htmlx', '' )
+{
+    my %h = ( host => '127.0.0.1' );
+    $h{accept} = $accept if defined $accept;
+    my $name = defined $accept && $accept ne '' ? $accept : 'absent or empty';
+    is_deeply( whole( request( path => '/no-such-route', headers => \%h ) ), $NOT_FOUND,
+        "740 machine Accept [$name]: unknown route standing plain 404 byte for byte" );
+}
+is_deeply( whole( request( path => '/app/a<b', headers => { host => '127.0.0.1', accept => 'application/json' } ) ),
+    $INVALID, '740 machine: invalid id as JSON client keeps the standing plain 400' );
+is_deeply( whole( request( path => '/', query => 'token=' . uri_escape($token) ) ), $TOKEN_OFF,
+    '740 machine: token road without Accept keeps the standing plain 403 whole' );
+for my $case (
+    [ 'POST unknown', { path => '/no-such-route', method => 'POST' }, $NOT_FOUND ],
+    [ 'POST invalid', { path => '/app/a<b', method => 'POST' }, $INVALID ],
+    [ 'ajax handler 404', { path => '/ajax/nope740.pl' }, plain( 404, "Ajax handler not found\n" ) ],
+    [ 'ajax token 403', { path => '/ajax', query => 'token=' . uri_escape($token) }, $TOKEN_OFF ],
+    [ 'static 404', { path => '/js/nope740.js' }, plain( 404, "Not Found\n" ) ],
+    [ 'missing source 404, censused not widened', { path => '/app/typo740/source' }, $NOT_FOUND ],
+    [ 'bare nested 404, censused not widened', { path => '/app/team/page740' }, $NOT_FOUND ],
+  )
+{
+    is_deeply( whole( request( %{ $case->[1] }, headers => browser() ) ), $case->[2],
+        "740 standing even for a browser Accept: $case->[0] byte for byte" );
+}
+{
+    my $q = request( path => '/', headers => browser(),
+        query => 'instruction=' . uri_escape("TITLE: Q740\n$sep\nHTML: x\n") );
+    is_deeply( whole($q), $TOKEN_OFF,
+        '740 standing: the query-string instruction transient 403 is no token URL and is not reshelled' );
+    my $s = request( path => '/system/status', headers => browser() );
+    ok( $s->[0] == 200 && $s->[1] eq 'application/json; charset=utf-8',
+        '740 machine control: system status stays JSON under a browser Accept' );
+}
+
+# --- Empty bodies exact ------------------------------------------
+is_deeply( whole( request( path => '/no-such-route', remote_addr => '192.0.2.9',
+        headers => { host => 'example.test', accept => $BROWSER } ) ),
+    plain( 401, '' ), '740 security: outsider 401 body empty byte for byte, no shell or hint' );
+is_deeply( whole( request( path => '/no-such-route',
+        headers => browser( [ 'sec-fetch-site' => 'cross-site' ] ) ) ),
+    plain( 403, '' ), '740 security: CSRF refusal empty byte for byte under a browser Accept' );
+is_deeply( whole( request( path => '/app/real740/edit', method => 'POST', body => 'instruction=x',
+        headers => browser( [ origin => 'https://evil740.example' ] ) ) ),
+    plain( 403, '' ), '740 security: foreign-origin POST refusal empty byte for byte' );
+
+# --- 698 and ordinary controls -----------------------------------
+{
+    my $m = request( path => '/app/typo740', headers => browser() );
+    ok( $m->[0] == 200 && count_of( $m->[2], '<h1>This page does not exist yet</h1>' ) == 1
+          && !-e File::Spec->catfile( $root, 'typo740' ),
+        '740 control: 698 create-by-URL stands exact and the GET created nothing' );
+    my $r = request( path => '/app/real740', headers => browser() );
+    ok( $r->[0] == 200 && count_of( $r->[2], 'REAL740' ) >= 1, '740 control: a real page stands' );
+    my $root_r = request( path => '/', headers => browser() );
+    ok( $root_r->[0] == 200, '740 control: root stands' );
+}
+
+# --- The wire: Accept must actually reach the app ----------------
+{
+    my $psgi = Developer::Dashboard::Web::DancerApp->build_psgi_app( app => $app );
+    my $res = Local::PSGITest::request( $psgi,
+        GET 'http://127.0.0.1/no-such-route?token=Q740SECRET', Accept => $BROWSER );
+    my $b = as_text( $res->content // '' );
+    ok( shell_ok( [ $res->code, $res->header('Content-Type') // '', $b ], 404,
+            'This page does not exist',
+            'Nothing is saved at /no-such-route. Check the address, or go to the dashboard.',
+            ['Q740SECRET'] ),
+        '740 wire: a real browser Accept through Dancer gets the shell, Accept plumbed not assumed' )
+      or diag 'got ' . $res->code . ' [' . ( $res->header('Content-Type') // '' ) . '] ' . substr( $b, 0, 240 );
+    my $m = Local::PSGITest::request( $psgi, GET 'http://127.0.0.1/no-such-route' );
+    ok( $m->code == 404 && ( $m->content // '' ) eq "Not found\n",
+        '740 wire machine: no Accept through Dancer keeps the standing plain bytes' )
+      or diag 'got ' . $m->code . ' ' . substr( $m->content // '', 0, 120 );
+    my $bad = Local::PSGITest::request( $psgi,
+        GET 'http://127.0.0.1/app/a%3Cb', Accept => $BROWSER );
+    ok( shell_ok( [ $bad->code, $bad->header('Content-Type') // '', as_text( $bad->content // '' ) ], 400,
+            'Invalid page id', 'That address cannot be a page. Check the address, or go to the dashboard.' ),
+        '740 wire: an encoded invalid id through Dancer gets the 400 shell at 400' )
+      or diag 'got ' . $bad->code . ' ' . substr( $bad->content // '', 0, 240 );
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1267-issue740-error-shell.t - browser error shell, machine bytes standing
+
+=head1 PURPOSE
+
+Pins issue 740: browser navigation 404, 400 and both 403s get
+the approved dashboard shell exact, while machine, empty-body,
+Ajax, static and censused out-of-scope roads keep standing bytes.
+
+=head1 WHY IT EXISTS
+
+Bare plain text stranded the user at exactly the moment they
+needed orientation, and a careless shell would leak tokens,
+reflect hostile paths, or break every machine client.
+
+=head1 WHEN TO USE
+
+Run on any change to error responses, Accept handling, Dancer
+header plumbing, no-editor, transient tokens or page id refusal.
+
+=head1 HOW TO USE
+
+ prove -Ilib t/1267-issue740-error-shell.t
+
+=head1 WHAT USES IT
+
+The 740 pair, its pin attacker, hostile read and merge proof.
+
+=head1 EXAMPLES
+
+A browser GET of /no-such-route answers 404 with the shell; the
+same request without Accept answers the standing plain bytes.
+
+=cut
