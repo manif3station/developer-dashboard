@@ -437,7 +437,7 @@ __END__
 
 =head1 NAME
 
-t/1255-issue726-dynamic-config-meta.t - shipped META dynamic_config honesty
+t/1259-issue726-dynamic-config-meta.t - shipped META dynamic_config honesty
 
 =head1 PURPOSE
 
@@ -463,8 +463,8 @@ DD_726_TARBALL set to the dzil smoke tarball.
 
 =head1 HOW TO USE
 
-    prove -lv t/1255-issue726-dynamic-config-meta.t
-    DD_726_TARBALL=Developer-Dashboard-6.59.tar.gz prove -lv t/1255-issue726-dynamic-config-meta.t
+    prove -lv t/1259-issue726-dynamic-config-meta.t
+    DD_726_TARBALL=Developer-Dashboard-6.59.tar.gz prove -lv t/1259-issue726-dynamic-config-meta.t
 
 dzil is not run by prove: it is a release tool with author
 plugins, absent on the proof legs. Without DD_726_TARBALL the
