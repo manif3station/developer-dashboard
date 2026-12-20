@@ -180,8 +180,14 @@ SKIP: {
         like( $html, qr/id="status-alpha"[^>]*>&lt;svg onload=pwn\(\)&gt;A<\/span>/,
             'the row update stands as escaped text, not dropped' );
         ok( $html !~ /<script\b/, 'alias data makes no script element' );
-        ok( $html !~ /<[a-z][^>]*\bon(?:error|load|mouseover)\s*=/i,
-            'no field lands as an event handler attribute' );
+        # 741: escaped attribute text legitimately contains the
+        # words; judge parsed attribute names, never a regex over
+        # attribute text (544 strengthened).
+        my @bad;
+        while ( $html =~ /<span\s+([^>]*)>/g ) { my $a=$1;
+            while ( $a =~ /([\w-]+)="[^"]*"/g ) { push @bad,$1 if $1 =~ /\Aon/i || $1 !~ /\A(?:id|role|title|aria-label)\z/ } }
+        ok( !@bad && $html =~ /<span id="status-/,
+            'no field lands as an event handler attribute (parsed names)' ) or diag "@bad";
         like( $html, qr/&lt;img/,
             'the hostile status stands as escaped text, not dropped' );
         like( $html, qr/&amp;/, 'the ampersand in data is escaped' );

@@ -6,6 +6,7 @@ use utf8;
 # aria-label, visible strip unchanged. Local-only Node driver.
 
 use Capture::Tiny qw(capture);
+use Encode ();
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
@@ -139,6 +140,17 @@ $store->set_indicator( 'git741', status => 'dirty', alias => 'git', priority => 
 $store->set_indicator( 'docker741', status => 'error', alias => '&#x1F433;', priority => 2, managed_by_collector => 1 );
 $store->set_indicator( 'tests741', status => 'running', alias => 'tests', priority => 3, managed_by_collector => 1 );
 $store->set_indicator( 'quiet741', status => 'frobnicate', icon => '', priority => 4 );
+my $hostile = 'x" onmouseover="pwn()<b>&741';
+for my $f ( [ hostile741dir => $hostile, 'ok', 'H', 5 ],
+    [ chinese741dir => "\x{4e2d}\x{6587}741", 'ok', '', 6 ],
+    [ long741dir => ( 'long741' x 20 ), 'running', 'L', 7 ] ) {
+    $store->set_indicator( $f->[0], status => $f->[2], alias => $f->[3], priority => $f->[4] );
+    my $file = File::Spec->catfile( $paths->indicator_dir( $f->[0] ), 'status.json' );
+    open my $in, '<', $file or die $!; local $/; my $rec = JSON::PP->new->utf8(1)->decode(<$in>); close $in;
+    $rec->{name} = $f->[1];
+    open my $out, '>', $file or die $!; binmode $out;
+    print {$out} JSON::PP->new->utf8(1)->encode($rec); close $out;
+}
 my $fetch = sub {
     my ($path) = @_;
     my $r = $app->handle( path => $path, query => '', remote_addr => '127.0.0.1',
@@ -159,6 +171,9 @@ sub attrs {
     }
     return \%a;
 }
+sub unattr { my ($v)=@_; $v//=''; $v =~ s/&(?:quot|#34|#x22);/"/gi; $v =~ s/&(?:lt|#60|#x3c);/</gi; $v =~ s/&(?:gt|#62|#x3e);/>/gi; $v =~ s/&(?:#39|#x27|apos);/'/gi; $v =~ s/&amp;/&/g; return $v }
+sub attr_names { my ($x)=@_; return join ',', sort grep { $_ ne 'visible' && $_ ne 'whole' } keys %{$x||{}} }
+sub js_id { my ($n)=@_; $n =~ s/([^A-Za-z0-9_.-])/sprintf '%%%02X', ord $1/ge; return $n }
 my $sa = attrs( join ' ', @server_spans );
 ok( $sst == 200 && @server_spans == 4, '741 server premise: one element per indicator' )
   or diag $sbd =~ /(<span id="status-on-top">.{0,600})/s ? $1 : 'no strip';
@@ -189,31 +204,57 @@ ok( ( $sa->{git741}{visible} // '' ) eq '&#x1F6A8;git'
     $fetch->('/');
 }
 
+{
+    my $all = attrs($sbd);
+    my $h = $all->{ js_id($hostile) };
+    ok( $h && attr_names($h) eq 'aria-label,role,title'
+          && unattr( $h->{title} ) eq "$hostile: ok"
+          && unattr( $h->{'aria-label'} ) eq "$hostile: ok"
+          && $sbd !~ /<b>&741/
+          && ( $all->{ js_id("\x{4e2d}\x{6587}741") }{title} // '' ) eq "\x{4e2d}\x{6587}741: ok"
+          && ( $all->{ 'long741' x 20 }{title} // '' ) eq ( 'long741' x 20 ) . ': running',
+        '741 server: hostile quote angle amp parsed attrs exact, JS percent id, Chinese and long whole' )
+      or diag explain $all;
+    $main::server_hostile = $h;
+    my @mac = $store->page_header_items( platform => 'macos',
+        indicators => [ { name => 'menu741', status => 'ok', macmenu => 1 }, { name => 'bar741', status => 'dirty' } ] );
+    my @ub = $store->page_header_items( platform => 'ubuntu',
+        indicators => [ { name => 'menu741', status => 'ok', macmenu => 1 } ] );
+    my $prompt = Developer::Dashboard::Prompt->new( paths => $paths, indicators => $store )
+      ->render( cwd => $home, color => 0 );
+    ok( @mac == 1 && $mac[0]{prog} eq 'bar741' && ( $mac[0]{state} // '' ) eq 'dirty'
+          && @ub == 1 && ( $ub[0]{state} // '' ) eq 'ok'
+          && $prompt !~ /title=|aria-label|: dirty/,
+        '741 neighbours: macmenu leaves mac bar only, prompt PS1 gains no label' ) or diag $prompt;
+}
+
 SKIP: {
     skip 'library or header script not served', 7 if $library !~ /D2WS/ || !defined $header_script;
     BAIL_OUT('DD_REQUIRE_NODE set and node absent') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
     skip 'node is not available', 7 if !command_in_path('node');
     my $dir = tempdir( CLEANUP => 1 );
     my $write = sub { my ( $n, $c ) = @_; my $p = File::Spec->catfile( $dir, $n );
-        open my $fh, '>', $p or die $!; print {$fh} $c; close $fh; return $p };
+        open my $fh, '>', $p or die $!; binmode $fh; print {$fh} Encode::is_utf8($c) ? Encode::encode_utf8($c) : $c; close $fh; return $p };
     my @rows = (
         { prog => 'git741', status => '&#x1F6A8;', alias => 'git', state => 'dirty' },
         { prog => 'docker741', status => '&#x1F534;', alias => '&#x1F433;', state => 'error' },
         { prog => 'tests741', status => '&#x1F7E0;', alias => 'tests', state => 'running' },
         { prog => 'quiet741', status => '', alias => '', state => '' },
-        { prog => 'x" onmouseover="pwn()<b>&', status => '&#x2705;', alias => '<script>pwn()</script>&', state => 'ok"><svg onload=pwn()>' },
+        { prog => $hostile, status => '&#x2705;', alias => 'H', state => 'ok' },
+        { prog => 'state741', status => '&#x2705;', alias => '<script>pwn()</script>&', state => 'ok"><svg onload=pwn()>' },
         { prog => "\x{4e2d}\x{6587}741", status => '&#x2705;', alias => '', state => 'ok' },
         { prog => 'samea741', status => '&#x2705;', alias => 'SAME', state => 'ok' },
+        { prog => 'explicit741', status => '&#x2603;', alias => 'E', state => 'dirty' },
         { prog => 'sameb741', status => '&#x2705;', alias => 'SAME', state => 'secure' },
     );
-    my $spec = $write->( 'spec.json', $JSON->encode( { ids => \@ids,
+    my $spec = $write->( 'spec.json', JSON::PP->new->utf8(1)->encode( { ids => \@ids,
         snapshot => { identity => 'ws:collectors', payload => { array => \@rows } },
         row => { identity => 'ws:collectors', payload =>
             { prog => 'tests741', status => '&#x1F7E2;', alias => 'tests', state => 'ok' } } } ) );
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'header-label-driver.js' );
     my ( $out, $err, $exit ) = capture { system( 'node', $driver,
         $write->( 'w.js', $library ), $write->( 'h.js', $header_script ), $spec ) };
-    my $facts = $exit == 0 ? eval { $JSON->decode($out) } : undef;
+    my $facts = $exit == 0 ? eval { JSON::PP->new->utf8(1)->decode($out) } : undef;
     ok( $facts, '741 client: real header script ran' ) or diag $err;
     SKIP: {
         skip 'no facts', 6 if !$facts;
@@ -235,22 +276,32 @@ SKIP: {
               && ( $ca->{sameb741}{title} // '' ) eq 'sameb741: secure'
               && $html =~ /title="\x{4e2d}\x{6587}741: ok"/,
             '741 client: same icon and alias never reverse-mapped or shared label' );
-        ok( $html !~ /<svg\b|<script\b|<b>/
-              && $html !~ /<[a-z][^>]*\bon(?:load|mouseover)\s*=/i
-              && $html =~ /&quot;|&#34;|&amp;quot;/,
-            '741 client: hostile name and state attribute-escaped, no breakout' )
+        my $ch = $ca->{ js_id($hostile) };
+        ok( $ch && attr_names($ch) eq 'aria-label,role,title'
+              && unattr( $ch->{title} ) eq "$hostile: ok"
+              && attr_names( $ca->{state741} ) eq 'aria-label,role,title'
+              && unattr( $ca->{state741}{title} ) eq 'state741: ok"><svg onload=pwn()>'
+              && $html !~ /<svg|<script|<b>/
+              && $main::server_hostile && $ch->{whole} eq $main::server_hostile->{whole},
+            '741 client: hostile parsed attrs exact no handler, server equals client' )
           or diag $html;
-        ok( $html !~ /title="[^"]*&#[x0-9]/,
-            '741 client: icon reference restoration does not leak into attributes' );
+        ok( ( $ca->{explicit741}{title} // '' ) eq 'explicit741: dirty'
+              && ( $ca->{explicit741}{visible} // '' ) eq '&#x2603;E'
+              && $html !~ /title="[^"]*&#[x0-9]/,
+            '741 client: explicit icon row labelled exact, reference never in attributes' );
         ok( @{ $facts->{errors} } == 0, '741 client: no console errors' );
     }
 }
 
-# No custom tooltip machinery; phone composition is same strip (accessible
-# names above), address and clock standing.
-ok( $header_script !~ /mouseover|mouseenter|tooltip/i
-      && $sbd =~ /status-datetime/ && $sbd =~ /dd-top-chrome/,
-    '741: native title only, chrome address clock and layout seats standing' );
+# Layout gate is Ada eyeball desktop/phone+tooltip; here exact order only.
+{
+    my $code = $header_script; $code =~ s{//.*$}{}gm; $code =~ s{/\*.*?\*/}{}gs;
+    my @pos = map { index $sbd, qq{id="status-$_"} } qw(git741 docker741 tests741 quiet741);
+    ok( $code !~ /mouseover|mouseenter|tooltip/i
+          && !( grep { $_ < 0 } @pos ) && $pos[0] < $pos[1] && $pos[1] < $pos[2] && $pos[2] < $pos[3]
+          && $sbd =~ /status-datetime/ && $sbd =~ /dd-top-chrome/,
+        '741: native title only, strip order exact; layout is Ada eyeball gate' );
+}
 
 done_testing();
 
