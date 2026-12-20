@@ -56,6 +56,7 @@ extern char **environ;
  * this header's own loop calls only; every system and Perl header
  * is already included above them. */
 #include <windows.h>
+#include <direct.h>
 struct ps1_dirent {
     char d_name[260];
 };
@@ -1214,6 +1215,28 @@ static char *ps1_resolve_symlinks(const char *path) {
     char *abs;
     if (spec_is_absolute(path)) {
         abs = xstrdup(path);
+    } else if (ps1_root_len(path) == 2) {
+        /* Drive-relative ("C:leaf", bare "C:", a different drive
+           from the process cwd): File::Spec::Win32 rel2abs bases
+           it on THAT drive's current directory through
+           Cwd::getdcwd, and _getdcwd is the CRT road underneath
+           that answer, per-drive environment and all. Catting
+           the process cwd in front of the whole "C:leaf"
+           component, stripping the drive, or resolving against
+           the process cwd would each name the wrong directory
+           whole. The remainder joins uncollapsed, so a junction
+           standing before a ".." is still walked below, as Perl
+           walks it; an empty remainder is that drive's current
+           directory itself, never the drive root. A drive the
+           CRT cannot answer for is NULL, so the caller falls
+           back to the path as supplied, never to another drive. */
+        char drive_cwd[4096];
+        int drive = toupper((unsigned char)path[0]) - 'A' + 1;
+        if (!_getdcwd(drive, drive_cwd, sizeof drive_cwd)) return NULL;
+        char *joined = path[2] ? catdir2(drive_cwd, path + 2)
+                               : xstrdup(drive_cwd);
+        abs = spec_canonpath(joined);
+        free(joined);
     } else {
         char *cwd = process_cwd();
         if (!cwd) return NULL;
