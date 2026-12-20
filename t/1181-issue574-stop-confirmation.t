@@ -2466,6 +2466,18 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         open my $fh, '>', $oloop or die $!; print {$fh} $bytes; close $fh;
         return ( $m, $cols, $oloop, $paths, -f $oloop ? 1 : 0 );
     };
+    # Fresh runner and manager over the same home, so no
+    # caching in the visible premise can carry a verdict
+    # into a faulted or denied run (Ruth minor, 44e97ac1).
+    my $fresh6 = sub {
+        my ( $paths, $cols ) = @_;
+        my $runner = Developer::Dashboard::CollectorRunner->new(
+            collectors => $cols, paths => $paths,
+            files => Developer::Dashboard::FileRegistry->new( paths => $paths ) );
+        return bless { paths=>$paths, runner=>$runner, collectors=>$cols,
+            config=>Test::I574::SupConfig->new, starts=>[] },
+          'Test::I574::SupManager';
+    };
     {
         my ( $m, $cols, $oloop, $paths, $premise ) = $root_orphan6->($torn);
         my $root = $paths->collectors_root;
@@ -2474,7 +2486,7 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         $premise &&= $vdied && $die_ok->($verr) && !$vran;
         # Same home, same record, only the root unreadable.
         $I574_FAIL_OPENDIR{$root} = 1;
-        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        my ( $died, $err, $ran ) = $update6->( $fresh6->( $paths, $cols ), $paths );
         delete $I574_FAIL_OPENDIR{$root};
         my $hits = $I574_OPENDIR_HITS{$root} || 0;
         my $named = index( $err, $root ) >= 0
@@ -2490,6 +2502,95 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         my ( $died, $err, $ran ) = $update6->( $m, $paths );
         ok( $premise && !$died && $ran,
             'control: unfaulted dead orphan beside dead clean, update script runs, no latch from the opendir judge' );
+    }
+    # UNREADABLE COLLECTOR DIRECTORY (Ruth 44e97ac1): the
+    # root-opendir judge cannot cover this - the root reads
+    # fine. Both enumerators admit a directory orphan only
+    # on -f <root>/<entry>/loop.json, so a collector
+    # directory the process cannot traverse (other-owner
+    # 700 inside an own root, DACL deny) makes -f false
+    # with EACCES and drops the entry whole: update scripts
+    # over the standing torn orphan, stop fallback the same
+    # drop. A directory that stands and cannot be judged is
+    # an unknown holder, never nobody; a directory with no
+    # loop.json at all (ENOENT) claims nobody, which the
+    # control below holds against refuse-every-directory.
+    # Mechanism undictated. chmod does not deny euid 0 or
+    # MSWin32, so the two denied cells are a named skip
+    # there - never a pass; the deciding leg is non-root
+    # POSIX, where the denied -f premise is asserted
+    # in-cell so a leg where the denial cannot take effect
+    # reds rather than passing quiet.
+    my $denied_ok = sub { $_[0] =~ /c574orphan|torn|unreadable|cannot|record|unknown|invalid|permission|denied|access/i };
+    SKIP: {
+        skip 'unreadable collector directory: chmod does not deny euid 0 or MSWin32, deciding leg is non-root POSIX, skip is never a pass', 2
+          if $^O eq 'MSWin32' || $> == 0;
+        {
+            my ( $m, $cols, $oloop, $paths, $premise ) = $root_orphan6->($torn);
+            my $odir = $paths->collector_dir('c574orphan');
+            my ( $vdied, $verr, $vran ) = $update6->( $m, $paths );
+            $premise &&= $vdied && $die_ok->($verr) && !$vran;
+            chmod 0000, $odir or die "chmod $odir: $!";
+            my $denied = !-f $oloop && $!{EACCES} ? 1 : 0;
+            my ( $died, $err, $ran ) = $update6->( $fresh6->( $paths, $cols ), $paths );
+            chmod 0700, $odir;
+            ok( $premise && $denied && $died && $denied_ok->($err) && !$ran
+                && $kept5->( $cols, $oloop, 'c574orphan', $torn ),
+                'update unreadable collector directory: dies qualified before any script over the standing torn orphan, record retained after chmod back, never dropped on -f' )
+              or diag "premise=$premise denied=$denied died=$died ran=$ran err=$err";
+        }
+        {
+            my ( $m, $cols, $oloop, $paths, $premise ) = $root_orphan6->($torn);
+            my $odir = $paths->collector_dir('c574orphan');
+            my $drive = sub {
+                my ($mgr) = @_;
+                my ( $r, $died, $err ) = ( undef, 0, '' );
+                capture { $died = !eval { $r = $mgr->stop_target( scope => 'collector' ); 1 };
+                          $err = $@ // '' };
+                return ( $r, $died, $err );
+            };
+            my ( undef, $vdied, $verr ) = $drive->($m);
+            $premise &&= $vdied && $die_ok->($verr);
+            chmod 0000, $odir or die "chmod $odir: $!";
+            my $denied = !-f $oloop && $!{EACCES} ? 1 : 0;
+            my ( $r, $died, $err ) = $drive->( $fresh6->( $paths, $cols ) );
+            chmod 0700, $odir;
+            my $ok = $premise && $denied
+              && $kept5->( $cols, $oloop, 'c574orphan', $torn );
+            if ($died) { $ok &&= $denied_ok->($err) }
+            else {
+                my ($rc) = $r ? run_lifecycle( 'stop', $r, 'collector' ) : (0);
+                $ok &&= $r && ( status_of( $r, 'c574orphan' ) // '' ) eq 'left standing'
+                  && rc_failure($rc);
+            }
+            ok( $ok,
+                'stop unreadable collector directory: qualified die or left standing by name with rc 1..255, record retained after chmod back, never dropped whole by the fallback -f' )
+              or diag "premise=$premise denied=$denied died=$died err=$err";
+        }
+    }
+    {
+        # ENOENT control, every leg: a standing directory
+        # with no loop.json claims nobody.
+        my ( $m, $cols, $oloop, $paths, $premise ) =
+          $root_orphan6->( qq({"pid":$dead5,"status":"running"}) );
+        my $empty = File::Spec->catdir( $paths->collectors_root, 'c574empty' );
+        File::Path::make_path($empty);
+        $premise &&= -d $empty
+          && !-e File::Spec->catfile( $empty, 'loop.json' );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        my ( $died2, $err2, $ran2 ) = $update6->( $fresh6->( $paths, $cols ), $paths );
+        my ( $m3, $cols3, undef, $paths3, $p3 ) =
+          $root_orphan6->( qq({"pid":$dead5,"status":"running"}) );
+        File::Path::make_path(
+            File::Spec->catdir( $paths3->collectors_root, 'c574empty' ) );
+        my ( $r, $sdied, $serr ) = ( undef, 0, '' );
+        capture { $sdied = !eval { $r = $m3->stop_target( scope => 'collector' ); 1 };
+                  $serr = $@ // '' };
+        my ($rc) = $r ? run_lifecycle( 'stop', $r, 'collector' ) : (undef);
+        ok( $premise && $p3 && !$died && $ran && !$died2 && $ran2
+            && !$sdied && $r && defined $rc && $rc == 0,
+            'control: directory with no loop.json (ENOENT) beside dead clean, update scripts twice and stop rc0, no latch, never refuse-every-directory' )
+          or diag "died=$died ran=$ran died2=$died2 ran2=$ran2 sdied=$sdied serr=$serr rc=" . ( $rc // 'undef' );
     }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
