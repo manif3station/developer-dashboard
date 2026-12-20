@@ -1211,6 +1211,93 @@ static char *ps1_readlink(const char *path, int *is_link) {
     return target;
 }
 
+
+/* Issue 722: File::Spec::Win32 _canon_cat, whole, for the one
+ * seat Perl applies it in before this walk - rel2abs on a
+ * non-absolute path. Perl collapses a ".." TEXTUALLY against
+ * the component spelled before it, junction or not, so
+ * link\..\real keys the lexical real and the link is never
+ * walked; walking it physically keyed the directory beside
+ * its target, a second tree. Matching the cell alone would
+ * not be parity, so every bound of the Perl road stands here:
+ * redundant separators and "." parts dropped, repeated
+ * dot-dots collapse one spelled component each (never a
+ * dot-dot itself), a leading dot-dot climbs the base it was
+ * joined to (the drive current directory on the root 2 road),
+ * and dot-dots left standing against a volume that ends in a
+ * separator are clamped at that root, drive or UNC share
+ * alike. A UNC volume alone keeps no trailing separator, a
+ * drive letter is uppercased as _canon_cat uppercases it, and
+ * nothing left with no volume is ".". Absolute and rooted
+ * spellings never come here: Perl sends neither through
+ * rel2abs, so their links are still walked below. Identity
+ * only - no HOME or other spelling is canonicalised at
+ * registry intake, and physical IO through a supplied
+ * spelling stays the operating system's. */
+static char *ps1_canon_cat(const char *path) {
+    Buf vol; buf_init(&vol);
+    size_t i = 0;
+    int unc = 0;
+    if (isalpha((unsigned char)path[0]) && path[1] == ':') {
+        buf_putc(&vol, (char)toupper((unsigned char)path[0]));
+        buf_putc(&vol, ':');
+        i = 2;
+        if (ps1_is_sep(path[i])) { buf_putc(&vol, '\\'); i++; }
+    } else if (ps1_is_sep(path[0]) && ps1_is_sep(path[1]) && path[2] && !ps1_is_sep(path[2])) {
+        unc = 1;
+        buf_puts(&vol, "\\\\");
+        i = 2;
+        for (int part = 0; part < 2; part++) {
+            if (part) {
+                if (!ps1_is_sep(path[i]) || !path[i + 1] || ps1_is_sep(path[i + 1])) break;
+                buf_putc(&vol, '\\');
+                i++;
+            }
+            while (path[i] && !ps1_is_sep(path[i])) buf_putc(&vol, path[i++]);
+        }
+        buf_putc(&vol, '\\');
+        if (ps1_is_sep(path[i])) i++;
+    } else if (ps1_is_sep(path[0])) {
+        buf_putc(&vol, '\\');
+        i = 1;
+    }
+    int ncomp = 0;
+    char **comps = split_components(path + i, &ncomp);
+    char **kept = (char **)malloc(sizeof(char *) * (size_t)(ncomp ? ncomp : 1));
+    int n = 0;
+    for (int j = 0; j < ncomp; j++) {
+        if (strcmp(comps[j], ".") == 0) continue;
+        if (strcmp(comps[j], "..") == 0 && n && strcmp(kept[n - 1], "..") != 0) { n--; continue; }
+        kept[n++] = comps[j];
+    }
+    int first = 0;
+    if (vol.len && vol.data[vol.len - 1] == '\\')
+        while (first < n && strcmp(kept[first], "..") == 0) first++;
+    Buf b; buf_init(&b);
+    if (unc && first == n) vol.data[--vol.len] = '\0';
+    if (vol.len) buf_puts(&b, vol.data);
+    for (int j = first; j < n; j++) {
+        if (j > first) buf_putc(&b, '\\');
+        buf_puts(&b, kept[j]);
+    }
+    free(kept);
+    free_components(comps, ncomp);
+    free(vol.data);
+    if (b.len == 0) { free(b.data); return xstrdup("."); }
+    return b.data;
+}
+
+/* rel2abs for a non-absolute spelling against its base: joined
+ * as spelled, then _canon_cat whole, exactly the Perl order. */
+static char *ps1_rel2abs_canon(const char *base, const char *rest) {
+    Buf b; buf_init(&b);
+    buf_puts(&b, base);
+    if (rest && *rest) { buf_putc(&b, '\\'); buf_puts(&b, rest); }
+    char *canon = ps1_canon_cat(b.data);
+    free(b.data);
+    return canon;
+}
+
 static char *ps1_resolve_symlinks(const char *path) {
     char *abs;
     if (spec_is_absolute(path)) {
@@ -1224,23 +1311,25 @@ static char *ps1_resolve_symlinks(const char *path) {
            the process cwd in front of the whole "C:leaf"
            component, stripping the drive, or resolving against
            the process cwd would each name the wrong directory
-           whole. The remainder joins uncollapsed, so a junction
-           standing before a ".." is still walked below, as Perl
-           walks it; an empty remainder is that drive's current
+           whole. The remainder then goes through _canon_cat
+           whole, as rel2abs has it, so a junction standing
+           before a ".." collapses textually and is never
+           walked; an empty remainder is that drive's current
            directory itself, never the drive root. A drive the
            CRT cannot answer for is NULL, so the caller falls
            back to the path as supplied, never to another drive. */
         char drive_cwd[4096];
         int drive = toupper((unsigned char)path[0]) - 'A' + 1;
         if (!_getdcwd(drive, drive_cwd, sizeof drive_cwd)) return NULL;
-        char *joined = path[2] ? catdir2(drive_cwd, path + 2)
-                               : xstrdup(drive_cwd);
-        abs = spec_canonpath(joined);
-        free(joined);
+        abs = ps1_rel2abs_canon(drive_cwd, path + 2);
     } else {
+        /* Ordinary relative takes the same rel2abs road in
+           Perl, _canon_cat and all - spec_rel2abs_base keeps
+           ".." standing, which walked a junction before one
+           physically here too. */
         char *cwd = process_cwd();
         if (!cwd) return NULL;
-        abs = spec_rel2abs_base(path, cwd);
+        abs = ps1_rel2abs_canon(cwd, path);
         free(cwd);
     }
     size_t root = ps1_root_len(abs);
