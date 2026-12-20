@@ -4814,6 +4814,82 @@ SKIP: {
     }
 }
 
+# Q4 fail-closed (Ryan ruling 20 Dec 2026): the bounded
+# arbiter flock in the stop clear must never fall through
+# to an unlink without the arbiter. On expiry nothing is
+# cleared: an own dead record left standing is judged by
+# the next contender and never latches it, where clearing
+# a successor that landed between read and unlink drops
+# the singleton claim. Blocking was never the only
+# alternative; skipping is. Deterministic: another process
+# holds the arbiter, the stop runs bounded, the own
+# token-matched record still stands, and after the holder
+# releases the next contender takes over. The free control
+# proves the clear itself still works.
+SKIP: {
+    skip 'arbiter fail-closed cells need POSIX flock', 5 if $^O eq 'MSWin32';
+    my $sleeper = sub {
+        my ($code) = @_;
+        open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" >/dev/null 2>&1 & echo $!',
+          $^X, $code or return undef;
+        my $pid = <$pipe>; chomp $pid; close $pipe; return $pid;
+    };
+    my $put = sub { open my $fh, '>', $_[0] or die $!; print {$fh} $_[1]; close $fh };
+    my $stage = sub {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        my $watch_dir = File::Spec->catdir( $dir, 'watch' );
+        mkdir $watch_dir or die $!;
+        my $w = { dir => $watch_dir, monitor => undef,
+            map { $_ => File::Spec->catfile( $watch_dir, $_ ) }
+              qw(state verdict worker watcher shutdown) };
+        $w->{stopping_file} = File::Spec->catfile( $watch_dir, 'stopping' );
+        my $dead = $sleeper->('sleep 300');
+        my $r = eval { Developer::Dashboard::GoRoutine::process_row($dead) };
+        my $tok = $r ? $r->{start_token} : undef;
+        kill 'KILL', $dead; _gone_inside( 10, $dead );
+        $put->( $w->{worker}, "$dead $tok\n" );
+        $put->( $lock, "$dead $tok\n" );
+        return ( $dir, $lock, $w, $dead, $tok );
+    };
+    {    # held arbiter: nothing cleared, bounded, no latch
+        my ( $dir, $lock, $w, $dead, $tok ) = $stage->();
+        my $ready = File::Spec->catfile( $dir, 'held' );
+        my $holder = $sleeper->(
+            "open my \$a,'>>','$lock-arbiter' or die; flock(\$a,2) or die; "
+          . "open my \$h,'>','$ready'; print {\$h} 1; close \$h; sleep 300" );
+        for ( 1 .. 200 ) { last if -e $ready; select undef, undef, undef, 0.05 }
+        ok( $tok && -e $ready && kill( 0, $holder ),
+            'arbiter premise: holder flocked the arbiter over an own dead record' );
+        my $began = Time::HiRes::time();
+        {
+            local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+            eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($w) };
+        }
+        my $elapsed = Time::HiRes::time() - $began;
+        is( _slurp($lock), "$dead $tok\n",
+            'arbiter held: the stop clears nothing without the arbiter' )
+          or diag "elapsed=$elapsed holder=$holder dead=$dead";
+        ok( $elapsed < 30, 'arbiter held: the stop stays bounded, never a hang' )
+          or diag "elapsed=$elapsed";
+        kill 'KILL', $holder; _gone_inside( 10, $holder );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ($claim) = eval { _runner( [ $^X, '-e', '1' ] )->_take_instance_lock };
+        ok( $claim,
+            'arbiter released: the standing dead record never latches the next contender' )
+          or diag "record=[", _slurp($lock), "] dead=$dead err=$@";
+        close $claim if $claim;
+    }
+    {    # free control
+        my ( $dir, $lock, $w, $dead, $tok ) = $stage->();
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($w) };
+        ok( $tok && !-e $lock,
+            'arbiter free: the own token-matched record is cleared as now' )
+          or diag "record=[", _slurp($lock), "] dead=$dead";
+    }
+}
+
 done_testing();
 
 __END__
