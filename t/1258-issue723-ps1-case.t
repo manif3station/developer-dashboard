@@ -37,8 +37,8 @@ use lib "$Bin/../blib/arch";
 # (=150, proven on the leg by proof 1501, plan 1..150)
 # + S11 6 + S11b 6 + S12 2 + S13 22 (premise 1, tolerant probe 1
 # + 11, rooted missing premise 1, sensitive premise 1 + 7; the
-# sensitive premise is HARD on proven x64, named skip 8 where a
-# leg is unproven and fsutil cannot stage it). A dropped cell
+# sensitive premise HARD both Windows legs, premise-red skip 7;
+# rooted sensitive/unqueryable skip 2). A dropped cell
 # reds the plan.
 plan tests => $^O eq 'MSWin32' ? 186 : 10;
 
@@ -124,7 +124,8 @@ sub _run_ps1 {
     $ENV{PERL5LIB} = join $Config::Config{path_sep},
       File::Spec->catdir( $REPO, 'blib', 'lib' ),
       File::Spec->catdir( $REPO, 'blib', 'arch' ),
-      File::Spec->catdir( $REPO, 'lib' ), ( $ENV{PERL5LIB} || '' );
+      File::Spec->catdir( $REPO, 'lib' ),
+      grep { defined && length } ( $ENV{PERL5LIB} );
     my ( $err_fh, $err_name ) = File::Temp::tempfile( UNLINK => 1 );
     binmode $err_fh, ':raw';
     my ( $out_fh, $out_name ) = File::Temp::tempfile( UNLINK => 1 );
@@ -576,7 +577,7 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     my $set = $?; diag "723 fsutil rc=$set $set_out";
     make_path( File::Spec->catdir( $dir, 'CaseHome' ) );
     my $distinct = eval { make_path( File::Spec->catdir( $dir, 'casehome' ) );
-        opendir my ($dh), $dir or die; my @d = grep { /casehome/i } readdir $dh; closedir $dh; @d == 2 };
+        opendir my ($dh), $dir or die; my @d = grep { /\Acasehome\z/i } readdir $dh; closedir $dh; @d == 2 };
   SKIP: {
         skip 'case-sensitive directory not stageable on this leg (fsutil/admin), named unrun never a pass', 2
           if !$distinct;
@@ -684,7 +685,7 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     diag "723 fsutil non-ASCII rc=$? $set_out";
     make_path( File::Spec->catdir( $dir, 'CaseHome' ) );
     my $distinct = eval { make_path( File::Spec->catdir( $dir, 'casehome' ) );
-        opendir my ($dh), $dir or die; my @d = grep { /casehome/i } readdir $dh; closedir $dh; @d == 2 };
+        opendir my ($dh), $dir or die; my @d = grep { /\Acasehome\z/i } readdir $dh; closedir $dh; @d == 2 };
   SKIP: {
         skip 'non-ASCII case-sensitive directory not stageable on this leg, named unrun never a pass', 2
           if !$distinct;
@@ -824,7 +825,7 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     diag "723 fsutil sibling rc=$? $set_out";
     make_path( File::Spec->catdir( $dir, 'CaseHome' ) );
     my $distinct = eval { make_path( File::Spec->catdir( $dir, 'casehome' ) );
-        opendir my ($dh), $dir or die; my @d = grep { /casehome/i } readdir $dh; closedir $dh; @d == 2 };
+        opendir my ($dh), $dir or die; my @d = grep { /\Acasehome\z/i } readdir $dh; closedir $dh; @d == 2 };
   SKIP: {
         skip 'case-sensitive sibling not stageable on this leg, named unrun never a pass', 2 if !$distinct;
         my $home = File::Spec->catdir( $dir, 'CaseHome' );
@@ -859,6 +860,19 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
 # are NOT staged (a nonexistent server stat can eat the leg on
 # network timeout); the UNC exemption stands on the 723 class
 # cells and code read, named here, never claimed run.
+# Structural audit (second fault at this gate): every road here
+# is loud or proven. Helper is list-form open3 (no shell quoting),
+# bounded 60s, chdir/back checked, PERL5LIB has no empty element;
+# env layers are newline-joined fixed spellings with no spaces or
+# quotes; fsutil enable path is catdir (no trailing separator,
+# quoted for spaces) with output diag'd and distinctness proven by
+# anchored readdir, never by fsutil's word; root query is the one
+# trailing-separator command and is unquoted after plain-drive
+# validation; tolerant probe is anchored one-entry; premises red
+# by name (Perl exact, tolerant, missing chains, HARD sensitive);
+# the only skips are rooted-sensitive/unqueryable (2, outcome
+# genuinely leg-dependent) and premise-red (7, loud above). No
+# platform discriminator beyond $^O.
 {
     ok( !Developer::Dashboard::PathIdentity::_same_or_descendant_path(
             'casehome\Gone777', 'CaseHome\Gone777', empty_fallback => 0 ),
@@ -899,9 +913,15 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
         # a sensitive or unqueryable root skips the two cells by
         # name rather than pinning a wrong outcome.
         my $drive = substr( $proc, 0, 2 );
-        ok( !-e "$drive\\CaseHome777" && !-e "$drive\\casehome777",
-            '777 rooted premise: chain really missing at the drive root, both spellings' );
-        my $q = qx{fsutil.exe file queryCaseSensitiveInfo "$drive\\" 2>&1};
+        ok( $drive =~ /\A[A-Za-z]:\z/ && !-e "$drive\\CaseHome777" && !-e "$drive\\casehome777",
+            '777 rooted premise: plain drive, chain really missing at the drive root, both spellings' );
+        # Unquoted on purpose (drive validated plain above): a
+        # quoted trailing backslash is an escaped quote to Windows
+        # argv parsing, so fsutil would receive C:" and the cells
+        # would skip forever.
+        my $q = $drive =~ /\A[A-Za-z]:\z/
+          ? qx{fsutil.exe file queryCaseSensitiveInfo $drive\\ 2>&1} : '';
+        $q //= '';
         diag "777 root query: $q";
       SKIP: {
             skip 'drive root case-sensitive or unqueryable, rooted cells unjudged never a pass', 2
@@ -925,25 +945,28 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
         my $home = File::Spec->catdir( $base, 'Home777' );
         make_path($proc); make_path($home);
         my $set_out = qx{fsutil.exe file setCaseSensitiveInfo "$proc" enable 2>&1};
+        $set_out //= '';
         diag "777 fsutil rc=$? $set_out";
         make_path( File::Spec->catdir( $proc, 'CaseHome' ) );
         my $distinct = eval { make_path( File::Spec->catdir( $proc, 'casehome' ) );
-            opendir my ($dh), $proc or die; my @d = grep { /casehome/i } readdir $dh; closedir $dh; @d == 2 };
-        # HARD where proven, named where not: build 1533 Windows
-        # x64 console shows fsutil rc=0 case-sensitive enabled
-        # three times, ok120/121/138 ran not skipped, so x64 is
-        # the deciding leg and a staging failure there reds. Other
-        # legs (ARM64 unproven, Peter probing) run the cells real
-        # if fsutil stages them, else skip by name unjudged - never
-        # a pass, never machinery-red forever, and never a silent
-        # skip of the deciding x64.
-        my $arch = $ENV{PROCESSOR_ARCHITEW6432} || $ENV{PROCESSOR_ARCHITECTURE} || '';
-        my $proven = $arch =~ /\AAMD64\z/i;
-      SKIP: {
-            skip "case-sensitive staging unproven on this leg ($arch) and fsutil could not stage it, AC1 unjudged here never a pass, x64 decides", 8
-              if !$distinct && !$proven;
+            opendir my ($dh), $proc or die; my @d = grep { /\Acasehome\z/i } readdir $dh; closedir $dh; @d == 2 };
+        # HARD unconditionally, both Windows legs proven, no
+        # arch classifier (an emulated x64 Perl reads AMD64 and
+        # PROCESSOR_ARCHITEW6432 is 32-bit WOW64 only, so the env
+        # cannot discriminate and a skip keyed on it could go
+        # silent on a proven leg). Evidence: build 1533 Windows
+        # x64, fsutil rc=0 case-sensitive enabled three times,
+        # ok120/121/138 ran not skipped; Peter ARM64 probe
+        # case-probe-777.log, native PowerShell in TEMP, enable
+        # rc0, query enabled, CaseName/casename distinct contents.
+        # Residual named: fsutil from emulated Perl on ARM64 is
+        # unrun - the first proof decides, and a staging failure
+        # reds this premise loudly, never a silent skip.
+        diag '777 arch (diag only, never a discriminator): '
+          . ( $ENV{PROCESSOR_ARCHITECTURE} || 'undef' ) . '/'
+          . ( $ENV{PROCESSOR_ARCHITEW6432} || 'undef' );
         ok( $distinct,
-            '777 premise HARD: real case-sensitive governing directory, both names exist (no skip for the deciding x64 cells)' );
+            '777 premise HARD both Windows legs: real case-sensitive governing directory, both names exist, no skip' );
       SKIP: {
             skip 'premise red above, deciding cells unjudged never a pass', 7 if !$distinct;
             my ( $rc1, undef, $e1, $one ) = $rel->( $proc, $home, 'CaseHome\Gone777' );
@@ -962,7 +985,6 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
             is( $rc3, 0, '777 existing sensitive: renders' ) or diag $e3;
             is( scalar @$xpair, scalar(@$xone) + 1,
                 '777 existing sensitive: both real directories retained' );
-        }
         }
     }
 }
