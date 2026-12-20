@@ -30,8 +30,21 @@ use warnings;
 # unparseable data present must never mint or read ready an
 # own listener on port alone, and a foreign unparseable
 # listener counts as contending, never waved through as a
-# neighbour. At master the address is dropped on the floor
-# and the pid reads unread, which is port-only by accident.
+# neighbour - including beside a valid own listener, where
+# the Windows start and readiness must refuse rather than
+# drop it from the judged set (Ryan, 20 Dec 2026: fail
+# closed in, not contending-only). At master the address
+# is dropped on the floor and the pid reads unread, which
+# is port-only by accident. Caller audit, same class: the
+# only mint and ready seats are the two starts and
+# readiness; the POSIX start already judges the contending
+# set, stop, shutdown-wait and discovery seats take only
+# gate-proven listeners, so an unparseable stranger is
+# never signalled or adopted there, and the one retry loop
+# is _restart_web_with_retry, whose three callers (serve,
+# restart all, restart web) never eval it and whose
+# readiness call stands outside any eval. That loop is
+# driven whole below.
 #
 # B. Generation change refuses loudly (Ryan, 18 Dec 2026,
 # ruling 2): a generation change between selection and
@@ -48,7 +61,13 @@ use warnings;
 # both pids where the holder changed. A foreign successor
 # is never ready and never minted, as a control; the same
 # generation still starts and reads ready, its approved
-# ticks in the record.
+# ticks in the record. The restart caller is part of the
+# seat: it evals the start and retries the generic
+# exhaustion wording, so a refusal that merely adds the
+# ticks to that wording would be silently re-run and could
+# succeed on the new generation. A generation refusal is
+# non-retryable - one spawn, both ticks named - while an
+# ordinary transient failure still retries.
 #
 # Staging, named plainly. The A cells drive the real
 # discovery and the real address read whole; only the
@@ -170,7 +189,7 @@ sub _accepts {
 # what it was asked, never by the cell.
 my $perl_bin = $^X =~ m{^/} ? $^X : '/usr/bin/perl';
 my $shim_dir = File::Spec->catdir( $home, 'shim-windows' );
-mkdir $shim_dir;
+mkdir $shim_dir or die "cannot mkdir $shim_dir: $!";
 
 sub _write_shim {
     my ( $name, $body ) = @_;
@@ -276,7 +295,12 @@ sub _staged {
     local *Developer::Dashboard::RuntimeManager::_ps_processes            = sub { return () };
     my $real_running = \&Developer::Dashboard::RuntimeManager::_pid_is_running;
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
-        return 1 if $_[1] && ( $_[1] == $staged || $_[1] == $successor );
+        # Every staged pid reads alive, the foreign one
+        # included: it was chosen dead, so a liveness read
+        # dropping it would green a foreign cell on its
+        # absence, and a later real reuse of the number
+        # must not change the world either.
+        return 1 if $_[1] && ( $_[1] == $staged || $_[1] == $successor || $_[1] == $foreign );
         return $_[0]->$real_running( $_[1] );
     };
     local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child = sub {
@@ -291,6 +315,7 @@ sub _staged {
           sub { return () };
         local *Developer::Dashboard::RuntimeManager::_process_fd_paths =
           sub { return () };
+        use warnings 'redefine';
         $answer = $code->();
     }
     else {
@@ -300,6 +325,7 @@ sub _staged {
           sub { return $listeners->() };
         local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
           sub { return { map { $_ => [ @{ $addrs->{$_} } ] } keys %{$addrs} } };
+        use warnings 'redefine';
         $answer = $code->();
     }
     delete $manager->{_powershell_listener_table};
@@ -362,6 +388,7 @@ sub _ready_table {
             };
             local *Developer::Dashboard::RuntimeManager::_adopt_ready_listener =
               sub { $adoptions++; return };
+            use warnings 'redefine';
             my $ready = eval { $manager->_web_runtime_ready( $staged, $port ) ? 1 : 0 };
             return [ $ready, $@ || '' ];
         },
@@ -463,7 +490,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'the table shims are Perl scripts on PATH, so the forced legs judge the Windows tables, never a real MSWin32 leg', 12
+    skip 'the table shims are Perl scripts on PATH, so the forced legs judge the Windows tables, never a real MSWin32 leg', 20
       if $^O eq 'MSWin32';
 
     my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
@@ -510,6 +537,41 @@ SKIP: {
         sub { return [ $manager->_port_listeners_contending( $port, '127.0.0.1', $foreign ) ] } );
     is_deeply( $bad_foreign, [$foreign],
         '579 (unparseable foreign): a foreign listener with an unparseable address counts as contending, never waved through' );
+
+    # Unparseable foreign beside a valid own listener, the
+    # seat a contending unit cell cannot decide: the Windows
+    # start judges the judged-host set, so a fix dropping
+    # the unparseable stranger from that set starts and
+    # mints beside a contender nobody could read, and
+    # readiness confirms on the same dropped set. Fail
+    # closed is in, not contending-only.
+    my $own_bad = _rows( [ $staged, '127.0.0.1' ], [ $foreign, '999.999.999.999' ] );
+    my $found_both = _table( $port, $own_bad,
+        sub { return [ sort { $a <=> $b } $manager->_listener_pids_for_port( $port, 1, '127.0.0.1' ) ] } );
+    is_deeply( $found_both, [ sort { $a <=> $b } ( $staged, $foreign ) ],
+        'premise (unparseable beside own): discovery names the valid own listener and the unparseable stranger whole' );
+    my ( $bad_beside_ready, undef, $bad_adoptions ) =
+      _ready_table( '127.0.0.1', $port, $own_bad );
+    ok( !$bad_beside_ready,
+        '579 (unparseable beside own): readiness never confirms beside a contender whose address nobody could parse' );
+    is( $bad_adoptions, 0,
+        '579 (unparseable beside own): and nothing is adopted behind that refusal' );
+    my $bad_beside = _start( '127.0.0.1', $port, { real_table => 1, rows => $own_bad } );
+    ok( !defined $bad_beside->{pid} && $bad_beside->{error} ne '',
+        '579 (unparseable beside own): a Windows start with a valid own listener and a foreign unparseable one refuses loudly' )
+      or diag( 'pid: ' . ( $bad_beside->{pid} // 'undef' ) . ' error: ' . $bad_beside->{error} );
+    ok( !defined $bad_beside->{state} && !defined $bad_beside->{pidfile},
+        '579 (unparseable beside own): and no web state or pidfile is minted beside the unread contender' );
+    is_deeply( $bad_beside->{terminated}, [$staged],
+        '579 (unparseable beside own): and the bounded refusal tears the spawned family down, the stranger never touched' );
+    my $neighbour_start = _start( '127.0.0.1', $port,
+        { real_table => 1,
+          rows => _rows( [ $staged, '127.0.0.1' ], [ $foreign, '127.0.0.2' ] ) } );
+    is( $neighbour_start->{pid}, $staged,
+        'control (valid neighbour): the same start beside a foreign listener proven on 127.0.0.2 still starts, fail closed is for unread data only' )
+      or diag( 'error: ' . $neighbour_start->{error} );
+    is( ref $neighbour_start->{state} eq 'HASH' ? $neighbour_start->{state}{pid} : undef, $staged,
+        'control (valid neighbour): and its record names its own pid' );
 
     # The narrow case that stands: the table genuinely
     # carries no address at all - netstat names nobody and
@@ -571,6 +633,7 @@ sub _ready_world {
                 return { pid => $world->{running}, port => $port,
                     host => '127.0.0.1', status => 'running' };
             };
+            use warnings 'redefine';
             my $ready = eval { $manager->_web_runtime_ready( $staged, $port ) ? 1 : 0 };
             return [ $ready, $@ || '' ];
         },
@@ -611,16 +674,21 @@ sub _ready_world {
     my $world2 = { listener => $staged, running => $staged, ticks => $old_ticks };
     my ( $ready2, $error2, $polls2 ) = _ready_world( $port, $world2,
         sub { $world2->{listener} = $successor; $world2->{running} = $successor } );
-    ok( $polls2 >= 2 && $world2->{listener} == $successor,
+    my $two_holders_stood = $polls2 >= 2 && $world2->{listener} == $successor;
+    ok( $two_holders_stood,
         'premise (two holders): the second poll ran with the successor holding the port' );
-    ok( !defined $ready2 && $error2 ne '',
-        '579 (two holders): readiness never confirms on one poll each of two proven generations, it refuses loudly' )
-      or diag( 'ready: ' . ( $ready2 // 'undef' ) . ' error: ' . $error2 );
-    ok( $error2 =~ /\b$staged\b/ && $error2 =~ /\b$successor\b/,
-        '579 (two holders): and the refusal names the old and the new pid' )
-      or diag( 'error: ' . $error2 );
-    ok( !defined scalar $manager->web_state,
-        '579 (two holders): and no record is written under either generation by the refused confirmation' );
+    SKIP: {
+        skip 'the two-holders premise never stood, so its verdicts are not judged on a world that never changed', 3
+          if !$two_holders_stood;
+        ok( !defined $ready2 && $error2 ne '',
+            '579 (two holders): readiness never confirms on one poll each of two proven generations, it refuses loudly' )
+          or diag( 'ready: ' . ( $ready2 // 'undef' ) . ' error: ' . $error2 );
+        ok( $error2 =~ /\b$staged\b/ && $error2 =~ /\b$successor\b/,
+            '579 (two holders): and the refusal names the old and the new pid' )
+          or diag( 'error: ' . $error2 );
+        ok( !defined scalar $manager->web_state,
+            '579 (two holders): and no record is written under either generation by the refused confirmation' );
+    }
     $manager->_cleanup_web_files;
 
     # Controls: the same generation confirms, and a foreign
@@ -665,6 +733,7 @@ sub _ready_world {
             if ( $answer && !$flips ) { $flips++; $ticks = $new_ticks }
             return $answer;
         };
+        use warnings 'redefine';
         $result = _start( '127.0.0.1', $port,
             { listeners => [$staged],
               addrs     => { $staged => ['127.0.0.1'] },
@@ -695,6 +764,103 @@ sub _ready_world {
     is( ref $control->{state} eq 'HASH' ? $control->{state}{startticks} : undef,
         "$old_ticks",
         'control (same generation start): and the record carries the approved ticks whole' );
+    close $socket;
+}
+
+# The restart caller whole. _restart_web_with_retry evals
+# the start and retries the generic exhaustion wording, so
+# the start cell above alone cannot decide ruling 2: a
+# refusal that merely adds both ticks to that wording greens
+# it and is then silently re-run here, and the second spawn
+# can succeed on the new generation. Spawn count is the
+# judge. An ordinary transient failure - nobody listening
+# on the first attempt, the serve standing on the second -
+# must still retry, so a fix refusing every retry reds.
+{
+    my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
+    my $port = $socket->sockport;
+    ok( _accepts( '127.0.0.1', $port ),
+        'premise (restart): the listener accepts, only the generation and the attempt change' );
+
+    my $restart = sub {
+        my (%opts) = @_;
+        $manager->_cleanup_web_files;
+        my $spawns = $opts{spawns};
+        my ( $result, $terminated ) = _staged(
+            { config_host => '127.0.0.1', port => $port, %{ $opts{staged} } },
+            sub {
+                no warnings 'redefine';
+                local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command =
+                  sub { ${$spawns}++; return $staged };
+                use warnings 'redefine';
+                my $pid = eval {
+                    $manager->_restart_web_with_retry(
+                        host => '127.0.0.1', port => $port, workers => 1 );
+                };
+                my $error   = $@ || '';
+                my $pidfile = $files->read('web_pid');
+                chomp $pidfile if defined $pidfile;
+                return { pid => $pid, error => $error,
+                    state => scalar $manager->web_state, pidfile => $pidfile };
+            },
+        );
+        $result->{terminated} = $terminated;
+        $manager->_cleanup_web_files;
+        return $result;
+    };
+
+    my $ticks  = $old_ticks;
+    my $flips  = 0;
+    my $spawns = 0;
+    my $result;
+    {
+        no warnings 'redefine';
+        my $real_probe =
+          \&Developer::Dashboard::RuntimeManager::_port_accepting_connections;
+        local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
+            my $answer = $_[0]->$real_probe( $_[1], $_[2] );
+            if ( $answer && !$flips ) { $flips++; $ticks = $new_ticks }
+            return $answer;
+        };
+        use warnings 'redefine';
+        $result = $restart->(
+            spawns => \$spawns,
+            staged => { listeners => [$staged],
+                addrs   => { $staged => ['127.0.0.1'] },
+                rows_cb => sub {
+                    return [ { pid => $staged, ppid => 1, ticks => $ticks, started => 1000 } ];
+                } } );
+    }
+    ok( $flips == 1 && $ticks == $new_ticks,
+        'premise (restart generation): the probe accepted once and the generation changed behind it' );
+    ok( !defined $result->{pid} && $result->{error} ne '',
+        '579 (restart generation): the restart refuses a generation changed between the gate and the write' )
+      or diag( 'pid: ' . ( $result->{pid} // 'undef' ) . ' error: ' . $result->{error} );
+    is( $spawns, 1,
+        '579 (restart generation): and the refusal is non-retryable, exactly one spawn, no silent re-run onto the new generation' );
+    like( $result->{error}, qr/$old_ticks/,
+        '579 (restart generation): and the refusal reaching the caller names the old ticks' );
+    like( $result->{error}, qr/$new_ticks/,
+        '579 (restart generation): and the new ticks' );
+    ok( !defined $result->{state} && !defined $result->{pidfile},
+        '579 (restart generation): and no state or pidfile stands behind the refused restart' );
+    is_deeply( $result->{terminated}, [$staged],
+        '579 (restart generation): and the one spawned family is torn down once' );
+
+    my $control_spawns = 0;
+    my $control = $restart->(
+        spawns => \$control_spawns,
+        staged => {
+            listeners_cb => sub { return $control_spawns >= 2 ? ($staged) : () },
+            addrs        => { $staged => ['127.0.0.1'] },
+        } );
+    is( $control->{pid}, $staged,
+        'control (ordinary retry): a transient first attempt with nobody listening still retries and the restart succeeds' )
+      or diag( 'error: ' . $control->{error} . ' spawns: ' . $control_spawns );
+    is( $control_spawns, 2,
+        'control (ordinary retry): on exactly the second spawn, retry standing for ordinary failures only' );
+    is( ref $control->{state} eq 'HASH' ? $control->{state}{pid} : undef, $staged,
+        'control (ordinary retry): and the record names the serve the retry started' );
     close $socket;
 }
 
@@ -811,7 +977,11 @@ side, against the genuinely addressless narrow case; a pid
 reissued between confirmation polls, two proven holders
 across one confirmation, a foreign successor, and a
 generation changed between the gate and the state write,
-the same generation standing as control throughout; and,
+the same generation standing as control throughout, the
+restart caller refusing a generation change on exactly
+one spawn while an ordinary transient failure still
+retries, and a foreign unparseable listener beside a
+valid own one refused by start and readiness alike; and,
 on a real MSWin32 leg, two real child listeners at one port
 judged by the real commands with no shim anywhere. The
 platform shims answer faithfully what they were asked -
