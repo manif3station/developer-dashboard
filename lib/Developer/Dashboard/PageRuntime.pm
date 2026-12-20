@@ -262,7 +262,10 @@ sub _render_templates {
                 title  => $page_data->{title},
                 description => $page_data->{description},
                 mode   => $page_data->{mode},
-                icon   => $page_data->{icon},
+                # Issue 687: meta.icon is the one disk truth;
+                # as_hash carries no top-level icon, so the
+                # consumer seam reads meta, shape unchanged.
+                icon   => ( $page_data->{meta} || {} )->{icon},
                 ENV    => \%template_env,
                 SYSTEM => $system,
                 env    => \%template_env,

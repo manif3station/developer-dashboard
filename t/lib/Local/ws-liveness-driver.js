@@ -4,8 +4,10 @@
 // itself open and never stale while the server's heartbeat
 // floor keeps frames arriving. Phase B runs the library over
 // a silent fake transport: after 45 seconds without a frame
-// the library must mark the connection stale through onstate,
-// and a frame arriving afterwards must clear the stale mark.
+// the library must mark the connection stale through onstate
+// and close that socket in the same tick (issue 549). A frame
+// arriving late on the stale socket resurrects nothing; the
+// only recovery is the reconnect, replaying subscriptions.
 //
 // Usage: node ws-liveness-driver.js <ws-url> <library-file> <cookie>
 // Output: lines of "OBS <phase> <json>".
@@ -29,6 +31,8 @@ class CookieWebSocket {
     this._listeners = {};
     this._buf = Buffer.alloc(0);
     this._frag = [];
+    this.pingsAnswered = 0;
+    CookieWebSocket.last = this;
     const m = /^ws:\/\/([^/:]+):(\d+)(\/.*)$/.exec(wsUrl);
     if (!m) throw new Error('unsupported url ' + wsUrl);
     const key = crypto.randomBytes(16).toString('base64');
@@ -69,7 +73,15 @@ class CookieWebSocket {
         if (this._buf.length < off + len) return;
         const payload = this._buf.slice(off, off + len);
         this._buf = this._buf.slice(off + len);
-        if (opcode === 9) { continue; }
+        if (opcode === 9) {
+          // A browser pongs a protocol ping itself, below script
+          // (issue 549). Discarding it staged a half-open peer, not
+          // the healthy page phase A claims: the server's received
+          // clock, stamped at the handshake, would evict at 45s.
+          this.pingsAnswered++;
+          this._sendFrame(0x8a, payload);
+          continue;
+        }
         if (opcode === 8) { this.readyState = 3; this._emit('close', {}); return; }
         if (opcode === 1 || opcode === 2 || opcode === 0) {
           this._frag.push(payload);
@@ -95,13 +107,13 @@ class CookieWebSocket {
     const idx = arr.indexOf(fn);
     if (idx >= 0) arr.splice(idx, 1);
   }
-  send(data) {
-    const payload = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+  send(data) { this._sendFrame(0x81, Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8')); }
+  _sendFrame(first, payload) {
     const mask = crypto.randomBytes(4);
     let head;
-    if (payload.length < 126) { head = Buffer.from([0x81, 0x80 | payload.length]); }
-    else if (payload.length < 65536) { head = Buffer.alloc(4); head[0] = 0x81; head[1] = 0x80 | 126; head.writeUInt16BE(payload.length, 2); }
-    else { head = Buffer.alloc(10); head[0] = 0x81; head[1] = 0x80 | 127; head.writeBigUInt64BE(BigInt(payload.length), 2); }
+    if (payload.length < 126) { head = Buffer.from([first, 0x80 | payload.length]); }
+    else if (payload.length < 65536) { head = Buffer.alloc(4); head[0] = first; head[1] = 0x80 | 126; head.writeUInt16BE(payload.length, 2); }
+    else { head = Buffer.alloc(10); head[0] = first; head[1] = 0x80 | 127; head.writeBigUInt64BE(BigInt(payload.length), 2); }
     const masked = Buffer.from(payload);
     for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i % 4];
     this._sock.write(Buffer.concat([head, mask, masked]));
@@ -150,32 +162,66 @@ function loadLibrary(transport) {
   const statesA = [];
   libA.onstate((s) => statesA.push(s));
   libA.connect({ url });
-  await sleep(22000);
-  obs('phaseA', { states: statesA, staleSeen: statesA.indexOf('stale') >= 0, openSeen: statesA.indexOf('open') >= 0 });
+  // Condition-bounded, not a fixed window a slow handshake can
+  // eat: wait for open, stand connected at least 22 seconds,
+  // then wait for the first protocol ping (due at a third of
+  // the 45 second bound) to actually be answered. A broken
+  // pong or a server that never pings reds by name instead of
+  // passing on no-close alone.
+  const aStart = Date.now();
+  while (statesA.indexOf('open') < 0 && Date.now() - aStart < 30000) { await sleep(100); }
+  const aOpen = Date.now();
+  while (Date.now() - aOpen < 22000) { await sleep(200); }
+  while ((!CookieWebSocket.last || CookieWebSocket.last.pingsAnswered < 1)
+         && Date.now() - aOpen < 40000) { await sleep(200); }
+  obs('phaseA', { states: statesA, staleSeen: statesA.indexOf('stale') >= 0, openSeen: statesA.indexOf('open') >= 0,
+    closeSeen: statesA.some((s) => s === 'close' || s === 'reconnecting' || s === 'reconnected'),
+    pingsAnswered: CookieWebSocket.last ? CookieWebSocket.last.pingsAnswered : 0 });
   libA.close();
   await sleep(300);
 
-  // Phase B: silent fake transport - the stale threshold and
-  // recovery on the next frame.
+  // Phase B: silent fake transport - the stale threshold,
+  // the close in the same tick (issue 549), and recovery by
+  // reconnect alone. A subscription stands before the
+  // silence, so the replay is judged on the new socket; a
+  // liveness frame delivered late on the stale socket must
+  // publish no open - yesterday's contract cleared the mark
+  // on that frame, today's socket is already gone.
   const libB = loadLibrary(FakeWS);
   const statesB = [];
   const t0 = Date.now();
   let staleAt = -1;
-  let recovered = false;
-  let recoveryState = null;
   libB.onstate((s) => {
     statesB.push(s);
     if (s === 'stale' && staleAt < 0) staleAt = (Date.now() - t0) / 1000;
-    else if (staleAt >= 0 && s !== 'stale' && !recovered) { recovered = true; recoveryState = s; }
   });
   libB.connect({ url: 'ws://127.0.0.1:9/ws' });
-  FakeWS.last.openNow();
+  const staleSock = FakeWS.last;
+  staleSock.openNow();
+  libB.subscribe('ws:collector:flow549', () => {});
+  const subscribedBefore = staleSock.sent.indexOf('ws:collector:flow549') >= 0;
   while (Date.now() - t0 < 52000 && staleAt < 0) { await sleep(250); }
+  const staleSocketClosed = staleSock.readyState === 3;
+  let openAfterLateFrame = null;
+  let newSocket = false;
+  let replayed = false;
   if (staleAt >= 0) {
-    FakeWS.last.deliver(JSON.stringify({ identity: 'ws:liveness', payload: { seq: 1 } }));
-    await sleep(3000);
+    const before = statesB.length;
+    staleSock.deliver(JSON.stringify({ identity: 'ws:liveness', payload: { seq: 1 } }));
+    openAfterLateFrame = statesB.slice(before).indexOf('open') >= 0;
+    // The standing reconnect timer constructs the successor;
+    // wait for it by identity, never assume the delay.
+    const wait0 = Date.now();
+    while (FakeWS.last === staleSock && Date.now() - wait0 < 8000) { await sleep(100); }
+    const sockB2 = FakeWS.last;
+    newSocket = !!sockB2 && sockB2 !== staleSock;
+    if (newSocket) {
+      sockB2.openNow();
+      await sleep(300);
+      replayed = sockB2.sent.indexOf('ws:collector:flow549') >= 0;
+    }
   }
-  obs('phaseB', { staleAt, recovered, recoveryState, states: statesB });
+  obs('phaseB', { staleAt, subscribedBefore, staleSocketClosed, openAfterLateFrame, newSocket, replayed, states: statesB });
   libB.close();
   await sleep(300);
 
