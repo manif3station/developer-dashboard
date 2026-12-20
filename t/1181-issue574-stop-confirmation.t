@@ -5,6 +5,8 @@ use warnings;
 
 use Test::More;
 use Capture::Tiny qw(capture);
+use File::Spec;
+use File::Temp qw(tempdir);
 
 use lib 'lib';
 
@@ -500,6 +502,98 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
 # One live menu integration cell is owed AFTER 551 merges
 # (551 was still open at this pinning); it is not staged as
 # a skip here, because a skip is not a pass.
+
+# REAL runner seam (Ruth c70, Ryan ruling IN): fakes above
+# bypassed stop_loop, whose else road mark_stopped +
+# _cleanup_loop_files unconditionally - truthful row behind
+# false stopped status and deleted pidfile. Enumeration:
+# stop_loop (unproven live), running_loops (stop targets call
+# it first, cleans unrecognized live), supervisor stop
+# (_collector_supervisor_running cleans unproven live) pinned
+# real below. Web cleanup is gated on standing verdicts
+# (619/695, t/1207); _shutdown_loop own loop retains on
+# workers standing (479); supervisor own shutdown is itself;
+# adopt/start cleanup is the start road, named for Ryan, not
+# a stop face. Proven loop stop: t/07/t/100.
+{
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::CollectorRunner;
+    my $home = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $home;
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
+    delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
+    my $paths = Developer::Dashboard::PathRegistry->new;
+    my $cols  = Developer::Dashboard::Collector->new( paths => $paths );
+    my $runner = Developer::Dashboard::CollectorRunner->new(
+        collectors => $cols, paths => $paths,
+        files => Developer::Dashboard::FileRegistry->new( paths => $paths ) );
+    my $sleeper = File::Spec->catfile( $home, 'sleeper.pl' );
+    open my $sf, '>', $sleeper or die $!;
+    print {$sf} "sleep 120;\n"; close $sf;
+    my @kids;
+    my $spawn = sub {
+        my $fh; my $pid;
+        if ( $^O eq 'MSWin32' ) { $pid = system( 1, $^X, $sleeper ) }
+        else { $pid = open $fh, '-|', $^X, $sleeper }
+        push @kids, [ $pid, $fh ]; return $pid;
+    };
+    my $stage = sub {
+        my ( $name, $pid ) = @_;
+        $cols->update_status( $name, sub { +{ running=>1, active_runs=>1 } } );
+        my $pf = File::Spec->catfile( $paths->collectors_root, "$name.pid" );
+        open my $fh, '>', $pf or die $!; print {$fh} $pid; close $fh;
+        return $pf;
+    };
+    # stop_loop, live unproven
+    my $pid = $spawn->(); my $pf = $stage->( 'c574a', $pid );
+    ok( kill(0,$pid) && ($cols->read_status('c574a')||{})->{running},
+        'premise: live unproven holder, status running 1, pidfile standing' );
+    my ( undef, $err, $died );
+    ( undef, $err ) = capture { $died = !eval { $runner->stop_loop('c574a'); 1 } };
+    my $st = $cols->read_status('c574a') || {};
+    ok( kill(0,$pid), 'real stop_loop: unproven holder untouched' );
+    ok( $st->{running} && !$st->{stopped_at},
+        'real stop_loop: running unchanged, no stopped_at for a live unproven holder' );
+    ok( -f $pf, 'real stop_loop: pidfile retained, identity not cleaned away' );
+    ok( $died || $err =~ /unproven|left standing|still standing/i,
+        'real stop_loop: survivor loud (die or warning), never silent success' );
+    # running_loops, live unproven
+    my $pid2 = $spawn->(); my $pf2 = $stage->( 'c574b', $pid2 );
+    capture { $runner->running_loops };
+    ok( kill(0,$pid2) && -f $pf2,
+        'running_loops (stop targets call it first): live unproven pidfile retained' );
+    # supervisor stop, live unproven
+    my $rm = bless { paths => $paths }, 'Developer::Dashboard::RuntimeManager';
+    my $spf = $rm->_collector_supervisor_pidfile;
+    require File::Path; File::Path::make_path( (File::Spec->splitpath($spf))[1] );
+    my $pid3 = $spawn->();
+    open my $sh, '>', $spf or die $!; print {$sh} $pid3; close $sh;
+    capture { eval { $rm->_stop_collector_supervisor } };
+    ok( kill(0,$pid3) && -f $spf,
+        'supervisor stop: live unproven holder untouched, pidfile retained' );
+    # dead controls: mark + cleanup normally
+    my $dead = $spawn->(); kill 'KILL', $dead;
+    for (1..50) { last if !kill 0, $dead; select undef,undef,undef,0.1 }
+    # reap own child so kill 0 is truthful
+    waitpid( $dead, 0 );
+    my $dpf = $stage->( 'c574d', $dead );
+    capture { eval { $runner->stop_loop('c574d') } };
+    my $dst = $cols->read_status('c574d') || {};
+    ok( !$dst->{running} && $dst->{stopped_at} && !-f $dpf,
+        'control: dead holder still marked stopped and cleaned, no stale state forever' );
+    my $dpf2 = $stage->( 'c574e', $dead );
+    capture { $runner->running_loops };
+    ok( !-f $dpf2, 'control: running_loops still cleans a dead pidfile' );
+    open my $dh, '>', $spf or die $!; print {$dh} $dead; close $dh;
+    capture { eval { $rm->_stop_collector_supervisor } };
+    ok( !-f $spf, 'control: supervisor dead pidfile still cleaned' );
+    my $absent_ok; capture { $absent_ok = eval { $runner->stop_loop('c574absent'); 1 } };
+    ok( $absent_ok, 'control: absent collector stop completes' );
+    kill 'KILL', $_->[0] for @kids;
+    waitpid( $_->[0], 0 ) for @kids;
+}
 
 done_testing();
 
