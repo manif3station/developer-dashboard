@@ -81,7 +81,21 @@ use lib "$Bin/lib";
 use Local::BoundedCommand qw(run_bounded);
 
 my $work = tempdir( CLEANUP => 1 );
-my $TIMEOUT_MS = 800;
+# Windows constructed, not guessed (June attack, 20 Dec):
+# the staged timeout is 5000ms so a Perl fake's spawn on a
+# loaded leg is a small fraction of it - happy cells get the
+# whole 5s, hang markers and the second Perl grandchild
+# testify inside it, and the slow-answering control sleeps
+# half of it (2.5s) leaving 2.5s for spawn. A hang must
+# return no earlier than the timeout (0.25s clock slack)
+# and no later than timeout plus a named 2.5s termination
+# grace for killing and reaping the subtree on a loaded
+# leg, so deadline/10 and a substantially over-long bound
+# both red.
+my $TIMEOUT_MS = 5000;
+my $TIMEOUT    = $TIMEOUT_MS / 1000;
+my $GRACE      = 2.5;
+my $SLOW       = $TIMEOUT / 2;
 
 sub write_file {
     my ( $path, $text ) = @_;
@@ -134,6 +148,7 @@ if ( $mode eq 'hang' || $mode eq 'hang_tree' ) {
     sleep 45;
     exit 0;
 }
+if ( $mode eq 'slow' ) { select undef, undef, undef, $ENV{DD781_SLOW} || 0 }
 if ( $command eq 'whoami' ) {
     print "dom\\user\n";
     exit 0;
@@ -240,11 +255,12 @@ sub drive {
     $ENV{DD781_FAKE}       = $fake;
     $ENV{DD781_SLEEPER}    = $sleeper;
     $ENV{DD781_TIMEOUT_MS} = $TIMEOUT_MS;
+    $ENV{DD781_SLOW}       = $SLOW;
     $ENV{DD781_NO_USER}    = $args{no_user} ? 1 : 0;
     my $run = run_bounded(
         command => [ $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
             $driver, $args{seat}, @{ $args{paths} } ],
-        seconds => $args{bound} || 8,
+        seconds => $args{bound} || 15,
         label   => "781 $args{seat}",
     );
     my $result = slurp( $file{result} );
@@ -267,15 +283,36 @@ sub diag_run {
 }
 
 # A diagnostic names the path, the spawn, the timeout value
-# and that it was a timeout - in the warning or the death,
-# wherever the seat's own road puts it.
+# and that it was a timeout - all in ONE diagnostic line, in
+# the warning or the death wherever the seat's own road puts
+# it. The result file's elapsed and answer lines are never
+# diagnostic text: an elapsed line must never supply the value,
+# and a path in one line with the timeout in another is not
+# a named diagnostic. The whoami road is no exception: the
+# set road plumbs the path concerned into its diagnostic.
 sub names_timeout {
     my ( $run, $path, $spawn ) = @_;
-    my $text = $run->{err_text} . $run->{result};
-    return index( $text, $path ) >= 0
-      && $text =~ /\b\Q$spawn\E\b/
-      && $text =~ /\b\Q$TIMEOUT_MS\E\b/
-      && $text =~ /timed?[ -]?out|timeout|deadline/i;
+    my @lines = (
+        split( /\n/, $run->{err_text} ),
+        grep { !/\A(?:elapsed|answer)=/ } split( /\n/, $run->{result} ),
+    );
+    return scalar grep {
+        index( $_, $path ) >= 0
+          && /\b\Q$spawn\E\b/
+          && /\b\Q$TIMEOUT_MS\E\b/
+          && /timed?[ -]?out|timeout|deadline/i
+    } @lines;
+}
+
+# $count unanswering spawns returned at the named timeout:
+# not before it, not beyond it plus the termination grace.
+sub at_timeout {
+    my ( $run, $count ) = @_;
+    $count ||= 1;
+    return !$run->{harness_timed_out}
+      && defined $run->{elapsed}
+      && $run->{elapsed} >= $count * ( $TIMEOUT - 0.25 )
+      && $run->{elapsed} <= $count * ( $TIMEOUT + $GRACE );
 }
 
 my $dir = File::Spec->catdir( $work, 'secured' );
@@ -333,12 +370,23 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
       or diag diag_run($run);
 }
 
+# --- Slow but answering: half the timeout must succeed ---
+{
+    my $run = drive( seat => 'read', paths => [$dir], mode => 'slow' );
+    like( $run->{result}, qr/answer=aces=DOM\\user\(OI\)\(CI\)\(F\)\n/,
+        'control: an icacls answering after half the timeout still parses whole' )
+      or diag diag_run($run);
+    ok( defined $run->{elapsed} && $run->{elapsed} >= $SLOW - 0.1 && $run->{err_text} eq '',
+        'control: the slow answer really took its half timeout and stayed silent' )
+      or diag diag_run($run);
+}
+
 # --- The read that never answers ---
 {
     my $run = drive( seat => 'read', paths => [$dir], mode => 'hang' );
     ok( $run->{marker_text} =~ /\ticacls\t\Q$dir\E/, 'premise: the unanswering icacls really was spawned' )
       or diag diag_run($run);
-    ok( !$run->{harness_timed_out} && defined $run->{elapsed} && $run->{elapsed} < 5.5,
+    ok( at_timeout($run),
         'an unanswering icacls read returns at the named timeout, not the redirector' )
       or diag diag_run($run);
     like( $run->{result}, qr/answer=undef/,
@@ -354,7 +402,7 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     my $run = drive( seat => 'set', paths => [$dir], mode => 'hang' );
     ok( $run->{marker_text} =~ /\/inheritance:r/, 'premise: the unanswering icacls set really was spawned' )
       or diag diag_run($run);
-    ok( !$run->{harness_timed_out} && defined $run->{elapsed} && $run->{elapsed} < 5.5,
+    ok( at_timeout($run),
         'an unanswering icacls set stops at the named timeout' )
       or diag diag_run($run);
     like( $run->{result}, qr/error=/, 'a timed-out set keeps the fail-closed death, never a silent success' )
@@ -370,7 +418,7 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     my $run = drive( seat => 'set', paths => [$dir], mode => 'hang', no_user => 1 );
     ok( $run->{marker_text} =~ /\twhoami(?:\t|\n)/, 'premise: the unanswering whoami really was spawned' )
       or diag diag_run($run);
-    ok( !$run->{harness_timed_out} && defined $run->{elapsed} && $run->{elapsed} < 5.5,
+    ok( at_timeout($run),
         'an unanswering whoami stops at the named timeout' )
       or diag diag_run($run);
     like( $run->{result}, qr/error=/, 'no user on a whoami timeout: the set refuses, never invents an identity' )
@@ -400,7 +448,7 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     my $deadline = Time::HiRes::time() + 5;
     Time::HiRes::sleep(0.1)
       while ( $alive->($fake_pid) || $alive->($grand_pid) ) && Time::HiRes::time() < $deadline;
-    ok( !$run->{harness_timed_out} && !$alive->($fake_pid) && !$alive->($grand_pid),
+    ok( at_timeout($run) && !$alive->($fake_pid) && !$alive->($grand_pid),
         'the spawned subtree is terminated on expiry: no icacls or grandchild left behind' )
       or diag diag_run($run) . " fake=$fake_pid grandchild=$grand_pid";
 }
@@ -408,8 +456,8 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
 # --- The serial chain on a dead share ---
 {
     my @chain = map { my $d = File::Spec->catdir( $work, "chain$_" ); make_path($d); $d } 1 .. 3;
-    my $run = drive( seat => 'chain', paths => \@chain, mode => 'hang', bound => 15 );
-    ok( !$run->{harness_timed_out} && defined $run->{elapsed} && $run->{elapsed} < 8,
+    my $run = drive( seat => 'chain', paths => \@chain, mode => 'hang', bound => 40 );
+    ok( at_timeout( $run, 3 ),
         'three directories against an unanswering icacls finish in bounded time' )
       or diag diag_run($run);
     is( scalar( () = $run->{result} =~ /answer=undef/g ), 3,
@@ -431,7 +479,7 @@ SKIP: {
     like( $other->{result}, qr/answer=verdict=0/, 'Windows: a non-owner-only path still fails the check' )
       or diag diag_run($other);
     my $hung = drive( seat => 'public', paths => [$dir], mode => 'hang' );
-    ok( !$hung->{harness_timed_out} && $hung->{result} =~ /answer=undef/
+    ok( at_timeout($hung) && $hung->{result} =~ /answer=undef/
           && names_timeout( $hung, $dir, 'icacls' ),
         'Windows: a timed-out public check is undef with the path named, never verified' )
       or diag diag_run($hung);
