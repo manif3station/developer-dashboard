@@ -591,6 +591,124 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
     ok( !-f $spf, 'control: supervisor dead pidfile still cleaned' );
     my $absent_ok; capture { $absent_ok = eval { $runner->stop_loop('c574absent'); 1 } };
     ok( $absent_ok, 'control: absent collector stop completes' );
+    # STATE identity class (hostile b316, Ryan ruling ALL
+    # IN): the pidfile guard misses a live unproven holder
+    # only loop.json names - state-only, torn/zero pidfile,
+    # starting/error, dead pidfile disagreeing with live
+    # state - mark_stopped + cleanup silently today; zero
+    # target pid even verdicts stopped rc0 whole. Supervisor
+    # state same class. Warn-not-die row/rc stands, but
+    # failure-collecting callers must register the survivor.
+    # Nobody cases named: unparseable/zero state pid and a
+    # stopped state claim no live holder, cleanup controls.
+    # 733 start separate; menu gated 551.
+    my $stage_state = sub {
+        my ( $name, $spid, $status, $pftext ) = @_;
+        $cols->update_status( $name, sub { +{ running=>1, active_runs=>1 } } );
+        my $dir = $paths->collector_dir($name);
+        File::Path::make_path($dir);
+        my $sf2 = File::Spec->catfile( $dir, 'loop.json' );
+        my $pj = $spid =~ /\A[0-9]+\z/ ? $spid : qq{"$spid"};
+        open my $fh, '>', $sf2 or die $!;
+        print {$fh} qq{{"name":"$name","pid":$pj,"status":"$status"}};
+        close $fh;
+        my $pf3 = File::Spec->catfile( $paths->collectors_root, "$name.pid" );
+        if ( defined $pftext ) {
+            open my $ph, '>', $pf3 or die $!; print {$ph} $pftext; close $ph;
+        }
+        return ( $sf2, $pf3 );
+    };
+    my $live = $spawn->();
+    for my $case (
+        [ 'state-only running', 'c574s1', $live, 'running',  undef ],
+        [ 'torn pidfile',       'c574s2', $live, 'running',  '12x' ],
+        [ 'starting state',     'c574s3', $live, 'starting', undef ],
+        [ 'error state',        'c574s4', $live, 'error',    undef ],
+        [ 'dead pidfile, live state', 'c574s5', $live, 'running', $dead ],
+    ) {
+        my ( $label, $name, $spid, $status, $pftext ) = @$case;
+        my ( $sf2, $pf3 ) = $stage_state->( $name, $spid, $status, $pftext );
+        my $died2;
+        my ( undef, $err2 ) = capture {
+            $died2 = !eval { $runner->stop_loop($name); 1 } };
+        my $st2 = $cols->read_status($name) || {};
+        ok( kill(0,$live) && $st2->{running} && !$st2->{stopped_at}
+            && -f $sf2 && ( !defined $pftext || -f $pf3 )
+            && ( $died2 || $err2 =~ /unproven|left standing|still standing/i ),
+            "$label: live state holder untouched, running unchanged, no stopped_at, record retained, loud" );
+    }
+    # Zero pidfile through the real verdict road: pid 0 is
+    # invalid, never dead, never stopped rc0 whole.
+    {
+        package Test::I574::RealManager;
+        our @ISA = ('Developer::Dashboard::RuntimeManager');
+        sub _remove_collector_supervisor_targets { return 1 }
+        sub _stop_collector_supervisor { return 1 }
+        sub stop_progress_tasks { return [] }
+        sub restart_progress_tasks { return [] }
+    }
+    my $real = bless { paths=>$paths, runner=>$runner, collectors=>$cols,
+        config=>Test::I574::Config->new }, 'Test::I574::RealManager';
+    my ( $zsf, $zpf ) = $stage_state->( 'c574zero', $live, 'running', '0' );
+    my $zresult;
+    capture { $zresult = eval { $real->stop_target( scope=>'collector', name=>'c574zero' ) } };
+    my $zst = $cols->read_status('c574zero') || {};
+    ok( $zresult && ( $zresult->{collectors}[0]{status} // '' ) eq 'left standing',
+        'zero pidfile, live state: verdict left standing, never stopped' );
+    ok( kill(0,$live) && $zst->{running} && !$zst->{stopped_at} && -f $zsf && -f $zpf,
+        'zero pidfile: holder untouched, record and pidfile retained' );
+    my ($zrc) = $zresult ? run_lifecycle( 'stop', $zresult, 'collector' ) : (0);
+    ok( rc_failure($zrc), 'zero pidfile survivor: CLI rc defined 1..255, never rc0' );
+    # Failure-collecting callers: warning alone is not success.
+    $stage->( 'c574fail', $live );
+    $stage_state->( 'c574fail2', $live, 'running', undef );
+    my @failures;
+    capture { @failures = $real->_stop_loop_failures( 'c574fail', 'c574fail2' ) };
+    ok( @failures == 2 && grep({ /c574fail\b/ } @failures)
+        && grep({ /c574fail2/ } @failures),
+        '_stop_loop_failures registers pidfile and state survivors, never success' );
+    my $note; capture { $note = $real->_rollback_stop_note('c574fail') };
+    like( $note // '', qr/left standing/,
+        'rollback note names the survivor, not a fleet put back' );
+    # Supervisor state-only and zero pidfile.
+    my $ssf = $rm->_collector_supervisor_statefile;
+    for my $case ( [ 'state-only', undef ], [ 'zero pidfile', '0' ] ) {
+        my ( $label, $pftext ) = @$case;
+        open my $fh, '>', $ssf or die $!;
+        print {$fh} qq{{"pid":$live,"status":"running"}}; close $fh;
+        if ( defined $pftext ) {
+            open my $ph, '>', $spf or die $!; print {$ph} $pftext; close $ph;
+        } else { unlink $spf }
+        my $died3;
+        my ( undef, $err3 ) = capture {
+            $died3 = !eval { $rm->_stop_collector_supervisor; 1 } };
+        ok( kill(0,$live) && -f $ssf && ( !defined $pftext || -f $spf )
+            && ( $died3 || $err3 =~ /unproven|left standing|still standing/i ),
+            "supervisor $label: live state holder untouched, record retained, loud" );
+    }
+    # Dead/nobody controls: mark + cleanup, no over-refusal.
+    my ( $dsf ) = $stage_state->( 'c574sdead', $dead, 'running', undef );
+    capture { eval { $runner->stop_loop('c574sdead') } };
+    my $ds = $cols->read_status('c574sdead') || {};
+    ok( !$ds->{running} && $ds->{stopped_at} && !-f $dsf,
+        'control: dead state holder marked stopped and cleaned' );
+    my ( $zdsf, $zdpf ) = $stage_state->( 'c574zdead', $dead, 'running', '0' );
+    capture { eval { $runner->stop_loop('c574zdead') } };
+    ok( !-f $zdsf && !-f $zdpf,
+        'control: zero pidfile with dead state still cleans, no stale state forever' );
+    for my $case ( [ 'unparseable state pid', 'c574abc', 'abc', 'running' ],
+                   [ 'zero state pid', 'c574zpid', 0, 'running' ],
+                   [ 'stopped state', 'c574stopped', $live, 'stopped' ] ) {
+        my ( $label, $name, $spid, $status ) = @$case;
+        my ($f) = $stage_state->( $name, $spid, $status, undef );
+        capture { eval { $runner->stop_loop($name) } };
+        ok( !-f $f, "control: $label claims no live holder, cleanup stands" );
+    }
+    open my $sdf, '>', $ssf or die $!;
+    print {$sdf} qq{{"pid":$dead,"status":"running"}}; close $sdf;
+    unlink $spf;
+    capture { eval { $rm->_stop_collector_supervisor } };
+    ok( !-f $ssf, 'control: dead supervisor state still cleaned' );
     kill 'KILL', $_->[0] for @kids;
     waitpid( $_->[0], 0 ) for @kids;
 }
