@@ -33,10 +33,16 @@
 # activation shapes inside string literals and heredocs are OUT
 # of this ticket. Telling those from code needs a Perl parser,
 # which is parser scope, not a guard regex. The direction is
-# safe: a guard that fires on such a string refuses the audit
-# loudly, by guard and file, for a human to judge - it can never
-# silently miss a real activation behind it. No cell here pins
-# a string or heredoc green, and no fix may claim that ground.
+# safe in the pinned direction only: a guard that fires on such
+# a string refuses the audit loudly, by guard and file, for a
+# human to judge. The interaction the other way is pinned
+# exactly and no wider: a real activation later on the same
+# line as $#i, a '#' string, a /#< CLIXML/ regex or an href="#"
+# string must still fire, so a naive strip from the first #
+# reds by name. Other # spellings inside strings, regexes or
+# heredocs - a space before the # above all - are OUT with the
+# rest of parser scope and may not be claimed either way. No
+# cell here pins a string or heredoc green.
 #
 # The audit itself is a deterministic clean shim, as in t/156, so
 # these cells judge the guards and prove a green run actually
@@ -461,6 +467,80 @@ _case(
     guard => $XSEND,
 );
 
+# A # in code before an activation on the same line never hides
+# it, in exactly the bounded shapes the header names.
+_case(
+    name  => 'session call after $#i on the same line',
+    file  => 'lib/DollarHash.pm',
+    text  => "package DollarHash;\nmy \@i = (1);\nmy \$n = \$#i; session('user');\n1;\n",
+    guard => $SESSION,
+);
+_case(
+    name  => 'session call after a hash string on the same line',
+    file  => 'lib/HashString.pm',
+    text  => "package HashString;\nmy \$c = '#'; session('user');\n1;\n",
+    guard => $SESSION,
+);
+_case(
+    name  => 'session call after a hash regex on the same line',
+    file  => 'lib/HashRegex.pm',
+    text  => "package HashRegex;\nsub go { my (\$s) = \@_; if (\$s =~ /#< CLIXML/) { session('user') } }\n1;\n",
+    guard => $SESSION,
+);
+_case(
+    name  => 'session call after an href hash string on the same line',
+    file  => 'lib/HashHref.pm',
+    text  => qq{package HashHref;\nmy \$h = 'href="#"'; session('user');\n1;\n},
+    guard => $SESSION,
+);
+_case(
+    name  => 'File::Temp safe_level after $#i on the same line',
+    file  => 'lib/DollarHashTemp.pm',
+    text  => "package DollarHashTemp;\nmy \@i = (1);\nmy \$n = \$#i; File::Temp->safe_level(1);\n1;\n",
+    guard => $TEMP,
+);
+
+# Code resumes after every POD shape in the real tree, not
+# =cut alone.
+_case(
+    name  => 'code after a =for comment paragraph is code again',
+    file  => 'lib/AfterFor.pm',
+    text  => "package AfterFor;\n\n=for comment\nsession('user') is prose in this paragraph only.\n\nsession('user');\n1;\n",
+    guard => $SESSION,
+);
+_case(
+    name  => 'code after =begin and =end is code again',
+    file  => 'lib/AfterBegin.pm',
+    text  => "package AfterBegin;\n\n=begin html\n<p>session('user') is prose here.</p>\n\n=end html\n\nsession('user');\n1;\n",
+    guard => $SESSION,
+);
+
+# The per-guard path matrix whole: no guard may drop a seat.
+_case(
+    name  => 'XSendfile activation in share Perl',
+    file  => 'share/private-cli/sendtool',
+    text  => "#!/usr/bin/env perl\nuse strict;\nuse Plack::Middleware::XSendfile;\n",
+    guard => $XSEND,
+);
+_case(
+    name  => 'XSendfile activation in bin',
+    file  => 'bin/sendtool',
+    text  => "#!/usr/bin/env perl\nuse strict;\nenable 'XSendfile';\n",
+    guard => $XSEND,
+);
+_case(
+    name  => 'File::Temp safe_level in bin',
+    file  => 'bin/temptool',
+    text  => "#!/usr/bin/env perl\nuse strict;\nFile::Temp->safe_level(1);\n",
+    guard => $TEMP,
+);
+_case(
+    name  => 'File::Temp safe_level in app.psgi',
+    file  => 'app.psgi',
+    text  => "use strict;\nFile::Temp->safe_level(1);\nsub { [ 200, [], ['ok'] ] };\n",
+    guard => $TEMP,
+);
+
 # The real tree: guards pass and the audit is reached. This is
 # the cell the standing possessive reds today, and it also proves
 # a widened detector does not fire on the standing comments,
@@ -490,8 +570,8 @@ fire on POD in lib, bin or share Perl, guide files, text after
 __END__ or __DATA__, full-line or trailing comments, share
 JavaScript, or the product's own session code. Activation
 shapes inside string literals and heredocs are an explicit
-bound named in the file header: parser scope, loud refusal
-never a silent miss.
+bound named in the file header: parser scope, with the
+same-line # shapes pinned there and no wider claim.
 
 =head1 WHY IT EXISTS
 
