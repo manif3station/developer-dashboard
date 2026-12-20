@@ -146,12 +146,12 @@ _spew( $source,
       . <<'C' );
 
 static void count_case(const char *name, const unsigned char *buf) {
-    printf("%s=%zu\n", name, utf8_count((const char *)buf));
+    printf("%s=%lu\n", name, (unsigned long)utf8_count((const char *)buf));
 }
 static void first_case(const char *name, const unsigned char *buf) {
     Buf b; buf_init(&b);
     utf8_first_char((const char *)buf, &b);
-    printf("%s=%zu:", name, b.len);
+    printf("%s=%lu:", name, (unsigned long)b.len);
     for (size_t i = 0; i < b.len; i++) printf("%02x", (unsigned char)b.data[i]);
     printf("\n");
     buf_free(&b);
@@ -228,10 +228,21 @@ is( $cc_rc, 0, 'harness compiles the shipped seats with the perl compiler' )
   or diag $cc_out . $cc_err;
 ok( -e $exe, 'harness binary stands' );
 
+# A Windows C harness writes CRLF (text-mode stdout) and capture
+# preserves bytes, so the parse normalises line endings first: a
+# bare $ anchor parsed zero cases from CRLF output, probed.
+sub _parse_harness {
+    my ($out) = @_;
+    return _normalise_line_endings($out) =~ /^([a-z0-9_]+)=(\S+)$/gm;
+}
+is_deeply(
+    { _parse_harness("ascii=5\r\nfirst_trunc4=1:f0\r\n") },
+    { ascii => '5', first_trunc4 => '1:f0' },
+    'CRLF harness output parses whole, never zero cases' );
 my %got;
 if ( -e $exe ) {
-    my ( $out, $err ) = capture { system($exe) };
-    %got = $out =~ /^([a-z0-9_]+)=(\S+)$/gm;
+    my ( $out, $err ) = capture { system { $exe } $exe };
+    %got = _parse_harness($out);
     diag "harness stderr: $err" if $err;
 }
 is( scalar keys %got, 32, 'harness answered every staged case' );
