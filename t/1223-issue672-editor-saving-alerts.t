@@ -392,6 +392,7 @@ let ddAutosavePromise = null, ddAutosaveQueued = false,
 const ddLegacySep = ':--------------------------------------------------------------------------------:';
 const ddMode = { value: 'edit' };
 const ddPlayButton = null;
+const ddOrderingField = null;
 const window = {
   alert: m => alerts.push(String(m)),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -443,6 +444,11 @@ JS
     # Issue 631's bounds, lifted as served beside the
     # functions that read them, never restated here: a
     # missing declaration leaves the driver to red loudly.
+    # Issue 627: the ordering declaration as served, beside
+    # the ack road that reads it. No field in this driver is
+    # the standing editor untouched, exactly as served.
+    my ($ordering) = $editor->[2] =~ /(let ddOrdering = null;)/;
+    print {$fh} "$ordering\n" if $ordering;
     for my $const (qw(ddAutosaveTimeoutMs ddKeepaliveDecayMs)) {
         my ($decl) = $editor->[2] =~ /(const \Q$const\E = [0-9]+;)/;
         print {$fh} "$decl\n" if $decl;
