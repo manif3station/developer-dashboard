@@ -19,7 +19,7 @@ use warnings;
 #
 # What the census measured at master 98da9183f, and why presence is
 # not enough:
-# - 19 files resolve a node binary (t/1196 landed with 624 after
+# - 22 files resolve a node binary (t/1196 landed with 624 after
 #   the first census, hand-rolled detector and all; recompose
 #   registers it and moves it, with t/1140, to the direct resolver.
 #   t/1170 landed with 544 by the 5e46d29c recompose: node alone,
@@ -33,7 +33,12 @@ use warnings;
 #   with 687 by the 51f24a72 recompose: node alone, shared direct
 #   resolver imported unshadowed, DD_REQUIRE_NODE bail standing,
 #   16 click cells skip without node; t/1208 (620) resolves no
-#   node - inode and Timeout are not a binary). t/35 also needs npm and t/1124
+#   node - inode and Timeout are not a binary. t/1223 landed
+#   with 672 by the 737fb356 recompose: node alone (22 alert
+#   cells, no timeout gate), hand-rolled _find_node moved to
+#   the shared direct resolver and the DD_REQUIRE_NODE bail
+#   added, same hazards as t/1221; t/1222 (672 guide) resolves
+#   no node). t/35 also needs npm and t/1124
 #   jsdom; under the node-only ruling they are named exclusions,
 #   never counted as judged by a node leg. t/1124 already fails
 #   loud unstaged; t/35 skips whole.
@@ -85,6 +90,7 @@ my %REGISTER = (
     '1191-issue612-play-after-typing.t'         => 'node',
     '1196-issue624-editor-wording.t'           => 'node',
     '1221-issue631-client-robustness.t'         => 'node',
+    '1223-issue672-editor-saving-alerts.t'      => 'node',
     '1225-issue687-icon-rail-add.t'             => 'node',
     '19-skill-system.t'                         => 'node',
     '35-js-fast-check.t'                        => 'excluded:npm',
