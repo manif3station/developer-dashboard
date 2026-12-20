@@ -4962,6 +4962,179 @@ SKIP: {
     }
 }
 
+# Rollback claim identity (551 hostile seat 2, Ryan ruling
+# 20 Dec 2026): _clear_own_claim cleared on the pid alone
+# under the arbiter, the Hugo L1 successor class in the
+# rollback road - a successor at the reaped worker's pid,
+# a tokenless record, or a marker carrying another token
+# was cleared as this start's own. Proven token only where
+# tokens exist (menu_pid_token stands captured at spawn,
+# the spawner's own token is readable); the none-token
+# platform keeps its pid clear, or every rollback latches
+# there. The arbiter wait was unbounded too: a held arbiter
+# must skip bounded and loud, clearing nothing, the Q4
+# shape. The stop road's spawning arm carried the same
+# pid-only clear and is pinned beside it. Direct staging:
+# a pid recycle cannot be ordered, so the live successor
+# stands at the noted pid with its own real token.
+SKIP: {
+    skip 'rollback claim cells need POSIX flock and tokens', 22
+      if $^O eq 'MSWin32' || _runner( [ $^X, '-e', '1' ] )->_token_mode eq 'none';
+    my $sleeper = sub {
+        open my $pipe, '-|', '/bin/sh', '-c',
+          '"$0" -e "$1" >/dev/null 2>&1 & echo $!', $^X, $_[0] or return undef;
+        my $pid = <$pipe>; chomp $pid; close $pipe; return $pid;
+    };
+    my $put = sub { open my $fh, '>', $_[0] or die $!; print {$fh} $_[1]; close $fh };
+    my $token_of = sub {
+        my $r = eval { Developer::Dashboard::GoRoutine::process_row( $_[0] ) };
+        return $r ? $r->{start_token} : undef;
+    };
+    my $succ = $sleeper->('sleep 300');
+    my $stok = $token_of->($succ);
+    my $own  = $token_of->($$);
+    ok( $stok && $own && $stok ne 'dead-worker-token' && kill( 0, $succ ),
+        'rollback premise: live successor and spawner tokens captured' );
+    my $clear = sub {
+        my ( $text, $pid, $token, $mode ) = @_;
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        $put->( $lock, $text );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        $r->{menu_pid}       = $pid;
+        $r->{menu_pid_token} = $token;
+        $r->{_token_mode}    = $mode if $mode;
+        $r->_clear_own_claim($pid);
+        return ( $dir, $lock );
+    };
+    {    # successor at the worker pid, then no duplicate
+        my ( $dir, $lock ) = $clear->( "$succ $stok\n", $succ, 'dead-worker-token' );
+        is( _slurp($lock), "$succ $stok\n",
+            'rollback: a successor record at the worker pid stands byte-identical' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ($claim) = eval { _runner( [ $^X, '-e', '1' ] )->_take_instance_lock };
+        ok( !$claim, 'rollback successor: the contender yields, no duplicate menu' )
+          or diag "record=[", _slurp($lock), "] succ=$succ";
+        close $claim if $claim;
+    }
+    my ( undef, $l ) = $clear->( "$succ\n", $succ, 'dead-worker-token' );
+    is( _slurp($l), "$succ\n", 'rollback: a tokenless record clears nothing' );
+    ( undef, $l ) = $clear->( "$succ $stok\n", $succ, undef );
+    is( _slurp($l), "$succ $stok\n",
+        'rollback: no captured worker token clears nothing' );
+    ( undef, $l ) = $clear->( "spawning $$ wrong-spawner-token\n", $succ, 'dead-worker-token' );
+    is( _slurp($l), "spawning $$ wrong-spawner-token\n",
+        'rollback: a spawning marker with another token stands' );
+    ( undef, $l ) = $clear->( "spawning $$\n", $succ, 'dead-worker-token' );
+    is( _slurp($l), "spawning $$\n",
+        'rollback: a tokenless spawning marker stands where tokens exist' );
+    ( undef, $l ) = $clear->( "$$ $own\n", $succ, 'dead-worker-token' );
+    is( _slurp($l), "$$ $own\n", 'rollback: a foreign record stands byte-identical' );
+    ( undef, $l ) = $clear->( "not-a-record\n", $succ, 'dead-worker-token' );
+    is( _slurp($l), "not-a-record\n", 'rollback: a malformed record stands untouched' );
+    {    # own controls: over-refusal judged
+        my $dead = $sleeper->('sleep 300');
+        my $dtok = $token_of->($dead);
+        kill 'KILL', $dead; _gone_inside( 10, $dead );
+        ( undef, $l ) = $clear->( "$dead $dtok\n", $dead, $dtok );
+        ok( $dtok && _slurp($l) eq '',
+            'rollback: the own token-matched record still clears' );
+    }
+    ( undef, $l ) = $clear->( "spawning $$ $own\n", $succ, 'dead-worker-token' );
+    is( _slurp($l), '', 'rollback: the own spawning marker still clears' );
+    ( undef, $l ) = $clear->( "$succ\n", $succ, undef, 'none' );
+    is( _slurp($l), '', 'rollback none-token: the own pid record still clears' );
+    ( undef, $l ) = $clear->( "spawning $$\n", $succ, undef, 'none' );
+    is( _slurp($l), '', 'rollback none-token: the own marker still clears' );
+    {    # stop road, same spawning shape
+        my $worker = $sleeper->('sleep 300');
+        my $wtok   = $token_of->($worker);
+        my $dir    = tempdir( CLEANUP => 1 );
+        my $lock   = File::Spec->catfile( $dir, 'menu.lock' );
+        $put->( $lock, "spawning $$ wrong-spawner-token\n" );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        $r->{menu_pid} = $worker; $r->{menu_pid_token} = $wtok;
+        $r->{_instance_record} = [ $worker, $wtok, undef ];
+        my $stopped = $r->stop;
+        ok( $wtok && $stopped,
+            'stop premise: the proven worker shutdown confirmed' )
+          or diag "worker=$worker stopped=", $stopped // 'undef';
+        is( _slurp($lock), "spawning $$ wrong-spawner-token\n",
+            'stop: a spawning marker with another token stands' );
+        kill 'KILL', $worker;
+    }
+    {    # held arbiter, own and successor, in children so a
+         # blocking flock reds inside a bound
+        my $script_dir = tempdir( CLEANUP => 1 );
+        my $script = _write( File::Spec->catfile( $script_dir, 'clear.pl' ), <<'CHILD' );
+use strict; use warnings;
+{ package Local::Menu551Store;
+  sub new { bless {}, shift }
+  sub list_indicators { return ( { name => 'build', icon => 'B', status => 'ok' } ) } }
+require Developer::Dashboard::SystemMenu::Runner;
+my ( $lock, $pid, $token, $done ) = @ARGV;
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+my $r = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [ { name => 'build',
+        indicator => { macmenu => 1, icon => 'B' } } ] },
+    platform => 'macos', store => Local::Menu551Store->new,
+    worker_command => [ $^X, '-e', '1' ] );
+$r->{menu_pid} = $pid; $r->{menu_pid_token} = $token;
+$r->_clear_own_claim($pid);
+open my $fh, '>', $done or die $!; print {$fh} "done\n"; close $fh;
+CHILD
+        my $held = sub {
+            my ( $text, $pid, $token ) = @_;
+            my $dir  = tempdir( CLEANUP => 1 );
+            my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+            $put->( $lock, $text );
+            my $ready = File::Spec->catfile( $dir, 'held' );
+            my $holder = $sleeper->(
+                "open my \$a,'>>','$lock-arbiter' or die; flock(\$a,2) or die; "
+              . "open my \$h,'>','$ready'; print {\$h} 1; close \$h; sleep 300" );
+            for ( 1 .. 600 ) { last if -e $ready; select undef, undef, undef, 0.05 }
+            my $done = File::Spec->catfile( $dir, 'done' );
+            my $err  = File::Spec->catfile( $dir, 'err' );
+            my @inc  = map { "-I$_" } grep { !ref && length } @INC;
+            local $ENV{ERR551} = $err;
+            open my $pipe, '-|', '/bin/sh', '-c',
+              '"$@" > /dev/null 2> "$ERR551" & echo $!',
+              'sh', $^X, @inc, $script, $lock, $pid, $token, $done
+              or die $!;
+            my $child = <$pipe>; chomp $child; close $pipe;
+            my $until = Time::HiRes::time() + 30;
+            select undef, undef, undef, 0.1
+              while !-e $done && Time::HiRes::time() < $until;
+            my $finished = -e $done ? 1 : 0;
+            kill 'KILL', $child if !$finished;
+            my $said = _slurp($err);
+            kill 'KILL', $holder;
+            return ( $finished, _slurp($lock), $said, -e $ready ? 1 : 0 );
+        };
+        my $dead = $sleeper->('sleep 300');
+        my $dtok = $token_of->($dead);
+        kill 'KILL', $dead; _gone_inside( 10, $dead );
+        my ( $fin, $stood, $said, $was_held ) = $held->( "$dead $dtok\n", $dead, $dtok );
+        ok( $dtok && $was_held, 'rollback held premise: arbiter held over the own record' );
+        ok( $fin, 'rollback held: the clear stays bounded, never a blocking flock' );
+        is( $stood, "$dead $dtok\n", 'rollback held: nothing cleared without the arbiter' );
+        ok( $said =~ /arbiter/i
+              && $said =~ /not cleared|left standing|nothing (?:was )?cleared|skipp|refus|held|busy|unavailable/i,
+            'rollback held: the skip is loud, naming the arbiter' )
+          or diag "warnings=[$said]";
+        ( $fin, $stood, $said, $was_held ) =
+          $held->( "$succ $stok\n", $succ, 'dead-worker-token' );
+        ok( $fin, 'rollback held successor: bounded' );
+        is( $stood, "$succ $stok\n",
+            'rollback held successor: byte-identical, no expiry road clears it' );
+        ok( $said =~ /arbiter/i, 'rollback held successor: loud' )
+          or diag "warnings=[$said]";
+    }
+    kill 'KILL', $succ;
+}
+
 done_testing();
 
 __END__
