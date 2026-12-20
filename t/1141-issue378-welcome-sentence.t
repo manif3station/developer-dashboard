@@ -117,7 +117,7 @@ my $closing =
 my $old_closing =
   'The missing sections are shown below in place, so you can add them in order.';
 my $paragraph_text =
-    'On a fresh install the blank editor contains only two blocks: '
+    'This blank editor contains only two blocks: '
   . 'a TITLE block and an empty STASH block. '
   . $new_sentence . ' '
   . $closing;
@@ -156,7 +156,7 @@ ok( !( grep { my $n = $_; grep { $_ eq $n } qw(ICON BOOKMARK NOTE) } @placeholde
 # The parse guard: the welcome paragraph is read whole before
 # any sentence in it is judged, so the pins below can never
 # pass on a partial read.
-my ($paragraph) = $html =~ /<p>(On a fresh install.*?)<\/p>/s;
+my ($paragraph) = $html =~ /<p>(This blank editor.*?)<\/p>/s;
 ok( defined $paragraph
       && index( $paragraph, 'an empty STASH block.' ) >= 0
       && $paragraph =~ /\.\z/,

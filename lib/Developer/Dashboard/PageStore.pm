@@ -9,10 +9,12 @@ use utf8;
 use Config ();
 use Encode qw(decode encode FB_CROAK FB_DEFAULT LEAVE_SRC);
 use Cwd qw(abs_path);
-use Fcntl qw(:DEFAULT :mode);
+use Digest::SHA qw(sha256_hex);
+use Fcntl qw(:DEFAULT :mode :flock);
 use File::Find ();
 use File::Spec;
 use File::Basename qw(basename dirname);
+use Unicode::Normalize qw(NFC);
 use URI::Escape qw(uri_escape uri_unescape);
 use Time::HiRes ();
 use IO::Handle ();
@@ -57,6 +59,19 @@ sub page_file {
     return File::Spec->catfile( $self->{paths}->dashboards_root, $self->_validated_page_id($id) );
 }
 
+# canonical_page_id($id)
+# Names one saved page as it stands on disk: the validated relative
+# id, NFC UTF-8 bytes, whatever spelling arrived. Callers that
+# answer for a stored page - the autosave acknowledgement above
+# all - name this, never the spelling typed, so the id and the
+# href beside it open the file that was written.
+# Input: page id string, optionally already prefixed with /app/.
+# Output: relative bookmark id bytes, or dies with Invalid page id.
+sub canonical_page_id {
+    my ( $self, $id ) = @_;
+    return $self->_validated_page_id($id);
+}
+
 # save_page($page)
 # Persists a page document as canonical instruction text.
 # Input: page hash reference or Developer::Dashboard::PageDocument object.
@@ -69,9 +84,15 @@ sub save_page {
 
     my $id = $page->as_hash->{id};
     die 'Saved pages require an id' if !defined $id || $id eq '';
+    my $validated = $self->_validated_page_id($id);
+    # Issue 661: NFC inside the file as well as in its name, so a
+    # loaded document never answers with the NFD spelling typed.
+    # Only the composition changes - a prefix or any other part
+    # of the spelling stands as the author wrote it.
+    $page->{id} = _nfc_id_spelling($id);
     return $self->_write_saved_page(
         $self->{paths}->dashboards_root,
-        $self->_validated_page_id($id),
+        $validated,
         $page->canonical_instruction,
     );
 }
@@ -244,6 +265,185 @@ sub _sweep_staging_orphans {
         rmdir $dir;
     }
     return;
+}
+
+# page_revision($text)
+# Issue 627: the revision an editor carrier is judged against is
+# the hash of the page bytes standing on disk, so it needs no
+# counter to keep true - a legacy post, an external edit and a
+# restart all move it by moving the page itself, and a tab loaded
+# before any of them is stale in fact. Text in, hex out; the
+# absent page is named by the caller, never a hash of nothing.
+# Input: page text string. Output: 64 hex characters.
+sub page_revision {
+    my ( $self, $text ) = @_;
+    $text = '' if !defined $text;
+    return sha256_hex( utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text );
+}
+
+# saved_page_revision($id)
+# The revision standing for one saved page, or undef where no
+# page stands. A page that stands but cannot be read dies, as
+# loading it would: unreadable is never absent, or an editor
+# served over it could overwrite what nobody could show it.
+# Input: page id string. Output: revision hex, or undef.
+sub saved_page_revision {
+    my ( $self, $id ) = @_;
+    return if !defined $id || $id eq '';
+    return if !$self->_existing_page_file($id);
+    return $self->page_revision( $self->read_saved_entry($id) );
+}
+
+# _ordering_state_file($validated_id)
+# One small state file per page, beside the dashboards root and
+# never inside it, so no state file can list as a saved page and
+# no valid bookmark id is invalidated or hidden by the spelling.
+# The file is named by the hash of the validated id: ids carry
+# slashes, dots and any length the page tree holds, and none of
+# that may shape a path here. The same file is the per-page lock.
+# Input: validated page id. Output: state file path, or undef
+# where the ordering home cannot be made at all.
+sub _ordering_state_file {
+    my ( $self, $id ) = @_;
+    my $dir = File::Spec->catdir( dirname( $self->{paths}->dashboards_root ), 'page-ordering' );
+    my $made = eval { $self->{paths}->ensure_dir($dir); 1 };
+    return if !$made || !-d $dir;
+    return File::Spec->catfile( $dir,
+        sha256_hex( utf8::is_utf8($id) ? encode( 'UTF-8', $id ) : $id ) . '.state' );
+}
+
+# save_page_with_ordering($page, $ordering)
+# Issue 627: one editor save, judged and written under the
+# per-page lock, so two processes off one base cannot both pass
+# the check before either writes - exactly one is sequenced and
+# the other is refused, never both acked and never a torn page.
+# The lock covers the check and the write alone, never any page
+# CODE, which runs after the answer is settled.
+#
+# $ordering is undef for the legacy road - a direct post carrying
+# no ordering saves whole as it always did, under the same lock,
+# and advances what editors are judged against by moving the
+# page bytes themselves - or a hash of base (the revision the
+# editor was served or last acked, or 'absent'), editor (one
+# token per served editor), started and carrier (that editor's
+# own sequence: when its script started, then a counter every
+# carrier it makes advances, so its carriers order among
+# themselves however the network delivers them).
+#
+# An ordered carrier lands where the page is absent (a create,
+# or a rename to an absent name), where its base is the revision
+# standing (the ordinary road), where its own text already
+# stands byte for byte (a duplicate delivery, idempotent, the
+# disk and the sequence left exactly as they stood), or where
+# the standing bytes are this same editor's own earlier carrier
+# and this carrier is sequenced after it - an ack lost on the
+# wire, a submit nobody answered, never turns the user's next
+# edit into a false conflict against their own text, while the
+# same editor's older carrier delivered late is refused. The
+# state file names that last editor carrier and the revision it
+# left, and it is believed only while that revision still
+# stands, so a legacy or external move voids it whole. A forged
+# future sequence can wedge only the editor token it names; a
+# fresh editor judges by base alone.
+# Input: page document, ordering hash or undef.
+# Output: (1, revision left standing) or (0, undef) on conflict.
+sub save_page_with_ordering {
+    my ( $self, $page, $ordering ) = @_;
+    if ( ref($page) ne 'Developer::Dashboard::PageDocument' ) {
+        $page = Developer::Dashboard::PageDocument->from_hash($page);
+    }
+    my $id = $page->as_hash->{id};
+    die 'Saved pages require an id' if !defined $id || $id eq '';
+    my $validated = $self->_validated_page_id($id);
+
+    # Issue 627 with 661: settle the NFC id before the content
+    # is made, exactly as save_page settles it before writing.
+    # Judged the other way round, the duplicate check and the
+    # acked revision hashed an NFD BOOKMARK line the disk never
+    # held - the editor's next carrier, its duplicate and a
+    # lost ack all met a false conflict against its own text.
+    # Validation stands first, so a reserved name mints no
+    # ordering state at all.
+    $page->{id} = _nfc_id_spelling($id);
+    my $content = $page->canonical_instruction;
+
+    my $state_file = $self->_ordering_state_file($validated);
+    my $lock;
+    if ( $state_file && open my $fh, '+>>', $state_file ) {
+        if ( flock $fh, LOCK_EX ) {
+            $lock = $fh;
+        }
+        else {
+            close $fh;
+        }
+    }
+    if ( $ordering && !$lock ) {
+
+        # No lock, no ordered save. Where the ordering home
+        # cannot be made, its state file cannot be opened, or
+        # the lock itself is refused, checking the base unlocked
+        # would let two same-base processes both pass and both
+        # be acked - the exact guarantee this road claims, lost
+        # in silence. Fail loud before anything is written, so
+        # the standing disk is unchanged and no carrier is ever
+        # acked without the lock. There is no degradation path.
+        # The legacy road, which checks nothing, stands as it
+        # always did.
+        die 'Unable to lock page ordering for an ordered save; '
+          . "nothing was written\n";
+    }
+    my $done = eval {
+        my $current = $self->_existing_page_file($id)
+          ? $self->read_saved_entry($id) : undef;
+        if ($ordering) {
+            return [ 1, $self->page_revision($current) ]
+              if defined $current && $current eq $content;
+            if ( defined $current ) {
+                my $standing = $self->page_revision($current);
+                my $own      = 0;
+                if ( $lock && seek $lock, 0, 0 ) {
+                    local $/;
+                    my $state = <$lock> // '';
+                    if ( $state =~ /\A([0-9a-f]{16,64}) ([0-9]{1,15}) ([0-9]{1,9}) ([0-9a-f]{64})\n?\z/ ) {
+                        my ( $editor, $started, $carrier, $left ) = ( $1, $2, $3, $4 );
+                        $own = 1
+                          if $left eq $standing
+                          && $editor eq $ordering->{editor}
+                          && ( $ordering->{started} > $started
+                            || ( $ordering->{started} == $started
+                                && $ordering->{carrier} > $carrier ) );
+                    }
+                }
+                return [ 0, undef ] if $ordering->{base} ne $standing && !$own;
+            }
+        }
+        $self->save_page($page);
+        my $revision = $self->page_revision($content);
+        if ($lock) {
+
+            # The sequence stands in the file before the lock
+            # goes, so the next process judges by what this save
+            # left. A legacy save clears it: the standing bytes
+            # are no editor's carrier. A state write that fails
+            # costs only the own-carrier road - the base revision
+            # still guards every editor - so it never fails a
+            # save the disk already holds.
+            eval {
+                seek $lock, 0, 0;
+                truncate $lock, 0;
+                print {$lock} join( ' ', $ordering->{editor}, $ordering->{started},
+                    $ordering->{carrier}, $revision ) . "\n"
+                  if $ordering;
+                $lock->flush if $lock->can('flush');
+                1;
+            };
+        }
+        return [ 1, $revision ];
+    };
+    my $error = $@;
+    close $lock if $lock;
+    die $error if !$done;
+    return @$done;
 }
 
 # _write_saved_page($root, $id, $content)
@@ -423,11 +623,12 @@ sub _write_saved_page {
 # Output: Developer::Dashboard::PageDocument object.
 sub load_saved_page {
     my ( $self, $id ) = @_;
-    my ( $file, $root ) = $self->_existing_page_file($id);
+    my $validated = $self->_validated_page_id($id);
+    my ( $file, $root ) = $self->_existing_page_file($validated);
     die "Page '$id' not found" if !$file;
-    my $instruction = $self->_read_saved_instruction( $file, root => $root, id => $id );
-    my $page = $self->_load_page_instruction( $instruction, id => $id );
-    $page->{id} = $id if !defined $page->{id} || $page->{id} eq '';
+    my $instruction = $self->_read_saved_instruction( $file, root => $root, id => $validated );
+    my $page = $self->_load_page_instruction( $instruction, id => $validated );
+    $page->{id} = $validated if !defined $page->{id} || $page->{id} eq '';
     $page->{meta}{source_kind} = 'saved';
     $page->{meta}{raw_instruction} = $instruction;
     return $page;
@@ -708,6 +909,13 @@ sub list_saved_pages {
         for my $entry ( $self->_saved_page_entries_for_root($root) ) {
             my $id = $entry->{id};
             next if !defined $id || $id eq '';
+
+            # A standing non-NFC name is no page this store offers:
+            # it validates onto the NFC file, so listing it beside
+            # its twin offered one page twice under two spellings,
+            # root and nested alike. Skipped whole, never renamed,
+            # migrated or deleted (issue 661).
+            next if _nfc_id_spelling($id) ne $id;
             my $ok = eval {
                 my $instruction = $self->_read_saved_instruction( $entry->{file}, root => $root, id => $id );
                 $self->_load_page_instruction( $instruction, id => $id );
@@ -788,20 +996,106 @@ sub _page_file_candidates {
     } @roots;
 }
 
+# _nfc_id_spelling($id)
+# Composes one page id to NFC in the form it arrived in: flagged
+# text stays text, UTF-8 bytes stay bytes, and anything else -
+# ASCII, or bytes that are no UTF-8 at all - stands untouched for
+# the validation below to judge. Issue 661, Michael's ruling of
+# 19 Dec 2026: NFC everywhere, so one page however the id was
+# spelled, typed or carried across a boundary.
+# Input: page id string or undef.
+# Output: the same id composed to NFC where it can be.
+sub _nfc_id_spelling {
+    my ($id) = @_;
+    return $id if !defined $id || ref($id);
+    return NFC($id) if utf8::is_utf8($id);
+    return $id if $id !~ /[^\x00-\x7f]/;
+    my $text = eval { decode( 'UTF-8', $id, FB_CROAK | LEAVE_SRC ) };
+    return defined $text ? encode( 'UTF-8', NFC($text) ) : $id;
+}
+
+# _refuse_unholdable_page_id($id)
+# The one filename judgement every road takes, fast paths included.
+# Issue 661: reserved names refused everywhere, not on Windows
+# alone, so a page written on one leg can stand on every leg and
+# no leg dies at the operating system or is stripped by Win32 into
+# a standing page. Refused in any component, slash or backslash
+# separated: CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9,
+# COM and LPT with superscript one to three (U+00B9, U+00B2,
+# U+00B3, which Win32 reserves beside the ASCII digits), CONIN$
+# and CONOUT$, any case, bare or under any extension, spaces between stem and
+# first dot included (Win32 judges that stem and ignores them, so
+# CON .txt is CON, while CON x.txt and console .txt stand); a
+# component closing in a dot or a space, which Win32 strips; and
+# the characters no Windows name can hold, the alternate data
+# stream colon among them. Judged on the literal id only, never a
+# percent-decoded spelling: %43ON and a%2F are legal literal names
+# stored whole under the t/1191 contract, and legal punctuation
+# past this list stands as it always did. A superscript past three,
+# or one with more name behind it, is no reserved name and stands.
+# Input: relative page id bytes.
+# Output: true, or dies with Invalid page id.
+sub _refuse_unholdable_page_id {
+    my ($id) = @_;
+
+    # The id stands as UTF-8 bytes here, so an ASCII pattern alone
+    # never sees a superscript. Judge a decoded copy where the
+    # bytes are UTF-8 at all; ASCII takes no decode, and bytes
+    # that are no UTF-8 stand for the validation around this call
+    # to refuse in its own words.
+    my $judged = $id;
+    if ( !utf8::is_utf8($judged) && $judged =~ /[^\x00-\x7f]/ ) {
+        my $text = eval { decode( 'UTF-8', $judged, FB_CROAK | LEAVE_SRC ) };
+        $judged = $text if defined $text;
+    }
+    die 'Invalid page id' if $judged =~ /[<>:\"|?*]/;
+    die 'Invalid page id'
+      if $judged =~ m{(?:\A|[\\/])(?:CON|PRN|AUX|NUL|(?:COM|LPT)(?:[0-9]|[\x{00B9}\x{00B2}\x{00B3}])|CONIN\$|CONOUT\$)(?: *\.|[\\/]|\z)}i;
+    die 'Invalid page id' if $judged =~ m{[. ](?:[\\/]|\z)};
+    return 1;
+}
+
+# _white_space_edge($id, $end)
+# Whether one edge of an id is Unicode White_Space. Byte-level
+# \s never sees U+2003 or U+3000, but flagged text is trimmed
+# Unicode-aware when a saved-page href is built, so an accepted
+# edge name was offered a URL naming a different page. Judged on
+# a decoded copy, so flagged text and UTF-8 bytes (the form
+# road) meet the one rule; the whole White_Space property, never
+# a copied list. Interior Unicode space is trimmed nowhere and
+# stands.
+# Input: page id bytes, and 'leading' or 'trailing'.
+# Output: true where that edge is White_Space.
+sub _white_space_edge {
+    my ( $id, $end ) = @_;
+    return 0 if !defined $id || $id eq '';
+    my $judged = $id;
+    if ( !utf8::is_utf8($judged) && $judged =~ /[^\x00-\x7f]/ ) {
+        my $text = eval { decode( 'UTF-8', $judged, FB_CROAK | LEAVE_SRC ) };
+        $judged = $text if defined $text;
+    }
+    return $end eq 'leading'
+      ? ( $judged =~ /\A\p{White_Space}/ ? 1 : 0 )
+      : ( $judged =~ /\p{White_Space}\z/ ? 1 : 0 );
+}
+
 # _validated_page_id($id)
 # Validates one bookmark id before it is joined to a dashboards root. Canonical
-# flat ASCII names bypass the general prefix and path-component normalization.
+# flat ASCII names bypass the general prefix and path-component normalization,
+# but no road bypasses the filename judgement: CON, nav/CON.tt and a trailing
+# dot all spell canonical ASCII, and each is refused where it stands.
 # Input: page id string, optionally already prefixed with /app/.
-# Output: relative bookmark id with no current/parent-directory components.
+# Output: relative bookmark id, NFC bytes, with no current/parent-directory
+# components.
 sub _validated_page_id {
     my ( $self, $id ) = @_;
-    return $id
-      if defined $id && !ref($id)
-      && $id =~ m{\Anav/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.tt\z}
-      && index( $id, '..' ) < 0;
-    return $id
-      if defined $id && !ref($id)
-      && $id =~ m{\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\z};
+    if ( defined $id && !ref($id)
+        && ( ( $id =~ m{\Anav/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.tt\z} && index( $id, '..' ) < 0 )
+            || $id =~ m{\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\z} ) )
+    {
+        _refuse_unholdable_page_id($id);
+        return $id;
+    }
 
     # One on-disk spelling, whatever boundary the id crossed:
     # a form carries UTF-8 bytes, PATH_INFO and a decoded file
@@ -812,12 +1106,28 @@ sub _validated_page_id {
     # every probe: a bare FB_CROAK decode consumes its source in
     # place, so the id that just proved itself valid UTF-8 stood
     # empty and every non-ASCII page, standing files included,
-    # was refused as no id at all.
+    # was refused as no id at all. Composition comes first, so
+    # the NFC and NFD spellings are the one file, and a name
+    # legal in NFC is never refused for its decomposed bytes.
+    $id = "$id" if ref($id);
+    $id = _nfc_id_spelling($id) if defined $id;
     $id = encode( 'UTF-8', $id ) if defined $id && utf8::is_utf8($id);
     die 'Invalid page id'
       if defined $id && $id =~ /[^\x00-\x7f]/
       && !defined eval { decode( 'UTF-8', $id, FB_CROAK | LEAVE_SRC ) };
+    # Whitespace at either edge of the whole id is a refusal,
+    # never a trim: the trim below used to hide it, so a trailing
+    # space overwrote the standing page under a lying name, and
+    # Win32 strips the same edge at the filesystem. A space
+    # inside the id, opening an interior component included, is
+    # a name every leg can hold and stands.
+    die 'Invalid page id'
+      if defined $id
+      && ( _white_space_edge( $id, 'leading' ) || _white_space_edge( $id, 'trailing' ) );
     my $normalized = $self->_normalized_page_id($id);
+    # The same edge behind a stripped prefix - slash then space -
+    # is the same refusal, not a page stored under the space.
+    die 'Invalid page id' if _white_space_edge( $normalized, 'leading' );
     # An id is valid only if the filesystem can hold it whole and
     # the page it names can be opened again. A control character
     # does neither: a NUL truncates the path at the filesystem,
@@ -830,6 +1140,7 @@ sub _validated_page_id {
     # a%20b, stands as it always did.
     die 'Invalid page id' if $normalized eq '';
     die 'Invalid page id' if $normalized =~ /[\x00-\x1f\x7f]/;
+    _refuse_unholdable_page_id($normalized);
     # The decoded spelling is judged for path structure only -
     # traversal, empty components, a drive - never for controls:
     # a standing file spelled a%0A or a%7F, percent literal in
@@ -1030,7 +1341,14 @@ sub _load_page_instruction {
     }
 
     my $page = eval { Developer::Dashboard::PageDocument->from_instruction($instruction) };
-    return $page if $page;
+    if ($page) {
+        # Issue 661: a standing file written before NFC, or by
+        # hand, can carry the decomposed spelling inside; the
+        # document handed back names its page NFC either way.
+        $page->{id} = _nfc_id_spelling( $page->{id} )
+          if defined $page->{id} && $page->{id} ne '';
+        return $page;
+    }
 
     if ($looks_like_nav_fragment) {
         return $self->_raw_nav_fragment_page(
@@ -1187,6 +1505,16 @@ Manage saved and transient pages.
 Takes a page id and returns the raw saved bookmark entry from disk, unparsed,
 from the root that holds it. Dies when no root holds that id.
 
+=head2 canonical_page_id
+
+Takes a page id in any spelling a boundary carried - text or UTF-8 bytes,
+NFC or NFD, optionally prefixed with F</app/> - and returns the validated
+relative id as it stands on disk, NFC bytes. Dies with C<Invalid page id>
+for a name no leg can hold whole: a reserved name in any component, a
+component closing in a dot or a space, an illegal character, a control, or
+whitespace at either edge of the whole id. Percent spellings are literal
+names and are never decoded into the name they spell.
+
 =head1 PURPOSE
 
 This module persists and lists saved dashboard pages under the runtime dashboards tree. It turns page IDs into concrete bookmark files, writes edited pages back to disk, and provides the saved-page inventory used by the browser and CLI page commands.
@@ -1195,7 +1523,12 @@ Canonical single-segment ASCII ids use a narrow validation fast path that
 avoids general prefix normalization and path splitting. Prefixed, nested,
 Unicode, whitespace-bearing, and reference ids still follow the full
 normalization and validation path; traversal checks and secure path containment
-remain in force for every file operation.
+remain in force for every file operation. No road bypasses the filename
+judgement of issue 661: ids stand on disk NFC, and reserved names, illegal
+characters and stripped shapes are refused in words on every platform, so a
+page written on one leg can stand on every leg. A standing file that judgement
+now refuses, or one still spelled NFD, is never deleted or rewritten by a
+listing, a load or a refused save.
 
 =head1 WHY IT EXISTS
 

@@ -25,10 +25,11 @@ use Developer::Dashboard::CLI::Suggest;
 use Developer::Dashboard::StreamDrain qw(_drain_ready_handle _drain_child_streams_windows);
 use Developer::Dashboard::EnvLoader;
 use Developer::Dashboard::PathRegistry ();
+use Developer::Dashboard::PathIdentity qw(_same_or_descendant_path);
 use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::Runtime::Result;
 use Developer::Dashboard::SkillManager;
-use Developer::Dashboard::Codec qw(strip_editor_markers page_request_mode);
+use Developer::Dashboard::Codec qw(strip_editor_markers strip_transient_params strip_transient_query page_request_mode);
 use Developer::Dashboard::Platform qw(command_argv_for_path is_runnable_file resolve_runnable_file);
 our $MODULE_SOURCE_PATH = File::Spec->rel2abs(__FILE__);
 
@@ -1643,18 +1644,32 @@ sub _merge_saved_url_query {
     # The saved query through the one marker strip first: split
     # on the ampersand alone, a semicolon marker took the pair
     # beside it down or leaked inside its value.
+    # Issue 657: a target with an external authority answers
+    # to the whole transient strip list, saved and incoming
+    # alike; an internal target keeps its mode and token for
+    # the destination to judge, markers alone stripped. The
+    # boundary is the admission one, not a slash count: a
+    # raw-url bookmark is admitted as (?:https?:)?// plus
+    # non-space, so a scheme or a leading // is external
+    # however many slashes follow, every one of which a
+    # browser resolves to the external host.
+    my $external = ( defined $uri->scheme && $uri->scheme ne '' )
+      || ( $target // '' ) =~ m{\A//};
+    $params = strip_transient_params($params) if $external;
     my %merged;
-    for my $pair ( split /&/, strip_editor_markers( scalar( $uri->query // '' ) ) ) {
+    for my $pair ( split /&/,
+        ( $external ? strip_transient_query( scalar( $uri->query // '' ) )
+                    : strip_editor_markers( scalar( $uri->query // '' ) ) ) ) {
         next if $pair eq '';
         my ( $key, $value ) = split /=/, $pair, 2;
         $merged{ $bytes->( uri_unescape($key) ) } = uri_unescape( defined $value ? $value : '' );
     }
     # The editor's own markers never leave in a redirect,
     # saved target or incoming alike.
-    delete @merged{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces)};
+    delete @merged{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces dd_ordering)};
     for my $key ( keys %{ $params || {} } ) {
         next if $key eq 'splat'
-          || $key =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token|dd_ack_nonces)\z/;
+          || $key =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token|dd_ack_nonces|dd_ordering)\z/;
         my $value = $params->{$key};
         $value = $value->[ -1 ] if ref($value) eq 'ARRAY';
         $merged{ $bytes->($key) } = defined $value ? $value : '';
@@ -2325,7 +2340,7 @@ sub _page_location {
 # Output: normalized route spec hash reference or undef when no custom route exists.
 sub skill_route_spec {
     my ( $self, $kind, $skill_name, $target ) = @_;
-    return if !$kind || !$skill_name || !$target;
+    return if !defined $kind || !length $kind || !defined $skill_name || !length $skill_name || !defined $target || !length $target;
     my $routes = $self->_skill_routes_for( $skill_name, $kind );
     return $routes->{$target};
 }
@@ -2551,7 +2566,7 @@ sub _normalize_skill_route_spec {
     my ( $self, %args ) = @_;
     my $kind = $args{kind} || die 'Missing kind';
     my $skill_name = $args{skill_name};
-    my $target = $args{target} || die 'Missing target';
+    my $target = defined $args{target} && length $args{target} ? $args{target} : die 'Missing target';
     my $routes_file = $args{routes_file} || die 'Missing routes_file';
     my $spec = $args{spec};
     die "$routes_file $kind entry '$target' must be a JSON object" if ref($spec) ne 'HASH';
@@ -2600,12 +2615,17 @@ sub _normalize_skill_route_spec {
 # Output: absolute file path string or undef when missing or invalid.
 sub skill_ajax_file_path {
     my ( $self, $skill_name, $ajax_file ) = @_;
-    return if !$skill_name || !$ajax_file;
+    return if !defined $skill_name || $skill_name eq '' || !defined $ajax_file || $ajax_file eq '';
     my @segments = Developer::Dashboard::PathRegistry::validated_path_segments($ajax_file);
     return if !@segments;
     for my $skill_path ( $self->_skill_lookup_roots($skill_name) ) {
-        my $file = File::Spec->catfile( $skill_path, 'dashboards', 'ajax', @segments );
-        return $file if -f $file;
+        my $root = File::Spec->catdir( $skill_path, 'dashboards', 'ajax' );
+        my $file = File::Spec->catfile( $root, @segments );
+        next if !-f $file;
+        # Issue 656: a symlink escaping the skill ajax tree is
+        # refused whole, never shadowed by a deeper layer.
+        return if !_same_or_descendant_path( $file, $root, empty_fallback => 0 );
+        return $file;
     }
     return;
 }

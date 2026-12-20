@@ -160,6 +160,25 @@
 # fix owed in the compose is the autosave's own content type
 # judge on the closing seat, or Ryan ruling closing exempt in
 # writing.
+#
+# 627 composition de-stale, 19 Dec 2026 (cells 11, 12, 69, 70):
+# cells 11 and 12 were written when a hung older fetch landing
+# after a newer edit acked was itself acked by the real app, so
+# their premise counted two accepted fetches and a real ack on
+# the hung carrier. Issue 627 ordering refuses exactly that
+# carrier - stale base, 409, conflict named, saved 0 - and a
+# late ack after a newer ack is no longer reachable without
+# spelling a synthetic acknowledgement, which this harness
+# never does. The premise now pins that refusal exact, never a
+# bare 409, and every client silence beside it stands unchanged.
+# That alone would lose bite: the given-up guard sits before the
+# status is judged and the race has already settled, so a late
+# refusal has no client side effect to catch. Cells 69 and 70,
+# appended so the records above keep their numbers, stage the
+# reachable late ack instead - no newer save stands, so the real
+# app acks the hung text whole past the bound - and judge it
+# unbelieved: the same text blurred again must leave whole
+# again, where a believed late ack would drop it as saved.
 
 use strict;
 use warnings;
@@ -171,7 +190,7 @@ use FindBin qw($Bin);
 use IO::Socket::INET ();
 use JSON::PP ();
 use MIME::Base64 qw(decode_base64 encode_base64);
-use Test::More tests => 68;
+use Test::More tests => 70;
 
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
@@ -766,7 +785,7 @@ async function scenario(name) {
           record.redirected = a.redirected ? 1 : 0;
           let ack = null; try { ack = JSON.parse(a.body); } catch (e) {}
           record.ack = ack && typeof ack === 'object'
-            ? { saved: ack.saved, id: ack.id, play_url: ack.play_url } : null;
+            ? { saved: ack.saved, id: ack.id, play_url: ack.play_url, conflict: ack.conflict } : null;
           record.genuineContentType = a.contentType || null;
           record.answerContentType = outcome in relabel
             ? relabel[outcome] : (a.contentType || null);
@@ -814,7 +833,7 @@ async function scenario(name) {
         record.answerStatus = a.status;
         let ack = null; try { ack = JSON.parse(a.body); } catch (e) {}
         record.ack = ack && typeof ack === 'object'
-          ? { saved: ack.saved, id: ack.id, play_url: ack.play_url } : null;
+          ? { saved: ack.saved, id: ack.id, play_url: ack.play_url, conflict: ack.conflict } : null;
         keepaliveInFlight -= bytes;
       }, () => { keepaliveInFlight -= bytes; });
     }
@@ -895,7 +914,8 @@ async function scenario(name) {
     await blur(1000);
   }
   else if (name === 'timeout_no_abort_retry' || name === 'timeout_no_abort_unknown'
-      || name === 'timeout_no_abort_late') {
+      || name === 'timeout_no_abort_late'
+      || name === 'timeout_no_abort_late_ack') {
     fetchQueue = ['hold'];
     typeText(big('hung-631', 'x', 10000));
     await blur(300);
@@ -907,12 +927,25 @@ async function scenario(name) {
       await blur(1000);
     } else if (name === 'timeout_no_abort_retry') {
       await blur(1000);
+    } else if (name === 'timeout_no_abort_late_ack') {
+      // No newer save stands, so the hung fetch landing past the
+      // bound is acked by the real app whole - the reachable late
+      // ack once 627 refuses a stale one. Believed, it would mark
+      // this text saved and the blur below would post nothing;
+      // given up, the disk stands unknown to this page and the
+      // same text leaves whole again.
+      while (held.length) held.shift()();
+      await settle(); await advance(1000);
+      snap('lateAcked');
+      await blur(1000);
     } else {
       // A newer edit between the timeout and the late landing,
       // so the two texts can be told apart: the newer edit acks,
-      // then the hung fetch lands whole and late. Believed, it
-      // would put the saved text back and the close would carry
-      // the newer edit again; ignored, that close is silent.
+      // then the hung fetch lands whole and late. Under 627 its
+      // base is stale and the real app refuses it 409 with the
+      // conflict named; the page, which gave it up at the bound,
+      // alerts nothing over it and the close on the newer text
+      // is silent.
       typeText(big('after-631', 'y', 10000));
       await blur(1000);
       snap('newerAcked');
@@ -1246,7 +1279,8 @@ async function scenario(name) {
     'handover_wrong_id', 'handover_loaded_probe', 'handover_close_reject',
     'handover_ack_html', 'handover_ack_no_header', 'handover_ack_jsonx',
     'handover_ack_genuine',
-    'large_close_warning', 'large_restore_acked', 'large_restore_owed'];
+    'large_close_warning', 'large_restore_acked', 'large_restore_owed',
+    'timeout_no_abort_late_ack'];
   const facts = {};
   for (const name of names) facts[name] = await scenario(name);
   process.stdout.write(JSON.stringify(facts));
@@ -1254,8 +1288,8 @@ async function scenario(name) {
 JS
 
 SKIP: {
-    skip 'node is not available on this machine', 66 if !$NODE;
-    skip 'the editor script was not served', 66 if !defined $script;
+    skip 'node is not available on this machine', 68 if !$NODE;
+    skip 'the editor script was not served', 68 if !defined $script;
 
     my ( $out, $err, $exit ) = _run_driver( $driver, $wiring, {
         play_url => $play_url, form_action => $form_action // '', inputs => \@inputs,
@@ -1265,7 +1299,7 @@ SKIP: {
     ok( $f, 'driver: the real served editor script ran every scenario in the vm' )
       or diag "node exit $exit: $err";
     SKIP: {
-        skip 'the driver produced no facts', 65 if !$f;
+        skip 'the driver produced no facts', 67 if !$f;
         # Wire judges only (Maya, 19 Dec 2026): exact method and
         # the exact same-origin editor route the page was served,
         # the whole body - start marker, the full run, end marker,
@@ -1444,15 +1478,20 @@ SKIP: {
               && $la->{snaps}{newerAcked}{acceptedFetches} == 1
               && $whole->( $la->{fetches}[1], 'after-631', 'y', 10000 )
               && $acked->( $la->{fetches}[1] )
-              && $la->{snaps}{lateLanded}{acceptedFetches} == 2
-              && $acked->( $la->{fetches}[0] ),
-            '631 late landing premise: the hung text really stood whole and unaccepted past the bound, the newer edit acked whole beside it, and the hung fetch then really landed with the real ack - the landing judged next is no empty stage' )
+              && $la->{snaps}{lateLanded}{acceptedFetches} == 1
+              && !$la->{fetches}[0]{accepted}
+              && ( $la->{fetches}[0]{answerStatus} // 0 ) == 409
+              && !$la->{fetches}[0]{redirected}
+              && $la->{fetches}[0]{ack}
+              && ( $la->{fetches}[0]{ack}{saved} // 1 ) == 0
+              && ( $la->{fetches}[0]{ack}{conflict} // 0 ) == 1,
+            '631 late landing premise: the hung text really stood whole and unaccepted past the bound, the newer edit acked whole beside it, and the hung fetch then really landed and was refused 409 with the conflict named and nothing saved, never a bare 409 - the landing judged next is no empty stage' )
           or diag( $brief->($la) );
         ok( $told_unknown->( $la->{alerts}, $la->{snaps}{onBound}{alerts} )
-              && $la->{snaps}{lateLanded}{acceptedFetches} == 2
+              && $la->{snaps}{lateLanded}{acceptedFetches} == 1
               && @{ $la->{alerts} } == $la->{snaps}{onBound}{alerts} && !@{ $la->{navigations} }
               && @{ $la->{fetches} } == 2 && !@{ $la->{beacons} } && !@{ $la->{submits} },
-            '631 late landing: the hung fetch landing after that ack alerts nothing, navigates nowhere and is not believed - the close on the newer text is silent, no re-carry' )
+            '631 late landing: the hung fetch refused after that ack alerts nothing, navigates nowhere and is not believed - the close on the newer text is silent, no re-carry' )
           or diag( $brief->($la) );
 
         my $u = $f->{timeout_no_abort_unknown};
@@ -1806,6 +1845,29 @@ SKIP: {
               && !@{ $hg->{alerts} },
             '631 closing content type control: the genuine name is believed - no unknown words at the settle or after, the share releases so the restored page re-carries the doubted text whole with keepalive and acks, and the close after that ack is silent - a fix doubting every closing ack reds here' )
           or diag( $brief->($hg) );
+
+        # 627 composition: the reachable late ack, unbelieved.
+        my $lk = $f->{timeout_no_abort_late_ack};
+        ok( $lk->{snaps}{posted}{fetches} == 1
+              && $editor_post->( $lk->{fetches}[0] )
+              && $whole->( $lk->{fetches}[0], 'hung-631', 'x', 10000 )
+              && $lk->{snaps}{onBound}{acceptedFetches} == 0
+              && $told_unknown->( $lk->{alerts}, $lk->{snaps}{onBound}{alerts} )
+              && $lk->{snaps}{lateAcked}{fetches} == 1
+              && $lk->{snaps}{lateAcked}{acceptedFetches} == 1
+              && $acked->( $lk->{fetches}[0] )
+              && $lk->{snaps}{lateAcked}{alerts} == $lk->{snaps}{onBound}{alerts},
+            '631 late ack premise: the hung text stood whole and unaccepted at the bound, was told unknown, and then really landed with the real ack for this page, alerting nothing - the ack judged next is no empty stage' )
+          or diag( $brief->($lk) );
+        ok( @{ $lk->{fetches} } == 2
+              && $editor_post->( $lk->{fetches}[1] )
+              && $whole->( $lk->{fetches}[1], 'hung-631', 'x', 10000 )
+              && $acked->( $lk->{fetches}[1] )
+              && @{ $lk->{alerts} } == $lk->{snaps}{onBound}{alerts}
+              && !@{ $lk->{navigations} } && !@{ $lk->{beacons} }
+              && !@{ $lk->{submits} },
+            '631 late ack: a flight given up at the bound is believed by nobody when it lands - the same text blurred again leaves whole again and acks, where a believed late ack would drop it as already saved' )
+          or diag( $brief->($lk) );
     }
 }
 
