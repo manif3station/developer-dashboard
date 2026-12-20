@@ -1457,10 +1457,12 @@ sub project_root_for {
 
     my $dir = defined $start_dir && $start_dir ne '' ? $start_dir : $self->current_working_directory;
     return if !defined $dir || $dir eq '';
+    return if !Developer::Dashboard::PathIdentity::_ancestor_walk_examinable($dir);
 
     while ($dir) {
         return $dir if -d File::Spec->catdir( $dir, '.git' );
 
+        last if Developer::Dashboard::PathIdentity::_ancestor_walk_at_bound($dir);
         my $parent = dirname($dir);
         last if $parent eq $dir;
         $dir = $parent;
