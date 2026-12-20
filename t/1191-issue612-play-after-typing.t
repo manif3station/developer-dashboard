@@ -3971,9 +3971,12 @@ SKIP: {
         }
     }
 
-    # Ordinary render POSTs keep the legacy path. No editor field
-    # beyond the forwarded instruction itself stands in these
-    # bodies, so any honest Play discriminator leaves them alone.
+    # Ordinary render POSTs keep the legacy path. Issue 657
+    # supersedes the external half (Ryan, 20 Dec 2026): one
+    # shared strip list on every face, instruction not leaked,
+    # so an external redirect carries the ordinary pairs exact
+    # and no instruction, where 612 pinned it forwarded. The
+    # redirect itself and the untouched bookmark stand.
     my $forward_file = $store->page_file('forward612');
     make_path( dirname($forward_file) );
     my $forward_target = 'https://example.test/bookmark?from=saved';
@@ -3984,11 +3987,12 @@ SKIP: {
     };
     $stand_forward->();
     my ( $plain, $plain_err ) =
-      $request->( path => '/app/forward612', method => 'POST', body => 'instruction=Keep+upright' );
+      $request->( path => '/app/forward612', method => 'POST', body => 'instruction=Keep+upright&keep612=1&token=t612&mode=render&dd_ordering=o612' );
     is( $plain && $plain->[0], 302, '612 ordinary POST: a forwarded instruction field still redirects' )
       or diag $plain_err;
-    like( $plain ? ( $plain->[3]{Location} // '' ) : '', qr/[?&]instruction=Keep%20upright(?:&|\z)/,
-        '612 ordinary POST: the instruction field is forwarded to the destination, not parsed' );
+    is( $plain ? ( $plain->[3]{Location} // '' ) : '',
+        'https://example.test/bookmark?from=saved&keep612=1',
+        '612 ordinary POST: 657 - the external Location is the target and ordinary pair exact, no instruction, token, mode or dd_ordering leaving the machine' );
     is( $store->read_saved_entry('forward612'), $forward_target,
         '612 ordinary POST: the URL bookmark stands untouched' );
 
@@ -3998,8 +4002,9 @@ SKIP: {
         method => 'POST',
         body   => 'instruction=' . uri_escape( $instruction_for->( 'forward612', 'hijack-612' ) ),
     );
-    is( $document && $document->[0], 302,
-        '612 ordinary POST: even a valid bookmark document in a forwarded field redirects' )
+    ok( $document && $document->[0] == 302
+          && ( $document->[3]{Location} // '' ) !~ /[?&]instruction(?:=|&|\z)/,
+        '612 ordinary POST: even a valid bookmark document in a forwarded field redirects, and 657 leaks no instruction externally' )
       or diag $document_err;
     is( $store->read_saved_entry('forward612'), $forward_target,
         '612 ordinary POST: a forwarded document never overwrites the bookmark' );
@@ -14473,10 +14478,20 @@ RACE627
     $r627x = $req627x->( path => '/app/ext627x', method => 'POST',
         body => 'mode=edit&mode=render&extra=11&dd_ordering=v1:secret627' );
     my $loc627x = $r627x->[3]{Location} // '';
+    # Issue 657 supersedes this 627 seam cell on external mode
+    # retention only (Ryan ruling, 20 Dec 2026): one shared strip
+    # list on every face, so mode never leaves the machine to an
+    # external site, duplicates or not. Internal mode travel and
+    # the nav stash stand elsewhere. The ordinary pairs and the
+    # fragment are the over-strip guard, asserted explicitly.
     ok( $r627x->[0] == 302 && $loc627x =~ /#section\z/
-          && $loc627x =~ /mode=edit&mode=render|mode=render&mode=edit/
+          && $loc627x =~ m{\Ahttps://example\.com/page\?}
+          && $loc627x =~ /(?:^|[?&;])a=1(?:[&#;]|\z)/
+          && $loc627x =~ /(?:^|[?&;])extra=11(?:[&#;]|\z)/
+          && $loc627x !~ /(?:^|[?&;])mode=/
           && $loc627x !~ /dd_ordering|secret627/,
-        '627 seam: fragment redirect keeps duplicate modes whole, ordering stripped' );
+        '657 over 627 seam: external fragment redirect keeps a=1 and extra=11 whole, mode absent entirely, ordering stripped' )
+      or diag "Location: $loc627x status $r627x->[0]";
 }
 
 # Issue 627 at the 661 and 628 composition seam (20 Dec 2026).
