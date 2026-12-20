@@ -4270,7 +4270,17 @@ I617CHILDB
 # is never unlinked on failure (refusing before the write
 # stands too); only a target the call itself created may
 # be cleaned away, and no torn file is left for it; a
-# readable prior still stands exact. In-place is this
+# readable prior still stands exact. Faye's attack
+# (20 Dec 2026): the entry alone is not the contract - a
+# stood-guard-only fix that skips the unlink but proceeds
+# with the truncating open destroys an unread prior and
+# leaves a torn backing through a dangling link, so the
+# bytes are judged exact (unreadable prior eq prior, so
+# only refusing before truncation preserves it; dangling
+# backing absent, refusal or backing cleanup both stand,
+# mechanism undictated) and an empty readable prior
+# stands -f with bytes eq '', so a length/truthiness
+# guard reds. In-place is this
 # helper's whole contract (it is called when rename was
 # denied), so the fault lands at its own close. No device
 # is ever at risk here and /dev/full is never touched: the
@@ -4283,7 +4293,7 @@ I617CHILDB
 # named), and the child's _unlink_path records every call
 # and refuses any path outside its own tempdir.
 SKIP: {
-    skip '617 in-place unlink cells are POSIX (symlinks, /dev/null, CORE fault child); Windows leg owed named, never a pass', 6
+    skip '617 in-place unlink cells are POSIX (symlinks, /dev/null, CORE fault child); Windows leg owed named, never a pass', 7
       if $^O eq 'MSWin32';
     my $child617u = <<'I617U';
         our ( $TGT617U, $FAULT617U, $FAILREAD617U, $WFD617U, $FIRED617U );
@@ -4397,9 +4407,10 @@ I617U
         ok( $linked && $failed617u->($words)
               && index( $words, "I617U UNLINK $tgt\n" ) < 0
               && -l $tgt && ( readlink($tgt) // '' ) eq "$h/backing.json"
+              && !-e "$h/backing.json" && !-l "$h/backing.json"
               && _slurp617($src) eq $payload617u,
-            '617 in-place: a faulted overwrite through a pre-existing dangling symlink fails named and never unlinks the entry, the source unconsumed' )
-          or diag "words=$words";
+            '617 in-place: a faulted overwrite through a pre-existing dangling symlink fails named, never unlinks the entry and leaves no backing file it created, the source unconsumed' )
+          or diag "words=$words backing=" . _slurp617("$h/backing.json");
     }
     {
         my ( $h, $src, $tgt ) = $stage617u->();
@@ -4407,8 +4418,9 @@ I617U
         my $words = $run617u->( $h, $src, $tgt, 1, 1 );
         ok( $failed617u->($words)
               && index( $words, "I617U UNLINK $tgt\n" ) < 0
-              && -f $tgt && _slurp617($src) eq $payload617u,
-            '617 in-place: a regular prior whose read failed is never unlinked when the write then faults, the failure named, the source unconsumed' )
+              && -f $tgt && _slurp617($tgt) eq $prior617u
+              && _slurp617($src) eq $payload617u,
+            '617 in-place: a regular prior whose read failed stands byte-exact and never unlinked when the write would fault, refusing before truncation, the failure named, the source unconsumed' )
           or diag "words=$words target=" . _slurp617($tgt);
     }
     {
@@ -4429,6 +4441,17 @@ I617U
               && _slurp617($tgt) eq $prior617u
               && _slurp617($src) eq $payload617u,
             '617 in-place control: a faulted overwrite over a readable prior stands the prior exact, never unlinked' )
+          or diag "words=$words target=" . _slurp617($tgt);
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617u->();
+        _write_raw( $tgt, '' );
+        my $words = $run617u->( $h, $src, $tgt, 1, 0 );
+        ok( $words =~ /I617U CLOSEFAULT/ && $failed617u->($words)
+              && index( $words, "I617U UNLINK $tgt\n" ) < 0
+              && -f $tgt && _slurp617($tgt) eq ''
+              && _slurp617($src) eq $payload617u,
+            '617 in-place: a faulted overwrite over an empty readable prior stands it empty exact, never unlinked, no torn payload left' )
           or diag "words=$words target=" . _slurp617($tgt);
     }
     {
