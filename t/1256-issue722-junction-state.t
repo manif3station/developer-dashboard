@@ -94,6 +94,31 @@ require Cwd;
 # a pipe this process must drain, the child is polled with
 # waitpid WNOHANG against a deadline, and expiry kills the tree
 # (taskkill /T on Windows, kill 9 elsewhere) and names TIMED OUT.
+# taskkill itself is bounded: on the collapsing Windows ARM64
+# node of build 1542 a plain system taskkill took 230 seconds,
+# so an unbounded expiry kill makes the child bound a fiction.
+# Spawn it, poll five seconds, kill it if it is still standing.
+sub _bounded_taskkill {
+    my ($pid) = @_;
+    return if $pid !~ /\A\d+\z/;
+    my ( $fh, undef ) = File::Temp::tempfile( UNLINK => 1 );
+    my $kpid = IPC::Open3::open3( undef, '>&' . fileno($fh), '>&' . fileno($fh),
+                                  'taskkill', '/PID', $pid, '/T', '/F' );
+    return if !$kpid;
+    my $by = time() + 5;
+    while ( time() < $by ) {
+        return if waitpid( $kpid, 1 ) > 0;
+        select undef, undef, undef, 0.05;
+    }
+    kill 9, $kpid;
+    my $reap_by = time() + 2;
+    while ( time() < $reap_by ) {
+        return if waitpid( $kpid, 1 ) > 0;
+        select undef, undef, undef, 0.05;
+    }
+    return;
+}
+
 sub _run_limit {
     my ( $limit, @cmd ) = @_;
     # Windows list spawn wraps a spaced argument in double
@@ -127,9 +152,7 @@ sub _run_limit {
         if ( $reaped > 0 ) { $status = $?; last }
         if ( time() >= $deadline ) {
             $timed_out = 1;
-            if ( $WIN && $pid =~ /\A\d+\z/ ) {
-                system "taskkill /PID $pid /T /F >NUL 2>&1";
-            }
+            _bounded_taskkill($pid) if $WIN;
             kill 9, $pid;
             my $reap_by = time() + 10;
             while ( time() < $reap_by ) {
@@ -689,33 +712,10 @@ SKIP: {
     _judge( $fx, '8.3 same spelling', $short, $cwd, meta_strict => 1 );
 }
 
-# 13. UNC where the leg offers one, drive root and unreadable
-#     reparse named. The UNC cell is same-spelling agreement
-#     through the share spelling of a real home.
-SKIP: {
-    skip 'UNC is a Windows class, unrun on this leg', 10 if !$WIN;
-    my $b = _cell_base();
-    my ( $volume, $dirs ) = File::Spec->splitpath( $b, 1 );
-    my ($drive) = $volume =~ /\A([A-Za-z]):/;
-    my $unc_base = defined $drive ? "\\\\localhost\\$drive\$" . $dirs : undef;
-    diag 'premise UNC: ' . ( $unc_base // '<no drive>' );
-    skip 'UNC unstageable: no localhost administrative share on this leg, named unrun', 10
-      if !defined $unc_base || !-d $unc_base;
-    my $home = File::Spec->catdir( $unc_base, 'unchome722' );
-    make_path( File::Spec->catdir( $home, 'work' ) );
-    my $id = _identity($home);
-    my $drive_home = File::Spec->catdir( $b, 'unchome722' );
-    diag "premise UNC: abs_path=" . ( Cwd::abs_path($home) // '<undef>' )
-      . " identity=$id drive=$drive_home direction="
-      . ( _norm($id) eq _norm($home) ? 'UNC preserved'
-        : _norm($id) eq _norm($drive_home) ? 'drive spelling' : 'OTHER' );
-    ok( _norm($id) eq _norm($home) || _norm($id) eq _norm($drive_home),
-        'premise UNC: Perl identity is the UNC or the drive spelling, direction diagged above' );
-    my $cwd  = File::Spec->catdir( $home, 'work' );
-    my $fx = _fixture( label => 'UNC', home => $home, cwd => $cwd,
-                       state => File::Spec->catdir( $b, 'state' ) );
-    _judge( $fx, 'UNC same spelling', $home, $cwd, meta_strict => 1 );
-}
+# 13. UNC stands LAST in this file, after cell 20 and the named
+#     unrun skips (build 1542, Ryan ruling 20 Dec 2026): it is
+#     independent - its own cell base, no shared flag - so a
+#     collapsing share can never eat sections 14-20 again.
 # 14. Extended-length spelling composed with a junction (722 and
 #     723 together, Ryan 20 Dec 2026). 723's guard preserves an
 #     extended spelling Perl preserves; 722's walk resolves a
@@ -1215,6 +1215,113 @@ SKIP: {
     skip 'unreadable reparse data unstageable without corrupting NTFS, named unrun', 1;
 }
 
+# 13. UNC where the leg offers one, LAST by ruling (see the note
+#     at its old seat). Build 1542, Windows ARM64: the premise
+#     greened inside one second, then the in-process _fixture
+#     stalled unbounded over SMB - the ancestor .git walk up to
+#     the bare server and dozens of blocking icacls spawns - on
+#     a node collapsing under load, and sections 14-20 never
+#     ran. No infinite loop, the C child never ran in the cell.
+#     The correction is a bounded OS-only child probe first, no
+#     product code, doing every unbounded thing the fixture
+#     will do over the share: the base directory, the .git stat
+#     at every ancestor the product walk stats (share root and
+#     bare server included, dirname climb mirrored), make_path,
+#     write, rename-over, read and delete in a scratch tree, and
+#     one icacls read plus one owner-only set. Timeout or
+#     non-zero is a named skip of the exact 10 with the evidence
+#     diagged - UNC unavailable or stalling on this leg, never a
+#     pass and never a hang. A green probe proves the share, so
+#     the cell then runs whole and any later stall stays a hard
+#     FAIL-SAFE failure, never a skip that would mask a product
+#     hang; diags before _fixture and _judge name the seat. The
+#     icacls deadline and the bare-server stat in product are
+#     separate follow-up candidates, not 722.
+SKIP: {
+    skip 'UNC is a Windows class, unrun on this leg', 10 if !$WIN;
+    my $b = _cell_base();
+    my ( $volume, $dirs ) = File::Spec->splitpath( $b, 1 );
+    my ($drive) = $volume =~ /\A([A-Za-z]):/;
+    my $unc_base = defined $drive ? "\\\\localhost\\$drive\$" . $dirs : undef;
+    diag 'premise UNC: ' . ( $unc_base // '<no drive>' );
+    skip 'UNC unstageable: the cell base is not on a drive letter, named unrun', 10
+      if !defined $unc_base;
+    my $home = File::Spec->catdir( $unc_base, 'unchome722' );
+    my $cwd  = File::Spec->catdir( $home, 'work' );
+    my $probe = File::Spec->catfile( $b, 'uncprobe722.pl' );
+    open my $pfh, '>', $probe or die "$probe: $!";
+    print {$pfh} <<'PROBE';
+use strict; use warnings;
+use File::Basename qw(dirname);
+use File::Path qw(make_path remove_tree);
+use File::Spec;
+$| = 1;
+my ( $base, $cwd ) = @ARGV;
+print "step base\n";
+die "UNC base is no directory: $base\n" if !-d $base;
+print "step make_path\n";
+make_path($cwd);
+print "step ancestor .git walk\n";
+my $dir = $cwd;
+while ($dir) {
+    my $git = File::Spec->catdir( $dir, '.git' );
+    my $is = -d $git ? 1 : 0;
+    print "  stat $git = $is\n";
+    my $parent = dirname($dir);
+    last if $parent eq $dir;
+    $dir = $parent;
+}
+my $scratch = File::Spec->catdir( $base, 'uncprobe722' );
+print "step scratch io\n";
+make_path($scratch);
+my $a = File::Spec->catfile( $scratch, 'a722.tmp' );
+my $f = File::Spec->catfile( $scratch, 'f722.json' );
+for my $pair ( [ $f, "old722\n" ], [ $a, "probe722\n" ] ) {
+    open my $w, '>', $pair->[0] or die "$pair->[0]: $!";
+    print {$w} $pair->[1]; close $w or die "$pair->[0]: $!";
+}
+rename $a, $f or die "rename-over $a to $f: $!";
+open my $r, '<', $f or die "$f: $!";
+my $got = <$r>; close $r;
+die "probe read back [$got]\n" if !defined $got || $got ne "probe722\n";
+print "step icacls read\n";
+my $rc = system( 'icacls', $scratch );
+die "icacls read status=$rc\n" if $rc != 0;
+print "step icacls owner-only set\n";
+my $user = defined $ENV{USERNAME} && $ENV{USERNAME} ne ''
+  ? ( defined $ENV{USERDOMAIN} && $ENV{USERDOMAIN} ne ''
+      ? "$ENV{USERDOMAIN}\\$ENV{USERNAME}" : $ENV{USERNAME} )
+  : undef;
+die "no Windows user in the environment\n" if !defined $user;
+$rc = system( 'icacls', $scratch, '/inheritance:r', '/grant:r', "$user:(OI)(CI)F" );
+die "icacls set status=$rc\n" if $rc != 0;
+print "step delete\n";
+remove_tree($scratch);
+die "scratch stands after delete\n" if -e $scratch;
+print "UNC probe whole\n";
+PROBE
+    close $pfh or die "$probe: $!";
+    my ( $prc, $psig, $pout, $perr ) = _run_limit( 30, $^X, $probe, $unc_base, $cwd );
+    diag "UNC probe: rc=$prc sig=$psig spelling=$unc_base";
+    diag "UNC probe stdout: $pout";
+    diag "UNC probe stderr: $perr" if $perr ne '';
+    skip 'UNC unstageable: the bounded share probe timed out or failed on this leg, evidence above, named unrun', 10
+      if $perr =~ /TIMED OUT/ || $prc != 0 || $psig != 0 || $pout !~ /UNC probe whole/;
+    my $id = _identity($home);
+    my $drive_home = File::Spec->catdir( $b, 'unchome722' );
+    diag "premise UNC: abs_path=" . ( Cwd::abs_path($home) // '<undef>' )
+      . " identity=$id drive=$drive_home direction="
+      . ( _norm($id) eq _norm($home) ? 'UNC preserved'
+        : _norm($id) eq _norm($drive_home) ? 'drive spelling' : 'OTHER' );
+    ok( _norm($id) eq _norm($home) || _norm($id) eq _norm($drive_home),
+        'premise UNC: Perl identity is the UNC or the drive spelling, direction diagged above' );
+    diag 'UNC: probe green, entering _fixture - a stall from here is a hard failure, never a skip';
+    my $fx = _fixture( label => 'UNC', home => $home, cwd => $cwd,
+                       state => File::Spec->catdir( $b, 'state' ) );
+    diag 'UNC: fixture whole, entering _judge';
+    _judge( $fx, 'UNC same spelling', $home, $cwd, meta_strict => 1 );
+}
+
 done_testing();
 
 __END__
@@ -1246,7 +1353,8 @@ identically to both engines is named bound, not run). AC2
 runtime.json bytes are
 strict on Windows in every linked cell. Unstageable classes -
 device and extended UNC spellings, unreadable reparse
-data, drive-root home, UNC without a share, 8.3 without a short
+data, drive-root home, UNC where the bounded share probe times out or
+fails (the UNC cell runs last, build 1542), 8.3 without a short
 name, a true junction loop mklink refuses, a Windows relative
 symlink target, a different drive where the leg offers neither
 a subst letter nor a writable second drive - are named unrun,
