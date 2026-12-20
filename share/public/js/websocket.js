@@ -1656,8 +1656,22 @@
       // listening to.
       retainPageHandlers(sub);
       sub.pageHandlers = [];
+      // An entry the server has already ended is no longer
+      // held there, so the leave below, when it actually
+      // goes out on an open socket, draws the server's
+      // not-subscribed refusal (issue 744). That refusal
+      // answers this leave, not any fresh subscription
+      // opened for the entry before it lands, so this
+      // entry's own stale-refusal exception is armed for
+      // it, exactly as a resubscribe arms it for its
+      // leading unsubscribe: per entry, spent by the one
+      // refusal it waits for, and cleared with the socket
+      // by the close paths. A collector never stands
+      // ended, so no exception is armed there, and a leave
+      // never sent owes no refusal.
+      sub.staleUnsubRefusal = !!(sub.serverEnded
+        && socket && socket.readyState === 1);
       sub.serverEnded = false;
-      sub.staleUnsubRefusal = false;
       // The entry's leave has gone out under this call:
       // a helper settling on the entry afterwards owes
       // no second leave of its own (its cleanup reads
