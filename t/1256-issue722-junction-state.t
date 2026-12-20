@@ -923,13 +923,14 @@ SKIP: {
     skip 'different drive unstageable: the cell base is not on a drive letter, named unrun', 25
       if $b !~ /\A([A-Za-z]):\\/;
     my $base_drive = uc $1;
-    my ( $letter, $xbase, $gone, $subst, $unique, $evidence );
+    my ( $letter, $xbase, $gone, $subst, $unique );
+    my $evidence = '';
     my $target = File::Spec->catdir( $b, 'substbase722' );
     make_path( File::Spec->catdir( $target, 'cell722' ) );
     for my $l ( grep { $_ ne $base_drive } reverse 'D' .. 'Z' ) {
         next if -d "$l:\\";
         my ( $rc, $sig, $out, $err ) = _run( 'subst', "$l:", $target );
-        $evidence = "subst $l: rc=$rc out=$out err=$err";
+        $evidence .= " subst $l: rc=$rc out=$out err=$err";
         if ( $rc == 0 && -d "$l:\\cell722" ) {
             ( $letter, $xbase, $gone, $subst ) = ( $l, "$l:\\cell722", "$l:\\", 1 );
             $subst_cleanup = $l;
@@ -940,6 +941,10 @@ SKIP: {
     if ( !$letter ) {
         for my $l ( grep { $_ ne $base_drive && -d "$_:\\" } 'D' .. 'Z' ) {
             my $u = "$l:\\dd722-$$-$seq";
+            if ( -e $u ) {
+                $evidence .= " second drive $l: $u already exists, not adopted or removed";
+                next;
+            }
             my $ok = eval { make_path( File::Spec->catdir( $u, 'cell722' ) ); 1 };
             $evidence .= " second drive $l: " . ( $ok ? 'made' : "refused $@" );
             if ( $ok && -d File::Spec->catdir( $u, 'cell722' ) ) {
@@ -949,7 +954,7 @@ SKIP: {
             }
         }
     }
-    diag 'premise different drive staging: ' . ( $evidence // '<none>' );
+    diag 'premise different drive staging: ' . ( length $evidence ? $evidence : '<none>' );
     skip 'different drive unstageable on this leg: no subst letter and no writable second drive, evidence above, named unrun', 25
       if !$letter;
     ok( $letter ne $base_drive,
