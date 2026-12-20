@@ -19,7 +19,7 @@ use URI::Escape qw(uri_escape uri_unescape);
 use Cwd qw(abs_path);
 use Time::HiRes ();
 use bytes ();
-use Developer::Dashboard::PathIdentity qw(current_working_directory);
+use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path);
 
 use Developer::Dashboard::JSON qw(json_encode);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
@@ -181,7 +181,7 @@ sub _browser_source_value {
 # source scheme's default (http 80, https 443), never any port, and an absent
 # Host port is that same default, because a browser omits a port only when it
 # is the default for the scheme it used. Scheme is not judged past its
-# default port, so the SSL front-proxy shape — an https page, the serving port
+# default port, so the SSL front-proxy shape - an https page, the serving port
 # in Host, TLS bytes forwarded unmodified - stands. No Host at all keeps the
 # alias answer: a browser request always carries Host, and a client that can
 # omit Host can omit Origin too, which is the accepted headerless shape, not
@@ -883,6 +883,13 @@ sub _request_trust_tier {
 # Output: undef when authorized, otherwise an HTTP response array reference.
 sub authorize_request {
     my ( $self, %args ) = @_;
+    # Issue 656: the same one text decode dispatch_request makes,
+    # made here too because the Dancer routes call this direct
+    # with PATH_INFO as bytes. Judged as bytes, a Chinese handler
+    # never met the allowlist entry naming it in text, and the
+    # spelling authorised was not the spelling dispatch executed.
+    # Flagged text and a path that is no UTF-8 stand as arrived.
+    $args{path} = _utf8_text( $args{path} ) if defined $args{path};
     my $headers = $args{headers} || {};
 
     # The cross-site rejection sits before tier classification so one
@@ -963,8 +970,15 @@ sub dispatch_request {
     return $self->apps_redirect_response(%args) if $path eq '/apps';
     return $self->legacy_ajax_response(%args) if $path eq '/ajax';
     return $self->ajax_singleton_stop_response(%args) if $path eq '/ajax/singleton/stop';
+    # Issue 656: PATH_INFO was percent-decoded exactly once by the
+    # server, and that is the only decode. Decoding the capture
+    # again here turned a wire %252F into a slash inside the app,
+    # so the file executed or served was never the file the
+    # authorised spelling named, and a literal percent in a
+    # static name was walked straight past. The capture stands
+    # as it arrived, ajax and static alike.
     if ( $path =~ m{^/ajax/(.+)$} ) {
-        return $self->prefixed_ajax_file_response( ajax_path => uri_unescape($1), %args );
+        return $self->prefixed_ajax_file_response( ajax_path => $1, %args );
     }
     return $self->status_response(%args) if $path eq '/system/status';
     return $self->jquery_js_response(%args) if $path eq '/js/jquery.js' || $path eq '/js/jquery-4.0.0.min.js';
@@ -973,7 +987,7 @@ sub dispatch_request {
     return $self->tiff_js_response(%args) if $path eq '/tiff.min.js';
     return $self->loading_image_response(%args) if $path eq '/loading.webp';
     if ( $path =~ m{^/(js|css|others)/(.+)$} ) {
-        return $self->prefixed_static_file_response( type => $1, file => uri_unescape($2), %args );
+        return $self->prefixed_static_file_response( type => $1, file => $2, %args );
     }
     # Issue 612: Play posts the typed instruction to the button's
     # data-play-url carrying its own dd_play marker in the query.
@@ -3783,15 +3797,23 @@ function ddAckContentTypeStands(response) {
   // order is no single type), and no header at all is no name.
   // Parameters are judged as parameters, token or quoted, so a
   // comma smuggled past the semicolon is refused with the rest.
+  // Whitespace is HTTP optional whitespace, space and tab alone,
+  // never the JS space class (a no-break space or vertical tab is
+  // no whitespace here), and a quoted parameter carries RFC 9110
+  // qdtext and quoted-pair alone, so a control or DEL, bare or
+  // laundered by a backslash, is refused with the rest.
   let type;
   try {
     type = response.headers && response.headers.get('content-type');
   } catch (e) { return false; }
   if (typeof type !== 'string') return false;
   const token = "[!#$%&'*+\\-.^_`|~0-9A-Za-z]+";
-  const parameter = '\\s*;\\s*' + token + '\\s*=\\s*(?:' + token
-    + '|"(?:[^"\\\\]|\\\\.)*")';
-  return new RegExp('^\\s*application/json(?:' + parameter + ')*\\s*$', 'i')
+  const ows = '[ \\u0009]*';
+  const qdtext = '[\\u0009 \\u0021\\u0023-\\u005b\\u005d-\\u007e\\u0080-\\u00ff]';
+  const quotedPair = '\\\\[\\u0009 \\u0021-\\u007e\\u0080-\\u00ff]';
+  const parameter = ows + ';' + ows + token + ows + '=' + ows + '(?:' + token
+    + '|"(?:' + qdtext + '|' + quotedPair + ')*")';
+  return new RegExp('^' + ows + 'application/json(?:' + parameter + ')*' + ows + '$', 'i')
     .test(type);
 }
 function ddFetchAutosave(force) {
@@ -5086,8 +5108,8 @@ sub _editor_intro_html {
     my $text;
     if ($blank) {
         $text =
-            '<h1>Start your first page - here is what you actually have</h1>'
-          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>';
+            '<h1>Start a new page - here is what you actually have</h1>'
+          . '<p>This blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>';
     }
     else {
         $text =
@@ -6254,6 +6276,12 @@ sub _legacy_app_response {
     }
     my $path = $uri->path;
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark target\n" ] if !defined $path || $path eq '';
+    # Issue 656: a saved target never went through the server, so
+    # its ajax or static spelling still stands wire-encoded where
+    # PATH_INFO arrives decoded once. This is that one decode, for
+    # those routes alone: dispatch makes no second, and an /app
+    # target keeps the spelling it has always been judged by.
+    $path = uri_unescape($path) if $path =~ m{\A/(?:ajax|js|css|others)/};
     my %bookmark_params = _parse_query( _strip_editor_markers( scalar( $uri->query // '' ) ) );
     # The raw query, markers stripped before it is parsed: parsed
     # first, a semicolon marker is already swallowed into a value
@@ -6565,6 +6593,273 @@ sub _build_query {
     } sort keys %{$params};
 }
 
+# _ajax_error_bytes($text)
+# Issue 656: handler errors may reach the caller, absolute paths
+# never do. A death, a compile error, a shell or Python failure
+# and a raw module $@ all name the file by its absolute home or
+# install path, so every absolute spelling is replaced whole
+# before the text leaves: a Windows drive or UNC name, a rooted
+# backslash name, and a rooted forward-slash name. The slash rule
+# asks that no word character stand before the root, so ordinary
+# error words carrying a slash inside them survive, and it stops
+# at whitespace and quotes, so the message around the path, the
+# line number included, is kept. A path holding a space loses its
+# rooted head, so the absolute name itself never stands in the
+# body. Handler stdout is never put through here: that is the
+# handler's own answer, not an error body.
+# Input: error text or bytes, possibly undef.
+# Output: bytes with every absolute path replaced by [path].
+sub _ajax_error_bytes {
+    my ($text) = @_;
+    $text = _utf8_bytes( defined $text ? "$text" : '' );
+    $text =~ s{[A-Za-z]:[\\/][^\s'":;()\[\]<>]*}{[path]}g;
+    $text =~ s{\\\\[^\s'":;()\[\]<>]+}{[path]}g;
+    $text =~ s{(?<![A-Za-z0-9_.\-])\\(?:[^\s\\'":;()\[\]<>]+\\)+[^\s'":;()\[\]<>]*}{[path]}g;
+    $text =~ s{(?<![A-Za-z0-9_.\-])/[^\s'":;()\[\]<>]+}{[path]}g;
+    return $text;
+}
+
+# _ajax_deadline_ms($name, $default)
+# Issue 656, Ryan ruling 19 Dec 2026: one env-tunable ajax
+# deadline. Non-numeric, zero or negative falls to the shipped
+# default; zero is never no-limit and there is no off switch -
+# an operator who needs longer sets a larger number.
+# Input: env name, shipped default in milliseconds.
+# Output: positive milliseconds.
+sub _ajax_deadline_ms {
+    my ( $name, $default ) = @_;
+    my $value = $ENV{$name};
+    return $default if !defined $value || $value !~ /\A\s*\+?([0-9]+(?:\.[0-9]*)?)\s*\z/;
+    my $ms = $1 + 0;
+    return $ms > 0 ? $ms : $default;
+}
+
+# _run_ajax_stream(%args)
+# Runs one ajax handler, saved file or token code, against a
+# response whose status is not decided until it has to be.
+# Issue 656: the headers wait until the verdict is known on the
+# ordinary road, and for the first stdout byte or the exit on
+# the singleton streaming road; a handler that
+# dies, fails to compile, exits non-zero, is killed by a signal
+# or cannot launch before printing anything answers 500, never
+# the 200 that used to be sent before it even ran. Stderr is
+# held, capped, and appended sanitised at the end, because a
+# path split across two live chunks could not be recognised in
+# either, and because stderr alone must not commit a 200 over a
+# death. An ordinary handler is buffered whole (Ryan, 19 Dec
+# 2026), so output before a death answers 500 with the partial
+# output dropped; a singleton handler streams live and keeps
+# the 200 its first byte committed. A caller that supplies
+# no begin callback (a direct internal drain) gets the same
+# bytes with no status to decide.
+# Input: writer and optional begin callbacks, saved_path or code
+#        and page, params, type, and optional skill layer roots.
+# Output: none; the response is written through the callbacks.
+sub _run_ajax_stream {
+    my ( $self, %args ) = @_;
+    # Q defect, PR674: a direct drain with no writer, or a
+    # non-CODE one, is a clean no-op drain - the verdict still
+    # commits through begin, the bytes are discarded, never a
+    # raw death carrying this module's path.
+    my $writer = ref( $args{writer} ) eq 'CODE' ? $args{writer} : sub {1};
+    my $begin  = ref( $args{begin} ) eq 'CODE' ? $args{begin} : sub {1};
+    my $committed = 0;
+    my $commit    = sub {
+        my ($status) = @_;
+        return 1 if $committed;
+        $committed = 1;
+        return $begin->($status);
+    };
+    my $stderr     = '';
+    my $stderr_cut = 0;
+    my $stderr_writer = sub {
+        my ($chunk) = @_;
+        return 1 if !defined $chunk || $chunk eq '';
+        $chunk = _utf8_bytes($chunk);
+        my $room = 262_144 - length $stderr;
+        if ( $room <= 0 ) {
+            $stderr_cut = 1;
+        }
+        elsif ( length $chunk > $room ) {
+            $stderr .= substr( $chunk, 0, $room );
+            $stderr_cut = 1;
+        }
+        else {
+            $stderr .= $chunk;
+        }
+        return 1;
+    };
+    # Ryan, 19 Dec 2026: an ordinary handler is buffered whole,
+    # so output printed before a death still answers a failure
+    # status. The singleton parameter is the genuine streaming
+    # opt-in a page emits for a long handler, so that road alone
+    # keeps live streaming and commits at its first byte.
+    my $streaming = ( $args{saved_path} || '' ) ne ''
+      && defined $args{params}{singleton}
+      && $args{params}{singleton} ne '';
+    my @buffered;
+
+    # Issue 656, Ryan ruling 19 Dec 2026: silence is the hang
+    # signal and output is liveness. Ordinary gets an idle limit
+    # (no stdout AND no stderr chunk, either resets it) and a
+    # total ceiling whatever it prints, which also bounds the
+    # slow drip under the byte ceiling and the gone client the
+    # buffered writer cannot see. A singleton, the genuine
+    # long-streaming opt-in, gets idle only and no total. Token
+    # code takes the ordinary limits. No 30 second total: no
+    # such abort stands on this road and a long dashboard action
+    # has no per-handler field to say it is long.
+    my $idle_ms = $streaming
+      ? _ajax_deadline_ms( 'DEVELOPER_DASHBOARD_AJAX_SINGLETON_IDLE_TIMEOUT_MS', 300_000 )
+      : _ajax_deadline_ms( 'DEVELOPER_DASHBOARD_AJAX_IDLE_TIMEOUT_MS', 300_000 );
+    my $total_ms = $streaming
+      ? undef
+      : _ajax_deadline_ms( 'DEVELOPER_DASHBOARD_AJAX_TIMEOUT_MS', 1_800_000 );
+    my $timed_out_finish = sub {
+
+        # Silence after a committed 200 (a singleton) ends the
+        # stream; the status is neither taken back nor faked,
+        # and no failure body is appended to live output.
+        return if $committed;
+        $commit->(504);
+        $writer->("Ajax handler timed out\n");
+        return;
+    };
+
+    # Issue 656, Hugo medium: buffering whole needs a hard
+    # ceiling, or a large or input-amplifiable ordinary handler
+    # grows server memory without bound per concurrent request.
+    # Past 8 MiB the writer answers false, which stops a saved
+    # child at the ceiling on both legs (the streamer's
+    # disconnect road terminates it), and the answer is a small
+    # failure, never the held output. In-process token code
+    # cannot be stopped that way, so its later chunks are
+    # dropped and the same failure answers; memory is bounded
+    # either way. A singleton streams live and holds nothing,
+    # so no ceiling applies there.
+    my $stdout_bytes = 0;
+    my $over_ceiling = 0;
+    my $stdout_writer = sub {
+        my ($chunk) = @_;
+        return 1 if !defined $chunk || $chunk eq '';
+        if ( !$streaming ) {
+            return 0 if $over_ceiling;
+            $stdout_bytes += length _utf8_bytes($chunk);
+            if ( $stdout_bytes > 8_388_608 ) {
+                $over_ceiling = 1;
+                @buffered     = ();
+                return 0;
+            }
+            push @buffered, $chunk;
+            return 1;
+        }
+        $commit->(200);
+        my $continued = $writer->($chunk);
+        return defined $continued ? $continued : 1;
+    };
+    my $finish = sub {
+        my ( $failed, $error ) = @_;
+        my $held = _ajax_error_bytes($stderr);
+        $held .= "[stderr truncated]\n" if $stderr_cut;
+        $error = _ajax_error_bytes($error);
+        if ( $over_ceiling && !$committed ) {
+            $commit->(500);
+            $writer->("Ajax handler output exceeded the 8 MiB ceiling\n");
+            return;
+        }
+        if ( $failed && !$committed ) {
+            # Buffered partial output is dropped, never the body
+            # of a failure.
+            $commit->(500);
+            my $body = $held . $error;
+            $body = "Ajax handler failed\n" if $body =~ /\A\s*\z/;
+            $writer->($body);
+            return;
+        }
+        $commit->(200);
+        $writer->($_) for @buffered;
+        $writer->($held)  if $held ne '';
+        $writer->($error) if $error ne '';
+        return;
+    };
+
+    if ( ( $args{saved_path} || '' ) ne '' ) {
+        my $result = eval {
+            $self->{runtime}->stream_saved_ajax_file(
+                path          => $args{saved_path},
+                page          => $args{params}{page} // '',
+                type          => $args{type},
+                params        => $args{params},
+                skill_layers  => $args{skill_layers},
+                stdout_writer => $stdout_writer,
+                stderr_writer => $stderr_writer,
+                idle_timeout_ms  => $idle_ms,
+                total_timeout_ms => $total_ms,
+            );
+        };
+        my $error = $@;
+        return $finish->( 1, $error || "Ajax handler failed\n" ) if !$result;
+
+        # The ceiling stops the child through the same road, but
+        # that client stands and is owed the failure.
+        return $finish->( 1, '' ) if $over_ceiling;
+        return $timed_out_finish->() if $result->{timed_out};
+
+        # The client went away mid-stream and the worker was
+        # stopped for it: nobody stands to read a failure body,
+        # and the status that client saw was already committed.
+        return if $result->{disconnected};
+        return $finish->( ( $result->{status} || 0 ) != 0 ? 1 : 0, '' );
+    }
+
+    my @returned;
+    my $returned_bytes = 0;
+    my $result         = eval {
+        $self->{runtime}->stream_code_block(
+            code            => $args{code},
+            page            => $args{page},
+            source          => 'transient',
+            state           => {},
+            runtime_context => { params => $args{params} },
+            stdout_writer   => $stdout_writer,
+            stderr_writer   => $stderr_writer,
+
+            # The deadline arrives as an argument, never a
+            # global: stream_code_block also runs page CODE,
+            # which this ticket does not time.
+            idle_timeout_ms  => $idle_ms,
+            total_timeout_ms => $total_ms,
+            return_writer    => sub {
+
+                # Returned values are output under the same
+                # ceiling, judged as they arrive so the holding
+                # list itself never grows without bound.
+                return 0 if $over_ceiling;
+                $returned_bytes += length _utf8_bytes( $_[0] );
+                if ( $stdout_bytes + $returned_bytes > 8_388_608 ) {
+                    $over_ceiling = 1;
+                    @buffered     = ();
+                    @returned     = ();
+                    return 0;
+                }
+                push @returned, $_[0];
+                return 1;
+            },
+        );
+    };
+    my $error = $@;
+    return $finish->( 1, $error || "Ajax handler failed\n" ) if !$result;
+    return $timed_out_finish->() if $result->{timed_out};
+    $error = $result->{error} || '';
+    # Returned values are output, so they are judged with the
+    # verdict known: flushed on a clean run, and after output
+    # already committed, never as the body of a failure.
+    if ( $error eq '' || $committed ) {
+        $stdout_writer->($_) for @returned;
+    }
+    return $finish->( $error ne '' ? 1 : 0, $error );
+}
+
 # _legacy_ajax_response(%args)
 # Decodes and executes an older /ajax token payload.
 # Input: request params and metadata, including optional skill layer roots.
@@ -6586,7 +6881,9 @@ sub _legacy_ajax_response {
     my $saved_path = '';
     if ( my $token = $params->{token} ) {
         $code = eval { decode_payload($token) };
-        return [ 400, 'text/plain; charset=utf-8', "$@" ] if $@;
+        # Issue 656: never the raw $@, which names the module by
+        # its absolute install path.
+        return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
     }
     elsif ( ( $args{saved_ajax_path} || '' ) ne '' ) {
         $saved_path = $args{saved_ajax_path};
@@ -6600,8 +6897,18 @@ sub _legacy_ajax_response {
                 runtime_root => $runtime_root,
             );
         };
-        return [ 400, 'text/plain; charset=utf-8', "$@" ] if $@;
+        return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
         return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ] if $saved_path eq '' || !-f $saved_path;
+        # Issue 656, Ryan 19 Dec 2026: resolved containment as
+        # pages and static have it. A symlink inside the ajax
+        # tree pointing outside it never executes; identity
+        # resolution, not abs_path, so Windows links count too.
+        return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ]
+          if !_same_or_descendant_path(
+            $saved_path,
+            File::Spec->catdir( $runtime_root, 'dashboards', 'ajax' ),
+            empty_fallback => 0,
+          );
     }
     else {
         return [ 400, 'text/plain; charset=utf-8', "missing token\n" ];
@@ -6610,35 +6917,28 @@ sub _legacy_ajax_response {
         id    => ( defined $params->{page} && length $params->{page} ? $params->{page} : ( $params->{file} // '' ) ),
         title => 'Bookmark Ajax',
     );
+    # Issue 656: 200 here is the status a clean run commits, not
+    # one sent up front. deferred_status tells the Dancer seam to
+    # hold the headers until _run_ajax_stream decides, at the
+    # first stdout byte or the exit; a direct internal drain,
+    # which supplies no begin callback, reads the same bytes.
     return [
         200,
         _ajax_content_type($type),
         {
-            stream => sub {
-                my ($writer) = @_;
-                if ($saved_path ne '') {
-                    $self->{runtime}->stream_saved_ajax_file(
-                        path          => $saved_path,
-                        page          => $params->{page} // '',
-                        type          => $type,
-                        params        => $params,
-                        skill_layers  => $args{skill_layers},
-                        stdout_writer => $writer,
-                        stderr_writer => $writer,
-                    );
-                    return;
-                }
-                my $result = $self->{runtime}->stream_code_block(
-                    code            => $code,
-                    page            => $page,
-                    source          => 'transient',
-                    state           => {},
-                    runtime_context => { params => $params },
-                    stdout_writer   => $writer,
-                    stderr_writer   => $writer,
-                    return_writer   => $writer,
+            deferred_status => 1,
+            stream          => sub {
+                my ( $writer, $begin ) = @_;
+                $self->_run_ajax_stream(
+                    writer       => $writer,
+                    begin        => $begin,
+                    saved_path   => $saved_path,
+                    code         => $code,
+                    page         => $page,
+                    params       => $params,
+                    type         => $type,
+                    skill_layers => $args{skill_layers},
                 );
-                $writer->( _utf8_bytes( $result->{error} ) ) if $result->{error} ne '';
             },
         },
     ];

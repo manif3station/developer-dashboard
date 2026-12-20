@@ -25,6 +25,7 @@ use Developer::Dashboard::CLI::Suggest;
 use Developer::Dashboard::StreamDrain qw(_drain_ready_handle _drain_child_streams_windows);
 use Developer::Dashboard::EnvLoader;
 use Developer::Dashboard::PathRegistry ();
+use Developer::Dashboard::PathIdentity qw(_same_or_descendant_path);
 use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::Runtime::Result;
 use Developer::Dashboard::SkillManager;
@@ -2604,8 +2605,13 @@ sub skill_ajax_file_path {
     my @segments = Developer::Dashboard::PathRegistry::validated_path_segments($ajax_file);
     return if !@segments;
     for my $skill_path ( $self->_skill_lookup_roots($skill_name) ) {
-        my $file = File::Spec->catfile( $skill_path, 'dashboards', 'ajax', @segments );
-        return $file if -f $file;
+        my $root = File::Spec->catdir( $skill_path, 'dashboards', 'ajax' );
+        my $file = File::Spec->catfile( $root, @segments );
+        next if !-f $file;
+        # Issue 656: a symlink escaping the skill ajax tree is
+        # refused whole, never shadowed by a deeper layer.
+        return if !_same_or_descendant_path( $file, $root, empty_fallback => 0 );
+        return $file;
     }
     return;
 }

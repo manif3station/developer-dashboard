@@ -446,11 +446,11 @@ ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
 # stand in t/1141).
 {
     my $facts =
-        'On a fresh install the blank editor contains only two blocks: '
+        'This blank editor contains only two blocks: '
       . 'a TITLE block and an empty STASH block. '
       . 'There is no HEAD, HTML or CODE1 block yet.';
     ok( index( $fresh_text, $facts ) >= 0,
-        'the welcome card states the fresh install facts (TITLE and an empty STASH only)' );
+        'the welcome card states the blank editor facts (TITLE and an empty STASH only)' );
     my $sentence =
         'HEAD, HTML and CODE1 are shown below in place, so you can '
       . 'add them in order. ICON, BOOKMARK and NOTE are in the section list.';
