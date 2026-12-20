@@ -89,6 +89,24 @@ require Cwd;
 # (taskkill /T on Windows, kill 9 elsewhere) and names TIMED OUT.
 sub _run_limit {
     my ( $limit, @cmd ) = @_;
+    # Windows list spawn wraps a spaced argument in double
+    # quotes without escaping quotes inside it, and the C
+    # runtime then re-splits it: the first hang guard passed
+    # a -e script holding print "..." and the child silently
+    # ran print looping722 (a bareword filehandle), exit 0,
+    # no output, build 1464. A spaced argument ending in a
+    # backslash escapes its closing quote the same way. No
+    # lawful argument here holds either shape (Windows paths
+    # cannot hold a double quote), so refuse loudly rather
+    # than run a different command than the cell names.
+    if ($WIN) {
+        for my $a (@cmd) {
+            die "harness: Windows argument holds a double quote: $a"
+              if $a =~ /"/;
+            die "harness: spaced Windows argument ends in a backslash: $a"
+              if $a =~ /\s/ && $a =~ /\\\z/;
+        }
+    }
     my ( $out_fh, $out_name ) = File::Temp::tempfile( UNLINK => 1 );
     my ( $err_fh, $err_name ) = File::Temp::tempfile( UNLINK => 1 );
     binmode $out_fh, ':raw'; binmode $err_fh, ':raw';
@@ -320,9 +338,15 @@ sub _cell_base { my $d = File::Spec->catdir( $base, 'c' . ++$seq ); make_path($d
 #    in bounded wall time. Without this the loop cells below
 #    could green by never returning, or eat the leg.
 {
+    # A script file, never -e: an inline script holds spaces
+    # and quotes, and Windows list spawn silently re-splits
+    # it (build 1464, see _run_limit).
+    my $loop = File::Spec->catfile( $base, 'looping722.pl' );
+    open my $lfh, '>', $loop or die "$loop: $!";
+    print {$lfh} "\$| = 1;\nprint \"looping722 ready\\n\";\n1 while 1;\n";
+    close $lfh or die "$loop: $!";
     my $t0 = time();
-    my ( $rc, $sig, $out, $err ) = _run_limit( 3, $^X, '-e',
-        '$| = 1; print "looping722 ready\n"; 1 while 1' );
+    my ( $rc, $sig, $out, $err ) = _run_limit( 3, $^X, $loop );
     my $elapsed = time() - $t0;
     diag "hang guard: rc=$rc sig=$sig elapsed=$elapsed err=$err";
     like( $out, qr/looping722 ready/, 'hang guard: the looping helper really ran' );
