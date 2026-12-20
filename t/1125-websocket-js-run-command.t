@@ -588,8 +588,8 @@ SKIP: {
 
     # Issue 701 diagnostic only, asserted nowhere: epochs and
     # producer state for the pre-549 fixed 8.5s follow.
-    diag '701 diag old: ' . explain( $obs->{diag701_old} || {} );
-    diag '701 diag delay: ' . explain( $obs->{diag701_delay} || {} );
+    diag explain '701 diag old: ', $obs->{diag701_old} || {};
+    diag explain '701 diag delay: ', $obs->{diag701_delay} || {};
 
     subtest 'timeout: a short timeout rejects as timeout and still cleans up' => sub {
         my $cell = $obs->{runcmd_timeout} || {};
