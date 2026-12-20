@@ -226,6 +226,43 @@ ok( ( $sa->{git741}{visible} // '' ) eq '&#x1F6A8;git'
           && @ub == 1 && ( $ub[0]{state} // '' ) eq 'ok'
           && $prompt !~ /title=|aria-label|: dirty/,
         '741 neighbours: macmenu leaves mac bar only, prompt PS1 gains no label' ) or diag $prompt;
+
+    # User-stopped macmenu collector (issue 294): the move never
+    # takes it, so its row stands on the mac bar and must carry
+    # its state in words like every other row. The stop lives on
+    # the collector's own status record, staged through the real
+    # collector store; a collector started strictly later than
+    # its stop is no longer stopped and leaves with menu741.
+    require Developer::Dashboard::Collector;
+    my $collectors = Developer::Dashboard::Collector->new( paths => $paths );
+    $collectors->write_status( 'halted741',
+        { stopped_at => '2026-12-20T10:00:00', last_completed_at => '2026-12-20T09:00:00',
+          running => 0, active_runs => 0 } );
+    $collectors->write_status( 'restarted741',
+        { stopped_at => '2026-12-20T10:00:00', last_started_at => '2026-12-20T11:00:00',
+          running => 1, active_runs => 1 } );
+    my $halted_rec    = $collectors->read_status('halted741');
+    my $restarted_rec = $collectors->read_status('restarted741');
+    ok( ( $halted_rec->{stopped_at} // '' ) eq '2026-12-20T10:00:00'
+          && ( $halted_rec->{last_completed_at} // '' ) lt '2026-12-20T10:00:00'
+          && !defined $halted_rec->{last_started_at}
+          && ( $restarted_rec->{last_started_at} // '' ) gt ( $restarted_rec->{stopped_at} // '' )
+          && !defined $collectors->read_status('menu741'),
+        '741 stopped premise: stop record stands, restarted started later, menu has no record' )
+      or diag explain [ $halted_rec, $restarted_rec ];
+    my @mac_stopped = $store->page_header_items( platform => 'macos', indicators => [
+        { name => 'menu741',      status => 'ok',      macmenu => 1 },
+        { name => 'halted741',    status => 'stopped', macmenu => 1, managed_by_collector => 1, alias => 'H' },
+        { name => 'restarted741', status => 'ok',      macmenu => 1, managed_by_collector => 1 },
+        { name => 'bar741',       status => 'dirty' },
+    ] );
+    ok( join( ',', map { $_->{prog} } @mac_stopped ) eq 'halted741,bar741'
+          && ( $mac_stopped[0]{state} // 'MISSING' ) eq 'stopped'
+          && $mac_stopped[0]{status} eq '&#x1F6A8;'
+          && $mac_stopped[0]{alias} eq 'H'
+          && ( $mac_stopped[1]{state} // '' ) eq 'dirty',
+        '741 neighbours: user-stopped macmenu row stands on mac bar with state stopped, menu and restarted leave' )
+      or diag explain \@mac_stopped;
 }
 
 SKIP: {
