@@ -100,7 +100,10 @@ sub norm { my ($p) = @_; $p = defined $p ? $p : ''; $p =~ s{\\}{/}g; $p =~ s{/\z
 # The .env walk alone resolves its cwd through path identity before
 # climbing, so its answers carry the resolved spelling: /private/var
 # on Mac where File::Temp staged /var (proof 1553, sole red, product
-# correct), a junction or short name resolved on Windows. Compare
+# correct). Windows is lexical and leg-proven (proof 1553 Windows
+# 33 PASS before this fix): Cwd::abs_path does not resolve symlinks
+# or junctions on Windows, so a junction-spelled temp would
+# false-red here - not handled and unjudged, never claimed. Compare
 # those answers as the same existing file, never as one spelling:
 # exact strength, since a distinct file above home or outside the
 # share canonicalises to itself and still reds. Every other seat
