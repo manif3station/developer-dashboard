@@ -35,7 +35,10 @@ use warnings;
 # rebuilds. That cell may pass on a quiet leg today; the staged cells are
 # the deterministic reds. Crash reds a cell, never the file.
 
-use Test::More;
+# Fixed plan: the only conditional cell is the FIFO control, a named
+# MSWin32 skip counting 1, so 101 holds on every leg and a dropped or
+# early-exiting cell reds the count.
+use Test::More tests => 101;
 use File::Spec;
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
@@ -573,8 +576,6 @@ for my $road (qw(portable watcher reject)) {
           or diag "merges=$s->{merges} content=" . content_of($snap);
     }, { deep => 1 } );
 }
-
-done_testing();
 
 __END__
 
