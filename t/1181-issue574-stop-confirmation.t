@@ -1017,6 +1017,155 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
 }
 
 
+
+# ORPHAN + STATUS DROP (Ruth 236eb854, Ryan ruling IN
+# both): fallback enumeration is configured names plus
+# *.pid only, so a collector removed from config with a
+# live unproven holder in loop.json and no pidfile is
+# dropped whole by stop-all/bare as quiet success -
+# pidfile orphans ARE enumerated, orphans are in intent.
+# Targets and the live-holder judge accept only
+# starting/running/error; stopped is ruled nobody, but
+# absent and unknown (stopping) status naming a live pid
+# are NOT nobody: stopped_at written, loop.json deleted,
+# quiet rc0 today. Whole drop class: enumeration x status
+# filter, configured/orphan, state-only/pidfile, correct/
+# no/mismatched name, error and string pid pinned here in
+# substance, not assumed uniform. Warning alone is never
+# success (bare captures it away). Dead controls rc0, no
+# latch, no over-refusal. Menu gated 551, 733 START
+# separate. Windows/Mac unrun never passes.
+{
+    local $ENV{HOME};
+    my @kids4;
+    my $sleeper4 = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'sleeper.pl' );
+    open my $sf5, '>', $sleeper4 or die $!; print {$sf5} "sleep 120;\n"; close $sf5;
+    my $spawn4 = sub {
+        my $fh; my $pid;
+        if ( $^O eq 'MSWin32' ) { $pid = system( 1, $^X, $sleeper4 ) }
+        else { $pid = open $fh, '-|', $^X, $sleeper4 }
+        push @kids4, [ $pid, $fh ]; return $pid;
+    };
+    my $live4 = $spawn4->();
+    my $dead4 = $spawn4->(); kill 'KILL', $dead4; waitpid( $dead4, 0 );
+    ok( kill( 0, $live4 ) && !kill( 0, $dead4 ),
+        'premise: orphan/status holder really live, dead control really dead' );
+    # Config (SupConfig) defines c574clean only, so any
+    # other directory name is a removed-from-config orphan.
+    my $make4 = sub {
+        my (%o) = @_;
+        my $dir_name = $o{dir} // 'c574clean';
+        $ENV{HOME} = tempdir( CLEANUP => 1 );
+        delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
+        my $paths = Developer::Dashboard::PathRegistry->new;
+        my $cols  = Developer::Dashboard::Collector->new( paths => $paths );
+        my $runner = Developer::Dashboard::CollectorRunner->new(
+            collectors => $cols, paths => $paths,
+            files => Developer::Dashboard::FileRegistry->new( paths => $paths ) );
+        my $m = bless { paths=>$paths, runner=>$runner, collectors=>$cols,
+            config=>Test::I574::SupConfig->new, starts=>[] },
+          'Test::I574::SupManager';
+        $cols->update_status( $dir_name, sub { +{ running=>1, active_runs=>1 } } );
+        my $dir = $paths->collector_dir($dir_name);
+        File::Path::make_path($dir);
+        my $loop = File::Spec->catfile( $dir, 'loop.json' );
+        my @fields;
+        push @fields, qq{"name":"$o{namefield}"} if defined $o{namefield};
+        push @fields, $o{string_pid} ? qq{"pid":"$o{holder}"} : qq{"pid":$o{holder}};
+        push @fields, qq{"status":"$o{status}"} if defined $o{status};
+        open my $fh, '>', $loop or die $!;
+        print {$fh} '{' . join( ',', @fields ) . '}';
+        close $fh;
+        if ( $o{pidfile} ) {
+            my $pf = File::Spec->catfile( $paths->collectors_root, "$dir_name.pid" );
+            open my $ph, '>', $pf or die $!; print {$ph} $o{holder}; close $ph;
+        }
+        return ( $m, $cols, $loop, $dir_name );
+    };
+    my $truth4 = sub {
+        my ( $cols, $loop, $name ) = @_;
+        my $st = $cols->read_status($name) || {};
+        return kill( 0, $live4 ) && $st->{running}
+          && !$st->{stopped_at} && -f $loop;
+    };
+    my $cell4 = sub {
+        my ( $label, $scope, %o ) = @_;
+        my ( $m, $cols, $loop, $name ) = $make4->(%o);
+        my $r; capture { $r = $m->stop_target( scope => $scope ) };
+        my ($rc) = run_lifecycle( 'stop', $r, $scope eq 'all' ? () : ('collector') );
+        ok( ( status_of( $r, $name ) // '' ) eq 'left standing'
+            && $truth4->( $cols, $loop, $name ) && rc_failure($rc),
+            "$label: left standing by name, no stopped_at, retained, rc 1..255" );
+    };
+    # Orphans: correct name all, mismatched structured,
+    # absent status all (enumeration x status together).
+    $cell4->( 'orphan correct-name all stop', 'all',
+        dir=>'c574orphan', namefield=>'c574orphan', status=>'running', holder=>$live4 );
+    $cell4->( 'orphan mismatched-name collector stop', 'collector',
+        dir=>'c574orphan', namefield=>'someone-else', status=>'running', holder=>$live4 );
+    $cell4->( 'orphan absent-status all stop', 'all',
+        dir=>'c574orphan', holder=>$live4 );
+    # No-name orphan, bare internal: warning captured away.
+    {
+        my ( $m, $cols, $loop, $name ) = $make4->(
+            dir=>'c574orphan', status=>'running', holder=>$live4 );
+        my ( @ret, $died );
+        capture { $died = !eval { @ret = $m->stop_collectors; 1 } };
+        my $text = join ' ', map { ref $_ eq 'HASH'
+            ? join( ' ', grep defined, values %$_ ) : $_ } @ret;
+        ok( ( $died || $text =~ /c574orphan.*left standing|left standing.*c574orphan/s )
+            && $truth4->( $cols, $loop, $name ),
+            'bare stop_collectors names the no-name orphan survivor or dies, never quiet success' );
+    }
+    # Restart over an orphan survivor starts nothing over it.
+    {
+        my ( $m, $cols, $loop, $name ) = $make4->(
+            dir=>'c574orphan', namefield=>'c574orphan', status=>'running', holder=>$live4 );
+        my $r; capture { $r = $m->restart_target( scope => 'collector' ) };
+        my ($rc) = run_lifecycle( 'restart', $r, 'collector' );
+        ok( ( status_of( $r, $name ) // '' ) eq 'left standing'
+            && !grep( { $_ eq 'c574orphan' } @{ $m->{starts} } )
+            && $truth4->( $cols, $loop, $name ) && rc_failure($rc),
+            'collector restart: orphan survivor left standing, no start by its name, rc 1..255' );
+    }
+    # Status filter, configured: absent, unknown, error
+    # no-name, string pid. Only stopped is ruled nobody.
+    $cell4->( 'absent status', 'collector',
+        namefield=>'c574clean', holder=>$live4 );
+    $cell4->( 'unknown stopping status', 'collector',
+        namefield=>'c574clean', status=>'stopping', holder=>$live4 );
+    $cell4->( 'error no-name', 'collector', status=>'error', holder=>$live4 );
+    $cell4->( 'string pid no-name', 'collector',
+        status=>'running', string_pid=>1, holder=>$live4 );
+    # Pidfile road beside an absent status: the pidfile
+    # holder must not be lost to the status filter either.
+    $cell4->( 'pidfile absent status', 'collector',
+        namefield=>'c574clean', pidfile=>1, holder=>$live4 );
+    # Dead controls: no latch, no survivor invented.
+    {
+        my ( $m, $cols, $loop, $name ) = $make4->(
+            dir=>'c574orphan', namefield=>'c574orphan', status=>'running', holder=>$dead4 );
+        my $r; capture { $r = $m->stop_target( scope => 'all' ) };
+        my ($rc) = run_lifecycle( 'stop', $r );
+        my $r2; capture { $r2 = $m->stop_target( scope => 'all' ) };
+        my ($rc2) = run_lifecycle( 'stop', $r2 );
+        ok( $rc == 0 && $rc2 == 0
+            && ( status_of( $r, $name ) // '' ) ne 'left standing',
+            'control: dead orphan rc0 twice, no latch, no survivor invented' );
+    }
+    for my $case ( [ 'dead absent status', undef ], [ 'dead unknown status', 'stopping' ] ) {
+        my ( $label, $status ) = @$case;
+        my ( $m, $cols, $loop, $name ) = $make4->(
+            namefield=>'c574clean', status=>$status, holder=>$dead4 );
+        my $r; capture { $r = $m->stop_target( scope => 'collector' ) };
+        my ($rc) = run_lifecycle( 'stop', $r, 'collector' );
+        ok( $rc == 0 && ( status_of( $r, $name ) // '' ) ne 'left standing',
+            "control: $label rc0, no over-refusal" );
+    }
+    kill 'KILL', $_->[0] for @kids4;
+    waitpid( $_->[0], 0 ) for @kids4;
+}
+
 done_testing();
 
 __END__
