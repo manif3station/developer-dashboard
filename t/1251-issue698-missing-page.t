@@ -156,6 +156,22 @@ sub intro_of {
     return $body =~ m{<section class="editor-intro">(.*?)</section>}s ? $1 : undef;
 }
 
+# Issue 725: words judged on what the user sees, never the
+# editor script or style, which carry cannot and standing of
+# their own.
+sub visible725 {
+    my ($body) = @_;
+    $body =~ s{<script\b[^>]*>.*?</script>}{}gsi;
+    $body =~ s{<style\b[^>]*>.*?</style>}{}gsi;
+    return $body;
+}
+sub uneditable725 {
+    my ($body) = @_;
+    my $v = visible725($body);
+    return $v =~ /(?:cannot|can not|can't|not editable|uneditable|not a saved page)/i
+      && $v =~ /(?:stands|standing|exists|already|bookmark)/i;
+}
+
 sub source_of {
     my ($body) = @_;
     return undef if $body !~ m{<textarea class="instruction-source"[^>]*>(.*?)</textarea>}s;
@@ -475,10 +491,15 @@ for my $case (@standing) {
     is( slurp_bytes("$root/$id"), $content,
         "698 premise: $name stands on disk byte exact before the editor" );
     my $r = request( path => $edit );
-    is( $r->[0], 200, "698: $name editor still opens 200, no new refusal" );
-    is( intro_of( $r->[2] ), $EXISTING,
-        "698: $name keeps the pre-698 standing intro word for word, never the missing words" )
-      or diag 'served intro: ' . ( intro_of( $r->[2] ) // '<none>' );
+    # Issue 725 moved this road: the standing blank editor 698
+    # left standing is the destruction 725 closes. The edit road
+    # now tells the truth, 200 or 409, and offers no saveable
+    # blank; the 698 judgement that stands is never missing.
+    ok( $r->[0] == 200 || $r->[0] == 409,
+        "698/725: $name editor answers 200 or 409, never a 404 or a fault" );
+    ok( uneditable725( $r->[2] ),
+        "698/725: $name is named standing and uneditable in visible words" )
+      or diag 'served: ' . substr( visible725( $r->[2] ) =~ s/\s+/ /gr, 0, 240 );
     is_deeply(
         { heading => count_of( $r->[2], 'This page does not exist yet' ),
           saved   => count_of( $r->[2], 'No page is saved' ),
@@ -486,9 +507,12 @@ for my $case (@standing) {
           blank   => count_of( $r->[2], 'blank starting point for that address' ) },
         { heading => 0, saved => 0, invite => 0, blank => 0 },
         "698: $name carries no missing claim and no save-to-create invitation anywhere whole body" );
-    is( source_of( $r->[2] ),
-        "TITLE: Developer Dashboard\n$sep\nBOOKMARK: $bookmark\n$sep\nHTML:\n\nBlank page\n",
-        "698: $name standing blank template unchanged exact, no new editor design" );
+    is_deeply(
+        { form => index( $r->[2], 'id="instruction-form"' ) >= 0 ? 1 : 0,
+          blank => index( $r->[2], 'Blank page' ) >= 0 ? 1 : 0,
+          blocks => count_of( $r->[2], 'already holds its own blocks' ) },
+        { form => 0, blank => 0, blocks => 0 },
+        "698/725: $name offers no saveable blank and no existing-blocks claim" );
     is( slurp_bytes("$root/$id"), $content,
         "698: $name GET stored nothing, the standing entry byte-identical after" );
   }
@@ -522,10 +546,15 @@ for my $case (
     ok( index( $bare->[2], $marker ) >= 0,
         "698 premise: $name bare road serves its own $marker, a page truly stands" );
     my $r = request( path => "/app/skill698/bookmarks/$page/edit" );
-    is( $r->[0], 200, "698: $name editor still opens 200, no new refusal" );
-    is( intro_of( $r->[2] ), $EXISTING,
-        "698: $name keeps the pre-698 standing intro word for word, never the missing words" )
-      or diag 'served intro: ' . ( intro_of( $r->[2] ) // '<none>' );
+    # Issue 725 moved this road: the standing blank editor 698
+    # left standing is the destruction 725 closes. The edit road
+    # now tells the truth, 200 or 409, and offers no saveable
+    # blank; the 698 judgement that stands is never missing.
+    ok( $r->[0] == 200 || $r->[0] == 409,
+        "698/725: $name editor answers 200 or 409, never a 404 or a fault" );
+    ok( uneditable725( $r->[2] ),
+        "698/725: $name is named standing and uneditable in visible words" )
+      or diag 'served: ' . substr( visible725( $r->[2] ) =~ s/\s+/ /gr, 0, 240 );
     is_deeply(
         { heading => count_of( $r->[2], 'This page does not exist yet' ),
           saved   => count_of( $r->[2], 'No page is saved' ),
@@ -533,9 +562,12 @@ for my $case (
           blank   => count_of( $r->[2], 'blank starting point for that address' ) },
         { heading => 0, saved => 0, invite => 0, blank => 0 },
         "698: $name carries no missing claim and no invitation anywhere whole body" );
-    is( source_of( $r->[2] ),
-        "TITLE: Developer Dashboard\n$sep\nBOOKMARK: /app/skill698/bookmarks/$page\n$sep\nHTML:\n\nBlank page\n",
-        "698: $name standing blank template unchanged exact, no new editor design" );
+    is_deeply(
+        { form => index( $r->[2], 'id="instruction-form"' ) >= 0 ? 1 : 0,
+          blank => index( $r->[2], 'Blank page' ) >= 0 ? 1 : 0,
+          blocks => count_of( $r->[2], 'already holds its own blocks' ) },
+        { form => 0, blank => 0, blocks => 0 },
+        "698/725: $name offers no saveable blank and no existing-blocks claim" );
     is( slurp_bytes("$skill_dir/$page"), $content,
         "698: $name GET stored nothing, the skill file byte-identical after" );
 }
