@@ -891,6 +891,132 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
 }
 
 
+# NO-NAME STATE (hostile 39d086, Ryan ruling IN whole):
+# loop.json naming a live unproven holder with no or a
+# mismatched name field, no pidfile. Stop-targets state
+# fallback requires the name to match and skips it;
+# structured re-adds pid undef, the verdict judges only
+# the target pid, record_stopped lands: stopped,
+# stopped_at, rc0, holder alive. Whole target-pid-only
+# class audited: structured, named, all rows and bare
+# (survivor dropped whole, plain success), collector
+# restart (starts over it). Pidfile roads already take
+# the live holder; _stop_loop_failures judges the holder;
+# web is 619/695. Menu gated 551, 733 start separate.
+# Windows/Mac unrun never passes.
+{
+    local $ENV{HOME};
+    my @kids3;
+    my $sleeper3 = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'sleeper.pl' );
+    open my $sf4, '>', $sleeper3 or die $!; print {$sf4} "sleep 120;\n"; close $sf4;
+    my $spawn3 = sub {
+        my $fh; my $pid;
+        if ( $^O eq 'MSWin32' ) { $pid = system( 1, $^X, $sleeper3 ) }
+        else { $pid = open $fh, '-|', $^X, $sleeper3 }
+        push @kids3, [ $pid, $fh ]; return $pid;
+    };
+    my $live3 = $spawn3->();
+    my $dead3 = $spawn3->(); kill 'KILL', $dead3; waitpid( $dead3, 0 );
+    my $make3 = sub {
+        my ( $holder, $namefield, $status ) = @_;
+        $status ||= 'running';
+        $ENV{HOME} = tempdir( CLEANUP => 1 );
+        delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
+        my $paths = Developer::Dashboard::PathRegistry->new;
+        my $cols  = Developer::Dashboard::Collector->new( paths => $paths );
+        my $runner = Developer::Dashboard::CollectorRunner->new(
+            collectors => $cols, paths => $paths,
+            files => Developer::Dashboard::FileRegistry->new( paths => $paths ) );
+        my $m = bless { paths=>$paths, runner=>$runner, collectors=>$cols,
+            config=>Test::I574::SupConfig->new, starts=>[] },
+          'Test::I574::SupManager';
+        $cols->update_status( 'c574clean', sub { +{ running=>1, active_runs=>1 } } );
+        my $dir = $paths->collector_dir('c574clean');
+        File::Path::make_path($dir);
+        my $loop = File::Spec->catfile( $dir, 'loop.json' );
+        open my $fh, '>', $loop or die $!;
+        print {$fh} '{'
+          . ( defined $namefield ? qq{"name":"$namefield",} : '' )
+          . qq{"pid":$holder,"status":"$status"} . '}';
+        close $fh;
+        return ( $m, $cols, $loop );
+    };
+    my $truth = sub {
+        my ( $cols, $loop ) = @_;
+        my $st = $cols->read_status('c574clean') || {};
+        return kill( 0, $live3 ) && $st->{running}
+          && !$st->{stopped_at} && -f $loop;
+    };
+    # Structured, no name field.
+    {
+        my ( $m, $cols, $loop ) = $make3->( $live3, undef );
+        my $r; capture { $r = $m->stop_target( scope => 'collector' ) };
+        is( status_of( $r, 'c574clean' ), 'left standing',
+            'no-name state holder: row left standing, never stopped' );
+        ok( $truth->( $cols, $loop ),
+            'no-name: holder untouched, running unchanged, no stopped_at, record retained' );
+        my ($rc)  = run_lifecycle( 'stop', $r, 'collector' );
+        my ($jrc) = run_lifecycle( 'stop', $r, 'collector', '-o', 'json' );
+        ok( rc_failure($rc) && rc_failure($jrc),
+            'no-name survivor exits 1..255 in table and JSON, never rc0' );
+    }
+    # Named road, mismatched name; starting status too.
+    for my $case ( [ 'mismatched name', 'someone-else', 'running', 1 ],
+                   [ 'no-name starting', undef, 'starting', 0 ] ) {
+        my ( $label, $nf, $status, $named ) = @$case;
+        my ( $m, $cols, $loop ) = $make3->( $live3, $nf, $status );
+        my $r;
+        capture { $r = $m->stop_target( scope => 'collector',
+            $named ? ( name => 'c574clean' ) : () ) };
+        my ($rc) = run_lifecycle( 'stop', $r, 'collector' );
+        ok( ( status_of( $r, 'c574clean' ) // '' ) eq 'left standing'
+            && $truth->( $cols, $loop ) && rc_failure($rc),
+            "$label: left standing, no stopped_at, retained, rc 1..255" );
+    }
+    # All rows and bare internal: dropped whole is not truth.
+    {
+        my ( $m, $cols, $loop ) = $make3->( $live3, undef );
+        my $r; capture { $r = $m->stop_target( scope => 'all' ) };
+        my ($rc) = run_lifecycle( 'stop', $r );
+        ok( ( status_of( $r, 'c574clean' ) // '' ) eq 'left standing'
+            && $truth->( $cols, $loop ) && rc_failure($rc),
+            'all stop: no-name survivor registers left standing, rc 1..255, never dropped' );
+    }
+    {
+        my ( $m, $cols, $loop ) = $make3->( $live3, undef );
+        my ( @ret, $died );
+        capture { $died = !eval { @ret = $m->stop_collectors; 1 } };
+        my $text = join ' ', map { ref $_ eq 'HASH'
+            ? join( ' ', grep defined, values %$_ ) : $_ } @ret;
+        ok( ( $died || $text =~ /c574clean.*left standing|left standing.*c574clean/s )
+            && $truth->( $cols, $loop ),
+            'bare stop_collectors names the no-name survivor or dies, never plain success' );
+    }
+    # Restart: nothing started over the survivor.
+    {
+        my ( $m, $cols, $loop ) = $make3->( $live3, undef );
+        my $r; capture { $r = $m->restart_target( scope => 'collector' ) };
+        my ($rc) = run_lifecycle( 'restart', $r, 'collector' );
+        ok( ( status_of( $r, 'c574clean' ) // '' ) eq 'left standing'
+            && !@{ $m->{starts} } && $truth->( $cols, $loop )
+            && rc_failure($rc),
+            'collector restart: no-name survivor left standing, no start over it, rc 1..255' );
+    }
+    # Dead control: no over-refusal.
+    {
+        my ( $m, $cols, $loop ) = $make3->( $dead3, undef );
+        my $r; capture { $r = $m->stop_target( scope => 'collector' ) };
+        my ($rc) = run_lifecycle( 'stop', $r, 'collector' );
+        my $st = $cols->read_status('c574clean') || {};
+        ok( ( status_of( $r, 'c574clean' ) // '' ) eq 'stopped'
+            && $rc == 0 && !$st->{running},
+            'control: dead no-name holder stopped rc0, no survivor invented' );
+    }
+    kill 'KILL', $_->[0] for @kids3;
+    waitpid( $_->[0], 0 ) for @kids3;
+}
+
+
 done_testing();
 
 __END__
