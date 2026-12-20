@@ -104,7 +104,7 @@ my $A = 'ws:cmd:a744:fix744.echo';
 my $B = 'ws:cmd:b744:fix744.echo';
 my $C = 'ws:collector:c744';
 my $D = 'ws:cmd:d744:fix744.echo';
-my $CELLS = 18;
+my $CELLS = 19;
 
 SKIP: {
     skip 'the library was not served', $CELLS if !$served;
@@ -331,6 +331,27 @@ SKIP: {
               . 'both fresh and terminal delivered '
               . '(single-slot shield reds here)' )
           or diag $JSON->encode($w);
+    }
+    {
+        my $y = $obs{cycle} || {};
+        my @verbs = @{ $y->{verbs} || [] };
+        my $leave = @verbs && $verbs[0] eq "unsubscribe $A";
+        my @want_verbs = $leave
+          ? ( "unsubscribe $A", $A, "unsubscribe $A", $A )
+          : ( $A, "unsubscribe $A", $A );
+        my @want_refusals = $leave
+          ? ("Subscription refused: this connection is not subscribed to '$A'")
+          : ();
+        ok( $ended_ok->($y) && $y->{held}
+              && join( ',', @verbs ) eq join( ',', @want_verbs )
+              && join( "\n", @{ $y->{refusals} || [] } ) eq join( "\n", @want_refusals )
+              && join( ',', @{ $markers->( $y->{got} ) } )
+                eq 'first-cycle,closing-cycle,cycle-fresh-744,cycle-terminal-744',
+            'second unsubscribe cycle before any answer lands: '
+              . 'the armed exception for the first leave stands, '
+              . 'refusal log whole either shape, final fresh and '
+              . 'terminal delivered' )
+          or diag $JSON->encode($y);
     }
 }
 

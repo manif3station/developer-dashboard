@@ -444,3 +444,29 @@ function ended(r, id, got, tag) {
     { payload: 'two-d-terminal-744', kind: 'closing' }]);
   obs('twoEnded', { preA, preD, verbs, heldA, heldD, refusals, gotA, gotD });
 }
+
+// 14. Second cycle before any answer (hostile): ended,
+// unsubscribe, subscribe, unsubscribe, subscribe, all one
+// turn. The first leave's refusal is still in flight when
+// the second (held, silently accepted) leave is made, so a
+// shield assignment that re-judges ended-ness alone clears
+// the armed exception and the stale refusal then drops the
+// final fresh stream the server holds.
+{
+  const r = realm(); const got = [];
+  const pre = ended(r, A, got, 'cycle');
+  const sentBefore = r.sock.sent.length;
+  r.lib.unsubscribe(A);
+  r.lib.subscribe(A, handler(got));
+  r.lib.unsubscribe(A);
+  r.lib.subscribe(A, handler(got));
+  const verbs = r.sock.sent.slice(sentBefore);
+  r.server.pump(r.sock);
+  const held = r.server.held.has(A);
+  const refusals = r.server.log.filter((f) => f.kind === 'refusal')
+    .map((f) => f.payload);
+  r.server.stream(r.sock, A, [
+    { payload: 'cycle-fresh-744' },
+    { payload: 'cycle-terminal-744', kind: 'closing' }]);
+  obs('cycle', { pre, verbs, held, refusals, got });
+}
