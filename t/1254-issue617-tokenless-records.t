@@ -4306,7 +4306,7 @@ SKIP: {
                     return @_ >= 3 ? CORE::open( $g, $_[1], @_[ 2 .. $#_ ] )
                       : CORE::open( $g, $_[1] );
                 }
-                if ( $FAILREAD617U && @_ >= 3 && $_[1] eq '<'
+                if ( $FAILREAD617U && @_ >= 3 && $_[1] =~ /\A<(?::|\z)/
                     && defined $_[2] && !ref $_[2] && $_[2] eq $TGT617U ) {
                     $! = 13;
                     return 0;
@@ -4314,7 +4314,7 @@ SKIP: {
                 my $r = @_ >= 3 ? CORE::open( $_[0], $_[1], @_[ 2 .. $#_ ] )
                   : @_ == 2 ? CORE::open( $_[0], $_[1] )
                   :           CORE::open( $_[0] );
-                if ( $r && @_ >= 3 && $_[1] eq '>' && defined $_[2]
+                if ( $r && @_ >= 3 && $_[1] =~ /\A>(?::|\z)/ && defined $_[2]
                     && !ref $_[2] && $_[2] eq $TGT617U && !defined $WFD617U ) {
                     $WFD617U = fileno( $_[0] );
                 }
@@ -4508,14 +4508,27 @@ I617U
 # unlink, the normal Windows collision case. The
 # unreadable never-unlink cell stands ruled beside it.
 SKIP: {
-    skip '617 Windows replace cells drive the Windows roads from POSIX (symlink, CORE fault child); Windows leg owed named, never a pass', 11
+    skip '617 Windows replace cells drive the Windows roads from POSIX (symlink, CORE fault child); Windows leg owed named, never a pass', 16
       if $^O eq 'MSWin32';
     require POSIX;
     my $child617r = <<'I617R';
-        our ( $TGT617R, $FAULT617R, $FAILREAD617R, $WFD617R, $RFD617R, $PARTIAL617R );
+        our ( $TGT617R, $FAULT617R, $FAILREAD617R, $WFD617R, $RFD617R, $PARTIAL617R, $PRINT617R );
         BEGIN {
             ( $TGT617R, $FAULT617R, $FAILREAD617R ) = @ARGV[ 2, 3, 4 ];
             $PARTIAL617R = $ARGV[6] // 0;
+            $PRINT617R = $ARGV[7] // 0;
+            # print itself cannot be overridden, and a buffered
+            # print to a full device faults at close, so a print
+            # failure with close succeeding is staged as a tied
+            # handle over the really-truncated file: PRINT and
+            # WRITE fail ENOSPC, CLOSE succeeds. A close-only
+            # check cannot green it (June, 20 Dec 2026).
+            { package I617TieR;
+              sub TIEHANDLE { bless {}, shift }
+              sub PRINT  { CORE::print "I617R PRINTFAULT\n"; $! = 28; 0 }
+              sub PRINTF { CORE::print "I617R PRINTFAULT\n"; $! = 28; 0 }
+              sub WRITE  { CORE::print "I617R PRINTFAULT\n"; $! = 28; 0 }
+              sub CLOSE { 1 } sub BINMODE { 1 } sub FILENO { -1 } }
             require Symbol;
             *CORE::GLOBAL::open = sub (*;$@) {
                 if ( defined $_[0] && !ref $_[0] ) {
@@ -4523,7 +4536,7 @@ SKIP: {
                     return @_ >= 3 ? CORE::open( $g, $_[1], @_[ 2 .. $#_ ] )
                       : CORE::open( $g, $_[1] );
                 }
-                if ( $FAILREAD617R && @_ >= 3 && $_[1] eq '<'
+                if ( $FAILREAD617R && @_ >= 3 && $_[1] =~ /\A<(?::|\z)/
                     && defined $_[2] && !ref $_[2] && $_[2] eq $TGT617R ) {
                     $! = 13;
                     return 0;
@@ -4531,11 +4544,12 @@ SKIP: {
                 my $r = @_ >= 3 ? CORE::open( $_[0], $_[1], @_[ 2 .. $#_ ] )
                   : @_ == 2 ? CORE::open( $_[0], $_[1] )
                   :           CORE::open( $_[0] );
-                if ( $r && @_ >= 3 && $_[1] eq '>' && defined $_[2]
+                if ( $r && @_ >= 3 && $_[1] =~ /\A>(?::|\z)/ && defined $_[2]
                     && !ref $_[2] && $_[2] eq $TGT617R ) {
                     $WFD617R->{ fileno( $_[0] ) } = 1;
+                    if ($PRINT617R) { CORE::close( $_[0] ); tie *{ $_[0] }, 'I617TieR'; }
                 }
-                if ( $r && @_ >= 3 && $_[1] eq '<' && defined $_[2]
+                if ( $r && @_ >= 3 && $_[1] =~ /\A<(?::|\z)/ && defined $_[2]
                     && !ref $_[2] && $_[2] eq $TGT617R ) {
                     $RFD617R->{ fileno( $_[0] ) } = 1;
                 }
@@ -4596,20 +4610,29 @@ SKIP: {
             return CORE::unlink($p);
         };
         my $ret;
-        my $ok = eval { $ret = $runner->_replace_state_file( $src, $tgt ); 1 };
+        my $ok;
+        if ( $ARGV[8] ) {
+            my @r;
+            $ok = eval { @r = $runner->_overwrite_state_file_in_place( $src, $tgt ); 1 };
+            $ret = $r[0];
+            my $text = $r[1] // '';
+            $text =~ s/\s+/ /g;
+            print "I617R HELPER " . ( $r[0] ? 1 : 0 ) . "|$text\n" if $ok;
+        }
+        else { $ok = eval { $ret = $runner->_replace_state_file( $src, $tgt ); 1 }; }
         my $err = $@ // '';
         $err =~ s/\s+/ /g;
         print $ok ? "I617R RESULT " . ( $ret ? 1 : 0 ) . "\n"
           : "I617R DIED " . substr( $err, 0, 4000 ) . "\n";
 I617R
     my $run617r = sub {
-        my ( $h, $src, $tgt, $fault, $failread, $rename_after, $partial ) = @_;
+        my ( $h, $src, $tgt, $fault, $failread, $rename_after, $partial, $printfault, $direct ) = @_;
         my $words = '';
         {
             local $ENV{PERL5LIB} = _child_perl5lib();
             open my $ph, '-|', '/bin/sh', '-c', 'exec "$@" 2>&1', 'sh',
               $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch",
-              '-e', $child617r, $h, $src, $tgt, $fault, $failread, $rename_after // 0, $partial // 0
+              '-e', $child617r, $h, $src, $tgt, $fault, $failread, $rename_after // 0, $partial // 0, $printfault // 0, $direct // 0
               or die "i617 replace child: $!";
             local $/;
             $words = <$ph> // '';
@@ -4735,6 +4758,180 @@ I617R
               && $words =~ /(?:prior[^.]*could not be restored|restore[^.]*(?:fail|unable))/i,
             '617 replace: a faulted restore close is named in the death, the held prior is never silently lost to an unchecked print or close' )
           or diag "words=$words";
+    }
+
+    # June visitor (20 Dec 2026). Symlink policy on the
+    # SUCCESS road, Ryan ruled: preserved and refused
+    # loudly, never written through. The faulted cell above
+    # cannot see it - unfaulted, the helper's -f follows the
+    # link and publishes into the backing as success.
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( "$h/backing.json", $prior617r );
+        my $linked = symlink "$h/backing.json", $tgt;
+        my $words = $run617r->( $h, $src, $tgt, 0, 0 );
+        ok( $linked && $words =~ /I617R DIED .*(?:refus|symlink|link|not a regular)/i
+              && -l $tgt && ( readlink($tgt) // '' ) eq "$h/backing.json"
+              && _slurp617("$h/backing.json") eq $prior617r
+              && -f $src && _slurp617($src) eq $payload617r,
+            '617 replace: an unfaulted symlink to a regular prior is refused loudly on the success road, link and backing byte-exact and the source unconsumed, never written through' )
+          or diag "words=$words backing=" . _slurp617("$h/backing.json")
+            . " src=" . ( -f $src ? _slurp617($src) : 'gone' );
+    }
+    {
+        # Restore print failure, close succeeding: every
+        # target print faults, no close fault at all, so a
+        # close-only restore check greens nothing here.
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( $tgt, $prior617r );
+        my $words = $run617r->( $h, $src, $tgt, 0, 0, 0, 0, 1 );
+        ok( $words =~ /I617R PRINTFAULT/ && $words !~ /CLOSEFAULT/
+              && $words =~ /I617R DIED/
+              && $words =~ /(?:prior[^.]*could not be restored|restore[^.]*(?:fail|unable))/i,
+            '617 replace: a faulted restore print with close succeeding is named in the death, a close-only check never greens an unchecked print' )
+          or diag "words=$words";
+    }
+    # The helper restore seat driven directly, not assumed
+    # the caller's road: a locked source reaches the helper
+    # before the caller judges the entry at all.
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( "$h/backing.json", $prior617r );
+        my $linked = symlink "$h/backing.json", $tgt;
+        my $words = $run617r->( $h, $src, $tgt, 0, 0, 0, 0, 0, 1 );
+        ok( $linked && $words =~ /I617R HELPER 0\|.*(?:refus|symlink|link|not a regular)/i
+              && -l $tgt && ( readlink($tgt) // '' ) eq "$h/backing.json"
+              && _slurp617("$h/backing.json") eq $prior617r && -f $src,
+            '617 helper: the in-place helper itself refuses an unfaulted symlink loudly, link and backing exact, source standing' )
+          or diag "words=$words backing=" . _slurp617("$h/backing.json");
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( $tgt, $prior617r );
+        my $words = $run617r->( $h, $src, $tgt, 1, 0, 0, 0, 0, 1 );
+        ok( $words =~ /I617R CLOSEFAULT/
+              && $words =~ /I617R HELPER 0\|/
+              && $words =~ /(?:prior[^.]*could not be restored|restore[^.]*(?:fail|unable))/i,
+            '617 helper: a faulted helper restore close is named in its own error, never silently lost' )
+          or diag "words=$words";
+    }
+    {
+        my ( $h, $src, $tgt ) = $stage617r->();
+        _write_raw( $tgt, $prior617r );
+        my $words = $run617r->( $h, $src, $tgt, 0, 0, 0, 0, 1, 1 );
+        ok( $words =~ /I617R PRINTFAULT/ && $words !~ /CLOSEFAULT/
+              && $words =~ /I617R HELPER 0\|/
+              && $words =~ /(?:prior[^.]*could not be restored|restore[^.]*(?:fail|unable))/i,
+            '617 helper: a faulted helper restore print with close succeeding is named in its own error' )
+          or diag "words=$words";
+    }
+}
+
+# 617 CRLF prior (June, 20 Dec 2026): the deciding leg is
+# Windows, so this block skips nothing. A prior carrying
+# CRLF and bare LF, wholly failed publish (rename and
+# PowerShell denied, every target close faulted after the
+# real close), must stand byte-exact: a text-mode read and
+# restore turns the bare LF into CRLF on Windows and the
+# proven record is not the record that stood. Raw slurp
+# here, never _slurp617 (text). Child is a script file
+# with its own output file, no /bin/sh, forward slashes.
+{
+    my $child617w = <<'I617W';
+        our ( $TGT617W, $WFD617W );
+        BEGIN {
+            $TGT617W = $ARGV[2];
+            open STDOUT, '>', $ARGV[4] or die $!;
+            open STDERR, '>&', \*STDOUT;
+            require Symbol;
+            *CORE::GLOBAL::open = sub (*;$@) {
+                if ( defined $_[0] && !ref $_[0] ) {
+                    my $g = Symbol::qualify_to_ref( $_[0], scalar caller );
+                    return @_ >= 3 ? CORE::open( $g, $_[1], @_[ 2 .. $#_ ] )
+                      : CORE::open( $g, $_[1] );
+                }
+                my $r = @_ >= 3 ? CORE::open( $_[0], $_[1], @_[ 2 .. $#_ ] )
+                  : @_ == 2 ? CORE::open( $_[0], $_[1] )
+                  :           CORE::open( $_[0] );
+                $WFD617W->{ fileno( $_[0] ) } = 1
+                  if $r && @_ >= 3 && $_[1] =~ /\A>(?::|\z)/
+                  && defined $_[2] && !ref $_[2] && $_[2] eq $TGT617W;
+                return $r;
+            };
+            *CORE::GLOBAL::close = sub (;*) {
+                if ( @_ && defined fileno( $_[0] ) && $WFD617W->{ fileno( $_[0] ) } ) {
+                    delete $WFD617W->{ fileno( $_[0] ) };
+                    CORE::close( $_[0] );
+                    print "I617W CLOSEFAULT\n";
+                    $! = 28;
+                    return 0;
+                }
+                return @_ ? CORE::close( $_[0] ) : CORE::close();
+            };
+        }
+        use Developer::Dashboard::Collector;
+        use Developer::Dashboard::CollectorRunner;
+        use Developer::Dashboard::FileRegistry;
+        use Developer::Dashboard::PathRegistry;
+        my ( $h, $src, $tgt ) = @ARGV[ 0, 1, 2 ];
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $h );
+        my $runner = Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+            files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+            paths => $paths );
+        no warnings 'redefine';
+        *Developer::Dashboard::CollectorRunner::is_windows = sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_rename_path = sub { $! = 13; 0 };
+        *Developer::Dashboard::CollectorRunner::_replace_path_via_powershell =
+          sub { return ( 0, 'ps denied' ) };
+        *Developer::Dashboard::CollectorRunner::_unlink_path = sub {
+            my ($p) = $_[1];
+            print "I617W UNLINK $p\n";
+            return 0 if index( $p, "$h/" ) != 0;
+            return CORE::unlink($p);
+        };
+        if ( $ARGV[3] ) {
+            my @r = eval { $runner->_overwrite_state_file_in_place( $src, $tgt ) };
+            print "I617W HELPER " . ( $r[0] ? 1 : 0 ) . " $@\n";
+        }
+        else {
+            my $ok = eval { $runner->_replace_state_file( $src, $tgt ); 1 };
+            print $ok ? "I617W RESULT 1\n" : "I617W DIED $@\n";
+        }
+I617W
+    my $raw617w = sub {
+        open my $fh, '<:raw', $_[0] or return undef;
+        local $/;
+        my $b = <$fh>;
+        CORE::close $fh;
+        return $b // '';
+    };
+    my $run617w = sub {
+        my ($direct) = @_;
+        my $h = tempdir( CLEANUP => 1 );
+        $h =~ s{\\}{/}g;
+        my $prior = "{\"pid\":9,\"ticks\":111}\r\nbare\nend\r\n";
+        _write_raw( "$h/state.pending", '{"pid":617}' );
+        _write_raw( "$h/state.json",    $prior );
+        _write_raw( "$h/child.pl",      $child617w );
+        local $ENV{PERL5LIB} = _child_perl5lib();
+        system $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch",
+          "$h/child.pl", $h, "$h/state.pending", "$h/state.json", $direct, "$h/out";
+        return ( $prior, $raw617w->("$h/state.json"), $raw617w->("$h/out") // '' );
+    };
+    {
+        my ( $prior, $got, $words ) = $run617w->(0);
+        ok( $words =~ /I617W CLOSEFAULT/ && $words =~ /I617W DIED/
+              && defined $got && $got eq $prior,
+            '617 CRLF: a CRLF and bare-LF prior stands byte-exact after a wholly failed replace, raw read and restore, on the Windows leg too' )
+          or diag "words=$words got=" . unpack( 'H*', $got // '' );
+    }
+    {
+        my ( $prior, $got, $words ) = $run617w->(1);
+        ok( $words =~ /I617W CLOSEFAULT/ && $words =~ /I617W HELPER 0/
+              && defined $got && $got eq $prior,
+            '617 CRLF helper: the in-place helper restores a CRLF and bare-LF prior byte-exact on failure' )
+          or diag "words=$words got=" . unpack( 'H*', $got // '' );
     }
 }
 
