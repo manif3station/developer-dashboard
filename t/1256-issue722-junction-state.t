@@ -988,36 +988,78 @@ SKIP: {
     chdir $xbase or die "chdir $xbase: $!";
     chdir $b     or die "chdir $b: $!";
     $ENV{"=$letter:"} = $xbase;
-    is( _norm( Cwd::getdcwd("$letter:") ), _norm($xbase),
-        'premise different drive: that drive current directory is the cell directory, process back on the base drive' );
+    # Build 1548, Windows x64, proved the staging seam: Perl
+    # chdir is SetCurrentDirectory only and never writes the
+    # CRT per-drive bookkeeping, and a =$letter: assigned after
+    # CRT start is ignored in this process - in-process
+    # getdcwd answered the drive ROOT, rel2abs walked
+    # Z:\linkhome722, identity fell back supplied, while the
+    # C child, whose CRT starts from the inherited =$letter:,
+    # keyed the real tree whole. A shell sets =$letter: before
+    # it spawns anything, so the Perl answers here are derived
+    # in a child Perl under the same environment copy the
+    # helper gets - the process shape a real HOME arrives in,
+    # never assumed and never in-process.
     my $probe = File::Spec->catfile( $b, 'dcwd722.pl' );
     open my $pfh, '>', $probe or die "$probe: $!";
-    print {$pfh} "use Cwd ();\nprint Cwd::getdcwd(\$ARGV[0]);\n";
+    print {$pfh} <<'PROBE722';
+use strict;
+use warnings;
+use Cwd ();
+my ( $mode, @a ) = @ARGV;
+if ( $mode eq 'dcwd' ) { print Cwd::getdcwd( $a[0] ); }
+elsif ( $mode eq 'link' ) { print( -l $a[0] ? 1 : 0 ); }
+elsif ( $mode eq 'identity' ) {
+    require Developer::Dashboard::PathIdentity;
+    print Developer::Dashboard::PathIdentity::_path_identity(
+        $a[0], empty_fallback => 1 );
+}
+elsif ( $mode eq 'key' ) {
+    require Developer::Dashboard::PathRegistry;
+    $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $a[0];
+    print Developer::Dashboard::PathRegistry->new(
+        home => $a[1], cwd => $a[2],
+        workspace_roots => [ $a[2] ], project_roots => [ $a[2] ]
+    )->state_root_key;
+}
+else { die "unknown probe mode $mode" }
+PROBE722
     close $pfh or die "$probe: $!";
-    my $child_dcwd;
-    {
+    my $child_perl = sub {
+        my (@args) = @_;
         local %ENV = %ENV;
         delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
-        my ( $rc, $sig, $out, $err ) = _run( $^X, $probe, "$letter:" );
-        diag "premise different drive child probe: rc=$rc dcwd=$out err=$err";
-        $child_dcwd = $out;
-    }
+        my ( $rc, $sig, $out, $err ) = _run(
+            $^X,
+            '-I' . File::Spec->catdir( $REPO, 'blib', 'lib' ),
+            '-I' . File::Spec->catdir( $REPO, 'blib', 'arch' ),
+            '-I' . File::Spec->catdir( $REPO, 'lib' ),
+            $probe, @args );
+        die "different drive child probe @args rc=$rc sig=$sig err=$err"
+          if $rc != 0 || $sig != 0;
+        return $out;
+    };
+    my $child_dcwd = $child_perl->( 'dcwd', "$letter:" );
+    diag "premise different drive child probe: dcwd=$child_dcwd";
     is( _norm($child_dcwd), _norm($xbase),
-        'premise different drive: the child inherits that drive current directory under the helper environment copy' );
+        'premise different drive: that drive current directory is the cell directory in a spawned process' );
+    is( _norm( Cwd::getcwd() ), _norm($b),
+        'premise different drive: the process is back on the base drive' );
     ok( -d $spelling, 'premise different drive: the spelling is a directory from the base drive' );
-    ok( -l $spelling, 'premise different drive: -l sees the junction through that spelling' );
-    my $home  = _identity($spelling);
+    is( $child_perl->( 'link', $spelling ), '1',
+        'premise different drive: -l sees the junction through that spelling in a spawned Perl' );
+    my $home  = $child_perl->( 'identity', $spelling );
     my $cwd   = File::Spec->catdir( $home, 'work' );
     my $state = File::Spec->catdir( $b, 'state' );
     diag "premise different drive: spelling=$spelling identity=$home decoy=$decoy";
     isnt( $home, File::Spec->canonpath($spelling),
         'premise different drive: real identity and supplied spelling differ, so a supplied fallback reds' );
-    isnt( _perl_key( { state => $state }, $spelling, $cwd ),
-          _perl_key( { state => $state }, $decoy, $cwd ),
+    isnt( $child_perl->( 'key', $state, $spelling, $cwd ),
+          $child_perl->( 'key', $state, $decoy, $cwd ),
         'premise different drive: the Perl key differs from the process-cwd decoy, so strip-drive keys the wrong tree and reds' );
     my $fx = _fixture( label => 'different drive', home => $home, cwd => $cwd,
                        state => $state );
-    is( _perl_key( $fx, $spelling, $cwd ), $fx->{key},
+    is( $child_perl->( 'key', $state, $spelling, $cwd ), $fx->{key},
         'premise different drive: the Perl-derived key is the plain real key' );
     _judge( $fx, 'different-drive junction home', $spelling, $cwd );
     delete $ENV{"=$letter:"};
@@ -1170,7 +1212,9 @@ SKIP: {
     my $decoy_layer = File::Spec->catdir( $b, 'leaf722', '.developer-dashboard' );
     make_path($decoy_layer);
     my $marker = File::Spec->catfile( $decoy_layer, 'decoy722.txt' );
-    open my $mfh, '>', $marker or die "$marker: $!";
+    # Raw: a text-mode write spells the newline CRLF on
+    # Windows and the raw slurp below reds untouched (1548).
+    open my $mfh, '>:raw', $marker or die "$marker: $!";
     print {$mfh} "decoy722 whole\n";
     close $mfh or die "$marker: $!";
     my $spelling = $letter . ':leaf722';
