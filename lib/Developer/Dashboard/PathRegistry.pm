@@ -1457,10 +1457,12 @@ sub project_root_for {
 
     my $dir = defined $start_dir && $start_dir ne '' ? $start_dir : $self->current_working_directory;
     return if !defined $dir || $dir eq '';
+    return if !Developer::Dashboard::PathIdentity::_ancestor_walk_examinable($dir);
 
     while ($dir) {
         return $dir if -d File::Spec->catdir( $dir, '.git' );
 
+        last if Developer::Dashboard::PathIdentity::_ancestor_walk_at_bound($dir);
         my $parent = dirname($dir);
         last if $parent eq $dir;
         $dir = $parent;
@@ -2243,12 +2245,25 @@ sub _ancestor_runtime_layers {
     my $stop_identity;
     my $dir = $cwd;
     while ($dir) {
+        # Issue 782 seventh walk: home intake is raw, so the stop
+        # directory itself can stand at or above a UNC share root
+        # (share root, bare server or rooted home). Bound the climb
+        # itself, not only the examination seam: the bare server is
+        # never examined, and the share root is examined exactly
+        # once by the climb and is its last directory, so the loop
+        # never climbs lexically through the bare server to the
+        # current drive root. Home's own runtime lookup above is
+        # intake, unchanged. POSIX is untouched (the bound is
+        # MSWin32 only) and extended-length UNC stays unjudged,
+        # falling through as before.
+        last if !Developer::Dashboard::PathIdentity::_ancestor_walk_examinable($dir);
         for my $candidate ( $self->_existing_layer_dirs_for($dir) ) {
             next if $home_runtime{ _identity_comparison_key( $self->_path_identity($candidate) ) };
             my $visible_candidate = $self->_display_path($candidate);
             unshift @layers, $visible_candidate;
         }
         last if $dir eq $stop_dir;
+        last if Developer::Dashboard::PathIdentity::_ancestor_walk_at_bound($dir);
         # Resolve a symlink-spelled boundary only once per walk. Deferring this
         # preserves the exact-string fast path when cwd is already the boundary.
         $stop_identity = _identity_comparison_key( $self->_path_identity($stop_dir) )
