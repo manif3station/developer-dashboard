@@ -97,6 +97,26 @@ my @WALK_PACKAGES = qw(
 
 sub norm { my ($p) = @_; $p = defined $p ? $p : ''; $p =~ s{\\}{/}g; $p =~ s{/\z}{} if length($p) > 1; return $p }
 
+# The .env walk alone resolves its cwd through path identity before
+# climbing, so its answers carry the resolved spelling: /private/var
+# on Mac where File::Temp staged /var (proof 1553, sole red, product
+# correct), a junction or short name resolved on Windows. Compare
+# those answers as the same existing file, never as one spelling:
+# exact strength, since a distinct file above home or outside the
+# share canonicalises to itself and still reds. Every other seat
+# returns its input spelling (dirname and canonpath only, read in
+# project_root_for, the toolchain walks and the watch constructions),
+# so those cells keep their exact lexical comparisons.
+sub same_file {
+    my ( $a, $b ) = @_;
+    return 1 if norm($a) eq norm($b);
+    my $canon = sub {
+        my $resolved = eval { Cwd::abs_path( $_[0] ) };
+        return norm( defined $resolved && length $resolved ? $resolved : $_[0] );
+    };
+    return $canon->($a) eq $canon->($b);
+}
+
 # A fresh staged tree: share/, server/, driveroot/ and drive/ are the
 # local faces of //localhost/sh782, //localhost, the current drive
 # root and C: (root and drive-relative top share one face; every cell
@@ -259,7 +279,7 @@ SKIP: {
     local $ENV{HOME} = File::Spec->catdir( $root, 'home' );
     my @files = Developer::Dashboard::CLI::Ticket::_workspace_env_files(
         cwd => File::Spec->catdir( $root, 'home', 'a' ) );
-    ok( @files == 1 && norm( $files[0] ) eq norm($home_env),
+    ok( @files == 1 && same_file( $files[0], $home_env ),
         'control: home still bounds the .env walk, file above home never leaks' )
       or diag "files=@files";
 }
@@ -527,8 +547,8 @@ SKIP: {
           if defined $bad;
         my ( $files, $cand, $dirs ) = env_drive();
         my @norm_files = map { norm($_) } @{$files};
-        ok( grep( { $_ eq norm("$realunc\\env\\.env") } @norm_files )
-              && grep( { $_ eq norm("$realunc\\env\\a\\.env") } @norm_files )
+        ok( grep( { same_file( $_, "$realunc\\env\\.env" ) } @{$files} )
+              && grep( { same_file( $_, "$realunc\\env\\a\\.env" ) } @{$files} )
               && !grep( { $_ eq '/.env' || $_ eq '//localhost/.env' } @norm_files )
               && !forbidden( @{$cand} ) && !forbidden( @{$dirs} ),
             'windows real IO: .env chain takes the share files, bare server and drive root never candidates' )
