@@ -158,7 +158,8 @@ encodes or stores C<print 123;> for the Ajax worker to execute.
 The browser editor opens a page in a workspace: a section
 rail stands permanently on the left, the page's blocks stand
 in the centre, and a guidance panel states a summary, a HEAD
-callout while HEAD is missing, and how Tab works.
+callout while HEAD is missing, how Tab works, and finally how
+saving works.
 
 =begin html
 
@@ -186,7 +187,8 @@ rail only.
 
 HEAD is named in the rail, the rail states that pressing Tab
 never seeds it, and it can be added from the rail. The
-guidance panel states how Tab works; the block-head
+guidance panel states how Tab works and how saving works; the
+block-head
 behaviour below is the workspace's own, not words the panel
 carries. A block head
 names its section and state: a single-line TITLE stands as an
@@ -202,6 +204,26 @@ to miss: if the page needs a browser title or meta tags, it says, add
 HEAD from the section list. And it notes that each section
 that is not on this page yet carries a purpose line in the
 section list; long runs of code blocks share one.
+
+The guide ends with "How saving works", one paragraph judged
+the way saving itself judges the page, never by block presence
+alone, and only one of three states ever renders. A page that
+cannot save yet - a root or transient page with no page id, an
+empty or whitespace BOOKMARK being no id - reads: "This page
+cannot save yet. Add a BOOKMARK first - it names the page and
+where it is saved. After that, edits save automatically when
+you move out of the editor, and Save page saves straight away."
+A page that can save reads: "Edits save automatically when you
+move out of the editor, and Save page saves straight away." A
+saved or named page is that state whatever its BOOKMARK says,
+missing, empty or whitespace included, because its route names
+it; a transient page carrying an id is too, and BOOKMARK 0 is
+an id. A skill page gets its own words, never either saving
+promise: "This is a skill page. Skill pages are read only, so
+edits here are not saved." The section is rendered with the
+page; adding or removing a BOOKMARK trues it on the next
+render, not live in the open editor. An invalid-id BOOKMARK is
+not judged again in the guide.
 
 A saved page opens in the same workspace, with its own blocks
 in the centre and their true states in the rail. At 900px
@@ -239,8 +261,31 @@ a server error, or a 2xx under the wrong media type leaves the disk
 unknown, never assumed saved - that 2xx may have stored the edit
 whole, so it is an invalid acknowledgement, not a refusal, nothing
 is marked saved, and the same text blurred again asks again.
-Failure is shown in an alert, an expired session (401 or 407) in
-its own words with the edit still in the editor. Navigation waits
+Failure is shown in an alert, never one generic line for every
+cause. An expired session (401 or 407) stands in its own words
+with the edit still in the editor, and keeps precedence. A
+refusal the server itself names as the missing BOOKMARK - the
+structured acknowledgement error exactly "no BOOKMARK to save",
+under its own content type, never a status code alone and never
+client state - reads: "Save failed: this page has no BOOKMARK
+yet. Add a BOOKMARK first - it names the page and where it is
+saved - then save again. The edit is still here." Only the
+autosave post is structured that way, nothing stored: 403 by
+default, with transient token URLs disabled, and the same exact
+structured refusal at 409 where
+C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS> enables them;
+adding a valid BOOKMARK then saving succeeds without retyping. Any
+other explicit refusal, an invalid-id BOOKMARK included, keeps
+the generic "Save failed: the edit could not be saved." rather
+than blaming the BOOKMARK, and an unconfirmed save says the
+disk is unknown in its own words. Carriers that cannot alert -
+the closing beacon or keepalive, and Play's form submit - carry
+no alert. By default, with transient token URLs disabled, a
+form Play or Save with no BOOKMARK is refused into the editor
+standing at its 403, typed whole. Where transient token URLs are
+enabled it is not refused that way: the page answers as a
+transient page, rendered or in the editor at 200, and nothing is
+stored. Navigation waits
 for the acknowledgement it depends on, latest intent wins between
 a waiting Save and Play, and a navigation that has not landed in
 60 seconds unlocks with a visible notice rather than standing
