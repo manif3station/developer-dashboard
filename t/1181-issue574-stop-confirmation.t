@@ -1955,6 +1955,206 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         ok( $ok,
             'update proven readable orphan no pidfile: qualified die before any script, or proven stopped first, never a script over the standing loop' );
     }
+    # UPDATE MATRIX, TABLE-DRIVEN (Ruth cbab1a22, Ryan root
+    # cause: one cell per named shape is the wrong shape).
+    # Status vocabulary derived from lib itself, not assumed:
+    # CollectorRunner writes loop.json status running (609,
+    # 912), starting (719), error (959, 1191), and
+    # _shutdown_loop (3977) stopped or its caller's
+    # lifetime-owner-gone (2632); merge writes (997, 3876)
+    # carry no status and preserve it. Readers know
+    # starting/running/error and exclude only stopped
+    # (_live_stop_holder, _loop_record_confirms). 'stopping'
+    # is written nowhere: it is the unrecognised row, beside
+    # absent and empty. Only stopped is nobody, and a valid
+    # live pidfile pid is judged before the state, so stopped
+    # behind a live pidfile still claims a holder.
+    # Matrix: source (configured, orphan beside dead clean) x
+    # presence (loop.json+pidfile, loop.json only, pidfile
+    # only, directory only) x contents (unknown, live
+    # unproven holder, live recorded worker with dead or
+    # absent loop pid, proven, dead) x every non-stopped
+    # status. Collapses, by code path: unknown bytes are torn
+    # and [] only - _unknown_loop_record is one decoder judge,
+    # ref ne HASH, so empty/"x"/0/false/null are that same
+    # branch (pinned on stop above); proven status is running
+    # plus one error row - marker identity reads no status,
+    # only the record-confirm road excludes stopped; dead
+    # controls sample statuses, a dead pid claims nobody in
+    # _live_stop_holder whatever the string. Mechanism
+    # undictated; Ruth's road, _live_stop_holder plus recorded
+    # workers regardless of status, closes it as a class.
+    # Housekeeper 736, watchdog/quiesce/start 733,
+    # supervisor-not-stopped-by-update and menu 551 stand out.
+    my @statuses6 = (
+        [ running => 'running' ], [ starting => 'starting' ],
+        [ error => 'error' ],
+        [ 'lifetime-owner-gone' => 'lifetime-owner-gone' ],
+        [ absent => undef ], [ 'unrecognised stopping' => 'stopping' ],
+        [ empty => '' ],
+    );
+    my $json6 = sub {
+        my (%f) = @_;
+        my @p;
+        push @p, qq("pid":$f{pid}) if defined $f{pid};
+        push @p, qq("status":"$f{status}") if defined $f{status};
+        push @p, qq("active_worker_pids":[$f{worker}]) if $f{worker};
+        return '{' . join( ',', @p ) . '}';
+    };
+    # Stage one row: orphan rows stand beside a dead readable
+    # configured collector. Returns everything a verdict needs.
+    my $stage6 = sub {
+        my ( $source, $loop_bytes, $pid_bytes ) = @_;
+        my $name = $source eq 'orphan' ? 'c574orphan' : 'c574clean';
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+            $source eq 'orphan' ? qq({"pid":$dead5,"status":"running"}) : undef );
+        $pidfile5->( $paths, 'c574clean', $dead5 ) if $source eq 'orphan';
+        $cols->update_status( $name, sub { +{ running=>1, active_runs=>1 } } );
+        my $dir = $paths->collector_dir($name);
+        File::Path::make_path($dir);
+        my $target = File::Spec->catfile( $dir, 'loop.json' );
+        if ( defined $loop_bytes ) {
+            open my $fh, '>', $target or die $!;
+            print {$fh} $loop_bytes; close $fh;
+        }
+        my $pf = File::Spec->catfile( $paths->collectors_root, "$name.pid" );
+        $pidfile5->( $paths, $name, $pid_bytes ) if defined $pid_bytes;
+        return ( $m, $cols, $paths, $name, $target, $pf );
+    };
+    my $kept6 = sub {
+        my ( $cols, $name, $loop, $loop_bytes, $pf, $pid_bytes ) = @_;
+        my $st = $cols->read_status($name) || {};
+        return $st->{running} && !$st->{stopped_at}
+          && ( !defined $loop_bytes || ( $slurp5->($loop) // "\0" ) eq $loop_bytes )
+          && ( !defined $pid_bytes  || ( $slurp5->($pf)   // "\0" ) eq "$pid_bytes" );
+    };
+    my $die6 = sub { $die_ok->( $_[0] ) || $die_live->( $_[0] ) };
+    # One live/unknown row: qualified die before any script,
+    # holder or worker not killed unproven, files byte-identical.
+    my $row6 = sub {
+        my ( $label, $source, $loop_bytes, $pid_bytes, $live ) = @_;
+        my ( $m, $cols, $paths, $name, $loop, $pf )
+          = $stage6->( $source, $loop_bytes, $pid_bytes );
+        my $premise = ( !$live || kill( 0, $live ) )
+          && ( defined $loop_bytes ? -f $loop : !-e $loop )
+          && ( defined $pid_bytes  ? -f $pf   : !-e $pf );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( $premise && $died && $die6->($err) && !$ran
+            && ( !$live || kill( 0, $live ) )
+            && $kept6->( $cols, $name, $loop, $loop_bytes, $pf, $pid_bytes ),
+            "update matrix $label: qualified die before any script, not killed unproven, files byte-identical" );
+    };
+    for my $source (qw(configured orphan)) {
+        for my $st (@statuses6) {
+            my ( $slabel, $status ) = @$st;
+            for my $presence (qw(pidfile loop-only)) {
+                my $holder = $spawn5->();
+                $row6->( "$source live unproven holder $presence status $slabel",
+                    $source, $json6->( pid => $holder, status => $status ),
+                    $presence eq 'pidfile' ? $holder : undef, $holder );
+                my $worker = $spawn5->();
+                $row6->( "$source live worker dead loop $presence status $slabel",
+                    $source,
+                    $json6->( pid => $dead5, status => $status, worker => $worker ),
+                    $presence eq 'pidfile' ? $dead5 : undef, $worker );
+            }
+            my $worker = $spawn5->();
+            $row6->( "$source live worker absent loop pid loop-only status $slabel",
+                $source, $json6->( status => $status, worker => $worker ),
+                undef, $worker );
+        }
+        for my $bytes ( $torn, '[]' ) {
+            my $blabel = $bytes eq '[]' ? 'array' : 'torn';
+            $row6->( "$source unknown $blabel dead pidfile", $source, $bytes, $dead5, 0 );
+            $row6->( "$source unknown $blabel loop-only",   $source, $bytes, undef,  0 );
+        }
+        # Pidfile only, no loop.json: a source on its own. Live
+        # unproven, and unknown pidfile contents - zero is
+        # invalid, never dead; torn or empty names no readable
+        # holder and no record proves nobody.
+        my $holder = $spawn5->();
+        $row6->( "$source pidfile-only live unproven holder",
+            $source, undef, $holder, $holder );
+        for my $p ( [ zero => '0' ], [ torn => 'abc' ], [ empty => '' ] ) {
+            $row6->( "$source pidfile-only $p->[0] pidfile",
+                $source, undef, $p->[1], 0 );
+        }
+        # Stopped behind a valid live pidfile: _live_stop_holder
+        # judges the pidfile first, so this claims a holder.
+        my $sholder = $spawn5->();
+        $row6->( "$source stopped record live pidfile holder", $source,
+            $json6->( pid => $sholder, status => 'stopped' ), $sholder, $sholder );
+    }
+    # Proven rows: the one shape a fix may legitimately stop.
+    # Qualified die before any script with the holder standing,
+    # or the holder proven stopped and only then a script
+    # (a later restart failure is not this verdict).
+    for my $case (
+        [ configured => 'loop+pidfile', 'running' ],
+        [ configured => 'loop-only',    'running' ],
+        [ configured => 'pidfile-only', 'running' ],
+        [ orphan     => 'loop+pidfile', 'running' ],
+        [ orphan     => 'loop-only',    'running' ],
+        [ orphan     => 'pidfile-only', 'running' ],
+        [ orphan     => 'loop-only',    'error' ],
+    ) {
+        my ( $source, $presence, $status ) = @$case;
+        my ( $m, $cols, $paths, $name, $loop, $pf ) = $stage6->( $source, undef, undef );
+        my ( $pid, $proven ) = $spawn_proven5->( $m, $name );
+        my $bytes = $presence eq 'pidfile-only' ? undef
+          : $json6->( pid => $pid, status => $status );
+        if ( defined $bytes ) {
+            open my $fh, '>', $loop or die $!; print {$fh} $bytes; close $fh;
+        }
+        my $pid_bytes = $presence eq 'loop-only' ? undef : $pid;
+        $pidfile5->( $paths, $name, $pid_bytes ) if defined $pid_bytes;
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        my $alive = kill( 0, $pid ) ? 1 : 0;
+        if ( $alive && open my $sfh, '<', "/proc/$pid/stat" ) {
+            my $stat = <$sfh>; close $sfh;
+            $alive = 0 if ( $stat // '' ) =~ /\) Z /;
+        }
+        elsif ( $alive && $^O ne 'MSWin32' && !-d '/proc' ) {
+            $alive = 0 if qx(ps -o state= -p $pid 2>/dev/null) =~ /Z/;
+        }
+        ok( $proven && !( $ran && $alive )
+            && ( !$alive
+              || ( $died && $die6->($err) && !$ran
+                && $kept6->( $cols, $name, $loop, $bytes, $pf, $pid_bytes ) ) ),
+            "update matrix $source proven $presence status $status: qualified die before any script, or proven stopped first, never a script over the standing loop" );
+    }
+
+    # Controls, no over-refusal, no latch: dead, stopped
+    # loop-only (ruled nobody), unparseable or zero state pid,
+    # directory only. The script runs every time.
+    my $control6 = sub {
+        my ( $label, $source, $loop_bytes, $pid_bytes ) = @_;
+        my ( $m, $cols, $paths, $name, $loop, $pf )
+          = $stage6->( $source, $loop_bytes, $pid_bytes );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( !$died && $ran,
+            "control update matrix $label: script runs, no latch, no over-refusal" );
+    };
+    for my $source (qw(configured orphan)) {
+        $control6->( "$source dead loop+pidfile running", $source,
+            $json6->( pid => $dead5, status => 'running' ), $dead5 );
+        $control6->( "$source dead loop-only absent status", $source,
+            $json6->( pid => $dead5 ), undef );
+        $control6->( "$source dead worker loop-only error", $source,
+            $json6->( pid => $dead5, status => 'error', worker => $dead5 ), undef );
+        $control6->( "$source pidfile-only dead", $source, undef, $dead5 );
+        $control6->( "$source directory only", $source, undef, undef );
+        my $holder = $spawn5->();
+        $control6->( "$source stopped live holder loop-only", $source,
+            $json6->( pid => $holder, status => 'stopped' ), undef );
+        my $worker = $spawn5->();
+        $control6->( "$source stopped live worker loop-only", $source,
+            $json6->( pid => $dead5, status => 'stopped', worker => $worker ), undef );
+        $control6->( "$source unparseable state pid", $source,
+            '{"pid":"abc","status":"running"}', undef );
+        $control6->( "$source zero state pid", $source,
+            '{"pid":0,"status":"running"}', undef );
+    }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
 }
