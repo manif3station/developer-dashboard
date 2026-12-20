@@ -181,7 +181,9 @@ sub web_result {
             targets    => $a{targets},
             running    => $a{running} || {},
             proven     => $a{proven}  || [],
-            starts     => [],
+            starts     => [], calls=>[], web_starts=>0,
+            configured => $a{configured} || ['c1'],
+            ( exists $a{web_pid} ? ( web_pid=>$a{web_pid} ) : () ),
         }, $class;
     }
     sub _collector_stop_targets { return map { +{%$_} } @{ $_[0]->{targets} } }
@@ -194,7 +196,8 @@ sub web_result {
         my $self = shift;
         return @{ $self->{proven} } ? shift @{ $self->{proven} } : 0;
     }
-    sub stop_web              { return 37629 }
+    sub stop_web { return exists $_[0]->{web_pid} ? $_[0]->{web_pid} : 37629 }
+    sub _restart_web_with_retry { $_[0]->{web_starts}++; return 37630 }
     sub _identity_snapshot    { return {} }
     sub _reap_child_process   { return 1 }
     sub _gated_signal { my ($s,$sig,$proof,$pid)=@_; $s->{running}{$pid}=0; return 1 }
@@ -202,7 +205,18 @@ sub web_result {
         my ($s,%a)=@_; push @{ $s->{starts} }, $a{name};
         return { name=>$a{name}, pid=>555001 };
     }
-    sub start_collectors { my $s=shift; push @{ $s->{starts} }, '(all)'; return () }
+    # Records names/args whole: a filtered start must not
+    # false-red. Real start_collectors: non-empty names is
+    # the filter, no/empty names starts every configured
+    # non-manual collector. Exclude-style keys honoured too.
+    sub start_collectors {
+        my ($s,%a)=@_; push @{ $s->{calls} }, \%a;
+        my @ex = map { @{ $a{$_}||[] } } grep { /exclud|skip|without/ } keys %a;
+        my %ex=map{$_=>1}@ex;
+        my @n = $a{names} && @{ $a{names} } ? @{ $a{names} }
+              : grep { !$ex{$_} } @{ $s->{configured} };
+        return map { +{ name=>$_, pid=>555002 } } @n;
+    }
     sub stop_progress_tasks   { return [] }
     sub restart_progress_tasks { return [] }
 }
@@ -326,6 +340,112 @@ sub run_with {
     is_deeply( $m->{starts}, ['c1'], 'control: proven collector started exactly once' );
     like( $out, qr/restarted/, 'control: proven restart reported restarted' );
 }
+
+# --- Seam census (second fault at this gate, root cause,
+# not the named cell only). Roads: stop/restart x all/web/
+# collector unnamed/named (+empty-stopped restart) x web
+# survivor/stopped/down, collector unproven/proof-lost/
+# dead/proven/mixed/none x result/table/JSON/rc/progress.
+# Matrix of record with Ryan; below is every in-scope road
+# the cells above did not already pin. Runner-die and
+# proven-refusing TERM/KILL die loudly (t/09, t/100), never
+# false success. Menu integration gated after 551.
+sub started_over {
+    my ($m,$name)=@_;
+    return 1 if grep { $_ eq $name } @{ $m->{starts} };
+    for my $a (@{ $m->{calls} }) {
+        my @ex=map{@{ $a->{$_}||[] }} grep{/exclud|skip|without/} keys %$a;
+        next if grep { $_ eq $name } @ex;
+        return 1 if !($a->{names} && @{ $a->{names} });
+        return 1 if grep { $_ eq $name } @{ $a->{names} };
+    }
+    return 0;
+}
+sub status_of { my($r,$n)=@_; my($c)=grep{$_->{name} eq $n} @{ $r->{collectors}||[] }; return $c ? $c->{status} : undef }
+sub mixed_manager { my(%a)=@_; Test::I574::Manager->make(
+    targets=>[{name=>'c1',pid=>424242},{name=>'c2',pid=>424243}],
+    running=>{424242=>1}, configured=>['c1','c2'], %a) }
+sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
+    targets=>[{name=>'c1',pid=>424242}], running=>{}, %a) }
+
+{   # GATING: all-scope restart, collector survivor. Web
+    # outcome not dictated (a collector does not block it).
+    my $m=unproven_manager(); my @ev; my $r;
+    my (undef,$err)=capture { $r=$m->restart_target(scope=>'all',
+        progress=>sub{push @ev,{ %{ $_[0] } }}) };
+    like($err,qr/unproven.*left standing/s,'premise: all restart stop half warned left standing');
+    is(status_of($r,'c1'),'left standing','all restart result carries c1 left standing, survivor never vanishes or restarted');
+    ok(!started_over($m,'c1'),'no start over c1: no unfiltered start_collectors, c1 in no names');
+    my @mine=grep{$_->{task_id} eq 'stop_collector:c1'} @ev;
+    is(@mine ? $mine[-1]{status} : undef,'failed','all restart progress for c1 failed, never done');
+    my ($rc,$out)=run_with(unproven_manager(),'restart');
+    ok(rc_failure($rc),'all restart over collector survivor exits 1..255');
+    like($out,qr/c1\s+left standing/,'table names c1 left standing');
+    my ($jrc,$jout)=run_with(unproven_manager(),'restart','-o','json');
+    ok(rc_failure($jrc) && $jout =~ /"status"\s*:\s*"left standing"/,'JSON parity all restart survivor');
+}
+{   # All restart: web survivor; both survivors; clean.
+    my $m=dead_manager(web_pid=>0); my $r;
+    capture { $r=$m->restart_target(scope=>'all') };
+    is($r->{web}{status},'left standing','all restart web survivor left standing');
+    is($m->{web_starts},0,'no web start over the standing generation');
+    my ($rc)=run_with(dead_manager(web_pid=>0),'restart');
+    ok(rc_failure($rc),'all restart web survivor exits 1..255');
+    my $b=unproven_manager(web_pid=>0); my $br;
+    capture { $br=$b->restart_target(scope=>'all') };
+    ok($br->{web}{status} eq 'left standing' && (status_of($br,'c1')//'') eq 'left standing'
+       && !$b->{web_starts} && !started_over($b,'c1'),
+       'both survivors: both left standing, nothing started over either');
+    my ($brc)=run_with(unproven_manager(web_pid=>0),'restart');
+    ok(rc_failure($brc),'both survivors exit 1..255');
+    my ($crc,$cout)=run_with(dead_manager(),'restart');
+    is($crc,0,'control: clean all restart rc=0');
+    like($cout,qr/restarted/,'control: clean all restart reported restarted');
+    my ($src)=run_with(dead_manager(),'stop');
+    is($src,0,'control: clean all stop rc=0, no over-refusal');
+}
+{   # Web scope real road: survivor, down-already restart.
+    my $m=dead_manager(web_pid=>0);
+    my ($rc,$out)=run_with($m,'restart','web');
+    ok(rc_failure($rc) && !$m->{web_starts},'restart web survivor: failure rc, no start');
+    my $d=dead_manager(web_pid=>undef);
+    my ($drc)=run_with($d,'restart','web');
+    ok($drc==0 && $d->{web_starts}==1,'control: web down already restarts rc=0, 0 and undef read apart');
+    my ($nrc)=run_with(dead_manager(web_pid=>undef),'stop','web');
+    is($nrc,0,'control: stop web not running rc=0 real road');
+}
+{   # Named stop; proof-lost restart; no-target roads.
+    my $r; capture { $r=unproven_manager()->stop_target(scope=>'collector',name=>'c1') };
+    is(status_of($r,'c1'),'left standing','named collector stop survivor left standing');
+    my $m=unproven_manager(proven=>[1]); my $pr;
+    capture { $pr=$m->restart_target(scope=>'collector') };
+    ok((status_of($pr,'c1')//'') eq 'left standing' && !started_over($m,'c1'),
+       'proof lost before send: restart left standing, no start');
+    my $none=sub{ Test::I574::Manager->make(targets=>[],running=>{}) };
+    my ($rc,$out)=run_with($none->(),'stop','collector');
+    ok($rc==0 && $out =~ /not running/,'control: no collector targets not running rc=0');
+    my ($rrc,$rout)=run_with($none->(),'restart','collector');
+    ok($rrc==0 && $rout =~ /restarted/,'control: empty-stopped restart starts configured rc=0');
+}
+{   # Mixed survivor+dead: survivor truth every scope;
+    # whether the clean one starts is not dictated
+    # (blanket abort is fail-safe, filtered start fine).
+    my $r; capture { $r=mixed_manager()->stop_target(scope=>'collector') };
+    ok((status_of($r,'c1')//'') eq 'left standing' && (status_of($r,'c2')//'') eq 'stopped',
+       'mixed stop: c1 left standing beside c2 stopped');
+    my ($rc)=run_with(mixed_manager(),'stop','collector');
+    ok(rc_failure($rc),'mixed stop exits 1..255');
+    for my $scope (['collector'],[]) {
+        my $m=mixed_manager(); my $rr;
+        capture { $rr=$m->restart_target(scope=>@$scope?'collector':'all') };
+        my $label=@$scope?'collector':'all';
+        ok((status_of($rr,'c1')//'') eq 'left standing' && !started_over($m,'c1'),
+           "mixed $label restart: c1 left standing, no start over c1");
+        my ($xrc)=run_with(mixed_manager(),'restart',@$scope);
+        ok(rc_failure($xrc),"mixed $label restart exits 1..255");
+    }
+}
+
 
 # Boundary (Ryan, 19 Dec 2026, confirmed 20 Dec): 619 owns
 # family completeness and 551 the menu isolation; the old
