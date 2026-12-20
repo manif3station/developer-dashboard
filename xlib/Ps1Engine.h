@@ -1165,6 +1165,12 @@ static int ps1_ascii_fold_equal(const char *a, const char *b) {
 
 static int ps1_dir_case_sensitive(const char *dir) {
 #ifdef _WIN32
+    /* CreateFileA on the same ANSI bytes and process codepage as
+       every other file road here (stat, fopen, _fullpath): no
+       CP_UTF8/CP_ACP conversion in this query alone, which would
+       diverge from the roads that read the files, and no wide
+       claim. A name outside the ACP is unreadable by the product
+       whole and is a separate ticket, not absorbed in 723. */
     HANDLE h = CreateFileA(dir, 0,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
@@ -1188,12 +1194,21 @@ static int ps1_dir_case_sensitive(const char *dir) {
 }
 #endif
 
-/* Leading-separator class: 2 UNC/extended, 1 rooted, 0 plain.
- * Identities in different classes never compare equal, so an
- * extended-length spelling is never folded onto the plain one. */
+/* Leading-separator class: on Windows 2 UNC/extended, 1 rooted,
+ * 0 plain. Identities in different classes never compare equal,
+ * so an extended-length spelling is never folded onto the plain
+ * one. The split is Windows-only (issue 723 hostile fault 3):
+ * POSIX has one rooted class, because Perl canonpath collapses
+ * leading separators there ("//x" is "/x") and components are
+ * separator-blind, so //, /// and / spellings compare exactly as
+ * they did before 723 and a sibling prefix stays refused. */
 static int ps1_identity_root_class(const char *path) {
     if (!ps1_is_sep(path[0])) return 0;
+#ifdef _WIN32
     return ps1_is_sep(path[1]) ? 2 : 1;
+#else
+    return 1;
+#endif
 }
 
 /* One component pair at index i, governed by the root side's
@@ -1262,6 +1277,49 @@ static int same_or_descendant_path(const char *path, const char *root) {
     int ok = same_or_descendant_identity(pid, rid);
     free(pid); free(rid);
     return ok;
+}
+
+/* Issue 723 hostile fault 2: the securing seat's suffix. A layer
+ * matched by identity can stand in a different case spelling from
+ * the directory inside it, and the exact spec_abs2rel then yields
+ * ".." for a real descendant (Perl File::Spec::Win32 abs2rel
+ * answers the plain suffix there). So when every base component
+ * equals the path's under the same ps1_component_equal the
+ * identity match used - ASCII fold only, a case-sensitive
+ * governing parent still exact, a vanished parent tolerant as
+ * Perl's volume answer - the suffix is the path's remaining
+ * components in the path's own spelling. Anything else (another
+ * root class, a component that does not equal, a shorter path)
+ * falls back to the exact spec_abs2rel whole, so a divergence
+ * the identity match did not judge still dies in the caller as
+ * before. This seat only: spec_abs2rel itself stays exact, so
+ * the git branch caller keeps its case verbatim. POSIX
+ * components compare exactly, so nothing changes there. */
+static char *ps1_descendant_suffix(const char *path, const char *base) {
+    char *cwd = process_cwd();
+    char *apath = spec_rel2abs_base(path, cwd);
+    char *abase = spec_rel2abs_base(base, cwd);
+    free(cwd);
+    int na = 0, nb = 0;
+    char **ca = split_components(apath, &na);
+    char **cb = split_components(abase, &nb);
+    int ok = ps1_identity_root_class(apath) == ps1_identity_root_class(abase)
+        && na >= nb && (nb > 0 || ps1_identity_root_class(abase) > 0);
+    for (int i = 0; ok && i < nb; i++)
+        ok = ps1_component_equal(abase, cb, i, ca[i], cb[i]);
+    char *suffix = NULL;
+    if (ok) {
+        Buf b; buf_init(&b);
+        for (int i = nb; i < na; i++) {
+            if (b.len > 0) buf_putc(&b, '/');
+            buf_puts(&b, ca[i]);
+        }
+        suffix = b.data ? b.data : xstrdup("");
+    }
+    free_components(ca, na);
+    free_components(cb, nb);
+    free(apath); free(abase);
+    return suffix ? suffix : spec_abs2rel(path, base);
 }
 
 /* PathIdentity::current_working_directory: a verified logical PWD
@@ -1522,7 +1580,7 @@ static void secure_dir_permissions(Paths *p, const char *dir) {
     if (!layer_root || !*layer_root) { free(layer_root); return; }
     if (fs_is_dir(layer_root)) apply_dir_mode(layer_root);
     if (strcmp(dir, layer_root) == 0) { free(layer_root); return; }
-    char *suffix = spec_abs2rel(dir, layer_root);
+    char *suffix = ps1_descendant_suffix(dir, layer_root);
     if (spec_is_absolute(suffix)) ps1_die("Runtime directory is not a lexical descendant of its layer: %s", dir);
     int ncomp = 0;
     char **comps = split_components(suffix, &ncomp);
