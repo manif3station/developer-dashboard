@@ -13,7 +13,7 @@ use File::Spec;
 use Time::HiRes qw(time);
 use Errno qw(ENOENT ENOTDIR);
 
-use Developer::Dashboard::JSON qw(json_encode_stored json_decode_stored json_normalize_booleans);
+use Developer::Dashboard::JSON qw(json_encode_stored json_decode_stored json_decode_stored_state json_normalize_booleans);
 use Developer::Dashboard::WriteSequence qw(next_write_number destination_state_root);
 use Developer::Dashboard::CronSchedule ();
 use Developer::Dashboard::IndicatorStore::Watch;
@@ -1387,7 +1387,7 @@ sub _read_indicator_file {
         my $signature = $self->_indicator_file_signature($file);
         my $persistent = $self->{_indicator_file_bytes_cache} ||= {};
         if ( exists $persistent->{$file} && $persistent->{$file}{signature} eq $signature ) {
-            $item = defined $persistent->{$file}{raw} ? json_decode_stored( $persistent->{$file}{raw} ) : undef;
+            $item = $self->_decode_indicator_status( $persistent->{$file}{raw} );
         }
         else {
             $self->{_indicator_sync_file_changed} = 1
@@ -1400,7 +1400,7 @@ sub _read_indicator_file {
             else {
                 delete $persistent->{$file};
             }
-            $item = defined $raw ? json_decode_stored($raw) : undef;
+            $item = $self->_decode_indicator_status($raw);
         }
     }
     else {
@@ -1435,7 +1435,28 @@ sub _indicator_file_signature {
 sub _read_indicator_file_uncached {
     my ( $self, $file ) = @_;
     my $raw = $self->_read_indicator_file_bytes_uncached($file);
-    return defined $raw ? json_decode_stored($raw) : undef;
+    return $self->_decode_indicator_status($raw);
+}
+
+# _decode_indicator_status($raw)
+# The one decode seam for indicator status bytes, whichever road
+# read them: uncached, persistent sync cache fresh, or persistent
+# cache hit. A status file is derived state a concurrent writer
+# may have left truncated, so bytes that are absent, empty,
+# whitespace, malformed, trailing-garbage, or valid JSON that is
+# not a hash read exactly as a missing file, with no raw parser
+# text on any surface; every write road then overwrites the file
+# with valid state instead of dying on its own re-read. Forgiving
+# covers the decode, never the read: a file that cannot be opened
+# or closed still dies in _read_indicator_file_bytes_uncached,
+# naming the file. A valid hash, an empty hash included, stands
+# field for field.
+# Input: raw status bytes, or undef when the file is missing.
+# Output: indicator hash reference, or undef read as missing.
+sub _decode_indicator_status {
+    my ( $self, $raw ) = @_;
+    my $item = json_decode_stored_state($raw);
+    return ref($item) eq 'HASH' ? $item : undef;
 }
 
 # _read_indicator_file_bytes_uncached($file)
@@ -1529,8 +1550,10 @@ record as a hash reference.
 
 Takes an indicator name and returns the first record found under that
 name, searching the indicator roots in lookup order, or C<undef> when no
-root holds one. Only absence is quiet: a status file that exists but
-cannot be read, or does not decode as JSON, dies.
+root holds one. A status file that is empty, malformed, or valid JSON
+that is not a hash reads exactly as missing, so an inherited record
+beneath it stands and the next write heals the file in place; only a
+real read or close failure dies, naming the file.
 
   my $item = $store->get_indicator('builds');   # undef when never written
 
@@ -1542,8 +1565,9 @@ are discovered. It reads current records from the ordered runtime roots
 and returns them, as a list, in priority/collector/name order, one record
 per name with the first root holding it winning. A root that is not a
 directory, or cannot be opened, is skipped, and a name whose record
-cannot be read or decoded is left out rather than killing the list,
-unlike C<get_indicator>. When at least 32 records are present, its
+cannot be read is left out rather than killing the list; a malformed
+or non-hash status file reads as missing on every road. When at
+least 32 records are present, its
 private sorter decorates each item with those comparison fields once,
 then sorts the compact tuples to avoid repeated method calls and hash
 lookups in the comparator. The small-list path continues to use the
