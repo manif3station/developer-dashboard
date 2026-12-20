@@ -666,18 +666,36 @@ SKIP: {
 # guard, and the t/159 sweep never saw this one because its
 # setter regex requires a parenthesis after system.
 #
-# Staged, not raced: a fake taskkill first on PATH that
-# records its arguments and exits 255 without killing,
-# exactly the failing tree kill, and a real worker that
-# ignores TERM where TERM is a signal, so on POSIX both
-# taskkill sites (tree kill and escalation) stand in the
-# road. Off Windows the Windows road runs under the
-# standing $OS_NAME simulation, so the cell reds on every
-# leg today, not only the leg that happened to fire it; on
-# real Windows the fake is a batch file, as t/09 stages it.
-# The contract: a stop never decides its caller's exit
-# status - $? stands exactly as the caller left it, not
-# merely reset to zero - and the worker is still stopped.
+# Staged, not raced, and re-staged at the 547 recompose
+# (20 Dec 2026) for issue 479, which landed between: there
+# is no /T tree kill and no bare pid set any more. A worker
+# is signalled only proven - the t/14 evidence whole: the
+# collector-worker-foreground argv naming this collector
+# and this process as its loop (the Windows CIM channel),
+# the runtime markers in its initial environ, the
+# "d2 collector worker: <name> --runtime <key>" title it
+# sets on itself (the POSIX channel), and its spawn token
+# held in the active set - and the identity gate itself is
+# never stubbed; its verdict is a premise cell before any
+# stop. Off Windows only the unreadable Windows channels
+# stand at seams, the t/09 shape: the CIM identity read
+# answers this worker's own staged argv and real creation
+# token, and no tree listing, so the verified worker alone
+# is judged; the gate, the scope rule and the send all run
+# for real. On real Windows nothing is seamed.
+#
+# The 479 meaning, stated plainly because it supersedes
+# this block's first form: an exact-pid taskkill exiting
+# 255 without killing is a failed leaf, never a signal
+# sent, so no native fallback is licensed and the proven
+# worker stands, kept in the set, the road false - a
+# record is never cleaned away over it. The 547 contract
+# is unchanged through all of it: a stop never decides
+# its caller's exit status, $? exactly as left, not merely
+# zero. A second stop whose taskkill truly kills and exits
+# clean is the stopped control, and an unproven plain
+# sleeper in the same set is left alone throughout, named
+# in no taskkill line.
 {
     my $home = File::Spec->catdir( $SCRATCH, 'stop-status-home' );
     make_path($home);
@@ -693,6 +711,10 @@ SKIP: {
         files      => Developer::Dashboard::FileRegistry->new( paths => $paths ),
         paths      => $paths,
     );
+    my $collector_name = 'issue547.stop.worker';
+    my $identity = sub {
+        return { name => $collector_name, loop_pid => $$, recorded_at => time };
+    };
 
     my $real_windows = $^O eq 'MSWin32';
     my $fake_bin     = File::Spec->catdir( $home, 'fake-windows-bin' );
@@ -705,37 +727,78 @@ SKIP: {
     # carrying a literal $NAME or %NAME% would be expanded
     # by the shim's shell, the shim would still exit 255,
     # and the premise cell would fail for a staging reason.
+    # Two roads by environment word: failing (record, kill
+    # nobody, 255) and clean (record, truly kill the exact
+    # pid named - the real System32 taskkill on Windows,
+    # never this shim again - and exit 0).
     open my $tfh, '>', $taskkill or die "write $taskkill: $!";
     if ($real_windows) {
         print {$tfh} "\@echo off\r\n";
         print {$tfh} "echo %* >> \"%ISSUE547_TASKKILL_ARGS%\"\r\n";
+        print {$tfh} "if defined ISSUE547_TASKKILL_KILL (\r\n";
+        print {$tfh} "  \"%SystemRoot%\\System32\\taskkill.exe\" %*\r\n";
+        print {$tfh} "  exit /b 0\r\n";
+        print {$tfh} ")\r\n";
         print {$tfh} "exit /b 255\r\n";
     }
     else {
         print {$tfh} "#!/bin/sh\n";
         print {$tfh} "printf '%s\\n' \"\$*\" >> \"\$ISSUE547_TASKKILL_ARGS\"\n";
+        print {$tfh} "if [ -n \"\$ISSUE547_TASKKILL_KILL\" ]; then kill -9 \"\$2\"; exit 0; fi\n";
         print {$tfh} "exit 255\n";
     }
     close $tfh;
     chmod 0755, $taskkill;
 
-    # A worker standing until killed, its TERM handler in
-    # place before the stop begins, so the staging never
-    # depends on which signal lands first.
+    # A worker standing until killed, TERM disposition and,
+    # where verified, title in place before it announces
+    # readiness, so the gate never races it. Lifetime 600s,
+    # never 90: t/14's proof 1278 lesson, a Windows teardown
+    # of CIM listings can outlive a short worker and the
+    # cell would judge natural expiry, not the stop.
     my $spawn_worker = sub {
-        my ($name) = @_;
+        my ( $name, %options ) = @_;
         my $ready = File::Spec->catfile( $home, "$name.ready" );
-        my $code  = join( "\n",
-            '$SIG{TERM} = "IGNORE";',
-            'open my $fh, ">", $ENV{READY} or die $!;',
-            'print {$fh} "$$\n"; close $fh;',
-            'select undef, undef, undef, 90;',
-        );
+        my @argv;
+        my %env = ( %ENV, READY => $ready );
+        if ( $options{verified} ) {
+            my $code = join( "\n",
+                'my ( $cname, $key ) = @ARGV;',
+                '$SIG{TERM} = "IGNORE";',
+                '$0 = "d2 collector worker: $cname --runtime $key";',
+                'open my $fh, ">", $ENV{READY} or die $!;',
+                'print {$fh} "$$\n"; close $fh;',
+                'select undef, undef, undef, 600;',
+            );
+            @argv = (
+                $^X, '-e', $code, $collector_name,
+                $runner->_runtime_state_key,
+                'collector-worker-foreground', '--name',
+                $collector_name, '--loop-pid', $$,
+            );
+            $env{DEVELOPER_DASHBOARD_WORKER_RUNTIME} =
+              $runner->_runtime_state_key;
+            $env{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $paths->state_root;
+        }
+        else {
+            # The unproven control carries none of it: no
+            # worker argv, no title, no markers, a bare
+            # number nobody vouched for.
+            delete @env{qw(DEVELOPER_DASHBOARD_WORKER_RUNTIME
+              DEVELOPER_DASHBOARD_RUNTIME_ROOT)};
+            @argv = (
+                $^X, '-e',
+                'open my $fh, ">", $ENV{READY} or die $!;'
+                  . ' print {$fh} "$$\n"; close $fh;'
+                  . ' select undef, undef, undef, 600;',
+            );
+        }
         my $pid = Developer::Dashboard::GoRoutine::spawn(
-            [ $^X, '-e', $code ],
-            {   env    => { %ENV, READY => $ready },
+            \@argv,
+            {   env    => \%env,
                 stdout => File::Spec->catfile( $home, "$name.out" ),
                 stderr => File::Spec->catfile( $home, "$name.err" ),
+                ( $options{process_group} ? ( process_group => 1 ) : () ),
             } );
         push @children, $pid;
 
@@ -749,7 +812,11 @@ SKIP: {
         return $pid;
     };
 
-    my $worker = $spawn_worker->('windows-road');
+    my $worker   = $spawn_worker->( 'windows-road', verified => 1 );
+    my $stranger = $spawn_worker->('unproven-road');
+    my $token    = $runner->_loop_start_token($worker);
+    ok( $token,
+        'premise: the spawner captured the proven worker start token, as the loop set holds it' );
 
     # On real Windows this file holds its own handle across
     # the product stop: the stop reaps the worker and
@@ -767,34 +834,95 @@ SKIP: {
         ok( $held_handle,
             'premise: this file holds its own handle on the worker across the product stop, so its number cannot be reused before cleanup' );
     }
-    my $after;
-    {
+
+    # One Windows stop, warnings captured. Off Windows the
+    # two unreadable channels stand at seams and nothing
+    # else does: CIM answers this worker's own argv and
+    # real token (nobody else's - the stranger reads
+    # unknown and fails closed), and there is no listing.
+    require Developer::Dashboard::RuntimeManager;
+    my $real_cim =
+      \&Developer::Dashboard::CollectorRunner::_worker_process_identity;
+    my $real_rows =
+      \&Developer::Dashboard::RuntimeManager::_windows_process_tree_rows;
+    my $windows_stop = sub {
+        my ( $active, $kill_road, $judge ) = @_;
+        no warnings 'redefine';
+        local *Developer::Dashboard::CollectorRunner::_worker_process_identity =
+          $real_windows ? $real_cim : sub {
+            my ( undef, $pid ) = @_;
+            return ( undef, undef, undef ) if $pid != $worker;
+            return (
+                "perl collector-worker-foreground --name $collector_name --loop-pid $$",
+                $token->{started},
+                $token->{ticks} // $token->{started},
+            );
+          };
+        local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+          $real_windows ? $real_rows : sub { return undef };
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
         local $ENV{ISSUE547_TASKKILL_ARGS} = $args_file;
+        local $ENV{ISSUE547_TASKKILL_KILL} = $kill_road ? 1 : undef;
         local $ENV{PATH} =
           join( $real_windows ? ';' : ':', $fake_bin, ( $ENV{PATH} // '' ) );
+        $judge->() if $judge;
+        my @warnings;
+        my $stopped;
         $? = 7 << 8;
-        $runner->_terminate_loop_workers( { $worker => 1 } );
-        $after = $?;
-    }
-
-    # The poison is judged by the cell below, then cleared:
-    # left standing it would decide this file's own exit,
-    # which is the defect itself, not evidence for it.
-    $? = 0;
-    my $taskkill_args = '';
-    if ( open my $afh, '<', $args_file ) {
+        {
+            local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+            $stopped = $runner->_terminate_loop_workers( $active, $identity->() );
+        }
+        my $after = $?;
+        $? = 0;
+        return ( $stopped, $after, \@warnings );
+    };
+    my $read_args = sub {
+        open my $afh, '<', $args_file or return '';
         local $/;
-        $taskkill_args = <$afh> // '';
+        my $args = <$afh> // '';
         close $afh;
-    }
-    like( $taskkill_args, qr{/PID \Q$worker\E /T /F},
-        'premise: the staged failing taskkill ran, naming the worker tree' );
-    ok( _wait_until( 10,
-            sub { _child_finished($worker) } ),
-        'issue 547: the worker is still stopped when the tree kill fails' );
+        return $args;
+    };
+
+    my %active = ( $worker => $token, $stranger => 1 );
+    my ( $failed_stop, $after, $warnings ) = $windows_stop->(
+        \%active, 0,
+        sub {
+            ok( $runner->_worker_pid_is_verified(
+                    $worker,
+                    { %{ $identity->() },
+                      worker_tokens => { $worker => $token } } ),
+                'premise: the 479 identity gate itself proves this worker for this loop and runtime before the stop' );
+            ok( !$runner->_worker_pid_is_verified( $stranger, $identity->() ),
+                'premise: and refuses the plain sleeper in the same set' );
+        } );
+    my $taskkill_args = $read_args->();
+    like( $taskkill_args, qr{^/PID \Q$worker\E /F\s*$}m,
+        'premise: the staged failing taskkill ran, the proven worker by exact pid' )
+      or diag "taskkill args: $taskkill_args warnings: @{$warnings}";
+    unlike( $taskkill_args, qr{/T\b},
+        'issue 479: no unchecked tree flag stands in any taskkill line' );
+    unlike( $taskkill_args, qr{/PID \Q$stranger\E\b},
+        'control: the unproven worker is named in no taskkill line, never signalled' );
+    ok( !$failed_stop && exists $active{$worker} && !_child_finished($worker),
+        'issue 479: a taskkill exiting 255 without killing is never a signal sent - the proven worker stands, kept, the road false' );
+    ok( !_child_finished($stranger),
+        'control: the unproven worker is left alone, living' );
     is( $after, 7 << 8,
         'issue 547: a stop never decides its caller exit status - $? stands exactly as left, taskkill 255 and all' );
+
+    unlink $args_file;
+    my ( $clean_stop, $clean_after, $clean_warnings ) =
+      $windows_stop->( \%active, 1 );
+    ok( $clean_stop && !keys %active,
+        'control: the same proven worker, its taskkill truly killing and clean, stops and clears the set' )
+      or diag "warnings: @{$clean_warnings} args: " . $read_args->();
+    ok( _wait_until( 10, sub { _child_finished($worker) } ),
+        'control: and the worker is truly finished' );
+    is( $clean_after, 7 << 8,
+        'control: the clean stop leaves $? exactly as its caller left it too' );
+    _collect($stranger);
     if ( $real_windows && !$held_handle ) {
 
         # No handle, no ownership: never signal a number the
@@ -807,16 +935,26 @@ SKIP: {
     undef $held_handle;
 
     SKIP: {
-        skip 'the POSIX stop road is judged on a real POSIX leg', 3
+        skip 'the POSIX stop road is judged on a real POSIX leg', 4
           if $real_windows;
-        my $posix_worker = $spawn_worker->('posix-road');
+        my $posix_worker = $spawn_worker->(
+            'posix-road', verified => 1, process_group => 1 );
+        my $posix_token = $runner->_loop_start_token($posix_worker);
+        ok( $posix_token
+              && $runner->_worker_pid_is_verified(
+                $posix_worker,
+                { %{ $identity->() },
+                  worker_tokens => { $posix_worker => $posix_token } } ),
+            'premise: the 479 gate proves the POSIX worker, title, runtime and token, before the stop' );
+        my %posix_active = ( $posix_worker => $posix_token );
         $? = 7 << 8;
-        $runner->_terminate_loop_workers( { $posix_worker => 1 } );
+        my $posix_stopped =
+          $runner->_terminate_loop_workers( \%posix_active, $identity->() );
         my $posix_after = $?;
         $? = 0;
-        ok( _wait_until( 10,
-                sub { _child_finished($posix_worker) } ),
-            'control: the POSIX stop still stops a TERM-ignoring worker' );
+        ok( $posix_stopped
+              && _wait_until( 10, sub { _child_finished($posix_worker) } ),
+            'control: the POSIX stop still stops a proven TERM-ignoring worker' );
         is( $posix_after, 7 << 8,
             'control: and leaves $? exactly as its caller left it' );
         _collect($posix_worker);
@@ -824,7 +962,6 @@ SKIP: {
 
     chdir $cwd or die "chdir $cwd: $!";
 }
-
 
 # Blind registration still prunes what needs no liveness
 # verdict (CodeRabbit, PR 557). Without Win32::API the sweep
@@ -1251,7 +1388,7 @@ and releases the registered directory inside a bound, and a
 live process that cannot be signalled still reads alive. POSIX
 controls hold the standing road. It also pins the other
 Windows teardown the 547 proof met: a collector stop whose
-taskkill tree kill fails must leave the caller exit status
+exact-pid taskkill fails must leave the caller exit status
 exactly as it found it.
 
 =head1 WHY IT EXISTS

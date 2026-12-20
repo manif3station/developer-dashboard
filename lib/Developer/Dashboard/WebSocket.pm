@@ -5,6 +5,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Digest::SHA qw(sha1);
+use Encode ();
 use Errno ();
 use Fcntl qw(O_NONBLOCK O_RDWR O_WRONLY);
 use File::Spec;
@@ -50,6 +51,7 @@ use constant MAX_CLIENTS => 64;
 # past the cap is closed at accept, counted and logged, and
 # the client's own backed-off retry is its road back.
 use constant MAX_HANDSHAKE_CLIENTS => 64;
+use constant SELECT_SET_BOUND => 60;
 use constant MAX_OUT_BUFFER    => 1_048_576;
 # Issue 547, Q review: every certificate death carries this
 # sentinel as its first bytes, so the one caller that must tell
@@ -84,7 +86,11 @@ my $NEXT_SERVER_ID = 0;
 #        serving plain) with optional ssl_cert_file and
 #        ssl_key_file naming another certificate pair; absent,
 #        the dashboard pair (Web::Server's self-signed pair)
-#        stands.
+#        stands, and optional
+#        liveness_seconds (issue 549: how long an open connection
+#        may receive nothing before it is dropped and its slot
+#        and producers reclaimed; 45 when omitted, the production
+#        bound, with the ping and heartbeat beat at a third).
 # Output: server object.
 sub new {
     my ( $class, %args ) = @_;
@@ -98,6 +104,9 @@ sub new {
     my $setup = defined $args{setup_seconds} ? $args{setup_seconds} : 5;
     die "setup_seconds must be a non-negative number\n"
       if $setup !~ /\A\d+(?:\.\d+)?\z/;
+    my $liveness = defined $args{liveness_seconds} ? $args{liveness_seconds} : 45;
+    die "liveness_seconds must be a non-negative number\n"
+      if $liveness !~ /\A\d+(?:\.\d+)?\z/;
     my $id = join( ':', ++$NEXT_SERVER_ID, $$, refaddr( \$paths ) );
     my $self = bless {
         id           => $id,
@@ -108,6 +117,7 @@ sub new {
         ssl          => $args{ssl} ? 1 : 0,
         ssl_cert_file => $args{ssl_cert_file},
         ssl_key_file  => $args{ssl_key_file},
+        liveness_seconds => $liveness + 0,
         running      => 0,
         listener     => undef,
         port         => undef,
@@ -370,6 +380,17 @@ sub start {
         channel( slot => $chan_setup, 1 );
         $self->{chan_retired} = "ws:$self->{id}:retired:g$self->{generation}";
         channel( slot => $self->{chan_retired}, 1 );
+
+        # Issue 479: the teardown's verdict channel, per
+        # generation as the setup one is. The serving routine
+        # is the only witness to whether its producers
+        # stopped, and the waitgroup says only that the
+        # routine ended - a routine whose loop threw, or whose
+        # KILL left a family standing, ended exactly the same
+        # way, and stop() returned success over both.
+        $self->{chan_stop} = "ws:$self->{id}:stop:g$self->{generation}";
+        $self->{stop_error} = undef;
+        channel( slot => $self->{chan_stop}, 64 );
         context( background  => $self->{ctx_root} );
         context( with_cancel => $self->{ctx_run}, parent => $self->{ctx_root} );
         waitgroup( add => $self->{wg}, 1 );
@@ -385,10 +406,12 @@ sub start {
             ssl_cert_file => $ssl_cert_file,
             ssl_key_file  => $ssl_key_file,
             ssl_cert_digest => $ssl_cert_digest,
+            liveness_seconds => $self->{liveness_seconds},
             listener_fd  => fileno($listener),
             chan_registry => $self->{chan_registry},
             chan_setup    => $chan_setup,
             chan_retired  => $self->{chan_retired},
+            chan_stop     => $self->{chan_stop},
             ctx_run       => $self->{ctx_run},
             wg            => $self->{wg},
         };
@@ -470,20 +493,65 @@ sub _await_setup {
 # Cancels the serving routine's context, waits for the routine to
 # finish through the waitgroup, and closes the listener, so the
 # websocket port refuses connections once stop() returns.
+# Issue 479: the waitgroup proves the routine ended, never that
+# its producers did, so the teardown's failures ride their own
+# channel (see _report_stop_failure) and are judged here: a
+# family standing through its KILL, a teardown or serving
+# loop that threw - each
+# dies loudly, the producer record retained and the failure kept
+# on the object, so a second stop() repeats the verdict instead
+# of reading not-running as stopped. The listener closes either
+# way: the port is not what the survivors need kept.
 # Input: none.
-# Output: true value.
+# Output: true value, or dies naming what was not proven stopped.
 sub stop {
     my ($self) = @_;
+    die $self->{stop_error} if !$self->{running} && $self->{stop_error};
     return 1 if !$self->{running};
-    $self->{running} = 0;
     context( cancel => $self->{ctx_run} );
     waitgroup( wait => $self->{wg} );
+    $self->{running} = 0;
+    my @failures;
+    while ( $self->{chan_stop} ) {
+        my $failure;
+        my $which = choose(
+            { receive => $self->{chan_stop}, into => \$failure },
+            { default => 1 },
+        );
+        last if $which < 0;
+        push @failures, $failure if defined $failure && $failure ne '';
+    }
     if ( $self->{listener} ) {
-        close $self->{listener};
+        push @failures, "the websocket listener did not close: $!"
+          if !close $self->{listener};
         $self->{listener} = undef;
+    }
+    if (@failures) {
+        $self->{stop_error} =
+          "websocket server did not stop cleanly; record retained: "
+          . join( '; ', @failures ) . "\n";
+        die $self->{stop_error};
     }
     $self->{producer_map} = {};
     return 1;
+}
+
+# _report_stop_failure($cfg, $failure)
+# Issue 479: one teardown failure, from the serving routine to
+# the stop() that must judge it, over the generation's stop
+# channel. A try-send: a channel already full of failures has
+# the verdict, and the routine must never block its ending on
+# a caller who may not be stopping it at all (a force-exit or a
+# loop failure under a server nobody has stopped yet; the
+# failure stands in the channel for the stop that comes).
+# Input: configuration and failure text.
+# Output: nothing.
+sub _report_stop_failure {
+    my ( $cfg, $failure ) = @_;
+    return if !$cfg->{chan_stop};
+    chomp $failure;
+    choose( { send => [ $cfg->{chan_stop}, $failure ] }, { default => 1 } );
+    return;
 }
 
 # port()
@@ -542,7 +610,19 @@ sub _drain_registry {
             { default => 1 },
         );
         last if $which < 0;
-        $self->{producer_map} = $snapshot if ref $snapshot eq 'HASH';
+        if ( ref $snapshot eq 'HASH' ) {
+
+            # The snapshot crosses from the serving routine
+            # as UTF-8 bytes (issue 549, named at the publish
+            # boundary), while identities here are character
+            # strings: decode the keys once, so producer_count
+            # finds a non-ASCII collector under the identity
+            # its subscriber used.
+            $self->{producer_map} = {
+                map { Encode::decode( 'UTF-8', $_, Encode::FB_DEFAULT() ) => 1 }
+                  keys %{$snapshot}
+            };
+        }
     }
     return;
 }
@@ -599,7 +679,7 @@ sub _envelope_form {
 # Output: nothing.
 sub _send_refusal {
     my ( $state, $client, $identity, $message ) = @_;
-    _queue_envelope( $client, $identity, $message,
+    _queue_bounded_refusal( $client, $identity, $message,
         kind => 'refusal', refusal_kind => 'send' );
     _flush_client( $state, $client );
     return;
@@ -686,7 +766,7 @@ sub _handle_send {
         }
     }
     if ( !defined $identity ) {
-        my ($token) = split /\s+/, $rest, 2;
+        my ($token) = $rest =~ /\A([^ \t\n\f\r\x0B]*)/;
         my ($parsed) = _parse_subscription( defined $token ? $token : '' );
         if ( $parsed && $client->{ended_subs}{ $parsed->{identity} } ) {
             _send_refusal( $state, $client, $token,
@@ -707,7 +787,10 @@ sub _handle_send {
             "Send refused: the command for '$form' has ended" );
         return;
     }
-    my $bytes = $payload . "\n";
+    # Issue 549: the send verb is a text frame, decoded once at
+    # the frame boundary; the command receives its UTF-8 bytes,
+    # and the queue bound counts those bytes.
+    my $bytes = Encode::encode_utf8($payload) . "\n";
     if ( length($bytes) > INPUT_QUEUE_MAX
         || length( $producer->{in_queue} // '' ) + length($bytes) > INPUT_QUEUE_MAX )
     {
@@ -924,9 +1007,12 @@ sub _id_run_for {
 # the new run's identity, so it resolves to the id's current run
 # for input and unsubscribe alike, and their connections are never
 # closed, errored or detached - and the old run is terminated at
-# once through the standard termination path (TERM to the process
-# group now, the reaper's KILL escalation and record freeing as
-# they fall due), never at the idle grace. The new run is already
+# once through the standard termination path (the escalation's
+# TERM step now - the proven leader and its censused descendants,
+# issue 479, where this road once sent a bare group TERM and
+# settled no census at all - the reaper's KILL escalation and
+# record freeing as they fall due), never at the idle grace. The
+# new run is already
 # created and registered when this runs, so a creation failure
 # leaves the old run standing untouched.
 # Input: serving state, the old and new producer records.
@@ -940,9 +1026,13 @@ sub _replace_id_run {
         $new->{subscribers}{ $client->{fd} } = $client;
     }
     $old->{subscribers} = {};
-    _terminate_command($old);
+    my ( $table, $rows, $absent ) = _table_snapshot();
+    _warn_table_absent() if $absent;
+    _termination_term_step( $table, $rows, $old );
     $old->{terminating_at} = time();
-    if ( !$old->{pid} && !$old->{escape_warned} ) {
+    if ( !$old->{pid} && !$old->{escape_warned}
+        && !keys %{ $old->{termination_targets} || {} } )
+    {
         _close_producer_files($old);
         delete $state->{producers}{ $old->{identity} };
         $state->{dirty} = 1;
@@ -1107,6 +1197,16 @@ sub _serve {
         if ( !$finished ) {
             my $err = $@ || 'unknown error';
             warn "websocket serving loop failed: $err";
+
+            # Issue 479: a loop that threw never proved its
+            # teardown - the throw may be the teardown itself,
+            # or may have skipped it whole, producers and all.
+            # The retry below serves a fresh state; it does not
+            # stop the old one's families, so the failure
+            # stands for stop() to die over.
+            _report_stop_failure( $cfg,
+                "the serving loop failed and its producers were "
+                  . "not proven stopped: $err" );
         }
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         Time::HiRes::sleep(0.25);
@@ -1297,8 +1397,7 @@ sub _serve_loop {
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         last if -e $state->{force_exit};
 
-        my ( $readers, $writers ) = _select_sets($state);
-        my ( $ready_r, $ready_w ) = IO::Select->select( $readers, $writers, undef, 0.05 );
+        my ( $ready_r, $ready_w ) = _select_ready( $state, 0.05 );
         for my $sock ( @{ $ready_r || [] } ) {
             if ( $sock == $listener ) {
                 _guard( 'accept', sub { _accept_clients( $cfg, $state ) } );
@@ -1319,7 +1418,7 @@ sub _serve_loop {
         _guard( 'producer tick', sub { _tick_producers( $cfg, $state, $collectors ) } );
         _guard( 'idle reap',     sub { _reap_idle( $cfg, $state ) } );
         _guard( 'handshake reap', sub { _reap_handshakes( $cfg, $state ) } );
-        _guard( 'liveness',      sub { _tick_liveness($state) } );
+        _guard( 'liveness',      sub { _tick_liveness( $cfg, $state ) } );
         if ( $state->{dirty} ) {
             # The dirty flag clears only on a publish the channel
             # accepted: a dropped snapshot leaves the registry owed,
@@ -1334,10 +1433,28 @@ sub _serve_loop {
     # Shutdown: close every client, terminate every command producer
     # with the reaper's escalation (TERM, the one-second interval,
     # then KILL for whatever has not exited), release the listener
-    # duplicate, and publish the empty registry.
-    my @commands =
-      grep { $_->{kind} eq 'cmd' && $_->{pid} } _all_producers($state);
-    _terminate_with_escalation(@commands);
+    # duplicate, and publish the empty registry. A producer whose
+    # leader is already collected still stands in the set while its
+    # census or its settled termination set names anyone (issue
+    # 479): keying the teardown on the pid alone dropped exactly
+    # the recorded descendants the census exists to keep hold of.
+    my @commands = grep {
+        $_->{kind} eq 'cmd'
+          && ( $_->{pid}
+            || keys %{ $_->{census} || {} }
+            || keys %{ $_->{termination_targets} || {} } )
+    } _all_producers($state);
+    my @failures;
+    my $terminated = eval {
+        @failures = _terminate_with_escalation(@commands);
+        1;
+    };
+    if ( !$terminated ) {
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        @failures = ("the producer teardown threw: $error");
+    }
+    _report_stop_failure( $cfg, $_ ) for @failures;
     for my $producer ( _all_producers($state) ) {
         _close_producer_files($producer);
     }
@@ -1347,27 +1464,110 @@ sub _serve_loop {
     $state->{clients}     = {};
     $state->{ssl_context} = undef;
     close $listener;
-    $state->{producers} = {};
-    $state->{dying}     = [];
-    _publish_registry( $cfg, $state );
+
+    # Issue 479: an empty registry is a stopped claim. Where
+    # the teardown refused, threw or left anyone standing, the
+    # record stands as it was and nothing publishes it away;
+    # stop() dies over the channel's verdict beside it.
+    if ( !@failures ) {
+        $state->{producers} = {};
+        $state->{dying}     = [];
+        _publish_registry( $cfg, $state );
+    }
     return;
 }
 
-# _select_sets($state)
-# Builds the read and write select sets for one loop slice: the
-# listener and every client for reading, and every client with a
-# pending out-buffer for writing.
-# Input: serving state.
+# _select_sets($state, $clients, $with_listener)
+# Builds the read and write select sets for one group of clients:
+# the listener when it is named and every client in the group for
+# reading, and every client in the group with a pending out-buffer
+# for writing.
+# Input: serving state, an array reference of client records, and a
+#        flag naming whether the listener stands in this group.
 # Output: (IO::Select for reading, IO::Select for writing).
 sub _select_sets {
-    my ($state) = @_;
-    my $readers = IO::Select->new( $state->{listener} );
+    my ( $state, $clients, $with_listener ) = @_;
+    my $readers = IO::Select->new;
+    $readers->add( $state->{listener} ) if $with_listener;
     my $writers = IO::Select->new;
-    for my $client ( values %{ $state->{clients} } ) {
+    for my $client ( @{$clients} ) {
         $readers->add( $client->{sock} );
         $writers->add( $client->{sock} ) if length $client->{out};
     }
     return ( $readers, $writers );
+}
+
+# _select_ready($state, $timeout)
+# Waits one loop slice for sockets ready to read or write, without
+# ever handing one select a set a platform may quietly shorten.
+# Issue 549: the readers are the listener plus every client, so the
+# 64th client at the MAX_CLIENTS cap makes 65, and Winsock silently
+# drops sockets past FD_SETSIZE (64) from an fd_set, as
+# xlib/GoRoutineEvent.h already documents in this product. The
+# dropped handshake was never read, no 101 was sent, and the cap
+# never filled on Windows. While each set stands at most
+# SELECT_SET_BOUND, safely under 64, this is the single select the
+# loop has always run, unchanged on every platform. Over the bound
+# the clients are chunked in fd order, SELECT_SET_BOUND to a chunk
+# with the listener in the first, so no set passes 61, and read and
+# write sets are chunked together by client. A zero-timeout sweep of
+# every chunk answers at once when anything is ready; when nothing
+# is, one blocking select spends the slice on a rotating chunk and
+# the sweep runs again, so the slice stays about its named length,
+# a chunk away from the rotation waits at most one extra slice, and
+# no chunk starves. The threshold is the same on every platform, so
+# the cap cell exercises the chunked road where it can be seen, not
+# only on the leg that starved. The cap itself, handshake bounds and
+# producers are untouched: producers were never in select.
+# Input: serving state and the slice length in seconds.
+# Output: (array reference of readable sockets, array reference of
+#         writable sockets).
+sub _select_ready {
+    my ( $state, $timeout ) = @_;
+    my @clients = values %{ $state->{clients} };
+    my $writing = grep { length $_->{out} } @clients;
+    if ( @clients + 1 <= SELECT_SET_BOUND && $writing <= SELECT_SET_BOUND ) {
+        my ( $ready_r, $ready_w ) = IO::Select->select(
+            _select_sets( $state, \@clients, 1 ), undef, $timeout );
+        return ( $ready_r || [], $ready_w || [] );
+    }
+
+    @clients = sort { $a->{fd} <=> $b->{fd} } @clients;
+    my @chunks;
+    push @chunks, [ splice @clients, 0, SELECT_SET_BOUND ] while @clients;
+    my $chunk_select = sub {
+        my ( $index, $wait ) = @_;
+        my ( $ready_r, $ready_w ) = IO::Select->select(
+            _select_sets( $state, $chunks[$index], $index == 0 ),
+            undef, $wait );
+        return ( $ready_r || [], $ready_w || [] );
+    };
+    my $sweep = sub {
+        my ( @ready_r, @ready_w );
+        for my $index ( 0 .. $#chunks ) {
+            my ( $r, $w ) = $chunk_select->( $index, 0 );
+            push @ready_r, @{$r};
+            push @ready_w, @{$w};
+        }
+        return ( \@ready_r, \@ready_w );
+    };
+
+    my ( $ready_r, $ready_w ) = $sweep->();
+    return ( $ready_r, $ready_w ) if @{$ready_r} || @{$ready_w};
+
+    my $turn = ( $state->{select_chunk} // 0 ) % @chunks;
+    $state->{select_chunk} = $turn + 1;
+    my ( $waited_r, $waited_w ) = $chunk_select->( $turn, $timeout );
+    ( $ready_r, $ready_w ) = $sweep->();
+
+    # The waited chunk may answer in both readings; a socket is
+    # serviced once a slice, as the single select always had it.
+    my $once = sub {
+        my %seen;
+        return [ grep { !$seen{"$_"}++ } @_ ];
+    };
+    return ( $once->( @{$waited_r}, @{$ready_r} ),
+        $once->( @{$waited_w}, @{$ready_w} ) );
 }
 
 # _accept_clients($cfg, $state)
@@ -1394,17 +1594,29 @@ sub _note_counted {
 
 sub _accept_clients {
     my ( $cfg, $state ) = @_;
+    # The handshake phase is bounded by MAX_CLIENTS like the
+    # open phase (issue 549 security scan): a socket that never
+    # speaks stands until the reap, so an uncapped accept is an
+    # uncapped descriptor table. Counted before the loop and
+    # carried through it, so a bulk backlog cannot jump the
+    # cap in one call; connections past it are accepted and
+    # closed, never left pending to spin the listener.
+    # 547 onto 549: the TLS phase is handshaking too, so the
+    # one cap counts both; draining and open clients stand
+    # under their own caps and never block an accept here.
+    my $handshaking = grep {
+        ( $_->{phase} // '' ) eq 'handshake'
+          || ( $_->{phase} // '' ) eq 'tls'
+    } values %{ $state->{clients} };
     while ( my $sock = $state->{listener}->accept ) {
-        # Issue 547: the handshake cap, read before any work is
-        # spent on the connection - no TLS upgrade, no slice.
-        my $handshaking = grep { $_->{phase} ne 'open' } values %{ $state->{clients} };
-        if ( $cfg->{ssl} && $handshaking >= MAX_HANDSHAKE_CLIENTS ) {
+        if ( $handshaking >= MAX_HANDSHAKE_CLIENTS ) {
             close $sock;
             _note_counted( $state, 'handshake_refusals',
                 'a connection was refused at accept: the handshake cap of '
                   . MAX_HANDSHAKE_CLIENTS . ' stands full' );
             next;
         }
+        $handshaking++;
         $sock->blocking(0);
         my $peer = $sock->peerhost;
         my $fd   = fileno $sock;
@@ -1425,6 +1637,7 @@ sub _accept_clients {
                 SSL_startHandshake => 0,
             );
             if ( !$upgraded ) {
+                $handshaking--;
                 close $sock;
                 _note_counted( $state, 'tls_failures',
                     'a TLS upgrade failed at accept and the connection was closed: '
@@ -1454,7 +1667,11 @@ sub _accept_clients {
             subs        => {},
             ended_subs  => {},
             last_sent_at => time(),
-            liveness_seq => 0,
+            # Issue 549: the last-received clock, stamped at
+            # accept and on every frame, pong included.
+            last_received_at => Time::HiRes::time(),
+            last_ping_at     => undef,
+            liveness_seq     => 0,
         };
     }
     return;
@@ -1560,6 +1777,11 @@ sub _read_client {
         _drop_client( $cfg, $state, $client );
         return;
     }
+    # A draining transport (issue 549) is already evicted:
+    # whatever it still sends is discarded, never routed, so
+    # no subscription can stand again behind the close frame.
+    # End of file above still drops it at once.
+    return if $client->{phase} eq 'draining';
     $client->{in} .= $chunk;
     if ( $client->{phase} eq 'handshake' ) {
         if ( index( $client->{in}, "\r\n\r\n" ) < 0 ) {
@@ -1638,6 +1860,7 @@ sub _answer_handshake {
       . "Connection: Upgrade\r\n"
       . "Sec-WebSocket-Accept: $accept\r\n\r\n";
     $client->{phase} = 'open';
+    $client->{last_received_at} = Time::HiRes::time();
     _flush_client( $state, $client );
     my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
     _drop_client( $cfg, $state, $client ) if $open > MAX_CLIENTS;
@@ -1726,9 +1949,55 @@ sub _source_authority {
     return $authority;
 }
 
+# _decode_file_text($bytes)
+# Issue 549, the one decode at the file boundary: output files
+# and logs are bytes, the wire is text, so a line is decoded as
+# UTF-8 exactly once here and the utf8 JSON encoder encodes it
+# exactly once. Valid text arrives as itself; an invalid
+# sequence becomes U+FFFD by named rule, with the valid text
+# around it intact, never a death and never mojibake.
+# Input: byte string.
+# Output: character string.
+sub _decode_file_text {
+    my ($bytes) = @_;
+    return Encode::decode( 'UTF-8', $bytes, Encode::FB_DEFAULT() );
+}
+
+# _disk_name($name)
+# A collector name as it stands on disk: identities are character
+# strings from the decoded text frame, and the filesystem carries
+# their UTF-8 bytes, named here rather than left to whatever
+# encoding a syscall would guess.
+# Input: collector name character string.
+# Output: byte string.
+sub _disk_name {
+    my ($name) = @_;
+    return Encode::encode_utf8($name);
+}
+
+# _spawn_bytes($text)
+# Issue 549, the one encode at the spawn boundary: the native
+# spawn reads argv, environment and redirect paths as bytes
+# (SvPVbyte), which downgrades a character string that fits in
+# Latin-1 to those single bytes and dies on a wider one, so a
+# decoded subscription argument must be encoded as UTF-8
+# exactly once here. The utf8 flag is the judgement: a flagged
+# string is characters and is encoded, an unflagged string is
+# already bytes - a path read from disk, an environment value
+# from the process - and passes unchanged, never double-encoded.
+# ASCII reads the same either way.
+# Input: character or byte string.
+# Output: byte string.
+sub _spawn_bytes {
+    my ($text) = @_;
+    return Encode::is_utf8($text) ? Encode::encode_utf8($text) : $text;
+}
+
 # _consume_frames($cfg, $state, $client, $collectors, $sessions, $dispatcher)
 # Parses and acts on every complete frame in the client's in-buffer:
-# text and binary messages go to the subscription router, a close is
+# text messages go to the subscription router decoded once
+# (issue 549; invalid UTF-8 closes with 1007, binary stays
+# unjudged bytes), a close is
 # answered with a close and drops the client, a ping is answered
 # with a pong. Fragmented messages are accumulated until their
 # final fragment.
@@ -1745,6 +2014,7 @@ sub _consume_frames {
             return;
         }
         substr( $client->{in}, 0, $consumed ) = '';
+        $client->{last_received_at} = Time::HiRes::time();
         if ( $opcode == 8 ) {     # close
             _queue_frame( $client, 8, '' );
             _flush_client( $state, $client );
@@ -1755,7 +2025,7 @@ sub _consume_frames {
             _queue_frame( $client, 10, $payload );
             next;
         }
-        next if $opcode == 10;    # pong: nothing to do
+        next if $opcode == 10;    # pong: the stamp above is its whole job
         if ( $opcode == 0 || $opcode == 1 || $opcode == 2 ) {
             if ( $opcode != 0 ) {
                 $client->{frag_opcode} = $opcode;
@@ -1767,10 +2037,25 @@ sub _consume_frames {
             }
             $client->{frag_data} .= $payload;
             next if !$fin;
-            my $message = $client->{frag_data};
+            my $message  = $client->{frag_data};
+            my $kind     = $client->{frag_opcode};
             $client->{frag_opcode} = undef;
             $client->{frag_data}   = '';
-            _route_subscription( $cfg, $state, $client, $message, $collectors, $sessions, $dispatcher );
+            # Issue 549: a binary message is bytes, never UTF-8
+            # judged, and this protocol carries no binary verb,
+            # so it is received and left at that. A text message
+            # is decoded once, strictly: invalid UTF-8 is the
+            # RFC's invalid payload, closed with 1007, never
+            # routed as mojibake.
+            next if defined $kind && $kind == 2;
+            my $text = eval { Encode::decode( 'UTF-8', $message, Encode::FB_CROAK() ) };
+            if ( !defined $text ) {
+                _queue_frame( $client, 8, pack( 'n', 1007 ) );
+                _flush_client( $state, $client );
+                _drop_client( $cfg, $state, $client );
+                return;
+            }
+            _route_subscription( $cfg, $state, $client, $text, $collectors, $sessions, $dispatcher );
             my $fd = $client->{fd};
             return if !defined $fd || !$state->{clients}{$fd};
         }
@@ -1820,6 +2105,11 @@ sub _parse_frame {
         $offset += 8;
     }
     return -1 if $length > MAX_FRAME_PAYLOAD;
+    # RFC 6455 control frames (issue 549 security scan): 125
+    # bytes at most, never fragmented. Judged here at the frame
+    # layer, so an oversized ping is never echoed whole as a
+    # pong and no control payload reaches a queue unbounded.
+    return -1 if $opcode >= 8 && ( !$fin || $length > 125 );
     my $mask = '';
     if ($masked) {
         return if length $buffer < $offset + 4;
@@ -1868,9 +2158,23 @@ sub _frame_bytes {
 # Output: nothing.
 sub _queue_frame {
     my ( $client, $opcode, $payload ) = @_;
+    # Nothing is routed behind a draining loud close
+    # (issue 549): the 4001 or 4002 frame ends the stream.
+    return if ( $client->{phase} // '' ) eq 'draining';
     return if $client->{overflow};
-    $client->{out} .= _frame_bytes( $opcode, $payload );
-    $client->{overflow} = 1 if length $client->{out} > MAX_OUT_BUFFER;
+    # The retained-bytes ceiling (issue 549 security scan): a
+    # frame that would carry the queue past MAX_OUT_BUFFER is
+    # refused whole and sets the latch, never appended first -
+    # one frame could otherwise retain megabytes past the cap.
+    # The frames before it stay, so the loud 4002 close behind
+    # them still parses, and the latch means the refusal is
+    # never a silent discard with a hole in the stream.
+    my $frame = _frame_bytes( $opcode, $payload );
+    if ( length( $client->{out} ) + length($frame) > MAX_OUT_BUFFER ) {
+        $client->{overflow} = 1;
+        return;
+    }
+    $client->{out} .= $frame;
     return;
 }
 
@@ -1883,6 +2187,10 @@ sub _queue_frame {
 sub _queue_text {
     my ( $client, $text ) = @_;
     $client->{last_sent_at} = time();
+    # The envelope arrives as JSON bytes already; a bare
+    # character string (a protocol error naming a non-ASCII
+    # token) is encoded once, here at the wire.
+    $text = Encode::encode_utf8($text) if Encode::is_utf8($text);
     _queue_frame( $client, 1, $text );
     return;
 }
@@ -1928,31 +2236,129 @@ sub _queue_envelope {
 # Output: nothing.
 sub _queue_subscription_refusal {
     my ( $client, $identity, $message ) = @_;
-    _queue_envelope( $client, $identity, $message,
+    _queue_bounded_refusal( $client, $identity, $message,
         kind => 'refusal', refusal_kind => 'subscription' );
+    return;
+}
+
+# _queue_bounded_refusal($client, $identity, $message, %extra)
+# One refusal envelope, bounded whole (issue 549 security
+# scan). A refusal echoes a client-named identity, and control
+# characters escape sixfold in JSON, so a hostile half-megabyte
+# identity drew a multi-megabyte answer retained on a socket
+# that never reads. An answer inside MAX_HANDSHAKE_BYTES - the
+# bound a whole request head already takes - travels exact, so
+# ordinary identities are refused by their exact name; past it
+# the identity and the message are cut to a named prefix, the
+# refusal still named, never echoed unbounded and never
+# silently swallowed. A cut identity no longer routes to the
+# page entry that named it: that is the price of the bound, and
+# no lawful page names an identity anywhere near it.
+# Input: client record, identity, refusal text, envelope fields.
+# Output: nothing.
+sub _queue_bounded_refusal {
+    my ( $client, $identity, $message, %extra ) = @_;
+    my $text = _envelope( $identity, $message, %extra );
+    if ( length($text) > MAX_HANDSHAKE_BYTES - 10 ) {
+        my $cut = sub {
+            my ($value) = @_;
+            $value = '' if !defined $value;
+            return length($value) > 512
+              ? substr( $value, 0, 512 ) . '...'
+              : $value;
+        };
+        $text = _envelope( $cut->($identity), $cut->($message), %extra );
+    }
+    _queue_text( $client, $text );
+    return;
+}
+
+# _begin_draining_close($state, $client, $code, $reason, $bound, $now)
+# The one loud bounded close (issue 549), shared by the liveness
+# eviction (4001) and the output overflow (4002) so the two can
+# never drift apart. A plain socket close reads to the page as an
+# ordinary network drop, and its replay would restart short-form
+# commands that finished meanwhile, so the application code is
+# what ends those entries. The frame drains, it is not discarded:
+# the client can stand here with a backlog pending, the kernel
+# may end mid-frame, and one flush then a drop would lose the
+# close with the backlog and read as 1006 - close bytes behind a
+# blindly truncated frame would parse as its payload. So the
+# logical slot and the subscriptions are reclaimed at once (the
+# cap counts open clients, producers take their idle stamp),
+# nothing further is routed either way, and the transport stands
+# draining its whole-frame backlog until the close frame is out
+# or one bound passes. The close is appended directly, past the
+# overflow latch, and the deadline bounds the drain. A bound that
+# is not positive (liveness disabled) takes the production 45
+# seconds: disabling liveness must not silence the overflow
+# close, and the drain stays bounded either way.
+# Input: serving state, client record, close code and reason,
+#        drain bound in seconds, and the current HiRes time.
+# Output: nothing.
+sub _begin_draining_close {
+    my ( $state, $client, $code, $reason, $bound, $now ) = @_;
+    $bound = 45 if !defined $bound || $bound <= 0;
+    # The draining phase is bounded by MAX_CLIENTS (issue 549
+    # security scan), here at the one transition both loud
+    # closes share, so neither the eviction nor the overflow
+    # road can accumulate transports and retained backlogs past
+    # it by repeated cycles. Past the cap the oldest draining
+    # transport - the earliest deadline, the one that has had
+    # longest to deliver its close - is dropped for the new
+    # one, rather than a total cap that would block legitimate
+    # new clients behind peers that never read.
+    my @draining = grep { ( $_->{phase} // '' ) eq 'draining' }
+      values %{ $state->{clients} };
+    while ( @draining >= MAX_CLIENTS ) {
+        my ($oldest) = sort {
+            ( $a->{drain_deadline} // 0 ) <=> ( $b->{drain_deadline} // 0 )
+        } @draining;
+        _drop_client( $state->{cfg} || {}, $state, $oldest );
+        @draining = grep { $_ != $oldest } @draining;
+    }
+    $client->{out} .= _frame_bytes( 8, pack( 'n', $code ) . $reason );
+    $client->{overflow}       = 0;
+    $client->{phase}          = 'draining';
+    $client->{drain_deadline} = $now + $bound;
+    $client->{in}             = '';
+    _leave_subscriptions( $state, $client );
     return;
 }
 
 # _flush_client($state, $client)
 # Writes as much of the client's out-buffer as the socket takes.
-# Two failures drop the client whole instead of retrying it for
-# ever: the overflow latch (the client's queued output passed the
+# The overflow latch (the client's queued output passed the
 # out-buffer bound, so its stream is already being discarded at
 # queue time and the connection can never deliver it whole - the
 # kernel may still accept the backlog into its own buffers, so the
-# latch, not a write error, is the reliable signal), and a write
-# that fails with a real error (a dead socket). A would-block
-# failure under the bound is transient and the buffer is kept for
-# the next slice, so a live but slow client is untouched.
+# latch, not a write error, is the reliable signal) ends the
+# connection loudly, never silently (issue 549): close 4002
+# d2-overflow drains behind the buffered whole frames inside one
+# liveness bound, the slot and subscriptions reclaimed the slice
+# the latch is met. A write that fails with a real error (a dead
+# socket) still drops the client whole. A would-block failure
+# under the bound is transient and the buffer is kept for the
+# next slice, so a live but slow client is untouched.
 # Input: serving state and client record.
 # Output: nothing.
 sub _flush_client {
     my ( $state, $client ) = @_;
     if ( $client->{overflow} ) {
-        _drop_client( $state->{cfg} || {}, $state, $client );
+        # Only a client still standing can drain; one already
+        # dropped has no transport left to be loud on.
+        return if !$state->{clients}{ $client->{fd} };
+        _begin_draining_close(
+            $state, $client, 4002, 'd2-overflow',
+            ( $state->{cfg} || {} )->{liveness_seconds},
+            Time::HiRes::time() );
+        # Fall through: this slice already tries the drain.
+    }
+    if ( !length $client->{out} ) {
+        _drop_client( $state->{cfg} || {}, $state, $client )
+          if ( $client->{phase} // '' ) eq 'draining';
         return;
     }
-    return if !length $client->{out};
     my $written = syswrite( $client->{sock}, $client->{out} );
     if ( !defined $written || $written == 0 ) {
         my $errno = $! + 0;
@@ -1961,6 +2367,11 @@ sub _flush_client {
         return;
     }
     substr( $client->{out}, 0, $written ) = '';
+    # The drain is done the moment the close frame is out
+    # (issue 549): the transport closes behind it, so a
+    # resumed reader ends on the loud code, never a plain drop.
+    _drop_client( $state->{cfg} || {}, $state, $client )
+      if ( $client->{phase} // '' ) eq 'draining' && !length $client->{out};
     return;
 }
 
@@ -1974,33 +2385,86 @@ sub _flush_client {
 # Output: nothing.
 sub _flush_pending {
     my ($state) = @_;
-    for my $client ( values %{ $state->{clients} } ) {
-        _flush_client( $state, $client ) if length $client->{out};
+    # An array snapshot: a flush can begin a draining close
+    # that drops another transport, and a values list holds
+    # aliases a deleted entry would free under the loop.
+    my @clients = values %{ $state->{clients} };
+    for my $client (@clients) {
+        _flush_client( $state, $client )
+          if $state->{clients}{ $client->{fd} } && length $client->{out};
     }
     return;
 }
 
-# _tick_liveness($state)
-# The connection heartbeat (item 87): a connection that has had
-# no frame queued to it for 15 seconds receives one liveness
+# _tick_liveness($cfg, $state)
+# Issue 549 first: an open connection that has received nothing
+# for liveness_seconds (45 in production) is evicted: its
+# subscriptions leave their producers, empty producers take
+# their idle stamp, and the slot returns, inside the bound plus
+# one loop tick, while the transport drains its pending bytes
+# and the 4001 close frame inside one further bound. A protocol ping rides a
+# third of the bound of received silence; a browser pongs it
+# itself, and any frame at all restamps the clock, so a healthy
+# idle page stands and a busy one is never pinged into a drop.
+# The connection heartbeat (item 87) stays beside it: a
+# connection that has had no frame queued to it for the same
+# beat (15 seconds in production) receives one liveness
 # envelope under the reserved ws:liveness identity, its payload
 # an object carrying a per-connection rising sequence number.
 # Any other traffic resets the clock (every queue stamps
 # last_sent_at), so a busy connection never sees a beat, and the
 # reserved identity is never a subscription - it sits outside
 # the subscription grammar, so no client can subscribe to it.
-# A client can therefore treat 45 seconds of total silence as a
-# stale connection. Only established connections are beaten on:
+# A client can therefore treat the bound of total silence as a
+# stale connection and close it itself. Only established connections are beaten on:
 # a socket still in its handshake phase is not in the frame
 # protocol yet.
 # Input: serving state.
 # Output: nothing.
 sub _tick_liveness {
-    my ($state) = @_;
-    my $now = time();
-    for my $client ( values %{ $state->{clients} } ) {
+    my ( $cfg, $state ) = @_;
+    my $bound = $cfg->{liveness_seconds};
+    $bound = 45 if !defined $bound;
+    my $beat = $bound / 3;
+    my $now  = Time::HiRes::time();
+    my @clients = values %{ $state->{clients} };
+    for my $client (@clients) {
+        next if !$state->{clients}{ $client->{fd} };
+        if ( $client->{phase} eq 'draining' ) {
+            # The drain deadline (issue 549): a peer that never
+            # reads loses the transport inside one liveness
+            # bound of its close. The flush slices carry
+            # the bytes meanwhile.
+            _drop_client( $cfg, $state, $client )
+              if defined $client->{drain_deadline}
+              && $now >= $client->{drain_deadline};
+            next;
+        }
         next if $client->{phase} ne 'open';
-        next if $now - ( $client->{last_sent_at} // $now ) < 15;
+        my $received = $client->{last_received_at};
+        if ( $bound > 0 && defined $received && $now - $received >= $bound ) {
+            # The eviction is distinguishable on the wire
+            # (issue 549): application code 4001 with reason
+            # d2-liveness, through the shared draining close -
+            # a trickling client can stand here with a backlog
+            # pending, and the close must drain behind it, not
+            # be lost with it.
+            _begin_draining_close( $state, $client, 4001,
+                'd2-liveness', $bound, $now );
+            _flush_client( $state, $client );
+            next;
+        }
+        if ( $beat > 0
+            && defined $received
+            && $now - $received >= $beat
+            && ( !defined $client->{last_ping_at} || $now - $client->{last_ping_at} >= $beat ) )
+        {
+            $client->{last_ping_at} = $now;
+            _queue_frame( $client, 9, '' );
+            _flush_client( $state, $client );
+            next if !$state->{clients}{ $client->{fd} };
+        }
+        next if $beat <= 0 || time() - ( $client->{last_sent_at} // time() ) < $beat;
         _queue_envelope( $client, 'ws:liveness',
             { seq => ++$client->{liveness_seq} } );
         _flush_client( $state, $client );
@@ -2052,6 +2516,23 @@ sub _drop_client {
     my $fd = $client->{fd};
     return if !defined $fd || !$state->{clients}{$fd};
     delete $state->{clients}{$fd};
+    _leave_subscriptions( $state, $client );
+    _close_client_socket( $client->{sock} );
+    return;
+}
+
+# _leave_subscriptions($state, $client)
+# Removes one client from every producer it subscribed to,
+# stamping the idle clock on any producer it leaves empty, and
+# clears its subscription set. The drop path and the liveness
+# eviction share it: an evicted transport may stand draining,
+# but its subscriptions are reclaimed the moment it is evicted
+# (issue 549).
+# Input: serving state and client record.
+# Output: nothing.
+sub _leave_subscriptions {
+    my ( $state, $client ) = @_;
+    my $fd = $client->{fd};
     for my $identity ( keys %{ $client->{subs} } ) {
         my $producer = $state->{producers}{$identity};
         if ( !$producer || !$producer->{subscribers}{$fd} ) {
@@ -2068,7 +2549,6 @@ sub _drop_client {
         }
     }
     $client->{subs} = {};
-    _close_client_socket( $client->{sock} );
     return;
 }
 
@@ -2187,7 +2667,11 @@ sub _route_subscription {
         # the identity it answers - the frame's own string, minus
         # any arguments part it carried.
         if ( $raw !~ /\Aws:/ ) {
-            my ($token) = split /\s+/, $raw;
+            my ($token) = $raw =~ /\A([^ \t\n\f\r\x0B]*)/;
+            # Bounded like every refusal (issue 549): the bare
+            # token is client-named and echoed raw.
+            $token = substr( $token, 0, 512 ) . '...'
+              if defined $token && length($token) > 512;
             _queue_text( $client,
                 "Protocol error: invalid frame - '"
                   . ( defined $token ? $token : '' )
@@ -2285,7 +2769,7 @@ sub _route_subscription {
     }
     if ( !$producer ) {
         if ( $parsed->{kind} eq 'collector' ) {
-            my $job = eval { $collectors->read_job( $parsed->{name} ) };
+            my $job = eval { $collectors->read_job( _disk_name( $parsed->{name} ) ) };
             if ( !$job ) {
                 _queue_subscription_refusal( $client, $raw, "Subscription refused: unknown collector '$parsed->{name}'" );
                 _flush_client( $state, $client );
@@ -2548,6 +3032,7 @@ sub _status_row {
 # Output: pid or undef.
 sub _collector_loop_pid {
     my ( $paths, $name ) = @_;
+    $name = _disk_name($name);
     my $state_file = File::Spec->catfile( $paths->collector_dir($name), 'loop.json' );
     return undef if !-f $state_file;
     open my $fh, '<:raw', $state_file or return undef;
@@ -2678,7 +3163,7 @@ sub _payload_rows {
 sub _new_collector_producer {
     my ( $cfg, $parsed ) = @_;
     my $file = File::Spec->catfile(
-        $cfg->{paths}->collector_dir( $parsed->{name} ),
+        $cfg->{paths}->collector_dir( _disk_name( $parsed->{name} ) ),
         'combined',
     );
     my $producer = {
@@ -2687,7 +3172,7 @@ sub _new_collector_producer {
         identity      => $parsed->{identity},
         file          => $file,
         log_file      => File::Spec->catfile(
-            $cfg->{paths}->collector_dir( $parsed->{name} ),
+            $cfg->{paths}->collector_dir( _disk_name( $parsed->{name} ) ),
             'log',
         ),
         subscribers   => {},
@@ -2769,6 +3254,26 @@ sub _command_env_overlay {
     return $overlay;
 }
 
+# _capture_root_token($pid)
+# The producer leader's start token, read at the spawn while
+# the pid is known to name the child just started (issue
+# 479): the row must name this process as the parent, so a
+# number already reissued in the spawn window binds no
+# token. The token is what every later census and leader
+# signal judges the root by; where it cannot be captured -
+# Windows, whose producers terminate over the spawn registry
+# and the Job Object, or an unreadable row - the record
+# carries none and the root stands only on the kernel's own
+# unreaped-child answer (see _own_child_standing).
+# Input: spawned pid.
+# Output: start token, or undef.
+sub _capture_root_token {
+    my ($pid) = @_;
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return undef if !$row || ( $row->{ppid} // 0 ) != $$;
+    return $row->{start_token};
+}
+
 # _new_command_producer($cfg, $parsed, $dispatcher)
 # Resolves the dotted command through the skill dispatcher and
 # starts it once through spawn(), its merged output redirected to a
@@ -2783,6 +3288,16 @@ sub _command_env_overlay {
 sub _new_command_producer {
     my ( $cfg, $parsed, $dispatcher ) = @_;
     my ( $skill, $command ) = split /\./, $parsed->{command}, 2;
+    # Issue 549: the dispatcher joins these names to roots
+    # read from the process as bytes - a UTF-8 home above
+    # all - and a decoded name joined to a byte root makes
+    # perl upgrade the root's bytes as Latin-1, mojibaking
+    # the very path that stands on disk. The names cross
+    # to disk bytes here, before any join, as collector
+    # names already do; the identity and refusal words
+    # keep the decoded command.
+    $skill   = _disk_name($skill)   if defined $skill;
+    $command = _disk_name($command) if defined $command;
     my $spec = $command ? $dispatcher->command_spec( $skill, $command ) : undef;
     my $path = $spec ? $spec->{cmd_path} : undef;
     return ( undef, "Subscription refused: unknown command '$parsed->{command}'" )
@@ -2790,7 +3305,18 @@ sub _new_command_producer {
     my $env_overlay = _command_env_overlay( $cfg, $dispatcher, $skill, $spec );
     return ( undef, "Subscription refused: the skill environment could not be loaded for command '$parsed->{command}'" )
       if !$env_overlay;
-    my @args = defined $parsed->{args} ? grep { $_ ne '' } split /\s+/, $parsed->{args} : ();
+    # Issue 549: the frame was decoded once, and decoding
+    # must not re-tokenise it. Only the ASCII separators the
+    # byte road always split on may split, so a nonbreaking
+    # space stays inside its argument. The tokens are matched
+    # rather than split out on purpose: perl's split on a
+    # whitespace-only pattern takes its special whitespace
+    # road and splits a decoded string on Unicode whitespace
+    # whatever the pattern names, /a and an explicit ASCII
+    # class included - measured on this perl. The two frame
+    # tokens above are matched the same way for the same
+    # reason.
+    my @args = defined $parsed->{args} ? $parsed->{args} =~ /([^ \t\n\f\r\x0B]+)/g : ();
     my $tmp  = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
     my $file = $tmp->filename;
     close $tmp;
@@ -2839,11 +3365,19 @@ sub _new_command_producer {
             $keeper = undef;
         }
     }
+    # Issue 549: every string the native spawn reads crosses
+    # the spawn boundary as bytes - the redirect paths and the
+    # environment overlay here, the argv below - so a decoded
+    # skill path or environment value is encoded once and a
+    # byte string from disk or the process is left as it stands.
     my %spawn_options = (
-        stdout        => $file,
+        stdout        => _spawn_bytes($file),
         stderr        => File::Spec->devnull(),
         process_group => 1,
-        env           => $env_overlay,
+        env           => {
+            map { _spawn_bytes($_) => _spawn_bytes( $env_overlay->{$_} ) }
+              keys %{$env_overlay}
+        },
     );
     if ( $cfg->{windows} ) {
         $spawn_options{stdin_pipe} = 1;
@@ -2853,10 +3387,11 @@ sub _new_command_producer {
         $spawn_options{job_object} = 1;
     }
     else {
-        $spawn_options{stdin} = defined $fifo ? $fifo : File::Spec->devnull();
+        $spawn_options{stdin} = defined $fifo ? _spawn_bytes($fifo) : File::Spec->devnull();
     }
     my $pid = eval {
-        spawn( [ $^X, '-e', $wrapper, $path, @args ], \%spawn_options );
+        spawn( [ map { _spawn_bytes($_) } ( $^X, '-e', $wrapper, $path, @args ) ],
+            \%spawn_options );
     };
     if ( !$pid ) {
         close $keeper if $keeper;
@@ -2872,6 +3407,7 @@ sub _new_command_producer {
             args          => $parsed->{args},
             identity      => $parsed->{identity},
             pid           => $pid,
+            root_token    => _capture_root_token($pid),
             census        => {},
             file          => $file,
             offset        => 0,
@@ -2955,12 +3491,18 @@ sub _subreaper_prefix {
 # Output: array reference of lines (no trailing newlines).
 sub _recent_block {
     my ($producer) = @_;
-    my @lines = _log_recent_lines($producer);
+
+    # The already-settled compare is on the raw bytes, never
+    # the decoded lines (issue 549): two runs differing only
+    # in invalid bytes decode to the same U+FFFD line, and
+    # comparing decoded suppressed the newer run. Decoding
+    # happens once, on the lines actually delivered.
+    my @lines = _log_recent_lines_raw($producer);
     my ( $content, $signature ) = _read_collector_content($producer);
     if ( defined $content ) {
         $producer->{last_content} = $content;
         $producer->{last_stat}    = $signature;
-        my @current = _content_lines($content);
+        my @current = _content_lines_raw($content);
         if (@current) {
             my $already = @lines >= @current
               && join( "\n", @lines[ -@current .. -1 ] ) eq join( "\n", @current );
@@ -2968,10 +3510,10 @@ sub _recent_block {
         }
     }
     splice( @lines, 0, @lines - RECENT_LINES ) if @lines > RECENT_LINES;
-    return \@lines;
+    return [ map { _decode_file_text($_) } @lines ];
 }
 
-# _log_recent_lines($producer)
+# _log_recent_lines_raw($producer)
 # Extracts the stdout lines of the collector log's most recent
 # entries: the log is append-only, one formatted entry per run
 # (Collector's append_log_entry), so its tail is the collector's
@@ -2979,7 +3521,7 @@ sub _recent_block {
 # backwards until RECENT_LINES lines are gathered.
 # Input: producer record.
 # Output: list of lines (no trailing newlines), oldest first.
-sub _log_recent_lines {
+sub _log_recent_lines_raw {
     my ($producer) = @_;
     my $file = $producer->{log_file};
     return if !defined $file || !-f $file;
@@ -3055,6 +3597,16 @@ sub _read_collector_content {
 # Output: list of lines.
 sub _content_lines {
     my ($content) = @_;
+    return map { _decode_file_text($_) } _content_lines_raw($content);
+}
+
+# _content_lines_raw($content)
+# The same split on the raw bytes, for a compare that must tell
+# runs differing only in invalid bytes apart (issue 549).
+# Input: content byte string.
+# Output: list of byte lines (no trailing newlines).
+sub _content_lines_raw {
+    my ($content) = @_;
     return if !defined $content || $content eq '';
     my @lines = split /\n/, $content, -1;
     pop @lines if @lines && $lines[-1] eq '';
@@ -3122,9 +3674,11 @@ sub _poll_tail {
     $producer->{content_observed} = 1;
     my $data = $producer->{partial} . $bytes;
     my @lines = split /\n/, $data, -1;
+    # The held partial stays bytes: a character split across
+    # polls is decoded only once its line stands whole.
     $producer->{partial} = pop @lines;
     for (@lines) { s/\r\z// }
-    return @lines;
+    return map { _decode_file_text($_) } @lines;
 }
 
 # _note_output_read_failure($producer)
@@ -3414,7 +3968,7 @@ sub _tick_command {
     if ( length( $producer->{partial} // '' ) ) {
         my $tail = $producer->{partial};
         $tail =~ s/\r\z//;
-        _broadcast( $state, $producer, $tail, 1 );
+        _broadcast( $state, $producer, _decode_file_text($tail), 1 );
         $producer->{partial} = '';
     }
     _broadcast( $state, $producer,
@@ -3445,6 +3999,7 @@ sub _tick_command {
 # Output: true when the loop is running.
 sub _collector_running {
     my ( $paths, $name ) = @_;
+    $name = _disk_name($name);
     my $state_file = File::Spec->catfile( $paths->collector_dir($name), 'loop.json' );
     if ( -f $state_file ) {
         if ( open my $fh, '<:raw', $state_file ) {
@@ -3541,6 +4096,20 @@ sub _reap_idle {
                 _termination_completion_step($producer);
                 $producer->{killed} = 1;
             }
+
+            # Issue 479: freed only where the completion has
+            # run and its whole settled set is gone, judged by
+            # token. A descendant standing through its KILL
+            # keeps the record - for the next sweep, and for
+            # the shutdown teardown and stop() behind it -
+            # never forgotten beside its dead leader.
+            # No stored set at all is no set owed: a record
+            # whose TERM step never settled one (its pid
+            # already reaped elsewhere) frees on its leader.
+            my $set_gone = ( $producer->{killed}
+                  || !$producer->{termination_targets} )
+              && !_termination_standing( [],
+                [ $producer->{termination_targets} || {} ] );
             if ( $producer->{pid} && process_exited( $producer->{pid} ) ) {
                 # The same non-blocking collection as the tick's
                 # finalise (issue 291): the record is freed once
@@ -3550,17 +4119,17 @@ sub _reap_idle {
                 # collection is genuinely pending. A record whose
                 # completion step has not run stands for it: its
                 # stored set is still owed its KILL.
-                if ( _collect_ended_producer($producer) != 0
-                    && !$producer->{termination_targets} )
+                if ( _collect_ended_producer($producer) != 0 && $set_gone )
                 {
                     _close_producer_files($producer);
                     _forget_producer( $state, $producer );
                     $state->{dirty} = 1;
                 }
             }
-            elsif ( !$producer->{pid} && !$producer->{termination_targets} ) {
-                # Collected by an earlier step and the completion
-                # has run: nothing stands to keep the record.
+            elsif ( !$producer->{pid} && $set_gone ) {
+                # Collected by an earlier step, the completion
+                # has run and its set is gone: nothing stands
+                # to keep the record.
                 _close_producer_files($producer);
                 _forget_producer( $state, $producer );
                 $state->{dirty} = 1;
@@ -3606,29 +4175,204 @@ sub _reap_idle {
     return;
 }
 
+# The signal numbers the native validate-and-signal step
+# takes: TERM and KILL are 15 and 9 on every platform this
+# product runs.
+my %SIGNAL_NUMBER = ( TERM => 15, KILL => 9 );
+
+# _own_child_standing($pid)
+# Issue 479: whether the kernel still holds one pid as this
+# process's own unreaped child, standing. process_exited
+# proves no such thing - its waitid answers ECHILD for a
+# child another waiter or a SIGCHLD disposition already
+# reaped, and the fallback probe then reads whoever holds
+# the reissued number as a live child - so no signal and no
+# census root in this file stands on it. A WNOHANG waitpid
+# answering zero is the proof: the child stands, it is
+# still ours, and its number cannot have been reissued. A
+# waitpid that collects the child, or knows no such child,
+# ends the proof in the same moment. The window that stays
+# is named, not hidden: a child that exits and is reaped
+# elsewhere between this answer and the send can still see
+# its number reissued inside that gap, which is why a
+# captured root token, validated at the send itself, is
+# preferred wherever the record carries one. On Windows
+# the spawn registry entry is the standing answer, with its
+# own named limit: the native spawn closes its handle and
+# the registry reopens the bare pid, so a number reissued
+# inside that window, or an open that failed and left the
+# entry unpinned, pins nobody - closing that is a native
+# change, not this file's to make.
+# Input: pid integer.
+# Output: boolean.
+sub _own_child_standing {
+    my ($pid) = @_;
+    return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 1 || $pid == $$;
+    return Developer::Dashboard::GoRoutine::is_spawn_child($pid) ? 1 : 0
+      if is_windows();
+    local $?;
+    return waitpid( $pid, POSIX::WNOHANG() ) == 0 ? 1 : 0;
+}
+
+# _token_not_before($token, $bound)
+# Whether one start token stands at or after another, like
+# for like within one table: raw start ticks on Linux,
+# seconds and microseconds on macOS. A real descendant
+# never starts before its parent, so a chain hop that does
+# is a reissued number the non-atomic table read caught
+# mid-change, and it proves nobody. Compared in parts,
+# never as a float, so the microsecond field judges
+# exactly; a token that cannot be read proves nothing.
+# Input: two start tokens.
+# Output: boolean.
+sub _token_not_before {
+    my ( $token, $bound ) = @_;
+    return 0 if !defined $token || $token !~ /\A\d+(?:\.\d+)?\z/;
+    return 0 if !defined $bound || $bound !~ /\A\d+(?:\.\d+)?\z/;
+    my ( $t_sec, $t_frac ) = split /\./, $token;
+    my ( $b_sec, $b_frac ) = split /\./, $bound;
+    return length($t_sec) > length($b_sec) ? 1 : 0
+      if length($t_sec) != length($b_sec);
+    return $t_sec gt $b_sec ? 1 : 0 if $t_sec ne $b_sec;
+    $t_frac = substr( ( $t_frac // '' ) . '000000', 0, 6 );
+    $b_frac = substr( ( $b_frac // '' ) . '000000', 0, 6 );
+    return $t_frac ge $b_frac ? 1 : 0;
+}
+
+# _proven_root_row($producer, $table)
+# Issue 479: the census root, proven in one table snapshot
+# before any walk roots at it. The walk used to root at the
+# recorded pid unchecked, so a leader reaped elsewhere and
+# its number reissued made a stranger's whole tree the
+# census, each entry then killed token-exact - exactness
+# about the wrong family. Now the row must stand live and
+# be this producer's own: its token exact against the one
+# captured at the spawn, or, where no token was captured,
+# this process named as its parent and the kernel still
+# holding it as an unreaped child, which binds the token
+# for every later judgement. A zombie roots no walk - its
+# children reparented at its exit - and an absent row
+# proves nobody.
+# Input: producer record and a table snapshot hash.
+# Output: the root row, or undef where the root is unproven.
+sub _proven_root_row {
+    my ( $producer, $table ) = @_;
+    my $pid = $producer->{pid} or return undef;
+    my $row = $table->{$pid} or return undef;
+    return undef if !defined $row->[1] || ( $row->[2] // '' ) eq 'Z';
+    if ( defined $producer->{root_token} ) {
+        return $row->[1] eq $producer->{root_token} ? $row : undef;
+    }
+    return undef if ( $row->[0] // 0 ) != $$ || !_own_child_standing($pid);
+    $producer->{root_token} = $row->[1];
+    return $row;
+}
+
+# _proven_descendants($producer, $table, $rows)
+# One snapshot's descendants of a proven root, each judged
+# on its own chain: the native walk finds the candidates,
+# and a candidate stands only where the ppid chain in this
+# same snapshot ends at the root with every hop started
+# not before its parent. Membership of the leader's
+# process group proves nobody here (issue 479): an unreaped
+# leader pins the group number, not its membership, and a
+# process that joined the group is no descendant for
+# standing in it. The named cost: a descendant orphaned
+# out of every chain before any census saw it - its
+# intermediate dead, the leader no subreaper for it - is
+# beyond this set, where the bare group signal once took
+# it and any joiner with it. A census recorded while the
+# chain still read keeps such a descendant by its token
+# (see _refresh_census); one nobody ever bound is left.
+# Input: producer record, a table snapshot and its rows.
+# Output: hashref of pid to start token, or undef where the
+#         root itself is unproven in this snapshot.
+sub _proven_descendants {
+    my ( $producer, $table, $rows ) = @_;
+    return undef if !$rows || !_proven_root_row( $producer, $table );
+    my $root = $producer->{pid};
+    my %proven;
+    for my $pid (
+        @{ Developer::Dashboard::GoRoutine::descendants_of( $rows, $root ) } )
+    {
+        my %seen;
+        my $current = $pid;
+        my $chain   = 1;
+        while ( $current != $root ) {
+            my $row = $table->{$current};
+            if ( !$row || $seen{$current}++ ) { $chain = 0; last; }
+            my $parent = $table->{ $row->[0] };
+            if ( !$parent || !_token_not_before( $row->[1], $parent->[1] ) ) {
+                $chain = 0;
+                last;
+            }
+            $current = $row->[0];
+        }
+        $proven{$pid} = $table->{$pid}[1] if $chain;
+    }
+    return \%proven;
+}
+
 # _signal_producer($producer, $signal)
-# Signals a command producer's whole process family (Michael's
-# process-tree ruling, item 84): command producers spawn as
-# process-group leaders, so the signal goes to the group - the
-# negative pid - and children the command spawned end with it
-# instead of surviving orphaned. A group that no longer answers
-# falls back to signalling the process itself. Both termination
-# paths (the idle rule and the shutdown teardown) and the KILL
-# escalation go through here, so the family is the unit at every
-# step.
+# Signals a command producer's leader by its exact pid,
+# only where its identity is proven at the send (issue
+# 479). No signal in this file is a process-group signal
+# any more: the negative pid took every member of the
+# group unchecked - a joiner, a descendant nobody bound,
+# and, once the leader stood reaped and its number
+# reissued, a stranger's group entire - while
+# process_exited reading false proved none of it ours. The
+# family is still the unit at every step (item 84), reached
+# as the proven leader here plus the censused descendants
+# beside it (see _signal_targets), one exact pid each. A
+# record carrying the spawn token is judged by the native
+# validate-and-signal step, so a reissued number is refused
+# at the send; a tokenless record stands only on the
+# kernel's unreaped-child answer in the same moment. On
+# Windows the registry entry gates the native terminate,
+# whose Job Object carries the tree by birth descent - the
+# members are never individually checked, and the registry
+# handle race named at _own_child_standing stands.
 # Input: producer record and signal name.
-# Output: nothing.
+# Output: true where the signal was sent, false where
+#         nobody was signalled.
 sub _signal_producer {
     my ( $producer, $signal ) = @_;
-    my $pid = $producer->{pid} or return;
-    my $sent = kill $signal, -$pid;
-    terminate_process( $pid, $signal ) if !$sent;
+    my $pid = $producer->{pid} or return 0;
+    if ( !is_windows() && defined $producer->{root_token} ) {
+        my $result = Developer::Dashboard::GoRoutine::validate_and_signal(
+            $pid, $producer->{root_token}, $SIGNAL_NUMBER{$signal} );
+        return $result && $result->{signalled} ? 1 : 0;
+    }
+    return 0 if !_own_child_standing($pid);
+    terminate_process( $pid, $signal );
+    return 1;
+}
+
+# _forget_unproven_leader($producer)
+# A leader whose identity could not be proven at its signal
+# is named and dropped from the record, never signalled on
+# trust and never left standing in the record to be judged
+# again by a later sweep (issue 479): our child is gone or
+# unprovable, the number may be a stranger's, and the
+# record's censused descendants are still owed their own
+# token-exact steps beside it.
+# Input: producer record.
+# Output: nothing.
+sub _forget_unproven_leader {
+    my ($producer) = @_;
+    warn "websocket producer "
+      . ( $producer->{identity} // $producer->{pid} )
+      . ": the recorded leader pid $producer->{pid} could not be proven "
+      . "this producer's own child, so it was left alone";
+    $producer->{pid} = undef;
     return;
 }
 
 # _terminate_command($producer)
-# Sends TERM to a command producer's whole family, if it is
-# still there.
+# Sends TERM to a command producer's proven leader, if it
+# is still there. Its descendants ride the escalation's
+# censused set beside this call, never a group signal.
 # Input: producer record.
 # Output: nothing.
 sub _terminate_command {
@@ -3651,7 +4395,8 @@ sub _terminate_command {
         $producer->{pid} = undef;
         return;
     }
-    _signal_producer( $producer, 'TERM' );
+    _forget_unproven_leader($producer)
+      if !_signal_producer( $producer, 'TERM' );
     return;
 }
 
@@ -3662,39 +4407,45 @@ sub _terminate_command {
 # this layer reaches the primitive by its fully-qualified name
 # at the point of use. The snapshot carries the rows as the
 # primitive returned them (for the native walk), the same rows
-# keyed by pid as [parent pid, start token] (for this layer's
-# merge and standing checks), and whether the table was
+# keyed by pid as [parent pid, start token, state] (for this
+# layer's root proof, merge and standing checks), and whether
+# the table was
 # absent - the platform has a table and it could not be read,
 # as distinct from Windows, whose table is empty by design
 # because its producers terminate over their Job Objects.
 # Input: none.
-# Output: (hashref pid => [parent pid, start token], the rows
+# Output: (hashref pid => [parent pid, start token, state],
+# the rows
 # arrayref, absent flag).
 sub _table_snapshot {
     my $snapshot = Developer::Dashboard::GoRoutine::process_table();
     my %table;
     for my $row ( @{ $snapshot->{rows} || [] } ) {
-        $table{ $row->{pid} } = [ $row->{ppid}, $row->{start_token} ];
+        $table{ $row->{pid} } =
+          [ $row->{ppid}, $row->{start_token}, $row->{state} ];
     }
     return ( \%table, $snapshot->{rows} || [], $snapshot->{table_absent} ? 1 : 0 );
 }
 
 # _warn_table_absent()
 # The ruled warning surface for a termination over an absent
-# process table (issue 325 Stage 2): the termination still
-# lands - the group signal reaches the family - but the
-# descendant census is unavailable, so a descendant that left
-# the process group is beyond this termination, and that
-# degradation is said out loud, once per termination, instead
-# of passing in silence. The census refresh never warns: an
-# absent table there only means the census stands as recorded
-# until the next refresh.
+# process table (issue 325 Stage 2, restated by issue 479):
+# the proven leader still takes its signal, and any census
+# recorded earlier still rides by its tokens, but no fresh
+# descendant census can be taken and no group signal is sent
+# in its place - a bare group number proves no member ours -
+# so a descendant nobody bound while the table stood is
+# beyond this termination, and that degradation is said out
+# loud, once per termination, instead of passing in silence.
+# The census refresh never warns: an absent table there only
+# means the census stands as recorded until the next refresh.
 # Input: none.
 # Output: nothing.
 sub _warn_table_absent {
     warn "websocket termination: the process table is absent, "
-      . "so the descendant census is unavailable and this "
-      . "termination covers the process group signal only";
+      . "so the descendant census is unavailable, no group signal "
+      . "is sent in its place, and this termination covers the "
+      . "proven leader and any recorded census only";
     return;
 }
 
@@ -3727,13 +4478,16 @@ sub _refresh_census {
     my ( $table, $rows ) = _table_snapshot();
     return if !%{$table};
     for my $producer (@live) {
-        my %census;
-        for my $pid (
-            @{ Developer::Dashboard::GoRoutine::descendants_of(
-                    $rows, $producer->{pid} ) } )
-        {
-            $census{$pid} = $table->{$pid}[1] if $table->{$pid};
-        }
+
+        # The root is proven in this snapshot before the walk
+        # (issue 479, see _proven_descendants): an unproven
+        # root - reaped elsewhere, its number reissued, a
+        # zombie - refreshes nothing, and the census recorded
+        # while the root still stood proven is kept as it
+        # stands rather than overwritten by a stranger's tree.
+        my $fresh = _proven_descendants( $producer, $table, $rows );
+        next if !defined $fresh;
+        my %census = %{$fresh};
         for my $pid ( keys %{ $producer->{census} || {} } ) {
             next if exists $census{$pid};
             my $row = $table->{$pid} or next;
@@ -3747,32 +4501,34 @@ sub _refresh_census {
 }
 
 # _termination_targets($producer, $table, $rows)
-# The set a termination signals beside the process group:
-# the union of the producer's recorded census and a fresh
-# walk of the table taken at termination time, before any
-# signal lands - the group TERM can kill the intermediate
-# links a later walk would have to follow. Entries are pid
-# => start token, validated again at each signal.
+# The set a termination signals beside the proven leader:
+# the union of the producer's recorded census - bound while
+# its root stood proven, each entry still judged by its own
+# token at the send - and a fresh walk of the table taken at
+# termination time under a root proven in that same snapshot
+# (issue 479), before any signal lands, because the leader's
+# TERM can kill the intermediate links a later walk would
+# have to follow. An unproven root adds nothing fresh: the
+# recorded set alone stands. Entries are pid => start token,
+# validated again at each signal.
 # Input: producer record, a table snapshot and its rows.
 # Output: hashref of the targets.
 sub _termination_targets {
     my ( $producer, $table, $rows ) = @_;
-    my %targets = %{ $producer->{census} || {} };
-    if ( $rows && $producer->{pid} ) {
-        for my $pid (
-            @{ Developer::Dashboard::GoRoutine::descendants_of(
-                    $rows, $producer->{pid} ) } )
-        {
-            $targets{$pid} = $table->{$pid}[1] if $table->{$pid};
-        }
-    }
+    my %targets = (
+        %{ $producer->{census} || {} },
+
+        # A set an earlier TERM step already settled stands in
+        # the union too: the shutdown teardown re-runs the
+        # escalation over records whose leader is collected,
+        # and settling from the census alone would drop exactly
+        # the targets that step bound.
+        %{ $producer->{termination_targets} || {} },
+    );
+    my $fresh = _proven_descendants( $producer, $table, $rows );
+    $targets{$_} = $fresh->{$_} for keys %{ $fresh || {} };
     return \%targets;
 }
-
-# The signal numbers the native validate-and-signal step
-# takes: TERM and KILL are 15 and 9 on every platform this
-# product runs.
-my %SIGNAL_NUMBER = ( TERM => 15, KILL => 9 );
 
 # _signal_targets($targets, $signal)
 # Signals a termination target set, one pid at a time,
@@ -3783,8 +4539,11 @@ my %SIGNAL_NUMBER = ( TERM => 15, KILL => 9 );
 # captured - and an entry that fails validation is never
 # signalled, because its pid has been recycled to an
 # unrelated process. On Linux the signal travels through
-# the entry's pidfd where the kernel offers one, so the
-# validation and the signal are one atomic step there.
+# a pidfd opened after the comparison where the kernel
+# offers one, which pins whoever holds the pid at open:
+# narrower than compare-then-kill, never atomic - a pid
+# recycled between the comparison and the open still
+# receives it (issue 479).
 # Input: target set and signal name.
 # Output: nothing.
 sub _signal_targets {
@@ -3814,13 +4573,29 @@ sub _termination_standing {
     }
     my %targets;
     for my $set ( @{$target_sets} ) {
-        $targets{$_} = 1 for keys %{$set};
+        $targets{$_} = $set->{$_} for keys %{$set};
     }
     return 0 if !%targets;
-    my ( undef, $rows ) = _table_snapshot();
-    my %state = map { $_->{pid} => $_->{state} } @{$rows};
+    my ( $table, undef, $absent ) = _table_snapshot();
+
+    # Issue 619: an absent table holds no target because it
+    # holds nobody, never because the targets are gone. A
+    # recorded set no table can judge stands unjudged, so
+    # no record is freed and no teardown reads clean over
+    # it; a termination with no recorded set keeps the
+    # ruled absent-table degradation.
+    return 1 if $absent;
     for my $pid ( keys %targets ) {
-        return 1 if defined $state{$pid} && $state{$pid} ne 'Z';
+        my $row = $table->{$pid} or next;
+
+        # The number alone stands for nobody (issue 479): a
+        # target whose pid was reissued in the interval is
+        # gone, however live its new holder reads.
+        return 1
+          if defined $targets{$pid}
+          && defined $row->[1]
+          && $row->[1] eq $targets{$pid}
+          && ( $row->[2] // '' ) ne 'Z';
     }
     return 0;
 }
@@ -3828,9 +4603,10 @@ sub _termination_standing {
 # _termination_term_step($table, $rows, @producers)
 # The escalation's TERM step: each producer's signalled set is
 # settled from the shared table scan and stored on its record,
-# then the group TERM and the census TERM land. Settling every
-# set before the first signal matters: the group TERM can kill
-# the intermediate links a later walk would follow.
+# then the proven leader's TERM and the census TERM land, exact
+# pids only. Settling every set before the first signal
+# matters: the leader's TERM can kill the intermediate links a
+# later walk would follow.
 # Input: a process table, its rows and producer records.
 # Output: the settled target sets, in producer order.
 sub _termination_term_step {
@@ -3845,29 +4621,46 @@ sub _termination_term_step {
 # _termination_completion_step($producer, $targets)
 # The escalation's completion step, run once the interval has
 # passed: a producer pid that exited is collected where it
-# stands, one that stands is group-KILLed, and the settled set
-# is KILLed entry by entry, every entry revalidated against
-# its start token immediately before its signal (see
-# _signal_targets). The stored set is cleared, so the step
-# runs once per termination.
+# stands, one that stands proven is KILLed by its exact pid,
+# and the settled set is KILLed entry by entry, every entry
+# revalidated against its start token immediately before its
+# signal (see _signal_targets). A leader still standing is
+# censused once more before its KILL, under the same root
+# proof, so a descendant born inside the interval under a
+# stubborn leader is bound while its chain still reads - the
+# bare group KILL once took it unchecked, joiners with it. A
+# descendant born and orphaned inside the interval, its chain
+# already gone, stays the named limit. The stored set stands
+# on the record (issue 479): clearing it here was how the
+# reaper freed a record whose descendants stood through
+# their KILL, and the shutdown then had nobody left to
+# judge. The reaper's killed flag is what runs this step
+# once per termination.
 # Input: a producer record and its settled target set (default:
 # the set stored on the record by the TERM step).
 # Output: nothing.
 sub _termination_completion_step {
     my ( $producer, $targets ) = @_;
     $targets = $producer->{termination_targets} if !defined $targets;
+    $targets = {} if !defined $targets;
+    my $table_lost = 0;
     if ( $producer->{pid} ) {
         if ( process_exited( $producer->{pid} ) ) {
             _collect_ended_producer($producer);
             $producer->{pid} = undef;
         }
         else {
-            _signal_producer( $producer, 'KILL' );
+            my ( $table, $rows, $absent ) = _table_snapshot();
+            $table_lost = $absent ? 1 : 0;
+            my $fresh = _proven_descendants( $producer, $table, $rows );
+            $targets->{$_} = $fresh->{$_} for keys %{ $fresh || {} };
+            _forget_unproven_leader($producer)
+              if !_signal_producer( $producer, 'KILL' );
         }
     }
-    _signal_targets( $targets, 'KILL' ) if $targets;
-    delete $producer->{termination_targets};
-    return;
+    _signal_targets( $targets, 'KILL' );
+    $producer->{termination_targets} = $targets;
+    return $table_lost;
 }
 
 # _terminate_with_escalation(@producers)
@@ -3884,21 +4677,30 @@ sub _termination_completion_step {
 # adjudication on PR 323). The interval here is polled in
 # slices so a family that dies by its TERM ends the wait at
 # once and a clean shutdown is never delayed by it.
-# The group is not the whole set (issue 313 D2): a descendant
-# that left the process group is beyond the group signal, so
-# each producer's descendant census (see _refresh_census) is
-# signalled beside the group at both steps, every entry
-# revalidated against its start token immediately before its
-# signal (see _signal_targets). On Windows the census is
-# empty by design: the producer's Job Object carries the
-# whole tree instead, and the native terminate reaches the
-# job's membership. Over an absent process table the
-# termination warns once (see _warn_table_absent) and the
-# group signal still lands.
+# No group signal stands in the set at all (issue 479): each
+# producer's proven leader and its descendant census (see
+# _refresh_census) are signalled by exact pid at both steps,
+# every census entry revalidated against its start token
+# immediately before its signal (see _signal_targets), so a
+# descendant that left the process group and one that stayed
+# in it are reached the same proven way, and a joiner is
+# reached by neither. On Windows the census is empty by
+# design: the producer's Job Object carries the whole tree
+# by birth descent instead, and the native terminate reaches
+# the job's membership, whose members are never individually
+# checked. Over an absent process table the termination warns
+# once (see _warn_table_absent) and the proven leader's signal
+# still lands.
 # Input: producer records.
-# Output: nothing.
+# Output: the failures, empty only where everyone this
+#         termination covers is proven gone (issue 479): a
+#         family standing through its KILL. Callers that
+#         clean a record away
+#         must judge this; the shutdown teardown reports it
+#         to stop().
 sub _terminate_with_escalation {
     my (@producers) = @_;
+    return () if !@producers;
     # The signalled set is settled before the first signal:
     # one shared table scan serves every producer in the call.
     my ( $table, $rows, $absent ) = _table_snapshot();
@@ -3910,9 +4712,49 @@ sub _terminate_with_escalation {
         select( undef, undef, undef, 0.05 );
         $waited += 0.05;
     }
-    _termination_completion_step( $producers[$_], $targets[$_] )
+    my $table_lost = 0;
+    $table_lost =
+      _termination_completion_step( $producers[$_], $targets[$_] )
+      || $table_lost
       for 0 .. $#producers;
-    return;
+
+    # Issue 479: the KILL is looked for, bounded, as the TERM
+    # interval is. Sending it was the end of this road, so a
+    # leader or recorded descendant standing through it - a
+    # signal the kernel delivered to nobody, a process wedged
+    # past KILL - was success by silence. A token mismatch at
+    # a send is not a survivor: that number's holder is not
+    # the recorded process, and the standing check judges
+    # every target by its token, never its number.
+    $waited = 0;
+    while ( $waited < 2 ) {
+        last if !_termination_standing( \@producers, \@targets );
+        select( undef, undef, undef, 0.05 );
+        $waited += 0.05;
+    }
+    # An absent table from the first read stays the ruled
+    # degradation (issue 325, warned once above). Issue 619:
+    # a table this escalation read and then lost - at the
+    # completion census, or by the final judgement - judged
+    # no descendant born inside the interval, so it is a
+    # failure stop() carries, never a clean teardown over a
+    # family never rejudged whole.
+    my ( undef, undef, $final_absent ) = _table_snapshot();
+    $table_lost = 1 if !$absent && $final_absent;
+    my @failures;
+    push @failures,
+      'the process table was lost mid-termination, so the producers'
+      . ' families were not judged whole'
+      if $table_lost && !$absent;
+    if ( _termination_standing( \@producers, \@targets ) ) {
+        push @failures,
+          'producers or their recorded descendants still standing '
+          . 'after TERM and KILL: '
+          . join( ', ',
+            map { $_->{identity} // $_->{pid} // 'unnamed producer' }
+              @producers );
+    }
+    return @failures;
 }
 
 # _detach_all($state, $producer)
@@ -3991,7 +4833,12 @@ sub _close_producer_files {
 # Output: true when the snapshot was accepted, false when dropped.
 sub _publish_registry {
     my ( $cfg, $state ) = @_;
-    my $snapshot = { map { $_ => 1 } keys %{ $state->{producers} } };
+    # Identities are character strings here and the channel
+    # carries bytes, so the keys are encoded as UTF-8 once at
+    # this boundary (issue 549); _drain_registry decodes them.
+    # _spawn_bytes leaves an unflagged key as it stands, so no
+    # byte identity is ever encoded twice.
+    my $snapshot = { map { _spawn_bytes($_) => 1 } keys %{ $state->{producers} } };
     my $which = choose( { send => [ $cfg->{chan_registry}, $snapshot ] }, { default => 1 } );
     return $which == 0;
 }
@@ -4019,8 +4866,8 @@ Developer::Dashboard::WebSocket - the dashboard's WebSocket server (item 80)
 =head1 DESCRIPTION
 
 One server object on its own listener. C<new> requires the paths registry and dies
-without it, and takes optional C<idle_seconds>, C<handshake_seconds> and
-C<setup_seconds>, each a non-negative number; nothing listens until C<start>.
+without it, and takes optional C<idle_seconds>, C<handshake_seconds>,
+C<setup_seconds> and C<liveness_seconds>, each a non-negative number; nothing listens until C<start>.
 C<start> binds before anything is served and either returns with the serving
 routine under way and the listener owned, or dies with the listener closed and
 nothing held, so a server that is not running never leaves a bound port behind.
@@ -4028,8 +4875,10 @@ C<port> is the bound port, or undef before C<start>. C<producer_count> counts th
 standing producers, or, given a subscription string, answers C<1> when a
 producer runs for that identity and C<0> otherwise, reading the newest registry
 snapshot the serving routine published. C<stop>
-cancels the serving context, waits for the routine through the waitgroup and
-closes the listener, so the port refuses connections once it returns.
+cancels the serving context, waits for the routine through the waitgroup,
+judges the teardown failures the routine reported and closes the listener,
+dying by name where a stop was not proven rather than returning success
+over it.
 
 The bounds are constants rather than settings, because a subscriber must not be
 able to raise them. C<MAX_CLIENTS> caps the open clients, C<MAX_HANDSHAKE_BYTES>
@@ -4054,8 +4903,16 @@ handshake GUID.
       paths => $paths, %args );
 
 Builds a websocket server over the required paths registry, dying without
-one. Idle_seconds and handshake_seconds default to 30 and setup_seconds to
-5; each must be a non-negative number or the constructor dies naming it.
+one. Idle_seconds and handshake_seconds default to 30, setup_seconds to 5 and
+liveness_seconds to 45; each must be a non-negative number or the
+constructor dies naming it. Liveness_seconds is how long an open
+connection may receive nothing before it is evicted with close code 4001
+and its slot and producers reclaimed, with the protocol ping and the
+C<ws:liveness> heartbeat at a third of it; 0 disables drop, ping and
+heartbeat together, though an overflow close 4002 still drains inside 45
+seconds. It is a constructor seam only: the production server is built
+with the paths registry alone, so production always runs 45, and no
+configuration key sets it.
 Returns the server, not running and holding no listener; host and port come
 from the web settings at start, not from here.
 
@@ -4078,9 +4935,17 @@ the cancellation, and a setup that never returns keeps its waitgroup count.
   $server->stop;
 
 Cancels the running generation, waits for the serving routine to finish,
-closes the listener and forgets the producers. Returns 1, a server that is
-not running included, so stop is safe to call twice. The bound port stays
-readable through port until the next start.
+and closes the listener. The routine is the only witness to whether its
+producers stopped, so its teardown failures travel back over the
+generation's own internal stop channel, C<chan_stop> in the serving
+configuration: per generation, never a setting and never named by a
+caller, a try-send so the routine never blocks its ending on a caller who
+may not be stopping it. With no failure standing there and the listener
+closed, the producers are forgotten and stop returns 1. With one, stop
+dies naming what was not proven stopped, the record is retained, and a
+second stop repeats that verdict instead of reading not-running as
+stopped; a server that never ran, or stopped cleanly, returns 1. The
+bound port stays readable through port until the next start.
 
 =head2 port
 
@@ -4143,6 +5008,7 @@ tools that need a server bound to a fixture home's web settings.
       idle_seconds      => 30,    # optional; 30 is the production default
       handshake_seconds => 30,    # optional; 30 is the production default
       setup_seconds     => 5,     # optional; 5 is the production default
+      liveness_seconds  => 45,    # optional; 45 is the production default
   );
   $server->start;            # binds web_settings' websocket_port
   my $port  = $server->port;
@@ -4151,7 +5017,8 @@ tools that need a server bound to a fixture home's web settings.
   $server->stop;             # releases the listener
 
 Construction requires the paths registry and dies without it;
-idle_seconds, handshake_seconds and setup_seconds are optional
+idle_seconds, handshake_seconds, setup_seconds and liveness_seconds are
+optional
 and must each be a non-negative number. start binds the listener
 before anything is served, and a bind failure dies there,
 synchronously, rather than leaving a half-started server behind.
@@ -4193,12 +5060,18 @@ reading is strict: a client frame with any RSV bit set, or without
 the mask bit, is a protocol error and closes the connection.
 
 Because a WebSocket is not same-origin-bound, the handshake also
-performs the web layer's own trust checks on every bind: the Host
+performs its own trust checks on every bind: a Host that stands
 must be a trusted local alias through Auth's semantics, and a
 cross-site Origin (or Referer, its legacy fallback) is refused -
-both as a named 403 refusal. Requests carrying neither header are
-non-browser clients and pass the source check, mirroring the web
-layer.
+both as a named 403 refusal. These handshake checks judge the
+alias name only, unlike the web layer's cross-site check: a
+numeric port is stripped before the name is compared and no
+effective-port comparison is made, so a trusted local name on
+another port passes the source check here where the web layer
+would refuse it, and an absent or empty Host passes the Host
+check. A source authority equal to the Host header whole also
+counts. Requests carrying neither Origin nor Referer are
+non-browser clients and pass the source check.
 
 The listener bounds what an unauthenticated caller can make it
 hold: the handshake head is capped at 16 KB, a reassembled

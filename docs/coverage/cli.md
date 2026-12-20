@@ -45,17 +45,13 @@ and macOS behaviour, and Jenkins job definitions (none stand in
 the tree), were source-traced only.
 
 Reproducing the counts. Parse %ACTION_ORDER: 17 keys, 70 entries.
-Parse %OPTIONS: 48 lines, 47 unique keys (serve workers stands
-twice with identical values, issue 583), 189 spellings. Drop
+Parse %OPTIONS: 48 lines, 48 unique keys, 191 spellings. Drop
 exactly seven keys: api (bare api is api ls), restart web, stop
 web and log web (scope spellings of the bare form), source (dead),
-and the two empty lists cpan and docker development. That leaves
-40 forms and 167 spellings. Restore one named form the table is
-missing, collector list --output/-o, which the parser in
-_dashboard-core accepts and TAB completion never offers (issue
-583): 41 forms, 169 spellings. The restoration is part of the
-rule, so a re-run that omits it and prints 167 has not followed
-the rule, and a drift in 70, 167 or 169 means this list is stale.
+and the two empty lists cpan and docker development. Those seven
+carry 22 spellings, leaving 41 forms and 169 spellings, collector
+list --output/-o included from the table itself. A drift in 70,
+191 or 169 means this list is stale.
 
 Counting rules. A command is one canonical switchboard word; alias
 words and the global help flags are counted beside it, not inside
@@ -233,9 +229,7 @@ denominator is 79 because line 25 does not dispatch.
 
 ## Canonical option spellings (169, 41 forms)
 
-Generated from %OPTIONS under the rule above, with collector list
---output/-o restored (the parser accepts it; issue 583) and the
-duplicate serve workers key counted once. Negations are inside
+Generated from %OPTIONS under the rule above. Negations are inside
 these numbers, for example --no-ssl, --no-fix, --no-dry-run,
 --no-enabled, --no-disabled, --no-print, --no-online, --no-edit,
 --no-color and --no-no-indicators.
@@ -316,13 +310,9 @@ taken verbatim. Of and open-file --print before grep or rg must be
 the exact first token; --no-print, an abbreviation or --line there
 falls into the ordinary parser and treats grep as a target.
 
-Code defects flagged, not fixed here: Help.pm %OPTIONS is missing
-collector list -o/--output, so TAB completion never offers it, and
-the same table carries a duplicate serve workers key; that is
-issue 583, filed with a completion test required, and no docs
-change should quietly change completion behaviour. The built-in
-native grep usage text names no long form at all (it says "and
-their long forms"), not two omitted names. `d2 ask --docs` still
+Code defects flagged, not fixed here: the built-in native grep
+usage text names no long form at all (it says "and their long
+forms"), not two omitted names. `d2 ask --docs` still
 tells agents to run the dead source command (probed). The ps1
 catalogue entry carries an empty options list and is right only
 because the renderer falls back to %OPTIONS.
@@ -545,6 +535,36 @@ positionals. Not accepted: bundling (-tf), underscores
 short value (-ojson). Abbreviations are a convenience, not a
 contract: adding an option can make a once-unique prefix ambiguous,
 so scripts should spell options in full.
+
+Negation, traced at its sharpest case. `--no-enabled` and
+`--no-disabled` exist on exactly one form, `d2 docker list`
+(share/private-cli/_dashboard-core: the `enabled!` and `disabled!`
+specs, both variables initialised 0, no Configure call on that
+path; every other negatable spec in the tree is ssl, dry-run,
+editor, endit, indicator, indicators, foreground, fix, print,
+online or edit, plus the native ps1 parser). The filters are
+independent, so a negation switches its own filter off and never
+selects the opposite view: `--no-enabled`, `--no-disabled` and
+both together leave the filter at all, the bare command's list;
+`--no-enabled` is not disabled-only and `--no-disabled` is not
+enabled-only (DockerCompose list_services skips rows only for the
+enabled and disabled filter values). Repeated, the last spelling
+of each switch wins: `--enabled --no-enabled` is all,
+`--no-enabled --enabled` is enabled, `--enabled --no-disabled`
+is enabled, `--disabled --no-enabled` is disabled, and
+`--enabled --disabled --no-enabled` is disabled, all probed at
+the exact parser specs. The usage die is judged after parsing, so
+it fires only where both variables are still true, or a positional
+remains; `--enabled extra` dies, the conflicting pair with one
+side later negated does not. The parser return is unchecked here
+like most, below, so `--bogus` and `--enabled=1` warn to standard
+error, are removed, and the unfiltered list still prints: known
+defect, not contract. The family spellings apply as usual
+(`--noenabled`, a unique abbreviation, any case). `d2 skills list`
+is not a second case: its parser carries only `o|output=s` and the
+manager lists with include_disabled, so enabled and disabled
+skills always stand together and a typed `--no-enabled` there is
+just an unknown option in an unchecked parser.
 
 Two limits on permutation. POSIXLY_CORRECT=1 in the environment
 turns Getopt::Long POSIX: options after the first positional stay

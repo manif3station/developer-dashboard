@@ -55,16 +55,34 @@ colon-dashes-colon whole line - no `---`, no headings - so a `---` or
 heading page can show rail states the product parser would not give it.
 On save the server canonicalises a saved page and drops unknown sections
 and earlier duplicates, so what the editor showed is not always what
-lands. Write the canonical form, with ordinary unpadded CODE suffixes from `CODE1` upward, and all three agree. Two cases stand outside that agreement: the product parser accepts and preserves `CODE0`, but the rail starts at `CODE1` and never lists `CODE0`; and a canonical page carrying `CODE01` is accepted by the product parser while the rail still reports `CODE1` as missing, and adding `CODE1` beside it creates two blocks of unspecified relative order (the CODE row below). Tab seeding is
+lands. Write the canonical form, with ordinary unpadded CODE suffixes from `CODE1` to `CODE9999`, and all three agree - that agreement ends at `CODE9999`, so an unpadded `CODE10000` stands outside it. Cases stand outside that agreement: the product parser accepts and preserves `CODE0` and suffixes above `CODE9999`, but the section list and the guide summary list and count neither zero nor anything above `CODE9999`, however spelled; and a zero-padded spelling is one entry per number under its canonical label there, so `CODE01` shows as `CODE1` with its real state, while adding `CODE1` beside it still creates two blocks of unspecified relative order (the CODE row below). Tab seeding is
 narrower than a sequence: after TITLE it seeds BOOKMARK, or HTML where
 BOOKMARK stands; after BOOKMARK, NOTE, then STASH, then HTML, whichever
 is missing; after NOTE or STASH, HTML only, never STASH from NOTE; after
 HTML or any CODE block, the highest CODE number on the page plus one.
 After ICON, HEAD or an unknown block it seeds nothing - Tab never creates
-a HEAD block. The rail always lists TITLE, ICON, HEAD, BOOKMARK, NOTE,
-STASH, HTML, CODE1, then the unpadded CODE2-upward sections already on
-the page; DESCRIPTION is never in it, and a section already present reads
-"Already on this page", TITLE with its first line beside it.
+a HEAD block. It also seeds nothing where the sequence is already
+satisfied: after TITLE with BOOKMARK and HTML present, after BOOKMARK
+with NOTE, STASH and HTML present, and after NOTE or STASH with HTML
+present. The rail always lists TITLE, ICON, HEAD, BOOKMARK, NOTE,
+STASH, HTML, CODE1, then the CODE2-upward sections to the highest listed
+number on the page, gaps included and nothing invented above that
+highest: ten or fewer missing `CODE2`-upward numbers in total each carry
+their own entry, and beyond ten each contiguous run collapses to one range
+entry, a singleton staying single. That ten excludes `CODE1`: it stands in
+the fixed list, always its own entry present or missing, and the gap census
+starts at `CODE2`, so a page holding `CODE12` alone lists the ten gaps
+`CODE2` to `CODE11` one by one beside the missing `CODE1`, eleven missing
+code sections and no collapse. The guide summary matches: ten or fewer such
+gaps are named one by one there, with no CODE gap total and no range, and
+only beyond ten does it give the gap total with the runs - that total
+excludes `CODE1` too, which is named separately where it is missing. A missing ICON and a missing HEAD are the list's clickable
+entries - each name underlined, the pointer shown, their lines reading "An
+icon for the page - click to add it, Tab never creates it" and "Browser and
+search settings - click to add it, Tab never creates it" - and clicking one
+adds that block. Tab never creates either. DESCRIPTION is never in it, and a section already present reads
+"Already on this page" - "Already on this page, empty" where it
+stands empty - TITLE with its first line beside it.
 
 One whole file, `dashboards/hello`, in the order saving emits it - TITLE,
 ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then the CODE blocks, any section
@@ -115,13 +133,13 @@ Sections are emitted in this order:
 | Section | Purpose |
 | --- | --- |
 | `TITLE:` | The page title. It is the HTML `<title>` element, the editor top bar and the rail line, and Template Toolkit exposes it as `title`, so `[% title %]` in `HTML:` shows it in the body if you want it there. A page with no title is `Untitled`. |
-| `ICON:` | The page icon name, trimmed, stored and written back on save. No renderer reads it today: nothing on the rendered page shows it, there is no icon font or icon-name vocabulary behind it, and a bare `[% icon %]` in a template is not this value. The rail always lists the section, present or not. Set it only as your own note for now. |
-| `HEAD:` | Arbitrary trusted raw HTML inserted inside the rendered document's `<head>`, after the `<title>` TITLE emits - it is not the title field, and it is not Template Toolkit rendered, so placeholders in it stand as written. Never place untrusted or user-supplied text there. Most first pages can leave it out, and it is added from the section list, never seeded by Tab. |
+| `ICON:` | The page icon name, trimmed, stored and written back on save. Template Toolkit exposes it as `icon`, read from the page document's `meta.icon`, so `[% icon \| html %]` in `HTML:` shows this value escaped where you place it. A request parameter named `icon` can shadow the value on disk for that request - query and body parameters merge into state, `icon` is not stripped, and state stands after `meta.icon` - and Template Toolkit output is unescaped by default, so never put the bare value in HTML, an attribute or a URL; use the escaped form shown, and do not treat html escaping as validating a URL. Nothing shows it unasked, and there is no icon font or icon-name vocabulary behind it: it is a plain name your own template uses as it pleases. The rail always lists the section, present or not; where it is missing its entry is clickable, its name underlined and its line reading "An icon for the page - click to add it, Tab never creates it"; click it to add the block. Tab never seeds it. |
+| `HEAD:` | Arbitrary trusted raw HTML inserted inside the rendered document's `<head>`, after the `<title>` TITLE emits - it is not the title field, and it is not Template Toolkit rendered, so placeholders in it stand as written. Never place untrusted or user-supplied text there. Most pages can leave it out. Where it is missing its section-list entry is clickable, as a missing ICON entry is, its name underlined and its line reading "Browser and search settings - click to add it, Tab never creates it"; click it to add the block. Tab never seeds it. |
 | `BOOKMARK:` | The saved id, normally the file name; where the two differ, this one wins on load, above. Posting a document with `BOOKMARK: some-id` in the body through the root editor saves it so `/app/some-id` resolves immediately, where the editor is enabled, the id is valid and the write succeeds; an instruction in the query string is run, not saved. |
 | `NOTE:` | The page description, and visible: a non-empty NOTE is escaped and rendered as a paragraph above the body, so it is not a private comment. |
 | `STASH:` | Page state as data. Template Toolkit reads it as `[% stash.foo %]`. Either a JSON object or the older Perl-like `key => value` literal form, with a sharp boundary: any body beginning `{` or `[` is forced through JSON, so `{ a => 1 }` and a JSON array both read as an empty stash. The older form is read as data only - nested hashes, arrays, strings, numbers and undef, with no variables, operators or subroutine calls, so nothing in a STASH can execute. A STASH that does not decode to a hash is an empty stash. Saving always writes the older form with sorted, unquoted keys, so a JSON key carrying a space or a dash can save into a file that reparses as an empty stash: keep stash keys plain identifiers. On the web, query and body parameters other than `token`, `atoken`, `id`, `mode` and `instruction` merge over the state before CODE and the template run, so a request parameter overwrites a stash key of the same name for that request; state keys also stand at the template top level and can shadow other names there. |
 | `HTML:` | The main content visitors see, rendered as Template Toolkit. Raw placeholders such as `[% title %]` are preserved in edit and source views, not baked into rendered values. |
-| `CODE0:`, `CODE1:`, ... `CODE<n>:` | Perl blocks, `CODE` followed by any digits with no cap at 1000 in either parser, `CODE9999:` included, `CODE0` to `CODE1000` being a declared legacy key list and not the limit, run in numeric order (so `CODE2` runs before `CODE10`), against one shared stash. That guarantee covers every suffix Perl can represent exactly as a number: the comparison is Perl numeric, so two enormous suffixes past that exact range can compare equal and run in unspecified relative order. Equal suffixes tie at ordinary sizes too: `CODE1` and `CODE01` are both accepted, both compare as 1, and there is no tie-breaker, so their relative order is unspecified - use one spelling per number. The editor rail is narrower than the parsers, and what follows about huge and padded suffixes in the editor holds for a canonical colon-separator document, the only shape the rail reads: its fixed list ends at `CODE1` and it then adds only the unpadded `CODE2`-upward sections already on the page, `CODE1001` included, so `CODE0` and zero-padded spellings never appear there, and a page whose only code section is `CODE01:` still shows `CODE1` as missing - rename the padded section to its unpadded spelling rather than hand-adding an unpadded block for the same number, which would create that tie. A huge suffix has an editor cost as well: the parsers accept `CODE1000000000`, but as built the editor scans section numbers up to the highest suffix on the page in two loops, so opening such a page in the editor can make it unusable. Keep suffixes ordinary, distinct in value, and the order is exact. Every non-empty block is attempted before Template Toolkit rendering, in order, so a block returning a hash can feed `[% stash.a %]` in the body; the first error or `stop` ends the later blocks, and a dying block's captured STDOUT and STDERR are not returned at all. Returned hashes merge into stash, returned hash and array values are also dumped into the runtime output area, successful printed STDOUT is raw HTML in the runtime output, and STDERR and errors are escaped. `hide` stashes an optional hash and returns a sentinel in place of that one value; it suppresses no other returned value and discards nothing already printed. The blocks share one throwaway package carrying `Ajax`, `acmdx`, `zip`, `unzip`, `j`, `je`, `$stash`, `stash`, `hide`, `void`, `stop` and `params`; ordinary lexicals do not persist from one block to the next, and CODE is unrestricted Perl in the server process, so a page you would not run as a program is a page not to save. |
+| `CODE0:`, `CODE1:`, ... `CODE<n>:` | Perl blocks, `CODE` followed by any digits with no cap at 1000 in either parser, `CODE9999:` included, `CODE0` to `CODE1000` being a declared legacy key list and not the limit, run in numeric order (so `CODE2` runs before `CODE10`), against one shared stash. That guarantee covers every suffix Perl can represent exactly as a number: the comparison is Perl numeric, so two enormous suffixes past that exact range can compare equal and run in unspecified relative order. Equal suffixes tie at ordinary sizes too: `CODE1` and `CODE01` are both accepted, both compare as 1, and there is no tie-breaker, so their relative order is unspecified - use one spelling per number. The editor section list is narrower than the parsers, and what follows about huge and padded suffixes in the editor holds for a canonical colon-separator document, the only shape the rail reads: its fixed list ends at `CODE1`, and it then lists the `CODE2`-upward sections to the highest listed number on the page, `CODE1001` included, gaps below that highest included and nothing invented above it. Ten or fewer missing `CODE2`-upward numbers in total each carry their own entry; beyond ten each contiguous run collapses to one range entry such as `CODE2-CODE98`, a singleton staying single, and only beyond ten does the guide summary give the gap total with the runs - ten or fewer such gaps are named one by one there, with no CODE gap total and no range. The ten and that total both exclude `CODE1`, which stands in the fixed list as its own entry present or missing and is named separately in the summary where missing, the census starting at `CODE2`: `CODE12` alone lists `CODE2` to `CODE11` one by one beside the missing `CODE1`, with no collapse. A page holding `CODE1` and `CODE3` shows `CODE2` missing in order, and `CODE99` alone shows the missing `CODE1` and one bounded range, never every name. `CODE9999` is the named maximum the list and summary carry: `CODE0` and anything above `CODE9999` are unlisted and uncounted there, however spelled, even though the parsers accept them. Zero-padded spellings are one entry per number under the canonical label, a present spelling beating an empty or missing one, so a page whose only code section is `CODE01:` shows `CODE1` with its real state - still rename the padded section to its unpadded spelling rather than hand-adding an unpadded block for the same number, which would create that tie. The gaps are worked out by arithmetic over the numbers present, never by scanning up to the highest suffix, so a huge suffix no longer holds the rail or the summary. Keep suffixes ordinary, distinct in value, and the order is exact. Every non-empty block is attempted before Template Toolkit rendering, in order, so a block returning a hash can feed `[% stash.a %]` in the body; the first error or `stop` ends the later blocks, and a dying block's captured STDOUT and STDERR are not returned at all. Returned hashes merge into stash, returned hash and array values are also dumped into the runtime output area, successful printed STDOUT is raw HTML in the runtime output, and STDERR and errors are escaped. `hide` stashes an optional hash and returns a sentinel in place of that one value; it suppresses no other returned value and discards nothing already printed. The blocks share one throwaway package carrying `Ajax`, `acmdx`, `zip`, `unzip`, `j`, `je`, `$stash`, `stash`, `hide`, `void`, `stop` and `params`; ordinary lexicals do not persist from one block to the next, and CODE is unrestricted Perl in the server process, so a page you would not run as a program is a page not to save. |
 
 Only those fixed names and numbered `CODE` sections - any digits, `CODE1001:` included - are recognised in the separator-line format; anything
 else in a section position is not a section. That is also why a standalone
@@ -196,8 +214,8 @@ Rules that bite:
   beside a skill dashboard, or an explicit
   `[% INCLUDE "skills/foobar/dashboards/fragment.tt" %]`; normal bookmarks
   resolve includes from their layered dashboards roots.
-- A Template Toolkit syntax error in `HTML:` or a shared `nav/*.tt` fragment
-  shows a visible `runtime-error` block instead of leaking raw `[% ... %]`
+- Any Template Toolkit failure in `HTML:` or a shared `nav/*.tt` fragment -
+  syntax, a missing include, a method or eval that died inside it - shows a visible `runtime-error` block instead of leaking raw `[% ... %]`
   source.
 - The `Ajax` helper in a CODE block requires `jvar`, and should name its
   file: `Ajax( jvar => 'window.x', file => 'name.json', ... )` stores a
@@ -220,8 +238,11 @@ Rules that bite:
   renders.
 - Browser helpers on the page: `fetch_value(url, target, options, formatter)`,
   `stream_value(...)` and `stream_data(...)`, plus the bundled
-  `/js/jquery.js` and `/js/websocket.js` - bundled, not auto-loaded: a
-  page that wants jQuery includes it itself.
+  `/js/jquery.js` and `/js/websocket.js`. jQuery is bundled, not
+  auto-loaded: a page that wants it includes it itself.
+  `websocket.js` is auto-loaded in the top chrome whenever indicators
+  are not disabled, so a page need not include it in that case; with
+  indicators disabled the chrome emits no such script.
 - A saved bookmark whose raw content is not a document is read as a
   target, not only a redirect: an HTTP(S) URL or a scheme-relative
   `//host/path` redirects, a local token URL is resolved in place where

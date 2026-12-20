@@ -292,7 +292,7 @@ is( $saved_edit_chrome_count, 0, 'editor page renders no top chrome' );
 my $saved_edit_indicator_count = () = $saved_edit_body =~ /id="status-on-top"/g;
 is( $saved_edit_indicator_count, 0, 'editor page renders no top indicators' );
 like( $saved_edit_body, qr{<form method="post" action="/app/sample/edit" id="instruction-form">}, 'saved edit route posts back to the named bookmark edit path' );
-like( $saved_edit_body, qr{<button type="button" class="chrome-button" id="play-button" data-play-url="/app/sample">Play</button>}, 'saved edit route exposes the play button in the editor topbar' );
+like( $saved_edit_body, qr{<button type="button" class="chrome-button" id="play-button" data-play-url="/app/sample" title="Open the rendered page" aria-label="Open the rendered page">Play</button>}, 'saved edit route exposes the play button in the editor topbar' );
 my ( $saved_edit_post_without_instruction_code, undef, $saved_edit_post_without_instruction_body ) = @{ $app->handle(
     path        => '/app/sample/edit',
     method      => 'POST',
@@ -797,14 +797,53 @@ PAGE
     $store->save_page($process_page);
     my ( undef, undef, undef ) = @{ $app->handle( path => '/app/ajax-process', query => '', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } ) };
     my ( $ajax_process_code, $ajax_process_type, $ajax_process_body ) = @{ $app->handle( path => '/ajax/process-endpoint.json', query => 'type=text', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } ) };
-    my $ajax_process_output = drain_stream_body($ajax_process_body);
-    is( $ajax_process_code, 200, 'legacy ajax saved-file process route responds successfully for mixed stdout and stderr output' );
+    # Issue 656, Ryan 19 Dec 2026: an ordinary handler is buffered
+    # whole, so this handler, which prints and then dies, answers a
+    # failure status with the partial stdout dropped. The status
+    # the route array carries is the deferred placeholder, so the
+    # verdict is read where the product commits it, through the
+    # begin callback. Sanitised stderr still reaches the caller,
+    # and the clean twin below keeps the mixed stdout and stderr
+    # success this block always proved.
+    my $ajax_process_output = '';
+    my $ajax_process_verdict;
+    $ajax_process_body->{stream}->(
+        sub { $ajax_process_output .= $_[0] if defined $_[0]; 1 },
+        sub { $ajax_process_verdict = $_[0]; 1 } );
+    ok( defined $ajax_process_verdict && $ajax_process_verdict >= 400, 'legacy ajax saved-file process route answers a failure status for a handler that prints and then dies, never 200' );
     like( $ajax_process_type, qr/text\/plain/, 'legacy ajax saved-file process route keeps the requested content type' );
-    like( $ajax_process_output, qr/perl-start/, 'legacy ajax saved-file process route streams direct perl stdout' );
+    unlike( $ajax_process_output, qr/perl-start/, 'legacy ajax saved-file process route drops direct perl stdout printed before a death' );
     like( $ajax_process_output, qr/perl-warn/, 'legacy ajax saved-file process route streams perl stderr warnings' );
-    like( $ajax_process_output, qr/child-out/, 'legacy ajax saved-file process route streams child process stdout' );
+    unlike( $ajax_process_output, qr/child-out/, 'legacy ajax saved-file process route drops child process stdout printed before a death' );
     like( $ajax_process_output, qr/child-err/, 'legacy ajax saved-file process route streams child process stderr' );
     like( $ajax_process_output, qr/perl-die/, 'legacy ajax saved-file process route streams uncaught perl die output' );
+}
+
+{
+    my $clean_process_page = Developer::Dashboard::PageDocument->from_instruction(<<'PAGE');
+BOOKMARK: ajax-process-clean
+:--------------------------------------------------------------------------------:
+HTML: <script>var configs = {};</script>
+:--------------------------------------------------------------------------------:
+CODE1: Ajax jvar => 'configs.demo.endpoint', type => 'text', file => 'process-clean-endpoint.json', code => q{
+print "perl-start\n";
+warn "perl-warn\n";
+if ( $^O eq 'MSWin32' ) { system 'cmd', '/d', '/c', 'echo child-out & echo child-err 1>&2'; } else { system 'sh', '-c', 'printf "child-out\n"; printf "child-err\n" >&2'; }
+};
+PAGE
+    $store->save_page($clean_process_page);
+    my ( undef, undef, undef ) = @{ $app->handle( path => '/app/ajax-process-clean', query => '', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } ) };
+    my ( undef, undef, $clean_process_body ) = @{ $app->handle( path => '/ajax/process-clean-endpoint.json', query => 'type=text', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } ) };
+    my $clean_process_output = '';
+    my $clean_process_verdict;
+    $clean_process_body->{stream}->(
+        sub { $clean_process_output .= $_[0] if defined $_[0]; 1 },
+        sub { $clean_process_verdict = $_[0]; 1 } );
+    is( $clean_process_verdict, 200, 'legacy ajax saved-file process route responds successfully for clean mixed stdout and stderr output' );
+    like( $clean_process_output, qr/perl-start/, 'legacy ajax saved-file process route streams direct perl stdout on a clean run' );
+    like( $clean_process_output, qr/perl-warn/, 'legacy ajax saved-file process route streams perl stderr warnings on a clean run' );
+    like( $clean_process_output, qr/child-out/, 'legacy ajax saved-file process route streams child process stdout on a clean run' );
+    like( $clean_process_output, qr/child-err/, 'legacy ajax saved-file process route streams child process stderr on a clean run' );
 }
 
 {

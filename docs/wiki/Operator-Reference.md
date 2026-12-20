@@ -114,7 +114,7 @@ does not edit any PowerShell profile.
 
 | Variable | Meaning |
 | --- | --- |
-| `DD_INSTALL_JENKINS` | `1`, padded or not, selects the test-node route where no switch can be given; unset, empty or whitespace does not; anything else is refused, unless `-Jenkins` was given, which wins before the variable is read |
+| `DD_INSTALL_JENKINS` | `1`, padded or not, selects the test-node route where no switch can be given; unset, empty or whitespace does not; anything else is refused, unless `-Jenkins` was given - the switch is case-insensitive - which wins before the variable is read |
 | `DD_INSTALL_JENKINS_JAVA` | Path to the Java 21 `java.exe`, tried before the `java21` folder under the home directory and `PATH`. The route finds Java, it does not install it: with none found it throws and names both places to put one |
 | `DD_INSTALL_JENKINS_LIST_DIR` | Folder holding the pinned lists, where the script was not run from a checkout. Default is `share\jenkins` beside the script; missing lists throw |
 | `DD_INSTALL_JENKINS_AGENT_ROOT` | Agent folder to create. Unset means none is created and the run says so; unlike the Unix route there is no default |
@@ -453,7 +453,7 @@ ones this page adds:
 
 | Variable | Read where | Meaning |
 | --- | --- | --- |
-| `DD_INSTALL_JENKINS` | `install.ps1` | `1`, padded or not, selects the Windows test-node route; unset, empty or whitespace does not; any other value is refused, unless `-Jenkins` was given, which wins before the variable is read |
+| `DD_INSTALL_JENKINS` | `install.ps1` | `1`, padded or not, selects the Windows test-node route; unset, empty or whitespace does not; any other value is refused, unless `-Jenkins` was given - the switch is case-insensitive - which wins before the variable is read |
 | `DD_INSTALL_JENKINS_JAVA` | `install.ps1` | Java 21 `java.exe` path, tried first |
 | `DD_INSTALL_JENKINS_LIST_DIR` | `install.ps1` | Folder holding the pinned lists |
 | `DD_INSTALL_JENKINS_AGENT_ROOT` | `install.ps1` | Agent folder to create; no default |

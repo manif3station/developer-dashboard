@@ -9,6 +9,8 @@ use File::Find ();
 use File::Spec;
 use Time::Local qw(timegm);
 use Capture::Tiny qw(capture);
+use Encode qw(decode encode FB_CROAK LEAVE_SRC);
+use Unicode::Normalize qw(NFC);
 
 use Developer::Dashboard::Config ();
 use Developer::Dashboard::InternalCLI ();
@@ -43,6 +45,7 @@ sub run {
     push @issues, @helper_issues;
     push @issues, @shell_issues;
     push @issues, @ssl_issues;
+    push @issues, $self->_legacy_page_name_issues( fix => $fix );
     my $hooks = $self->_doctor_hook_results;
     my @hook_failures = grep { ( $_->{exit_code} || 0 ) != 0 } values %{$hooks};
 
@@ -175,7 +178,7 @@ sub _permission_issue_for_path {
     return if $mode eq $expected;
 
     return {
-        path          => $path,
+        path          => _reportable_path($path),
         kind          => -d $path ? 'directory' : 'file',
         current_mode  => $mode,
         expected_mode => $expected,
@@ -576,6 +579,192 @@ sub _ssl_parse_enddate {
     return undef if !defined $month;
     return timegm( $second, $minute, $hour, $day, $month, $year );
 }
+
+# _legacy_page_name_issues(%args)
+# Issue 660: standing Latin-1/CP1252 saved page names. Michael ruled
+# rescue; Ryan ruled the shape - doctor explicit only. An audit names
+# each legacy page and renames nothing; --fix renames it to the exact
+# UTF-8 spelling of its CP1252 reading (CP1252, never Latin-1, so the
+# quotes and euro in 0x80-0x9F survive as themselves, not controls).
+# Listing and opening never rename silently: this is the only road.
+# Disk preservation is absolute. A collision with a standing twin -
+# judged after NFC, so an NFD twin is a collision, not a fork - is
+# refused with both files untouched; a byte CP1252 does not define is
+# refused and named; a target the filesystem cannot hold whole (over
+# 255 bytes) or the page id rules reject is refused, never rescued
+# into an unopenable name. The rename itself is link plus unlink, so
+# it cannot clobber anything that appeared after the check, and the
+# inode, mode and content bytes are the same file throughout.
+# Scope is the dashboards roots the store reads (the bookmarks root
+# when set, every layered root otherwise), nested files included.
+# The static public tree inside a root is not pages and already
+# serves its legacy assets, so it is never walked; a marked staging
+# home is pruned whole by its marker content, as the store prunes it;
+# symlinks are never renamed into pages. A valid UTF-8 name, mojibake
+# included, is not legacy and stands. Byte filenames exist only on
+# POSIX byte filesystems: Windows and macOS Unicode filesystems
+# cannot stage them, so there is nothing to rescue there.
+# Names in the report are escaped ASCII, never the raw bytes: a
+# doctor report that dies encoding the very names it must name would
+# be worse than the defect.
+# Input: optional fix boolean.
+# Output: list of legacy page issue hash references, one per file.
+sub _legacy_page_name_issues {
+    my ( $self, %args ) = @_;
+    return () if $^O eq 'MSWin32' || $^O eq 'darwin';
+    my $fix = $args{fix} ? 1 : 0;
+    my %seen;
+    my @issues;
+    for my $root ( $self->{paths}->dashboards_roots ) {
+        next if !$root || $seen{$root}++ || !-d $root;
+        $self->_legacy_walk( $root, '', $fix, \@issues );
+    }
+    return @issues;
+}
+
+# _legacy_walk($dir, $prefix, $fix, $issues)
+# Walks one dashboards root in raw byte names, pruning the static
+# public tree at the root, marked staging homes and symlinks.
+# Input: directory, relative prefix, fix boolean, issue list.
+# Output: none; issues are pushed onto the list.
+sub _legacy_walk {
+    my ( $self, $dir, $prefix, $fix, $issues ) = @_;
+    opendir my $dh, $dir or return;
+    my @entries = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+    closedir $dh;
+    for my $name (@entries) {
+        my $path = "$dir/$name";
+        next if -l $path;
+        my $rel = $prefix eq '' ? $name : "$prefix/$name";
+        if ( -d $path ) {
+            next if $prefix eq '' && $name eq 'public';
+            my $marker = "$path/.dd-staging-home";
+            if ( -f $marker ) {
+                # A marker that stands but cannot be opened may be a
+                # staging home, and doctor renames, so conservative
+                # wins: do not walk it at all.
+                next if !open my $mfh, '<', $marker;
+                local $/;
+                my $content = <$mfh> // '';
+                close $mfh;
+                next if $content eq "staging\n";
+            }
+            $self->_legacy_walk( $path, $rel, $fix, $issues );
+            next;
+        }
+        next if !-f $path;
+        my $issue = $self->_legacy_page_issue( $dir, $name, $rel, \@entries, $fix );
+        push @{$issues}, $issue if $issue;
+    }
+    return;
+}
+
+# _legacy_page_issue($dir, $name, $rel, $siblings, $fix)
+# Judges one regular file's byte name: nothing for a valid UTF-8
+# name, a named refusal for an undefined CP1252 byte, an unholdable
+# or invalid target or a collision, and on --fix the no-clobber
+# rename to UTF-8. A legacy-encoded directory component is refused
+# named rather than guessed at: renaming a directory under standing
+# pages is its own decision.
+# Input: directory, byte basename, byte relative path, sibling names,
+#        fix boolean.
+# Output: issue hash reference, or undef when the name is not legacy.
+sub _legacy_page_issue {
+    my ( $self, $dir, $name, $rel, $siblings, $fix ) = @_;
+    my ($prefix) = $rel =~ m{\A(.*)/[^/]+\z};
+    my $legacy_dir = defined $prefix && !defined _utf8_text($prefix);
+    # An ASCII page under a legacy directory is just as invisible
+    # as a legacy filename; it must be named, never silent.
+    return undef if !$legacy_dir && defined _utf8_text($name);
+    my $issue = {
+        kind    => 'legacy-page-name',
+        path    => _reportable_path("$dir/$name"),
+        page    => _escaped_bytes($rel),
+        fixed   => 0,
+    };
+    if ($legacy_dir) {
+        $issue->{problem} = 'legacy-encoded directory component; refused, file untouched';
+        return $issue;
+    }
+    if ( index( $rel, '\\' ) >= 0 ) {
+        # Listing reads a backslash as a separator, so a rescued
+        # spelling would still be unlisted: refuse, never claim fixed.
+        $issue->{problem} = 'name carries a backslash listing reads as a separator; refused, file untouched';
+        return $issue;
+    }
+    my $text = eval { decode( 'cp1252', $name, FB_CROAK | LEAVE_SRC ) };
+    if ( !defined $text ) {
+        $issue->{problem} = 'name carries a byte undefined in CP1252; refused, file untouched';
+        return $issue;
+    }
+    $text = NFC($text);
+    my $target = encode( 'UTF-8', $text );
+    if ( length($target) > 255 ) {
+        $issue->{problem} = 'UTF-8 name too long, exceeds the 255 byte component limit; refused, file untouched';
+        return $issue;
+    }
+    my $target_rel = defined $prefix ? "$prefix/$target" : $target;
+    require Developer::Dashboard::PageStore;
+    my $store = $self->{_legacy_store}
+      ||= Developer::Dashboard::PageStore->new( paths => $self->{paths} );
+    my $validated = eval { $store->_validated_page_id($target_rel) };
+    if ( !defined $validated || $validated ne $target_rel ) {
+        $issue->{problem} = 'UTF-8 name is an invalid page id (trailing or leading whitespace, controls or structure); refused, file untouched';
+        return $issue;
+    }
+    for my $sibling ( @{$siblings} ) {
+        next if $sibling eq $name;
+        my $sibling_text = _utf8_text($sibling);
+        next if !defined $sibling_text;
+        next if NFC($sibling_text) ne $text;
+        $issue->{problem} = 'collision: a standing UTF-8 twin already holds this name after normalisation; refused, both files untouched';
+        return $issue;
+    }
+    $issue->{rescued_name} = $text;
+    $issue->{problem} = 'legacy Latin-1/CP1252 page name, invisible in listing until rescued';
+    return $issue if !$fix;
+    if ( !link "$dir/$name", "$dir/$target" ) {
+        $issue->{problem} = "rescue rename refused by the filesystem: $!; file untouched";
+        return $issue;
+    }
+    if ( !unlink "$dir/$name" ) {
+        # Both spellings now hold the one inode; say so plainly
+        # rather than claiming a clean rescue.
+        $issue->{problem} = "rescued name linked but the legacy spelling would not unlink: $!";
+        return $issue;
+    }
+    $issue->{fixed} = 1;
+    return $issue;
+}
+
+# _utf8_text($bytes)
+# Decodes byte string as strict UTF-8 without consuming the source.
+# Input: byte string. Output: text, or undef when not UTF-8.
+sub _utf8_text {
+    my ($bytes) = @_;
+    return eval { decode( 'UTF-8', $bytes, FB_CROAK | LEAVE_SRC ) };
+}
+
+# _escaped_bytes($bytes)
+# Spells a byte string as findable ASCII: printable ASCII stands,
+# every other byte is named as a backslash-x escape, so a JSON report
+# can carry a name no UTF-8 encoder could.
+# Input: byte string. Output: ASCII string.
+sub _escaped_bytes {
+    my ($bytes) = @_;
+    $bytes =~ s/([\\\x00-\x1f\x7f-\xff])/sprintf '\\x%02X', ord $1/ge;
+    return $bytes;
+}
+
+# _reportable_path($path)
+# A path as a report may carry it: itself when it is UTF-8, escaped
+# ASCII when its bytes are not.
+# Input: path string. Output: reportable string.
+sub _reportable_path {
+    my ($path) = @_;
+    return defined _utf8_text($path) ? $path : _escaped_bytes($path);
+}
+
 
 1;
 

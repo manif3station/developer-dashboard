@@ -53,6 +53,33 @@ sub payloads_of {
     return @out;
 }
 
+# Bounded premise wait, the proof 1297 shape: poll a destructive
+# collect in slices of at most one second, accumulating everything
+# it returns (a collect drains the socket, so a slice thrown away
+# is a frame lost), and stop the moment the premise holds over the
+# whole accumulation. The deadline is named by the caller and is
+# the only bound: a premise that never arrives returns unmet at
+# the deadline, so the caller's assertion reds by name - never a
+# skip, and never a longer fixed sleep that load can outlast again.
+# The short pause between slices keeps a closed socket, whose
+# collect returns at once, from being polled in a tight loop for
+# the whole deadline. Returns (met, collected...).
+sub collect_until_premise {
+    my ( $deadline_seconds, $collect_slice, $premise_met ) = @_;
+    my $end = Time::HiRes::time() + $deadline_seconds;
+    my @collected;
+    while (1) {
+        my $left = $end - Time::HiRes::time();
+        last if $left <= 0;
+        push @collected, $collect_slice->( $left < 1 ? $left : 1 );
+        return ( 1, @collected ) if $premise_met->(@collected);
+        my $pause = $end - Time::HiRes::time();
+        last if $pause <= 0;
+        Time::HiRes::sleep( $pause < 0.2 ? $pause : 0.2 );
+    }
+    return ( 0, @collected );
+}
+
 # Finding 4, as a source pin (the serving loop runs on the engine
 # thread; its crash cannot be provoked from the wire): the _serve
 # body must surface the caught error as a warning naming the error.
@@ -112,16 +139,25 @@ my $tick_job = {
 # so one 1 MiB line no longer overflows anything: capped, it stands
 # about 48,000 bytes under MAX_OUT_BUFFER (1,048,576), identical
 # runs are never redelivered, and the producer stands for ever -
-# exactly the proof 1112 red on ARM64 and Windows. The cap is per
-# stream and combined is stdout plus stderr, so 1 MiB on each
-# stream primes 2,000,000 bytes whole at subscribe, before one
-# flush: the overflow latch sets deterministically, with no
-# kernel-buffer arithmetic and no timing race. The premise cell
-# below asserts the staged combined output really passes the
-# bound, so the next cap change reds by name.
+# exactly the proof 1112 red on ARM64 and Windows. Two premises
+# therefore stand together, and the fixture carries both. Size:
+# the cap is per stream and combined is stdout plus stderr with no
+# separator, so a stamped 1 MiB line on each stream caps to
+# exactly 1,000,000 bytes a stream (head, elision marker, tail)
+# and 2,000,000 combined. At subscribe the recent block queues
+# every line before one flush, and the capped lines alone pass
+# MAX_OUT_BUFFER part way through, so the overflow latch sets
+# deterministically, with no kernel-buffer arithmetic and no
+# timing race. Change: each stream opens with a fixed 21 byte
+# run stamp (ten digit time, hyphen, nine digit random, space),
+# inside the head the cap keeps, so no two runs dedupe and the
+# capped runs keep coming. The premise cells below assert both
+# halves - the output large and changing between runs, and the
+# staged combined output really passing the bound - so the next
+# cap or dedupe change reds by name.
 my $firehose_job = {
     name    => 'ws.firehose',
-    command => q{perl -e "print q(x) x 1048576, qq(\n); print STDERR q(y) x 1048576, qq(\n)"},
+    command => q{perl -e "print time(), q(-), sprintf(q(%09d), int(rand(1e9))), q( ), q(x) x 1048576, qq(\n); print STDERR time(), q(-), sprintf(q(%09d), int(rand(1e9))), q( ), q(y) x 1048576, qq(\n)"},
     cwd      => 'home',
     interval => 1,
 };
@@ -192,7 +228,7 @@ ok( @loop_pids == 2, 'finding 1: both fixture collector loops start' );
 Time::HiRes::sleep(2.4);
 
 my $server = $LOADED
-  ? Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 )
+  ? Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2, liveness_seconds => 600 )
   : undef;
 my $started = $server && eval { $server->start; 1 };
 SKIP: {
@@ -202,26 +238,131 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'server did not start', 6 if !$started;
+    skip 'server did not start', 7 if !$started;
 
     # The slow client first, while the server is fresh: it reads,
     # pauses, and reads again, and is never dropped.
     my ( $slow, undef ) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $slow, 'ws:collector:ws.demo' );
-    my @early = payloads_of( 'ws:collector:ws.demo', Local::WebSocketProbe::ws_collect_text( $slow, 1.5 ) );
-    ok( ( grep { /^tick \d+$/ } @early ), 'finding 1: the slow client receives its stream' );
+    # The same fixture fault the proof 1297 correction below names,
+    # one cell earlier: a fixed 1.5 second collect assumes the
+    # first tick already stands and is delivered inside that
+    # window, and under load the collector's first run (spawn,
+    # collector machinery) or the serving loop can outlast it, so
+    # this cell red on the fixture while the client stood
+    # subscribed and its producer registered beside it. The
+    # judgement is unchanged - a real tick payload for this
+    # identity on this socket - but it waits on that exact premise
+    # under a named deadline instead of a fixed window. Thirty
+    # seconds is this file's own standing bound for a collector
+    # run to land (the combined-move and firehose premise waits
+    # below), many runs of a one second collector, and still
+    # bounded: a client never subscribed, dropped, or sent
+    # nothing but other identities reds here at the deadline.
+    my $early_deadline = 30;
+    my ( $early_met, @early ) = collect_until_premise(
+        $early_deadline,
+        sub {
+            payloads_of( 'ws:collector:ws.demo',
+                Local::WebSocketProbe::ws_collect_text( $slow, $_[0] ) );
+        },
+        sub { grep { /^tick \d+$/ } @_ },
+    );
+    ok( ( grep { /^tick \d+$/ } @early ), 'finding 1: the slow client receives its stream' )
+      or diag "premise never met within the ${early_deadline}s deadline"
+      . " (met=$early_met): no tick payload for ws:collector:ws.demo"
+      . ' arrived on the slow client socket, frames='
+      . scalar(@early) . ' payloads=' . join( ' | ', @early );
+    # Proof 1297, Windows: a fixed three second pause plus a 1.5
+    # second collect assumes the collector's cadence, and on a
+    # loaded Windows leg one run (spawn, collector machinery, the
+    # interval sleep after it) can outlast that whole window, so
+    # no new tick existed to receive and the cell red on the
+    # fixture, producer still registered beside it. The pause
+    # stands, but the judgement waits on its premise: the
+    # combined file really moves to a new run, then the tick is
+    # collected under a bound. A dropped client still reds, as
+    # the run it should have been sent never arrives.
+    my $demo_combined = File::Spec->catfile(
+        $paths->collector_dir('ws.demo'), 'combined' );
+    my $demo_head = sub {
+        open my $fh, '<:raw', $demo_combined or return undef;
+        my $n = read $fh, my $buf, 128;
+        close $fh;
+        return $n ? $buf : undef;
+    };
+    my $demo_before = $demo_head->();
     Time::HiRes::sleep(3);
-    my @later = payloads_of( 'ws:collector:ws.demo', Local::WebSocketProbe::ws_collect_text( $slow, 1.5 ) );
+    my $demo_moved = 0;
+    for ( 1 .. 60 ) {
+        my $head = $demo_head->();
+        if ( defined $head && ( !defined $demo_before || $head ne $demo_before ) ) {
+            $demo_moved = 1;
+            last;
+        }
+        Time::HiRes::sleep(0.5);
+    }
+    my @later;
+    for ( 1 .. 15 ) {
+        push @later, payloads_of( 'ws:collector:ws.demo',
+            Local::WebSocketProbe::ws_collect_text( $slow, 1 ) );
+        last if grep { /^tick \d+$/ } @later;
+    }
     ok( ( grep { /^tick \d+$/ } @later ),
-        'finding 1: a live but slow client is untouched - still subscribed after a pause' );
+        'finding 1: a live but slow client is untouched - still subscribed after a pause' )
+      or diag "slow client: combined moved=$demo_moved frames="
+      . scalar(@later) . ' payloads=' . join( ' | ', @later );
     is( $server->producer_count('ws:collector:ws.demo'), 1,
         'finding 1: the slow client producer is still registered' );
     close $slow;
 
+    # Premise, load-bearing (issue 549 round): the firehose really
+    # produces large, changing output. Issue 552 caps each stream
+    # at 1,000,000 bytes, under MAX_OUT_BUFFER on its own, and the
+    # collector poll dedupes identical content, so an identical
+    # one-megabyte line could never overflow anything: one capped
+    # delivery, then silence. The run stamp on each stream makes
+    # every run differ; assert the combined file is large and its
+    # head moves before judging the drop. Liveness is set far away
+    # above, so only the overflow path can end this client.
+    my $combined = File::Spec->catfile(
+        $paths->collector_dir('ws.firehose'), 'combined' );
+    my $head_of = sub {
+        open my $fh, '<:raw', $combined or return undef;
+        my $n = read $fh, my $buf, 64;
+        close $fh;
+        return $n ? $buf : undef;
+    };
+    my $first_head = $head_of->();
+    my $premise    = 0;
+    for ( 1 .. 60 ) {
+        Time::HiRes::sleep(0.5);
+        my $head = $head_of->();
+        if (   defined $first_head
+            && defined $head
+            && $head ne $first_head
+            && ( -s $combined ) > 900_000 )
+        {
+            $premise = 1;
+            last;
+        }
+        $first_head = $head if !defined $first_head;
+    }
+    ok( $premise,
+        'finding 1 premise: the firehose output is large and changes between runs' );
+
     # The overflow client: it subscribes to the firehose and never
-    # reads. Its out-buffer overflows, the flush attempts fail, and
-    # the drop must follow: producer emptied, idle-stamped and reaped,
-    # and the socket closed by the server. Premise first, waited for
+    # reads. Its out-buffer overflows at the subscribe prime, and
+    # the end must follow: producer emptied, idle-stamped and reaped,
+    # and the socket closed by the server. Since issue 549 that end
+    # is the loud draining close, code 4002 behind the whole frames
+    # already queued (pinned on the wire in t/1177, not re-judged
+    # here): the subscriptions are reclaimed the slice the latch is
+    # met, so the producer still empties and reaps on its idle
+    # stamp, and the closed-socket check below reads the drain out,
+    # after which the transport is dropped behind its close frame.
+    # Neither cell weakens under 549; both name the same contract.
+    # Premise first, waited for
     # and asserted: the firehose run standing in the combined file
     # really passes the out-buffer bound, or this case judges
     # nothing (issue 552's per-stream cap, proof 1112).
@@ -239,7 +380,7 @@ SKIP: {
     my ( $dead, undef ) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $dead, 'ws:collector:ws.firehose' );
     my $dropped = 0;
-    for ( 1 .. 40 ) {
+    for ( 1 .. 120 ) {
         Time::HiRes::sleep(0.5);
         if ( $server->producer_count('ws:collector:ws.firehose') == 0 ) { $dropped = 1; last; }
     }
@@ -304,11 +445,13 @@ pin follows whatever fields the implementation keeps on it.
 
 =head1 EXAMPLES
 
-The firehose collector prints a one-megabyte line on each stream
-every second (issue 552 caps each stream at 1,000,000 bytes, so one
-stream alone stands under the out-buffer bound); a premise cell
-asserts the combined output passes that bound, then the overflow
-case subscribes and never reads, polls producer_count
+The firehose collector prints a stamped one-megabyte line on each
+stream every second: issue 552 caps each stream at 1,000,000 bytes,
+so one stream alone stands under the out-buffer bound, and the run
+stamp means no two runs dedupe and the capped runs keep coming.
+Premise cells assert the output large and changing and the combined
+output past that bound, then the overflow case subscribes and never
+reads, polls producer_count
 until the drop and the idle reap show, and checks the server closed
 the socket. The slow control subscribes to the one-line-per-second
 collector, pauses its reading for three seconds, and is still

@@ -10,6 +10,17 @@ use warnings;
 # which never returns in real life, can be exercised too.
 our ( %FAIL, $EXEC_FAKE );
 
+use lib 'lib';
+
+# Issue 390: Platform is the one exception to the rule above and
+# compiles before the overrides stand. Its _serve_reexec uses the
+# indirect exec form, which the parser cannot read once a
+# CORE::GLOBAL::exec override is installed. None of these tests
+# exercises Platform's reexec, and the overrides still stand before
+# the modules under test compile, so every dispatcher and zipper call
+# they exist to cover still routes through them.
+use Developer::Dashboard::Platform ();
+
 BEGIN {
     require Symbol;
     *CORE::GLOBAL::open = sub (*;$@) {

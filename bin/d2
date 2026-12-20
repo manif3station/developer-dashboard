@@ -574,6 +574,41 @@ sub _exec_switchboard_command {
     # source-tree path so packaged helpers and shell bootstraps re-enter the
     # current dashboard tree instead of a stale parent environment.
     $ENV{DEVELOPER_DASHBOARD_ENTRYPOINT} = abs_path($0) || $0;
+    # Issue 479: a serve carries its runtime state root in its
+    # INITIAL environ, set here before exec because a post-exec
+    # write never reaches /proc. A stop claims a tokenless
+    # starter only on this marker, never on the configured
+    # port alone, so a neighbour's starter is never signalled.
+    # The root names the runtime, never the kind, so a road
+    # that actually starts the web service carries the serve
+    # word beside it and no other kind's word: an inherited
+    # ajax, loop, worker or supervisor word would name that
+    # kind, or a conflict, and the real serve would prove
+    # nobody. The serve subcommands that start nothing (logs,
+    # workers, help) and a collector-only restart are not a
+    # serve, so they carry no serve word, inherited or not.
+    if ( $cmd eq 'serve' || $cmd eq 'restart' ) {
+        my $root = eval { _switchboard_paths()->state_root };
+        $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $root
+          if defined $root && $root ne '';
+        my $first = @ARGV ? $ARGV[0] : '';
+        my $starts_web =
+             $first !~ /\A(?:--help|-h)\z/
+          && ( $cmd eq 'serve'
+            ? $first !~ /\A(?:logs|workers)\z/
+            : $first ne 'collector' );
+        if ($starts_web) {
+            delete @ENV{qw(
+              DEVELOPER_DASHBOARD_AJAX_FILE
+              DEVELOPER_DASHBOARD_LOOP_NAME
+              DEVELOPER_DASHBOARD_WORKER_RUNTIME
+              DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR )};
+            $ENV{DEVELOPER_DASHBOARD_WEB_SERVICE} = 1;
+        }
+        else {
+            delete $ENV{DEVELOPER_DASHBOARD_WEB_SERVICE};
+        }
+    }
     $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = $dashboard_lib if defined $dashboard_lib && -d $dashboard_lib;
 
     if ( -d $path ) {
@@ -920,6 +955,22 @@ switchboard intercepts only exact C<--help> and C<-h>, so C<d2 ask
 --hel>, C<--HELP>, C<-H>, C<-help> and C<+help> all reach the ask
 command's own, different, usage text.
 
+Negation switches a switch off; it never selects the opposite of
+a pair. The one place that bites is C<d2 docker list>, whose
+C<--enabled> and C<--disabled> are two independent negatable
+filters, both off by default, and the only C<--no-enabled> and
+C<--no-disabled> in the command surface. Alone, or together, the
+negations list every service, exactly as the bare command does:
+C<--no-enabled> is not the disabled-only view and C<--no-disabled>
+is not the enabled-only one. Where a switch stands more than once
+its last spelling wins, so C<--enabled --no-enabled> lists
+everything and C<--enabled --disabled --no-enabled> lists the
+disabled services; the usage error fires only where both filters
+are still on after parsing, or a positional argument remains.
+C<d2 skills list> carries no such filter at all: it takes only
+C<-o>/C<--output> and always lists enabled and disabled skills
+together.
+
 Two limits. C<POSIXLY_CORRECT=1> in the environment turns the parser
 POSIX: options after the first positional stay positional, a leading
 plus is not an option, and Compose selectors after the operation
@@ -1177,10 +1228,20 @@ and restart, log, stop, restart, docker list, paths, path list,
 files, file list, api, which and upgrade. C<d2 path complete-cdr>
 with no index defaults to 0. C<d2 cpan> parses no options and then
 validates each word, so dash-leading names, hyphens and version pins
-die invalid module name. Plain C<d2 log collector> dies saying it is
+die invalid module name. C<d2 log all> is the default log scope
+spelled out: the web log plus collector logs combined, C<all>
+adding and narrowing nothing, with the same C<-t>, C<-f>,
+C<--tail> and C<-n> flags. Plain C<d2 log collector> dies saying it is
 no longer supported, while an options-first form such as C<d2 log -t
 collector [name]> still runs; C<d2 collector log [name]> is the
-spelling to use.
+spelling to use. The C<logs> compatibility alias goes through the
+same parser with the same scopes and flags, so C<d2 logs all> is the
+combined default spelled out and C<d2 logs web> reads the web log
+alone, while plain C<d2 logs collector> dies with the same no longer
+supported refusal as the C<log> spelling, an options-first form still
+running. C<d2 collector logs [name]> is likewise an accepted spelling
+of C<d2 collector log [name]>, with the same C<-t>, C<-f>, C<--tail>
+and C<-n> flags; the singular spellings are the ones to use.
 
 Per-command hooks live in F<cli/E<lt>cmdE<gt>/> or
 F<cli/E<lt>cmdE<gt>.d/>, home layer first to deepest, the opposite

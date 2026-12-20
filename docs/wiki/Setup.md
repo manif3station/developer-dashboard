@@ -1,4 +1,5 @@
 <!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- partial pass at master 7ef67dbab30035a5a73d90f3f4f1f64bd7666dae: the `d2 doctor` legacy page name bullet only; the page stamp above stands, because the rest of this page was not re-verified in that pass. -->
 # Setup
 
 Setup in depth, in the order it actually happens. Each step says what it
@@ -33,9 +34,9 @@ own.
   default and installs that, not the checkout it was run from, unless
   `DD_INSTALL_CPAN_TARGET` names the checkout or another target. It
   installs Git and Node.js where missing, and Strawberry Perl only where
-  no `perl.exe` is found on `PATH` - `Get-Command` is the whole lookup, so a
+  no `perl.exe` or `perl` is found on `PATH` - `Get-Command` is the whole lookup, so a `perl.bat` or `perl.cmd` on `PATH` is accepted too, and a
   Perl standing off `PATH` counts as absent: a Perl on `PATH` of any version is accepted
-  unchecked, and a Node without `npm` and `npx` is a thrown error, not a
+  unchecked, and a Node without `npm` or without `npx` - either missing - is a thrown error, not a
   repair.
 - On Unix-like systems the installer uses the host's package manifest for
   system prerequisites, prepares a user-local Perl environment, installs
@@ -114,7 +115,7 @@ existing host Perl only from 5.40.5.
 | Alpine | `curl` (`apk add curl` first where absent); root or `sudo` | The apk manifest: `alpine-sdk`, `ca-certificates`, `curl`, `expat-dev`, `git`, `nodejs`, `npm`, `openssl-dev`, `perl`, `perl-app-cpanminus`, `perl-dev`, `pkgconf`, `tmux`, `zlib-dev`; the same perlbrew fallback |
 | Fedora | `curl`; root or `sudo` | The dnf manifest: `ca-certificates`, `curl`, `expat-devel`, `gcc`, `gcc-c++`, `git`, `make`, `nodejs`, `openssl-devel`, `perl`, `perl-App-cpanminus`, `perl-devel`, `pkgconf-pkg-config`, `tmux`, `zlib-devel`; the same perlbrew fallback |
 | macOS | `curl`, and the Xcode Command Line Tools: a C and Objective-C compiler is required for the XS bundle and the menu helper, and the brew manifest carries no compiler. No Perl need stand first, because the manifest brings one | Homebrew itself where `brew` is missing, then the brew manifest: `cpanminus`, `curl`, `expat`, `git`, `node`, `openssl@3`, `perl`, `pkgconf`, `tmux`. The Homebrew Perl is preferred; only where it is still below 5.40.5, or a custom manifest omitted it, does the installer stop naming the minimum, and there is no perlbrew fallback |
-| Windows | PowerShell; `winget` where Git, Perl or Node.js is missing (the installer stops naming winget where it is absent, and falls back to the official vendor installers only where winget itself is broken); an execution policy that lets the profile run, below. A `perl.exe` on `PATH` of any version is accepted with no version check, and one off `PATH` is never found at all, so a Perl below the 5.40.0 floor is yours to notice, and a Node present without `npm` or `npx` throws instead of being completed | Git where missing, Strawberry Perl only where no `perl.exe` is found on `PATH` (winget, the primary route, chooses the build itself; only the official vendor MSI fallback makes the installer's own choice, the x64 build on x64 and on ARM64 too, so Perl runs emulated there, an unrecognised 64-bit architecture defaulting to x64, and x86 only for x86 or a 32-bit machine), Node.js LTS where missing, a downloaded `cpanm` under `~/perl5/bin`, a `make.cmd` shim to Strawberry's GNU make, and a portable Node under `~/perl5/nodejs` where the ZIP fallback is used. No tmux |
+| Windows | PowerShell; `winget` where Git, Perl or Node.js is missing (the installer stops naming winget where it is absent, and falls back to the official vendor installers only where winget itself is broken); an execution policy that lets the profile run, below. A `perl.exe` or `perl` on `PATH` of any version is accepted with no version check, and one off `PATH` is never found at all, so a Perl below the 5.40.0 floor is yours to notice, and a Node present without `npm` or `npx` throws instead of being completed | Git where missing, Strawberry Perl only where no `perl.exe` or `perl` is found on `PATH` (winget, the primary route, chooses the build itself; only the official vendor MSI fallback makes the installer's own choice, the x64 build on x64 and on ARM64 too, so Perl runs emulated there, an unrecognised 64-bit architecture defaulting to x64, and x86 only for x86 or a 32-bit machine), Node.js LTS where missing, a downloaded `cpanm` under `~/perl5/bin`, a `make.cmd` shim to the first of `gmake`, `mingw32-make` or `make` found on `PATH`, whoever provides it, throwing where none stands, and a portable Node under `~/perl5/nodejs` where the ZIP fallback is used. No tmux |
 | CPAN or checkout `make install` | Everything: Perl 5.40.0 or newer, built with interpreter threads if you want streams, a C compiler, the CPAN dependencies including the configure phase, `IO::Socket::SSL`, which the server loads at compile time and no prerequisite list declares, the `openssl` binary on `PATH` for HTTPS, and git, Node.js and tmux for the features that call them. No shell integration is configured | Nothing system-level. `make install` also copies a named list of private helpers into `~/.developer-dashboard/cli/` - that long name literally, created where absent even on a `.d2/`-only machine, the flat generation, and `source` is not in that list. The managed generation under the home layer's `cli/dd/` is staged by the product itself, and that is the only place a helper lookup resolves to: it never falls back to the flat `cli/`. The one ordered pair in the code is narrower - finding shipped helper assets to stage from, where the last candidates are the long name's `cli/dd/` then its `cli/`, hard-coded, so a `.d2/`-only home is not a candidate there at all |
 
 One registry consequence of that long name is worth knowing before a
@@ -219,9 +220,19 @@ What it configures: the runtime the browser, prompt and CLI share.
   file alias creates only the target's parent directories, never the
   file itself, so the file is safe to open for writing but a missing
   file is still missing for reading.
-- `d2 doctor` audits runtime permissions and staged helper drift;
-  `--fix` repairs managed content. Worth one run here, before anything is
-  shared.
+- `d2 doctor` audits runtime permissions and staged helper drift, and
+  names the saved pages it finds, in the directories it can open, still
+  carrying a legacy Latin-1 or CP1252 file name - a directory it cannot
+  open is passed over in silence. `--fix` repairs managed content and,
+  with no audit required before it, renames a rescuable such page to
+  UTF-8 in that same run. No-clobber is not the whole gate: a collision
+  after normalisation, a legacy directory component, a backslash in the
+  relative path, a byte CP1252 does not define, a UTF-8 basename over
+  255 bytes, a target the page id rules reject and a refused hard link
+  are each refused named, and a legacy spelling that will not unlink
+  leaves both spellings standing. The check returns nothing where Perl
+  reports Windows or macOS - a bare platform gate, no filesystem test
+  behind it. Worth one run here, before anything is shared.
 - `d2 serve` starts the web interface with the configured collector loops:
   `127.0.0.1:7890` on a fresh runtime, and the saved host, port, workers and
   SSL wherever an earlier serve saved them, because every serve saves the
@@ -331,10 +342,10 @@ before the dashboard is shared, forwarded or bound wider.
   request origin and host header, not the listen address. One command
   breaks that default, and it is a defect, not a feature to use:
   `d2 serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890`,
-  ignoring the saved host, the saved port and saved SSL. `--host` and
+  ignoring the saved host and the saved port. `--host` and
   `--port` change only the address and the port of that start; the command
-  never passes SSL, so it is plain HTTP even where both are given. By
-  default that is the dashboard on every interface, in plain HTTP, from a
+  passes no SSL flag, so the background child reloads saved SSL: HTTPS where saved SSL stands on, plain HTTP otherwise. By
+  default that is the dashboard on every interface, from a
   command that reads like a worker setting, while the stream listener
   still binds the saved host. Do not use it to start anything: start with
   `d2 serve`, which reads the saved settings, and use `d2 serve workers N`
@@ -393,10 +404,13 @@ persist.
   `--foreground` keeps it attached. `--host`, `--port` and `--workers`
   shape a run off Windows. On Windows the server is Plack `Standalone`
   rather than the dashboard's Starman handler and the worker count is not
-  passed to it at all, so `--workers` and `d2 serve workers N` save a
-  number that shapes nothing there. And `d2 serve workers N` on a stopped
+  passed to it at all, so the count does not change how the listener
+  serves - but it is not inert: a background start still compares it,
+  with no platform exception, so a count differing from the running
+  service's means that service is not reused and a fresh start is
+  attempted. And `d2 serve workers N` on a stopped
   dashboard is the unsafe start named in step 5 - `0.0.0.0:7890` by
-  default, saved host, port and SSL ignored. Use it only while running.
+  default, saved host and port ignored, saved SSL reloaded by the background child. Use it only while running.
 - The web settings persist, not only the modes - `--foreground` alone
   does not, and a later plain serve is in the background again. Every
   `d2 serve` saves host,
@@ -546,12 +560,15 @@ the browser strip and the menu all read.
   [Platform-Differences](Platform-Differences).
 - Which shell a `command` runs in is a platform fact, not a constant. On
   POSIX a set `$SHELL` decides outright, by basename alone and with no check
-  that it stands: bash, zsh or sh runs with `-c` (a `powershell` or `pwsh`
-  basename is accepted too, and run as PowerShell), and anything else - fish,
-  say - dies as an unsupported shell rather than falling back, so the command
+  that it stands: bash, zsh or sh runs with `-c` (`powershell`, `pwsh`,
+  `ps` and the `powershell.exe` and `pwsh.exe` spellings are accepted too,
+  in any case, and run as PowerShell), and anything else - fish, say -
+  dies as an unsupported shell rather than falling back, so the command
   does not run at all. That is a defect, not a contract. Only with
-  `$SHELL` unset does it look: bash where `PATH` carries it, else zsh where
-  it does, else `sh` unconditionally, present or not. On Windows
+  `$SHELL` unset or empty does it look: bash where `PATH` carries it, else
+  zsh where it does, else `sh` unconditionally, present or not. Carries is
+  a regular-file test, the execute bit never tested, so a non-executable
+  bash wins the selection and fails when run. On Windows
   a POSIX shell where one is found - Git `sh` on an ordinary install -
   before PowerShell. The table is in
   [Platform-Differences](Platform-Differences).

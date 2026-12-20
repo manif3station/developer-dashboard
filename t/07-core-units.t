@@ -247,6 +247,36 @@ sub _child_perl_inc_args {
       grep { defined($_) && !ref($_) && -d $_ } @INC;
 }
 
+# _proven_loop_state($runner, $name, $pid, %extra)
+# Issue 479: records a loop the way its spawner does - pid, name and
+# title plus the collector kind, this runtime/home scope and the live
+# holder's start token. A tokenless record is a claim, not identity,
+# and the identity gate itself is never stubbed in this file.
+# Input: runner, collector name, live pid and extra state fields.
+# Output: merged state hash reference.
+sub _proven_loop_state {
+    my ( $runner, $name, $pid, %extra ) = @_;
+    return $runner->_write_loop_state( $name, {
+        pid => $pid, name => $name, process_name => $runner->_process_title($name),
+        status => 'running', %extra, $runner->_loop_identity_fields($pid) } );
+}
+
+# _scoped_loop_markers($runner, $name, $pid)
+# The initial-environ evidence a real loop carries, as a reader seam:
+# this loop's name AND this runtime's key and root, for one pid only.
+# Input: runner, collector name, pid. Output: env-marker reader.
+sub _scoped_loop_markers {
+    my ( $runner, $name, $pid ) = @_;
+    return sub {
+        my ( undef, $asked, $key ) = @_;
+        return undef if $asked != $pid;
+        return $name                        if $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME';
+        return $runner->_runtime_state_key  if $key eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
+        return $runner->{paths}->state_root if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return undef;
+    };
+}
+
 is(
     Developer::Dashboard::Web::App::_ajax_content_type('custom-token'),
     'text/plain; charset=utf-8',
@@ -4205,10 +4235,14 @@ print {$live_pid} "$$\n";
 close $live_pid;
 {
     no warnings 'redefine';
-    local *Developer::Dashboard::CollectorRunner::_read_process_title = sub { 'd2 collector: live' };
+    my $live_title = 'd2 collector: live';
+    local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_read_process_title = sub { return $live_title };
+    ok( !$runner->_is_managed_loop( $$, 'live' ), '_is_managed_loop refuses a bare collector title, which any process can set' );
+    $live_title = 'perl _dashboard-core collector-loop-foreground --name live --runtime ' . $runner->_runtime_state_key;
+    ok( $runner->_is_managed_loop( $$, 'live' ), '_is_managed_loop accepts launch argv naming this loop with this runtime key' );
     is( $runner->start_loop( { name => 'live', command => q{printf live}, interval => 1 } ), $$, 'start_loop returns existing live pid when pidfile is active and managed' );
     is( $runner->loop_state('live')->{status}, 'running', 'start_loop refreshes state for already-running managed loops' );
-    ok( $runner->_is_managed_loop( $$, 'live' ), '_is_managed_loop accepts matching managed titles' );
 }
 $runner->_cleanup_loop_files('live');
 
@@ -4292,7 +4326,7 @@ close $stale_pid;
 
 {
     my @spawned;
-    my ( $spawned_env_name, $spawned_env_runtime );
+    my ( $spawned_env_name, $spawned_env_runtime, $spawned_env_root );
     {
         no warnings 'redefine';
         local *Developer::Dashboard::CollectorRunner::is_windows = sub { return 1 };
@@ -4309,6 +4343,7 @@ close $stale_pid;
             # records what %ENV holds at call time, not only the option hash.
             $spawned_env_name    = $ENV{DEVELOPER_DASHBOARD_LOOP_NAME};
             $spawned_env_runtime = $ENV{DEVELOPER_DASHBOARD_LOOP_RUNTIME};
+            $spawned_env_root    = $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT};
             return 6161;
         };
         my $pid = $runner->start_loop(
@@ -4331,12 +4366,13 @@ close $stale_pid;
             # readers and the marker would be a dead recognition path. The
             # runtime marker travels the same way, so the finder can scope
             # adoption to this runtime.
-            { env => { DEVELOPER_DASHBOARD_LOOP_NAME => 'windows-loop', DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runner->_runtime_state_key } },
+            { env => { DEVELOPER_DASHBOARD_LOOP_NAME => 'windows-loop', DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runner->_runtime_state_key, DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root } },
         ],
         'start_loop launches the detached Windows collector loop helper command',
     );
     is( $spawned_env_name, 'windows-loop', 'start_loop localizes the loop name marker into the parent environ for the spawn call' );
     is( $spawned_env_runtime, $runner->_runtime_state_key, 'start_loop localizes the runtime marker into the parent environ for the spawn call' );
+    is( $spawned_env_root, $paths->state_root, 'start_loop localizes the runtime root into the parent environ for the spawn call' );
     is(
         $runner->loop_state('windows-loop')->{status},
         'starting',
@@ -4751,13 +4787,22 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
     # because it is still the title on a host where titles are observable.
     my $child = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, @inc, '-e', $manual_worker ],
-        { env => { DEVELOPER_DASHBOARD_LOOP_NAME => 'manual' } },
+        { env => { DEVELOPER_DASHBOARD_LOOP_NAME => 'manual', DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runner->_runtime_state_key, DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root } },
     );
     my $pidfile = File::Spec->catfile( $paths->collectors_root, 'manual.pid' );
     open my $manual_pid, '>', $pidfile or die $!;
     print {$manual_pid} "$child\n";
     close $manual_pid;
-    # This pidfile carries no loop state, so the child's identity marker and
+    # Issue 479: the scoped markers are one channel, but the loop's $0
+    # overwrites its environ on Linux and no environ reads on Windows,
+    # so the child also gets its spawner's token record. Tokenless
+    # first, as the control.
+    $runner->_write_loop_state( 'manual',
+        { pid => $child, name => 'manual', process_name => 'd2 collector: manual', status => 'running' } );
+    ok( !$runner->_state_confirms_managed_loop( 'manual', $child ),
+        'a tokenless manual record confirms no holder' );
+    _proven_loop_state( $runner, 'manual', $child );
+    # The child's scoped identity markers and
     # process title are the evidence that it is a managed loop, and it adopts
     # them after launch. Probing stop_loop first makes it take the unmanaged branch: the child
     # is never signalled, so waitpid below reports 0 ("still there") instead of
@@ -4908,24 +4953,21 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
     my $stateful = $spawn_fixture->( 'd2 collector: fixture.state', undef );
     $runner->_write_loop_state(
         'fixture.state',
-        {
-            pid          => $stateful,
-            name         => 'fixture.state',
-            process_name => 'd2 collector: fixture.state',
-            status       => 'running',
-        },
+        { pid => $stateful, name => 'fixture.state', process_name => 'd2 collector: fixture.state', status => 'running' },
     );
-    ok( $runner->_loop_runtime_matches( $stateful, 'fixture.state' ), '_loop_runtime_matches accepts a process our loop state names when neither the marker nor the token is readable' );
+    ok( !$runner->_loop_runtime_matches( $stateful, 'fixture.state' ), '_loop_runtime_matches refuses a tokenless loop record naming the holder' );
+    _proven_loop_state( $runner, 'fixture.state', $stateful );
+    ok( $runner->_loop_runtime_matches( $stateful, 'fixture.state' ), '_loop_runtime_matches accepts a process our token-proven loop state names when neither the marker nor the argv token is readable' );
     $reap_fixture->($stateful);
     $runner->_cleanup_loop_files('fixture.state');
 }
 
 {
-    # The Windows fallback confirms a loop from the pidfile alone when the
-    # title cannot be observed - but only when the title shows OUR
-    # loop-helper argv, including OUR --runtime token. A helper shape from
-    # another runtime (same --name, different or missing token) vetoes it,
-    # so stop_loop never signals another runtime's loop.
+    # Issue 479: launch argv naming this loop with this runtime's key
+    # proves it on ANY platform (the Windows CIM and qemu channel, where
+    # environ and title are unreadable). A helper shape from another
+    # runtime, and a bare collector title anywhere in a command line,
+    # prove nothing, so stop_loop never signals a stranger.
     my $name = 'runtime-token';
     my $pidfile = File::Spec->catfile( $paths->collectors_root, "$name.pid" );
     open my $token_pid, '>', $pidfile or die $!;
@@ -4939,18 +4981,18 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         local *Developer::Dashboard::CollectorRunner::_read_process_title = sub { return $mock_title };
         is(
             $runner->_is_managed_loop( $$, $name ) ? 1 : 0,
-            $^O eq 'MSWin32' ? 1 : 0,
-            '_is_managed_loop Windows fallback confirms a pidfile pid whose helper argv carries this runtime token',
+            1,
+            '_is_managed_loop confirms a pidfile pid whose helper argv carries this runtime token on any platform',
         );
         $mock_title = "perl _dashboard-core collector-loop-foreground --name $name";
-        ok( !$runner->_is_managed_loop( $$, $name ), '_is_managed_loop Windows fallback vetoes a helper argv without this runtime token' );
+        ok( !$runner->_is_managed_loop( $$, $name ), '_is_managed_loop vetoes a helper argv without this runtime token' );
         $mock_title = "perl _dashboard-core collector-loop-foreground --name $name --runtime 00000000000000000000000000000000";
-        ok( !$runner->_is_managed_loop( $$, $name ), '_is_managed_loop Windows fallback vetoes a helper argv carrying another runtime token' );
+        ok( !$runner->_is_managed_loop( $$, $name ), '_is_managed_loop vetoes a helper argv carrying another runtime token' );
         $mock_title = "perl -e \"\$0 = 'd2 collector: $name'; sleep 30\"";
         is(
             $runner->_is_managed_loop( $$, $name ) ? 1 : 0,
-            $^O eq 'MSWin32' ? 1 : 0,
-            '_is_managed_loop Windows fallback confirms a pidfile pid whose launch command line carries the loop title',
+            0,
+            '_is_managed_loop refuses a bare loop title in a launch command line on any platform',
         );
     }
     unlink $pidfile;
@@ -4972,7 +5014,7 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
     my @running;
     {
         no warnings 'redefine';
-        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return 'observed' };
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = _scoped_loop_markers( $runner, 'observed', $$ );
         local *Developer::Dashboard::CollectorRunner::_read_process_title = sub { return 'd2 collector: observed' };
         @running = $runner->running_loops;
     }
@@ -4992,13 +5034,11 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
     close $state_pid;
     $runner->_write_loop_state(
         'state-backed',
-        {
-            pid          => $child,
-            name         => 'state-backed',
-            process_name => 'd2 collector: state-backed',
-            status       => 'starting',
-        }
+        { pid => $child, name => 'state-backed', process_name => 'd2 collector: state-backed', status => 'starting' }
     );
+    ok( !$runner->_state_confirms_managed_loop( 'state-backed', $child ),
+        'a tokenless starting record confirms no holder' );
+    _proven_loop_state( $runner, 'state-backed', $child, status => 'starting' );
     {
         no warnings 'redefine';
         local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return };
@@ -5084,40 +5124,46 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
 }
 
 {
+    # A real token-proven loop holder; only liveness is staged, so it
+    # still appears standing after TERM and KILL. The gate runs for real.
+    my $child = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, _child_perl_inc_args(), '-e', 'select undef, undef, undef, 60' ], {},
+    );
+    die "GoRoutine spawn failed: $!" if !defined $child;
     my $pidfile = File::Spec->catfile( $paths->collectors_root, 'stubborn-state.pid' );
     open my $stubborn_pid, '>', $pidfile or die $!;
-    print {$stubborn_pid} "424242\n";
+    print {$stubborn_pid} "$child\n";
     close $stubborn_pid;
-    $runner->_write_loop_state(
-        'stubborn-state',
-        {
-            pid          => 424242,
-            name         => 'stubborn-state',
-            process_name => 'd2 collector: stubborn-state',
-            status       => 'running',
-        }
-    );
+    _proven_loop_state( $runner, 'stubborn-state', $child );
     my $error = '';
     {
         no warnings 'redefine';
-        local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { return 0 };
-        local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
-        local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 1 };
-        local *Developer::Dashboard::CollectorRunner::_pid_is_running = sub { return 1 };
-        local *Developer::Dashboard::CollectorRunner::sleep = sub { return 0 };
+        local *Developer::Dashboard::CollectorRunner::_reap_child_process      = sub { return 0 };
+        local *Developer::Dashboard::CollectorRunner::_same_pid_namespace      = sub { return 1 };
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return undef };
+        local *Developer::Dashboard::CollectorRunner::_read_process_title      = sub { return '' };
+        local *Developer::Dashboard::CollectorRunner::_pid_is_running          = sub { return 1 };
+        local *Developer::Dashboard::CollectorRunner::sleep                    = sub { return 0 };
         eval { $runner->stop_loop('stubborn-state'); 1 } or $error = $@;
     }
     like( $error, qr/Collector 'stubborn-state' did not stop after TERM and KILL/, 'stop_loop fails explicitly when a managed collector still appears alive after TERM and KILL' );
     ok( -f $pidfile, 'stop_loop keeps the pidfile when a managed collector refuses to stop' );
     ok( defined $runner->loop_state('stubborn-state'), 'stop_loop keeps loop state metadata when a managed collector refuses to stop' );
     $runner->_cleanup_loop_files('stubborn-state');
+    Developer::Dashboard::GoRoutine::terminate_process( $child, 'KILL' );
+    Developer::Dashboard::GoRoutine::wait_process($child);
 }
 
 {
+    my $child = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, _child_perl_inc_args(), '-e', 'select undef, undef, undef, 60' ], {},
+    );
+    die "GoRoutine spawn failed: $!" if !defined $child;
     my $pidfile = File::Spec->catfile( $paths->collectors_root, 'worker-shutdown.pid' );
     open my $worker_pid, '>', $pidfile or die $!;
-    print {$worker_pid} "535353\n";
+    print {$worker_pid} "$child\n";
     close $worker_pid;
+    _proven_loop_state( $runner, 'worker-shutdown', $child );
     my @terminated;
     my $reaped = 0;
     my $calls  = 0;
@@ -5129,22 +5175,29 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
             return 0 if $reaped == 1;
             return 1;
         };
-        local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
-        local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 1 };
+        local *Developer::Dashboard::CollectorRunner::_same_pid_namespace      = sub { return 1 };
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return undef };
+        local *Developer::Dashboard::CollectorRunner::_read_process_title      = sub { return '' };
         local *Developer::Dashboard::CollectorRunner::_pid_is_running = sub {
             $calls++;
             return $calls <= 2 ? 1 : 0;
         };
         local *Developer::Dashboard::CollectorRunner::_state_active_worker_pids = sub { return ( 81, 82 ) };
+        # The road, not the gate: this pin is what stop_loop hands it.
         local *Developer::Dashboard::CollectorRunner::_terminate_loop_workers = sub {
-            my ( undef, $workers ) = @_;
-            push @terminated, [ sort { $a <=> $b } keys %{$workers} ];
+            my ( undef, $workers, $identity ) = @_;
+            push @terminated, [ [ sort { $a <=> $b } keys %{$workers} ], $identity ];
             return 1;
         };
         local *Developer::Dashboard::CollectorRunner::sleep = sub { return 0 };
-        is( $runner->stop_loop('worker-shutdown'), '535353', 'stop_loop still returns the managed pid after terminating tracked worker pids' );
+        is( $runner->stop_loop('worker-shutdown'), "$child", 'stop_loop still returns the managed pid after terminating tracked worker pids' );
     }
-    is_deeply( $terminated[0], [ 81, 82 ], 'stop_loop passes active worker pid hashes into _terminate_loop_workers during shutdown escalation' );
+    is_deeply( $terminated[0][0], [ 81, 82 ], 'stop_loop passes active worker pid hashes into _terminate_loop_workers during shutdown escalation' );
+    is( $terminated[0][1]{name}, 'worker-shutdown', 'stop_loop names the loop its workers belong to' );
+    is( $terminated[0][1]{loop_pid}, "$child", 'stop_loop passes the loop pid as worker identity' );
+    ok( defined $terminated[0][1]{recorded_at}, 'stop_loop passes the recorded-at bound as worker identity' );
+    Developer::Dashboard::GoRoutine::terminate_process( $child, 'KILL' );
+    Developer::Dashboard::GoRoutine::wait_process($child);
 }
 
 {
@@ -5395,14 +5448,7 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         open my $fh, '>', $pidfile or die $!;
         print {$fh} "$pid\n";
         close $fh;
-        $runner->_write_loop_state(
-            $name,
-            {
-                pid          => $pid,
-                process_name => "d2 collector: $name",
-                status       => 'running',
-            }
-        );
+        _proven_loop_state( $runner, $name, $pid );
     }
     my @sorted;
     {
@@ -6480,7 +6526,16 @@ dies_like(
     my $state_base = $branch_paths->state_base_root;
     my $active_root = File::Spec->catdir( $branch_home, '.developer-dashboard' );
     my $stale_dir = File::Spec->catdir( $state_base, 'stale-invalid-json' );
-    my $live_dir = File::Spec->catdir( $state_base, 'live-collector' );
+    # Issue 479, PR 582 review: a state root's directory name
+    # IS its runtime key (the 32-hex hash of its runtime root),
+    # so the scanned root is staged in that shape and its
+    # collector identifies THIS directory, never the scanning
+    # runtime. The old fixture returned the scanning runtime's
+    # own key and root for a collector in another directory,
+    # which masked the housekeeper judging every scanned root
+    # in the current runtime's scope.
+    my $live_key = '4790c011ec7044790c011ec7044790ab';
+    my $live_dir = File::Spec->catdir( $state_base, $live_key );
     my $existing_runtime_root = File::Spec->catdir( $branch_home, 'existing-runtime', '.developer-dashboard' );
     my $preserved_dir = File::Spec->catdir( $state_base, 'preserved-runtime' );
     make_path( $active_root, $stale_dir, File::Spec->catdir( $live_dir, 'collectors' ), $existing_runtime_root, $preserved_dir );
@@ -6509,18 +6564,26 @@ dies_like(
         utime time - 7200, time - 7200, $aged_path or die "Unable to age $aged_path: $!";
     }
 
-    # DD-598: _state_root_has_live_collectors now confirms identity (pid
-    # namespace + env marker/process-title match via CollectorRunner's
-    # established _is_managed_loop) rather than trusting a bare kill(0,$$) -
-    # this test process is not really the "housekeeper" collector loop, so
-    # its own pid must be treated as identity-confirmed here to keep testing
-    # what this block exists to test (state-root retention), not identity
-    # matching itself (which is exhaustively covered in
-    # t/103-collectorrunner-coverage.t and t/77-housekeeper-coverage.t).
+    # DD-598: _state_root_has_live_collectors confirms identity via
+    # CollectorRunner's _is_managed_loop rather than a bare kill(0,$$).
+    # Issue 479: the gate is not stubbed - this pid is staged with a
+    # real loop's scoped environ (name plus the SCANNED root's key
+    # and root) at the reader seam, so retention is tested through
+    # the same proof a living loop of that root carries. The
+    # scanning runtime is a different runtime, and its scope must
+    # neither be needed nor accepted here (the hermetic block
+    # below carries that negative control).
     my @removed;
     {
         no warnings 'redefine';
-        local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 1 };
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+            my ( undef, $asked, $key ) = @_;
+            return undef if $asked != $$;
+            return 'housekeeper'               if $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME';
+            return $live_key if $key eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
+            return $live_dir if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return undef;
+        };
         @removed = $branch_keeper->_cleanup_state_roots(
             min_age_seconds => 60,
             scanned         => { state_roots => 0, ajax_temp_files => 0 },
@@ -6565,6 +6628,123 @@ dies_like(
     my $young_dir = File::Spec->catdir( $state_base, 'young-state-root' );
     make_path($young_dir);
     ok( !$branch_keeper->_state_root_is_stale( $young_dir, 3600 ), '_state_root_is_stale keeps roots that are not yet old enough' );
+}
+
+{
+    # Issue 479, PR 582 review: housekeeping scans an aged root's
+    # pidfiles with a runner configured for the CURRENT root, and
+    # the stricter _is_managed_loop scope check rejects a live
+    # collector correctly identifying the scanned root - another
+    # runtime's readable marker refuses outright, its argv key is
+    # not the current key, and the loop record is read from the
+    # current root, not the scanned one. Without readable runtime
+    # metadata the aged root is then removed from under its living
+    # loop. The Linux shape is the sharp one: a running loop's $0
+    # assignment has overwritten its environ and cmdline, so the
+    # scanned root's own loop.json, token exact, is the only proof
+    # it carries. Liveness must be judged read-only in the scanned
+    # root's scope, while signalling keeps the strict current
+    # scope. A collector identifying a different runtime from the
+    # scanned root proves nothing for that root.
+    my $scope_cwd = getcwd();
+    my $scope_neutral = tempdir(CLEANUP => 1);
+    chdir $scope_neutral or die "Unable to chdir to $scope_neutral: $!";
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = tempdir(CLEANUP => 1);
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+    my $current_home   = tempdir(CLEANUP => 1);
+    my $neighbour_home = tempdir(CLEANUP => 1);
+    my $foreign_home   = tempdir(CLEANUP => 1);
+    local $ENV{HOME} = $current_home;
+    my $current_paths   = Developer::Dashboard::PathRegistry->new( home => $current_home );
+    my $neighbour_paths = Developer::Dashboard::PathRegistry->new( home => $neighbour_home );
+    my $foreign_paths   = Developer::Dashboard::PathRegistry->new( home => $foreign_home );
+    my $current_keeper  = Developer::Dashboard::Housekeeper->new( paths => $current_paths );
+
+    # Captured as strings before the metadata is taken away:
+    # state_root itself rewrites runtime.json, and a reader seam
+    # calling it would quietly restore the very metadata whose
+    # absence this cell stages.
+    my $current_root   = $current_paths->state_root;
+    my $current_key    = $current_paths->state_root_key;
+    my $neighbour_root = $neighbour_paths->state_root;
+    my $foreign_root   = $foreign_paths->state_root;
+    isnt( $neighbour_root, $current_root, 'issue 479 housekeeper scope: the neighbour state root is a different runtime under the same base' );
+
+    my $neighbour_runner = Developer::Dashboard::CollectorRunner->new(
+        collectors => Developer::Dashboard::Collector->new( paths => $neighbour_paths ),
+        files      => Developer::Dashboard::FileRegistry->new( paths => $neighbour_paths ),
+        paths      => $neighbour_paths,
+    );
+    my $stage_aged_root = sub {
+        my ($root) = @_;
+        make_path( File::Spec->catdir( $root, 'collectors' ) );
+        my $pidfile = File::Spec->catfile( $root, 'collectors', 'housekeeper.pid' );
+        open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
+        print {$fh} "$$\n";
+        close $fh or die "Unable to close $pidfile: $!";
+        my $metadata = File::Spec->catfile( $root, 'runtime.json' );
+        unlink $metadata or die "Unable to remove $metadata: $!" if -e $metadata;
+        utime time - 7200, time - 7200, $root, File::Spec->catdir( $root, 'collectors' ), $pidfile
+          or die "Unable to age $root: $!";
+        return $pidfile;
+    };
+
+    # The neighbour loop's record, written the way its own spawner
+    # writes it: its kind, its runtime and home scope, and this
+    # live holder's start token, in the neighbour root.
+    _proven_loop_state( $neighbour_runner, 'housekeeper', $$ );
+    $stage_aged_root->($neighbour_root);
+
+    my $scope_token = $neighbour_runner->_loop_start_token($$);
+    SKIP: {
+        skip 'no readable start token for this process on this platform', 3
+          if !$scope_token || ( !defined $scope_token->{ticks} && !defined $scope_token->{started} );
+        no warnings 'redefine';
+        # The running Linux loop: environ overwritten, bare title.
+        # Neither is identity; the scanned record is.
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return undef };
+        local *Developer::Dashboard::CollectorRunner::_read_process_title      = sub { return 'd2 collector: housekeeper' };
+        ok(
+            $current_keeper->_state_root_has_live_collectors($neighbour_root),
+            'issue 479 housekeeper scope: a live collector proven by the scanned root own loop record is live, judged in that root scope'
+        );
+        my @scope_removed = $current_keeper->_cleanup_state_roots(
+            min_age_seconds => 60,
+            scanned         => { state_roots => 0 },
+        );
+        ok( -d $neighbour_root, 'issue 479 housekeeper scope: an aged root with no readable metadata is kept while its own collector lives' );
+        ok(
+            !( grep { $_->{path} eq $neighbour_root } @scope_removed ),
+            'issue 479 housekeeper scope: the live neighbour root is not reported removed'
+        );
+    }
+
+    # Negative control: the pidfile in the scanned root points at a
+    # collector correctly identifying the CURRENT runtime - a stale
+    # pidfile over a reused number. That is no proof for the scanned
+    # root, however well it proves the current one, so the aged,
+    # metadata-less root stays stale.
+    $stage_aged_root->($foreign_root);
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+            my ( undef, $asked, $key ) = @_;
+            return undef if $asked != $$;
+            return 'housekeeper'  if $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME';
+            return $current_key   if $key eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
+            return $current_root  if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return undef;
+        };
+        ok(
+            !$current_keeper->_state_root_has_live_collectors($foreign_root),
+            'issue 479 housekeeper scope: a collector of a different runtime is no live collector of the scanned root'
+        );
+        ok(
+            $current_keeper->_state_root_is_stale( $foreign_root, 60 ),
+            'issue 479 housekeeper scope: an aged metadata-less root naming another runtime collector stays stale'
+        );
+    }
+    chdir $scope_cwd or die "Unable to chdir back to $scope_cwd: $!";
 }
 
 {

@@ -304,6 +304,7 @@ like(
     qr/^skip = \^\(\?:Inline\|MCE::Map\|SPVM\|SPVM::Digest::SHA\)\$$/m,
     'dist.ini keeps optional Problem 48 benchmark engines out of required install prerequisites',
 );
+    like( $dist, qr/^skip = \^PPI\(\?:::\.\*\)\?\$$/m, 'dist.ini skips optional PPI from generated prereqs: t/246 uses PPI only where it already loads, with a named fallback, so road b adds no test dependency (issue 644)' );
     like( $dist, qr/^exclude_filename = LICENSE$/m, 'dist.ini excludes the tracked LICENSE so dzil does not build duplicate LICENSE files' );
     like( $dist, qr/^exclude_match = \^cover_db\(\?:\[-_\]\[\^\/\]\+\)\?\(\?:\/\|\$\)$/m, 'dist.ini excludes root coverage databases and their contents from release tarballs' );
     like( $dist, qr/^package = env$/m, 'dist.ini prevents the env helper package from being advertised as a standalone module' );
@@ -587,7 +588,16 @@ my @operator_local_files = qw(
         t/lib/Local/ws-longform-driver.js
         t/1125-websocket-js-run-command.t
         t/1124-design-conformance-editor-workspace.t
+        t/1206-issue644-fork-scanner.t
         t/lib/Local/conformance-render-driver.js
+        t/lib/Local/ws-549-driver.js
+        t/1191-issue612-play-after-typing.t
+        t/1221-issue631-client-robustness.t
+        t/1170-issue544-top-status-xss.t
+        t/1223-issue672-editor-saving-alerts.t
+        t/1218-issue633-node-census.t
+        t/1261-issue728-ws-proto-identity.t
+        t/lib/Local/ws-728-driver.js
         updates/2026-01-01-migrate.pl
         script/coverage-gate
         integration/blank-env/run-integration.pl
@@ -868,11 +878,15 @@ for my $doc ( grep { defined && $_ ne '' } ($manual) ) {
     like( $doc, qr/\.env.*before.*\.env\.pl|\.env\.pl.*after.*\.env/s, 'docs describe same-level .env before .env.pl ordering' );
     like( $doc, qr/\$NAME|\$\{NAME:-default\}|\$\{Namespace::function\(\):-default\}/, 'docs describe supported plain env expansion forms' );
     like( $doc, qr/whole-line `\/\/` comments|whole-line C<\/\/> comments|block comments.*multiple lines|block comments.*multi-line/i, 'docs describe supported .env comment syntax including // and block comments' );
-    like( $doc, qr/vX\.XX\S*\s+tag\s+so\s+the\s+tag-triggered\s+GitHub\s+release\s+workflow/s, 'docs describe pushing a vX.XX tag as the trigger for the tag-driven GitHub release workflow' );
-    like( $doc, qr/tarball,\s+checksum,\s+and\s+detached\s+signature\s+assets/s, 'docs name the tarball, checksum and detached signature assets that the release workflow publishes' );
-    like( $doc, qr/Signed-Releases/, 'docs name the Signed-Releases Scorecard check that the published release assets back' );
-    like( $doc, qr/\.intoto\.jsonl/, 'docs name the provenance asset, because signing alone leaves Signed-Releases capped below full marks' );
-    like( $doc, qr/build\s+provenance/i, 'docs describe the release as carrying build provenance and not merely a signature' );
+    # Issue 588: .github holds a Dockerfile and nothing else, so
+    # the tag-triggered release workflow, its signed assets and
+    # its provenance were machinery the tree does not contain.
+    # The guide now says so, and the claim stays gone.
+    like( $doc, qr/No GitHub Actions workflow and no Jenkinsfile or job definition stands in\s+this tree/s, 'docs state no workflow or job definition stands in the tree' );
+    like( $doc, qr/No release workflow stands in this tree, so pushing a tag runs nothing/s, 'docs state pushing a tag runs nothing this page can name' );
+    like( $doc, qr/no tag-triggered build, no published tarball,\s+checksum, signature or provenance asset is defined here/s, 'docs name no published release assets' );
+    unlike( $doc, qr/vX\.XX\S*\s+tag\s+so\s+the\s+tag-triggered\s+GitHub\s+release\s+workflow/s, 'docs do not claim a tag-driven release workflow' );
+    unlike( $doc, qr/\.intoto\.jsonl|Signed-Releases/, 'docs claim no provenance asset or Signed-Releases backing' );
 }
 
 for my $doc (

@@ -1,4 +1,5 @@
 <!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
+<!-- partial pass at master 7ef67dbab30035a5a73d90f3f4f1f64bd7666dae: the legacy page names clause in the Doctor sentence only; the page stamp above, and the verified-at claim in the note below it, stand for the rest of this page, which was not re-verified in that pass. -->
 # Architecture
 
 > Authored in the repository under docs/wiki. Verified from the code
@@ -40,11 +41,14 @@ dependency order. They do not call cleanly downwards. The enumerated
 snapshot at the end of this page names the two-module mutual references
 the scan finds - among them `Config` with `FileRegistry`,
 `EnvInclude` with `EnvLoader`, and `Folder` with `PathRegistry` -
-and there are longer cycles a two-module scan does not claim, such as
-the collector runner reaching `CLI::Paths`, the skill dispatcher
-reaching `CLI::Suggest`, `Zipper` building a `SkillDispatcher`,
-`WebSocket` reaching `Web::App`, and `Web::Server` reaching back to
-`RuntimeManager` for its watcher. An earlier form of this page
+and longer cycles a two-module scan does not claim do stand: the
+collector runner reaching `CLI::Paths` is on one, and `WebSocket`
+reaching `Web::App` is on another, each with a return path in the
+table below. Three often-named edges are cross edges, not cycles,
+and an earlier form of this page called them cycles wrongly: the
+skill dispatcher reaching `CLI::Suggest`, `Zipper` building a
+`SkillDispatcher`, and `Web::Server` reaching `RuntimeManager` for
+its watcher have no return path in that table. An earlier form of this page
 claimed a few named exceptions and hand-written Calls lists; both
 were untrustworthy, and the enumerated edges replace them.
 
@@ -53,8 +57,9 @@ were untrustworthy, and the enumerated edges replace them.
 ```
     bin/d2 (switchboard: env, hooks, staging, command lookup)
         |
-        +--> staged private helpers, most built-in commands inline
-        |    in _dashboard-core; some load a CLI::* module
+        +--> staged private helpers: some load a CLI::* module
+        |    directly, the rest exec _dashboard-core, which
+        |    delegates several of its own commands to CLI::* too
         +--> custom commands and skill commands
     Your Perl program -> Developer::Dashboard -> Handle
         (paths in-process; SkillManager in-process for the skill
@@ -68,7 +73,10 @@ were untrustworthy, and the enumerated edges replace them.
     Collector, CollectorRunner, IndicatorStore, WriteSequence
     Auth, SessionStore, Doctor, Housekeeper, DockerCompose
     SkillManager, SkillDispatcher
-    RuntimeManager supervising web, collector loops, WebSocket
+    RuntimeManager supervising web and collector loops; the
+      WebSocket companion starts and stops with the web; its own
+      supervisor restarts the serving loop, with no outside
+      watchdog if that supervisor gives up
     SystemMenu::Runner, which calls SystemMenu; the core worker
       is what loads System::Menu
 
@@ -83,13 +91,23 @@ were untrustworthy, and the enumerated edges replace them.
     then Developer::Dashboard::Ps1 reaches the C prompt engine
 ```
 
-Note the directions an earlier diagram had backwards: most built-in
-commands are inline in `_dashboard-core`, not in a `CLI::*` module per
-command; and the menu runner calls `SystemMenu`, while the core
+Note the directions an earlier diagram had backwards, and one it
+overstated. Inline is a minority, not most: of the 39 staged helper
+names, 16 stubs load a `CLI::*` module directly, `ps1` loads `Ps1`,
+and 22 exec `_dashboard-core` - and even there `complete`, `api`,
+`ask` and `skills` delegate to a `CLI::*` module and `stop`,
+`restart` and `log` to `CLI::RuntimeControl`, with `serve` mixed.
+So there is neither a `CLI::*` module per command nor a mostly
+inline core. And the menu runner calls `SystemMenu`, while the core
 worker loads `System::Menu`. Three native menu helpers ship in the
-tree, not a macOS one alone, but only the macOS menu is supported:
-plain click runs, the hint is a tooltip, Option-click opens detail
-and runs nothing.
+tree, not a macOS one alone, but only the macOS menu is supported.
+Its interaction carries conditions: a plain click runs an entry
+that carries a click - a collector entry, once, where a persisted
+job stands for it - the hint is a tooltip, and Option-click opens
+detail and runs nothing only where a detail was recorded for that
+entry; collector entries always carry one, an entry handed to the
+menu API without hint or detail does not, and Option-click there
+falls through to the click.
 
 ## How the objects are built
 
@@ -104,7 +122,9 @@ and the two Starman classes from their parents.
 
 There is no central constructor contract. Enumerated at the verified
 commit: 30 column-0 `sub new`, exactly 7 users of the shared `PathsRegistryArg`
-guard, eleven or more hand-rolled refusals with their own wording,
+guard, exactly 10 hand-rolled paths refusals in constructors - 9 of
+them the identical `Missing path registry`, `WebSocket` the one
+different wording -
 `PageRuntime` requiring nothing, and `SkillManager` inventing a
 registry it was not given. The enumerated snapshot names them.
 
@@ -159,13 +179,18 @@ reaches `CommandRunner` only for Windows background termination; its
 foreground path is its own system call with an alarm.
 
 Collectors and lifecycle. `Doctor` covers permissions, helper drift,
-shell bootstrap, SSL and hook results, and `Housekeeper` more than
+shell bootstrap, SSL, hook results and legacy Latin-1/CP1252 page
+names, and `Housekeeper` more than
 stale temp state; read their POD for scope. `CollectorRunner` loads
 `InternalCLI` and never calls it, and so does `RuntimeManager` - the
-scanned edges at the end of this page mark both load-only. The runtime manager does not
-build the server only through its builder: it constructs the daemon
-directly, and its watchdog also restarts stalled loops, not only dead
-ones. `UpdateManager` is dead - no production caller; the real
+scanned edges at the end of this page mark both load-only. The server
+itself always comes from the runtime manager's `app_builder` -
+foreground, background child and SSL backend alike; the object it
+constructs directly is a `Web::Server::Daemon` descriptor handed to
+that server, not a second server. Its watchdog also restarts stalled
+collector loops, not only dead ones; the WebSocket companion has no
+outside watchdog, only its own serving-loop supervisor.
+`UpdateManager` is dead - no production caller; the real
 upgrade is `CLI::Upgrade`. `SeedSync` is an MD5 comparison only, and
 `CLI::SeededPages` has no live caller and a `page_for_id` that always
 dies.
@@ -190,9 +215,12 @@ directory entries among them; see the enumerated edges.
 `DockerCompose` is a general runtime service, not a skills module,
 and `SKILLS` is a POD-only reference, not runtime code.
 
-System menu. The runner loads GoRoutine and spawns and waits through
-it; only the native event loop is a separate process. Supported on
-macOS only, as above.
+System menu. Two processes stand beyond the runner, not one: the
+runner loads GoRoutine and spawns a Perl worker through it, and that
+worker, through the XS bridge, posix-spawns the native helper that
+holds the event loop. The runner also signals the worker and its
+family directly in teardown, so spawns-and-waits through GoRoutine
+is true but incomplete. Supported on macOS only, as above.
 
 Concurrency, native code, helpers. Plain routines share no Perl
 state; triggered callbacks run synchronously on the main interpreter
@@ -210,8 +238,19 @@ and `Zipper` builds a `SkillDispatcher`.
 **A command.** Built-ins are resolved before custom commands, so a
 deeper custom command never shadows a built-in of the same name. On
 Windows the resolved command is run, not exec'd. Hook output is not
-uniformly streamed: doctor hooks are not streamed, and the main hook
-gate is skipped when the environment was inherited. A `[[STOP]]`
+uniformly streamed: per-command doctor hooks are not streamed, so
+doctor JSON stays clean from those, but main-gate hooks always
+stream, doctor included, and can still pollute it. The main hook
+gate is skipped only when `DEVELOPER_DASHBOARD_MAIN_GATE` stands
+true in the environment - an empty or `0` value does not skip it,
+and inherited environment in general skips nothing. The gate sets
+that flag locally for its own main-gate hook loop alone, and the
+previous state is restored when the loop returns, so it stands
+true inside a main-gate hook but is not passed on by the gate to
+the per-command hooks that run afterwards. A per-command hook sees
+it true only if it already stood true before the gate, in which
+case the gate was skipped; otherwise a nested `d2` started by a
+per-command hook can run the main gate again. A `[[STOP]]`
 marker on a main-gate hook's stderr stops the invocation and `d2`
 exits 1; for per-command hooks only that marker stops the remaining
 hooks. See [CLI Reference](CLI-Reference).
@@ -238,17 +277,33 @@ remains in the tree with no production caller of its renderer. See
 [Prompt](Prompt).
 
 **Live streams.** Starting the web service tries to start the
-WebSocket companion; a failure is a warning and the web service
-continues without it. Public start and stop exist on the server
+WebSocket companion. In a managed background start a recorded bind
+failure on a realtime port of its own, or that port held by
+processes outside the serve, fails staging: the spawned web child is
+terminated and the start dies. Warning-and-continue is the
+foreground form and companion failures other than that bind. A
+serving loop that exits later is restarted by the companion's own
+supervisor after a short pause while its context is live, with setup
+on a restart tried three times running; if that setup keeps failing
+the supervisor stops, and no outside watchdog restarts it. Public
+start and stop exist on the server
 object. Binary and fragmented frames are accepted, and some protocol
 errors close silently, so refusals are not always named. See
 [WebSocket](WebSocket).
 
 **A skill command.** Lookup merges per command across layers, so a
 shallower layer's command can be the one that runs; deepest-skill
-shadowing is not the whole story. Hooks run before the command
-environment is loaded, in sorted order. Isolation is a child process,
-not a sandbox. See [Skills](Skills).
+shadowing is not the whole story. Skill layers run in order and
+hooks are sorted by name within each layer, not globally, so a hook
+in an earlier layer can run before an earlier-named hook in a later
+layer. Each hook is given the skill environment before it runs -
+the skill
+variables and the skill runtime layers are loaded for the hook, not
+only for the command after it. On POSIX the CLI form then
+exec-replaces the helper process with the command; on Windows it
+runs the command and exits with its status. Neither is a sandbox,
+and the POSIX form is not a child kept apart from the helper - it is
+the helper, replaced. See [Skills](Skills).
 
 ## What this page does not claim
 
@@ -271,7 +326,10 @@ trusted. A module is a `lib/**/*.pm` file named by its path under
 tail and full-line comments, with heredoc bodies and strings kept,
 so edges are references, not calls; a name in a string counts,
 deliberately, because dynamic require targets are strings. An edge
-exists when a module's code spells another's full package name; it
+exists when a module's code spells another's full package name as a
+whole name - a longer package built on it, such as a generated
+sandpit package under the main module's name, is not an edge to that
+module; it
 is load-only only when every spelling is a bare use, an empty use
 or a bare require, while a nonempty import list - a qw list, a
 quoted name, a parenthesised list, or one spread over several
@@ -292,7 +350,11 @@ match, naming that commit, rather than patching single lists.
 - Column-0 sub new: 30 (ActionRunner, Auth, CLI::Progress, CLI::Suggest, Collector, CollectorRunner, Config, DockerCompose, Doctor, FileRegistry, Handle, Housekeeper, IndicatorStore, IndicatorStore::Watch, PageDocument, PageResolver, PageRuntime, PageStore, PathRegistry, Prompt, RuntimeManager, SessionStore, SkillDispatcher, SkillManager, SystemMenu::Runner, UpdateManager, Web::App, Web::Server, Web::Server::Daemon, WebSocket)
 - require_paths_arg users: 7 (Collector, Doctor, FileRegistry, Housekeeper, IndicatorStore, PageStore, Prompt)
 - No production reference at all: File, SKILLS, UpdateManager
-- Two-module mutual references:
+- Two-module mutual references (textual, by the method above: the
+  first pair's return edge is a die string in GoRoutine naming the
+  XS bundle, not a load or a call, and System::Menu's edge to the
+  main module is a die string too, while HtmlEscape and Ps1 name it
+  to XSLoader):
   - Developer::Dashboard <-> GoRoutine
   - Config <-> FileRegistry
   - Config <-> Housekeeper
@@ -356,7 +418,7 @@ match, naming that commit, rather than patching single lists.
 | JSON | none |
 | PageDocument | HtmlEscape, JSON, TextUtils |
 | PageResolver | PageDocument |
-| PageRuntime | Developer::Dashboard, CollectorRunner, DataHelper, EnvLoader, FileRegistry, Folder, GoRoutine, JSON, PageDocument, PageRuntime::StreamHandle, PerlEnv, Platform, RuntimeManager, Zipper |
+| PageRuntime | CollectorRunner, DataHelper, EnvLoader, FileRegistry, Folder, GoRoutine, JSON, PageDocument, PageRuntime::StreamHandle, PerlEnv, Platform, RuntimeManager, Zipper |
 | PageRuntime::StreamHandle | none |
 | PageStore | Codec, PageDocument, PathIdentity, PathsRegistryArg, Platform |
 | PathIdentity | none |

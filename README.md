@@ -218,15 +218,23 @@ minimum in `Makefile.PL`, `cpanfile` and `dist.ini`, not a pin - so the
 transitive
 minimum inherited through Plack cannot resolve to versions with known TLS,
 request-validation, or cross-origin redirect credential vulnerabilities. It
-requires `YAML` `1.30` or newer because lower releases are affected by
-CPANSA-YAML-2017-20285.
+requires `YAML` `1.30` or newer. The provenance, exactly: the repository's fixed-bugs record
+records the floor raised from 1.28 after a live declared-chain audit named
+CPANSA-YAML-2017-20285 as permitting 1.28. Nothing else in the tree confirms
+that identifier - the audit exclusion list names no YAML advisory, and the
+security metadata test names a different one, CPANSA-YAML-2019-01, against a
+fixture - so this page claims the declared floor and that recorded reason,
+not an advisory the current gate lists re-confirm. The podlators advisory
+below stands differently: the gate, its exclusion list and the test all name
+it.
 
 The Unix-like installer prepares its user-local Perl dependencies before
 installing the checkout and initialising the runtime.
 
 On Windows, `install.ps1` installs Git and Node.js where missing and
-Strawberry Perl only where no `perl.exe` is found on `PATH` - the lookup is
-`Get-Command` and nothing else, so a Perl standing off `PATH` counts as
+Strawberry Perl only where no `perl.exe` or `perl` is found on `PATH` - the
+lookup is `Get-Command` and nothing else, so a `perl.bat` or `perl.cmd` on
+`PATH` is accepted too and a Perl standing off `PATH` counts as
 absent and a second one is installed - while a Perl on `PATH` of any version
 is accepted with no version check. Winget is the primary route and chooses
 the build itself; the installer's own architecture choice - the x64
@@ -234,7 +242,8 @@ Strawberry build on x64 and on ARM64 too, an unrecognised 64-bit
 architecture defaulting to x64, and x86 only for x86 or a 32-bit
 machine - stands only in the
 official vendor MSI fallback, reached where winget itself is broken. A Node
-present without `npm` and `npx` is a thrown error rather than a repair.
+present without `npm` or without `npx` - either missing - is a thrown
+error rather than a repair.
 It then installs the dashboard and initialises its runtime. It installs no tmux,
 so the tmux workspace on Windows needs a `tmux` you supplied. It configures
 the current user's PowerShell profile to load the generated environment and
@@ -704,8 +713,10 @@ The central stop helper converts a signal name to its number before
 signalling, which is what a minimal Alpine or iSH Perl that does not accept
 names such as `TERM` needs. The collector fleet is numeric too, signalling
 15 then 9 on POSIX. Other teardown paths - command and action endings, the
-temp steward, parts of the runtime and skill managers - still signal by
-name, and Windows ends processes with `taskkill`. So a name-rejecting Perl
+temp steward where procfs stands, parts of the runtime and skill managers,
+the serve-children ending, and menu teardown's named `STOP` while it
+censuses a wedged helper's family - still signal by name, and Windows ends
+processes with `taskkill`. So a name-rejecting Perl
 is supported on the central path and not promised a clean stop on every
 path; that gap is a defect, not a property.
 
@@ -724,7 +735,7 @@ Exact-loopback admin requests do not show a Logout link.
 
 # SECURITY
 
-Security-sensitive changes require the OWASP ASVS 5.0 review and a cross-check against the OWASP Top 10, alongside repository security checks.
+Security-sensitive changes require an OWASP ASVS review and a cross-check against the OWASP Top 10, alongside repository security checks. The repository checklist still lists the fourteen ASVS 4.0 chapters; OWASP ASVS 5.0.0 has seventeen, and the remap of the checklist and its evidence to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
 
 # SEE ALSO
 

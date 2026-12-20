@@ -7,7 +7,9 @@ use warnings;
 # title of the page." and STASH serves "Data the page keeps
 # for its code to read." The conformance spec pair carries the
 # same two lines for the missing states, and every other
-# entry's line stands byte-for-byte as at master.
+# entry's line stands byte-for-byte as at master, except
+# the HTML entry, whose missing line is issue 372's ruled
+# "The visible page content."
 
 use FindBin qw($Bin);
 use File::Spec;
@@ -50,10 +52,10 @@ sub rail_purposes {
     my $purpose = rail_purposes("TITLE: My Page\n:-----:\nHTML:\n<p>x</p>\n");
     is( $purpose->{TITLE}, 'Already on this page: My Page',
         'guard: present TITLE still quotes its first line' );
-    is( $purpose->{ICON}, 'An icon for the page.',
-        'guard: missing ICON line unchanged' );
+    is( $purpose->{ICON}, 'An icon for the page - click to add it, Tab never creates it',
+        'guard: missing ICON line at the issue 687 click wording' );
     is( $purpose->{HEAD},
-        'Browser and search settings - add it here, Tab never creates it',
+        'Browser and search settings - click to add it, Tab never creates it',
         'guard: missing HEAD line unchanged' );
     is( $purpose->{BOOKMARK}, 'A saved link that appears on the page.',
         'guard: missing BOOKMARK line unchanged' );
@@ -66,8 +68,8 @@ sub rail_purposes {
     my $no_code = rail_purposes("TITLE: My Page\n");
     is( $no_code->{CODE1}, 'First code block, then CODE2, CODE3, CODE4 upward',
         'guard: missing CODE1 line unchanged' );
-    is( $no_code->{HTML}, 'Not on this page yet - the visible page content',
-        'guard: missing HTML line unchanged' );
+    is( $no_code->{HTML}, 'The visible page content.',
+        'guard: missing HTML line as ruled on issue 372' );
 
     my $empty_stash = rail_purposes("TITLE: My Page\n:-----:\nSTASH:\n");
     is( $empty_stash->{STASH}, 'Already on this page, empty',

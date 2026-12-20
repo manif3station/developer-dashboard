@@ -106,8 +106,8 @@ is( join( ' ', sort keys %purpose ),
     'BOOKMARK CODE1 HEAD HTML ICON NOTE STASH TITLE',
     'the purpose parse reads all eight sections with their lines' );
 
-is( $purpose{ICON} // '', 'An icon for the page.',
-    'ICON\'s purpose line teaches the section: An icon for the page.' );
+is( $purpose{ICON} // '', 'An icon for the page - click to add it, Tab never creates it',
+    'ICON\'s purpose line is the issue 687 click wording' );
 is( $purpose{BOOKMARK} // '', 'A saved link that appears on the page.',
     'BOOKMARK\'s purpose line teaches the section: A saved link that appears on the page.' );
 is( $purpose{NOTE} // '', 'A note kept with the page.',
@@ -119,10 +119,10 @@ is( scalar(@restating), 0,
     'no rail purpose line merely restates its section\'s state' );
 
 is( $purpose{HEAD} // '',
-    'Browser and search settings - add it here, Tab never creates it',
+    'Browser and search settings - click to add it, Tab never creates it',
     'HEAD\'s purpose line stands unchanged' );
-is( $purpose{HTML} // '', 'Not on this page yet - the visible page content',
-    'HTML\'s purpose line stands unchanged' );
+is( $purpose{HTML} // '', 'The visible page content.',
+    'HTML\'s purpose line reads as ruled on issue 372' );
 is( $purpose{CODE1} // '', 'First code block, then CODE2, CODE3, CODE4 upward',
     'CODE1\'s purpose line stands unchanged' );
 is( $purpose{STASH} // '', 'Already on this page, empty',

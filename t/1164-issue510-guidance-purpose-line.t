@@ -102,21 +102,28 @@ sub _rail {
     return @entries;
 }
 
-# The guidance panel's closing paragraph: the last paragraph
-# of the aside, whole, so the sentence is judged where the
+# The How Tab works closing paragraph: the last paragraph of
+# that section, whole, so the sentence is judged where the
 # design stands it and not merely somewhere on the page.
+# Issue 672 repin: How saving works stands after How Tab
+# works as the guide's final section (t/1222), so the purpose
+# line is no longer the aside's last paragraph; it is judged
+# as its own section's close instead, intent unweakened - a
+# moved, reworded or dropped sentence still reds here.
 sub _guide_close {
     my ($html) = @_;
     my ($guide) = $html =~ /<aside class="editor-guide">(.*?)<\/aside>/s;
     return undef if !defined $guide;
-    my @paras = $guide =~ /<p[^>]*>(.*?)<\/p>/gs;
+    my ($tab) = $guide =~ /<h3>How Tab works<\/h3>(.*?)(?:<h3>|\z)/s;
+    return undef if !defined $tab;
+    my @paras = $tab =~ /<p[^>]*>(.*?)<\/p>/gs;
     return @paras ? $paras[-1] : undef;
 }
 
 my $new_sentence =
-    'Each section that is not on this page yet carries its own '
-  . 'purpose line in the section list, so you can see what it '
-  . 'is for before you add it.';
+    'Each section that is not on this page yet carries a '
+  . 'purpose line in the section list; long runs of code blocks '
+  . 'share one.';
 my $old_sentence =
     'Every section in the list on the left carries its own purpose '
   . 'line, so you can see what each one is for before you add it.';
@@ -178,7 +185,7 @@ for my $view (@views) {
         "$view->{name}: premise, the missing sections are the staged ones" );
 
     is( _guide_close($html), $new_sentence,
-        "$view->{name}: the guidance panel closes with the after design sentence, word for word" );
+        "$view->{name}: How Tab works closes with the after design sentence, word for word" );
     ok( index( $html, $old_sentence ) < 0,
         "$view->{name}: the overclaim stands nowhere on the page" );
 
@@ -214,7 +221,7 @@ for my $view (@views) {
     $pod =~ s/\s+/ /g;
     ok( index( $pod, 'every section in the rail carries its own purpose line' ) < 0,
         'guide: the overclaim stands nowhere in Pages.pod' );
-    ok( index( $pod, 'not on this page yet carries its own purpose line' ) >= 0,
+    ok( index( $pod, 'not on this page yet carries a purpose line' ) >= 0,
         'guide: the corrected claim stands in its place' );
 }
 

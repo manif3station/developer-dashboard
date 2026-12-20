@@ -56,8 +56,10 @@ re-derived under these rules, not patched.
   read the same way, so it stands under injection below.
 - Effective but unsupported injection is counted separately, never
   folded into the supported total, and a name with no consumer on
-  the path in question is not called effective. Inert names are
-  named, not counted.
+  the path in question is not called effective. Inert injection
+  names are named, not counted in the injection lists; that scope is
+  injection only, and does not remove the supported keys above that
+  code copies by name and acts on by nothing, which count.
 - Environment: product is user, operator, hook, skill, install or
   build facing, and a name the program only provides to its own
   children or overwrites before use is not a supported setting;
@@ -71,6 +73,12 @@ re-derived under these rules, not patched.
   likewise named and excluded. Internal is the program talking to
   itself; a test seam is read in product code but shown to exist
   for tests; CI is Jenkins, integration and repository tooling.
+  The set boundary follows the class of the code assigning the name,
+  not assignment alone: a name assigned only by repository tooling or
+  integration (for example `GIT_INDEX_FILE` in the wiki sync script,
+  and the container `-e` names) stands in CI only, while a name the
+  installer itself sets, such as `LC_ALL` for its sorts, stands in
+  third-party set.
   Third-party implicit environment (Dancer2, Plack, Compose, cpanm,
   git, tmux) is excluded unless own code names it. User keys in
   .env, STASH, state, docker env objects and skill config are
@@ -111,6 +119,16 @@ metadata (+3), typed route children (+16) and the bookmark
 routes `version` (+1); `env->include` in place of the generated
 `<skill>_VERSION` (no net change); and `_<name>` out of supported
 core into injection (-1).
+
+207 is the count of the lists below, not yet a rule-proven total, and
+must not be quoted as one. Two pattern questions stand unruled: the
+four `package.json` dependency name patterns, whose names own code
+reads and validates at four positions (+4, a strict 211), and the
+`.env` key pattern, parsed and validated for every key (+1 more,
+212, if it is ruled a config unit). User-keyed whole-hash maps
+(collector, docker and action env objects, state, STASH) are treated
+here as whole-hash carry, not pattern units, and that application
+also wants the same ruling in terms. One recount follows the ruling.
 
 ## Core config, 26
 
@@ -490,8 +508,11 @@ to the matched provider id either: a missing or different `page.id`
 stands and affects routes, actions and Ajax. The resolver
 overwrites `meta.source_kind`; beyond it, the web path overwrites
 `meta.request_context`, prepare_page overwrites the runtime outputs
-and errors, and rendering appends errors. Defaults fill only unset
-fields: empty strings and zero stand, a truthy wrong type is
+and errors, and rendering appends errors. Defaults are split: only
+`id`, `title`, `description`, `source_version` and `mode` keep an
+empty string or a zero; `tags`, `inputs`, `state`, `layout`,
+`actions`, `permissions` and `meta` replace an empty string or a
+zero with an empty array or object, as built. A truthy wrong type is
 retained, unknown top-level keys are dropped while unknown meta,
 layout and state keys can remain, and a truthy non-object `meta`
 can break the resolver. A provider `body` carries no directives,
@@ -904,8 +925,10 @@ not here.
   query and body parameters; the headers own code reads - Host,
   Cookie, Origin, Referer, Sec-Fetch-Site, X-DD-API-Key and
   X-DD-API-Secret (Web/DancerApp.pm), X-Forwarded-Proto
-  (Web/Server.pm), and on the WebSocket handshake cookie, referer,
-  sec-websocket-key, upgrade and host (WebSocket.pm); and the PSGI
+  (Web/Server.pm), and on the WebSocket handshake origin, cookie,
+  referer, sec-websocket-key, upgrade and host (WebSocket.pm; Origin
+  is read first as the browser source, Referer only where no Origin
+  stands, and a cross-site source is refused unless it is a trusted local alias, so a localhost Origin can be accepted for a dashboard at 127.0.0.1); and the PSGI
   keys own code reads - HTTP_HOST, HTTP_COOKIE, HTTP_ORIGIN,
   HTTP_REFERER, HTTP_SEC_FETCH_SITE, HTTP_X_DD_API_KEY,
   HTTP_X_DD_API_SECRET, HTTP_X_FORWARDED_PROTO, SERVER_NAME,
@@ -934,16 +957,39 @@ not here.
 ## Documented but inert, stated as such in the reference
 
 collectors[].output_format; page tags, inputs, source_version;
-actions[].label; providers[].kind on a configured entry; the ICON
-section and meta.icon as a rendered behaviour (trimmed, stored and
-written back, read by no renderer); indicator.stopped_at;
+actions[].label; providers[].kind on a configured entry;
+indicator.stopped_at;
 DD_INSTALL_PREFERRED_SHELL on Windows; version in a flat
-routes.json. Not inert, whatever an earlier draft said:
+routes.json. The ICON section and meta.icon are not inert either:
+a non-empty ICON is trimmed, stored and written back, where an
+empty or whitespace-only ICON is not written back at all, so it
+does not survive a save as an empty section; and meta.icon is
+exposed to Template Toolkit as icon when the page body is
+rendered, raw. Escaping is no property of that exposure: the
+template processor carries no automatic filter, so a bare
+`[% icon %]` puts the text into the page exactly as it stands,
+markup included. The author who shows it must escape it
+themselves, `[% icon | html %]`, and never write it bare.
+Nothing shows it unasked, and a request parameter named icon
+can shadow the value on disk for that request, request
+parameters merging into the page state that is laid over the
+template values last - so the bare form can put requester-supplied
+markup in the page, not only the author's own. (Partial pass:
+this ICON passage was checked against merged master
+7ef67dbab30035a5a73d90f3f4f1f64bd7666dae, after the stamp at
+the head of this file. The list as a whole was not re-enumerated
+or re-verified there, so that stamp stands where it stood and
+no whole-file move of it is claimed.) Not inert, whatever
+an earlier draft said:
 indicators[].indicator.macos, windows and ubuntu - the web start
 builds the menu runner for windows and ubuntu as well as macos, the
 runner starts or not on those items, and all three selectors are
-validated and die on a non-boolean, a duplicate or a non-object
-entry, so they gate a spawn and can kill a web start (macos is
+validated and die on a non-boolean or a non-object entry, so they
+gate a spawn and a malformed value can kill a web start. A duplicate
+cannot, through configuration: the loader collapses indicators by
+name before any menu reads them, later fields winning, so the
+duplicate error in the system-menu projection is reached only by
+duplicate entries handed to that API directly (macos is
 validated only on non-macOS, the macOS menu itself reading
 indicator.macmenu; macOS is the one supported system menu, and
 Windows and Linux helper source ships and builds unsupported).

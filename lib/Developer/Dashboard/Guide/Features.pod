@@ -61,6 +61,17 @@ above the page body. Non-C<.tt> files, subdirectories under C<nav/>, and junk
 files that do not look like TT or HTML fragments are ignored by that shared
 nav renderer.
 
+A nav file whose name no page can carry - undecodable legacy bytes,
+control bytes, or traversal on decode - is skipped by name with a
+warning naming it in backslash-x spelling, no raw controls or broken
+bytes in the log, the reason stated and the file left untouched on
+disk; valid fragments beside it render as before, and one legacy
+file never takes down every render. An invalid-id death in the
+direct loader, the race or a caller-supplied inventory, is skipped
+the same way; other load deaths still die. Skill nav has the same
+face: an unusable or undecodable entry is skipped by name with its
+reason, one warning per name per dispatcher, disk untouched.
+
 Under C<DD-OOP-LAYERS>, the shared nav renderer now scans every inherited
 F<dashboards/nav/> layer from F<~/.developer-dashboard> down to the current
 directory, keeps parent-only fragments visible, and lets a deeper layer
@@ -154,7 +165,7 @@ Run the web interface with:
 
   d2 serve
 
-By default it listens on C<127.0.0.1:7890> - with one defective exception, C<d2 serve workers N> on a stopped dashboard, which starts it on C<0.0.0.0:7890> ignoring the saved settings, so start with C<d2 serve> - and you can open it in a browser at:
+By default it listens on C<127.0.0.1:7890> - with one defective exception, C<d2 serve workers N> on a stopped dashboard, which starts it on C<0.0.0.0:7890> ignoring the saved host and port, so start with C<d2 serve> - and you can open it in a browser at:
 
   http://127.0.0.1:7890/
 
@@ -174,7 +185,8 @@ body, and what its CODE block printed.
 =end html
 
 A failure stays on the page, in the open. A CODE block that dies, what a
-block writes to STDERR, and a Template Toolkit syntax error in the body or a
+block writes to STDERR, and any Template Toolkit failure - syntax, a missing include, a method or
+eval that died inside the template - in the body or a
 shared nav fragment each show as a C<runtime-error> block below the rendered
 body, never as raw source: the request still answers 200 and the chrome
 renders around it. Where a block failed the body and the output of blocks
@@ -193,7 +205,9 @@ At phone width the workspace stacks in one column, editing first, nothing
 folded away.
 
 Run C<d2 serve --ssl> to enable HTTPS with a generated self-signed
-certificate under F<~/.developer-dashboard/certs/>, then open:
+certificate under the home layer's F<certs/> (F<~/.developer-dashboard/>
+where it exists or nothing does yet, F<~/.d2/> where only that name stands),
+then open:
 
   https://127.0.0.1:7890/
 

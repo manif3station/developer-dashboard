@@ -352,6 +352,51 @@ go_ev_io_ready(go_ev_io *io)
 /* so the order does not matter.                                       */
 /* ------------------------------------------------------------------ */
 
+
+#ifndef _WIN32
+/* Issue 636: poll for at most ms, recomputing the remaining time
+   after a handled signal. Retrying the full wait on EINTR extended
+   every wait by however long it had already stood. */
+static int
+go_ev_poll_remaining(struct pollfd *fds, nfds_t n, long ms)
+{
+    double end;
+    if (ms <= 0)
+        return poll(fds, n, 0);
+    end = go_ev_now() + (double)ms / 1000.0;
+    for (;;) {
+        double remaining = end - go_ev_now();
+        int rc;
+        if (remaining <= 0.0)
+            return 0;
+        rc = poll(fds, n, (int)(remaining * 1000.0) + 1);
+        if (rc < 0 && errno == EINTR)
+            continue;
+        return rc;
+    }
+}
+#endif
+
+/* Issue 636: plain sleep, for a wait attempt that came back at once
+   with nothing due (see the floor in go_ev_wait). */
+static void
+go_ev_sleep_ms(long ms)
+{
+    if (ms <= 0)
+        return;
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    {
+        struct pollfd dummy;
+        dummy.fd = -1;
+        dummy.events = 0;
+        dummy.revents = 0;
+        (void)go_ev_poll_remaining(&dummy, 0, ms);
+    }
+#endif
+}
+
 static int
 go_ev_wait(long timeout_ms, int *due, int max_due)
 {
@@ -424,221 +469,296 @@ go_ev_wait(long timeout_ms, int *due, int max_due)
     if (timeout_ms < 0 && go_ev_timers == NULL && go_ev_ios == NULL && go_ev_pids == NULL)
         wait_ms = 0;
 
-    /* Wait for IO readiness, or just sleep until the deadline. Ready ids
-       are collected in a first pass; non-repeating triggers are cancelled
-       in a second pass, so cancelling cannot disturb the scan. */
-    if (go_ev_ios != NULL) {
-#ifdef _WIN32
-        /* Count the IO entries first: Winsock silently drops sockets
-           past FD_SETSIZE from an fd_set, so more than 64 entries
-           would starve the extras. Over the limit, check each socket
-           on its own with a zero-timeout select instead. */
-        int n_io = 0;
-        go_ev_io *io;
-        for (io = go_ev_ios; io != NULL; io = io->next)
-            n_io++;
-        if (n_io > FD_SETSIZE) {
-            int stored_io = 0;
-            for (io = go_ev_ios; io != NULL; io = io->next) {
-                /* Sample once and keep it: the cancellation pass below
-                   reuses io->ready instead of calling go_ev_io_ready
-                   again, so a socket whose readiness changes between
-                   the two passes cannot be miscounted. */
-                io->ready = go_ev_io_ready(io);
-                if (io->ready && count < max_due) {
-                    due[count++] = io->id;
-                    stored_io++;
-                }
-            }
-            {
-                int seen_io = 0;
-                for (io = go_ev_ios; io != NULL; ) {
-                    go_ev_io *next = io->next;
-                    /* Reuse the readiness sampled in the collection
-                       pass; re-calling go_ev_io_ready here would
-                       re-sample a live socket and could disagree. */
-                    int ready = io->ready;
-                    if (ready)
-                        seen_io++;
-                    if (ready && !io->repeat && seen_io <= stored_io)
-                        go_ev_cancel_io(io);
-                    io = next;
-                }
-            }
-        } else {
-            fd_set read_set, write_set;
-            struct timeval tv;
-            int max_fd = -1;
-            FD_ZERO(&read_set);
-            FD_ZERO(&write_set);
-            for (io = go_ev_ios; io != NULL; io = io->next) {
-                if ((int)io->fd > max_fd)
-                    max_fd = (int)io->fd;
-                if (io->want_read)
-                    FD_SET(io->fd, &read_set);
-                if (io->want_write)
-                    FD_SET(io->fd, &write_set);
-            }
-            tv.tv_sec = (long)(wait_ms / 1000);
-            tv.tv_usec = (long)((wait_ms % 1000) * 1000);
-            /* A failed select leaves the fd_sets unpopulated, so only scan
-               them when select reports ready fds, as the Unix poll path does.
-               nfds is max_fd + 1, not 0: Perl's headers redirect select()
-               to win32_select(), which only scans fds below nfds, so
-               passing 0 (the Winsock convention) would scan nothing and no
-               IO trigger would ever fire. */
-            int sel_rc = select(max_fd + 1, &read_set, &write_set, NULL, &tv);
-            if (sel_rc > 0) {
-                int stored_io = 0;
-                for (io = go_ev_ios; io != NULL; io = io->next) {
-                    int ready = 0;
-                    if (io->want_read && FD_ISSET(io->fd, &read_set))
-                        ready = 1;
-                    if (io->want_write && FD_ISSET(io->fd, &write_set))
-                        ready = 1;
-                    if (ready && count < max_due) {
-                        due[count++] = io->id;
-                        stored_io++;
-                    }
-                }
-                /* Cancel only the nodes whose ids were stored above: nodes
-                   past the cap stay registered for the next call. */
-                {
-                    int seen_io = 0;
-                    for (io = go_ev_ios; io != NULL; ) {
-                        go_ev_io *next = io->next;
-                        int ready = 0;
-                        if (io->want_read && FD_ISSET(io->fd, &read_set))
-                            ready = 1;
-                        if (io->want_write && FD_ISSET(io->fd, &write_set))
-                            ready = 1;
-                        if (ready)
-                            seen_io++;
-                        if (ready && !io->repeat && seen_io <= stored_io)
-                            go_ev_cancel_io(io);
-                        io = next;
-                    }
-                }
-            }
-        }
-#else
-        int n = 0;
-        go_ev_io *io;
-        struct pollfd *fds;
-        for (io = go_ev_ios; io != NULL; io = io->next)
-            n++;
-        /* Test-only fault injection (see go_ev_malloc_fail_next): force
-           the malloc-failure branch below, which sleeps for the wait
-           period instead of busy-looping. The flag is consumed on use,
-           so one call affects exactly one wait. */
-        if (go_ev_malloc_fail_next) {
-            go_ev_malloc_fail_next = 0;
-            fds = NULL;
-        } else {
-            fds = (struct pollfd *)malloc(sizeof(*fds) * (size_t)(n > 0 ? n : 1));
-        }
-        if (fds != NULL) {
-            int i = 0;
-            int rc;
-            for (io = go_ev_ios; io != NULL; io = io->next, i++) {
-                fds[i].fd = io->fd;
-                fds[i].events = 0;
-                if (io->want_read)
-                    fds[i].events |= POLLIN;
-                if (io->want_write)
-                    fds[i].events |= POLLOUT;
-                fds[i].revents = 0;
-            }
-            do { rc = poll(fds, (nfds_t)n, (int)wait_ms); }
-            while (rc < 0 && errno == EINTR);
-            if (rc > 0) {
-                int stored_io = 0;
-                i = 0;
-                for (io = go_ev_ios; io != NULL; io = io->next, i++) {
-                    if (fds[i].revents != 0 && count < max_due) {
-                        due[count++] = io->id;
-                        stored_io++;
-                    }
-                }
-                /* Cancel only the nodes whose ids were stored above. */
-                i = 0;
-                {
-                    int seen_io = 0;
-                    for (io = go_ev_ios; io != NULL; ) {
-                        go_ev_io *next = io->next;
-                        if (fds[i].revents != 0)
-                            seen_io++;
-                        if (fds[i].revents != 0 && !io->repeat
-                            && seen_io <= stored_io)
-                            go_ev_cancel_io(io);
-                        io = next;
-                        i++;
-                    }
-                }
-            }
-            free(fds);
-        } else {
-            /* malloc failed: sleep for the wait period so we do not busy-loop. */
-            struct pollfd dummy;
-            int rc;
-            dummy.fd = -1;
-            dummy.events = 0;
-            dummy.revents = 0;
-            do { rc = poll(&dummy, 0, (int)wait_ms); }
-            while (rc < 0 && errno == EINTR);
-        }
-#endif
-    } else if (wait_ms > 0) {
-        /* No IO registered: sleep until the deadline with a zero-fd poll. */
-#ifndef _WIN32
-        {
-            struct pollfd dummy;
-            int rc;
-            dummy.fd = -1;
-            dummy.events = 0;
-            dummy.revents = 0;
-            do { rc = poll(&dummy, 0, (int)wait_ms); }
-            while (rc < 0 && errno == EINTR);
-        }
-#else
-        Sleep((DWORD)wait_ms);
-#endif
-    }
-
-    /* Timers that expired during the wait. Stop at max_due, as above. */
-    now = go_ev_now();
-    while (go_ev_timers != NULL && go_ev_timers->when <= now) {
-        go_ev_timer *t;
-        int signed_id;
-        if (count >= max_due)
-            break;
-        t = go_ev_timers;
-        go_ev_timers = t->next;
-        signed_id = t->kind == GO_EV_TIMEOUT ? -t->id : t->id;
-        due[count++] = signed_id;
-        if (t->interval > 0.0) {
-            double next = t->when + t->interval;
-            while (next <= now)
-                next += t->interval;
-            go_ev_add_timer(t->id, next, t->interval, t->kind);
-        }
-        free(t);
-    }
-
-    /* Pids that exited during the wait. Stop at max_due, as above. */
+    /* Issue 636: while pid triggers stand, wait in 25ms slices and
+       resample the pids after each, so an exit is seen within 50ms
+       however far the timer or caller bound stands. The loop is in C,
+       not a Perl cap: pump(undef) must not return 0 early, and the
+       overall end below is the wait computed above, unchanged. With
+       no pids this is exactly one wait, as before. */
     {
-        go_ev_pid **pat = &go_ev_pids;
-        while (*pat != NULL) {
-            if (go_ev_pid_exited((*pat)->pid)) {
-                go_ev_pid *dead;
+        double wait_end = go_ev_now() + (double)wait_ms / 1000.0;
+        int scan_again = 0;
+        for (;;) {
+            int wait_error = 0;
+            double slice_start = go_ev_now();
+            double remaining = wait_end - slice_start;
+            long slice_ms;
+            if (remaining < 0.0)
+                remaining = 0.0;
+            slice_ms = (long)(remaining * 1000.0) + (remaining > 0.0 ? 1 : 0);
+            if (go_ev_pids != NULL && slice_ms > 25)
+                slice_ms = 25;
+
+            /* Wait for IO readiness, or just sleep until the deadline. Ready ids
+               are collected in a first pass; non-repeating triggers are cancelled
+               in a second pass, so cancelling cannot disturb the scan. */
+            if (go_ev_ios != NULL) {
+        #ifdef _WIN32
+                /* Count the IO entries first: Winsock silently drops sockets
+                   past FD_SETSIZE from an fd_set, so more than 64 entries
+                   would starve the extras. Over the limit, check each socket
+                   on its own with a zero-timeout select instead. */
+                int n_io = 0;
+                go_ev_io *io;
+                for (io = go_ev_ios; io != NULL; io = io->next)
+                    n_io++;
+                if (n_io > FD_SETSIZE) {
+                    int stored_io = 0;
+                    for (io = go_ev_ios; io != NULL; io = io->next) {
+                        /* Sample once and keep it: the cancellation pass below
+                           reuses io->ready instead of calling go_ev_io_ready
+                           again, so a socket whose readiness changes between
+                           the two passes cannot be miscounted. */
+                        io->ready = go_ev_io_ready(io);
+                        if (io->ready && count < max_due) {
+                            due[count++] = io->id;
+                            stored_io++;
+                        }
+                    }
+                    {
+                        int seen_io = 0;
+                        for (io = go_ev_ios; io != NULL; ) {
+                            go_ev_io *next = io->next;
+                            /* Reuse the readiness sampled in the collection
+                               pass; re-calling go_ev_io_ready here would
+                               re-sample a live socket and could disagree. */
+                            int ready = io->ready;
+                            if (ready)
+                                seen_io++;
+                            if (ready && !io->repeat && seen_io <= stored_io)
+                                go_ev_cancel_io(io);
+                            io = next;
+                        }
+                    }
+                    /* Issue 636: the over-limit scan is zero-timeout, so
+                       readiness must be resampled like a pid: at most a
+                       25ms sleep here, never the whole wait, and the
+                       floor below keeps it from busy-spinning. */
+                    if (count == 0 && slice_ms > 0) {
+                        Sleep((DWORD)(slice_ms > 25 ? 25 : slice_ms));
+                        /* Readiness arriving during that sleep is
+                           seen by one more scan, even when the sleep
+                           stood to the wait end. */
+                        scan_again = 1;
+                    }
+                } else {
+                    fd_set read_set, write_set;
+                    struct timeval tv;
+                    int max_fd = -1;
+                    int sel_rc;
+                    FD_ZERO(&read_set);
+                    FD_ZERO(&write_set);
+                    for (io = go_ev_ios; io != NULL; io = io->next) {
+                        if ((int)io->fd > max_fd)
+                            max_fd = (int)io->fd;
+                        if (io->want_read)
+                            FD_SET(io->fd, &read_set);
+                        if (io->want_write)
+                            FD_SET(io->fd, &write_set);
+                    }
+                    tv.tv_sec = (long)(slice_ms / 1000);
+                    tv.tv_usec = (long)((slice_ms % 1000) * 1000);
+                    /* A failed select leaves the fd_sets unpopulated, so only scan
+                       them when select reports ready fds, as the Unix poll path does.
+                       nfds is max_fd + 1, not 0: Perl's headers redirect select()
+                       to win32_select(), which only scans fds below nfds, so
+                       passing 0 (the Winsock convention) would scan nothing and no
+                       IO trigger would ever fire. */
+                    sel_rc = select(max_fd + 1, &read_set, &write_set, NULL, &tv);
+                    if (sel_rc < 0)
+                        wait_error = 1;
+                    if (sel_rc > 0) {
+                        int stored_io = 0;
+                        for (io = go_ev_ios; io != NULL; io = io->next) {
+                            int ready = 0;
+                            if (io->want_read && FD_ISSET(io->fd, &read_set))
+                                ready = 1;
+                            if (io->want_write && FD_ISSET(io->fd, &write_set))
+                                ready = 1;
+                            if (ready && count < max_due) {
+                                due[count++] = io->id;
+                                stored_io++;
+                            }
+                        }
+                        /* Cancel only the nodes whose ids were stored above: nodes
+                           past the cap stay registered for the next call. */
+                        {
+                            int seen_io = 0;
+                            for (io = go_ev_ios; io != NULL; ) {
+                                go_ev_io *next = io->next;
+                                int ready = 0;
+                                if (io->want_read && FD_ISSET(io->fd, &read_set))
+                                    ready = 1;
+                                if (io->want_write && FD_ISSET(io->fd, &write_set))
+                                    ready = 1;
+                                if (ready)
+                                    seen_io++;
+                                if (ready && !io->repeat && seen_io <= stored_io)
+                                    go_ev_cancel_io(io);
+                                io = next;
+                            }
+                        }
+                    }
+                }
+        #else
+                int n = 0;
+                go_ev_io *io;
+                struct pollfd *fds;
+                for (io = go_ev_ios; io != NULL; io = io->next)
+                    n++;
+                /* Test-only fault injection (see go_ev_malloc_fail_next): force
+                   the malloc-failure branch below, which sleeps for the wait
+                   period instead of busy-looping. The flag is consumed on use,
+                   so one call affects exactly one wait. */
+                if (go_ev_malloc_fail_next) {
+                    go_ev_malloc_fail_next = 0;
+                    fds = NULL;
+                } else {
+                    fds = (struct pollfd *)malloc(sizeof(*fds) * (size_t)(n > 0 ? n : 1));
+                }
+                if (fds != NULL) {
+                    int i = 0;
+                    int rc;
+                    for (io = go_ev_ios; io != NULL; io = io->next, i++) {
+                        fds[i].fd = io->fd;
+                        fds[i].events = 0;
+                        if (io->want_read)
+                            fds[i].events |= POLLIN;
+                        if (io->want_write)
+                            fds[i].events |= POLLOUT;
+                        fds[i].revents = 0;
+                    }
+                    rc = go_ev_poll_remaining(fds, (nfds_t)n, slice_ms);
+                    if (rc < 0 && errno != EINTR)
+                        wait_error = 1;
+                    if (rc > 0) {
+                        int stored_io = 0;
+                        i = 0;
+                        for (io = go_ev_ios; io != NULL; io = io->next, i++) {
+                            if (fds[i].revents != 0 && count < max_due) {
+                                due[count++] = io->id;
+                                stored_io++;
+                            }
+                        }
+                        /* Cancel only the nodes whose ids were stored above. */
+                        i = 0;
+                        {
+                            int seen_io = 0;
+                            for (io = go_ev_ios; io != NULL; ) {
+                                go_ev_io *next = io->next;
+                                if (fds[i].revents != 0)
+                                    seen_io++;
+                                if (fds[i].revents != 0 && !io->repeat
+                                    && seen_io <= stored_io)
+                                    go_ev_cancel_io(io);
+                                io = next;
+                                i++;
+                            }
+                        }
+                    }
+                    free(fds);
+                } else {
+                    /* malloc failed: sleep for the wait period so we do not busy-loop. */
+                    struct pollfd dummy;
+                    int rc;
+                    dummy.fd = -1;
+                    dummy.events = 0;
+                    dummy.revents = 0;
+                    rc = go_ev_poll_remaining(&dummy, 0, slice_ms);
+                    (void)rc;
+                }
+        #endif
+            } else if (slice_ms > 0) {
+                /* No IO registered: sleep until the deadline with a zero-fd poll. */
+        #ifndef _WIN32
+                {
+                    struct pollfd dummy;
+                    int rc;
+                    dummy.fd = -1;
+                    dummy.events = 0;
+                    dummy.revents = 0;
+                    rc = go_ev_poll_remaining(&dummy, 0, slice_ms);
+                    (void)rc;
+                }
+        #else
+                Sleep((DWORD)slice_ms);
+        #endif
+            }
+
+            /* Issue 636, the error road: a wait attempt can come back
+               at once with nothing due - poll failing (EINVAL past the
+               fd limit, ENOMEM), a failed Windows select, a zero-timeout
+               scan. Before the slice loop that returned to Perl; inside
+               it, unchecked, the loop busy-spins until wait_end, up to
+               the full hour. So an empty iteration stands at least
+               25ms (or to the slice end, when that is nearer) before
+               the timers and pids below are collected: no spin, a
+               transient error is retried next iteration instead of
+               slept through, and a timer due at the end is still
+               collected in this pass. A wait that blocked, or found
+               something, is untouched. */
+            if (count == 0 && slice_ms > 0) {
+                long floor_ms = slice_ms > 25 ? 25 : slice_ms;
+                double short_by = slice_start
+                    + (double)floor_ms / 1000.0 - go_ev_now();
+                if (short_by > 0.0)
+                    go_ev_sleep_ms((long)(short_by * 1000.0) + 1);
+            }
+
+            /* Timers that expired during the wait. Stop at max_due, as above. */
+            now = go_ev_now();
+            while (go_ev_timers != NULL && go_ev_timers->when <= now) {
+                go_ev_timer *t;
+                int signed_id;
                 if (count >= max_due)
                     break;
-                dead = *pat;
-                *pat = dead->next;
-                due[count++] = dead->id;
-                free(dead);
-            } else {
-                pat = &(*pat)->next;
+                t = go_ev_timers;
+                go_ev_timers = t->next;
+                signed_id = t->kind == GO_EV_TIMEOUT ? -t->id : t->id;
+                due[count++] = signed_id;
+                if (t->interval > 0.0) {
+                    double next = t->when + t->interval;
+                    while (next <= now)
+                        next += t->interval;
+                    go_ev_add_timer(t->id, next, t->interval, t->kind);
+                }
+                free(t);
+            }
+
+            /* Pids that exited during the wait. Stop at max_due, as above. */
+            {
+                go_ev_pid **pat = &go_ev_pids;
+                while (*pat != NULL) {
+                    if (go_ev_pid_exited((*pat)->pid)) {
+                        go_ev_pid *dead;
+                        if (count >= max_due)
+                            break;
+                        dead = *pat;
+                        *pat = dead->next;
+                        due[count++] = dead->id;
+                        free(dead);
+                    } else {
+                        pat = &(*pat)->next;
+                    }
+                }
+            }
+
+            if (count > 0)
+                break;
+            /* Issue 636, CodeRabbit PR640: a persistent non-EINTR
+               poll or select error with no timer and no pid standing
+               can never become due - the unchanged request would
+               only fail again every 25ms to the wait end, the hour
+               under pump(undef). Return control to Perl, as before
+               the slice loop. With a timer or pid standing the loop
+               stands: they can still become due, and breaking would
+               return 0 with them unfired. */
+            if (wait_error && go_ev_timers == NULL && go_ev_pids == NULL)
+                break;
+            if (go_ev_now() >= wait_end) {
+                if (!scan_again)
+                    break;
+                scan_again = 0;
             }
         }
     }

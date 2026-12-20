@@ -91,7 +91,7 @@ keeps private settings, because the file has no imposed rich schema.
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
-| `web.host` | `config.json` | Bind host, default `127.0.0.1`, saved by every `d2 serve` so a wide bind persists. `d2 serve workers N` on a stopped dashboard ignores it for HTTP and binds `0.0.0.0:7890` by default unless `--host` and `--port` are given, ignoring the saved port and SSL as well, so that start is plain HTTP, a defect named in Setup, and it saves no host; serve normally instead of starting with it. The WebSocket server always binds this saved host, read from the web settings at its start, never the host a start was handed: after that workers start, HTTP can stand on `0.0.0.0` while the stream listener still stands on the saved `127.0.0.1`, so a remote browser loads the page and cannot connect to its streams | [Access](Access) |
+| `web.host` | `config.json` | Bind host, default `127.0.0.1`, saved by every `d2 serve` so a wide bind persists. `d2 serve workers N` on a stopped dashboard ignores it for HTTP and binds `0.0.0.0:7890` by default ignoring the saved port as well, saved SSL reloaded by the background child - `--host` and `--port` each override independently, `--host` alone leaving port 7890 and `--port` alone leaving `0.0.0.0` - a defect named in Setup, and it saves no host; serve normally instead of starting with it. The WebSocket server always binds this saved host, read from the web settings at its start, never the host a start was handed: after that workers start, HTTP can stand on `0.0.0.0` while the stream listener still stands on the saved `127.0.0.1`, so a remote browser loads the page and cannot connect to its streams | [Access](Access) |
 | `web.port` | `config.json` | Web port, `7890` by default | [Runtime](Runtime) |
 | `web.websocket_port` | `config.json` | The stream server port, read through the same web settings as the web port. Unset, it defaults to `7531` | [WebSocket](WebSocket) |
 | `web.workers` | `config.json` | Worker count, `1` when unset or unusable | [Runtime](Runtime) |
@@ -259,8 +259,11 @@ projection or a non-object entry dies by name, so a malformed entry
 can kill a web start on those platforms rather than being skipped.
 Windows and Linux system-menu helper source ships in `native/` and
 builds where its dependencies stand; it is unsupported, and macOS is
-the one supported system menu - plain click runs, the hint is the
-tooltip, Option-click opens the detail running nothing.
+the one supported system menu - a plain click runs an entry that
+carries a click, a collector entry once where a persisted job stands
+for it, the hint is the tooltip, and Option-click opens the detail
+running nothing where a detail was recorded, as collector entries
+always carry one.
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
@@ -316,8 +319,11 @@ duplicate, unnumbered or any-id blocks all run, and a canonical save
 silently drops non-object entries and ids that are not `CODE` plus
 digits. The `id` here is not forced to the matched provider id: a
 missing or different one stands and affects routes, actions and
-Ajax, so write the same id in both places. Defaults fill only unset
-fields - an empty string or a zero stands, a truthy value of the
+Ajax, so write the same id in both places. Defaults are split: only
+`id`, `title`, `description`, `source_version` and `mode` keep an
+empty string or a zero; `tags`, `inputs`, `state`, `layout`,
+`actions`, `permissions` and `meta` replace an empty string or a
+zero with an empty array or object, as built. A truthy value of the
 wrong type is retained, unknown top-level keys are dropped while
 unknown `meta`, `layout` and `state` keys can remain, and a truthy
 non-object `meta` can break the resolver outright. They are not
@@ -508,8 +514,13 @@ form back, lossily. Parsing the file gives the one page document
 everything else works on - `ICON:` as its icon, `HEAD:` as its head
 fragment, each `CODE<n>:` as one code block - but file, editor and
 document can diverge: three parsers stand, the product parser, the
-editor JavaScript and the rail, and only the canonical form reads
-the same in all three. The full format, with an example file, the
+editor JavaScript and the rail. The canonical form with ordinary
+unpadded CODE suffixes from `CODE1` to `CODE9999` reads the same in all
+three; a canonical page carrying `CODE0`, a suffix above `CODE9999`
+or `CODE01` does not - the product parser accepts them all, while the
+section list and guide summary list and count neither zero nor
+anything above `CODE9999`, and carry a padded spelling as one entry
+per number under its canonical label. The full format, with an example file, the
 lossy save, Tab seeding and the rail, stands in [Formats](Formats).
 These are the fixed directives, in canonical emit order, DESCRIPTION
 beside NOTE; the rail always lists TITLE, ICON, HEAD, BOOKMARK, NOTE,
@@ -518,14 +529,14 @@ STASH, HTML, CODE1 and never DESCRIPTION.
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
 | `TITLE:` | A saved page in `dashboards/` | The HTML title element, the editor top bar and the rail line; put `[% title %]` in `HTML:` to show it in the body too | [Pages](Pages) |
-| `ICON:` | A saved page | The page icon name, stored and written back, read by no renderer today and backed by no icon vocabulary; the rail always lists the section. Your own note for now | [Pages](Pages) |
-| `HEAD:` | A saved page | Arbitrary trusted raw HTML inside the rendered head element, after the title TITLE emits, never Template Toolkit rendered. Do not place untrusted or user-supplied text there. Tab never seeds it | [Pages](Pages) |
+| `ICON:` | A saved page | The page icon name, stored and written back, exposed to Template Toolkit from `meta.icon` - show it escaped as `[% icon \| html %]`, because a request parameter named `icon` can shadow the value on disk for that request and Template Toolkit output is unescaped by default; never put the bare value in HTML, an attribute or a URL, and html escaping does not validate a URL. Backed by no icon vocabulary; nothing shows it unasked. The rail always lists the section; a missing entry is clickable to add it, Tab never creates it | [Pages](Pages) |
+| `HEAD:` | A saved page | Arbitrary trusted raw HTML inside the rendered head element, after the title TITLE emits, never Template Toolkit rendered. Do not place untrusted or user-supplied text there. Where missing, its section-list entry is clickable, as a missing ICON entry is, name underlined: click to add it. Tab never seeds it | [Pages](Pages) |
 | `BOOKMARK:` | A saved page | The page id, winning over a differing file name on load. Posting a document with `BOOKMARK: some-id` in the body through the root editor saves it so `/app/some-id` resolves at once, editor enabled and id valid; a query-string instruction is run, not saved | [Pages](Pages) |
 | `NOTE:` | A saved page | The page description, escaped and rendered above the body where non-empty - visible, not a private comment | [Pages](Pages) |
 | `DESCRIPTION` | A saved page in the heading form (`=== DESCRIPTION ===`) only | The page description under its other name. The separator-line form does not recognise it - there, `NOTE:` is the only spelling - and where a heading-form page carries both, `NOTE` wins, even where `NOTE` is empty | [Pages](Pages) |
 | `STASH:` | A saved page | The page state, readable in templates as `stash`. A body beginning `{` or `[` is forced through JSON, saving always writes sorted unquoted keys so a spaced or dashed JSON key can reparse empty, and web request parameters merge over it for that request; see [Formats](Formats) | [Pages](Pages) |
 | `HTML:` | A saved page | The body, with Template Toolkit placeholders preserved in source and edit views | [Pages](Pages) |
-| `CODE<n>:` | A saved page | Code blocks, ordered numerically and run before template rendering against one shared stash. A standalone `---` line is a section break. There is no cap at 1000 in either parser: any `CODE` followed by digits is accepted, `CODE9999:` included, in the separator form and the heading form alike, so `CODE1001:` and beyond run in numeric order like the rest, for every suffix Perl can represent exactly as a number. The order is a Perl numeric comparison, so two enormous suffixes past that exact range can compare equal and their relative order is then unspecified; no real page needs suffixes anywhere near that size. Equal suffixes tie at ordinary sizes too: `CODE1` and `CODE01` are both accepted, both compare as 1, and there is no tie-breaker, so their relative order is unspecified - use one spelling per number and never depend on the order of a tie. Nor is a huge suffix free: as built, the editor scans section numbers up to the highest suffix on the page, twice, so a page the parser accepts with a suffix in the hundreds of millions can make the editor unusable for that page. The editor list is narrower than the parsers, and 1000 is not its boundary either: the fixed section list ends at `CODE1`, and the rail and the guide summary then add only the unpadded `CODE2`-upward sections already on the page, `CODE1001` included; 1000 is only the end of the declared legacy key list (`CODE0` to `CODE1000`), which neither parser nor the editor uses as a gate. `CODE0` and zero-padded spellings such as `CODE01` therefore never appear in the rail, even though their blocks stand in the editor centre from the source: a page whose only code section is `CODE01:` still shows `CODE1` as missing, with a missing-`CODE1` placeholder in the centre. Do not take that at face value and hand-add an unpadded block for a number a padded section already uses - that creates the tie above, with no defined order. Rename the padded section to its unpadded spelling instead | [Pages](Pages) |
+| `CODE<n>:` | A saved page | Code blocks, ordered numerically and run before template rendering against one shared stash. A standalone `---` line is a section break. There is no cap at 1000 in either parser: any `CODE` followed by digits is accepted, `CODE9999:` included, in the separator form and the heading form alike, so `CODE1001:` and beyond run in numeric order like the rest, for every suffix Perl can represent exactly as a number. The order is a Perl numeric comparison, so two enormous suffixes past that exact range can compare equal and their relative order is then unspecified; no real page needs suffixes anywhere near that size. Equal suffixes tie at ordinary sizes too: `CODE1` and `CODE01` are both accepted, both compare as 1, and there is no tie-breaker, so their relative order is unspecified - use one spelling per number and never depend on the order of a tie. The editor list is narrower than the parsers, and 1000 is not its boundary either: the fixed section list ends at `CODE1`, and the rail and the guide summary then list the `CODE2`-upward sections to the highest listed number on the page, `CODE1001` included, gaps below that highest included and nothing invented above it; 1000 is only the end of the declared legacy key list (`CODE0` to `CODE1000`), which neither parser nor the editor uses as a gate. Ten or fewer missing `CODE2`-upward numbers in total each carry their own entry; beyond ten each contiguous run collapses to one range entry, a singleton staying single, and only beyond ten does the summary give the gap total with the runs; ten or fewer such gaps are named one by one there, with no CODE gap total and no range. The ten and that total both exclude `CODE1`, always its own fixed-list entry present or missing and named separately in the summary where missing, the census starting at `CODE2`, so `CODE12` alone lists `CODE2` to `CODE11` one by one beside the missing `CODE1`. `CODE9999` is the named maximum there: `CODE0` and anything above `CODE9999` are unlisted and uncounted, however spelled. Zero-padded spellings are one entry per number under the canonical label, so a page whose only code section is `CODE01:` shows `CODE1` with its real state. Do not hand-add an unpadded block for a number a padded section already uses - that creates the tie above, with no defined order. Rename the padded section to its unpadded spelling instead. The gaps are arithmetic over the numbers present, never a scan up to the highest suffix, so a huge suffix no longer holds the rail or the summary | [Pages](Pages) |
 
 The prompt has no configuration keys. `d2 ps1` is shaped by its own
 options and by the environment variables in the environment

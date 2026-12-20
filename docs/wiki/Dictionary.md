@@ -1,5 +1,6 @@
 <!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
 <!-- routes and features claims re-read at master cdf579729e1ebc447b4efce60ac4f194222feaa3, the base of the documentation branch carrying them; the page stamp above stands, because the rest of this page was not re-verified in that pass and a stamp names the tree actually checked. -->
+<!-- partial pass at master 7ef67dbab30035a5a73d90f3f4f1f64bd7666dae: the legacy page name sentences of the Doctor entry only; the page stamp above stands, because the rest of this page was not re-verified in that pass. -->
 # Dictionary
 
 The documented domain terms the guides use, in alphabetical order. Each definition
@@ -210,9 +211,27 @@ and [Skills](Skills).
 ## Doctor
 
 `d2 doctor`, which audits runtime permissions and staged helper drift
-under `~/.developer-dashboard/cli/dd/`, and with `--fix` repairs
-dashboard-managed helper content and, on Debian-family bash hosts,
-dashboard-managed shell bootstrap lines in `~/.bashrc`. See
+under the home layer's `cli/dd/` (`~/.developer-dashboard/` where it
+exists or nothing does yet, `~/.d2/` where only that name stands), and
+with `--fix` repairs dashboard-managed helper content and
+dashboard-managed shell bootstrap lines in `~/.bashrc`. There is no
+operating system, distribution or shell check on that repair: any host
+carrying the guard and those lines after it gets the finding,
+Debian-family or not. Inside the product it is also the one explicit
+rescue for a saved page whose file name is legacy Latin-1 or CP1252
+rather than valid UTF-8 - renaming the file yourself outside the product
+was always open to you, and listing or opening a page never renames one
+silently. An audit names what it finds in the directories it can open
+and renames nothing; `--fix` needs no audit before it and renames a
+rescuable page to the UTF-8 spelling of its CP1252 reading in that same
+run. No-clobber is not the whole gate: a collision after normalisation,
+a legacy directory component, a backslash in the relative path, a byte
+CP1252 does not define, a UTF-8 basename over 255 bytes, a target the
+page id rules reject and a refused hard link are each refused named,
+and a legacy spelling that will not unlink leaves both spellings
+standing. That check returns nothing where Perl reports Windows or
+macOS, a bare platform gate with no filesystem test. See
+[Upgrading-and-Diagnostics](Upgrading-and-Diagnostics),
 [Manual](Manual) and [Runtime](Runtime).
 
 ## Dotted command
@@ -223,9 +242,11 @@ nested skill roots for forms such as `d2 nest.level1.level2.here`. See
 
 ## Editor Workspace
 
-The browser editor's layout for a page: a section rail on the left, the
-page's blocks in the centre, and a guidance panel. Presentation only; the
-document model and save behaviour are unchanged. See [Pages](Pages).
+The browser editor's layout for a page: in a wide window, a section list,
+the page's blocks and a guidance panel side by side; at 900px or narrower,
+one column, the page's blocks first, then the section list, with the
+guidance last. Presentation only; the document model and save behaviour are
+unchanged. See [Pages](Pages).
 
 ## Envelope
 
@@ -497,10 +518,15 @@ first collector run. See [Manual](Manual), [Runtime](Runtime) and
 ## Serve
 
 `d2 serve`, which starts the web service in the background by default,
-with the configured collector loops alongside it, on `127.0.0.1:7890`
-unless a host is explicitly configured. `--foreground`, `--ssl`,
-`--no-editor`, `--no-indicators`, `--workers`, `--host` and `--port`
-shape the run; several modes persist for later restarts. See
+with the configured collector loops alongside it. A fresh runtime binds
+`127.0.0.1:7890`, but every serve saves host, port, workers, SSL, editor
+and indicators, so a one-off wide bind persists into later plain serves,
+and `serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890`
+by default, saved host and port ignored and saved SSL reloaded by the background child - a defect; use it only
+while running. `--foreground` alone is not saved. On Windows the worker
+count is never passed to the server, but a background start still
+compares it, so a differing count means the running service is not
+reused. See
 [Runtime](Runtime).
 
 ## Session
@@ -613,9 +639,11 @@ any sorted hook files. It is not a built-in upgrade. See [Runtime](Runtime).
 ## Watchdog
 
 The supervisor managed collector loops run under. If a loop dies
-unexpectedly it restarts it, records the attempt, and after too many
-crashes inside its window marks the collector `attention_required`
-instead of silent restart churn. See [Runtime](Runtime).
+unexpectedly it restarts it and records the attempt. `attention_required`
+is one of three things, not simply too many crashes: the job lookup
+itself died, stopping a stalled loop failed, or the restart budget
+inside the window ran out, a budget counting stalled-but-alive recycles
+as well as deaths. Read `watchdog_last_error` for which. See [Runtime](Runtime).
 
 ## Which
 

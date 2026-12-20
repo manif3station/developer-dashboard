@@ -984,6 +984,88 @@ sub _m7_read_file {
     return $content;
 }
 
+# Issue 479 hostile ten, as t/09 stages it: the runtime
+# root names the runtime, never the kind, so a marker
+# fixture must stage the kind word a real spawner sets
+# beside it - serve WEB_SERVICE 1, ajax its AJAX_FILE.
+# Root alone is no kind's proof any more, and a cell still
+# staging root alone would be refused for the missing
+# word, not for the reason it was written to judge. Only
+# the staged kind's word reads: every other kind word is
+# absent, as the spawners leave it, so no fixture is two
+# kinds. An unmarked twin carries the same word as the
+# proven holder beside it, so it is refused for its root,
+# never for a missing word.
+my %M7_KIND_WORD = (
+    serve => [ DEVELOPER_DASHBOARD_WEB_SERVICE => '1' ],
+    ajax  => [ DEVELOPER_DASHBOARD_AJAX_FILE   => '/staged/ajax.pl' ],
+);
+
+# _m7_kind_marker_value($kind, $key)
+# The one kind word a staged holder of this kind carries.
+# Input: kind string and environ key.
+# Output: the word's value, or undef for every other key.
+sub _m7_kind_marker_value {
+    my ( $kind, $key ) = @_;
+    my $word = $M7_KIND_WORD{$kind} or die "staged kind '$kind' has no word\n";
+    return $key eq $word->[0] ? $word->[1] : undef;
+}
+
+# _m7_serve_env($root)
+# The environ a real serve is spawned with, for a real
+# child whose marker is read from procfs: this runtime's
+# root and the serve word at 1. The specific words are
+# blanked, never left to whatever this test process
+# inherited - the spawn merges its overrides over the
+# parent environ, and a serve started under an ajax
+# worker or a loop would otherwise carry that word too
+# and stand as the other role.
+# Input: this runtime's state root.
+# Output: env hash reference for _m7_spawn_sleep.
+sub _m7_serve_env {
+    my ($root) = @_;
+    return {
+        DEVELOPER_DASHBOARD_RUNTIME_ROOT         => $root,
+        DEVELOPER_DASHBOARD_WEB_SERVICE          => '1',
+        DEVELOPER_DASHBOARD_AJAX_FILE            => q{},
+        DEVELOPER_DASHBOARD_LOOP_NAME            => q{},
+        DEVELOPER_DASHBOARD_WORKER_RUNTIME       => q{},
+        DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR => q{},
+    };
+}
+
+# _m7_tokened_rows(@pids)
+# Issue 479 hostile eight: the marker names the runtime,
+# its word the kind, the start token the generation, so
+# an own marker with no readable token is not direct
+# proof. A cell that stands in for procfs - the gate and
+# the marker reader mocked, as the macOS cells below do -
+# must list its staged pids as the real table would, or
+# on a host with no procfs of its own the holder is
+# refused for standing in no listing at all. Parent 1
+# throughout: no descent is invented, and a cell that
+# judges descent stages its own tree instead. One started
+# epoch, taken once, so a token read at the TERM and its
+# recheck at the KILL name the same generation.
+# Input: the staged pids.
+# Output: array reference of listing rows, the
+# _proc_tree_rows shape.
+my $M7_LISTING_STARTED = time() - 60;
+sub _m7_tokened_rows {
+    my (@pids) = @_;
+    return [
+        map {
+            {   pid     => $_ + 0,
+                ppid    => 1,
+                pgid    => $_ + 0,
+                state   => 'S',
+                ticks   => 111,
+                started => $M7_LISTING_STARTED,
+            }
+        } @pids
+    ];
+}
+
 # --- Numeric validators (lines 2921, 2936) ---------------------------
 # _collector_supervisor_poll_interval,
 # _collector_supervisor_parent_grace_seconds and
@@ -1174,8 +1256,12 @@ sub _m7_read_file {
 
 # --- _managed_ajax_processes (lines 660-666) ----------------------------
 # The first loop needs a process with no runtime-root marker: a
-# plain sleep child, matched by a fabricated prefix row, whose
-# /proc environ carries no marker. The second loop needs processes
+# plain sleep child, named by a fabricated prefix row, whose
+# environ carries no marker. Issue 479: a title is not identity
+# on any platform, so the prefix alone claims nobody - with
+# procfs and without it alike (the old no-procfs expectation of
+# one match was the pre-479 title road, and red the Windows leg
+# of proofs 1301 and 1302 at test 98). The second loop needs processes
 # with both markers set: their titles are stubbed to undef and to
 # the empty string, because a live process always has a readable
 # command line - the stub stands in for the race where the process
@@ -1189,8 +1275,8 @@ sub _m7_read_file {
     my $plain = _m7_spawn_sleep();
     my @matches = $M7_MANAGER->_managed_ajax_processes(
         [ { pid => $plain, uid => $<, args => 'd2 ajax: singleton' } ] );
-    is( scalar(@matches), $M7_MANAGER->_procfs_available ? 0 : 1,
-        'ajax processes: a process with no marker is skipped where procfs reads it' );
+    is( scalar(@matches), 0,
+        'ajax processes: a prefix title with no marker proves nobody on any platform' );
     _m7_kill_child($plain);
 
     my $root = $M7_MANAGER->{paths}->state_root;
@@ -1269,7 +1355,15 @@ sub _m7_read_file {
         '1006:DEVELOPER_DASHBOARD_AJAX_SINGLETON' => 'epsilon',
         '1007:DEVELOPER_DASHBOARD_AJAX_SINGLETON' => 'zeta',
     );
+    # Issue 479: the prefix is candidacy, not identity. Row 1001
+    # stands on its own markers (the gate refuses it in the
+    # prefix loop: a fabricated pid no listing names carries no
+    # token), so the marker loop judges its title like any other
+    # marked row - a readable title wins over the scanned args.
+    # Row 1008 wears the prefix with no markers at all and must
+    # never be found.
     my %title = (
+        1001 => 'd2 ajax: alpha',
         1002 => undef,
         1003 => q{},
     );
@@ -1281,6 +1375,7 @@ sub _m7_read_file {
         { pid => 1005, uid => $<, args => 'perl sleep-five.pl' },
         { pid => 1006, uid => $<, args => 'perl sleep-six.pl' },
         { pid => 1007, uid => $<, args => 'perl sleep-seven.pl' },
+        { pid => 1008, uid => $<, args => 'd2 ajax: stranger' },
     );
     my @found;
     {
@@ -1299,10 +1394,10 @@ sub _m7_read_file {
     }
     is( scalar(@found), 3, 'ajax processes macOS: the mocked procfs scan finds three' );
     is_deeply( [ map { $_->{pid} } @found ], [ 1001, 1002, 1003 ],
-        'ajax processes macOS: the prefix row and the two marked rows are found' );
+        'ajax processes macOS: the marked rows are found, the unmarked prefix stranger never' );
     is_deeply( [ map { $_->{args} } @found ],
-        [ 'd2 ajax: singleton', 'perl sleep-two.pl', 'perl sleep-three.pl' ],
-        'ajax processes macOS: an unreadable or empty title falls back to the scanned args' );
+        [ 'd2 ajax: alpha', 'perl sleep-two.pl', 'perl sleep-three.pl' ],
+        'ajax processes macOS: a readable title wins, an unreadable or empty one falls back to the scanned args' );
 }
 
 # --- _windows_process_tree_rows (lines 2236-2253) ----------------------
@@ -1521,7 +1616,7 @@ sub _m7_read_file {
         skip 'the killing fake taskkill uses kill, which cmd cannot run, and the managed-web proof here is the /proc env marker, which needs procfs', 3
           if $^O eq 'MSWin32' || !$M7_MANAGER->_procfs_available;
         my $web = _m7_spawn_sleep(
-            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+            env => _m7_serve_env( $M7_PATHS->state_root ) );
         is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, undef ), $web,
             'watcher stop: an undefined prefix is set to empty and the stop returns the pid' );
         my $gone = 0;
@@ -1549,7 +1644,7 @@ sub _m7_read_file {
         skip 'the tree fake uses printf and the killing fake uses kill, which cmd cannot run, and the managed-web proof here is the /proc env marker, which needs procfs', 2
           if $^O eq 'MSWin32' || !$M7_MANAGER->_procfs_available;
         my $web = _m7_spawn_sleep(
-            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+            env => _m7_serve_env( $M7_PATHS->state_root ) );
         is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), $web,
             'watcher stop: a listing without the web pid falls back and returns the pid' );
         my $gone = 0;
@@ -1578,17 +1673,37 @@ sub _m7_read_file {
     local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     SKIP: {
-        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run, and the managed-web proof here is the /proc env marker, which needs procfs', 1
+        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run, and the managed-web proof here is the /proc env marker, which needs procfs', 4
           if $^O eq 'MSWin32' || !$M7_MANAGER->_procfs_available;
         my $web = _m7_spawn_sleep(
-            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+            env => _m7_serve_env( $M7_PATHS->state_root ) );
         my $child = _m7_spawn_sleep();
         my $script = _m7_read_file( File::Spec->catfile( $fakebin, 'powershell' ) );
         $script =~ s/WEBPID/$web/g;
         $script =~ s/CHILD/$child/g;
         _make_executable( File::Spec->catfile( $fakebin, 'powershell' ), $script );
-        is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), $web,
-            'watcher stop: a second listing that fails ends the looks loop' );
+        # Issue 619: a listing lost after one that worked is not
+        # clean, watcher road included. The tree was ended from
+        # the first listing, but a descendant born in between
+        # was never judged, so the stop is not a success and
+        # returns undef, never the pid. This cell expected the
+        # pid before 619; trued at the 620 composition, where
+        # proof 1366 red it, and strengthened so undef alone
+        # cannot pass on a stop that never ran.
+        is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), undef,
+            'watcher stop: a second listing that fails is not a success' );
+        my $calls = _m7_read_file($counter);
+        ok( defined $calls && $calls =~ /(\d+)/ && $1 >= 2,
+            'watcher stop: the listing really was asked again' );
+        my $gone = 0;
+        for my $i ( 1 .. 20 ) {
+            if ( !$M7_MANAGER->_pid_is_running($web) ) { $gone = 1; last }
+            Time::HiRes::sleep(0.1);
+        }
+        ok( $gone, 'watcher stop: the web was ended from the first listing' );
+        like( _m7_read_file($log_path),
+            qr/web tree listing lost: the process tree of web pid $web could not be listed again.*not a success/,
+            'watcher stop: the lost listing is named in the log' );
         _m7_kill_child($child);
     }
 }
@@ -1612,7 +1727,7 @@ sub _m7_read_file {
         skip 'the tree fake uses printf, which cmd cannot run, and the managed-web proof here is the /proc env marker, which needs procfs', 2
           if $^O eq 'MSWin32' || !$M7_MANAGER->_procfs_available;
         my $web = _m7_spawn_sleep(
-            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+            env => _m7_serve_env( $M7_PATHS->state_root ) );
         my $child = _m7_spawn_sleep();
         my $script = _m7_read_file( File::Spec->catfile( $fakebin, 'powershell' ) );
         $script =~ s/WEBPID/$web/g;
@@ -1631,9 +1746,14 @@ sub _m7_read_file {
 # The four scenarios above skip on macOS: the managed-web proof
 # reads the /proc env marker, which needs procfs. Mock the procfs
 # gate and the marker reader so the same scenarios run on every
-# leg. The marker mock answers '1' for the web-service key on
-# the spawned web pid only; every other marker read returns
-# undef, which is what macOS sees without procfs. The fake
+# leg. Issue 479: the marker mock answers this runtime own root
+# and the serve word alone on the spawned web pid only; every
+# other marker read returns undef, which is what macOS sees
+# without procfs. The procfs listing is mocked with it, the
+# staged pids carrying their start tokens, or the marker
+# proves no generation on a host with no procfs of its own -
+# the Windows tree listing each cell fakes stays the cell's
+# own, failed, rootless or standing as written. The fake
 # powershell and taskkill are shell scripts, so they are skipped
 # on real Windows only.
 {
@@ -1651,16 +1771,18 @@ sub _m7_read_file {
         skip 'the killing fake taskkill uses kill, which cmd cannot run', 3
           if $^O eq 'MSWin32';
         my $web = _m7_spawn_sleep(
-            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+            env => _m7_serve_env( $M7_PATHS->state_root ) );
         {
             no warnings qw(redefine);
             local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+              sub { _m7_tokened_rows($web) };
             local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
                 my ( $self, $pid, $key ) = @_;
-                return '1'
-                  if defined $pid && $pid == $web
-                  && $key eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
-                return undef;
+                return undef if !defined $pid || $pid != $web;
+                return $M7_PATHS->state_root
+                  if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+                return _m7_kind_marker_value( 'serve', $key );
             };
             is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, undef ), $web,
                 'watcher stop macOS: an undefined prefix is set to empty and the stop returns the pid' );
@@ -1690,16 +1812,18 @@ sub _m7_read_file {
         skip 'the tree fake uses printf and the killing fake uses kill, which cmd cannot run', 2
           if $^O eq 'MSWin32';
         my $web = _m7_spawn_sleep(
-            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+            env => _m7_serve_env( $M7_PATHS->state_root ) );
         {
             no warnings qw(redefine);
             local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+              sub { _m7_tokened_rows($web) };
             local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
                 my ( $self, $pid, $key ) = @_;
-                return '1'
-                  if defined $pid && $pid == $web
-                  && $key eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
-                return undef;
+                return undef if !defined $pid || $pid != $web;
+                return $M7_PATHS->state_root
+                  if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+                return _m7_kind_marker_value( 'serve', $key );
             };
             is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), $web,
                 'watcher stop macOS: a listing without the web pid falls back and returns the pid' );
@@ -1730,10 +1854,10 @@ sub _m7_read_file {
     local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     SKIP: {
-        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run', 1
+        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run', 4
           if $^O eq 'MSWin32';
         my $web = _m7_spawn_sleep(
-            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+            env => _m7_serve_env( $M7_PATHS->state_root ) );
         my $child = _m7_spawn_sleep();
         my $script = _m7_read_file( File::Spec->catfile( $fakebin, 'powershell' ) );
         $script =~ s/WEBPID/$web/g;
@@ -1742,16 +1866,32 @@ sub _m7_read_file {
         {
             no warnings qw(redefine);
             local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+              sub { _m7_tokened_rows($web, $child) };
             local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
                 my ( $self, $pid, $key ) = @_;
-                return '1'
-                  if defined $pid && $pid == $web
-                  && $key eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
-                return undef;
+                return undef if !defined $pid || $pid != $web;
+                return $M7_PATHS->state_root
+                  if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+                return _m7_kind_marker_value( 'serve', $key );
             };
-            is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), $web,
-                'watcher stop macOS: a second listing that fails ends the looks loop' );
+            # Issue 619, as the procfs cell above: lost is not
+            # clean, so undef, with the stop proven to have run.
+            is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), undef,
+                'watcher stop macOS: a second listing that fails is not a success' );
         }
+        my $calls = _m7_read_file($counter);
+        ok( defined $calls && $calls =~ /(\d+)/ && $1 >= 2,
+            'watcher stop macOS: the listing really was asked again' );
+        my $gone = 0;
+        for my $i ( 1 .. 20 ) {
+            if ( !$M7_MANAGER->_pid_is_running($web) ) { $gone = 1; last }
+            Time::HiRes::sleep(0.1);
+        }
+        ok( $gone, 'watcher stop macOS: the web was ended from the first listing' );
+        like( _m7_read_file($log_path),
+            qr/web tree listing lost: the process tree of web pid $web could not be listed again.*not a success/,
+            'watcher stop macOS: the lost listing is named in the log' );
         _m7_kill_child($child);
     }
 }
@@ -1770,7 +1910,7 @@ sub _m7_read_file {
         skip 'the tree fake uses printf, which cmd cannot run', 2
           if $^O eq 'MSWin32';
         my $web = _m7_spawn_sleep(
-            env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
+            env => _m7_serve_env( $M7_PATHS->state_root ) );
         my $child = _m7_spawn_sleep();
         my $script = _m7_read_file( File::Spec->catfile( $fakebin, 'powershell' ) );
         $script =~ s/WEBPID/$web/g;
@@ -1779,12 +1919,14 @@ sub _m7_read_file {
         {
             no warnings qw(redefine);
             local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+              sub { _m7_tokened_rows($web, $child) };
             local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
                 my ( $self, $pid, $key ) = @_;
-                return '1'
-                  if defined $pid && $pid == $web
-                  && $key eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
-                return undef;
+                return undef if !defined $pid || $pid != $web;
+                return $M7_PATHS->state_root
+                  if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+                return _m7_kind_marker_value( 'serve', $key );
             };
             is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), $web,
                 'watcher stop macOS: a web that survives the kill still returns its pid' );
@@ -1803,7 +1945,11 @@ sub _m7_read_file {
 # returned none), so both signal lines never ran there. Fabricate
 # one ajax worker row for a real sleep child, mock the procfs
 # gate and the marker reader so it matches, and capture the
-# signals instead of sending them. Skip on real Windows: the
+# signals instead of sending them. Issue 479: the worker
+# carries this runtime root and the ajax word alone, listed
+# with its start token - no singleton word, so the title row
+# stands or falls at the identity gate and never rides the
+# singleton environ scan in beside it. Skip on real Windows: the
 # fabricated row and the mocked _send_signal are a macOS-leg
 # exercise, and the Windows leg covers these lines for real.
 {
@@ -1820,12 +1966,14 @@ sub _m7_read_file {
                 return ( { pid => $child, args => 'd2 ajax: singleton', uid => $< } );
             };
             local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+            local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+              sub { _m7_tokened_rows($child) };
             local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
                 my ( $self, $pid, $key ) = @_;
+                return undef if !defined $pid || $pid != $child;
                 return $runtime_root
-                  if defined $pid && $pid == $child
-                  && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-                return undef;
+                  if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+                return _m7_kind_marker_value( 'ajax', $key );
             };
             local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
                 my ( $self, $signal, @pids ) = @_;
@@ -2063,7 +2211,7 @@ SKIP: {
 # child, P2 owned by this process. SKIP on Windows: the fake is a
 # perl script, which cmd cannot run.
 SKIP: {
-    skip 'the port-map fake powershell is a perl script, which cmd cannot run', 4
+    skip 'the port-map fake powershell is a perl script, which cmd cannot run', 5
       if $^O eq 'MSWin32';
     my $dir     = tempdir( CLEANUP => 1 );
     my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
@@ -2136,6 +2284,10 @@ SKIP: {
     local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS}     = '2';
     local $ENV{DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS}  = '1';
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    # Issue 479 kind scoping: an earlier block left a collector-
+    # supervisor record naming this very pid, token exact, which
+    # rightly refuses it as the serve. Clear that fixture record.
+    $M7_MANAGER->_cleanup_collector_supervisor_files;
     {
         my $fakeroot = File::Spec->catdir( $dir, 'fakeproc' );
         mkdir $fakeroot or die "Unable to mkdir $fakeroot: $!";
@@ -2149,8 +2301,30 @@ SKIP: {
         symlink 'pid:[4026539999]', File::Spec->catfile( $fakeroot, '999999', 'ns', 'pid' )
           or die 'Unable to symlink 999999: $!';
         local $Developer::Dashboard::ProcessSupervision::PROCFS_ROOT = $fakeroot;
+        # Issue 479: a listening port and its TCP answer are not
+        # identity. Unproven listener: never ready, foreign
+        # namespace or not. The same listener carrying this runtime
+        # own root marker (marker reader is the system fact; the gate
+        # runs for real) is ready. The serve word stands in both
+        # cells, listed with its start token, so the unproven twin
+        # is refused for its root, never for a missing word or a
+        # listing no host without procfs could give it.
+        my $own_marker = 0;
+        no warnings qw(redefine);
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+          sub { _m7_tokened_rows($$) };
+        local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+            my ( undef, $pid, $key ) = @_;
+            return undef if !defined $pid || $pid != $$;
+            return $own_marker ? $M7_PATHS->state_root : undef
+              if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return _m7_kind_marker_value( 'serve', $key );
+        };
+        is( $M7_MANAGER->_web_runtime_ready( 999999, $p2 ), 0,
+            'web runtime ready: an unproven listener in a foreign namespace never reads ready' );
+        $own_marker = 1;
         is( $M7_MANAGER->_web_runtime_ready( 999999, $p2 ), 1,
-            'web runtime ready: a dead pid in a foreign namespace reads ready when its port listens' );
+            'web runtime ready: the own-marker listener reads ready though the startup pid is foreign' );
         SKIP: {
             # The fake tree needs a real /proc namespace id for the
             # current process, and macOS has no /proc, so the
@@ -2174,10 +2348,28 @@ SKIP: {
     # the missing state and kills the file.
     $M7_FILES->write( 'web_pid', "$listener\n" );
     $M7_MANAGER->_write_web_state( { pid => 111111, port => $p1, host => '127.0.0.1', status => 'running' } );
-    is( $M7_MANAGER->_web_runtime_ready( $$, $p2 ), 1,
-        'web runtime ready: a live pid with a stale web state reads ready and adopts the listener' );
+    {
+        # Issue 479: adoption mints a record a later stop would
+        # prove, so only a gate-proven listener is adopted. The
+        # listeners here carry this runtime own root marker and
+        # the serve word alone, listed with their start tokens,
+        # so the adoption stands on the gate on every leg and
+        # never on a listing only a procfs host could give it.
+        no warnings qw(redefine);
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+          sub { _m7_tokened_rows( $$, $listener ) };
+        local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+            my ( undef, $pid, $key ) = @_;
+            return undef if !defined $pid || ( $pid != $$ && $pid != $listener );
+            return $M7_PATHS->state_root
+              if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return _m7_kind_marker_value( 'serve', $key );
+        };
+        is( $M7_MANAGER->_web_runtime_ready( $$, $p2 ), 1,
+            'web runtime ready: a live pid with a stale web state reads ready and adopts the proven listener' );
+    }
     is( $M7_MANAGER->web_state->{pid}, $$,
-        'web runtime ready: the web state pid becomes the listener pid' );
+        'web runtime ready: the web state pid becomes the proven listener pid' );
     my $web_state_file = $M7_FILES->web_state;
     unlink $web_state_file if -f $web_state_file;
     my $web_pid_file = $M7_FILES->web_pid;
@@ -2200,9 +2392,49 @@ SKIP: {
         no warnings qw(redefine);
         local *Developer::Dashboard::RuntimeManager::running_web = sub { undef };
         local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { (999999) };
+        # Issue 620: readiness is the gate plus the
+        # host-correct connect, so the proven listener here
+        # accepts on loopback and its port, judged on host
+        # and port alike and never on argument order; no
+        # record stands, so loopback is the host asked, and
+        # no real probe to whatever holds 54321 decides it.
+        local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
+            my @args = grep { defined $_ && !ref $_ } @_[ 1 .. $#_ ];
+            my ($port) = grep { /^\d+$/ } @args;
+            my ($host) = grep { !/^\d+$/ } @args;
+            $host = '127.0.0.1' if !defined $host;
+            return defined $port && $port == 54321 && $host eq '127.0.0.1' ? 1 : 0;
+        };
         local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 0 };
+        my $own_marker = 0;
+        local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+            my ( undef, $pid, $key ) = @_;
+            return undef if !defined $pid || $pid != 999999;
+            return $own_marker ? $M7_PATHS->state_root : undef
+              if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return _m7_kind_marker_value( 'serve', $key );
+        };
+        # Issue 479 hostile eight: the marker names the runtime,
+        # its serve word the kind - standing in every cell here,
+        # so the unproven twin is refused for its root and the
+        # tokenless one for its token, never for a missing word -
+        # the start token names the generation. The listing is
+        # the system fact stood in for: tokened, the own-marker
+        # listener proves; unlisted, its marker alone proves no
+        # generation a later stop could recheck.
+        my $listing = [ { pid => 999999, ppid => 1, pgid => 999999,
+                          ticks => '123456', started => '1700000000' } ];
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $listing };
+        is( $M7_MANAGER->_web_runtime_ready( 999999, 54321 ), 0,
+            'web runtime ready macOS: an unproven foreign listener never reads ready' );
+        $own_marker = 1;
+        my $tokened = $listing;
+        $listing = [];
+        is( $M7_MANAGER->_web_runtime_ready( 999999, 54321 ), 0,
+            'web runtime ready macOS: an own marker with no readable token never reads ready' );
+        $listing = $tokened;
         is( $M7_MANAGER->_web_runtime_ready( 999999, 54321 ), 1,
-            'web runtime ready macOS: a foreign namespace reads ready when its port listens' );
+            'web runtime ready macOS: the own-marker listener reads ready in a foreign namespace' );
     }
 }
 
@@ -2878,6 +3110,56 @@ sub _m7_restore_handles {
 sub _m7_fake_taskkill_dir {
     my ($mode) = @_;
     my $dir = tempdir( CLEANUP => 1 );
+    if ( $^O eq 'MSWin32' ) {
+
+        # Issue 650, proof 1306: the shell fake below can never run
+        # on a real Windows leg, and worse, command_in_path finds
+        # the extensionless file first, so the product's taskkill
+        # send fails outright and the 479 seam then withholds TERM
+        # and KILL over a refused root. The Windows fake is a .bat
+        # (the only taskkill in the directory, so PATHEXT finds it)
+        # delegating to a Perl helper that counts invocations and
+        # kills through the real System32 taskkill by full path.
+        my $helper = File::Spec->catfile( $dir, 'taskkill-helper.pl' );
+        open my $hfh, '>', $helper or die "Unable to write $helper: $!";
+        print {$hfh} "use strict;\nuse warnings;\n";
+        print {$hfh} "my \$mode = '$mode';\n";
+        print {$hfh} <<'HELPER';
+my $dir = __FILE__;
+$dir =~ s{[\\/][^\\/]+\z}{};
+my $pid;
+for my $i ( 0 .. $#ARGV - 1 ) {
+    $pid = $ARGV[ $i + 1 ] if uc( $ARGV[$i] ) eq '/PID';
+}
+exit 0 if !defined $pid || $pid !~ /\A\d+\z/;
+if ( $mode eq 'second' ) {
+    my $count_file = $dir . '/count';
+    my $count = 0;
+    if ( open my $in, '<', $count_file ) {
+        $count = <$in> || 0;
+        close $in;
+        $count =~ s/\D//g;
+        $count = $count eq '' ? 0 : $count;
+    }
+    $count++;
+    open my $out, '>', $count_file or die "count: $!";
+    print {$out} $count;
+    close $out;
+    exit 0 if $count < 2;
+}
+my $root = $ENV{SystemRoot} || 'C:\Windows';
+my $status = system( $root . '\System32\taskkill.exe', '/PID', $pid, '/F' );
+exit( $status < 0 ? 1 : $status >> 8 );
+HELPER
+        close $hfh or die "Unable to close $helper: $!";
+        my $bat = File::Spec->catfile( $dir, 'taskkill.bat' );
+        open my $bfh, '>', $bat or die "Unable to write $bat: $!";
+        print {$bfh} "\@echo off\r\n";
+        print {$bfh} '"' . $^X . '" "' . $helper . "\" %*\r\n";
+        print {$bfh} "exit /b %ERRORLEVEL%\r\n";
+        close $bfh or die "Unable to close $bat: $!";
+        return $dir;
+    }
     my $script = File::Spec->catfile( $dir, 'taskkill' );
     open my $fh, '>', $script or die "Unable to write $script: $!";
     print {$fh} "#!/bin/sh\n";
@@ -3048,16 +3330,68 @@ sub _m7_fake_powershell_dir {
     my $cr_files = Local::CRFiles->new( File::Spec->catfile( $M7_HOME, 'm7-cr.log' ) );
     my $runner = _m7_collector_runner($cr_files);
 
+    # Issue 479: no identity, no signals; with identity the worker
+    # verifies on its launch argv and creation bound. The CIM read
+    # (_worker_process_identity) is the system fact stood in for,
+    # like the fake taskkill - verification and generation logic run
+    # for real, exact pids only, no /T.
+    # The real Windows worker argv carries no --runtime (the
+    # helper accepts --name and --loop-pid only), so its runtime
+    # scope is the spawn token the loop captured and recorded
+    # beside the pid in its active set. Stage that road exactly:
+    # a bare 1 in the set proves no scope and the worker is
+    # skipped as a bystander, which is how this fixture once
+    # read a success over a standing worker.
+    my $m7_created = time() - 60;
+    my $m7_token = { ticks => '638000000000000000', started => "$m7_created" };
+    my $m7_cim = sub {
+        my ( undef, $pid ) = @_;
+        return ( "perl _dashboard-core collector-worker-foreground --name m7w --loop-pid $$",
+            $m7_created, '638000000000000000' );
+    };
+    my $m7_identity = { name => 'm7w', loop_pid => $$, recorded_at => time() };
+    # Issue 650, proof 1306: the CIM identity above is stood in
+    # for, so the tree listing must be too. Left real, a Windows
+    # leg lists the worker under its true creation ticks, the
+    # 479 root check reads another generation against the
+    # staged token, refuses the worker whole, and TERM and KILL
+    # are withheld over it - tests 224-225 red on a fixture
+    # disagreeing with itself, not on the product. One row, the
+    # staged generation, no descendants invented.
+    my $m7_tree_for = sub {
+        my ($pid) = @_;
+        return sub {
+            return [ { pid => $pid + 0, ppid => $$, started => '638000000000000000' } ];
+        };
+    };
     my $bin_always = _m7_fake_taskkill_dir('always');
     my $victim = _m7_spawn_sleep();
     {
         local $ENV{PATH} = join $Config{path_sep}, $bin_always, $ENV{PATH};
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
-        is( $runner->_terminate_loop_workers( { $victim => 1 } ), 1,
-            'terminate_loop_workers: a worker killed by the tree kill stops' );
+        my %bare = ( $victim => 1 );
+        my @warnings;
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        is( $runner->_terminate_loop_workers( \%bare ), 0,
+            'terminate_loop_workers: no loop identity fails closed, never success' );
+        ok( $runner->_pid_is_running($victim) && $bare{$victim},
+            'terminate_loop_workers: the unproven worker stands, set kept' );
+        like( "@warnings", qr/no loop identity to prove them: pid $victim/,
+            'terminate_loop_workers: the withheld worker is named' );
+        no warnings qw(redefine);
+        local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+          $m7_tree_for->($victim);
+        $runner->_terminate_loop_workers(
+            { $victim => { ticks => '638000000000000001', started => "$m7_created" } },
+            $m7_identity );
+        ok( $runner->_pid_is_running($victim),
+            'terminate_loop_workers: another generation token proves no scope, worker left alone' );
+        is( $runner->_terminate_loop_workers( { $victim => $m7_token }, $m7_identity ), 1,
+            'terminate_loop_workers: a verified worker killed by exact pid stops' );
     }
     ok( !$runner->_pid_is_running($victim),
-        'terminate_loop_workers: the tree-killed worker reads as not running' );
+        'terminate_loop_workers: the exact-pid-killed worker reads as not running' );
     kill 'KILL', $victim;
     eval { Developer::Dashboard::GoRoutine::wait_process($victim) };
 
@@ -3066,7 +3400,11 @@ sub _m7_fake_powershell_dir {
     {
         local $ENV{PATH} = join $Config{path_sep}, $bin_second, $ENV{PATH};
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
-        is( $runner->_terminate_loop_workers( { $stubborn => 1 } ), 1,
+        no warnings qw(redefine);
+        local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+          $m7_tree_for->($stubborn);
+        is( $runner->_terminate_loop_workers( { $stubborn => $m7_token }, $m7_identity ), 1,
             'terminate_loop_workers: a TERM-ignoring worker stops at the escalation kill' );
     }
     ok( !$runner->_pid_is_running($stubborn),
@@ -3092,8 +3430,27 @@ sub _m7_fake_powershell_dir {
     $runner->_cleanup_loop_files('m7abc');
 
     my $live = _m7_spawn_sleep();
+    # Issue 479 control: pid, name and title in a tokenless state are
+    # a claim, not identity - the stranger is never signalled.
     _m7_write_loop_state( $runner, 'm7live',
-        { pid => $live, process_name => 'd2 collector: m7live', status => 'running' } );
+        { pid => $live, name => 'm7live', process_name => 'd2 collector: m7live', status => 'running' } );
+    {
+        open my $pfh, '>', $runner->_pidfile('m7live') or die 'Unable to write pidfile';
+        print {$pfh} "$live\n";
+        close $pfh or die 'Unable to close pidfile';
+    }
+    $runner->stop_loop('m7live');
+    ok( $runner->_pid_is_running($live),
+        'stop_loop: a tokenless state plus pidfile number signals nobody' );
+    # The spawner-captured token record is the identity.
+    _m7_write_loop_state( $runner, 'm7live',
+        { pid => $live, name => 'm7live', process_name => 'd2 collector: m7live', status => 'running',
+          $runner->_loop_identity_fields($live) } );
+    {
+        open my $pfh, '>', $runner->_pidfile('m7live') or die 'Unable to write pidfile';
+        print {$pfh} "$live\n";
+        close $pfh or die 'Unable to close pidfile';
+    }
     is( $runner->stop_loop('m7live'), $live,
         'stop_loop: a live child named by valid state stops and returns its pid' );
     is( $M7_CR_COLLECTORS->{stopped}[-1], 'm7live',
@@ -3121,13 +3478,25 @@ sub _m7_fake_powershell_dir {
     my $runner = _m7_collector_runner($cr_files);
     my $stubborn = _m7_spawn_sleep( ignore_term => 1 );
     _m7_write_loop_state( $runner, 'm7stubborn',
-        { pid => $stubborn, process_name => 'd2 collector: m7stubborn', status => 'running' } );
+        { pid => $stubborn, name => 'm7stubborn', process_name => 'd2 collector: m7stubborn', status => 'running',
+          kind => 'collector', runtime => $M7_PATHS->state_root, home => $M7_PATHS->home,
+          startticks => '638000000000000000' } );
+    {
+        open my $pfh, '>', $runner->_pidfile('m7stubborn') or die 'Unable to write pidfile';
+        print {$pfh} "$stubborn\n";
+        close $pfh or die 'Unable to close pidfile';
+    }
     {
         # The escalation check sits inside the Windows branch: on
         # Unix the group KILL above it runs first and the check is
         # never evaluated, so the localised $OS_NAME is what reaches
         # it with the loop still running.
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        # CIM is the system fact: same creation ticks the record holds.
+        no warnings qw(redefine);
+        local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub {
+            return ( 'perl _dashboard-core collector-loop-foreground', time() - 60, '638000000000000000' );
+        };
         is( $runner->stop_loop('m7stubborn'), $stubborn,
             'stop_loop: a TERM-ignoring loop is killed at the escalation and returns its pid' );
     }
@@ -3211,8 +3580,20 @@ sub _m7_fake_powershell_dir {
     {
         local $^O = 'MSWin32';
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        is( $runner->_is_managed_loop( $named, 'm7ze' ), 0,
+            'is_managed_loop issue 479: a pidfile number plus a collector title proves nobody on Windows' );
+        # Positive control: initial environ naming this loop AND this
+        # runtime. Marker reader is the system fact; the gate is real.
+        no warnings qw(redefine);
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+            my ( undef, $pid, $key ) = @_;
+            return undef if $pid != $named;
+            return 'm7ze' if $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME';
+            return $runner->_runtime_state_key if $key eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
+            return undef;
+        };
         is( $runner->_is_managed_loop( $named, 'm7ze' ), 1,
-            'is_managed_loop: a pidfile naming the pid confirms the loop on Windows' );
+            'is_managed_loop: environ naming this loop and this runtime proves it' );
     }
     $runner->_cleanup_loop_files('m7ze');
     _m7_kill_child($named);
@@ -4731,6 +5112,8 @@ sub _m7_parse_windows_command_line {
     # real modules run. Both streams are drained, with a
     # timeout and without one.
     my %M7_FAKE_FH_FOR_HANDLE;
+    my $M7_FAKE_LAST_ERROR = 0;
+    my $M7_FAKE_HEAP_NEXT  = 0x60000;
     my $M7_FIONREAD = $^O eq 'darwin' ? 0x4004667F : 0x541B;
     if ( !$IS_WINDOWS ) {
         $INC{'Win32/API.pm'}     = 'fake-t1011';
@@ -4749,6 +5132,12 @@ sub _m7_parse_windows_command_line {
             return bless {}, 'M7::FakeCloseHandle' if $name eq 'CloseHandle';
             return bless {}, 'M7::FakeGetLastError' if $name eq 'GetLastError';
             return bless {}, 'M7::FakeSetHandle' if $name eq 'SetHandleInformation';
+            # Issue 593: the bounded handle list imports. The fake
+            # below answers each as kernel32 would for the real fds
+            # the handles name here, so the product list building
+            # runs whole on Linux instead of reading the peek fake.
+            return bless { name => $name }, 'M7::FakeBounded'
+              if $name =~ /\A(?:GetHandleInformation|GetCurrentProcess|DuplicateHandle|CreateFileA|GetProcessHeap|HeapAlloc|HeapFree|InitializeProcThreadAttributeList|UpdateProcThreadAttribute|DeleteProcThreadAttributeList)\z/;
             return bless {}, 'M7::FakePeek';
         };
         *M7::FakePeek::Call = sub {
@@ -4771,7 +5160,58 @@ sub _m7_parse_windows_command_line {
         };
         *M7::FakeSetHandle::Call = sub { return 1; };
         *M7::FakeCloseHandle::Call = sub { return 1; };
-        *M7::FakeGetLastError::Call = sub { return 0; };
+        *M7::FakeGetLastError::Call = sub { return $M7_FAKE_LAST_ERROR; };
+        *M7::FakeBounded::Call = sub {
+            my $name = $_[0]{name};
+            my $ptr  = ( $Config::Config{ptrsize} || 8 ) == 8 ? 'Q' : 'L';
+            if ( $name eq 'GetHandleInformation' ) {
+
+                # The caller made its pipe ends inheritable before the
+                # spawn, so HANDLE_FLAG_INHERIT (1) stands.
+                $_[2] = pack 'L', 1;
+                return 1;
+            }
+            return $$ if $name eq 'GetCurrentProcess';
+            if ( $name eq 'DuplicateHandle' ) {
+                require POSIX;
+                my $copy = POSIX::dup( $_[2] );
+                return 0 if !defined $copy;
+                $_[4] = pack $ptr, $copy;
+                return 1;
+            }
+            if ( $name eq 'CreateFileA' ) {
+
+                # NUL: a real devnull fd in the asked direction, kept
+                # alive in the handle table so open3 can dup it. This
+                # arm is live here, not decoration: inherit mode hands
+                # the product STDIN, whose fileno 0 reads as missing.
+                my $mode = $_[2] == 0x80000000 ? '<' : '>';
+                open my $nul, $mode, File::Spec->devnull() or return 0;
+                $M7_FAKE_FH_FOR_HANDLE{ fileno($nul) } = $nul;
+                return fileno($nul);
+            }
+            return 0x50000 if $name eq 'GetProcessHeap';
+            if ( $name eq 'HeapAlloc' ) { return $M7_FAKE_HEAP_NEXT += 0x100; }
+            return 1 if $name eq 'HeapFree';
+            if ( $name eq 'InitializeProcThreadAttributeList' ) {
+                if ( !$_[1] ) {
+
+                    # The sizing call: fail with ERROR_INSUFFICIENT_BUFFER
+                    # (122) and the size written, as kernel32 does.
+                    $_[4] = pack $ptr, 64;
+                    $M7_FAKE_LAST_ERROR = 122;
+                    return 0;
+                }
+                $M7_FAKE_LAST_ERROR = 0;
+                return 1;
+            }
+            if ( $name eq 'UpdateProcThreadAttribute' ) {
+
+                # Only the handle list attribute, with a non-empty list.
+                return ( $_[3] == 0x00020002 && $_[5] ) ? 1 : 0;
+            }
+            return 1;    # DeleteProcThreadAttributeList
+        };
         *M7::FakeCreateProcess::Call = sub {
             # The command line is $_[2], STARTUPINFO is $_[9] and
             # PROCESS_INFORMATION is $_[10]. Read the handles from the
@@ -5900,6 +6340,25 @@ my $M7_SD_FILE = File::Spec->catfile( $M7_SD_NAV, 'file.tt' );
 open my $m7_sd_fh, '>', $M7_SD_FILE or die "Unable to write $M7_SD_FILE: $!";
 print {$m7_sd_fh} "M7 literal nav fragment\n" or die "Unable to print: $!";
 close $m7_sd_fh or die "Unable to close $M7_SD_FILE: $!";
+# The cache fingerprint carries ctime, and on a btrfs
+# scratch tree the just-written file's ctime was seen
+# still moving by tens of microseconds between the stat
+# the first load cached and the next stat (probe, 2 of
+# 10 loads) - a cache miss over unchanged bytes, which
+# is the filesystem settling, not the cell's judgement.
+# Wait for the stat to stand still across a poll before
+# the first load; the mtime stays inside the two-second
+# unsettled window the cells below judge.
+{
+    my $deadline = Time::HiRes::time() + 1;
+    my $seen     = join q{,}, ( Time::HiRes::stat($M7_SD_FILE) )[ 7, 9, 10 ];
+    while ( Time::HiRes::time() < $deadline ) {
+        Time::HiRes::sleep(0.05);
+        my $now = join q{,}, ( Time::HiRes::stat($M7_SD_FILE) )[ 7, 9, 10 ];
+        last if $now eq $seen;
+        $seen = $now;
+    }
+}
 my $M7_SD_ARGS = {
     skill_name               => 'm7skill',
     route_id                 => 'nav/file.tt',
@@ -5907,6 +6366,14 @@ my $M7_SD_ARGS = {
     cache_literal_nav        => 1,
     validated_route_segments => [ 'nav', 'file.tt' ],
 };
+# Issue 623: drop cells need the fixture unsettled. Its mtime
+# is set a day ahead before each, so the real unsettled
+# predicate (mtime + 2 > time) holds however long execution
+# pauses between the touch, the prime and the judged load -
+# touching to now left a one to two second window load could
+# settle inside the cell. The predicate's own timestamp
+# behaviour is judged separately above.
+my $m7_sd_touch = sub { my $t = time() + 86400; utime( $t, $t, $M7_SD_FILE ) or die "utime $M7_SD_FILE: $!" };
 {
     my $m7_sd_disp = Developer::Dashboard::SkillDispatcher->new( paths => $M7_PATHS );
     my $m7_sd_page1 = $m7_sd_disp->_load_skill_page(%$M7_SD_ARGS);
@@ -5932,6 +6399,7 @@ my $M7_SD_ARGS = {
     }
 }
 {
+    $m7_sd_touch->();
     $Local::M7SkillDispatcherReadDie::M7_READ_COUNT = 0;
     my $m7_sd_disp = Local::M7SkillDispatcherReadDie->new( paths => $M7_PATHS );
     my $m7_sd_page1 = $m7_sd_disp->_load_skill_page(%$M7_SD_ARGS);
@@ -5945,6 +6413,7 @@ my $M7_SD_ARGS = {
     is( $m7_sd_page2->{meta}{raw_instruction}, "M7 literal nav fragment\n", 'section 9: the dropped page reloads from disk' );
 }
 {
+    $m7_sd_touch->();
     my $m7_sd_disp = Developer::Dashboard::SkillDispatcher->new( paths => $M7_PATHS );
     my ( $m7_sd_file, undef, $m7_sd_stat ) = $m7_sd_disp->_page_location(
         'm7skill', 'nav/file.tt',
@@ -5972,6 +6441,7 @@ my $M7_SD_ARGS = {
     is( $m7_sd_page2->{meta}{raw_instruction}, "M7 literal nav fragment\n", 'section 9: the differing disk reloads from disk' );
 }
 {
+    $m7_sd_touch->();
     my $m7_sd_disp = Developer::Dashboard::SkillDispatcher->new( paths => $M7_PATHS );
     my ( $m7_sd_file, undef, $m7_sd_stat ) = $m7_sd_disp->_page_location(
         'm7skill', 'nav/file.tt',

@@ -19,7 +19,18 @@ use warnings;
 #   stands. An unusable pair dies at start naming the
 #   certificate - the listener never serves plain in silence
 #   under an ssl construction.
-# - Without ssl the plain ws listener is unchanged.
+# - Without ssl the plain ws listener is unchanged by this
+#   issue, with one superseding ruling (20 Dec 2026): issue
+#   549's merged security cap bounds the handshake phase at
+#   64 on every listener, plain included - a socket that
+#   never speaks stands until the reap, so an uncapped plain
+#   accept was an uncapped descriptor table. The old pin
+#   here (the 65th plain client still gets its 101) is
+#   superseded, never the product reverted: the 65th is
+#   refused, counted and logged, never answered 101, lawful
+#   clients keep working, and a slot that frees admits the
+#   next client. That is judged below, on the wire and at
+#   the accept table.
 # - A plain client against the TLS listener is refused
 #   without taking the loop down: the next TLS client is
 #   still served.
@@ -55,6 +66,57 @@ use warnings;
 # own rendering in jsdom; a whole background serve and a
 # real browser still belong to the branch proof and rig,
 # and a Linux green here is not that evidence.
+#
+# The issue 734 seam, named bound to Ryan, never glossed
+# (20 Dec 2026, read against the recomposed tree and issue
+# 547's acceptance criteria). The Windows background start
+# now carries a 33 second wall deadline from the start of
+# the start (RuntimeManager _start_web_windows_background),
+# beside the 300 poll count. Two things this file does NOT
+# judge, and no seam cell here may pretend to:
+# (1) A slow SSL start inside that window. The child builds
+#     the web server (the certificate generation and profile
+#     verify inside it), starts the TLS companion (its own
+#     setup bound, 5 seconds by default, a non-certificate
+#     setup failure there being a warning the web serves
+#     through), and only then runs and binds the web port
+#     the poll watches - all of it inside the 33 seconds,
+#     with slow Windows enumeration spending the same
+#     window. t/1255 pins the poll's own arithmetic at seams
+#     (a proven listener at 28 seconds still minted, a
+#     refusal inside 50); the real SSL child's time to bind
+#     on a loaded Windows leg is a real-leg fact, and a seam
+#     that staged the listener's appearance would judge the
+#     seam's clock, not the child's. Acceptance criterion 2
+#     (whole background HTTPS serve on a real leg) is where
+#     it is judged, timed, or it stands unjudged.
+# (2) Certificate-death naming in background. Criterion 3:
+#     an expired certificate in background, the start fails
+#     naming it, nothing plain, no record claiming a running
+#     serve. Today the child dies naming the certificate
+#     into its own stderr log (the companion cells below
+#     prove that death in process), the Windows poll checks
+#     no child death, and exhaustion dies naming the child
+#     pid and status alone - not the certificate, and not
+#     even the log, which the POSIX exhaustion does name
+#     (its death names the log paths, still never the
+#     certificate, so criterion 3's naming is owed on both
+#     background roads, not Windows alone). A real-leg cell
+#     for criterion 3 is therefore DESIGNED RED today on
+#     the naming half. No seam pin may stand for it: a
+#     staged spawn writing the log itself, under a synthetic
+#     pid, could red a correct fix that detects the real
+#     child's death, and could green a fix that only reads a
+#     log no child wrote. So the cells at the end of this
+#     file stage the real background start itself, on each
+#     road's own platform (Ryan, 20 Dec 2026: criterion 3
+#     in 547, no weakening, no new ticket, pinned red first)
+#     - expired dashboard pair, the start's own death judged
+#     for the certificate and its expiry, both ports
+#     unserved, no running record, a valid-pair control on
+#     the same ports. The road this leg is not skips by name,
+#     never a pass; until the Windows and Mac legs run them,
+#     those background roads stand unrun there.
 
 use Config ();
 use Digest::SHA qw(sha1);
@@ -235,13 +297,19 @@ sub _tls_handshake {
 # not this file's to edit, so the long read stands here. The
 # request is the probe's own shape. A client starved for good
 # still reds, at the deadline; only slowness is forgiven.
+# The raw bytes and whether the peer closed ride back too
+# (20 Dec 2026): a refused client and a starved one both
+# carry no status, and only the close tells the cap's
+# refusal from a loop that never answered. A reset counts
+# as the close it is - the cap closes a socket whose upgrade
+# bytes nobody read.
 sub _plain_handshake {
     my ( $port, $timeout ) = @_;
     my $sock = IO::Socket::INET->new(
         PeerAddr => '127.0.0.1', PeerPort => $port,
         Proto => 'tcp', Timeout => $timeout,
     );
-    return ( undef, undef ) if !$sock;
+    return ( undef, undef, '', 0 ) if !$sock;
     my $key = encode_base64( '0123456789abcdef', '' );
     print {$sock} join( "\r\n",
         'GET / HTTP/1.1',
@@ -252,6 +320,7 @@ sub _plain_handshake {
         'Sec-WebSocket-Version: 13',
         '', '' );
     my $raw      = '';
+    my $closed   = 0;
     my $deadline = Time::HiRes::time() + $timeout;
     while ( index( $raw, "\r\n\r\n" ) < 0
         && Time::HiRes::time() < $deadline )
@@ -261,11 +330,11 @@ sub _plain_handshake {
         next if !IO::Select->new($sock)->can_read($slice);
         my $buffer = '';
         my $n = sysread( $sock, $buffer, 4096 );
-        last if !defined $n || $n == 0;
+        if ( !defined $n || $n == 0 ) { $closed = 1; last }
         $raw .= $buffer;
     }
     my ($status) = split /\r\n/, $raw, 2;
-    return ( $sock, $status );
+    return ( $sock, $status, $raw, $closed );
 }
 
 # A node driver under a caller-side deadline, the t/1124
@@ -1063,16 +1132,35 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         eval { $server->stop };
     }
 
-    # Finding 6: the handshake cap is the TLS listener's,
-    # where each held connection costs the loop a handshake
-    # slice; laid over the plain listener too it changed
-    # plain ws, which this issue leaves unchanged - 64 silent
-    # plain connections refused the 65th its upgrade. Held
-    # connections go up in batches inside the listen backlog,
-    # the handshake window stands long so no reap can thin
-    # them, and the population is judged standing (connected,
-    # nothing readable, no close) before the 65th is tried.
-    # The TLS arm is the control the cap was built for.
+    # Finding 6, superseded 20 Dec 2026. As built, the
+    # handshake cap was the TLS listener's alone and this
+    # block pinned the 65th plain client still getting its
+    # 101, plain ws unchanged. Issue 549 merged the same cap
+    # over the handshake phase on every listener as a
+    # security bound, and the ruling on the recompose is
+    # plain: the 549 cap supersedes this pin, the product is
+    # not reverted. What is judged now is the cap's whole
+    # contract, load-bearing each half: 64 handshake clients
+    # actually held, the 65th refused and never answered
+    # 101, the refusal counted and logged in substance, a
+    # lawful open client still working through it, and the
+    # slot returning when one held client closes, the next
+    # client then getting its 101. Held connections go up
+    # in batches inside the listen backlog, the handshake
+    # window stands long so no reap can thin them, and the
+    # population is judged standing (connected, nothing
+    # readable, no close) before the 65th is tried. The
+    # refusal itself is part of the premise's proof, not a
+    # hope beside it: the accept drains the backlog in
+    # order and carries its count through the drain, so a
+    # table short of 64 admits the 65th and answers its
+    # upgrade - a short population reds here, it cannot
+    # pass vacuously. The counted and logged half is judged
+    # at the accept table in this process, the t/1177 shape,
+    # because the count lives in the serving thread's state
+    # and its log line is a warn there; no wire cell can read
+    # either, and claiming it from the wire would be gloss.
+    # The TLS arm stands below: one cap, both listeners.
     {
         # Acceptance itself is not observable from outside -
         # the registry snapshot carries producers, never a
@@ -1115,20 +1203,147 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
             return ( \@held, scalar @readable );
         };
 
+        # Counted and logged, at the accept table: a full
+        # handshake table standing, real connections pending
+        # on a real listener, the product's own accept run
+        # over them. The records are the table, named as that
+        # - the wire arm below is where 64 real held clients
+        # are judged; this arm reads what only the state and
+        # the log can say. Two refusals, because the log is
+        # throttled (the first, then every 64th): the count
+        # must move where the log line lawfully does not.
+        {
+            my $listen = IO::Socket::INET->new(
+                LocalAddr => '127.0.0.1', LocalPort => 0,
+                Listen => 32, ReuseAddr => 1 );
+            my @handles;
+            my $state = { clients => {}, producers => {},
+                listener => $listen, handshake_refusals => 0 };
+            if ($listen) {
+                $listen->blocking(0);
+                for ( 1 .. 64 ) {
+                    open my $fh, '<', File::Spec->devnull or last;
+                    push @handles, $fh;
+                    $state->{clients}{ fileno $fh } =
+                      { sock => $fh, fd => fileno $fh, phase => 'handshake' };
+                }
+            }
+            my $pending = sub {
+                my $peer = $listen && IO::Socket::INET->new(
+                    PeerAddr => '127.0.0.1', PeerPort => $listen->sockport,
+                    Proto => 'tcp', Timeout => 5 );
+                my $seen = $peer
+                  && IO::Select->new($listen)->can_read(5) ? 1 : 0;
+                return ( $peer, $seen );
+            };
+            my ( $peer, $seen ) = $pending->();
+            ok( $listen && keys %{ $state->{clients} } == 64 && $seen,
+                'premise: a full 64 handshake table standing, one real connection pending' )
+              or diag scalar( keys %{ $state->{clients} } ) . ' standing';
+            my @warned;
+            {
+                local $SIG{__WARN__} = sub { push @warned, $_[0] };
+                Developer::Dashboard::WebSocket::_accept_clients( {}, $state )
+                  if $seen;
+            }
+            ok( $state->{handshake_refusals} == 1
+                  && keys %{ $state->{clients} } == 64
+                  && grep( { /refused at accept.*handshake cap of 64.*count 1/s } @warned ),
+                'issue 547/549: the refusal past the cap is counted once, logged naming the cap and its count, and the table stands at 64' )
+              or diag "refusals $state->{handshake_refusals}, warned: @warned";
+            close $peer if $peer;
+            ( $peer, $seen ) = $pending->();
+            {
+                local $SIG{__WARN__} = sub { push @warned, $_[0] };
+                Developer::Dashboard::WebSocket::_accept_clients( {}, $state )
+                  if $seen;
+            }
+            ok( $seen && $state->{handshake_refusals} == 2
+                  && keys %{ $state->{clients} } == 64,
+                'issue 547/549: a second refusal is counted too, past the throttled log, never silent in the account' )
+              or diag "refusals $state->{handshake_refusals}";
+            close $peer if $peer;
+            close $listen if $listen;
+            close $_ for @handles;
+        }
+
         my ( $plain_server, $plain_port, $plain_ok ) =
           _start_on( handshake_seconds => 600 );
+        # The lawful client first, open before the table
+        # fills: the cap bounds the handshake phase, and an
+        # open client under its own cap must neither count
+        # against it nor be touched by a refusal.
+        my ( $lawful, $lawful_status ) =
+          $plain_ok ? _plain_handshake( $plain_port, 20 ) : ();
         my ( $held, $readable ) = $hold->($plain_port);
-        ok( $plain_ok && @{$held} == 64 && $readable == 0,
-            'premise: 64 silent plain connections stand held, none closed' )
-          or diag scalar( @{$held} ) . " held, $readable readable";
+        ok( $plain_ok && ( $lawful_status // '' ) =~ m{^HTTP/1\.1 101}
+              && @{$held} == 64 && $readable == 0,
+            'premise: one lawful client open and 64 silent plain handshake connections held, none closed' )
+          or diag scalar( @{$held} ) . " held, $readable readable, lawful "
+          . ( $lawful_status // 'none' );
         # Twenty seconds, this file's own read: a loop working
         # through 64 held sockets on a loaded leg is slow, not
         # starved, and the shared probe's fixed five could not
-        # tell the two apart. Starvation for good still reds.
-        my ( $sock, $status ) = _plain_handshake( $plain_port, 20 );
-        like( $status // '', qr{^HTTP/1\.1 101},
-            'issue 547: the 65th plain client still gets its 101, plain ws unchanged by the TLS cap' );
+        # tell the two apart. The judgement is the close with
+        # no 101 in any byte read - a starved client times out
+        # unclosed and reds, an admitted one is answered its
+        # upgrade and reds, so only the cap's refusal greens.
+        my ( $sock, $status, $raw, $refused_closed ) =
+          _plain_handshake( $plain_port, 20 );
+        ok( $sock && $refused_closed && ( $raw // '' ) !~ m{HTTP/1\.1 101},
+            'issue 547/549: the 65th plain handshake client is refused at accept, closed and never answered 101' )
+          or diag 'closed ' . ( $refused_closed // 0 ) . ', bytes: ' . ( $raw // '' );
         close $sock if $sock;
+
+        # Lawful still works through the refusal: a ping with
+        # this cell's own payload, its pong read back exact.
+        # Liveness beats and any standing text may stand in
+        # front of it, so frames are read to the pong inside
+        # one bound, never one frame assumed.
+        my $pong = '';
+        if ($lawful) {
+            Local::WebSocketProbe::ws_send_frame( $lawful,
+                opcode => 9, payload => 'cap547' );
+            my $bound = Time::HiRes::time() + 20;
+            while ( Time::HiRes::time() < $bound && $pong ne 'cap547' ) {
+                my $left = $bound - Time::HiRes::time();
+                my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame(
+                    $lawful, $left < 1 ? 1 : int $left );
+                last if !defined $opcode;
+                $pong = $payload if $opcode == 10;
+            }
+        }
+        is( $pong, 'cap547',
+            'issue 547/549: the lawful open client still answers through the full table, ping for pong exact' );
+
+        # The slot returns. One held client closes; the loop
+        # must read that end of file before the slot is free,
+        # and a connect accepted in the same slice ahead of
+        # the read is lawfully refused - so the client retries
+        # inside one bound, which is its own backed-off road
+        # back, and only a 101 with the other 63 still held
+        # greens. A slot leaked for good refuses every retry
+        # and reds at the bound.
+        close shift @{$held};
+        my ( $next, $next_status ) = ( undef, '' );
+        my $slot_bound = Time::HiRes::time() + 60;
+        while ( Time::HiRes::time() < $slot_bound ) {
+            my ( $try, $try_status ) = _plain_handshake( $plain_port, 10 );
+            if ( ( $try_status // '' ) =~ m{^HTTP/1\.1 101} ) {
+                ( $next, $next_status ) = ( $try, $try_status );
+                last;
+            }
+            close $try if $try;
+            Time::HiRes::sleep(0.25);
+        }
+        my @still = @{$held} ? IO::Select->new( @{$held} )->can_read(0.5) : ();
+        ok( ( $next_status // '' ) =~ m{^HTTP/1\.1 101}
+              && @{$held} == 63 && !@still,
+            'issue 547/549: one held client closing returns its slot, the next client gets its 101, the other 63 stand' )
+          or diag 'next ' . ( $next_status || 'none' ) . ', '
+          . scalar( @{$held} ) . ' held, ' . scalar(@still) . ' readable';
+        close $next if $next;
+        close $lawful if $lawful;
         close $_ for @{$held};
         Time::HiRes::sleep(0.2);
         eval { $plain_server->stop };
@@ -1160,7 +1375,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
             }
         }
         ok( $extra && $closed,
-            'control: the 65th TLS-phase connection is closed at accept, the cap stands where it belongs' );
+            'issue 547/549: the 65th TLS-phase connection is closed at accept, one cap over both listeners' );
         close $extra if $extra;
         close $_ for @{$held};
         Time::HiRes::sleep(0.2);
@@ -1395,6 +1610,479 @@ SKIP: {
         'guard: the bridge keeps trying inside the cap, it does not give up' );
 }
 
+# Criterion 3, the real background roads (Ryan, 20 Dec
+# 2026: in 547, no weakening, no new ticket, pinned red
+# first). An expired certificate in background: the start
+# fails NAMING IT, nothing plain, no state record claiming
+# running. Today the child dies naming the certificate into
+# its own stderr log and the parent's exhaustion death names
+# the child pid and status (Windows) or those and the log
+# paths (POSIX), never the certificate - so the naming cell
+# on each road is designed red until the product fix, and
+# every other cell here is the guard that stops a fix buying
+# the name with a plain serve or a lying record. No seam: a
+# staged spawn writing the log itself could red a correct
+# fix that detects the real child's death and green one that
+# only reads a log no child wrote, so the start staged is
+# RuntimeManager's own background start_web, whole, at its
+# own budgets - no poll override, because a shortened budget
+# could red a correct fix on a leg whose child had not died
+# yet. That makes the expired arm as slow as the product's
+# refusal is (the 300 polls on POSIX, the 33 second wall on
+# Windows); the slowness is the product's fact, not staging
+# to trim. Each road is judged only on its own platform and
+# skips by name on the other, never a pass: the Windows road
+# stands unrun until a Windows leg runs it. The valid control
+# runs on the same ports behind the expired arm, so a start
+# that could never stage in this fixture reds the control
+# instead of passing the refusal vacuously; on Windows it
+# also carries the slow SSL child inside the 33 seconds, the
+# criterion 2 fact named at the head of this file, judged
+# here as a control and never loosened into a hope.
+#
+# The naming judge, structural. The death must carry the
+# certificate path itself (either separator form, since the
+# child and the parent may spell it differently on Windows),
+# and that path must stand in the very clause that judges it,
+# with expired as the predicate of that certificate - never
+# words merely sharing the output (Ryan, 20 Dec 2026, on
+# Sana's pin attacks, rounds 1 to 3). The pair staged is
+# expired, so that is the only reason class, in the shapes a
+# relayed death can honestly take: certificate [at] CERTPATH
+# [has/is] expired, expired certificate [at] CERTPATH,
+# certificate expired: CERTPATH, and expiry passed bound the
+# same way. So unusable, invalid, unreadable, could not be
+# checked, not yet valid, a bare expiry noun (a future date,
+# tomorrow, not reached, a hypothetical passes), an expiry
+# belonging to another subject across a comma, semicolon,
+# sentence, line, colon, dash, parenthesis, and or slash, a
+# path standing in a different clause from the expiry, and a
+# file called expired-certificate all red: every other path
+# token, a bare slash included, becomes a clause boundary
+# rather than vanishing and joining its neighbours. A kept
+# refusal guard covers what adjacency alone cannot, and its
+# context side is a whitelist, never a synonym list (Ryan,
+# 20 Dec 2026, loop-back 5: a blacklist finds the next word
+# every round, likely and suspected being the most plausible
+# lazy fix of all). After a recognised failure wrapper (could
+# not start, child died, unable to start and their kin) is
+# stripped phrase only, the clause context before the noun
+# phrase may carry only an article, the product's own nouns
+# and status (Dashboard, SSL, TLS, websocket, web, server,
+# service, companion, child, exited, status, a pid, a
+# host:port), because, and an error or fatal label, the
+# websocket death sentinel and an OpenSSL verify error
+# included; anything else reds, so no, not, if, whether,
+# possible, check, previous, likely, suspected, probably,
+# hint, tip, example, a common cause, reasons include and
+# every word nobody has thought of yet all red by not being
+# on the list, and a separator never resets that context.
+# Uncertainty behind the shape (probably, suspected and kin)
+# and a denial hard behind it or in the following segment
+# (expired? no, actually no, but not really, which is false, a
+# correction that it has not) red too. The clause-separated
+# list form, clause-identical to lawful, takes one finite
+# whole-output guard for its own markers only: common or
+# possible causes, reasons include, troubleshooting, cause
+# unknown or unknown cause in any clause reds the cell, and
+# several reasons joins that finite marker class. A clause
+# separator never resets the frame either (loop-back 6):
+# if, whether, when, unless, either, or, previous or stale
+# anywhere in the shape's sentence before it reds, a frame
+# word behind it in its own clause or opening the next clause
+# of the same sentence reds (expired or the port is busy,
+# expired; or bad config, expired, for example), and a shape
+# clause that is only a bullet or a list number reds. Or is
+# not judged clauses later in the sentence, on evidence: the
+# product's own death ends its remedy with remove the pair,
+# or replace them with a valid pair, so an or anywhere behind
+# would red the verbatim relay a correct fix must green. The
+# path's right boundary is end, space, quote, paren, clause
+# punctuation or a sentence dot only, so CERTPATH.bak, -old,
+# ~, +old, @2026, #old and %20old name a different file and
+# red, while a sentence final CERTPATH. still greens. Two
+# contrived shapes stand bounded out in writing, not chased:
+# a denial two segments on, and stale in the following
+# segment; the hostile read verifies real certificate
+# detection in code, which is the gate that matters. The product's own strings - the web child's
+# certificate CERTPATH has expired, the websocket sentinel
+# relay, and the doctor's certificate at CERTPATH expired N
+# day(s) ago - all green, and a wrapper naming the failure
+# first (unable to start, because, a colon) greens with them.
+# Pid, status and log paths alone red. Only the output
+# returned to the caller is judged, never a log file the
+# caller was pointed at.
+sub _ac3_failure_names_certificate {
+    my ( $output, $cert_file ) = @_;
+    return 0 if !defined $output || $output eq '' || !defined $cert_file;
+    my %forms;
+    $forms{$cert_file} = 1;
+    ( my $forward = $cert_file ) =~ s{\\}{/}g;
+    ( my $back    = $cert_file ) =~ s{/}{\\}g;
+    $forms{$forward} = 1;
+    $forms{$back}    = 1;
+    return 0 if !grep { index( $output, $_ ) >= 0 } keys %forms;
+    my $text = $output;
+    $text =~ s/\Q$_\E/CERTPATH/g for keys %forms;
+    return 0
+      if $text
+      =~ /\b(?:common|possible)\s+causes?\b|\breasons\s+include\b|\btroubleshooting\b|\bcause\s+unknown\b|\bunknown\s+cause\b|\bseveral\s+reasons\b/i;
+    $text =~ s{\S*[/\\]\S*}{ ; }g;
+    my $path = qr/\(?["']?CERTPATH(?=\z|\s|["'](?=\z|[\s.,;:!?\)\]])|[\)\]](?=\z|[\s.,;:!?])|[,;]|\.(?=\s|\z)|[:!?](?=\s|\z))["']?\)?/;
+    my $atpath = qr/(?:at\s+)?$path/;
+    my $aux    = qr/(?:(?:has\s+been|had\s+been|has|is|was|had)\s+)?(?:(?:now|already)\s+)?/;
+    my $join   = qr/(?:\s+|\s*:\s*)/;
+    my @shapes = (
+        qr/(?<![-\w])certificate(?:\s+file)?$join$atpath\s*(?:[:\-]\s*)?${aux}expired\b/i,
+        qr/(?<![-\w])expired\s+(?:(?:ssl|tls|dashboard|websocket)\s+)*certificate$join$atpath(?!\w)/i,
+        qr/(?<![-\w])certificate\s+${aux}expired\s*[:\-]?\s*$atpath(?!\w)/i,
+        qr/(?<![-\w])certificate$join$atpath\s*(?:[:\-]\s*)?expiry\s+(?:date\s+)?(?:(?:has|is|was)\s+)?passed\b/i,
+        qr/(?<![-\w])expiry\s+(?:date\s+)?of\s+(?:the\s+)?certificate$join$atpath\s+(?:(?:has|is|was)\s+)?passed\b/i,
+        qr/(?<![-\w])certificate\s+expiry\s+(?:date\s+)?(?:has\s+)?passed\s*[:\-]?\s*$atpath(?!\w)/i,
+        qr/(?<![-\w])expiry\s+(?:has\s+)?passed\s+for\s+(?:the\s+)?certificate$join$atpath(?!\w)/i,
+        qr/$path\s*(?:[:\-]\s*)?certificate\s+${aux}expired\b/i,
+    );
+    my $spans = sub {
+        my ($delimiter) = @_;
+        my @spans;
+        my $start = 0;
+        while ( $text =~ /$delimiter/g ) {
+            push @spans, [ $start, $-[0] ];
+            $start = $+[0];
+        }
+        push @spans, [ $start, length $text ];
+        return @spans;
+    };
+    my @clause_spans   = $spans->(qr/[;,\n]|\.(?=\s|\z)/);
+    my @sentence_spans = $spans->(qr/[\n]|\.(?=\s|\z)/);
+    my @clauses =
+      map { substr( $text, $_->[0], $_->[1] - $_->[0] ) } @clause_spans;
+    for my $index ( 0 .. $#clauses ) {
+        my $clause    = $clauses[$index];
+        my $following = $index < $#clauses ? $clauses[ $index + 1 ] : '';
+        for my $shape (@shapes) {
+            while ( $clause =~ /$shape/g ) {
+                my $context = substr( $clause, 0, $-[0] );
+                my $behind  = substr( $clause, $+[0] );
+                my $at      = $clause_spans[$index][0] + $-[0];
+                my ($sentence) =
+                  grep { $_->[0] <= $at && $at <= $_->[1] } @sentence_spans;
+                next
+                  if $sentence
+                  && substr( $text, $sentence->[0], $at - $sentence->[0] )
+                  =~ /\b(?:if|whether|when|unless|either|or|previous|stale)\b/i;
+                next
+                  if $behind
+                  =~ /\b(?:if|whether|when|unless|either|or)\b/i
+                  || $behind =~ /^\s+(?:is|was)\s+(?:one|among)\b/i
+                  || $behind =~ /\bfor\s+example\b/i;
+                next
+                  if $sentence
+                  && $index < $#clauses
+                  && $clause_spans[ $index + 1 ][0] <= $sentence->[1]
+                  && $following
+                  =~ /^\s*(?:or|either|if|whether|when|unless|for\s+example)\b/i;
+                next
+                  if substr( $text, 0, $at )
+                  =~ /(?:\A|[;,\n])\s*(?:[-*]|\d{1,2}\s*[.)]?)\s+(?:(?:the|a|an)\s+)?\z/;
+                $context
+                  =~ s/\b(?:could\s+not|couldn't|cannot|can't|did\s+not|does\s+not|has\s+not|unable|failed|refused|refusing)(?:\s+to)?\s+(?:start|started|launch|spawn|run|be\s+started)\b/ /gi;
+                $context =~ s/\bchild\s+(?:died|exited|failed)\b/ /gi;
+                next
+                  if $context
+                  =~ /\b(?:no|not|never|without|hardly|barely|scarcely|if|whether|when|once|unless|should|would|could|may|might|perhaps|maybe|possibly|possible|possibility|hypothetical|unknown|unproven|allegedly|supposedly|previous|stale|earlier)\b/i
+                  || $context =~ /n't\b/i
+                  || $context =~ /\bcheck\s*(?::|\z)/i
+                  || $context =~ /\bcheck\s+(?:whether|if)\b/i;
+                my $rest = $context;
+                $rest =~ s/\bDD-WS-CERTIFICATE-DEATH\b/ /gi;
+                $rest =~ s/\bverify\s+error\s*:\s*num\s*=\s*\d+\b/ /gi;
+                $rest =~ s/\b(?:\d+(?:\.\d+)*|localhost)(?::\d+)?\b/ /gi;
+                $rest =~ s/'s\b/ /gi;
+                $rest
+                  =~ s/\b(?:the|a|an|on|at|with|because|dashboard|ssl|tls|websocket|ws|web|server|service|companion|child|process|doctor|backend|listener|windows|staging|exited|died|failed|failure|error|fatal|death|status|code|pid|exit|start|started|starting|startup|spawn|launch|refusing|refused|stderr|reason|log|tail)\b/ /gi;
+                next if $rest =~ /[^\s:\-\(\)\[\]=\?'"]/;
+                next
+                  if $behind
+                  =~ /\b(?:likely|probably|suspected|suspect|possibly|perhaps|maybe|might|uncertain|unproven|seems|appears|presumably|apparently|guess|hypothetical)\b/i;
+                next
+                  if $behind =~ /^\s*\?/
+                  || $behind =~ /^\s*(?:[:\-]\s*)?(?:actually\s+)?(?:no(?!\s+longer\b)|never|false|untrue)\b/i
+                  || $behind =~ /^\s+but\s+not\s+(?:really|expired|true|at\s+all)\b/i
+                  || $behind =~ /^\s*(?:[:\-]\s*)?not\s+(?:expired|true|at\s+all|the\s+case)\b/i
+                  || $behind =~ /^\s*\(\s*(?:no|not|never|false)\b/i
+                  || $behind =~ /^\s+(?:is|was|has|had)\s+(?:never|no\b|not\s+(?:expired|true|found|standing|present|the\b|a\b|an\b))/i
+                  || $behind =~ /^\s+(?:check|checks)\s+(?:passed|ok|green)\b/i;
+                next
+                  if $following
+                  =~ /^\s*(?:which\s+is\s+|that\s+is\s+|this\s+is\s+)?(?:false|untrue|not\s+true|wrong|allegedly|supposedly)\b/i
+                  || $following =~ /^\s*(?:correction|actually|retraction)\b.*\b(?:no|not|false|never)\b/i
+                  || $following
+                  =~ /^\s*(?:likely|probably|suspected|possibly|perhaps|maybe|presumably|apparently)\b/i
+                  || $following =~ /^\s*it\s+(?:has|is|was)\s+not\b/i
+                  || $following =~ /^\s*(?:but\s+)?not\s+really\b/i;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+{
+    require Developer::Dashboard::RuntimeManager;
+    require Developer::Dashboard::FileRegistry;
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $slurp = sub {
+        my ($file) = @_;
+        open my $fh, '<', $file or return undef;
+        binmode $fh;
+        local $/;
+        my $bytes = <$fh>;
+        close $fh;
+        return $bytes;
+    };
+    my $lay = sub {
+        my ( $file, $bytes ) = @_;
+        open my $fh, '>', $file or die $!;
+        binmode $fh;
+        print {$fh} $bytes;
+        close $fh;
+    };
+    # The window read back from the file standing in the
+    # dashboard's place, never from what the staging meant.
+    my $not_after = sub {
+        my ($file) = @_;
+        require IO::Socket::SSL::Utils;
+        my $cert = IO::Socket::SSL::Utils::PEM_file2cert($file) or return undef;
+        my $hash = eval { IO::Socket::SSL::Utils::CERT_asHash($cert) };
+        return $hash ? $hash->{not_after} : undef;
+    };
+    my $not_before = sub {
+        my ($file) = @_;
+        require IO::Socket::SSL::Utils;
+        my $cert = IO::Socket::SSL::Utils::PEM_file2cert($file) or return undef;
+        my $hash = eval { IO::Socket::SSL::Utils::CERT_asHash($cert) };
+        return $hash ? $hash->{not_before} : undef;
+    };
+    my $listening = sub {
+        my ($port) = @_;
+        my $sock = IO::Socket::INET->new(
+            PeerAddr => '127.0.0.1', PeerPort => $port,
+            Proto => 'tcp', Timeout => 2,
+        );
+        my $up = $sock ? 1 : 0;
+        close $sock if $sock;
+        return $up;
+    };
+
+    my $road = sub {
+        my ($label) = @_;
+        # The children must find the library this process is
+        # judging. An installed product and a prove -b run
+        # carry it in the environment; a direct perl run of
+        # this file may not, and the SSL backend spawn passes
+        # no -I of its own, so @INC rides in PERL5LIB for the
+        # start alone. Nothing about the certificate, the
+        # budgets or the roads is staged by it.
+        local $ENV{PERL5LIB} = join $Config::Config{path_sep},
+          map { File::Spec->rel2abs($_) }
+          grep { defined && !ref && length } @INC;
+        my ( $cert_file, $key_file ) =
+          Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+        my %valid = map { $_ => $slurp->($_) } ( $cert_file, $key_file );
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $old_cert, $old_key ) = _make_pair( $dir, 'identity',
+            not_before => time() - 10 * 86400, not_after => time() - 86400 );
+        $lay->( $cert_file, $slurp->($old_cert) );
+        $lay->( $key_file,  $slurp->($old_key) );
+        my $web_port = Local::WebSocketProbe::free_port();
+        my $ws_port  = Local::WebSocketProbe::free_port();
+        $ws_port = Local::WebSocketProbe::free_port() while $ws_port == $web_port;
+        Local::WebSocketProbe::set_web_config( $config,
+            { websocket_port => $ws_port } );
+        my $manager = Developer::Dashboard::RuntimeManager->new(
+            config => $config,
+            files  => $files,
+            paths  => $paths,
+            runner => $collector_runner,
+            app_builder =>
+              sub { die "no web server is built in the background parent\n" },
+        );
+        my $expired_at = $not_after->($cert_file);
+        ok( defined $expired_at && $expired_at < time(),
+            "premise: $label, the dashboard pair standing is truly expired, read back from its own file" )
+          or diag 'not_after ' . ( $expired_at // 'unread' ) . ', now ' . time();
+        ok( !$listening->($web_port) && !$listening->($ws_port),
+            "premise: $label, both ports stand free before the expired start" );
+        my $pid = eval {
+            $manager->start_web(
+                host => '127.0.0.1', port => $web_port,
+                workers => 1, ssl => 1 );
+        };
+        my $death = $@ // '';
+        ok( !$pid && $death ne '',
+            "issue 547 criterion 3: $label, an expired certificate fails the background start" )
+          or diag "pid " . ( $pid // 'none' ) . ", death [$death]";
+        ok( _ac3_failure_names_certificate( $death, $cert_file ),
+            "issue 547 criterion 3: $label, the failure returned to the caller names the certificate and its expiry, not pid, status or log paths alone" )
+          or diag "death [$death]";
+        ok( !$listening->($web_port),
+            "issue 547 criterion 3: $label, nothing serves plain on the web port behind the failure" );
+        ok( !$listening->($ws_port),
+            "issue 547 criterion 3: $label, nothing serves plain on the websocket port behind the failure" );
+        my $state = eval { $manager->web_state };
+        ok( !$state || ( $state->{status} // '' ) ne 'running',
+            "issue 547 criterion 3: $label, no state record claims a running serve" )
+          or diag $JSON->encode( $state // {} );
+        # A start that somehow stood is stopped before the
+        # control, so one red never wedges the rest of the file.
+        eval { $manager->stop_web } if $pid;
+
+
+        # The negative control, loop-back 7 (Sana, Ryan
+        # ruling 20 Dec 2026): English enumeration ends here.
+        # Any fix that detects nothing and appends an expiry
+        # claim to the exhaustion death -- X, Y, or Z two
+        # clauses later, a heading list, a lettered list, a
+        # hint, three bare assertions, in any wording nobody
+        # has thought of -- appends it on this failure too,
+        # because the road, the budgets and the caller death
+        # are the same and only the window fact differs. So
+        # the pair is judged together: the expired arm above
+        # must name the certificate expired, and this
+        # not-yet-valid arm must not say expired anywhere in
+        # what the caller is returned. A detecting fix (the
+        # parent judges the window itself) and a relaying fix
+        # (the child's own death carried up) both green: the
+        # product not-yet-valid string carries no expired.
+        # The window premise is therefore disjunctive and
+        # load-bearing, never mechanism-dictating: either
+        # the caller death itself names not yet valid, or
+        # the child's stderr, written during this start
+        # alone, carries that same window death behind a
+        # caller exhaustion death. A start that failed for
+        # some other reason entirely reds that cell instead
+        # of passing the control vacuously. Bounded out in
+        # writing, not chased: plain heading grammar, a
+        # denial two segments on, stale following, quoted
+        # or question shapes, new synonyms, a slashless
+        # if.log. The hostile read still verifies real
+        # detection in code.
+        diag "issue 547: $label not-yet-valid negative control, the same background road at its own budgets";
+        my ( $early_cert, $early_key ) = _make_pair( $dir, 'identity-early',
+            not_before => time() + 86400, not_after => time() + 10 * 86400 );
+        $lay->( $cert_file, $slurp->($early_cert) );
+        $lay->( $key_file,  $slurp->($early_key) );
+        my $early_from = $not_before->($cert_file);
+        ok( defined $early_from && $early_from > time(),
+            "premise: $label, the dashboard pair standing is truly not yet valid, read back from its own file" )
+          or diag 'not_before ' . ( $early_from // 'unread' ) . ', now ' . time();
+        ok( !$listening->($web_port) && !$listening->($ws_port),
+            "premise: $label, both ports stand free before the not-yet-valid start" );
+        my $child_log = $files->dashboard_log . '.stderr';
+
+        # Snapshot the bytes, never the size (loop-back 8,
+        # Sana): POSIX spawn appends to this log, the Windows
+        # spawn overwrites it (PowerShell -RedirectStandardError),
+        # and size alone cannot tell append from
+        # truncate-and-regrow -- the early death is longer than
+        # the expired one by construction, so a size delta on
+        # Windows is its last few bytes and the window premise
+        # reds under a lawful expired-only preflight.
+        my $log_before = $slurp->($child_log) // '';
+        my $early_pid = eval {
+            $manager->start_web(
+                host => '127.0.0.1', port => $web_port,
+                workers => 1, ssl => 1 );
+        };
+        my $early_death = $@ // '';
+        ok( !$early_pid && $early_death ne '',
+            "issue 547 criterion 3 control: $label, a not-yet-valid certificate fails the same background start" )
+          or diag "pid " . ( $early_pid // 'none' ) . ", death [$early_death]";
+        my $log_bytes = $slurp->($child_log) // '';
+
+        # Standing bytes that start with the snapshot were
+        # appended to: the delta is the suffix alone, so the
+        # expired arm's line cannot enter it. Anything else
+        # was truncated or rotated under us: the delta is the
+        # whole standing file, which on the overwriting road
+        # is this start's own log and nothing older.
+        my $log_delta =
+          substr( $log_bytes, 0, length $log_before ) eq $log_before
+          ? substr( $log_bytes, length $log_before )
+          : $log_bytes;
+        ok( $early_death =~ /not yet valid/i
+              || ( $log_delta =~ /certificate \Q$cert_file\E is not yet valid/i
+                && $early_death =~ /Unable to start dashboard web service/ ),
+            "premise: $label, the same window death was truly reached - named to the caller, or the child's own not-yet-valid death behind caller exhaustion" )
+          or diag "death [$early_death], child stderr delta [$log_delta]";
+        unlike( $early_death, qr/expired/i,
+            "issue 547 criterion 3 control: $label, the failure returned to the caller says expired nowhere - an expiry claim appended without detection reds here in any wording" );
+        ok( !$listening->($web_port) && !$listening->($ws_port),
+            "issue 547 criterion 3 control: $label, nothing serves plain on either port behind the failure" );
+        my $early_state = eval { $manager->web_state };
+        ok( !$early_state || ( $early_state->{status} // '' ) ne 'running',
+            "issue 547 criterion 3 control: $label, no state record claims a running serve" )
+          or diag $JSON->encode( $early_state // {} );
+        eval { $manager->stop_web } if $early_pid;
+        diag "issue 547: $label valid control behind both window arms";
+
+        $lay->( $_, $valid{$_} ) for ( $cert_file, $key_file );
+        my $valid_until = $not_after->($cert_file);
+        ok( defined $valid_until && $valid_until > time(),
+            "premise: $label, the valid dashboard pair stands restored, read back from its own file" )
+          or diag 'not_after ' . ( $valid_until // 'unread' ) . ', now ' . time();
+        my $good_pid = eval {
+            $manager->start_web(
+                host => '127.0.0.1', port => $web_port,
+                workers => 1, ssl => 1 );
+        };
+        my $good_death = $@ // '';
+        ok( $good_pid,
+            "control: $label, the same background start on the valid pair and the same ports succeeds" )
+          or diag "death [$good_death]";
+        my ( $ws_sock, $ws_status ) =
+          $good_pid ? _tls_handshake( $ws_port, 10 ) : ();
+        like( $ws_status // '', qr{^HTTP/1\.1 101},
+            "control: $label, and its companion serves wss, judged on the wire" );
+        close $ws_sock if $ws_sock;
+        my $web_tls = $good_pid ? IO::Socket::SSL->new(
+            PeerAddr => '127.0.0.1', PeerPort => $web_port,
+            Proto => 'tcp', Timeout => 10,
+            SSL_verify_mode => 0, SSL_hostname => '127.0.0.1',
+        ) : undef;
+        ok( $web_tls,
+            "control: $label, and the web port itself completes TLS, never plain" )
+          or diag do { no warnings 'once'; $IO::Socket::SSL::SSL_ERROR // '' };
+        close $web_tls if $web_tls;
+        my $running = eval { $manager->web_state };
+        ok( $running && ( $running->{status} // '' ) eq 'running'
+              && ( $running->{port} // 0 ) == $web_port,
+            "control: $label, and the record claims running only now, on this port" )
+          or diag $JSON->encode( $running // {} );
+        my $stopped = $good_pid ? eval { $manager->stop_web; 1 } : 0;
+        my $stop_death = $@ // '';
+        my $deadline = Time::HiRes::time() + 30;
+        Time::HiRes::sleep(0.2)
+          while ( $listening->($web_port) || $listening->($ws_port) )
+          && Time::HiRes::time() < $deadline;
+        ok( $stopped && !$listening->($web_port) && !$listening->($ws_port),
+            "control: $label, and the serve stops clean, both ports released" )
+          or diag "stop death [$stop_death]";
+    };
+
+    SKIP: {
+        skip 'the POSIX background road is judged on a POSIX leg, never a pass on Windows', 20
+          if $^O eq 'MSWin32';
+        $road->('POSIX background');
+    }
+    SKIP: {
+        skip 'the Windows background road is judged on the Windows leg, unrun here, never a pass', 20
+          if $^O ne 'MSWin32';
+        $road->('Windows background');
+    }
+}
+
 # Teardown inline, unswallowed, before the plan closes: the
 # END-block eval form hung the Windows leg, where a stop
 # inside END meets an interpreter already coming down and
@@ -1416,7 +2104,10 @@ t/1174-issue547-wss-bridge.t - pins for the HTTPS WebSocket bridge: TLS on the w
 Pin issue 547 under the contract Ryan ruled on 17 Dec 2026:
 an ssl construction of the WebSocket server terminates TLS
 with the dashboard certificate and carries real handshake
-and frame data, plain ws stands unchanged, a plain client
+and frame data, plain ws stands unchanged by this issue
+under issue 549's merged 64 handshake cap on every
+listener (the 65th refused, counted and logged, never
+101, lawful clients working, the slot returning), a plain client
 against the TLS listener takes nothing down, an unusable
 certificate dies at start naming it with nothing serving
 plain behind the failure, the companion passes the serve
@@ -1456,7 +2147,17 @@ fixture dashboard certificate is made by the product's own
 generator, which runs it, so a leg without it reds at that
 premise and stops there, before any collector or server
 starts. The explicit and expired pairs alone are staged
-with IO::Socket::SSL::Utils.
+with IO::Socket::SSL::Utils. Criterion 3 stages the real
+background start whole, thirteen cells a road: the POSIX
+road on a POSIX leg, the Windows road on the Windows leg,
+the other skipping by name, never a pass. An expired
+dashboard pair must fail the start naming the certificate
+and its expiry in the failure returned to the caller, with
+nothing plain on either port and no running record, and a
+valid pair on the same ports must stage, serve wss and
+HTTPS, record running and stop clean. The expired arm runs
+at the product's own refusal budget, so it is as slow as
+that refusal is.
 
 =head1 WHAT USES IT
 

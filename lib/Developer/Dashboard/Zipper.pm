@@ -5,6 +5,7 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Encode qw(decode encode FB_CROAK LEAVE_SRC);
 use Exporter 'import';
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
@@ -19,6 +20,15 @@ use Developer::Dashboard::PathRegistry ();
 
 our @EXPORT = qw(zip unzip _cmdx _cmdp __cmdx acmdx Ajax);
 our $AJAX_CONTEXT = {};
+
+# Escaping takes bytes: decoded text is UTF-8 exactly once, a
+# byte string stands untouched. uri_escape alone dies wide on
+# Chinese and spells cafe as a lone Latin-1 byte.
+sub _escape_bytes {
+    my ($text) = @_;
+    $text = '' if !defined $text;
+    return uri_escape( utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text );
+}
 
 # zip($text)
 # Encodes a text payload to the older token structure.
@@ -55,9 +65,9 @@ sub acmdx {
     my $code = $args{code} // '';
     my $base = $args{base_url} || '';
     my $token = zip($code) || { raw => '', url => '' };
-    my $query = sprintf '%s?token=%s&type=%s', $path, $token->{url}, uri_escape($type);
+    my $query = sprintf '%s?token=%s&type=%s', $path, $token->{url}, _escape_bytes($type);
     if ( defined $args{singleton} && $args{singleton} ne '' ) {
-        $query .= '&singleton=' . uri_escape( $args{singleton} );
+        $query .= '&singleton=' . _escape_bytes( $args{singleton} );
     }
     my $url = $base ? $base . $query : $query;
     my $app_url = $args{app};
@@ -93,7 +103,7 @@ sub Ajax {
     my $type = $args{type} || 'text';
     my $code = _render_ajax_code_template( $args{code}, $args{data} );
     my $context = ref($AJAX_CONTEXT) eq 'HASH' ? $AJAX_CONTEXT : {};
-    if ( ( ( $context->{source} || '' ) eq 'saved' || ( $context->{source} || '' ) eq 'skill' ) && ( $context->{page_id} || '' ) ne '' ) {
+    if ( ( ( $context->{source} || '' ) eq 'saved' || ( $context->{source} || '' ) eq 'skill' ) && defined $context->{page_id} && length $context->{page_id} ) {    # page id 0 is an id, not no id: length, never truth
         my $file = $args{file} || '';
         if ( $file eq '' && !( $context->{allow_transient_urls} || 0 ) ) {
             die "file is required for saved bookmark Ajax when transient URL tokens are disabled";
@@ -231,10 +241,10 @@ sub _saved_ajax_url {
     if ( !$route ) {
         $query = sprintf '%s?type=%s',
           $path,
-          uri_escape( $args{type} || 'text' );
+          _escape_bytes( $args{type} || 'text' );
     }
     if ( defined $args{singleton} && $args{singleton} ne '' ) {
-        $query .= ( $query =~ /\?/ ? '&' : '?' ) . 'singleton=' . uri_escape( $args{singleton} );
+        $query .= ( $query =~ /\?/ ? '&' : '?' ) . 'singleton=' . _escape_bytes( $args{singleton} );
     }
     return {
         url => ( $args{base_url} || '' ) . $query,
@@ -264,7 +274,7 @@ sub _saved_skill_ajax_route_spec {
 sub _url_path_escape {
     my ($path) = @_;
     return '' if !defined $path || $path eq '';
-    return join '/', map { uri_escape($_) } split m{/+}, $path;
+    return join '/', map { _escape_bytes($_) } split m{/+}, $path;
 }
 
 # _saved_ajax_url_and_store(%args)
@@ -319,14 +329,37 @@ sub _pending_ajax_file {
 
 # _validate_saved_ajax_file($file)
 # Validates a relative saved bookmark Ajax file name for stable dashboards ajax-tree storage.
+# Issue 656: the name is text and may carry any Unicode letter, number or
+# combining mark, so a Chinese or cafe-acute handler exists on the same terms
+# as an ASCII one, nested included. Everything the ASCII list refused stays
+# refused, because the widening is letters only: a space, a percent (the flat
+# spelling a wire %252F decodes to, never a nested file in disguise), a colon
+# and its drive spelling, a backslash, a control or NUL, an absolute name and
+# a parent segment in any tree all die here exactly as before.
 # Input: requested file name string.
-# Output: normalized relative file name string.
+# Output: normalized relative file name string, as text.
 sub _validate_saved_ajax_file {
     my ($file) = @_;
     die "file is required" if !defined $file || $file eq '';
+    # One text spelling whatever road the name arrived by: unflagged
+    # UTF-8 bytes decode once, and a character string that is no
+    # UTF-8 at all (a cafe-acute spelt with a lone \x{e9} in page
+    # CODE) keeps its codepoints. Without this the same handler
+    # stood on disk under one byte spelling when created and was
+    # looked up under another when its own emitted URL was run.
+    if ( !utf8::is_utf8($file) ) {
+        my $decoded = eval { decode( 'UTF-8', $file, FB_CROAK | LEAVE_SRC ) };
+        if ( defined $decoded ) {
+            $file = $decoded;
+        }
+        else {
+            utf8::upgrade($file);
+        }
+    }
     die "file must be relative" if File::Spec->file_name_is_absolute($file);
     die "file contains invalid parent traversal" if $file =~ m{(?:\A|/)\.\.(?:/|\z)};
-    die "file contains invalid characters" if $file !~ m{\A[A-Za-z0-9][A-Za-z0-9._/-]*\z};
+    die "file contains invalid characters"
+      if $file !~ m{\A[\p{L}\p{N}][\p{L}\p{N}\p{M}._/-]*\z};
     return $file;
 }
 

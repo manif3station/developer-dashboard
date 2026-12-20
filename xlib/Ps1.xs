@@ -27,7 +27,15 @@ run_ps1(argv_ref)
     for (i = 0; i < argc; i++) {
         SV **svp = av_fetch(argv_av, i, 0);
         STRLEN len = 0;
-        const char *text = svp && *svp ? SvPVutf8(*svp, len) : "";
+        /* Byte road, issue 585: @ARGV arrives as raw bytes, and
+           SvPVutf8 upgrades unflagged UTF-8 bytes as Latin-1,
+           double-encoding every non-ASCII path.  SvPV is true
+           for both seats: unflagged bytes pass through whole,
+           and a genuinely UTF-8-flagged string is stored as
+           UTF-8, so its bytes are already the UTF-8 form.  The
+           engine reads every other input (environment, files)
+           as bytes too, so nothing is transcoded anywhere. */
+        const char *text = svp && *svp ? SvPV(*svp, len) : "";
         argv[i] = (char *)malloc(len + 1);
         memcpy(argv[i], text, len);
         argv[i][len] = '\0';

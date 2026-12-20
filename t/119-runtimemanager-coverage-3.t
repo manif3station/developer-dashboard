@@ -111,51 +111,88 @@ my $manager = Developer::Dashboard::RuntimeManager->new(
 }
 
 # ---------------------------------------------------------------------------
-# _start_web_windows_background: both live sides of the persisted-pid choice.
-#
-# The confirmed listener pid wins when it is a usable process id, and the
-# spawned background pid is the fallback when listener discovery yields a
-# falsy pid for the port.
+# _start_web_windows_background: issue 479. A listener is persisted only
+# on proven identity - bound descent from the tokened spawn, or the
+# spawn itself token exact. A falsy listener mints nothing and is never
+# upgraded to the spawned pid as a success; exhaustion is the named
+# failure and only the spawn is torn down. Evidence seams only are
+# stubbed (listing, environ); the identity gate is real.
 # ---------------------------------------------------------------------------
 {
     no warnings 'redefine';
+    require Developer::Dashboard::GoRoutine;
+    my @terminated;
     local *Developer::Dashboard::RuntimeManager::_windows_background_web_command = sub {
         return ( 'perl.exe', 'd2', 'serve' );
     };
     local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 7100 };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections       = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker          = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_procfs_available                 = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows                   = sub {
+        return [
+            { pid => 7100, ppid => 1,    ticks => 1000, started => 100, state => 'S' },
+            { pid => 7301, ppid => 7100, ticks => 1100, started => 101, state => 'S' },
+        ];
+    };
+    # Issue 479, PR 582 review: _gated_terminate takes the
+    # exact-pid taskkill backend on Windows and the GoRoutine
+    # leaf on POSIX, so stubbing the leaf alone sent these
+    # synthetic pids to a real taskkill on the Windows leg and
+    # left the recorder blind to the teardown. Both backends
+    # record into the same list; no synthetic pid reaches a
+    # real signal on either platform.
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids = sub {
+        my ( $self, @pids ) = @_;
+        push @terminated, @pids;
+        return scalar @pids;
+    };
+    local *Developer::Dashboard::GoRoutine::wait_process      = sub { return 255 };
 
     {
         local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (7301) };
         is(
             $manager->_start_web_windows_background( host => '127.0.0.1', port => 7890, workers => 2, ssl => 1 ),
             7301,
-            '_start_web_windows_background persists the confirmed listener pid'
+            'issue 479: _start_web_windows_background persists the listener proven by bound descent from the spawn'
         );
         my $state = $manager->web_state;
-        is( $state->{pid},     7301,        'the persisted Windows web state keeps the confirmed listener pid' );
-        is( $state->{workers}, 2,           'the persisted Windows web state keeps the requested worker count' );
-        is( $state->{ssl},     1,           'the persisted Windows web state keeps the requested ssl flag' );
-        is( $state->{host},    '127.0.0.1', 'the persisted Windows web state keeps the requested host' );
+        is( $state->{pid},        7301,        'the persisted Windows web state keeps the proven listener pid' );
+        is( $state->{startticks}, '1100',      'issue 479: the persisted Windows web state carries the proven listener ticks' );
+        is( $state->{kind},       'serve',     'issue 479: the persisted Windows web state carries its kind' );
+        is( $state->{workers},    2,           'the persisted Windows web state keeps the requested worker count' );
+        is( $state->{ssl},        1,           'the persisted Windows web state keeps the requested ssl flag' );
+        is( $state->{host},       '127.0.0.1', 'the persisted Windows web state keeps the requested host' );
         my $pidfile = $files->read('web_pid');
         chomp $pidfile if defined $pidfile;
-        is( $pidfile, '7301', 'the Windows web pid file records the confirmed listener pid' );
+        is( $pidfile, '7301', 'the Windows web pid file records the proven listener pid' );
     }
 
     {
         local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (0) };
+        my $err = eval { $manager->_start_web_windows_background( host => '127.0.0.1', port => 7890 ); 1 } ? '' : $@;
+        like( $err, qr/Unable to start dashboard web service/, 'issue 479: a falsy Windows listener is a named failure, never the spawn as success' );
+        is( $manager->web_state, undef, 'issue 479: no Windows web state is minted for a falsy listener' );
+        is_deeply( \@terminated, [7100], 'issue 479: only the spawned child is torn down on the falsy listener' );
+    }
+
+    {
+        # Defaults, on the proven road: the spawn itself, token exact,
+        # is the listener.
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (7100) };
         is(
             $manager->_start_web_windows_background( host => '127.0.0.1', port => 7890 ),
             7100,
-            '_start_web_windows_background falls back to the spawned pid when the listener pid is falsy'
+            'issue 479: the token-exact spawn as its own listener is persisted'
         );
         my $state = $manager->web_state;
-        is( $state->{pid},     7100, 'the persisted Windows web state falls back to the spawned pid' );
+        is( $state->{pid},     7100, 'the persisted Windows web state keeps the proven spawn pid' );
         is( $state->{workers}, 1,    'the persisted Windows web state defaults the worker count' );
         is( $state->{ssl},     0,    'the persisted Windows web state defaults the ssl flag' );
         my $pidfile = $files->read('web_pid');
         chomp $pidfile if defined $pidfile;
-        is( $pidfile, '7100', 'the Windows web pid file records the spawned fallback pid' );
+        is( $pidfile, '7100', 'the Windows web pid file records the proven spawn pid' );
     }
 }
 
@@ -211,35 +248,70 @@ my $manager = Developer::Dashboard::RuntimeManager->new(
 }
 
 # ---------------------------------------------------------------------------
-# _start_web_background: use the spawned child pid when listener discovery
-# returns a false pid even though the port has become ready.
+# _start_web_background: issue 479. A false listener pid mints nothing,
+# however ready the port answers - a TCP answer is not identity, and
+# the spawn is never reported as a serve nothing proved. The adopted
+# listener beside it is proven by bound descent from the tokened spawn.
 # ---------------------------------------------------------------------------
 {
     no warnings 'redefine';
     require Developer::Dashboard::GoRoutine;
-    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
+    my @terminated;
     local *Developer::Dashboard::RuntimeManager::_background_web_command = sub { return ('perl', 'web-foreground') };
     local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (0) };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 7400 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            { pid => 7400, ppid => 1,    ticks => 1000, started => 100, state => 'S' },
+            { pid => 7401, ppid => 1,    ticks => 1000, started => 100, state => 'S' },
+            { pid => 7402, ppid => 7401, ticks => 1100, started => 101, state => 'S' },
+            { pid => 7409, ppid => 1,    ticks => 900,  started => 99,  state => 'S' },
+        ];
+    };
+    # Both termination backends, one recorder, as above:
+    # Windows taskkill must never see these synthetic pids.
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids = sub {
+        my ( $self, @pids ) = @_;
+        push @terminated, @pids;
+        return scalar @pids;
+    };
+    local *Developer::Dashboard::GoRoutine::wait_process      = sub { return 255 };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
 
-    is(
-        $manager->_start_web_background( host => '127.0.0.1', port => 7891 ),
-        7400,
-        '_start_web_background falls back to the spawned pid when the ready listener pid is false',
-    );
-    is( $manager->web_state->{pid}, 7400, '_start_web_background persists the spawned fallback pid' );
+    {
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (0) };
+        local *Developer::Dashboard::GoRoutine::spawn = sub { return 7400 };
+        my $err = eval { $manager->_start_web_background( host => '127.0.0.1', port => 7891 ); 1 } ? '' : $@;
+        like( $err, qr/Unable to start dashboard web service/, 'issue 479: a false listener pid on an answering port is a named failure, never the spawn as success' );
+        is( $manager->web_state, undef, 'issue 479: no web state is minted for a false listener pid' );
+    }
+    {
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
+            my ( $self, $port ) = @_;
+            return $port == 7891 ? (7409) : ();
+        };
+        local *Developer::Dashboard::GoRoutine::spawn = sub { return 7400 };
+        my $err = eval { $manager->_start_web_background( host => '127.0.0.1', port => 7891 ); 1 } ? '' : $@;
+        like( $err, qr/held by process\(es\) 7409/, 'issue 479: an unproven listener is named as holding the port, never adopted' );
+        is( $manager->web_state, undef, 'issue 479: no web state is minted for the unproven listener' );
+        is_deeply( \@terminated, [ 7400, 7400 ], 'issue 479: only the spawns are torn down, the unproven listener takes no signal' );
+    }
 
     my %spawn_options;
-    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
     local *Developer::Dashboard::GoRoutine::spawn = sub {
         my ( $command, $options ) = @_;
         %spawn_options = %{$options};
         return 7401;
     };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (7402) };
-    is( $manager->_start_web_background(), 7402, '_start_web_background adopts the discovered listener pid' );
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
+        my ( $self, $port ) = @_;
+        return $port == 7890 ? (7402) : ();
+    };
+    is( $manager->_start_web_background(), 7402, 'issue 479: _start_web_background adopts the listener proven by bound descent from the spawn' );
+    is( $manager->web_state->{startticks}, '1100', 'issue 479: the adopted record carries the proven listener ticks' );
     is( $spawn_options{env}{DEVELOPER_DASHBOARD_WEB_HOST}, '127.0.0.1', '_start_web_background defaults the listener host' );
     is( $spawn_options{env}{DEVELOPER_DASHBOARD_WEB_PORT}, 7890, '_start_web_background defaults the listener port' );
     is( $spawn_options{env}{DEVELOPER_DASHBOARD_WEB_WORKERS}, 1, '_start_web_background defaults the worker count' );
@@ -253,14 +325,35 @@ my $manager = Developer::Dashboard::RuntimeManager->new(
     local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_background_web_command = sub { return ('perl', 'web-readiness') };
     local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (7405) };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
+        my ( $self, $port ) = @_;
+        return $port == 7895 ? (7405) : ();
+    };
+    # Issue 479: the listener is proven (bound descent from the
+    # tokened spawn), so readiness alone is what this cell judges.
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            { pid => 7406, ppid => 1,    ticks => 1000, started => 100, state => 'S' },
+            { pid => 7405, ppid => 7406, ticks => 1100, started => 101, state => 'S' },
+        ];
+    };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
     local *Developer::Dashboard::GoRoutine::spawn = sub { return 7406 };
-    local *Developer::Dashboard::GoRoutine::terminate_process = sub { return 1 };
+    my @terminated;
+    # Both termination backends, one recorder, as above.
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids = sub {
+        my ( $self, @pids ) = @_;
+        push @terminated, @pids;
+        return scalar @pids;
+    };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     my $err = eval { $manager->_start_web_background( host => '127.0.0.1', port => 7895 ); 1 } ? '' : $@;
-    like( $err, qr/Unable to start dashboard web service/, 'a discovered listener that rejects connections is not accepted as ready' );
+    like( $err, qr/Unable to start dashboard web service/, 'issue 479: a proven listener that never accepts is not minted as ready' );
+    is_deeply( \@terminated, [7406], 'issue 479: only the synthetic spawn is torn down, through a stubbed backend on either platform' );
 }
 
 # ---------------------------------------------------------------------------
@@ -278,12 +371,26 @@ my $manager = Developer::Dashboard::RuntimeManager->new(
     like( $err, qr/Unable to launch dashboard web service process/, '_start_web_background reports a failed native process launch' );
 
     local *Developer::Dashboard::GoRoutine::spawn = sub { return 7403 };
-    local *Developer::Dashboard::GoRoutine::terminate_process = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => 7403, ppid => 1, ticks => 1000, started => 100, state => 'S' } ];
+    };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    my @terminated;
+    # Both termination backends, one recorder, as above.
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids = sub {
+        my ( $self, @pids ) = @_;
+        push @terminated, @pids;
+        return scalar @pids;
+    };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
     $err = eval { $manager->_start_web_background( host => '127.0.0.1', port => 7892 ); 1 } ? '' : $@;
     like( $err, qr/Unable to start dashboard web service/, '_start_web_background reports a child that never opens its listener' );
+    is_deeply( \@terminated, [7403], 'issue 479: only the synthetic spawn is torn down, through a stubbed backend on either platform' );
 }
 
 # ---------------------------------------------------------------------------
@@ -415,32 +522,48 @@ my $manager = Developer::Dashboard::RuntimeManager->new(
 }
 
 # ---------------------------------------------------------------------------
-# _is_managed_web: invalid/stale persisted state must not validate an opaque
-# server title as a managed Starman listener.
+# _is_managed_web: issue 479. An opaque server title, a listener number
+# and a malformed, tokenless, recycled, foreign-scope or wrong-kind
+# record prove nobody. Only a record this runtime wrote - pid plus
+# start ticks exact against the listing, in this runtime/home scope,
+# of serve kind - manages the pid. Records are real files; only the
+# listing and environ evidence seams are stubbed.
 # ---------------------------------------------------------------------------
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'starman master' };
-    local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub {
-        return ( { pid => $$, port => 7890, status => '' }, 0 );
-    };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ($$) };
-    ok( !$manager->_is_managed_web($$), '_is_managed_web rejects a saved state without running status' );
-
-    for my $state (
-        undef,
-        { status => 'running' },
-        { status => 'running', pid => 'not-a-pid', port => 7890 },
-        { status => 'running', pid => $$ + 1, port => 7890 },
-        { status => 'running', pid => $$ },
-        { status => 'running', pid => $$, port => 'not-a-port' },
-        { status => 'running', pid => $$, port => 0 },
-    ) {
-        local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub { return ( $state, 0 ) };
-        ok( !$manager->_is_managed_web($$), '_is_managed_web rejects malformed, mismatched, or incomplete persisted listener state' );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
+    };
+    $manager->_cleanup_web_files;
+    $manager->_cleanup_collector_supervisor_files;
+    my %scope = ( runtime => $paths->state_root, home => $paths->home, kind => 'serve' );
+    my @refused = (
+        [ undef, 'no record at all' ],
+        [ { pid => $$, port => 7890, status => '', %scope }, 'a tokenless record without running status' ],
+        [ { status => 'running' }, 'a record with no pid' ],
+        [ { status => 'running', pid => 'not-a-pid', port => 7890, startticks => '5000', %scope }, 'a non-numeric pid' ],
+        [ { status => 'running', pid => $$ + 1, port => 7890, startticks => '5000', %scope }, 'a record naming another pid' ],
+        [ { status => 'running', pid => $$, port => 7890, %scope }, 'a tokenless running record' ],
+        [ { status => 'running', pid => $$, port => 7890, startticks => '4999', %scope }, 'a recycled holder, ticks moved' ],
+        [ { status => 'running', pid => $$, port => 7890, startticks => '5000', %scope, runtime => '/elsewhere' }, 'another runtime scope' ],
+        [ { status => 'running', pid => $$, port => 7890, startticks => '5000', %scope, home => '/elsewhere' }, 'another home scope' ],
+        [ { status => 'running', pid => $$, port => 7890, startticks => '5000', %scope, kind => 'ajax' }, 'an ajax record copied into the web file' ],
+    );
+    for my $case (@refused) {
+        my ( $state, $label ) = @{$case};
+        $manager->_cleanup_web_files;
+        $manager->_write_web_state($state) if $state;
+        ok( !$manager->_is_managed_web($$), "issue 479: _is_managed_web refuses $label, title and port notwithstanding" );
     }
+    $manager->_write_web_state(
+        { status => 'running', pid => $$, port => 7890, startticks => '5000', %scope } );
+    ok( $manager->_is_managed_web($$),
+        'issue 479 control: a token-exact in-scope serve record manages the pid' );
+    $manager->_cleanup_web_files;
 }
 
 chdir $original_cwd or die "Unable to chdir to $original_cwd: $!";

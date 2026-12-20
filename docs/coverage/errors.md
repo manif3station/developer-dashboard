@@ -1,9 +1,20 @@
 # Errors coverage - the denominator (issue 555, AC2; corrected under issue 588)
 
-Verified at master `cdf579729e1ebc447b4efce60ac4f194222feaa3`, 17 Dec 2026.
+Verified at master `f3d1fec1aafc34c477bd0c11e795c42009fe7830`, 18 Dec 2026,
+by a second independent re-enumeration under the rule below. The first
+enumeration stood at `cdf579729`; the sole product delta since is one die,
+`lib/Developer/Dashboard/System/Menu.pm:308` (the unconfirmed system menu
+helper stop), and 23 `script/sync-wiki` citations that had drifted when
+that script moved between the snapshot and the correction merge. Both are
+carried below, as this page's own current-record rule requires.
 The user-facing catalogue is `lib/Developer/Dashboard/Guide/Errors.pod`;
-this file is the record behind it: every class and its count, the counting
-rule, the exclusions named, and the maintainer sites listed in full. It is
+this file is the record behind it: the classes counted and their counts,
+the classes known but not counted, the counting rule, the exclusions
+named, and the maintainer sites listed in full. It does not claim every
+error text in the product: returned and variable-built error strings are
+a named class below, hand-found and not mechanically counted, so a text
+of that shape can stand in the code and in neither this page nor the
+guide until issue 596's gate counts it. It is
 not a site-by-site product list, and does not claim to be one: the literal
 product texts stand in the guide, apart from the test-only hook named
 below, the sentinels are named here, and the 110 non-literal product sites
@@ -12,7 +23,7 @@ and limits is not a denominator. The earlier version of this page named three en
 stood nowhere in the tree, and its Perl totals were undercounted because the
 count behind them missed `open ... or die` and `print {*STDERR}`. Those
 totals are withdrawn, not adjusted. The counts below stand as enumerated at
-`cdf579729`; the instrument that produced them is not in the tree, and this
+`f3d1fec1`; the instrument that produced them is not in the tree, and this
 page does not claim they can be re-run from it. A maintained, tested
 coverage gate is pair work under issue 596; until it lands, these numbers
 are a dated enumeration at a named commit, with their limits named below.
@@ -21,7 +32,8 @@ are a dated enumeration at a named commit, with their limits named below.
 
 The Perl, field, refusal, native and gate-exit numbers below were enumerated
 mechanically from the source at `cdf579729`, sites and all, in the issue 588
-correction pass, together with the bash standard-error lines of one
+correction pass, and re-enumerated independently at `f3d1fec1` under the
+same written rule, to the site, together with the bash standard-error lines of one
 maintainer file (`script/cpan-audit-project`, 18 of them, below). That scan
 covered no other shell and no PowerShell: the installer routes, HTTP,
 browser JavaScript, Ask, Doctor, native Windows grep, the drawing scripts
@@ -95,6 +107,12 @@ Counting rule, as applied in that enumeration:
   in `t/lib/**/*.pm`. No installer shell, no PowerShell and no other shell
   file was scanned.
 
+Returned error strings stand outside the scan altogether: a text a
+subroutine returns, pushes onto an error list or stores for a caller to
+surface is no die, warn, field or standard-error print at the site that
+owns the words, and the first version of this page named no such class.
+They are a class now, hand-found below, with no denominator claimed.
+
 Known limits, named so the numbers are not read as more than they are: the
 enumeration was a line-oriented scan, not a Perl parser. It does not follow a message
 built in a variable across statements, it reads a trailing statement
@@ -120,8 +138,10 @@ count, not a mechanical one, and for the installer routes no exact total is
 quoted at all.
 
 Guide check, heredoc sites included: every literal product site enumerated
-at `cdf579729` has a fixed fragment standing in `Errors.pod` as changed by
-the issue 588 correction, except the test-only hook named below. That is a
+at `f3d1fec1` has a fixed fragment standing in `Errors.pod` as changed by
+the issue 588 corrections, except the test-only hook named below. At the
+second read exactly two stood outside it - that hook, and the new
+`Menu.pm:308` stop die, which this correction adds to the guide. That is a
 check of the corrected guide, not of the base revision: at `cdf579729`
 itself `Errors.pod` carried neither the `no input` entry nor the Maven
 Central entry; both were added in that correction. An earlier version of this page
@@ -134,10 +154,10 @@ words raised directly elsewhere.
 
 ## Classes in the guide
 
-| Class | Count at cdf579729 | Where it stands |
+| Class | Count at f3d1fec1 | Where it stands |
 | --- | --- | --- |
-| Perl product, enumerated, generated Perl heredocs included | 1,548 sites: die 1,491, warn 44, direct standard-error print 13. Literal 1,430, sentinel 8, non-literal 110; 958 distinct normalised literal texts. User-visible by the rule above: 1,540 sites. The 2 quoted-string producer prints in the next row stand beside this count, not in it | Warnings, computed messages, and the areas |
-| Standard-error prints | 13 direct sites enumerated, of which one owns literal text (`OpenFileJavaSource.pm:69`, the Maven Central line) and the rest relay text owned elsewhere; plus 2 inside the generated WebSocket producer program (`WebSocket.pm:2378`, `:2379`), 15 in all | Warnings and areas |
+| Perl product, enumerated, generated Perl heredocs included | 1,549 sites: die 1,492, warn 44, direct standard-error print 13. Literal 1,431, sentinel 8, non-literal 110; 959 distinct normalised literal texts. User-visible by the rule above: 1,541 sites. The 2 quoted-string producer prints in the next row stand beside this count, not in it | Warnings, computed messages, and the areas |
+| Standard-error prints | 13 direct sites enumerated, of which one owns literal text (`OpenFileJavaSource.pm:69`, the Maven Central line), one prints a variable-built text of its own (`CLI/Ask.pm:958`, the fixed `Can't exec "<value>": No such file or directory`, in the returned and variable-built class below) and the rest relay text owned elsewhere; plus 2 inside the generated WebSocket producer program (`WebSocket.pm:2378`, `:2379`), 15 in all | Warnings and areas |
 | Literal error, message, detail and problem fields, enumerated | 104 in lib (error 90, message 8, problem 3, detail 3, the two `sprintf` certificate details at `Doctor.pm:531` and `:545` included), plus 3 error fields outside lib in `share/private-cli/_dashboard-core:645`, `:648`, `:658`; 107 product field sites in all. The 102 an earlier count quoted reached quoted lib fields only | Areas, Doctor findings |
 | C/XS, xlib and native, enumerated | croak 93, one of them the `__GOROUTINE_EXIT__` sentinel at xlib/GoRoutineEvent.h:70 and 92 user text, ps1_die 18 call sites, one of them the forwarding call inside ps1_die_errno at xlib/Ps1Engine.h:225 and 17 direct, ps1_die_errno 23, fprintf to standard error 17, calls only, the two ps1 definitions at xlib/Ps1Engine.h:215 and :224 excluded; the Mac and Windows helpers print nothing of their own, their failures are silent exit codes | Perl modules and the native engine, exit codes |
 | HTTP, hand-read | 11 statuses returned (101, 200, 204, 302, 307, 400, 401, 403, 404, 500, 501); no 405, 409, 413, 422, 429, 502 or 503 returned by lib. The served stack still answers a framework 405 where the method name is outside the framework's supported set, and a framework 404 for PUT, DELETE, PATCH, OPTIONS and QUERY where no skill route claims them; those are framework answers beside the 11, stated in the guide and in the routes section's account | HTTP error responses, non-error statuses tabled there too |
@@ -148,6 +168,7 @@ words raised directly elsewhere.
 | Native Windows grep, hand-read | The option errors and the 4 file errors | Paths, files and aliases |
 | Installers, user route, hand-read | The `install.sh` failure texts and unknown-argument refusal (exit 2), the `install.ps1` thrown texts (no exit statement; PowerShell's code) and notices. No exact total is quoted: the scan covered no installer shell and no PowerShell - its one bash file is the maintainer audit gate below - and the earlier totals are withdrawn | Upgrade and installers |
 | Exit codes, hand-read, beside the enumerated gate constants below | 0, 1, 2, 3, 111, 124, 127, 128 + signal, 255, -1 in a result field, the child's own, PowerShell's own. No product 4 or 5; maintainer gates do use them, below | Exit codes |
+| Returned and variable-built error strings, hand-found, not counted | No mechanical count, and none claimed. A second hostile read found at least 18 literal returned or pushed sites in no counted class, plus variable-built texts the line scan cannot follow; the sites found are named under Known but not counted below and their texts stand in the guide, but the class has no denominator until issue 596 counts it | Returned and variable-built messages |
 
 This page is a current record at the commit named at the top, not a pinned
 one: line citations move when the source moves, and the fix is to
@@ -185,6 +206,26 @@ operator material. Test-only hooks are out of the guide and named here.
   the other tool's own output carried inside a product message. There is
   no `done collecting` text in lib, bin, share, xlib or native; an earlier
   version of this page excluded a message that does not exist.
+
+### Known but not counted: returned and variable-built error strings
+
+Hand-found at `f3d1fec1`, at least these, never a total. Returned or
+pushed, 18 literal sites: the filesystem watch texts at
+`IndicatorStore/Watch.pm:418`, `:444`, `:450`, `:454`, `:464`, `:470`,
+`:486`, `:512`, `:527`, `:533`, `:538`, `:544` and the push at `:556`
+(FSEvents and Windows notification failures, surfaced through
+`last_error` into warnings elsewhere); the in-place overwrite texts at
+`ProcessSupervision.pm:302`, `:306`, `:308`, folded into the die at
+`:251`; and the PowerShell-resolve texts at `CollectorRunner.pm:2280`
+and `RuntimeManager.pm:5477`, by the same route. Variable-built, the
+named scan limit with real texts in it: `Watch.pm:97`, `:272`, `:275`,
+`:492`, `CollectorRunner.pm:1799` (`Loop state file <value> was empty`),
+`RuntimeManager.pm:6773` and `:6776`, `Web/Server.pm:406`, and
+`CLI/Ask.pm:958`. Their texts stand in the guide under Returned and
+variable-built messages. What does not stand anywhere is a count of the
+class: finding these by hand proves the class exists, not that these are
+all of it, and counting it with tests is issue 596 pair work. Until
+then neither this page nor the guide promises every error text.
 
 ### Maintainer Perl, 71 sites, 60 distinct normalised texts
 
@@ -242,29 +283,29 @@ die` sites and rendered eight messages mangled or truncated.
 - `script/sync-wiki:562` section <value> not found in <value>
 - `script/sync-wiki:608` cli_commands_markdown: no source directory
 - `script/sync-wiki:617` <value>: <system error>
-- `script/sync-wiki:676` CLI supplement for '<value>' no longer matches <value>; update cli_commands_markdown
-- `script/sync-wiki:750` no usage for <value>
-- `script/sync-wiki:843` CLI switchboard form '<value>' no longer in bin/d2; update cli_commands_markdown
-- `script/sync-wiki:947` <value>: <system error>
-- `script/sync-wiki:951` no authored templates in docs/wiki/
-- `script/sync-wiki:955` docs/wiki/<value>.md does not open with <!-- verified-at: HASH -->; name the commit it was verified against, because the footer will not invent one.
-- `script/sync-wiki:965` docs/wiki/<value>.md verified-at <value> is not a full 40 character commit id; name the commit a person actually verified it against, in full.
-- `script/sync-wiki:972` docs/wiki/<value>.md verified-at <value> is not a commit in this repository; name the commit a person actually verified it against.
-- `script/sync-wiki:1018` no modules found under <value>/lib
-- `script/sync-wiki:1215` broken links in the generated wiki: <value>
-- `script/sync-wiki:1237` <value>: <system error>
-- `script/sync-wiki:1247` <value>/<value> is a directory where a generated page belongs; move it aside yourself, because the sync replaces page files only and nothing was touched.
-- `script/sync-wiki:1256` <value>/<value>.md: <system error>
-- `script/sync-wiki:1258` <value>/<value>.md: <system error>
-- `script/sync-wiki:1259` <value>/<value>.md: <system error>
-- `script/sync-wiki:1264` <value>/<value>: <system error>
-- `script/sync-wiki:1265` <value>/<value>: <system error>
-- `script/sync-wiki:1266` <value>/<value>: <system error>
-- `script/sync-wiki:1270` <value>: <system error>
-- `script/sync-wiki:1276` cannot move standing <value>/<value> aside: <system error>
-- `script/sync-wiki:1285` cannot install <value>/<value>: <system error>
-- `script/sync-wiki:1302` <value>The previous pages could not all be put back (<value>); they are preserved in <value>/old.
-- `script/sync-wiki:1307` <value>The previous pages stand as they were.
+- `script/sync-wiki:685` CLI supplement for '<value>' no longer matches <value>; update cli_commands_markdown
+- `script/sync-wiki:766` no usage for <value>
+- `script/sync-wiki:867` CLI switchboard form '<value>' no longer in bin/d2; update cli_commands_markdown
+- `script/sync-wiki:971` <value>: <system error>
+- `script/sync-wiki:975` no authored templates in docs/wiki/
+- `script/sync-wiki:979` docs/wiki/<value>.md does not open with <!-- verified-at: HASH -->; name the commit it was verified against, because the footer will not invent one.
+- `script/sync-wiki:989` docs/wiki/<value>.md verified-at <value> is not a full 40 character commit id; name the commit a person actually verified it against, in full.
+- `script/sync-wiki:996` docs/wiki/<value>.md verified-at <value> is not a commit in this repository; name the commit a person actually verified it against.
+- `script/sync-wiki:1042` no modules found under <value>/lib
+- `script/sync-wiki:1239` broken links in the generated wiki: <value>
+- `script/sync-wiki:1261` <value>: <system error>
+- `script/sync-wiki:1271` <value>/<value> is a directory where a generated page belongs; move it aside yourself, because the sync replaces page files only and nothing was touched.
+- `script/sync-wiki:1280` <value>/<value>.md: <system error>
+- `script/sync-wiki:1282` <value>/<value>.md: <system error>
+- `script/sync-wiki:1283` <value>/<value>.md: <system error>
+- `script/sync-wiki:1288` <value>/<value>: <system error>
+- `script/sync-wiki:1289` <value>/<value>: <system error>
+- `script/sync-wiki:1290` <value>/<value>: <system error>
+- `script/sync-wiki:1294` <value>: <system error>
+- `script/sync-wiki:1300` cannot move standing <value>/<value> aside: <system error>
+- `script/sync-wiki:1309` cannot install <value>/<value>: <system error>
+- `script/sync-wiki:1326` <value>The previous pages could not all be put back (<value>); they are preserved in <value>/old.
+- `script/sync-wiki:1331` <value>The previous pages stand as they were.
 
 ### Maintainer gates and drawing scripts
 

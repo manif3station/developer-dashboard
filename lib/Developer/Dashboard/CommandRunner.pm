@@ -15,6 +15,18 @@ use File::Spec ();
 use Config qw(%Config);
 use Developer::Dashboard::Platform qw(command_in_path is_windows shell_command_argv);
 
+# Issue 479: sessions this process has proven its own, by
+# session id. An entry stands only between the moment of proof
+# and its teardown - never for the life of the process, or a
+# number reissued long after would inherit the proof. Proof is
+# one of two captures: the launcher's pidfile record carrying
+# the one-run nonce this process generated before the spawn
+# (clean ending, leader already reaped), or the root standing
+# as this process's own unreaped child and its own session
+# leader (terminate, captured before anything is signalled).
+# A bare session number is in neither, so it proves nobody.
+my %PROVEN_SESSION;
+
 # DD-947: extracted from CollectorRunner.pm's command-execution cluster
 # (run_command through exit_code_from_status) - confirmed zero instance-
 # state ($self->{...}) dependency before extraction, so every function
@@ -129,13 +141,21 @@ sub run_command {
         }
 
         my @launcher = command_launcher_argv( $pidfile, @argv );
+        # Issue 479: the one-run session proof. The launcher
+        # deletes it from its environment before the exec, so
+        # the command itself never sees it, and writes it into
+        # the private pidfile beside its pid only after setsid
+        # stood. That record is what still proves the session
+        # ours after system() has reaped the leader.
+        my $session_nonce = _session_nonce();
+        local $ENV{DD_COMMAND_SESSION_PROOF} = $session_nonce;
         local $SIG{ALRM} = sub { die "__COLLECTOR_TIMEOUT__\n" };
         # Issue 552: a sub-second timeout means what it says.
         # The whole-second alarm rounded 100 ms up to 1.01 s.
-        # Time::HiRes::alarm is unimplemented on Windows; the
-        # whole-second alarm is that platform's route.
-        if ( $^O eq 'MSWin32' ) { alarm( int( ( $timeout_ms + 999 ) / 1000 ) ) }
-        else { Time::HiRes::alarm( $timeout_ms / 1000 ) }
+        # The fractional seconds travel through the proven
+        # seam (issue 479), which picks the platform route.
+        _signal_proven( 'ALRM', $$,
+            { kind => 'self', seconds => $timeout_ms / 1000 } );
         my $ok = eval {
             system { $launcher[0] } @launcher;
             return exit_code_from_status($?);
@@ -143,17 +163,27 @@ sub run_command {
         if ($@) {
             die $@ if $@ !~ /__COLLECTOR_TIMEOUT__/;
             $timed_out = 1;
-            alarm(0);
-            terminate_command_process( await_command_pid($pidfile) );
+            _signal_proven( 'ALRM', $$, { kind => 'self', seconds => 0 } );
+            my $command_pid = await_command_pid($pidfile);
+            warn "d2 command: timed-out command never published a "
+              . "pid, so its cleanup is unproven\n"
+              if !defined $command_pid;
+            warn "d2 command: timed-out command pid $command_pid "
+              . "cleanup left a survivor or an unproven subtree\n"
+              if defined $command_pid
+              && !terminate_command_process($command_pid);
             return 124;
         }
-        alarm(0);
-        # Issue 552: every ending tears the command group down,
-        # normal included. A collector runs on a cadence, so a
-        # descendant orphaned on a clean exit accumulates tick
-        # by tick. The launcher setsid'd, so the group is the
-        # command's own; a setsid escapee is the named limit.
-        _teardown_command_group( command_pid_from_file($pidfile) );
+        _signal_proven( 'ALRM', $$, { kind => 'self', seconds => 0 } );
+        # Issue 552: every ending tears the command session
+        # down, normal included. A collector runs on a
+        # cadence, so a descendant orphaned on a clean exit
+        # accumulates tick by tick. The launcher setsid'd, so
+        # the session is the command's own; a setsid escapee
+        # is the named limit. Every send is exact-pid through
+        # _signal_proven's session kind (issue 479).
+        _teardown_command_group(
+            _proven_session_from_pidfile( $pidfile, $session_nonce ) );
         return $ok;
             };
             1;
@@ -162,7 +192,7 @@ sub run_command {
         1;
     };
     my $prepare_error = $prepared ? undef : $@;
-    alarm(0);
+    _signal_proven( 'ALRM', $$, { kind => 'self', seconds => 0 } );
     unlink $pidfile if defined $pidfile && $pidfile ne '';
     unlink $inline_perl_file if defined $inline_perl_file && $inline_perl_file ne '';
     unlink $posix_script_file if defined $posix_script_file && $posix_script_file ne '';
@@ -208,28 +238,74 @@ sub run_command {
 }
 
 # _teardown_command_group($pid)
-# Ends whatever still stands in a finished POSIX command's own process
-# group: group TERM, a bounded poll for the group to go, then group KILL
-# where it still answers, so a TERM-resistant descendant escalates. An
-# empty group costs one existence check and no delay. The group id cannot
-# be reissued while the group stands, so the signals cannot reach a
-# foreign process.
+# Ends whatever still stands in a finished POSIX command's own
+# session. The launcher setsid'd, so its process group and any
+# job-control groups (set -m) all stand inside that one session;
+# a group signal would reach members no census named, so there
+# is none here (issue 479): the session is censused and each
+# member is signalled by exact pid through _signal_proven's
+# session kind. An empty session costs one census and no delay.
+# The session id cannot be reissued while the session stands,
+# and membership is re-judged live inside the seam, so a signal
+# cannot reach a foreign process. A descendant that
+# deliberately setsid'd into a new session is the named limit.
 # Input: direct command child pid integer, or undef.
-# Output: true value.
+# Output: 1 where the session is empty, 0 where survivors stand
+# past the bound.
 sub _teardown_command_group {
     my ($pid) = @_;
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 2;
-    if ( kill 0, -$pid ) {
-        kill 'TERM', -$pid;
-        for ( 1 .. 50 ) {
-            last if !kill 0, -$pid;
-            sleep 0.01;
-        }
-        kill 'KILL', -$pid if kill 0, -$pid;
-    }
-    # Job control survivors stand outside the group, inside the
-    # launcher session (issue 552).
     return _teardown_command_session($pid);
+}
+
+# _session_nonce()
+# One run's unguessable session proof, 32 hex characters.
+# Input: none. Output: hex string.
+sub _session_nonce {
+    my $bytes = '';
+    if ( open my $fh, '<:raw', '/dev/urandom' ) {
+        my $read = sysread( $fh, $bytes, 16 );
+        close $fh;
+        $bytes = '' if !defined $read || $read != 16;
+    }
+    $bytes = pack( 'V4', $$, int( time() * 1000 ), int( rand(2**31) ),
+        int( rand(2**31) ) )
+      if $bytes eq '';
+    return unpack( 'H*', $bytes );
+}
+
+# _proven_session_from_pidfile($pidfile, $nonce)
+# Issue 479: binds a finished run's session to this process.
+# The pidfile is this run's private tempfile and the record
+# must carry the exact nonce generated before the spawn, which
+# only the launcher ever held; the launcher wrote it after
+# setsid stood, so the number was a session of ours. The leader
+# was reaped by the run itself, so a live process holding that
+# number now is a reissue and the session is refused whole.
+# While any original member stands the id cannot be reissued,
+# so members censused under a bound, leaderless session are
+# the command's own. Named limit: a session that emptied, was
+# reissued, and lost its new leader again, all inside the
+# moments between the reap and this read, reads as ours; pid
+# reissue needs a full wrap, and no road here widens that
+# window past one file read.
+# Input: pid-file path, this run's nonce.
+# Output: proven session id, or undef.
+sub _proven_session_from_pidfile {
+    my ( $pidfile, $nonce ) = @_;
+    return if !defined $nonce || $nonce !~ /\A[0-9a-f]{32}\z/;
+    return if !defined $pidfile || $pidfile eq '' || !-f $pidfile;
+    open my $fh, '<', $pidfile or return;
+    my $record = <$fh>;
+    close $fh;
+    return
+      if !defined $record
+      || $record !~ /\A(\d+) \Q$nonce\E\s*\z/
+      || $1 < 2;
+    my $sid = 0 + $1;
+    return if kill 0, $sid;
+    $PROVEN_SESSION{$sid} = 1;
+    return $sid;
 }
 
 # _session_pids($sid)
@@ -286,18 +362,40 @@ sub _own_session {
 # the supervisor or its bystanders. A descendant that deliberately
 # setsid'd into a new session is the named limit.
 # Input: direct command child pid integer, or undef.
-# Output: true value.
+# Output: 1 where the session is empty, 0 where survivors
+# stand past the bound.
 sub _teardown_command_session {
     my ($pid) = @_;
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 2;
-    return 1 if $pid == _own_session();
+    if ( $pid == _own_session() || !$PROVEN_SESSION{$pid} ) {
+
+        # Issue 479: refused is safe, clean would be a lie.
+        # The caller's own session and a bare number nobody
+        # proved ours signal nobody; standing members are an
+        # unproven teardown, an empty census is truly empty.
+        delete $PROVEN_SESSION{$pid};
+        return _session_pids($pid) ? 0 : 1;
+    }
+    my $verdict = _teardown_proven_session($pid);
+    delete $PROVEN_SESSION{$pid};
+    return $verdict;
+}
+
+# _teardown_proven_session($pid)
+# The bounded TERM-then-KILL census for a session already
+# proven this process's own; the registry entry stands for
+# exactly this span, so every send re-judges it at the seam.
+# Input: proven session id. Output: 1 empty, 0 survivors.
+sub _teardown_proven_session {
+    my ($pid) = @_;
     # The census refreshes each round: a replacement started
     # from a TERM handler stands in the same session and must
     # not outlive the snapshot that ended its parent.
     for ( 1 .. 5 ) {
         my @members = _session_pids($pid);
         return 1 if !@members;
-        kill 'TERM', @members;
+        _signal_proven( 'TERM', $_, { kind => 'session', session => $pid } )
+          for @members;
         my $before = @members;
         for ( 1 .. 50 ) {
             @members = grep { kill 0, $_ } @members;
@@ -315,10 +413,11 @@ sub _teardown_command_session {
     for ( 1 .. 40 ) {
         my @standing = _session_pids($pid);
         return 1 if !@standing;
-        kill 'KILL', @standing;
+        _signal_proven( 'KILL', $_, { kind => 'session', session => $pid } )
+          for @standing;
         sleep 0.05;
     }
-    return 1;
+    return _session_pids($pid) ? 0 : 1;
 }
 
 # capped_output($text)
@@ -643,7 +742,9 @@ sub await_windows_command {
         die "Unable to wait for collector command process $pid: $!\n" if $reaped < 0;
         return ( exit_code_from_status($?), 0 ) if $reaped > 0;
         if ( time() >= $deadline ) {
-            terminate_command_process($pid);
+            warn "d2 command: timed-out Windows command pid $pid "
+              . "cleanup left a survivor or an unproven subtree\n"
+              if !terminate_command_process($pid);
             return ( 124, 1 );
         }
         sleep 0.02;
@@ -691,10 +792,16 @@ use strict;
 use warnings;
 use POSIX ();
 my $pidfile = shift @ARGV;
+my $proof = delete $ENV{DD_COMMAND_SESSION_PROOF};
+if ( $^O ne 'MSWin32' ) {
+    my $sid = POSIX::setsid();
+    die "Unable to start the collector command in its own session: $!\n"
+      if $sid != $$;
+}
 open my $pid_fh, '>', $pidfile or die "Unable to write collector command pid file $pidfile: $!";
-print {$pid_fh} $$;
+print {$pid_fh} $$
+  . ( defined $proof && $proof =~ /\A[0-9a-f]{32}\z/ ? " $proof" : '' );
 close $pid_fh or die "Unable to close collector command pid file $pidfile: $!";
-POSIX::setsid() if $^O ne 'MSWin32';
 exec { $ARGV[0] } @ARGV or die "Unable to exec collector command: $!";
 PERL
     return ( $^X, '-e', $launcher, $pidfile, @argv );
@@ -710,8 +817,8 @@ sub command_pid_from_file {
     open my $fh, '<', $pidfile or return;
     my $pid = <$fh>;
     close $fh;
-    return if !defined $pid || $pid !~ /^(\d+)$/ || $pid < 1;
-    return 0 + $pid;
+    return if !defined $pid || $pid !~ /\A(\d+)(?: [0-9a-f]{32})?\s*\z/ || $1 < 1;
+    return 0 + $1;
 }
 
 # await_command_pid($pidfile)
@@ -741,9 +848,15 @@ sub forward_command_signal {
     # disarmed before the teardown, so an alarm landing inside a
     # resistant descendant's cleanup can never swallow the stop
     # into a timeout 124.
-    alarm(0);
+    _signal_proven( 'ALRM', $$, { kind => 'self', seconds => 0 } );
     $SIG{ALRM} = 'IGNORE';
-    terminate_command_process( await_command_pid($pidfile) );
+    my $command_pid = await_command_pid($pidfile);
+    warn "d2 command: stopped command never published a pid, so "
+      . "its cleanup is unproven\n"
+      if !defined $command_pid;
+    warn "d2 command: stopped command pid $command_pid cleanup "
+      . "left a survivor or an unproven subtree\n"
+      if defined $command_pid && !terminate_command_process($command_pid);
     unlink $pidfile if defined $pidfile && $pidfile ne '';
     # The stop path takes the run's own temp files with it -
     # the POSIX script, and the perl-inline file on the
@@ -754,23 +867,615 @@ sub forward_command_signal {
     }
     if ( !is_windows() ) {
         $SIG{$signal} = 'DEFAULT';
-        kill $signal, $$;
+        _signal_proven( $signal, $$, { kind => 'self' } );
     }
     CORE::exit( 128 + $number );
 }
 
+# _signal_proven($signal, $pid, $proof)
+# Issue 479: THE signal seam for this file. Every signal this
+# module sends goes through here, and the gate sits here, before
+# the leaf, not in each caller. The full inventory: the TERM and
+# KILL of a command and of each proven descendant and the
+# Windows exact-pid taskkill /F (terminate_command_process), the
+# TERM and KILL of each live member of a finished command's own
+# session (issue 552, the session kind), the
+# self re-raise that preserves a forwarded TERM, INT or HUP
+# (forward_command_signal), and the self SIGALRM timer and its
+# three cancels (run_command's timeout). No signal here is ever
+# a process-group signal and no taskkill ever carries /T: a
+# subtree is censused and its proven members are signalled by
+# exact pid, one call each. What is not a send from this file:
+# the SIGTERM, SIGINT, SIGHUP and SIGALRM handlers run_command
+# installs, and the collection of an exited child (waitpid, and
+# GoRoutine's reap_child, whose job close is GoRoutine's own
+# leaf, reached only for a child already exited).
+# A proof is never a flag a caller can mint. Own-child is
+# re-judged here at the moment of the send (see
+# _own_unreaped_child); a descendant's descent, session or
+# recorded token is recomputed here from the census rows the
+# proof carries, judged as captured - the census was taken
+# while the leader stood proven - and the row's stamp is
+# then read exact against the live holder at the send
+# (_descendant_row_still_live_holder), because the snapshot
+# alone cannot say who holds the number now; a session
+# member's getsid is re-judged live here and
+# the caller must stand outside that session; self names this
+# process and no other.
+# Input: 'TERM', 'KILL', 'INT', 'HUP', 'ALRM' or 'TASKKILL',
+# the exact pid, and the proof hash reference.
+# Output: true only where the gate held and the leaf itself
+# reported the send - a taskkill that exits non-zero, or a
+# kill the kernel delivers to nobody, is never a signal
+# sent, so no road above cleans a record away over it.
+sub _signal_proven {
+    my ( $signal, $pid, $proof ) = @_;
+    local $?;
+    return 0 if $signal !~ /\A(?:TERM|KILL|INT|HUP|ALRM|TASKKILL)\z/;
+    return 0 if !defined $pid || $pid !~ /\A\d+\z/ || ( $pid <= 1 && $pid != $$ );
+    return 0 if !_signal_proof_holds( $signal, $pid, $proof );
+    return 0 if !_descendant_row_still_live_holder( $pid, $proof );
+    if ( $signal eq 'ALRM' ) {
+
+        # Issue 552: fractional seconds mean what they say.
+        # Time::HiRes::alarm is unimplemented on Windows; the
+        # whole-second alarm, rounded up so a sub-second bound
+        # never disarms itself, is that platform's route.
+        my $seconds = $proof->{seconds} || 0;
+        $seconds = 0 if $seconds !~ /\A\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\z/;
+        if ( is_windows() ) {
+            alarm( $seconds ? int($seconds) + ( $seconds == int($seconds) ? 0 : 1 ) : 0 );
+        }
+        else { Time::HiRes::alarm($seconds) }
+        return 1;
+    }
+    if ( $signal eq 'TASKKILL' ) {
+        my ( undef, undef, $status ) =
+          capture { system 'taskkill', '/PID', $pid, '/F' };
+        return defined $status && $status == 0 ? 1 : 0;
+    }
+    return kill( $signal, $pid ) ? 1 : 0;
+}
+
+# _descendant_row_still_live_holder($pid, $proof)
+# Issue 479, PR 582 review: a census row is not the process
+# now holding its number. The descendant proof recomputes
+# descent, session or record from the snapshot as captured,
+# but the command is stopped first, so a descendant ending
+# before its own send is the ordinary case, and on Windows
+# a full CIM listing and one taskkill spawn per target
+# already sent stand in that window: a number reissued
+# there was signalled on the saved row alone, recorded
+# stamp exact against the row and read against nobody live.
+# At the send itself, then, the row's start stamp must read
+# exact against a fresh per-process read of the live holder
+# in the census's own stamp space. The other kinds already
+# judge the live holder inside the gate (own-child pinned
+# by the kernel, session by a live getsid, self), so they
+# pass here untouched. An unreadable or absent live holder
+# fails closed. The named residual is the compare-to-send
+# instant after this read; no pidfd or held handle rides
+# the proof.
+# Input: exact pid and proof hash reference.
+# Output: boolean.
+sub _descendant_row_still_live_holder {
+    my ( $pid, $proof ) = @_;
+    return 1 if ( $proof->{kind} || '' ) ne 'descendant';
+    return 0 if ref( $proof->{rows} ) ne 'ARRAY';
+    my ($row) = grep { $_->{pid} == $pid } @{ $proof->{rows} };
+    return 0
+      if !$row || !defined $row->{started}
+      || $row->{started} !~ /\A\d+\z/;
+    my $live = _live_start_stamp($pid);
+    return defined $live && "$live" eq "$row->{started}" ? 1 : 0;
+}
+
+# _live_start_stamp($pid)
+# One live process's start stamp in _process_census_rows'
+# own space, read for that process alone, never a fresh
+# full census per send: the filtered CIM creation ticks on
+# Windows, the procfs start ticks where procfs stands, else
+# the ps start time parsed to a whole-second epoch under
+# UTC, exactly as the census reads each. A zombie still
+# carries its own stamp - it is the same generation, and a
+# send to it reaches nobody else. Absent or unreadable is
+# undef, never a stamp.
+# Input: pid integer. Output: digit string or undef.
+sub _live_start_stamp {
+    my ($pid) = @_;
+    local $?;
+    return if !defined $pid || $pid !~ /\A\d+\z/;
+    if ( is_windows() ) {
+        my $script = sprintf(
+            q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { if ($null -ne $_.CreationDate) { [Console]::Out.WriteLine($_.CreationDate.ToUniversalTime().Ticks.ToString()) } }},
+            $pid,
+        );
+        my ( $stdout, undef, $exit_code ) = capture {
+            system( 'powershell', '-NoLogo', '-NoProfile',
+                '-NonInteractive', '-Command', $script );
+            return $? >> 8;
+        };
+        return if !defined $exit_code || $exit_code != 0 || !defined $stdout;
+        return $stdout =~ /\A\s*(\d+)\s*\z/ ? $1 : undef;
+    }
+    if ( -d '/proc' ) {
+        open my $fh, '<', "/proc/$pid/stat" or return;
+        my $stat = <$fh>;
+        close $fh;
+        return if !defined $stat;
+        my $rp = rindex( $stat, ')' );
+        return if $rp < 0;
+        my @f = split ' ', substr( $stat, $rp + 2 );
+        return defined $f[19] && $f[19] =~ /\A\d+\z/ ? $f[19] : undef;
+    }
+    my ( $lstart, undef, $exit_code ) = capture {
+        local $ENV{TZ} = 'UTC';
+        system 'ps', '-o', 'lstart=', '-p', $pid;
+        return $? >> 8;
+    };
+    return if ( defined $exit_code && $exit_code != 0 ) || !$lstart;
+    $lstart =~ s/\s+/ /g;
+    $lstart =~ s/\A\s+|\s+\z//g;
+    return if $lstart eq '';
+    my $piece = eval {
+        require Time::Piece;
+        Time::Piece->strptime( $lstart, '%a %b %d %H:%M:%S %Y' );
+    };
+    return $piece ? $piece->epoch : undef;
+}
+
+# _signal_proof_holds($signal, $pid, $proof)
+# The gate inside _signal_proven, one rule per kind. Self is
+# this process only, and the timer and the forwarded INT and
+# HUP are self-only signals; an unknown kind, a taskkill aimed
+# at this process, and a proof for another pid all fail closed.
+# Input: signal name, exact pid and proof hash reference.
+# Output: boolean.
+sub _signal_proof_holds {
+    my ( $signal, $pid, $proof ) = @_;
+    return 0 if ref($proof) ne 'HASH';
+    my $kind = $proof->{kind} || '';
+    if ( $kind eq 'self' ) {
+        return $pid == $$ && $signal ne 'TASKKILL' && $signal ne 'KILL' ? 1 : 0;
+    }
+    return 0 if $pid == $$ || $signal !~ /\A(?:TERM|KILL|TASKKILL)\z/;
+    return _own_unreaped_child($pid) if $kind eq 'own-child';
+    if ( $kind eq 'descendant' ) {
+        return _descendant_proven( $proof->{rows}, $proof->{root}, $pid, $proof->{recorded} );
+    }
+    if ( $kind eq 'session' ) {
+        return _session_member_proven( $signal, $pid, $proof->{session} );
+    }
+    return 0;
+}
+
+# _session_member_proven($signal, $pid, $sid)
+# Issues 479 and 552: the session kind. A finished command's
+# job-control survivors stand outside its proven subtree but
+# inside the launcher's own session, and the leader may already
+# be reaped, so neither own-child nor descent can name them.
+# Session membership can, judged live here at the moment of
+# the send: getsid(2) through the native layer must answer the
+# launcher's session for this exact pid, the caller must stand
+# outside that session (a launcher that failed to setsid can
+# never turn this on the supervisor or its bystanders), and a
+# zombie holds the id but no life. The session id cannot be
+# reissued while the session stands, and a pid reissued between
+# census and send answers its new session here, so no foreign
+# process can match. POSIX TERM and KILL only; no taskkill, no
+# group signal. A descendant that deliberately setsid'd into a
+# new session is the named limit.
+# Input: signal name, exact pid, launcher session id.
+# Output: boolean.
+sub _session_member_proven {
+    my ( $signal, $pid, $sid ) = @_;
+    return 0 if $signal !~ /\A(?:TERM|KILL)\z/ || is_windows();
+    return 0
+      if !defined $sid || $sid !~ /\A\d+\z/ || $sid < 2 || $pid == $$;
+    require Developer::Dashboard::GoRoutine;
+    return 0 if _own_session() == $sid || !$PROVEN_SESSION{$sid};
+    return 0
+      if Developer::Dashboard::GoRoutine::process_session($pid) != $sid;
+    my $row = Developer::Dashboard::GoRoutine::process_row($pid);
+    return 0 if $row && ( $row->{state} || '' ) eq 'Z';
+    return 1;
+}
+
+# _own_unreaped_child($pid)
+# Issue 479: the one identity proof a command pid can carry in
+# this module. Nothing here records a generation token for a
+# command, so a bare number read back from a pid file, or handed
+# in by a caller, proves nobody - except where the kernel still
+# holds it as this process's own unreaped child, because an
+# unreaped child's number cannot be reissued to anyone else.
+# That is a spawn-registry entry GoRoutine still holds (its kept
+# handle pins the number on Windows, the unreaped child pins it
+# on POSIX), consulted only where GoRoutine is already loaded,
+# which it is wherever it spawned the child; or a non-blocking
+# waitpid answering zero, the child standing and still ours. A
+# waitpid that collects the child, or knows no such child, ends
+# the proof in the same moment: the number may already be
+# someone else's, so nobody is signalled on it. Named out
+# of scope, the registry handle race: the native spawn
+# closes its handle and the registry reopens the bare pid,
+# so a number reissued inside that window, or an open that
+# failed and left the entry unpinned, pins nobody - a
+# native change to close, inherited by every road here.
+# Input: pid integer. Output: boolean.
+sub _own_unreaped_child {
+    my ($pid) = @_;
+    local $?;
+    return 1
+      if $INC{'Developer/Dashboard/GoRoutine.pm'}
+      && Developer::Dashboard::GoRoutine::is_spawn_child($pid);
+    return waitpid( $pid, 1 ) == 0 ? 1 : 0;
+}
+
+# _started_not_before($child_started, $parent_started)
+# Compares two start stamps given as runs of digits - procfs
+# ticks, a whole-second epoch, or CIM creation ticks, like for
+# like within one census. A real child never starts before its
+# parent, so a process naming a parent pid but older than the
+# process holding that pid is not its child: on Windows that is
+# the old orphan still naming a reused ppid, the stranger
+# taskkill /T used to take unchecked. A stamp that cannot be
+# read proves nothing. Compared as digits, never as numbers,
+# so a CIM tick count past a float's exact range still judges
+# exactly.
+# Input: child start stamp, parent start stamp.
+# Output: boolean.
+sub _started_not_before {
+    my ( $child, $parent ) = @_;
+    return 0 if !defined $child  || $child  !~ /\A\d+\z/;
+    return 0 if !defined $parent || $parent !~ /\A\d+\z/;
+    $child  =~ s/\A0+(?=\d)//;
+    $parent =~ s/\A0+(?=\d)//;
+    return length $child > length $parent ? 1 : 0 if length $child != length $parent;
+    return $child ge $parent ? 1 : 0;
+}
+
+# _descendant_proven($rows, $root, $pid, $recorded)
+# Issue 479: whether one censused process is proven the
+# command's own. Descent, session or record, never a ppid or a
+# group number alone. Descent and session stand only under a
+# root proven own here, at the seam: the root must still be
+# this process's own unreaped child (_own_unreaped_child,
+# re-judged now, never taken from the caller), so rows naming
+# any other root - a stranger, a number already reaped - lend
+# proof to nobody under them, however clean their chains
+# read. Descent is the ppid chain in this census, every hop
+# started not before its parent, ending at that root, and an
+# old orphan naming its number fails the first hop on age.
+# Session is the POSIX member the chain can no longer name: a
+# grandchild whose parent died reparents to init but stays in
+# the session the launcher made, so a member of it started
+# not before the leader, and reparented to init (or to no
+# parent at all), is the command's. A session member whose
+# standing parent is anyone else is never proven on the
+# session number alone: its chain names a stranger, not this
+# command, and whatever history put it in the session, this
+# census cannot prove it - it is refused and named, like
+# every other unproven member. Named out of scope: a
+# session member reparented to a subreaper rather than to
+# init stands with that subreaper as its parent, so it
+# falls in the refused case above until a subreaper-aware
+# proof exists; it is never taken on the session alone. Where the leader made no
+# session of its own this proves nobody. Record is the start
+# stamp the census bound for this pid while descent or session still read, exact
+# again in a fresh census: a descendant that ignores TERM
+# reparents when the command dies, so at KILL only the record
+# still names it, and a reissued number carries another stamp.
+# A zombie is already dead and proves no send.
+# Input: census rows, root pid, descendant pid, and the recorded
+# pid-to-stamp hash or undef.
+# Output: boolean.
+sub _descendant_proven {
+    my ( $rows, $root, $pid, $recorded ) = @_;
+    return 0 if !$rows || !defined $root || $root !~ /\A\d+\z/ || $pid == $root;
+    my %by_pid = map { $_->{pid} => $_ } @{$rows};
+    my $row = $by_pid{$pid} or return 0;
+    return 0 if ( $row->{state} // '' ) eq 'Z';
+    return 0 if !defined $row->{started} || $row->{started} !~ /\A\d+\z/;
+    # The record alone outlives the root: it was bound while
+    # the root stood proven own and descent or session still
+    # read, so a root since dead and reaped does not unprove
+    # the exact generation it named.
+    return 1
+      if $recorded && defined $recorded->{$pid}
+      && $recorded->{$pid} eq $row->{started};
+    my $root_row = $by_pid{$root} or return 0;
+    return 0 if !_own_unreaped_child($root);
+    my %seen;
+    my $current = $row;
+    CHAIN: while (1) {
+        last CHAIN if $seen{ $current->{pid} }++;
+        my $parent = $by_pid{ $current->{ppid} } or last CHAIN;
+        last CHAIN
+          if !_started_not_before( $current->{started}, $parent->{started} );
+        return 1 if $parent->{pid} == $root;
+        $current = $parent;
+    }
+    return 1
+      if defined $row->{ppid} && $row->{ppid} =~ /\A[01]\z/
+      && defined $root_row->{sid} && $root_row->{sid} == $root
+      && defined $row->{sid} && $row->{sid} == $root
+      && _started_not_before( $row->{started}, $root_row->{started} );
+    return 0;
+}
+
+# _command_descendants($rows, $pid)
+# Every live process one census puts within reach of the
+# command - the ppid walk below it, and on POSIX the members of
+# its session and of the group it leads, which is where a
+# reparented grandchild still stands - judged one by one by
+# _descendant_proven. The walk that found a process is not the
+# proof; a reached process the proof refuses (the old orphan
+# naming a reused ppid, a group member nobody can bind) is
+# returned refused, never dropped, so the caller names it and
+# leaves it. This process is never a candidate.
+# Input: census rows and the command pid.
+# Output: list of the proven rows and the refused pids.
+sub _command_descendants {
+    my ( $rows, $pid ) = @_;
+    my %by_pid = map { $_->{pid} => $_ } @{$rows};
+    my %children;
+    push @{ $children{ $_->{ppid} } }, $_ for grep { $_->{pid} != $_->{ppid} } @{$rows};
+    my %candidate;
+    my @queue = ($pid);
+    my %seen  = ( $pid => 1 );
+    while ( my $current = shift @queue ) {
+        for my $row ( @{ $children{$current} || [] } ) {
+            next if $seen{ $row->{pid} }++;
+            $candidate{ $row->{pid} } = $row;
+            push @queue, $row->{pid};
+        }
+    }
+    my $root = $by_pid{$pid};
+    if ($root) {
+        for my $row ( @{$rows} ) {
+            next if $row->{pid} == $pid;
+            $candidate{ $row->{pid} } = $row
+              if ( defined $root->{sid} && $root->{sid} == $pid
+                && defined $row->{sid} && $row->{sid} == $pid )
+              || ( defined $root->{pgid} && $root->{pgid} == $pid
+                && defined $row->{pgid} && $row->{pgid} == $pid );
+        }
+    }
+    my ( @proven, @refused );
+    for my $row ( sort { $a->{pid} <=> $b->{pid} } values %candidate ) {
+        next if $row->{pid} == $$ || ( $row->{state} // '' ) eq 'Z';
+        if ( _descendant_proven( $rows, $pid, $row->{pid}, undef ) ) {
+            push @proven, $row;
+        }
+        else {
+            push @refused, $row->{pid};
+        }
+    }
+    return ( \@proven, \@refused );
+}
+
+# _process_census_rows()
+# Issue 479: one listing of every process, so a command subtree
+# can be walked and judged here instead of handed to taskkill /T
+# or a group signal unchecked. Windows reads the CIM table (pid,
+# ppid, creation ticks); POSIX reads procfs where it stands (the
+# raw start ticks, with group, session and state), else the ps
+# table (macOS), its start time parsed to a whole-second epoch.
+# Stamps compare like for like within one platform's censuses,
+# which is all the proofs above ever ask.
+# Input: none.
+# Output: array reference of pid, ppid, pgid, sid, state and
+# started rows, or undef where no table could be listed - never
+# an empty listing passed off as nobody standing.
+sub _process_census_rows {
+    local $?;
+    if ( is_windows() ) {
+        my ( $stdout, undef, $exit_code ) = capture {
+            system(
+                'powershell',
+                '-NoLogo',
+                '-NoProfile',
+                '-NonInteractive',
+                '-Command',
+                q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | ForEach-Object { $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($_.ProcessId.ToString() + [char]9 + $_.ParentProcessId.ToString() + [char]9 + $t) }},
+            );
+            return $? >> 8;
+        };
+        return if !defined $exit_code || $exit_code != 0 || !defined $stdout;
+        my @rows;
+        for my $line ( split /\n/, $stdout ) {
+            next if $line !~ /^\s*(\d+)\t(\d+)\t(\d*)\s*$/;
+            push @rows, { pid => $1 + 0, ppid => $2 + 0, started => $3 };
+        }
+        return @rows ? \@rows : undef;
+    }
+    if ( opendir my $dh, '/proc' ) {
+        my @pids = grep { /\A[0-9]+\z/ } readdir $dh;
+        closedir $dh;
+        my @rows;
+        for my $pid (@pids) {
+            open my $fh, '<', "/proc/$pid/stat" or next;
+            my $stat = <$fh>;
+            close $fh;
+            next if !defined $stat;
+            my $rp = rindex( $stat, ')' );
+            next if $rp < 0;
+            my @f = split ' ', substr( $stat, $rp + 2 );
+            next if !defined $f[19] || $f[19] !~ /^\d+$/;
+            push @rows, {
+                pid     => $pid + 0,
+                ppid    => $f[1] + 0,
+                pgid    => $f[2] + 0,
+                sid     => $f[3] + 0,
+                state   => $f[0],
+                started => $f[19],
+            };
+        }
+        return \@rows if @rows;
+    }
+    my ( $table, undef, $exit_code ) = capture {
+        local $ENV{TZ} = 'UTC';
+        system 'ps', '-eo', 'pid=,ppid=,pgid=,sess=,stat=,lstart=';
+        return $? >> 8;
+    };
+    return undef if ( defined $exit_code && $exit_code != 0 ) || !$table;
+    my @rows;
+    for my $line ( split /\n/, $table ) {
+        next if $line !~ /\A\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*\S)\s*\z/;
+        my ( $pid, $ppid, $pgid, $sid, $state, $lstart ) = ( $1, $2, $3, $4, $5, $6 );
+        $lstart =~ s/\s+/ /g;
+        my $piece = eval {
+            require Time::Piece;
+            Time::Piece->strptime( $lstart, '%a %b %d %H:%M:%S %Y' );
+        };
+        push @rows, {
+            pid     => $pid + 0,
+            ppid    => $ppid + 0,
+            pgid    => $pgid + 0,
+            sid     => $sid + 0,
+            state   => substr( $state, 0, 1 ),
+            started => $piece ? $piece->epoch : undef,
+        };
+    }
+    return @rows ? \@rows : undef;
+}
+
+# _command_pid_standing($pid)
+# Whether a bare number is a live process: kill 0 delivered,
+# or refused for permission (EPERM is a process standing,
+# never one gone). A procfs zombie is dead. This proves
+# existence only, never identity, so it gates no signal.
+# Input: pid integer. Output: boolean.
+sub _command_pid_standing {
+    my ($pid) = @_;
+    if ( !kill 0, $pid ) {
+        return $!{EPERM} ? 1 : 0;
+    }
+    if ( open my $fh, '<', "/proc/$pid/stat" ) {
+        my $stat = <$fh>;
+        close $fh;
+        my $rp = defined $stat ? rindex( $stat, ')' ) : -1;
+        return 0 if $rp >= 0 && substr( $stat, $rp + 2, 1 ) eq 'Z';
+    }
+    return 1;
+}
+
+# _command_recorded_standing($recorded)
+# Which recorded pids still stand in a fresh census under
+# the exact start stamp bound for them: a reissued number
+# carries another stamp and is the recorded process gone, a
+# zombie is dead. No census is undef, never an empty list
+# passed off as nobody standing.
+# Input: pid-to-stamp hash reference.
+# Output: standing pid array reference, or undef.
+sub _command_recorded_standing {
+    my ($recorded) = @_;
+    return [] if !%{$recorded};
+    my $rows = _process_census_rows() or return undef;
+    my %by_pid = map { $_->{pid} => $_ } @{$rows};
+    return [
+        grep {
+            my $row = $by_pid{$_};
+            $row
+              && defined $row->{started}
+              && $row->{started} eq $recorded->{$_}
+              && ( $row->{state} // '' ) ne 'Z'
+        } sort { $a <=> $b } keys %{$recorded}
+    ];
+}
+
 # terminate_command_process($pid)
-# Terminates and reaps one owned command process plus every descendant. POSIX
-# commands are isolated session leaders, while Windows uses taskkill's tree mode.
+# Terminates and reaps one owned command process plus every
+# proven descendant, exact pids only, every send through
+# _signal_proven. Issue 479 closed both unchecked roads this
+# sub used to take: taskkill /T /F, which took every process
+# naming the command's number as its parent, an old orphan
+# naming a reused ppid included, and the POSIX group KILL sent
+# after the leader was reaped, when the group number alone
+# named nobody this process could still prove. Now the command
+# must stand as this process's own unreaped child before
+# anything is signalled at all - a number already reaped, never
+# ours, or read back stale from a pid file signals nobody - the
+# subtree is censused while that proof stands, a reached
+# process the proof refuses is named and left alone, and the
+# command is stopped before its descendants so a shell cannot
+# run on to its next statement while they die. No census takes
+# the proven command alone, never a tree on trust; a census
+# that does not name the command lends no proof to anything
+# naming it as parent. On POSIX the TERM census records one
+# start stamp per proven descendant, so the KILL after the
+# grace reaches a TERM-resistant descendant reparented by the
+# command's death by its exact pid and exact stamp in a fresh
+# census, and withholds everyone else.
+# Issue 479, Ryan ruling: the return is the verdict, not a
+# constant. It is the processes as they stand at the end of
+# the bound, so an undelivered signal - a failing taskkill,
+# a kill delivered to nobody - is false wherever its target
+# still stands, and no blocking wait hides a survivor by
+# hanging on it. A target confirmed down is down whoever
+# ended it. False also covers a live number this process
+# cannot prove its own, a refused descendant still standing,
+# and a subtree no census could read: uncensused is unknown,
+# never clean. True only where the command and everything
+# the census reached are down, or were already down; a call
+# naming no pid at all has nothing to stop.
 # Input: direct command child pid integer.
-# Output: true value after bounded TERM/KILL cleanup.
+# Output: 1 only where down or already down, 0 otherwise.
 sub terminate_command_process {
     my ($pid) = @_;
     local $?;    # DD-1019: guard $? so this sub's own waitpid/system calls never leak a mutated exit status to whatever runs in the caller after it returns.
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
+    require Developer::Dashboard::GoRoutine if is_windows();
+    if ( !_own_unreaped_child($pid) ) {
+        return 1 if !_command_pid_standing($pid);
+        warn "d2 command: pid $pid stands but is not this "
+          . "process's unreaped child; left standing, no signal sent\n";
+        return 0;
+    }
 
+    # Issue 479: the session is bound now, while the root
+    # stands proven this process's own unreaped child - and
+    # only where it leads its own session, never the caller's.
+    if ( !is_windows() ) {
+        require Developer::Dashboard::GoRoutine;
+        $PROVEN_SESSION{$pid} = 1
+          if Developer::Dashboard::GoRoutine::process_session($pid) == $pid
+          && _own_session() != $pid;
+    }
+    my $rows = _process_census_rows();
+    my ( $proven, $refused ) = ( [], [] );
+    my $censused = $rows && ( grep { $_->{pid} == $pid } @{$rows} ) ? 1 : 0;
+    if ($rows) {
+        ( $proven, $refused ) = _command_descendants( $rows, $pid );
+        warn "d2 command: descendant left alone, not proven the "
+          . "command's own: under command pid $pid, pid $_\n"
+          for @{$refused};
+    }
+    my %row_by_pid = $rows ? ( map { $_->{pid} => $_ } @{$rows} ) : ();
+    my $undelivered = 0;
+    my $root_down   = 0;
+
+    # The record is bound now, while the root still stands
+    # proven own and every descendant was just judged under
+    # it, and every descendant send below carries it: the
+    # command is stopped first, so by the time its
+    # descendants are signalled the root may be dead, and a
+    # dead root proves no fresh descent - the exact stamp
+    # bound here is what still names each one.
+    my $recorded = { map { $_->{pid} => $_->{started} } @{$proven} };
     if ( is_windows() ) {
-        capture { system 'taskkill', '/PID', $pid, '/T', '/F' };
+        $undelivered++
+          if !_signal_proven( 'TASKKILL', $pid, { kind => 'own-child' } );
+        for my $descendant ( @{$proven} ) {
+            $undelivered++
+              if !_signal_proven(
+                'TASKKILL', $descendant->{pid},
+                {   kind     => 'descendant',
+                    rows     => $rows,
+                    root     => $pid,
+                    recorded => $recorded,
+                } );
+        }
         # taskkill reports SUCCESS once termination is issued, and
         # Perl's waitpid cannot reap a CreateProcess child on
         # Windows (a later WNOHANG waitpid still returns the dead
@@ -779,39 +1484,123 @@ sub terminate_command_process {
         # until it is collected, and that handle is what makes kill 0
         # report a dead child alive - so poll the registry until the
         # child is collected, or the caller still sees it afterwards.
-        # The poll exists only to collect that kept handle: a pid the
-        # registry never saw has no handle to collect, so the poll
-        # can never succeed for it and would only burn its whole
-        # bound (t/122: 5s timeout + 5s poll = 10.067s against < 10,
-        # for a command spawn_windows_command starts with system()
-        # and therefore never registers, and for every POSIX
-        # simulation where the registry stays empty by design).
-        # Only poll when the child is registry-tracked.
-        require Developer::Dashboard::GoRoutine;
-        if ( Developer::Dashboard::GoRoutine::is_spawn_child($pid) ) {
-            for ( 1 .. 500 ) {
-                last if Developer::Dashboard::GoRoutine::reap_child($pid);
+        # A child the registry never saw (spawn_windows_command
+        # starts it with system()) is polled in Perl's own child
+        # table instead. Either poll is bounded and non-blocking:
+        # the blocking waitpid this replaced hung on a survivor a
+        # failing taskkill left standing, so the survivor could
+        # never be reported at all (t/122's bound is the same 5s,
+        # burnt only where the child really still stands).
+        my $registry = Developer::Dashboard::GoRoutine::is_spawn_child($pid);
+        for ( 1 .. 500 ) {
+            if ($registry) {
+                $root_down = 1
+                  if Developer::Dashboard::GoRoutine::reap_child($pid);
+            }
+            else {
+                my $waited = waitpid( $pid, 1 );
+                $root_down = 1 if $waited == $pid || $waited == -1;
+            }
+            last if $root_down;
+            sleep 0.01;
+        }
+    }
+    else {
+        $undelivered++
+          if !_signal_proven( 'TERM', $pid, { kind => 'own-child' } );
+        for my $descendant ( @{$proven} ) {
+            $undelivered++
+              if !_signal_proven(
+                'TERM', $descendant->{pid},
+                {   kind     => 'descendant',
+                    rows     => $rows,
+                    root     => $pid,
+                    recorded => $recorded,
+                } );
+        }
+        my $reaped = 0;
+        for ( 1 .. 20 ) {
+            my $waited = waitpid( $pid, 1 );
+            if ( $waited == $pid || $waited == -1 ) {
+                $reaped = 1;
+                last;
+            }
+            sleep 0.01;
+        }
+        if ( %{$recorded} ) {
+            my $fresh = _process_census_rows();
+            if ($fresh) {
+                _signal_proven(
+                    'KILL', $_,
+                    {   kind     => 'descendant',
+                        rows     => $fresh,
+                        root     => $pid,
+                        recorded => $recorded,
+                    } )
+                  for sort { $a <=> $b } keys %{$recorded};
+            }
+        }
+        if ( !$reaped ) {
+            $undelivered++
+              if !_signal_proven( 'KILL', $pid, { kind => 'own-child' } );
+
+            # Bounded, never the blocking waitpid this replaced: a
+            # KILL that was not delivered leaves a survivor to
+            # report, not a caller hanging on it.
+            for ( 1 .. 100 ) {
+                my $waited = waitpid( $pid, 1 );
+                if ( $waited == $pid || $waited == -1 ) {
+                    $reaped = 1;
+                    last;
+                }
                 sleep 0.01;
             }
         }
-        waitpid( $pid, 0 );
-        return 1;
+        $root_down = $reaped;
     }
 
-    kill 'TERM', -$pid;
-    kill 'TERM', $pid;
-    my $reaped = 0;
-    for ( 1 .. 20 ) {
-        my $waited = waitpid( $pid, 1 );
-        if ( $waited == $pid || $waited == -1 ) {
-            $reaped = 1;
-            last;
-        }
-        sleep 0.01;
+    $root_down = 1 if !$root_down && !_command_pid_standing($pid);
+    my $reached = {
+        %{$recorded},
+        map { $_ => $row_by_pid{$_}->{started} }
+          grep { ( $row_by_pid{$_}->{started} // '' ) =~ /\A\d+\z/ }
+          @{$refused}
+    };
+    my @unjudged =
+      grep { !exists $reached->{$_} && _command_pid_standing($_) }
+      @{$refused};
+    my $standing;
+    my $deadline = time() + 1;
+    while (1) {
+        $standing = _command_recorded_standing($reached);
+        last if $standing && !@{$standing};
+        last if time() >= $deadline;
+        sleep 0.02;
     }
-    kill 'KILL', -$pid;
-    kill 'KILL', $pid if !$reaped;
-    waitpid( $pid, 0 ) if !$reaped;
+    if ( !$censused || !$root_down || !$standing || @{$standing} || @unjudged ) {
+        warn "d2 command: command pid $pid cleanup is not clean: "
+          . join(
+            ', ',
+            ( $censused ? () : 'no census named the command' ),
+            ( $root_down ? () : 'the command still stands' ),
+            ( $standing ? () : 'no fresh census could judge the subtree' ),
+            ( $standing && @{$standing}
+                ? 'pid(s) ' . join( ' ', @{$standing} ) . ' still stand'
+                : () ),
+            ( @unjudged ? 'unproven pid(s) ' . join( ' ', @unjudged ) . ' stand unjudged' : () ),
+            ( $undelivered ? "$undelivered signal(s) undelivered" : () ),
+          )
+          . "\n";
+        delete $PROVEN_SESSION{$pid};
+        return 0;
+    }
+    # The proven subtree is down; job-control survivors can
+    # still stand outside it inside the launcher's own
+    # session (issue 552). POSIX only, exact pids only, every
+    # send through _signal_proven's session kind - never the
+    # bare group KILL 479 closed. The session verdict is the
+    # return: survivors past the bound are not clean.
+    return 1 if is_windows();
     return _teardown_command_session($pid);
 }
 

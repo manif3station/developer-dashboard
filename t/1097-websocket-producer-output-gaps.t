@@ -345,6 +345,53 @@ subtest 'gap (a): a file gone before any content was observed is not a failure' 
 
 open STDERR, '>&', $saved_stderr or die "cannot restore stderr: $!";
 
+# The exit road, named (proofs 1216 and 1225, Windows): every
+# subtest above passed and the plan printed, then no output for
+# three minutes and the fail-safe killed prove. Everything the
+# subtests own is already closed by then - each server stopped
+# (stop() waits the serving routine's waitgroup, so its teardown
+# has run), each client and status socket a subtest lexical freed
+# with its subtest, every producer script long exited - so the
+# hang stands in what stop() does not wait for: the serving
+# routine's engine thread after its waitgroup done (the clone's
+# interpreter destruction, which the main interpreter's own
+# destruction then races at exit), or a descendant holding the
+# harness pipe. This pin separates the two in the open, inside a
+# bound, instead of leaving the fail-safe to name nothing: the
+# engine must report no routine active, and wait_all() - the
+# documented barrier before program exit - must join every
+# engine thread, teardown included. A hang inside the join is
+# the clone destruction itself, named by the diagnostic before
+# it; a hang after this pin and the END diagnostic below is not
+# this process's threads at all, and the road is a descendant
+# holding the pipe (the native spawn inherits every inheritable
+# handle, so a long-lived steward carries the harness pipe with
+# it). No _exit anywhere: a product hang must stay visible.
+subtest 'the exit road: no engine routine stands, and every engine thread joins' => sub {
+    my $active = Developer::Dashboard::GoRoutine->can('_eng_active');
+    if ( !$active ) {
+        plan skip_all => 'the engine active count seam is not present';
+    }
+    my $deadline = Time::HiRes::time() + 20;
+    my $standing = $active->();
+    while ( $standing > 0 && Time::HiRes::time() < $deadline ) {
+        Time::HiRes::sleep(0.05);
+        $standing = $active->();
+    }
+    is( $standing, 0,
+        'no engine routine is active once every server has stopped, inside a bound' );
+    diag('joining every engine thread, clone teardown included');
+    Developer::Dashboard::GoRoutine::wait_all();
+    pass('every engine thread joined: no clone destruction is left to race process exit');
+};
+
+# Printed from END so a proof log shows whether this process
+# reached its own exit sequence at all: this line standing in
+# the log beside a fail-safe kill proves the hang is after the
+# test's work - interpreter destruction or a descendant holding
+# the harness pipe - never the subtests above.
+END { diag('t/1097 reached END: the test process is in its exit sequence') }
+
 done_testing();
 
 __END__

@@ -33,9 +33,11 @@ and C engine. There is no separate distribution to install and no Perl
 fallback pretending to be the real thing: without the compiled bundle
 it dies, honestly.
 
-The supervised child processes come from the same family, through native
-spawning - `posix_spawn` on Unix-like systems, `CreateProcess` on Windows.
-Not every child does: saved Ajax workers are `IPC::Open3` children,
+The supervised child processes come through native spawning -
+`posix_spawn` on Unix-like systems, `CreateProcess` on Windows - though
+not all through one layer: the menu helper's XS bridge carries its own
+spawn, separate from the process layer's. Not every child is native at
+all: saved Ajax workers are `IPC::Open3` children,
 collector commands run through the platform shell, and Perl paths outside
 the native process table still run `ps`. The native table itself reads the
 kernel and shells out to nothing.
@@ -44,7 +46,7 @@ That bought a rule most Perl projects could not keep:
 
 - No direct Perl `fork()` call stands in the library or the test suite.
 - A test scans the Perl sources and fails by file and line if one returns.
-- The same guard rejects comments and POD that still describe a removed fork path.
+- A narrower stale-phrase guard in the same test rejects removed-fork phrases in three files only, each file with its own different fixed list, not one list shared by the three - `lib/Developer/Dashboard/CollectorRunner.pm`, `t/153-collector-loop-accumulation.t` and `t/lib/Local/CollectorFixture.pm`. It does not scan comments and POD across the sources, so a stale fork description elsewhere is not caught by it.
 
 Read that claim exactly as written. Dependencies may do as they please
 inside their own code; this project's own Perl does not fork, which is
@@ -251,9 +253,12 @@ Perl, without apologising for it.
 Even this wiki is held to it. Nobody edits the wiki by hand: pages are
 generated from the POD and the authored templates in the repository,
 the sync dies on a dirty tree, an unpublished head, POD errors or a
-broken link, a failed run puts the previous pages back where it can and
-names the staging folder holding the ones it could not - the rest are
-already back in the output, so recovery is both locations - and the
+broken link, a failed run puts the previous pages back where it can and,
+where it cannot, dies naming the stranded files - its message overstates
+the staging folder, whose `old/` holds only old copies, so a brand-new
+page or marker that could not be unlinked stands named in the output with
+no `old/` copy at all; recovery is putting the `old/` copies back and
+removing any named file that has none - and the
 same source commit always produces the same pages. Each authored page
 carries the commit it was last verified against, this one included, so
 a stale page says so in its own footer instead of sounding current.

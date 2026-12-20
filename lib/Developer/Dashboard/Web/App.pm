@@ -7,6 +7,7 @@ our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
 use Digest::SHA qw(sha256_hex);
+use Encode qw(decode encode FB_CROAK LEAVE_SRC);
 use Errno qw(EACCES ENOENT ENOTDIR EPERM);
 use File::Basename qw(dirname);
 use File::ShareDir qw(dist_dir);
@@ -18,7 +19,7 @@ use URI::Escape qw(uri_escape uri_unescape);
 use Cwd qw(abs_path);
 use Time::HiRes ();
 use bytes ();
-use Developer::Dashboard::PathIdentity qw(current_working_directory);
+use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path);
 
 use Developer::Dashboard::JSON qw(json_encode);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
@@ -26,7 +27,7 @@ use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageRuntime;
-use Developer::Dashboard::Codec qw(decode_payload);
+use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers separate_editor_markers strip_transient_query page_request_mode);
 use Developer::Dashboard::Zipper ();
 use Developer::Dashboard::SkillDispatcher ();
 use Developer::Dashboard::Auth ();
@@ -170,13 +171,22 @@ sub _browser_source_value {
 # _request_source_is_same_site(%args)
 # Decides whether one Origin or Referer value names this dashboard itself.
 # The serialized authority (host[:port]) must equal the request's own Host
-# header, or the source host must be a trusted local alias — a numeric
+# header whole, or the source host must be a trusted local alias - a numeric
 # loopback literal, the localhost family, or a configured
-# web.ssl_subject_alt_names entry — mirroring the exact alias semantics the
-# loopback-admin trust check applies to Host. The Host comparison also stays
-# correct behind the SSL front-proxy, because that proxy forwards TLS bytes
-# unmodified and the backend therefore sees the browser's own Host header.
-# An opaque "null" origin (sandboxed frame, data: URL) never matches.
+# web.ssl_subject_alt_names entry - on the Host's effective port (issue 630).
+# The name semantics mirror the loopback-admin trust check, but a name alone
+# is never this dashboard: another service on another localhost port is a
+# foreign origin that happens to share a trusted name, and it must neither
+# autosave CODE nor execute a saved handler. An absent source port is the
+# source scheme's default (http 80, https 443), never any port, and an absent
+# Host port is that same default, because a browser omits a port only when it
+# is the default for the scheme it used. Scheme is not judged past its
+# default port, so the SSL front-proxy shape - an https page, the serving port
+# in Host, TLS bytes forwarded unmodified - stands. No Host at all keeps the
+# alias answer: a browser request always carries Host, and a client that can
+# omit Host can omit Origin too, which is the accepted headerless shape, not
+# this hole. An opaque "null" origin (sandboxed frame, data: URL) never
+# matches.
 # Input: source header value (Origin value or full Referer URL) plus the
 # normalized request headers.
 # Output: boolean true when the source is this dashboard's own origin.
@@ -190,7 +200,7 @@ sub _request_source_is_same_site {
     $request_host =~ s/\s+$//;
     return 1 if $request_host ne '' && lc($authority) eq $request_host;
     my $config_has_web_settings = blessed( $self->{config} ) && $self->{config}->can('web_settings');
-    return 1 if $self->{auth}->host_is_local_alias(
+    return 0 if !$self->{auth}->host_is_local_alias(
         host                 => $authority,
         extra_loopback_hosts => (
             $config_has_web_settings
@@ -198,7 +208,33 @@ sub _request_source_is_same_site {
             : []
         ),
     );
-    return 0;
+    return 1 if $request_host eq '';
+    my ($scheme) = ( $args{source} // '' ) =~ /\A\s*([A-Za-z][A-Za-z0-9+.-]*):\/\//s;
+    my %default_port = ( http => 80, ws => 80, https => 443, wss => 443 );
+    my $default = $default_port{ lc( $scheme // '' ) };
+    my $source_port = _effective_authority_port( $authority, $default );
+    my $host_port   = _effective_authority_port( $request_host, $default );
+    return defined $source_port && defined $host_port && $source_port == $host_port ? 1 : 0;
+}
+
+# _effective_authority_port($authority, $default)
+# Reads the port one authority actually names: the explicit port where one
+# stands, the scheme default where a browser omitted it. A malformed port
+# spelling, a port outside 1 to 65535, or an absent port under a scheme with
+# no default here is no port at all, never a guessed one - a crafted
+# authority must not be laundered into the serving port.
+# Input: host[:port] or [v6][:port] authority, default port or undef.
+# Output: port number, or undef when the authority names none cleanly.
+sub _effective_authority_port {
+    my ( $authority, $default ) = @_;
+    return undef if !defined $authority;
+    my $port;
+    if ( $authority =~ /\A\[[^\]]+\](?::([0-9]+))?\z/ ) { $port = $1 }
+    elsif ( $authority =~ /\A[^:\s]+(?::([0-9]+))?\z/ ) { $port = $1 }
+    else { return undef }
+    return $default if !defined $port;
+    $port += 0;
+    return $port >= 1 && $port <= 65535 ? $port : undef;
 }
 
 # _source_authority($value)
@@ -746,6 +782,14 @@ sub _no_editor_response {
 # Output: array reference of status code, content type, body, and optional headers hash.
 sub handle {
     my ( $self, %args ) = @_;
+    # Text inside, bytes only at the disk and the URL: PATH_INFO
+    # arrives as unflagged UTF-8 bytes, and judged as bytes a
+    # Chinese id never met the page, action or config named in
+    # text, while content carried as bytes was upgraded byte by
+    # byte beside text templates and left as mojibake. A path
+    # that is no UTF-8 at all stands as it arrived and meets
+    # validation in words.
+    $args{path} = _utf8_text( $args{path} ) if defined $args{path};
     my $pages = $self->{pages};
     my $paths = ref($pages) eq 'Developer::Dashboard::PageStore' ? $pages->{paths} : undef;
     if ( ref($paths) eq 'Developer::Dashboard::PathRegistry' ) {
@@ -839,6 +883,13 @@ sub _request_trust_tier {
 # Output: undef when authorized, otherwise an HTTP response array reference.
 sub authorize_request {
     my ( $self, %args ) = @_;
+    # Issue 656: the same one text decode dispatch_request makes,
+    # made here too because the Dancer routes call this direct
+    # with PATH_INFO as bytes. Judged as bytes, a Chinese handler
+    # never met the allowlist entry naming it in text, and the
+    # spelling authorised was not the spelling dispatch executed.
+    # Flagged text and a path that is no UTF-8 stand as arrived.
+    $args{path} = _utf8_text( $args{path} ) if defined $args{path};
     my $headers = $args{headers} || {};
 
     # The cross-site rejection sits before tier classification so one
@@ -893,11 +944,24 @@ sub authorize_request {
 # Output: array reference of status code, content type, body, and optional headers hash.
 sub dispatch_request {
     my ( $self, %args ) = @_;
+    # The one path decode stands where every server arrives,
+    # never handle() alone: the real Dancer2 dispatch calls
+    # this direct with PATH_INFO percent-decoded once as bytes,
+    # so a cafe action id in text met byte spelling and 404ed
+    # on the server a browser talks to. Flagged text and a path
+    # that is no UTF-8 stand as they arrived, so an internal
+    # forward or handle()'s own decode is never decoded twice.
+    $args{path} = _utf8_text( $args{path} ) if defined $args{path};
     my $path   = $args{path} || '/';
     my $method = uc( $args{method} || 'GET' );
 
     if ( $path =~ m{^/app/(.+)$} ) {
-        my $invalid_id = $self->_invalid_saved_page_id_response( uri_unescape($1) );
+        # PATH_INFO stands decoded once already, and validation
+        # judges one decode past it. Decoding again here judged a
+        # third spelling the save never did, so a double-encoded
+        # BOOKMARK was acknowledged and then answered 400 at the
+        # destination it named.
+        my $invalid_id = $self->_invalid_saved_page_id_response($1);
         return $invalid_id if $invalid_id;
     }
 
@@ -906,8 +970,15 @@ sub dispatch_request {
     return $self->apps_redirect_response(%args) if $path eq '/apps';
     return $self->legacy_ajax_response(%args) if $path eq '/ajax';
     return $self->ajax_singleton_stop_response(%args) if $path eq '/ajax/singleton/stop';
+    # Issue 656: PATH_INFO was percent-decoded exactly once by the
+    # server, and that is the only decode. Decoding the capture
+    # again here turned a wire %252F into a slash inside the app,
+    # so the file executed or served was never the file the
+    # authorised spelling named, and a literal percent in a
+    # static name was walked straight past. The capture stands
+    # as it arrived, ajax and static alike.
     if ( $path =~ m{^/ajax/(.+)$} ) {
-        return $self->prefixed_ajax_file_response( ajax_path => uri_unescape($1), %args );
+        return $self->prefixed_ajax_file_response( ajax_path => $1, %args );
     }
     return $self->status_response(%args) if $path eq '/system/status';
     return $self->jquery_js_response(%args) if $path eq '/js/jquery.js' || $path eq '/js/jquery-4.0.0.min.js';
@@ -916,7 +987,45 @@ sub dispatch_request {
     return $self->tiff_js_response(%args) if $path eq '/tiff.min.js';
     return $self->loading_image_response(%args) if $path eq '/loading.webp';
     if ( $path =~ m{^/(js|css|others)/(.+)$} ) {
-        return $self->prefixed_static_file_response( type => $1, file => uri_unescape($2), %args );
+        return $self->prefixed_static_file_response( type => $1, file => $2, %args );
+    }
+    # Issue 612: Play posts the typed instruction to the button's
+    # data-play-url carrying its own dd_play marker in the query.
+    # The marker, never an instruction field alone, names the
+    # editor save, so an ordinary POST a saved URL bookmark
+    # forwards keeps the legacy path untouched however its fields
+    # are spelled. The marked save is judged before the source,
+    # edit and action matchers below, because a nested id can end
+    # in any of those shapes (team/source, team/action/run) and
+    # the full id is the bookmark Play saves. It takes the editor
+    # POST path whole: stored first, then answered in the mode
+    # the form carries.
+    if ( $method eq 'POST' && $path =~ m{^/app/(.+)$} ) {
+        my $play_id = $1;
+        my ( $params, $body_params ) = $self->_request_params(%args);
+        return $self->page_edit_post_response( id => $play_id, %args )
+          if ( $params->{dd_play} // '' ) eq '1' && exists $body_params->{instruction};
+    }
+    # Issue 612 main path: after a blur autosave Play only
+    # navigates, and a plain GET for team/source or team/edit
+    # meets the source or editor matcher, never the render. The
+    # render marker names the full id, judged first.
+    if ( $method eq 'GET' && $path =~ m{^/app/(.+)$} ) {
+        my $render_id = $1;
+        my ($params) = $self->_request_params(%args);
+        if ( ( $params->{dd_render} // '' ) eq '1'
+            && ( $render_id !~ m{/(?:edit|source)\z}
+              && $render_id !~ m{/action/[^/]+\z}
+              || $self->_named_page_exists($render_id) ) )
+        {
+            # The marker names a nested render only where that
+            # page stands, saved or skill alike: a skill shipping
+            # edit or source dashboards beside its index stands
+            # whole, and an ordinary editor or source carrying it,
+            # no such nested page on disk, is that editor or source
+            # whole, never a 404 for an id nobody named.
+            return $self->legacy_app_response( id => $render_id, %args );
+        }
     }
     if ( $path =~ m{^/app/(.+)/source$} ) {
         return $self->page_source_response( id => $1, %args );
@@ -962,10 +1071,122 @@ sub _invalid_saved_page_id_response {
 # a fixed client response without exposing filesystem details or source lines.
 # Input: caught exception string.
 # Output: 400 response for invalid page ids/paths, otherwise undef.
+# _instruction_page_or_undef($instruction)
+# Issue 612: an empty or sectionless instruction is a client
+# refusal in words, never a parser death carrying a path and a
+# module line to the browser.
+sub _instruction_page_or_undef {
+    my ($instruction) = @_;
+    my $page = eval { Developer::Dashboard::PageDocument->from_instruction($instruction) };
+    return $page;
+}
+
+sub _invalid_instruction_response {
+    return [ 400, 'text/plain; charset=utf-8',
+        "Invalid instruction: no sections, nothing was saved\n" ];
+}
+
+# _invalid_mode_response()
+# Issue 658: an unknown mode, or a query and body mode that
+# disagree, refuses before anything is saved or prepared. The
+# words name no page and carry none of it, so the refusal can
+# never be the disclosure the mode was reaching for.
+# Input: none. Output: 400 plain-text response.
+sub _invalid_mode_response {
+    return [ 400, 'text/plain; charset=utf-8', "Invalid mode\n" ];
+}
+
 sub _saved_page_error_response {
     my ( $self, $error ) = @_;
     return if !defined $error || $error !~ /Invalid page (?:id|path)/;
     return [ 400, 'text/plain; charset=utf-8', "Invalid page id\n" ];
+}
+
+# _refused_save_editor_response(%args)
+# Issue 651: a refused form save answers the editor standing,
+# never a plain 400 replacing it. The typed text is the user's
+# only copy, so it comes back whole and editable with the
+# refusal in words above it, at the same 400 the save earned.
+# Nothing is prepared or executed: a page the server would not
+# store runs no CODE on its way back. The routes stand where the
+# user was, never at the typed id, which may name a directory,
+# a dot segment or nothing a URL can hold. The text is marked
+# unsaved in the served script, or a second Play would believe
+# what loaded and bare-GET the old page over the refusal.
+# Input: page (optional), instruction, words, route id, request,
+# and optionally the earned status and source kind: a transient
+# 403 and a skill 409 keep their own status, never flattened to
+# the 400 an invalid save earned, and a skill page keeps its
+# skill routes instead of being spelled a saved page it is not.
+# Output: editor HTML response at that status.
+sub _refused_save_editor_response {
+    my ( $self, %args ) = @_;
+    my $page = $args{page} || Developer::Dashboard::PageDocument->new(
+        title       => 'Developer Dashboard',
+        description => '',
+        meta        => { source_kind => 'transient', source_format => 'legacy' },
+    );
+    $page->{meta}{raw_instruction} = $args{instruction};
+    $page->{meta}{editor_notice}   = $args{words};
+    # Issue 651, Hugo scan: an unsaved refusal is the user's only
+    # copy, not a page they chose to share. It mints no transient
+    # token in either config, or the typed text would leave the
+    # body for history, logs and any later Referer.
+    $page->{meta}{refused_unsaved} = 1;
+    # Issue 627 seam, every refusal alike: the editor a refusal
+    # lands the user in follows the base the refused carrier
+    # followed, never the disk as it stands now. An ordering
+    # refusal re-serving the moved disk would hand the stale tab
+    # the key, and so would a refusal for an invalid BOOKMARK or
+    # sectionless text over a moved disk - the correction is
+    # still stale text. The field is re-minted under a fresh
+    # editor token in _ordering_field_html, so the own-carrier
+    # road can never win a refused editor back over its own
+    # newer save, however its script sequences the next press.
+    my $incoming = $args{ordering};
+    if ( !defined $incoming && $args{body_params}
+        && ref( $self->_editor_ordering( $args{body_params} ) ) )
+    {
+        $incoming = $args{body_params}{dd_ordering} // '';
+        $incoming = $incoming->[-1] // '' if ref($incoming) eq 'ARRAY';
+    }
+    $page->{meta}{refused_ordering} = $incoming if defined $incoming;
+    if ( defined $args{route_id} && $args{route_id} ne '' ) {
+        $page->{id} = $args{route_id};
+        if ( ( $args{source_kind} // '' ) eq 'skill' ) {
+            $page->{meta}{source_kind} = 'skill';
+            $self->_decorate_skill_page_routes($page);
+        }
+        else {
+            $page->{meta}{source_kind} = 'saved';
+            delete @{$page->{meta}}{qw(edit_route render_route source_route form_action)};
+        }
+    }
+    else {
+        $page->{id} = undef;
+        $page->{meta}{source_kind} = 'transient';
+    }
+    $page = $self->_page_with_runtime_state(
+        $page,
+        path        => $args{path} || '/',
+        remote_addr => $args{remote_addr},
+        headers     => $args{headers} || {},
+    );
+    return [ $args{status} || 400, 'text/html; charset=utf-8', $self->_edit_html($page) ];
+}
+
+# The refusal words, one spelling wherever a form save meets
+# them. The fixed first clause names no filesystem detail: a
+# directory, a dot segment and a containment escape all answer
+# the same, exactly as the plain 400 did.
+sub _invalid_page_id_words {
+    return 'Invalid page id: this save was refused and nothing was saved. '
+      . 'Your edit stands below - fix the BOOKMARK and try again.';
+}
+
+sub _invalid_instruction_words {
+    return 'Invalid instruction: no sections, nothing was saved. '
+      . 'Your edit stands below.';
 }
 
 # _helper_access_disabled_response()
@@ -1182,27 +1403,115 @@ sub root_response {
     my $path = $args{path} || '/';
     my $headers = $args{headers} || {};
 
+    if ( ( $body_params->{dd_autosave} // '' ) eq '1' && !exists $body_params->{instruction} ) {
+        return $self->_autosave_ack_response( 400, undef, 'instruction missing' );
+    }
     if ( exists $body_params->{instruction} || exists $params->{instruction} ) {
+        # Issue 658: the mode is judged before the instruction
+        # is parsed, saved or prepared, autosave included, so a
+        # bad mode stores nothing and runs nothing, and before
+        # no-editor too: an invalid, contradicted or differing
+        # duplicate mode is 400 first, the 403 being the answer
+        # to a mode the route accepted.
+        my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
+        return _invalid_mode_response() if $bad_mode;
         return _no_editor_response() if $self->_editor_disabled;
+        $mode ||= 'edit';
         my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
-        my $page = Developer::Dashboard::PageDocument->from_instruction($instruction);
+        my $page = _instruction_page_or_undef($instruction);
+        if ( !$page ) {
+            return _invalid_instruction_response()
+              if ( $body_params->{dd_autosave} // '' ) eq '1';
+            return $self->_refused_save_editor_response(
+                instruction => $instruction,
+                words       => _invalid_instruction_words(),
+                path        => $path,
+                remote_addr => $args{remote_addr},
+                headers     => $headers,
+                body_params => $body_params,
+            );
+        }
         $page->{meta}{raw_instruction} = $instruction;
-        my $page_id = $page->id || '';
+        my $page_id = $page->id // '';
         if ( $page_id eq '' && !_transient_url_tokens_allowed() ) {
-            return _transient_url_forbidden_response();
+            # Issues 651 and 672: the default config and a page
+            # with no BOOKMARK yet - the first thing a new user
+            # types. The autosave post alone is structured, so
+            # the editor can name the cause; a query-string
+            # instruction keeps the plain machine refusal; a form
+            # Play or Save is refused into the editor standing at
+            # the 403 it earned, typed whole.
+            return $self->_autosave_ack_response( 403, undef, 'no BOOKMARK to save' )
+              if ( $body_params->{dd_autosave} // '' ) eq '1';
+            return _transient_url_forbidden_response()
+              if !exists $body_params->{instruction};
+            return $self->_refused_save_editor_response(
+                page        => $page,
+                instruction => $instruction,
+                status      => 403,
+                words       => 'Transient token URLs are disabled: this page has no BOOKMARK, '
+                  . 'so nothing was saved or rendered. Your edit stands below - '
+                  . 'add a BOOKMARK and try again.',
+                path        => $path,
+                remote_addr => $args{remote_addr},
+                headers     => $headers,
+                body_params => $body_params,
+            );
         }
         my $source_kind = 'transient';
+        my $revision;
         if ( exists $body_params->{instruction} && $page_id ne '' ) {
-            my $saved = eval { $self->{pages}->save_page($page); 1 };
-            if ( !$saved ) {
+            my @outcome = eval { $self->_save_editor_page( $page, $body_params ) };
+            if ( !@outcome ) {
                 my $invalid = $self->_saved_page_error_response($@);
-                return $invalid if $invalid;
-                die $@;
+                die $@ if !$invalid;
+                return $invalid if ( $body_params->{dd_autosave} // '' ) eq '1';
+                return $self->_refused_save_editor_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    words       => _invalid_page_id_words(),
+                    path        => $path,
+                    remote_addr => $args{remote_addr},
+                    headers     => $headers,
+                    body_params => $body_params,
+                );
             }
+            if ( !$outcome[0] ) {
+                return $self->_ordering_conflict_response(1)
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                my $refused = $self->_form_ordering_conflict_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    body_params => $body_params,
+                    path        => $path,
+                    remote_addr => $args{remote_addr},
+                    headers     => $headers,
+                );
+                return $refused || $self->_ordering_conflict_response(0);
+            }
+            $revision    = $outcome[1];
             $source_kind = 'saved';
         }
+        if ( ( $body_params->{dd_autosave} // '' ) eq '1' ) {
+            return $source_kind eq 'saved'
+              ? $self->_autosave_ack_response( 200, $page_id, undef, $revision )
+              : $self->_autosave_ack_response( 409, undef, 'no BOOKMARK to save' );
+        }
         $page->{meta}{source_kind} = $source_kind;
-        my $mode = $params->{mode} || $body_params->{mode} || 'edit';
+        # Issue 651, gated on the judged $mode above (issue 658:
+        # a raw mode re-read never stands): the blank editor is
+        # the rename fault one route earlier. A page that had
+        # no id at all, named by
+        # its BOOKMARK and saved whole, lands where it was
+        # written on the same terms as a page_edit rename, never
+        # rendering the new page at the root it was typed into.
+        # Before any preparation, so CODE runs once on the GET
+        # that lands. A transient page, a Save and the token
+        # road below answer exactly as they did.
+        if ( $mode eq 'render' && $source_kind eq 'saved' ) {
+            my $redirect = $self->_saved_render_redirect_response( $page->id );
+            return $redirect if $redirect;
+        }
         $page = $self->_page_with_runtime_state(
             $page,
             query_params => $params,
@@ -1211,21 +1520,33 @@ sub root_response {
             remote_addr  => $args{remote_addr},
             headers      => $headers,
         );
+        # Issue 658: only render prepares the page. Preparation
+        # runs the CODE blocks and the templates, EVAL_PERL and
+        # the eval helper included, so an editor or a source
+        # view that prepared first was a parameterised execution
+        # face, and hanging CODE made the editor unopenable.
         $page = $self->{runtime}->prepare_page(
             page            => $page,
             source          => $source_kind,
             runtime_context => { params => { %{$params}, %{$body_params} } },
-        );
+          )
+          if $mode eq 'render';
         return $self->_page_response( $page, $mode );
     }
 
     if ( my $token = $params->{token} ) {
         return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
-        my $page = $self->{pages}->load_transient_page($token);
-        $page->{meta}{raw_instruction} = $page->canonical_instruction;
-        my $mode = $params->{mode} || 'edit';
+        # Issue 658: judged before the page is even loaded, the
+        # body beside the query, so an unknown or contradicted
+        # mode refuses without executing first, no-editor
+        # included; source under no-editor keeps its 403.
+        my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
+        return _invalid_mode_response() if $bad_mode;
+        $mode ||= 'edit';
         return _no_editor_response() if $self->_editor_disabled && $mode eq 'source';
         $mode = 'render' if $self->_editor_disabled && $mode eq 'edit';
+        my $page = $self->{pages}->load_transient_page($token);
+        $page->{meta}{raw_instruction} = $page->canonical_instruction;
         $page = $self->_page_with_runtime_state(
             $page,
             query_params => $params,
@@ -1238,7 +1559,8 @@ sub root_response {
             page            => $page,
             source          => 'transient',
             runtime_context => { params => { %{$params}, %{$body_params} } },
-        );
+          )
+          if $mode eq 'render';
         return $self->_page_response( $page, $mode );
     }
 
@@ -1611,6 +1933,11 @@ sub skill_route_response {
 
     my $dispatcher = Developer::Dashboard::SkillDispatcher->new( paths => $self->{pages} ? $self->{pages}{paths} : undef );
     my ( $query_params, $body_params ) = $self->_request_params(%args);
+    # The raw query, markers stripped before parsing, exactly as
+    # an internal bookmark: parsed first, a semicolon marker is
+    # already swallowed into a value or swallowing its pair.
+    $query_params = { _parse_query( _strip_editor_markers( $args{query} ) ) }
+      if defined $args{query} && $args{query} ne '';
     return $dispatcher->route_response(
         app          => $self,
         body_params  => $body_params,
@@ -1698,13 +2025,196 @@ sub page_source_response {
         remote_addr  => $args{remote_addr},
         headers      => $args{headers} || {},
     );
-    $page = $self->{runtime}->prepare_page(
-        page            => $page,
-        source          => $page->{meta}{source_kind} || 'saved',
-        runtime_context => { params => { %{$params}, %{$body_params} } },
-    );
-    # raw_instruction was forced non-empty above and prepare_page preserves it.
+    # Issue 658: the named source route governs, whatever mode
+    # or marker rides beside it, and it prepares nothing: the
+    # raw text forced non-empty above is the whole answer, so
+    # no CODE and no template runs on the way to it.
     return [ 200, 'text/plain; charset=utf-8', $page->{meta}{raw_instruction} ];
+}
+
+# _autosave_ack_response($saved, $id)
+# Issue 612 structured acknowledgement: an autosave is a save,
+# never a page execution. The server answers only what it stored,
+# in JSON, so no editor-shaped 200 can mark an unstored edit
+# saved and no CODE side effect runs on a blur.
+# Input: saved boolean, page id. Output: response array reference.
+sub _utf8_bytes {
+    my ($text) = @_;
+    return '' if !defined $text;
+    return utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text;
+}
+
+# _utf8_text($text)
+# Decoded text for display: UTF-8 bytes decoded once, flagged
+# text and undecodable bytes left as they stand. Display only;
+# lookup ids stay the bytes on disk (issue 659).
+sub _utf8_text {
+    my ($text) = @_;
+    return $text if !defined $text || utf8::is_utf8($text);
+    my $decoded = eval { decode( 'UTF-8', $text, FB_CROAK | LEAVE_SRC ) };
+    return defined $decoded ? $decoded : $text;
+}
+
+# Issue 627, autosave ordering. The served editor - its script
+# and its form alike - carries one dd_ordering field:
+# v1:<base>:<editor>:<started>:<carrier>. Base is the revision
+# of the page bytes the editor was served or last acked, or
+# 'absent'; editor is one token per served editor; started and
+# carrier are that editor's own sequence. Ordering is not auth:
+# the check sits in the save path after authorisation, the field
+# is in every param-strip list beside the other editor markers,
+# and a post carrying no field at all is the legacy road, saving
+# whole and advancing the revision by moving the page itself.
+# The words a conflict is refused in, plain wherever they land:
+# what happened, and the way out, never a code alone.
+my $ORDERING_CONFLICT_WORDS =
+  'This page has changed since you loaded it, so this edit was not saved. '
+  . 'Reload the page to see the newer version, then make your edit again.';
+
+# _editor_ordering($body_params)
+# The ordering one carrier carries, judged whole or not at all:
+# a field present but malformed is a refusal, never a quiet fall
+# into the legacy road, and a missing value never reads as zero
+# in a numeric compare.
+# Input: body parameter hash.
+# Output: undef for the legacy road, 'malformed', or a hash of
+# base, editor, started and carrier.
+sub _editor_ordering {
+    my ( $self, $body_params ) = @_;
+    return if !exists $body_params->{dd_ordering};
+    my $value = $body_params->{dd_ordering} // '';
+    $value = $value->[-1] // '' if ref($value) eq 'ARRAY';
+    return 'malformed'
+      if $value !~ /\Av1:(absent|[0-9a-f]{64}):([0-9a-f]{16,64}):([0-9]{1,15}):([0-9]{1,9})\z/;
+    return { base => $1, editor => $2, started => $3 + 0, carrier => $4 + 0 };
+}
+
+# _ordering_conflict_response($autosave)
+# Exactly 409, plain words, no saved acknowledgement: JSON with
+# the conflict named where the script stands to show it, the same
+# words as the page itself where a form navigation lands here.
+# Input: autosave boolean. Output: response array reference.
+sub _ordering_conflict_response {
+    my ( $self, $autosave ) = @_;
+    return [ 409, 'application/json; charset=utf-8',
+        json_encode( { saved => 0, conflict => 1, error => $ORDERING_CONFLICT_WORDS } ) ]
+      if $autosave;
+    return [ 409, 'text/plain; charset=utf-8', $ORDERING_CONFLICT_WORDS . "\n" ];
+}
+
+# _form_ordering_conflict_response(%args)
+# Issue 627 at the 651 seam: a form ordering refusal is a
+# refusal like every other, so it answers the refused editor
+# standing at 409, conflict in plain words, stale text whole
+# and unsaved, no token - carrying the ordering refused, so
+# posting it back whole is refused again. A malformed field
+# was never a served editor and keeps the plain refusal.
+# Input: page, instruction, body_params, route and request.
+# Output: editor response, or undef for the plain refusal.
+sub _form_ordering_conflict_response {
+    my ( $self, %args ) = @_;
+    my $body_params = delete $args{body_params} || {};
+    return if !ref( $self->_editor_ordering($body_params) );
+    my $value = $body_params->{dd_ordering} // '';
+    $value = $value->[-1] // '' if ref($value) eq 'ARRAY';
+    return $self->_refused_save_editor_response(
+        %args,
+        status   => 409,
+        words    => $ORDERING_CONFLICT_WORDS,
+        ordering => $value,
+    );
+}
+
+# _save_editor_page($page, $body_params)
+# One save through the ordered road where the store carries it,
+# the standing save where a store does not. Dies as the standing
+# save dies, so each door keeps its own error answer whole.
+# Input: page document, body parameter hash.
+# Output: (1, revision or undef) saved, (0, undef) conflict.
+# The revision rides back only where the carrier carried
+# ordering, so the legacy acknowledgement stands byte for byte.
+sub _save_editor_page {
+    my ( $self, $page, $body_params ) = @_;
+    my $ordering = $self->_editor_ordering($body_params);
+    return ( 0, undef ) if defined $ordering && !ref($ordering);
+    if ( $self->{pages}->can('save_page_with_ordering') ) {
+        my ( $saved, $revision ) = $self->{pages}->save_page_with_ordering( $page, $ordering );
+        return ( $saved, $ordering ? $revision : undef );
+    }
+    $self->{pages}->save_page($page);
+    return ( 1, undef );
+}
+
+my $_editor_token_seq = 0;
+
+# _ordering_field_html($page)
+# The hidden field the served form carries, script or none: the
+# revision standing for the page it names, or absent, one fresh
+# editor token, and the sequence at its start. The script takes
+# the sequence over from here; a no-script Save posts it as
+# served and is judged by its base alone.
+# Input: page document. Output: hidden input HTML.
+sub _ordering_field_html {
+    my ( $self, $page ) = @_;
+    # A refused editor keeps the refused carrier's base alone,
+    # under a fresh editor token below: keeping the old token
+    # would let its script sequence a new press after the very
+    # save that refused it (the own-carrier road), and reading
+    # the disk would hand stale text a fresh standing. A base
+    # still standing saves whole, so a correction over a disk
+    # nobody moved is never a brick; a moved disk refuses 409
+    # until the page is reloaded.
+    my $refused = $page->{meta}{refused_ordering};
+    my $base;
+    $base = $1
+      if defined $refused
+      && $refused =~ /\Av1:(absent|[0-9a-f]{64}):[0-9a-f]{16,64}:[0-9]{1,15}:[0-9]{1,9}\z/;
+    if ( !defined $base ) {
+        $base = 'absent';
+        my $id = eval { $page->id };
+        if ( defined $id && $id ne '' && $self->{pages}->can('saved_page_revision') ) {
+            my $revision = eval { $self->{pages}->saved_page_revision($id) };
+            $base = $revision if defined $revision;
+        }
+    }
+    my $editor = substr(
+        sha256_hex( join ':', Time::HiRes::time(), $$, rand(), ++$_editor_token_seq ),
+        0, 32 );
+    my $started = int( Time::HiRes::time() * 1000 );
+    return '<input type="hidden" name="dd_ordering" id="dd-ordering" value="'
+      . "v1:$base:$editor:$started:0" . '">';
+}
+
+sub _autosave_ack_response {
+    my ( $self, $status, $id, $error, $revision ) = @_;
+    # Ryan ruling 18 Dec 2026: the same-origin acknowledgement
+    # is trusted, shape and destination validation only on the
+    # client. No token, no pool, no refill: spoofing and binding
+    # are a separate security ticket, never a mechanism whose
+    # own guards can brick or duplicate a save.
+    # The ack names the page as stored, never the spelling typed:
+    # //dbl and /app//dmid normalise to the one file on disk and
+    # the href always said so, but a raw id beside it was an
+    # empty segment the client guard rightly refused - Save
+    # failed over a stored disk, re-alerted on every blur. One
+    # normalisation, the server's, for id and destination alike.
+    # Issue 661: that normalisation is the store's own, so an NFD
+    # BOOKMARK stored NFC is acked NFC in the id and in the href
+    # bytes alike, never at a destination no file stands under.
+    # A store that cannot name it - a stand-in in a test, or an id
+    # its validation refuses after the fact - keeps the route
+    # normalisation this always used.
+    if ( defined $id && $id ne '' ) {
+        my $stored = $self->{pages} && $self->{pages}->can('canonical_page_id')
+          ? eval { $self->{pages}->canonical_page_id($id) }
+          : undef;
+        $id = defined $stored && $stored ne '' ? $stored : $self->_normalized_saved_page_id($id);
+    }
+    return [ $status, 'application/json; charset=utf-8',
+        json_encode( { saved => $status == 200 ? 1 : 0,
+            ( defined $id && $id ne '' ? ( id => _utf8_text($id), play_url => $self->_saved_page_href($id) ) : () ),
+            ( $error ? ( error => $error ) : () ),
+            ( $revision ? ( revision => $revision ) : () ) } ) ];
 }
 
 # page_edit_post_response(%args)
@@ -1713,31 +2223,138 @@ sub page_source_response {
 # Output: response array reference.
 sub page_edit_post_response {
     my ( $self, %args ) = @_;
-    return _no_editor_response() if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
+    # Issue 658 ordering, whole: beside an instruction the mode
+    # is judged first, before no-editor, before the page is
+    # loaded, saved, refused read-only or prepared, the
+    # autosave and the marked dd_play save included, so an
+    # invalid, contradicted or differing duplicate mode is 400
+    # and stores and runs nothing. An accepted mode under
+    # no-editor is 403, the read-only skill 409s below being
+    # editor-enabled only. A lone render beside the instruction
+    # is Play and stands; a render contradicted by an edit is
+    # bad whole. No instruction is the named editor itself,
+    # no-editor judging it first as it always has.
+    my ( $mode, $bad_mode ) =
+      defined $instruction ? page_request_mode( $params, $body_params ) : ( undef, 0 );
+    return _invalid_mode_response() if $bad_mode;
+    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_autosave_ack_response( 400, undef, 'instruction missing' )
+      if ( $body_params->{dd_autosave} // '' ) eq '1' && !defined $instruction;
     if ( defined $instruction ) {
+        $mode ||= 'edit';
         my $existing_page = $self->_load_editable_named_page( $args{id} );
-        my $page = Developer::Dashboard::PageDocument->from_instruction($instruction);
+        my $page = _instruction_page_or_undef($instruction);
+        if ( !$page ) {
+            return _invalid_instruction_response()
+              if ( $body_params->{dd_autosave} // '' ) eq '1';
+            return $self->_refused_save_editor_response(
+                instruction => $instruction,
+                words       => _invalid_instruction_words(),
+                route_id    => $args{id},
+                path        => $args{path},
+                remote_addr => $args{remote_addr},
+                headers     => $args{headers},
+                body_params => $body_params,
+            );
+        }
         $page->{meta}{raw_instruction} = $instruction;
-        $page->{id} ||= $args{id};
+        $page->{id} = $args{id} if !defined $page->{id} || $page->{id} eq '';
         my $source_kind = 'saved';
         if ( $existing_page && ( $existing_page->{meta}{source_kind} || '' ) eq 'skill' ) {
             $source_kind = 'skill';
             $page->{id} = $args{id};
             $page->{meta}{source_kind} = 'skill';
+            # An autosave must never be acknowledged for a skill
+            # page nothing was stored for: refuse plainly, so the
+            # page shows the failure and Play posts the typed
+            # instruction itself instead of rendering stale.
+            return [ 409, 'text/plain; charset=utf-8', "Skill pages are read only, not saved\n" ]
+              if ( $body_params->{dd_autosave} // '' ) eq '1';
+            # Issue 651: an explicit Save is a form save like any
+            # other - refused into the editor standing at the 409
+            # it earned, typed whole on the skill routes, never a
+            # plain line over the only copy. Play still renders
+            # in memory below. Issue 658: the gate is the judged
+            # $mode above, no-mode default, identical duplicates
+            # and query/body agreement included, never a raw
+            # mode re-read; every bad mode already 400ed first
+            # and no-editor 403ed before this seat.
+            return $self->_refused_save_editor_response(
+                page        => $page,
+                instruction => $instruction,
+                status      => 409,
+                source_kind => 'skill',
+                words       => 'Skill pages are read only, not saved: nothing was saved. '
+                  . 'Your edit stands below - Play renders it in memory.',
+                route_id    => $args{id},
+                path        => $args{path},
+                remote_addr => $args{remote_addr},
+                headers     => $args{headers},
+                body_params => $body_params,
+              )
+              if $mode eq 'edit';
             $self->_decorate_skill_page_routes($page);
         }
-        else {
+        my $revision;
+        if ( $source_kind ne 'skill' ) {
             $page->{meta}{source_kind} = 'saved';
-            my $saved = eval { $self->{pages}->save_page($page); 1 };
-            if ( !$saved ) {
+            my @outcome = eval { $self->_save_editor_page( $page, $body_params ) };
+            if ( !@outcome ) {
                 my $invalid = $self->_saved_page_error_response($@);
-                return $invalid if $invalid;
-                die $@;
+                die $@ if !$invalid;
+                return $invalid if ( $body_params->{dd_autosave} // '' ) eq '1';
+                return $self->_refused_save_editor_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    words       => _invalid_page_id_words(),
+                    route_id    => $args{id},
+                    path        => $args{path},
+                    remote_addr => $args{remote_addr},
+                    headers     => $args{headers},
+                    body_params => $body_params,
+                );
             }
+            if ( !$outcome[0] ) {
+                return $self->_ordering_conflict_response(1)
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                my $refused = $self->_form_ordering_conflict_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    body_params => $body_params,
+                    route_id    => $args{id},
+                    path        => $args{path},
+                    remote_addr => $args{remote_addr},
+                    headers     => $args{headers},
+                );
+                return $refused || $self->_ordering_conflict_response(0);
+            }
+            $revision = $outcome[1];
         }
-        my $mode = $params->{mode} || $body_params->{mode} || 'edit';
+        return $self->_autosave_ack_response( 200, $page->id, undef, $revision )
+          if ( $body_params->{dd_autosave} // '' ) eq '1';
+        # Issue 651, gated on the judged $mode above (issue 658:
+        # a raw mode re-read never stands): a direct Play rename
+        # lands where the page
+        # was written, never rendering the new content at the
+        # old URL. The destination is the ack's own - the stored
+        # id normalised by the server and percent-encoded segment
+        # by segment, so a space or hash id stands whole - with
+        # the render marker the blur road navigates with, so a
+        # nested id ending in an editor shape still renders. The
+        # redirect stands before any preparation, so CODE runs
+        # once, on the GET that lands, never once here and again
+        # there. Only a rename redirects: an ordinary Play, a
+        # skill in-memory render and a Save answer exactly as
+        # they did, parameters and all.
+        if ( $mode eq 'render' && $source_kind eq 'saved'
+            && $self->_normalized_saved_page_id( $page->id // '' )
+              ne $self->_normalized_saved_page_id( $args{id} // '' ) )
+        {
+            my $redirect = $self->_saved_render_redirect_response( $page->id );
+            return $redirect if $redirect;
+        }
         my $request_path = $args{path} ? $args{path} : '/app/' . $args{id} . '/edit';
         $request_path = '/app/' . $args{id} if $mode eq 'render' && $source_kind eq 'skill';
         $page = $self->_page_with_runtime_state(
@@ -1748,11 +2365,15 @@ sub page_edit_post_response {
             remote_addr  => $args{remote_addr},
             headers      => $args{headers} || {},
         );
+        # Issue 658: Play renders the typed page once; answered
+        # in edit or source the same handler is a save, never an
+        # execution.
         $page = $self->{runtime}->prepare_page(
             page            => $page,
             source          => $source_kind,
             runtime_context => { params => { %{$params}, %{$body_params} } },
-        );
+          )
+          if $mode eq 'render';
         return $self->_page_response( $page, $mode );
     }
     return $self->page_edit_response(%args);
@@ -1777,11 +2398,10 @@ sub page_edit_response {
         remote_addr  => $args{remote_addr},
         headers      => $args{headers} || {},
     );
-    $page = $self->{runtime}->prepare_page(
-        page            => $page,
-        source          => $page->{meta}{source_kind} || 'saved',
-        runtime_context => { params => { %{$params}, %{$body_params} } },
-    );
+    # Issue 658: the named editor governs, whatever mode or
+    # marker rides beside it, and it prepares nothing, so a
+    # page whose CODE or template hangs still opens for the
+    # edit that fixes it.
     return [ 200, 'text/html; charset=utf-8', $self->_edit_html($page) ];
 }
 
@@ -1848,6 +2468,40 @@ sub _saved_page_exists {
     return eval { $self->{pages}->load_saved_page($id); 1 } ? 1 : 0;
 }
 
+# _named_page_exists($id)
+# Issue 612: a page standing under an /app id, saved bookmark or
+# smart-routed skill page alike - the same resolution the editor
+# and source routes load through, so the render marker judges
+# standing exactly as they do.
+# Input: page id string.
+# Output: boolean.
+sub _named_page_exists {
+    my ( $self, $id ) = @_;
+    return 0 if !defined $id || $id eq '';
+    # Standing is whatever the render route itself would resolve,
+    # judged whole, never face by face: a provider or saved page,
+    # a raw or internal saved bookmark (no editable document, so
+    # the editor resolution alone answered a blank editor or a
+    # 404 for a bookmark named edit or source), a skill page, and
+    # a skill page through its bookmarks/ alias.
+    return 1 if eval { $self->_load_named_page($id) };
+    return 1 if defined eval { $self->{pages}->read_saved_entry($id) };
+    return 1 if eval { $self->_load_skill_named_page($id) };
+    # The alias in its place only: bookmarks leading the skill
+    # route, exactly as route_response reads it. Stripped in any
+    # position, a dashboard literally named bookmarks under a
+    # folder claimed the edit page beside it and lost its own
+    # editor and source to a 404.
+    my @segments = grep { $_ ne '' } split m{/+}, $id;
+    my $spec = eval { $self->_resolve_skill_route_spec(@segments) };
+    my @route = $spec ? @{ $spec->{route_segments} || [] } : ();
+    if ( $spec && @route > 1 && $route[0] eq 'bookmarks' ) {
+        my $alias = join '/', $spec->{skill_name}, @route[ 1 .. $#route ];
+        return 1 if eval { $self->_load_skill_named_page($alias) };
+    }
+    return 0;
+}
+
 # _load_editable_named_page($id)
 # Resolves one named editor/source route through saved bookmarks first, then smart-routed skill pages.
 # Input: page id string without the /app/ prefix.
@@ -1893,7 +2547,7 @@ sub _decorate_skill_page_routes {
     my ( $self, $page ) = @_;
     return $page if ref($page) ne 'Developer::Dashboard::PageDocument';
     return $page if ( $page->{meta}{source_kind} || '' ) ne 'skill';
-    my $page_id = $page->id || '';
+    my $page_id = $page->id // '';
     return $page if $page_id eq '';
 
     my $page_url = $self->_saved_page_href($page_id);
@@ -1921,10 +2575,19 @@ sub _page_route_urls {
         };
     }
 
-    my $page_id = $page->id || '';
+    my $page_id = $page->id // '';
     my $source_kind = $meta->{source_kind} || '';
     my $is_saved = $source_kind eq 'saved' && $page_id ne '';
     my $is_transient = $source_kind eq 'transient';
+    if ( $is_transient && $meta->{refused_unsaved} ) {
+
+        # A refused editor with no route id stands at the root:
+        # Play posts the body to the bare root, and no edit,
+        # source or share URL spells the typed text. Tokens
+        # allowed changes nothing - an unsaved refusal was
+        # never chosen for sharing.
+        return { page_url => '/', form_action => '/', edit => '', render => '/', source => '' };
+    }
     my $page_url = $is_saved ? $self->_saved_page_href($page_id) : '';
     return {
         page_url    => $is_transient ? $self->{pages}->editable_url($page) : $page_url,
@@ -1937,6 +2600,9 @@ sub _page_route_urls {
 
 # _page_response($page, $mode)
 # Builds a page response for edit, render, or source mode.
+# Issue 658: callers judge the mode through page_request_mode
+# and prepare the page only for render, so the edit and source
+# shapes here are built from the raw instruction alone.
 # Input: page document object and mode string.
 # Output: response array reference.
 sub _page_response {
@@ -2070,6 +2736,7 @@ sub _edit_html {
     }
     .editor-block-label {
       display: flex;
+      gap: 12px;
       justify-content: space-between;
       align-items: baseline;
       color: #1c2733;
@@ -2086,6 +2753,7 @@ sub _edit_html {
     .editor-block-state {
       color: #5a6d82;
       font-size: 13px;
+      text-align: right;
     }
     .editor-block-missing {
       border: 1px dashed #2273c2;
@@ -2217,6 +2885,12 @@ sub _edit_html {
       background: #2273c2;
       color: #fff;
     }
+    .editor-rail-add {
+      cursor: pointer;
+    }
+    .editor-rail-add .editor-rail-name {
+      text-decoration: underline;
+    }
     .editor-rail-name {
       font-size: 14px;
       font-family: Consolas, monospace;
@@ -2301,6 +2975,16 @@ sub _edit_html {
       margin-bottom: 12px;
       line-height: 1.5;
     }
+    .editor-navigation-notice {
+      margin: 0 0 12px;
+      padding: 10px 12px;
+      border: 1px solid currentColor;
+      border-radius: 8px;
+      line-height: 1.5;
+    }
+    .editor-navigation-notice:empty {
+      display: none;
+    }
     .editor-guide ol {
       padding-left: 18px;
       margin: 6px 0;
@@ -2324,6 +3008,8 @@ sub _edit_html {
   __RAIL_HTML__
   <form method="post" action="__FORM_ACTION__" id="instruction-form">
     <input type="hidden" name="mode" id="instruction-mode" value="edit">
+    __ORDERING_HTML__
+    __NOTICE_HTML__
     __INTRO_HTML__
     <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">__SOURCE__</textarea>
     <div class="editor-blocks" id="instruction-blocks">__ADDABLES_HTML__</div>
@@ -2515,7 +3201,22 @@ function ddOverlayHtml(text) {
   return html;
 }
 function ddTrimSectionText(text) {
-  return String(text).replace(/^\s+/, '').replace(/\s+$/, '');
+  // The server's whitespace, never JavaScript's: JS \s eats a
+  // FEFF edge Perl keeps whole, so a FEFF-edged id stored and
+  // acked correct was rejected here and alerted on every blur,
+  // and a NEL edge Perl trims would stand the other way. One
+  // trim shape both sides: Perl's White_Space, FEFF no part.
+  // One pass from each end, never an end-anchored regex: that
+  // shape is retried at every position of a long interior run
+  // that cannot match, so the cost squares with the run the
+  // user typed, and direct Play composes often enough to feel
+  // it. The set is the standing one whole, FEFF no part.
+  const value = String(text);
+  let start = 0;
+  let end = value.length;
+  while (start < end && ' \t\r\n'.indexOf(value[start]) >= 0) start++;
+  while (end > start && ' \t\r\n'.indexOf(value[end - 1]) >= 0) end--;
+  return value.slice(start, end);
 }
 function ddSplitInstruction(text) {
   const source = String(text || '').replace(/\r\n/g, '\n');
@@ -2541,11 +3242,22 @@ function ddSplitInstruction(text) {
 }
 function ddBlockBody(text) {
   const lines = String(text || '').split('\n');
-  const first = (lines[0] || '').replace(/^([A-Za-z][A-Za-z0-9.]*)\s*:\s*/, '');
+  const first = (lines[0] || '').replace(/^([A-Za-z][A-Za-z0-9.]*)[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*:[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*/, '');
   return ddTrimSectionText([first].concat(lines.slice(1)).join('\n'));
 }
 function ddBlockStateText(text) {
-  return ddBlockBody(text) === '' ? 'Present - empty, first line labels the block' : 'Present - first line labels the block';
+  // A single-line TITLE renders as an input with its directive
+  // prefix stripped, so no label line stands to point at. The
+  // test is the widget choice's own: TITLE on the first line,
+  // and the trimmed body carrying no newline. A multi-line
+  // TITLE keeps its textarea and its visible first line, and
+  // every other block stands as before.
+  const body = ddBlockBody(text);
+  if (ddDirectiveName(String(text || '').split('\n')[0] || '') === 'TITLE'
+    && body.indexOf('\n') === -1) {
+    return body === '' ? 'Present - empty, the title of the page' : 'Present - the title of the page';
+  }
+  return body === '' ? 'Present - empty, first line labels the block' : 'Present - first line labels the block';
 }
 function ddBlockText(block) {
   const input = block.querySelector('.editor-title-input');
@@ -2730,6 +3442,10 @@ function ddCreateEditorBlock(text, index) {
       });
       input.addEventListener('keydown', function(event) {
         if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+        // A locked navigation refuses the mint, and the refusal
+        // leaves Tab its default: preventDefault taken first
+        // trapped focus in the locked field.
+        if (ddNavigating) return;
         event.preventDefault();
         ddInsertBlockAfter(wrapper);
       });
@@ -2751,6 +3467,10 @@ function ddCreateEditorBlock(text, index) {
       });
       area.addEventListener('keydown', function(event) {
         if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+        // A locked navigation refuses the mint, and the refusal
+        // leaves Tab its default: preventDefault taken first
+        // trapped focus in the locked field.
+        if (ddNavigating) return;
         event.preventDefault();
         ddInsertBlockAfter(wrapper);
       });
@@ -2798,6 +3518,10 @@ function ddCreateEditorBlock(text, index) {
   });
   editor.addEventListener('keydown', function(event) {
     if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    // A locked navigation refuses the mint, and the refusal
+    // leaves Tab its default: preventDefault taken first
+    // trapped focus in the locked field.
+    if (ddNavigating) return;
     event.preventDefault();
     ddInsertBlockAfter(wrapper);
   });
@@ -2822,6 +3546,10 @@ function ddRefreshBlockLabels() {
   });
 }
 function ddInsertBlockAfter(currentBlock) {
+  // Keydown fires on a read-only field in every browser, so a
+  // locked navigation must refuse the mint itself, never leave
+  // a fresh unlocked block behind it.
+  if (ddNavigating) return;
   const seed = ddNextBlockSeed(currentBlock);
   const newBlock = ddCreateEditorBlock(seed, ddBlocks.querySelectorAll('.editor-block').length);
   const seeded = ddDirectiveName(String(seed || '').split('\n')[0] || '');
@@ -2846,7 +3574,18 @@ function ddSectionRank(name) {
   return 50;
 }
 function ddAddSection(name) {
+  if (ddNavigating) return;
   const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'));
+  // Issue 687: one exact-name guard. Present blocks carry no
+  // data-section (placeholders only), so identity is read from
+  // the block text itself. Exact name only: CODE1 never blocks
+  // CODE2, and a second ICON or HEAD click adds nothing.
+  // Identity is trimmed the way ddComposeInstruction trims: a
+  // leading blank line or spaces in front of ICON or HEAD still
+  // composes as that section, so the click must add nothing.
+  if (blocks.some(function(block) {
+    return ddDirectiveName(ddTrimSectionText(ddBlockText(block)).split('\n')[0] || '') === name;
+  })) return;
   const newBlock = ddCreateEditorBlock(name + ':', blocks.length);
   ddInsertBlockInOrder(newBlock, name);
   ddRemovePlaceholder(name);
@@ -2864,38 +3603,1337 @@ function ddLoadBlocks(text) {
   ddRefreshBlockLabels();
   ddComposeInstruction();
 }
-ddForm.addEventListener('focusout', function() {
-  window.setTimeout(function() {
-    if (ddForm.contains(document.activeElement)) return;
-    ddMode.value = 'edit';
-    ddComposeInstruction();
-    ddForm.submit();
+// Issue 612: the focusout autosave must never beat an editor
+// action. Pointerdown on Play moves focus out of the form before
+// the click arrives (and tabbing to Play does the same before
+// Enter or Space), so a bare zero-millisecond autosave submitted
+// in edit mode first and Play after typing only saved. Focus or
+// pointer intent headed for an action button defers the autosave;
+// the action's click is then the one submit, in its own mode.
+// Leaving an action without activating it, or releasing a pointer
+// that never clicked, runs the deferred autosave, so no edit is
+// dropped either. One explicit action stands per page, so a
+// double Play cannot save twice. A blur autosave itself stands
+// deferred briefly, never posted at once: a Play press that
+// follows the blur inside that window cancels the pending
+// autosave and its click is the one POST of the edit, in render
+// mode, so the same edit is never saved twice and the render
+// still opens. A page restored from the back-forward cache
+// starts again with the guards down, or it could never save.
+const ddPreviewButton = document.getElementById('editor-preview-button');
+const ddSaveButton = document.getElementById('editor-save-button');
+const ddEditorActions = [ddPlayButton, ddPreviewButton, ddSaveButton].filter(function(button) { return button; });
+// One save state, never a pile of one-way flags: what the server
+// confirmed (ddSavedInstruction), what stands posted and
+// unanswered (ddPostedInstruction with its promise), whether an
+// autosave was asked for during that flight (ddAutosaveQueued),
+// whether an action stands waiting on the answer, and whether
+// the page is already leaving by a form submit or a render.
+// Every decision reads the current instruction against saved
+// and posted, so a no-op Save bricks nothing, a fresh edit is
+// always a fresh edit, and closing answers for exactly what is
+// neither saved nor posted.
+let ddNavigating = false;
+let ddActionWaiting = false;
+let ddPostedInstruction = null;
+let ddAutosaveQueued = false;
+let ddActionIntent = false;
+let ddAutosaveDeferred = false;
+let ddReleaseTimer = null;
+let ddAutosaveTimer = null;
+let ddAutosavePromise = null;
+let ddSavedInstruction = null;
+let ddAutosavePlayUrl = null;
+let ddGeneration = 0;
+let ddWaitingAction = null;
+let ddSubmittedInstruction = null;
+let ddSubmittedMode = null;
+let ddDoubtedInstruction = null;
+let ddPostedKeepalive = true;
+let ddPostedBytes = 0;
+// Issue 631: the ruled bounds, one constant each. A save fetch
+// unanswered at thirty seconds is given up, by abort where the
+// browser has one and by a race timer where it does not, into
+// the same lost-answer path. Keepalive shares are timestamped
+// holds, never a bare counter: a flight hold releases on settle
+// and never decays, because its bound settles it; a beacon hold
+// answers nothing and decays after 120 seconds, and so does a
+// closing fetch hold once a cache restore shows it was frozen,
+// the one carrier that could otherwise hold its share for the
+// page life. Decay is per hold, judged on every read, so two
+// holds of different ages beside a live flight count exactly.
+const ddAutosaveTimeoutMs = 30000;
+const ddKeepaliveDecayMs = 120000;
+let ddKeepaliveHolds = [];
+let ddClosingSeq = 0;
+let ddLoadedInstruction = null;
+let ddClosingCarrier = false;
+let ddClosingInstruction = null;
+let ddRenderOwedText = null;
+let ddPendingRender = null;
+let ddRefusedInstruction = null;
+let ddSessionExpired = false;
+let ddNavigationTimer = null;
+let ddNavigationNotice = null;
+let ddNavigationInstruction = null;
+let ddNavigationMode = null;
+function ddHoldKeepalive(bytes, kind) {
+  if (!bytes) return null;
+  const hold = { bytes: bytes, at: Date.now(), kind: kind,
+    decays: kind === 'beacon' };
+  ddKeepaliveHolds.push(hold);
+  return hold;
+}
+function ddReleaseKeepalive(hold) {
+  // Idempotent: a hold already decayed off the list releases
+  // nothing twice when its carrier finally settles.
+  if (!hold) return;
+  const index = ddKeepaliveHolds.indexOf(hold);
+  if (index >= 0) ddKeepaliveHolds.splice(index, 1);
+}
+function ddKeepaliveHeldBytes() {
+  const now = Date.now();
+  ddKeepaliveHolds = ddKeepaliveHolds.filter(function(hold) {
+    return !(hold.decays && now - hold.at >= ddKeepaliveDecayMs);
+  });
+  return ddKeepaliveHolds.reduce(function(total, hold) {
+    return total + hold.bytes;
   }, 0);
-});
-ddForm.addEventListener('submit', function() {
+}
+function ddTellSaveUnknown() {
+  // A lost answer in words that claim neither side: never saved,
+  // because nothing confirmed it, and never refused, because
+  // the server may stand at the posted text whole. No route, id
+  // or typed text rides the words.
+  window.alert('Save failed: no answer came back, so the save was not confirmed and whether the edit was stored is unknown. The edit is still here - Save or Play to try again.');
+}
+function ddLockEditor(locked) {
+  // A navigation standing is the page leaving: what is typed
+  // into it races a carrier nobody can order - the slow submit
+  // may land before or after any ack over it, and no client
+  // state can tell which, so the same observable close would
+  // owe a re-carry in one world and silence in the other. The
+  // editor stands read-only from the moment the page navigates
+  // until a cache restore revives it; read-only, never disabled,
+  // so the form still carries its fields whole.
+  ddSource.readOnly = locked;
+  // Every editable field the script builds, title included:
+  // one class read-only beside a typeable title is no lock at
+  // all, and the typing races the carrier exactly as before.
+  ['.instruction-block-editor', '.editor-title-input',
+   '.editor-title-area'].forEach(function(selector) {
+    Array.prototype.slice.call(ddBlocks.querySelectorAll(selector))
+      .forEach(function(area) { area.readOnly = locked; });
+  });
+  Array.prototype.slice.call(
+    ddBlocks.querySelectorAll('.editor-block')
+  ).forEach(function(block) {
+    if (!block.querySelector) return;
+    ['.instruction-block-editor', '.editor-title-input',
+     '.editor-title-area'].forEach(function(selector) {
+      const area = block.querySelector(selector);
+      if (area) area.readOnly = locked;
+    });
+  });
+}
+function ddExpectedBookmark(instruction) {
+  // The page this instruction asks to save, last BOOKMARK
+  // winning as the server parses it, or null where it names
+  // none and the route id stands.
+  let expected = null;
+  if (/^===\s*[A-Z][A-Z0-9.]*\s*===/m.test(String(instruction))) {
+    // Modern, as the server judges it, and every BOOKMARK
+    // header walked: a duplicate's last header is the page
+    // stored, so expecting the first alerted over a save that
+    // landed whole and left it unsaved for ever.
+    const headers = /^===\s*BOOKMARK\s*===\s*$([\s\S]*?)(?=^===\s*[A-Z][A-Z0-9.]*\s*===|$(?![\s\S]))/gm;
+    let modern;
+    while ((modern = headers.exec(String(instruction))) !== null)
+      expected = ddTrimSectionText(modern[1]);
+  } else {
+    ddSplitInstruction(instruction).forEach(function(section) {
+      if (ddDirectiveName(section.split('\n')[0] || '') === 'BOOKMARK')
+        expected = ddBlockBody(section);
+    });
+  }
+  return expected === '' ? null : expected;
+}
+const ddEditorFormAction = ddForm.action;
+function ddRouteBookmark() {
+  // A bookmarkless instruction saves the page its editor route
+  // names, so an expected id always stands: without it a
+  // spoofed acknowledgement named its own page, or dot segments
+  // a browser normalises to /logout, and was believed whole.
+  // The form action is /app/ and the escaped id and /edit, the
+  // id greedy so a nested id ending in edit stands whole; the
+  // root names no page, and the server acks nothing there
+  // without a BOOKMARK.
+  const path = String(ddEditorFormAction || '')
+    .replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/]+/, '');
+  const match = path.match(/^\/app\/(.+)\/edit(?:[?#].*)?$/);
+  if (!match) return null;
+  try {
+    return match[1].split('/').map(function(segment) {
+      return decodeURIComponent(segment);
+    }).join('/');
+  } catch (e) { return null; }
+}
+function ddForgetServerState() {
+  // A carrier whose answer was lost, discarded or never owed
+  // may have stored its text whole: what loaded or was acked
+  // before it is no longer what the disk is known to hold.
+  // Nothing known saved is the honest state, so a revert typed
+  // back is a real edit again, never Played bare over the text
+  // that carrier stored, and never dropped as already saved.
+  ddSavedInstruction = null;
+  ddLoadedInstruction = null;
+  ddAutosavePlayUrl = null;
+  // The submitted text goes too: a flight stored whole and
+  // answered 500 over a landed submit is a carrier nobody
+  // answered, so the submit alone no longer names the disk -
+  // standing, it judged a revert to itself unsaved nowhere and
+  // the disk stood at the lost text for good.
+  if (ddSubmittedInstruction !== null)
+    ddDoubtedInstruction = ddSubmittedInstruction;
+  ddSubmittedInstruction = null; ddSubmittedMode = null;
+}
+function ddCancelNavigationTimer() {
+  if (ddNavigationTimer !== null) {
+    window.clearTimeout(ddNavigationTimer);
+    ddNavigationTimer = null;
+  }
+}
+function ddShowNavigationNotice(words) {
+  if (!ddNavigationNotice) {
+    ddNavigationNotice = document.createElement('p');
+    ddNavigationNotice.setAttribute('role', 'status');
+    ddNavigationNotice.className = 'editor-navigation-notice';
+    ddForm.insertBefore(ddNavigationNotice, ddForm.firstChild || null);
+  }
+  ddNavigationNotice.textContent = words;
+}
+function ddBeginNavigation(mode) {
+  // The guard holds, never a brick. A navigation locks the
+  // editor and posts no duplicate while it stands honestly in
+  // flight, but no event a browser guarantees names Esc, Stop or
+  // a server that simply hangs: only time passes. Sixty seconds,
+  // twice the thirty the fetch abort already treats as
+  // unanswered, is the bound. Past it the navigation is judged
+  // exactly as a cache restore judges one - a carrier of a
+  // different text makes the disk unknown, a bare GET or an
+  // untouched page doubts nothing - the editor unlocks, the
+  // state is named in words, and nothing is re-submitted unasked:
+  // an explicit press retries the text whole, and a close warns
+  // or carries it, because unknown is never saved. A slow page
+  // that lands after all simply lands; the notice and the unlock
+  // cost it nothing.
+  ddNavigating = true; ddLockEditor(true);
+  // The text this navigation itself carries or just had acked:
+  // beforeunload and pagehide fire for the editor's own leaving
+  // too, and that text is owed nobody a second copy or a warning.
+  ddNavigationInstruction = ddComposeInstruction();
+  ddNavigationMode = mode || null;
+  if (ddNavigationNotice) ddNavigationNotice.textContent = '';
+  ddCancelNavigationTimer();
+  const generation = ddGeneration;
+  ddNavigationTimer = window.setTimeout(function() {
+    ddNavigationTimer = null;
+    if (generation !== ddGeneration || !ddNavigating) return;
+    const known = ddSavedInstruction !== null
+      ? ddSavedInstruction : ddLoadedInstruction;
+    const unconfirmed = [];
+    if (ddAutosavePromise) unconfirmed.push(ddPostedInstruction);
+    if (ddSubmittedInstruction !== null) unconfirmed.push(ddSubmittedInstruction);
+    if (ddDoubtedInstruction !== null) unconfirmed.push(ddDoubtedInstruction);
+    if (ddClosingCarrier) unconfirmed.push(ddClosingInstruction);
+    const doubted = unconfirmed.some(function(text) { return text !== known; });
+    if (doubted) ddForgetServerState();
+    ddSubmittedInstruction = null; ddSubmittedMode = null;
+    // The watchdog gave up on that navigation whole: a render
+    // parked behind its flight must never open unasked on a
+    // late ack, over text typed since the unlock.
+    ddPendingRender = null; ddActionWaiting = false; ddWaitingAction = null;
+    ddNavigating = false;
+    ddLockEditor(false);
+    ddMode.value = 'edit';
+    ddForm.action = ddEditorFormAction;
+    ddShowNavigationNotice(doubted
+      ? 'The last save may not have finished: the server never '
+        + 'confirmed it. The editor is unlocked again - Save or '
+        + 'Play to retry it.'
+      : 'The page did not finish loading, so the editor is '
+        + 'unlocked again. Nothing unsaved was lost.');
+  }, 60000);
+}
+function ddCancelAutosaveTimer() {
+  if (ddAutosaveTimer !== null) {
+    window.clearTimeout(ddAutosaveTimer);
+    ddAutosaveTimer = null;
+    return true;
+  }
+  return false;
+}
+function ddCancelReleaseTimer() {
+  if (ddReleaseTimer !== null) {
+    window.clearTimeout(ddReleaseTimer);
+    ddReleaseTimer = null;
+  }
+}
+// Issue 627: the ordering the server served this editor with,
+// in the one hidden field every carrier already carries whole -
+// fetch and beacon through ddEncodedForm, a form submit by the
+// form itself, script or none. Base is the revision of the page
+// bytes this editor was served or last acked; the sequence is
+// when this script started, then a counter every carrier made
+// here advances, so this editor's carriers order among
+// themselves however the network delivers them and an ack lost
+// on the wire never makes the next edit a false conflict. A
+// size check that encodes the form burns a number and costs
+// nothing: the carrier made after it is sequenced after every
+// carrier made before it, which is the whole of the contract.
+// No field, or a field this script cannot read whole, is the
+// standing editor untouched.
+const ddOrderingField = document.getElementById('dd-ordering');
+let ddOrdering = null;
+if (ddOrderingField) {
+  const served = String(ddOrderingField.value || '')
+    .match(/^v1:(absent|[0-9a-f]{64}):([0-9a-f]{16,64}):([0-9]{1,15}):([0-9]{1,9})$/);
+  if (served) ddOrdering = { base: served[1], editor: served[2],
+    started: Date.now(), carrier: 0 };
+}
+function ddWriteOrdering() {
+  if (ddOrdering && ddOrderingField)
+    ddOrderingField.value = 'v1:' + ddOrdering.base + ':'
+      + ddOrdering.editor + ':' + ddOrdering.started + ':'
+      + ddOrdering.carrier;
+}
+function ddNextCarrier() {
+  if (!ddOrdering) return;
+  ddOrdering.carrier += 1;
+  ddWriteOrdering();
+}
+ddWriteOrdering();
+function ddEncodedForm() {
+  // Urlencoded, the spelling the server parses: FormData itself
+  // leaves a browser as multipart, which nothing here reads, so
+  // a beacon or fetch carrying it would lose the edit silently.
+  ddNextCarrier();
+  const data = new URLSearchParams();
+  new FormData(ddForm).forEach(function(value, key) { data.append(key, value); });
+  data.append('dd_autosave', '1');
+  return data;
+}
+function ddUnsavedInstruction() {
+  const instruction = ddComposeInstruction();
+  // A flight in the air is the pending server state: reverting
+  // to what loaded or was acked while a different text stands
+  // posted is a real newer edit, or the flight would resurrect
+  // the reverted text in silence.
+  // A form submit navigating slowly is the same pending state:
+  // the page still stands and can be typed in, and the submit
+  // landing after a close would resurrect a revert judged
+  // against what loaded instead of what was submitted.
+  const pending = ddPostedInstruction !== null ? ddPostedInstruction
+    : (ddNavigating ? ddSubmittedInstruction : null);
+  if (pending !== null)
+    return instruction === pending ? null : instruction;
+  return instruction === ddSavedInstruction
+      || (ddSavedInstruction === null && instruction === ddLoadedInstruction)
+    ? null : instruction;
+}
+function ddOwedInstruction() {
+  // Unsaved, or acked over a doubted submit of another text with
+  // no flight standing: that submit may have landed after the
+  // ack, so a close, Enter or an explicit press owes the standing
+  // text a carrier. A passive blur and a queued drain judge
+  // unsaved alone, or an ack would be re-carried for ever.
+  const unsaved = ddUnsavedInstruction();
+  if (unsaved !== null) return unsaved;
+  if (ddAutosavePromise) return null;
+  const instruction = ddComposeInstruction();
+  return ddDoubtedInstruction !== null
+      && ddDoubtedInstruction !== instruction ? instruction : null;
+}
+function ddOwnNavigation() {
+  // Only where that navigation really answers for the text: a
+  // form submit carrying it, or a render over text acked or
+  // loaded whole. A hung submit whose re-carry was refused in
+  // words answers for nothing, and its close is still owed.
+  if (!ddNavigating || ddNavigationInstruction === null) return false;
+  const instruction = ddComposeInstruction();
+  return instruction === ddNavigationInstruction
+    && (ddSubmittedInstruction === instruction
+      || ddSavedInstruction === instruction
+      || (ddSavedInstruction === null && ddLoadedInstruction === instruction));
+}
+function ddAckDestinationStands(ack) {
+  // Same-origin ack trusted (Ryan, 18 Dec 2026), but never its
+  // destination blind: only the shape a navigation may take
+  // stands - this origin, under /app/, no query, fragment,
+  // backslash or controls - and an id with an empty segment,
+  // trailing or doubled, is no ack, never laundered by
+  // dropping the empty part. Percent spellings the one parser
+  // stores whole still stand.
+  // Spelled as a prefix and a forbidden set, never an
+  // end-anchored run: the same shape the trim carried, and a
+  // long destination is no place to retry it either.
+  if (ack.play_url.indexOf('/app/') !== 0 || ack.play_url.length <= 5
+    || /[?#\\\u0000-\u0020\u007f]/.test(ack.play_url)) return false;
+  // A leading slash is a spelling the parser stores whole
+  // (/app/<page>); a trailing or doubled empty segment is not.
+  if (ack.id.replace(/^\//, '').split('/').some(function(segment) { return segment === ''; })) return false;
+  // A trusted answer is never a trusted destination: dot segments
+  // in any decoded spelling are no page, and a browser
+  // normalises /app/../logout out of /app/ whole. A percent
+  // slash inside a segment stands - only a segment that is a dot
+  // segment, plain, encoded or beside an encoded slash, refuses.
+  return ack.play_url.slice(5).split('/').every(function(segment) {
+    if (segment === '') return false;
+    // A destination that cannot be read whole is no destination:
+    // a decode that throws (%zz beside dot segments) refuses,
+    // never answers true. Judged at exactly the two decodes the
+    // road itself makes - the URL decode to the id as stored,
+    // then the server's own one unescape of that id, hex pairs
+    // only as Perl reads them - so a double-encoded dot spelling
+    // the server refuses as an id is refused here, while a
+    // percent spelling stored whole, its href escaped again,
+    // stands one level clear and is believed.
+    let stored;
+    try { stored = decodeURIComponent(segment); } catch (e) { return false; }
+    const unescaped = stored.replace(/%([0-9A-Fa-f]{2})/g, function(whole, hex) {
+      return String.fromCharCode(parseInt(hex, 16));
+    });
+    return [stored, unescaped].every(function(spelling) {
+      return spelling.split(/[\/\\]/).every(function(part) {
+        return part !== '' && part !== '.' && part !== '..';
+      });
+    });
+  });
+}
+function ddAckContentTypeStands(response) {
+  // Issue 630: the acknowledgement is believed only under its
+  // own name. The media type must be application/json whole,
+  // case-insensitive, parameters and whitespace allowed - never
+  // a prefix (application/jsonx, application/json-foo), never
+  // containment (a comma-joined duplicated header in either
+  // order is no single type), and no header at all is no name.
+  // Parameters are judged as parameters, token or quoted, so a
+  // comma smuggled past the semicolon is refused with the rest.
+  // Whitespace is HTTP optional whitespace, space and tab alone,
+  // never the JS space class (a no-break space or vertical tab is
+  // no whitespace here), and a quoted parameter carries RFC 9110
+  // qdtext and quoted-pair alone, so a control or DEL, bare or
+  // laundered by a backslash, is refused with the rest.
+  let type;
+  try {
+    type = response.headers && response.headers.get('content-type');
+  } catch (e) { return false; }
+  if (typeof type !== 'string') return false;
+  const token = "[!#$%&'*+\\-.^_`|~0-9A-Za-z]+";
+  const ows = '[ \\u0009]*';
+  const qdtext = '[\\u0009 \\u0021\\u0023-\\u005b\\u005d-\\u007e\\u0080-\\u00ff]';
+  const quotedPair = '\\\\[\\u0009 \\u0021-\\u007e\\u0080-\\u00ff]';
+  const parameter = ows + ';' + ows + token + ows + '=' + ows + '(?:' + token
+    + '|"(?:' + qdtext + '|' + quotedPair + ')*")';
+  return new RegExp('^' + ows + 'application/json(?:' + parameter + ')*' + ows + '$', 'i')
+    .test(type);
+}
+function ddFetchAutosave(force) {
+  if (ddAutosavePromise) {
+    // Asked for during a flight: remembered, never discarded.
+    // When the answer lands the current instruction is judged
+    // again, so an edit blurred in that window saves with no
+    // further input.
+    ddAutosaveQueued = true;
+    return ddAutosavePromise;
+  }
+  ddCancelAutosaveTimer();
+  ddMode.value = 'edit';
+  // Unsaved is the one judge, navigation included: a submit
+  // navigating slowly leaves a live editor, and a newer or
+  // reverted edit over it - even one byte for byte what loaded -
+  // saves here while the page stands, because no closing carrier
+  // can take a large one at all. The submitted text itself is
+  // never posted again.
+  let instruction = ddUnsavedInstruction();
+  if (instruction === null && force) instruction = ddComposeInstruction();
+  if (instruction === null) return null;
+  ddAutosaveDeferred = false;
+  ddPostedInstruction = instruction;
+  const body = ddEncodedForm();
+  // The server is the one parser: no expected id is computed
+  // here at all, and no token rides the request.
+  // Fetch, never a form submit: a submit already navigating to
+  // the editor cannot be turned into the render when Play lands
+  // while the save stands unanswered, and posting Play anyway
+  // would save the same edit twice. Keepalive only inside the
+  // spec's 64KiB quota: past it the browser refuses the request
+  // outright, so a large page saves by an ordinary fetch while
+  // the page stands, and closing over a large unsaved edit
+  // warns instead of dropping it (beforeunload below).
+  const generation = ddGeneration;
+  ddPostedBytes = body.toString().length;
+  ddPostedKeepalive = ddKeepaliveHeldBytes() + ddPostedBytes <= 65536;
+  const hold = ddPostedKeepalive ? ddHoldKeepalive(ddPostedBytes, 'flight') : null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timeout = null;
+  // The editor route always, never wherever a Play submit left
+  // the form pointing, and a fetch that throws where it stands
+  // is a lost answer exactly as a rejection is.
+  let ddFlight;
+  try {
+    ddFlight = fetch(ddEditorFormAction, {
+      method: 'POST', body: body, keepalive: ddPostedKeepalive,
+      signal: controller ? controller.signal : undefined
+    });
+  } catch (e) { ddFlight = Promise.reject(e); }
+  let givenUp = false;
+  let bound = null;
+  if (controller) {
+    timeout = window.setTimeout(function() { controller.abort(); },
+      ddAutosaveTimeoutMs);
+  } else {
+    // No AbortController is no reason for a flight hung for the
+    // page life: a race timer gives it up at the same thirty
+    // seconds into the same lost-answer path, the answer body
+    // hanging included. The request itself cannot be stopped
+    // and may still land server-side, so the disk stands
+    // unknown, never refused, and a flight given up is believed
+    // by nobody when it lands late - it alerts nothing and acks
+    // nothing over a newer edit.
+    bound = new Promise(function(resolve, reject) {
+      timeout = window.setTimeout(function() {
+        givenUp = true;
+        reject(new Error('autosave timed out'));
+      }, ddAutosaveTimeoutMs);
+    });
+  }
+  const judged = ddFlight.then(function(response) {
+    return response.text().then(function(text) {
+      if (givenUp || generation !== ddGeneration) return false;
+      // The structured acknowledgement, required whole, with no
+      // HTML fallback: saved exactly the number 1, a string id
+      // and a string play_url. A stale editor 200, a 204, a
+      // redirected login page, saved as the string "0", a bare
+      // flag naming no page, or a numeric destination stored
+      // nothing this page may trust, so each is a shown failure
+      // and the edit stays unsaved for Play or close to carry.
+      let ack = null;
+      try { ack = JSON.parse(text); } catch (e) { ack = null; }
+      // A 2xx under the wrong name is an invalid acknowledgement,
+      // never a 4xx refusal: it may have stored the edit whole,
+      // so the failure below is shown, nothing is marked saved,
+      // and the same text blurred again asks again.
+      if (!response.ok || response.redirected || !ddAckContentTypeStands(response)
+          || !ack || ack.saved !== 1
+          || typeof ack.id !== 'string' || ack.id === ''
+          || typeof ack.play_url !== 'string' || ack.play_url === ''
+          || !ddAckDestinationStands(ack)) {
+        // Only an explicit 4xx refusal says nothing was stored.
+        // A 2xx without the acknowledgement may have stored it,
+        // and a 5xx says the answer failed, never that the write
+        // did: a server or proxy dying past the rename answers
+        // 500 over a disk standing at the posted text whole.
+        const failure = new Error('autosave ' + response.status);
+        // Only an unredirected 4xx from the url asked: a 404 a
+        // 302 led to, over a write stored whole, says nothing
+        // about the write at all.
+        // A 401 is the session, never the text: nothing was
+        // stored, but the same words save whole once the user
+        // signs in again, and a form submit over it would only
+        // post the edit into the login page. It stands apart
+        // from a refusal of this instruction below.
+        failure.ddUnauthenticated = !response.redirected
+          && (response.status === 401 || response.status === 407);
+        failure.ddRefused = !response.redirected && !failure.ddUnauthenticated
+          && response.status >= 400 && response.status < 500;
+        // A conflict the server named as one, never a bare 409:
+        // a skill page read only and a proxy's own 409 keep the
+        // standing words whole.
+        failure.ddConflict = !response.redirected && response.status === 409
+          && !!ack && ack.conflict === 1;
+        // Issue 672: the missing BOOKMARK is named only when the
+        // server named it - the structured JSON error, exact,
+        // under its own content type. Never a status alone (a
+        // skill 409 and a conflict 409 ride this path), never
+        // client state, never the words as plain text.
+        failure.ddNoBookmark = failure.ddRefused
+          && ddAckContentTypeStands(response)
+          && !!ack && ack.error === 'no BOOKMARK to save';
+        throw failure;
+      }
+      // An ack never answers a doubted submit, however many
+      // carriers stand over it: the doubt stands until a restore
+      // judges it, and every close or press owes the text again.
+      ddRefusedInstruction = null;
+      ddSessionExpired = false;
+      ddAutosavePlayUrl = ack.play_url;
+      ddSavedInstruction = instruction;
+      // The ack names the revision it left standing: the next
+      // carrier follows that, never the bytes this editor was
+      // served, however the server normalised the text.
+      if (ddOrdering && typeof ack.revision === 'string'
+          && /^[0-9a-f]{64}$/.test(ack.revision)) {
+        ddOrdering.base = ack.revision;
+        ddWriteOrdering();
+      }
+      // An ack outranks an unconfirmed submit: the server has
+      // just confirmed this text, so the submitted text is no
+      // longer the pending state. Standing, it made the acked
+      // text unsaved for ever, dropped a revert to the submitted
+      // text exact, and warned over a large acked edit. But an
+      // ack never confirms that submit: it may still land after
+      // this answer and put the disk back, so its text stands
+      // doubted until a cache restore judges it - a restored
+      // page must never believe the ack answered a carrier
+      // nobody answered.
+      if (ddSubmittedInstruction !== null)
+        ddDoubtedInstruction = ddSubmittedInstruction;
+      ddSubmittedInstruction = null; ddSubmittedMode = null;
+      ddClosingCarrier = false;
+      return true;
+    });
+  });
+  ddAutosavePromise = (bound ? Promise.race([judged, bound]) : judged)
+    .catch(function(error) {
+    if (generation !== ddGeneration) return false;
+    // A lost answer - network, abort, timeout - is not a
+    // refusal: the server may stand at the posted text whole.
+    if (error && error.ddUnauthenticated) {
+      // Known state stands and the text stands owed: no refused
+      // text is remembered against a later blur, and every
+      // explicit action probes by fetch first until an answer
+      // in a session clears this, so nothing is ever submitted
+      // whole into a login page.
+      ddSessionExpired = true;
+      if (ddSubmittedInstruction === instruction) {
+        ddDoubtedInstruction = ddSubmittedInstruction;
+        ddSubmittedInstruction = null; ddSubmittedMode = null;
+      }
+      window.alert('Save failed: your session has expired. Sign in again, then Save or Play - the edit is still here.');
+      return false;
+    }
+    if (!error || !error.ddRefused) ddForgetServerState();
+    else {
+      ddSessionExpired = false;
+      // An explicit refusal stored nothing, so the text is still
+      // owed whole: a hung submit of it no longer names the
+      // pending state (Save again and the close must carry it),
+      // and the autosave path stands proven refused for this
+      // exact text, so an explicit Play posts the instruction
+      // itself instead of meeting the same 409 for ever.
+      ddRefusedInstruction = instruction;
+      if (ddSubmittedInstruction === instruction) {
+        ddDoubtedInstruction = ddSubmittedInstruction;
+        ddSubmittedInstruction = null; ddSubmittedMode = null;
+      }
+    }
+    // A conflict the server named is shown in its plain words:
+    // the page changed, the edit was not saved, and the way out,
+    // and nothing here adopts the newer revision. Only an
+    // explicit refusal may say the edit could not be saved; a
+    // timeout, abort, network loss, 5xx or a 2xx with no
+    // acknowledgement confirmed nothing either way (issue 631).
+    // Issue 672's server-named missing BOOKMARK keeps its own
+    // teaching words inside the refusal road; the two names
+    // come from different structured answers, never one.
+    if (error && error.ddConflict)
+      window.alert('Save failed: this page has changed since you loaded it, so your edit was not saved. Reload the page to see the newer version - your text is still here.');
+    else if (error && error.ddRefused)
+      window.alert(error.ddNoBookmark
+        ? 'Save failed: this page has no BOOKMARK yet. Add a BOOKMARK first - it names the page and where it is saved - then save again. The edit is still here.'
+        : 'Save failed: the edit could not be saved.');
+    else ddTellSaveUnknown();
+    return false;
+  }).then(function(saved) {
+    if (timeout !== null) window.clearTimeout(timeout);
+    // Released before the generation judge: a flight frozen
+    // through a cache restore is no longer this page's answer,
+    // but its share is still this page's accounting.
+    ddReleaseKeepalive(hold);
+    if (generation !== ddGeneration) return false;
+    ddAutosavePromise = null;
+    ddPostedInstruction = null;
+    ddPostedBytes = 0;
+    const queued = ddAutosaveQueued;
+    ddAutosaveQueued = false;
+    // A failure renders nothing and strands no intent, judged
+    // before the queued drain: the drain's own ack must never
+    // navigate after the alert.
+    if (!saved && !(queued && ddComposeInstruction() !== instruction
+        && ddRenderOwedText !== null
+        && ddRenderOwedText === ddComposeInstruction()))
+      ddPendingRender = null;
+    ddRenderOwedText = null;
+    // A queued edit was never the one that failed: if what
+    // stands differs from the flight, it saves now either way.
+    if (queued && ddUnsavedInstruction() !== null
+        && (saved || ddComposeInstruction() !== instruction)) { ddFetchAutosave(); return saved; }
+    if (ddPendingRender !== null) {
+      const action = ddPendingRender;
+      // Play is a press, not a blur: text acked over a standing
+      // navigation opens the render, and a newer edit standing
+      // at the ack saves first with the intent kept. A failure
+      // renders nothing and strands no intent.
+      if (!saved) ddPendingRender = null;
+      else if (ddUnsavedInstruction() !== null) ddFetchAutosave();
+      else {
+        ddPendingRender = null;
+        let destination = ddAutosavePlayUrl
+          || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
+          || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
+          || ddEditorFormAction;
+        ddBeginNavigation('render');
+        window.location.href = destination
+          + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
+      }
+    }
+    return saved;
+  });
+  return ddAutosavePromise;
+}
+function ddSubmitEditor(mode, action, explicit) {
+  if (explicit) {
+    // An activated action consumes its press whole: no release
+    // timer stands to autosave behind the click, and no intent
+    // stands to swallow a later blur of a newer edit while a
+    // slow navigation leaves the page present.
+    ddCancelReleaseTimer();
+    ddAutosaveDeferred = false;
+    ddActionIntent = false;
+    if (mode !== 'render') {
+      // Save is the latest intent, exactly as Enter is, judged
+      // before every no-op: a render parked behind a held probe
+      // is superseded even where the posted text is not unsaved
+      // and the press itself posts nothing, and a newer edit
+      // standing over that flight drains by fetch on its ack,
+      // never rendering and never a form navigation for a Save.
+      ddPendingRender = null;
+      if (ddAutosavePromise && ddUnsavedInstruction() !== null)
+        ddAutosaveQueued = true;
+    }
+  }
+  if (explicit && mode === 'render' && ddAutosavePromise
+      && ddPendingRender !== null) {
+    // One parked render, one navigation - but a newer edit typed
+    // over that flight is owed its carrier and that render, never
+    // dropped by the early return when the flight fails.
+    if (ddUnsavedInstruction() !== null) {
+      ddAutosaveQueued = true;
+      ddRenderOwedText = ddComposeInstruction();
+    }
+    return;
+  }
+  if (ddSessionExpired && !ddAutosavePromise
+      && ddUnsavedInstruction() !== null) {
+    // The session stood expired at the last answer: an explicit
+    // action never form-submits the edit into the login page.
+    // It probes by fetch - still expired, the failure is shown
+    // and the text stands in the editor; signed in again, the
+    // ack saves it and Play renders through the pending path.
+    if (mode === 'render') ddPendingRender = action || '';
+    else ddPendingRender = null;
+    ddFetchAutosave();
+    return;
+  }
+  if (ddNavigating) {
+    // No second navigation, ever, but the page still stands:
+    // an explicit action over a newer edit saves it by fetch
+    // while it can, a large one included, its beforeunload
+    // long since fired and no closing carrier able to take it.
+    // An unconfirmed form submit standing keeps the render
+    // guard whole - Play again posts no second navigation or
+    // carrier - but Save over a newer edit is no navigation:
+    // it fetches that edit while the page stands, large included,
+    // or no closing carrier could ever take it. A bare GET
+    // carried nothing, so any action over a newer edit saves it.
+    // Play again over a standing submit posts no second carrier
+    // at the press - the double-submit guard stands - but the
+    // press must not consume the edit for nothing: a newer edit
+    // stands deferred, so blurring away from Play itself saves
+    // it whole while the page stands, a large one included.
+    if (mode !== 'render') ddPendingRender = null;
+    if (mode === 'render' && !ddAutosavePromise
+        && ddRefusedInstruction !== null
+        && ddRefusedInstruction === ddComposeInstruction()) {
+      // The autosave was refused in words - a skill page above
+      // all, read only and never stored. Play posts the typed
+      // instruction itself in render mode, as it does with no
+      // navigation standing; the guard holds against carriers
+      // nobody answered, never against a proven refusal, or the
+      // button would retry that refusal for ever.
+      ddSubmittedInstruction = ddRefusedInstruction;
+      ddSubmittedMode = 'render';
+      ddRefusedInstruction = null;
+      if (action) ddForm.action = action;
+      ddMode.value = 'render';
+      ddComposeInstruction();
+      ddBeginNavigation('render');
+      ddNextCarrier();
+      ddForm.submit();
+    } else if (ddSubmittedInstruction !== null && mode === 'render') {
+      if (ddUnsavedInstruction() !== null) {
+        // A small edit with no flight in front of it still has
+        // its closing carrier, so the double-submit guard keeps
+        // it deferred. A flight standing is the moment a drain
+        // can be owed, small or large: queued behind it, its ack
+        // saves the deferred text with no blur and no new input.
+        // A large one has no closing carrier and no blur may ever
+        // come, so it saves while the page stands either way.
+        // The press was Play, so the ack opens the render too.
+        ddMode.value = 'edit';
+        if (ddAutosavePromise || ddKeepaliveHeldBytes()
+            + ddEncodedForm().toString().length > 65536) {
+          ddPendingRender = action || '';
+          ddFetchAutosave();
+        } else { ddAutosaveDeferred = true; ddPendingRender = action || ''; }
+      } else if (ddSubmittedMode !== 'render') {
+        // The same text, but the standing submit carries an edit,
+        // not a render: Save or Enter navigating slowly or hung
+        // opened nothing, and Play still asks for the render. The
+        // navigation guard and the lock hold whole - no unlock, no
+        // second form navigation over a stopped one - the text is
+        // re-carried by fetch (the hung submit may never land, so
+        // a bare navigation could render the old page) and its ack
+        // opens the render. A render submit standing is the
+        // control: that render already stands, no duplicate.
+        ddPendingRender = action || '';
+        ddFetchAutosave(true);
+      }
+    } else if (ddUnsavedInstruction() !== null) {
+      if (mode === 'render') ddPendingRender = action || '';
+      ddFetchAutosave();
+    } else if (ddDoubtedInstruction !== null
+        && ddDoubtedInstruction !== ddComposeInstruction()) {
+      // The doubt outside the cache: an ack outranked a submit
+      // nobody answered, and that submit may have landed after
+      // it with the page still standing. The editor is locked
+      // over that navigation, but an explicit Play or Save still
+      // asks the page to stand by this text, so it re-carries the
+      // text whole, rendering only for Play, never a bare
+      // navigation over the late submit or silence under an ack
+      // the disk may not honour.
+      if (mode === 'render') ddPendingRender = action || '';
+      ddFetchAutosave(true);
+    } else if (mode === 'render' && ddSubmittedInstruction === null
+        && !(ddNavigationMode === 'render'
+          && ddComposeInstruction() === ddNavigationInstruction)) {
+      // Acked text, no carrier standing and no doubt naming
+      // another text: Play opens the render of the text standing
+      // now - a newer edit acked over a slow navigation, or an
+      // edit navigation that rendered nothing. But a bare GET
+      // records no submitted instruction, so the navigation
+      // itself must name what it renders: the same snapshot
+      // already rendering is the one navigation, never a second
+      // GET running the page CODE twice where the first started.
+      // The watchdog clears the navigation whole, so a stopped
+      // render still retries on a fresh press. A flight standing
+      // is unacked text: the render parks behind it and its ack
+      // opens it, never a bare GET over the older disk.
+      if (ddAutosavePromise) {
+        ddPendingRender = action || '';
+      } else {
+        let destination = ddAutosavePlayUrl
+          || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
+          || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
+          || ddEditorFormAction;
+        ddBeginNavigation('render');
+        window.location.href = destination
+          + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
+      }
+    }
+    return;
+  }
+  // Save over a page nobody touched posts nothing: a canonical
+  // rewrite for nothing drops sections the parser never knew.
+  // Render still opens what stands.
+  if (ddActionWaiting) {
+    // Latest intent wins, judged first: Play after a waiting
+    // Save still renders, and Save after a waiting Play over the
+    // same posted text renders nothing - the no-op return below
+    // swallowed that Save because the posted text is not unsaved.
+    ddWaitingAction = { mode: mode, action: action };
+    return;
+  }
+  if (explicit && !ddAutosavePromise && ddDoubtedInstruction !== null
+      && ddDoubtedInstruction !== ddComposeInstruction()
+      && ddUnsavedInstruction() === null) {
+    // A doubted submit may have landed after the ack over it:
+    // an explicit press re-carries the standing text whole,
+    // never a bare render of the late submit or silence.
+    if (mode === 'render') ddPendingRender = action || '';
+    ddFetchAutosave(true);
+    return;
+  }
+  if (explicit && mode !== 'render' && ddUnsavedInstruction() === null) return;
+  const instruction = ddComposeInstruction();
+  if (explicit && (ddAutosavePromise
+      || (ddSavedInstruction !== null && instruction === ddSavedInstruction))) {
+    // The edit stands posted, or saved, already: this action
+    // posts no second save. It waits for the server, then opens
+    // the render itself, so Play in the in-flight window is
+    // neither duplicated nor dropped. A Save over saved content
+    // is a plain no-op that leaves every guard down, and an edit
+    // typed since the snapshot is a new edit and goes whole.
+    ddActionWaiting = true;
+    ddWaitingAction = { mode: mode, action: action };
+    const generation = ddGeneration;
+    const posted = ddPostedInstruction;
+    const finish = function(saved) {
+      if (generation !== ddGeneration) return;
+      ddActionWaiting = false;
+      const latest = ddWaitingAction || { mode: mode, action: action };
+      ddWaitingAction = null;
+      mode = latest.mode; action = latest.action;
+      if (!saved) {
+        // The edit that failed is not the edit standing: try the
+        // current one whole, exactly once.
+        if (ddComposeInstruction() !== posted) ddSubmitEditor(mode, action, true);
+        return;
+      }
+      if (ddComposeInstruction() !== ddSavedInstruction) {
+        ddSubmitEditor(mode, action, true);
+        return;
+      }
+      if (mode !== 'render') return;
+      let destination = ddAutosavePlayUrl
+        || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
+        || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
+        || ddForm.action;
+      ddBeginNavigation('render');
+      // A bare GET is no carrier: what it renders stands acked
+      // already, and recording the text as submitted made it
+      // pending for good - a newer edit acked over the slow
+      // navigation changed nothing believed, a revert closed
+      // in silence and the acked text posted again and again.
+      // Only an unconfirmed form submit is submitted state.
+      ddSubmittedInstruction = null; ddSubmittedMode = null;
+      window.location.href = destination
+        + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
+    };
+    if (ddAutosavePromise) { ddAutosavePromise.then(finish); }
+    else { finish(true); }
+    return;
+  }
+  ddCancelAutosaveTimer();
+  ddCancelReleaseTimer();
+  ddBeginNavigation(mode);
+  ddSubmittedInstruction = instruction;
+  ddSubmittedMode = mode;
+  if (action) ddForm.action = action;
+  ddMode.value = mode;
   ddComposeInstruction();
+  ddNextCarrier();
+  ddForm.submit();
+}
+function ddAutosaveEditor(released) {
+  // A navigation, carrier or none, is no reason to drop a
+  // blur: unsaved is the one judge. The submitted or acked text
+  // itself fetches nothing, so no second carrier stands beside
+  // a submit of the same text, and a newer edit over a slow GET
+  // or a slow form-submit POST saves while the page stands -
+  // a large one has no closing carrier at all.
+  if (ddForm.contains(document.activeElement)) return;
+  // Focus resting on an action normally means the action may
+  // still be activated, so a plain blur leaves it alone. A
+  // pointer released without a click has already decided
+  // otherwise: that abandoned press saves even with Play
+  // focused, or the edit would sit unsaved for good.
+  if (!released && ddEditorActions.indexOf(document.activeElement) >= 0) return;
+  if (ddRefusedInstruction !== null
+      && ddRefusedInstruction === ddComposeInstruction()) return;
+  ddFetchAutosave();
+}
+// No dirty flag anywhere: the standing text against saved,
+// posted and loaded is the one truth. A flag an input event sets
+// misses every edit the page itself makes - a section added, a
+// block inserted by Tab - and those closed in silence.
+ddForm.addEventListener('focusout', function(event) {
+  if (ddActionIntent || ddEditorActions.indexOf(event.relatedTarget) >= 0) {
+    ddAutosaveDeferred = true;
+    return;
+  }
+  // Deferred, never immediate: focus leaving to nowhere may be
+  // half of a move to Play, and an autosave posted now would
+  // make the Play click a second POST of the same edit. Action
+  // intent inside the window cancels this timer and takes the
+  // edit over as the deferred autosave its own click, or its
+  // abandoned-press timer, answers for.
+  ddCancelAutosaveTimer();
+  ddAutosaveTimer = window.setTimeout(function() {
+    ddAutosaveTimer = null;
+    if (ddActionIntent) { ddAutosaveDeferred = true; return; }
+    ddAutosaveEditor();
+  }, 300);
+});
+ddForm.addEventListener('focusin', function() {
+  ddCancelAutosaveTimer();
+});
+window.addEventListener('beforeunload', function(event) {
+  // A large unsaved edit has no honest closing carrier: beacon
+  // and keepalive fetch both stop at the 64KiB quota. It is
+  // never dropped silently - the save starts now and the close
+  // is warned, so staying lets it land whole.
+  if (ddOwnNavigation()) return;
+  if (ddAutosavePromise && !ddPostedKeepalive) {
+    if (ddUnsavedInstruction() !== null) ddAutosaveQueued = true;
+    event.preventDefault();
+    event.returnValue = 'A large edit is still saving.';
+    return;
+  }
+  // No submitted-text early return: unsaved judges a held
+  // flight beside a revert to the submitted text exact, where
+  // the flight may land last and resurrect its text.
+  if (ddOwedInstruction() === null) return;
+  ddMode.value = 'edit';
+  // The quota is cumulative: a keepalive autosave still in
+  // flight holds its share, so a newer edit that fits alone
+  // may have no closing carrier beside it. Warn, never drop.
+  // Held bytes include a flight frozen through a bfcache
+  // restore: its carrier still holds the browser quota even
+  // though this page's generation no longer owns its answer.
+  if (ddKeepaliveHeldBytes()
+      + ddEncodedForm().toString().length <= 65536) return;
+  // A warned close the user cancels must strand nothing: the
+  // newer edit queues behind the flight and leaves when it
+  // settles, with no further input.
+  if (ddAutosavePromise) ddAutosaveQueued = true;
+  else ddFetchAutosave(true);
+  event.preventDefault();
+  event.returnValue = 'A large unsaved edit is still saving.';
+});
+function ddClosingAckStands(response, text, instruction) {
+  // The saved acknowledgement, required whole exactly as the
+  // autosave requires it - its JSON content type included, by
+  // the autosave's own judge (issue 630): a genuine ack body
+  // under text/html, with no header, or under a prefix name is
+  // no save here either - and naming this page where the page
+  // names plainly: an ack for another plain page confirms
+  // nothing here. An exotic name is the server parser's alone,
+  // as issue 612 ruled - a client spelling judge over FEFF,
+  // percent or nested names rejected saves the disk stood at
+  // whole, so only a plain expected name is compared.
+  let ack = null;
+  try { ack = JSON.parse(text); } catch (e) { ack = null; }
+  if (!response.ok || response.redirected || !ddAckContentTypeStands(response)
+      || !ack || ack.saved !== 1
+      || typeof ack.id !== 'string' || ack.id === ''
+      || typeof ack.play_url !== 'string' || ack.play_url === ''
+      || !ddAckDestinationStands(ack)) return false;
+  const expected = ddExpectedBookmark(instruction) || ddRouteBookmark();
+  const plain = /^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*(?:\/[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)*$/;
+  return !(expected && plain.test(expected) && ack.id !== expected);
+}
+window.addEventListener('pagehide', function() {
+  // What is neither saved nor posted is answered for on the way
+  // out, whatever timer, press or wait it stood on - inside the
+  // blur deferral, over an abandoned press, refocused, or typed
+  // while Play waited on a slow fetch. Content already posted
+  // gets no second copy, and a page leaving by its own submit
+  // sends nothing. The beacon is urlencoded, the one spelling
+  // the server parses; the closing carrier stands recorded, so
+  // a back-forward restore knows it was never confirmed.
+  ddCancelAutosaveTimer();
+  ddCancelReleaseTimer();
+  ddCancelNavigationTimer();
+  ddMode.value = 'edit';
+  if (ddOwnNavigation()) return;
+  if (ddOwedInstruction() === null) return;
+  const body = ddEncodedForm();
+  const bytes = body.toString().length;
+  const instruction = ddComposeInstruction();
+  // Recorded only when handed over, never before a carrier has
+  // taken it: a carrier record standing over an edit nobody
+  // carried invents a doubt, and the restored page re-carries
+  // the loaded text exact for nothing.
+  let beaconed = false;
+  try {
+    beaconed = typeof navigator !== 'undefined' && navigator.sendBeacon
+      && navigator.sendBeacon(ddEditorFormAction, body);
+  } catch (e) { beaconed = false; }
+  // A sendBeacon that throws where it stands - quota, URL or
+  // security in some browsers - falls through to the fetch
+  // below exactly as a refused one does, never out of pagehide
+  // with the closing edit dropped in silence.
+  if (beaconed) {
+    ddClosingCarrier = true;
+    ddClosingInstruction = instruction;
+    ddClosingSeq++;
+    // A beacon holds its share of the one cumulative quota and
+    // answers nothing, so the share stands, timestamped: a
+    // restored page closing over a different large edit must
+    // see it, or that close goes unwarned with both its carriers
+    // refused, and after 120 seconds the carrier is long since
+    // landed or died, so the hold decays instead of warning a
+    // long-lived page for ever.
+    ddHoldKeepalive(bytes, 'beacon');
+    return;
+  }
+  const keepalive = ddKeepaliveHeldBytes() + bytes <= 65536;
+  const hold = keepalive ? ddHoldKeepalive(bytes, 'closing') : null;
+  let flight;
+  try {
+    flight = fetch(ddEditorFormAction,
+      { method: 'POST', body: body, keepalive: keepalive });
+  } catch (e) {
+    // Nothing was handed over: no carrier stands recorded and
+    // no share stands held for a request that never left.
+    ddReleaseKeepalive(hold);
+    return;
+  }
+  ddClosingCarrier = true;
+  ddClosingInstruction = instruction;
+  const seq = ++ddClosingSeq;
+  // Handover is provisional, never saved. This fetch has no
+  // timeout, so its answer may land while the page stands or
+  // after a cache restore revives it, across any generation:
+  // a rejection, or an answer carrying no saved acknowledgement
+  // for this page, clears this carrier, leaves the disk unknown
+  // and tells the user, and the next autosave or close re-sends
+  // the whole edit. The share releases on settle either way. A
+  // saved ack releases the share and the carrier record stands,
+  // so a restore still doubts the carriers nobody answered
+  // beside it: re-carrying an acked text costs one carrier,
+  // believing the ack answered them all costs the edit.
+  Promise.resolve(flight).then(function(response) {
+    return response.text().then(function(text) {
+      return ddClosingAckStands(response, text, instruction);
+    });
+  }).catch(function() { return false; }).then(function(acked) {
+    ddReleaseKeepalive(hold);
+    if (acked) return;
+    if (seq === ddClosingSeq) {
+      ddClosingCarrier = false;
+      ddClosingInstruction = null;
+    }
+    ddForgetServerState();
+    ddTellSaveUnknown();
+  });
+});
+window.addEventListener('pageshow', function(event) {
+  // Only a back-forward cache restore revives a page whose
+  // submit-once flags already fired; an ordinary pageshow
+  // resets nothing, so the double-submit guard stands.
+  if (!event.persisted) return;
+  // Guards and flights reset; what is still dirty stands, so an
+  // unsaved edit frozen into the cache is still answered for
+  // when the restored page closes. A flight, submit or closing
+  // carrier standing unconfirmed at the freeze may have stored
+  // its text while this page slept, and its answer is discarded
+  // below, so the remembered server state goes with it.
+  // Only a carrier of a different text makes the disk unknown:
+  // an unedited page Played and restored carried what loaded,
+  // stored or refused the disk stands there either way, and
+  // forgetting it would post a save nobody made and alert over
+  // its refusal.
+  const known = ddSavedInstruction !== null ? ddSavedInstruction : ddLoadedInstruction;
+  const unconfirmed = [];
+  if (ddAutosavePromise) unconfirmed.push(ddPostedInstruction);
+  // A bare GET is no carrier, restore included: navigating
+  // with nothing submitted confirms nothing and doubts nothing,
+  // so the ack it stood on survives the freeze.
+  if (ddSubmittedInstruction !== null) unconfirmed.push(ddSubmittedInstruction);
+  // A submit an ack outranked is still unconfirmed: landing
+  // after that ack it put the disk back at its own text while
+  // this page believed the acked one. The doubt is consumed
+  // here, the navigation it rode being over.
+  if (ddDoubtedInstruction !== null) unconfirmed.push(ddDoubtedInstruction);
+  ddDoubtedInstruction = null;
+  if (ddClosingCarrier) unconfirmed.push(ddClosingInstruction);
+  if (unconfirmed.some(function(text) { return text !== known; })) ddForgetServerState();
+  // A closing fetch hold this freeze stood over is the frozen
+  // closing carrier, the one hold beside a beacon that decays:
+  // it has no timeout to settle it, and 120 seconds from the
+  // carrier it is long since landed or died. A flight hold
+  // never decays here - its thirty second bound settles it
+  // across this restore and the settle releases it.
+  ddKeepaliveHolds.forEach(function(hold) {
+    if (hold.kind === 'closing') hold.decays = true;
+  });
+  ddClosingCarrier = false;
+  ddClosingInstruction = null;
+  // The form stands as the editor loaded it, never in the mode
+  // or at the destination a pre-freeze Play left standing, or
+  // implicit Enter would submit that render again.
+  ddMode.value = 'edit';
+  ddForm.action = ddEditorFormAction;
+  ddDoubtedInstruction = null;
+  ddGeneration++;
+  ddNavigating = false;
+  ddLockEditor(false);
+  ddSubmittedInstruction = null; ddSubmittedMode = null;
+  ddWaitingAction = null;
+  ddActionWaiting = false;
+  ddActionIntent = false;
+  ddAutosavePromise = null;
+  ddPostedInstruction = null;
+  ddAutosaveQueued = false;
+  ddPendingRender = null;
+  ddRefusedInstruction = null;
+  ddCancelReleaseTimer();
+  ddCancelAutosaveTimer();
+  ddCancelNavigationTimer();
+  if (ddNavigationNotice) ddNavigationNotice.textContent = '';
+});
+ddForm.addEventListener('submit', function(event) {
+  // Enter goes through the machine: content posted or saved is
+  // never submitted again, and a waiting Play keeps the one
+  // navigation.
+  const instruction = ddComposeInstruction();
+  // Enter is the latest edit intent, exactly as Save is: a
+  // pending render standing behind a flight is superseded.
+  ddPendingRender = null;
+  // And a Play standing waiting on the flight, not only a
+  // pending render behind one: Enter is the latest intent, so
+  // the ack lands and nothing renders.
+  if (ddActionWaiting) ddWaitingAction = { mode: 'edit', action: null };
+  if (ddNavigating) {
+    // Enter is not a second Play: no submit stands beside the
+    // navigation in any mode, and a newer edit over it saves by
+    // fetch while the page stands.
+    event.preventDefault();
+    if (ddUnsavedInstruction() !== null) ddFetchAutosave();
+    return;
+  }
+  if (!ddAutosavePromise && !ddActionWaiting
+      && ddUnsavedInstruction() === null && ddOwedInstruction() !== null) {
+    // Enter over a doubted ack re-carries the standing text,
+    // exactly as Save does, never silence because it was acked once.
+    event.preventDefault();
+    ddFetchAutosave(true);
+    return;
+  }
+  if (ddAutosavePromise || ddActionWaiting || instruction === ddSavedInstruction) {
+    event.preventDefault();
+    if (ddAutosavePromise && instruction !== ddPostedInstruction) ddAutosaveQueued = true;
+    return;
+  }
+  // Nobody edited, or typing was reverted byte for byte: Enter
+  // posts no form at all, exactly as blur and close post nothing.
+  if (ddUnsavedInstruction() === null) { event.preventDefault(); return; }
+  if (ddSessionExpired) {
+    event.preventDefault();
+    ddFetchAutosave();
+    return;
+  }
+  ddSubmittedInstruction = instruction;
+  ddSubmittedMode = 'edit';
+  ddBeginNavigation('edit');
+  ddCancelAutosaveTimer();
+  ddCancelReleaseTimer();
+  ddNextCarrier();
+});
+ddEditorActions.forEach(function(button) {
+  // Intent before focus moves: some browsers never focus a button
+  // on click, so relatedTarget alone cannot name where focus went.
+  // A fresh press also cancels any release timer a previous press
+  // left standing, so that timer can never autosave in the middle
+  // of a held press and beat its click.
+  function ddNoteActionIntent() {
+    ddActionIntent = true;
+    ddCancelReleaseTimer();
+    if (ddCancelAutosaveTimer()) ddAutosaveDeferred = true;
+  }
+  button.addEventListener('pointerdown', ddNoteActionIntent);
+  button.addEventListener('mousedown', ddNoteActionIntent);
+  // Fresh focus on an action decides again: a release timer an
+  // abandoned press left standing must not autosave while focus
+  // rests here and beat the Enter or Space that follows. Leaving
+  // the action unactivated still runs the deferred autosave below.
+  button.addEventListener('focus', function() {
+    ddCancelReleaseTimer();
+    if (ddCancelAutosaveTimer()) ddAutosaveDeferred = true;
+  });
+  button.addEventListener('focusout', function(event) {
+    if (ddForm.contains(event.relatedTarget)) {
+      ddActionIntent = false;
+      ddAutosaveDeferred = false;
+      return;
+    }
+    if (ddEditorActions.indexOf(event.relatedTarget) >= 0) return;
+    ddActionIntent = false;
+    if (!ddAutosaveDeferred) return;
+    window.setTimeout(function() { ddAutosaveEditor(); }, 0);
+  });
+});
+function ddReleaseActionIntent() {
+  if (!ddActionIntent) return;
+  // The click that follows a real activation submits at once; a
+  // pointer released off the button never clicks, so the deferred
+  // autosave stands instead of the edit sitting unsaved. The timer
+  // is kept so a fresh press can cancel it before it fires, and a
+  // second release cancels the first timer rather than orphaning
+  // it to fire under a later held press.
+  ddCancelReleaseTimer();
+  ddReleaseTimer = window.setTimeout(function() {
+    ddReleaseTimer = null;
+    ddActionIntent = false;
+    if (ddAutosaveDeferred) ddAutosaveEditor(true);
+  }, 500);
+}
+window.addEventListener('pointerup', ddReleaseActionIntent);
+// A mouse with no pointer events sets the same intent on
+// mousedown, so its mouseup must release it the same way,
+// bubbling to the window from wherever it lands, or every later
+// blur defers against a press that ended long ago. A real click
+// still wins: it cancels the release timer whole, and no
+// watchdog stands anywhere, so a press genuinely held never
+// autosaves under itself and beats its own click.
+window.addEventListener('mouseup', ddReleaseActionIntent);
+window.addEventListener('blur', function() {
+  // The window losing focus mid-press - Alt-Tab, an OS gesture,
+  // a drag out - may deliver no pointerup or pointercancel at
+  // all. The press is over either way, so the intent clears and
+  // the deferred autosave runs, kept in the release timer as a
+  // cancel keeps it, so a fresh press can still take it over.
+  if (!ddActionIntent) return;
+  ddActionIntent = false;
+  ddCancelReleaseTimer();
+  if (ddAutosaveDeferred) {
+    ddReleaseTimer = window.setTimeout(function() {
+      ddReleaseTimer = null;
+      ddAutosaveEditor(true);
+    }, 0);
+  }
+});
+window.addEventListener('pointercancel', function() {
+  ddActionIntent = false;
+  ddCancelReleaseTimer();
+  // Kept in the release timer, never a bare timeout: a fresh
+  // press in the same task cancels it before it can autosave
+  // under that press and beat its click.
+  if (ddAutosaveDeferred) {
+    ddReleaseTimer = window.setTimeout(function() {
+      ddReleaseTimer = null;
+      ddAutosaveEditor(true);
+    }, 0);
+  }
 });
 if (ddPlayButton) {
   ddPlayButton.addEventListener('click', function() {
-    ddMode.value = 'render';
-    ddComposeInstruction();
-    ddForm.submit();
+    // data-play-url is the destination Play uses: the typed
+    // instruction is posted there in render mode, so the server
+    // saves it and answers the rendered page, never a render of
+    // whatever stood saved before the typing. The dd_play marker
+    // is what names this as the editor save: an instruction field
+    // alone never does, so ordinary posts a bookmark forwards
+    // stay on their own path, and a nested id ending in a source
+    // or action shape still saves whole.
+    const playUrl = (ddPlayButton.dataset && ddPlayButton.dataset.playUrl)
+      || ddPlayButton.getAttribute('data-play-url');
+    ddSubmitEditor('render', playUrl
+      ? playUrl + (playUrl.indexOf('?') >= 0 ? '&' : '?') + 'dd_play=1'
+      : playUrl, true);
   });
 }
-const ddPreviewButton = document.getElementById('editor-preview-button');
-const ddSaveButton = document.getElementById('editor-save-button');
 if (ddPreviewButton) {
   ddPreviewButton.addEventListener('click', function() {
-    ddMode.value = 'render';
-    ddComposeInstruction();
-    ddForm.submit();
+    ddSubmitEditor('render', null, true);
   });
 }
 if (ddSaveButton) {
   ddSaveButton.addEventListener('click', function() {
-    ddMode.value = 'edit';
-    ddComposeInstruction();
-    ddForm.submit();
+    ddSubmitEditor('edit', null, true);
   });
 }
 window.addEventListener('resize', function() {
@@ -2908,23 +4946,41 @@ window.addEventListener('resize', function() {
 });
 ddSource.value = __SOURCE_JSON__;
 ddLoadBlocks(ddSource.value);
+// A refused save answered this editor with text nothing stored:
+// it stands unsaved, never loaded, or Play would believe it and
+// open the old page bare over the refusal.
+ddLoadedInstruction = __LOADED_INSTRUCTION__;
 </script>
 </body>
 </html>
 HTML
 
-    $html =~ s/__TITLE__/$title/g;
+    # One substitution pass over the template alone: replacements
+    # are never rescanned, so every literal placeholder word a
+    # user typed - form action, source, title, bar, even a word
+    # the template no longer carries - stands whole in the text
+    # loaded and on disk saved back.
     my ( $section_states, $first_section, $section_bodies ) = _editor_section_states($raw_source);
     my $request_tier = ( $page->{meta}{request_context} || {} )->{tier} || '';
-    $html =~ s/__BAR_HTML__/_editor_topbar_html($title, $urls->{render} || '', $request_tier eq 'helper' ? 1 : 0, _editor_user_html($page))/ge;
-    $html =~ s/__CHROME_HTML__/$self->_editor_root_chrome_html($page, $urls)/ge;
-    $html =~ s/__RAIL_HTML__/_editor_rail_html($section_states, $first_section, $section_bodies)/ge;
-    $html =~ s/__INTRO_HTML__/_editor_intro_html($section_states)/ge;
-    $html =~ s/__GUIDE_HTML__/_editor_guide_html($section_states)/ge;
-    $html =~ s/__ADDABLES_HTML__/_editor_addables_html($section_states)/ge;
-    $html =~ s/__SOURCE__/$source/g;
-    $html =~ s/__SOURCE_JSON__/_json_for_inline_script($raw_source)/ge;
-    $html =~ s/__FORM_ACTION__/_escape_html_attr($form_action)/ge;
+    my %template = (
+        TITLE       => $title,
+        BAR_HTML    => _editor_topbar_html($title, $urls->{render} || '', $request_tier eq 'helper' ? 1 : 0, _editor_user_html($page)),
+        CHROME_HTML => $self->_editor_root_chrome_html($page, $urls),
+        RAIL_HTML   => _editor_rail_html($section_states, $first_section, $section_bodies),
+        INTRO_HTML  => _editor_intro_html( $section_states, $page->{meta}{missing_address} ),
+        GUIDE_HTML  => _editor_guide_html( $section_states, $page->{meta}{source_kind} || '', $page->id // '' ),
+        ADDABLES_HTML => _editor_addables_html($section_states),
+        NOTICE_HTML => ( $page->{meta}{editor_notice}
+            ? '<p class="editor-guide-alert" role="alert">'
+              . _escape_html( $page->{meta}{editor_notice} ) . '</p>'
+            : '' ),
+        LOADED_INSTRUCTION => $page->{meta}{editor_notice} ? 'null' : 'ddComposeInstruction()',
+        SOURCE      => $source,
+        SOURCE_JSON => _json_for_inline_script($raw_source),
+        FORM_ACTION => _escape_html_attr($form_action),
+        ORDERING_HTML => $self->_ordering_field_html($page),
+    );
+    $html =~ s/__([A-Z_]+)__/exists $template{$1} ? $template{$1} : "__$1__"/ge;
     return $html;
 }
 
@@ -2944,7 +5000,12 @@ HTML
 # and a transient page's share link is the token URL, so it
 # is advertised only when transient token URLs are allowed,
 # the same guard the rendered path applies first in
-# _render_page_html.
+# _render_page_html. Identity gets the same treatment
+# (issue 686): the editor topbar already shows the user
+# once and, for a helper, Logout with id="logout-url", so
+# this caller tells the chrome identity_in_caller and the
+# strip carries machine status and the share link only -
+# and no strip at all when nothing is left to show.
 # Input: page document object and the page route URLs hash
 # reference from _page_route_urls.
 # Output: chrome HTML string, or an empty string when the
@@ -2963,6 +5024,7 @@ sub _editor_root_chrome_html {
             render => '',
             source => $urls->{source} || '',
         },
+        { identity_in_caller => 1 },
     );
 }
 
@@ -3053,15 +5115,15 @@ sub _editor_rail_state_line {
         }
         return 'Already on this page';
     }
-    return 'An icon for the page.'
+    return 'An icon for the page - click to add it, Tab never creates it'
       if $name eq 'ICON';
-    return 'Browser and search settings - add it here, Tab never creates it'
+    return 'Browser and search settings - click to add it, Tab never creates it'
       if $name eq 'HEAD';
     return 'A saved link that appears on the page.'
       if $name eq 'BOOKMARK';
     return 'A note kept with the page.'
       if $name eq 'NOTE';
-    return 'Not on this page yet - the visible page content'
+    return 'The visible page content.'
       if $name eq 'HTML';
     return 'First code block, then CODE2, CODE3, CODE4 upward'
       if $name eq 'CODE1';
@@ -3070,6 +5132,75 @@ sub _editor_rail_state_line {
     return 'Data the page keeps for its code to read.'
       if $name eq 'STASH';
     return 'Not on this page yet';
+}
+
+# _editor_canonical_states($states)
+# One entry per CODE number: CODE03 and CODE3 are the same block,
+# the canonical label stands, and a present spelling beats an
+# empty or missing one.
+# Input: section states hash reference.
+# Output: new hash reference.
+sub _editor_canonical_states {
+    my ($states) = @_;
+    my %out;
+    my %rank = ( missing => 0, 'present and empty' => 1, present => 2 );
+    for my $name ( keys %$states ) {
+        my $key = $name;
+        if ( $name =~ /\ACODE(\d+)\z/ ) {
+            # CODE9999 is the named maximum (Ryan, 18 Dec 2026):
+            # zero and anything above it is not listed, however
+            # spelled. String work only, so twenty digits can
+            # never become scientific notation.
+            ( my $digits = $1 ) =~ s/\A0+//;
+            next if $digits eq '' || length($digits) > 4;
+            $key = "CODE$digits";
+        }
+        if ( !exists $out{$key}
+            || ( $rank{ $states->{$name} } // 0 ) > ( $rank{ $out{$key} } // 0 ) )
+        {
+            $out{$key} = $states->{$name};
+        }
+    }
+    return \%out;
+}
+
+# _editor_code_gaps($states)
+# The CODE gaps below the highest present number (issue 598):
+# CODE1 excluded, the total missing deciding the bound, never
+# one run. Ten or fewer list individually; beyond ten each
+# contiguous run collapses to one range, a singleton single.
+# Input: section states hash reference.
+# Output: highest number, total gaps, and the runs as
+# [first, last] pairs.
+sub _editor_code_gaps {
+    my ($states) = @_;
+    # Arithmetic over the present numbers, never a walk of the
+    # span: one huge CODE number must not hold the render.
+    my @present = sort { $a <=> $b }
+      grep { $_ >= 2 }
+      map { /\ACODE(\d+)\z/ && ( $states->{$_} || 'missing' ) ne 'missing' ? $1 + 0 : () }
+      keys %$states;
+    my $highest = @present ? $present[-1] : ( $states->{CODE1} ? 1 : 0 );
+    my @runs;
+    my $total = 0;
+    my $next  = 2;
+    for my $n (@present) {
+        if ( $n > $next ) {
+            push @runs, [ $next, $n - 1 ];
+            $total += $n - $next;
+        }
+        $next = $n + 1;
+    }
+    return ( $highest, $total, \@runs, \@present );
+}
+
+# _editor_gap_label($run)
+# One gap run's name: CODE2 single, CODE2-CODE98 a range.
+# Input: [first, last] pair.
+# Output: label string.
+sub _editor_gap_label {
+    my ($run) = @_;
+    return $run->[0] == $run->[1] ? "CODE$run->[0]" : "CODE$run->[0]-CODE$run->[1]";
 }
 
 # _editor_rail_html($states, $first, $bodies)
@@ -3083,13 +5214,28 @@ sub _editor_rail_state_line {
 # Output: HTML string.
 sub _editor_rail_html {
     my ( $states, $first, $bodies ) = @_;
+    $states = _editor_canonical_states($states);
     my @names = @EDITOR_SECTION_ORDER;
-    my $highest = 0;
-    for my $name ( keys %$states ) {
-        if ( $name =~ /\ACODE(\d+)\z/ && $1 > $highest ) { $highest = $1; }
-    }
-    for my $n ( 2 .. $highest ) {
-        push @names, "CODE$n" if $states->{"CODE$n"};
+    my %gap_purpose;
+    my ( $highest, $gap_total, $gap_runs, $code_present ) = _editor_code_gaps($states);
+    my @code_items = sort { $a->[0] <=> $b->[0] }
+      ( ( map { [ $_, 'present' ] } @$code_present ), ( map { [ $_->[0], 'run', $_ ] } @$gap_runs ) );
+    for my $item (@code_items) {
+        if ( $item->[1] eq 'present' ) { push @names, "CODE$item->[0]"; next; }
+        my $run = $item->[2];
+        if ( $gap_total <= 10 ) {
+            for my $n ( $run->[0] .. $run->[1] ) {
+                push @names, "CODE$n";
+                $gap_purpose{"CODE$n"} = 'A code block, in number order.';
+            }
+        }
+        else {
+            my $label = _editor_gap_label($run);
+            push @names, $label;
+            my $count = $run->[1] - $run->[0] + 1;
+            $gap_purpose{$label} =
+              $count == 1 ? 'A code block, in number order.' : "$count code blocks, in number order.";
+        }
     }
     my @entries;
     for my $name (@names) {
@@ -3097,6 +5243,8 @@ sub _editor_rail_html {
         my $entry_class = 'editor-rail-entry';
         $entry_class .= ' active'
           if defined $first && $name eq $first;
+        $entry_class .= ' editor-rail-add'
+          if ( $name eq 'HEAD' || $name eq 'ICON' ) && $state eq 'missing';
         my $chip_class = 'editor-rail-state';
         my $inner =
             '<span class="editor-rail-name">'
@@ -3104,11 +5252,11 @@ sub _editor_rail_html {
           . '</span> <span class="' . $chip_class . '">'
           . _editor_rail_tag( $name, $state )
           . '</span><span class="editor-rail-purpose">'
-          . _editor_rail_state_line( $name, $state, $bodies->{$name} )
+          . ( $gap_purpose{$name} || _editor_rail_state_line( $name, $state, $bodies->{$name} ) )
           . '</span>';
         my $attrs = '';
-        if ( $name eq 'HEAD' && $state eq 'missing' ) {
-            $attrs = ' href="#" onclick="ddAddSection(\'HEAD\'); return false;"';
+        if ( ( $name eq 'HEAD' || $name eq 'ICON' ) && $state eq 'missing' ) {
+            $attrs = ' href="#" onclick="ddAddSection(\'' . $name . '\'); return false;"';
         }
         push @entries,
           '<a class="' . $entry_class . '"' . $attrs . '>' . $inner . '</a>';
@@ -3162,7 +5310,7 @@ sub _editor_topbar_html {
     if ( defined $play_url && $play_url ne '' ) {
         $play =
             '<button type="button" class="chrome-button" id="play-button" data-play-url="'
-          . _escape_html_attr($play_url) . '">Play</button>';
+          . _escape_html_attr($play_url) . '" title="Open the rendered page" aria-label="Open the rendered page">Play</button>';
     }
     my $logout = $show_logout ? '<a href="/logout" id="logout-url" class="editor-topbar-logout">Logout</a>' : '';
     return
@@ -3176,14 +5324,29 @@ sub _editor_topbar_html {
       . '</div></header>';
 }
 
-# _editor_intro_html($states)
+# _editor_intro_html($states, $missing_address)
 # Renders the centre's introduction card. On the blank starting
 # point it states that starting point; on a page that already
-# holds its own blocks it says so in general words.
-# Input: section states hash reference.
+# holds its own blocks it says so in general words. Issue 698:
+# a missing named page is neither, and its template blocks must
+# never be read as existence, so the missing state travels in
+# whole from _missing_named_page_response as the canonical
+# address and is stated first, before any block inference.
+# Input: section states hash reference, and for a missing named
+# page its canonical percent-encoded /app/<id> address, else
+# undef.
 # Output: HTML string.
 sub _editor_intro_html {
-    my ($states) = @_;
+    my ( $states, $missing_address ) = @_;
+    if ( defined $missing_address && $missing_address ne '' ) {
+        return '<section class="editor-intro">'
+          . '<h1>This page does not exist yet</h1>'
+          . '<p>No page is saved at ' . _escape_html($missing_address)
+          . '. This is a blank starting point for that address. '
+          . 'Check the address if you expected an existing page; save this page to create it here.</p>'
+          . '</section>';
+    }
+    $states = _editor_canonical_states($states);
     my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
     my $blank =
          ( $states->{TITLE} || '' ) eq 'present'
@@ -3192,13 +5355,13 @@ sub _editor_intro_html {
     my $text;
     if ($blank) {
         $text =
-            '<h1>Start your first page - here is what you actually have</h1>'
-          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>';
+            '<h1>Start a new page - here is what you actually have</h1>'
+          . '<p>This blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>';
     }
     else {
         $text =
             '<h1>Editing this page</h1>'
-          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section, on the page or not.</p>';
+          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section up to CODE9999, on the page or not.</p>';
     }
     return '<section class="editor-intro">' . $text . '</section>';
 }
@@ -3212,20 +5375,25 @@ sub _editor_intro_html {
 # blocks - then the HEAD alert before How Tab works, and the
 # Tab sequence as an ordered list with its closing paragraph.
 # The HEAD alert stands only while HEAD is missing.
-# Input: section states hash reference.
+# Input: section states hash reference, source kind, page id.
 # Output: HTML string.
 sub _editor_guide_html {
-    my ($states) = @_;
+    my ( $states, $source_kind, $page_id ) = @_;
+    $source_kind = '' if !defined $source_kind;
+    $page_id     = '' if !defined $page_id;
+    $states = _editor_canonical_states($states);
     my @listed = @EDITOR_SECTION_ORDER;
-    my $highest = 0;
-    for my $name ( keys %$states ) {
-        if ( $name =~ /\ACODE(\d+)\z/ && $1 > $highest ) { $highest = $1; }
-    }
-    for my $n ( 2 .. $highest ) {
-        push @listed, "CODE$n" if $states->{"CODE$n"};
-    }
+    my ( $highest, $gap_total, $gap_runs, $code_present ) = _editor_code_gaps($states);
+    push @listed, map { "CODE$_" } @$code_present;
     my @present = grep { ( $states->{$_} || 'missing' ) ne 'missing' } @listed;
     my @missing = grep { ( $states->{$_} || 'missing' ) eq 'missing' } @listed;
+    if ( $gap_total && $gap_total <= 10 ) {
+        push @missing, map { "CODE$_" } map { $_->[0] .. $_->[1] } @$gap_runs;
+    }
+    elsif ($gap_total) {
+        push @missing,
+          "$gap_total code blocks (" . join( ', ', map { _editor_gap_label($_) } @$gap_runs ) . ')';
+    }
     my $count   = scalar @present;
     my $list_for = sub {
         my (@items) = @_;
@@ -3234,6 +5402,9 @@ sub _editor_guide_html {
         return $items[0] . ' and ' . $items[1] if @items == 2;
         return join( ', ', @items[ 0 .. $#items - 1 ] ) . ' and ' . $items[-1];
     };
+    # A collapsed gap item stands for many sections; the verb
+    # agrees with the sections, never the item count.
+    my $missing_sections = @missing + ( $gap_total > 10 ? $gap_total - 1 : 0 );
     my $list = $list_for->(@present);
     my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
     my $blank =
@@ -3249,7 +5420,7 @@ sub _editor_guide_html {
           . ( $count == 1 ? ' block present' : ' blocks present' )
           . ( $count ? " ($list)" : '' )
           . ( @missing
-              ? '. ' . $list_for->(@missing) . ( @missing == 1 ? ' is not created yet.' : ' are not created yet.' )
+              ? '. ' . $list_for->(@missing) . ( $missing_sections == 1 ? ' is not created yet.' : ' are not created yet.' )
               : ' - every section is on this page.' );
     }
     else {
@@ -3260,7 +5431,7 @@ sub _editor_guide_html {
           . ( $count == 1 ? ' block present' : ' blocks present' )
           . ( $count ? " ($list)" : '' )
           . ( @missing
-              ? '. ' . $list_for->(@missing) . ( @missing == 1 ? ' is not created yet.' : ' are not created yet.' )
+              ? '. ' . $list_for->(@missing) . ( $missing_sections == 1 ? ' is not created yet.' : ' are not created yet.' )
               : ' - every section is on this page.' );
     }
     my $alert = '';
@@ -3268,14 +5439,28 @@ sub _editor_guide_html {
         $alert =
             '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list.</p>';
     }
+    # Issue 672: saving taught the way saving judges it, never by
+    # block presence alone. A skill page is read only; a saved or
+    # named page saves whatever its BOOKMARK says, because the
+    # route fills an empty id; a transient page saves only with an
+    # id, and the parser has already trimmed an empty or whitespace
+    # BOOKMARK to none. BOOKMARK 0 is an id: judged by length.
+    my $saving =
+        $source_kind eq 'skill'
+      ? 'This is a skill page. Skill pages are read only, so edits here are not saved.'
+      : ( $source_kind eq 'saved' || $page_id ne '' )
+      ? 'Edits save automatically when you move out of the editor, and Save page saves straight away.'
+      : 'This page cannot save yet. Add a BOOKMARK first - it names the page and where it is saved. After that, edits save automatically when you move out of the editor, and Save page saves straight away.';
     return
         '<aside class="editor-guide"><h2>' . $heading . '</h2>'
       . '<p class="editor-guide-check">' . $starting . '</p>'
       . $alert
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
-      . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
-      . '<p>Each section that is not on this page yet carries its own purpose line in the section list, so you can see what it is for before you add it.</p>'
+      . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2, then CODE3 upward</li></ol>'
+      . '<p>Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.</p>'
+      . '<h3>How saving works</h3>'
+      . '<p>' . $saving . '</p>'
       . '</aside>';
 }
 
@@ -3290,6 +5475,7 @@ sub _editor_guide_html {
 # Output: HTML string, empty when nothing is addable.
 sub _editor_addables_html {
     my ($states) = @_;
+    $states = _editor_canonical_states($states);
     my @blocks;
     for my $name (qw(HEAD HTML CODE1)) {
         next if ( $states->{$name} || 'missing' ) ne 'missing';
@@ -3548,8 +5734,8 @@ sub _render_page_html {
     my %action_urls;
     for my $action ( @{ $page->as_hash->{actions} || [] } ) {
         next if ref($action) ne 'HASH' || !$action->{id};
-        my $saved_action_url = $self->_saved_page_href( $page->id || '' );
-        $saved_action_url .= '/action/' . uri_escape( $action->{id} ) if $saved_action_url ne '';
+        my $saved_action_url = $self->_saved_page_href( $page->id // '' );
+        $saved_action_url .= '/action/' . uri_escape( _utf8_bytes( $action->{id} ) ) if $saved_action_url ne '';
         my $atoken = $self->{actions}
           ? $self->{actions}->encode_action_payload(
               action => $action,
@@ -3596,7 +5782,7 @@ sub _effective_current_page {
     my ( $self, $page ) = @_;
     my $request_context = $page->{meta}{request_context} || {};
     my $request_path = $request_context->{path} || '';
-    my $page_id = $page->id || '';
+    my $page_id = $page->id // '';
 
     return $self->_saved_page_url($page_id)
       if $request_path eq '/'
@@ -3615,7 +5801,7 @@ sub _effective_current_page {
 sub _nav_items_html {
     my ( $self, %args ) = @_;
     my $page = $args{page} || return '';
-    my $page_id = $page->id || '';
+    my $page_id = $page->id // '';
     return '' if $page_id =~ m{\Anav/};
     return '' if ( $page->{meta}{skill_route_id} || '' ) =~ m{\Anav/};
 
@@ -3646,6 +5832,16 @@ sub _nav_items_html {
                 };
                 if ( !$nav_entry ) {
                     next if $@ =~ /Instruction document did not contain any sections/;
+                    if ( $@ =~ /\AInvalid (?:page|nav fragment) id/ ) {
+                        # Issue 655: discovery already skips an id no
+                        # page can carry, so this is the race or a
+                        # caller-supplied inventory. One legacy file
+                        # must never re-die into every render.
+                        warn 'Skipping invalid nav entry '
+                          . _loggable_nav_entry($nav_id)
+                          . ": invalid page id, file left untouched\n";
+                        next;
+                    }
                     die $@ if $@;
                     $saved_nav_cacheable = 0;
                     $nav_entry = eval { $self->_load_named_page($nav_id) };
@@ -3661,7 +5857,7 @@ sub _nav_items_html {
             }
 
             if ( $nav_entry->{kind} eq 'literal' ) {
-                $saved_html .= qq{<li data-nav-id="} . _escape_html_attr($nav_id) . qq{">}
+                $saved_html .= qq{<li data-nav-id="} . _escape_html_attr( _utf8_text($nav_id) ) . qq{">}
                   . $nav_entry->{body} . '</li>';
                 next;
             }
@@ -3688,6 +5884,7 @@ sub _nav_items_html {
                         headers      => { host => $self->{_current_request_context}{host} || '' },
                     ),
                     source          => $nav_page->{meta}{source_kind} || 'saved',
+                    params_are_state => 1,
                     runtime_context => {
                         %{ $runtime_context },
                         current_page => $current_page,
@@ -3696,7 +5893,7 @@ sub _nav_items_html {
             }
             my $fragment = $self->_page_fragment_html($nav_page);
             next if $fragment eq '';
-            $saved_html .= qq{<li data-nav-id="} . _escape_html_attr($nav_id) . qq{">$fragment</li>};
+            $saved_html .= qq{<li data-nav-id="} . _escape_html_attr( _utf8_text($nav_id) ) . qq{">$fragment</li>};
         }
         $items_html .= $saved_html if $saved_html ne '';
         $self->_store_saved_nav_items_snapshot( $saved_nav_state, $saved_html )
@@ -3704,7 +5901,7 @@ sub _nav_items_html {
     }
 
     my $dispatcher = $self->_skill_dispatcher;
-    my $literal_skill_nav_items = $dispatcher->all_skill_nav_literal_items_html(\&_escape_html_attr);
+    my $literal_skill_nav_items = $dispatcher->all_skill_nav_literal_items_html( sub { _escape_html_attr( _utf8_text( $_[0] ) ) } );
     if ( defined $literal_skill_nav_items ) {
         $items_html .= $literal_skill_nav_items if $literal_skill_nav_items ne '';
     }
@@ -3727,16 +5924,17 @@ sub _nav_items_html {
                     headers      => { host => $self->{_current_request_context}{host} || '' },
                 ),
                 source          => 'skill',
+                params_are_state => 1,
                 runtime_context => {
                     %{ $runtime_context },
                     current_page => $current_page,
                 },
             );
         }
-        my $nav_id = $nav_page->id || '';
+        my $nav_id = $nav_page->id // '';
         my $fragment = $self->_page_fragment_html($nav_page);
         next if $fragment eq '';
-        $items_html .= qq{<li data-nav-id="} . _escape_html_attr($nav_id) . qq{">$fragment</li>};
+        $items_html .= qq{<li data-nav-id="} . _escape_html_attr( _utf8_text($nav_id) ) . qq{">$fragment</li>};
       }
     }
 
@@ -3985,6 +6183,58 @@ sub _nav_root_for_id {
     return $cached->{root_by_id}{$id};
 }
 
+# _loggable_nav_entry($entry)
+# Spells one discovered nav name for a log line: printable ASCII
+# stands, every other byte becomes \xXX, so an undecodable or
+# control-byte filename is named exactly without putting raw
+# controls or broken UTF-8 into the log.
+# Input: entry name, bytes or text.
+# Output: printable ASCII string.
+sub _loggable_nav_entry {
+    my ($entry) = @_;
+    my $bytes = _utf8_bytes( defined $entry ? $entry : '' );
+    $bytes =~ s/([^\x20-\x7e])/sprintf '\\x%02X', ord $1/ge;
+    return $bytes;
+}
+
+# _nav_id_is_loadable($nav_id)
+# Judges one discovered nav id by the page store's own id rule
+# when the store stands, so discovery and load can never drift:
+# an undecodable Latin-1 name, a control byte, or a spelling
+# whose decode traverses is no page id at all. Without a store
+# the same classes are judged here.
+# Input: nav/<name>.tt id in filename bytes.
+# Output: true when the id may be loaded, false otherwise.
+sub _nav_id_is_loadable {
+    my ( $self, $nav_id ) = @_;
+    my $pages = $self->{pages};
+    if ( blessed($pages) && $pages->can('_validated_page_id') ) {
+        return defined eval { $pages->_validated_page_id($nav_id) } ? 1 : 0;
+    }
+    return 0 if $nav_id =~ /[\x00-\x1f\x7f]/;
+    return 0
+      if $nav_id =~ /[^\x00-\x7f]/
+      && !defined eval { decode( 'UTF-8', $nav_id, FB_CROAK | LEAVE_SRC ) };
+    return 1;
+}
+
+# _nav_id_is_non_nfc($nav_id)
+# Judges whether a loadable discovered nav id stands on disk
+# under a spelling other than its NFC name. The page store's
+# own validation composes NFC first and refuses the edge and
+# prefix spellings a filename in nav/ cannot carry past it, so
+# a valid id that comes back different differs by composition
+# alone. Without a store nothing is judged here.
+# Input: nav/<name>.tt id in filename bytes.
+# Output: true when the standing name is not the NFC name.
+sub _nav_id_is_non_nfc {
+    my ( $self, $nav_id ) = @_;
+    my $pages = $self->{pages};
+    return 0 if !( blessed($pages) && $pages->can('_validated_page_id') );
+    my $canonical = eval { $pages->_validated_page_id($nav_id) };
+    return defined $canonical && $canonical ne $nav_id ? 1 : 0;
+}
+
 # _scan_nav_directory_ids($dashboards_roots)
 # Scans each available layered nav directory and returns its sorted .tt ids.
 # Input: array reference of dashboard roots in lookup order.
@@ -3993,7 +6243,7 @@ sub _nav_root_for_id {
 # before, but prevents caching an incomplete list.
 sub _scan_nav_directory_ids {
     my ( $self, $dashboards_roots ) = @_;
-    my ( %seen, %root_by_id, @nav_ids );
+    my ( %seen, %root_by_id, %named_non_nfc, @nav_ids );
     my $cacheable = 1;
     for my $dashboards_root ( @{$dashboards_roots} ) {
         next if !defined $dashboards_root || $dashboards_root eq '';
@@ -4013,6 +6263,39 @@ sub _scan_nav_directory_ids {
         $self->_close_nav_directory( $dh, $nav_root );
         for my $entry (@entries) {
             my $nav_id = 'nav/' . $entry;
+            if ( !$self->_nav_id_is_loadable($nav_id) ) {
+                # Issue 655: one legacy Latin-1 or control-byte
+                # file used to be discovered here and re-die in
+                # load, taking down every render. Skip it by
+                # name with its reason, never delete, rename or
+                # rewrite it; valid nav beside it renders as
+                # before. The inventory signature carries the
+                # child names, so the warning repeats only when
+                # the directory changes.
+                warn 'Skipping invalid nav entry '
+                  . _loggable_nav_entry($entry)
+                  . " in $nav_root: undecodable or invalid page id, file left untouched\n";
+                next;
+            }
+            if ( $self->_nav_id_is_non_nfc($nav_id) ) {
+                # Issue 661: a standing NFD nav is no page under
+                # NFC everywhere - load composes the NFC name,
+                # finds no such file, and the entry vanished
+                # from every render without a word. Not served
+                # under its NFD name, not renamed, migrated or
+                # mutated, bytes whole; named in the log with
+                # its reason in the 655 shape, once per render
+                # discovery however many layers carry it. The
+                # inventory signature carries the child names,
+                # so the warning repeats only when the
+                # directory changes. An NFC nav of the same word
+                # beside it is a different entry and serves.
+                warn 'Skipping non-NFC nav entry '
+                  . _loggable_nav_entry($entry)
+                  . " in $nav_root: not the NFC name, file left untouched\n"
+                  if !$named_non_nfc{$nav_id}++;
+                next;
+            }
             if ( !$seen{$nav_id}++ ) {
                 push @nav_ids, $nav_id;
             }
@@ -4105,15 +6388,15 @@ sub _action_response {
     my ( $self, %args ) = @_;
     return [ 501, 'text/plain; charset=utf-8', "Action runner is not configured\n" ] if !$self->{actions};
     my $page = $args{page};
-    my $id   = $args{id} || '';
-    my ($action) = grep { ref($_) eq 'HASH' && ( $_->{id} || '' ) eq $id } @{ $page->as_hash->{actions} || [] };
+    my $id   = $args{id} // '';
+    my ($action) = grep { ref($_) eq 'HASH' && ( $_->{id} // '' ) eq $id } @{ $page->as_hash->{actions} || [] };
     return [ 404, 'text/plain; charset=utf-8', "Action not found\n" ] if !$action;
 
     my $result = eval {
         $self->{actions}->run_page_action(
             action => $action,
             page   => $page,
-            params => $args{params} || {},
+            params => _handler_params( $args{params} ),
             source => $args{source} || 'saved',
         );
     };
@@ -4136,7 +6419,7 @@ sub _encoded_action_response {
     my $result = eval {
         $self->{actions}->run_encoded_action(
             token  => $args{token},
-            params => $args{params} || {},
+            params => _handler_params( $args{params} ),
         );
     };
     if ($@) {
@@ -4186,7 +6469,8 @@ sub _load_named_page {
 # Output: response array reference.
 sub _legacy_app_response {
     my ( $self, %args ) = @_;
-    my $id = $args{id} || die 'Missing app id';
+    my $id = $args{id};
+    die 'Missing app id' if !defined $id || $id eq '';
     my $parsed = eval { $self->_load_named_page($id) };
     if ($parsed) {
         $parsed = $self->_page_with_runtime_state(
@@ -4200,7 +6484,11 @@ sub _legacy_app_response {
         $parsed = $self->{runtime}->prepare_page(
             page            => $parsed,
             source          => 'saved',
-            runtime_context => { params => {} },
+            # Issue 657: the request the template state already
+            # merged, body over query; prepare_page strips the
+            # transient keys, so saved and provider CODE sees
+            # the ordinary pairs exact.
+            runtime_context => { params => { %{ $args{query_params} || {} }, %{ $args{body_params} || {} } } },
         );
         return [ 200, 'text/html; charset=utf-8', $self->_render_page_html( $parsed, 'render' ) ];
     }
@@ -4241,13 +6529,43 @@ sub _legacy_app_response {
     }
     my $path = $uri->path;
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark target\n" ] if !defined $path || $path eq '';
-    my %bookmark_params = _parse_query( scalar( $uri->query // '' ) );
+    # Issue 656: a saved target never went through the server, so
+    # its ajax or static spelling still stands wire-encoded where
+    # PATH_INFO arrives decoded once. This is that one decode, for
+    # those routes alone: dispatch makes no second, and an /app
+    # target keeps the spelling it has always been judged by.
+    $path = uri_unescape($path) if $path =~ m{\A/(?:ajax|js|css|others)/};
+    my %bookmark_params = _parse_query( _strip_editor_markers( scalar( $uri->query // '' ) ) );
+    # The raw query, markers stripped before it is parsed: parsed
+    # first, a semicolon marker is already swallowed into a value
+    # or swallowing the ordinary pair, and no hash delete can put
+    # either right on the way through an internal bookmark.
+    my %incoming_params = defined $args{raw_query} && $args{raw_query} ne ''
+      ? _parse_query( _strip_editor_markers( $args{raw_query} ) )
+      : %{ $args{query_params} || {} };
     my %forward_params = (
         %bookmark_params,
-        %{ $args{query_params} || {} },
+        %incoming_params,
         %{ $args{body_params}  || {} },
     );
+    delete @forward_params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces dd_ordering)};
     _resolve_legacy_selected_params(\%forward_params);
+    # Issue 658: the merge above lets the body silently win, so
+    # a mode the bookmark, the incoming query or the body
+    # contradicts was gone before any judgement ran. Every mode
+    # value from all three travels whole instead, repeated
+    # pairs in the forwarded query, and the destination judges
+    # them as it judges any duplicates: a skill page refuses a
+    # contradicted or unknown mode 400 before execution in
+    # either order, agreement stands, and a saved render route,
+    # which reads no mode, renders exactly as it always has.
+    # Set after the selected-params resolve, so no companion
+    # field can collapse the evidence back to one value.
+    my @forward_modes =
+      map { ref($_) eq 'ARRAY' ? @{$_} : defined $_ ? ($_) : () }
+      ( $bookmark_params{mode}, $incoming_params{mode}, ( $args{body_params} || {} )->{mode} );
+    if (@forward_modes) { $forward_params{mode} = \@forward_modes }
+    else                { delete $forward_params{mode} }
     my $query = _build_query( \%forward_params );
     return $self->dispatch_request(
         path        => $path,
@@ -4258,6 +6576,11 @@ sub _legacy_app_response {
         headers     => $args{headers} || {},
     );
 }
+
+# _strip_editor_markers($query)
+# Issue 612: the one marker strip, in Codec, shared by the saved
+# and skill redirect faces so no face splits a query its own way.
+sub _strip_editor_markers { return strip_editor_markers(@_); }
 
 # _legacy_external_redirect_response(%args)
 # Redirects a saved bookmark whose target is an external HTTP(S) URL.
@@ -4273,9 +6596,26 @@ sub _legacy_external_redirect_response {
       : _build_query( $args{params} || {} );
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark query\n" ]
       if $incoming =~ /[\x00-\x1f\x7f]/;
+    $incoming = strip_transient_query($incoming);    # 657: nothing transient leaves
+    # Issue 659: the fragment stands aside whole before any
+    # query work. Everything from the first hash is fragment
+    # text - a question mark or ampersand inside it is no
+    # query - and incoming params are appended to the query
+    # before it, never swallowed into it.
+    my $fragment = '';
+    if ( $target =~ /\A([^#]*)(#.*)\z/s ) {
+        ( $target, $fragment ) = ( $1, $2 );
+    }
+    # The saved target's own query answers to the same rule, a
+    # marker alone included; no marker leaves it byte for byte.
+    if ( $target =~ /\A([^?]*)\?(.*)\z/s ) {
+        my ( $base, $query ) = ( $1, strip_transient_query($2) );
+        $target = $base . ( $query ne '' ? '?' . $query : '' );
+    }
     if ( $incoming ne '' ) {
         $target .= ( $target =~ /\?/ ? '&' : '?' ) . $incoming;
     }
+    $target .= $fragment;
     return [ 302, 'text/plain; charset=utf-8', "Redirecting\n", { Location => $target } ];
 }
 
@@ -4305,7 +6645,8 @@ sub _resolve_legacy_selected_params {
 # Output: response array reference for a matched skill route, a 404 for missing namespaced skill routes, or undef when the id is not a skill route.
 sub _skill_app_fallback_response {
     my ( $self, %args ) = @_;
-    my $id = $args{id} || return;
+    my $id = $args{id};
+    return if !defined $id || $id eq '';
     my @segments = grep { $_ ne '' } split m{/+}, $id;
     return if !@segments;
 
@@ -4315,7 +6656,13 @@ sub _skill_app_fallback_response {
     my $manager = Developer::Dashboard::SkillManager->new( paths => $self->{pages} ? $self->{pages}{paths} : undef );
     my $installed_skill = $manager->get_skill_path( $segments[0], include_disabled => 1 );
     return $segments[1] ? [ 404, 'text/plain; charset=utf-8', "Not found\n" ] : undef if !$installed_skill;
-    my $spec = $dispatcher->resolve_route_segments( \@segments, include_disabled => 1 );
+    # A disabled skill is no skill: the enabled resolution
+    # stands first, so a disabled nested skill never shadows a
+    # dashboard its parent ships. Disabled is consulted only
+    # where nothing enabled resolves, to 404 rather than open a
+    # blank editor.
+    my $spec = $dispatcher->resolve_route_segments( \@segments )
+      || $dispatcher->resolve_route_segments( \@segments, include_disabled => 1 );
     return $segments[1] ? [ 404, 'text/plain; charset=utf-8', "Not found\n" ] : undef if !$spec;
     if ( !@{ $spec->{skill_layers} || [] } ) {
         return [ 404, 'text/plain; charset=utf-8', "Not found\n" ];
@@ -4325,7 +6672,9 @@ sub _skill_app_fallback_response {
         app          => $self,
         skill_name   => $spec->{skill_name},
         route        => join( '/', @{ $spec->{route_segments} || [] } ),
-        query_params => $args{query_params} || {},
+        query_params => defined $args{raw_query} && $args{raw_query} ne ''
+          ? { _parse_query( _strip_editor_markers( $args{raw_query} ) ) }
+          : $args{query_params} || {},
         body_params  => $args{body_params}  || {},
         remote_addr  => $args{remote_addr},
         headers      => $args{headers} || {},
@@ -4455,6 +6804,25 @@ sub _missing_named_page_response {
     my $page = Developer::Dashboard::PageDocument->from_instruction($instruction);
     $page->{meta}{raw_instruction} = $instruction;
     $page->{meta}{source_kind} = 'saved';
+    # Issue 698: this seat also serves ids the editable loaders
+    # could not open, which is not the same as nothing standing
+    # there. A raw, corrupt, empty, nested or non-ASCII saved
+    # entry, and a skill page through its bookmarks/ alias,
+    # stand at the address in the product's own standing check,
+    # so they never carry missing, no-page-saved or
+    # save-to-create words - an invite to save the blank template
+    # over them. Only where nothing stands must the editor say
+    # so rather than let the template read as a page that already
+    # holds blocks. The address named is the canonical browser
+    # href alone - percent-encoded once, segment by segment, no
+    # query, token or filesystem path - never the raw request
+    # path, so a script-shaped or query-carrying id shows nothing
+    # it should not. An id that normalises to no address names
+    # none.
+    if ( !$self->_named_page_exists($id) ) {
+        my $missing_address = $self->_saved_page_href($id);
+        $page->{meta}{missing_address} = $missing_address if $missing_address ne '';
+    }
     return [ 200, 'text/html; charset=utf-8', $self->_edit_html($page) ];
 }
 
@@ -4465,10 +6833,284 @@ sub _missing_named_page_response {
 sub _build_query {
     my ($params) = @_;
     return '' if ref($params) ne 'HASH' || !%{$params};
-    return join '&',
-      map {
-          URI::Escape::uri_escape($_) . '=' . URI::Escape::uri_escape( defined $params->{$_} ? $params->{$_} : '' )
-      } sort keys %{$params};
+    # An array value stands as repeated pairs, never a
+    # stringified reference: duplicate mode keys travel whole
+    # through an internal bookmark forward for the destination
+    # to judge (issue 658).
+    return join '&', map {
+        my $key = $_;
+        map {
+            URI::Escape::uri_escape( _utf8_bytes($key) ) . '='
+              . URI::Escape::uri_escape( _utf8_bytes( defined $_ ? $_ : '' ) )
+          } ref( $params->{$key} ) eq 'ARRAY' ? @{ $params->{$key} } : ( $params->{$key} );
+    } sort keys %{$params};
+}
+
+# _ajax_error_bytes($text)
+# Issue 656: handler errors may reach the caller, absolute paths
+# never do. A death, a compile error, a shell or Python failure
+# and a raw module $@ all name the file by its absolute home or
+# install path, so every absolute spelling is replaced whole
+# before the text leaves: a Windows drive or UNC name, a rooted
+# backslash name, and a rooted forward-slash name. The slash rule
+# asks that no word character stand before the root, so ordinary
+# error words carrying a slash inside them survive, and it stops
+# at whitespace and quotes, so the message around the path, the
+# line number included, is kept. A path holding a space loses its
+# rooted head, so the absolute name itself never stands in the
+# body. Handler stdout is never put through here: that is the
+# handler's own answer, not an error body.
+# Input: error text or bytes, possibly undef.
+# Output: bytes with every absolute path replaced by [path].
+sub _ajax_error_bytes {
+    my ($text) = @_;
+    $text = _utf8_bytes( defined $text ? "$text" : '' );
+    $text =~ s{[A-Za-z]:[\\/][^\s'":;()\[\]<>]*}{[path]}g;
+    $text =~ s{\\\\[^\s'":;()\[\]<>]+}{[path]}g;
+    $text =~ s{(?<![A-Za-z0-9_.\-])\\(?:[^\s\\'":;()\[\]<>]+\\)+[^\s'":;()\[\]<>]*}{[path]}g;
+    $text =~ s{(?<![A-Za-z0-9_.\-])/[^\s'":;()\[\]<>]+}{[path]}g;
+    return $text;
+}
+
+# _ajax_deadline_ms($name, $default)
+# Issue 656, Ryan ruling 19 Dec 2026: one env-tunable ajax
+# deadline. Non-numeric, zero or negative falls to the shipped
+# default; zero is never no-limit and there is no off switch -
+# an operator who needs longer sets a larger number.
+# Input: env name, shipped default in milliseconds.
+# Output: positive milliseconds.
+sub _ajax_deadline_ms {
+    my ( $name, $default ) = @_;
+    my $value = $ENV{$name};
+    return $default if !defined $value || $value !~ /\A\s*\+?([0-9]+(?:\.[0-9]*)?)\s*\z/;
+    my $ms = $1 + 0;
+    return $ms > 0 ? $ms : $default;
+}
+
+# _run_ajax_stream(%args)
+# Runs one ajax handler, saved file or token code, against a
+# response whose status is not decided until it has to be.
+# Issue 656: the headers wait until the verdict is known on the
+# ordinary road, and for the first stdout byte or the exit on
+# the singleton streaming road; a handler that
+# dies, fails to compile, exits non-zero, is killed by a signal
+# or cannot launch before printing anything answers 500, never
+# the 200 that used to be sent before it even ran. Stderr is
+# held, capped, and appended sanitised at the end, because a
+# path split across two live chunks could not be recognised in
+# either, and because stderr alone must not commit a 200 over a
+# death. An ordinary handler is buffered whole (Ryan, 19 Dec
+# 2026), so output before a death answers 500 with the partial
+# output dropped; a singleton handler streams live and keeps
+# the 200 its first byte committed. A caller that supplies
+# no begin callback (a direct internal drain) gets the same
+# bytes with no status to decide.
+# Input: writer and optional begin callbacks, saved_path or code
+#        and page, params, type, and optional skill layer roots.
+# Output: none; the response is written through the callbacks.
+sub _run_ajax_stream {
+    my ( $self, %args ) = @_;
+    # Q defect, PR674: a direct drain with no writer, or a
+    # non-CODE one, is a clean no-op drain - the verdict still
+    # commits through begin, the bytes are discarded, never a
+    # raw death carrying this module's path.
+    my $writer = ref( $args{writer} ) eq 'CODE' ? $args{writer} : sub {1};
+    my $begin  = ref( $args{begin} ) eq 'CODE' ? $args{begin} : sub {1};
+    my $committed = 0;
+    my $commit    = sub {
+        my ($status) = @_;
+        return 1 if $committed;
+        $committed = 1;
+        return $begin->($status);
+    };
+    my $stderr     = '';
+    my $stderr_cut = 0;
+    my $stderr_writer = sub {
+        my ($chunk) = @_;
+        return 1 if !defined $chunk || $chunk eq '';
+        $chunk = _utf8_bytes($chunk);
+        my $room = 262_144 - length $stderr;
+        if ( $room <= 0 ) {
+            $stderr_cut = 1;
+        }
+        elsif ( length $chunk > $room ) {
+            $stderr .= substr( $chunk, 0, $room );
+            $stderr_cut = 1;
+        }
+        else {
+            $stderr .= $chunk;
+        }
+        return 1;
+    };
+    # Ryan, 19 Dec 2026: an ordinary handler is buffered whole,
+    # so output printed before a death still answers a failure
+    # status. The singleton parameter is the genuine streaming
+    # opt-in a page emits for a long handler, so that road alone
+    # keeps live streaming and commits at its first byte.
+    my $streaming = ( $args{saved_path} || '' ) ne ''
+      && defined $args{params}{singleton}
+      && $args{params}{singleton} ne '';
+    my @buffered;
+
+    # Issue 656, Ryan ruling 19 Dec 2026: silence is the hang
+    # signal and output is liveness. Ordinary gets an idle limit
+    # (no stdout AND no stderr chunk, either resets it) and a
+    # total ceiling whatever it prints, which also bounds the
+    # slow drip under the byte ceiling and the gone client the
+    # buffered writer cannot see. A singleton, the genuine
+    # long-streaming opt-in, gets idle only and no total. Token
+    # code takes the ordinary limits. No 30 second total: no
+    # such abort stands on this road and a long dashboard action
+    # has no per-handler field to say it is long.
+    my $idle_ms = $streaming
+      ? _ajax_deadline_ms( 'DEVELOPER_DASHBOARD_AJAX_SINGLETON_IDLE_TIMEOUT_MS', 300_000 )
+      : _ajax_deadline_ms( 'DEVELOPER_DASHBOARD_AJAX_IDLE_TIMEOUT_MS', 300_000 );
+    my $total_ms = $streaming
+      ? undef
+      : _ajax_deadline_ms( 'DEVELOPER_DASHBOARD_AJAX_TIMEOUT_MS', 1_800_000 );
+    my $timed_out_finish = sub {
+
+        # Silence after a committed 200 (a singleton) ends the
+        # stream; the status is neither taken back nor faked,
+        # and no failure body is appended to live output.
+        return if $committed;
+        $commit->(504);
+        $writer->("Ajax handler timed out\n");
+        return;
+    };
+
+    # Issue 656, Hugo medium: buffering whole needs a hard
+    # ceiling, or a large or input-amplifiable ordinary handler
+    # grows server memory without bound per concurrent request.
+    # Past 8 MiB the writer answers false, which stops a saved
+    # child at the ceiling on both legs (the streamer's
+    # disconnect road terminates it), and the answer is a small
+    # failure, never the held output. In-process token code
+    # cannot be stopped that way, so its later chunks are
+    # dropped and the same failure answers; memory is bounded
+    # either way. A singleton streams live and holds nothing,
+    # so no ceiling applies there.
+    my $stdout_bytes = 0;
+    my $over_ceiling = 0;
+    my $stdout_writer = sub {
+        my ($chunk) = @_;
+        return 1 if !defined $chunk || $chunk eq '';
+        if ( !$streaming ) {
+            return 0 if $over_ceiling;
+            $stdout_bytes += length _utf8_bytes($chunk);
+            if ( $stdout_bytes > 8_388_608 ) {
+                $over_ceiling = 1;
+                @buffered     = ();
+                return 0;
+            }
+            push @buffered, $chunk;
+            return 1;
+        }
+        $commit->(200);
+        my $continued = $writer->($chunk);
+        return defined $continued ? $continued : 1;
+    };
+    my $finish = sub {
+        my ( $failed, $error ) = @_;
+        my $held = _ajax_error_bytes($stderr);
+        $held .= "[stderr truncated]\n" if $stderr_cut;
+        $error = _ajax_error_bytes($error);
+        if ( $over_ceiling && !$committed ) {
+            $commit->(500);
+            $writer->("Ajax handler output exceeded the 8 MiB ceiling\n");
+            return;
+        }
+        if ( $failed && !$committed ) {
+            # Buffered partial output is dropped, never the body
+            # of a failure.
+            $commit->(500);
+            my $body = $held . $error;
+            $body = "Ajax handler failed\n" if $body =~ /\A\s*\z/;
+            $writer->($body);
+            return;
+        }
+        $commit->(200);
+        $writer->($_) for @buffered;
+        $writer->($held)  if $held ne '';
+        $writer->($error) if $error ne '';
+        return;
+    };
+
+    if ( ( $args{saved_path} || '' ) ne '' ) {
+        my $result = eval {
+            $self->{runtime}->stream_saved_ajax_file(
+                path          => $args{saved_path},
+                page          => $args{params}{page} // '',
+                type          => $args{type},
+                params        => $args{params},
+                skill_layers  => $args{skill_layers},
+                stdout_writer => $stdout_writer,
+                stderr_writer => $stderr_writer,
+                idle_timeout_ms  => $idle_ms,
+                total_timeout_ms => $total_ms,
+            );
+        };
+        my $error = $@;
+        return $finish->( 1, $error || "Ajax handler failed\n" ) if !$result;
+
+        # The ceiling stops the child through the same road, but
+        # that client stands and is owed the failure.
+        return $finish->( 1, '' ) if $over_ceiling;
+        return $timed_out_finish->() if $result->{timed_out};
+
+        # The client went away mid-stream and the worker was
+        # stopped for it: nobody stands to read a failure body,
+        # and the status that client saw was already committed.
+        return if $result->{disconnected};
+        return $finish->( ( $result->{status} || 0 ) != 0 ? 1 : 0, '' );
+    }
+
+    my @returned;
+    my $returned_bytes = 0;
+    my $result         = eval {
+        $self->{runtime}->stream_code_block(
+            code            => $args{code},
+            page            => $args{page},
+            source          => 'transient',
+            state           => {},
+            runtime_context => { params => $args{params} },
+            stdout_writer   => $stdout_writer,
+            stderr_writer   => $stderr_writer,
+
+            # The deadline arrives as an argument, never a
+            # global: stream_code_block also runs page CODE,
+            # which this ticket does not time.
+            idle_timeout_ms  => $idle_ms,
+            total_timeout_ms => $total_ms,
+            return_writer    => sub {
+
+                # Returned values are output under the same
+                # ceiling, judged as they arrive so the holding
+                # list itself never grows without bound.
+                return 0 if $over_ceiling;
+                $returned_bytes += length _utf8_bytes( $_[0] );
+                if ( $stdout_bytes + $returned_bytes > 8_388_608 ) {
+                    $over_ceiling = 1;
+                    @buffered     = ();
+                    @returned     = ();
+                    return 0;
+                }
+                push @returned, $_[0];
+                return 1;
+            },
+        );
+    };
+    my $error = $@;
+    return $finish->( 1, $error || "Ajax handler failed\n" ) if !$result;
+    return $timed_out_finish->() if $result->{timed_out};
+    $error = $result->{error} || '';
+    # Returned values are output, so they are judged with the
+    # verdict known: flushed on a clean run, and after output
+    # already committed, never as the body of a failure.
+    if ( $error eq '' || $committed ) {
+        $stdout_writer->($_) for @returned;
+    }
+    return $finish->( $error ne '' ? 1 : 0, $error );
 }
 
 # _legacy_ajax_response(%args)
@@ -4477,13 +7119,24 @@ sub _build_query {
 # Output: response array reference.
 sub _legacy_ajax_response {
     my ( $self, %args ) = @_;
-    my $params = $args{params} || {};
+    # Issue 658: Ajax is designed execution outside any mode
+    # judgement, so the duplicate mode array the parser keeps
+    # for that judgement never reaches a handler. Collapsed
+    # here, the one seat every Ajax route converges on, saved,
+    # skill, /ajax/<file>, custom and the transient token code
+    # block alike, the handler reads the last value a string in
+    # QUERY_STRING exactly once, the params JSON and params(),
+    # as it did before this issue. Nothing is judged: an unknown
+    # or recognised mode, differing or identical, executes.
+    my $params = _handler_params( $args{params} );
     my $type  = $params->{type} || 'text';
     my $code;
     my $saved_path = '';
     if ( my $token = $params->{token} ) {
         $code = eval { decode_payload($token) };
-        return [ 400, 'text/plain; charset=utf-8', "$@" ] if $@;
+        # Issue 656: never the raw $@, which names the module by
+        # its absolute install path.
+        return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
     }
     elsif ( ( $args{saved_ajax_path} || '' ) ne '' ) {
         $saved_path = $args{saved_ajax_path};
@@ -4497,45 +7150,48 @@ sub _legacy_ajax_response {
                 runtime_root => $runtime_root,
             );
         };
-        return [ 400, 'text/plain; charset=utf-8', "$@" ] if $@;
+        return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
         return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ] if $saved_path eq '' || !-f $saved_path;
+        # Issue 656, Ryan 19 Dec 2026: resolved containment as
+        # pages and static have it. A symlink inside the ajax
+        # tree pointing outside it never executes; identity
+        # resolution, not abs_path, so Windows links count too.
+        return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ]
+          if !_same_or_descendant_path(
+            $saved_path,
+            File::Spec->catdir( $runtime_root, 'dashboards', 'ajax' ),
+            empty_fallback => 0,
+          );
     }
     else {
         return [ 400, 'text/plain; charset=utf-8', "missing token\n" ];
     }
     my $page = Developer::Dashboard::PageDocument->new(
-        id    => ( $params->{page} || $params->{file} || '' ),
+        id    => ( defined $params->{page} && length $params->{page} ? $params->{page} : ( $params->{file} // '' ) ),
         title => 'Bookmark Ajax',
     );
+    # Issue 656: 200 here is the status a clean run commits, not
+    # one sent up front. deferred_status tells the Dancer seam to
+    # hold the headers until _run_ajax_stream decides, at the
+    # first stdout byte or the exit; a direct internal drain,
+    # which supplies no begin callback, reads the same bytes.
     return [
         200,
         _ajax_content_type($type),
         {
-            stream => sub {
-                my ($writer) = @_;
-                if ($saved_path ne '') {
-                    $self->{runtime}->stream_saved_ajax_file(
-                        path          => $saved_path,
-                        page          => $params->{page} || '',
-                        type          => $type,
-                        params        => $params,
-                        skill_layers  => $args{skill_layers},
-                        stdout_writer => $writer,
-                        stderr_writer => $writer,
-                    );
-                    return;
-                }
-                my $result = $self->{runtime}->stream_code_block(
-                    code            => $code,
-                    page            => $page,
-                    source          => 'transient',
-                    state           => {},
-                    runtime_context => { params => $params },
-                    stdout_writer   => $writer,
-                    stderr_writer   => $writer,
-                    return_writer   => $writer,
+            deferred_status => 1,
+            stream          => sub {
+                my ( $writer, $begin ) = @_;
+                $self->_run_ajax_stream(
+                    writer       => $writer,
+                    begin        => $begin,
+                    saved_path   => $saved_path,
+                    code         => $code,
+                    page         => $page,
+                    params       => $params,
+                    type         => $type,
+                    skill_layers => $args{skill_layers},
                 );
-                $writer->( $result->{error} ) if $result->{error} ne '';
             },
         },
     ];
@@ -4581,7 +7237,10 @@ sub _legacy_ajax_allowed {
 # ajax_singleton_stop_response(%args)
 # Terminates one saved-Ajax singleton worker on explicit browser page-lifecycle cleanup.
 # Input: normalized request params containing one singleton name.
-# Output: response array reference with a no-content status.
+# Output: response array reference - no-content only when
+# the stop verdict is clean, an error status while a
+# survivor stands (issue 479: never a clean 204 over a
+# worker that did not stop).
 # Trust note (DD-626, Q-028): any caller who passes the normal auth gate -
 # helper, admin, or API tier alike - may stop ANY singleton by name, including
 # one a different user started. Singleton names are page-defined identifiers,
@@ -4593,8 +7252,45 @@ sub ajax_singleton_stop_response {
     my ( $self, %args ) = @_;
     my ($params) = $self->_request_params(%args);
     my $singleton = $self->{runtime}->_normalize_saved_ajax_singleton( $params->{singleton} );
-    $self->{runtime}->_kill_saved_ajax_singleton($singleton) if $singleton ne '';
+    return [ 500, 'text/plain; charset=utf-8', "Singleton worker did not stop\n" ]
+      if $singleton ne ''
+      && !$self->{runtime}->_kill_saved_ajax_singleton($singleton);
     return [ 204, 'text/plain; charset=utf-8', '' ];
+}
+
+# _handler_params($params)
+# Issue 658: the handler-facing copy of one merged parameter
+# hash. Duplicate mode keys stand whole at the one parser only
+# so a mode judgement can refuse a contradiction; a consumer
+# outside that judgement must never inherit the array where a
+# last-wins string stood before this issue. The merge has
+# already let the body win whole over the query, so collapsing
+# a surviving array to its last element is exactly the old
+# last-wins reading, QUERY_STRING carrying the pair once.
+# Audit of every parser consumer (19 Dec 2026): Ajax collapses
+# at _legacy_ajax_response and the actions at _action_response
+# (the saved page action and the transient POST /action) and
+# _encoded_action_response (the encoded atoken action), though
+# no action runner reads the request params today, so no future
+# runner inherits the array. A prepared page already collapses
+# in PageRuntime, page state deletes mode outright, a skill
+# raw-URL merge already takes an array's last element, query
+# building expands an array to repeated pairs for the internal
+# bookmark forward whose destination must judge them whole and
+# for an external redirect, and the remaining readers (login,
+# singleton stop, the dd_play and dd_render markers, the named
+# editor and source) never hand mode to a handler at all. The
+# judged faces, instruction, token, editor POST and skill page,
+# keep the array whole until page_request_mode has read it.
+# Input: parameter hash reference, possibly missing.
+# Output: a copy with an array mode collapsed to its last value.
+sub _handler_params {
+    my ($params) = @_;
+    return {} if ref($params) ne 'HASH';
+    my %params = %{$params};
+    $params{mode} = @{ $params{mode} } ? $params{mode}[-1] : ''
+      if ref( $params{mode} ) eq 'ARRAY';
+    return \%params;
 }
 
 # _parse_query($query)
@@ -4604,6 +7300,11 @@ sub ajax_singleton_stop_response {
 sub _parse_query {
     my ($query) = @_;
     return () if !defined $query || $query eq '';
+    # Markers separated at the one parser, query and body alike:
+    # parsed raw, a semicolon marker is already swallowed into a
+    # value or swallowing its pair, and no hash delete downstream
+    # can put either right in a redirect or the runtime state.
+    $query = separate_editor_markers($query);
     my %params;
     for my $pair ( split /&/, $query ) {
         my ( $k, $v ) = split /=/, $pair, 2;
@@ -4613,7 +7314,25 @@ sub _parse_query {
         if ( defined $v && $name ne 'token' && $name ne 'atoken' ) {
             $v =~ tr/+/ /;
         }
-        $params{$name} = defined $v ? uri_unescape($v) : '';
+        # A form carries UTF-8 bytes; the request boundary is
+        # where they become text, once, so an instruction, its
+        # STASH and its title are stored and answered encoded
+        # exactly once. Invalid bytes stand untouched.
+        my $key   = _utf8_text($name);
+        my $value = defined $v ? _utf8_text( uri_unescape($v) ) : '';
+        # Issue 658: duplicate mode keys stand whole, an array
+        # in the order they arrived, so differing duplicates
+        # can be judged the contradiction they are instead of
+        # the last one silently winning; identical duplicates
+        # are the one mode they name. Every other duplicate key
+        # stands last-wins as it always has.
+        if ( $key eq 'mode' && exists $params{mode} ) {
+            $params{mode} = [ $params{mode} ] if ref( $params{mode} ) ne 'ARRAY';
+            push @{ $params{mode} }, $value;
+        }
+        else {
+            $params{$key} = $value;
+        }
     }
     return %params;
 }
@@ -4643,7 +7362,7 @@ sub _page_with_runtime_state {
         %{ $args{body_params}  || {} },
     );
     my $request_ctx = $self->{_current_request_context} || {};
-    delete @params{ grep { exists $params{$_} } qw(token atoken id mode instruction) };
+    delete @params{ grep { exists $params{$_} } qw(token atoken id mode instruction dd_play dd_render dd_autosave dd_autosave_token dd_ack_nonces dd_ordering) };
     $page->merge_state(\%params) if %params;
     $page->{meta}{request_context} = {
         host        => $args{headers}{host} || $request_ctx->{host} || '',
@@ -4664,6 +7383,13 @@ sub _login_redirect_target {
     my ( $self, %args ) = @_;
     my $path = defined $args{path} && $args{path} ne '' ? $args{path} : '/';
     my $query = defined $args{query} && $args{query} ne '' ? '?' . $args{query} : '';
+    # Issue 655: the request path arrives percent-decoded once,
+    # so its bytes are data, not URL syntax: a hash in an id is
+    # no fragment, a question mark no query, a literal percent
+    # no escape. Encode each segment on the way out, separators
+    # literal, query untouched byte for byte. The sanitiser
+    # then judges the encoded target, never re-encodes it.
+    $path = join '/', map { uri_escape($_) } split m{/}, _utf8_bytes($path), -1;
     return $self->_sanitize_redirect_target( $path . $query );
 }
 
@@ -4680,14 +7406,43 @@ sub _login_redirect_target {
 # Output: safe relative redirect target string, or '/' when invalid.
 sub _sanitize_redirect_target {
     my ( $self, $target ) = @_;
-    $target = _trim($target);
+    $target = _trim( _utf8_bytes($target) );
     return '/' if $target eq '';
     return '/' if $target !~ m{\A/};
     return '/' if $target =~ m{\A//};
     return '/' if $target =~ m{\\};
     return '/' if $target =~ m{[\x00-\x1f\x7f]};
-    return '/' if $target =~ m{\A/login(?:\z|[/?#])};
-    return $target;
+
+    # Issue 655: a raw hash or question mark here is URL syntax
+    # (the login target has already encoded the ones that are
+    # data), so path, query and fragment are judged apart. The
+    # path is also judged decoded once, by outcome: an encoded
+    # slash or backslash at the authority seat, an encoded
+    # control anywhere, or an encoded spelling of /login is
+    # the same target the raw checks above refuse, one decode
+    # later. Encoded data deeper in the path - a%23b, a%2500b,
+    # a nested %2F - stands exactly as spelled.
+    my ( $before_fragment, $fragment ) = split /#/, $target, 2;
+    my ( $path, $query ) = split /\?/, $before_fragment, 2;
+    my $decoded = uri_unescape($path);
+    return '/' if $decoded =~ m{\A/[/\\]};
+    return '/' if $decoded =~ m{[\x00-\x1f\x7f]};
+    return '/' if $decoded =~ m{\A/login(?:\z|[/?#])};
+
+    # What leaves is valid header ASCII: standing percent
+    # escapes and path characters keep their spelling, every
+    # other path byte is encoded, and the query and fragment
+    # stay exact apart from bytes no header may carry.
+    $path =~ s{(%[0-9A-Fa-f]{2})|([^A-Za-z0-9\-._~!\$&'()*+,;=:\@/])}
+              { defined $1 ? $1 : sprintf '%%%02X', ord $2 }ge;
+    my $safe = $path;
+    for my $part ( [ '?', $query ], [ '#', $fragment ] ) {
+        next if !defined $part->[1];
+        my $text = $part->[1];
+        $text =~ s/([^\x21-\x7e])/sprintf '%%%02X', ord $1/ge;
+        $safe .= $part->[0] . $text;
+    }
+    return $safe;
 }
 
 # _normalized_saved_page_id($id)
@@ -4730,16 +7485,43 @@ sub _saved_page_href {
     my ( $self, $id ) = @_;
     my $normalized = $self->_normalized_saved_page_id($id);
     return '' if $normalized eq '';
-    return '/app/' . join '/', map { uri_escape($_) } split m{/+}, $normalized;
+    return '/app/' . join '/', map { uri_escape( _utf8_bytes($_) ) } split m{/+}, $normalized;
 }
 
-# _top_chrome_html($page, $urls)
+# _saved_render_redirect_response($id)
+# Issue 651: the one direct Play landing, shared by the page_edit
+# rename and the blank editor at the root. The destination is the
+# ack's own - the stored id normalised by the server and
+# percent-encoded segment by segment under /app/, so no typed id
+# can name another origin - with the render marker the blur road
+# navigates with, so a nested id ending in an editor shape still
+# renders. 303, so the landing is a GET whatever posted.
+# Input: stored saved page id.
+# Output: 303 response array reference, or undef when the id
+# names no destination.
+sub _saved_render_redirect_response {
+    my ( $self, $id ) = @_;
+    my $destination = $self->_saved_page_href($id);
+    return if $destination eq '';
+    return [ 303, 'text/plain; charset=utf-8', "Redirecting\n",
+        { Location => $destination . '?dd_render=1' } ];
+}
+
+# _top_chrome_html($page, $urls, $options)
 # Builds the shared top-of-page chrome for edit and render views.
-# Input: page document object and hash reference of edit/render/source URLs.
+# Input: page document object, hash reference of edit/render/source
+# URLs, and an optional options hash reference. Under
+# identity_in_caller the caller already shows the user and
+# Logout (the root editor topbar, issue 686), so the strip
+# emits neither, and emits nothing at all rather than an
+# empty bordered row when no share, nav or status stands.
+# Rendered pages pass no options and keep identity here.
 # Output: HTML snippet string.
 sub _top_chrome_html {
-    my ( $self, $page, $urls ) = @_;
-    $urls ||= {};
+    my ( $self, $page, $urls, $options ) = @_;
+    $urls    ||= {};
+    $options ||= {};
+    my $identity_in_caller = $options->{identity_in_caller} ? 1 : 0;
     my $readonly = $self->_editor_disabled;
     my $share = $readonly ? '' : ( $urls->{edit}   || '' );
     my $play  = $readonly ? '' : ( $urls->{render} || '' );
@@ -4747,14 +7529,14 @@ sub _top_chrome_html {
     my $mode  = $page->mode || 'edit';
     my $ctx   = $page->{meta}{request_context} || {};
     my @links;
-    push @links, qq{<button type="button" class="chrome-button" id="play-button" data-play-url="} . _escape_html_attr($play) . qq{">Play</button>} if $mode ne 'render' && $play ne '';
+    push @links, qq{<button type="button" class="chrome-button" id="play-button" data-play-url="} . _escape_html_attr($play) . qq{" title="Open the rendered page" aria-label="Open the rendered page">Play</button>} if $mode ne 'render' && $play ne '';
     push @links, qq{<a href="} . _escape_html_attr($src) . qq{" id="view-source-url">View Source</a>} if $mode ne 'edit' && $src ne '';
     push @links, q{<a href="/logout" id="logout-url">Logout</a>}
-      if ( $ctx->{tier} || '' ) eq 'helper';
+      if !$identity_in_caller && ( $ctx->{tier} || '' ) eq 'helper';
     my $nav = join ' ', @links;
     my $hide_indicators = $self->_indicators_disabled;
     my $status = $hide_indicators ? q{} : $self->_prompt_summary;
-    my $context = $hide_indicators ? q{} : $self->_top_context_html($page);
+    my $context = $hide_indicators ? q{} : $self->_top_context_html( $page, $options );
     my $share_html = $share ne ''
       ? qq{<div><a href="} . _escape_html_attr($share) . qq{" id="share-url">Right Click Copy &amp; Share or Bookmark This Page</a></div>}
       : q{};
@@ -4780,9 +7562,48 @@ sub _top_chrome_html {
 <script>
 (function() {
   var topRows = [];
+  function escapeTopText(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function escapeTopStatus(value) {
+    // Collector data is text, never markup (issue 544). The
+    // one restoration is the product's own icon shape: an
+    // anchored numeric character reference, decimal or
+    // lowercase-x hex, semicolon required. A character
+    // reference parses as a character, so even a hostile
+    // one cannot become an element or a handler.
+    return escapeTopText(value)
+      .replace(/&amp;(#(?:[0-9]+|x[0-9a-fA-F]+);)/g, '&$1');
+  }
+  function escapeTopAlias(value) {
+    // An alias that is nothing but numeric references, every
+    // one naming a real character, renders as those
+    // characters - the product's whale alias. Anything else
+    // is text, escaped whole.
+    var text = String(value == null ? '' : value);
+    if (/^(?:&#(?:[0-9]+|x[0-9a-fA-F]+);)+$/.test(text)) {
+      var refs = text.match(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/g) || [];
+      var real = refs.every(function(ref) {
+        var m = ref.match(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/);
+        var cp = m[1] ? parseInt(m[1], 16) : parseInt(m[2], 10);
+        return cp >= 1 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+      });
+      if (real) return text;
+    }
+    return escapeTopText(text);
+  }
   function renderTopStatus(items) {
     return (items || []).map(function(row) {
-      return '<span id="status-' + row.prog + '">' + row.status + row.alias + '</span> ';
+      // The id carries the name percent-encoded outside a
+      // plain name's own characters: no quote, space or
+      // equals from data can stand inside the tag at all.
+      var prog = String(row.prog == null ? '' : row.prog)
+        .replace(/[^A-Za-z0-9_.-]/g, function(c) {
+          var h = c.charCodeAt(0).toString(16).toUpperCase();
+          return '%' + (h.length < 2 ? '0' + h : h);
+        });
+      return '<span id="status-' + prog + '">' + escapeTopStatus(row.status) + escapeTopAlias(row.alias) + '</span> ';
     }).join('');
   }
   function paintTopStatus() {
@@ -4839,6 +7660,10 @@ sub _top_chrome_html {
 </script>
 HTML
     $script_html =~ s/__WS_PORT__/$ws_port/;
+    return q{}
+      if $identity_in_caller
+      && $share_html eq '' && $nav_html eq ''
+      && $right_html eq '' && $script_html eq '';
     # flex-wrap:wrap lets the two columns stack instead of being squeezed onto
     # one line, and min-width:0 lets each of them shrink below its min-content
     # width, so a narrow phone viewport never gains a horizontal scrollbar.
@@ -4854,12 +7679,15 @@ HTML
 HTML
 }
 
-# _top_context_html($page)
+# _top_context_html($page, $options)
 # Builds the old-style top-right user, host, and date context line for browser chrome.
-# Input: page document object.
+# Input: page document object and the chrome options hash
+# reference; under identity_in_caller the user span is the
+# caller's (issue 686) and only host and date stand here.
 # Output: HTML snippet string.
 sub _top_context_html {
-    my ( $self, $page ) = @_;
+    my ( $self, $page, $options ) = @_;
+    $options ||= {};
     my $ctx = $page->{meta}{request_context} || {};
     my $user = (
         ( $ctx->{tier} || '' ) eq 'helper' && ( $ctx->{username} || '' ) ne ''
@@ -4877,8 +7705,12 @@ sub _top_context_html {
     my $machine_ip = $self->_machine_ip || $host_only || $ctx->{remote_addr} || '127.0.0.1';
     my $host_href = 'http://' . $machine_ip . ( defined $port && $port ne '' ? ':' . $port : '' );
     my $now = strftime '%Y-%m-%d %H:%M:%S', localtime;
-    return sprintf q{<span class="user-name-and-icon">&#128129;&#127996; %s</span> <span id="status-server">&#128187; <a href="%s">%s</a></span> &#128467; <span id="status-datetime">%s</span><br>},
-      _escape_html($user),
+    my $user_html = $options->{identity_in_caller}
+      ? q{}
+      : sprintf q{<span class="user-name-and-icon">&#128129;&#127996; %s</span> },
+        _escape_html($user);
+    return sprintf q{%s<span id="status-server">&#128187; <a href="%s">%s</a></span> &#128467; <span id="status-datetime">%s</span><br>},
+      $user_html,
       _escape_html_attr($host_href),
       _escape_html($machine_ip),
       _escape_html($now);
@@ -5077,6 +7909,46 @@ sub _ip_pairs_from_ifconfig {
     return @pairs;
 }
 
+# _escape_top_status($text)
+# Escapes one collector status for the page chrome (issue 544):
+# collector data is text, never markup, with the one restoration
+# being the product's own icon shape - an anchored numeric
+# character reference, decimal or lowercase-x hex, semicolon
+# required. A character reference parses as a character, so even
+# a hostile one cannot become an element or a handler. The header
+# script's escapeTopStatus is the twin of this rule.
+# Input: raw status text, possibly undefined.
+# Output: escaped status string.
+sub _escape_top_status {
+    my ($text) = @_;
+    my $escaped = _escape_html($text);
+    $escaped =~ s/&amp;(#(?:[0-9]+|x[0-9a-fA-F]+);)/&$1/g;
+    return $escaped;
+}
+
+# _escape_top_alias($text)
+# An alias that is nothing but numeric character references,
+# every one naming a real character (1 to 0x10FFFF, surrogates
+# refused), renders as those characters - the product's whale
+# alias. Anything else is text, escaped whole. Twin of the
+# header script's escapeTopAlias.
+# Input: raw alias text, possibly undefined.
+# Output: escaped alias string.
+sub _escape_top_alias {
+    my ($text) = @_;
+    $text = '' if !defined $text;
+    if ( $text =~ /\A(?:&#(?:[0-9]+|x[0-9a-fA-F]+);)+\z/ ) {
+        my @cps;
+        while ( $text =~ /&#(?:x([0-9a-fA-F]+)|([0-9]+));/g ) {
+            push @cps, defined $1 ? hex($1) : $2;
+        }
+        return $text
+          if @cps
+          && !grep { $_ < 1 || $_ > 0x10FFFF || ( $_ >= 0xD800 && $_ <= 0xDFFF ) } @cps;
+    }
+    return _escape_html($text);
+}
+
 # _prompt_summary()
 # Renders the older page-header indicator summary for page chrome without
 # copying the payload array or building a second intermediate list. Reuses the
@@ -5091,7 +7963,9 @@ sub _prompt_summary {
     my $payload = $self->_page_status_payload( \$unchanged, defined $cached_summary ? 1 : 0 );
     return $cached_summary if $unchanged && defined $cached_summary;
 
-    my $summary = join ' ', map { $_->{status} . $_->{alias} } @{ $payload->{array} || [] };
+    my $summary = join ' ',
+      map { _escape_top_status( $_->{status} ) . _escape_top_alias( $_->{alias} ) }
+      @{ $payload->{array} || [] };
     $self->{_prompt_summary_cache} = $summary;
     return $summary;
 }
@@ -5469,10 +8343,21 @@ gate because browsers request it implicitly on every page load.
 Cross-site request forgery defense: every state-changing request (POST, PUT,
 DELETE, PATCH) passes one origin check before any trust-tier dispatch. When
 the request carries an C<Origin> header (or, absent that, a C<Referer>), its
-authority must equal the request's own C<Host> header or name a trusted local
-alias — a numeric loopback literal, the localhost hostname family, or a
-configured C<web.ssl_subject_alt_names> entry, the same alias semantics the
-loopback-admin trust check applies. Anything else, including the opaque
+authority must equal the request's own C<Host> header whole, or name a
+trusted local alias, on C<Host>'s effective port where a C<Host> stands - a
+numeric loopback literal, the localhost hostname family, or a configured
+C<web.ssl_subject_alt_names> entry, the same alias name semantics the
+loopback-admin trust check applies, with the port judged here and not there.
+Where a C<Host> stands a name alone is never this dashboard: another
+service on another localhost port is foreign. An absent port, in the source or in C<Host>, is the source
+scheme's default (80 for C<http> and C<ws>, 443 for C<https> and C<wss>),
+never any port, and on the alias road a malformed port, a port outside 1 to
+65535, or an absent port under a scheme with no default here is refused
+rather than guessed. The scheme is not judged past its default port.
+With no C<Host> at all no port comparison is made and a parseable
+source naming a trusted local alias counts on the name alone, the
+headerless shape; a browser request carries C<Host>.
+Anything else, including the opaque
 C<Origin: null>, is refused with an empty 403 on every tier: the
 loopback-admin shortcut, helper sessions, and the machine API tier alike,
 because browsers attach ambient credentials and loopback reachability to
@@ -5488,9 +8373,10 @@ policy — yet C</ajax/E<lt>fileE<gt>> runs an operator-written saved handler as
 a child process from a plain GET, on a tier that needs no cookie. So the same
 choke point additionally refuses, on B<every> method, any request the browser
 labelled C<Sec-Fetch-Site: cross-site> or C<same-site>, unless the
-accompanying C<Origin>/C<Referer> names this dashboard or a trusted local
-alias (the C<localhost>/C<127.0.0.1> pair is one host to the trust model and
-two sites to the browser). C<Sec-Fetch-Site> is set by the browser itself and
+accompanying C<Origin>/C<Referer> names this dashboard under that same
+rule, a trusted local alias on C<Host>'s effective port included (the
+C<localhost>/C<127.0.0.1> pair on the one serving port is one host to the
+trust model and two sites to the browser). C<Sec-Fetch-Site> is set by the browser itself and
 is a forbidden header name, so page script can neither forge nor suppress it.
 Requests carrying no fetch metadata are unaffected, which keeps machine
 clients and browsers too old to send it working unchanged.
@@ -5739,8 +8625,11 @@ the query and body parameters merged.
 =head2 ajax_singleton_stop_response
 
 Terminates one saved-ajax singleton worker, named by the C<singleton> request
-parameter, on explicit browser page-lifecycle cleanup, and answers 204 with no
-body whether or not a worker was standing. The trust choice is deliberate: any
+parameter, on explicit browser page-lifecycle cleanup. It answers 204 with no
+body only on a clean stop verdict - no worker standing, an empty name, or the
+worker proven stopped - and 500 as plain text, C<Singleton worker did not
+stop>, while a survivor stands or the stop could not be proven clean. A clean
+204 is never answered over a worker that did not stop. The trust choice is deliberate: any
 caller who passes the normal auth gate, helper, admin or API tier alike, may stop
 any singleton by name, including one a different user started. Singleton names
 are page-defined identifiers, not per-user secrets, and within this tool's
@@ -5748,7 +8637,7 @@ local-first, small-trusted-circle model that cross-user interference between
 authenticated helpers is accepted rather than tracked.
 
   my $stopped = $app->ajax_singleton_stop_response(
-      %request, query => 'singleton=watcher' );   # 204, standing or not
+      %request, query => 'singleton=watcher' );   # 204 clean, 500 survivor
 
 =head1 PURPOSE
 
