@@ -490,6 +490,21 @@ sub json_decode_stored_state {
     return undef;
 }
 
+# CLONE()
+# A cloned interpreter must not inherit this module's cached
+# backend objects (issue 776): a JSON::XS decoder caches its
+# boolean singleton pointers inside its own C struct, and
+# cloning copies those pointers naming the parent interpreter,
+# so a cloned decoder decodes true and false through foreign
+# storage. Clearing the encoder, decoder and canonical pair
+# here lets each interpreter build its own, in its own pool;
+# the spawning interpreter's caches stand untouched.
+sub CLONE {
+    $JSON_ENCODER       = undef;
+    $JSON_DECODER       = undef;
+    $CANONICAL_BOOLEANS = undef;
+    return;
+}
 
 1;
 
