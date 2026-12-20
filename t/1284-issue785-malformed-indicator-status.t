@@ -40,7 +40,7 @@ use File::Path qw(make_path remove_tree);
 use File::Spec;
 use File::Temp ();
 use FindBin qw($RealBin);
-use Test::More tests => 82;
+use Test::More tests => 84;
 
 my $REPO = abs_path( File::Spec->catdir( $RealBin, File::Spec->updir ) );
 use lib File::Spec->catdir( abs_path( File::Spec->catdir( $RealBin, File::Spec->updir ) ), 'lib' );
@@ -585,6 +585,36 @@ for my $shape (@shapes) {
           && $healed->{managed_by_collector} && $healed->{collector_name} eq 'ncoll',
         'multi-root configured sync heals malformed deepest bytes even when the inherited record matches'
     ) or _diag_attempt( 'multi malformed inherited', $xerror, $xwarnings );
+
+    # Non-hash is the same heal, not malformed-only: [] present
+    # under a matching inherited record must not stand forever.
+    _spit( _status_file( 'ncoll-ind', $deep ), '[]' );
+    my ( undef, $yerror, $ywarnings ) =
+      _attempt( sub { $multi->()->sync_collectors( $njobs, return_indicators => 1 ) } );
+    my $yhealed = eval { json_decode_stored( _slurp( _status_file( 'ncoll-ind', $deep ) ) ) };
+    ok(
+        _clean( $yerror, $ywarnings )
+          && ref($yhealed) eq 'HASH' && $yhealed->{label} eq 'N Coll'
+          && $yhealed->{managed_by_collector} && $yhealed->{collector_name} eq 'ncoll',
+        'multi-root configured sync heals a non-hash deepest file even when the inherited record matches'
+    ) or _diag_attempt( 'multi non-hash inherited', $yerror, $ywarnings );
+
+    # Only an undecodable present file forces a write: a valid
+    # matching deepest file is not rewritten, sentinel mtime
+    # and bytes exact (identical bytes alone cannot see it).
+    _spit( _status_file( 'ncoll-ind', $deep ), $inherited_bytes );
+    _spit( _status_file( 'ncoll-ind', $deep ), $inherited_bytes );
+    my $valid_bytes = _slurp( _status_file( 'ncoll-ind', $deep ) );
+    my $sentinel = 1_000_000_000;
+    utime $sentinel, $sentinel, _status_file( 'ncoll-ind', $deep ) or die $!;
+    my ( undef, $zerror, $zwarnings ) =
+      _attempt( sub { $multi->()->sync_collectors( $njobs, return_indicators => 1 ) } );
+    ok(
+        _clean( $zerror, $zwarnings )
+          && ( stat _status_file( 'ncoll-ind', $deep ) )[9] == $sentinel
+          && _slurp( _status_file( 'ncoll-ind', $deep ) ) eq $valid_bytes,
+        'control: a valid matching deepest file is not rewritten by configured sync'
+    ) or _diag_attempt( 'multi valid sentinel', $zerror, $zwarnings );
 
     chdir $home or die "Unable to chdir to $home: $!";
 }
