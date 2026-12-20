@@ -625,6 +625,90 @@ sub _tmpdir_cell {
     # stages a share, the UNC cell belongs here.
 }
 
+# 12b. One hashed state tree across both engines (proof 1402).
+# The state root key is md5 of the path identity STRING
+# (Perl PathRegistry _state_root_key, C state_root_for_layer), so
+# identity spelling is a cross-engine contract, not an internal
+# choice: Perl canonpath spells Windows paths with backslashes,
+# and a C identity rejoined with forward slashes hashes to a
+# different tree. Proof 1402 was exactly that: git cured, but
+# every collector rendered the missing glyph and the stopped one
+# returned, because the C engine synced fresh placeholders in its
+# own tree and never read the Perl indicator or collector records.
+# Glyph cells alone name the symptom; this cell names the seat -
+# after a Perl-built home, a C render may create no second hashed
+# root, in either separator spelling, and must not rewrite the
+# runtime metadata the Perl side wrote.
+{
+    my ( $base, $home, $cwd ) = _fresh_home();
+    my $state = File::Spec->catdir( $base, 'state585' );
+    my $key;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state;
+        my $paths = Developer::Dashboard::PathRegistry->new(
+            home => $home, cwd => $cwd,
+            workspace_roots => [$cwd], project_roots => [$cwd] );
+        my $config = Developer::Dashboard::Config->for_path_config($paths);
+        my $global = $config->load_global;
+        $global->{collectors} = [
+            map { +{ name => $_->[0], command => 'true', cwd => 'home', interval => 60,
+                     indicator => { name => $_->[0], icon => $_->[1], priority => 1 } } }
+            [ 'okprobe585', 'K' ], [ 'stopprobe585', 'X' ] ];
+        $config->save_global($global);
+        my $collector = Developer::Dashboard::Collector->new( paths => $paths );
+        for my $n (qw(okprobe585 stopprobe585)) {
+            $collector->mark_run_started( $n, { last_started_at => '2026-01-01T00:00:00' } );
+            $collector->mark_run_finished( $n, exit_code => 0 );
+        }
+        $collector->record_stopped('stopprobe585');
+        # A stop in the same second as the finish does not read as
+        # a stop; set completions back, as t/1081 stages it.
+        require Developer::Dashboard::JSON;
+        my $rec_file = File::Spec->catfile( $paths->collector_dir('stopprobe585'), 'status.json' );
+        open my $rfh, '<', $rec_file or die $!; local $/;
+        my $rec = Developer::Dashboard::JSON::json_decode(<$rfh>); close $rfh;
+        $rec->{$_} = '2026-01-01T00:00:01' for qw(last_completed_at last_run last_success_at);
+        open my $wfh, '>', $rec_file or die $!;
+        print {$wfh} Developer::Dashboard::JSON::json_encode($rec); close $wfh;
+        my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+        $store->sync_collectors( $config->collectors );
+        for my $n (qw(okprobe585 stopprobe585)) {
+            my $r = $store->get_indicator($n);
+            $store->set_indicator( $n, %{ $r || {} }, status => 'ok' );
+        }
+        $key = $paths->state_root_key;
+    }
+    my $dirs = sub {
+        opendir my $dh, $state or die "$state: $!";
+        my @d = sort grep { /\A[0-9a-f]{32}\z/ } readdir $dh;
+        closedir $dh; return \@d;
+    };
+    is_deeply( $dirs->(), [$key], 'state tree: premise, Perl built exactly its one hashed root' );
+    my $meta_file = File::Spec->catfile( $state, $key, 'runtime.json' );
+    open my $mfh, '<:raw', $meta_file or die $!; local $/; my $meta = <$mfh>; close $mfh;
+    ok( length $meta, 'state tree: premise, runtime metadata stands' );
+    my @spellings = ( [ 'native', $home, $cwd ] );
+    if ( $^O eq 'MSWin32' ) {
+        ( my $fh2 = $home ) =~ tr{\\}{/};
+        ( my $fc  = $cwd )  =~ tr{\\}{/};
+        push @spellings, [ 'forward-slash', $fh2, $fc ];
+    }
+    for my $sp (@spellings) {
+        my ( $label, $h, $c ) = @$sp;
+        my ( $rc, $sig, $out, $err ) = _run_ps1(
+            { DEVELOPER_DASHBOARD_STATE_ROOT => $state }, $h, $c, '--mode', 'compact' );
+        is( $rc, 0, "state tree $label: exit code 0" );
+        is( $sig, 0, "state tree $label: no signal" );
+        like( $out, $STAMP, "state tree $label: timestamp" );
+        is( $err, '', "state tree $label: stderr empty" );
+        like( $out, qr/\x{2705}K/, "state tree $label: the Perl ok indicator is read, not a fresh missing one" );
+        unlike( $out, qr/[\x{2705}\x{1F6A8}]X/, "state tree $label: the Perl stopped record keeps its collector off the line" );
+        is_deeply( $dirs->(), [$key], "state tree $label: no second hashed root - one tree both engines" );
+        open my $afh, '<:raw', $meta_file or die $!; local $/; my $after = <$afh>; close $afh;
+        is( $after, $meta, "state tree $label: runtime metadata not rewritten in another spelling" );
+    }
+}
+
 # 13. Stat_t census over all of xlib: the crash returns the day
 # one plain struct stat or fstat buffer lands in any unit Perl
 # headers reach. Comments stripped, floors so an empty scan
