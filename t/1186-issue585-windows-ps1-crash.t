@@ -395,7 +395,10 @@ sub _tmpdir_cell {
 # headers reach. Comments stripped, floors so an empty scan
 # cannot pass.
 {
-    my @files = grep { /\.(?:h|xs|c)\z/ } glob File::Spec->catfile( $REPO, 'xlib', '*' );
+    my $xlib = File::Spec->catdir( $REPO, 'xlib' );
+    opendir my $dh, $xlib or die "$xlib: $!";
+    my @files = map { File::Spec->catfile( $xlib, $_ ) } grep { /\.(?:h|xs|c)\z/ } readdir $dh;
+    closedir $dh;
     cmp_ok( scalar @files, '>=', 10, 'census: xlib units scanned' );
     my ( $stat_t, $calls, @bad ) = ( 0, 0 );
     my $engine = '';
@@ -415,7 +418,8 @@ sub _tmpdir_cell {
     cmp_ok( $calls,  '>=', 8, 'census: stat and lstat calls present' );
     is_deeply( \@bad, [], 'census: no plain struct stat, no fstat, anywhere in xlib' );
     like( $engine, qr/"TMPDIR",\s*"TEMP",\s*"TMP"/, 'census: Win32 env order in source' );
-    like( $engine, qr{"C:/temp",\s*"/tmp",\s*"/"}, 'census: Win32 fixed fallbacks in source' );
+    like( $engine, qr{"SYS:/temp",\s*"C:\\\\system\\\\temp",\s*"C:/temp",\s*"/tmp",\s*"/"},
+        'census: Win32 fixed fallbacks whole File::Spec::Win32 order (SYS, system, C temp, /tmp, /)' );
 }
 
 done_testing();
