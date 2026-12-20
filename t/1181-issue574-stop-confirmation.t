@@ -2356,6 +2356,70 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         $proven6->( "$source $label", $source, state => $state,
             pidfile => $pf, worker => $worker, verdict => 'undictated' );
     }
+    # HOSTILE 6d21c9f1: dotted collector names are legal
+    # (st.name stands in t/100), so a collector named
+    # c574x.pid has directory c574x.pid/ and pidfile
+    # c574x.pid.pid. Both enumerators test the .pid suffix
+    # FIRST, so a directory-only orphan of that name is
+    # read as collector c574x and its loop.json is never
+    # judged: update scripts run over its live loop in
+    # quiet success, and the stop fallback drops it the
+    # same way. Enumeration must judge a standing
+    # loop.json directory whatever its name ends in;
+    # mechanism undictated.
+    my $dotpid6 = sub {
+        my ($bytes) = @_;
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+            qq({"pid":$dead5,"status":"running"}) );
+        $pidfile5->( $paths, 'c574clean', $dead5 );
+        $cols->update_status( 'c574x.pid', sub { +{ running=>1, active_runs=>1 } } );
+        my $odir = $paths->collector_dir('c574x.pid');
+        File::Path::make_path($odir);
+        my $oloop = File::Spec->catfile( $odir, 'loop.json' );
+        open my $fh, '>', $oloop or die $!; print {$fh} $bytes; close $fh;
+        my $premise = -f $oloop
+          && !-e File::Spec->catfile( $paths->collectors_root, 'c574x.pid.pid' );
+        return ( $m, $cols, $oloop, $paths, $premise );
+    };
+    {
+        my $bytes = qq({"pid":$live5,"status":"running"});
+        my ( $m, $cols, $oloop, $paths, $premise ) = $dotpid6->($bytes);
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( $premise && kill( 0, $live5 ) && $died && $die_ok->($err) && !$ran
+            && $kept5->( $cols, $oloop, 'c574x.pid', $bytes ),
+            'update .pid-named orphan live directory-only: dies in substance, no script over the standing loop, record retained' );
+    }
+    {
+        my ( $m, $cols, $oloop, $paths, $premise ) = $dotpid6->($torn);
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( $premise && $died && $die_ok->($err) && !$ran
+            && $kept5->( $cols, $oloop, 'c574x.pid', $torn ),
+            'update .pid-named orphan torn directory-only: dies in substance, no script, record byte-identical' );
+    }
+    {
+        my $bytes = qq({"pid":$live5,"status":"running"});
+        my ( $m, $cols, $oloop, $paths, $premise ) = $dotpid6->($bytes);
+        my ( $r, $died, $err ) = ( undef, 0, '' );
+        capture { $died = !eval { $r = $m->stop_target( scope => 'collector' ); 1 };
+                  $err = $@ // '' };
+        my $ok = $premise && $kept5->( $cols, $oloop, 'c574x.pid', $bytes );
+        if ($died) { $ok &&= $die_ok->($err) }
+        else {
+            my ($rc) = run_lifecycle( 'stop', $r, 'collector' );
+            $ok &&= ( status_of( $r, 'c574x.pid' ) // '' ) eq 'left standing'
+              && rc_failure($rc);
+        }
+        ok( $ok,
+            'stop .pid-named orphan live directory-only: left standing by name with rc 1..255 or qualified die, never dropped whole' );
+    }
+    {
+        my ( $m, $cols, $oloop, $paths, $premise ) =
+          $dotpid6->( qq({"pid":$dead5,"status":"running"}) );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        my ( $died2, $err2, $ran2 ) = $update6->( $m, $paths );
+        ok( $premise && !$died && $ran && !$died2 && $ran2,
+            'control: dead .pid-named orphan, update runs twice, no latch' );
+    }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
 }
