@@ -41,5 +41,6 @@
 ^t/1218-issue633-node-census\.t$
 ^t/1261-issue728-ws-proto-identity\.t$
 ^t/lib/Local/ws-728-driver\.js$
+^t/1268-issue741-collector-labels\.t$
 ^t/1271-issue744-unsub-after-closing\.t$
 ^t/lib/Local/ws-744-driver\.js$
