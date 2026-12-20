@@ -6,7 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
-use Encode qw(decode encode LEAVE_SRC);
+use Encode qw(decode encode FB_CROAK FB_QUIET LEAVE_SRC);
 use Developer::Dashboard::Codec qw(strip_transient_params);
 use Developer::Dashboard::DataHelper qw(j je);
 use File::Spec;
@@ -45,7 +45,90 @@ use Developer::Dashboard::Zipper qw(Ajax acmdx zip unzip);
 sub _captured_text {
     my ($bytes) = @_;
     return $bytes if !defined $bytes || utf8::is_utf8($bytes);
-    return decode( 'UTF-8', $bytes, LEAVE_SRC );
+    # Issue 626: a flagged cafe printed to the real capture handle
+    # is one lone byte, e9, and a replacement character loses the
+    # letter the code printed. Valid UTF-8 decodes exact and a byte
+    # that is no UTF-8 stands as its Latin-1 character, so cafe
+    # alone is cafe and an invalid byte beside Chinese loses
+    # neither half. The wire faces never come here: their raw bytes
+    # stand whole.
+    my $text = '';
+    while ( length $bytes ) {
+        $text .= decode( 'UTF-8', $bytes, FB_QUIET );
+        last if !length $bytes;
+        $text .= chr( ord( substr( $bytes, 0, 1, '' ) ) );
+    }
+    return $text;
+}
+
+# _warning_discipline()
+# Issue 626: product-run code printing characters is not a fault,
+# so Perl's own Wide character line - with the module path it
+# leaked into pages - never rides the output. Only that line:
+# a genuine user warning, and user text spelling the same words,
+# stand exact. A handler the code installs itself is its own.
+# The line is told from a user warning spelling its shape by the
+# warning's own location, never by its opening words alone:
+# Perl's line is exactly "Wide character in OP at FILE line N."
+# (with the input-handle note Perl adds while a handle stands
+# read), where FILE and N are the place the warning was raised,
+# which is this handler's caller, and OP is one Perl operation
+# name carrying no " at " of its own. A user warn naming its own
+# function, or spelling "print at line 5", either ends without
+# that exact location or puts its own words between the operation
+# and the location Perl appends, so it stands. Named limit: a
+# user warn forging Perl's exact format at its own actual
+# location is indistinguishable from Perl's own line in a text
+# handler, and is disciplined with it.
+# Output: a $SIG{__WARN__} handler.
+sub _warning_discipline {
+    my $previous = $SIG{__WARN__};
+    return sub {
+        my ($message) = @_;
+        if ( defined $message && $message =~ /\AWide character in / ) {
+            my ( undef, $file, $line ) = caller(0);
+            if (   defined $file
+                && defined $line
+                && $message =~ /\AWide character in ([A-Za-z][A-Za-z0-9_ ]*?) at \Q$file\E line $line(?:, <[^>\n]*> line [0-9]+)?\.\r?\n\z/
+                && $1 !~ / at / )
+            {
+                return;
+            }
+        }
+        return $previous->(@_) if $previous;
+        print STDERR @_;
+    };
+}
+
+# _decoded_source($code)
+# Issue 626: valid UTF-8 handler source is characters, so a
+# Chinese literal beside a Chinese parameter is one text, never
+# the literal's bytes upgraded to mojibake in the concatenation.
+# Source that is no valid UTF-8 stands as its bytes, unguessed.
+# Input: code string. Output: code string.
+sub _decoded_source {
+    my ($code) = @_;
+    return $code if !defined $code || utf8::is_utf8($code);
+    my $decoded = eval { decode( 'UTF-8', $code, FB_CROAK | LEAVE_SRC ) };
+    return defined $decoded ? $decoded : $code;
+}
+
+# _tie_saved_ajax_handles()
+# Issue 626: the saved Ajax child prints flag-aware over its own
+# real descriptors (StreamHandle, real mode). Duplicates are
+# close-on-exec, so children the code spawns inherit the standard
+# descriptors alone, exactly as before.
+sub _tie_saved_ajax_handles {
+    for my $pair ( [ \*STDOUT, 1 ], [ \*STDERR, 2 ] ) {
+        open my $real, '>&', $pair->[0] or next;
+        binmode $real;
+        my $old = select $real;
+        $| = 1;
+        select $old;
+        tie *{ $pair->[0] }, 'Developer::Dashboard::PageRuntime::StreamHandle',
+          real => $real, fd => $pair->[1];
+    }
+    return 1;
 }
 
 my $SANDPIT_SEQ = 0;
@@ -597,7 +680,7 @@ sub _run_single_block {
     ) if !$sandpit;
 
     my $package = $sandpit->{package} || die 'Missing sandpit package';
-    my $wrapped_code = $self->_code_header($state) . $code;
+    my $wrapped_code = $self->_code_header($state) . _decoded_source($code);
     my @returns;
     my $skill_env = $self->_code_env_overlay( $args{page} );
     local $Developer::Dashboard::Zipper::AJAX_CONTEXT = {
@@ -627,6 +710,7 @@ sub _run_single_block {
         source       => $args{source} || '',
     };
     my ( $stdout, $stderr, $exit_code ) = capture {
+        local $SIG{__WARN__} = _warning_discipline();
         local %ENV = ( %ENV, %{$skill_env} );
         local @INC = ( $self->_code_inc_roots( $args{page} ), @INC );
         @returns = $package->__run_code($wrapped_code);
@@ -677,7 +761,7 @@ sub stream_code_block {
     ) if !$sandpit;
 
     my $package = $sandpit->{package} || die 'Missing sandpit package';
-    my $wrapped_code = $self->_code_header($state) . $code;
+    my $wrapped_code = $self->_code_header($state) . _decoded_source($code);
     my @returns;
     my $skill_env = $self->_code_env_overlay( $args{page} );
     local $Developer::Dashboard::Zipper::AJAX_CONTEXT = {
@@ -733,6 +817,7 @@ sub stream_code_block {
     select $old_stderr;
     my $run_death;
     {
+        local $SIG{__WARN__} = _warning_discipline();
         local %ENV = ( %ENV, %{$skill_env} );
         local @INC = ( $self->_code_inc_roots( $args{page} ), @INC );
         local $SIG{ALRM} = $SIG{ALRM};
@@ -2509,8 +2594,10 @@ sub params {
 my $file = shift @ARGV;
 open my $fh, '<', $file or die "Unable to read $file: $!";
 local $/;
-my $code = <$fh>;
+my $code = Developer::Dashboard::PageRuntime::_decoded_source( <$fh> );
 close $fh;
+$SIG{__WARN__} = Developer::Dashboard::PageRuntime::_warning_discipline();
+Developer::Dashboard::PageRuntime::_tie_saved_ajax_handles();
 eval "{ $code }";
 die $@ if $@;
 PERL
