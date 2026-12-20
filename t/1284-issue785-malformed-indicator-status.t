@@ -40,7 +40,7 @@ use File::Path qw(make_path remove_tree);
 use File::Spec;
 use File::Temp ();
 use FindBin qw($RealBin);
-use Test::More tests => 80;
+use Test::More tests => 82;
 
 my $REPO = abs_path( File::Spec->catdir( $RealBin, File::Spec->updir ) );
 use lib File::Spec->catdir( abs_path( File::Spec->catdir( $RealBin, File::Spec->updir ) ), 'lib' );
@@ -60,6 +60,10 @@ local $ENV{HOME} = $home;
 local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = tempdir( CLEANUP => 1 );
 local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
 local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+# CodeRabbit PR787: an inherited overlay stands first in config
+# lookup (PathRegistry config_roots), so a caller's overlay could
+# redefine this fixture's collectors in the child CLI.
+local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
 local $ENV{DEVELOPER_DASHBOARD_CHECKERS};
 local $ENV{TMUX};
 delete $ENV{TMUX};
@@ -556,6 +560,31 @@ for my $shape (@shapes) {
     ok( _clean( $nerror, $nwarnings ) && ref($nrecord) eq 'HASH' && $nrecord->{label} eq 'N Coll',
         'multi-root configured sync heals a non-hash deepest file' )
       or _diag_attempt( 'multi sync string', $nerror, $nwarnings );
+
+    # CodeRabbit PR787: a matching inherited record must not
+    # leave malformed deepest bytes standing. Requirement 3:
+    # configured sync over a malformed file leaves valid JSON.
+    # Missing is the control: nothing to heal, no local file
+    # is created for a matching inherited record.
+    my $inherited_bytes = _slurp( _status_file( 'ncoll-ind', $deep ) );
+    _spit( _status_file( 'ncoll-ind', $roots[1] ), $inherited_bytes );
+    unlink _status_file( 'ncoll-ind', $deep ) or die $!;
+    my ( undef, $werror, $wwarnings ) =
+      _attempt( sub { $multi->()->sync_collectors( $njobs, return_indicators => 1 ) } );
+    ok( _clean( $werror, $wwarnings ) && !-e _status_file( 'ncoll-ind', $deep ),
+        'control: a missing deepest file with a matching inherited record is not written' )
+      or _diag_attempt( 'multi missing inherited', $werror, $wwarnings );
+
+    _spit( _status_file( 'ncoll-ind', $deep ), '{"name":"ncoll-ind",' );
+    my ( undef, $xerror, $xwarnings ) =
+      _attempt( sub { $multi->()->sync_collectors( $njobs, return_indicators => 1 ) } );
+    my $healed = eval { json_decode_stored( _slurp( _status_file( 'ncoll-ind', $deep ) ) ) };
+    ok(
+        _clean( $xerror, $xwarnings )
+          && ref($healed) eq 'HASH' && $healed->{label} eq 'N Coll'
+          && $healed->{managed_by_collector} && $healed->{collector_name} eq 'ncoll',
+        'multi-root configured sync heals malformed deepest bytes even when the inherited record matches'
+    ) or _diag_attempt( 'multi malformed inherited', $xerror, $xwarnings );
 
     chdir $home or die "Unable to chdir to $home: $!";
 }
