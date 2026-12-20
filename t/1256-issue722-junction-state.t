@@ -41,7 +41,13 @@ use utf8;
 # same-spelling cells are where that road reds, because Perl
 # hashes the supplied spelling and the final path does not.
 #
-# Named unrun, never passes: unreadable reparse data (cannot be
+# The 722 and 723 composition is pinned at the end: an
+# extended-length junction home and an extended 8.3 spelling,
+# Perl answer derived in-cell, C equals Perl never a prescribed
+# order. Ordinary extended stays t/1258 section 7.
+#
+# Named unrun, never passes: device and extended UNC spellings,
+# unreadable reparse data (cannot be
 # staged without corrupting NTFS), a home at a drive root, UNC
 # where the leg offers no share, 8.3 where the volume makes no
 # short name, a true unresolvable junction loop where mklink
@@ -700,6 +706,89 @@ SKIP: {
                        state => File::Spec->catdir( $b, 'state' ) );
     _judge( $fx, 'UNC same spelling', $home, $cwd, meta_strict => 1 );
 }
+# 14. Extended-length spelling composed with a junction (722 and
+#     723 together, Ryan 20 Dec 2026). 723's guard preserves an
+#     extended spelling Perl preserves; 722's walk resolves a
+#     junction Perl resolves. Guard first whole can mint a second
+#     tree if Perl -l fires under the extended prefix, and walk
+#     then _fullpath whole folds the ordinary extended spelling
+#     t/1258 section 7 pins. Neither order is prescribed here: the
+#     Perl answer is derived in-cell (-l, readlink, identity and
+#     state key diagged), the fixture is Perl-built under the
+#     spelling that answer selects (plain where Perl resolves the
+#     junction, extended where it does not, so the ok and stopped
+#     cells are load-bearing in both directions), and C must equal
+#     Perl exactly - one root, ok read, stopped off, runtime.json
+#     bytes strict. Ordinary extended stays t/1258 section 7,
+#     unweakened and not duplicated here.
+SKIP: {
+    skip 'extended-length junction is a Windows class, unrun on this leg', 17 if !$WIN;
+    my $b = _cell_base();
+    my $home = File::Spec->catdir( $b, 'realhome722' );
+    my $cwd  = File::Spec->catdir( $home, 'work' );
+    make_path( $cwd, File::Spec->catdir( $home, '.developer-dashboard' ) );
+    my $link = _link( File::Spec->catdir( $b, 'linkhome722' ), $home, 'extended junction' );
+    my $ext  = '\\\\?\\' . $link;
+    ok( -d $ext, 'premise extended junction: the extended spelling is a directory' );
+    my $state     = File::Spec->catdir( $b, 'state' );
+    my $id        = _identity($ext);
+    my $ext_key   = _perl_key( { state => $state }, $ext,  $cwd );
+    my $plain_key = _perl_key( { state => $state }, $home, $cwd );
+    diag 'premise extended junction: -l=' . ( -l $ext ? 1 : 0 )
+      . ' readlink=' . ( readlink($ext) // '<undef>' )
+      . " identity=$id perl_key=$ext_key plain_key=$plain_key direction="
+      . ( $ext_key eq $plain_key ? 'Perl resolves under the prefix' : 'Perl stays extended' );
+    ok( $id eq _identity($home) || $id =~ /\A\\\\\?\\/,
+        'premise extended junction: Perl identity is the plain real home or still extended, never a silent third spelling' );
+    isnt( _identity($home), File::Spec->canonpath($ext),
+        'premise extended junction: plain real and extended link spellings differ, so one tree can tell the orders apart' );
+    my $fx = _fixture( label => 'extended junction',
+                       home => ( $ext_key eq $plain_key ? $home : $ext ),
+                       cwd => $cwd, state => $state );
+    is( _perl_key( $fx, $ext, $cwd ), $fx->{key},
+        'premise extended junction: the Perl-derived key for the extended spelling is the fixture root' );
+    _judge( $fx, 'extended junction home', $ext, $cwd );
+}
+
+# 15. Extended 8.3 same spelling: the short name under the
+#     extended prefix, Perl key derived in-cell, C exactly that
+#     root. A walk that folds the prefix, or a guard that expands
+#     or preserves against Perl, reds. No short name on the volume
+#     is the named skip, never a pass.
+SKIP: {
+    skip 'extended 8.3 is a Windows class, unrun on this leg', 14 if !$WIN;
+    my $b = _cell_base();
+    my $ondisk = File::Spec->catdir( $b, 'longhome722directory' );
+    make_path( File::Spec->catdir( $ondisk, 'work' ),
+               File::Spec->catdir( $ondisk, '.developer-dashboard' ) );
+    my $short = eval { require Win32; Win32::GetShortPathName($ondisk) };
+    diag "premise extended 8.3: long=$ondisk short=" . ( $short // '<none>' )
+      . ' Win32::GetShortPathName' . ( $@ ? " error=$@" : '' );
+    skip 'extended 8.3 unstageable: this volume made no short name, named unrun', 14
+      if !defined $short || $short eq $ondisk || !-d $short;
+    my $ext = '\\\\?\\' . $short;
+    my $cwd = File::Spec->catdir( $ondisk, 'work' );
+    ok( -d $ext, 'premise extended 8.3: the extended short spelling is a directory' );
+    my $id = _identity($ext);
+    diag "premise extended 8.3: identity=$id direction="
+      . ( $id eq File::Spec->canonpath($ext) ? 'short and prefix preserved'
+        : $id =~ /\A\\\\\?\\/ ? 'prefix preserved, name moved' : 'OTHER' );
+    like( $id, qr/\A\\\\\?\\/,
+        'premise extended 8.3: Perl identity still carries the extended prefix (t/1258 section 7)' );
+    isnt( _identity($ondisk), File::Spec->canonpath($ext),
+        'premise extended 8.3: plain long and extended short spellings differ, so folding is observable' );
+    my $fx = _fixture( label => 'extended 8.3', home => $ext, cwd => $cwd,
+                       state => File::Spec->catdir( $b, 'state' ) );
+    is( _perl_key( $fx, $ext, $cwd ), $fx->{key},
+        'premise extended 8.3: the Perl-derived key is the fixture root' );
+    _judge( $fx, 'extended 8.3 same spelling', $ext, $cwd, meta_strict => 1 );
+}
+SKIP: {
+    skip 'device spelling home unstageable in an isolated leg tree, named unrun', 1;
+}
+SKIP: {
+    skip 'extended UNC home needs a share under the extended prefix, named unrun', 1;
+}
 SKIP: {
     skip 'drive-root home unstageable in an isolated leg tree, named unrun', 1;
 }
@@ -725,8 +814,11 @@ judged by a broken layer config, chained links, a relative
 target, a self-referential link spelled repeatedly, loop and
 dangling loud with no tree and no hang, forward-slash linked
 spelling, spaces and non-ASCII, and same-spelling case, 8.3
-and UNC controls. AC2 runtime.json bytes are strict on Windows
-in every linked cell. Unstageable classes - unreadable reparse
+and UNC controls, plus the 722 and 723 composition: an
+extended-length junction home and an extended 8.3 spelling with
+the Perl answer derived in-cell. AC2 runtime.json bytes are
+strict on Windows in every linked cell. Unstageable classes -
+device and extended UNC spellings, unreadable reparse
 data, drive-root home, UNC without a share, 8.3 without a short
 name, a true junction loop mklink refuses, a Windows relative
 symlink target - are named unrun, never passes.
