@@ -369,7 +369,7 @@ for my $road (qw(portable watcher)) {
         $s->{merges}++;
         $s->{on_merge}->() if $s->{on_merge};
         my $content = '';
-        for my $path ( $s->{file}, $s->{skill_file}, $s->{nested_file} ) {
+        for my $path ( grep { defined } $s->{file}, $s->{skill_file}, $s->{nested_file}, $s->{deep_file} ) {
             if ( -f $path && open my $fh, '<:raw', $path ) {
                 local $/;
                 $content .= '<' . ( <$fh> // '' ) . '>';
@@ -382,7 +382,8 @@ for my $road (qw(portable watcher)) {
 }
 
 sub real_scenario {
-    my ( $road, $code ) = @_;
+    my ( $road, $code, $opts ) = @_;
+    $opts ||= {};
     my $root        = tempdir( CLEANUP => 1 );
     my $skill_root  = File::Spec->catdir( $root, 'skill-one' );
     my $nested_root = File::Spec->catdir( $skill_root, 'skills', 'inner' );
@@ -400,11 +401,24 @@ sub real_scenario {
     write_file( $s->{file},        '{"v":"a"}' );
     write_file( $s->{skill_file},  '{"s":"a"}' );
     write_file( $s->{nested_file}, '{"n":"a"}' );
+    my @nested = ( { segments => [ 'skill-one', 'inner' ], dir => $nested_root } );
+    if ( $opts->{deep} ) {
+
+        # nested_skill_entries is a recursive queue and Config skips only
+        # segments < 2, so a 3-segment skill-one/skills/inner/skills/deep
+        # config is merged exactly as the 2-segment one is. Both entries
+        # stand, as the real enumerator returns them.
+        my $deep_root = File::Spec->catdir( $nested_root, 'skills', 'deep' );
+        make_path( File::Spec->catdir( $deep_root, 'config' ) );
+        $s->{deep_file} = File::Spec->catfile( $deep_root, 'config', 'config.json' );
+        write_file( $s->{deep_file}, '{"d":"a"}' );
+        push @nested, { segments => [ 'skill-one', 'inner', 'deep' ], dir => $deep_root };
+    }
     my $paths = bless {
         root   => $root,
         roots  => [$root],
         skills => [ { skill_name => 'skill-one', layers => [$skill_root] } ],
-        nested => [ { segments => [ 'skill-one', 'inner' ], dir => $nested_root } ],
+        nested => \@nested,
     }, 'Local::I761RealPaths';
     my $config = bless { paths => $paths, state => $s }, 'Local::I761RealConfig';
     my $app = bless { config => $config, pages => $paths, _request_config_snapshot => undef },
@@ -493,6 +507,24 @@ real_scenario( 'portable', sub {
         'portable control: a change landing during the merge is not cached stale, and then reuses' )
       or diag "merges=$s->{merges} content=" . content_of($again);
 } );
+
+# June's re-attack: a fix signing nested config only where segments == 2
+# (or a one-level skills/*/config scan) greens every cell above while a
+# 3-segment disguised edit stays stale indefinitely. One deeper cell per
+# road decides the enumerator at every depth the merge reaches.
+for my $road (qw(portable watcher reject)) {
+    real_scenario( $road, sub {
+        my ($s) = @_;
+        my $first = $s->{request}->();
+        my @stat  = Time::HiRes::stat( $s->{deep_file} );
+        write_file( $s->{deep_file}, '{"d":"b"}' );
+        Time::HiRes::utime( $stat[8], $stat[9], $s->{deep_file} );
+        my $snap = $s->{request}->();
+        ok( content_of($first) =~ /d\":\"a/ && $s->{merges} == 2 && content_of($snap) =~ /d\":\"b/,
+            "$road: a disguised 3-segment nested skill config edit rebuilds the new content, never stale" )
+          or diag "merges=$s->{merges} content=" . content_of($snap);
+    }, { deep => 1 } );
+}
 
 done_testing();
 
