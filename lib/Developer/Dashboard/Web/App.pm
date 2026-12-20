@@ -643,6 +643,26 @@ sub _config_snapshot_portable_signature {
             } @{ $skill->{layers} };
         }
     }
+    if ( blessed($paths) && $paths->can('nested_skill_entries') ) {
+
+        # Nested skill config is merged at every depth: Config
+        # _skill_config_entries() walks this same recursive enumerator and
+        # skips only the top-level (fewer than two segments) entries, which
+        # the installed layers above already sign. Mirror that selection
+        # exactly, disabled nested skills included in neither, so every
+        # config/config.json the merge can read is digested here however
+        # deep it stands. Their watched directories do not move on an
+        # in-place edit, so without this a nested edit, plain or disguised,
+        # served the old snapshot until a native event (issue 761). A
+        # depth cap or a one-level skills scan would leave deeper skills
+        # stale in the same way.
+        for my $nested ( $paths->nested_skill_entries ) {
+            next if ref($nested) ne 'HASH' || ref( $nested->{segments} ) ne 'ARRAY';
+            next if @{ $nested->{segments} } < 2;
+            next if !defined $nested->{dir} || ref( $nested->{dir} ) || $nested->{dir} eq '';
+            push @files, File::Spec->catfile( $nested->{dir}, 'config', 'config.json' );
+        }
+    }
     if ( blessed($paths) && $paths->can('current_project_root') ) {
         my $project = $config->{repo_root} || $paths->current_project_root;
         push @files, File::Spec->catfile( $project, '.developer-dashboard.json' )
