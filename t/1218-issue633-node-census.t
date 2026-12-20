@@ -144,8 +144,10 @@ sub _resolves_node {
 # still red the census (Nora, 19 Dec).
 sub _without_node_stubs {
     my ($code) = @_;
-    $code =~ s/^\s*is\(\s*Developer::Dashboard::Platform::_node_binary\(\)[^\n]*\n?//gm;
-    $code =~ s/^\s*only_commands\(\s*'node'\s*\);[^\n]*\n?//gm;
+    # Statement only, never the whole line: a driver after the
+    # semicolon on the same line must still register.
+    $code =~ s/^\s*is\(\s*Developer::Dashboard::Platform::_node_binary\(\)[^;\n]*;//gm;
+    $code =~ s/^\s*only_commands\(\s*'node'\s*\);//gm;
     return $code;
 }
 
@@ -303,6 +305,12 @@ sub _sees_windows_node {
     return 0;
 }
 
+sub _has_required_guard {
+    my ($code) = @_;
+    ( my $bare = $code ) =~ s/#.*$//gm;
+    return $bare =~ /BAIL_OUT\(\s*'DD_REQUIRE_NODE[^']*'\)\s*if\s+\$ENV\{DD_REQUIRE_NODE\}\s*&&\s*!/s ? 1 : 0;
+}
+
 # --- Census: exact, both directions -------------------------------
 opendir my $dh, $Bin or die "cannot list $Bin: $!";
 my @suite = sort grep {/\.t\z/} readdir $dh;
@@ -365,6 +373,8 @@ for my $file ( sort keys %REGISTER ) {
         "$file can see node.exe on a provisioned Windows x64 leg" );
     unlike( $code, qr/command -v node\b/,
         "$file does not ask a POSIX shell where node is" );
+    ok( _has_required_guard($code),
+        "$file bails loud on a required leg without node, never skips green" );
 }
 
 # The Jenkins routes gain no Node (3A: Peter provisions test legs
@@ -420,6 +430,18 @@ for my $file ( sort keys %REGISTER ) {
         'the t/84 stub shape alone is no driver' );
     ok( _resolves_node( _without_node_stubs( $stub . q{system('node d.js')} ) ),
         'a driver added beside the stub still reds the census' );
+    ok( _resolves_node( _without_node_stubs(
+            q{    only_commands('node'); system('node d.js');} . "\n" ) ),
+        'a driver after only_commands on the same line registers' );
+    ok( _resolves_node( _without_node_stubs(
+            q{    is( Developer::Dashboard::Platform::_node_binary(), 'node', 'x' ); system('node d.js');} . "\n" ) ),
+        'a driver after the stub is() on the same line registers' );
+    my $guard = q{BAIL_OUT('DD_REQUIRE_NODE is set') if $ENV{DD_REQUIRE_NODE} && !$NODE;};
+    ok( _has_required_guard($guard), 'the required guard shape is seen' );
+    ok( !_has_required_guard("skip 'node is not available', 78 if !\$NODE;"),
+        'a bare node skip is no required guard (t/1125 shape)' );
+    ok( !_has_required_guard("# $guard\n"),
+        'a commented guard credits nothing' );
 
     # The t/1152 twin and its neighbours (Nora, 19 Dec 2026): the
     # shared name alone credits nothing.

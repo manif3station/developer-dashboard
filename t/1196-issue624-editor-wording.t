@@ -238,6 +238,7 @@ my @required = qw(ddTrimSectionText ddBlockBody ddDirectiveName
 my $call_site_pins = 12;
 my $node_pins = scalar(@required) + 1 + scalar(@cases) + 2 + $call_site_pins;
 SKIP: {
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !$NODE;
     skip 'node is not available, so the shipped state functions cannot be run', $node_pins
       unless $NODE;
 

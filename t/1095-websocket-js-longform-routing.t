@@ -153,6 +153,7 @@ my @OTHER = ( map { "other $_" } 1 .. 12 );
 my $DONE_OTHER = "Command 'wsfixture.otherlines' finished - stream ended";
 
 SKIP: {
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !$NODE;
     skip 'node is not available', 5 if !$NODE;
     skip 'the WebSocket server did not start', 5 if !$started;
 
