@@ -66,7 +66,7 @@ my $paths = Developer::Dashboard::PathRegistry->new;
 my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
 # This file verifies the portable signature validator and its path-cache
 # counters. Issue 788 moved the wording tester-side: deciding content means
-# unchanged validation is not signature and never claims "without
+# unchanged validation is not metadata-only and never claims "without
 # rereading" - the honest contract is no JSON decode, no reconciliation, and
 # at most one content read per file, every physical read (digest/signature
 # included) through _read_indicator_file_bytes_uncached so counters see it.
