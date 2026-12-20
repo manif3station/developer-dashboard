@@ -62,9 +62,13 @@ function realm() {
 
   // The server model. held is this connection's subscriptions;
   // log is every frame the server emitted, in wire order;
-  // refuseNext stages one genuine subscribe refusal.
+  // refuseNext stages one genuine subscribe refusal, and
+  // refuseAfter one for a later subscribe of the same verb
+  // (skip subscribes accepted first), so a cycle's final
+  // subscribe can be refused without refusing its first.
   const server = {
     held: new Set(), log: [], refuseNext: new Map(),
+    refuseAfter: new Map(),
     emit(sock, identity, payload, extra) {
       this.log.push({ identity, payload, kind: (extra || {}).kind || null });
       sock.frame(identity, payload, extra);
@@ -79,7 +83,15 @@ function realm() {
             "Subscription refused: this connection is not subscribed to '" + id + "'",
             { kind: 'refusal', refusal_kind: 'subscription' });
         } else if (verb.indexOf('ws:') === 0) {
-          if (this.refuseNext.has(verb)) {
+          const later = this.refuseAfter.get(verb);
+          if (later && later.skip > 0) {
+            later.skip -= 1;   // this subscribe accepted whole
+            this.held.add(verb);
+          } else if (later) {
+            this.refuseAfter.delete(verb);
+            this.emit(sock, verb, later.words,
+              { kind: 'refusal', refusal_kind: 'subscription' });
+          } else if (this.refuseNext.has(verb)) {
             // The scenario stages the server's real words
             // (WebSocket.pm), in the real envelope.
             const words = this.refuseNext.get(verb);
@@ -469,4 +481,44 @@ function ended(r, id, got, tag) {
     { payload: 'cycle-fresh-744' },
     { payload: 'cycle-terminal-744', kind: 'closing' }]);
   obs('cycle', { pre, verbs, held, refusals, got });
+}
+
+// 15. Cycle plus genuine final (Iris): the cycle of 14, but
+// the final subscribe is genuinely refused - ended,
+// unsubscribe, subscribe accepted, unsubscribe held and
+// silently accepted, final subscribe refused
+// could-not-be-started, all one turn. The refusal is staged
+// for the second subscribe, not the first. Refusals in wire
+// order are the stale not-subscribed (where a leave went
+// out) then the genuine one, and the genuine one must clear
+// liveness whole: a shield that counts each unsubscribe
+// where ended or a shield already stands, spent one per
+// refusal of any shape, holds a leftover count from the
+// cycle and swallows it (later frame delivered to the
+// falsely live entry, nothing resent). Preserve-armed,
+// counted-ended, shape-correlated counting and no-verb all
+// stand. Not widened: an intermediate subscribe genuinely
+// refused same turn is the general generation problem,
+// standing beyond 744 and not claimed here.
+{
+  const r = realm(); const got = [];
+  const pre = ended(r, A, got, 'cyclerefused');
+  r.server.refuseAfter.set(A, { skip: 1, words: NOT_STARTED });
+  const sentBefore = r.sock.sent.length;
+  r.lib.unsubscribe(A);
+  r.lib.subscribe(A, handler(got));
+  r.lib.unsubscribe(A);
+  r.lib.subscribe(A, handler(got));
+  const verbs = r.sock.sent.slice(sentBefore);
+  r.server.pump(r.sock);
+  const held = r.server.held.has(A);
+  const refusals = r.server.log.filter((f) => f.kind === 'refusal')
+    .map((f) => f.payload);
+  r.sock.frame(A, 'after-cycle-refusal-744');
+  const beforeResend = r.sock.sent.length;
+  r.lib.subscribe(A, handler(got));
+  const resent = r.sock.sent.slice(beforeResend);
+  r.server.pump(r.sock);
+  r.server.stream(r.sock, A, [{ payload: 'cycle-recovered-744' }]);
+  obs('cycleRefused', { pre, verbs, held, refusals, got, resent });
 }

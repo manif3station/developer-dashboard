@@ -104,7 +104,7 @@ my $A = 'ws:cmd:a744:fix744.echo';
 my $B = 'ws:cmd:b744:fix744.echo';
 my $C = 'ws:collector:c744';
 my $D = 'ws:cmd:d744:fix744.echo';
-my $CELLS = 19;
+my $CELLS = 20;
 
 SKIP: {
     skip 'the library was not served', $CELLS if !$served;
@@ -353,6 +353,33 @@ SKIP: {
               . 'terminal delivered' )
           or diag $JSON->encode($y);
     }
+    {
+        my $z = $obs{cycleRefused} || {};
+        my @verbs = @{ $z->{verbs} || [] };
+        my $leave = @verbs && $verbs[0] eq "unsubscribe $A";
+        my @want_verbs = $leave
+          ? ( "unsubscribe $A", $A, "unsubscribe $A", $A )
+          : ( $A, "unsubscribe $A", $A );
+        my $genuine =
+          "Subscription refused: command 'fix744.echo' could not be started";
+        my @want_refusals = $leave
+          ? ( "Subscription refused: this connection is not subscribed to '$A'",
+              $genuine )
+          : ($genuine);
+        ok( $ended_ok->($z) && !$z->{held}
+              && join( ',', @verbs ) eq join( ',', @want_verbs )
+              && join( "\n", @{ $z->{refusals} || [] } ) eq join( "\n", @want_refusals )
+              && join( ',', @{ $markers->( $z->{got} ) } )
+                eq 'first-cyclerefused,closing-cyclerefused,cycle-recovered-744'
+              && join( ',', @{ $z->{resent} || [] } ) eq $A,
+            'cycle with the final subscribe genuinely refused: '
+              . 'first subscribe accepted, held leave silent, '
+              . 'refusal log whole either shape (stale then genuine, '
+              . 'or genuine alone no-verb), later frame undelivered, '
+              . 'verb resent exact and recovery delivered '
+              . '(counted shield overcounting the cycle reds here)' )
+          or diag $JSON->encode($z);
+    }
 }
 
 done_testing();
@@ -377,8 +404,14 @@ unsubscribe, collector closing, delayed subscribe, a
 different identity, double unsubscribe, ended-and-left
 cross-identity (a genuine refusal for another identity
 queued ahead of the ended leave - a socket-wide shield
-reds there), and two ended commands revived in one turn
-(a single-slot shield reds there) stand as controls.
+reds there), two ended commands revived in one turn
+(a single-slot shield reds there), a second unsubscribe
+cycle before any answer lands, and that cycle with its
+final subscribe genuinely refused (a shield counting
+leaves beyond the ended one reds there) stand as controls.
+An intermediate subscribe genuinely refused in the same
+turn is the general generation problem, beyond 744 and
+not claimed.
 
 =head1 WHY IT EXISTS
 
