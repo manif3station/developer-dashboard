@@ -55,8 +55,9 @@ use utf8;
 # (junctions store an absolute target; a directory symlink
 # needs rights the leg is not assumed to have - the relative
 # junction argument is pinned, the relative symlink target is
-# pinned on POSIX). Skips below name the class; no skip is a
-# pass claim.
+# pinned on POSIX), and a different drive where the leg offers
+# neither a subst letter nor a writable second drive. Skips
+# below name the class; no skip is a pass claim.
 
 use Config ();
 use File::Path qw(make_path remove_tree);
@@ -852,6 +853,167 @@ SKIP: {
     _judge( $fx, 'drive-relative junction home', $spelling, $cwd );
     chdir $restore or die "chdir $restore: $!";
 }
+# A subst letter staged by cell 18 is removed even if a death
+# aborts the file before its asserted cleanup.
+my $subst_cleanup;
+END { system 'subst', "$subst_cleanup:", '/d' if $subst_cleanup }
+
+# 17. Bare same-drive spelling (cell 16 attack, Ryan ruling
+#     20 Dec 2026): HOME is letter and colon alone, the fixture
+#     home is the cell base the process chdirs to, so that
+#     drive's current directory is the home and the empty
+#     remainder must land there - never the drive root, never
+#     an empty or supplied fallback. Staged unconditionally
+#     wherever cell 16 stages; the only skips are cell 16's own
+#     named arms.
+SKIP: {
+    skip 'bare drive is a Windows class, unrun on this leg', 15 if !$WIN;
+    my $b = _cell_base();
+    skip 'bare drive unstageable: the cell base is not on a drive letter, named unrun', 15
+      if $b !~ /\A([A-Za-z]):\\/;
+    my $spelling = $1 . ':';
+    my $cwd = File::Spec->catdir( $b, 'work' );
+    my $fx  = _fixture( label => 'bare drive', home => $b, cwd => $cwd,
+                        state => File::Spec->catdir( $b, 'state' ) );
+    my $restore = Cwd::getcwd();
+    chdir $b or die "chdir $b: $!";
+    diag 'premise bare drive: spelling=' . $spelling
+      . ' process cwd=' . Cwd::getcwd() . ' identity=' . _identity($spelling);
+    ok( -d $spelling, 'premise bare drive: the bare spelling is a directory from this cwd' );
+    is( _identity($spelling), _identity($b),
+        'premise bare drive: Perl resolves the empty remainder to that drive current directory whole' );
+    isnt( _identity($b), File::Spec->canonpath($spelling),
+        'premise bare drive: real identity and supplied spelling differ, so a supplied fallback keys a second tree and reds' );
+    is( _perl_key( $fx, $spelling, $cwd ), $fx->{key},
+        'premise bare drive: the Perl-derived key for the bare spelling is the plain home key' );
+    _judge( $fx, 'bare drive home', $spelling, $cwd );
+    chdir $restore or die "chdir $restore: $!";
+    is( Cwd::getcwd(), $restore, 'bare drive: process cwd restored' );
+}
+
+# 18. Different-drive drive-relative junction home (cell 16
+#     attack, Ryan ruling 20 Dec 2026). The smallest partial
+#     fix for cell 16 - strip the two drive characters and
+#     resolve against the process cwd - greens the same drive
+#     and silently resolves a different drive on the wrong
+#     drive, so this cell stages one: a subst of a demonstrably
+#     unused letter to a cell-owned base, or an existing second
+#     drive where subst offers nothing. That drive's current
+#     directory is a non-root cell directory (a root cwd would
+#     green with no inheritance at all), the process returns to
+#     the base drive, a decoy of the same leaf stands in the
+#     process cwd, and =X: inheritance to the child is proven
+#     by a child probe under the same environment copy the
+#     helper gets, never assumed. Only the real identity
+#     greens; the Perl answer is derived in-cell, so a junction
+#     target stored through a subst in either spelling is
+#     judged by agreement, never prescribed. A leg offering
+#     neither subst nor a writable second drive skips by name
+#     with the evidence diagged, never a pass; once staging
+#     succeeds every premise reds hard. Whatever a leg cannot
+#     stage stays named unrun in the POD, and the hostile read
+#     of the fix is bound regardless to judge the two-character
+#     root road whole in code: strip-drive, a process-cwd
+#     fallback or an empty-remainder accident is refused there,
+#     drive-relative resolves per-drive by the CRT or a proven
+#     equivalent, outcome bound here.
+SKIP: {
+    skip 'different drive is a Windows class, unrun on this leg', 25 if !$WIN;
+    my $b = _cell_base();
+    skip 'different drive unstageable: the cell base is not on a drive letter, named unrun', 25
+      if $b !~ /\A([A-Za-z]):\\/;
+    my $base_drive = uc $1;
+    my ( $letter, $xbase, $gone, $subst, $unique, $evidence );
+    my $target = File::Spec->catdir( $b, 'substbase722' );
+    make_path( File::Spec->catdir( $target, 'cell722' ) );
+    for my $l ( grep { $_ ne $base_drive } reverse 'D' .. 'Z' ) {
+        next if -d "$l:\\";
+        my ( $rc, $sig, $out, $err ) = _run( 'subst', "$l:", $target );
+        $evidence = "subst $l: rc=$rc out=$out err=$err";
+        if ( $rc == 0 && -d "$l:\\cell722" ) {
+            ( $letter, $xbase, $gone, $subst ) = ( $l, "$l:\\cell722", "$l:\\", 1 );
+            $subst_cleanup = $l;
+            last;
+        }
+        _run( 'subst', "$l:", '/d' ) if $rc == 0;
+    }
+    if ( !$letter ) {
+        for my $l ( grep { $_ ne $base_drive && -d "$_:\\" } 'D' .. 'Z' ) {
+            my $u = "$l:\\dd722-$$-$seq";
+            my $ok = eval { make_path( File::Spec->catdir( $u, 'cell722' ) ); 1 };
+            $evidence .= " second drive $l: " . ( $ok ? 'made' : "refused $@" );
+            if ( $ok && -d File::Spec->catdir( $u, 'cell722' ) ) {
+                ( $letter, $unique, $gone ) = ( $l, $u, $u );
+                $xbase = File::Spec->catdir( $u, 'cell722' );
+                last;
+            }
+        }
+    }
+    diag 'premise different drive staging: ' . ( $evidence // '<none>' );
+    skip 'different drive unstageable on this leg: no subst letter and no writable second drive, evidence above, named unrun', 25
+      if !$letter;
+    ok( $letter ne $base_drive,
+        "premise different drive: drive $letter staged, not the process drive $base_drive" );
+    ok( -d $xbase, 'premise different drive: the non-root cell directory on that drive stands' );
+    my $real = File::Spec->catdir( $xbase, 'realhome722' );
+    make_path($real);
+    _link( File::Spec->catdir( $xbase, 'linkhome722' ), $real, 'different drive' );
+    my $decoy = File::Spec->catdir( $b, 'linkhome722' );
+    make_path($decoy);
+    my $spelling = $letter . ':linkhome722';
+    my $restore  = Cwd::getcwd();
+    chdir $xbase or die "chdir $xbase: $!";
+    chdir $b     or die "chdir $b: $!";
+    $ENV{"=$letter:"} = $xbase;
+    is( _norm( Cwd::getdcwd("$letter:") ), _norm($xbase),
+        'premise different drive: that drive current directory is the cell directory, process back on the base drive' );
+    my $probe = File::Spec->catfile( $b, 'dcwd722.pl' );
+    open my $pfh, '>', $probe or die "$probe: $!";
+    print {$pfh} "use Cwd ();\nprint Cwd::getdcwd(\$ARGV[0]);\n";
+    close $pfh or die "$probe: $!";
+    my $child_dcwd;
+    {
+        local %ENV = %ENV;
+        delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
+        my ( $rc, $sig, $out, $err ) = _run( $^X, $probe, "$letter:" );
+        diag "premise different drive child probe: rc=$rc dcwd=$out err=$err";
+        $child_dcwd = $out;
+    }
+    is( _norm($child_dcwd), _norm($xbase),
+        'premise different drive: the child inherits that drive current directory under the helper environment copy' );
+    ok( -d $spelling, 'premise different drive: the spelling is a directory from the base drive' );
+    ok( -l $spelling, 'premise different drive: -l sees the junction through that spelling' );
+    my $home  = _identity($spelling);
+    my $cwd   = File::Spec->catdir( $home, 'work' );
+    my $state = File::Spec->catdir( $b, 'state' );
+    diag "premise different drive: spelling=$spelling identity=$home decoy=$decoy";
+    isnt( $home, File::Spec->canonpath($spelling),
+        'premise different drive: real identity and supplied spelling differ, so a supplied fallback reds' );
+    isnt( _perl_key( { state => $state }, $spelling, $cwd ),
+          _perl_key( { state => $state }, $decoy, $cwd ),
+        'premise different drive: the Perl key differs from the process-cwd decoy, so strip-drive keys the wrong tree and reds' );
+    my $fx = _fixture( label => 'different drive', home => $home, cwd => $cwd,
+                       state => $state );
+    is( _perl_key( $fx, $spelling, $cwd ), $fx->{key},
+        'premise different drive: the Perl-derived key is the plain real key' );
+    _judge( $fx, 'different-drive junction home', $spelling, $cwd );
+    delete $ENV{"=$letter:"};
+    chdir $restore or die "chdir $restore: $!";
+    is( Cwd::getcwd(), $restore, 'different drive: process cwd restored' );
+    my $clean;
+    if ($subst) {
+        my ( $rc, $sig, $out, $err ) = _run( 'subst', "$letter:", '/d' );
+        diag "different drive cleanup: subst /d rc=$rc err=$err";
+        $clean = $rc == 0;
+        $subst_cleanup = undef if $clean;
+    }
+    else {
+        $clean = eval { remove_tree($unique); 1 } ? 1 : 0;
+        diag "different drive cleanup: remove $unique " . ( $clean ? 'ok' : $@ );
+    }
+    ok( $clean, 'different drive: staging cleaned up, no letter or tree left behind' );
+    ok( !-d $gone, 'different drive: the staged drive or tree is gone' );
+}
 SKIP: {
     skip 'device spelling home unstageable in an isolated leg tree, named unrun', 1;
 }
@@ -886,12 +1048,15 @@ spelling, spaces and non-ASCII, and same-spelling case, 8.3
 and UNC controls, plus the 722 and 723 composition: an
 extended-length junction home, an extended 8.3 spelling with
 the Perl answer derived in-cell, and a drive-relative junction
-home, which worked before the walk and must not regress. AC2 runtime.json bytes are
+home same-drive, bare and on a different drive, which worked
+before the walk and must not regress. AC2 runtime.json bytes are
 strict on Windows in every linked cell. Unstageable classes -
 device and extended UNC spellings, unreadable reparse
 data, drive-root home, UNC without a share, 8.3 without a short
 name, a true junction loop mklink refuses, a Windows relative
-symlink target - are named unrun, never passes.
+symlink target, a different drive where the leg offers neither
+a subst letter nor a writable second drive - are named unrun,
+never passes.
 
 =head1 WHY IT EXISTS
 
