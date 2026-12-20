@@ -12,7 +12,7 @@ use File::Spec;
 use Time::HiRes qw(time);
 use Errno qw(ENOENT ENOTDIR);
 
-use Developer::Dashboard::JSON qw(json_encode json_decode json_normalize_booleans);
+use Developer::Dashboard::JSON qw(json_encode_stored json_decode_stored json_normalize_booleans);
 use Developer::Dashboard::WriteSequence qw(next_write_number destination_state_root);
 use Developer::Dashboard::CronSchedule ();
 use Developer::Dashboard::IndicatorStore::Watch;
@@ -150,7 +150,7 @@ sub set_indicator {
     # pid + wall-clock time + a per-process monotonic counter) and it
     # secures that staging file's permissions BEFORE the rename, not after.
     my $tmp = $self->_pending_indicator_file($file);
-    $self->{paths}->atomic_write_secure( $tmp, $file, json_encode( \%data ) );
+    $self->{paths}->atomic_write_secure( $tmp, $file, json_encode_stored( \%data ) );
     delete $self->{_indicator_sync_read_cache}{$file}
       if ref( $self->{_indicator_sync_read_cache} ) eq 'HASH';
     delete $self->{_indicator_file_bytes_cache}{$file}
@@ -226,7 +226,7 @@ sub list_indicators {
         closedir $dh;
         push @directory_inventory, [ $root, [ sort @entries ] ];
     }
-    $self->{_indicator_sync_directory_inventory_current} = json_encode( \@directory_inventory )
+    $self->{_indicator_sync_directory_inventory_current} = json_encode_stored( \@directory_inventory )
       if exists $self->{_indicator_sync_directory_inventory_current};
 
     return $self->_sort_indicators( values %items );
@@ -315,9 +315,9 @@ sub sync_collectors {
         $jobs_signature = $opts{collector_jobs_signature};
     }
     else {
-        $jobs_signature = json_encode($jobs);
+        $jobs_signature = json_encode_stored($jobs);
     }
-    my $config_signature = json_encode( { jobs_signature => $jobs_signature, roots => \@indicator_roots } );
+    my $config_signature = json_encode_stored( { jobs_signature => $jobs_signature, roots => \@indicator_roots } );
 
     if ( defined $self->{_collector_sync_config_signature}
         && $self->{_collector_sync_config_signature} eq $config_signature )
@@ -487,12 +487,12 @@ sub _collector_sync_files_unchanged {
         push @directory_inventory, [ $root, [ sort @entries ] ];
     }
 
-    my $current_inventory_signature = json_encode( \@directory_inventory );
+    my $current_inventory_signature = json_encode_stored( \@directory_inventory );
     $self->{_indicator_sync_directory_inventory_current} = $current_inventory_signature
       if exists $self->{_indicator_sync_directory_inventory_current};
     return 0 if $current_inventory_signature ne $self->{_indicator_sync_directory_inventory_signature};
 
-    my $status_paths_signature = json_encode( { roots => $roots, inventory => $current_inventory_signature } );
+    my $status_paths_signature = json_encode_stored( { roots => $roots, inventory => $current_inventory_signature } );
     my $status_paths_cache = $self->{_indicator_status_paths_cache};
     if ( ref($status_paths_cache) ne 'HASH'
         || !defined $status_paths_cache->{cache_signature}
@@ -578,7 +578,7 @@ sub _configure_indicator_sync_watcher {
     return 0 if ref($roots) ne 'ARRAY' || ref($jobs) ne 'ARRAY';
     return 0 if !defined $self->{_indicator_sync_directory_inventory_signature};
     my $watcher = $self->_indicator_sync_watcher or return 0;
-    my $inventory = json_decode( $self->{_indicator_sync_directory_inventory_signature} );
+    my $inventory = json_decode_stored( $self->{_indicator_sync_directory_inventory_signature} );
     die "Indicator directory inventory is not an array reference\n" if ref($inventory) ne 'ARRAY';
 
     my @watch_paths;
@@ -593,7 +593,7 @@ sub _configure_indicator_sync_watcher {
         }
     }
 
-    my $watch_signature = json_encode(
+    my $watch_signature = json_encode_stored(
         {
             roots     => $roots,
             inventory => $self->{_indicator_sync_directory_inventory_signature},
@@ -1371,7 +1371,7 @@ sub _read_indicator_file {
         my $signature = $self->_indicator_file_signature($file);
         my $persistent = $self->{_indicator_file_bytes_cache} ||= {};
         if ( exists $persistent->{$file} && $persistent->{$file}{signature} eq $signature ) {
-            $item = defined $persistent->{$file}{raw} ? json_decode( $persistent->{$file}{raw} ) : undef;
+            $item = defined $persistent->{$file}{raw} ? json_decode_stored( $persistent->{$file}{raw} ) : undef;
         }
         else {
             $self->{_indicator_sync_file_changed} = 1
@@ -1384,7 +1384,7 @@ sub _read_indicator_file {
             else {
                 delete $persistent->{$file};
             }
-            $item = defined $raw ? json_decode($raw) : undef;
+            $item = defined $raw ? json_decode_stored($raw) : undef;
         }
     }
     else {
@@ -1419,7 +1419,7 @@ sub _indicator_file_signature {
 sub _read_indicator_file_uncached {
     my ( $self, $file ) = @_;
     my $raw = $self->_read_indicator_file_bytes_uncached($file);
-    return defined $raw ? json_decode($raw) : undef;
+    return defined $raw ? json_decode_stored($raw) : undef;
 }
 
 # _read_indicator_file_bytes_uncached($file)
