@@ -3003,12 +3003,17 @@ sub _edit_html {
        desktop bar measures 59px in the real build (14px
        padding above and below a 31px button row), so the rail
        sticks at 59px and scrolls its own column in what
-       remains; the guide never sticks. The phone bar is taller
-       when the title wraps (77px at 500px), so blocks carry a
-       scroll margin that clears it there and a smaller one on
-       desktop, never landing under the bar when focused or
-       scrolled into view. Print puts both back in flow whole:
-       no repeated bar, no clipped rail. */
+       remains; the guide never sticks. A long title wraps the
+       bar taller than that, on desktop as well as phone, and
+       CSS alone cannot know its height, so the offsets travel
+       in --ddbar: the stylesheet stands it at the standing
+       bar (77px phone, 59px desktop) so nothing depends on
+       script, and the editor script below measures the real
+       bar and follows every rewrap. Blocks carry a scroll
+       margin a little over the bar, never landing under it
+       when focused or scrolled into view. Print puts both
+       back in flow whole: no repeated bar, no clipped rail. */
+    :root { --ddbar: 77px; }
     .editor-topbar {
       position: sticky;
       top: 0;
@@ -3016,18 +3021,15 @@ sub _edit_html {
     }
     .editor-block,
     .instruction-block-editor {
-      scroll-margin-top: 96px;
+      scroll-margin-top: calc(var(--ddbar) + 16px);
     }
     @media (min-width: 901px) {
+      :root { --ddbar: 59px; }
       .editor-rail {
         position: sticky;
-        top: 59px;
-        max-height: calc(100vh - 59px);
+        top: var(--ddbar);
+        max-height: calc(100vh - var(--ddbar));
         overflow: auto;
-      }
-      .editor-block,
-      .instruction-block-editor {
-        scroll-margin-top: 75px;
       }
     }
     @media print {
@@ -3059,6 +3061,22 @@ sub _edit_html {
   </div>
 </main>
 <script>
+// Issue 743: follow the real editor bar height. A long title
+// wraps it taller than the standing 59px/77px the stylesheet
+// carries, and the sticky rail and scroll margins must sit
+// under the bar that is actually there, after every rewrap -
+// not a load-only measure taken before layout settles. The bar
+// itself never depends on --ddbar, so this cannot loop.
+(function () {
+  const bar = document.querySelector('.editor-topbar');
+  if (!bar) return;
+  const follow = () => {
+    document.documentElement.style.setProperty('--ddbar', bar.offsetHeight + 'px');
+  };
+  follow();
+  if (window.ResizeObserver) new ResizeObserver(follow).observe(bar);
+  else window.addEventListener('resize', follow);
+})();
 const ddForm = document.getElementById('instruction-form');
 const ddSource = document.getElementById('instruction-source');
 const ddMode = document.getElementById('instruction-mode');
