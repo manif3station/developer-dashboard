@@ -6500,6 +6500,13 @@ sub _load_named_page {
     return;
 }
 
+# Issue 625: the saved bookmarks one request has already
+# forwarded through, by canonical page identity. Dynamically
+# localised at the first internal forward, so it rides every
+# nested dispatch in that request, whatever road it takes,
+# and unwinds with it; no request ever sees another's chain.
+our $BOOKMARK_FORWARD_CHAIN;
+
 # _legacy_app_response(%args)
 # Loads an older /app/<name> resource as either a bookmark page or saved URL forward.
 # Input: bookmark id and request metadata.
@@ -6576,6 +6583,24 @@ sub _legacy_app_response {
     $path = eval { decode( 'UTF-8', uri_unescape($path), FB_CROAK | LEAVE_SRC ) };
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark target\n" ]
       if !defined $path || $path =~ /[\x00-\x1f\x7f]/;
+    # Issue 625: a raw bookmark forwards at most once in one
+    # request. Its target path is fixed on disk, so meeting
+    # the same bookmark again is a cycle by construction -
+    # self, two entry, or a plain entry chaining into one -
+    # and refusing it here bounds every chain by the saved
+    # bookmarks standing, with no depth cap to swallow a
+    # legitimate acyclic chain however long. Identity is the
+    # canonical page id, decoded and NFC as it stands on
+    # disk, never the raw spelling: an encoded or decomposed
+    # spelling is the same bookmark, and a case spelling a
+    # case-insensitive disk resolves to the same file repeats
+    # exactly on its next hop, so it is caught there. Fixed
+    # words, no target reflected, nothing written.
+    local $BOOKMARK_FORWARD_CHAIN = $BOOKMARK_FORWARD_CHAIN || {};
+    my $forward_identity = eval { $self->{pages}->canonical_page_id($id) };
+    $forward_identity = $id if !defined $forward_identity || $forward_identity eq '';
+    return [ 400, 'text/plain; charset=utf-8', "Bookmark cycle\n" ]
+      if $BOOKMARK_FORWARD_CHAIN->{$forward_identity}++;
     my %bookmark_params = _parse_query( _strip_editor_markers( scalar( $uri->query // '' ) ) );
     # The raw query, markers stripped before it is parsed: parsed
     # first, a semicolon marker is already swallowed into a value
@@ -8436,7 +8461,10 @@ bookmark and request parameters merged. The legacy
 C<E<lt>nameE<gt>.selected.pos> array selection is dead in the shipped
 stack, because the query parser only ever produces strings. Raw HTTP(S) URL bookmarks
 return a C<302> redirect with the request query appended. Unsupported URL
-schemes and malformed targets are rejected.
+schemes and malformed targets are rejected. A raw bookmark forwards at most
+once in one request, by canonical page identity, so a cycle is refused
+C<400 Bookmark cycle> in fixed words while an acyclic chain of any length
+stands whole.
 
 Input: saved bookmark id and normalized request metadata.
 Output: response array reference of status, content type, body, and optional
