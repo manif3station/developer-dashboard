@@ -873,7 +873,7 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
 # validation; tolerant probe is anchored one-entry; premises red
 # by name (Perl exact, tolerant, missing chains, HARD sensitive);
 # the only skips are rooted-sensitive/unqueryable (3, outcome
-# genuinely leg-dependent) and premise-red (14, loud above). No
+# genuinely leg-dependent), bare-drive no free letter (3) and premise-red (14, loud above). No
 # platform discriminator beyond $^O.
 {
     ok( !Developer::Dashboard::PathIdentity::_same_or_descendant_path(
