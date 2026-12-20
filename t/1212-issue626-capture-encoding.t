@@ -34,7 +34,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 52;
+use Test::More tests => 54;
 use URI::Escape qw(uri_escape uri_escape_utf8);
 
 use lib "$Bin/../lib";
@@ -727,6 +727,40 @@ for my $case (
         '626 stream: writer-only second close false with EBADF' )
       or diag "first=" . ( $first626 // 'undef' ) . " second="
       . ( $second626 // 'undef' ) . " errno=$errno626 sink=[$sink626]";
+}
+
+{
+    # Write after close: a real Perl handle answers false with
+    # EBADF for print and syswrite alike, and nothing is delivered.
+    require Errno; require Symbol;
+    my $sink626 = '';
+    my $tied626 = Symbol::gensym();
+    tie *$tied626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      writer => sub { $sink626 .= $_[0] };
+    print {$tied626} "BEFORE626\n";
+    close $tied626;
+    $! = 0; my $p626 = print {$tied626} "AFTER626\n"; my $pe626 = $! + 0;
+    $! = 0; my $s626 = syswrite $tied626, "AFTER626\n"; my $se626 = $! + 0;
+    ok( !$p626 && $pe626 == Errno::EBADF() && !defined $s626
+          && $se626 == Errno::EBADF() && $sink626 eq "BEFORE626\n",
+        '626 stream: writer-only write after close false EBADF, nothing delivered' )
+      or diag "print=" . ( $p626 // 'undef' ) . "/$pe626 sys="
+      . ( $s626 // 'undef' ) . "/$se626 sink=[$sink626]";
+
+    pipe my $r626, my $w626 or die $!;
+    my $rt626 = Symbol::gensym();
+    tie *$rt626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      real => $w626, fd => fileno $w626;
+    print {$rt626} "BEFORE626\n";
+    close $rt626;
+    $! = 0; my $rp626 = print {$rt626} "AFTER626\n"; my $rpe626 = $! + 0;
+    $! = 0; my $rs626 = syswrite $rt626, "AFTER626\n"; my $rse626 = $! + 0;
+    my $got626 = do { local $/; <$r626> } // '';
+    ok( !$rp626 && $rpe626 == Errno::EBADF() && !defined $rs626
+          && $rse626 == Errno::EBADF() && $got626 eq "BEFORE626\n",
+        '626 stream: real write after close false EBADF, nothing delivered' )
+      or diag "print=" . ( $rp626 // 'undef' ) . "/$rpe626 sys="
+      . ( $rs626 // 'undef' ) . "/$rse626 got=[$got626]";
 }
 
 done_testing();
