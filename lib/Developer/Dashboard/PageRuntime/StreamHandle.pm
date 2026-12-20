@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Encode qw(encode);
+use Errno qw(EBADF);
 
 # Issue 626, middle shape: a streamed wire carries bytes, and
 # only the print itself still knows which parts are characters.
@@ -174,13 +175,16 @@ sub OPEN {
 
 # CLOSE()
 # Closes the real destination, a pipe child seeing end of file; a
-# second close kills nothing, a reused descriptor included.
+# second close kills nothing, a reused descriptor included, and
+# answers as the real handle would: false, with $! set to EBADF
+# rather than whatever error stood before it.
 # Input: none.
-# Output: true value.
+# Output: the real close result; undef with $! EBADF when already
+# closed.
 sub CLOSE {
     my ($self) = @_;
     return 1 if !$self->{real};
-    return undef if $self->{closed};
+    if ( $self->{closed} ) { $! = EBADF; return undef }
     $self->{closed} = 1;
     my $result = close $self->{real};
     $self->_let_go_original;
