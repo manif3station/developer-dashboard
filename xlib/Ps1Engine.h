@@ -1178,7 +1178,9 @@ static char *ps1_readlink(const char *path, int *is_link) {
                               buf, sizeof buf, &got, NULL);
     CloseHandle(h);
     if (!ok || got < 16) { *is_link = 1; return NULL; }
-    unsigned long tag;
+    /* The reparse tag is a 32-bit field on the wire; spelling it
+       uint32_t says so without leaning on the width of long. */
+    uint32_t tag;
     unsigned short sub_off, sub_len;
     memcpy(&tag, buf, 4);
     if (tag != IO_REPARSE_TAG_MOUNT_POINT && tag != IO_REPARSE_TAG_SYMLINK)
@@ -1333,7 +1335,17 @@ static char *ps1_resolve_symlinks(const char *path) {
         free(cwd);
     }
     size_t root = ps1_root_len(abs);
-    char *current = root ? xstrndup(abs, root) : xstrdup("\\");
+    if (!root) {
+        /* Defensive only: every road above hands this walk an
+           absolute spelling or one based on a current directory,
+           so a rootless result should never stand here. If one
+           ever did, inventing a root would name a directory the
+           caller never supplied; NULL keeps the caller's fallback
+           to the path as supplied instead. */
+        free(abs);
+        return NULL;
+    }
+    char *current = xstrndup(abs, root);
     int ncomp = 0;
     char **comps = split_components(abs + root, &ncomp);
     free(abs);
