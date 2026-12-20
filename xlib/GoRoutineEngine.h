@@ -1428,6 +1428,52 @@ static eng_routine_t   *eng_routines = NULL;
 #define ENG_ON_MAIN_INTERP 1
 #endif
 
+/* Issue 776: the XS JSON encoder keeps its stash and boolean
+ * singletons in process-wide statics, and its own clone hook
+ * zeroes them on purpose - under interpreter threads its
+ * construction and decode roads then fall back to a stash and
+ * singleton lookup in whichever interpreter is calling, which
+ * is the only state that is safe in every interpreter at once.
+ * The item 93 repair re-ran that module's boot registration in
+ * the spawning interpreter, leaving the statics naming that
+ * interpreter: a bystander then blessed fresh encoders with a
+ * foreign, soon retired, stash (silent death or hang on
+ * Windows) and decoded booleans through dangling singleton
+ * pointers (undef on Linux). The engine now holds the zero
+ * state instead: after a clone, at worker entry, and before a
+ * clone is destructed (a module first loaded inside a clone
+ * boots its statics naming that clone). Zeroing is the module's
+ * own clone hook, guarded on its presence in this interpreter,
+ * so a process that never loaded it pays nothing. The one road
+ * zero does not restore is the raw encoder's blessed-boolean
+ * test, which reads the raw static and refuses cleanly with
+ * its allow_blessed error; the house encoder's salvage retry
+ * covers every house, stored and options road byte-exactly. */
+static void eng_json_statics_zero(pTHX)
+{
+    CV *clone_cv = get_cv("JSON::XS::CLONE", 0);
+    /* Only the genuine XSUB is called, and never under an eval.
+     * Its whole body is four pointer writes: it cannot die,
+     * allocate, or call back into Perl, so it is safe at every
+     * seat here, the one under the registry mutex included.
+     * An eval would clear $@ at entry, destructing a blessed
+     * exception standing there - and a destructor that touches
+     * the registry would then hang on that mutex - and testing
+     * or clearing $@ afterwards is the same family. A Perl
+     * replacement for the hook is never called here: it could
+     * do anything, under that mutex included. */
+    if (!clone_cv || !CvISXSUB(clone_cv)) return;
+    {
+        dSP;
+        ENTER;
+        SAVETMPS;
+        PUSHMARK(SP);
+        call_sv((SV *)clone_cv, G_VOID);
+        FREETMPS;
+        LEAVE;
+    }
+}
+
 #ifdef _WIN32
 static DWORD WINAPI eng_worker_entry(void *arg)
 #else
@@ -1461,6 +1507,7 @@ static void *eng_worker_entry(void *arg)
         }
         SV *worker_flag = get_sv("Developer::Dashboard::GoRoutine::_ENG_WORKER", GV_ADD);
         sv_setiv(worker_flag, 1);
+        eng_json_statics_zero(aTHX);
         /* A worker never runs END blocks: they belong to the main
          * interpreter's shutdown, and the module's END drain would
          * pump the clone's copied routine table. */
@@ -1500,6 +1547,7 @@ static void *eng_worker_entry(void *arg)
         ENG_MUTEX_LOCK(&eng_registry_mutex);
         self->finished = 1;
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
+        eng_json_statics_zero(aTHX);
         perl_destruct(interp);
         perl_free(interp);
     }
@@ -1535,6 +1583,7 @@ static void eng_retire_clone(pTHX_ PerlInterpreter *clone)
         /* A retired clone never runs END blocks, for the same
          * reason a worker does not. */
         PL_exit_flags &= ~PERL_EXIT_DESTRUCT_END;
+        eng_json_statics_zero(aTHX);
         perl_destruct(clone);
     }
     perl_free(clone);
@@ -1582,67 +1631,7 @@ static int eng_go(pTHX_ unsigned long handoff_key)
      * or every later call in this thread runs against the clone's
      * stacks. */
     PERL_SET_CONTEXT(me);
-    /* Item 93: cloning ran every loaded module's clone hook in
-     * this interpreter, and the XS JSON encoder's hook zeroes the
-     * process-wide statics its boolean recognition compares
-     * against (the boolean class stash pointer and the two
-     * singleton pointers, written once at that module's boot).
-     * The encoder's boolean tests read the raw static, so from
-     * this clone onward no blessed boolean would be recognised
-     * in the spawning interpreter - the injury under item 91.
-     * Re-run that module's boot registration here, in the
-     * spawning interpreter, so the statics name its stash again;
-     * the bootstrap CV is the one DynaLoader installed at load,
-     * and the guard is its presence in this interpreter, so a
-     * process that never loaded the module pays nothing. The
-     * redefinition warnings the re-registration would raise are
-     * silenced for the call: re-registering the same XSUBs is the
-     * point, not a mistake to report. The known limit stands and
-     * is pinned as such: the statics are one pointer set for the
-     * whole process, so this restores the spawning interpreter;
-     * a clone's own interpreter still cannot encode blessed
-     * booleans, and the complete fix is per-interpreter state in
-     * the encoder itself. One cost rides with the repair: the
-     * module's boot allocates a fresh internal string SV each
-     * time it runs and drops the previous pointer, so each spawn
-     * from a loaded interpreter leaks that one small SV - bounded
-     * by spawn count, and the price of the registration being
-     * re-runnable at all. */
-    {
-        CV *eng_boot_cv = get_cv("JSON::XS::bootstrap", 0);
-        if (eng_boot_cv) {
-        /* The saved variable takes the field's own type through
-         * __typeof__: cop_warnings is STRLEN * on some Perls and
-         * char * on others (5.40 among them), and naming either
-         * type here breaks the build on the other. */
-        __typeof__(PL_curcop->cop_warnings) eng_saved_warnings =
-            PL_curcop->cop_warnings;
-        PL_curcop->cop_warnings = pWARN_NONE;
-        /* The call runs under an eval on purpose: a failure in
-         * the re-registration must never unwind through eng_go,
-         * whose caller holds the registry mutex and the spawn
-         * bookkeeping - the repair failing leaves the encoder
-         * state exactly as the clone left it, no worse. The
-         * stack is set up explicitly (a fresh mark, no
-         * arguments, exactly the shape of a bare Perl-level call
-         * to the same CV): calling through call_pv from inside
-         * this XSUB's frame leaves the argument stack holding
-         * the go callback, and the boot function's version check
-         * reads that stack and dies on it. */
-        {
-            dSP;
-            ENTER;
-            SAVETMPS;
-            PUSHMARK(SP);
-            call_sv((SV *)eng_boot_cv, G_VOID | G_EVAL);
-            if (SvTRUE(ERRSV))
-                sv_setsv(ERRSV, &PL_sv_undef);
-            FREETMPS;
-            LEAVE;
-        }
-        PL_curcop->cop_warnings = eng_saved_warnings;
-        }
-    }
+    eng_json_statics_zero(aTHX);
     rec = (eng_routine_t *)eng_pool_malloc(sizeof(eng_routine_t));
     if (!rec) {
         ENG_MUTEX_UNLOCK(&eng_registry_mutex);
