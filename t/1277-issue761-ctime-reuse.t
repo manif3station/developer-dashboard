@@ -453,15 +453,61 @@ sub real_scenario {
     return $code->($s);
 }
 
+
+# Build 1526: Time::HiRes::utime() is unimplemented on Windows, so the
+# nested and deep disguised cells died before cell 87 there. Core utime
+# alone would not be an honest swap: restoring an original mtime that
+# carried sub-second parts at integer resolution changes the mtime, and
+# detection could then ride the mtime and the pin go vacuous. So the
+# target is staged to an exact integer-second mtime BEFORE the first
+# read (an even second, so even a 2-second-resolution filesystem holds
+# it exactly), edited same size in place, and restored to that same
+# integer; the disguise premise is asserted in every cell, on every
+# platform - size, mtime, device, inode and mode after the restore
+# equal the staged values exactly, read through the product stat seam,
+# so only the content can decide the cell.
+my $STAGED_MTIME = 1760000000;
+
+sub disguise_stage {
+    my ( $s, $path ) = @_;
+    utime( $STAGED_MTIME, $STAGED_MTIME, $path ) == 1 or die "utime $path: $!";
+    return [ $s->{app}->_config_snapshot_stat($path) ];
+}
+
+sub disguise_edit {
+    my ( $s, $path, $content ) = @_;
+    write_file( $path, $content );
+    utime( $STAGED_MTIME, $STAGED_MTIME, $path ) == 1 or die "utime $path: $!";
+    return [ $s->{app}->_config_snapshot_stat($path) ];
+}
+
+sub disguise_holds {
+    my ( $before, $after ) = @_;
+    return 0 if !@{$before} || !@{$after};
+    return 0 if $before->[9] != $STAGED_MTIME;
+    for my $field ( 0, 1, 2, 7, 9 ) {    # dev, inode, mode, size, mtime
+        return 0 if $after->[$field] != $before->[$field];
+    }
+    return 1;
+}
+
+sub disguise_diag {
+    my ( $before, $after ) = @_;
+    return 'staged=[' . join( ',', @{$before}[ 0, 1, 2, 7, 9 ] )
+      . '] restored=[' . join( ',', @{$after}[ 0, 1, 2, 7, 9 ] ) . ']';
+}
+
 for my $road (qw(portable watcher reject)) {
     real_scenario( $road, sub {
         my ($s) = @_;
-        my $first = $s->{request}->();
-        my @stat  = Time::HiRes::stat( $s->{nested_file} );
-        # Same size, mtime restored exactly, event silent: only the
-        # nested file's own content can decide this.
-        write_file( $s->{nested_file}, '{"n":"b"}' );
-        Time::HiRes::utime( $stat[8], $stat[9], $s->{nested_file} );
+        my $staged = disguise_stage( $s, $s->{nested_file} );
+        my $first  = $s->{request}->();
+        # Same size, integer mtime restored exactly, event silent: only
+        # the nested file's own content can decide this.
+        my $restored = disguise_edit( $s, $s->{nested_file}, '{"n":"b"}' );
+        ok( disguise_holds( $staged, $restored ),
+            "$road premise: the nested disguise is exact, size and mtime and identity equal the staged values" )
+          or diag disguise_diag( $staged, $restored );
         my $snap = $s->{request}->();
         ok( content_of($first) =~ /n\":\"a/ && $s->{merges} == 2 && content_of($snap) =~ /n\":\"b/,
             "$road: a disguised nested skill config edit rebuilds the new content, never stale" )
@@ -515,10 +561,12 @@ real_scenario( 'portable', sub {
 for my $road (qw(portable watcher reject)) {
     real_scenario( $road, sub {
         my ($s) = @_;
-        my $first = $s->{request}->();
-        my @stat  = Time::HiRes::stat( $s->{deep_file} );
-        write_file( $s->{deep_file}, '{"d":"b"}' );
-        Time::HiRes::utime( $stat[8], $stat[9], $s->{deep_file} );
+        my $staged = disguise_stage( $s, $s->{deep_file} );
+        my $first  = $s->{request}->();
+        my $restored = disguise_edit( $s, $s->{deep_file}, '{"d":"b"}' );
+        ok( disguise_holds( $staged, $restored ),
+            "$road premise: the 3-segment disguise is exact, size and mtime and identity equal the staged values" )
+          or diag disguise_diag( $staged, $restored );
         my $snap = $s->{request}->();
         ok( content_of($first) =~ /d\":\"a/ && $s->{merges} == 2 && content_of($snap) =~ /d\":\"b/,
             "$road: a disguised 3-segment nested skill config edit rebuilds the new content, never stale" )
