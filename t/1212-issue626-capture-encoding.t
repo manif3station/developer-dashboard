@@ -34,7 +34,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 51;
+use Test::More tests => 52;
 use URI::Escape qw(uri_escape uri_escape_utf8);
 
 use lib "$Bin/../lib";
@@ -694,6 +694,7 @@ for my $case (
       real => $writer626;
     print {$tied626} "CLOSE626\n";
     my $first626  = close $tied626;
+    $! = 0;
     my $second626 = close $tied626;
     my $errno626  = $! + 0;
     my $got626    = do { local $/; <$reader626> };
@@ -704,6 +705,28 @@ for my $case (
       or diag "first=" . ( $first626 // 'undef' ) . " second="
       . ( $second626 // 'undef' ) . " errno=$errno626 got=["
       . ( $got626 // '' ) . "]";
+}
+
+{
+    # Writer-only (transient) face: no real descriptor, but a
+    # repeat close must still answer as a closed handle, not
+    # invented success forever. First close true, second false
+    # with EBADF, $! cleared before so stale error cannot pass it.
+    require Errno; require Symbol;
+    my $sink626 = '';
+    my $tied626 = Symbol::gensym();
+    tie *$tied626, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      writer => sub { $sink626 .= $_[0] };
+    print {$tied626} "WRITER626\n";
+    my $first626 = close $tied626;
+    $! = 0;
+    my $second626 = close $tied626;
+    my $errno626 = $! + 0;
+    ok( $first626 && !$second626 && $errno626 == Errno::EBADF()
+          && $sink626 eq "WRITER626\n",
+        '626 stream: writer-only second close false with EBADF' )
+      or diag "first=" . ( $first626 // 'undef' ) . " second="
+      . ( $second626 // 'undef' ) . " errno=$errno626 sink=[$sink626]";
 }
 
 done_testing();
