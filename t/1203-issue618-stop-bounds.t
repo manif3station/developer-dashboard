@@ -375,6 +375,21 @@ if ( $mode eq 'worker-outgroup' ) {
     close $cf;
     sleep 30; exit 0;
 }
+if ( $mode eq 'worker-orphan' ) {
+    POSIX::setsid() > 0 or exit 2;
+    my $m = open3( my $in, my $out, my $err, $^X, $0, 'orphan-mid', $childfile );
+    close $in; waitpid( $m, 0 );
+    sleep 30; exit 0;
+}
+if ( $mode eq 'orphan-mid' ) {
+    my $c = open3( my $in, my $out, my $err, $^X, $0, 'session-sleep' );
+    close $in;
+    my $until = time() + 10;
+    select undef, undef, undef, 0.05 while getpgrp($c) != $c && time() < $until;
+    open my $cf, '>', $childfile or exit 3;
+    print {$cf} $c; close $cf;
+    exit 0;
+}
 exit 4;
 HELPER
 my $driver = File::Spec->catfile( $tmp, 'driver.pl' );
@@ -1434,7 +1449,7 @@ my $result = eval {
           $died ? 'die' : !defined $v ? 'undef' : $v,
           -f $record ? 1 : 0, $cleaned, $child_alive, $premise }
 
-    elsif ( $cell =~ /\Aajaxcensus(lost|back|control|dead)\z/ ) {
+    elsif ( $cell =~ /\Aajaxcensus(lost|back|control|dead|persist|clear|gone|orphan)\z/ ) {
         # Q 4990805679, staged not assumed: the recorded
         # census answers 0 on no listing and its caller
         # discards it. A real recorded worker stands live at
@@ -1469,7 +1484,7 @@ my $result = eval {
             $child = 0;
         }
         else {
-            $worker = $spawn618->( 'worker-outgroup', $childfile );
+            $worker = $spawn618->( $shape eq 'orphan' ? 'worker-orphan' : 'worker-outgroup', $childfile );
             my $until = time() + 10;
             sleep 0.05 while !-s $childfile && time() < $until;
             open my $cfh, '<', $childfile
@@ -1487,7 +1502,9 @@ my $result = eval {
           : ( $child && kill( 0, $worker ) && kill( 0, $child )
               && getpgrp($worker) == $worker
               && getpgrp($child) == $child
-              && ( $shape eq 'lost' || $wrow ) ) ? 1 : 0;
+              && ( $shape eq 'lost' || $wrow )
+              && ( $shape ne 'orphan'
+                   || !grep { $_->{pid} == $child && $_->{ppid} == $worker } @{ $rows0 || [] } ) ) ? 1 : 0;
         $setup_web->();
         *Developer::Dashboard::RuntimeManager::_census_recorded_ajax_trees =
           $real_census618;
@@ -1510,7 +1527,7 @@ my $result = eval {
         my $swept = 0;
         *Developer::Dashboard::RuntimeManager::_managed_ajax_processes =
           sub {
-            if ( !$swept++ && $shape ne 'dead' ) {
+            if ( !$swept++ && $shape ne 'dead' && $shape ne 'clear' && $shape ne 'orphan' ) {
                 kill 9, $worker;
                 waitpid( $worker, 0 );
                 $listing = 1 if $shape eq 'back';
@@ -1538,6 +1555,20 @@ my $result = eval {
           sub { $cleaned = 1; 1 };
         my $v = eval { $rt->stop_web };
         my $died = $@; push @warnings, $died if $died;
+        if ( $shape =~ /\A(?:persist|clear|gone|orphan)\z/ ) {
+            # Fresh manager: no in-memory latch, only the
+            # record on disk can carry it. Listing back.
+            delete $rt->{_ajax_census_unjudged};
+            $listing = 1; $cleaned = 0;
+            if ( $shape eq 'gone' ) {
+                kill 9, $child;
+                my $until = time() + 10;
+                sleep 0.05 while kill( 0, $child ) && time() < $until;
+            }
+            $v = eval { $rt->stop_web };
+            $died = $@; push @warnings, $died if $died;
+        }
+        waitpid( $worker, 1 );    # reap a felled zombie
         my $child_alive = ( $child && kill( 0, $child ) ) ? 1 : 0;
         my $worker_alive = kill( 0, $worker ) ? 1 : 0;
         kill 9, $child if $child;
@@ -4992,6 +5023,39 @@ SKIP: {
       or diag "text=$r->{text}";
     ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 20,
         'ajax census back: answered inside the driver bound, never a hang' );
+}
+
+# Hostile delta b79d7301: latch persistence and clear road.
+# persist: fresh manager (in-memory latch deleted), listing
+# back, worker dead - only the record can refuse. clear:
+# latched live worker, listing back names its ppid child,
+# stop deals with both clean. gone: child since gone but
+# unknowable - safety refuses, never invents clean. orphan:
+# child orphaned (reparented, own session) inside the
+# unlisted window while the worker stands live; a later
+# listing of the live worker cannot name it, so clearing
+# the latch there reads clean over a child no census ever
+# named - the exact unknown 618 refuses.
+SKIP: {
+    skip 'latch roads: procfs POSIX decides', 4 if $win || !-d '/proc';
+    my $r = _run( 'ajaxcensuspersist', FAKE618_MODE => 'realps', FAKE618_DEADLINE => 30 );
+    ok( $r->{finished} && ( $r->{result} || '' ) =~ /\A(?:die|0)\/1\/0\/1\/1\/\d\z/,
+        'ajax latch persist: fresh manager, listing back, dead worker - record latch refuses, kept, child unsignalled' )
+      or diag "result=$r->{result} text=$r->{text}";
+    my $c = _run( 'ajaxcensusclear', FAKE618_MODE => 'realps', FAKE618_DEADLINE => 30 );
+    ok( $c->{finished} && ( $c->{result} || '' ) =~ /\A(?:die|0)\/1\/0\/\d\/1\/\d\z/,
+        'ajax latch clear: live listing cannot prove the unlisted window whole (orphan indistinguishable), safety-only refuses with record kept' )
+      or diag "result=$c->{result} text=$c->{text}";
+    my $g = _run( 'ajaxcensusgone', FAKE618_MODE => 'realps', FAKE618_DEADLINE => 30 );
+    ok( $g->{finished} && ( $g->{result} || '' ) =~ /\A(?:die|0)\/1\/0\/0\/1\/0\z/,
+        'ajax latch gone: child gone but unknowable, safety refuses with record kept, never invented clean' )
+      or diag "result=$g->{result} text=$g->{text}";
+    my $o = _run( 'ajaxcensusorphan', FAKE618_MODE => 'realps', FAKE618_DEADLINE => 30 );
+    ok( $o->{finished}
+          && ( ( $o->{result} || '' ) =~ /\A(?:die|0)\/1\/0\/1\/1\/\d\z/
+            || ( $o->{result} || '' ) =~ /\Aundef\/0\/1\/0\/1\/0\z/ ),
+        'ajax latch orphan: orphan from the unlisted window refuses with record kept, or clean only with it gone, never clean over it' )
+      or diag "result=$o->{result} text=$o->{text}";
 }
 
 done_testing();
