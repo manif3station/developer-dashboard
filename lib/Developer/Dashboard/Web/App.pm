@@ -2998,6 +2998,47 @@ sub _edit_html {
       .editor-workspace form { order: -1; }
       .editor-workspace .editor-guide { order: 1; }
     }
+    /* Issue 743: Play and Save stay in reach on a long page.
+       Position only - same bar, buttons, rows and rail. The
+       desktop bar measures 59px in the real build (14px
+       padding above and below a 31px button row), so the rail
+       sticks at 59px and scrolls its own column in what
+       remains; the guide never sticks. The phone bar is taller
+       when the title wraps (77px at 500px), so blocks carry a
+       scroll margin that clears it there and a smaller one on
+       desktop, never landing under the bar when focused or
+       scrolled into view. Print puts both back in flow whole:
+       no repeated bar, no clipped rail. */
+    .editor-topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .editor-block,
+    .instruction-block-editor {
+      scroll-margin-top: 96px;
+    }
+    @media (min-width: 901px) {
+      .editor-rail {
+        position: sticky;
+        top: 59px;
+        max-height: calc(100vh - 59px);
+        overflow: auto;
+      }
+      .editor-block,
+      .instruction-block-editor {
+        scroll-margin-top: 75px;
+      }
+    }
+    @media print {
+      .editor-topbar { position: static; }
+      .editor-rail {
+        position: static;
+        max-height: none;
+        height: auto;
+        overflow: visible;
+      }
+    }
   </style>
 </head>
 <body>
