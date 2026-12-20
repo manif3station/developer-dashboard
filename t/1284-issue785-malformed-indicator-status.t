@@ -27,7 +27,9 @@ use utf8;
 # cache (fresh and hit), refresh-core; the real /system/status
 # route handler over a malformed configured indicator, twice;
 # and the real CLI helper for indicator list, set and
-# refresh-core. The full web server and browser chrome are not
+# refresh-core, and a collector declared in the temp home's
+# own config whose truncated indicator the helper must sync
+# and list composed. The full web server and browser chrome are not
 # staged - status_response is the route handler the 500 came
 # from, named in the record, never claimed as a live server.
 
@@ -38,7 +40,7 @@ use File::Path qw(make_path remove_tree);
 use File::Spec;
 use File::Temp ();
 use FindBin qw($RealBin);
-use Test::More;
+use Test::More tests => 80;
 
 my $REPO = abs_path( File::Spec->catdir( $RealBin, File::Spec->updir ) );
 use lib File::Spec->catdir( abs_path( File::Spec->catdir( $RealBin, File::Spec->updir ) ), 'lib' );
@@ -112,6 +114,14 @@ sub _clean {
     return $error eq '' && $warnings !~ $RAW;
 }
 
+# Names from a sync result, never dying on a result a wrong
+# fix failed to return: that cell must red, not end the file.
+sub _result_names {
+    my ($result) = @_;
+    return () if ref($result) ne 'HASH' || ref( $result->{indicators} ) ne 'ARRAY';
+    return map { ref($_) eq 'HASH' ? ( $_->{name} || '' ) : '' } @{ $result->{indicators} };
+}
+
 sub _diag_attempt {
     my ( $label, $error, $warnings ) = @_;
     diag("$label error=[$error] warnings=[$warnings]") if $error ne '' || $warnings =~ $RAW;
@@ -168,7 +178,8 @@ for my $shape (@shapes) {
     ok(
         _clean( $perror, $pwarnings )
           && ref($payload) eq 'HASH'
-          && join( ',', map { $_->{prog} } @{ $payload->{array} } ) eq 'good',
+          && ref( $payload->{array} ) eq 'ARRAY'
+          && join( ',', map { ref($_) eq 'HASH' ? ( $_->{prog} || '' ) : '' } @{ $payload->{array} } ) eq 'good',
         "$name: the page payload renders the control alone"
     ) or _diag_attempt( "$name payload", $perror, $pwarnings );
 
@@ -214,7 +225,8 @@ for my $shape (@shapes) {
                 label => 'Healed Two', status => 'ok', _preserve_existing_fields => [qw(status updated_at)] );
         }
     );
-    ok( _clean( $error2, $warnings2 ) && _store()->get_indicator('bad')->{label} eq 'Healed Two',
+    my ($fresh2) = _attempt( sub { _store()->get_indicator('bad') } );
+    ok( _clean( $error2, $warnings2 ) && ref($fresh2) eq 'HASH' && $fresh2->{label} eq 'Healed Two',
         'set_indicator with preserve fields heals a non-hash file, the uncached re-read included' )
       or _diag_attempt( 'set array', $error2, $warnings2 );
 
@@ -241,7 +253,7 @@ for my $shape (@shapes) {
           && $record->{managed_by_collector}
           && $record->{collector_name} eq 'scoll'
           && $record->{label} eq 'S Coll'
-          && grep( { ( $_->{name} || '' ) eq 'good' } @{ $sync->{indicators} } ),
+          && grep( { $_ eq 'good' } _result_names($sync) ),
         'single-root configured sync heals a truncated indicator and keeps the control'
     ) or _diag_attempt( 'sync truncated', $error, $warnings );
 
@@ -276,7 +288,7 @@ for my $shape (@shapes) {
         _clean( $herror, $hwarnings )
           && ref($hrecord) eq 'HASH'
           && $hrecord->{label} eq 'C Coll'
-          && grep( { ( $_->{name} || '' ) eq 'ccoll-ind' } @{ $healed->{indicators} } ),
+          && grep( { $_ eq 'ccoll-ind' } _result_names($healed) ),
         'the same store sees the corruption past its bytes cache and heals it on sync'
     ) or _diag_attempt( 'sync cache corrupt', $herror, $hwarnings );
 
@@ -292,8 +304,8 @@ for my $shape (@shapes) {
     ok(
         _clean( $c1error, $c1warnings )
           && _clean( $c2error, $c2warnings )
-          && grep( { ( $_->{name} || '' ) eq 'good' } @{ $second->{indicators} } )
-          && !grep( { ( $_->{name} || '' ) =~ /\Acache-/ } @{ $second->{indicators} } ),
+          && grep( { $_ eq 'good' } _result_names($second) )
+          && !grep( { /\Acache-/ } _result_names($second) ),
         'malformed bytes served from the persistent sync cache read as missing on the next sync'
     ) or _diag_attempt( 'sync cache hit', "$c1error $c2error", "$c1warnings $c2warnings" );
     remove_tree( File::Spec->catdir( $root, 'cache-bad' ), File::Spec->catdir( $root, 'cache-trunc' ) );
@@ -391,6 +403,38 @@ for my $shape (@shapes) {
     ok( $rexit == 0 && $rerr !~ $RAW && ref($cli_project) eq 'HASH',
         'd2 indicator refresh-core exits clean over a malformed project indicator' )
       or diag("cli refresh exit=$rexit err=[$rerr]");
+
+    # The configured CLI road whole, the ticket's CLI death: a
+    # collector declared in the temp home's own config.json, its
+    # indicator truncated, then the real helper - config loading,
+    # _sync_configured_collector_indicators before the list, and
+    # the list itself composed in one process. The healed record
+    # carrying the config label and its collector proves the
+    # config was truly loaded; an unconfigured file could never
+    # earn either.
+    my $config_file =
+      File::Spec->catfile( $home, '.developer-dashboard', 'config', 'config.json' );
+    _spit( $config_file,
+        '{"collectors":[{"name":"kcoll","code":"return 0;","cwd":"home",'
+          . '"indicator":{"name":"kcoll-ind","label":"K Coll","icon":"K"}}]}' );
+    _spit( _status_file('kcoll-ind'), '{"name":"kcoll-ind","status":"ok",' );
+    my ( $kout, $kerr, $kexit ) = $run_cli->( 'indicator', 'list' );
+    my $klisted = eval { json_decode_stored($kout) };
+    my ($krecord) = _attempt( sub { _store()->get_indicator('kcoll-ind') } );
+    ok(
+        $kexit == 0 && $kerr !~ $RAW && $kout !~ $RAW
+          && ref($klisted) eq 'ARRAY'
+          && grep( { ref($_) eq 'HASH' && ( $_->{name} || '' ) eq 'kcoll-ind' } @{$klisted} )
+          && grep( { ref($_) eq 'HASH' && ( $_->{name} || '' ) eq 'good' } @{$klisted} )
+          && ref($krecord) eq 'HASH'
+          && $krecord->{label} eq 'K Coll'
+          && $krecord->{managed_by_collector}
+          && ( $krecord->{collector_name} || '' ) eq 'kcoll'
+          && ref( json_decode_stored( _slurp( _status_file('kcoll-ind') ) ) ) eq 'HASH',
+        'd2 indicator list over a configured collector with a truncated indicator exits clean, healed and listed, control standing'
+    ) or diag("cli configured list exit=$kexit err=[$kerr] out=[" . substr( $kout, 0, 200 ) . ']');
+    unlink $config_file;
+    remove_tree( File::Spec->catdir( $root, 'kcoll-ind' ) );
 }
 
 # Part D: controls. A valid file is untouched field for field,
@@ -517,7 +561,6 @@ for my $shape (@shapes) {
 }
 
 chdir $original_cwd;
-done_testing;
 
 package Issue785Config;
 
