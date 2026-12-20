@@ -202,10 +202,17 @@ sub _identity {
 }
 
 sub _run_ps1 {
-    my ( $state, $home, $cwd ) = @_;
+    my ( $state, $home, $cwd, %o ) = @_;
     local %ENV = %ENV;
     delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
     $ENV{HOME} = $home;
+    if ( my $he = $o{home_env} ) {
+        # Cell 21 only: no home variable survives from the leg
+        # session, so the child can answer from the named road
+        # alone and never from a standing HOME or USERPROFILE.
+        delete @ENV{qw(HOME USERPROFILE HOMEDRIVE HOMEPATH)};
+        @ENV{ keys %$he } = values %$he;
+    }
     $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state;
     $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
     $ENV{PERL5LIB} = join $PATH_SEP,
@@ -282,7 +289,8 @@ sub _roots {
 
 sub _judge {
     my ( $fx, $label, $h, $c, %o ) = @_;
-    my ( $rc, $sig, $out, $err ) = _run_ps1( $fx->{state}, $h, $c );
+    my ( $rc, $sig, $out, $err ) = _run_ps1( $fx->{state}, $h, $c,
+        ( $o{home_env} ? ( home_env => $o{home_env} ) : () ) );
     { my $d = $out; utf8::encode($d); diag "$label stdout: $d"; }
     diag "$label stderr: $err" if $err ne '';
     is( $rc, 0, "$label: exit code 0" );
@@ -1263,6 +1271,63 @@ SKIP: {
     is( _slurp($marker), "decoy722 whole\n", 'nonexistent drive: the decoy tree is untouched' );
     chdir $restore or die "chdir $restore: $!";
     is( Cwd::getcwd(), $restore, 'nonexistent drive: process cwd restored' );
+}
+# 21. HOMEDRIVE+HOMEPATH in C (1548 delta attack, Lena, Ryan
+#     ruling 20 Dec 2026). The bare-drive layer fault is a
+#     two-character drive root joined with a separator, and the
+#     smallest enumerated C fix - spec_cat joins a two-character
+#     drive root with no separator - is exactly the shape of
+#     both HOMEDRIVE seats (resolved_home_from_env and the
+#     ps1_run HOME fixup), because spec_cat drops the leading
+#     separator of later parts: catdir2("C:", "\Users\x") stands
+#     today as C:\Users\x and that fix alone makes it C:Users\x,
+#     drive-relative, silently resolved against that drive's
+#     current directory on a real session with no HOME or
+#     USERPROFILE. Naming it must-not-move in a record is not a
+#     pin, and no C test staged it. Perl is covered elsewhere
+#     (t/07 exact catdir); this cell is the C road alone.
+#     HOME and USERPROFILE are deleted from the child, HOMEDRIVE
+#     is the fixture drive and colon, HOMEPATH the rooted
+#     remainder of the fixture home. The process chdirs to a
+#     nested decoy first, never the drive root, so the
+#     drive-relative mutant spelling lands under the decoy (or
+#     nowhere) and its identity is asserted different before the
+#     render: a mutant C keys a second tree or loses the ok
+#     indicator, it cannot green by the cwd happening to be the
+#     root. No fix is prescribed: a rooted-next-part guard, or
+#     any road that keeps the rooted home absolute while the
+#     bare layer join goes drive-relative, greens.
+SKIP: {
+    skip 'HOMEDRIVE home is a Windows class, unrun on this leg', 14 if !$WIN;
+    my $b = _cell_base();
+    skip 'HOMEDRIVE unstageable: the cell base is not on a drive letter, named unrun', 14
+      if $b !~ /\A[A-Za-z]:\\/;
+    my $home = File::Spec->catdir( $b, 'realhome722' );
+    my $cwd  = File::Spec->catdir( $home, 'work' );
+    my ( $hd, $hp ) = $home =~ /\A([A-Za-z]:)(\\.*)\z/;
+    die "fixture home does not split drive and rooted remainder: $home"
+      if !defined $hp;
+    my $fx = _fixture( label => 'homedrive', home => $home, cwd => $cwd,
+                       state => File::Spec->catdir( $b, 'state' ) );
+    is( $hd . $hp, $home,
+        'premise homedrive: HOMEDRIVE and the rooted HOMEPATH spell the fixture home exact' );
+    my $decoy = File::Spec->catdir( $b, 'decoycwd722' );
+    make_path($decoy);
+    my $restore = Cwd::getcwd();
+    chdir $decoy or die "chdir $decoy: $!";
+    my $mutant = $hd . substr( $hp, 1 );
+    diag "premise homedrive: HOMEDRIVE=$hd HOMEPATH=$hp process cwd="
+      . Cwd::getcwd() . " drive-relative mutant=$mutant"
+      . ' mutant identity=' . _identity($mutant)
+      . ' real=' . _identity($home);
+    is( _norm( Cwd::getcwd() ), _norm($decoy),
+        'premise homedrive: the process cwd is the nested decoy, never the drive root' );
+    isnt( _identity($mutant), _identity($home),
+        'premise homedrive: the drive-relative spelling keys elsewhere from this cwd, so a no-separator fix reds' );
+    _judge( $fx, 'HOMEDRIVE and HOMEPATH home', $home, $cwd,
+            home_env => { HOMEDRIVE => $hd, HOMEPATH => $hp } );
+    chdir $restore or die "chdir $restore: $!";
+    is( Cwd::getcwd(), $restore, 'homedrive: process cwd restored' );
 }
 SKIP: {
     skip 'device spelling home unstageable in an isolated leg tree, named unrun', 1;
