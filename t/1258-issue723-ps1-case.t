@@ -219,7 +219,7 @@ sub _collectors_impl {
 # A fixture death must fail cells, never kill the file (1487).
 sub _collectors {
     my $key = eval { _collectors_impl(@_) };
-    if ($@) { diag "723 collectors fixture died: $@"; return 'f' x 32; }
+    if ($@) { diag "723 collectors fixture died: $@"; return undef; }
     return $key;
 }
 
@@ -345,17 +345,19 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     # and killed the file; that Perl defect is pinned below).
     my $state = File::Spec->catdir( $base, 'state723' );
     my $key = _collectors( $home, $cwd, $state . '-same' );
+    # Miscased: HOME lowercase whole (drive included), cwd upper.
+    # Perl state for the supplied spelling is built by Perl itself
+    # in its own state dir, so one-root is judged against Perl.
+    # Both fixtures first, then the bait, then every C run - a
+    # control before the bait exists judges nothing (Priya 7).
+    my $home_lc = lc $home; my $cwd_uc = uc $cwd;
+    my $pkey = _collectors( $home_lc, $cwd_uc, $state );
+    _broken_layer("$base");
     my ( $rc0, $out0, $err0 ) = _run_ps1( $home, $cwd, $state . '-same' );
     is( $rc0, 0, "$label stop control: same-case clean, above-home layer unread" );
     like( $out0, qr/\x{2705}K/, "$label stop control: ok collector renders" );
     my $same_roots = scalar @{ _roots( $state . '-same' ) };
     ok( $same_roots >= 1, "$label stop control: hashed roots stand ($same_roots)" );
-    # Miscased: HOME lowercase whole (drive included), cwd upper.
-    # Perl state for the supplied spelling is built by Perl itself
-    # in its own state dir, so one-root is judged against Perl.
-    my $home_lc = lc $home; my $cwd_uc = uc $cwd;
-    my $pkey = _collectors( $home_lc, $cwd_uc, $state );
-    _broken_layer("$base");
     # Perl product pin (1487): _ancestor_runtime_layers stop compares
     # _path_identity strings exactly, so UC cwd ancestors never equal
     # lc home and Perl walks above home. Designed red until fixed.
@@ -363,8 +365,11 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
         home => $home_lc, cwd => $cwd_uc,
         workspace_roots => [$cwd_uc], project_roots => [$cwd_uc] )->runtime_layers };
     diag "723 perl layers died: $@" if $@;
-    ok( @perl_layers && !grep { lc $_ eq lc File::Spec->catdir( $base, '.developer-dashboard' ) } @perl_layers,
-        "$label Perl stop: miscased runtime layers never overrun above home" )
+    # Exact set, not absence: a stop-only fix that still collects
+    # the UC home candidate (case-exact exclusion) must red here.
+    is_deeply( [ map { lc $_ } @perl_layers ],
+        [ lc File::Spec->catdir( $home, '.developer-dashboard' ) ],
+        "$label Perl stop+exclusion: exactly the one home layer, no overrun, no duplicate-case home" )
       or diag "layers=@perl_layers";
     my ( $rc, $out, $err ) = _run_ps1( $home_lc, $cwd_uc, $state );
     is( $rc, 0, "$label miscased stop: clean, never overruns to the broken layer above home" )
@@ -411,9 +416,9 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
         home => lc $home, cwd => uc $cwd,
         workspace_roots => [ uc $cwd ], project_roots => [ uc $cwd ] );
     my @layer_keys = sort map { $perl_paths->_state_root_key($_) } $perl_paths->runtime_roots;
-    is( scalar @layer_keys, 2, "$label valid premise: Perl has two layer keys" );
+    is( scalar @layer_keys, 2, "$label valid designed: Perl stop+exclusion gives exactly two layer keys" );
     isnt( $layer_keys[0], $layer_keys[1], "$label valid premise: layer keys distinct" );
-    ok( ( grep { $_ eq $pkey } @layer_keys ), "$label valid premise: runtime key in the set" );
+    ok( ( grep { defined $pkey && $_ eq $pkey } @layer_keys ), "$label valid premise: runtime key in the set" );
     my ( $rc, $out, $err ) = _run_ps1( lc $home, uc $cwd, $state );
     is( $rc, 0, "$label valid miscased: renders" ) or diag $err;
     is( scalar( () = $out =~ /\x{2705}M/g ), 1, "$label valid miscased: ancestor layer exactly once" );
