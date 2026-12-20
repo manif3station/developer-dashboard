@@ -1526,6 +1526,24 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         open my $fh, '>', $pf or die $!; print {$fh} $bytes; close $fh;
         return $pf;
     };
+    # Bounded death premise: gone, or a zombie awaiting
+    # reap. kill 0 alone reads a zombie live.
+    my $wait_dead5 = sub {
+        my ($pid) = @_;
+        for ( 1 .. 100 ) {
+            return 1 if !kill( 0, $pid );
+            if ( open my $fh, '<', "/proc/$pid/stat" ) {
+                my $stat = <$fh>; close $fh;
+                return 1 if ( $stat // '' ) =~ /\) Z /;
+            }
+            elsif ( $^O ne 'MSWin32' ) {
+                my $state = qx(ps -o state= -p $pid 2>/dev/null);
+                return 1 if $state =~ /Z/;
+            }
+            select undef, undef, undef, 0.1;
+        }
+        return 0;
+    };
     my $cell6 = sub {
         my ( $label, $name, $bytes, $pidbytes, $drive, $scope ) = @_;
         my ( $m, $cols, $loop, $paths ) = $make5->( $name, $bytes );
@@ -1560,7 +1578,8 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         # Own unreaped child: running_loops reaps it and
         # cleans on its own line, before any judge.
         my $zombie = $spawn5->(); kill 'KILL', $zombie;
-        select undef, undef, undef, 0.3;
+        ok( $wait_dead5->($zombie),
+            'premise: reaped holder really zombie or dead before the drive, never green for the wrong reason' );
         $cell6->( 'array configured behind a reaped pidfile', 'c574clean', '[]',
             $zombie, sub { $_[0]->stop_target( scope => 'collector' ) } );
     }
@@ -1603,6 +1622,111 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         }
         ok( $rcs[0] == 0 && $rcs[1] == 0,
             'control: dead readable behind a dead pidfile rc0 twice, no over-refusal' );
+    }
+    # RUTH RE-ATTACK 778973c4, Ryan ruling IN both.
+    # (1) running_loops ITSELF, direct: every cell above
+    # drives stop_target, but the real CLI progress pass
+    # calls running_loops FIRST (and UpdateManager listing,
+    # the supervisor watchdog and quiesce scan call it too),
+    # so a judge only inside stop_target greens the pins
+    # while d2 stop collector still deletes the unknown
+    # record in the progress pass and stops quiet rc0. The
+    # direct seam covers every caller; no caller is shape
+    # pinned. Retention only here - the scan completes,
+    # status and watchdog need not die; loudness is the
+    # stop judge's job. (2) A PROVEN loop behind [] is not
+    # exempt (Ryan: no proven exemption): the record is
+    # unknown, so its recorded workers are unknown, and
+    # killing the proven loop with workers never listed is
+    # not stop truth. A fix dying only where the holder is
+    # unproven reds below.
+    my $scan6 = sub {
+        my ( $label, $bytes, $pidbytes ) = @_;
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', $bytes );
+        $pidfile5->( $paths, 'c574clean', $pidbytes );
+        my ( @listed, $died );
+        capture { $died = !eval { @listed = $m->{runner}->running_loops; 1 } };
+        ok( !$died
+            && !grep( { $_->{name} eq 'c574clean' } @listed )
+            && $kept5->( $cols, $loop, 'c574clean', $bytes ),
+            "$label: scan completes, unknown record byte-identical retained, never listed proven running, never cleaned" );
+    };
+    $scan6->( 'direct running_loops array behind a dead pidfile', '[]', $dead5 );
+    $scan6->( 'direct running_loops torn behind a dead pidfile', $torn, $dead5 );
+    if ( $^O ne 'MSWin32' ) {
+        my $zombie2 = $spawn5->(); kill 'KILL', $zombie2;
+        ok( $wait_dead5->($zombie2),
+            'premise: scan reaped holder really zombie or dead before the drive' );
+        $scan6->( 'direct running_loops array behind a reaped pidfile', '[]', $zombie2 );
+    }
+    # Proven holder: this runtime's own channels, both -
+    # initial environ naming the loop and runtime, and the
+    # launch argv naming the loop with the runtime key
+    # (the Windows channel). The premise is judged by the
+    # runner's own identity gate, bounded, so a leg where
+    # no channel proves it reds loudly, never passes quiet.
+    my $spawn_proven5 = sub {
+        my ($m) = @_;
+        my $key = $m->{runner}->_runtime_state_key;
+        my @cmd = ( $^X, $sleeper5, 'collector-loop-foreground',
+            '--name', 'c574clean', '--runtime', $key );
+        my ( $fh, $pid );
+        {
+            local $ENV{DEVELOPER_DASHBOARD_LOOP_NAME}    = 'c574clean';
+            local $ENV{DEVELOPER_DASHBOARD_LOOP_RUNTIME} = $key;
+            if ( $^O eq 'MSWin32' ) { $pid = system( 1, @cmd ) }
+            else { $pid = open $fh, '-|', @cmd }
+        }
+        push @kids5, [ $pid, $fh ];
+        my $proven = 0;
+        for ( 1 .. 100 ) {
+            $proven = eval { $m->{runner}->_is_managed_loop( $pid, 'c574clean' ) } ? 1 : 0;
+            last if $proven;
+            select undef, undef, undef, 0.1;
+        }
+        return ( $pid, $proven );
+    };
+    {
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', '[]' );
+        my ( $pid, $proven ) = $spawn_proven5->($m);
+        $pidfile5->( $paths, 'c574clean', $pid );
+        ok( $proven && kill( 0, $pid ),
+            'premise: holder proven this loop by the runner identity gate, record unknown' );
+        my ( $died, $err ) = ( 0, '' );
+        capture { $died = !eval { $m->{runner}->stop_loop('c574clean'); 1 }; $err = $@ // '' };
+        ok( $died && $die_ok->($err) && kill( 0, $pid )
+            && $kept5->( $cols, $loop, 'c574clean', '[]' ),
+            'direct stop_loop proven behind array dies in substance, holder not killed, record byte-identical, no stopped_at or cleanup' );
+    }
+    {
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', '[]' );
+        my ( $pid, $proven ) = $spawn_proven5->($m);
+        $pidfile5->( $paths, 'c574clean', $pid );
+        my ( $r, $died, $err ) = ( undef, 0, '' );
+        capture { $died = !eval { $r = $m->stop_target( scope => 'collector' ); 1 }; $err = $@ // '' };
+        my $ok = $proven && kill( 0, $pid )
+          && $kept5->( $cols, $loop, 'c574clean', '[]' );
+        if ($died) { $ok &&= $die_ok->($err) }
+        else {
+            my ($rc) = run_lifecycle( 'stop', $r, 'collector' );
+            $ok &&= ( status_of( $r, 'c574clean' ) // '' ) =~ /\A(?:left standing|failed)\z/
+              && rc_failure($rc);
+        }
+        ok( $ok,
+            'structured stop proven behind array: qualified die or failure row rc 1..255, holder not killed as success, record retained' );
+    }
+    {
+        # Control, no over-refusal: the same proven holder
+        # behind a READABLE record still stops normally.
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean', undef );
+        my ( $pid, $proven ) = $spawn_proven5->($m);
+        open my $fh, '>', $loop or die $!;
+        print {$fh} qq({"pid":$pid,"status":"running"}); close $fh;
+        $pidfile5->( $paths, 'c574clean', $pid );
+        my $died;
+        capture { $died = !eval { $m->{runner}->stop_loop('c574clean'); 1 } };
+        ok( $proven && !$died && $wait_dead5->($pid),
+            'control: proven loop behind a readable record still stops, no proven latch' );
     }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
