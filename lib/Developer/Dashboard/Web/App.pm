@@ -6521,7 +6521,7 @@ sub _legacy_ajax_response {
         return [ 400, 'text/plain; charset=utf-8', "missing token\n" ];
     }
     my $page = Developer::Dashboard::PageDocument->new(
-        id    => ( $params->{page} || $params->{file} || '' ),
+        id    => ( defined $params->{page} && length $params->{page} ? $params->{page} : ( $params->{file} // '' ) ),
         title => 'Bookmark Ajax',
     );
     return [
@@ -6533,7 +6533,7 @@ sub _legacy_ajax_response {
                 if ($saved_path ne '') {
                     $self->{runtime}->stream_saved_ajax_file(
                         path          => $saved_path,
-                        page          => $params->{page} || '',
+                        page          => $params->{page} // '',
                         type          => $type,
                         params        => $params,
                         skill_layers  => $args{skill_layers},

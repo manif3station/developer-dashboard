@@ -688,7 +688,7 @@ sub _run_single_block {
             defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS}
               && $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} =~ /\A(?:1|true|yes|on)\z/i
         ) ? 1 : 0,
-        page_id      => $args{page} && ref( $args{page} ) ? ( $args{page}->as_hash->{id} || '' ) : '',
+        page_id      => $args{page} && ref( $args{page} ) ? ( $args{page}->as_hash->{id} // '' ) : '',
         runtime_root => (
               $args{source}
            && $args{source} eq 'skill'
@@ -765,7 +765,7 @@ sub stream_code_block {
             defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS}
               && $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} =~ /\A(?:1|true|yes|on)\z/i
         ) ? 1 : 0,
-        page_id      => $args{page} && ref( $args{page} ) ? ( $args{page}->as_hash->{id} || '' ) : '',
+        page_id      => $args{page} && ref( $args{page} ) ? ( $args{page}->as_hash->{id} // '' ) : '',
         runtime_root => $self->{paths} ? $self->{paths}->runtime_root : '',
         paths        => $self->{paths},
         source       => $args{source} || '',
@@ -832,7 +832,7 @@ sub stream_saved_ajax_file {
     my @command       = $self->_saved_ajax_command( path => $path );
     my %env           = $self->_saved_ajax_env(
         path      => $path,
-        page      => $args{page} || '',
+        page      => $args{page} // '',
         type      => $args{type} || '',
         params    => $params,
         singleton => $singleton,
@@ -2155,7 +2155,7 @@ sub _saved_ajax_env {
     my $query_string = _query_string_from_params($params);
     my %env = (
         DEVELOPER_DASHBOARD_AJAX_FILE      => $args{path} || '',
-        DEVELOPER_DASHBOARD_AJAX_PAGE      => $args{page} || '',
+        DEVELOPER_DASHBOARD_AJAX_PAGE      => $args{page} // '',
         DEVELOPER_DASHBOARD_AJAX_SINGLETON => $self->_normalize_saved_ajax_singleton( $args{singleton} ),
         DEVELOPER_DASHBOARD_AJAX_TYPE      => $args{type} || '',
         DEVELOPER_DASHBOARD_AJAX_PARAMS    => $params_json,
