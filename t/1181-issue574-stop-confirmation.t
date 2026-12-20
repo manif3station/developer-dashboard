@@ -1826,6 +1826,35 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
             && $kept5->( $cols, $oloop, 'c574orphan', '[]' ),
             'update orphan proven behind array beside dead configured: dies in substance before any script, holder not killed, record byte-identical, never dropped by config alone' );
     }
+    {
+        # DIRECTORY-ONLY ORPHAN (Ruth 5f6ba8a1): the orphan
+        # above carries a pidfile, and running_loops
+        # enumerates *.pid only, so a judge over configured
+        # plus pidfile names greens every cell here while an
+        # orphan whose pidfile is gone, only its loop.json
+        # directory standing torn, is dropped whole and the
+        # update scripts run over it in quiet success. The
+        # stop road already directory-discovers pidfile OR
+        # loop.json. Enumeration must reach loop.json
+        # directories, not config or pidfiles alone;
+        # mechanism undictated. Dead readable configured
+        # beside it, clean fate undictated, no script.
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+            qq({"pid":$dead5,"status":"running"}) );
+        $pidfile5->( $paths, 'c574clean', $dead5 );
+        $cols->update_status( 'c574orphan',
+            sub { +{ running=>1, active_runs=>1 } } );
+        my $odir = $paths->collector_dir('c574orphan');
+        File::Path::make_path($odir);
+        my $oloop = File::Spec->catfile( $odir, 'loop.json' );
+        open my $ofh, '>', $oloop or die $!; print {$ofh} $torn; close $ofh;
+        my $premise = -f $oloop
+          && !-e File::Spec->catfile( $paths->collectors_root, 'c574orphan.pid' );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( $premise && $died && $die_ok->($err) && !$ran
+            && $kept5->( $cols, $oloop, 'c574orphan', $torn ),
+            'update orphan torn with no pidfile beside dead configured: dies in substance before any script, record byte-identical, running unchanged, never dropped by config or pidfiles alone' );
+    }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
 }
