@@ -632,6 +632,7 @@ my @operator_local_files = qw(
         lib/Developer/Dashboard.pm
         bin/d2
         t/15-release-metadata.t
+        t/1279-issue766-command-zero.t
         share/public/js/jquery-4.0.0.min.js
         CONTRIBUTING.pod
         SECURITY.pod
