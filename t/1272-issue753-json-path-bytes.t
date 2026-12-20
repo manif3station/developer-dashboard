@@ -5,7 +5,7 @@ use Encode qw(encode_utf8 decode_utf8);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
-use Test::More tests => 113;  # fixed plan; red record: master 7a67221382ba 72 defect reds in 104 (753-delta-run.log); hostile cells 105-106 red on ba982a958, signature swaps red there too, cycle/sharing guards
+use Test::More tests => 116;  # fixed plan; red record: master 7a67221382ba 72 defect reds in 104 (753-delta-run.log); hostile cells 105-106 red on ba982a958, signature swaps red there too, cycle/sharing guards
 
 use Developer::Dashboard::Collector;
 use Developer::Dashboard::CollectorRunner;
@@ -464,7 +464,21 @@ for my $dir ( sort keys %expect ) {
       'Developer::Dashboard::Web::App';
     my $utf = decode_utf8( File::Spec->catdir( $base, "caf\xc3\xa9753" ) );
     my $lat = File::Spec->catdir( $base, "caf\xe9753" );
-    my $job = sub { [ { name => 'c753', command => 'true', indicator => { label => $_[0] } } ] };
+    my $job = sub { [ { name => $_[1] || 'c753', command => 'true', indicator => { label => $_[0] } } ] };
+    # The flag alone is not the update: _indicator_matches compares
+    # with Perl ne/eq, under which the flagged UTF-8 cafe and the
+    # unflagged Latin-1 cafe are EQUAL, so a distinct signature can
+    # still read changed while needs_write stays 0 and the stored
+    # indicator keeps the old twin's bytes. Judge the stored record
+    # itself after each swap, fresh store so no sync cache answers,
+    # on filesystem bytes never eq. Distinct collector per seat, so
+    # neither seat's stored cell can green on the other seat's write
+    # (or on a write the other seat failed to make).
+    my $stored = sub {
+        my $rec = Developer::Dashboard::IndicatorStore->new( paths => $paths )
+          ->get_indicator( $_[0] ) || {};
+        return join '/', map { hexs( fs_bytes( $rec->{$_} ) ) } qw(label configured_label);
+    };
     my @seen;
     for my $cwd ( $utf, $utf, $lat ) {
         $app->{_request_config_snapshot} = { indicator_collectors => $job->($cwd) };
@@ -472,15 +486,20 @@ for my $dir ( sort keys %expect ) {
     }
     is( $seen[1], 1, 'signature control: same collector label twice reads unchanged' );
     is( $seen[2], 0, 'snapshot seat: label swapped UTF-8 to Latin-1 twin is a change, indicator updates' );
+    is( $stored->('c753'), join( '/', ( hexs( fs_bytes($lat) ) ) x 2 ),
+        'snapshot seat: stored label and configured_label are the Latin-1 twin byte-exact, not the old UTF-8 bytes' );
     delete $app->{_request_config_snapshot};
     my $cfg = Developer::Dashboard::Config->for_paths($paths);
     my @else;
     for my $cwd ( $lat, $lat, $utf ) {
-        my $g = $cfg->_load_writable_global; $g->{collectors} = $job->($cwd); $cfg->save_global($g);
+        my $g = $cfg->_load_writable_global; $g->{collectors} = $job->( $cwd, 'c753n' ); $cfg->save_global($g);
         $app->{config} = Developer::Dashboard::Config->for_paths($paths);
         my $u; $app->_page_status_payload( \$u, 0 ); push @else, $u;
     }
+    is( $else[1], 1, 'no-snapshot control: same collector label twice reads unchanged' );
     is( $else[2], 0, 'no-snapshot seat: label swapped Latin-1 to UTF-8 twin is a change' );
+    is( $stored->('c753n'), join( '/', ( hexs( fs_bytes($utf) ) ) x 2 ),
+        'no-snapshot seat: stored label and configured_label are the UTF-8 twin byte-exact, not the old Latin-1 bytes' );
 }
 
 # Red record, master 7a67221382ba, Linux: see record 753-maya-delta
