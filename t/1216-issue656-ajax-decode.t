@@ -1468,11 +1468,27 @@ SERVER656
 # inside 2 seconds; a 2 second re-arm takes about 4.5 and reds),
 # the writer records the ready arrival and the premise asserts the
 # measured unwind stall, return minus ready minus idle, past the
-# catcher-proven re-arm gap with margin on a lexical scaled to
-# stall well above it (48 chunks, probed stall about 0.84 seconds
-# against a gap about 0.10), and every cell asserts no stray alarm
-# fired and no alarm remaining, the harness reading the return of
-# its own cancellation instead of masking a leak.
+# catcher-proven re-arm gap with margin, and every cell asserts no
+# stray alarm fired and no alarm remaining, the harness reading the
+# return of its own cancellation instead of masking a leak.
+# Proof 1391, 20 Dec 2026: a fixed 4.8 million string lexical
+# stalled about 0.81 seconds on the loaded VM but only 0.139 on
+# Linux ARM64 (gap 0.101), so the premise red by name there, as
+# designed, and the safety cell counted for nothing. Free speed is
+# a property of the leg, so no fixed size holds the margin on every
+# leg without absurd memory on the slow ones. The construction now
+# calibrates on the leg itself, before the race and never by
+# retrying it: two 100,000 entry nested-hash samples are built and
+# freed in this process, the faster free (the conservative one)
+# sizes the race lexical for a stall of at least a second and at
+# least four times the premise floor, clamped between 200,000 and
+# 1,200,000 entries. A nested hash frees far slower per byte than
+# flat strings (probed: about 0.6 seconds at 138 MB against 0.29
+# at 529 MB), the chunks are 25,000 entries so building one stands
+# well inside the 5 second idle on a slow leg, and the margin
+# itself is unchanged: stall past gap plus 0.15 and past 0.25, no
+# skip, no TODO, no retry until green. A leg so fast the clamp
+# cannot reach the floor still reds the premise by name.
 SKIP: {
     skip 'Windows Perl has no alarm, the in-process deadline and its re-arm race cannot be staged on this leg; issue 546 refuses the token transport in every mode', 4
       if $windows;
@@ -1545,10 +1561,37 @@ SKIP: {
         '656 control: code that catches the deadline sentinel in its own eval twice and hangs again is defeated promptly, two catches at a half second idle inside 2 seconds so a merely widened re-arm window reds, timed_out, no raw death, handles untied, no stray or remaining alarm' )
       or diag "ok=$catcher->{ok} tied=$catcher->{tied} elapsed=$catcher->{elapsed} gap=$rearm_gap stray=$catcher->{stray} remaining=$catcher->{remaining} raw=$catcher->{raw}";
 
+    # Calibrate the free rate of the exact lexical shape on this
+    # leg, twice, and take the faster free: a load spike during a
+    # sample must not undersize the race. The sample lexical is
+    # freed by leaving its scope, the same C-level free the unwind
+    # performs, and only that free is timed.
+    my $sample_free656;
+    for my $sample656 ( 1, 2 ) {
+        my $free_started656;
+        {
+            my %sample_hash656;
+            $sample_hash656{"k656_$_"} = { a => { x => $_, y => $_ }, b => $_ }
+              for 1 .. 100000;
+            $free_started656 = Time::HiRes::time();
+        }
+        my $free656 = Time::HiRes::time() - $free_started656;
+        $sample_free656 = $free656
+          if !defined $sample_free656 || $free656 < $sample_free656;
+    }
+    my $target656 = ( $rearm_gap + 0.15 ) * 4;
+    $target656 = 1 if $target656 < 1;
+    my $entries656 = int( 100000 * $target656
+          / ( $sample_free656 > 0.005 ? $sample_free656 : 0.005 ) );
+    $entries656 = 200000  if $entries656 < 200000;
+    $entries656 = 1200000 if $entries656 > 1200000;
+    my $chunks656 = int( ( $entries656 + 24999 ) / 25000 );
+    diag "656 alrm calibration: sample_free=$sample_free656 target=$target656 entries=$entries656 chunks=$chunks656";
     my $race = $run_timed656->(
-        q{$| = 1; my @big656;
-          for my $chunk656 ( 1 .. 48 ) {
-              push @big656, map { "x656_" . $chunk656 . "_" . $_ . "_" . ( "y" x 40 ) } 1 .. 100000;
+        q{$| = 1; my %big656;
+          for my $chunk656 ( 1 .. } . $chunks656 . q{ ) {
+              $big656{ "k656_" . $chunk656 . "_" . $_ }
+                = { a => { x => $_, y => $_ }, b => $_ } for 1 .. 25000;
               print "CHUNK656\n";
           }
           print "ALRMREADY656\n"; sleep 30; print "ALRMEND656\n";},
