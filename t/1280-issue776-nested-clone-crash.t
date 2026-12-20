@@ -129,7 +129,6 @@ use Config ();
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
-use FindBin qw($Bin);
 use IPC::Open3 qw(open3);
 use POSIX qw(WNOHANG);
 use Symbol qw(gensym);
@@ -304,7 +303,33 @@ if ( $shape =~ /-prior\z/ ) {
     mark('prior-waited');
 }
 
-if ( $shape eq 'plain' || $shape eq 'plain-bool' ) {
+if ( $shape eq 'err-json' ) {
+    # Q PR779, judged true narrower: the zero-statics call under
+    # the registry mutex must not run user code. G_EVAL clears $@
+    # at entry, so a standing blessed exception whose DESTROY
+    # touches channel/go deadlocks on pthread (staged: hang) and
+    # silently loses $@ even where the mutex is recursive
+    # (Windows). Contract: spawn completes, $@ is the same object
+    # exactly, statics still zeroed (fresh construction works).
+    # Moving the zero after unlock is refused: it reopens the
+    # non-zero statics window. No-JSON control probed: $@ stands.
+    for my $round ( 1, 2 ) {
+        $@ = bless { id => "keep776-$round" }, 'I776Err';
+        go sub { mark("err-ran-$round") };
+        my $e = $@;
+        die "round $round err lost or replaced\n"
+          if ref $e ne 'I776Err' || $e->{id} ne "keep776-$round";
+        mark("err-preserved-$round");
+        $@ = '';
+        wait_all();
+    }
+    require JSON::XS;
+    my $fresh = JSON::XS->new->utf8->canonical;
+    exact_bytes( 'fresh after err spawns', $fresh->encode( { n => 1, label => $cafe } ), $clean_compact );
+    mark('encoded-after');
+    mark('waited');
+}
+elsif ( $shape eq 'plain' || $shape eq 'plain-bool' ) {
     go sub { mark('outer-ran') };
     mark('spawned');
     wait_all();
@@ -744,6 +769,7 @@ elsif ( $shape eq 'bool-product-isbool' ) {
     mark('encoded-after');
 }
 mark('done');
+package I776Err; sub DESTROY { main::channel( slot => 'i776errd-' . ( $_[0]->{id} // 'clone' ) . '-' . $$, 1 ); }
 package I776Paths; sub home { $_[0]->{home} } sub home_runtime_root { $_[0]->{home} }
 CHILD
     close $fh or die $!;
@@ -887,10 +913,11 @@ my @ladder = (
     [ 'bool-product-skillmanager', [qw(bool-before received waited product-calling encoded-after done)],
       'product SkillManager package.json after flip: private true written, install succeeds' ],
     [ 'bool-product-isbool', [qw(bool-before received waited product-calling config-flags-ok encoded-after done)],
-      'is_bool product roads after flip: Config disable/api false and true, SystemMenu boolean/items accepted' ],
+      'is_bool product roads after flip: Config disable/api false and true, SystemMenu boolean/items accepted' ],    [ 'err-json', [qw(json-loaded start err-ran-1 err-preserved-1 err-ran-2 err-preserved-2 encoded-after waited done)],
+      'blessed exception standing in err at spawn: no user code under registry mutex, err same object, fresh construction works' ],
 );
 
-plan tests => 44;    # fixed plan: cells 1-44, exact, every leg
+plan tests => 45;    # fixed plan: cells 1-45, exact, every leg
 
 for my $cell (@ladder) {
     my ( $shape, $want, $name ) = @$cell;

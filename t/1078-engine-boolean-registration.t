@@ -26,13 +26,14 @@ use warnings;
 # decode after routines keeps true/false. t/1076 and 776 AC2
 # stand as written. Our own product roads are NOT allowed this
 # refusal: t/1280 cells 41-43 pin Menu, Result and SkillManager
-# succeeding, cell 44 the is_bool roads (plan 44). Crash/hang shapes live in t/1280 children.
+# succeeding, cell 44 the is_bool roads (plan 45). Crash/hang shapes live in t/1280 children.
 
 use Test::More;
 use Config ();
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
 use Time::HiRes ();
+plan tests => 12;    # fixed: 2 controls + 10 contract, exact, above first test
 
 use Developer::Dashboard::JSON qw(json_decode json_encode json_encode_stored);
 use Developer::Dashboard::GoRoutine qw(go wait_all channel);
@@ -156,7 +157,6 @@ my $payload_before = json_decode('{"flag":true,"n":1,"off":false}');
         'a value decoded after the routines keeps true/false and house/stored encodes exact' );
 }
 
-plan tests => 12;    # fixed: 2 controls + 10 contract, exact
 
 
 __END__
@@ -167,7 +167,7 @@ t/1078-engine-boolean-registration.t - issue 776 safe contract: raw XS boolean e
 
 =head1 PURPOSE
 
-Pins the 776 re-pinned contract superseding item 93 raw-spawner encode: one process-wide bool_stash pointer, upstream CLONE zeroes on purpose, so raw blessed-boolean encode after any routine refuses allow_blessed with no value in spawner, bystander and after concurrent routines, while house/stored salvage is byte-exact and decode keeps true/false. Product roads must succeed and are pinned in t/1280 cells 41-43, with the is_bool roads in cell 44 (plan 44).
+Pins the 776 re-pinned contract superseding item 93 raw-spawner encode: one process-wide bool_stash pointer, upstream CLONE zeroes on purpose, so raw blessed-boolean encode after any routine refuses allow_blessed with no value in spawner, bystander and after concurrent routines, while house/stored salvage is byte-exact and decode keeps true/false. Product roads must succeed and are pinned in t/1280 cells 41-43, with the is_bool roads in cell 44 (plan 45).
 
 =head1 WHY IT EXISTS
 
