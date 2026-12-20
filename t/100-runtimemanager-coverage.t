@@ -124,6 +124,29 @@ $config->save_global(
 
 my $runner = Local::Runner->new;
 
+# _i620_accepting_stub($port, \@hosts, $when)
+# Issue 620: an accepting-probe stub judged on host and port
+# alike, never on argument order. The port is the one
+# bare-number argument, whichever side of it a host stands;
+# no host argument is the master probe asking 127.0.0.1. A
+# probe asking another host or another port is refused, so
+# a host-blind fix reds in the cells that use it, and $when,
+# where given, stages when the listener accepts.
+# Input: port, accepted host strings, optional coderef.
+# Output: coderef for _port_accepting_connections.
+sub _i620_accepting_stub {
+    my ( $wanted_port, $hosts, $when ) = @_;
+    return sub {
+        my @args = grep { defined $_ && !ref $_ } @_[ 1 .. $#_ ];
+        my ($port) = grep { /^\d+$/ } @args;
+        my ($host) = grep { !/^\d+$/ } @args;
+        $host = '127.0.0.1' if !defined $host;
+        return 0 if !defined $port || $port != $wanted_port;
+        return 0 if !grep { $_ eq $host } @{$hosts};
+        return $when ? ( $when->() ? 1 : 0 ) : 1;
+    };
+}
+
 sub build_manager {
     my (%over) = @_;
     return Developer::Dashboard::RuntimeManager->new(
@@ -1811,9 +1834,13 @@ is( $manager->_web_runtime_ready( 5,     0 ),    0, '_web_runtime_ready rejects 
 
     {
         local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
-        local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 10, port => 7890, startticks => '1111' } };
+        local *Developer::Dashboard::RuntimeManager::running_web = sub { return { host => '127.0.0.1', pid => 10, port => 7890, startticks => '1111' } };
         local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
         local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (1234) };
+        # Issue 620: gate plus host-correct connect, so the
+        # proven listener accepts on its recorded endpoint.
+        local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+          _i620_accepting_stub( 7890, ['127.0.0.1'] );
         %markers = ();
         is( $manager->_web_runtime_ready( 5, undef ), 0,
             'issue 479: an unproven listener from runtime state is never adopted or ready' );
@@ -1828,9 +1855,11 @@ is( $manager->_web_runtime_ready( 5,     0 ),    0, '_web_runtime_ready rejects 
     }
     {
         local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
-        local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 10, port => 7890 } };
+        local *Developer::Dashboard::RuntimeManager::running_web = sub { return { host => '127.0.0.1', pid => 10, port => 7890 } };
         local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { my ( undef, $p ) = @_; return $p == 1234 ? 1 : 0 };
         local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (1234) };
+        local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+          _i620_accepting_stub( 7890, ['127.0.0.1'] );
         %markers = ();
         is( $manager->_web_runtime_ready( 5, 7890 ), 0,
             'issue 479: a foreign-namespace startup pid proves no unproven listener' );
@@ -3615,9 +3644,11 @@ is( $manager->_collector_runtime_ready( undef, 1 ), 0, '_collector_runtime_ready
 # _web_runtime_ready: empty port and windows with no port (lines 3029/3033)
 {
     no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 5, port => 7890 } };
+    local *Developer::Dashboard::RuntimeManager::running_web = sub { return { host => '127.0.0.1', pid => 5, port => 7890 } };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (5) };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7890, ['127.0.0.1'] );
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         return $paths->state_root if $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
         return 1 if $_[2] eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';    # hostile ten: the serve word beside the root
@@ -3975,8 +4006,12 @@ is( $manager->_port_accepting_connections(0),     0, '_port_accepting_connection
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
-    # Gated discovery named the token-exact record on disk; the socket
-    # table merely lags, which is the one road a TCP answer may confirm.
+    # Gated discovery named the token-exact record on disk and the
+    # socket table names nobody. Issue 620: that was the one road a
+    # TCP answer could confirm, and a bare connect there is a
+    # foreign acceptor the lagging table missed as easily as the own
+    # serve, so readiness takes no bare TCP answer at all - only a
+    # listener discovery names and the gate proves.
     $manager->_write_web_state( { pid => 5, port => 7890, status => 'running', startticks => '500',
         runtime => $paths->state_root, home => $paths->home, kind => 'serve' } );
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
@@ -3986,7 +4021,7 @@ is( $manager->_port_accepting_connections(0),     0, '_port_accepting_connection
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { my ( undef, $p ) = @_; return $p == 5 ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
-    is( $manager->_web_runtime_ready( 5, 7890 ), 1, 'issue 479: a lagging socket table over the gated matching record confirms via the port probe' );
+    is( $manager->_web_runtime_ready( 5, 7890 ), 0, 'issue 620: a lagging socket table over the gated matching record never confirms via a bare TCP probe' );
 }
 
 # --- WAVE 4: remaining sides ------------------------------------------------
@@ -4135,9 +4170,11 @@ is( Developer::Dashboard::RuntimeManager::_portable_signal(15), 15, '_portable_s
     no warnings 'redefine';
     $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
-    local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 1234, port => 7890 } };
+    local *Developer::Dashboard::RuntimeManager::running_web = sub { return { host => '127.0.0.1', pid => 1234, port => 7890 } };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (1234) };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7890, ['127.0.0.1'] );
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         return $paths->state_root if $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
         return 1 if $_[2] eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';    # hostile ten: the serve word beside the root
