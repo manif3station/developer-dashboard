@@ -1666,13 +1666,14 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
     # runner's own identity gate, bounded, so a leg where
     # no channel proves it reds loudly, never passes quiet.
     my $spawn_proven5 = sub {
-        my ($m) = @_;
+        my ( $m, $name ) = @_;
+        $name //= 'c574clean';
         my $key = $m->{runner}->_runtime_state_key;
         my @cmd = ( $^X, $sleeper5, 'collector-loop-foreground',
-            '--name', 'c574clean', '--runtime', $key );
+            '--name', $name, '--runtime', $key );
         my ( $fh, $pid );
         {
-            local $ENV{DEVELOPER_DASHBOARD_LOOP_NAME}    = 'c574clean';
+            local $ENV{DEVELOPER_DASHBOARD_LOOP_NAME}    = $name;
             local $ENV{DEVELOPER_DASHBOARD_LOOP_RUNTIME} = $key;
             if ( $^O eq 'MSWin32' ) { $pid = system( 1, @cmd ) }
             else { $pid = open $fh, '-|', @cmd }
@@ -1680,7 +1681,7 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         push @kids5, [ $pid, $fh ];
         my $proven = 0;
         for ( 1 .. 100 ) {
-            $proven = eval { $m->{runner}->_is_managed_loop( $pid, 'c574clean' ) } ? 1 : 0;
+            $proven = eval { $m->{runner}->_is_managed_loop( $pid, $name ) } ? 1 : 0;
             last if $proven;
             select undef, undef, undef, 0.1;
         }
@@ -1794,6 +1795,36 @@ sub dead_manager { my(%a)=@_; Test::I574::Manager->make(
         my ( $died, $err, $ran ) = $update6->( $m, $paths );
         ok( !$died && $ran,
             'control: dead readable record, update script runs, no over-refusal' );
+    }
+    {
+        # ORPHAN (Ruth 3845a818): the cells above are all
+        # configured, so a judge over config alone greens
+        # them while a collector removed from config, its
+        # loop.json standing unknown and its loop proven
+        # live, is dropped whole and the scripts run over
+        # it in quiet success - the drop the stop road
+        # closed by directory discovery. Enumeration must
+        # reach the directory, not config alone; mechanism
+        # undictated. Mixed in the same cell: a dead
+        # readable configured collector stands beside it,
+        # so clean-plus-unknown is covered too. The clean
+        # collector's fate is not dictated (die may come
+        # before or after its stop); no script may run.
+        my ( $m, $cols, $loop, $paths ) = $make5->( 'c574clean',
+            qq({"pid":$dead5,"status":"running"}) );
+        $pidfile5->( $paths, 'c574clean', $dead5 );
+        $cols->update_status( 'c574orphan',
+            sub { +{ running=>1, active_runs=>1 } } );
+        my $odir = $paths->collector_dir('c574orphan');
+        File::Path::make_path($odir);
+        my $oloop = File::Spec->catfile( $odir, 'loop.json' );
+        open my $ofh, '>', $oloop or die $!; print {$ofh} '[]'; close $ofh;
+        my ( $pid, $proven ) = $spawn_proven5->( $m, 'c574orphan' );
+        $pidfile5->( $paths, 'c574orphan', $pid );
+        my ( $died, $err, $ran ) = $update6->( $m, $paths );
+        ok( $proven && $died && $die_ok->($err) && !$ran && kill( 0, $pid )
+            && $kept5->( $cols, $oloop, 'c574orphan', '[]' ),
+            'update orphan proven behind array beside dead configured: dies in substance before any script, holder not killed, record byte-identical, never dropped by config alone' );
     }
     kill 'KILL', $_->[0] for @kids5;
     waitpid( $_->[0], 0 ) for @kids5;
