@@ -204,9 +204,13 @@ The Unix bootstrap accepts an existing host Perl from `5.40.5`
 distribution's own `5.40.0` floor, which is a floor and never a pin. The
 isolated perlbrew fallback is Linux only: on Alpine, Debian, Ubuntu, or
 Fedora, a host Perl below that minimum makes it install
-`perlbrew --notest install` of that Perl, with no threads flag, and none is
-needed: the WebSocket streams run in a companion process of their own
-and do not need interpreter threads, whatever the build carries. On macOS there
+`perlbrew --notest install` of that Perl, with no threads flag, and the
+dashboard needs none: the WebSocket streams run in a companion process
+of their own and do not need interpreter threads, whatever the build
+carries. That claim is the dashboard's own work, not every API it
+offers. A plain `go()` callback needs ithreads, because it runs on a
+cloned interpreter, and dies by name on a Perl built without them;
+triggered routines, `spawn` and the dashboard itself run without. On macOS there
 is no perlbrew fallback, but no Perl need
 stand first either: the Homebrew packages, `perl` among them, are
 installed first and that Perl is preferred, so the minimum stops the run

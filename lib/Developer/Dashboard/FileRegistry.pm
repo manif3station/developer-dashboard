@@ -383,8 +383,9 @@ sub web_state {
 # realtime_state()
 # Returns the realtime companion state record path (issue 595),
 # beside the web state file: the serve process that starts the
-# companion records up or down there, with the companion pid
-# where one stands, and the web workers - other processes, the
+# companion records up or down there, with its own web pid
+# always and the companion pid where one stands, and the web
+# workers - other processes, the
 # SSL backend included - read it fresh for /system/status. An
 # internal record, not a named file alias, like the Ajax spawn
 # records below.
@@ -460,10 +461,12 @@ Return known runtime file paths.
 Takes no arguments. Returns the path of the realtime companion
 state record (issue 595), beside the web state file: the serve
 process that starts the companion records C<state=up> or
-C<state=down> there, with the companion pid where one stands,
-and the web workers read it fresh so C</system/status> answers
-C<realtime> C<up> or C<down> exactly, downgrading an up whose
-companion pid no longer exists. The record is cleared with the
+C<state=down> there, with its own web pid always and the
+companion pid where one stands, and the web workers read it
+fresh so C</system/status> answers C<realtime> C<up> or C<down>
+exactly, with C<web_pid> and C<companion_pid> distinctly where
+each process stands, downgrading an up whose companion pid no
+longer exists and leaving a dead pid out. The record is cleared with the
 web files, so no serve reads another serve's outcome. The method
 returns the path only; it does not create the file, and the
 record is not a named file alias.

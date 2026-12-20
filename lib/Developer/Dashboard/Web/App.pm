@@ -1600,29 +1600,35 @@ sub prefixed_ajax_file_response {
     return $self->legacy_ajax_file_response( %args, ajax_file => $ajax_path );
 }
 
-# _realtime_state()
-# Issue 595: realtime up or down, exactly, read fresh on every
-# status request from the record the serve process wrote beside
-# the web state when it started the companion (RuntimeManager's
-# _record_realtime_state; FileRegistry names the path for both
-# sides). This process is a web worker or the SSL backend, never
-# the companion's parent, so the record is the word - with one
-# cheap downgrade: an up naming a companion pid that no longer
-# exists is down, so a companion that died inside the standing
-# serve is not believed up. The existence probe is the shared
-# exact one (kill 0 on POSIX, the verified handle on Windows,
-# no listing spawned). Named residuals: a dead companion not yet
-# reaped by the web master still exists to kill 0 until the
-# master's own reap, and a pid reissued to a stranger inside the
-# same serve reads up - the record carries no start token, and
-# proving one here would cost a process table on every status
-# request. No record, an unreadable one, or a state that is not
-# up is down: realtime is claimed only on the serve's own word.
-# The resolved path is kept per app; the file itself is read
-# every time.
+# _realtime_status()
+# Issue 595: realtime up or down, exactly, with the web pid and
+# the companion pid named distinctly where each is true, read
+# fresh on every status request from the record the serve
+# process wrote beside the web state when it started the
+# companion (RuntimeManager's _record_realtime_state;
+# FileRegistry names the path for both sides). This process is a
+# web worker or the SSL backend, never the companion's parent,
+# so the record is the word - with cheap downgrades: an up
+# naming a companion pid that no longer exists is down, so a
+# companion that died inside the standing serve is not believed
+# up, and its pid is left out rather than invented or kept
+# standing beside the down; a web pid that no longer exists is
+# a stale record whole, down with no pids at all. The existence
+# probe is the shared exact one (kill 0 on POSIX, the verified
+# handle on Windows, no listing spawned). Named residuals: a
+# dead companion not yet reaped by the web master still exists
+# to kill 0 until the master's own reap, and a pid reissued to a
+# stranger inside the same serve reads up - the record carries
+# no start token, and proving one here would cost a process
+# table on every status request. No record, an unreadable one,
+# or a state that is not up is down: realtime is claimed only on
+# the serve's own word, and a pid is claimed only while the
+# process it names stands. The resolved path is kept per app;
+# the file itself is read every time.
 # Input: none.
-# Output: 'up' or 'down'.
-sub _realtime_state {
+# Output: hash reference, state up or down, web_pid and
+# companion_pid where each stands true.
+sub _realtime_status {
     my ($self) = @_;
     my $file = $self->{_realtime_state_file};
     if ( !defined $file ) {
@@ -1630,38 +1636,50 @@ sub _realtime_state {
         $paths = $self->{pages}{paths}
           if ref($paths) ne 'Developer::Dashboard::PathRegistry'
           && ref( $self->{pages} ) eq 'Developer::Dashboard::PageStore';
-        return 'down' if ref($paths) ne 'Developer::Dashboard::PathRegistry';
+        return { state => 'down' }
+          if ref($paths) ne 'Developer::Dashboard::PathRegistry';
         require Developer::Dashboard::FileRegistry;
         $file = $self->{_realtime_state_file} =
           Developer::Dashboard::FileRegistry->new( paths => $paths )->realtime_state;
     }
-    open my $fh, '<', $file or return 'down';
+    open my $fh, '<', $file or return { state => 'down' };
     my $text = do { local $/; <$fh> };
     close $fh;
-    return 'down' if !defined $text || $text !~ /^state=up$/m;
-    return 'down'
-      if $text =~ /^pid=(\d+)$/m && !$self->_process_exists( $1 + 0 );
-    return 'up';
+    return { state => 'down' } if !defined $text;
+    my ($web_pid) = $text =~ /^web_pid=(\d+)$/m;
+    return { state => 'down' }
+      if defined $web_pid && !$self->_process_exists( $web_pid + 0 );
+    my %status = ( state => 'down' );
+    $status{web_pid} = $web_pid + 0 if defined $web_pid;
+    return \%status if $text !~ /^state=up$/m;
+    my ($pid) = $text =~ /^pid=(\d+)$/m;
+    return \%status if !defined $pid || !$self->_process_exists( $pid + 0 );
+    $status{state}         = 'up';
+    $status{companion_pid} = $pid + 0;
+    return \%status;
 }
 
 # status_response(%args)
 # Executes the `/system/status` route: the indicator payload,
-# plus realtime up or down exactly (issue 595). The realtime
-# state stands in this route alone, not in the shared page
-# payload the prompt summary and the streams draw on, and it is
-# read fresh before the body cache is judged: a cached body
-# carrying the other state is never reused, however unchanged
-# the indicators stand, so a companion that died - or a record
-# that moved - shows on the next request, not at the next
-# indicator change.
+# plus realtime up or down exactly and the web and companion
+# pids distinctly where each stands true (issue 595). The
+# realtime fields stand in this route alone, not in the shared
+# page payload the prompt summary and the streams draw on, and
+# they are read fresh before the body cache is judged: a cached
+# body carrying another state or another pid is never reused,
+# however unchanged the indicators stand, so a companion that
+# died - or a record that moved - shows on the next request,
+# not at the next indicator change.
 # Input: normalized request arguments.
 # Output: response array reference.
 sub status_response {
     my ( $self, %args ) = @_;
-    my $realtime    = $self->_realtime_state;
+    my $realtime = $self->_realtime_status;
+    my $mark     = join ':', $realtime->{state},
+      $realtime->{web_pid} // '', $realtime->{companion_pid} // '';
     my $cached_body = $self->{_status_body_json_cache};
     $cached_body = undef
-      if ( $self->{_status_body_realtime} // '' ) ne $realtime;
+      if ( $self->{_status_body_realtime} // '' ) ne $mark;
     my $unchanged = 0;
     my $payload   = $self->_page_status_payload(
         \$unchanged,
@@ -1672,10 +1690,14 @@ sub status_response {
         $body = $cached_body;
     }
     else {
-        $payload->{realtime} = $realtime;
+        $payload->{realtime} = $realtime->{state};
+        $payload->{web_pid}  = $realtime->{web_pid}
+          if defined $realtime->{web_pid};
+        $payload->{companion_pid} = $realtime->{companion_pid}
+          if defined $realtime->{companion_pid};
         $body = json_encode($payload);
         $self->{_status_body_json_cache} = $body;
-        $self->{_status_body_realtime}   = $realtime;
+        $self->{_status_body_realtime}   = $mark;
     }
     return [ 200, 'application/json; charset=utf-8', $body ];
 }
@@ -7757,6 +7779,11 @@ and transient-token refusals applied where they belong.
 C<apps_redirect_response> is the C</apps> compatibility redirect to
 C</app/index>. C<status_response> is C</system/status>, the collector and page
 status payload as JSON, reusing the cached body when the payload is unchanged.
+It also carries C<realtime> C<up> or C<down> exactly (issue 595), read fresh
+from the serve's own record on every request, with C<web_pid> and
+C<companion_pid> named distinctly where each process stands: a companion
+that died reads down with no companion pid invented, and a cached body
+carrying another state or pid is never reused.
 
   my $root   = $app->root_response(%request);
   my $apps   = $app->apps_redirect_response(%request);   # 302 to /app/index

@@ -137,7 +137,40 @@ sub new {
 # stop and a start.
 # ---------------------------------------------------------------------
 
+# The hard control-frame maximum, 16 MiB (issue 595). The largest
+# legitimate frames are the hello (paths and frozen settings), a
+# registry snapshot (every standing identity, base64 - a home with
+# tens of thousands of long collector names still fits), and a
+# stopped verdict carrying every teardown failure whole. 16 MiB
+# clears those by orders of magnitude while staying a hard ceiling,
+# and it is a ceiling rather than an allocation: a receiver refuses
+# a length past it before believing a single body byte, its buffer
+# grows only by bytes that really arrive, one capped drain at a
+# time, and a sender refuses a frame past it outright.
+# Hugo reads this bound by name at the security scan.
 use constant CONTROL_FRAME_MAX => 16_777_216;
+
+# The control queues, bounded in count and in bytes in both
+# directions (issue 595, ruling 2). The companion's verdict queue
+# holds at most 512 frames and 32 MiB - two whole maximum frames,
+# far past the handful of lifecycle frames and registry replies a
+# reading parent ever leaves standing - and a frame that would pass
+# either bound is a loud channel fault, because verdicts never
+# coalesce and never drop silently; what already stands queued
+# stands. The registry snapshot beside it is one latest-wins slot,
+# never a queue. The parent's side holds at most 512 lifecycle
+# frames and 1 MiB of them (one lone frame up to the frame maximum
+# excepted, so a hello can never be refused for its own size), and
+# registry requests coalesce into one latest-wins slot, so a wedged
+# companion can grow neither side and a stop frame is never lost
+# behind a request flood. One drain either way stops once
+# CONTROL_DRAIN_MAX bytes have moved, so no single tick can starve
+# the web or the serving loop behind a flood; the rest stands for
+# the next.
+use constant CONTROL_QUEUE_MAX_FRAMES => 512;
+use constant CONTROL_QUEUE_MAX_BYTES  => 33_554_432;
+use constant CONTROL_PARENT_MAX_BYTES => 1_048_576;
+use constant CONTROL_DRAIN_MAX        => 1_048_576;
 
 # _bytes_b64($value) and _b64_bytes($value)
 # One byte string to and from the control channel's base64. A value
@@ -305,6 +338,8 @@ sub start {
     $self->{stop_error}     = undef;
     $self->{control_in}     = '';
     $self->{control_out}    = '';
+    $self->{control_frames} = 0;
+    $self->{control_request} = undef;
     $self->{control_eof}    = 0;
     $self->{control_fault}  = undef;
     $self->{down_warned}    = 0;
@@ -559,7 +594,21 @@ sub _send_control {
     my ( $self, $frame ) = @_;
     $frame->{generation} = $self->{generation} + 0;
     $frame->{token}      = $self->{spawn_token};
-    $self->{control_out} .= _control_frame_bytes($frame);
+    my $bytes = _control_frame_bytes($frame);
+
+    # A stop ends the generation, so a registry request still in
+    # its slot is spent: it must never ride out behind the stop.
+    $self->{control_request} = undef if $frame->{type} eq 'stop';
+    my $standing = length( $self->{control_out} // '' );
+    if (   ( $self->{control_frames} || 0 ) >= CONTROL_QUEUE_MAX_FRAMES
+        || ( $standing && $standing + length $bytes > CONTROL_PARENT_MAX_BYTES ) )
+    {
+        die "websocket parent control queue full, queue bound of "
+          . CONTROL_QUEUE_MAX_FRAMES . " frames and "
+          . CONTROL_PARENT_MAX_BYTES . " bytes reached\n";
+    }
+    $self->{control_out} .= $bytes;
+    $self->{control_frames} = ( $self->{control_frames} || 0 ) + 1;
     $self->_flush_control;
     return;
 }
@@ -573,13 +622,26 @@ sub _send_control {
 sub _flush_control {
     my ($self) = @_;
     my $pid = $self->{companion_pid} or return;
-    while ( length $self->{control_out} ) {
+    my $moved = 0;
+    while (1) {
+        if ( !length( $self->{control_out} // '' ) ) {
+            $self->{control_frames} = 0;
+            last if !defined $self->{control_request};
+            $self->{control_out}     = delete $self->{control_request};
+            $self->{control_frames}  = 1;
+        }
+        last if $moved >= CONTROL_DRAIN_MAX;
         my $written = write_stdin( $pid, $self->{control_out} );
         if ( !defined $written ) {
-            $self->{control_out} = '' if !$!{EAGAIN} && !$!{EWOULDBLOCK};
+            if ( !$!{EAGAIN} && !$!{EWOULDBLOCK} ) {
+                $self->{control_out}     = '';
+                $self->{control_frames}  = 0;
+                $self->{control_request} = undef;
+            }
             return;
         }
         last if $written == 0;
+        $moved += $written;
         substr( $self->{control_out}, 0, $written ) = '';
     }
     return;
@@ -602,10 +664,12 @@ sub _pump_control {
     my $pid = $self->{companion_pid} or return;
     $self->_flush_control;
     return if $self->{control_eof};
-    while (1) {
+    my $drained = 0;
+    my $empty   = 0;
+    while ( $drained < CONTROL_DRAIN_MAX ) {
         my $bytes = read_stdout($pid);
         if ( !defined $bytes ) {
-            last if $!{EAGAIN} || $!{EWOULDBLOCK};
+            if ( $!{EAGAIN} || $!{EWOULDBLOCK} ) { $empty = 1; last }
             $self->{control_eof} = 1;
             last;
         }
@@ -613,8 +677,16 @@ sub _pump_control {
             $self->{control_eof} = 1;
             last;
         }
+        $drained += length $bytes;
         $self->{control_in} .= $bytes;
     }
+
+    # A companion proven exited behind a pipe read empty is down
+    # even where some other holder of a pipe end keeps end of file
+    # from arriving; bytes still standing are read first, so a
+    # verdict queued behind a flood is never cut off by the exit.
+    $self->{control_eof} = 1
+      if !$self->{control_eof} && $empty && $self->_companion_exited;
     my @frames = eval { _control_frames_from( \$self->{control_in} ) };
     if ($@) {
         $self->{control_fault} = $@;
@@ -670,6 +742,11 @@ sub _pump_control {
             last;
         }
     }
+    # A dead companion's last snapshot is no registry (issue 595):
+    # the count reads zero from the close, whatever stood before,
+    # stopping or not; a running serve also names the death loud
+    # once and records it (see _note_down).
+    $self->{producer_map} = {} if $self->{control_eof};
     $self->_note_down
       if $self->{control_eof} && $self->{running} && !$self->{stopping};
     return;
@@ -1090,7 +1167,21 @@ sub _request_registry {
     $self->_pump_control;
     return if $self->{control_eof};
     my $id = ++$self->{registry_request};
-    $self->_send_control( { type => 'registry_request', request_id => $id + 0 } );
+
+    # One latest-wins slot, never a queue (issue 595): a request
+    # still unsent behind a wedged companion is replaced whole by
+    # the newer one, whose reply is the only one any waiter wants,
+    # so a request flood grows nothing and a stop frame after it
+    # stands at once. The slot rides out when the frames ahead of
+    # it have gone (see _flush_control).
+    $self->{control_request} = _control_frame_bytes(
+        {   type       => 'registry_request',
+            request_id => $id + 0,
+            generation => $self->{generation} + 0,
+            token      => $self->{spawn_token},
+        }
+    );
+    $self->_flush_control;
     $self->_wait_control(
         $seconds,
         sub { $self->{registry_reply} >= $id || $self->{control_eof} }
@@ -1775,7 +1866,27 @@ sub _companion_send {
     my ( $cfg, $frame ) = @_;
     $frame->{generation} = $cfg->{generation} + 0;
     $frame->{token}      = $cfg->{token};
-    push @{ $cfg->{control}{queue} }, _control_frame_bytes($frame);
+    my $bytes   = _control_frame_bytes($frame);
+    my $control = $cfg->{control};
+    my $frames  = @{ $control->{queue} } + ( length( $control->{out} // '' ) ? 1 : 0 );
+    my $standing = length( $control->{out} // '' );
+    $standing += length $_ for @{ $control->{queue} };
+    if (   $frames >= CONTROL_QUEUE_MAX_FRAMES
+        || $standing + length $bytes > CONTROL_QUEUE_MAX_BYTES )
+    {
+
+        # Loud and final for the generation, in plain words: a
+        # verdict queue past its bound means a parent that stopped
+        # reading, and shedding verdicts to fit would be the
+        # silent drop ruling 2 forbids. Everything already owed
+        # stands queued; the channel is faulted so the generation
+        # ends down rather than serving behind a dead road.
+        $control->{eof} = 1;
+        die "websocket companion control queue full, queue bound of "
+          . CONTROL_QUEUE_MAX_FRAMES . " frames and "
+          . CONTROL_QUEUE_MAX_BYTES . " bytes reached\n";
+    }
+    push @{ $control->{queue} }, $bytes;
     _companion_flush($cfg);
     return;
 }
@@ -1791,7 +1902,9 @@ sub _companion_send {
 sub _companion_flush {
     my ($cfg) = @_;
     my $control = $cfg->{control};
+    my $moved   = 0;
     while (1) {
+        return if $moved >= CONTROL_DRAIN_MAX;
         if ( !length $control->{out} ) {
             $control->{out} =
                 @{ $control->{queue} } ? shift @{ $control->{queue} }
@@ -1806,6 +1919,7 @@ sub _companion_flush {
             return;
         }
         return if $written == 0;
+        $moved += $written;
         substr( $control->{out}, 0, $written ) = '';
     }
 }
@@ -1849,7 +1963,8 @@ sub _poll_control {
     my $control = $cfg->{control};
     if ( !$control->{eof} ) {
         my $channel_ended = 0;
-        while (1) {
+        my $drained       = 0;
+        while ( $drained < CONTROL_DRAIN_MAX ) {
             my $bytes = read_own_stdin();
             if ( !defined $bytes ) {
                 last if $!{EAGAIN} || $!{EWOULDBLOCK};
@@ -1862,6 +1977,7 @@ sub _poll_control {
                 $channel_ended  = 1;
                 last;
             }
+            $drained += length $bytes;
             $control->{in} .= $bytes;
         }
         my @frames = eval { _control_frames_from( \$control->{in} ) };
@@ -6104,6 +6220,34 @@ C<64>; a client that takes the open count past it is dropped.
 
 C<1_048_576> bytes (1 MiB) that may queue for a client that is not reading,
 past which that client is marked overflowed rather than growing the server.
+
+=head2 CONTROL_FRAME_MAX
+
+C<16_777_216> bytes (16 MiB), the hard maximum of one control frame
+between the web process and the companion. The largest legitimate frames
+are the hello, a registry snapshot of every standing identity and a
+stopped verdict carrying every teardown failure whole; the bound clears
+those by orders of magnitude, a length past it is refused before any body
+byte is believed, and a receiver's buffer grows only by bytes that really
+arrive.
+
+=head2 CONTROL_QUEUE_MAX_FRAMES, CONTROL_QUEUE_MAX_BYTES
+
+C<512> frames and C<33_554_432> bytes (32 MiB), the companion's verdict
+queue bound in count and in bytes. A frame that would pass either is a
+loud channel fault and the generation ends down: verdicts never coalesce
+and never drop silently, and everything already queued stands. The
+registry snapshot beside the queue is one latest-wins slot, never a queue.
+
+=head2 CONTROL_PARENT_MAX_BYTES, CONTROL_DRAIN_MAX
+
+C<1_048_576> bytes (1 MiB) of lifecycle frames may stand queued in the
+parent, at most C<CONTROL_QUEUE_MAX_FRAMES> of them and one lone frame up
+to the frame maximum excepted; registry requests coalesce into one
+latest-wins slot, so a wedged companion grows nothing and a stop frame is
+never lost behind a request flood. C<CONTROL_DRAIN_MAX>, also 1 MiB, is
+where one drain either way stops, so no single tick starves the web or
+the serving loop behind a flood.
 
 =head1 EXAMPLES
 

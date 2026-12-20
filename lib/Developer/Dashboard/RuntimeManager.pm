@@ -331,7 +331,10 @@ sub _realtime_state_file {
 
 # _record_realtime_state($state, $pid)
 # Records realtime up or down beside the web state (issue 595),
-# with the companion pid where one stands, so a status read in
+# with this web process's own pid always - every caller stands
+# in the serve that holds or tried the companion, so $$ is the
+# web pid itself, never a guess from a table - and the companion
+# pid where one stands, distinctly, so a status read in
 # another process - a web worker, the SSL backend - answers from
 # the serve's own outcome, and can downgrade an up whose
 # companion has since died. Written to a pending path and
@@ -349,6 +352,7 @@ sub _record_realtime_state {
         my $tmp = $self->_pending_web_state_file($file);
         open my $fh, '>', $tmp or die "Unable to write $tmp: $!\n";
         print {$fh} "state=$state\n";
+        print {$fh} "web_pid=$$\n";
         print {$fh} "pid=$pid\n"
           if defined $pid && $pid =~ /\A\d+\z/ && $pid > 0;
 

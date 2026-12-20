@@ -73,8 +73,15 @@ mid-serve belongs to the next start whole. When the web process
 goes away, however it goes, the companion tears its producers
 down and ends; when the companion itself dies, realtime is named
 down in the log, nothing restarts it silently, and recovery is a
-web restart. Because the streams are a process, they do not need
-interpreter threads, whatever the build carries.
+web restart. C</system/status> says the same thing in fields:
+C<realtime> C<up> or C<down> exactly, C<web_pid> for the serve
+process and C<companion_pid> for the companion, distinctly and
+only while each process stands, so a dead companion reads down
+with no pid invented for it. Because the streams are a process,
+they do not need interpreter threads, whatever the build
+carries. That is the streams' claim, not every API's. A plain
+C<go()> callback needs ithreads and dies by name without them,
+as L<Developer::Dashboard::Guide::Embedding> states.
 
 Inside that lifecycle, serving looks after itself. An error
 thrown while the server is accepting, reading, writing or

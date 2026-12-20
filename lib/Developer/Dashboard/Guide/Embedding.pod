@@ -119,6 +119,12 @@ C<use Developer::Dashboard::GoRoutine> import remains available.
 Routines run genuinely in parallel on a C engine reached through the XS
 bundle. No Perl code ever sees a thread: there is no C<fork()> and no Perl
 C<threads> module, and the exported functions are the whole surface.
+One build requirement stands behind that surface, and it is the plain
+form's alone. A plain C<go()> callback needs ithreads, because it runs
+on a cloned interpreter of its own, and on a Perl built without them a
+plain call dies by name. Triggered routines run on the main thread,
+and C<spawn>, the child pipes and the dashboard's own work - its
+realtime companion process included - need no such build at all.
 
 There is no shared state between routines. An earlier form of this engine
 offered C<share> for that; the module POD marks C<share> as retired, and it
