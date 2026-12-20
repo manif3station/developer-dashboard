@@ -545,6 +545,18 @@ sub tick {
     return $self->{down_warned} ? 1 : 0;
 }
 
+# standing_companion()
+# Whether this process holds the standing companion a serve
+# loop would tick (issue 595). The Windows standalone serve
+# asks before it binds: with a companion held its listener
+# ticks between accept slices, with none the stock blocking
+# road stands byte for byte.
+# Input: none.
+# Output: boolean.
+sub standing_companion {
+    return $STANDING ? 1 : 0;
+}
+
 # tick_standing()
 # Ticks this process's standing companion, at most four times a
 # second however short the calling loop's slice is, and does
@@ -5974,6 +5986,8 @@ constructor's on_down record where one stands, and reaps what has
 exited. Returns true where realtime is down. The serve loops call
 tick_standing, which ticks this process's one standing companion at
 most four times a second and does nothing where none stands;
+standing_companion answers whether this process holds one, which the
+Windows standalone serve asks before it binds its ticking listener;
 close_control_in_child, in a worker forked from the serve, closes the
 control pipe ends and drops the copied record whole. There is no
 internal restart anywhere: a loop throw or ending tears the producers

@@ -14,7 +14,7 @@ use IO::Select;
 use IO::Socket::INET;
 use IO::Socket::SSL ();
 use Plack::Runner;
-use Socket qw(MSG_PEEK SO_TYPE SOL_SOCKET);
+use Socket qw(MSG_PEEK SOMAXCONN SO_TYPE SOL_SOCKET);
 use Time::HiRes qw(sleep time);
 
 use Developer::Dashboard::GoRoutine;
@@ -308,7 +308,44 @@ sub _build_runner {
     }
 
     $runner->parse_options(@options);
+    $self->_ticking_standalone_listener( $runner, $listen_host, $listen_port )
+      if is_windows() && !$self->{ssl};
     return $runner;
+}
+
+# _ticking_standalone_listener($runner, $host, $port)
+# The Windows plain serve's companion tick (issue 595).
+# Standalone is HTTP::Server::PSGI, whose accept loop blocks in
+# accept with no hook of any kind, so a companion killed
+# mid-serve would wait on the next HTTP request to be named
+# down - the one serve loop the tick could not reach. The
+# server honours a listener supplied whole, so where this
+# process holds the standing companion the listener is bound
+# here, with the stock server's own arguments, and its accept
+# waits in select slices and ticks the companion between them
+# (see TickingListener below). Nothing upstream is copied and
+# no handler is renamed. With no companion held there is
+# nothing to tick and the stock road stands byte for byte; the
+# SSL serve never comes here, its frontend already ticks and
+# its backend holds no companion.
+# Input: the built runner and the listen host and port.
+# Output: nothing; dies with the stock words where the bind fails.
+sub _ticking_standalone_listener {
+    my ( $self, $runner, $host, $port ) = @_;
+    return
+      if !$INC{'Developer/Dashboard/WebSocket.pm'}
+      || !Developer::Dashboard::WebSocket::standing_companion();
+    my $listener = IO::Socket::INET->new(
+        Listen    => SOMAXCONN,
+        LocalPort => $port,
+        LocalAddr => $host,
+        Proto     => 'tcp',
+        ReuseAddr => 1,
+        Blocking  => 0,
+    ) or die "failed to listen to port $port: $!";
+    bless $listener, 'Developer::Dashboard::Web::Server::TickingListener';
+    $runner->set_options( listen_sock => $listener );
+    return;
 }
 
 # _serve_ssl_frontend($daemon)
@@ -1975,6 +2012,52 @@ sub get_ssl_cert_paths {
     return ($cert_file, $key_file);
 }
 
+# ---------------------------------------------------------------------
+package Developer::Dashboard::Web::Server::TickingListener;
+
+use strict;
+use warnings;
+
+use parent qw(IO::Socket::INET);
+
+use Errno qw(EAGAIN EINTR EWOULDBLOCK);
+use IO::Select;
+
+# accept($package?)
+# One connection, waited for in select slices of a quarter
+# second with the standing websocket companion ticked between
+# them (issue 595; the tick throttles itself), so the Windows
+# standalone serve names a mid-serve companion death loud and
+# reaps it with no HTTP request arriving. The listener is
+# nonblocking, so a connection aborted between the select and
+# the accept reads would-block and the slices carry on, never
+# a blocking accept behind a vanished client; the accepted
+# socket is put back to blocking whole, the shape the stock
+# server's reads stand on, whatever the platform inherits. A
+# hard accept error answers undef, the stock loop's own
+# judgement. select works on sockets on Windows, and this is
+# one.
+# Input: optional package for the accepted socket.
+# Output: the accepted socket, or undef on a hard error.
+sub accept {
+    my ( $self, $package ) = @_;
+    my $select = ${*$self}{dd_ticking_select} ||= IO::Select->new($self);
+    while (1) {
+        if ( $select->can_read(0.25) ) {
+            my $client = $self->SUPER::accept( $package || 'IO::Socket::INET' );
+            if ($client) {
+                $client->blocking(1);
+                return $client;
+            }
+            return undef if $! != EAGAIN && $! != EWOULDBLOCK && $! != EINTR;
+        }
+        Developer::Dashboard::WebSocket::tick_standing()
+          if $INC{'Developer/Dashboard/WebSocket.pm'};
+    }
+}
+
+package Developer::Dashboard::Web::Server;
+
 1;
 
 __END__
@@ -1999,6 +2082,15 @@ and runs it under Starman through Plack::Runner.
 =head2 new, run, start_daemon, listening_url, serve_daemon, psgi_app, _build_runner, _serve_ssl_frontend, _close_ssl_frontend_handle, _ssl_backend_command, _wait_for_ssl_backend_ready, _handle_ssl_frontend_client, _default_headers, _ssl_certificate_directory, generate_self_signed_cert, get_ssl_cert_paths
 
 Construct and run the local PSGI web server with optional SSL/HTTPS support.
+
+On Windows the plain serve is Plack's standalone server, whose accept
+loop blocks with no hook; where this process holds the standing
+websocket companion, C<_ticking_standalone_listener> supplies that
+server a listener bound with its own arguments whose accept waits in
+quarter-second select slices and ticks the companion between them
+(issue 595), so a companion killed mid-serve is named down and reaped
+with no HTTP request arriving. With no companion held the stock road
+stands unchanged, and the SSL frontend ticks in its own loop.
 
 When C<< ssl => 1 >> is passed to new(), generates or refreshes self-signed certificates in C<~/.developer-dashboard/certs/> with SAN coverage for C<localhost>, C<127.0.0.1>, C<::1>, the concrete non-wildcard bind host, and any configured extra aliases/IPs. It launches the internal HTTPS Starman backend as an argv-based GoRoutine-managed helper process, waits for a successful loopback TLS handshake before opening the public listener, and runs accepted client handlers as cancellable GoRoutine routines sharing their socket and minimal server state. Shutdown cancels and joins handlers, terminates and waits for the backend, and reports handler or lifecycle errors. The public frontend redirects plain HTTP requests to the equivalent C<https://...> URL and proxies TLS traffic to the internal backend. The listening_url() method returns https:// when SSL is enabled.
 

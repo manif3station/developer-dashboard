@@ -83,20 +83,26 @@ carries. That is the streams' claim, not every API's. A plain
 C<go()> callback needs ithreads and dies by name without them,
 as L<Developer::Dashboard::Guide::Embedding> states.
 
-Inside that lifecycle, serving looks after itself. An error
+Inside that lifecycle there is no internal supervision. An error
 thrown while the server is accepting, reading, writing or
 ticking a producer is logged with the step that failed, and
 serving carries on with the next step, so ordinary client
-activity cannot end serving. If the serving loop ever exits
-for any reason other than the web stopping, it is started
-again after a short pause: a loop failure resumes on its own,
-without a web service restart, provided the setup for the new
-attempt succeeds.
+activity cannot end serving. But a serving loop that ends for
+any reason other than the generation ending - a throw that
+escaped that containment, or the loop leaving without a stop -
+is never started again inside the companion: its producers are
+torn down, the failure is loud in the log and stands in the
+verdict the companion answers with, and the companion exits.
+Realtime is then down, named once, with no fresh state served
+over the old family and no empty registry published by a cycle;
+recovery is a stop and a start, as a web service restart gives
+it, and nothing else revives it.
 
-What is bounded differs at the first start and on a restart,
-and a bind failure is not a setup failure. At the first start
-the companion binds the listener itself, and its setup is
-under a 5 second deadline from the moment it answers: a setup
+A bind failure is not a setup failure. At the start
+the companion binds the listener itself, and its hello and
+setup together are under a 5 second deadline from the moment
+it has booted, the interpreter and module load carrying their
+own boot bound before that: a setup
 that fails, or that does not complete within 5 seconds, is a
 failed start of the stream server, the failure is reported as a
 warning and the companion is ended, so no bound but unserved
@@ -122,18 +128,14 @@ background start on Windows, run no companion staging
 verdict at all, so a bind failure there leaves the web serving with no companion,
 as a setup failure does.
 
-On a restart after the loop has exited there is no deadline:
-the setup runs unguarded by any bound, so only a setup that
-throws is counted. A throwing setup is tried three times
-running, each failure logged, with a short pause between
-attempts. If the third attempt throws, serving stays down and
-is not retried again until a fresh start, as a web service
-restart gives it. A setup that succeeds clears the run of
-failures, so the three are three in a row, never a lifetime
-total. A restart setup that hangs instead of throwing never
-returns to be counted: no deadline interrupts it, it counts
-toward none of the three, and no further attempt is made
-while it stands, however long that is.
+There is no later setup to bound: with supervision gone, the
+one setup at the start is the only one a generation runs, so
+no setup is retried, counted or left hanging behind a serving
+loop that already ended. A companion blocked or sleeping in
+its hello, its setup or its loop still hears its parent go
+inside that block and ends; an operating-system-suspended
+process can run no code and is the named exception to that
+bound.
 
 =head1 Subscribing
 
