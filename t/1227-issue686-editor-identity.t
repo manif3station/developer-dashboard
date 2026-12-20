@@ -44,10 +44,12 @@ my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
 my $app      = Developer::Dashboard::Web::App->new(
     auth => $auth, config => $config, pages => $store, sessions => $sessions );
 
+# Fixtures raw: text mode puts CRLF on disk on Windows and
+# the product reader is raw, so byte-exact cells false-red.
 my $sep  = ':' . ( '-' x 80 ) . ':';
 my $file = $store->page_file('page686');
 make_path( dirname($file) );
-open my $fh, '>', $file or die $!;
+open my $fh, '>:raw', $file or die $!;
 my $staged686 = "BOOKMARK: page686\n$sep\nHTML: <p>MARK686</p>\n";
 print $fh $staged686;
 close $fh or die $!;
@@ -272,7 +274,7 @@ my $LOGOUT = 'id="logout-url"';
       . 'HTML: <p>helper686 Logout class="user-name-and-icon" id="logout-url"</p>' . "\n";
     my $lf = $store->page_file('like686');
     make_path( dirname($lf) );
-    open my $lh, '>', $lf or die $!; print $lh $like; close $lh or die $!;
+    open my $lh, '>:raw', $lf or die $!; print $lh $like; close $lh or die $!;
     my ( $code, $b ) = helper( path => '/app/like686/source', query => '' );
     ok( $code == 200 && $b eq $like,
         'source identity-like text: byte-exact, neither stripped nor appended' );
@@ -280,11 +282,12 @@ my $LOGOUT = 'id="logout-url"';
     # CODE counter staged for real: edit roads +0, render +1.
     my $counter = "$home/counter686.txt";
     ( my $spelled = $counter ) =~ s{\\}{/}g;
+    $spelled =~ s{([\\'])}{\\$1}g;  # O'Brien temp path must parse
     my $csrc = "BOOKMARK: count686\n$sep\nHTML: <p>COUNT686</p>\n$sep\n"
-      . "CODE1: open my \$c686, '>>', '$spelled'; print \$c686 'A'; close \$c686;\n";
+      . "CODE1: open my \$c686, '>>:raw', '$spelled'; print \$c686 'A'; close \$c686;\n";
     my $cf = $store->page_file('count686');
-    open my $ch, '>', $cf or die $!; print $ch $csrc; close $ch or die $!;
-    my $runs = sub { open my $r, '<', $counter or return 0;
+    open my $ch, '>:raw', $cf or die $!; print $ch $csrc; close $ch or die $!;
+    my $runs = sub { open my $r, '<:raw', $counter or return 0;
         local $/; my $t = <$r> // ''; close $r; return length $t };
     my ( $ecode, $eb ) = helper( path => '/app/count686/edit', query => 'mode=render' );
     ok( $ecode == 200 && $runs->() == 0 && count( $eb, $USER ) == 1
