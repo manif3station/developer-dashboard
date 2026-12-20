@@ -9110,7 +9110,7 @@ SKIP: {
     # Real families (a setsid worker and its own child);
     # the census rows carry ppid so descent, not age, is
     # what a fix can judge.
-    skip 'issue 479 hostile seven collector group: POSIX process groups', 5
+    skip 'issue 479 hostile seven collector group: POSIX process groups', 10
       if $^O eq 'MSWin32';
     my $census;
     my $cr = bless { paths => $paths, files => $files,
@@ -9166,11 +9166,25 @@ SKIP: {
             for ( 1 .. 300 ) { last if -f $ready; sleep 0.1; }
             die "family $tag child never armed its TERM handler\n" if !-f $ready;
         }
-        for my $pid ( $worker, $child + 0 ) {
+        # Load-bearing premise (617 attack): a missed table
+        # row made cleanup a no-op and the wait a hang.
+        # Capture bounded, then assert the tokens cleanup
+        # will signal by - worker always, child while live
+        # (a zombie may stand tokenless in the table).
+        for ( 1 .. 50 ) {
             my $t = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
-            my ($row) = grep { ( $_->{pid} // 0 ) == $pid } @{ $t->{rows} || [] };
-            $family_token{$pid} = $row->{start_token} if $row;
+            for my $pid ( $worker, $child + 0 ) {
+                my ($row) = grep { ( $_->{pid} // 0 ) == $pid } @{ $t->{rows} || [] };
+                $family_token{$pid} = $row->{start_token}
+                  if $row && defined $row->{start_token} && $row->{start_token} ne '';
+            }
+            last if $family_token{$worker}
+              && ( $mode eq 'zombie' || $family_token{ $child + 0 } );
+            sleep 0.1;
         }
+        ok( $family_token{$worker}
+              && ( $mode eq 'zombie' || $family_token{ $child + 0 } ),
+            "issue 479 collector group premise: family $tag start tokens captured at spawn" );
         return ( $worker, $child + 0, $termed );
     };
     my $rows_for = sub {
@@ -9186,10 +9200,24 @@ SKIP: {
         # Only the generation captured at spawn is signalled.
         for my $pid ( $child, $worker ) {
             my $tok = $family_token{$pid};
-            Developer::Dashboard::GoRoutine::validate_and_signal( $pid, $tok, 9 )
-              if defined $tok && $tok ne '';
+            next if !defined $tok || $tok eq '';
+            my $v = eval {
+                Developer::Dashboard::GoRoutine::validate_and_signal( $pid, $tok, 9 );
+            };
+            diag "i617 cleanup: pid $pid not signalled on its captured token"
+              if $@ || !( ref $v eq 'HASH' && $v->{signalled} );
         }
-        Developer::Dashboard::GoRoutine::wait_process($worker);
+        # Bounded, never a hang: the worker token premise
+        # above plus the checked signal mean a worker still
+        # standing here is a loud fault, named at once.
+        my $gone = 0;
+        for ( 1 .. 100 ) {
+            $gone = Developer::Dashboard::GoRoutine::process_exited($worker);
+            last if $gone;
+            sleep 0.1;
+        }
+        die "i617 cleanup: worker $worker still standing after its checked KILL\n"
+          if !$gone;
     };
     my $identity = { name => 'hostile479g.collector', loop_pid => 613_199 };
 

@@ -2436,64 +2436,363 @@ SKIP: {
 }
 
 SKIP: {
-    skip '617 CR2 cells are POSIX; Windows leg owed named, never a pass', 4
+    # Windows leg owed named, never a pass: ulimit -f and
+    # the seam sleepers are POSIX. Seam argument for what
+    # these cells do carry: _write_web_starting_record has
+    # no platform branch and the Windows foreground road
+    # calls it with 'running' exactly as the twin below;
+    # the Windows background publication code itself is
+    # driven here with only its spawn and discovery
+    # stubbed. A Windows run of this file still owes the
+    # real legs.
+    skip '617 CR2 cells are POSIX; Windows leg owed named, never a pass', 19
       if $^O eq 'MSWin32';
-    {
-        # Major: buffered publish failure. A file-size limit
-        # makes print/close fail after open succeeds; ignored,
-        # truncated JSON is renamed and preparation continues
-        # with a pidfile and no complete identity.
-        my $h = tempdir( CLEANUP => 1 );
-        my ( $m, undef, $f ) = _manager($h);
-        my $code = q{
+
+    # One buffered-failure staging helper for the whole
+    # class (Nora attack, 20 Dec 2026). A file-size limit
+    # makes print/close fail after open succeeds; ignored,
+    # truncated JSON is renamed as if whole. The child
+    # reports through a PIPE, never a file under the same
+    # limit, so its own verdict can never be truncated
+    # away, and warnings ride the pipe too. Payload 8000
+    # bytes against ulimit -f 4 (2048 or 4096 bytes by
+    # shell), so ordinary small writes beside the faulted
+    # one still stand. Every road is driven as directly as
+    # honestly possible; discovery stubs are named where a
+    # road needs them, the publication code is always real.
+    # Ryan call, named here: re-checking a persisted
+    # unproven claim before the verdict is availability
+    # only, never signals anyone, and is OUT as a gate;
+    # silent bare-pid drops are likewise not a gate. The
+    # safety gates below stand alone. 479 proven identity
+    # is absolute: nothing here signals the unproven.
+    my $fault617 = sub {
+        my ( $h, $limit, $body, @args ) = @_;
+        my $pre617 = <<'I617CHILDA';
             $SIG{XFSZ} = 'IGNORE';
+            my @w617; $SIG{__WARN__} = sub { push @w617, $_[0] // '' };
             use Developer::Dashboard::Collector; use Developer::Dashboard::CollectorRunner;
             use Developer::Dashboard::Config; use Developer::Dashboard::FileRegistry;
-            use Developer::Dashboard::PathRegistry; use Developer::Dashboard::RuntimeManager;
-            my $h = $ARGV[0];
+            use Developer::Dashboard::GoRoutine; use Developer::Dashboard::PathRegistry;
+            use Developer::Dashboard::RuntimeManager;
+            my $h = shift @ARGV;
             my $paths = Developer::Dashboard::PathRegistry->new( home => $h );
-            my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
-            my $config = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+            my $f = Developer::Dashboard::FileRegistry->new( paths => $paths );
+            my $config = Developer::Dashboard::Config->new( files => $f, paths => $paths );
             my $store = Developer::Dashboard::Collector->new( paths => $paths );
-            my $runner = Developer::Dashboard::CollectorRunner->new( collectors => $store, files => $files, paths => $paths );
-            my $m = Developer::Dashboard::RuntimeManager->new( app_builder => sub { die }, config => $config, files => $files, paths => $paths, runner => $runner );
-            my $ok = eval { $m->prepare_serve_workers_start( host => ('x' x 4000), port => $ARGV[1], workers => 1 ); 1 };
-            print $ok ? "OK\n" : "DIED $@\n";
-        };
-        my $out = "$h.out";
-        my $port = _free_port();
-        my $rc = system( '/bin/sh', '-c',
-            'ulimit -f 1; exec "$0" -Ilib -Iblib/lib -Iblib/arch -e "$1" "$2" "$3" > "$4" 2>&1',
-            $^X, $code, $h, $port, $out );
-        my $words = _slurp617($out);
-        ok( $words =~ /DIED/ && !-e $f->resolve_file('web_pid')
-              && !$m->web_state,
-            '617 CR2 major: a buffered state publish failure fails closed, no truncated record, no pidfile' )
-          or diag "rc=$rc words=$words state=" . _slurp617( $f->web_state );
+            my $runner = Developer::Dashboard::CollectorRunner->new( collectors => $store, files => $f, paths => $paths );
+            my $m = Developer::Dashboard::RuntimeManager->new( app_builder => sub { die }, config => $config, files => $f, paths => $paths, runner => $runner );
+            my $big = 'x' x 8000;
+            my $ret;
+            my $ok = eval {
+I617CHILDA
+        my $post617 = <<'I617CHILDB';
+                ; 1 };
+            my $err = $@ // ''; $err =~ s/\s+/ /g;
+            print "I617RESULT ", $ok
+              ? "OK ret=" . ( defined $ret ? $ret : 'undef' )
+              : "DIED " . substr( $err, 0, 400 ), "\n";
+            print "I617WARN $_" for @w617;
+I617CHILDB
+        my $code = $pre617 . $body . $post617;
+        my $words = '';
+        {
+            local $ENV{PERL5LIB} = _child_perl5lib();
+            open my $ph, '-|', '/bin/sh', '-c',
+              ( $limit ? 'ulimit -f 4; ' : '' ) . 'exec "$@" 2>&1', 'sh',
+              $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch",
+              '-e', $code, $h, @args
+              or die "i617 fault child: $!";
+            local $/;
+            $words = <$ph> // '';
+            CORE::close $ph;
+        }
+        return $words;
+    };
+    # A qualified death: the write failure named, never any
+    # die at all.
+    my $died617 = sub {
+        return $_[0] =~ /I617RESULT DIED .*(?:File too large|Unable to write|failed to (?:write|close|publish)|publish[^\n]*fail)/i
+          ? 1 : 0;
+    };
+    # Discovery and gate stubs for the two background
+    # roads: spawn, listeners and the gate are staged, the
+    # terminate road is disarmed so no stub failure can
+    # signal the sleeper, and everything from the accepted
+    # listener to the files on disk is the real code.
+    my $bg_stubs = q{
+        my $pid = $ARGV[0] + 0; my $port = $ARGV[1] + 0;
+        no warnings 'redefine';
+        *Developer::Dashboard::RuntimeManager::_refuse_start_over_standing_record = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_own_starting_record_stands = sub { 0 };
+        *Developer::Dashboard::RuntimeManager::_runtime_stability_polls = sub { 2 };
+        *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { 0.05 };
+        *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { ($pid) };
+        *Developer::Dashboard::RuntimeManager::_port_listeners_contending = sub { my ( $s, $p, $hh, @x ) = @_; @x };
+        *Developer::Dashboard::RuntimeManager::_foreign_listener_pids = sub { () };
+        *Developer::Dashboard::RuntimeManager::_configured_websocket_port = sub { undef };
+        *Developer::Dashboard::RuntimeManager::_identity_gate_generations = sub { ( { $pid => 1 }, { $pid => undef } ) };
+        *Developer::Dashboard::RuntimeManager::_listeners_on_judged_host = sub { my ( $s, $p, $hh, @x ) = @_; @x };
+        *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_preferred_listener_pid = sub { $pid };
+        *Developer::Dashboard::RuntimeManager::_approved_record_identity_fields = sub {
+            my $s = shift; my %i = $s->_record_identity_fields( $pid, 'serve' ); return \%i };
+        *Developer::Dashboard::RuntimeManager::_spawn_anchor = sub { {} };
+        *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child = sub { 0 };
+    };
+    {
+        # 194 control, same large host unfaulted: the road
+        # itself works, so the faulted red is the failure,
+        # never the payload.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my $words = $fault617->( $h, 0,
+            q{$ret = $m->prepare_serve_workers_start( host => $big, port => $ARGV[0], workers => 1 )},
+            _free_port() );
+        my $state = $m->web_state || {};
+        ok( $words =~ /I617RESULT OK/ && length( $state->{host} // '' ) == 8000
+              && ( $state->{status} // '' ) eq 'starting'
+              && _slurp617( $f->resolve_file('web_pid') ) eq ( $state->{pid} // 0 ) . "\n",
+            '617 CR2 control: the same large host unfaulted publishes the whole record and its pidfile' )
+          or diag "words=$words";
     }
     {
-        # Major: helper token unreadable must not replace the
-        # valid starter with a pid-less payload.
+        # 194 corrected: no truncated record JUDGED on disk
+        # (!-e, never a decoder returning undef), no
+        # pidfile, the death qualified.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my $words = $fault617->( $h, 1,
+            q{$ret = $m->prepare_serve_workers_start( host => $big, port => $ARGV[0], workers => 1 )},
+            _free_port() );
+        ok( $died617->($words) && !-e $f->web_state
+              && !-e $f->resolve_file('web_pid'),
+            '617 CR2 major: a buffered state publish failure fails closed qualified, no truncated record on disk, no pidfile' )
+          or diag "words=$words state=" . substr( _slurp617( $f->web_state ), 0, 200 );
+    }
+    {
+        # Starting record, the eval-swallow road: foreground
+        # and the web child both ride it. A valid starter
+        # stands; the faulted replacement must die qualified
+        # and leave it exact, never serve over a truncation.
         my $h = tempdir( CLEANUP => 1 );
         my ( $m, $paths, $f ) = _manager($h);
         my $starter = _sleeper();
         my %id = $m->_record_identity_fields( $starter, 'serve' );
         my $port = _free_port();
-        _write_raw( $f->web_state, { pid => $starter, port => $port+0,
+        _write_raw( $f->web_state, { pid => $starter, port => $port + 0,
             status => 'starting', host => '127.0.0.1', %id } );
         my $before = _slurp617( $f->web_state );
-        my $real = \&Developer::Dashboard::RuntimeManager::_record_identity_fields;
-        {
+        my $words = $fault617->( $h, 1,
+            q{$ret = $m->_write_web_starting_record( $big, $ARGV[0], 1, 0, 'running' )},
+            $port );
+        ok( $died617->($words) && _slurp617( $f->web_state ) eq $before,
+            '617 CR2 class: a faulted starting record is never eval-swallowed, the starter stands exact' )
+          or diag "words=$words state=" . substr( _slurp617( $f->web_state ), 0, 200 );
+    }
+    {
+        # Pidfile-first roads, POSIX background: a bare
+        # pidfile beside a truncated or absent record is
+        # the fault, and success returned is the fault.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my $listener = _sleeper();
+        my $words = $fault617->( $h, 1, $bg_stubs . q{
+            *Developer::Dashboard::RuntimeManager::_background_web_command = sub { ( $^X, '-e', '1' ) };
+            *Developer::Dashboard::GoRoutine::spawn = sub { $pid };
+            $ret = $m->_start_web_background( host => $big, port => $port, workers => 1 );
+          }, $listener, _free_port() );
+        ok( $died617->($words) && !-e $f->web_state
+              && !-e $f->resolve_file('web_pid') && kill( 0, $listener ),
+            '617 CR2 class: POSIX background faulted publish dies qualified, no bare pidfile, no truncated record' )
+          or diag "words=$words pidfile=" . _slurp617( $f->resolve_file('web_pid') )
+            . " state=" . substr( _slurp617( $f->web_state ), 0, 200 );
+    }
+    {
+        # Windows background seam cell: spawn and discovery
+        # stubbed, publication real. The Windows leg itself
+        # stays owed named above, never a pass.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my $listener = _sleeper();
+        my $words = $fault617->( $h, 1, $bg_stubs . q{
+            *Developer::Dashboard::RuntimeManager::_windows_background_web_command = sub { ( $^X, '-e', '1' ) };
+            *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { $pid };
+            $ret = $m->_start_web_windows_background( host => $big, port => $port, workers => 1 );
+          }, $listener, _free_port() );
+        ok( $died617->($words) && !-e $f->web_state
+              && !-e $f->resolve_file('web_pid') && kill( 0, $listener ),
+            '617 CR2 class: Windows background seam faulted publish dies qualified, no bare pidfile, no truncated record' )
+          or diag "words=$words pidfile=" . _slurp617( $f->resolve_file('web_pid') )
+            . " state=" . substr( _slurp617( $f->web_state ), 0, 200 );
+    }
+    {
+        # Adopt, pidfile-first again. Dying qualified or
+        # refusing with undef both fail closed; returning
+        # the listener as adopted, a bare pidfile, or a
+        # truncated record each red.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my $listener = _sleeper();
+        my $words = $fault617->( $h, 1, q{
+            $ret = $m->_adopt_web_listener_pid(
+                listener_pid => $ARGV[0] + 0,
+                state => { pid => 1, host => '127.0.0.1',
+                    port => $ARGV[1] + 0, note617 => $big } );
+          }, $listener, _free_port() );
+        ok( ( $died617->($words) || $words =~ /I617RESULT OK ret=undef/ )
+              && !-e $f->web_state && !-e $f->resolve_file('web_pid')
+              && kill( 0, $listener ),
+            '617 CR2 class: a faulted adopt never reports adopted, no bare pidfile, no truncated record' )
+          or diag "words=$words pidfile=" . _slurp617( $f->resolve_file('web_pid') )
+            . " state=" . substr( _slurp617( $f->web_state ), 0, 200 );
+    }
+    {
+        # FileRegistry itself, the pidfile writer: a
+        # buffered failure dies qualified and leaves no
+        # truncated file standing as if written.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my $words = $fault617->( $h, 1, q{$ret = $f->write( 'web_pid', $big )} );
+        ok( $died617->($words) && !-e $f->resolve_file('web_pid'),
+            '617 CR2 class: a faulted FileRegistry pidfile write dies qualified, nothing truncated standing' )
+          or diag "words=$words pidfile bytes=" . length _slurp617( $f->resolve_file('web_pid') );
+    }
+    {
+        # Supervisor state: prior record exact.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        $m->_write_collector_supervisor_state( { pid => $$, status => 'running' } );
+        my $file = $m->_collector_supervisor_statefile;
+        my $before = _slurp617($file);
+        my $words = $fault617->( $h, 1,
+            q{$ret = $m->_write_collector_supervisor_state( { pid => $$, status => 'running', note617 => $big } )} );
+        ok( $before ne '' && $died617->($words) && _slurp617($file) eq $before,
+            '617 CR2 class: a faulted supervisor state dies qualified, the prior record stands exact' )
+          or diag "words=$words state=" . substr( _slurp617($file), 0, 200 );
+    }
+    {
+        # Loop state, CollectorRunner's own writer.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f, undef, $runner ) = _manager($h);
+        $runner->_write_loop_state( 'i617.fault', { pid => $$, status => 'running' } );
+        my $file = $runner->_statefile('i617.fault');
+        my $before = _slurp617($file);
+        my $words = $fault617->( $h, 1,
+            q{$ret = $runner->_write_loop_state( 'i617.fault', { pid => $$, status => 'running', note617 => $big } )} );
+        ok( $before ne '' && $died617->($words) && _slurp617($file) eq $before,
+            '617 CR2 class: a faulted loop state dies qualified, the prior record stands exact' )
+          or diag "words=$words state=" . substr( _slurp617($file), 0, 200 );
+    }
+    {
+        # Unproven-family persist, eval-swallowed today: the
+        # record the stop retains is large, so the persist
+        # write faults. It must never truncate the retained
+        # record and never fail silent - the failure named
+        # in words, the helper standing unsignalled.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my ( $starter, $helper ) = _seam_starter617( $h, 0 );
+        my %id = $m->_record_identity_fields( $starter, 'serve' );
+        _write_raw( $f->web_pid, "$starter\n" );
+        _write_raw( $f->web_state, { pid => $starter, port => _free_port() + 0,
+            status => 'starting', host => '127.0.0.1',
+            note617 => 'x' x 8000, %id } );
+        my $before = _slurp617( $f->web_state );
+        my $words = $fault617->( $h, 1, q{$ret = $m->stop_web} );
+        ok( kill( 0, $helper ) && _slurp617( $f->web_state ) eq $before
+              && $words =~ /(?:unproven[^\n]*(?:persist|write)[^\n]*(?:fail|unable)|(?:fail|unable)[^\n]*unproven)/i,
+            '617 CR2 class: a faulted unproven persist is named, never silent, the retained record exact, helper unsignalled' )
+          or diag "words=$words state bytes=" . length _slurp617( $f->web_state );
+    }
+    {
+        # 195, whole: an unreadable helper token against a
+        # valid starter, 'starting' and the real foreground
+        # 'running' twin, the readable control, and dead and
+        # foreign starters judged. Never a pid-less or
+        # tokenless replacement in any cell.
+        my $unreadable = sub {
+            my ( $m, $port, $status ) = @_;
+            my $real = \&Developer::Dashboard::RuntimeManager::_record_identity_fields;
             no warnings 'redefine';
             local *Developer::Dashboard::RuntimeManager::_record_identity_fields = sub {
                 my %r = $real->(@_); delete @r{qw(startticks starttime)}; return %r;
             };
-            $m->_write_web_starting_record( '127.0.0.1', $port, 1, 0 );
+            return _captured617( sub {
+                $m->_write_web_starting_record( '127.0.0.1', $port, 1, 0, $status ) } );
+        };
+        for my $status (qw(starting running)) {
+            my $h = tempdir( CLEANUP => 1 );
+            my ( $m, $paths, $f ) = _manager($h);
+            my $starter = _sleeper();
+            my %id = $m->_record_identity_fields( $starter, 'serve' );
+            my $port = _free_port();
+            _write_raw( $f->web_state, { pid => $starter, port => $port + 0,
+                status => 'starting', host => '127.0.0.1', %id } );
+            my $before = _slurp617( $f->web_state );
+            $unreadable->( $m, $port, $status );
+            ok( _slurp617( $f->web_state ) eq $before
+                  && _complete617_local( $m->web_state, $starter, $paths, \%id ),
+                "617 CR2 major: an unreadable helper token ($status) retains the valid starter record exact, never a pid-less replacement" )
+              or diag 'state=' . _slurp617( $f->web_state );
         }
-        ok( _slurp617( $f->web_state ) eq $before
-              && _complete617_local( $m->web_state, $starter, $paths, \%id ),
-            '617 CR2 major: an unreadable helper token retains the valid starter record exact, never a pid-less replacement' )
-          or diag 'state=' . _slurp617( $f->web_state );
+        {
+            my $h = tempdir( CLEANUP => 1 );
+            my ( $m, $paths, $f ) = _manager($h);
+            my $starter = _sleeper();
+            my %id = $m->_record_identity_fields( $starter, 'serve' );
+            my $port = _free_port();
+            _write_raw( $f->web_state, { pid => $starter, port => $port + 0,
+                status => 'starting', host => '127.0.0.1', %id } );
+            my %own = $m->_record_identity_fields( $$, 'serve' );
+            $m->_write_web_starting_record( '127.0.0.1', $port, 1, 0, 'running' );
+            ok( _complete617_local( $m->web_state, $$, $paths, \%own )
+                  && ( $m->web_state->{status} // '' ) eq 'running',
+                '617 CR2 control: a readable helper token does replace the starter, complete exact running' )
+              or diag 'state=' . _slurp617( $f->web_state );
+        }
+        {
+            # Dead starter: retention exact or no record,
+            # never a pid-less running claim.
+            my $h = tempdir( CLEANUP => 1 );
+            my ( $m, $paths, $f ) = _manager($h);
+            my $dead = Developer::Dashboard::GoRoutine::spawn(
+                [ $^X, '-e', 'sleep 30' ], {} );
+            _register_own($dead);
+            my %id = $m->_record_identity_fields( $dead, 'serve' );
+            _kill_own_tree($dead);
+            my $d = time() + 10;
+            sleep 0.05 while time() < $d
+              && !Developer::Dashboard::GoRoutine::process_exited($dead);
+            my $port = _free_port();
+            _write_raw( $f->web_state, { pid => $dead, port => $port + 0,
+                status => 'starting', host => '127.0.0.1', %id } );
+            my $before = _slurp617( $f->web_state );
+            $unreadable->( $m, $port, 'running' );
+            ok( Developer::Dashboard::GoRoutine::process_exited($dead)
+                  && ( !-e $f->web_state || _slurp617( $f->web_state ) eq $before ),
+                '617 CR2: a dead starter under an unreadable helper stands exact or not at all, never a pid-less replacement' )
+              or diag 'state=' . _slurp617( $f->web_state );
+        }
+        {
+            # Foreign starter, another runtime's scope: the
+            # same judgement, and the foreign holder is never
+            # signalled (the final signal cell judges it).
+            my $h = tempdir( CLEANUP => 1 );
+            my ( $m, $paths, $f ) = _manager($h);
+            my $starter = _sleeper();
+            my %id = $m->_record_identity_fields( $starter, 'serve' );
+            @id{qw(runtime home)} = ( '/foreign617/runtime', '/foreign617' );
+            my $port = _free_port();
+            _write_raw( $f->web_state, { pid => $starter, port => $port + 0,
+                status => 'starting', host => '127.0.0.1', %id } );
+            my $before = _slurp617( $f->web_state );
+            $unreadable->( $m, $port, 'running' );
+            ok( kill( 0, $starter )
+                  && ( !-e $f->web_state || _slurp617( $f->web_state ) eq $before ),
+                '617 CR2: a foreign starter under an unreadable helper stands exact or not at all, never a pid-less replacement' )
+              or diag 'state=' . _slurp617( $f->web_state );
+        }
     }
     {
         # Claim token captured at judgement only: a member with
@@ -2506,12 +2805,33 @@ SKIP: {
         _write_raw( $f->web_pid, "$starter\n" );
         _write_raw( $f->web_state, { pid => $starter, port => _free_port()+0,
             status => 'starting', host => '127.0.0.1', %id } );
+        # Truly unjudged: the listing carries the helper
+        # with no token at all and every snapshot read
+        # gives nothing, while a fresh no-listing token
+        # read would give one. Only that fresh read can
+        # mint a claim here.
+        my %hid = $m->_record_identity_fields( $helper, 'serve' );
         my $real = \&Developer::Dashboard::RuntimeManager::_identity_snapshot;
+        my $real_rows = \&Developer::Dashboard::RuntimeManager::_proc_tree_rows;
+        my $real_token = \&Developer::Dashboard::RuntimeManager::_identity_token;
         my ( $ok, $err, $warn );
         {
             no warnings 'redefine';
             local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub {
                 my $r = $real->(@_); delete $r->{$helper} if ref $r eq 'HASH'; return $r;
+            };
+            local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+                my $rows = $real_rows->(@_);
+                if ( ref $rows eq 'ARRAY' ) {
+                    delete @{$_}{qw(ticks started)}
+                      for grep { ( $_->{pid} // 0 ) == $helper } @$rows;
+                }
+                return $rows;
+            };
+            local *Developer::Dashboard::RuntimeManager::_identity_token = sub {
+                return { ticks => $hid{startticks} // $hid{starttime} }
+                  if ( $_[1] // 0 ) == $helper && !defined $_[2];
+                return $real_token->(@_);
             };
             ( $ok, $err, $warn ) = _captured617( sub { $m->stop_web } );
         }
@@ -2522,6 +2842,59 @@ SKIP: {
           or diag "err=$err warn=$warn";
         ok( !( grep { ( $_->{pid} // 0 ) == $helper } @claims ),
             '617 CR2: no persisted claim from a fresh token read for a member unjudged at census' )
+          or diag 'state=' . _slurp617( $f->web_state );
+    }
+    {
+        # 197 residual: an incomparable judged token. The
+        # census judged ticks no fresh epoch can compare
+        # with; the persisted
+        # claim may carry that snapshot token only, or no
+        # claim at all - never the fresh real token, which
+        # may name a replacement. Dropping persistence
+        # whole still reds the unproven-family cells above.
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, undef, $f ) = _manager($h);
+        my ( $starter, $helper ) = _seam_starter617( $h, 0 );
+        my %id = $m->_record_identity_fields( $starter, 'serve' );
+        _write_raw( $f->web_pid, "$starter\n" );
+        _write_raw( $f->web_state, { pid => $starter, port => _free_port()+0,
+            status => 'starting', host => '127.0.0.1', %id } );
+        # The census judged the helper ticks; by cleanup
+        # the snapshot read gives nothing (generation
+        # unknown, standing) and a fresh token read gives
+        # only an epoch, incomparable with the judged
+        # ticks. That fresh epoch may name a replacement.
+        my %hid = $m->_record_identity_fields( $helper, 'serve' );
+        my $judged = $hid{startticks} // $hid{starttime} // '';
+        my $fresh = '9999999999';
+        my $real = \&Developer::Dashboard::RuntimeManager::_identity_snapshot;
+        my $real_token = \&Developer::Dashboard::RuntimeManager::_identity_token;
+        my ( $ok, $err, $warn );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub {
+                my $r = $real->(@_); delete $r->{$helper} if ref $r eq 'HASH'; return $r;
+            };
+            local *Developer::Dashboard::RuntimeManager::_identity_token = sub {
+                return { started => $fresh }
+                  if ( $_[1] // 0 ) == $helper && !defined $_[2];
+                return $real_token->(@_);
+            };
+            ( $ok, $err, $warn ) = _captured617( sub { $m->stop_web } );
+        }
+        my $state = $m->web_state || {};
+        my ($claim) = grep { ( $_->{pid} // 0 ) == $helper }
+          @{ ref $state->{unproven_family} eq 'ARRAY' ? $state->{unproven_family} : [] };
+        ok( kill( 0, $helper ) && $judged ne '' && $judged ne $fresh
+              && "$err$warn" =~ /\b$helper\b/,
+            '617 CR2 premise: the incomparably judged helper stands named, its fresh epoch different' )
+          or diag "judged=$judged err=$err warn=$warn";
+        ok( !$claim
+              || ( ( $claim->{startticks} // '' ) ne $fresh
+                && ( $claim->{starttime} // '' ) ne $fresh
+                && ( ( $claim->{startticks} // '' ) eq $judged
+                  || ( $claim->{starttime} // '' ) eq ( $hid{starttime} // $judged ) ) ),
+            '617 CR2: an incomparable judged token persists as the snapshot token only, never a fresh read' )
           or diag 'state=' . _slurp617( $f->web_state );
     }
 }
