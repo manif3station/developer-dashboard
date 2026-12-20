@@ -1534,7 +1534,7 @@ sub root_response {
         return $self->_page_response( $page, $mode );
     }
 
-    if ( my $token = $params->{token} ) {
+    if ( defined $params->{token} && length $params->{token} ) { my $token = $params->{token};
         return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
         # Issue 658: judged before the page is even loaded, the
         # body beside the query, so an unknown or contradicted
@@ -1613,7 +1613,7 @@ sub legacy_ajax_response {
 # Output: response array reference.
 sub legacy_ajax_file_response {
     my ( $self, %args ) = @_;
-    my $ajax_file = $args{ajax_file} || '';
+    my $ajax_file = $args{ajax_file} // '';
     my ( $params, $body_params ) = $self->_request_params(%args);
     my %request_params = ( %{$params}, %{$body_params}, file => $ajax_file );
     return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%request_params );
@@ -1631,8 +1631,8 @@ sub legacy_ajax_file_response {
 # Output: response array reference.
 sub skill_ajax_file_response {
     my ( $self, %args ) = @_;
-    my $skill_name = $args{skill_name} || '';
-    my $ajax_file  = $args{ajax_file}  || '';
+    my $skill_name = $args{skill_name} // '';
+    my $ajax_file  = $args{ajax_file}  // '';
     return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if $skill_name eq '';
     my %params = _parse_query( $args{query} || '' );
     my %body_params = _parse_query( $args{body} || '' );
@@ -1664,7 +1664,7 @@ sub skill_ajax_file_response {
 # Output: response array reference.
 sub prefixed_ajax_file_response {
     my ( $self, %args ) = @_;
-    my $ajax_path = $args{ajax_path} || '';
+    my $ajax_path = $args{ajax_path} // '';
     my @segments = grep { $_ ne '' } split m{/+}, $ajax_path;
     if ( my $spec = $self->_resolve_skill_route_spec(@segments) ) {
         my $ajax_file = join '/', @{ $spec->{route_segments} || [] };
@@ -1925,7 +1925,7 @@ sub legacy_app_response {
 # Output: response array reference.
 sub skill_route_response {
     my ( $self, %args ) = @_;
-    my $skill_name = $args{skill_name} || '';
+    my $skill_name = $args{skill_name} // '';
     my $route = $args{route} || '';
     
     return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if !$skill_name;
@@ -1956,7 +1956,7 @@ sub skill_route_response {
 # Output: response array reference.
 sub skill_static_file_response {
     my ( $self, %args ) = @_;
-    my $skill_name = $args{skill_name} || '';
+    my $skill_name = $args{skill_name} // '';
     my $type       = $args{type}       || '';
     my $file       = $args{file}       || '';
     return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if $skill_name eq '';
@@ -1978,7 +1978,7 @@ sub transient_action_response {
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $headers = $args{headers} || {};
     my $path = $args{path} || '/action';
-    if ( my $atoken = $params->{atoken} ) {
+    if ( defined $params->{atoken} && length $params->{atoken} ) { my $atoken = $params->{atoken};
         return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
         return $self->_encoded_action_response(
             token  => $atoken,
@@ -1986,9 +1986,9 @@ sub transient_action_response {
         );
     }
 
-    my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} || '' );
+    my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} // '' );
     return _transient_url_forbidden_response() if $token ne '' && !_transient_url_tokens_allowed();
-    my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} || '' );
+    my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} // '' );
     my $page = $self->{pages}->load_transient_page($token);
     $page = $self->_page_with_runtime_state(
         $page,
@@ -6706,10 +6706,10 @@ sub _custom_skill_route_response {
         my $kind = $spec->{kind} || '';
         my $dispatch_path = '';
         if ( $kind eq 'app' ) {
-            $dispatch_path = '/app/' . ( $spec->{route_id} || '' );
+            $dispatch_path = '/app/' . ( $spec->{route_id} // '' );
         }
         elsif ( $kind eq 'ajax' ) {
-            $dispatch_path = '/ajax/' . ( $spec->{ajax_file} || '' );
+            $dispatch_path = '/ajax/' . ( $spec->{ajax_file} // '' );
         }
         elsif ( grep { $_ eq $kind } qw(js css others) ) {
             $dispatch_path = '/' . $kind . '/' . ( $spec->{file} || '' );
@@ -6771,7 +6771,7 @@ sub _skill_dispatcher {
 # Output: route spec hash reference or undef.
 sub _skill_route_spec {
     my ( $self, $kind, $skill_name, $target ) = @_;
-    return if !$kind || !$skill_name || !$target;
+    return if !defined $kind || !length $kind || !defined $skill_name || !length $skill_name || !defined $target || !length $target;
     return $self->_skill_dispatcher->skill_route_spec( $kind, $skill_name, $target );
 }
 
@@ -7132,17 +7132,17 @@ sub _legacy_ajax_response {
     my $type  = $params->{type} || 'text';
     my $code;
     my $saved_path = '';
-    if ( my $token = $params->{token} ) {
+    if ( defined $params->{token} && length $params->{token} ) { my $token = $params->{token};
         $code = eval { decode_payload($token) };
         # Issue 656: never the raw $@, which names the module by
         # its absolute install path.
         return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
     }
-    elsif ( ( $args{saved_ajax_path} || '' ) ne '' ) {
+    elsif ( ( $args{saved_ajax_path} // '' ) ne '' ) {
         $saved_path = $args{saved_ajax_path};
         return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ] if !-f $saved_path;
     }
-    elsif ( ( $params->{file} || '' ) ne '' ) {
+    elsif ( ( $params->{file} // '' ) ne '' ) {
         my $runtime_root = $self->{pages}{paths} ? $self->{pages}{paths}->runtime_root : '';
         $saved_path = eval {
             Developer::Dashboard::Zipper::saved_ajax_file_path(
@@ -7230,7 +7230,7 @@ sub _ajax_content_type {
 sub _legacy_ajax_allowed {
     my ( $self, $params ) = @_;
     return 1 if ref($params) ne 'HASH';
-    return 1 if ( $params->{token} || '' ) eq '';
+    return 1 if ( $params->{token} // '' ) eq '';
     return _transient_url_tokens_allowed();
 }
 
@@ -8122,7 +8122,7 @@ sub _serve_static_file_from_roots {
 # Output: absolute file path string or empty string.
 sub _skill_ajax_file_path {
     my ( $self, $skill_name, $ajax_file ) = @_;
-    return '' if !$skill_name || !$ajax_file;
+    return '' if !defined $skill_name || $skill_name eq '' || !defined $ajax_file || $ajax_file eq '';
     return $self->_skill_dispatcher->skill_ajax_file_path( $skill_name, $ajax_file ) || '';
 }
 
