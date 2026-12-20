@@ -7,6 +7,7 @@ use utf8;
 our $VERSION = '6.59';
 
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
+use Encode qw(encode);
 use Fcntl qw(:flock);
 use File::Spec;
 use Time::HiRes qw(time);
@@ -1131,6 +1132,25 @@ sub _page_status_state {
     return '';
 }
 
+# _same_stored_bytes($left, $right)
+# Whether two stored indicator fields stand as the same bytes
+# on disk (issue 753): flagged text as its UTF-8 bytes,
+# unflagged bytes raw. Perl eq alone cannot judge this - the
+# flagged UTF-8 cafe and the unflagged Latin-1 cafe are equal
+# to eq and different directories, so an eq comparison kept
+# the old twin's label after a real swap. Undef stands as the
+# empty string and a blessed boolean as its string form,
+# exactly as the eq comparisons this replaces judged them.
+# Input: two field values. Output: boolean.
+sub _same_stored_bytes {
+    my @bytes = map {
+        my $value = defined $_ ? $_ : '';
+        $value = "$value" if ref $value;
+        utf8::is_utf8($value) ? encode( 'UTF-8', $value ) : $value;
+    } @_;
+    return $bytes[0] eq $bytes[1] ? 1 : 0;
+}
+
 # _indicator_matches($existing, $candidate)
 # Compares persisted and candidate indicator fields to avoid rewriting files on
 # every dashboard prompt render.
@@ -1145,7 +1165,7 @@ sub _indicator_matches {
         my $right = exists $candidate->{$key} ? $candidate->{$key} : undef;
         $left  = '' if !defined $left;
         $right = '' if !defined $right;
-        return 0 if $left ne $right;
+        return 0 if !_same_stored_bytes( $left, $right );
     }
     return 1;
 }
@@ -1229,33 +1249,29 @@ sub _collector_sync_plan {
     ) {
         if (
             exists $effective_existing->{configured_label}
-            && ( defined $effective_existing->{configured_label} ? $effective_existing->{configured_label} : '' )
-                eq $candidate->{configured_label}
-            && ( defined $effective_existing->{label} ? $effective_existing->{label} : '' ) ne $candidate->{configured_label}
+            && _same_stored_bytes( $effective_existing->{configured_label}, $candidate->{configured_label} )
+            && !_same_stored_bytes( $effective_existing->{label}, $candidate->{configured_label} )
         ) {
             push @preserve_existing, 'label';
         }
         if (
             exists $effective_existing->{configured_alias}
-            && ( defined $effective_existing->{configured_alias} ? $effective_existing->{configured_alias} : '' )
-                eq $candidate->{configured_alias}
-            && ( defined $effective_existing->{alias} ? $effective_existing->{alias} : '' ) ne $candidate->{configured_alias}
+            && _same_stored_bytes( $effective_existing->{configured_alias}, $candidate->{configured_alias} )
+            && !_same_stored_bytes( $effective_existing->{alias}, $candidate->{configured_alias} )
         ) {
             push @preserve_existing, 'alias';
         }
         if (
             exists $effective_existing->{configured_page_status_icon}
-            && ( defined $effective_existing->{configured_page_status_icon} ? $effective_existing->{configured_page_status_icon} : '' )
-                eq $candidate->{configured_page_status_icon}
-            && ( defined $effective_existing->{page_status_icon} ? $effective_existing->{page_status_icon} : '' ) ne $candidate->{configured_page_status_icon}
+            && _same_stored_bytes( $effective_existing->{configured_page_status_icon}, $candidate->{configured_page_status_icon} )
+            && !_same_stored_bytes( $effective_existing->{page_status_icon}, $candidate->{configured_page_status_icon} )
         ) {
             push @preserve_existing, 'page_status_icon';
         }
         if (
             exists $effective_existing->{configured_icon}
-            && ( defined $effective_existing->{configured_icon} ? $effective_existing->{configured_icon} : '' )
-                eq $candidate->{configured_icon}
-            && ( defined $effective_existing->{icon} ? $effective_existing->{icon} : '' ) ne $candidate->{configured_icon}
+            && _same_stored_bytes( $effective_existing->{configured_icon}, $candidate->{configured_icon} )
+            && !_same_stored_bytes( $effective_existing->{icon}, $candidate->{configured_icon} )
         ) {
             push @preserve_existing, 'icon';
         }
@@ -1264,7 +1280,7 @@ sub _collector_sync_plan {
         defined $candidate->{icon_template}
         # redundant "ne ''" removed: icon_template is non-empty whenever defined.
         && defined $effective_existing->{icon_template}
-        && $effective_existing->{icon_template} eq $candidate->{icon_template}
+        && _same_stored_bytes( $effective_existing->{icon_template}, $candidate->{icon_template} )
     ) {
         push @preserve_existing, qw(icon icon_template);
     }

@@ -342,34 +342,40 @@ sub _stored_bytes_string {
     return decode( 'iso-8859-1', $bytes );
 }
 
-# _stored_encode_value($value, $seen)
+# _stored_encode_value($value, $ancestors)
 # Deep-copies plain containers with every string and key in
 # byte-character form. Numbers, booleans, undef and blessed
 # values stand exactly as they are, so the salvage walk and
-# the backend judge them as before; a container seen twice is
-# left original, so a cycle still dies in the backend.
+# the backend judge them as before. The seen set is the
+# current path only, never the whole walk: a container shared
+# by two fields, two keys of one hash, or two depths is copied
+# byte-true at every occurrence (leaving a repeat original
+# would hand flagged text to the byte backend, which writes
+# "?" for it, whichever field hash order reached second),
+# while a container that is its own ancestor is a cycle and
+# dies here, bounded, before any file is touched.
 # Input: any value. Output: the copy.
 sub _stored_encode_value {
-    my ( $value, $seen ) = @_;
-    $seen ||= {};
+    my ( $value, $ancestors ) = @_;
+    $ancestors ||= {};
     if ( !ref $value ) {
         return $value if !defined $value || !_is_string_scalar($value);
         return _stored_bytes_string($value);
     }
     return $value if blessed $value;
+    return $value if ref $value ne 'HASH' && ref $value ne 'ARRAY';
+    my $addr = refaddr($value);
+    die "Unable to encode stored JSON: the value contains a cycle\n"
+      if $ancestors->{$addr};
+    local $ancestors->{$addr} = 1;
     if ( ref $value eq 'HASH' ) {
-        return $value if $seen->{ refaddr($value) }++;
         my %copy;
         for my $key ( keys %{$value} ) {
-            $copy{ _stored_bytes_string($key) } = _stored_encode_value( $value->{$key}, $seen );
+            $copy{ _stored_bytes_string($key) } = _stored_encode_value( $value->{$key}, $ancestors );
         }
         return \%copy;
     }
-    if ( ref $value eq 'ARRAY' ) {
-        return $value if $seen->{ refaddr($value) }++;
-        return [ map { _stored_encode_value( $_, $seen ) } @{$value} ];
-    }
-    return $value;
+    return [ map { _stored_encode_value( $_, $ancestors ) } @{$value} ];
 }
 
 # json_encode_stored($value)
