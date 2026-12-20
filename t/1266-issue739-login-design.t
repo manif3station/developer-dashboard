@@ -304,15 +304,61 @@ sub autofocus_count {
     return scalar grep { /\bautofocus\b/ } @tags;
 }
 
+# Tags and attribute names as a browser reads them, for the
+# credential boundary. Tag and attribute names are never
+# entity-decoded, so a literal case-folded read is the whole
+# spelling space; what must not be missed is the punctuation -
+# a slash before an attribute, tabs and newlines, a missing space
+# after a quoted value, a > inside a quoted value, single-quoted
+# and unquoted values. Values are consumed and never judged, so a
+# banned word inside a value or the stylesheet is not an attribute.
+sub page_tags {
+    my ($html) = @_;
+    $html =~ s{<style>.*?</style>}{}gsi;
+    my @tags;
+    while ( $html =~ m{<(/?)([A-Za-z][^\t\n\f\r />]*)}g ) {
+        my ( $closing, $name ) = ( $1, lc $2 );
+        my $rest = substr( $html, pos($html) );
+        my @attrs;
+        while ( length $rest ) {
+            $rest =~ s{\A[\t\n\f\r /]+}{};
+            last if !length $rest || substr( $rest, 0, 1 ) eq '>';
+            last if $rest !~ s{\A([^\t\n\f\r /=>]+)}{};
+            push @attrs, lc $1;
+            if ( $rest =~ s{\A[\t\n\f\r ]*=[\t\n\f\r ]*}{} ) {
+                if    ( $rest =~ s{\A"[^"]*"}{} ) {}
+                elsif ( $rest =~ s{\A'[^']*'}{} ) {}
+                else  { $rest =~ s{\A[^\t\n\f\r >]*}{} }
+            }
+        }
+        push @tags, [ $name, $closing, \@attrs ];
+        # Resume after this tag, never inside one of its values.
+        pos($html) = length($html) - length($rest);
+    }
+    return @tags;
+}
+
 sub standalone {
     my ( $html, $where ) = @_;
     unlike( $html, qr/<script\b/i,          "$where: no JavaScript" );
     unlike( $html, qr/<link\b|\@import|url\s*\(/i, "$where: no external stylesheet or asset" );
     unlike( $html, qr/\b(?:src|href)\s*=\s*"(?:https?:)?\/\//i, "$where: nothing fetched from another origin" );
     unlike( $html, qr/(?:\s|\/)on[a-z]+\s*=/i, "$where: no inline event handler, slash-spelled either" );
-    unlike( $html, qr/(?:\s|\/)(?:formaction|ping)(?=[\s=\/>])/i,
-        "$where: nothing overrides where the credentials go" );
-    unlike( $html, qr/http-equiv\s*=\s*["']?\s*refresh/i, "$where: no meta refresh" );
+    # The credential boundary, structural and whole: one form, no
+    # base to re-root its action, no attribute that retargets,
+    # re-methods, re-encodes or pings the submission, and no
+    # http-equiv at all, so an entity-spelled refresh has no road.
+    # The standing page needs none of these - charset and viewport
+    # meta, one form - so the refusal is satisfiable, not a trap.
+    my @tags = page_tags($html);
+    is( scalar( grep { $_->[0] eq 'form' && !$_->[1] } @tags ), 1,
+        "$where: exactly one form on the page" );
+    is( scalar( grep { $_->[0] eq 'base' } @tags ), 0,
+        "$where: no base to re-root the form action" );
+    my %banned = map { $_ => 1 }
+        qw(form formaction formmethod formenctype formtarget ping http-equiv);
+    is_deeply( [ grep { $banned{$_} } map { @{ $_->[2] } } @tags ], [],
+        "$where: nothing overrides where or how the credentials go, no http-equiv" );
     unlike( $html, qr/javascript\s*:/i,     "$where: no javascript: URL" );
     unlike( $html, qr/\b(?:src|srcset|poster)\s*=/i, "$where: no src of any origin" );
     unlike( $html, qr/<(?:img|iframe|object|embed|video|audio|source|track)\b/i,
