@@ -161,6 +161,7 @@ sub start_web {
         # this process itself is the serve being started,
         # never the standing holder it refuses over.
         $self->_refuse_start_over_standing_record( self_is_serve => 1, port => $port );
+        local $ENV{DEVELOPER_DASHBOARD_SERVE_HELPER_FOR} = '';
         $self->_close_inherited_fds( preserve_harness => 1 );
         local $ENV{DEVELOPER_DASHBOARD_WEB_SERVICE} = 1;
         local $ENV{DEVELOPER_DASHBOARD_WEB_HOST}    = $host;
@@ -927,6 +928,17 @@ sub _own_starting_record_stands {
     return ( ( $r->{pid} // 0 ) == $$ && ( $r->{status} // '' ) eq 'starting'
       && ( _valid_start_token( $r->{startticks} ) || _valid_start_token( $r->{starttime} ) ) ) ? 1 : 0;
 }
+# Explicit helper authority (617 hostile): descent grants
+# nothing. The starter that spawns its web helper hands it,
+# in the spawn environment alone, the exact starting
+# generation it supersedes - pid and start token. A mere
+# child (collector, shell command) never receives it.
+sub _serve_helper_authority {
+    my ($self) = @_;
+    return '' if !$self->_own_starting_record_stands;
+    my $r = eval { $self->web_state } || {};
+    return join ':', $r->{pid} + 0, $r->{startticks} // '', $r->{starttime} // '';
+}
 sub prepare_serve_workers_start {
     my ( $self, %args ) = @_;
     $self->_refuse_start_over_standing_record( self_is_serve => 1 );
@@ -985,12 +997,17 @@ sub _refuse_start_over_standing_record {
     $pid = undef
       if !defined $pid || $pid !~ /^\d+$/ || $pid < 1
       || $pid == $$;
-    # 617 CR(b): the helper this starter spawned supersedes
-    # its starting record; live descent from the recorded
-    # starter is the proof, never a stranger's claim.
+    # 617 CR(b) and hostile: the helper this starter spawned
+    # supersedes its starting record on explicit authority
+    # alone - the exact generation handed it in its spawn
+    # environment. Descent grants nothing: a mere child of
+    # a proven starting serve refuses below like anyone.
     $pid = undef
       if defined $pid && ( $state->{status} // '' ) eq 'starting'
-      && ( eval { getppid() } // 0 ) == $pid;
+      && ( _valid_start_token( $state->{startticks} )
+        || _valid_start_token( $state->{starttime} ) )
+      && ( $ENV{DEVELOPER_DASHBOARD_SERVE_HELPER_FOR} // '' ) eq
+      join( ':', $pid + 0, $state->{startticks} // '', $state->{starttime} // '' );
     if ( defined $pid && $self->_pid_is_running($pid)
         && !eval { $self->_proven_own_pid( $pid, kind => 'serve' ) } )
     {
@@ -1177,6 +1194,7 @@ sub _start_web_background {
                 DEVELOPER_DASHBOARD_WEB_WORKERS => $workers,
                 DEVELOPER_DASHBOARD_WEB_SSL     => $ssl,
                 DEVELOPER_DASHBOARD_RUNTIME_ROOT => $self->{paths} ? $self->{paths}->state_root : '',
+                DEVELOPER_DASHBOARD_SERVE_HELPER_FOR => $self->_serve_helper_authority,
             },
         },
     );
@@ -1395,6 +1413,7 @@ sub _start_web_windows_background {
     local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} =
       $self->{paths} ? $self->{paths}->state_root : '';
     local $ENV{DEVELOPER_DASHBOARD_WEB_SERVICE} = 1;
+    local $ENV{DEVELOPER_DASHBOARD_SERVE_HELPER_FOR} = $self->_serve_helper_authority;
     my @command = $self->_windows_background_web_command(
         host    => $host,
         port    => $port,
@@ -3092,8 +3111,22 @@ sub stop_web {
     }
     eval { $self->_name_unproven_identity_records };
     my $saved_state = $self->web_state || {};
-    my @persisted_unproven = grep { /^\d+$/ && $_ > 0 && $self->_pid_is_running($_) }
+    # 617 hostile: never a bare pid. A persisted claim
+    # carries the start token captured with the member, so
+    # a recycled pid (positive mismatch) is released, only
+    # the same or incomparable generation retained, still
+    # never signalled. A legacy bare pid proves nobody and
+    # is dropped, never warned as own.
+    my @persisted_claims = grep {
+        ref $_ eq 'HASH' && ( $_->{pid} // 0 ) =~ /^\d+$/ && $_->{pid} > 0
+          && ( _valid_start_token( $_->{startticks} )
+            || _valid_start_token( $_->{starttime} ) )
+          && $self->_pid_is_running( $_->{pid} )
+          && !_positive_token_mismatch( $_,
+            scalar eval { $self->_identity_token( $_->{pid} ) } )
+      }
       @{ ref $saved_state->{unproven_family} eq 'ARRAY' ? $saved_state->{unproven_family} : [] };
+    my @persisted_unproven = map { $_->{pid} + 0 } @persisted_claims;
     warn "d2 stop: unproven family pid $_ still standing, persisted unproven, never signalled unproven; record retained\n"
       for @persisted_unproven;
     # Issue 479: a stop ends its own serve only. The sweeps
@@ -3252,9 +3285,18 @@ sub stop_web {
           . "not cleaned away\n"
           if $family_incomplete;
         if ( @family_standing || @persisted_unproven ) {
-            my %u; my @u = grep { !$u{$_}++ } ( @persisted_unproven, @family_standing );
+            my %u = map { $_->{pid} + 0 => $_ } @persisted_claims;
+            for my $m (@family_standing) {
+                next if $u{$m};
+                my $t = eval { $self->_identity_token($m) };
+                next if ref $t ne 'HASH';
+                my %c = ( pid => $m + 0 );
+                $c{startticks} = $t->{ticks}   if _valid_start_token( $t->{ticks} );
+                $c{starttime}  = $t->{started} if _valid_start_token( $t->{started} );
+                $u{$m} = \%c if $c{startticks} || $c{starttime};
+            }
             my $cur = eval { $self->web_state } || $saved_state;
-            eval { $self->_write_web_state( { %$cur, unproven_family => [ map { $_ + 0 } @u ] } ) };
+            eval { $self->_write_web_state( { %$cur, unproven_family => [ values %u ] } ) };
         }
         return 0
           if @persisted_unproven || @standing || @holders || @dropped || @family_standing
