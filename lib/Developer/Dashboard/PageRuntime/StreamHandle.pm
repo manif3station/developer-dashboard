@@ -6,7 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Encode qw(encode);
-use Errno qw(EBADF);
+use Errno qw(EBADF EPIPE);
 
 # Issue 626, middle shape: a streamed wire carries bytes, and
 # only the print itself still knows which parts are characters.
@@ -61,6 +61,25 @@ sub _ebadf {
     return $answer;
 }
 
+# _deliver($bytes)
+# The one writer seam (issue 626): the stream writer answers
+# defined false when the client has gone, and every tied road -
+# print, printf through _emit, and syswrite - must answer as a
+# real broken pipe does, false with $! EPIPE, nothing claimed
+# delivered. Undef and true stay success, so collectors and the
+# noop writer are never turned into disconnects. An empty write
+# succeeds as on a real pipe, whatever the writer answers: a
+# collector appending nothing answers the empty string, which
+# is defined false and no disconnect.
+# Output: true when taken; undef with $! EPIPE on disconnect.
+sub _deliver {
+    my ( $self, $bytes ) = @_;
+    my $answer = $self->{writer}->($bytes);
+    return 1 if $bytes eq '' || !defined $answer || $answer;
+    $! = EPIPE;
+    return undef;
+}
+
 # _character_layer()
 # True when the code put its own encoding layer on the real handle:
 # that layer spells its own bytes, so parts go to it as they stand.
@@ -74,7 +93,8 @@ sub _character_layer {
 # A closed handle delivers nothing and answers as a real one:
 # false, with $! EBADF, writer-only and real alike.
 # Output: true when the bytes were taken; undef with $! EBADF
-# when already closed.
+# when already closed, undef with $! EPIPE when the writer
+# reports the client gone.
 sub _emit {
     my ( $self, @parts ) = @_;
     return $self->_ebadf(undef) if $self->{closed};
@@ -84,7 +104,7 @@ sub _emit {
     my $bytes = join( defined $, ? _wire_bytes($,) : '',
         map { _wire_bytes($_) } @parts );
     $bytes .= _wire_bytes($\) if defined $\;
-    if ( !$self->{real} ) { $self->{writer}->($bytes); return 1 }
+    return $self->_deliver($bytes) if !$self->{real};
     # A layer the code asked for - :crlf above all - spells its
     # own bytes, and syswrite would walk straight past it.
     if ( grep { !/\A(?:unix|perlio|pending)\z/ } PerlIO::get_layers( $self->{real} ) ) {
@@ -133,7 +153,7 @@ sub WRITE {
         $offset ||= 0;
         $offset += length $bytes if $offset < 0;
         my $chunk = substr( $bytes, $offset, $length );
-        $self->{writer}->($chunk);
+        return undef if !defined $self->_deliver($chunk);
         return length $chunk;
     }
     return defined $offset
