@@ -337,6 +337,163 @@ for my $road (qw(portable watcher)) {
     is( "$rebuilds/$errors", '0/0', "AC1 $road: 200 fresh-write iterations on the real filesystem, zero rebuilds" );
 }
 
+# Hostile read: every config input the merge reads must be in the deciding
+# signature, not only the installed layers. A nested skill's
+# config/config.json is merged (Config _skill_config_entries walks
+# nested_skill_entries) but the signature's file list carries installed
+# layers only, and its directories do not move on an in-place edit, so a
+# nested edit - plain or disguised - served stale indefinitely on the
+# portable and rejected roads and until an event on the watcher road
+# (AC4, no stale config road). These cells drive the real
+# _config_snapshot_watch_paths, so the fix may seat the nested inputs in
+# either enumerator. FIFO and merge-race controls stand beside them: a
+# non-regular input is never opened, and a change landing during the
+# merge is never cached as the old snapshot.
+{
+    package Local::I761RealPaths;
+    sub runtime_roots             { return @{ $_[0]->{roots} } }
+    sub config_roots              { return () }
+    sub skills_roots              { return () }
+    sub home                      { return $_[0]->{root} }
+    sub current_working_directory { return $_[0]->{root} }
+    sub current_project_root      { return undef }
+    sub installed_skill_entries   { return @{ $_[0]->{skills} } }
+    sub nested_skill_entries      { return @{ $_[0]->{nested} } }
+}
+{
+    package Local::I761RealConfig;
+    sub _global_config_files { return ( $_[0]->{state}{file} ) }
+    sub merged {
+        my ($self) = @_;
+        my $s = $self->{state};
+        $s->{merges}++;
+        $s->{on_merge}->() if $s->{on_merge};
+        my $content = '';
+        for my $path ( $s->{file}, $s->{skill_file}, $s->{nested_file} ) {
+            if ( -f $path && open my $fh, '<:raw', $path ) {
+                local $/;
+                $content .= '<' . ( <$fh> // '' ) . '>';
+                close $fh;
+            }
+            else { $content .= '<absent>' }
+        }
+        return { content => $content };
+    }
+}
+
+sub real_scenario {
+    my ( $road, $code ) = @_;
+    my $root        = tempdir( CLEANUP => 1 );
+    my $skill_root  = File::Spec->catdir( $root, 'skill-one' );
+    my $nested_root = File::Spec->catdir( $skill_root, 'skills', 'inner' );
+    make_path( File::Spec->catdir( $skill_root, 'config' ),
+        File::Spec->catdir( $nested_root, 'config' ) );
+    my $s = {
+        root        => $root,
+        merges      => 0,
+        forced      => {},
+        file        => File::Spec->catfile( $root, 'config.json' ),
+        skill_file  => File::Spec->catfile( $skill_root, 'config', 'config.json' ),
+        nested_file => File::Spec->catfile( $nested_root, 'config', 'config.json' ),
+        watch       => $road eq 'portable' ? undef : Local::I761Watch->new( $road eq 'reject' ? 1 : 0 ),
+    };
+    write_file( $s->{file},        '{"v":"a"}' );
+    write_file( $s->{skill_file},  '{"s":"a"}' );
+    write_file( $s->{nested_file}, '{"n":"a"}' );
+    my $paths = bless {
+        root   => $root,
+        roots  => [$root],
+        skills => [ { skill_name => 'skill-one', layers => [$skill_root] } ],
+        nested => [ { segments => [ 'skill-one', 'inner' ], dir => $nested_root } ],
+    }, 'Local::I761RealPaths';
+    my $config = bless { paths => $paths, state => $s }, 'Local::I761RealConfig';
+    my $app = bless { config => $config, pages => $paths, _request_config_snapshot => undef },
+      'Developer::Dashboard::Web::App';
+    $s->{app} = $app;
+    my $apply = sub {
+        my ( $path, @stat ) = @_;
+        $stat[10] = $s->{forced}{$path} if @stat && defined $s->{forced}{$path};
+        return @stat;
+    };
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::IndicatorStore::Watch::new = sub { return $s->{watch} };
+    local *Developer::Dashboard::Web::App::_config_snapshot_environment_signature = sub { 'i761-real' };
+    local *Developer::Dashboard::Web::App::_config_snapshot_stat =
+      sub { return $apply->( $_[1], Time::HiRes::stat( $_[1] ) ) };
+    local *Developer::Dashboard::Web::App::_config_snapshot_lstat =
+      sub { return $apply->( $_[1], Time::HiRes::lstat( $_[1] ) ) };
+    $s->{request} = sub {
+        local $app->{_request_config_snapshot} = undef;
+        my $snapshot;
+        my $ok = eval {
+            local $SIG{ALRM} = sub { die "bounded timeout\n" };
+            alarm 10;
+            $snapshot = $app->_request_config_snapshot;
+            alarm 0;
+            1;
+        };
+        alarm 0;
+        return $ok ? $snapshot : { error => "$@" };
+    };
+    local $SIG{__WARN__} = sub { };
+    return $code->($s);
+}
+
+for my $road (qw(portable watcher reject)) {
+    real_scenario( $road, sub {
+        my ($s) = @_;
+        my $first = $s->{request}->();
+        my @stat  = Time::HiRes::stat( $s->{nested_file} );
+        # Same size, mtime restored exactly, event silent: only the
+        # nested file's own content can decide this.
+        write_file( $s->{nested_file}, '{"n":"b"}' );
+        Time::HiRes::utime( $stat[8], $stat[9], $s->{nested_file} );
+        my $snap = $s->{request}->();
+        ok( content_of($first) =~ /n\":\"a/ && $s->{merges} == 2 && content_of($snap) =~ /n\":\"b/,
+            "$road: a disguised nested skill config edit rebuilds the new content, never stale" )
+          or diag "merges=$s->{merges} content=" . content_of($snap);
+    } );
+}
+real_scenario( 'watcher', sub {
+    my ($s) = @_;
+    $s->{forced}{ $s->{nested_file} } = $BASE;
+    $s->{request}->();
+    $s->{forced}{ $s->{nested_file} } += $STEP;
+    $s->{request}->();
+    is( $s->{merges}, 1, 'watcher: a nested config ctime refinement alone does not rebuild' );
+} );
+SKIP: {
+    skip 'FIFO staging is POSIX only; Windows non-regular road unjudged here, never a pass', 1
+      if $^O eq 'MSWin32';
+    real_scenario( 'watcher', sub {
+        my ($s) = @_;
+        $s->{request}->();
+        unlink $s->{file} or die "unlink: $!";
+        require POSIX;
+        POSIX::mkfifo( $s->{file}, 0600 ) or die "mkfifo: $!";
+        my $snap = $s->{request}->();
+        my $again = $s->{request}->();
+        ok( $s->{merges} == 2 && content_of($snap) =~ /absent/ && content_of($again) =~ /absent/,
+            'watcher control: a FIFO config input is never opened, bounded, and the old snapshot is not served' )
+          or diag "merges=$s->{merges} content=" . content_of($again);
+    } );
+}
+real_scenario( 'portable', sub {
+    my ($s) = @_;
+    my $once = 1;
+    $s->{on_merge} = sub {
+        return if !$once;
+        $once = 0;
+        write_file( $s->{file}, '{"v":"b"}' );
+    };
+    $s->{request}->();
+    my $snap  = $s->{request}->();
+    my $again = $s->{request}->();
+    ok( $s->{merges} == 2 && content_of($snap) =~ /v\":\"b/ && content_of($again) =~ /v\":\"b/,
+        'portable control: a change landing during the merge is not cached stale, and then reuses' )
+      or diag "merges=$s->{merges} content=" . content_of($again);
+} );
+
 done_testing();
 
 __END__
