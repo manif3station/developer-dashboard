@@ -320,7 +320,7 @@ ws:collectors producer is verified against it.
 =head1 EXAMPLES
 
 A subscription to ws:collectors is answered with one JSON frame whose
-hash maps indrun, indstop and all to their {prog, alias, status}
+hash maps indrun, indstop and all to their {prog, alias, status, state}
 rows; ws:collector:all in the same fixture streams alltick log lines.
 
 =head1 EXPECTED STATE
