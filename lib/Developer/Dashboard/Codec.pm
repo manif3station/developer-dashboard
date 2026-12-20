@@ -11,7 +11,7 @@ use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
 use MIME::Base64 qw(encode_base64 decode_base64);
 
-our @EXPORT_OK = qw(encode_payload decode_payload strip_editor_markers separate_editor_markers);
+our @EXPORT_OK = qw(encode_payload decode_payload strip_editor_markers separate_editor_markers page_request_mode);
 
 # encode_payload($text)
 # Compresses and base64-encodes a text payload.
@@ -112,6 +112,43 @@ sub _editor_marker_query {
     return $stripped ? join( '&', grep { $_ ne '' } @parts ) : $query;
 }
 
+# page_request_mode($query_params, $body_params)
+# Issue 658: the one judgement of a page request's mode, shared
+# by the web and skill dispatch faces so no face reads it its
+# own way. The modes are edit, source and render, spelled
+# exactly: a case or whitespace variant is no mode this product
+# knows, never a render in disguise. An empty or absent mode
+# names nothing and the caller keeps its own default. A query
+# and a body mode that disagree are bad whole, whichever order
+# they stand in, so a render contradicted by an edit can never
+# be the one that runs; an unknown mode is bad the same way, so
+# it refuses rather than falling through to a face that
+# prepares the page. Duplicate mode keys inside one string
+# stand whole at the one request parser, an array value, and
+# differing duplicates are a contradiction exactly as a query
+# and a body mode that disagree; identical duplicates are the
+# one mode they name. Every other duplicate key stands
+# last-wins as it always has.
+# Input: query and body parameter hash references, either
+# possibly missing.
+# Output: the mode or undef, and a boolean bad flag.
+sub page_request_mode {
+    my @modes;
+    for my $params (@_) {
+        next if ref($params) ne 'HASH';
+        my $mode = $params->{mode};
+        for my $value ( ref($mode) eq 'ARRAY' ? @{$mode} : ($mode) ) {
+            next if !defined $value;
+            return ( undef, 1 ) if ref($value);
+            push @modes, $value if $value ne '';
+        }
+    }
+    return ( undef, 0 ) if !@modes;
+    return ( undef, 1 ) if grep { $_ ne $modes[0] } @modes;
+    return ( undef, 1 ) if $modes[0] !~ /\A(?:edit|source|render)\z/;
+    return ( $modes[0], 0 );
+}
+
 1;
 
 __END__
@@ -164,6 +201,24 @@ pair beside it whole rather than folding one into the other's value.
 A query carrying no marker comes back byte for byte, and an undefined
 query returns an empty string. Downstream code deletes the markers
 where they must not leave.
+
+=head2 page_request_mode
+
+Exported on request. Takes the query and body parameter hash references of
+one page request, either possibly missing, and returns the mode or undef
+beside a boolean bad flag. The modes are C<edit>, C<source> and C<render>,
+spelled exactly, so a case or whitespace variant is unknown rather than a
+render in disguise. An absent or empty mode names nothing and returns
+undef with the flag clear, leaving the caller its own default. A query and
+a body mode that disagree, in either order, and an unknown mode alike
+return undef with the flag set, so the caller refuses before anything is
+saved or executed. An array value is the duplicate mode keys of one string
+standing whole: differing duplicates are a contradiction and bad,
+identical duplicates are the one mode they name, and any other reference
+is bad. The web and skill dispatch code share this one
+judgement, so an editor or a source view stays inert on every judged face;
+render prepares a page there, and the action route, which judges no mode,
+prepares one too as designed.
 
 =for comment FULL-POD-DOC START
 
