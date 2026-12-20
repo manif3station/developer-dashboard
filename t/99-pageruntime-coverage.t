@@ -981,9 +981,16 @@ CHILD
     close $child_fh or die $!;
     my $run_wrapper_child = sub {
         my ($file) = @_;
+        # Keep the O_EXCL 0600 file standing, never unlink it for the
+        # child to recreate by path: on a shared /tmp that window lets
+        # another user plant a symlink at the name. The child truncates
+        # the standing file; the parent handle is closed before spawn,
+        # so on Windows the child open for writing is free. An unwritten
+        # empty file reads '' under local $/ (measured, Perl 5.40),
+        # normalised to undef at the read below, so the die judgement
+        # (no return value) stands exact.
         my ( $rv_fh, $rv_path ) = tempfile();
         close $rv_fh;
-        unlink $rv_path;
         my @cmd = (
             $^X, ( map { "-I$_" } @CHILD_INC ),
             $child_path, $file, $rv_path,
@@ -991,6 +998,7 @@ CHILD
         my ( $out, $err, $status ) = capture { system @cmd; return $?; };
         my $rv;
         if ( open my $fh, '<', $rv_path ) { local $/; $rv = <$fh>; close $fh; }
+        $rv = undef if defined $rv && $rv eq '';
         return ( $out, $err, $status, $rv );
     };
 

@@ -402,9 +402,15 @@ print {$fh} $rv;
 close $fh or die $!;
 CHILD
     close $child_fh or die $!;
+    # Keep the O_EXCL 0600 file standing, never unlink it for the child to
+    # recreate by path: on a shared /tmp that window lets another user
+    # plant a symlink at the name. The child truncates the standing file;
+    # the parent handle is closed before spawn, so on Windows the child
+    # open for writing is free. An unwritten empty file reads '' under
+    # local $/ (measured, Perl 5.40), normalised to undef at the read
+    # below, so no return value stays no return value.
     my ( $rv_fh, $rv_path ) = tempfile();
     close $rv_fh;
-    unlink $rv_path;
     my @wrapper_cmd = (
         $^X, ( map { "-I$_" } @CHILD_INC ),
         $child_path, $saved_path, $rv_path,
@@ -420,6 +426,7 @@ CHILD
     };
     my $return_value;
     if ( open my $fh, '<', $rv_path ) { local $/; $return_value = <$fh>; close $fh; }
+    $return_value = undef if defined $return_value && $return_value eq '';
     is( $wrapper_status, 0, '_run_saved_ajax_perl_file child exits zero for a successful saved Ajax Perl wrapper run' );
     is( $return_value, 1, '_run_saved_ajax_perl_file returns true after evaluating the saved Ajax Perl file' );
     is( $stderr, '', '_run_saved_ajax_perl_file keeps stderr empty for a successful saved Ajax Perl wrapper run' );
