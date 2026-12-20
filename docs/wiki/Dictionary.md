@@ -216,7 +216,13 @@ with `--fix` repairs dashboard-managed helper content and
 dashboard-managed shell bootstrap lines in `~/.bashrc`. There is no
 operating system, distribution or shell check on that repair: any host
 carrying the guard and those lines after it gets the finding,
-Debian-family or not. See
+Debian-family or not. It is also the only road to a saved page whose
+file name is legacy Latin-1 or CP1252 rather than valid UTF-8: an audit
+names it and renames nothing, `--fix` renames it to the UTF-8 spelling
+of its CP1252 reading where no standing name would be clobbered, and
+listing or opening a page never renames one silently. That check does
+not run on Windows or macOS. See
+[Upgrading-and-Diagnostics](Upgrading-and-Diagnostics),
 [Manual](Manual) and [Runtime](Runtime).
 
 ## Dotted command

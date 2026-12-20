@@ -219,9 +219,12 @@ What it configures: the runtime the browser, prompt and CLI share.
   file alias creates only the target's parent directories, never the
   file itself, so the file is safe to open for writing but a missing
   file is still missing for reading.
-- `d2 doctor` audits runtime permissions and staged helper drift;
-  `--fix` repairs managed content. Worth one run here, before anything is
-  shared.
+- `d2 doctor` audits runtime permissions and staged helper drift, and
+  names any saved page still carrying a legacy Latin-1 or CP1252 file
+  name; `--fix` repairs managed content and renames such a page to
+  UTF-8 where nothing standing would be clobbered (not on Windows or
+  macOS, where those byte names cannot stand). Worth one run here,
+  before anything is shared.
 - `d2 serve` starts the web interface with the configured collector loops:
   `127.0.0.1:7890` on a fresh runtime, and the saved host, port, workers and
   SSL wherever an earlier serve saved them, because every serve saves the

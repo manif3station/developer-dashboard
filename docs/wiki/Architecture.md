@@ -178,7 +178,8 @@ reaches `CommandRunner` only for Windows background termination; its
 foreground path is its own system call with an alarm.
 
 Collectors and lifecycle. `Doctor` covers permissions, helper drift,
-shell bootstrap, SSL and hook results, and `Housekeeper` more than
+shell bootstrap, SSL, hook results and legacy Latin-1/CP1252 page
+names, and `Housekeeper` more than
 stale temp state; read their POD for scope. `CollectorRunner` loads
 `InternalCLI` and never calls it, and so does `RuntimeManager` - the
 scanned edges at the end of this page mark both load-only. The server

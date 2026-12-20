@@ -78,7 +78,7 @@ repository; no single summed feature number is claimed.
 | Transient URL policy | Token and atoken browser execution `403` unless `DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS` is on | [Namespacing](Namespacing) |
 | Logout | `/logout` deletes the helper session and account, expires the cookie, and redirects by tier, cross-site checks first | [HTTP-API](HTTP-API) |
 | Password rotation | `d2 auth add-user` again under the same username rewrites the record with a fresh salt; an issued session is not ended by it | [Access](Access) |
-| Doctor | Audits runtime permissions, helper drift, shell bootstrap placement, certificate expiry and doctor hook results; `--fix` repairs managed content and bashrc bootstrap lines | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
+| Doctor | Audits runtime permissions, helper drift, shell bootstrap placement, certificate expiry, doctor hook results and legacy Latin-1/CP1252 page names; `--fix` repairs managed content and bashrc bootstrap lines, and renames a legacy page to the UTF-8 spelling of its CP1252 reading where nothing standing would be clobbered - audit names it first, listing never renames silently, and the check does not run on Windows or macOS | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
 | Security policy | Reporting, coordinated disclosure and supported releases | [Security](Security) |
 
 ## Collectors, indicators, prompt and menu
@@ -165,7 +165,7 @@ repository; no single summed feature number is claimed.
 | Clean endings | On POSIX spawn records are saved-Ajax only, and best-effort: a recorded Ajax worker is verified, then ended with the serve. WebSocket command producers carry no record; the companion ends them from its in-memory registry. On Windows no Ajax record is written and no recorded ending runs; a stop ends the managed processes it finds, and Job Objects cover WebSocket command producers only | [Runtime](Runtime) |
 | Logs | `log`, `logs`, `log web`, `serve logs`, collector logs; `-t`, `-f`, `--tail`, `-n`, combinable | [Runtime](Runtime) |
 | Duplicate detection | Proven identity only: own marker with the role's kind word, a validated record with start token, a just-spawned anchor, or bound descent. A title, port, pid file number or tokenless record is candidacy, never identity; unproven and neighbouring processes are named and left standing, never signalled | [Runtime](Runtime) |
-| Cross-platform runtime | macOS, Linux and Windows; the central stop helper and collector teardown signal by number, command, action, producer, skill, serve-children and menu-teardown paths still by name (the temp steward's named path is procfs-only, so it cannot fire on macOS), PowerShell and Strawberry Perl baseline on Windows, collector commands in a POSIX shell there where one is found, usually Git `sh` | [Manual](Manual) |
+| Cross-platform runtime | macOS, Linux and Windows; the central stop helper and collector teardown signal by number, command, action, producer, skill, serve-children and menu-teardown paths still by name (the temp steward signals nobody: a held temp tree stands, and its holder scan is procfs alone), PowerShell and Strawberry Perl baseline on Windows, collector commands in a POSIX shell there where one is found, usually Git `sh` | [Manual](Manual) |
 
 ## Live streams
 

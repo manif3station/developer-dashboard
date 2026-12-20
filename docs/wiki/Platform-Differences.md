@@ -21,7 +21,7 @@ them serves pages with no streams at all.
 | Docker image | No macOS-kernel image platform exists; a Linux arm64 image is what Apple Silicon would run in Docker Desktop's Linux VM | Three Dockerfiles stand in the tree and only one is a product image: `.github/docker/Dockerfile`, whose comment names `linux/amd64` and `linux/arm64`, with an Ubuntu base pinned by digest and a `DIST_VERSION` build argument. The other two are test harnesses, `.clusterfuzzlite/Dockerfile` and `integration/blank-env/Dockerfile`. No workflow stands in this tree to build or publish the product image, so this page claims no published targets, tags or registry | No Windows image target in the product Dockerfile |
 | Service staging | POSIX: a background start refuses a port held by processes outside the spawned serve, naming the holders, where ancestry can be read; the abandoned child alone is killed, since there is no procfs to count its family from | Same POSIX refusal, and where procfs can be read the abandoned child's family is stopped, counted until closed or the count expires, killed, and checked dead inside loop bounds - an attempt, not a confirmation, and the blocking wait for the child between the loops can run past both - with a `staging cleanup incomplete` warning only where closure cannot be proved; without `/proc` the census is skipped, the spawned child alone is killed, and no cleanup warning is emitted; stop and restart also reject sibling runtime pids in a different Linux pid namespace, so a host restart never kills a container-owned listener | No such check: the Windows start accepts any listener on the port, and a stream-port bind failure leaves the web serving with no companion |
 | Stopping spawned work | Spawn records are saved-Ajax only, and best-effort: a recorded Ajax worker is verified before it is signalled, then ended with the serve. WebSocket command producers carry no spawn record at all; the companion ends them from its own in-memory registry as it goes down | Same | No Ajax spawn record is written and no recorded ending runs; a Windows stop ends the managed worker processes it finds, and the watcher stop censuses the tree through CIM and refuses a child older than its parent, so a reused pid is not killed on ancestry alone, and command producers run in Job Objects and are ended by the companion, never through a record |
-| Signals | Mixed. The central stop helper converts a signal name to its number before signalling, and collector teardown signals numerically itself (15, then 9). Other paths - command and action teardown, stream producers, the recorded-Ajax ending, skill teardown, the serve-children ending, and menu teardown's named `STOP` while it censuses a wedged helper's family - still signal by name. The temp steward is not in this cell: its holders are read from procfs alone, so its named path cannot fire on macOS | Same mixture, plus staging's named `STOP` and the temp steward's named signals where procfs can be read, so a minimal Alpine or iSH Perl that rejects `TERM` by name is not promised a clean stop on every path. That is a defect in the product, not a property to rely on | `taskkill`, by exact pid, with the tree form where the path asks for it. Saved-Ajax pipes are drained in the main thread with a `PeekNamedPipe` readiness loop and no reader threads at all, because `IO::Select` cannot report anonymous pipe readiness there |
+| Signals | Mixed. The central stop helper converts a signal name to its number before signalling, and collector teardown signals numerically itself (15, then 9). Other paths - command and action teardown, stream producers, the recorded-Ajax ending, skill teardown, the serve-children ending, and menu teardown's named `STOP` while it censuses a wedged helper's family - still signal by name. The temp steward is not in this cell: it signals nobody, and its holder scan is procfs alone, so on macOS no holder can be named at all | Same mixture, plus staging's named `STOP`, so a minimal Alpine or iSH Perl that rejects `TERM` by name is not promised a clean stop on every path. That is a defect in the product, not a property to rely on. The temp steward signals nobody here either: a holder found through procfs is named and the tree stands | `taskkill`, by exact pid, with the tree form where the path asks for it. Saved-Ajax pipes are drained in the main thread with a `PeekNamedPipe` readiness loop and no reader threads at all, because `IO::Select` cannot report anonymous pipe readiness there |
 | Web server and workers | The dashboard's own Starman handler, and `--workers` is passed to it | Same | Plack `Standalone`, and `--workers` is not passed at all: a worker count is saved and reported and does not change how the listener serves, but it is not inert: a background start still compares it, and where the running state carries a count that differs, that service is not reused as satisfying the request and a fresh background start is attempted |
 | Interpreter threads and streams | Required for streams. The WebSocket server starts as a plain routine on the native engine, which needs interpreter threads; without them the companion fails to start, a warning names it, and pages serve with no live streams | Same, and the perlbrew fallback build is not given a threads flag, so check `perl -V:useithreads` before blaming the network | Same requirement; Strawberry Perl is a threaded build, which is one reason it is the baseline |
 | Process table and identity | Read from the kernel through `sysctl` `kinfo_proc`, every row carrying a start token from the process start time. No pidfd | `/proc`, the token from procfs start ticks, and `pidfd_send_signal` where the kernel offers pidfd, probed once. Without `/proc` there is no native table at all: the collector of rows returns none, and the paths needing a census skip or say so | No NATIVE table and no native token source - only that. The product still censuses Windows in Perl: `Get-CimInstance Win32_Process` lists every process with its parent and creation ticks, the descendant walk refuses a child older than its parent (pid reuse), and the watcher stop kills exact pids from that census; a second CIM enumeration stands beside it. What is unavailable is the compiled layer's table and the paths built on it alone. Job Objects cover WebSocket command producers, not everything the product spawns |
@@ -71,14 +71,52 @@ stop unconfirmed; its collection stands pending`, the helper remembered
 for a later stop rather than reported gone. On Windows the compiled layer
 has no table, so no such census stands there and the worker reap confirms.
 
-**A temp-steward defect, named.** The steward that reclaims temp trees
-judges an owner alive by `kill(0)`, and any failure reads as dead - a
-permission refusal included, so an owner this user may not signal can be
-treated as gone. Its holders are read from procfs alone, so that half
-stands on Linux only. That is the code as it stands, a defect flagged
-here, not a contract to rely on; no fix for it has landed in the tree
-this page was checked against, and this page will be rewritten from the
-landed code when one does, not before.
+**The temp steward, and what each platform lets it know.** Registered
+temp trees are reclaimed only once their owner is judged dead, and the
+judgement is not the same everywhere. On Windows `kill(0)` is never the
+authority, because it answers yes for an exited process whose object
+lingers while a handle to it is held: the native watch asks the process
+object's signalled state instead, and asks a second time whether a
+child this process spawned and never waited on has exited, so an exited
+owner reads dead with a handle standing or unwaited, while access
+denied reads alive. Where the native layer is unavailable there, or the
+watch answers nothing, the liveness check dies loudly -
+`TempSteward native watch unavailable, no liveness verdict guessed`,
+or `answered nothing for pid` with the pid named - rather than falling
+back to a guess, and a failure inside the sighted
+native call propagates the same way. Registration still never breaks
+its caller: a sweep that can get no verdict warns once,
+`TempSteward native watch gave no verdict, nothing released on a guess`,
+leaves every unjudged directory and its record standing, prunes only
+what needs no verdict (a directory already gone, a rejected entry over
+a minute old), records the new directory, and the caller's own work
+goes on; where the layer itself is unavailable it also starts no
+steward, since none could judge anything. A steward process that finds itself without
+the layer exits on that loud refusal, releasing nothing.
+
+On POSIX the standing evidence still starts the judgement: `kill(0)`
+failing for a reason other than a permission refusal reads dead, and a
+permission refusal is existence, never a death - that owner falls
+through to the start-time comparison, so a denied pid recycled since
+registration is still refused where `/proc` can be read, and reads
+alive where it cannot or where no start time was recorded. Where the
+native layer stands, its non-reaping exited answer also ends the life
+of a zombie that `kill(0)` alone would keep answering for; where the
+layer does not stand on POSIX, `kill(0)` and the start time are the
+whole answer, a zombie can still read alive to a sweep, and
+registration starts no steward, with the same one loud warning. A
+recorded start time that no longer matches `/proc` is a recycled pid
+and reads dead on any road that reaches the comparison; a `/proc` that
+cannot be read leaves the watch as the evidence.
+
+Holders are still read from procfs alone. Where `/proc` stands, a
+process holding a descriptor inside the tree is named, the held
+directory and its entry stand for a later sweep, and nobody is ever
+signalled - a compiler the owner left, an editor and a stranger read
+identically there. On macOS and Windows, and on Linux without `/proc`,
+no holder can be named, so the validated tree removal is the whole
+release. That is a real difference in what a reclaim can promise, not
+a detail: off procfs, nothing checks who still has the tree open.
 
 **macOS fork safety.** The serve entries set the Objective-C fork-safety
 guard (`OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`, unless a value already

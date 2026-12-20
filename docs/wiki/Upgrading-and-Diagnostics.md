@@ -496,7 +496,7 @@ guard and those lines after it gets the finding, Debian-family or not.
 The comment in the code names Debian-family bash as where it was met; the
 code does not test for it.
 
-Two more checks ride in the same report. Where an SSL certificate stands,
+Three more checks ride in the same report. Where an SSL certificate stands,
 the doctor reports it expired as a failure, near expiry inside
 `web.ssl_warn_days` (30 days by default) as a warning, and a certificate
 `openssl` itself refuses as its own unknown. Two edges are defects, named
@@ -511,6 +511,52 @@ And hooks on the doctor command itself are read back: a hook result carrying
 a non-zero exit code is counted in `hook_failures` and makes the run not ok,
 which is how a site-specific check joins the audit without the doctor knowing
 about your site.
+
+The third is saved pages whose file names are not valid UTF-8 - a page
+written years ago under a Latin-1 or CP1252 name, which the report calls
+invisible in listing until rescued. The doctor is the only road to that
+rescue: listing or opening a page never renames one silently. A plain
+audit names each such page as a `legacy-page-name` issue and renames
+nothing; `--fix` renames it to the UTF-8 spelling of its CP1252 reading,
+normalised to NFC. CP1252, never Latin-1, so the quotes and the euro sign
+in bytes `0x80` to `0x9F` survive as themselves rather than as controls.
+A name that is already valid UTF-8 stands, mojibake included: the doctor
+does not guess that a readable name was meant to be something else.
+
+The walk covers the dashboards roots the page store reads - the bookmarks
+root where `DEVELOPER_DASHBOARD_BOOKMARKS` sets one, every layered root's
+`dashboards/` otherwise - nested files included. It does not walk the
+static `public/` tree at a root, a staging home marked as one (or whose
+marker stands but cannot be opened), or any symlink, and only regular
+files are judged. The check does not run on Windows or macOS at all,
+whose Unicode filesystems cannot hold these byte names in the first
+place, so there is nothing to rescue there and no issue is raised.
+
+Nothing standing is ever clobbered, and every refusal is named in the
+report with the file untouched. A standing UTF-8 entry that already
+holds the rescued name after NFC normalisation - an NFD twin included -
+is a collision, refused with both untouched. So are a byte CP1252 does
+not define, a UTF-8 basename over the 255 byte component limit, a target
+the page id rules reject (leading or trailing whitespace, controls or
+structure), a legacy-encoded directory component above the page - an
+ASCII page under one is named too, never passed over in silence - and a
+relative path carrying a backslash, which listing reads as a separator.
+Those refusals carry no `rescued_name`; a page that can be rescued
+carries the name it would get, in an audit as well as under `--fix`, so
+you can read the rename before allowing it.
+
+The rename itself is a hard link plus an unlink, so it cannot clobber
+anything that appeared after the check, and the inode, mode and content
+bytes are the same file throughout. If the filesystem refuses the link,
+the file stands untouched and the report says so; if the new name links
+but the legacy spelling will not unlink, both spellings hold the one
+file and the report says that plainly rather than claiming a clean
+rescue. A rescued page still appears in that run's report, with `fixed`
+1, so a `--fix` run that rescued something does not read `"ok" : 1` -
+run the audit again for the clean word. The page name in the report is
+escaped ASCII - printable ASCII stands, every other byte spelled as a
+backslash-x escape - and a path whose bytes are not UTF-8 is escaped the
+same way, so the report can always carry the very names it must name.
 
 Run the plain audit first, read it, then `--fix`.
 

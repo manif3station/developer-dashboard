@@ -422,9 +422,19 @@ handle or the command line unless you are building runtime machinery.
 See [Collectors](Collectors).
 
 Doctor audits runtime permissions and staged-helper drift, and also
-shell bootstrap, SSL certificates and doctor hook results. The SSL
-audit is called without the fix flag, so `fix => 1` does not repair
-everything it reports.
+shell bootstrap, SSL certificates, doctor hook results and saved pages
+whose file names are legacy Latin-1 or CP1252 rather than valid UTF-8.
+The SSL audit is called without the fix flag, so `fix => 1` does not
+repair everything it reports. The legacy-name check does take the flag:
+an audit names each `legacy-page-name` issue and renames nothing, and
+`fix => 1` renames a page that can be rescued to the UTF-8 spelling of
+its CP1252 reading, NFC normalised, by hard link plus unlink, refusing
+named - file untouched - a collision after normalisation, an undefined
+CP1252 byte, a target over 255 bytes or rejected by the page id rules,
+a legacy directory component and a backslash in the relative path. It
+runs on neither Windows nor macOS, and a rescued page still stands in
+that run's report with `fixed` 1. The whole contract is in
+[Upgrading-and-Diagnostics](Upgrading-and-Diagnostics).
 
 ```perl
 my $doctor = Developer::Dashboard::Doctor->new(paths => $paths);
