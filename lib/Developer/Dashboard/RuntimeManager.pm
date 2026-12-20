@@ -43,6 +43,7 @@ use Developer::Dashboard::ProcessSupervision qw(
     _helper_file_supports_internal_command
     _same_pid_namespace
     _close_inherited_fds
+    _publish_pidfile
     _dashboard_core_helper_path
 );
 
@@ -354,14 +355,23 @@ sub _record_companion_bind_failure {
     my ( $self, $ws_port ) = @_;
     my $file = $self->_companion_bind_failure_file;
     return 1 if !defined $file;
+    # Issue 617: print and close are checked on each
+    # path - a buffered close failure on the primary
+    # falls back, never reads as success over nothing.
+    # Neither path taking the record is a loud false,
+    # never a death: a companion that cannot start never
+    # fails the web start, so the caller serves with
+    # realtime down and the failure named.
     for my $path ( $file, "$file.fallback" ) {
-        if ( open my $fh, '>', $path ) {
-            print {$fh} "port=$ws_port\nkind=bind\nattempt=$$\n";
-            CORE::close($fh);
-            return 1;
-        }
+        next if !open my $fh, '>', $path;
+        my $printed = print {$fh} "port=$ws_port\nkind=bind\nattempt=$$\n";
+        my $closed  = CORE::close($fh);
+        return 1 if $printed && $closed;
     }
-    return 1;
+    warn "d2: websocket companion bind failure record for port $ws_port "
+      . "could not be written on either publication path; the companion "
+      . "failure stands unrecorded\n";
+    return 0;
 }
 
 # _companion_bind_failure_in($file, $ws_port, $attempt)
@@ -1882,15 +1892,12 @@ sub _identity_token {
 # Input: pid and kind. Output: hash of record fields.
 sub _record_identity_fields {
     my ( $self, $pid, $kind ) = @_;
+    # Issue 617 hostile: a token read that failed mints
+    # nothing. The epoch _identity_token itself reads
+    # where no listing stands is 479's design; a second
+    # road around a failed read gave every self writer a
+    # whole-second token no gate had judged.
     my $token = eval { $self->_identity_token($pid) };
-    if ( !$token && defined $pid && $pid == $$ && !is_windows() ) {
-        # Self absent from a listing is not self unknowable:
-        # its own creation epoch is self-knowledge.
-        my $epoch = eval {
-            Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($pid);
-        };
-        $token = { started => int($epoch) . '' } if defined $epoch;
-    }
     return $self->_record_identity_fields_from_token( $kind, $token );
 }
 
@@ -7776,6 +7783,18 @@ sub _start_collector_supervisor {
     die "Unable to launch detached collector supervisor process\n" if !$pid;
 
     my $anchor = $self->_spawn_anchor($pid);
+    my %identity = $self->_record_identity_fields( $pid, 'collector-supervisor' );
+    if ( !defined $identity{startticks} && !defined $identity{starttime} ) {
+
+        # Issue 617: a tokenless spawn fails closed. The
+        # child is ended by its captured anchor exact (a
+        # tokenless anchor signals nobody and names the
+        # incomplete cleanup), no bare pidfile, no false
+        # running claim, the prior record exact.
+        $self->_terminate_spawned_web_child( $pid, $anchor );
+        die "d2: collector supervisor identity token unreadable; "
+          . "the unproven spawn was refused and no record published\n";
+    }
     my $published = eval {
     $self->_write_collector_supervisor_state(
         {
@@ -7793,7 +7812,7 @@ sub _start_collector_supervisor {
             # The old generation's token never rides along.
             startticks => undef,
             starttime  => undef,
-            $self->_record_identity_fields( $pid, 'collector-supervisor' ),
+            %identity,
         }
     ); 1 };
     if ( !$published ) {
@@ -7802,13 +7821,7 @@ sub _start_collector_supervisor {
         die $error;
     }
     my $pidfile = $self->_collector_supervisor_pidfile;
-    open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
-    if ( !print {$fh} $pid ) {
-        my $error = $!;
-        CORE::close($fh);
-        die "Unable to write collector supervisor pid to $pidfile: $error";
-    }
-    CORE::close($fh) or die "Unable to close collector supervisor pidfile $pidfile: $!";
+    $self->_publish_pidfile( $pidfile, $pid );
     $self->{paths}->secure_file_permissions($pidfile);
     return $pid;
 }
@@ -9273,15 +9286,57 @@ sub _shutdown_web {
     if ( defined $status && $status ne '' ) {
         $final_status = $status;
     }
-    $self->_write_web_state(
+    my %standing = %$state;
+    if ( ( $standing{pid} // 0 ) != $$ ) {
+        delete @standing{qw(startticks starttime)};
+    }
+    $self->_write_own_web_child_state(
         {
-            %$state,
+            %standing,
             pid        => $self->_normalized_process_id($$),
             status     => $final_status,
             updated_at => _now_iso8601( tz => "utc" ),
         }
     );
     POSIX::_exit(0);
+}
+
+# _write_own_web_child_state($payload)
+# Issue 617 hostile: the web helper's running write and
+# its stopped and error finals replace a standing record
+# only under the helper's complete proven identity - its
+# own token read now, or the token a record already
+# naming this pid carries. An unreadable token retains
+# the starter record exact while the serve proceeds:
+# never a pid-less or tokenless replacement no stop can
+# prove either generation from, and never another
+# generation's token under this pid.
+# Input: state hash reference. Output: true where written.
+sub _write_own_web_child_state {
+    my ( $self, $payload ) = @_;
+    my $pid = $payload->{pid};
+    if ( !defined $payload->{startticks} && !defined $payload->{starttime} ) {
+        my $existing = eval { $self->web_state };
+        my $carried =
+             ref $existing eq 'HASH'
+          && ( $existing->{pid} // 0 ) == ( $pid // -1 )
+          && ( defined $existing->{startticks}
+            || defined $existing->{starttime} );
+        if ( !$carried ) {
+            my %fields = $self->_record_identity_fields( $pid, 'serve' );
+            if ( !defined $fields{startticks}
+                && !defined $fields{starttime} )
+            {
+                warn "d2: serve pid $pid has no readable start token; "
+                  . "the standing record is retained exact and no "
+                  . "tokenless replacement is published\n";
+                return 0;
+            }
+            $payload = { %$payload, %fields };
+        }
+    }
+    $self->_write_web_state($payload);
+    return 1;
 }
 
 # _run_web_child($writer, $host, $port, %args)
@@ -9355,7 +9410,7 @@ sub _run_web_child {
     # inherited-fd cleanup when its I/O was redirected.
     $self->_close_inherited_fds( close_ipc => 1 ) if $redirect;
 
-    $self->_write_web_state(
+    $self->_write_own_web_child_state(
         {
             host         => $host,
             pid          => $child_pid,
@@ -9375,7 +9430,7 @@ sub _run_web_child {
         $self->_stop_companion_before_web_end;
         my $message = sprintf "[%s][web] %s\n", _now_iso8601( tz => "utc" ), $@;
         $self->{files}->append( 'dashboard_log', $message );
-        $self->_write_web_state(
+        $self->_write_own_web_child_state(
             {
                 host       => $host,
                 pid        => $child_pid,
@@ -9391,7 +9446,7 @@ sub _run_web_child {
     }
 
     $self->_stop_companion_before_web_end;
-    $self->_write_web_state(
+    $self->_write_own_web_child_state(
         {
             host       => $host,
             pid        => $child_pid,

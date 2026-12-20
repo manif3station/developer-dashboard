@@ -45,6 +45,7 @@ use Developer::Dashboard::ProcessSupervision qw(
     _helper_file_supports_internal_command
     _same_pid_namespace
     _close_inherited_fds
+    _publish_pidfile
     _dashboard_core_helper_path
     _taskkill_command
 );
@@ -635,9 +636,14 @@ sub _adopt_existing_loop_if_running {
             # empty and killed t/07 test 577). The close stays unchecked, as
             # before: a failed close must not kill start_loop outright.
             if ( !-f $pidfile ) {
-                open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
-                print {$fh} $pid;
-                CORE::close $fh;
+
+                # Issue 617: checked and atomic. An unchecked
+                # buffered close left a truncated pidfile
+                # standing -f, so no later adopt ever repaired
+                # it, and the pid returned as adopted over it.
+                # Failure dies qualified; the pre-existing
+                # loop is never signalled by an adopt.
+                $self->_publish_pidfile( $pidfile, $pid );
                 $self->{paths}->secure_file_permissions($pidfile);
             }
             return $pid;
@@ -736,6 +742,17 @@ sub _start_windows_loop_process {
     }
     die "Unable to launch collector '$name' on Windows\n" if !$pid;
     my $anchor_token = eval { $self->_loop_start_token($pid) };
+    my %identity = $self->_loop_identity_fields($pid);
+    if ( !defined $identity{startticks} && !defined $identity{starttime} ) {
+
+        # Issue 617: a tokenless spawn fails closed - ended
+        # by its captured anchor exact, no bare pidfile, no
+        # false starting claim.
+        $self->_teardown_spawned_loop( $pid, $anchor_token );
+        die "d2: collector loop identity token unreadable; "
+          . "the unproven spawn was refused and no record published
+";
+    }
     my $published = eval {
     $self->_write_loop_state(
         $name,
@@ -757,7 +774,7 @@ sub _start_windows_loop_process {
             # token never rides the merge into this one.
             startticks => undef,
             starttime  => undef,
-            $self->_loop_identity_fields($pid),
+            %identity,
         }
     ); 1 };
     if ( !$published ) {
@@ -765,9 +782,7 @@ sub _start_windows_loop_process {
         $self->_teardown_spawned_loop( $pid, $anchor_token );
         die $error;
     }
-    open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
-    if ( !print {$fh} $pid ) { my $e=$!; CORE::close $fh; die "Unable to write $pidfile: $e"; }
-    if ( !CORE::close $fh ) { my $e=$!; die "Unable to write $pidfile: failed to close: $e"; }
+    $self->_publish_pidfile( $pidfile, $pid );
     $self->{paths}->secure_file_permissions($pidfile);
     return $pid;
 }

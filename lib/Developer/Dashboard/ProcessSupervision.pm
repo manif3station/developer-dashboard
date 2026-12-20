@@ -64,6 +64,7 @@ our @EXPORT_OK = qw(
     _helper_file_supports_internal_command
     _same_pid_namespace
     _close_inherited_fds
+    _publish_pidfile
 );
 
 # _reap_child_process($pid)
@@ -300,15 +301,81 @@ sub _overwrite_state_file_in_place {
     my ( $self, $source, $target ) = @_;
     return ( 0, '' ) if !$self->is_windows;
     open my $source_fh, '<', $source or return ( 0, "Unable to read $source for in-place overwrite: $!" );
-    local $/;
-    my $content = <$source_fh>;
+    my $content = do { local $/; <$source_fh> } // '';
     close $source_fh;
-    open my $target_fh, '>', $target or return ( 0, "Unable to open $target for in-place overwrite: $!" );
-    print {$target_fh} $content
-      or return ( 0, "Unable to write $target during in-place overwrite: $!" );
-    close $target_fh;
+
+    # Issue 617: the direct open truncates the prior record
+    # before a buffered print or close can fail, so the
+    # prior bytes are held first and restored exact on any
+    # failure; the source is consumed only on success, so
+    # a retry can still stand. Close is checked: a small
+    # payload faults there, not at print.
+    my $prior;
+    if ( -f $target && open my $prior_fh, '<', $target ) {
+        $prior = do { local $/; <$prior_fh> } // '';
+        close $prior_fh;
+    }
+    my $fail = sub {
+        my ($error) = @_;
+        if ( defined $prior ) {
+            if ( open my $restore_fh, '>', $target ) {
+                print {$restore_fh} $prior;
+                close $restore_fh;
+            }
+        }
+        else {
+            $self->_unlink_path($target);
+        }
+        return ( 0, $error );
+    };
+    open my $target_fh, '>', $target
+      or return ( 0, "Unable to open $target for in-place overwrite: $!" );
+    if ( !print {$target_fh} $content ) {
+        my $error = $!;
+        close $target_fh;
+        return $fail->("Unable to write $target during in-place overwrite: $error");
+    }
+    if ( !close $target_fh ) {
+        my $error = $!;
+        return $fail->("Unable to write $target during in-place overwrite: failed to close: $error");
+    }
     $self->_unlink_path($source);
     return ( 1, '' );
+}
+
+# _publish_pidfile($pidfile, $pid)
+# Issue 617: a pidfile publishes atomically - a checked
+# pending write beside it, then replacement - so a
+# buffered print or close failure never truncates the
+# prior pidfile and never leaves a torn file standing -f
+# to block every later repair. Failure dies qualified
+# with the prior exact and no pending litter.
+# Input: pidfile path and pid. Output: true value.
+my $_pidfile_seq = 0;
+
+sub _publish_pidfile {
+    my ( $self, $pidfile, $pid ) = @_;
+    my $tmp = sprintf '%s.%s.%s.pending', $pidfile, $$, ++$_pidfile_seq;
+    open my $fh, '>', $tmp or die "Unable to write $pidfile: $!";
+    if ( !print {$fh} $pid ) {
+        my $error = $!;
+        close $fh;
+        unlink $tmp;
+        die "Unable to write $pidfile: $error";
+    }
+    if ( !close $fh ) {
+        my $error = $!;
+        unlink $tmp;
+        die "Unable to write $pidfile: failed to close: $error";
+    }
+    my $replaced = eval { $self->_replace_state_file( $tmp, $pidfile ); 1 };
+    if ( !$replaced ) {
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        unlink $tmp;
+        die "Unable to write $pidfile: failed to publish: $error";
+    }
+    return 1;
 }
 
 # _open_file_descriptors()
