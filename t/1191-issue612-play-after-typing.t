@@ -12578,6 +12578,31 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         my $disk = eval { $store->read_saved_entry($id) };
         return defined $disk ? $text625->($disk) : undef;
     };
+    # The 625 combination seam cells below (632 id 0, 658 judged
+    # modes, 20 Dec 2026) need CODE whose running can be counted,
+    # never merely looked for: one letter appended per execution,
+    # the counter read whole before and after, so no execution,
+    # one execution and a dead counter are three different answers.
+    my $counter625 = sub {
+        my ($file) = @_;
+        return '' if !open my $fh, '<', $file;
+        local $/;
+        my $text = <$fh> // '';
+        close $fh;
+        return $text;
+    };
+    my $coded625 = sub {
+        my ( $id, $marker, $name, $extra ) = @_;
+        $extra //= '';
+        my $file    = File::Spec->catfile( $home, $name );
+        my $spelled = $file;
+        $spelled =~ s{\\}{/}g;
+        $spelled =~ s/'/\\'/g;
+        return ( $file,
+            "TITLE: Pin625\n$sep625\nBOOKMARK: $id\n$sep625\n$extra"
+              . "HTML: <p>$marker</p>\n$sep625\n"
+              . "CODE1: open my \$a, '>>', '$spelled'; print \$a 'A'; close \$a;\n" );
+    };
 
     # Group A, editor source. The two TODO cells above judge the
     # saved ASCII-id and Chinese-id faces; these hold the fork
@@ -12863,7 +12888,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     # navigation to the render destination that renders whole
     # when followed, and the disk byte for byte after replay.
     SKIP: {
-        skip 'node is not available on this machine, the 625 clean Play cells cannot run and their skip is not a pass', 9
+        skip 'node is not available on this machine, the 625 clean Play cells cannot run and their skip is not a pass', 10
           if !command_in_path('node');
         my $decoded625 = sub {
             my ($value) = @_;
@@ -13153,6 +13178,127 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 . ' child ' . ( index( $disk625->('seamdir625/child625') // '', 'seam-child-625' ) >= 0 ? 1 : 0 )
                 . '; ' . $summary625->($f);
         }
+        {
+            # The 625/632 seam, 20 Dec 2026: id 0 is falsy in Perl
+            # and in the served script alike, and the JS half of its
+            # clean Play stood unrun anywhere - 632 judged the ajax
+            # routes, the cells above judged ids a truthiness check
+            # can never lose. A CODE page at 0, an unknown section
+            # a canonical rewrite would drop, nobody touching it:
+            # the editor capture itself runs no CODE (658, the
+            # counter empty after the whole capture, editor load
+            # and Play press alike), Play posts no carrier of any
+            # kind and navigates exactly once, to /app/0 with the
+            # render marker and nothing else, and that destination
+            # followed renders the page whole with the CODE live
+            # there - so the empty counter was the editor and the
+            # press, never a counter nothing can move - the disk
+            # byte for byte throughout. On the 625 branch alone,
+            # before 658 and 632 land under it, the editor may
+            # still prepare the page: that red is the combination
+            # demanded, not a branch fault.
+            my ( $counter, $content ) = $coded625->(
+                '0', 'zero-clean-mk625', 'counter-zero625.txt',
+                "FUTURE625: keep-zero-625\n$sep625\n" );
+            $stand625->( '0', $content );
+            my ($edit) = $request625->( path => '/app/0/edit' );
+            my ( undef, $source ) = $source625->($edit);
+            my $premise = $edit && $edit->[0] == 200
+              && defined $source && $source eq $content
+              && $counter625->($counter) eq '';
+            my ( $f, $err, $stood, $has_url ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
+                path => '/app/0/edit' );
+            my $after_capture = $counter625->($counter);
+            $replay625->($f);
+            my @navigations = @{ $f->{navigations} || [] };
+            my ( $followed, $path ) = $follow625->($f);
+            ok( $premise && $stood && $has_url
+                  && $after_capture eq ''
+                  && !@{ [ $carriers625->($f) ] }
+                  && @navigations == 1
+                  && $navigations[0] eq '/app/0?dd_render=1'
+                  && $path eq '/app/0'
+                  && $renders625->( $followed, 'zero-clean-mk625' )
+                  && $counter625->($counter) =~ /\AA+\z/
+                  && ( $disk625->('0') // '' ) eq $content
+                  && !@{ $f->{errors} || [] },
+                '625/632 seam: clean Play over a CODE page at id 0 nobody touched runs no CODE in the editor or the press, posts no carrier, navigates exactly once to /app/0?dd_render=1, renders whole there with the CODE live and leaves the disk byte for byte, the falsy id never lost in the script' )
+              or diag "$err; premise " . ( $premise ? 1 : 0 )
+              . " counter after capture [$after_capture] after render ["
+              . $counter625->($counter) . ']; ' . $summary625->($f);
+        }
+    }
+
+    # The 625/658 seam, 20 Dec 2026, server side and on every
+    # machine, no Node in it. 625 decodes an encoded internal
+    # bookmark exactly once; 658 judges the mode at a destination
+    # that reads one, a skill page, and refuses a contradicted
+    # mode before execution. Neither suite stood the two together:
+    # 625 encoded bookmarks landed on saved pages, which read no
+    # mode, and the 658 judged cells arrived unencoded. A forward
+    # that dropped, rewrote or reordered the mode pairs on its way
+    # through the decode would pass both and run CODE here. The
+    # control beside it travels the same encoded forward, so the
+    # refusal can never pass on a dead route. On the 625 branch
+    # alone, before 658 lands under it, the contradicted cell reds
+    # by design: that red is the combination demanded.
+    {
+        my $dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
+            'skillseam625', 'dashboards' );
+        make_path($dir);
+        my $file = File::Spec->catfile( $dir, 'page625' );
+        my ( $counter, $content ) = $coded625->(
+            'skillseam625/page625', 'skill-seam-mk625', 'counter-skillseam625.txt' );
+        open my $fh, '>', $file or die "write $file: $!";
+        print {$fh} $content;
+        close $fh or die "close $file: $!";
+        # %73 is s: the stored target names the skill only after
+        # the one decode, never as it stands on disk.
+        $stand625->( 'fwdskillseam625', "/app/%73killseam625/page625\n" );
+        $stand625->( 'fwdskillqseam625', "/app/%73killseam625/page625?mode=edit\n" );
+        my @refused = (
+            ( $request625->( path => '/app/fwdskillseam625',
+                query => 'mode=edit&mode=render' ) )[0],
+            ( $request625->( path => '/app/fwdskillseam625',
+                query => 'mode=render&mode=edit' ) )[0],
+            ( $request625->( path => '/app/fwdskillqseam625',
+                query => 'mode=render' ) )[0],
+        );
+        my $after = do { open my $d, '<', $file; local $/; my $t = <$d>; close $d; $t };
+        ok( 3 == ( grep { $_ && $_->[0] == 400
+                    && $text625->( $_->[2] ) =~ /[A-Za-z]{3,}/
+                    && index( $text625->( $_->[2] ), 'skill-seam-mk625' ) < 0
+                    && !$leaks625->( $_->[2] ) } @refused )
+              && $counter625->($counter) eq ''
+              && $after eq $content,
+            '625/658 seam: an encoded bookmark to a judged skill page under a contradicted mode is refused 400 in words before execution in all three faces, differing duplicates in both orders and the bookmark own mode against the incoming one, CODE plus nothing, no page in any refusal and the skill file byte for byte' )
+          or diag 'answered ' . join( ',', map { $_ ? $_->[0] : 'none' } @refused )
+          . ' counter [' . $counter625->($counter) . ']';
+
+        # The same encoded forward, modes nothing contradicts:
+        # identical duplicates stand inert and a lone render runs,
+        # judged as counter deltas so this control stands on its
+        # own whatever the cell above found - no cascade from its
+        # counter. The inert half is 658's own demand, so before
+        # 658 lands this control reds on the source execution
+        # alone, its route and counter shown live in the diag.
+        my $before = $counter625->($counter);
+        my ($inert) = $request625->( path => '/app/fwdskillseam625',
+            query => 'mode=source&mode=source' );
+        my $after_inert = $counter625->($counter);
+        my ($live) = $request625->( path => '/app/fwdskillseam625',
+            query => 'mode=render' );
+        ok( $inert && $inert->[0] == 200
+              && index( $text625->( $inert->[2] ), 'skill-seam-mk625' ) >= 0
+              && $after_inert eq $before
+              && $renders625->( $live, 'skill-seam-mk625' )
+              && $counter625->($counter) =~ /\A\Q$before\EA+\z/,
+            '625/658 seam control: the same encoded forward with identical mode=source twice stands inert, the page in the answer and the counter unmoved, and a lone mode=render renders whole with the CODE live, so the refusal above never passed on a dead route or a dead counter' )
+          or diag 'inert ' . ( $inert ? $inert->[0] : 'none' )
+          . ' live ' . ( $live ? $live->[0] : 'none' )
+          . " counter before [$before] inert [$after_inert] live ["
+          . $counter625->($counter) . ']';
     }
 }
 
@@ -14621,6 +14767,21 @@ with the nested and literal pages standing beside each other.
 The clean Play cells need Node and skip named without it. At
 master 98da9183f the file reds exactly the 23 defect cells and
 no other, Node shown.
+
+20 Dec 2026, three combination seam cells where 625 meets the
+tickets that landed after it: clean Play over a CODE page at
+id 0 in the Node vm (632, the JS half unrun anywhere before),
+an encoded bookmark to a judged skill page under a contradicted
+mode refused 400 before execution (658), and its control through
+the same encoded forward, identical duplicates inert and a lone
+render live. The id 0 and contradicted cells demand the
+combination, so on the 625 branch alone, before 658 and 632 land
+under it, all three red by design and no other cell does (638
+planned, 36 TODO, the editor preparing id 0, the contradicted
+faces answering 200 with CODE run, and the control's source
+face running CODE while its route and counter stand live). The
+control is judged as counter deltas, so none of that is a
+cascade from the cell above it.
 
 =head1 WHY IT EXISTS
 
