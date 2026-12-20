@@ -61,7 +61,7 @@ use Developer::Dashboard::GoRoutine qw(go wait_all channel);
 my $bool;
 if ( $shape =~ /json|bool|full/ ) {
     require Developer::Dashboard::JSON;
-    Developer::Dashboard::JSON->import(qw(json_encode json_decode));
+    Developer::Dashboard::JSON->import(qw(json_encode json_decode json_encode_stored json_decode_stored json_encode_with_options));
     mark('json-loaded');
 }
 if ( $shape =~ /bool|full/ ) {
@@ -69,6 +69,14 @@ if ( $shape =~ /bool|full/ ) {
     my $before = json_encode( { flag => $bool } );
     die "boolean did not encode before\n" if $before !~ /"flag"\s*:\s*true/;
     mark('bool-before');
+}
+if ( $shape eq 'json-uncached-flag' ) {
+    # Decoder only: json_encode has never run in this process, so
+    # its lexical encoder stands uncached as far as any caller can
+    # stage it (module load constructs nothing; only json_encode
+    # fills the cache, JSON.pm). The first encode comes after.
+    $bool = json_decode('{"flag":true}')->{flag};
+    mark('flag-decoded');
 }
 my $raw;
 if ( $shape =~ /raw-before/ ) {
@@ -186,6 +194,51 @@ elsif ( $shape =~ /\Abool-raw-/ ) {
         mark( 'raw-witness', defined $out ? 'raw-encodes' : 'raw-refuses' );
     }
 }
+elsif ( $shape =~ /\Ajson-uncached-/ ) {
+    mark('house-encoding');
+    if ( $shape eq 'json-uncached-flag' ) {
+        my $after = json_encode( { flag => $bool } );
+        die "uncached house boolean not true: $after\n" if $after !~ /"flag"\s*:\s*true/;
+    }
+    else {
+        # No decode, no encode, no encoder or decoder object of
+        # any kind before the flip; the first house encode is clean.
+        my $after = json_encode( { n => 1, label => 'x' } );
+        die "uncached house clean wrong: $after\n" if $after !~ /"n"\s*:\s*1/;
+    }
+    mark('encoded-after');
+}
+elsif ( $shape =~ /\Abool-fresh-/ ) {
+    # House roads that build a FRESH JSON::XS object on every call,
+    # cache or no cache: stored encode, stored decode, and the
+    # options encoder. A fix that only pre-caches json_encode
+    # leaves every one of these dying after a flip.
+    mark('fresh-calling');
+    if ( $shape eq 'bool-fresh-stored' ) {
+        my $after = json_encode_stored( { flag => $bool, n => 1 } );
+        die "stored wrong: $after\n" if $after !~ /"flag"\s*:\s*true/;
+    }
+    elsif ( $shape eq 'bool-fresh-decode-stored' ) {
+        my $v = json_decode_stored('{"n":1,"label":"x"}');
+        die "stored decode wrong\n" if $v->{n} != 1;
+    }
+    else {
+        my $after = json_encode_with_options( { flag => $bool } );
+        die "options wrong: $after\n" if $after !~ /"flag":true/;
+    }
+    mark('encoded-after');
+}
+elsif ( $shape =~ /\Abool-step-/ ) {
+    # Construction sub-steps: bare new, then the utf8 setter. The
+    # full chain with canonical is the dying cell 7 already.
+    require JSON::XS;
+    my $e = JSON::XS->new;
+    mark('step-new');
+    if ( $shape eq 'bool-step-utf8' ) { $e = $e->utf8; mark('step-utf8'); }
+    my $clean = $e->encode( { n => 1 } );
+    die "step clean wrong: $clean\n" if $clean !~ /"n":1/;
+    mark('encoded-after');
+}
 mark('done');
 CHILD
     close $fh or die $!;
@@ -270,6 +323,26 @@ my @ladder = (
       'encoder after, bare boolean, prior plain spawn: survives' ],
     [ 'bool-raw-before-bare-prior', [qw(bool-before raw-built prior-waited received waited raw-encoding raw-witness done)],
       'the t/1078 axes in a child: encoder before, bare boolean, prior plain spawn: survives' ],
+    # Build 1535 (Windows repeat 3): house-only cell 10 green, but
+    # its encoder was cached before the flip; every encoder built
+    # after the flip died before raw-built (clean included, one
+    # hang), every before-built survived refusing. Seam: fresh
+    # JSON::XS construction in a flipped bystander. These cells
+    # judge the product roads that construction stands on.
+    [ 'json-uncached-flag', [qw(flag-decoded inner-ran received waited house-encoding encoded-after done)],
+      'first house json_encode of the process after the flip, encoder uncached, boolean returns true' ],
+    [ 'json-uncached-clean', [qw(json-loaded inner-ran received waited house-encoding encoded-after done)],
+      'no JSON object of any kind before the flip, first house encode clean after' ],
+    [ 'bool-fresh-stored', [qw(bool-before received waited fresh-calling encoded-after done)],
+      'json_encode_stored after the flip: fresh encoder per call, boolean true' ],
+    [ 'bool-fresh-decode-stored', [qw(bool-before received waited fresh-calling encoded-after done)],
+      'json_decode_stored after the flip: fresh bare new per call, clean payload' ],
+    [ 'bool-fresh-options', [qw(bool-before received waited fresh-calling encoded-after done)],
+      'json_encode_with_options after the flip: fresh encoder per call, boolean true' ],
+    [ 'bool-step-new', [qw(bool-before received waited step-new encoded-after done)],
+      'construction sub-step: bare JSON::XS->new after the flip, clean encode' ],
+    [ 'bool-step-utf8', [qw(bool-before received waited step-new step-utf8 encoded-after done)],
+      'construction sub-step: new then utf8 setter after the flip, clean encode' ],
 );
 
 plan tests => scalar @ladder;
