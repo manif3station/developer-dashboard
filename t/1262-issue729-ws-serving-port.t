@@ -1,0 +1,230 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use lib 'lib';
+use lib 't/lib';
+use Test::More;
+use IO::Socket::INET;
+use IO::Select;
+use MIME::Base64 qw(encode_base64);
+use Local::WebSocketProbe;
+require Developer::Dashboard::WebSocket;
+
+# Issue 729: the WebSocket handshake judged a browser source by
+# name only. A page on any other localhost service in the user's
+# browser upgraded at 101, and a loopback peer is exempt for
+# every subscription kind including cmd, so that reached command
+# subscriptions with no session. The web layer (630) already
+# refuses the same sources. These pins hold the ruled contract
+# (ticket comment 7885932942): one explicit actual serving web
+# port in handshake state, equality road removed, absent/empty
+# Host skips the Host check only, an explicit Host port must
+# name the bound listener, no valid serving port refuses a
+# present browser source loudly, scheme defaults 80/443.
+# Every cell is a real RFC 6455 upgrade against a real listener
+# with distinct ports asserted in-cell, so no cell passes by
+# port coincidence. 728 is separate, composition at the gate.
+
+my $home = Local::WebSocketProbe::make_home();
+local $ENV{HOME} = $home;
+my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
+
+sub distinct_ports {
+    my ($n) = @_;
+    my ( @p, %seen );
+    while ( @p < $n ) {
+        my $p = Local::WebSocketProbe::free_port();
+        next if $seen{$p}++ || $p == 80 || $p == 443;
+        push @p, $p;
+    }
+    return @p;
+}
+
+my ( $server, $ws );
+sub start_with {
+    my (%web) = @_;
+    eval { $server->stop } if $server;
+    $ws = $web{websocket_port};
+    Local::WebSocketProbe::set_web_config( $config,
+        { host => '127.0.0.1', ssl_subject_alt_names => ['dash729.local'], %web } );
+    my $st = $config->web_settings;
+    is( $st->{websocket_port}, $ws, "premise: config websocket_port $ws" );
+    is( $st->{port}, $web{port}, "premise: config serving port $web{port}" );
+    $server = Developer::Dashboard::WebSocket->new( paths => $paths );
+    $server->start;
+    my $probe = IO::Socket::INET->new( PeerAddr => '127.0.0.1', PeerPort => $ws, Proto => 'tcp', Timeout => 5 );
+    ok( $probe, "premise: listener really bound 127.0.0.1:$ws" );
+    close $probe if $probe;
+}
+
+sub hs {
+    my (@lines) = @_;
+    my $s = IO::Socket::INET->new( PeerAddr => '127.0.0.1', PeerPort => $ws, Proto => 'tcp', Timeout => 5 )
+      or return ( 0, "connect failed $!" );
+    my $key = encode_base64( '0123456789abcdef', '' );
+    print {$s} join( "\r\n", 'GET / HTTP/1.1', @lines, 'Upgrade: websocket',
+        'Connection: Upgrade', "Sec-WebSocket-Key: $key", 'Sec-WebSocket-Version: 13' ) . "\r\n\r\n";
+    my ( $buf, $sel, $end ) = ( '', IO::Select->new($s), time + 5 );
+    while ( time < $end ) {
+        last if $buf =~ /\r\n\r\n/ && ( $buf =~ / 101 / || $buf =~ /Handshake refused: [^\n]*\n/ );
+        if ( $sel->can_read(0.2) ) { my $c = ''; my $n = sysread( $s, $c, 4096 ); last if !$n; $buf .= $c }
+    }
+    close $s;
+    my ($code)  = $buf =~ m{\AHTTP/1\.1 (\d+)};
+    my ($cause) = $buf =~ /(Handshake refused: [^\r\n]*)/;
+    return ( $code // 0, $cause // '' );
+}
+sub cell {
+    my ( $want, $name, @lines ) = @_;
+    my ( $code, $cause ) = hs(@lines);
+    is( $code, $want, $name ) or diag "cause: $cause";
+    like( $cause, qr/Handshake refused: \S/, "$name - refusal named" ) if $want == 403;
+    return $cause;
+}
+
+my ( $w, $web, $other ) = distinct_ports(3);
+my $alien = IO::Socket::INET->new( LocalAddr => '127.0.0.1', LocalPort => $other, Listen => 4, Proto => 'tcp' )
+  or die "alien service: $!";
+ok( $alien, "premise: alien localhost service really bound $other, distinct from web $web and ws $w" );
+start_with( websocket_port => $w, port => $web );
+my $H = "Host: 127.0.0.1:$w";
+
+# Own roads stand
+cell( 101, 'own Origin serving port', $H, "Origin: http://127.0.0.1:$web" );
+cell( 101, 'own alias localhost', $H, "Origin: http://localhost:$web" );
+cell( 101, 'own https SSL same public port', $H, "Origin: https://localhost:$web" );
+cell( 101, 'own SAN', $H, "Origin: http://dash729.local:$web" );
+cell( 101, 'own Referer', $H, "Referer: http://localhost:$web/page" );
+cell( 101, 'own loopback 127.0.0.2', $H, "Origin: http://127.0.0.2:$web" );
+cell( 101, 'non-browser neither header', $H );
+cell( 101, 'Host no explicit port, no Host-port judge', 'Host: 127.0.0.1', "Origin: http://127.0.0.1:$web" );
+cell( 101, 'Host alias explicit listener port', "Host: localhost:$w", "Origin: http://localhost:$web" );
+
+# Cross-port class, whole
+cell( 403, 'cross Origin alien service', $H, "Origin: http://localhost:$other" );
+cell( 403, 'cross Origin 127.0.0.1 alien', $H, "Origin: http://127.0.0.1:$other" );
+cell( 403, 'cross Referer alien', $H, "Referer: http://localhost:$other/page" );
+cell( 403, 'cross https alien', $H, "Origin: https://localhost:$other" );
+cell( 403, 'cross SAN alien', $H, "Origin: http://dash729.local:$other" );
+cell( 403, 'cross no-port http effective 80', $H, 'Origin: http://localhost' );
+cell( 403, 'cross no-port https effective 443', $H, 'Origin: https://localhost' );
+cell( 403, 'malformed over-range 99999', $H, 'Origin: http://localhost:99999' );
+cell( 403, 'malformed abc', $H, 'Origin: http://localhost:abc' );
+cell( 403, 'port zero', $H, 'Origin: http://localhost:0' );
+cell( 403, 'equality road removed: Origin authority equals Host whole at listener port', $H, "Origin: http://127.0.0.1:$w" );
+cell( 403, 'equality alias spelling at listener port', "Host: localhost:$w", "Origin: http://localhost:$w" );
+cell( 403, 'Referer at listener port', $H, "Referer: http://127.0.0.1:$w/page" );
+cell( 403, 'foreign bare', $H, 'Origin: https://evil.example.com' );
+cell( 403, 'foreign on serving port', $H, "Origin: http://evil.example.com:$web" );
+cell( 403, 'null Origin', $H, 'Origin: null' );
+cell( 403, 'userinfo', $H, "Origin: http://x\@localhost:$web" );
+cell( 403, 'whitespace in authority', $H, "Origin: http://local host:$web" );
+cell( 403, 'LAN Origin not widened', $H, "Origin: http://192.168.1.50:$web" );
+cell( 403, 'Origin wins: cross Origin beside own Referer', $H, "Origin: http://localhost:$other", "Referer: http://localhost:$web/" );
+
+# Host judged
+cell( 403, 'foreign Host', 'Host: evil.example.com', "Origin: http://127.0.0.1:$web" );
+cell( 403, 'LAN Host not widened', "Host: 192.168.1.50:$w", "Origin: http://127.0.0.1:$web" );
+cell( 403, 'explicit Host port is alien, not bound listener', "Host: localhost:$other", "Origin: http://127.0.0.1:$web" );
+cell( 403, 'explicit Host port is serving port, not listener', "Host: 127.0.0.1:$web", "Origin: http://127.0.0.1:$web" );
+cell( 403, 'explicit Host port malformed', 'Host: localhost:abc', "Origin: http://127.0.0.1:$web" );
+cell( 403, 'explicit Host port over-range', 'Host: localhost:99999', "Origin: http://127.0.0.1:$web" );
+cell( 403, 'wrong Host port refused even non-browser', "Host: localhost:$other" );
+
+# Absent/empty Host: option (a), source still judged in full
+cell( 101, 'absent Host own', "Origin: http://127.0.0.1:$web" );
+cell( 403, 'absent Host cross', "Origin: http://localhost:$other" );
+cell( 403, 'absent Host foreign', 'Origin: https://evil.example.com' );
+cell( 101, 'absent Host non-browser' );
+cell( 101, 'empty Host own', 'Host:', "Origin: http://127.0.0.1:$web" );
+cell( 403, 'empty Host cross', 'Host: ', "Origin: http://localhost:$other" );
+cell( 101, 'empty Host non-browser', 'Host:' );
+
+# Serving port truth: RuntimeManager sets the actual port in
+# DEVELOPER_DASHBOARD_WEB_PORT before the companion starts
+# (foreground and background), config can be stale under --port.
+my ($actual) = distinct_ports(1);
+$actual = ( distinct_ports(1) )[0] while $actual == $w || $actual == $web || $actual == $other;
+$ENV{DEVELOPER_DASHBOARD_WEB_PORT} = $actual;
+start_with( websocket_port => $w, port => $web );
+cell( 101, 'overridden actual port: own page connects', $H, "Origin: http://127.0.0.1:$actual" );
+cell( 403, 'overridden actual port: stale config port refused', $H, "Origin: http://127.0.0.1:$web" );
+cell( 403, 'overridden actual port: alien still refused', $H, "Origin: http://localhost:$other" );
+$ENV{DEVELOPER_DASHBOARD_WEB_PORT} = 'not-a-port';
+start_with( websocket_port => $w, port => $web );
+cell( 101, 'invalid env falls back to config, own connects', $H, "Origin: http://127.0.0.1:$web" );
+cell( 403, 'invalid env fallback still port-judged', $H, "Origin: http://localhost:$other" );
+delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
+
+# No valid serving port: loud refusal, never port-blind
+start_with( websocket_port => $w, port => 99999 );
+my $cause = cell( 403, 'no valid serving port: present browser source refused', $H, "Origin: http://127.0.0.1:$web" );
+like( $cause, qr/port/i, 'no valid serving port refusal names the port loudly' );
+cell( 101, 'no valid serving port: non-browser unchanged', $H );
+
+# Scheme defaults, really-serving 80/443 shape without binding
+# privileged ports: the serving number in state is 80 or 443.
+start_with( websocket_port => $w, port => 80 );
+cell( 101, 'serving 80: http no-port connects', $H, 'Origin: http://localhost' );
+cell( 101, 'serving 80: explicit 80 connects', $H, 'Origin: http://localhost:80' );
+cell( 403, 'serving 80: https no-port is 443, refused', $H, 'Origin: https://localhost' );
+cell( 403, 'serving 80: alien refused', $H, "Origin: http://localhost:$other" );
+start_with( websocket_port => $w, port => 443 );
+cell( 101, 'serving 443: https no-port connects', $H, 'Origin: https://localhost' );
+cell( 403, 'serving 443: http no-port is 80, refused', $H, 'Origin: http://localhost' );
+
+# Same number on different addresses: trusted name plus serving
+# port passes it, equality adds nothing.
+start_with( websocket_port => $w, port => $w );
+cell( 101, 'serving equals listener number: own source passes by serving port', $H, "Origin: http://127.0.0.1:$w" );
+cell( 403, 'serving equals listener number: alien still refused', $H, "Origin: http://localhost:$other" );
+
+eval { $server->stop };
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1262-issue729-ws-serving-port.t - WebSocket handshake serving-port judge
+
+=head1 SYNOPSIS
+
+    prove -Ilib t/1262-issue729-ws-serving-port.t
+
+=head1 DESCRIPTION
+
+Issue 729. The handshake judged a browser source by trusted name
+only, so a page on any other localhost service upgraded at 101;
+a loopback peer is exempt for every subscription kind including
+cmd, so that reached command subscriptions with no session.
+These pins hold the ruled contract: one explicit actual serving
+web port in handshake state (overridden actual before stale
+config, no valid port a loud refusal), the Host-equality bypass
+removed, absent or empty Host skipping the Host check only, an
+explicit Host port naming the bound listener, scheme defaults
+80 and 443, LAN not widened. Real upgrades, distinct ports
+asserted, skips are never passes.
+
+=head1 WHEN TO USE
+
+When changing the WebSocket handshake trust checks, the serving
+port plumbing, or the 595 companion boundary, whose composed
+delta must prove this judge still stands.
+
+=head1 HOW TO USE
+
+Run with prove from the repository root, beside the 630
+port-aware alias pins.
+
+=head1 WHAT USES IT
+
+The issue 729 branch gates: pin attack, hostile read, proof.
+
+=head1 EXAMPLES
+
+A cross-port Origin with no Host at all is refused 403 by name;
+the dashboard's own page on an overridden port connects.
+
+=cut

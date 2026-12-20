@@ -24,7 +24,12 @@ local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 
 my $port = Local::WebSocketProbe::free_port();
-Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+# Issue 729: the dashboard page is served on the web port, never
+# by this listener, so own Origins name the distinct serving port.
+delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
+my $serving = Local::WebSocketProbe::free_port();
+$serving = Local::WebSocketProbe::free_port() while $serving == $port;
+Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port, port => $serving } );
 my $server  = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths ) : undef;
 my $started = $server && eval { $server->start; 1 };
 SKIP: {
@@ -77,7 +82,7 @@ SKIP: {
 
     my ( $so, $so_status ) = Local::WebSocketProbe::ws_handshake(
         $port,
-        origin => "http://127.0.0.1:$port",
+        origin => "http://127.0.0.1:$serving",
     );
     ok( $so && $so_status && $so_status =~ /101/,
         'an Origin naming this dashboard itself is upgraded' );
@@ -85,7 +90,7 @@ SKIP: {
 
     my ( $alias, $alias_status ) = Local::WebSocketProbe::ws_handshake(
         $port,
-        origin => "http://localhost:$port",
+        origin => "http://localhost:$serving",
     );
     ok( $alias && $alias_status && $alias_status =~ /101/,
         'an Origin naming the localhost alias of the loopback Host is upgraded' );
