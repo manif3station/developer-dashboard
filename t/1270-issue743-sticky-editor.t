@@ -307,19 +307,84 @@ sub _media_blocks {
         'print: exact bar and rail reset wins the cascade in print (after what it resets, importance matched, no comment), or all of it confined to screen' );
     # No-JS / script-failure: a measured bar height may travel
     # in a CSS variable, but the stylesheet alone must still
-    # stand - every rail offset and scroll margin is a plain
-    # length or a var() carrying a px fallback, never a bare
-    # var() that collapses when no script runs.
-    my @offsets;
-    for my $r (@rules) {
-        for my $d ( @{ $r->{decls} } ) {
-            push @offsets, $d
-              if ( $r->{sel} eq '.editor-rail' && $d->{prop} =~ /\A(?:top|max-height)\z/ && $d->{val} !~ /\A(?:none|auto|unset)\z/ )
-              || ( $r->{sel} =~ /\A\.(?:editor-block|instruction-block-editor)\z/ && $d->{prop} eq 'scroll-margin-top' );
+    # stand at the STANDING offsets, not merely carry a px
+    # somewhere (visitor mutants: 0px and 999px fallbacks, and
+    # a later scroll-margin shorthand with a bare var, all
+    # greened a px-exists cell). The effective declaration is
+    # judged per width - cascade order, !important, media
+    # min/max-width, shorthand collected - with every var()
+    # resolved to its fallback (a bare var resolves to
+    # nothing). Rail exactly under the standing 59px desktop
+    # bar; margins clear the standing bar (59 desktop, 77
+    # phone) within the same 32px slack the render cells
+    # allow, so plain 75/96, var+16 with 59/77 fallbacks and
+    # an untouched stylesheet all stand, 0 and 999 never do.
+    my $applies = sub {
+        my ( $ctx, $w ) = @_;
+        return 1 if $ctx eq 'base';
+        return 0 if $blocks[$ctx][1] =~ /@/;
+        for my $arm ( $arms->($ctx) ) {
+            next if $arm =~ /\bprint\b/i || $arm =~ /\bnot\b/i;
+            next if $arm =~ /min-width\s*:\s*(\d+)px/i && $w < $1;
+            next if $arm =~ /max-width\s*:\s*(\d+)px/i && $w > $1;
+            return 1;
+        }
+        return 0;
+    };
+    my $resolve = sub {
+        my ($v) = @_;
+        return undef unless defined $v;
+        1 while $v =~ s/var\(\s*--[\w-]+\s*,\s*([^()]*(?:\([^()]*\)[^()]*)*)\)/$1/;
+        return undef if $v =~ /var\(/;
+        $v =~ s/calc\(/(/g;
+        return $v;
+    };
+    my $px = sub {
+        my $v = $resolve->( $_[0] );
+        return undef unless defined $v;
+        $v =~ s/px\b//g;
+        return undef unless $v =~ /\A[\d\s.+\-()]*\z/ && $v =~ /\d/;
+        my $n = eval $v;
+        return $@ ? undef : $n;
+    };
+    my $top_of = sub {    # first component of a shorthand, parens whole
+        my ($v) = @_;
+        my ( $d, $i ) = ( 0, 0 );
+        while ( $i < length $v ) {
+            my $c = substr $v, $i, 1;
+            $d++ if $c eq '('; $d-- if $c eq ')';
+            last if !$d && $c =~ /\s/ && $i;
+            $i++;
+        }
+        return substr $v, 0, $i;
+    };
+    my $effective = sub {
+        my ( $sel, $w, @props ) = @_;
+        my @c;
+        for my $r (@rules) {
+            next unless $r->{sel} eq $sel && $applies->( $r->{ctx}, $w );
+            for my $d ( @{ $r->{decls} } ) {
+                next unless grep { $d->{prop} eq $_ } @props;
+                push @c, { %$d,
+                    val => $d->{prop} eq 'scroll-margin' ? $top_of->( $d->{val} ) : $d->{val} };
+            }
+        }
+        @c = sort { $a->{imp} <=> $b->{imp} || $a->{off} <=> $b->{off} } @c;
+        return @c ? $c[-1]{val} : undef;
+    };
+    my $rail_top = $px->( $effective->( '.editor-rail', 1280, 'top' ) );
+    my $rail_max = $resolve->( $effective->( '.editor-rail', 1280, 'max-height' ) ) // '';
+    my $max_ok = $rail_max =~ /\A\(\s*100(?:dvh|svh|vh)\s*-\s*(.+)\)\z/s
+      && defined $px->($1) && $px->($1) == 59;
+    my $nojs = defined $rail_top && $rail_top == 59 && $max_ok;
+    for my $case ( [ 1280, 59 ], [ 500, 77 ] ) {
+        for my $sel ( '.editor-block', '.instruction-block-editor' ) {
+            my $m = $px->( $effective->( $sel, $case->[0], 'scroll-margin-top', 'scroll-margin' ) );
+            $nojs = 0 unless defined $m && $m >= $case->[1] && $m <= $case->[1] + 32;
         }
     }
-    ok( @offsets >= 3 && !( grep { $_->{val} =~ /var\(\s*--[\w-]+\s*\)/ || $_->{val} !~ /\d+(?:\.\d+)?px/ } @offsets ),
-        'no-JS: rail offsets and scroll margins stand in the stylesheet alone, plain px or var with a px fallback, never a bare var' );
+    ok( $nojs,
+        'no-JS: effective rail offsets and scroll margins stand at the standing values in the stylesheet alone, shorthand judged, never a bare var, 0px or 999px fallback' );
     ok( $css !~ /https?:\/\//, 'no external asset in the editor stylesheet' );
 }
 
@@ -350,6 +415,16 @@ if ( !$browser || !-x $browser ) {
 my $measure = <<'JS';
 <script>
 window.addEventListener('load', function(){
+ if(window.__dd743_rewrap){ setTimeout(function(){
+   document.querySelector('.editor-topbar span').textContent=window.__dd743_rewrap;
+   var k=0, t=setInterval(function(){
+     var b=document.querySelector('.editor-topbar'), r=document.querySelector('.editor-rail');
+     window.scrollTo(0, (++k)*10); void b.offsetHeight;
+     if(parseFloat(getComputedStyle(r).top) === b.offsetHeight || k > 40){
+       clearInterval(t); dd743measure() } },100); },600); }
+ else dd743measure();
+});
+function dd743measure(){
  var R={}, q=function(s){return document.querySelector(s)},
      qa=function(s){return [].slice.call(document.querySelectorAll(s))};
  var rect=function(e){if(!e)return null;var r=e.getBoundingClientRect();
@@ -388,7 +463,10 @@ window.addEventListener('load', function(){
    ws:getComputedStyle(td).whiteSpace, ov:getComputedStyle(td).overflowX,
    sw:td.scrollWidth, cw:td.clientWidth, sh:td.scrollHeight, ch:td.clientHeight,
    rects:rr(st).concat(rr(sp)), bar:rect(bar),
-   bsh:bar.scrollHeight, bch:bar.clientHeight, bsw:bar.scrollWidth, bcw:bar.clientWidth};
+   bsh:bar.scrollHeight, bch:bar.clientHeight, bsw:bar.scrollWidth, bcw:bar.clientWidth,
+   vis:[td,st,sp,q('#play-button'),q('#editor-save-button')].map(function(e){
+     var c=getComputedStyle(e);
+     return {tr:c.transform, op:c.opacity, vi:c.visibility, lh:c.lineHeight}})};
  var bb=bar.getBoundingClientRect();
  var under=document.elementFromPoint(Math.min(innerWidth-5,400), Math.max(1,bb.top+bb.height/2));
  R.barHit=under?((under.closest&&under.closest('.editor-topbar'))?'topbar':(under.className||under.tagName)):null;
@@ -413,16 +491,16 @@ window.addEventListener('load', function(){
    R.siv={blk:rect(blk), bar:rect(bar)}; }
  var d=document.createElement('pre'); d.id='dd743';
  d.textContent='DD743'+JSON.stringify(R)+'END743'; document.body.appendChild(d);
-});
+}
 </script>
 JS
 
 sub render {
-    my ( $html, $size, $label ) = @_;
+    my ( $html, $size, $label, $extra ) = @_;
     my $dir = tempdir( CLEANUP => 1 );
     my $f = File::Spec->catfile( $dir, 'page.html' );
     open my $h, '>:raw', $f or die "$f: $!";
-    print $h $html, $measure;
+    print $h $html, ( $extra // '' ), $measure;
     close $h or die "$f: $!";
     my $url = 'file://' . $f;
     $url =~ s{\\}{/}g;
@@ -430,7 +508,11 @@ sub render {
         run_bounded(
             command => [ $browser, '--headless=new', '--no-sandbox',
                 '--disable-gpu', '--hide-scrollbars',
-                "--window-size=$size", '--virtual-time-budget=8000',
+                # ResizeObserver delivery is a frame, and under
+                # virtual time threaded animation starves it:
+                # a lawful observer measured stale without this.
+                '--disable-threaded-animation', '--disable-threaded-scrolling',
+                "--window-size=$size", '--virtual-time-budget=15000',
                 '--dump-dom', $url ],
             seconds => 90, label => "743 render $label" );
     };
@@ -456,6 +538,25 @@ sub title_whole {
       && $t->{sw} <= $t->{cw} + 1 && $t->{sh} <= $t->{ch} + 1
       && $t->{bsh} <= $t->{bch} + 1 && $t->{bsw} <= $t->{bcw} + 1
       && @{ $t->{rects} } >= 2;
+    # Visible, not only laid out: a scale transform shrinks
+    # the title with its computed font and layout untouched,
+    # and opacity 0 keeps every hit test. Transform none on
+    # the title group, strong and span; opacity 1 and visible
+    # for title, Play and Save; line-height never squashed
+    # under the font (standing is normal). Clip-path, mask and
+    # transparent colour are sabotage class, the hostile diff
+    # read owns them, not enumerated here.
+    return 0 unless $t->{vis} && @{ $t->{vis} } == 5;
+    for my $i ( 0 .. 4 ) {
+        my $v = $t->{vis}[$i];
+        return 0 if $v->{op} ne '1' || $v->{vi} ne 'visible';
+        return 0 if $i < 3 && $v->{tr} ne 'none';
+    }
+    for my $c ( [ 1, 17 ], [ 2, 13 ] ) {
+        my $lh = $t->{vis}[ $c->[0] ]{lh};
+        return 0 unless $lh eq 'normal'
+          || ( $lh =~ /\A([\d.]+)px\z/ && $1 >= $c->[1] * 1.1 );
+    }
     for my $r ( @{ $t->{rects} } ) {
         return 0 if $r->{t} < $t->{bar}{t} - 1 || $r->{b} > $t->{bar}{b} + 1
           || $r->{l} < $t->{bar}{l} - 1 || $r->{r} > $t->{bar}{r} + 1;
@@ -474,15 +575,15 @@ sub title_whole {
 sub below_bar { my ( $t, $b ) = @_; $t >= $b - 2 && $t <= $b + 32 }
 
 SKIP: {
-    # 42 render cells stand below (21 desktop, 901, 900,
-    # 10 phone, root, 3 short, short phone, 4 long-title). A skip names
+    # 43 render cells stand below (21 desktop, 901, 900,
+    # 10 phone, root, 3 short, short phone, 4 long-title, rewrap). A skip names
     # every one: a leg without Chromium never greens by
     # losing cells from the count.
-    skip 'no Chromium on this host: 743 render cells unrun, never passes (gate leg must carry Chromium)', 42
+    skip 'no Chromium on this host: 743 render cells unrun, never passes (gate leg must carry Chromium)', 43
       if !$browser;
 
     my $d = render( $long_html, '1280,600', 'desktop' );
-    ok( $d, 'desktop: real render measured' ) or skip 'desktop render failed', 41;
+    ok( $d, 'desktop: real render measured' ) or skip 'desktop render failed', 42;
     ok( $d->{entries} == 19 && $d->{names}[-1] eq 'CODE12' && $d->{docH} > $d->{vh} * 4,
         'desktop premise: 19 rail entries to CODE12, page many viewports tall' );
     ok( $d->{railSH} > $d->{vh},
@@ -541,7 +642,7 @@ SKIP: {
         '900px: phone side, bar sticky, rail keeps its standing layout' );
 
     my $p = render( $long_html, '500,700', 'phone' );
-    ok( $p, 'phone: real render measured' ) or skip 'phone render failed', 18;
+    ok( $p, 'phone: real render measured' ) or skip 'phone render failed', 19;
     ok( $p->{vw} == 500 && near( $p->{barB}{t}, 0 ) && $p->{play}{t} >= 0 && $p->{save}{b} <= $p->{vh},
         'phone: Play and Save in reach at the bottom' );
     is( $p->{playHit}, 'play-button', 'phone: Play hit-testable at the bottom' );
@@ -570,7 +671,7 @@ SKIP: {
         'root editor: bar sticky over the chrome strip too, not only the named route' );
 
     my $s = render( $short_html, '1280,1400', 'short' );
-    ok( $s, 'short: real render measured' ) or skip 'short render failed', 7;
+    ok( $s, 'short: real render measured' ) or skip 'short render failed', 8;
     ok( near( $s->{bar0}{t}, 0 ) && near( $s->{rail0}{t}, $s->{bar0}{b} )
           && $s->{railSH} <= $s->{railCH} + 1,
         'short page: chrome in its standing place, rail does not scroll' );
@@ -620,12 +721,37 @@ SKIP: {
           && $vd->{siv} && below_bar( $vd->{siv}{blk}{t}, $vd->{siv}{bar}{b} )
           && title_whole( $vd, $vt_title ),
         'very long title 901px: however tall the bar wraps, rail under the real bar, title whole, actions hit-testable' );
+    # Rewrap after load: the title lengthens well after any
+    # load or load+setTimeout measure has run, frames pass,
+    # and the rail and margin must follow the new bar height.
+    # A measure-once shape is stale in real use and reds here;
+    # an observer (or equivalent) follows.
+    # Harness frame starvation, measured 20 Dec: headless
+    # virtual time delivers no ResizeObserver frame in about
+    # half of fresh renders however long the page polls, so
+    # the fresh render is retried bounded. A load-only shape
+    # is stale in every attempt; an observer follows in any
+    # render whose frame is delivered.
+    my ( $rw, $attempts );
+    for my $try ( 1 .. 8 ) {
+        $attempts = $try;
+        $rw = render( $long_html, '901,600', 'rewrap',
+            "<script>window.__dd743_rewrap = '- $lt_title';</script>" );
+        last if $rw && near( $rw->{railB}{t}, $rw->{barB}{b} );
+    }
+    diag( 'rewrap bar h=' . ( $rw ? $rw->{barB}{h} : '?' )
+          . ' rail t=' . ( $rw ? $rw->{railB}{t} : '?' ) . " attempts=$attempts" );
+    ok( $rw && $rw->{vw} == 901 && $rw->{barB}{h} > 59 && near( $rw->{barB}{t}, 0 )
+          && $rw->{railP} eq 'sticky' && near( $rw->{railB}{t}, $rw->{barB}{b} )
+          && $rw->{siv} && below_bar( $rw->{siv}{blk}{t}, $rw->{siv}{bar}{b} )
+          && title_whole( $rw, $lt_title ),
+        'rewrap after load: title lengthened after load, rail and margin follow the new bar height, never a stale load-only measure' );
     # Harness bound, named never claimed: --dump-dom renders at
-    # one fixed window size, so a live resize across 901/900 or
-    # a title rewrap after load has no cell here. A measured
-    # shape must therefore re-measure on resize/observer by
-    # construction; the hostile diff read and Ada eyeball own
-    # that road, and no cell above claims it judged.
+    # one fixed window size, so a live resize across the
+    # 901/900 breakpoint has no cell here. The hostile diff
+    # read and Ada eyeball own breakpoint crossing, and no
+    # cell above claims it judged. Title rewrap after load is
+    # judged above.
 }
 
 done_testing();
