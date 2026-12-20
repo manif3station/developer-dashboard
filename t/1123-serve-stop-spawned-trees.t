@@ -2487,11 +2487,18 @@ sub _await_frame1 {
 #     bound at <epoch>", labels naming their helper.
 #   _heartbeat_sleep($seconds,$label) - inline sleeps sliced
 #     (no slice past 0.25s) through the same clock.
-#   Bound parameters on _drive_ws (7th, default 150) and
-#     _drive_ajax (7th/8th, defaults 60/10); every default,
-#     judgement, poll deadline and return byte-unchanged.
+#   Bound parameters on _drive_ws (7th $bound, written
+#     $bound = 150 if !defined $bound) and _drive_ajax
+#     (7th/8th $census_bound/$record_bound, likewise 60/10),
+#     ajax phases labelled '_drive_ajax census' and
+#     '_drive_ajax record'; every default, judgement, poll
+#     deadline, scale seat and return byte-unchanged. Every
+#     parent poll loop calls _heartbeat in its body (the
+#     global clock diags only when due); _await_staging keeps
+#     its own 479 beat.
 # Beats are diag only: no bound, scale or premise moves.
-# DD1123_HEARTBEAT_PINS_ONLY=1 runs this block alone, fast.
+# DD1123_HEARTBEAT_PINS_ONLY=1 is a direct-run section aid
+# only: it refuses under prove/harness, never a whole.
 {
     my $hb_capture = sub {
         my ($code) = @_;
@@ -2553,9 +2560,9 @@ sub _await_frame1 {
         my $t0 = Time::HiRes::time();
         my ( $buf, $r, $err ) = $hb_capture->( sub { _await_exit( $hb_sleeper, 4 ) } );
         my @b = $hb_beats->( $buf, '_await_exit' );
-        my $gaps_ok = @b >= 2;
-        $gaps_ok = 0 if @b && $b[0][3] - $t0 > 1.2;
-        for my $i ( 1 .. $#b ) { $gaps_ok = 0 if $b[$i][3] - $b[ $i - 1 ][3] > 1.5 }
+        my $gaps_ok = @b >= 4;
+        $gaps_ok = 0 if @b && $b[0][3] - $t0 > 2.0;
+        for my $i ( 1 .. $#b ) { $gaps_ok = 0 if $b[$i][3] - $b[ $i - 1 ][3] > 2.5 }
         ok( !$err && $r->[0] == 0 && $gaps_ok
               && ( grep { $_->[2] == 4 } @b ) == @b,
             '732: _await_exit beats on the global clock with label, elapsed, bound and timestamp, first beat prompt, return 0 unchanged' )
@@ -2576,7 +2583,8 @@ sub _await_frame1 {
     for my $road (@hb_roads) {
         my ( $buf, $r, $err ) = $hb_capture->( $road->[1] );
         my @b = $hb_beats->( $buf, $road->[0] );
-        ok( !$err && defined $r->[0] && $r->[0] eq $road->[2] && @b >= 2,
+        ok( !$err && defined $r->[0] && $r->[0] eq $road->[2] && @b >= 2
+              && ( grep { $_->[2] == 3 && $_->[1] >= 0 && $_->[1] <= 6 } @b ) == @b,
             "732: $road->[0] beats through a silent wait and answers unchanged" )
           or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
     }
@@ -2675,10 +2683,14 @@ sub _await_frame1 {
                 return @out;
             } );
         alarm 0;
-        my @b = $hb_beats->( $buf, '_drive_ajax' );
-        ok( !$err && $r->[1] && !@{ $r->[1] } && @b >= 2,
-            '732: _drive_ajax takes bounds, beats through census and record waits, empty pairs unchanged' )
-          or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
+        my @c = $hb_beats->( $buf, '_drive_ajax census' );
+        my @w = $hb_beats->( $buf, '_drive_ajax record' );
+        ok( !$err && $r->[1] && !@{ $r->[1] } && @c >= 2 && @w >= 2
+              && ( grep { $_->[2] == 3 } @c ) == @c
+              && ( grep { $_->[2] == 2 } @w ) == @w
+              && $w[0][3] >= $c[-1][3],
+            '732: _drive_ajax beats each phase separately, census bound 3 then record bound 2, empty pairs unchanged' )
+          or diag("err=$err census=" . scalar(@c) . " record=" . scalar(@w) . " buf=$buf");
         kill 'KILL', $_->[0] for @known_pairs[ $known_before .. $#known_pairs ];
     }
 
@@ -2703,80 +2715,216 @@ sub _await_frame1 {
     }
     kill 'KILL', $hb_sleeper;
 
-    # Source guard, with its own mutant in-cell: no long
-    # deadline loop without a beat in its block, no long
-    # inline sleep outside _heartbeat_sleep. Heredoc child
-    # programs are not parent silence and are stripped.
-    my $hb_guard = sub {
+    # Source guard (Marta attack): comments and quoted
+    # child programs stripped, loop bodies extracted by
+    # brace balance, and the beat judged INSIDE the body -
+    # a beat in a comment, before the loop or after it
+    # reds. Every parent while/until/for loop that sleeps
+    # or reads time() must beat in its body, every deadline
+    # of 10s or more (any variable name, literal or variable
+    # bound) must reach a beating loop or a beating helper,
+    # no sleep of 6s or more or of a variable outside
+    # _heartbeat_sleep/_await_staging, no modifier sleep
+    # loop. Short for-loops whose literal count times
+    # literal sleep is under 10s are the one exemption.
+    # Honest limit, named: this is a brace/comment/string
+    # lexer, not a Perl parser - a wait spelled through
+    # eval, a computed sub name or select() as sleep would
+    # escape it; no such road stands in the file today and
+    # hostile diff review owns that class.
+    my $hb_strip = sub {
         my ($src) = @_;
         my @lines;
         my $tag;
         for my $line ( split /\n/, $src ) {
-            if ( defined $tag ) { $tag = undef if $line =~ /^\Q$tag\E\s*$/; next }
+            if ( defined $tag ) { $tag = undef if $line =~ /^\Q$tag\E\s*$/; push @lines, q{}; next }
             if ( $line =~ /<<'(\w+)'/ ) { $tag = $1 }
+            $line =~ s/^\s*#.*$//;
+            $line =~ s/\s#\s.*$//;
+            $line =~ s/'(?:\\.|[^'\\])*'//g;
+            $line =~ s/"(?:\\.|[^"\\])*"//g;
             push @lines, $line;
         }
+        return join "\n", @lines;
+    };
+    my $hb_guard = sub {
+        my ($src) = @_;
+        my $t = $hb_strip->($src);
+        $t =~ s/^sub (?:_heartbeat\w*|_await_staging) \{.*?^\}//gms;
+        my @loops;
+        while ( $t =~ /\b(?:while|until|for|foreach)\s*(?:\([^\n;]*?(?:\([^\n]*?\))?[^\n;]*?\))?\s*\{/g ) {
+            my ( $start, $head, $brace ) = ( $-[0], $&, pos($t) - 1 );
+            my $depth = 0;
+            my $end   = length $t;
+            for my $i ( $brace .. length($t) - 1 ) {
+                my $c = substr( $t, $i, 1 );
+                $depth++ if $c eq '{';
+                $depth-- if $c eq '}';
+                if ( $depth == 0 ) { $end = $i; last }
+            }
+            push @loops, [ $start, $head, substr( $t, $brace, $end - $brace + 1 ) ];
+            pos($t) = $brace + 1;
+        }
         my @bad;
+        for my $l (@loops) {
+            my ( $start, $head, $body ) = @$l;
+            next if $body =~ /_heartbeat\(/;
+            my $sleeps = $body =~ /(?:Time::HiRes::)?\bsleep\s*[\(\d\$]/;
+            next if !$sleeps && $head !~ /\btime\(\)/;
+            if ( $head =~ /\(\s*1\s*\.\.\s*(\d+)\s*\)/ ) {
+                my $n = $1;
+                my @s = $body =~ /(?:Time::HiRes::)?\bsleep\s*\(?\s*(\d+(?:\.\d+)?)/g;
+                next if @s && $n * ( sort { $b <=> $a } @s )[0] < 10
+                  && $body !~ /\bsleep\s*\(?\s*\$/;
+            }
+            my $line = 1 + ( () = substr( $t, 0, $start ) =~ /\n/g );
+            push @bad, "silent loop near line $line: $head";
+        }
+        my @lines = split /\n/, $t;
         for my $i ( 0 .. $#lines ) {
-            if ( $lines[$i] =~ /\$\w*(?:deadline|dl|until)\w*\s*=\s*(?:Time::HiRes::)?time\(\)\s*\+\s*(\d+)/
-                && $1 >= 40 )
-            {
-                my $end = $i + 20 < $#lines ? $i + 20 : $#lines;
-                my $window = join "\n", @lines[ $i .. $end ];
-                push @bad, "silent $1 s deadline: $lines[$i]"
-                  if $window !~ /_heartbeat\(|_await_staging\(|_await_serve_ready\(/;
+            my $l = $lines[$i];
+            push @bad, "modifier sleep loop line " . ( $i + 1 ) . ": $l"
+              if $l =~ /\bsleep\s*\(?[^\n;]*\b(?:while|until|for)\b/
+              && $l !~ /^\s*(?:while|until|for)\b/;
+            while ( $l =~ /(?:^|[;{}])\s*(?:Time::HiRes::)?sleep\s*\(?\s*(\$\w+|\d+(?:\.\d+)?)/g ) {
+                my $v = $1;
+                push @bad, "long or variable sleep line " . ( $i + 1 ) . ": $l"
+                  if $v =~ /^\$/ || $v >= 6;
             }
-            if ( $lines[$i] =~ /Time::HiRes::sleep\(\s*(\d+(?:\.\d+)?)\s*\)/ && $1 >= 10 ) {
-                push @bad, "long inline sleep: $lines[$i]";
-            }
+        }
+        while ( $t =~ /\$(\w+)\s*=\s*(?:Time::HiRes::)?time\(\)\s*\+\s*(\(\s*\$\w+\s*(?:\|\||\/\/)\s*\d+\s*\)|\$\w+|\d+(?:\.\d+)?)/g ) {
+            my ( $var, $bound, $pos ) = ( $1, $2, $-[0] );
+            next if $bound =~ /^\d/ && $bound < 10;
+            my $after = substr( $t, $pos, 4000 );
+            next if $after =~ /(?:_await_staging|_await_serve_ready)\([^;]*\$\Q$var\E\b/s;
+            my @cand = grep {
+                $_->[0] > $pos && $_->[0] < $pos + 4000
+                  && ( $_->[1] . $_->[2] ) =~ /\$\Q$var\E\b/
+            } @loops;
+            push @bad, "deadline \$$var + $bound reaches no beating loop"
+              if !grep { $_->[2] =~ /_heartbeat\(/ } @cand;
         }
         return @bad;
     };
     {
-        my @mutant = $hb_guard->(
-            "my \$deadline = time() + 120;\nwhile (time() < \$deadline) { Time::HiRes::sleep(0.5); }\n"
-              . "Time::HiRes::sleep(40);\n" );
-        ok( @mutant == 2,
-            '732: the source guard itself reds a planted silent deadline and a planted sleep 40 (mutant)' )
-          or diag( 'mutant findings: ' . join( '; ', @mutant ) );
+        my $loop = "while (time() < \$x) { Time::HiRes::sleep(0.5); }\n";
+        my @mutants = (
+            [ 'comment beat',  "my \$x = time() + 120;\nwhile (time() < \$x) { # _heartbeat(1)\n Time::HiRes::sleep(0.5); }\n" ],
+            [ 'beat before',   "_heartbeat(1);\nmy \$x = time() + 120;\n$loop" ],
+            [ 'beat after',    "my \$x = time() + 120;\n$loop" . "_heartbeat(1);\n" ],
+            [ 'end name',      "my \$end = time() + 120;\nwhile (time() < \$end) { sleep 1; }\n" ],
+            [ 'settle name',   "my \$settle = time() + 45;\nwhile (time() < \$settle) { sleep 1; }\n" ],
+            [ 'bare sleep',    "sleep 120;\n" ],
+            [ 'variable sleep',"sleep(\$n);\n" ],
+            [ 'variable bound',"my \$x = time() + \$bound;\n$loop" ],
+            [ 'waited loop',   "while (\$waited < 240) { Time::HiRes::sleep(1); \$waited++; }\n" ],
+            [ 'for sleeps',    "for (1 .. 100) { Time::HiRes::sleep(0.5); }\n" ],
+            [ 'stacked 30s',   join( q{}, map { "my \$d$_ = time() + 30;\nwhile (time() < \$d$_) { sleep 1; }\n" } 1 .. 7 ) ],
+            [ 'stacked sleep9', "Time::HiRes::sleep(9);\n" x 21 ],
+            [ 'modifier',      "Time::HiRes::sleep(0.05) while !-e \$gate;\n" ],
+            [ 'busy deadline', "my \$x = time() + 60;\nwhile (time() < \$x) { poll(); }\n" ],
+        );
+        my @escaped = grep { !$hb_guard->( $_->[1] ) } @mutants;
+        my @good = $hb_guard->(
+            "my \$x = time() + 120;\nwhile (time() < \$x) { _heartbeat(1); Time::HiRes::sleep(0.5); }\n"
+              . "_heartbeat_sleep(40, 1);\nfor (1 .. 20) { Time::HiRes::sleep(0.1); }\n" );
+        ok( !@escaped && !@good,
+            '732: the guard reds comment/before/after beats and every named silent shape, and passes a beating loop (mutants)' )
+          or diag( 'escaped: ' . join( ', ', map { $_->[0] } @escaped )
+              . ' good flagged: ' . join( '; ', @good ) );
 
         my $path = File::Spec->catfile( $Bin, '1123-serve-stop-spawned-trees.t' );
         open my $sfh, '<', $path or die $!;
-        my $src = do { local $/; <$sfh> };
+        my $raw = do { local $/; <$sfh> };
         close $sfh;
+        my $src = $raw;
         $src =~ s/\A.*?(?=^plan skip_all)//ms;    # child modes are not parent waits
         $src =~ s/# Issue 732 pins begin\..*?# Issue 732 pins end\.//s;
         $src =~ s/^__END__.*//ms;
         my @bad = $hb_guard->($src);
         ok( !@bad,
-            '732: no parent deadline of 40s or more without a beat in its block, no long inline sleep' )
+            '732: every parent poll loop beats in its body, no long or variable inline sleep, no silent deadline' )
           or diag( join( "\n", @bad ) );
 
-        my %want = (
-            _wait_dead => [], _await_exit => [], _await_http => [],
-            _await_port_timewait_clear => [90], _clear_port_holders => [20],
-            _await_census => [30], _drive_ajax => [ 60, 10 ],
-            _drive_ws => [150], _await_frame1 => [40], _run_form => [180],
-        );
+        # Exact seats, comments and strings stripped: a
+        # bound or scale cut in this same file reds here.
+        my $t = $hb_strip->($src);
+        my %body;
+        for my $sub (qw(_wait_dead _await_exit _await_http _http_status
+            _await_port_timewait_clear _clear_port_holders _await_census
+            _drive_ajax _drive_ws _await_frame1 _run_form _await_companion
+            _start_serve))
+        {
+            ($body{$sub}) = $t =~ /^sub \Q$sub\E \{(.*?)^\}/ms;
+        }
         my @missing;
-        for my $sub ( sort keys %want ) {
-            my ($body) = $src =~ /^sub \Q$sub\E \{(.*?)^\}/ms;
-            if ( !defined $body ) { push @missing, "$sub absent"; next }
-            push @missing, "$sub never beats"
-              if $sub ne '_run_form' && $body !~ /_heartbeat\(/;
-            push @missing, '_await_http beats only one side of its long probe'
-              if $sub eq '_await_http' && ( () = $body =~ /_heartbeat\(/g ) < 2;
-            for my $n ( @{ $want{$sub} } ) {
-                push @missing, "$sub default $n moved" if $body !~ /\b$n\b/;
-            }
+        push @missing, "$_ absent" for grep { !defined $body{$_} } keys %body;
+        my %exact = (
+            _run_form => [ qr/_await_exit\(\s*\$pid,\s*180\s*\)/ ],
+            _await_port_timewait_clear =>
+              [ qr/time\(\)\s*\+\s*\(\s*\$bound\s*\|\|\s*90\s*\)/, qr/sleep\(0\.5\)/ ],
+            _clear_port_holders =>
+              [ qr/\$bound\s*=\s*20\s+if\s+!defined\s+\$bound/, qr/sleep\(0\.25\)/ ],
+            _await_census  => [ qr/\(\s*\$bound\s*\|\|\s*30\s*\)/, qr/sleep\(0\.25\)/ ],
+            _await_frame1  => [ qr/\(\s*\$bound\s*\|\|\s*40\s*\)/, qr/sleep\(0\.25\)/ ],
+            _await_exit    => [ qr/time\(\)\s*\+\s*\$bound\b/,     qr/sleep\(0\.25\)/ ],
+            _wait_dead     => [ qr/time\(\)\s*\+\s*\$bound\b/,     qr/sleep\(0\.25\)/ ],
+            _await_http    => [ qr/time\(\)\s*\+\s*\$bound\b/,     qr/sleep\(0\.5\)/ ],
+            _http_status   => [ qr/Time::HiRes::time\(\)\s*\+\s*10\b/ ],
+            _drive_ws      => [ qr/\$bound\s*=\s*150\s+if\s+!defined\s+\$bound/,
+                                qr/time\(\)\s*\+\s*\$bound\b/, qr/sleep\(0\.25\)/ ],
+            _drive_ajax    => [ qr/\$census_bound\s*=\s*60\s+if\s+!defined\s+\$census_bound/,
+                                qr/\$record_bound\s*=\s*10\s+if\s+!defined\s+\$record_bound/,
+                                qr/time\(\)\s*\+\s*\$census_bound\b/,
+                                qr/time\(\)\s*\+\s*\$record_bound\b/ ],
+            _await_companion => [ qr/while\s*\(\s*\$waited\s*<\s*240\s*\)/,
+                                  qr/_await_frame1\(\s*\$census,\s*20\s*\)/ ],
+            _start_serve     => [ qr/Time::HiRes::time\(\)\s*\+\s*180\b/ ],
+        );
+        for my $sub ( sort keys %exact ) {
+            next if !defined $body{$sub};
+            push @missing, "$sub exact seat $_ moved"
+              for grep { $body{$sub} !~ $_ } @{ $exact{$sub} };
+        }
+        # _await_http beats both sides of the probe itself,
+        # in order, comments already stripped.
+        if ( defined $body{_await_http} ) {
+            my $b = $body{_await_http};
+            my $probe = index( $b, '_http_status(' );
+            push @missing, '_await_http no beat before its probe'
+              if $probe < 0 || substr( $b, 0, $probe ) !~ /_heartbeat\(/;
+            push @missing, '_await_http no beat after its probe'
+              if $probe < 0 || substr( $b, $probe ) !~ /_heartbeat\(/;
+        }
+        # Scale: 14 workers at every form seat, 12 ajax
+        # trees with their census counts, inline long bounds.
+        push @missing, 'form section no longer starts 14 workers'
+          if $t !~ /_start_serve\(\s*\$home,\s*\$port,\s*14,\s*\$tag\s*\)/;
+        my $w14 = () = $raw =~ /--workers',\s*14\b/g;
+        push @missing, "workers-14 CLI seats $w14, not 3" if $w14 != 3;
+        my ($set) = $raw =~ /my \@AJAX_SET = \((.*?)\n\);/s;
+        my @rows = defined $set ? ( $set =~ /^\s*\[ '([\w.-]+)',\s*q\{\},\s*'[\w-]+',\s*(\d+) \]/gm ) : ();
+        my %trees = @rows;
+        push @missing, 'ajax set is not the 12 trees at their counts'
+          if join( q{,}, map { "$_=$trees{$_}" } sort keys %trees ) ne
+          'daemon.pl=2,deep.pl=6,detached.pl=1,escapee.pl=3,leaf.pl=1,orphan.pl=2,slowterm.pl=2,stubborn-child.pl=2,stubborn-root.pl=2,tree.pl=3,two.pl=2,wide.pl=9';
+        for my $n ( 45, 60, 90, 120 ) {
+            push @missing, "inline $n s deadline gone"
+              if $t !~ /time\(\)\s*\+\s*$n\b/;
         }
         ok( !@missing,
-            '732: every helper beats (http both sides of the probe), every default bound unmoved' )
+            '732: exact call, default, poll and scale seats unmoved, http beats both sides of its probe' )
           or diag( join( '; ', @missing ) );
     }
 }
 # Issue 732 pins end.
-if ( $ENV{DD1123_HEARTBEAT_PINS_ONLY} ) { done_testing(); exit 0; }
+if ( $ENV{DD1123_HEARTBEAT_PINS_ONLY} ) {
+    die "DD1123_HEARTBEAT_PINS_ONLY refuses under prove/harness: a section is never the whole file\n"
+      if $ENV{HARNESS_ACTIVE};
+    diag('732 SECTION ONLY: heartbeat pins alone, NOT the whole t/1123, never a whole-file verdict');
+    done_testing();
+    exit 0;
+}
 
 # The bystander runtime: a second home with its own serve,
 # standing across the first form section. It is created in
