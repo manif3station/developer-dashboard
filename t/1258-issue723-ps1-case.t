@@ -28,8 +28,39 @@ use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 
-plan skip_all => 'issue 723 Windows case identity is Windows-only; POSIX/macOS named unrun here, never a pass'
-  if $^O ne 'MSWin32';
+
+# POSIX // parity (hostile fault 3): judged at the compiled C seam,
+# because staging a real / layer through the helper would chmod the
+# leg's root. same_or_descendant_path, so either fix road passes
+# (Windows-only class split, or POSIX // collapsed in identity).
+if ( $^O ne 'MSWin32' ) {
+    my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $tmp = File::Temp->newdir;
+    open my $cfh, '>', "$tmp/p723.c" or die $!;
+    print {$cfh} "#define PERL_NO_GET_CONTEXT\n#include \"EXTERN.h\"\n#include \"perl.h\"\n#include \"XSUB.h\"\n#include \"Ps1Engine.h\"\n",
+      'int main(int argc,char**argv){ printf("%d %d %d %d\n",',
+      ' same_or_descendant_path("//nonexist723/x","/"),',
+      ' same_or_descendant_path("/nonexist723/x","/"),',
+      ' same_or_descendant_path(argv[1],argv[2]),',
+      ' same_or_descendant_path("/nonexist723evil/x","/nonexist723")); return 0; }' . "\n";
+    close $cfh;
+    my $core = $Config::Config{archlibexp} . '/CORE';
+    my $link = $^O eq 'darwin' ? '-Wl,-undefined,dynamic_lookup' : '-Wl,--unresolved-symbols=ignore-all';
+    my $cc = ( split / /, $Config::Config{cc} )[0];
+    my $build = qx{$cc -I$core -I$repo/xlib $tmp/p723.c -o $tmp/p723 $link -lm 2>&1};
+  SKIP: {
+        skip "C seam harness did not build on this leg ($build), named unrun never a pass", 4 if !-x "$tmp/p723";
+        my $exist = File::Temp->newdir;
+        my $out = qx{$tmp/p723 //${\substr("$exist",1)} $exist};
+        chomp $out; my @r = split / /, $out;
+        is( $r[0], 1, 'POSIX //: nonexistent // spelling descends from root exactly as before 723' );
+        is( $r[1], 1, 'POSIX control: plain nonexistent descends from root' );
+        is( $r[2], 1, 'POSIX control: existing // path resolves onto itself' );
+        is( $r[3], 0, 'POSIX control: sibling prefix still refused' );
+    }
+    done_testing();
+    exit 0;
+}
 
 my $REPO = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
 my $HELPER = File::Spec->catfile( $REPO, 'share', 'private-cli', 'ps1' );
@@ -54,10 +85,12 @@ sub _diag {
 }
 
 sub _run_ps1 {
-    my ( $home, $cwd, $state ) = @_;
+    my ( $home, $cwd, $state, $extra_env ) = @_;
+    $extra_env ||= {};
     local %ENV = %ENV;
     delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
     $ENV{HOME} = $home;
+    $ENV{$_} = $extra_env->{$_} for keys %$extra_env;
     $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state;
     $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
     $ENV{PERL5LIB} = join $Config::Config{path_sep},
@@ -283,12 +316,23 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
     like( $out0, qr/\x{2705}M/, "$label valid twin: ancestor collector renders same-case" );
     like( $out0, qr/\x{2705}X/, "$label valid twin: unstopped X renders, so stopped absence is read not dropped" );
     my $pkey = _collectors( lc $home, uc $cwd, $state, extra => ['midprobe723'] );
+    # Exact Perl key SET: a hashed root per runtime layer (hostile
+    # fault 1, my one-root cell red a correct fix). Perl derives
+    # both supplied layer spellings itself.
+    my $perl_paths = Developer::Dashboard::PathRegistry->new(
+        home => lc $home, cwd => uc $cwd,
+        workspace_roots => [ uc $cwd ], project_roots => [ uc $cwd ] );
+    my @layer_keys = sort map { $perl_paths->_state_root_key($_) } $perl_paths->runtime_roots;
+    is( scalar @layer_keys, 2, "$label valid premise: Perl has two layer keys" );
+    isnt( $layer_keys[0], $layer_keys[1], "$label valid premise: layer keys distinct" );
+    ok( ( grep { $_ eq $pkey } @layer_keys ), "$label valid premise: runtime key in the set" );
     my ( $rc, $out, $err ) = _run_ps1( lc $home, uc $cwd, $state );
     is( $rc, 0, "$label valid miscased: renders" ) or diag $err;
     is( scalar( () = $out =~ /\x{2705}M/g ), 1, "$label valid miscased: ancestor layer exactly once" );
     is( scalar( () = $out =~ /\x{2705}K/g ), 1, "$label valid miscased: home exactly once beside it" );
     unlike( $out, qr/[\x{2705}\x{1F6A8}]X/, "$label valid miscased: stopped read and off" );
-    is_deeply( _roots($state), [$pkey], "$label valid miscased: Perl's one root" );
+    is_deeply( _roots($state), \@layer_keys,
+        "$label valid miscased: exactly Perl's layer key set, none dropped, no duplicate-case extra" );
 }
 
 # Drive-root boundary: the two cells below are PERL CONTROLS only
@@ -450,6 +494,73 @@ for my $arm ( [ 'no-git', 0 ], [ 'git', 1 ] ) {
   SKIP: {
         skip 'UNC cwd needs a share and drive-relative cwd is not a helper spelling, named unrun never passes', 2;
     }
+}
+
+# 8. secure_dir_permissions missed seat (hostile fault 2): a
+# miscased CONFIGS subdir inside the home layer now matches the
+# layer by identity, so abs2rel must agree with Perl Win32 ("sub"),
+# never die not-a-lexical-descendant. Git branch abs2rel stays
+# exact: its path is built from origin_dir itself, and the branch
+# case below must survive verbatim.
+{
+    my $base = File::Temp->newdir;
+    my $home = File::Spec->catdir( $base, 'MixedCase723' );
+    my $cwd  = File::Spec->catdir( $home, 'work' );
+    make_path( $cwd, File::Spec->catdir( $home, '.developer-dashboard' ) );
+    my $layer = File::Spec->catdir( $home, '.developer-dashboard' );
+    my $sub = File::Spec->catdir( $layer, 'Sub723' );
+    require File::Spec::Win32;
+    is( File::Spec::Win32->abs2rel( uc $sub, $layer ), 'SUB723',
+        'configs premise: Perl Win32 abs2rel miscased is the plain suffix' );
+    my ( $rc0, $out0, $err0 ) = _run_ps1( $home, $cwd, File::Spec->catdir( $base, 'st0' ),
+        { DEVELOPER_DASHBOARD_CONFIGS => $sub } );
+    is( $rc0, 0, 'configs control: same-case subdir renders' ) or diag $err0;
+    my ( $rc, $out, $err ) = _run_ps1( $home, $cwd, File::Spec->catdir( $base, 'st' ),
+        { DEVELOPER_DASHBOARD_CONFIGS => uc $sub } );
+    is( $rc, 0, 'configs miscased: no lexical-descendant die' ) or diag $err;
+    unlike( $err, qr/lexical descendant/, 'configs miscased: seat named clean' );
+    like( $out, qr/\d{4}-\d{2}-\d{2}/, 'configs miscased: real render' );
+    ok( -d $sub, 'configs miscased: the one real subdir stands' );
+    # Git branch exactness control.
+    my $repo = File::Spec->catdir( $home, 'repo723' );
+    make_path( File::Spec->catdir( $repo, '.git', 'refs', 'remotes', 'origin' ) );
+    for my $f ( File::Spec->catfile( $repo, '.git', 'HEAD' ),
+                File::Spec->catfile( $repo, '.git', 'refs', 'remotes', 'origin', 'Case723Mixed' ) ) {
+        open my $fh, '>', $f or die $!;
+        print {$fh} "0123456789abcdef0123456789abcdef01234567\n"; close $fh;
+    }
+    my ( $rcg, $outg, $errg ) = _run_ps1( $home, $repo, File::Spec->catdir( $base, 'stg' ) );
+    is( $rcg, 0, 'git branch control: renders' ) or diag $errg;
+    like( $outg, qr{origin/Case723Mixed}, 'git branch: case exact verbatim, abs2rel not folded there' );
+}
+
+# 9. Req3 wide API (hostile fault 4, Ryan: no tolerant bound): an
+# ASCII component under a case-sensitive NON-ASCII governing
+# parent. CreateFileA on UTF-8 bytes fails and folds; wide must not.
+# Denied/vanished: a vanished parent cannot be proven case-sensitive
+# and access-0 denied is not stageable as the leg user, named below.
+{
+    my $base = File::Temp->newdir;
+    my $leaf = "caf\x{e9}Sensitive723"; utf8::encode($leaf);
+    my $dir = File::Spec->catdir( $base, $leaf );
+    make_path($dir);
+    my $set_out = qx{fsutil.exe file setCaseSensitiveInfo "$dir" enable 2>&1};
+    diag "723 fsutil non-ASCII rc=$? $set_out";
+    make_path( File::Spec->catdir( $dir, 'CaseHome' ) );
+    my $distinct = eval { make_path( File::Spec->catdir( $dir, 'casehome' ) );
+        opendir my ($dh), $dir or die; my @d = grep { /casehome/i } readdir $dh; closedir $dh; @d == 2 };
+  SKIP: {
+        skip 'non-ASCII case-sensitive directory not stageable on this leg, named unrun never a pass', 2
+          if !$distinct;
+        my $home = File::Spec->catdir( $dir, 'CaseHome' );
+        my $cwd  = File::Spec->catdir( $dir, 'casehome', 'Sub' );
+        make_path($cwd);
+        _broken_layer( File::Spec->catdir( $dir, 'casehome' ) );
+        my ( $rc, $out, $err ) = _run_ps1( $home, $cwd, File::Spec->catdir( $base, 'st' ) );
+        is( $rc, 0, 'req3 wide: ASCII component under case-sensitive non-ASCII parent never folded' ) or diag $err;
+        like( $out, qr/\d{4}-\d{2}-\d{2}/, 'req3 wide: real render' );
+    }
+  SKIP: { skip 'denied/vanished governing parent not stageable with proven sensitivity, named unrun never claimed', 1; }
 }
 
 done_testing();
