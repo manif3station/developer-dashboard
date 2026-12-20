@@ -5,7 +5,7 @@ use Encode qw(encode_utf8 decode_utf8);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
-use Test::More tests => 104;  # fixed plan; red record: master 7a67221382ba Linux 72 defect reds (753-delta-run.log), controls green
+use Test::More tests => 106;  # fixed plan; red record: master 7a67221382ba Linux 72 defect reds (753-delta-run.log), controls green
 
 use Developer::Dashboard::Collector;
 use Developer::Dashboard::CollectorRunner;
@@ -373,6 +373,32 @@ for my $dir ( sort keys %expect ) {
     is( hexs( fs_bytes($out) ), hexs( File::Spec->catfile( File::Spec->catdir( $base, "caf\xc3\xa9753" ), '.env' ) ), 'EnvAudit envfile byte-exact in child' );
     my $out2 = qx{$^X -Ilib $child L753};
     is( hexs( fs_bytes($out2) ), hexs( File::Spec->catfile( File::Spec->catdir( $base, "caf\xe9753" ), '.env' ) ), 'EnvAudit Latin-1 envfile byte-exact in child' );
+}
+
+# Hostile combination: one container shared by two fields of a
+# stored record. A seen-set that leaves the second occurrence
+# original hands flagged text to the byte backend, which writes
+# "?" for it - silent data loss, and which field loses depends
+# on hash order. Both occurrences must stand byte-exact; a
+# cycle may still die, a shared acyclic container may not.
+{
+    my $cfg = Developer::Dashboard::Config->for_paths($paths);
+    my $g = $cfg->_load_writable_global;
+    my $chinese = decode_utf8( File::Spec->catdir( $base, "\xe4\xb8\xad\xe6\x96\x87" . '753shared' ) );
+    my $shared_env = { H => $chinese, L => File::Spec->catdir( $base, "caf\xe9753" ) };
+    my $shared_cmd = [ $chinese, 'run' ];
+    $g->{collectors} = [
+        { name => 'shared753a', env => $shared_env, command => $shared_cmd },
+        { name => 'shared753b', env => $shared_env, command => $shared_cmd },
+    ];
+    $cfg->save_global($g);
+    my $g2 = Developer::Dashboard::Config->for_paths($paths)->_load_writable_global;
+    is( join( '/', map { hexs( fs_bytes( $_->{env}{H} ) ) . ':' . hexs( fs_bytes( $_->{env}{L} ) ) } @{ $g2->{collectors} } ),
+        join( '/', ( hexs( fs_bytes($chinese) ) . ':' . hexs( File::Spec->catdir( $base, "caf\xe9753" ) ) ) x 2 ),
+        'shared env hash stands byte-exact in both collectors, never "?"' );
+    is( join( '/', map { hexs( fs_bytes( $_->{command}[0] ) ) } @{ $g2->{collectors} } ),
+        join( '/', ( hexs( fs_bytes($chinese) ) ) x 2 ),
+        'shared command array stands byte-exact in both collectors' );
 }
 
 # Red record, master 7a67221382ba, Linux: see record 753-maya-delta
