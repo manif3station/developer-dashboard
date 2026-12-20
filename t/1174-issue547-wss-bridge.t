@@ -1512,6 +1512,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         # shim is no executable, and a bare name would be
         # searched again by whoever launched it.
         my $node = command_in_path_direct('node');
+        BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !$node;
         skip 'node and the jsdom staging (DD_JSDOM_NODE_MODULES, the t/1124 pattern), named prerequisites for the DOM cells, are not available on this leg', 5
           if !$node || !$modules;
         my $dir       = tempdir( CLEANUP => 1 );
@@ -2148,7 +2149,7 @@ generator, which runs it, so a leg without it reds at that
 premise and stops there, before any collector or server
 starts. The explicit and expired pairs alone are staged
 with IO::Socket::SSL::Utils. Criterion 3 stages the real
-background start whole, thirteen cells a road: the POSIX
+background start whole, twenty cells a road: the POSIX
 road on a POSIX leg, the Windows road on the Windows leg,
 the other skipping by name, never a pass. An expired
 dashboard pair must fail the start naming the certificate
