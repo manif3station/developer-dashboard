@@ -7,7 +7,10 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
 
+use Developer::Dashboard::Collector;
+use Developer::Dashboard::CollectorRunner;
 use Developer::Dashboard::Config;
+use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::Housekeeper;
 use Developer::Dashboard::JSON qw(json_encode json_decode);
@@ -202,6 +205,41 @@ for my $dir ( sort keys %expect ) {
     isnt( $paths->_state_root_key($root),
         $paths->_state_root_key( File::Spec->catdir( $base, "caf\xe9753", '.developer-dashboard' ) ),
         'UTF-8 cafe and Latin-1 cafe keep distinct state roots' );
+}
+
+# Census stores carrying stored filesystem paths (field audit in
+# the record): supervisor identity, loop state, collector job,
+# project indicator label. Same byte standard, three shapes each;
+# a fix applied only to runtime.json/config/web state reds here.
+{
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $rm = bless { files => $files, paths => $paths }, 'Developer::Dashboard::RuntimeManager';
+    my $collectors = Developer::Dashboard::Collector->new( paths => $paths );
+    my $runner = Developer::Dashboard::CollectorRunner->new(
+        collectors => $collectors, files => $files, paths => $paths );
+    my $indicators = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    for my $shape ( [ 'utf8', "caf\xc3\xa9753" ], [ 'latin1', "caf\xe9753" ], [ 'invalid', "x\xff\xfe\x80753" ] ) {
+        my ( $name, $leaf ) = @{$shape};
+        my $root = File::Spec->catdir( $base, $leaf, '.developer-dashboard' );
+        my $cwd  = File::Spec->catdir( $base, $leaf, 'work' );
+        $rm->_write_collector_supervisor_state(
+            { pid => 0, status => 'running', runtime => $root, home => $cwd } );
+        my $sup = $rm->_collector_supervisor_state;
+        is( hexs( fs_bytes( $sup->{runtime} ) ), hexs($root), "supervisor runtime $name byte-identical" );
+        is( hexs( fs_bytes( $sup->{home} ) ),    hexs($cwd),  "supervisor home $name byte-identical" );
+        $runner->_write_loop_state( "c753$name",
+            { pid => 999999, status => 'running', cwd => $cwd, runtime => $root, home => $cwd } );
+        my $loop = $runner->loop_state("c753$name");
+        is( hexs( fs_bytes( $loop->{cwd} ) ),     hexs($cwd),  "loop cwd $name byte-identical" );
+        is( hexs( fs_bytes( $loop->{runtime} ) ), hexs($root), "loop runtime $name byte-identical" );
+        is( hexs( fs_bytes( $loop->{home} ) ),    hexs($cwd),  "loop home $name byte-identical" );
+        $collectors->write_job( "c753$name", { name => "c753$name", command => 'true', cwd => $cwd } );
+        is( hexs( fs_bytes( $collectors->read_job("c753$name")->{cwd} ) ), hexs($cwd),
+            "collector job cwd $name byte-identical" );
+        $indicators->set_indicator( 'project', label => $cwd, icon => 'P', status => 'ok' );
+        is( hexs( fs_bytes( $indicators->get_indicator('project')->{label} ) ), hexs($cwd),
+            "project indicator label path $name byte-identical" );
+    }
 }
 
 done_testing();
