@@ -185,7 +185,7 @@ sub _copy_guard_source {
                 $clean .= $char;
                 next;
             }
-            if ( !$javascript && $char eq '#' && substr( $line, $i - 1, 1 ) ne '$' ) { last }
+            if ( !$javascript && $char eq '#' && ( $i == 0 || substr( $line, $i - 1, 1 ) ne '$' ) ) { last }
             $clean .= $char;
         }
         print {$output} $clean;

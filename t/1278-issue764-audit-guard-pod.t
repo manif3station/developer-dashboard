@@ -253,10 +253,16 @@ package Comments;
 # outside that session (a launcher that failed to setsid)
 # session (issue 552, the session kind), the exact pids only
 # Dancer2::Session is never used; auth is the own store
+# Dancer2::Session is only a comment whose final character is $
 # Plack::Middleware::XSendfile stays disabled
 # File::Temp->safe_level(1) is never called
 1;
 PM
+);
+_case(
+    name => 'unterminated full-line comment ending in dollar',
+    file => 'lib/CommentDollar.pm',
+    text => "package CommentDollar;\n# Dancer2::Session is comment text ending in \$",
 );
 _case(
     name => 'text after __END__',
