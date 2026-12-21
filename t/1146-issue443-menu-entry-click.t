@@ -325,7 +325,10 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
 # fixture destroying its own premise, not the capture read: in
 # the synced state the split payload carries its capture.
 # These premises make any such destruction red here, by name,
-# before the capture cells judge.
+# before the capture cells judge - all three records, the plain
+# one included: its payload is direct, with no bridge or
+# ownership tie, so no capture or click cell can see its record
+# deleted; only a premise by name can.
 {
     my %record = map { $_->{name} => $_ } $store->list_indicators;
     ok( $record{'build.status'}
@@ -342,6 +345,13 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
         'premise: the failing split record still stands for '
           . 'its run after the layer guard - brokenbuilds, not '
           . 'missing' );
+    ok( $record{'plain.status'}
+          && ( $record{'plain.status'}{collector_name} // '' )
+          eq 'plain.status'
+          && ( $record{'plain.status'}{status} // '' ) ne 'missing'
+          && ( $record{'plain.status'}{status} // '' ) ne '',
+        'premise: the plain record still stands for its run '
+          . 'after the layer guard - plain.status, not missing' );
 }
 
 sub _wire {
