@@ -307,7 +307,7 @@ sub _m7_acl_fake {
     # tempdir under a name with a quote must still run.
     print $sfh "use strict; use warnings;\n"
       . "my ( \$testimony, \$out_path, \$exit ) = splice \@ARGV, 0, 3;\n"
-      . "open my \$t, '>>', \$testimony or die \$!;\n"
+      . "open my \$t, '>>:raw', \$testimony or die \$!;\n"
       . "print \$t join( chr(31), \@ARGV ), qq{\\n} or die \$!;\n"
       . "close \$t or die \$!;\n"
       . "open my \$o, '<:raw', \$out_path or die \$!;\n"
@@ -326,7 +326,7 @@ sub _m7_acl_fake {
 # fake never ran. Input: testimony path. Output: arrayref.
 sub _m7_acl_spawns {
     my ($testimony) = @_;
-    open my $fh, '<', $testimony or return [];
+    open my $fh, '<:raw', $testimony or return [];
     my @lines = <$fh>;
     close $fh;
     chomp @lines;

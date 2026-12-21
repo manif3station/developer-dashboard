@@ -114,6 +114,14 @@ sub slurp {
     return defined $text ? $text : '';
 }
 
+# Harness files (marker, result, err, grandchild) are raw:
+# proof 1557 Windows tests 3/10 were text-mode Perl turning
+# the DRIVER's and marker's LF into CRLF, not product
+# capture. Raw makes harness LF exact on every leg, never a
+# loose optional-CR regex. Product capture is byte-exact by
+# design (_capture raw handles, _slurp_raw_file) and is
+# judged directly below with explicit CRLF/LF/CR bytes;
+# the parser's standing split handles real icacls CRLF.
 # The fake icacls/whoami. First argument is the seat's own
 # command name, the rest its real argv. It testifies in the
 # marker before doing anything else, so a cell can never
@@ -126,7 +134,7 @@ use warnings;
 my ( $command, @argv ) = @ARGV;
 my $mode = $ENV{DD781_MODE} || 'ok';
 if ( my $marker = $ENV{DD781_MARKER} ) {
-    open my $fh, '>>', $marker or die $!;
+    open my $fh, '>>:raw', $marker or die $!;
     print {$fh} join( "\t", $$, $command, @argv ) . "\n";
     close $fh;
 }
@@ -149,6 +157,18 @@ if ( $mode eq 'hang' || $mode eq 'hang_tree' ) {
     exit 0;
 }
 if ( $mode eq 'slow' ) { select undef, undef, undef, $ENV{DD781_SLOW} || 0 }
+if ( $mode eq 'bytes' ) {
+    binmode STDOUT; binmode STDERR;
+    print "781\r\nLF\nCR\rend";
+    print STDERR "err\r\nonly\n";
+    exit 0;
+}
+if ( $mode eq 'crlf' ) {
+    binmode STDOUT;
+    my ($path) = @argv;
+    print "$path DOM\\user:(OI)(CI)(F)\r\nSuccessfully processed 1 files\r\n";
+    exit 0;
+}
 if ( $command eq 'whoami' ) {
     print "dom\\user\n";
     exit 0;
@@ -174,7 +194,7 @@ my $sleeper = write_file(
     <<'SLEEPER'
 use strict;
 use warnings;
-open my $fh, '>', $ENV{DD781_GRANDCHILD} or die $!;
+open my $fh, '>:raw', $ENV{DD781_GRANDCHILD} or die $!;
 print {$fh} "$$\n";
 close $fh;
 sleep 45;
@@ -193,7 +213,7 @@ use warnings;
 use Time::HiRes ();
 my ( $seat, @paths ) = @ARGV;
 delete $ENV{DD_TEST_MODE};
-open STDERR, '>', $ENV{DD781_ERR} or die $!;
+open STDERR, '>:raw', $ENV{DD781_ERR} or die $!;
 require Developer::Dashboard::Platform;
 my $fake = $ENV{DD781_FAKE};
 no warnings 'once';
@@ -231,7 +251,7 @@ my $ok = eval {
 };
 my $error   = $ok ? '' : $@;
 my $elapsed = Time::HiRes::time() - $started;
-open my $fh, '>', $ENV{DD781_RESULT} or die $!;
+open my $fh, '>:raw', $ENV{DD781_RESULT} or die $!;
 printf {$fh} "elapsed=%.3f\n", $elapsed;
 print {$fh} "answer=$_\n" for @answers;
 print {$fh} "error=$error" if $error ne '';
@@ -379,6 +399,27 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     ok( defined $run->{elapsed} && $run->{elapsed} >= $SLOW - 0.1 && $run->{err_text} eq '',
         'control: the slow answer really took its half timeout and stayed silent' )
       or diag diag_run($run);
+}
+
+# --- Byte-exact capture and real CRLF icacls shape ---
+{
+    my $run = drive( seat => 'read', paths => [$dir], mode => 'crlf' );
+    like( $run->{result}, qr/answer=aces=DOM\\user\(OI\)\(CI\)\(F\)\n/,
+        'explicit CRLF icacls output parses exactly the one ACE on every leg' ) or diag diag_run($run);
+}
+{
+    require Developer::Dashboard::Platform;
+    local $ENV{DD781_MODE} = 'bytes';
+    local $ENV{DD781_MARKER}; delete $ENV{DD781_MARKER};
+    no warnings 'once';
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = sub { ( $^X, $fake, @_ ) };
+    use warnings 'once';
+    my ( $out, $err, $rc, $timed_out ) =
+      Developer::Dashboard::Platform::_bounded_acl_capture( 'icacls', $dir );
+    is( $out, "781\r\nLF\nCR\rend",
+        'capture is byte-exact: CRLF, LF and bare CR preserved, none stripped or doubled' );
+    is( $err, "err\r\nonly\n", 'stderr capture is byte-exact too' );
+    ok( $rc == 0 && !$timed_out, 'premise: byte-exact spawn succeeded inside the bound' );
 }
 
 # --- The read that never answers ---
