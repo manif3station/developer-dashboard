@@ -59,6 +59,40 @@ lib->import( File::Spec->catdir( $repo_root, 'lib' ) );
 require Developer::Dashboard::IndicatorStore;
 require Developer::Dashboard::PathRegistry;
 
+# Every status decode seam that exists in this tree, never one assumed name
+# (issue 788, Hugo caveat on PR789): before issue 785 a status file decodes
+# through json_decode_stored, after it through _decode_indicator_status and
+# json_decode_stored_state, while json_decode_stored stays for the inventory
+# signature - so a counter on that one name alone decides nothing in the
+# composed tree. All existing seams are hooked together, the hooked names are
+# asserted as a premise, and a positive control proves the counter moves when
+# a status decode really runs on this tree's own road
+# (_read_indicator_file_uncached). A future rename or new road therefore reds
+# the control loudly instead of greening a counter that cannot move.
+my @STATUS_DECODE_SEAMS = grep { Developer::Dashboard::IndicatorStore->can($_) }
+  qw(json_decode_stored json_decode_stored_state _decode_indicator_status);
+
+sub _with_status_decode_counter {
+    my ( $counter, $code ) = @_;
+    my %original;
+    no warnings 'redefine';
+    no strict 'refs';
+    for my $seam (@STATUS_DECODE_SEAMS) {
+        my $glob = "Developer::Dashboard::IndicatorStore::$seam";
+        my $orig = \&{$glob};
+        $original{$seam} = $orig;
+        *{$glob} = sub { ${$counter}++; return $orig->(@_); };
+    }
+    my $result;
+    my $ok    = eval { $result = $code->(); 1 };
+    my $error = $@;
+    for my $seam (@STATUS_DECODE_SEAMS) {
+        *{"Developer::Dashboard::IndicatorStore::$seam"} = $original{$seam};
+    }
+    die $error if !$ok;
+    return $result;
+}
+
 local $ENV{HOME} = tempdir( CLEANUP => 1 );
 chdir $ENV{HOME} or die "Unable to enter test HOME '$ENV{HOME}': $!\n";
 
@@ -140,7 +174,15 @@ my $duplicate_reads = scalar grep { $_ != 1 } values %file_reads;
 ok( !$duplicate_reads,
     'a stable sync reads each status file at most once, signature read included' );
 
-my $original_json_decode = \&Developer::Dashboard::IndicatorStore::json_decode_stored;
+ok( scalar @STATUS_DECODE_SEAMS,
+    "decode counter premise: status decode seams hooked are @STATUS_DECODE_SEAMS" );
+my ($control_status_file) = grep { /status\.json\z/ && -f $_ } sort keys %file_reads;
+my $control_decodes = 0;
+my $control_item    = _with_status_decode_counter(
+    \$control_decodes,
+    sub { $store->_read_indicator_file_uncached($control_status_file) } );
+ok( $control_decodes > 0 && ref($control_item) eq 'HASH' && $control_item->{name},
+    'decode counter positive control: a real status decode on this tree moves the counter' );
 my $stable_status_decodes = 0;
 my %stable_file_reads;
 my $stable_status_sync;
@@ -150,16 +192,16 @@ my $stable_status_sync;
         $stable_file_reads{ $_[1] }++;
         return $original_bytes_read->(@_);
     };
-    local *Developer::Dashboard::IndicatorStore::json_decode_stored = sub {
-        $stable_status_decodes++;
-        return $original_json_decode->(@_);
-    };
-    $stable_status_sync = $store->sync_collectors(
-        \@jobs,
-        return_indicators                 => 1,
-        return_unchanged                  => 1,
-        skip_indicators_if_unchanged      => 1,
-    );
+    $stable_status_sync = _with_status_decode_counter(
+        \$stable_status_decodes,
+        sub {
+            $store->sync_collectors(
+                \@jobs,
+                return_indicators            => 1,
+                return_unchanged             => 1,
+                skip_indicators_if_unchanged => 1,
+            );
+        } );
 }
 is( $stable_status_sync->{unchanged}, 1,
     'signature stable sync reports an unchanged indicator inventory' );

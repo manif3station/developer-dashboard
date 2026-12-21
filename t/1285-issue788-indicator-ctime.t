@@ -47,6 +47,40 @@ require Developer::Dashboard::IndicatorStore;
 require Developer::Dashboard::PathRegistry;
 require Developer::Dashboard::JSON;
 
+# Every status decode seam that exists in this tree, never one assumed name
+# (issue 788, Hugo caveat on PR789): before issue 785 a status file decodes
+# through json_decode_stored, after it through _decode_indicator_status and
+# json_decode_stored_state, while json_decode_stored stays for the inventory
+# signature - so a counter on that one name alone decides nothing in the
+# composed tree. All existing seams are hooked together, the hooked names are
+# asserted as a premise, and a positive control proves the counter moves when
+# a status decode really runs on this tree's own road
+# (_read_indicator_file_uncached). A future rename or new road therefore reds
+# the control loudly instead of greening a counter that cannot move.
+my @STATUS_DECODE_SEAMS = grep { Developer::Dashboard::IndicatorStore->can($_) }
+  qw(json_decode_stored json_decode_stored_state _decode_indicator_status);
+
+sub _with_status_decode_counter {
+    my ( $counter, $code ) = @_;
+    my %original;
+    no warnings 'redefine';
+    no strict 'refs';
+    for my $seam (@STATUS_DECODE_SEAMS) {
+        my $glob = "Developer::Dashboard::IndicatorStore::$seam";
+        my $orig = \&{$glob};
+        $original{$seam} = $orig;
+        *{$glob} = sub { ${$counter}++; return $orig->(@_); };
+    }
+    my $result;
+    my $ok    = eval { $result = $code->(); 1 };
+    my $error = $@;
+    for my $seam (@STATUS_DECODE_SEAMS) {
+        *{"Developer::Dashboard::IndicatorStore::$seam"} = $original{$seam};
+    }
+    die $error if !$ok;
+    return $result;
+}
+
 my $json_encode = \&Developer::Dashboard::JSON::json_encode;
 my $WINDOWS     = $^O eq 'MSWin32';
 # Time::HiRes::utime is unimplemented on MSWin32 (proof 1560 died at the
@@ -365,9 +399,30 @@ SKIP: {
 # --- seam contract: no decode, no reconciliation, one read per file -------
 {
     my $s = _stage();
-    my $orig_bytes  = \&Developer::Dashboard::IndicatorStore::_read_indicator_file_bytes_uncached;
-    my $orig_decode = \&Developer::Dashboard::IndicatorStore::json_decode_stored;
-    my $orig_plan   = \&Developer::Dashboard::IndicatorStore::_collector_sync_plan;
+    my $orig_bytes = \&Developer::Dashboard::IndicatorStore::_read_indicator_file_bytes_uncached;
+    my $orig_plan  = \&Developer::Dashboard::IndicatorStore::_collector_sync_plan;
+    ok( scalar @STATUS_DECODE_SEAMS,
+        "seam premise: status decode seams hooked are @STATUS_DECODE_SEAMS" );
+    my $control_decodes = 0;
+    my $control_item    = _with_status_decode_counter(
+        \$control_decodes,
+        sub { $s->{store}->_read_indicator_file_uncached( $s->{file} ) } );
+    ok( $control_decodes > 0
+          && ref($control_item) eq 'HASH'
+          && $control_item->{name} eq $s->{name},
+        'seam positive control: a real status decode on this tree moves the decode counter' );
+    my $control_plans = 0;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::IndicatorStore::_collector_sync_plan = sub {
+            $control_plans++;
+            return $orig_plan->(@_);
+        };
+        $s->{store}->_collector_sync_plan( $s->{job},
+            indicator_roots => [ $s->{root} ] );
+    }
+    ok( $control_plans > 0,
+        'seam positive control: a real reconciliation plan moves the plan counter' );
     my %reads;
     my ( $decodes, $plans ) = ( 0, 0 );
     my $result;
@@ -377,15 +432,11 @@ SKIP: {
             $reads{ $_[1] }++;
             return $orig_bytes->(@_);
         };
-        local *Developer::Dashboard::IndicatorStore::json_decode_stored = sub {
-            $decodes++;
-            return $orig_decode->(@_);
-        };
         local *Developer::Dashboard::IndicatorStore::_collector_sync_plan = sub {
             $plans++;
             return $orig_plan->(@_);
         };
-        $result = _unchanged($s);
+        $result = _with_status_decode_counter( \$decodes, sub { _unchanged($s) } );
     }
     is( $result, 1, 'seam: unchanged validation still hits the fast path' );
     is( $reads{ $s->{file} } || 0, 1,
