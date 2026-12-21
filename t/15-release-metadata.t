@@ -636,6 +636,7 @@ my @operator_local_files = qw(
         t/1280-issue776-nested-clone-crash.t
         t/1286-issue802-zombie-warning.t
         t/1288-issue807-bookmark-rail-line.t
+        t/1290-issue810-errno-probe.t
         share/public/js/jquery-4.0.0.min.js
         CONTRIBUTING.pod
         SECURITY.pod
