@@ -8,6 +8,28 @@ use File::Temp qw(tempdir);
 use IO::Socket::INET;
 use Test::More;
 
+# Issue 794: a path interpolated unquoted into a collector command
+# string must survive the shell that receives it. On Windows with a
+# POSIX shell present the product writes the command byte-for-byte
+# to a .sh script, and sh eats unquoted backslashes
+# (C:\Strawberry\perl\bin\perl.exe becomes
+# C:Strawberryperlbinperl.exe, exit 127, diagnostic build 1559).
+# Forward slashes name the same file in that shell and in
+# PowerShell, the no-POSIX-shell route, where a quoted command
+# name would need the call operator instead. POSIX is identity.
+# Only a space in the $^X command name itself stays the named
+# dual-grammar bound; argument paths are quoted where they stand.
+# Further named bound (794): a dollar sign or double quote in a
+# temp path would still expand or break inside the double-quoted
+# arguments in either grammar; that can occur via TMPDIR or a
+# username and is not claimed impossible.
+sub _shell_path {
+    my ($path) = @_;
+    $path =~ s{\\}{/}g if $^O eq 'MSWin32';
+    return $path;
+}
+my $perl_shell = _shell_path($^X);
+
 use lib 't/lib';
 use lib 'lib';
 use Developer::Dashboard::GoRoutine ();
@@ -47,7 +69,7 @@ eval {
         label   => 'd2 init for no-editor browser smoke',
     );
     _run_command(
-        command => [ 'sh', '-lc', qq{$^X -I"$repo_lib" "$dashboard_bin" page new readonly "Read Only" | $^X -I"$repo_lib" "$dashboard_bin" page save readonly} ],
+        command => [ 'sh', '-lc', qq{$perl_shell -I"$repo_lib" "$dashboard_bin" page new readonly "Read Only" | $perl_shell -I"$repo_lib" "$dashboard_bin" page save readonly} ],
         cwd     => $project_root,
         env     => { HOME => $home_root },
         label   => 'seed readonly page for no-editor browser smoke',
