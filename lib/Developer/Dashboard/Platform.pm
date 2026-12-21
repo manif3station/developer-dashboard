@@ -361,6 +361,9 @@ sub _slurp_raw_file {
 # timeout_ms). A timeout never fabricates a success status.
 sub _bounded_acl_capture {
     my (@seat_argv) = @_;
+    # The status this sub sets for _capture to read is its own:
+    # the caller's $? is never left mutated (t/159).
+    local $?;
     my @argv = $WINDOWS_ACL_COMMAND->(@seat_argv);
     my $ms   = $WINDOWS_ACL_TIMEOUT_MS;
     $ms = 3000 if !defined $ms || $ms !~ /\A\d+\z/ || $ms < 1;
@@ -385,7 +388,8 @@ sub _bounded_acl_capture {
             }
             my $deadline = Time::HiRes::time() + $ms / 1000;
             while (1) {
-                return if _collect_acl_spawn($pid);
+                my $status = _collect_acl_spawn($pid);
+                if ( defined $status ) { $? = $status; return; }
                 last if Time::HiRes::time() >= $deadline;
                 select undef, undef, undef, 0.02;
             }
@@ -399,31 +403,34 @@ sub _bounded_acl_capture {
 }
 
 # _collect_acl_spawn($pid)
-# Collects one ACL spawn when it has ended, leaving its raw
-# wait status in $?. POSIX waits without blocking: an
-# interrupted wait is no verdict at all, so the child still
-# stands and the caller polls again; a child already
-# collected elsewhere answers -1. Windows asks the native
-# exited question first, so the collecting wait never
-# blocks, and shapes the exit code as a raw status.
+# Collects one ACL spawn when it has ended and answers its
+# raw wait status explicitly, under its own local $? so the
+# caller's is never mutated and the status is never lost to
+# that guard restoring (t/159). POSIX waits without
+# blocking: an interrupted wait is no verdict at all, so
+# the child still stands and the caller polls again; a
+# child already collected elsewhere answers -1. Windows
+# asks the native exited question first, so the collecting
+# wait never blocks, and shapes the exit code as a raw
+# status.
 # Input: the spawned pid.
-# Output: 1 when collected, 0 while it still stands.
+# Output: raw wait status when collected (0 included),
+# undef while it still stands.
 sub _collect_acl_spawn {
     my ($pid) = @_;
+    local $?;
     if ($_REAL_OS_IS_WINDOWS) {
-        return 0 if !Developer::Dashboard::GoRoutine::process_exited($pid);
+        return undef if !Developer::Dashboard::GoRoutine::process_exited($pid);
         my $code = Developer::Dashboard::GoRoutine::wait_process($pid);
-        $? = ( defined $code ? $code : 255 ) << 8;
-        return 1;
+        return ( defined $code ? $code : 255 ) << 8;
     }
     my $reaped = waitpid( $pid, 1 );
-    return 1 if $reaped > 0;
+    return $? if $reaped > 0;
     if ( $reaped < 0 ) {
-        return 0 if $!{EINTR};
-        $? = -1;
-        return 1;
+        return undef if $!{EINTR};
+        return -1;
     }
-    return 0;
+    return undef;
 }
 
 # _terminate_acl_spawn($pid)
@@ -445,7 +452,7 @@ sub _terminate_acl_spawn {
         eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' ) };
         my $until = Time::HiRes::time() + 1;
         while ( Time::HiRes::time() < $until ) {
-            return if eval { _collect_acl_spawn($pid) };
+            return if defined eval { _collect_acl_spawn($pid) };
             select undef, undef, undef, 0.02;
         }
         eval { Developer::Dashboard::GoRoutine::release_child($pid) };
@@ -455,7 +462,7 @@ sub _terminate_acl_spawn {
     my $until     = Time::HiRes::time() + 1;
     my $collected = 0;
     while ( Time::HiRes::time() < $until ) {
-        $collected = 1 if !$collected && _collect_acl_spawn($pid);
+        $collected = 1 if !$collected && defined _collect_acl_spawn($pid);
         last if $collected && !kill( 0, -$pid );
         select undef, undef, undef, 0.02;
     }
@@ -464,7 +471,7 @@ sub _terminate_acl_spawn {
     return if $collected;
     $until = Time::HiRes::time() + 1;
     while ( Time::HiRes::time() < $until ) {
-        return if _collect_acl_spawn($pid);
+        return if defined _collect_acl_spawn($pid);
         select undef, undef, undef, 0.02;
     }
     return;
