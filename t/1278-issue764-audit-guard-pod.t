@@ -126,7 +126,7 @@ sub _run {
     local $ENV{PATH} = join ':', grep { defined && length } $SHIM, $ENV{PATH};
     local $ENV{DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT} = 1;
     my $out = `bash \Q$gate\E \Q$root\E 2>&1`;
-    return ( ${^CHILD_ERROR_NATIVE} >> 8, defined $out ? $out : '' );
+    return ( $? >> 8, defined $out ? $out : '' );
 }
 
 # One staged repository per case: the gate derives its repo root
