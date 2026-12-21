@@ -3748,6 +3748,46 @@ my $assert_stop_stderr_798 = sub {
 };
 my $census_count_798 = sub { my $n = () = $_[0] =~ /\Q$census_warning_798\E/g; return $n };
 
+# Faye premise (798): an exact-warning cell needs a staged, asserted
+# standing serve (recorded web state for its port, pid running, port
+# accepting), never leftovers from earlier checks; a clean cell needs
+# the prior serve observably gone (pid not running, port refusing).
+my $port_accepting_798 = sub {
+    my $probe = IO::Socket::INET->new( PeerAddr => '127.0.0.1', PeerPort => $_[0], Proto => 'tcp', Timeout => 1 );
+    return 0 if !$probe; close $probe; return 1;
+};
+my $standing_pid_798 = sub {
+    my ($port) = @_;
+    my $files = Developer::Dashboard::FileRegistry->new(
+        paths => Developer::Dashboard::PathRegistry->new_from_all_folders );
+    my $base = dirname( dirname( $files->web_state ) );
+    opendir my $dh, $base or return undef;
+    my @dirs = grep { $_ ne '.' && $_ ne '..' } readdir $dh; closedir $dh;
+    for my $dir (@dirs) {
+        my $candidate = File::Spec->catfile( $base, $dir, 'web.json' );
+        open my $fh, '<:raw', $candidate or next;
+        my $decoded = eval { json_decode( do { local $/; <$fh> } ) }; close $fh;
+        next if !$decoded || !defined $decoded->{port} || $decoded->{port} != $port;
+        return $decoded->{pid};
+    }
+    return undef;
+};
+my $assert_standing_798 = sub {
+    my ( $port, $name ) = @_; my $pid; my $deadline = time + 30;
+    while ( time < $deadline ) {
+        $pid = $standing_pid_798->($port);
+        last if $pid && Developer::Dashboard::GoRoutine::process_running($pid) && $port_accepting_798->($port);
+        sleep 1;
+    }
+    ok( $pid && Developer::Dashboard::GoRoutine::process_running($pid) && $port_accepting_798->($port), $name );
+    return $pid;
+};
+my $assert_gone_798 = sub {
+    my ( $pid, $port, $name ) = @_; my $deadline = time + 30;
+    while ( $pid && ( Developer::Dashboard::GoRoutine::process_running($pid) || $port_accepting_798->($port) ) && time < $deadline ) { sleep 1 }
+    ok( $pid && !Developer::Dashboard::GoRoutine::process_running($pid) && !$port_accepting_798->($port), $name );
+};
+
 my $plain_repo = File::Spec->catdir( $ENV{HOME}, 'projects', 'plain-restart-project' );
 make_path( File::Spec->catdir( $plain_repo, '.git' ) );
 my $plain_restart_port = _find_free_port();
@@ -3761,6 +3801,18 @@ my %restart_env;
 if ( _coverage_requested() ) {
     %restart_env = ( PERL5OPT => undef, HARNESS_PERL_SWITCHES => undef );
 }
+# Stage the standing serve the plain restart stops: whatever earlier
+# checks left is unpremised, so this staging restart's stderr may be
+# clean or, on Mac, exactly the census warning - nothing else (798).
+my $stage_port_798 = _find_free_port();
+my ( undef, $stage_stderr_798, $stage_exit_798 ) = _sh_capture(
+    "cd '$plain_repo' && $perl -I'$repo/lib' '$repo/bin/d2' restart --host 127.0.0.1 --port $stage_port_798",
+    { env => \%restart_env },
+);
+is( $stage_exit_798, 0, 'staging restart succeeds before the plain restart check (798)' );
+ok( $stage_stderr_798 !~ /\S/ || ( $^O eq 'darwin' && $stage_stderr_798 eq $census_warning_798 ),
+    'staging restart stderr is clean or exactly the Mac census warning, nothing else (798)' );
+$assert_standing_798->( $stage_port_798, 'a recorded serve is standing, pid running and port accepting, before the plain restart (798)' );
 my ( $plain_restart_stdout, $plain_restart_stderr, $plain_restart_exit ) = _sh_capture(
     "cd '$plain_repo' && $perl -I'$repo/lib' '$repo/bin/d2' restart --host 127.0.0.1 --port $plain_restart_port",
     { env => \%restart_env },
@@ -3770,6 +3822,7 @@ $assert_stop_stderr_798->( $plain_restart_stderr, 'd2 restart stderr is exactly 
 like( $plain_restart_stdout, qr/Component\s+Target\s+Status/, 'd2 restart prints a table summary by default' );
 like( $plain_restart_stdout, qr/\bweb\b/, 'd2 restart table summary includes the web row' );
 ok( !-d File::Spec->catdir( $plain_repo, '.developer-dashboard' ), 'd2 restart does not create a project-local .developer-dashboard tree in repos that have not opted in' );
+my $plain_pid_798 = $assert_standing_798->( $plain_restart_port, 'the plain serve is standing before its stop (798)' );
 my ( $plain_stop_stdout, $plain_stop_stderr, $plain_stop_exit ) = capture {
     local $ENV{PERL5OPT} if _coverage_requested();
     local $ENV{HARNESS_PERL_SWITCHES} if _coverage_requested();
@@ -3781,6 +3834,7 @@ $assert_stop_stderr_798->( $plain_stop_stderr, 'd2 stop stderr is exactly the na
 like( $plain_stop_stdout, qr/Component\s+Target\s+Status/, 'd2 stop prints a table summary by default' );
 like( $plain_stop_stdout, qr/\bweb\b/, 'd2 stop table summary includes the web row' );
 
+$assert_gone_798->( $plain_pid_798, $plain_restart_port, 'the plain serve is gone, pid and port, before the clean json restart (798)' );
 my $json_restart_port = _find_free_port();
 my ( $json_restart_stdout, $json_restart_stderr, $json_restart_exit ) = _sh_capture(
     "cd '$plain_repo' && $perl -I'$repo/lib' '$repo/bin/d2' restart -o json --host 127.0.0.1 --port $json_restart_port",
@@ -3790,6 +3844,7 @@ is( $json_restart_exit, 0, 'd2 restart -o json succeeds from a repo without a pr
 # No standing serve (plain stop above), so no roots and no warning on Mac either (798).
 unlike( $json_restart_stderr, qr/\S/, 'd2 restart -o json keeps stderr clean in a repo without a project-local dashboard root' );
 like( $json_restart_stdout, qr/"web_pid"\s*:/, 'd2 restart -o json prints the legacy machine-readable payload' );
+my $json_pid_798 = $assert_standing_798->( $json_restart_port, 'the json serve is standing before its stop (798)' );
 my ( $json_stop_stdout, $json_stop_stderr, $json_stop_exit ) = capture {
     local $ENV{PERL5OPT} if _coverage_requested();
     local $ENV{HARNESS_PERL_SWITCHES} if _coverage_requested();
@@ -3800,6 +3855,7 @@ is( $json_stop_exit, 0, 'd2 stop -o json succeeds after the json restart check' 
 $assert_stop_stderr_798->( $json_stop_stderr, 'd2 stop -o json stderr is exactly the named Mac census warning, clean elsewhere (798)' );
 like( $json_stop_stdout, qr/"collectors"\s*:/, 'd2 stop -o json prints the legacy machine-readable payload' );
 
+$assert_gone_798->( $json_pid_798, $json_restart_port, 'the json serve is gone, pid and port, before the clean progress restart (798)' );
 my $progress_restart_port = _find_free_port();
 my ( $progress_restart_stdout, $progress_restart_stderr, $progress_restart_exit ) = _sh_capture(
     "cd '$plain_repo' && $perl -I'$repo/lib' '$repo/bin/d2' restart --host 127.0.0.1 --port $progress_restart_port",
@@ -3809,6 +3865,7 @@ is( $progress_restart_exit, 0, 'd2 restart still succeeds when forced terminal p
 like( $progress_restart_stderr, qr/d2 restart progress/, 'd2 restart progress output prints the task-board title when enabled' );
 like( $progress_restart_stderr, qr/\[ \] Stop dashboard web service/, 'd2 restart progress output prints the full task list before work begins' );
 like( $progress_restart_stderr, qr/-> Start dashboard web service|\[OK\] Start dashboard web service/, 'd2 restart progress output updates the web start task while work runs' );
+my $progress_pid_798 = $assert_standing_798->( $progress_restart_port, 'the progress serve is standing before its stop (798)' );
 my ( $progress_stop_stdout, $progress_stop_stderr, $progress_stop_exit ) = capture {
     local $ENV{DEVELOPER_DASHBOARD_PROGRESS} = 1;
     local $ENV{PERL5OPT} if _coverage_requested();
@@ -3830,6 +3887,7 @@ like( $progress_stop_stderr, qr/\[OK\] Stop dashboard web service/, 'd2 stop pro
 # bystander's pid, as the R441 reproduction did on the Windows
 # ARM64 sandbox: the bystander must survive, and the restart must
 # still complete and print its table.
+$assert_gone_798->( $progress_pid_798, $progress_restart_port, 'the progress serve is gone, pid and port, before the clean trust-first restart (798)' );
 my $trust_port_first = _find_free_port();
 my ( $trust_first_stdout, $trust_first_stderr, $trust_first_exit ) = _sh_capture(
     "cd '$plain_repo' && $perl -I'$repo/lib' '$repo/bin/d2' restart --host 127.0.0.1 --port $trust_port_first",
@@ -3930,6 +3988,7 @@ like( $trust_restart_stdout, qr/\bweb\b/, 'd2 restart table summary includes the
 # killed bystander from a live one.
 ok( !Developer::Dashboard::GoRoutine::process_exited($trust_bystander),
     'd2 restart does not kill the bystander process named by the recorded web pid' );
+$assert_standing_798->( $trust_port_second, 'the trust serve is standing before its stop (798)' );
 my ( $trust_stop_stdout, $trust_stop_stderr, $trust_stop_exit ) = capture {
     local $ENV{PERL5OPT} if _coverage_requested();
     local $ENV{HARNESS_PERL_SWITCHES} if _coverage_requested();
