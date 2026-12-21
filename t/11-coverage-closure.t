@@ -418,16 +418,26 @@ dies_like(
 my $bg_is_windows = $^O eq 'MSWin32';
 my $bg_is_cover   = $INC{'Devel/Cover.pm'} ? 1 : 0;
 # Measured startup (1573): Windows supervisor about 5s plus native
-# shell about 5s, leg about 33x slower than Linux; POSIX supervisor
-# about 0.75s on qemu ARM64, longer under load. Premise budgets
-# outlive that with slack. Timeout cells: the command timeout must
-# fire only after the child stands, so 30s Windows/cover and 10s
-# POSIX, never the old 100ms. Waits then cover the remaining
-# timeout plus terminate (about 8s measured Windows) plus slack:
-# 60s Windows/cover, 25s POSIX. Longest silence anywhere is one
-# 60s poll or wait, TAP lands between, inside the standing 180s
-# no-output FAIL-SAFE, which is not raised. Worst broken cost is
-# about 60s a cell on Windows; healthy cells exit when stopped.
+# shell about 5s, about 10s whole, leg about 33x slower than Linux;
+# POSIX supervisor about 0.75s on qemu ARM64, longer under load.
+# Natural/INT premise budgets 60s Windows, 50s cover, 20s POSIX sit
+# under their 120s/120s/60s command timeouts. Timeout cells are
+# different (Nora i794g): the command timeout kills the child, so
+# the effective startup budget can never exceed it. Their premise
+# poll is therefore capped at the command timeout itself: 30s
+# Windows/cover, which is 3x measured Windows startup, and 10s
+# POSIX, never the old 100ms and never a false 60s claim. Waits then
+# cover the remaining timeout plus terminate (about 8s measured
+# Windows) plus slack: 60s Windows/cover, 25s POSIX. Healthy timeout
+# cells pay the full command timeout plus terminate each.
+# Worst broken background arithmetic, exact: Windows clean/signal
+# 60 premise + 60 wait + 5 cleanup = 125s each, timeout/KILL
+# 30 + 60 + 5 = 95s each, 440s whole (INT skipped); cover
+# 105s each natural/INT and 95s each timeout, 505s whole; POSIX
+# 35s each natural/INT and 40s each timeout, 185s whole. The rest
+# of the file stands on top. Longest silence anywhere is one 60s
+# poll or wait, diag and TAP land between, inside the standing 180s
+# no-output FAIL-SAFE, which is not raised.
 my $bg_premise_budget = $bg_is_windows ? 60 : $bg_is_cover ? 50 : 20;
 my $bg_timeout_ms     = ( $bg_is_windows || $bg_is_cover ) ? 30000 : 10000;
 my $bg_timeout_wait   = ( $bg_is_windows || $bg_is_cover ) ? 60 : 25;
@@ -478,9 +488,10 @@ sub _bg_identity {
     return join "\0", $fields[19] // '', $cmdline;
 }
 sub _bg_poll_standing {
-    my ($pidfile) = @_;
+    my ( $pidfile, $budget ) = @_;
+    $budget = $bg_premise_budget if !defined $budget;
     my $started = time();
-    while ( time() - $started < $bg_premise_budget ) {
+    while ( time() - $started < $budget ) {
         if ( open my $fh, '<', $pidfile ) {
             my $child = <$fh> || 0;
             close $fh;
@@ -644,7 +655,7 @@ my $timeout_background = $actions->run_command_action(
 );
 ok( $timeout_background->{pid} > 0, 'background action returns a pid for timeout coverage' );
 my $timeout_sup_id = _bg_identity( $timeout_background->{pid} );
-my ( $timeout_child, $timeout_child_id ) = _bg_poll_standing($timeout_pidfile);
+my ( $timeout_child, $timeout_child_id ) = _bg_poll_standing( $timeout_pidfile, $bg_timeout_ms / 1000 );
 ok( $timeout_child && $actions->_pid_is_running($timeout_child),
     'background timeout child stands running before the timeout fires' );
 _wait_background_stopped( $timeout_background->{pid}, $bg_timeout_wait );
@@ -663,7 +674,7 @@ my $forced_kill_timeout = $actions->run_command_action(
 );
 ok( $forced_kill_timeout->{pid} > 0, 'background action returns a pid for forced-KILL timeout coverage' );
 my $kill_sup_id = _bg_identity( $forced_kill_timeout->{pid} );
-my ( $kill_child, $kill_child_id ) = _bg_poll_standing($forced_kill_pidfile);
+my ( $kill_child, $kill_child_id ) = _bg_poll_standing( $forced_kill_pidfile, $bg_timeout_ms / 1000 );
 ok( $kill_child && $actions->_pid_is_running($kill_child),
     'background forced-KILL child stands running before the timeout fires' );
 _wait_background_stopped( $forced_kill_timeout->{pid}, $bg_timeout_wait );
@@ -1093,7 +1104,11 @@ unlike( $project_only_prompt, qr/\{coverage-app\}/, 'prompt no longer appends th
 }
 
 chdir $original_cwd or die "Unable to restore original cwd $original_cwd: $!";
-done_testing;
+# 118 constant every platform (794, verified in code): 112 direct
+# assertions emitted (the _read_process_state if/else is 1 either
+# way) plus 6 dies_like calls; Windows INT skip 3 counts the same
+# 3 POSIX/Mac judge, and no loop in the file emits TAP.
+done_testing(118);
 
 __END__
 
