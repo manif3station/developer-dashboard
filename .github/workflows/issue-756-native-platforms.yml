@@ -86,6 +86,18 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryTools = Join-Path $strawberryRoot 'c\bin'
+          if (!(Test-Path (Join-Path $strawberryTools 'gcc.exe'))) {
+            throw "Strawberry Perl compiler missing: $strawberryTools\gcc.exe"
+          }
+          $env:PATH = "$strawberryTools;$env:PATH"
+          $gcc = (Get-Command gcc).Source
+          Write-Host "Native compiler: $gcc"
+          if (!$gcc.StartsWith($strawberryTools, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Unexpected Windows compiler selected: $gcc"
+          }
           perl Makefile.PL
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gmake -j 10
