@@ -34,7 +34,7 @@ jobs:
 
     steps:
       - name: Check out ticket branch
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Set up threaded Perl 5.40
         if: runner.os != 'Windows'
@@ -44,7 +44,26 @@ jobs:
           multi-thread: true
 
       - name: Install declared dependencies
+        if: runner.os != 'Windows'
         run: cpanm --installdeps --notest .
+
+      - name: Install declared dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          $expatRuntime = Join-Path $strawberryRoot 'c\bin'
+          if (!(Test-Path (Join-Path $expatInclude 'expat.h')) -or !(Test-Path $expatLibrary)) {
+            throw "Strawberry Perl Expat development files missing: $expatInclude / $expatLibrary"
+          }
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          $env:PATH = "$expatRuntime;$env:PATH"
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Report native Perl platform
         run: perl -V
