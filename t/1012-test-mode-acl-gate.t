@@ -88,6 +88,7 @@ sub _secure_dir_like_init {
 sub _genuinely_acl_capable_windows {
     return 0 if !Developer::Dashboard::Platform::is_real_windows();
     delete local $ENV{DD_TEST_WINDOWS_ACL};
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;  # 781: probe and death must agree; bound t/1283
     my ( $ok, undef ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
     return $ok ? 1 : 0;
 }
@@ -135,6 +136,7 @@ sub _run_init {
   SKIP: {
         skip 'this Windows host can genuinely set owner-only ACLs, so the fail-closed death does not occur here', 2
           if _genuinely_acl_capable_windows();
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;  # 781
         my $lived = eval { _secure_dir_like_init($dir); 1 };
         my $err   = $@;
         ok( !$lived, 'test-mode: without DD_TEST_MODE, securing a runtime dir dies when ACLs cannot be set' );
