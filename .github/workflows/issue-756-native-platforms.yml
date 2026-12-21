@@ -37,14 +37,14 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
       - name: Set up threaded Perl 5.40
+        if: runner.os != 'Windows'
         uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
         with:
           perl-version: '5.40'
           multi-thread: true
-          distribution: ${{ runner.os == 'Windows' && 'strawberry' || 'default' }}
 
       - name: Install declared dependencies
-        run: cpanm --installdeps .
+        run: cpanm --installdeps --notest .
 
       - name: Report native Perl platform
         run: perl -V
