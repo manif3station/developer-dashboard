@@ -105,7 +105,7 @@ done
 echo "SHIM-AUDIT-RAN"
 exit 0
 SHIM
-    chmod 0755, $bin;
+    chmod 0755, $bin or die "chmod $bin: $!";
     return $dir;
 }
 
