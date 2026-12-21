@@ -592,7 +592,7 @@ _case(
 _case(
     name => 'q-like apostrophes do not hide later session activation',
     file => 'lib/QuotedActivation.pm',
-    text => "package QuotedActivation;\nmy \$q = q{can't}; my \$qq = qq{can't}; my \@qw = qw(can't); session('user');\n1;\n",
+    text => "package QuotedActivation;\nmy \$q = q{can't}; my \$escaped = q{a\\} b}; my \$qq = qq{can't}; my \@qw = qw(can't); session('user');\n1;\n",
     guard => $SESSION,
 );
 

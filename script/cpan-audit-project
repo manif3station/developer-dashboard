@@ -206,6 +206,7 @@ sub _copy_guard_source {
                 $quote_like_open = exists $closing{$char} ? $char : '';
                 $quote_like_close = $closing{$char} // $char;
                 $quote_like_depth = 1;
+                $quote_like_escape = 0;
                 $clean .= ' ';
                 next;
             }
