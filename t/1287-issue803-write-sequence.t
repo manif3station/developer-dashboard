@@ -1001,7 +1001,11 @@ SKIP: {
           . 'its ok terminal state' );
 }
 
-done_testing();
+# Fixed plan: 57 on every leg. Sole conditionals are the
+# symlink SKIP 2 and the MSWin32 POSIX-backslash skip 1,
+# both counted; destination cases are a fixed 6. A dropped
+# WriteSequence or r1-r4 cell must red the plan, not vanish.
+done_testing(57);
 
 __END__
 
