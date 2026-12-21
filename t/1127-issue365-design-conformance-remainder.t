@@ -482,13 +482,23 @@ sub _next_tag {
         my $open = index( $html, '<', $offset );
         return ( undef, $length ) if $open < 0;
         if ( substr( $html, $open, 4 ) eq '<!--' ) {
+            if ( substr( $html, $open, 5 ) eq '<!-->' ) {
+                $offset = $open + 5;
+                next;
+            }
+            if ( substr( $html, $open, 6 ) eq '<!--->' ) {
+                $offset = $open + 6;
+                next;
+            }
             my $close = index( $html, '-->', $open + 4 );
+            my $bang_close = index( $html, '--!>', $open + 4 );
+            $close = $bang_close if $bang_close >= 0 && ( $close < 0 || $bang_close < $close );
             return ( undef, $length ) if $close < 0;
-            $offset = $close + 3;
+            $offset = $close + ( substr( $html, $close, 4 ) eq '--!>' ? 4 : 3 );
             next;
         }
         my $source = substr( $html, $open );
-        if ( $source !~ /\A<(\/?)\s*([a-z][a-z0-9:-]*)/i ) {
+        if ( $source !~ /\A<(\/?)([a-z][a-z0-9:-]*)/i ) {
             $offset = $open + 1;
             next;
         }
@@ -525,7 +535,8 @@ sub _markup_tags {
         last if !defined $tag;
         push @tags, $tag;
         $offset = $next;
-        next if $tag->{closing} || $tag->{self_closing};
+        next if $tag->{closing};
+        # HTML ignores a trailing solidus on non-void raw-text elements.
         next if $tag->{tag} !~ /\A(?:script|style|textarea|title)\z/;
         my $raw_end;
         my $probe = $offset;
@@ -533,7 +544,7 @@ sub _markup_tags {
             my $candidate = index( $html, '</', $probe );
             last if $candidate < 0;
             my $tail = substr( $html, $candidate );
-            if ( $tail =~ /\A<\/\Q$tag->{tag}\E(?=[\s>])/i ) {
+            if ( $tail =~ /\A<\/\Q$tag->{tag}\E(?=[\s\/>])/i ) {
                 $raw_end = $candidate;
                 last;
             }
@@ -612,7 +623,10 @@ sub _ancestor_chain {
         if ( grep { $_ eq $class } split /\s+/, $node{class} ) {
             return [ reverse @stack ];
         }
-        push @stack, \%node unless $tag->{self_closing} || $VOID{ $tag->{tag} };
+        # A trailing solidus does not close these HTML raw-text elements.
+        my $raw_text = $tag->{tag} =~ /\A(?:script|style|textarea|title)\z/;
+        push @stack, \%node
+          unless ( $tag->{self_closing} && !$raw_text ) || $VOID{ $tag->{tag} };
     }
     return [];
 }
@@ -1816,6 +1830,61 @@ is( $i756_tags->($i756_opener) . '|' . ( $i756_opener->[1]{class} // '' ),
     'aside,div,main,body,html|editor-workspace',
     'issue 756: a script opener inside a quoted attribute opens no raw text' );
 
+my $i756_whitespace_opener = _ancestor_chain(
+    '<html><body><main></main>< main>' . $i756_guide . '</body></html>',
+    'editor-guide-check' );
+is( $i756_tags->($i756_whitespace_opener), 'aside,div,body,html',
+    'issue 756: whitespace before a tag name does not create an outside main ancestor' );
+ok( !_selector_matches(
+        'main .editor-guide p.editor-guide-check',
+        { tag => 'p', class => 'editor-guide-check', id => '' },
+        $i756_whitespace_opener ),
+    'issue 756: a main-scoped rule does not match through a whitespace-prefixed opener' );
+
+for my $i756_raw_tag (qw(script style textarea title)) {
+    my $i756_end_tag = _served_element(
+        '<' . $i756_raw_tag . '>source</' . $i756_raw_tag . '/>'
+          . '<p class="editor-guide-check" id="real">x</p>',
+        'editor-guide-check' );
+    is( $i756_end_tag->{id}, 'real',
+        "issue 756: a solidus after the $i756_raw_tag end name closes raw text" );
+
+    my $i756_self_closing_raw = _served_element(
+        '<' . $i756_raw_tag . '/><p class="editor-guide-check" id="fake">f</p>'
+          . '</' . $i756_raw_tag . '><p class="editor-guide-check" id="real">x</p>',
+        'editor-guide-check' );
+    is( $i756_self_closing_raw->{id}, 'real',
+        "issue 756: a self-closing $i756_raw_tag opener still holds its raw text" );
+}
+
+my $i756_self_closing_raw_chain = _ancestor_chain(
+    '<html><body><main><script/>source</main></script>' . $i756_guide
+      . '</main></body></html>',
+    'editor-guide-check' );
+is( $i756_tags->($i756_self_closing_raw_chain), 'aside,div,main,body,html',
+    'issue 756: a self-closing raw opener keeps its script content out of the ancestor stack' );
+
+my $i756_long_end_name = _served_element(
+    '<script>var x = "</scripture><p class=\"editor-guide-check\" id=\"fake\">";</script>'
+      . '<p class="editor-guide-check" id="real">x</p>',
+    'editor-guide-check' );
+is( $i756_long_end_name->{id}, 'real',
+    'issue 756: a longer raw end-tag name does not close script text' );
+
+for my $i756_comment_open_close (
+    [ '<!-->',  'abrupt empty comment' ],
+    [ '<!--->', 'second abrupt empty comment' ],
+    [ '<!-- retired </main> --!>', 'bang terminator' ],
+  )
+{
+    my ( $i756_comment, $i756_comment_name ) = @{$i756_comment_open_close};
+    my $i756_comment_chain = _ancestor_chain(
+        '<html><body>' . $i756_comment . '<main>' . $i756_guide
+          . '</main><!-- end --></body></html>', 'editor-guide-check' );
+    is( $i756_tags->($i756_comment_chain), 'aside,div,main,body,html',
+        "issue 756: markup after the $i756_comment_name remains visible" );
+}
+
 done_testing();
 
 __END__
@@ -1831,7 +1900,10 @@ the narrow-width stacking of the rail and guidance panel, the
 rail's construction and entry styling, the workspace
 min-height, and the guidance panel boxes' line-height - each
 judged from the served page and its stylesheet, as the issue
-349 conformance harness judges them.
+349 conformance harness judges them. It also pins the test
+instrument's markup reader: comments, raw-text and RCDATA
+content, quoted attributes and malformed tag openers must not
+fabricate served elements or ancestor chains.
 
 =head1 WHY IT EXISTS
 
@@ -1841,14 +1913,20 @@ standing deliberately. Without pins in the suite, those 23
 readings live only in the harness's own branch; this file
 holds them in the standing suite, in the same terms the
 harness reads, so the correction lands test-first and the
-readings cannot silently return.
+readings cannot silently return. Issue 756 adds regressions
+for the reader itself because a false ancestor chain can make
+these conformance checks red on correct markup or green on
+incorrect markup.
 
 =head1 WHEN TO USE
 
 Run this file when the editor stylesheet's rail, layout,
 guidance panel or narrow-width rules change, or when the
-Editor Workspace markup for the rail changes. It stands
-beside t/1106, t/1107 and t/1126 in the suite.
+Editor Workspace markup for the rail changes. Run it when
+the helper that reads served markup changes, including its
+handling of comments, raw-text elements, quoted attributes,
+tag boundaries or ancestor chains. It stands beside t/1106,
+t/1107 and t/1126 in the suite.
 
 =head1 HOW TO USE
 
@@ -1859,7 +1937,9 @@ library on the include path:
 
 The file boots the web application against a fixture home,
 serves the blank editor, and asserts against the served
-page's markup and stylesheet.
+page's markup and stylesheet. Its focused reader pins use
+staged HTML strings to verify that only real tags, attributes
+and ancestor relationships are judged.
 
 =head1 WHAT USES IT
 
@@ -1874,6 +1954,10 @@ stacking pins; one that stacks the regions passes them. A
 rail entry built as a list item fails the entry pin; a link
 displayed as a block passes it. A guidance check box whose
 effective line-height is the panel's 1.55 fails its pin; one
-standing at 1.5 passes.
+standing at 1.5 passes. A fake paragraph inside a script or
+comment must not become the served guidance box; a quoted
+attribute containing a tag opener must not change the
+ancestor chain; and a real script end tag followed by a
+solidus must still expose the markup that follows it.
 
 =cut
