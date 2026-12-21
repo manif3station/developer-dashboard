@@ -59,6 +59,7 @@ SKIP: {
     # verdict to pin.
     {
         delete local $ENV{DD_TEST_WINDOWS_ACL};
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;  # 781: repeated probes agree; bound t/1283
         my ( $ok, $reason ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
       SKIP: {
             skip 'real probe reports incapable in this environment', 3 if !$ok;
@@ -97,6 +98,7 @@ SKIP: {
     {
         local $ENV{DD_TEST_ARCH} = 'i686';
         delete local $ENV{DD_TEST_WINDOWS_ACL};
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;  # 781
         my ( $ok, undef ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
       SKIP: {
             skip 'real probe reports incapable in this environment', 1 if !$ok;
@@ -128,6 +130,7 @@ use File::Temp qw(tempdir);
 use Test::More;
 use lib '$repo_lib';
 use Developer::Dashboard::Platform ();
+BEGIN { \$Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000; }  # 781: parent local cannot reach child
 BEGIN {
     my ( \$ok, \$reason ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
     if ( !\$ok ) {
@@ -179,6 +182,7 @@ PERL
     # skip there (R397); the exit-0 assertion holds either way.
     {
         delete local $ENV{DD_TEST_WINDOWS_ACL};
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;  # 781
         my ( $capable, undef ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
         my ( $out, $err, $exit ) = capture { system( $^X, $file ) };
         my $tap = $out . $err;
