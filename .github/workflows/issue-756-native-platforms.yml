@@ -52,7 +52,11 @@ jobs:
       - name: Build XS and native targets
         if: runner.os != 'Windows'
         run: |
-          perl Makefile.PL
+          perl Makefile.PL || {
+            exit_code=$?
+            echo "perl Makefile.PL failed with exit code ${exit_code}" >&2
+            exit "$exit_code"
+          }
           make -j 10
 
       - name: Build XS and native targets on Windows
