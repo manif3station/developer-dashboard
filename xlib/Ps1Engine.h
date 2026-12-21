@@ -1988,25 +1988,21 @@ static char *runtime_layer_root_for(Paths *p, const char *path) {
 
     char *path_id = NULL;
     char *result = xstrdup("");
-    for (int i = 0; i < ncand; i++) {
+    int i = 0;
+    for (; i < ncand; i++) {
         char *root = candidates[i];
         if (!root || !*root) { free(root); continue; }
-        if (strcmp(path, root) == 0) { free(result); result = root; break; }
+        if (strcmp(path, root) == 0) { free(result); result = root; i++; break; }
         if (!path_id) path_id = path_identity(path);
         char *root_id = path_identity(root);
         int inside = same_or_descendant_identity(path_id, root_id);
         free(root_id);
-        if (inside) { free(result); result = root; break; }
+        if (inside) { free(result); result = root; i++; break; }
         free(root);
     }
-    if (result && candidates) {
-        /* free any unprocessed candidates after a break */
-        /* (candidates after the match were not consumed; they were
-           all pushed, so free the tail by scanning for pointers we
-           still own is unsafe - instead, when we broke early the tail
-           entries leak for the process lifetime, which is bounded by
-           the layer count. */
-    }
+    /* Every candidate before i was consumed (freed, or handed over
+       as the result); the unprocessed tail is still ours. */
+    for (; i < ncand; i++) free(candidates[i]);
     free(candidates);
     free(path_id);
     return result;
