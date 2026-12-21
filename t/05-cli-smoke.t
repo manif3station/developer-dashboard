@@ -3974,6 +3974,72 @@ $assert_unproven_798->( $progress_stop_stderr, $progress_restart_port, $progress
 # enumerated class may contribute on Mac, none elsewhere - an extra
 # family/companion/IO warning hiding in board noise reds.
 is( scalar( () = $progress_stop_stderr =~ /$restart_warning_798/g ), $^O eq 'darwin' ? 1 + $workers_798 : 0, 'progress stop board carries no warning beyond the premised Mac census and workers (798)' );
+# Whole-stderr accounting, not known warnings only (798 CodeRabbit
+# loop-back 10): an unknown line - a Perl uninitialized-value warning,
+# say - matched no alternation above and hid in board noise with every
+# count unchanged. The captured board shape is exact on evidence, so
+# nothing needs tolerating: capture is never a tty, so Progress runs
+# non-dynamic and uncoloured (no ANSI, no redraw, no trailing blank);
+# lifecycle events carry no detail lines and add no tasks, so every
+# render is the title plus the same fixed label sequence, first all
+# pending, statuses only advancing pending -> running -> done (a
+# failed row in a successful run reds, never passes). Labels are the
+# two web services or Stop/Start collector <name> in the name charset
+# collectors use. Render count and collector rows are NOT fixed - they
+# follow the loops actually standing - so no timing, count or order
+# beyond that structure is judged. The only non-board lines allowed
+# are the premised Mac stop warnings themselves, exact; remaining
+# stderr must be boards and not one other byte. Windows text-mode
+# STDERR may end board lines CRLF; elsewhere LF only.
+my $board_stderr_ok_798 = sub {    # (stderr, title, port, master, expect warnings, os)
+    my ( $stderr, $title, $port, $master, $expect, $os ) = @_;
+    my @lines = $stderr =~ /.*\n/g;
+    return 0 if !@lines || join( '', @lines ) ne $stderr;
+    my ( @boards, @warnings );
+    for my $line (@lines) {
+        if ( $expect && ( $line eq $census_warning_798 || defined $unproven_line_798->( $line, $port ) ) ) {
+            push @warnings, $line; next;
+        }
+        my $text = $line; $text =~ s/\n\z//;
+        $text =~ s/\r\z// if $os eq 'MSWin32';
+        if ( $text eq $title ) { push @boards, []; next }
+        return 0 if !@boards;
+        return 0 if $text !~ m{^(\[ \]|->|\[OK\]) (Stop dashboard web service|Start dashboard web service|(?:Stop|Start) collector (?:[A-Za-z0-9._-]+|\(unnamed\)))$};
+        push @{ $boards[-1] }, [ $1, $2 ];
+    }
+    if ($expect) {
+        return 0 if @warnings != $workers_798 + 1 || $warnings[-1] ne $census_warning_798;
+        my %seen;
+        for my $line ( @warnings[ 0 .. $#warnings - 1 ] ) {
+            my $pid = $unproven_line_798->( $line, $port );
+            return 0 if !$pid || $pid == $master || $seen{$pid}++;
+        }
+    }
+    return 0 if @boards < 2 || grep { !@{$_} } @boards;
+    my @labels = map { $_->[1] } @{ $boards[0] };
+    return 0 if $labels[0] ne 'Stop dashboard web service';
+    return 0 if $title eq 'd2 restart progress' && $labels[-1] ne 'Start dashboard web service';
+    return 0 if $title eq 'd2 stop progress' && grep { /^Start / } @labels;
+    my %rank = ( '[ ]' => 0, '->' => 1, '[OK]' => 2 );
+    my @standing = (0) x @labels;
+    for my $board (@boards) {
+        return 0 if join( "\0", map { $_->[1] } @{$board} ) ne join( "\0", @labels );
+        for my $i ( 0 .. $#labels ) {
+            return 0 if $rank{ $board->[$i][0] } < $standing[$i];
+            $standing[$i] = $rank{ $board->[$i][0] };
+        }
+    }
+    return 0 if grep { $_->[0] ne '[ ]' } @{ $boards[0] };
+    return 0 if $boards[-1][0][0] ne '[OK]';
+    return 0 if $title eq 'd2 restart progress' && $boards[-1][-1][0] ne '[OK]';
+    return 1;
+};
+ok( $board_stderr_ok_798->( $progress_restart_stderr, 'd2 restart progress', $progress_restart_port, $progress_pid_798, 0, $^O ),
+    'progress restart stderr is permitted boards only, no other byte (798)' )
+  or diag "stderr was: [$progress_restart_stderr]";
+ok( $board_stderr_ok_798->( $progress_stop_stderr, 'd2 stop progress', $progress_restart_port, $progress_pid_798, $^O eq 'darwin' ? 1 : 0, $^O ),
+    'progress stop stderr is permitted boards plus the premised Mac warnings only, no other byte (798)' )
+  or diag "stderr was: [$progress_stop_stderr]";
 like( $progress_stop_stderr, qr/d2 stop progress/, 'd2 stop progress output prints the task-board title when enabled' );
 like( $progress_stop_stderr, qr/\[OK\] Stop dashboard web service/, 'd2 stop progress output marks the web shutdown task complete' );
 
