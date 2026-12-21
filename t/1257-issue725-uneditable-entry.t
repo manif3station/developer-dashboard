@@ -36,6 +36,9 @@
 # meta.icon are never written by this road by name: arbitrary,
 # parseable and missing alike. Deliberate replacement on disk
 # stays: removing the entry makes the same address create.
+# A directory or dangling link at the deepest write target keeps
+# PageStore's 400 even when a lower layer holds raw content. The
+# recovery link uses /?new_page=1 so a saved index cannot catch it.
 #
 # Ordering (627) is not re-litigated: a truly stale absent-base
 # form may be answered by the conflict refusal first, so that
@@ -835,6 +838,24 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
     ok( index( $root_page->[2], 'Start a new page' ) >= 0,
         '725 control: the 671 blank root card stands beside it' );
 
+    # The recovery link is an explicit blank-editor route. A saved
+    # index page must keep the ordinary root redirect, but must not
+    # catch this link and replace its promise with existing content.
+    write_bytes( "$root/index", template_for( 'index', '<p>INDEX725</p>' ) );
+    write_bytes( "$root/link-target725", "https://example.com/link-target725\n" );
+    my $uneditable = request( path => '/app/link-target725/edit' );
+    my ($start_href) = $uneditable->[2] =~ /<a href="([^"]+)">Start a new page<\/a>/;
+    is( $start_href, '/?new_page=1',
+        '725 recovery link names the explicit blank-editor route' );
+    my $new_page = request( path => '/', query => 'new_page=1' );
+    is( $new_page->[0], 200, '725 recovery route opens a blank editor with index present' );
+    like( visible( $new_page->[2] ), qr/Start a new page - here is what you actually have/,
+        '725 recovery route serves the blank-editor introduction, not the index page' );
+    my $ordinary_root = request( path => '/' );
+    is( $ordinary_root->[0], 302, '725 ordinary root still redirects when index exists' );
+    is( $ordinary_root->[3]{Location}, '/app/index',
+        '725 ordinary root keeps the saved-index redirect' );
+
     $r = post_instruction( '/app/skill725/edit', undef, mode => 'edit',
         instruction => template_for('skill725') );
     is( $r->[0], 409, '725 control: a valid skill page direct stays read-only 409' );
@@ -889,6 +910,45 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
   }
 }
 
+# An invalid highest-priority write target keeps PageStore's 400
+# even when a lower layer contains an uneditable raw entry. The
+# fallback entry remains byte-identical in both directory and
+# dangling-symlink cases.
+{
+    my $project_runtime = File::Spec->catdir( $home, 'project-layer725' );
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = join "\n",
+      $paths->home_runtime_root, $project_runtime;
+    my $write_root = File::Spec->catdir( $project_runtime, 'dashboards' );
+    make_path($write_root);
+    for my $case (
+        [ directory => 'layer-directory725', 'layer-directory-target725' ],
+        [ dangling  => 'layer-dangling725',  'layer-dangling-target725' ],
+      ) {
+        my ( $kind, $id, $fallback_id ) = @$case;
+        my $fallback = "https://example.com/$fallback_id\n";
+        write_bytes( "$root/$id", $fallback );
+        if ( $kind eq 'directory' ) {
+            make_path( "$write_root/$id" );
+        }
+        else {
+            symlink "$home/missing-layer-target725", "$write_root/$id"
+              or die "symlink $write_root/$id: $!";
+        }
+        my $edit = request( path => "/app/$id/edit" );
+        ok( $edit->[0] == 409 && visible( $edit->[2] ) =~ $UNEDITABLE
+              && visible( $edit->[2] ) =~ $STANDING && !blank_template( $edit->[2] ),
+            "725 layered $kind target still tells the truth about the fallback entry" );
+        my $r = post_instruction( "/app/$id/edit", undef, mode => 'edit',
+            instruction => template_for($id) );
+        is( $r->[0], 400,
+            "725 layered $kind write target keeps PageStore's exact 400" );
+        is( slurp_bytes("$root/$id"), $fallback,
+            "725 layered $kind refusal leaves the fallback entry byte-identical" );
+        is( $kind eq 'directory' ? ( -d "$write_root/$id" ? 1 : 0 ) : ( -l "$write_root/$id" ? 1 : 0 ), 1,
+            "725 layered $kind write target remains intact" );
+    }
+}
+
 done_testing();
 
 __END__
@@ -906,7 +966,10 @@ the entry, a direct full page, a carrier with the standing
 revision and a stale absent form: 4xx in words, bytes and tree
 byte-identical, no copy in the home outside a symlinked parent, a truthful edit
 road with no saveable blank, meta names by name, skill alias
-and direct valid and corrupt, and the working controls.
+and direct valid and corrupt, explicit blank-editor recovery,
+layered invalid write targets, and the working controls. It also
+keeps the ordinary saved-index root redirect intact after the
+recovery link is followed with an index page present.
 
 =head1 WHY IT EXISTS
 

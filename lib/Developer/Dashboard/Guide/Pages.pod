@@ -75,6 +75,12 @@ Posting a bookmark document with C<BOOKMARK: some-id> back through the root
 editor now saves it to the bookmark store so C</app/some-id> resolves it
 immediately.
 
+Uneditable bookmark files are reported as conflicts and are not overwritten.
+The recovery link opens a blank editor directly, including when the bookmark
+store already contains an C<index> page. Invalid directory or symlink write
+targets keep their bad-request response and do not overwrite a lower-priority
+bookmark file.
+
 The browser editor now loads one visible block per bookmark section while it
 keeps the canonical separator-based bookmark source in a hidden form field for
 saves and play requests. Each visible block still uses the syntax-highlighted

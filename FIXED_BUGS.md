@@ -2,6 +2,14 @@
 
 ## 6.59
 
+- Saving an uneditable standing bookmark could silently replace it
+  with a blank page. Save, Play and autosave now refuse without
+  changing its bytes. The recovery link opens a blank editor even
+  when a saved index page is the normal root destination.
+- A directory or symlink at the active write target could be
+  reported as a 409 because a lower layer held raw bookmark data.
+  PageStore's existing 400 refusal now takes precedence, and the
+  fallback bookmark remains untouched.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

@@ -1581,6 +1581,12 @@ sub root_response {
         return $self->_page_response( $page, $mode );
     }
 
+    # The recovery link from an uneditable entry must reach the
+    # blank editor even when the normal root redirects to a saved
+    # index page. Other root requests keep their usual redirect.
+    return $self->_blank_editor_response
+      if defined $params->{new_page} && $params->{new_page} eq '1';
+
     if ( $self->_saved_page_exists('index') ) {
         return [
             302,
@@ -2238,9 +2244,10 @@ sub _uneditable_destination_words {
     # a device - is an entry the editor never loaded, refused
     # in the same words on lstat alone: it is never opened, so
     # a FIFO cannot block the judgement, and never renamed
-    # over. Symlink and directory leaves are passed over here,
-    # never answered: the write road earns them its exact 400,
-    # and an uneditable entry behind one still refuses.
+    # over. Symlink and directory leaves are passed over here;
+    # edit reads still identify an uneditable fallback, while the
+    # save path leaves an invalid first write target to PageStore
+    # for its exact 400.
     my @candidates = $self->{pages}->can('_page_file_candidates')
       ? eval { $self->{pages}->_page_file_candidates($canonical) }
       : ();
@@ -2296,9 +2303,29 @@ sub _uneditable_entry_response {
       . $address
       . '<p>' . _escape_html($words) . '</p>'
       . '<p>No editor is offered for this address, so nothing typed here can '
-      . 'replace what stands on disk. <a href="/">Start a new page</a> instead.</p>'
+      . 'replace what stands on disk. <a href="/?new_page=1">Start a new page</a> instead.</p>'
       . '</main></body></html>' . "\n";
     return [ 409, 'text/html; charset=utf-8', $body ];
+}
+
+# _invalid_write_target($id)
+# Whether the first page candidate, the actual write target, is
+# an existing symlink or directory that PageStore already refuses.
+# Input: requested page id. Output: true for an invalid write target.
+sub _invalid_write_target {
+    my ( $self, $id ) = @_;
+    return 0 if !defined $id || $id eq '' || !$self->{pages};
+    my $canonical = $self->{pages}->can('canonical_page_id')
+      ? eval { $self->{pages}->canonical_page_id($id) }
+      : undef;
+    return 0 if !defined $canonical || $canonical eq '';
+    return 0 if !$self->{pages}->can('_page_file_candidates');
+    my @candidates = eval { $self->{pages}->_page_file_candidates($canonical) };
+    return 0 if !@candidates || !defined $candidates[0]{file};
+    my @target_stat = lstat $candidates[0]{file};
+    return 0 if !@target_stat;
+    my $target_type = $target_stat[2] & 0170000;
+    return $target_type == 0120000 || $target_type == 0040000 ? 1 : 0;
 }
 
 # _save_editor_page($page, $body_params)
@@ -2316,7 +2343,8 @@ sub _save_editor_page {
     # carrier carrying the standing revision itself passes
     # ordering clean and only this judgement refuses it.
     my $uneditable = $self->_uneditable_destination_words( $page->id );
-    return ( 0, undef, $uneditable ) if defined $uneditable;
+    return ( 0, undef, $uneditable )
+      if defined $uneditable && !$self->_invalid_write_target( $page->id );
     my $ordering = $self->_editor_ordering($body_params);
     return ( 0, undef ) if defined $ordering && !ref($ordering);
     if ( $self->{pages}->can('save_page_with_ordering') ) {
@@ -8720,7 +8748,9 @@ loopback-admin tier on a 404. Its arguments are unused; the target is fixed.
 
 C<root_response> is the C</> route: a saved index redirect, the blank editor, a
 transient instruction, or a page saved from the root, with the editor-disabled
-and transient-token refusals applied where they belong.
+and transient-token refusals applied where they belong. A root request with
+C<new_page=1> explicitly opens the blank editor even when a saved C<index> page
+exists; an ordinary root request still redirects to that saved page.
 C<apps_redirect_response> is the C</apps> compatibility redirect to
 C</app/index>. C<status_response> is C</system/status>, the collector and page
 status payload as JSON, reusing the cached body when the payload is unchanged.
