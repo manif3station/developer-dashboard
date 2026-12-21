@@ -83,8 +83,34 @@ my $preseed_jobs = $config->indicator_collectors(
 );
 $indicators->sync_collectors($preseed_jobs);
 
+# Issue 790: every hooked name is asserted to exist BEFORE any
+# reference is taken to it - taking a reference to a missing sub
+# creates a stub, which is how the issue 753 stored-JSON rename
+# left the decode counter structurally zero and the stable-zero
+# cell green vacuously. The next rename reds here, by name.
+ok( Developer::Dashboard::Web::App->can('json_encode'),
+    'premise: Web::App json_encode exists to hook' );
+# Issue 785 moved the status file decodes off json_decode_stored
+# (which stays live for the directory inventory array) onto the
+# forgiving json_decode_stored_state, behind the one
+# _decode_indicator_status seam. This branch predates that merge,
+# so the seam is selected by what IndicatorStore actually
+# imports: the forgiving state decode where it exists, the
+# stored decode before it. A future rename of the live seam
+# cannot green vacuously - the fallback counts status-shaped
+# decodes only, the inventory array never counts, and the
+# changed-request cell below reds at zero, exactly as build
+# 1569 red it; renaming both reds this premise by name.
+my $status_decode_seam =
+  Developer::Dashboard::IndicatorStore->can('json_decode_stored_state')
+  ? 'json_decode_stored_state'
+  : 'json_decode_stored';
+ok( Developer::Dashboard::IndicatorStore->can($status_decode_seam),
+    "premise: IndicatorStore status decode seam $status_decode_seam exists to hook" );
+ok( Developer::Dashboard::IndicatorStore->can('page_header_payload'),
+    'premise: IndicatorStore page_header_payload exists to hook' );
 my $original_json_encode = \&Developer::Dashboard::Web::App::json_encode;
-my $original_json_decode = \&Developer::Dashboard::IndicatorStore::json_decode;
+my $original_status_decode = Developer::Dashboard::IndicatorStore->can($status_decode_seam);
 my $original_page_header_payload = \&Developer::Dashboard::IndicatorStore::page_header_payload;
 my $status_encodes = 0;
 my $status_decodes = 0;
@@ -107,10 +133,20 @@ my $request = sub {
         $status_encodes++ if ref($payload) eq 'HASH' && exists $payload->{array} && exists $payload->{hash};
         return $original_json_encode->(@_);
     };
-    local *Developer::Dashboard::IndicatorStore::json_decode = sub {
-        $status_decodes++;
-        return $original_json_decode->(@_);
+    # Status-shaped decodes only: the directory inventory
+    # signature decoded on every full reconciliation is a JSON
+    # array, and counting it would let the changed-request cell
+    # green even if the status file decodes moved to another
+    # seam while this import stayed live for the inventory.
+    # Status files are canonical hashes, so the first non-space
+    # byte being an opening brace names the real seat exactly.
+    no strict 'refs';
+    local *{"Developer::Dashboard::IndicatorStore::$status_decode_seam"} = sub {
+        my ($raw) = @_;
+        $status_decodes++ if defined $raw && !ref $raw && $raw =~ /\A\s*\{/;
+        return $original_status_decode->(@_);
     };
+    use strict 'refs';
     local *Developer::Dashboard::IndicatorStore::page_header_payload = sub {
         $payload_builds++;
         return $original_page_header_payload->(@_);

@@ -123,13 +123,13 @@ is( join( ' ', map { $chip{$_} // '' } @order ),
     'present missing missing missing missing present and empty missing missing',
     'every section\'s chip stands unchanged' );
 
-is( $purpose{ICON} // '', 'An icon for the page.',
-    'ICON\'s purpose line stands unchanged' );
+is( $purpose{ICON} // '', 'An icon for the page - click to add it, Tab never creates it',
+    'ICON\'s purpose line stands at the issue 687 click wording' );
 is( $purpose{HEAD} // '',
     'Browser and search settings - click to add it, Tab never creates it',
     'HEAD\'s purpose line stands at the issue 598 click wording' );
-is( $purpose{BOOKMARK} // '', 'A saved link that appears on the page.',
-    'BOOKMARK\'s purpose line stands unchanged' );
+is( $purpose{BOOKMARK} // '', 'The name this page is saved under.',
+    'BOOKMARK\'s purpose line stands at the issue 807 wording' );
 is( $purpose{NOTE} // '', 'A note kept with the page.',
     'NOTE\'s purpose line stands unchanged' );
 is( $purpose{STASH} // '', 'Already on this page, empty',

@@ -524,8 +524,8 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
     }
     my %fresh = ( TITLE => 'present', STASH => 'present and empty' );
     my $fi = intro( \%fresh );
-    ok( index( $fi, 'Start your first page' ) >= 0, 'fresh intro stands' );
-    ok( index( $fi, 'every section' ) < 0, 'fresh intro: no every-section claim' );
+    ok( index( $fi, 'Start a new page' ) >= 0, 'blank intro stands' );
+    ok( index( $fi, 'every section' ) < 0, 'blank intro: no every-section claim' );
     ok( index( guide( \%fresh ), $guide_new ) >= 0, 'fresh guide: shared purpose exact' );
 }
 

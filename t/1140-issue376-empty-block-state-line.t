@@ -24,6 +24,8 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use JSON::XS ();
 
+use lib File::Spec->catdir( $Bin, '..', 'lib' );
+
 my $ROOT = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
 
 my $NEW = 'Present - empty, first line labels the block';
@@ -68,23 +70,24 @@ sub slurp {
 # The state function the served page runs, evaluated as it
 # ships: the functions it is built from, lifted out of
 # App.pm and run under node against empty and filled texts.
-# Node discovery the way t/1124 does it, never through a shell
-# (issue 624 pin attack): the suite also runs natively on
-# Windows, where there is no command builtin and no /dev/null
-# and the executable is node.exe, so a POSIX shell probe would
-# skip this group in silence on a leg that has node. The driver
-# likewise runs list-form with its streams captured.
-sub _find_node {
+# Issue 633, keeping 624's no-shell rule: cmd.exe has no command
+# builtin and no /dev/null, and an extensionless Windows node
+# cannot spawn by path. The driver runs list-form, captured.
+# A regular executable by its platform name (t/1177 shape):
+# the shared resolver tests -f, so a non-executable node first
+# on PATH was selected and spawned unusable though a good node
+# stood later (CodeRabbit, 633).
+my $NODE;
+{
+  my $name = $^O eq 'MSWin32' ? 'node.exe' : 'node';
   for my $dir ( File::Spec->path ) {
-    for my $name ( 'node', 'node.exe' ) {
-      my $candidate = File::Spec->catfile( $dir, $name );
-      return $candidate if -f $candidate && -x $candidate;
-    }
+    next if !defined $dir || $dir eq '' || $dir eq '.';
+    my $candidate = File::Spec->catfile( $dir, $name );
+    if ( -f $candidate && -x $candidate ) { $NODE = $candidate; last }
   }
-  return undef;
 }
-my $NODE = _find_node();
 SKIP: {
+  BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !$NODE;
   skip 'node is not available', 8 unless $NODE;
 
   my $app = slurp( File::Spec->catfile( $ROOT, 'lib', 'Developer',

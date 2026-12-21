@@ -29,8 +29,14 @@
 // excluded, a final line without a newline included like any
 // other. It rejects with an Error whose kind a caller can
 // switch on - refused (the subscription was refused),
-// connection (the socket closed while the call was pending; a
-// stale socket alone never rejects), timeout (options.timeoutMs
+// connection (the socket closed while the call was pending -
+// including the close the library itself makes when 45 seconds
+// of silence marks the connection stale, so a call still
+// silent at the stale mark rejects this way, carrying the
+// output collected before the silence; a close event that
+// has not arrived within five seconds is completed by the
+// library's own bounded watchdog, below), timeout
+// (options.timeoutMs
 // elapsed; absent, the helper sets no timeout of its own),
 // cancelled (options.signal, an AbortSignal, aborted; an
 // already-aborted signal rejects before anything is
@@ -49,11 +55,15 @@
 // and its state handler are removed, the call leaves the
 // identity (by the unsubscribe verb where the server still
 // holds the subscription and no other one-shot call is still
-// pending on it; the server's own ending of a completed or
-// refused subscription needs no verb and answers one with a
-// refusal), and the subscription entry it created is deleted
-// once nothing remains registered on it, while a handler of
-// the page's own on a shared identity is left registered and
+// pending on it and no handler of the page's own stands on
+// the identity or its group - the page's independently owned
+// interest is never the call's to leave, so a shared entry
+// stays live and a reconnect replay still carries it; the
+// server's own ending of a completed or refused subscription
+// needs no verb and answers one with a refusal), and the
+// subscription entry it created is deleted once nothing
+// remains registered on it, while a handler of the page's
+// own on a shared identity is left registered and
 // untouched. The cleanup detaches the subscription only: it
 // does not stop the run, which continues for any remaining
 // listener and, with none, ends under the server's idle rule.
@@ -126,16 +136,68 @@
 // reserved ws:liveness identity when a connection has been
 // quiet for 15 seconds; any frame at all resets this library's
 // clock, and 45 seconds of silence marks the connection stale
-// through onstate until the next frame clears it.
+// through onstate and closes it (issue 549), so the standing
+// reconnect replaces it instead of a half-open socket standing
+// for ever. A transport can also stand in CLOSING and deliver
+// its close event very late, or never - measured on Windows,
+// where a raw close was answered in 2 ms and the built-in
+// client's close event took about 28.8 seconds, the run's
+// output lost meanwhile. So every close this library asks
+// for, every error whose close has not followed, and every
+// socket found standing in CLOSING carries a five second
+// watchdog: if the close event has not arrived by then, the
+// library runs the close event's own path itself, once -
+// pending calls settle as a connection failure carrying what
+// they collected, the standing one second reconnect is armed,
+// and the subscriptions replay. A close event inside the
+// bound is untouched, a late one publishes and arms nothing,
+// and an explicit D2WS.close() is never completed this way:
+// the page that closed the library stays closed. One form is
+// never replayed after a stale close (issue 549): the short
+// form has no attach, so re-sending it is an ordinary
+// subscription, and where its run finished during the
+// silence that starts a fresh run and repeats its side
+// effects unasked. A short-form entry standing at the stale
+// close ends there, its handlers kept; only a fresh page
+// declaration - in the window or after the reconnect -
+// sends it again. A server liveness eviction, close code
+// 4001 with reason d2-liveness, ends it the same way, and so
+// does a server output overflow, 4002 d2-overflow, where the
+// stream was discarded rather than silent: the code is what
+// distinguishes either from an ordinary drop. The
+// read-only ws:cmd@d2.ws.status alone replays either way.
+// Named attach and collector replay, and a normal drop, are
+// untouched.
 (function (global) {
   'use strict';
 
   var LIVENESS_IDENTITY = 'ws:liveness';
   var STALE_AFTER_MS = 45000;
+  var CLOSE_WATCHDOG_MS = 5000;
 
-  var subscriptions = {};    // identity -> { handlers: [], live: bool }
+  // Identity dictionaries are null-prototype (issue 728):
+  // a bare inherited-member identity (__proto__, constructor,
+  // toString, any Object.prototype member) is an ordinary own
+  // entry or plainly absent, never an inherited member a
+  // frame could stamp wireSpelling, live or serverEnded onto.
+  // The prefixed and newline-keyed dictionaries below hold
+  // the same shape as belt and braces.
+  var subscriptions = Object.create(null);    // identity -> { handlers: [], live: bool }
   var stateHandlers = [];
   var pendingRunCalls = [];  // D2WS.runCommand calls still pending
+  // Set only while a one-shot call makes its own subscribe,
+  // so the entry can tell the call's handler from a handler
+  // of the page's own (issue 549). The library's other
+  // internal handlers - watches, deferred tracks, the
+  // re-stand watcher - never travel through subscribe, so
+  // pageHandlers holds the page's interest alone, never a
+  // count of everything registered.
+  var callSubscribing = false;
+
+  function pageInterestOn(identity) {
+    var sub = subscriptions[identity];
+    return !!(sub && sub.pageHandlers && sub.pageHandlers.length);
+  }
   var currentState = null;   // the last state fired, for late onstate replay
 
   // The canonical form of a subscription identity: the long
@@ -237,6 +299,12 @@
   // whose close path is no longer the latest has no
   // recovery decision left to publish or arm.
   var closePathGeneration = 0;
+  // Bumped by an explicit D2WS.close(), so a close
+  // watchdog armed before it - including one whose socket
+  // the close path already detached, out of the explicit
+  // close's reach - can never complete a close in a later
+  // session (issue 549).
+  var watchdogSession = 0;
   var connectOptions = {};
   var hasConnected = false;
   var lastFrameAt = 0;
@@ -268,7 +336,7 @@
   function deliverState(fn, state) {
     try { fn(state); } catch (err) {
       if (global.console && typeof global.console.error === 'function') {
-        global.console.error('D2WS: a connection state handler threw for state ' + state + ':', err);
+        global.console.error('D2WS: a connection state handler threw for state', state, err);
       }
     }
   }
@@ -323,25 +391,70 @@
     sub.handlers.slice().forEach(function (fn) {
       try { fn(frame); } catch (err) {
         if (global.console && typeof global.console.error === 'function') {
-          global.console.error('D2WS: a subscription handler threw for ' + identity + ':', err);
+          global.console.error('D2WS: a subscription handler threw for', identity, err);
         }
       }
     });
   }
 
-  function noteFrame() {
+  function noteFrame(source) {
+    // Only the standing socket proves itself alive (issue
+    // 549): onmessage is never detached, so a frame already
+    // in flight on an old socket can land after its successor
+    // stands open and silent. It may still reach its handler,
+    // but it advances no clock and publishes no state here -
+    // the successor's stale bound is judged on frames the
+    // successor itself received.
+    if (source !== socket) return;
     lastFrameAt = Date.now();
-    if (stale) {
+    // Only a socket standing open recovers (issue 549): a
+    // frame already in flight landing on a socket closing
+    // under the watchdog may still reach its handler, but
+    // it publishes no open - that connection is ending, and
+    // open would tell the page it recovered, with no close
+    // or reconnect state until the watchdog completes it.
+    if (stale && socket && socket.readyState === 1) {
       stale = false;
       fireState('open');
     }
   }
 
   function checkStale() {
+    // A socket found standing in CLOSING, whoever asked
+    // for that close, carries the bounded watchdog
+    // (issue 549): this interval is what sees a close the
+    // library never asked for. Arming is idempotent, so
+    // the socket a stale or error close already armed
+    // keeps its first bound.
+    if (socket && socket.readyState === 2) {
+      if (socket._d2ArmCloseWatchdog) socket._d2ArmCloseWatchdog();
+      return;
+    }
     if (!socket || socket.readyState !== 1 || stale || !lastFrameAt) return;
     if (Date.now() - lastFrameAt >= STALE_AFTER_MS) {
       stale = true;
       fireState('stale');
+      // Issue 549: a stale socket is closed, never left
+      // permanent. The close runs the standing close path,
+      // so the library reconnects on its usual timer, the
+      // subscriptions replay, and the states run stale,
+      // close, reconnecting, reconnected. A handler that
+      // answered the stale state by closing the library
+      // leaves no socket standing here.
+      if (socket && socket.readyState === 1) {
+        var closing = socket;
+        // Named before the close, so the close path - the
+        // event's, synchronous here, or the watchdog's -
+        // knows this was the stale close and ends the
+        // short-form entries standing at it (issue 549).
+        closing._d2StaleClose = true;
+        try { closing.close(); } catch (err) {}
+        // The close event may already have run, in which
+        // case the arming is a no-op; if the transport
+        // stands in CLOSING withholding it, the watchdog
+        // completes the close at the bound.
+        if (closing._d2ArmCloseWatchdog) closing._d2ArmCloseWatchdog();
+      }
     }
   }
 
@@ -431,16 +544,17 @@
     if (sub) { sub.live = false; sub.serverEnded = false; }
   }
 
-  function route(data) {
+  function route(data, source) {
     var raw = typeof data === 'string' ? data : String(data);
-    noteFrame();
+    noteFrame(source);
     var env = null;
     try { env = JSON.parse(raw); } catch (err) { env = null; }
     if (!env || typeof env !== 'object' || typeof env.identity !== 'string'
         || !Object.prototype.hasOwnProperty.call(env, 'payload')) {
       // Not an envelope: the connection-level protocol error. It
       // answers to no identity, so it is delivered nowhere; it
-      // still proved the connection alive (noteFrame above).
+      // still proved the standing socket alive, when it
+      // arrived on that socket (noteFrame above).
       return;
     }
     // The liveness identity carries two payload shapes: the
@@ -714,6 +828,21 @@
     return n;
   }
 
+  // Whether a handler of the page's own stands on a call's
+  // identity or anywhere in its replacement group. The
+  // connection holds one run for the whole group, so the
+  // page's interest under any spelling of it is interest
+  // in the held run, and a one-shot cleanup leaves none of
+  // it (issue 549).
+  function pageInterestInGroup(record) {
+    if (pageInterestOn(record.identity)) return true;
+    var order = groupDeclarations[record.name + '\n' + record.base] || [];
+    for (var i = 0; i < order.length; i++) {
+      if (pageInterestOn(order[i])) return true;
+    }
+    return false;
+  }
+
   // The latest replacement declared in each group, by group
   // key (supplied name and base command). A declaration is a
   // subscription sent for a colon-form command identity -
@@ -722,8 +851,8 @@
   // here: it becomes the group's latest, which a call joining
   // an already-replaced spelling consults, and it sets every
   // pending one-shot call in the group watching it.
-  var latestByGroup = {};
-  var groupDeclarations = {};
+  var latestByGroup = Object.create(null);
+  var groupDeclarations = Object.create(null);
   // Identities whose declaration was refused and rolled
   // back (noteDeclarationRefused): the server kept nothing
   // under the identity, so when it is declared again the
@@ -734,7 +863,7 @@
   // revival is a replacement like any other (its
   // completion only took it off the order,
   // noteDeclarationCompleted).
-  var refusedDeclarations = {};
+  var refusedDeclarations = Object.create(null);
   // How many declarations each group has had rolled
   // back. A rollback breaks the group's replacement
   // chain: whether the refused subscription displaced
@@ -749,14 +878,14 @@
   // standing from before the break is not bound by it:
   // the next declaration the server keeps is a
   // replacement it follows like any other.
-  var groupRollbackCount = {};
+  var groupRollbackCount = Object.create(null);
   // Declarations whose run has produced a frame: the
   // declaration stood and the server kept it. A watch
   // superseded by a declaration not yet confirmed is not
   // spent on that account alone - the declaration may
   // still be refused, and its rollback restores the
   // pointer to the watched identity.
-  var confirmedDeclarations = {};
+  var confirmedDeclarations = Object.create(null);
   // The frame sequence declarations are stamped with:
   // route counts the frames it delivers, and a declaration
   // made during a frame's own delivery carries that
@@ -764,7 +893,7 @@
   // a pointer that moved during the delivery from one
   // that had already moved before the frame arrived.
   var frameSeq = 0;
-  var declarationFrame = {};
+  var declarationFrame = Object.create(null);
 
   function declareReplacement(identity) {
     var name = identity.split(':')[2];
@@ -985,7 +1114,7 @@
   // entitled to its delivery. Retirements and rebases are
   // sequenced here, outside the entries themselves, so the
   // order survives an entry's deletion and recreation.
-  var spellingMarks = {};
+  var spellingMarks = Object.create(null);
   var spellingSeq = 0;
 
   function markSpelling(vacated, kind) {
@@ -1080,6 +1209,10 @@
       if (deferredRetirements[i].vacated === vacated) return;
     }
     if (pendingCallsOn(vacated, null) !== 0) return;
+    // The deferred leave is a one-shot call's leave still:
+    // a handler of the page's own on the vacated identity
+    // keeps the subscription (issue 549).
+    if (pageInterestOn(vacated)) return;
     var sub = subscriptions[vacated];
     if (sub && sub.live) {
       D2WS.unsubscribe(vacated);
@@ -1142,7 +1275,7 @@
       // per id, however many of its spellings stood. Every
       // other stood entry rejoins on its recorded spelling,
       // as before.
-      var rejoinedIds = {};
+      var rejoinedIds = Object.create(null);
       entryKeys.forEach(function (identity) {
         var sub = subscriptions[identity];
         if (!sub.live || !sub.stoodAtClose) return;
@@ -1179,7 +1312,7 @@
         sub.transmitted = true;
       });
     };
-    ws.onmessage = function (event) { route(event.data); };
+    ws.onmessage = function (event) { route(event.data, ws); };
     // The close path, shared by the close event and the
     // error arm. A transport can deliver the error event
     // and never the close event - the refused connect on
@@ -1190,10 +1323,17 @@
     // close state the pending calls settle on. The
     // routine runs once per socket, under this guard: the
     // second of the two events delivers nothing. The
-    // reconnect stays the close event's own - no
-    // reconnect is armed off the error.
+    // reconnect stays the close event's own - the error
+    // arms no reconnect itself, only the bounded watchdog
+    // that completes the close if its event never lands
+    // (issue 549).
     var closePathRan = false;
     var ownClosePathGeneration = 0;
+    var watchdogTimer = null;
+    var closeRecoveryRan = false;
+    function cancelCloseWatchdog() {
+      if (watchdogTimer) { global.clearTimeout(watchdogTimer); watchdogTimer = null; }
+    }
     function runClosePath() {
       if (closePathRan) return false;
       closePathRan = true;
@@ -1235,6 +1375,38 @@
             = !!subscriptions[identity].live
               && !!(subscriptions[identity].transmitted
                 || subscriptions[identity].rejoined);
+          // The stale close ends a short-form entry standing
+          // at it (issue 549): it has no attach, so replaying
+          // it would be an ordinary subscription starting a
+          // fresh run, side effects and all, where the old
+          // one finished during the silence. Not-live is the
+          // whole mechanism - the replay skips it, and a
+          // fresh page declaration, in the window or after
+          // the reconnect, takes the ordinary new-declaration
+          // path and sends it again. An entry the page itself
+          // declared after the stale mark, while this socket
+          // stood closing, is that fresh declaration already:
+          // it stays live, stood nowhere, and travels in the
+          // replay's second pass. A server liveness
+          // eviction (close 4001) or output overflow (4002),
+          // marked on the socket before this path, ends the
+          // same entries: what the page missed is the same,
+          // only the cause the server named differs. The
+          // read-only status stream is the
+          // one exception, exact identity only. A normal
+          // drop retires nothing here.
+          if ((ws._d2StaleClose || ws._d2LoudClose)
+              && identity.indexOf('ws:cmd@') === 0
+              && identity !== 'ws:cmd@d2.ws.status') {
+            if (subscriptions[identity].declaredAfterStale) {
+              subscriptions[identity].declaredAfterStale = false;
+              subscriptions[identity].stoodAtClose = false;
+            }
+            else if (subscriptions[identity].stoodAtClose) {
+              subscriptions[identity].live = false;
+              subscriptions[identity].stoodAtClose = false;
+            }
+          }
         }
         // The transmitted mark is scoped to the connection
         // that earned it, like the two marks above: it
@@ -1267,15 +1439,39 @@
     // the standing flag - and the connection-scoped
     // subscription flags clear, since the marks armed on
     // this connection are not the successor's to answer.
+    // The declared-after-stale mark is one of them (issue
+    // 549): a short form freshly declared while this
+    // socket stood closing under the watchdog earned it
+    // for this socket's close path alone, and an explicit
+    // close inside that window means that path never runs.
+    // Left standing, the mark would read the old
+    // declaration as fresh at a later stale close too,
+    // leave the entry live, and replay the short form
+    // unasked. The entry itself stays live here, so a
+    // reconnect still sends the declaration the page made;
+    // only its freshness for a close that never ran dies
+    // with the socket.
     ws._d2Retire = function () {
+      cancelCloseWatchdog();
       closePathRan = true;
       connecting = false;
       Object.keys(subscriptions).forEach(function (identity) {
         subscriptions[identity].staleUnsubRefusal = false;
         subscriptions[identity].serverEnded = false;
+        subscriptions[identity].declaredAfterStale = false;
       });
     };
-    ws.onclose = function () {
+    // The close event's whole recovery, run by the event
+    // itself or, at the five second bound, by the watchdog
+    // in its place (issue 549) - one routine, so a completed
+    // close settles, publishes and arms exactly as a
+    // delivered one does. Once per socket: a late real event
+    // after the watchdog, even inside the reconnect window
+    // before a successor stands, publishes and arms nothing
+    // a second time.
+    function completeClose() {
+      if (closeRecoveryRan) return;
+      closeRecoveryRan = true;
       runClosePath();
       if (closedByUser) return;
       // A close that arrives after a successor socket has
@@ -1309,11 +1505,63 @@
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
       reconnectTimer = global.setTimeout(openSocket, 1000);
       fireState('reconnecting');
+    }
+    // The bounded close watchdog (issue 549). Armed when a
+    // close is asked for, when an error's close has not
+    // followed, or when the stale interval finds the socket
+    // standing in CLOSING; the first arming stands, so the
+    // bound runs from the close, never from a later look.
+    // A socket whose recovery already ran arms nothing, and
+    // the session mark leaves an explicit close final even
+    // for a watchdog whose socket was already detached.
+    ws._d2ArmCloseWatchdog = function () {
+      if (watchdogTimer || closeRecoveryRan || closedByUser) return;
+      if (typeof global.setTimeout !== 'function') return;
+      var session = watchdogSession;
+      watchdogTimer = global.setTimeout(function () {
+        watchdogTimer = null;
+        if (closedByUser || session !== watchdogSession) return;
+        completeClose();
+      }, CLOSE_WATCHDOG_MS);
+    };
+    ws.onclose = function (event) {
+      // The server's loud closes carry their own
+      // application codes (issue 549): 4001 liveness
+      // eviction and 4002 output overflow. Marked before
+      // the close path, so the snapshot ends short-form
+      // entries standing at either. Any other code, 1006
+      // included, is an ordinary drop.
+      if (event && (event.code === 4001 || event.code === 4002)) {
+        ws._d2LoudClose = true;
+      }
+      cancelCloseWatchdog();
+      completeClose();
     };
     ws.onerror = function () {
       runClosePath();
       try { ws.close(); } catch (err) {}
+      // The close path cleared the stale interval, so no
+      // poll will ever see this socket standing in CLOSING:
+      // the watchdog is armed here, explicitly, or an error
+      // whose close event never lands stands for ever.
+      ws._d2ArmCloseWatchdog();
     };
+  }
+
+  // Setting the page's handlers apart never empties what
+  // an earlier leave saved (issue 549): a second
+  // unsubscribe, or a reviving helper's cleanup, finds no
+  // page handlers active, and overwriting the saved list
+  // with that empty one lost the ownership the page's
+  // resubscribe must restore. The saved list only grows
+  // here; resubscribe is what clears it.
+  function retainPageHandlers(sub) {
+    if (!sub.retainedPageHandlers) sub.retainedPageHandlers = [];
+    (sub.pageHandlers || []).forEach(function (handler) {
+      if (sub.retainedPageHandlers.indexOf(handler) < 0) {
+        sub.retainedPageHandlers.push(handler);
+      }
+    });
   }
 
   var D2WS = {
@@ -1326,6 +1574,18 @@
       identity = canonicalIdentity(identity);
       var sub = subscriptions[identity] || (subscriptions[identity] = { handlers: [], live: false, wireSpelling: identity });
       if (handler && sub.handlers.indexOf(handler) < 0) sub.handlers.push(handler);
+      if (handler && !callSubscribing) {
+        if (!sub.pageHandlers) sub.pageHandlers = [];
+        if (sub.pageHandlers.indexOf(handler) < 0) sub.pageHandlers.push(handler);
+      }
+      // A page declaration of a short form while the stale
+      // socket stands closing is fresh, not the entry that
+      // stood at the stale close (issue 549); the close path
+      // reads the mark and leaves it live for the successor.
+      if (!callSubscribing && socket && socket._d2StaleClose
+          && identity.indexOf('ws:cmd@') === 0) {
+        sub.declaredAfterStale = true;
+      }
       if (!sub.live) {
         sub.live = true;
         sub.serverEnded = false;
@@ -1368,10 +1628,60 @@
     unsubscribe: function (identity) {
       identity = canonicalIdentity(identity);
       var sub = subscriptions[identity];
-      if (!sub || !sub.live) return;
+      if (!sub) return;
+      // An ended entry owes no verb, but the leave still
+      // ends the page's interest (issue 549): a helper
+      // reviving the identity must not read the stale
+      // handler as interest standing and keep its leave.
+      if (!sub.live) {
+        retainPageHandlers(sub);
+        sub.pageHandlers = [];
+        return;
+      }
       sub.live = false;
+      // The leave ends the page's interest in the entry as
+      // it ends the subscription: a later one-shot call
+      // reviving the identity must not read a stale page
+      // handler as interest still standing (issue 549).
+      // A call's own cleanup reaches here only where no
+      // page handler stood, so nothing of the page's is
+      // cleared by it. The handlers themselves stay
+      // registered, and which of them were the page's is
+      // remembered apart (issue 549): it counts as no
+      // interest standing - a helper reviving the identity
+      // still leaves it - but the page's own resubscribe
+      // revives the subscription for those same handlers,
+      // and must restore their ownership, or the next
+      // helper timeout leaves a subscription the page is
+      // listening to.
+      retainPageHandlers(sub);
+      sub.pageHandlers = [];
+      // An entry the server has already ended is no longer
+      // held there, so the leave below, when it actually
+      // goes out on an open socket, draws the server's
+      // not-subscribed refusal (issue 744). That refusal
+      // answers this leave, not any fresh subscription
+      // opened for the entry before it lands, so this
+      // entry's own stale-refusal exception is armed for
+      // it, exactly as a resubscribe arms it for its
+      // leading unsubscribe: per entry, spent by the one
+      // refusal it waits for, and cleared with the socket
+      // by the close paths. A collector never stands
+      // ended, so no exception is armed there, and a leave
+      // never sent owes no refusal. An exception already
+      // armed is preserved, never cleared here: in the
+      // ended cycle - leave, subscribe, leave, subscribe,
+      // all before the first leave's refusal lands - the
+      // second leave is for a subscription the server
+      // holds, so it draws no refusal of its own, and the
+      // one refusal still owed is the first leave's. The
+      // mark stays a boolean, not a count: counting this
+      // leave too would shield a genuine refusal standing
+      // behind the stale one.
+      sub.staleUnsubRefusal = sub.staleUnsubRefusal
+        || !!(sub.serverEnded
+          && socket && socket.readyState === 1);
       sub.serverEnded = false;
-      sub.staleUnsubRefusal = false;
       // The entry's leave has gone out under this call:
       // a helper settling on the entry afterwards owes
       // no second leave of its own (its cleanup reads
@@ -1451,6 +1761,25 @@
           if (!socket || socket.readyState !== 1) openSocket();
           return;
         }
+      }
+      // The page's own resubscribe restores the ownership
+      // its unsubscribe set apart (issue 549), for the
+      // handlers still registered; a short form re-declared
+      // while the stale socket stands closing is a fresh
+      // declaration on the subscribe path's terms.
+      if (sub.retainedPageHandlers) {
+        if (!sub.pageHandlers) sub.pageHandlers = [];
+        sub.retainedPageHandlers.forEach(function (handler) {
+          if (sub.handlers.indexOf(handler) >= 0
+              && sub.pageHandlers.indexOf(handler) < 0) {
+            sub.pageHandlers.push(handler);
+          }
+        });
+        sub.retainedPageHandlers = [];
+      }
+      if (socket && socket._d2StaleClose
+          && identity.indexOf('ws:cmd@') === 0) {
+        sub.declaredAfterStale = true;
       }
       var wasLive = sub.live;
       var displaced = !!sub.displaced;
@@ -1916,15 +2245,23 @@
           // reporting live at once - no helper stands on it
           // any longer, and the deferred retirements keep
           // only their refused-branch leave outstanding.
+          // A handler of the page's own never vacated it
+          // (issue 549): the entry stays live while the
+          // replacement is unconfirmed, a confirmed
+          // replacement retires it through the deferred
+          // track, and a refused one leaves the page's
+          // entry delivering, as the server kept it.
           if (deferredAny
-            && pendingCallsOn(record.identity, record) === 0) {
+            && pendingCallsOn(record.identity, record) === 0
+            && !pageInterestOn(record.identity)) {
             retireVacatedEntry(record.identity);
           }
           var current = subscriptions[record.identity];
           if (serverEnded) {
             if (current) current.live = false;
           } else if (record.identity.indexOf('ws:cmd@') === 0
-            && pendingCallsOn(record.identity, record) === 0) {
+            && pendingCallsOn(record.identity, record) === 0
+            && !pageInterestOn(record.identity)) {
             // A short-form identity is its own server run:
             // the identity is the command and its arguments
             // together, different arguments run side by
@@ -1946,7 +2283,8 @@
             else sendRaw('unsubscribe ' + record.identity);
             if (current) current.live = false;
           } else if (pendingCallsOn(record.identity, record) === 0
-            && pendingInGroup(record) === 0) {
+            && pendingInGroup(record) === 0
+            && !pageInterestInGroup(record)) {
             // The leave is the group's, not only this
             // call's: the server resolves an unsubscribe
             // naming any spelling of the group to the run
@@ -2132,8 +2470,9 @@
         }
         // A state replayed at registration describes the past,
         // not this call: only a close that fires while the call
-        // is pending is its connection failure. A stale state
-        // never settles the call.
+        // is pending is its connection failure. The stale state
+        // itself never settles the call; the close the stale mark
+        // makes in the same tick does.
         var registering = true;
         function onState(state) {
           if (settled || registering) return;
@@ -2150,6 +2489,13 @@
           var timeoutMs = Number(options.timeoutMs);
           if (isFinite(timeoutMs) && timeoutMs >= 0) {
             timer = global.setTimeout(function () {
+              // A timeout expiring after the stale mark,
+              // inside the watchdog window, must not
+              // replace the documented outcome (issue
+              // 549): the stale close, delivered or
+              // watchdog-completed, settles the call as
+              // connection carrying what it collected.
+              if (socket && socket._d2StaleClose) return;
               fail('timeout', 'D2WS.runCommand: no closing line within ' + timeoutMs + ' ms');
             }, timeoutMs);
           }
@@ -2164,7 +2510,9 @@
         // later call on the identity would count it as
         // pending and hold its own leave back for it.
         pendingRunCalls.push(record);
-        D2WS.subscribe(identity, handler);
+        callSubscribing = true;
+        try { D2WS.subscribe(identity, handler); }
+        finally { callSubscribing = false; }
         // A call that joins an entry with a stale-leave
         // count outstanding joined the declaration that
         // followed the leave. The count tracks the
@@ -2230,6 +2578,7 @@
       // detached socket is closed through its own close()
       // once the settles are done.
       closedByUser = true;
+      watchdogSession++;
       var ws = socket;
       socket = null;
       // The retirement settles the socket's once-guard:

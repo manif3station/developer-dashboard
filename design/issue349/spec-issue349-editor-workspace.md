@@ -46,9 +46,9 @@ Identification for the harness: the leftmost region of the three-column layout, 
 | --- | --- | --- | --- |
 | 1 | TITLE | present | Already on this page: Developer Dashboard |
 | 1 | TITLE | missing | The title of the page. |
-| 2 | ICON | missing | An icon for the page. |
+| 2 | ICON | missing | An icon for the page - click to add it, Tab never creates it |
 | 3 | HEAD | missing | Browser and search settings - click to add it, Tab never creates it |
-| 4 | BOOKMARK | missing | A saved link that appears on the page. |
+| 4 | BOOKMARK | missing | The name this page is saved under. |
 | 5 | NOTE | missing | A note kept with the page. |
 | 6 | STASH | present and empty | Already on this page, empty |
 | 6 | STASH | missing | Data the page keeps for its code to read. |
@@ -81,7 +81,7 @@ Role: the page header bar - product name, page state, and the save action. Mock 
 Role: the page blocks themselves. Mock selector: .main. It is column 2 of the layout grid, the flexible 1fr column between the 240px rail and the 270px panel.
 
 - Box: padding 20px, background #f7f9fb.
-- First element: the introduction card (.welcome). Background #fff, border 1px solid #d5dde5 with a 4px left border in #2273c2, padding 14px 16px, margin below 16px. Its heading (h1, 19px, margin 0 0 6px) reads "Start your first page - here is what you actually have". Its paragraph (14px, line height 1.55, colour #435468, no margin) reads: "On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list."
+- First element: the introduction card (.welcome). Background #fff, border 1px solid #d5dde5 with a 4px left border in #2273c2, padding 14px 16px, margin below 16px. Its heading (h1, 19px, margin 0 0 6px) reads "Start a new page - here is what you actually have". Its paragraph (14px, line height 1.55, colour #435468, no margin) reads: "This blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list."
 - Then five blocks, in this order, and no others: TITLE (present), HEAD (missing), STASH (present), HTML (missing), CODE1 (missing).
 - Block style: background #fff, border 1px solid #d5dde5, margin below 12px. A missing block instead has a dashed border, 1px dashed #2273c2, background #f4f9ff, and its head background is #e3eefb.
 - Block head: flex, space-between, padding 10px 14px, background #edf2f7, bottom border 1px solid #d5dde5, font size 13px. The section name is in Consolas, monospace; the state text is #5a6d82.
@@ -101,7 +101,7 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
 
 - Box: background #fff, left border 1px solid #d5dde5, padding 18px 16px.
 - Text style: paragraphs and list items 13px, line height 1.55, colour #435468. Second-level headings (h2) 15px, margin 0 0 10px. Third-level headings (h3) 13px, margin 16px 0 6px. Lists: padding left 18px, margin 6px 0.
-- Elements in order, seven in all:
+- Elements in order, nine in all:
   1. h2: "Getting started". On an existing page the heading reads "This page".
   2. The summary box (.check): background #eef6ee, border 1px solid #bcd8bc, padding 10px 12px, 13px, line height 1.5, margin below 12px. Text: "Your starting point: 2 blocks present (TITLE and STASH). ICON, HEAD, BOOKMARK, NOTE, HTML and CODE1 are not created yet." On an existing page the text reads "On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.", with the count, the present list and the missing list computed from the page as it stands.
   3. The warning box (.alert): background #fdf0ef, border 1px solid #e0b4b0, padding 10px 12px, 13px, line height 1.5. Text: "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list."
@@ -109,6 +109,8 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
   5. A paragraph: "Tab seeds the next block in this sequence:"
   6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and "CODE2, then CODE3 upward".
   7. A paragraph: "Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one."
+  8. h3: "How saving works".
+  9. A paragraph: "This page cannot save yet. Add a BOOKMARK first - it names the page and where it is saved. After that, edits save automatically when you move out of the editor, and Save page saves straight away." On a saved, named or BOOKMARK-carrying page it reads "Edits save automatically when you move out of the editor, and Save page saves straight away."; on a skill page, "This is a skill page. Skill pages are read only, so edits here are not saved." Exactly one of the three ever renders.
 
 ## Page-level properties
 
@@ -150,3 +152,9 @@ Update, issue 592 (17 Dec 2026): Ada passes 17 to 21, composed after mock design
 Update, issues 598 and 611 (18 Dec 2026): the missing HEAD entry reads click to add it and carries the pointer and underline affordance; CODE gaps are listed, long runs collapsed, CODE9999 the named maximum; the guidance closing sentence reads that each section not on the page yet carries a purpose line in the section list and long runs of code blocks share one, and the existing-page intro bounds its every-section claim at CODE9999. Earlier notes are history.
 
 Update, issue 624 (18 Dec 2026): updated to Ada passes 25 and 26 (branch design/issue624-after-mock). The How Tab works ordered list ends "CODE2, then CODE3 upward" in both views, Tab seeding CODE3 upward rather than stopping at a bare CODE2. The present single-line TITLE, an input with its prefix stripped, reads "Present - the title of the page", and empty "Present - empty, the title of the page"; multi-line TITLE and every other block keep the first-line wording unchanged. Earlier notes are history and keep the sentences they recorded.
+
+Update, issue 672 (19 Dec 2026), Ada passes 30 and 32 with Ryan rulings of 19 Dec 2026: the guidance panel ends with a final section, h3 "How saving works" and one state paragraph in the same styling, element 9 above in its three forms. Exactly one ever renders; nothing else in the panel changes. Earlier notes are history and keep the sentences they recorded.
+
+Update, issue 708 (20 Dec 2026): trued up to issue 687 - a missing ICON reads "An icon for the page - click to add it, Tab never creates it" and, like missing HEAD, the missing ICON entry is click to add with the pointer and underline affordance; Tab never creates it. Nothing visible changes under issue 708; earlier notes are history and keep the sentences they recorded.
+
+Update, issue 671 (20 Dec 2026), Ada pass 31: the blank introduction card claims only that this editor is blank, heading "Start a new page - here is what you actually have" and paragraph opening "This blank editor contains only two blocks", in every blank state, fresh or established with saved pages and no index. Nothing else changes; earlier notes are history and keep the sentences they recorded.
