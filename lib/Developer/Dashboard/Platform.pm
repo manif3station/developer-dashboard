@@ -742,9 +742,29 @@ sub shell_command_argv {
     die "Unsupported shell '$shell'\n";
 }
 
+# _command_candidate_ok($candidate)
+# Issue 575: the one judgement for a PATH candidate. On Unix a
+# command is a regular file the effective uid can execute, so a
+# non-executable file earlier in PATH never shadows the real tool.
+# On Windows executability is extension and ACL, not a mode bit:
+# the PATHEXT candidate list already carries that rule, and a
+# regular file from it stands.
+# Input: candidate path.
+# Output: boolean.
+sub _command_candidate_ok {
+    my ($candidate) = @_;
+    return 0 if !-f $candidate;
+    # The real filesystem keys off the real OS, as
+    # resolve_runnable_file already rules: on real Windows under a
+    # linux simulation -x is extension-based and would lose the
+    # extensionless and .ps1 candidates the list deliberately offers.
+    return 1 if is_windows() || is_real_windows();
+    return -x _ ? 1 : 0;
+}
+
 # command_in_path($name)
 # Resolves a command name from PATH using PATHEXT semantics on Windows when needed.
-# A candidate counts when it is a regular file; the execute bit is never tested.
+# Unix: executable regular file only (575). Windows: PATHEXT rule.
 # Input: bare command name.
 # Output: matched file path string or undef when not found.
 sub command_in_path {
@@ -764,7 +784,7 @@ sub command_in_path {
     # resolver at all.
     if ( $name =~ m{[\\/]} ) {
         for my $candidate ( _path_candidates($name) ) {
-            return $candidate if -f $candidate;
+            return $candidate if _command_candidate_ok($candidate);
         }
     }
 
@@ -777,7 +797,7 @@ sub command_in_path {
         next if !defined $dir || $dir eq '';
         next if $dir eq '.' || File::Spec->canonpath($dir) eq '.';
         for my $candidate ( _path_candidates( File::Spec->catfile( $dir, $name ) ) ) {
-            return $candidate if -f $candidate;
+            return $candidate if _command_candidate_ok($candidate);
         }
     }
 
@@ -792,23 +812,21 @@ sub command_in_path {
 # execute it - handing it to a bare system() call fails with rc 65280
 # (t/05 tests 694/696: the fake vim). A bare name carrying a path
 # separator is not a PATH lookup at all and returns undef. On Unix this
-# is command_in_path unchanged, which tests -f and never -x, so a
-# non-executable file earlier in PATH wins over an executable one later
-# and the result may not be executable at all.
+# is command_in_path unchanged, executable regular files only (575).
 # Input: bare command name.
 # Output: matched file path string or undef when not found.
 sub command_in_path_direct {
     my ($name) = @_;
     return if !defined $name || $name eq '';
     return if $name =~ m{[\\/]};
-    return command_in_path($name) if !is_windows();
+    return command_in_path($name) if !is_windows() && !is_real_windows();
 
     for my $dir ( File::Spec->path ) {
         next if !defined $dir || $dir eq '';
         next if $dir eq '.' || File::Spec->canonpath($dir) eq '.';
         for my $candidate ( _path_candidates( File::Spec->catfile( $dir, $name ) ) ) {
             next if $candidate !~ /\.(?:com|exe|bat|cmd)\z/i;
-            return $candidate if -f $candidate;
+            return $candidate if _command_candidate_ok($candidate);
         }
     }
 
