@@ -83,6 +83,23 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use Test::More;
 
+# Issue 794: a path interpolated unquoted into a collector command
+# string must survive the shell that receives it. On Windows with a
+# POSIX shell present the product writes the command byte-for-byte
+# to a .sh script, and sh eats unquoted backslashes
+# (C:\Strawberry\perl\bin\perl.exe becomes
+# C:Strawberryperlbinperl.exe, exit 127, diagnostic build 1559).
+# Forward slashes name the same file in that shell and in
+# PowerShell, the no-POSIX-shell route, where a quoted command
+# name would need the call operator instead. POSIX is identity.
+# A path containing a space was already broken unquoted on every
+# route and stays that named bound.
+sub _shell_path {
+    my ($path) = @_;
+    $path =~ s{\\}{/}g if $^O eq 'MSWin32';
+    return $path;
+}
+
 use lib 't/lib';
 
 use Developer::Dashboard::Collector       ();
@@ -153,7 +170,7 @@ _write_file( $value_file, '{"cpu":{"load":7}}' );
 
 my $cpu_job = {
     name    => 'cpu.status',
-    command => "echo run >> $cpu_counter; cat $value_file",
+    command => "echo run >> ${\ _shell_path($cpu_counter)}; cat ${\ _shell_path($value_file)}",
     cwd     => $home,
     indicator =>
       { macmenu => 1, icon => '[% cpu.load %] CPU', label => 'CPU load' },
@@ -186,7 +203,7 @@ my $lines_job = {
 # newline-byte _count_lines above exists for.
 my $fail_job = {
     name    => 'fail.status',
-    command => "echo run >> $fail_counter; "
+    command => "echo run >> ${\ _shell_path($fail_counter)}; "
       . "echo FAILURE_MARKER_287; exit 3",
     cwd     => $home,
     indicator => { macmenu => 1, icon => 'F', label => 'Failing' },

@@ -3,6 +3,24 @@
 use strict;
 use warnings;
 use Test::More;
+
+# Issue 794: a path interpolated unquoted into a collector command
+# string must survive the shell that receives it. On Windows with a
+# POSIX shell present the product writes the command byte-for-byte
+# to a .sh script, and sh eats unquoted backslashes
+# (C:\Strawberry\perl\bin\perl.exe becomes
+# C:Strawberryperlbinperl.exe, exit 127, diagnostic build 1559).
+# Forward slashes name the same file in that shell and in
+# PowerShell, the no-POSIX-shell route, where a quoted command
+# name would need the call operator instead. POSIX is identity.
+# A path containing a space was already broken unquoted on every
+# route and stays that named bound.
+sub _shell_path {
+    my ($path) = @_;
+    $path =~ s{\\}{/}g if $^O eq 'MSWin32';
+    return $path;
+}
+my $perl_shell = _shell_path($^X);
 use File::Temp qw(tempdir tempfile);
 use File::Spec;
 use Cwd qw(getcwd);
@@ -93,7 +111,7 @@ subtest 'command_launcher_argv: builds a real launcher argv' => sub {
 subtest 'run_command: a real, short, successful command' => sub {
     my $cwd = getcwd();
     my ( $stdout, $stderr, $exit, $timed_out ) = Developer::Dashboard::CommandRunner::run_command(
-        source     => qq{$^X -e "print 'DD947-OK'"},
+        source     => qq{$perl_shell -e "print 'DD947-OK'"},
         cwd        => $cwd,
         env        => {},
         timeout_ms => 5000,
@@ -106,7 +124,7 @@ subtest 'run_command: a real, short, successful command' => sub {
 subtest 'run_command: a non-empty env hash is exported into the spawned process' => sub {
     my $cwd = getcwd();
     my ( $stdout, $stderr, $exit, $timed_out ) = Developer::Dashboard::CommandRunner::run_command(
-        source     => qq{$^X -e 'print \$ENV{DD947_ENV_PROBE}'},
+        source     => qq{$perl_shell -e 'print \$ENV{DD947_ENV_PROBE}'},
         cwd        => $cwd,
         env        => { DD947_ENV_PROBE => 'dd947-env-value' },
         timeout_ms => 5000,

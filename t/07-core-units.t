@@ -12,6 +12,24 @@ use File::Temp qw(tempfile);
 use Socket qw(AF_INET6 inet_pton pack_sockaddr_in6);
 use Test::More;
 
+# Issue 794: a path interpolated unquoted into a collector command
+# string must survive the shell that receives it. On Windows with a
+# POSIX shell present the product writes the command byte-for-byte
+# to a .sh script, and sh eats unquoted backslashes
+# (C:\Strawberry\perl\bin\perl.exe becomes
+# C:Strawberryperlbinperl.exe, exit 127, diagnostic build 1559).
+# Forward slashes name the same file in that shell and in
+# PowerShell, the no-POSIX-shell route, where a quoted command
+# name would need the call operator instead. POSIX is identity.
+# A path containing a space was already broken unquoted on every
+# route and stays that named bound.
+sub _shell_path {
+    my ($path) = @_;
+    $path =~ s{\\}{/}g if $^O eq 'MSWin32';
+    return $path;
+}
+my $perl_shell = _shell_path($^X);
+
 sub tempdir {
     my $path = File::Temp::tempdir(@_);
     return abs_path($path) // $path;
@@ -4444,7 +4462,7 @@ ok( !defined $runner->stop_loop('missing-loop'), 'stop_loop returns undef when n
 
 my $timeout_job = {
     name       => 'timeout.collector',
-    command    => "$^X -e 'sleep 2'",
+    command    => "$perl_shell -e 'sleep 2'",
     cwd        => 'home',
     timeout_ms => 200,
 };

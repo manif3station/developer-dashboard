@@ -10,6 +10,24 @@ use File::Temp qw(tempdir);
 use POSIX ();
 use Test::More;
 
+# Issue 794: a path interpolated unquoted into a collector command
+# string must survive the shell that receives it. On Windows with a
+# POSIX shell present the product writes the command byte-for-byte
+# to a .sh script, and sh eats unquoted backslashes
+# (C:\Strawberry\perl\bin\perl.exe becomes
+# C:Strawberryperlbinperl.exe, exit 127, diagnostic build 1559).
+# Forward slashes name the same file in that shell and in
+# PowerShell, the no-POSIX-shell route, where a quoted command
+# name would need the call operator instead. POSIX is identity.
+# A path containing a space was already broken unquoted on every
+# route and stays that named bound.
+sub _shell_path {
+    my ($path) = @_;
+    $path =~ s{\\}{/}g if $^O eq 'MSWin32';
+    return $path;
+}
+my $perl_shell = _shell_path($^X);
+
 use lib 'lib';
 
 use Developer::Dashboard::Collector;
@@ -194,7 +212,7 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
 # recognized and converted into the timeout exit code instead of being rethrown.
 {
     my ( undef, undef, $exit_code, $timed_out ) = $runner->_run_command(
-        source     => qq{$^X -e 'sleep 5'},
+        source     => qq{$perl_shell -e 'sleep 5'},
         cwd        => $home,
         timeout_ms => 100,
     );
