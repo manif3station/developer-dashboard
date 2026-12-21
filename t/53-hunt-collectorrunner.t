@@ -17,6 +17,26 @@ use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::Platform ();
 
+# Issue 794: collector commands on Windows with a POSIX shell
+# present are written byte-for-byte to a .sh script, so the
+# PowerShell call operator is an sh syntax error and sh eats
+# unquoted backslashes. Dual grammar: unquoted forward-slash
+# $^X (true in Git sh and PowerShell, no call operator needed),
+# quoted shell-spelled argument paths. POSIX is path identity
+# only, not command identity: the shape changes and a space in
+# $^X no longer stands there either. Named
+# bounds: a space in the $^X command name itself, and a dollar
+# sign or double quote in a temp path, which would still expand
+# or break inside double-quoted arguments in either grammar;
+# that can occur via TMPDIR or a username and is not claimed
+# impossible.
+sub _shell_path {
+    my ($path) = @_;
+    $path =~ s{\\}{/}g if $^O eq 'MSWin32';
+    return $path;
+}
+my $perl_shell = _shell_path($^X);
+
 my @test_perl_libs = map { abs_path($_) }
   grep { -d $_ }
   ( 'blib/lib', 'blib/arch', 'lib' );
@@ -166,13 +186,33 @@ SKIP: {
 # Confirm the existing timeout contract is unchanged by the signal-aware exit
 # code: a timed-out command still returns 124 and is flagged as timed out.
 SKIP: {
-    skip 'timeout contract test needs a POSIX shell', 2
+    skip 'timeout contract test needs a POSIX shell', 3
       if Developer::Dashboard::Platform::is_windows();
+    # Issue 794: load-bearing start marker, own $^X in the dual
+    # grammar (this seat is POSIX-only, so no route refuses it),
+    # never PATH perl. Numbers: 5000 ms budget is well over a
+    # measured shell+perl start under load (GoRoutine load alone
+    # 36-111 ms at load 8.4, plain perl far less) and well under
+    # the 30 second sleep, so the 124 stays a true timeout and a
+    # command that never starts reds on the missing marker.
+    my $marker = File::Spec->catfile( $home, 'timeout-contract-started' );
+    my $sleeper = File::Spec->catfile( $home, 'timeout-contract.pl' );
+    open my $sleeper_fh, '>', $sleeper or die "Unable to write $sleeper: $!";
+    print {$sleeper_fh} <<'SLEEPER';
+my ($marker) = @ARGV;
+open my $fh, '>', $marker or die "Unable to write $marker: $!";
+print {$fh} "started\n";
+close $fh or die "Unable to close $marker: $!";
+sleep 30;
+SLEEPER
+    close $sleeper_fh or die "Unable to close $sleeper: $!";
     my ( $stdout, $stderr, $exit_code, $timed_out ) = $runner->_run_command(
-        source     => 'perl -e "sleep 3"',
+        source => join( ' ', $perl_shell,
+            map { '"' . _shell_path($_) . '"' } ( $sleeper, $marker ) ),
         cwd        => $home,
-        timeout_ms => 50,
+        timeout_ms => 5000,
     );
+    ok( -e $marker, 'the timed-out collector command genuinely started' );
     is( $exit_code, 124, 'a timed-out collector command still returns 124' );
     ok( $timed_out, 'a timed-out collector command is still flagged as timed out' );
 }
@@ -206,16 +246,12 @@ sleep 30;
 HELPER
     close $helper_fh or die "Unable to close $helper: $!";
 
-    # Collector commands run through PowerShell on Windows (cmd is not a
-    # shell the product supports), where a quoted program path needs the
-    # call operator in front of it.
+    # Issue 794 dual grammar (see _shell_path): no PowerShell call
+    # operator, which is an sh syntax error on the Git-sh route.
     my $is_windows = Developer::Dashboard::Platform::is_windows();
-    my $shell = $is_windows ? Developer::Dashboard::Platform::native_shell_name() : 'sh';
-    my @build_inc = map { '-I' . $_ } @test_perl_libs;
-    my $command = join ' ',
-      map { Developer::Dashboard::Platform::shell_quote_for( $shell, $_ ) }
-      ( $^X, @build_inc, $helper, $pidfile );
-    $command = "& $command" if $is_windows;
+    my $command = join ' ', $perl_shell,
+      ( map { '"-I' . _shell_path($_) . '"' } @test_perl_libs ),
+      ( map { '"' . _shell_path($_) . '"' } ( $helper, $pidfile ) );
     my ( $stdout, $stderr, $exit_code, $timed_out );
     {
         local $ENV{PERL5LIB} = $test_perl5lib;
@@ -223,10 +259,14 @@ HELPER
             source     => $command,
             cwd        => $home,
             env        => { PERL5LIB => $test_perl5lib },
-            # PowerShell itself needs well over 100 ms to start on
-            # Windows, so the helper would be killed before it could
-            # record its pids; give it time to get ready there.
-            timeout_ms => $is_windows ? 8000 : 100,
+            # Issue 794: 100 ms on POSIX was a measured flake -
+            # shell, perl, GoRoutine + XS load (36-111 ms alone
+            # under load), descendant spawn and pidfile do not fit
+            # it on a loaded leg. 5000 ms there, 8000 on Windows
+            # where PowerShell start is slower still; the helper
+            # and descendant sleep 30, so both stay true timeouts
+            # and pidfile + parent-ready stay load-bearing.
+            timeout_ms => $is_windows ? 8000 : 5000,
         );
     }
 
@@ -251,7 +291,7 @@ HELPER
     kill 9, grep { defined && kill( 0, $_ ) } ( $command_pid, $descendant_pid );
 }
 
-done_testing();
+done_testing(29);
 
 __END__
 
