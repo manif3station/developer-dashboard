@@ -86,7 +86,10 @@ EOF
   exit 3
 fi
 
-guard_scan_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dd-cpan-audit-guard.XXXXXX")"
+if ! guard_scan_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dd-cpan-audit-guard.XXXXXX")"; then
+  printf '%s\n' 'source scan setup failed; the audit dispositions could not be checked' >&2
+  exit 4
+fi
 trap 'rm -rf -- "$guard_scan_tmp"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
@@ -109,19 +112,9 @@ use File::Spec;
 my ( $output_root, $repo_root, @paths ) = @ARGV;
 die "guard scan roots are required\n" if !defined $output_root || !defined $repo_root;
 for my $path (@paths) {
+    die "cannot scan symlink source $path\n" if -l $path;
     if ( -d $path ) {
-        require File::Find;
-        File::Find::find(
-            {
-                no_chdir => 1,
-                onerror => sub { die "cannot traverse source path $_[0]: $!\n" },
-                wanted => sub {
-                    die "cannot scan symlink source $_\n" if -l $_;
-                    _copy_guard_source( $_, $output_root, $repo_root ) if -f $_;
-                },
-            },
-            $path,
-        );
+        _walk_guard_sources( $path, $output_root, $repo_root );
     }
     elsif ( -f $path ) {
         _copy_guard_source( $path, $output_root, $repo_root );
@@ -129,6 +122,35 @@ for my $path (@paths) {
     else {
         die "cannot scan missing source path $path\n";
     }
+}
+
+# _walk_guard_sources($directory, $output_root, $repo_root)
+# Recursively enumerate a source directory and fail on every traversal error.
+# Input: directory, private output root and repository root. Output: filtered
+# copies of regular source files beneath the directory.
+sub _walk_guard_sources {
+    my ( $directory, $output_root, $repo_root ) = @_;
+    opendir my $handle, $directory
+      or die "cannot traverse source path $directory: $!\n";
+    my @entries;
+    {
+        local $! = 0;
+        @entries = readdir $handle;
+        die "cannot read source directory $directory: $!\n" if $!;
+    }
+    closedir $handle or die "cannot close source directory $directory: $!\n";
+    for my $entry (@entries) {
+        next if $entry eq '.' || $entry eq '..';
+        my $path = File::Spec->catfile( $directory, $entry );
+        die "cannot scan symlink source $path\n" if -l $path;
+        if ( -d $path ) {
+            _walk_guard_sources( $path, $output_root, $repo_root );
+        }
+        elsif ( -f $path ) {
+            _copy_guard_source( $path, $output_root, $repo_root );
+        }
+    }
+    return 1;
 }
 
 # _copy_guard_source($path, $output_root, $repo_root)
@@ -145,6 +167,7 @@ sub _copy_guard_source {
     my $pod_file = $path =~ /\.pod\z/i;
     my $javascript = $path =~ /\.js\z/i;
     my $in_pod = 0;
+    my ( $quote_like_open, $quote_like_close, $quote_like_depth, $quote_like_escape ) = ( '', '', 0, 0 );
     my $in_block_comment = 0;
     while ( my $line = <$input> ) {
         if ( $pod_file || $javascript ) { print {$output} "\n"; next }
@@ -159,8 +182,31 @@ sub _copy_guard_source {
         for ( my $i = 0; $i < length $line; $i++ ) {
             my $char = substr $line, $i, 1;
             my $next = substr $line, $i + 1, 1;
+            if ($quote_like_close) {
+                $clean .= ' ';
+                if ($quote_like_escape) { $quote_like_escape = 0; next }
+                if ( $char eq '\\' ) { $quote_like_escape = 1; next }
+                if ($quote_like_open) {
+                    $quote_like_depth++ if $char eq $quote_like_open;
+                    if ( $char eq $quote_like_close && --$quote_like_depth == 0 ) {
+                        ( $quote_like_open, $quote_like_close ) = ( '', '' );
+                    }
+                }
+                elsif ( $char eq $quote_like_close ) {
+                    $quote_like_close = '';
+                }
+                next;
+            }
             if ($in_block_comment) {
                 if ( $char eq '*' && $next eq '/' ) { $in_block_comment = 0; $i++ }
+                next;
+            }
+            if ( !$quote && $char =~ /[^[:alnum:]_[:space:]]/ && substr( $line, 0, $i ) =~ /(?:^|[^[:alnum:]_\$\@])(?:q|qq|qw|qx|qr|m)\s*\z/ ) {
+                my %closing = ( '(' => ')', '[' => ']', '{' => '}', '<' => '>' );
+                $quote_like_open = exists $closing{$char} ? $char : '';
+                $quote_like_close = $closing{$char} // $char;
+                $quote_like_depth = 1;
+                $clean .= ' ';
                 next;
             }
             if ($quote) {
@@ -189,6 +235,7 @@ sub _copy_guard_source {
             if ( !$javascript && $char eq '#' && ( $i == 0 || substr( $line, $i - 1, 1 ) ne '$' ) ) { last }
             $clean .= $char;
         }
+        $clean =~ s/->[[:space:]]+/->/g;
         print {$output} $clean;
         print {$output} "\n" if $clean !~ /\n\z/;
     }

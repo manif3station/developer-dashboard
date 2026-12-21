@@ -120,11 +120,12 @@ sub _seed_root {
 }
 
 sub _run {
-    my ( $gate, $root ) = @_;
+    my ( $gate, $root, $tmpdir ) = @_;
     # Join defined, non-empty entries only: a trailing colon
     # would put the current directory on PATH.
     local $ENV{PATH} = join ':', grep { defined && length } $SHIM, $ENV{PATH};
     local $ENV{DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT} = 1;
+    local $ENV{TMPDIR} = $tmpdir if defined $tmpdir;
     my $out = `bash \Q$gate\E \Q$root\E 2>&1`;
     return ( $? >> 8, defined $out ? $out : '' );
 }
@@ -282,6 +283,7 @@ sub go {
         session_id => session_id($workspace),
     );
     my $row = $store->session('user');
+    my $spaced_row = $store -> session('user');
     my $label = 'tmux session';
     return ( \%plan, $row, $label );
 }
@@ -584,6 +586,74 @@ _case(
     like( $out, qr/source scan failed|cannot scan symlink source/,
         'unresolved source symlink reports the scan failure' );
     unlike( $out, qr/SHIM-AUDIT-RAN/, 'audit does not continue after a source scan failure' );
+}
+
+# A q-like literal cannot hide code that follows its closing delimiter.
+_case(
+    name => 'q-like apostrophes do not hide later session activation',
+    file => 'lib/QuotedActivation.pm',
+    text => "package QuotedActivation;\nmy \$q = q{can't}; my \$qq = qq{can't}; my \@qw = qw(can't); session('user');\n1;\n",
+    guard => $SESSION,
+);
+
+# Explicit source roots are subject to the same no-symlink rule as
+# recursively discovered files.
+{
+    my $repo = tempdir( CLEANUP => 1 );
+    my $gate = File::Spec->catfile( $repo, 'script', 'cpan-audit-project' );
+    _write( $gate, _slurp($GATE) );
+    chmod 0755, $gate or die "chmod $gate: $!";
+    my $outside = File::Spec->catfile( $repo, 'outside.psgi' );
+    _write( $outside, "use strict;\n1;\n" );
+    symlink $outside, File::Spec->catfile( $repo, 'app.psgi' )
+      or die "symlink top-level app.psgi: $!";
+    _write( File::Spec->catfile( $repo, 'bin', 'keep' ), "#!/usr/bin/env perl\n1;\n" );
+    _write( File::Spec->catfile( $repo, 'lib', 'Keep.pm' ), "package Keep;\n1;\n" );
+    _write( File::Spec->catfile( $repo, 'share', 'keep.txt' ), "ordinary text\n" );
+    my ( $status, $out ) = _run( $gate, _seed_root($repo) );
+    is( $status, 4, 'top-level source symlink makes the audit unusable' );
+    like( $out, qr/cannot scan symlink source/, 'top-level source symlink reports the scan failure' );
+    unlike( $out, qr/SHIM-AUDIT-RAN/, 'audit does not continue through a top-level source symlink' );
+}
+
+# Temporary-directory setup failures must use the scan-error status.
+{
+    my $repo = tempdir( CLEANUP => 1 );
+    my $gate = File::Spec->catfile( $repo, 'script', 'cpan-audit-project' );
+    _write( $gate, _slurp($GATE) );
+    chmod 0755, $gate or die "chmod $gate: $!";
+    _write( File::Spec->catfile( $repo, 'app.psgi' ), "use strict;\n1;\n" );
+    _write( File::Spec->catfile( $repo, 'bin', 'keep' ), "#!/usr/bin/env perl\n1;\n" );
+    _write( File::Spec->catfile( $repo, 'lib', 'Keep.pm' ), "package Keep;\n1;\n" );
+    _write( File::Spec->catfile( $repo, 'share', 'keep.txt' ), "ordinary text\n" );
+    my $bad_tmpdir = File::Spec->catdir( $repo, 'missing-tmpdir' );
+    my ( $status, $out ) = _run( $gate, _seed_root($repo), $bad_tmpdir );
+    is( $status, 4, 'temporary directory setup failure returns scan-error status 4' );
+    like( $out, qr/source scan setup failed/, 'temporary directory setup failure is explicit' );
+    unlike( $out, qr/SHIM-AUDIT-RAN/, 'audit does not continue after temporary directory setup fails' );
+}
+
+# An unreadable nested source directory must not be silently omitted.
+{
+    my $repo = tempdir( CLEANUP => 1 );
+    my $gate = File::Spec->catfile( $repo, 'script', 'cpan-audit-project' );
+    _write( $gate, _slurp($GATE) );
+    chmod 0755, $gate or die "chmod $gate: $!";
+    _write( File::Spec->catfile( $repo, 'app.psgi' ), "use strict;\n1;\n" );
+    _write( File::Spec->catfile( $repo, 'bin', 'keep' ), "#!/usr/bin/env perl\n1;\n" );
+    my $locked = File::Spec->catdir( $repo, 'lib', 'locked' );
+    _write( File::Spec->catfile( $locked, 'Hidden.pm' ), "package Hidden;\n1;\n" );
+    _write( File::Spec->catfile( $repo, 'share', 'keep.txt' ), "ordinary text\n" );
+    if ( $> == 0 ) {
+        chmod 0755, $locked or die "restore $locked: $!";
+        skip 'root can read mode-000 directories; a non-root runner is required for this permission pin', 3;
+    }
+    chmod 0000, $locked or die "lock $locked: $!";
+    my ( $status, $out ) = _run( $gate, _seed_root($repo) );
+    chmod 0755, $locked or die "restore $locked: $!";
+    is( $status, 4, 'unreadable nested source directory returns scan-error status 4' );
+    like( $out, qr/cannot traverse source path/, 'unreadable nested source directory reports its path' );
+    unlike( $out, qr/SHIM-AUDIT-RAN/, 'audit does not continue after an unreadable source directory' );
 }
 
 done_testing();
