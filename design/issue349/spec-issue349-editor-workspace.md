@@ -48,7 +48,7 @@ Identification for the harness: the leftmost region of the three-column layout, 
 | 1 | TITLE | missing | The title of the page. |
 | 2 | ICON | missing | An icon for the page - click to add it, Tab never creates it |
 | 3 | HEAD | missing | Browser and search settings - click to add it, Tab never creates it |
-| 4 | BOOKMARK | missing | A saved link that appears on the page. |
+| 4 | BOOKMARK | missing | The name this page is saved under. |
 | 5 | NOTE | missing | A note kept with the page. |
 | 6 | STASH | present and empty | Already on this page, empty |
 | 6 | STASH | missing | Data the page keeps for its code to read. |
