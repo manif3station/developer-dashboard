@@ -1,0 +1,101 @@
+name: Issue 772 native platform tests
+
+on:
+  pull_request:
+    branches: [revolution]
+    paths:
+      - '.github/workflows/issue-772-native-platform-tests.yml'
+      - 't/12-legacy-helper-coverage.t'
+      - 't/99-pageruntime-coverage.t'
+      - 't/1272-issue772-coderabbit-revolution-review.t'
+      - 't/1273-issue772-native-platform-workflow.t'
+  push:
+    branches: [codex/issue-772]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selected-tests:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.ref == 'codex/issue-772'
+    name: Issue 772 - ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux amd64
+            os: ubuntu-24.04
+            arch: X64
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
+            arch: ARM64
+          - name: macOS
+            os: macos-15
+            arch: ARM64
+          - name: Windows
+            os: windows-2025
+            arch: X64
+    steps:
+      - name: Check out Issue 772 branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Verify native runner architecture
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          if [[ "$RUNNER_ARCH" != "$EXPECTED_ARCH" ]]; then
+            printf 'Expected native architecture %s, got %s\n' "$EXPECTED_ARCH" "$RUNNER_ARCH" >&2
+            exit 1
+          fi
+          printf 'Verified native runner architecture: %s\n' "$RUNNER_ARCH"
+
+      - name: Set up Perl and install test dependencies on Unix
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@731a1cc491e84727c03a267e9450d079595b6bf3 # v1
+        with:
+          perl-version: '5.40'
+          install-modules-with: cpanm
+          install-modules-args: --with-develop --with-configure
+
+      - name: Install test dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PERL_MM_USE_DEFAULT: '1'
+        run: |
+          perl -V
+          if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) {
+            cpan App::cpanminus
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to install cpanm with the runner Perl' }
+          }
+          if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) {
+            throw 'cpanm is unavailable from the runner Perl'
+          }
+          cpanm --installdeps --with-develop --with-configure .
+
+      - name: Build the native XS extension on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          perl Makefile.PL
+          make -j10
+
+      - name: Build the native XS extension on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          perl Makefile.PL
+          dmake
+
+      - name: Run Issue 772 focused tests on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: prove -b -lv t/99-pageruntime-coverage.t t/12-legacy-helper-coverage.t
+
+      - name: Run Issue 772 focused tests on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: prove -b -lv t/99-pageruntime-coverage.t t/12-legacy-helper-coverage.t
