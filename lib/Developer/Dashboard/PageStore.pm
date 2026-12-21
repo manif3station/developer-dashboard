@@ -1515,6 +1515,44 @@ component closing in a dot or a space, an illegal character, a control, or
 whitespace at either edge of the whole id. Percent spellings are literal
 names and are never decoded into the name they spell.
 
+=head2 page_revision
+
+Takes page text and gives its SHA-256 revision as 64 hex
+characters, flagged text encoded as UTF-8 first. Editor ordering
+uses it to name the base an editor started from, so a save can be
+judged against the work it actually started from rather than
+against a clock. The same text gives the same revision; changed
+text gives a different one.
+
+=head2 saved_page_revision
+
+Takes a page id and gives the revision, as page_revision gives
+it, of the page as saved, or undef where no page stands under
+that id. This is the standing revision an ordered editor save is
+judged against. A page that stands but cannot be read dies, as
+loading it would: unreadable is never absent.
+
+=head2 save_page_with_ordering
+
+Takes a page document and an ordering hash. With ordering, the
+save is judged on the server under a per-page lock by three
+things together: the SHA-256 revision of the base the editor
+started from, an editor token, and a sequence. A page not yet
+standing, a duplicate whose text already stands, a save whose
+base still matches, and a later sequence from the same editor
+over that editor's own standing carrier are accepted. Anything
+else over a standing page is refused as a return of false and
+undef, never a silent win over work it did not start from; an
+accepted save returns true and the revision left standing. No
+409 is made here: that answer belongs to the web layer. Without
+the per-page lock no ordered save is made - the method dies
+before writing, and the page on disk is unchanged.
+
+A deleted page can be recreated by a later save, and a forged
+sequence wedges only its own editor token, a fresh editor being
+judged by base alone. Exotic NFS locking behaviour is outside
+what this promises.
+
 =head1 PURPOSE
 
 This module persists and lists saved dashboard pages under the runtime dashboards tree. It turns page IDs into concrete bookmark files, writes edited pages back to disk, and provides the saved-page inventory used by the browser and CLI page commands.
