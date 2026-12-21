@@ -28,6 +28,7 @@ use utf8;
 
 use File::Path qw(make_path);
 use File::Spec;
+use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use Test::More;
 use Config ();
@@ -42,21 +43,71 @@ my $DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-longform-driver.js' 
 my $LIB_JS = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
 
 sub _find_node {
+    # The platform's own executable name alone (CodeRabbit,
+    # PR 566): node.exe natively on Windows, where an
+    # extensionless probe skipped this file while node stood
+    # on the PATH, and the native node everywhere else, where
+    # a node.exe on the PATH is a foreign binary no launch
+    # here can run. A candidate must be a regular executable
+    # file: a directory named node is executable to -x and
+    # is no interpreter.
+    my $name = $^O eq 'MSWin32' ? 'node.exe' : 'node';
     for my $dir ( File::Spec->path ) {
-        my $candidate = File::Spec->catfile( $dir, 'node' );
-        return $candidate if -x $candidate;
+        next if !defined $dir || $dir eq '';
+        next if $dir eq '.' || File::Spec->canonpath($dir) eq '.';
+        my $candidate = File::Spec->catfile( $dir, $name );
+        return $candidate if -f $candidate && -x $candidate;
     }
     return undef;
 }
+
+subtest 'node is found by its platform name' => sub {
+    my $bindir = tempdir( CLEANUP => 1 );
+    my $stage = sub {
+        my ($name) = @_;
+        my $file = File::Spec->catfile( $bindir, $name );
+        open my $fh, '>', $file or die "cannot stage $name: $!";
+        print {$fh} "staged\n";
+        close $fh;
+        chmod 0755, $file;
+        return $file;
+    };
+    my $exe = $stage->('node.exe');
+    if ( $^O eq 'MSWin32' ) {
+        make_path( File::Spec->catdir( $bindir, 'node' ) );
+        my $found = do { local $ENV{PATH} = $bindir; _find_node() };
+        is( $found, $exe,
+            'a PATH carrying only node.exe, and a directory named node, yields the executable' );
+    }
+    else {
+        my $foreign = do { local $ENV{PATH} = $bindir; _find_node() };
+        is( $foreign, undef,
+            'a PATH carrying only node.exe yields no node off Windows' );
+        my $native = $stage->('node');
+        my $found = do { local $ENV{PATH} = $bindir; _find_node() };
+        is( $found, $native, 'the native node beside it is the one found' );
+        my $dironly = tempdir( CLEANUP => 1 );
+        make_path( File::Spec->catdir( $dironly, 'node' ) );
+        my $none = do { local $ENV{PATH} = $dironly; _find_node() };
+        is( $none, undef, 'a directory named node is no interpreter' );
+    }
+};
 
 # One driver run: subscribes the given identities in one page and
 # returns the decoded map of identity to received payloads.
 sub _run_driver {
     my ( $port, $wait_ms, @identities ) = @_;
-    my $cmd = join ' ',
-      map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
-      ( $NODE, $DRIVER, $LIB_JS, $port, $wait_ms, @identities );
-    my $out = `$cmd 2>/dev/null`;
+    # List form, no shell: the probe now finds node.exe on
+    # Windows, where POSIX single quoting and /dev/null
+    # would break the launch the probe just enabled.
+    my $out;
+    if ( open my $nfh, '-|', $NODE, $DRIVER, $LIB_JS, $port, $wait_ms, @identities ) {
+        local $/;
+        $out = <$nfh>;
+        # A driver that prints the map and then exits nonzero
+        # is a failed driver (CodeRabbit, PR 566).
+        if ( !close $nfh ) { diag "ws longform driver exited badly: status $?"; return undef }
+    }
     return undef if !defined $out || $out !~ /\{/;
     my $decoded = eval { json_decode($out) };
     return $decoded && ref $decoded eq 'HASH' ? $decoded : undef;
@@ -102,7 +153,9 @@ my @OTHER = ( map { "other $_" } 1 .. 12 );
 my $DONE_OTHER = "Command 'wsfixture.otherlines' finished - stream ended";
 
 SKIP: {
-    skip 'node is not available', 5 if !$NODE || !$started;
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !$NODE;
+    skip 'node is not available', 5 if !$NODE;
+    skip 'the WebSocket server did not start', 5 if !$started;
 
     subtest 'the long form with the name equal to the command delivers' => sub {
         my $got = _run_driver( $port, $WAIT_MS,

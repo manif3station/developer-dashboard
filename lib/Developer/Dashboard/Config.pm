@@ -10,7 +10,7 @@ use Cwd qw(abs_path getcwd);
 use File::Path qw(make_path);
 use Fcntl qw(:flock);
 use JSON::XS ();
-use Developer::Dashboard::JSON qw(json_decode json_encode json_normalize_booleans);
+use Developer::Dashboard::JSON qw(json_decode_stored json_encode_stored json_normalize_booleans);
 
 # new(%args)
 # Constructs a configuration loader bound to files and paths.
@@ -82,7 +82,7 @@ sub load_global {
         next if !-f $file;
         open my $fh, '<:raw', $file or die "Unable to read $file: $!";
         local $/;
-        my $config = json_decode(<$fh>);
+        my $config = json_decode_stored(<$fh>);
         if ( !$has_global_config ) {
             $merged = $config;
             $has_global_config = 1;
@@ -171,7 +171,7 @@ package Developer::Dashboard::Config;
 # Output: written file path string.
 sub save_global {
     my ( $self, $config ) = @_;
-    return $self->_write_json_atomic( $self->_global_config_file, json_encode( $config || {} ) );
+    return $self->_write_json_atomic( $self->_global_config_file, json_encode_stored( $config || {} ) );
 }
 
 # _write_json_atomic($file, $text)
@@ -285,7 +285,7 @@ sub load_repo {
     return {} if !-f $file;
     open my $fh, '<:raw', $file or die "Unable to read $file: $!";
     local $/;
-    return json_decode(<$fh>);
+    return json_decode_stored(<$fh>);
 }
 
 # merged(%args)
@@ -1111,7 +1111,7 @@ sub _save_skill_alias {
         }
         $target->{$alias_key} = {} if ref( $target->{$alias_key} ) ne 'HASH';
         $target->{$alias_key}{$alias} = $stored_value;
-        $self->_write_json_atomic( $config_file, json_encode($cfg) );
+        $self->_write_json_atomic( $config_file, json_encode_stored($cfg) );
     }
     else {
         my $global_fallback_key = 'skills';    # Q-181: owner-confirmed top-level key for the global-config walk-up-exhausted fallback (DD-1004)
@@ -1176,7 +1176,7 @@ sub _remove_skill_alias {
             delete $target->{$alias_key}{$alias};
             $removed = 1;
         }
-        $self->_write_json_atomic( $config_file, json_encode($cfg) );
+        $self->_write_json_atomic( $config_file, json_encode_stored($cfg) );
     }
     else {
         my $global_fallback_key = 'skills';    # Q-181: owner-confirmed top-level key for the global-config walk-up-exhausted fallback (DD-1004)
@@ -1901,7 +1901,7 @@ sub save_writable_api_registry {
     $self->{paths}->ensure_dir( $self->{paths}->config_root );
     return $self->_write_json_atomic(
         $file,
-        json_encode(
+        json_encode_stored(
             $self->_normalize_api_keys(
                 $registry || {},
                 preserve_disabled => 1,
@@ -1994,7 +1994,7 @@ sub _load_json_hash_file {
     my ( $self, $file ) = @_;
     open my $fh, '<:raw', $file or die "Unable to read $file: $!";
     local $/;
-    my $decoded = json_decode(<$fh>);
+    my $decoded = json_decode_stored(<$fh>);
     die "Expected JSON object in $file\n" if ref($decoded) ne 'HASH';
     return $decoded;
 }
@@ -2121,7 +2121,7 @@ sub _skill_config_hash {
         next if !-f $config_file;
         open my $fh, '<:raw', $config_file or die "Unable to read $config_file: $!";
         local $/;
-        my $config = eval { json_decode(<$fh>) } || {};
+        my $config = eval { json_decode_stored(<$fh>) } || {};
         close $fh;
         return {} if ref($config) ne 'HASH';
         if ( defined $args{only_key} ) {

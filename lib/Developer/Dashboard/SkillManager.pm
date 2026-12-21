@@ -22,7 +22,11 @@ use IO::Select;
 # the wrong operating system, which is what the Windows-shaped
 # tests rely on this load to prevent.
 use IPC::Open3 ();
-use JSON::XS qw(decode_json encode_json);
+use JSON::XS qw(decode_json);
+# Issue 776: product encode goes through the house salvage road, never
+# the raw XS encoder, whose blessed-boolean test reads process-wide
+# statics the clone hook zeroes - after any routine it would refuse.
+use Developer::Dashboard::JSON qw(json_encode_with_options);
 use Symbol qw(gensym);
 use Time::HiRes ();
 use Developer::Dashboard::Platform qw(command_in_path command_in_path_direct passwd_home_directory);
@@ -274,7 +278,7 @@ sub registered_skill_sources {
 sub uninstall {
     my ( $self, $repo_name ) = @_;
     
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
     
     my $skill_path = $self->get_skill_path( $repo_name, include_disabled => 1 );
     return { error => "Skill '$repo_name' not found" } if !defined $skill_path || !-d $skill_path;
@@ -315,7 +319,7 @@ sub uninstall {
 sub update {
     my ( $self, $repo_name ) = @_;
     
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
     
     my $skill_path = $self->get_skill_path( $repo_name, include_disabled => 1 );
     return { error => "Skill '$repo_name' not found" } if !defined $skill_path || !-d $skill_path;
@@ -345,7 +349,7 @@ sub update {
 # Output: hash ref with success status, enabled flag, and metadata.
 sub enable {
     my ( $self, $repo_name ) = @_;
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
 
     my $skill_path = $self->get_skill_path( $repo_name, include_disabled => 1 );
     return { error => "Skill '$repo_name' not found" } if !$skill_path;
@@ -370,7 +374,7 @@ sub enable {
 # Output: hash ref with success status, enabled flag, and metadata.
 sub disable {
     my ( $self, $repo_name ) = @_;
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
 
     my $skill_path = $self->get_skill_path( $repo_name, include_disabled => 1 );
     return { error => "Skill '$repo_name' not found" } if !$skill_path;
@@ -412,7 +416,7 @@ sub list {
 # Output: skill path string or undef.
 sub get_skill_path {
     my ( $self, $repo_name, %args ) = @_;
-    return if !$repo_name;
+    return if (!defined $repo_name || $repo_name eq '');
 
     for my $skill_path ( $self->{paths}->installed_skill_roots(%args) ) {
         next if basename($skill_path) ne $repo_name;
@@ -427,7 +431,7 @@ sub get_skill_path {
 # Output: boolean true for enabled installed skills, false otherwise.
 sub is_enabled {
     my ( $self, $repo_name ) = @_;
-    return 0 if !$repo_name;
+    return 0 if (!defined $repo_name || $repo_name eq '');
     my $skill_path = $self->get_skill_path( $repo_name, include_disabled => 1 ) or return 0;
     return $self->_skill_disabled($skill_path) ? 0 : 1;
 }
@@ -438,7 +442,7 @@ sub is_enabled {
 # Output: hash ref with detailed skill metadata or an error hash.
 sub usage {
     my ( $self, $repo_name ) = @_;
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
     my $skill_path = $self->get_skill_path( $repo_name, include_disabled => 1 );
     return { error => "Skill '$repo_name' not found" } if !$skill_path;
     return $self->_skill_usage( $repo_name, $skill_path );
@@ -692,7 +696,7 @@ sub _register_root_ddfile_source {
 # Output: hash ref with ddfile path and removed-entry count, or an error hash.
 sub _unregister_root_ddfile_source {
     my ( $self, $repo_name ) = @_;
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
 
     my $home_root = $self->{paths}->home_runtime_root;
     my $ddfile = File::Spec->catfile( $home_root, 'ddfile' );
@@ -762,7 +766,7 @@ sub _ddfile_source_matches_repo_name {
 # appended, or a success skip hash when no home .gitignore exists.
 sub _register_home_gitignore_skill {
     my ( $self, $repo_name ) = @_;
-    return { error => 'Missing repo name' } if !$repo_name;
+    return { error => 'Missing repo name' } if (!defined $repo_name || $repo_name eq '');
 
     my $home_root = $self->{paths}->home_runtime_root;
     my @gitignore_candidates = (
@@ -1070,7 +1074,7 @@ sub _install_to_skills_root {
     return $local_source if ref($local_source) eq 'HASH';
     my $clone_source = $local_source ? $source : $self->_normalize_install_source($source);
     my $repo_name = $local_source ? basename($local_source) : _extract_repo_name($clone_source);
-    return { error => "Unable to extract repo name from $source" } if !$repo_name;
+    return { error => "Unable to extract repo name from $source" } if (!defined $repo_name || $repo_name eq '');
     return {
         error => "Refusing to install skill outside skills root: '$source' resolves to the unsafe skill name '$repo_name'"
     } if !_is_safe_skill_name($repo_name);
@@ -2897,12 +2901,13 @@ sub _install_skill_package_json {
     my $workspace = tempdir( 'npm-install-XXXXXX', DIR => $workspace_parent, CLEANUP => 1 );
     my $workspace_package_json = File::Spec->catfile( $workspace, 'package.json' );
     open my $workspace_fh, '>', $workspace_package_json or die "Unable to write $workspace_package_json: $!";
-    print {$workspace_fh} encode_json(
+    print {$workspace_fh} json_encode_with_options(
         {
             name    => 'developer-dashboard-skill-runtime',
             version => '1.0.0',
             private => JSON::XS::true(),
-        }
+        },
+        utf8 => 1
     );
     close $workspace_fh;
 

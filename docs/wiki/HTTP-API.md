@@ -104,7 +104,13 @@ Body parameters are parsed only for POST on the generic routes. A skill Ajax
 handler that exists parses the body on GET or POST (HEAD never reaches it),
 and a custom route to one keeps that; a direct missing skill file falls to
 the saved path first, so its GET body is dropped. Duplicate keys are
-last-wins. The body is always read as urlencoded `key=value` pairs with no
+last-wins, except `mode`, whose duplicates stand whole for a mode
+judgement that reads them (issue 658); a handler outside that judgement,
+Ajax and an action runner included, still reads the last `mode` value as
+one string, the body winning whole over the query first, so an Ajax
+`QUERY_STRING` carries the pair exactly once and its params JSON and
+`params()` hold a string, never an array. The body is always read as
+urlencoded `key=value` pairs with no
 Content-Type check: a JSON body is never decoded as JSON, only split on `&`
 and `=`. Named parameters are `instruction`, `mode`, `token`, `atoken`,
 `id`, `file`, `page`, `type`, `singleton`, `username`, `password` and
@@ -126,7 +132,7 @@ before the source, edit and action shapes, so a nested id ending in one
 of those words still saves, for a saved page; an instruction field
 alone names nothing. A skill page is read only there: in render mode it
 is decorated and rendered with nothing stored, and in edit mode it is
-refused 409.
+refused 409 into the editor standing, typed whole.
 `dd_render` at `1` on a GET names the full id to render, judged before
 those shapes; where the tail itself spells edit, source or an action,
 only a page standing under that full id takes the render. With none
@@ -153,10 +159,53 @@ own requests, and none reaches a page.
 
 On `/`, `instruction` in the query does not simply render: the default mode
 is edit, an unnamed transient document is 403 while transient URLs are
-disabled, and no-editor is 403. `mode=source` stands only with an instruction
-or token; a POST edit with no instruction ignores mode; query mode beats body
-mode; an unrecognised mode falls to edit, except a read-only token request,
-which is 403. A saved index makes `/` a 302 to `/app/index`; with no index
+disabled, and no-editor is 403. Edit and source execute nothing (issue 658):
+on a face that reads the mode, render, Play included, is the mode that
+prepares a page, so its CODE blocks and templates never run on the way to
+an editor or a source view, and a page whose CODE hangs still opens for
+the edit that fixes it; the page action route, which reads no mode,
+prepares its page too, its prepared state being load-bearing, and Ajax
+executes its handler as designed. The modes are `edit`, `source` and
+`render` spelled exactly, and the 400 faces carry their qualifiers: beside
+an instruction, on `/` and on an editor POST alike, a blur autosave and a
+marked `dd_play` save included, an unknown mode, a query and body mode
+that disagree or differing duplicate `mode` keys in one string is 400
+`Invalid mode` before anything is saved, refused read-only or executed
+and before no-editor, while an accepted mode there under no-editor is 403
+and the read-only skill 409s are editor-enabled only; a `/` token, where
+transient URLs are allowed at all, judges the same bad modes 400 before
+the page is loaded, and under no-editor its source is 403 while its edit
+is forced to render and its render answers 200; a skill page route that
+resolves to a page, a raw-URL bookmark 302ing before any judgement,
+answers the same bad modes and `mode=edit` 400 before preparation, its
+source 403 under no-editor and its render, no mode included, 200 there.
+Every invalid-mode 400 above carries none of the page, as does a skill
+autosave's plain 409, and identical duplicates are the one mode they
+name. The judged mode governs the save faces too (issue 651 with 658):
+a direct Play that saves under a different id than the address - a
+rename on the editor POST, or a blank-editor page named by its
+BOOKMARK at the root - answers 303 to the stored page with
+`dd_render=1` before any preparation, so CODE runs once on the landing
+GET, identical duplicates and query and body agreement landing exactly
+as a single render; an explicit skill edit, the no-mode default
+included, is refused 409 into the editor standing with the typed page
+whole, never a plain line over the only copy, while a skill render
+still renders in memory with no write. The named `/edit` and `/source` routes govern
+whatever mode or marker rides beside them, a POST edit with no instruction
+included, and are 403 under no-editor; a saved render, an action and Ajax
+judge no mode at all.
+A skill page route reads the mode: `mode=source` shows the source inert and
+403 under no-editor, `mode=edit` is no mode a render route accepts and is
+400 `Invalid mode` before preparation, no editor and no Play path handed
+out, the named skill editor and its designed Play, the marked `dd_play`
+POST included, standing untouched; no mode renders, and a raw-URL skill
+bookmark still 302s. An internal bookmark forward carries every mode value
+from the bookmark, the query and the body whole for the destination to
+judge, so a contradicted or unknown mode to a skill page is 400 in either
+order and agreement stands. A saved `/app/<id>` render does not read a mode
+and renders as it always has, direct, marked or forwarded, under no-editor
+too; action and Ajax execute as designed. A read-only token source is 403 and a read-only token
+edit renders. A saved index makes `/` a 302 to `/app/index`; with no index
 and no editor it is 403, not a blank editor. `token` on `/` is query-only.
 
 ## Pages and the editor
@@ -167,7 +216,7 @@ and no editor it is 403, not a blank editor. `token` on `/` is query-only.
 | GET, POST, HEAD | `/apps` | Redirects (302) to `/app/index`. |
 | GET, POST, HEAD | `/app/<id>` | A saved document, a provider page, a raw ajax or URL entry, or a skill index or page (`/app/<skill>`, `/app/<skill>/<page>`, nested sub-skills included); missing single segment blank editor, nested missing 404, missing under no-editor 404. |
 | GET, HEAD | `/app/<id>/edit` | The editor workspace for a saved page, or the underlying skill bookmark. Denied with 403 in read-only mode (`d2 serve --no-editor`). |
-| POST | `/app/<id>/edit` | Saves a saved page, the instruction taken from the body first and the query only where the body carries none. For a saved page with a valid id, the editor's autosave on this road (`dd_autosave` at `1` in the body, the markers above) is answered with the structured JSON acknowledgement - stored, or an instruction missing - never a page, and only that acknowledgement counts as saved in the browser. Outside that scope the answers are plain and none is that acknowledgement: a skill autosave 409, an invalid page id or path 400 where the save fails, and editor-disabled or invalid-instruction answers as above. A skill page does not save: its autosave and its edit-mode post are refused 409 in words, never acknowledged as stored, while a render-mode post renders the typed instruction decorated with no write. Play is not this form submitting itself unconditionally: where the standing text is already acknowledged, or an in-flight autosave is then acknowledged, Play only navigates, a GET carrying `dd_render=1` with no instruction posted; the marked `POST /app/<id>` above, saved before it renders for a saved page, is the unsaved, refused or ordinary submit road. And leaving the editor form entirely schedules an autosave a Play or Save press in that window cancels and takes over, so one edit is not posted twice as a blur save and then a render. The state machine, the acknowledgement's shape and its failure words are in [Pages](Pages). View Source links to `/edit`, not `/source`. Known limit, not a contract: for a saved page, an instruction whose `BOOKMARK` id differs from the address saves that other id; a skill page's id is forced to the address and nothing is written. |
+| POST | `/app/<id>/edit` | Saves a saved page, the instruction taken from the body first and the query only where the body carries none. For a saved page with a valid id, the editor's autosave on this road (`dd_autosave` at `1` in the body, the markers above) is answered with the structured JSON acknowledgement - stored, or an instruction missing - never a page, and only that acknowledgement counts as saved in the browser. Outside that scope none of the answers is that acknowledgement: a skill autosave plain 409 with the editor on, an invalid page id or path 400 where the save fails (a form save refused into the editor standing, typed whole, the autosave plain), and editor-disabled or invalid-instruction answers as above. A skill page does not save: its autosave is refused plain 409 and its edit-mode post, the no-mode default included, 409 into the editor standing with the typed page whole, with the editor on, never acknowledged as stored - beside an instruction an invalid mode is 400 first and an accepted mode there under no-editor is 403, the mode ordering above - while a render-mode post with the editor on renders the typed instruction decorated with no write. Play is not this form submitting itself unconditionally: where the standing text is already acknowledged, or an in-flight autosave is then acknowledged, Play only navigates, a GET carrying `dd_render=1` with no instruction posted; the marked `POST /app/<id>` above, saved before it renders for a saved page, is the unsaved, refused or ordinary submit road. And leaving the editor form entirely schedules an autosave a Play or Save press in that window cancels and takes over, so one edit is not posted twice as a blur save and then a render. The state machine, the acknowledgement's shape and its failure words are in [Pages](Pages). View Source links to `/edit`, not `/source`. Known limit, not a contract: for a saved page, an instruction whose `BOOKMARK` id differs from the address saves that other id, a direct Play there answering 303 to that stored page with `dd_render=1` before any preparation and a Save answering in place; a skill page's id is forced to the address and nothing is written. |
 | GET, POST, HEAD | `/app/<id>/source` | The raw bookmark text, saved or skill. Denied in read-only mode. |
 | POST | `/app/<id>/action/<action>` | Runs a named action on a saved or provider page. A skill or missing page dies as a 500, a missing action is 404, a runner refusal 403, and no configured runner 501. |
 | POST | `/action` | Transient action route. `atoken` is query-only and an encoded command action is always refused. A non-empty token is 403 while transient URLs are disabled; current defect: no `atoken` and an empty token skips that deny and dies as a 500. |
@@ -224,7 +273,7 @@ above apart.
 | GET, POST, HEAD | `/js/<tail>`, `/css/<tail>`, `/others/<tail>` | One branch. An existing skill asset under the longest skill prefix beats the runtime tree; otherwise runtime public roots, then dashboards public roots, then the home root. Any `..` in the name, `a..b` included, is 400. A double-encoded jQuery or websocket name lands here, not on the exact branch above, which compares the path as it stands; this branch unescapes the tail and the bundled handler is then chosen for it, so the bundled handlers are reachable by both spellings and neither branch is dead. |
 | GET, HEAD | `/favicon.ico` | Outside the authorisation and cross-site gates. A `others/favicon.ico` in the runtime, dashboards or home roots overrides the bundled icon; an unreadable override falls back to the bundled one. |
 | GET | `/login` | The dispatcher branch, GET only as served, the direct declaration below taking every POST. Authorised, a 302 to `/`. Unauthenticated, the 401 login form, an empty 401 where helper access is disabled, or 403 for a foreign browser context. |
-| POST | `/login` | The helper login submission, cross-site checks first. POST validates the submitted credentials whatever session stands: bad or empty credentials answer 401, success sets the session cookie and 302s to the sanitised `redirect_to`. |
+| POST | `/login` | The helper login submission, cross-site checks first. POST validates the submitted credentials whatever session stands: bad or empty credentials answer 401, success sets the session cookie and 302s to the sanitised `redirect_to`. There are two seats. The server-built login form target treats its decoded-once path as data: each segment is percent-encoded on the way out, separators literal, so a hash or question mark inside an id is no fragment or query. A `redirect_to` submitted at POST goes straight to the sanitiser, where a raw `?` or `#` is syntax that begins the query or fragment. The sanitiser splits the target first and decodes the path only, judging path, query and fragment apart - an encoded slash or backslash at the authority seat, an encoded control in the path, or an encoded spelling of `/login` falls home, while an encoded control spelled in the query or fragment, such as `/x?%00` or `/x#%00`, stands as that ASCII percent spelling and is not decoded into a control character. Encoded data deeper in the path stands exactly as spelled, never double-encoded. The query and fragment are not untouched byte for byte end to end: the sanitiser percent-encodes any query or fragment byte outside printable ASCII (0x21 to 0x7e), while printable ASCII, including an existing percent spelling, stands, and what leaves is valid header ASCII. Residuals: the HTTPS redirect rebuilds its target its own way, and an external bookmark redirect can still carry a non-ASCII saved target. |
 | GET, HEAD | `/logout` | Deletes that one session and, for a helper account, the account record, expires the cookie, and 302s to `/` for loopback admin or `/login` otherwise. Deletion results are not checked, so the redirect does not confirm both records are gone. A cross-site or same-site fetch label is refused unless the browser source names this dashboard or a trusted alias on the Host header's effective port where a Host stands (no Host keeps the alias name alone), the port rule in [Access](Access); Origin wins over Referer where both stand. There is no separate Origin check on a request carrying no fetch metadata. HEAD does the same work: a current defect, above. |
 | GET, POST, HEAD | `/marked.min.js` | A shim, not marked: `window.marked` only where none stands, `parse` returning its input, or an empty string for a falsy input. |
 | GET, POST, HEAD | `/tiff.min.js` | A shim: `window.Tiff` only where none stands, a function that does nothing. |

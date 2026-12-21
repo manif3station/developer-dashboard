@@ -298,7 +298,9 @@ const FORM_ACTION = spec.form_action || '';
 const MARKER = 'typed-marker-612';
 
 async function scenario(name) {
-  const out = { submits: [], fetches: [], beacons: [], navigations: [], alerts: [], texts: [], errors: [], beforeunload: [], locked: 0 };
+  const out = { submits: [], fetches: [], beacons: [], navigations: [], alerts: [], texts: [], signals: [], errors: [], beforeunload: [], locked: 0 };
+  let lastAnswered = 0;   // carrier n last answered by the real app, so a signal can be judged after its carrier
+  let pageDead = false;   // 627: a closed page sends nothing more, however a held carrier answers
   let now = 0, seq = 0, carrierSeq = 0;
   const bridgePending = new Set();
   // The real server, over the loopback bridge: this exact request
@@ -382,7 +384,7 @@ async function scenario(name) {
       this.classList = { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c), toggle: c => classes.has(c) ? classes.delete(c) : classes.add(c) };
     }
     get textContent() { return this._text; }
-    set textContent(v) { this._text = String(v); if (this._text) out.texts.push(this._text); }
+    set textContent(v) { this._text = String(v); if (this._text) { out.texts.push(this._text); out.signals.push({ text: this._text, kind: 'text', after: lastAnswered, seq: carrierSeq }); } }
     get innerText() { return this._text; }
     set innerText(v) { this.textContent = v; }
     get innerHTML() { return this._text; }
@@ -437,7 +439,7 @@ async function scenario(name) {
   // A cell may stage the page as it loaded, the disk bytes the
   // block loading lines would have put here; the rest keep the
   // standing fixture text.
-  editor.value = spec.loaded_instruction || 'TITLE: Pin612';
+  editor.value = spec.loaded_instruction != null ? spec.loaded_instruction : 'TITLE: Pin612';
   const block = new El('');
   // Real-blocks cells keep the served ddSource and ddLoadBlocks
   // lines and no stub block at all: the script builds the title
@@ -462,8 +464,21 @@ async function scenario(name) {
     form._contains = editor;
     form.contains = el => el === form || el === editor || el === source || el === blocks || el === block;
   }
+  const bodyEl = new El('body');
   const play = new El('play-button');
   if (spec.has_play_url) { play.dataset.playUrl = PLAY_URL; play.attrs['data-play-url'] = PLAY_URL; }
+  // Issue 625: a cell may carry the served form and Play
+  // attributes whole, so a server-emitted signal on either
+  // element reaches the script exactly as the browser hands it
+  // over, attrs and dataset alike. Cells that name none keep
+  // the standing stubs untouched.
+  for (const [el, attrs] of [[form, spec.form_attrs], [play, spec.play_attrs], [bodyEl, spec.body_attrs], [source, spec.source_attrs]]) {
+    for (const [k, v] of Object.entries(attrs || {})) {
+      el.attrs[k] = String(v);
+      if (k.startsWith('data-'))
+        el.dataset[k.slice(5).replace(/-([a-z])/g, (m, c) => c.toUpperCase())] = String(v);
+    }
+  }
   const save = new El('editor-save-button');
   const byId = { 'instruction-form': form, 'instruction-source': source, 'instruction-mode': mode,
     'instruction-blocks': blocks, 'play-button': play, 'editor-save-button': save };
@@ -471,12 +486,28 @@ async function scenario(name) {
   for (const input of (spec.inputs || [])) {
     const el = new El(input.id || '');
     el.name = input.name || ''; el.value = input.value || ''; el.type = input.type || '';
+    for (const [k, v] of Object.entries(input.attrs || {})) { el.attrs[k] = String(v);
+      if (k.startsWith('data-')) el.dataset[k.slice(5).replace(/-([a-z])/g, (m, c) => c.toUpperCase())] = String(v); }
     form.appendChild(el);
     if (input.id) byId[input.id] = el;
   }
+  // Every named field the form would post, in order, duplicates
+  // kept, dynamically added hidden inputs included however they
+  // were named (property or attribute) and wherever under the
+  // form they stand: an ordering field added that way must never
+  // be silently dropped by the harness (627).
+  function formPairs() {
+    const pairs = [ [ 'mode', mode.value ], [ 'instruction', source.value ] ];
+    const walk = el => { for (const child of el.children) {
+      const nm = child.name || child.attrs.name;
+      if (nm) pairs.push([ nm, String(child.value ? child.value : (child.attrs.value || '')) ]);
+      walk(child); } };
+    walk(form);
+    return pairs;
+  }
   function formFields() {
-    const fields = { mode: mode.value, instruction: source.value };
-    for (const el of form.children) if (el.name) fields[el.name] = String(el.value == null ? '' : el.value);
+    const fields = {};
+    for (const [k, v] of formPairs()) fields[k] = v;
     return fields;
   }
   form.querySelector = sel => {
@@ -485,13 +516,17 @@ async function scenario(name) {
     const id = (sel.match(/#([\w-]+)/) || [])[1];
     return id ? (byId[id] || null) : null;
   };
-  form.submit = () => out.submits.push({ n: ++carrierSeq, action: String(form.action), mode: mode.value, instruction: source.value, fields: formFields() });
+  form.submit = () => { const pairs = formPairs();
+    out.submits.push({ n: ++carrierSeq, kind: 'submit', action: String(form.action), mode: mode.value,
+      instruction: source.value, fields: formFields(), pairs,
+      body: new URLSearchParams(pairs).toString(),
+      contentType: 'application/x-www-form-urlencoded' }); };
   form.requestSubmit = () => { const ev = dispatch(form, 'submit', {}); if (!ev.defaultPrevented) form.submit(); };
 
   // Every id the real served page carries, so a status element
   // the page ships stands here too; no id is invented.
   for (const id of (spec.page_ids || [])) if (!byId[id]) byId[id] = new El(id);
-  const document = { activeElement: null, body: new El('body'), listeners: {},
+  const document = { activeElement: null, body: bodyEl, listeners: {},
     visibilityState: 'visible', hidden: false,
     getElementById: id => byId[id] || null,
     createElement: () => new El(''),
@@ -515,7 +550,7 @@ async function scenario(name) {
   class FormDataStub {
     constructor(from) {
       this.pairs = [];
-      if (from === form) for (const [k, v] of Object.entries(formFields())) this.pairs.push([k, String(v)]);
+      if (from === form) for (const [k, v] of formPairs()) this.pairs.push([k, String(v)]);
     }
     append(k, v) { this.pairs.push([String(k), String(v)]); }
     set(k, v) { this.delete(k); this.append(k, v); }
@@ -586,6 +621,13 @@ async function scenario(name) {
   let fetchPlan = null;
   let holdPlan = null;
   const heldFetches = [];
+  // Issue 627: a beacon can be held before the bridge too, a
+  // queued beacon the network delivers after a newer save has
+  // already landed. Held only where a cell says so; every
+  // standing cell keeps its beacon bridged at once.
+  let holdBeacons = false;
+  const heldBeacons = [];
+  async function releaseBeacons() { holdBeacons = false; while (heldBeacons.length) await heldBeacons.shift()(); }
   function releaseFetches(override) { holdFetches = false; while (heldFetches.length) heldFetches.shift()(override); }
   function releaseOne(override) { if (heldFetches.length) heldFetches.shift()(override); }
   // Success is never synthesised here (Maya, second tester, NOT
@@ -621,10 +663,12 @@ async function scenario(name) {
   const fetchStub = (url, opts) => {
     const wire = wireEncode(opts && opts.body, opts && opts.headers);
     const bytes = Buffer.byteLength(wire.body, 'utf8');
-    const record = { n: ++carrierSeq, url: String(url), method: (opts && opts.method) || 'GET', body: capped(wire.body), bytes,
+    const record = { n: ++carrierSeq, kind: 'fetch', url: String(url), method: (opts && opts.method) || 'GET', body: capped(wire.body), bytes,
       keepalive: !!(opts && opts.keepalive), accepted: 1, outcome: 'held',
       contentType: wire.contentType, mode: mode.value, instruction: capped(source.value), fields: cappedFields() };
     out.fetches.push(record);
+    if (pageDead) { record.accepted = 0; record.outcome = 'page-dead';
+      const gone = Promise.reject(new TypeError('page closed')); gone.catch(() => {}); return gone; }
     if (record.keepalive && keepaliveInFlight + bytes > 65536) {
       record.accepted = 0; record.outcome = 'keepalive-quota';
       const refused = Promise.reject(new TypeError('keepalive bodies over the cumulative 64KiB quota'));
@@ -808,13 +852,45 @@ async function scenario(name) {
         ack_type_commajson: 'application/json, text/html',
         ack_type_commahtml: 'text/html, application/json',
         ack_type_case: 'Application/JSON ; charset=utf-8',
-        ack_type_bare: 'application/json' };
+        ack_type_bare: 'application/json',
+        // The CodeRabbit round on the merged predicate: JS \s is
+        // not HTTP optional whitespace (space and tab alone), so
+        // a no-break space or a vertical tab stood where only
+        // those two may stand, and the quoted-string arm took
+        // controls and DEL, escaped or bare, that RFC 9110
+        // qdtext and quoted-pair never carry. These values are
+        // handed to the product by headers.get below, in this
+        // driver, byte for byte - no bridge, JSON or Headers
+        // normalisation stands between the spelling and
+        // ddAckContentTypeStands, and the code points recorded
+        // beside the value prove what reached it. The valid
+        // spellings beside them are the controls the tightening
+        // must keep: tab optional whitespace in every seat, a
+        // quoted parameter carrying escaped quote and backslash,
+        // and one carrying the delimiters, space and tab qdtext
+        // allows whole. A percent in a parameter token is
+        // deliberately in neither set: % is an RFC 9110 tchar,
+        // so charset=utf%2D8 is a syntactically valid token and
+        // no cell here calls it malformed.
+        ack_type_nbsp_trail: 'application/json\u00a0',
+        ack_type_nbsp_semi: 'application/json\u00a0; charset=utf-8',
+        ack_type_nbsp_value: 'application/json; charset=\u00a0utf-8',
+        ack_type_vtab: 'application/json\x0b',
+        ack_type_ctrl_quoted: 'application/json; x="\x01"',
+        ack_type_del_quoted: 'application/json; x="\x7f"',
+        ack_type_ctrl_escaped: 'application/json; x="\\\x01"',
+        ack_type_tab_ows: '\tapplication/json\t;\tcharset\t=\tutf-8\t',
+        ack_type_quoted_escapes: 'application/json; x="a\\"b\\\\c"; charset=utf-8',
+        ack_type_quoted_delims: 'application/json; x="a;b,c d\te"' };
       if (Object.prototype.hasOwnProperty.call(ackTypes630, outcome)) {
         bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
           record.answerStatus = a.status;
           record.answerBody = capped(a.body);
           record.genuineContentType = a.contentType;
           record.answerContentType = ackTypes630[outcome];
+          record.answerContentTypeCodes = ackTypes630[outcome] === null
+            ? null
+            : Array.from(ackTypes630[outcome]).map(c => c.codePointAt(0));
           record.accepted = a.status >= 200 && a.status < 300 ? 1 : 0;
           resolve({ ok: a.status >= 200 && a.status < 300, status: a.status,
             url: a.url || String(url), redirected: !!a.redirected,
@@ -829,6 +905,7 @@ async function scenario(name) {
         bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
           record.answerStatus = a.status;
           record.answerBody = capped(a.body);
+          lastAnswered = Math.max(lastAnswered, record.n);
           record.answerContentType = a.contentType;
           record.accepted = a.status >= 200 && a.status < 300 ? 1 : 0;
           resolve({ ok: a.status >= 200 && a.status < 300, status: a.status,
@@ -925,12 +1002,16 @@ async function scenario(name) {
     };
     return new Promise((resolve, reject) => {
       const signal = opts && opts.signal;
-      if (signal) {
+      const heldHere = holdFetches || (holdPlan && holdPlan(wire.body));
+      // 627: bytes already on the wire cannot be recalled by an
+      // abort on close; a held ordering carrier is delivered
+      // when the cell releases it, or the race was never staged.
+      if (signal && !(heldHere && name.indexOf('ord627_') === 0)) {
         if (signal.aborted) { settleFetch('aborted', resolve, reject); return; }
         if (typeof signal.addEventListener === 'function')
           signal.addEventListener('abort', () => settleFetch('aborted', resolve, reject));
       }
-      if (holdFetches || (holdPlan && holdPlan(wire.body))) heldFetches.push(override => settleFetch(override || planned, resolve, reject));
+      if (heldHere) heldFetches.push(override => settleFetch(override || planned, resolve, reject));
       else settleFetch(planned, resolve, reject);
     });
   };
@@ -939,21 +1020,25 @@ async function scenario(name) {
     const bytes = Buffer.byteLength(wire.body, 'utf8');
     const accepted = keepaliveInFlight + bytes <= 65536 ? 1 : 0;
     if (accepted) keepaliveInFlight += bytes;
-    const record = { n: ++carrierSeq, url: String(url), method: 'POST', body: capped(wire.body), bytes, accepted,
+    const record = { n: ++carrierSeq, kind: 'beacon', url: String(url), method: 'POST', body: capped(wire.body), bytes, accepted: pageDead ? 0 : accepted,
       contentType: wire.contentType,
       mode: mode.value, instruction: capped(source.value), fields: cappedFields() };
     out.beacons.push(record);
     // A queued beacon reaches the real app too, exact bytes, so
     // the disk after a close is the server's doing, not a claim.
-    if (accepted) bridgeRequest('POST', url, wire.body, wire.contentType)
-      .then(a => { record.answerStatus = a.status; record.answerBody = capped(a.body); }, () => {});
+    if (accepted && !pageDead) {
+      const deliver = () => bridgeRequest('POST', url, wire.body, wire.contentType)
+        .then(a => { record.answerStatus = a.status; record.answerBody = capped(a.body); lastAnswered = Math.max(lastAnswered, record.n); }, e => { record.outcome = 'bridge-error'; });
+      if (holdBeacons) heldBeacons.push(deliver); else deliver();
+    }
     return !!accepted;
   } };
   const window = { setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub, listeners: {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
     removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(f => f !== fn); },
     setInterval: setIntervalStub, clearInterval: clearTimeoutStub,
-    location, document, navigator, fetch: fetchStub, alert: m => out.alerts.push(String(m)),
-    confirm: m => { out.alerts.push(String(m)); return true; } };
+    location, document, navigator, fetch: fetchStub,
+    alert: m => { out.alerts.push(String(m)); out.signals.push({ text: String(m), kind: 'alert', after: lastAnswered, seq: carrierSeq }); },
+    confirm: m => { out.alerts.push(String(m)); out.signals.push({ text: String(m), kind: 'confirm', after: lastAnswered, seq: carrierSeq }); return true; } };
   const ctx = { document, window, location, console, fetch: fetchStub, FormData: FormDataStub,
     Blob: BlobStub, Headers: HeadersStub,
     setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub,
@@ -2040,7 +2125,17 @@ async function scenario(name) {
       ack_type_missing_then_close: 'ack_type_missing',
       ack_type_html_blur_again: 'ack_type_html',
       ack_type_case_then_play: 'ack_type_case',
-      ack_type_bare_then_play: 'ack_type_bare' };
+      ack_type_bare_then_play: 'ack_type_bare',
+      ack_type_nbsp_trail_then_play: 'ack_type_nbsp_trail',
+      ack_type_nbsp_semi_then_play: 'ack_type_nbsp_semi',
+      ack_type_nbsp_value_then_play: 'ack_type_nbsp_value',
+      ack_type_vtab_then_play: 'ack_type_vtab',
+      ack_type_ctrl_quoted_then_play: 'ack_type_ctrl_quoted',
+      ack_type_del_quoted_then_play: 'ack_type_del_quoted',
+      ack_type_ctrl_escaped_then_play: 'ack_type_ctrl_escaped',
+      ack_type_tab_ows_then_play: 'ack_type_tab_ows',
+      ack_type_quoted_escapes_then_play: 'ack_type_quoted_escapes',
+      ack_type_quoted_delims_then_play: 'ack_type_quoted_delims' };
     if (outcomes630[name]) nextFetchOutcome = outcomes630[name];
     type(); await blurAndWait(3000);
     out.wordsAfterAck = out.alerts.slice().concat(out.texts.slice());
@@ -2334,6 +2429,27 @@ async function scenario(name) {
   else if (name === 'clean_play_unknown') {
     // The Play twin of the clean Save: nobody touched it, Play.
     await pointerPlay();
+  }
+  else if (name === 'retype_identical_play625') {
+    // Issue 625 (CodeRabbit): real blocks, change ONE block field,
+    // input, restore its exact original value, input again - a true
+    // retype-identical, never the whole instruction stuffed into one
+    // block - then Play.
+    document.activeElement = editor;
+    const original625 = editor.value;
+    editor.value = original625 + 'X625';
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    editor.value = original625;
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    out.retypedExact625 = editor.value === original625 ? 1 : 0;
+    await pointerPlay();
+  }
+  else if (name === 'clean_play_close625') {
+    // Issue 625: nobody touched it, Play, then the page unloads
+    // and closes with no new input anywhere.
+    await pointerPlay();
+    fireBeforeUnload();
+    closePage(false); await settle(); await advance(1000); await settle();
   }
   else if (name === 'acked_get_bfcache_blur_close') {
     // A acked for real, Play a bare GET, frozen, restored, then
@@ -3033,6 +3149,172 @@ async function scenario(name) {
       }
     }
   }
+  else if (name.indexOf('ord627_') === 0) {
+    // Issue 627, ordering whole. Every carrier below is the real
+    // page's own, in its own wire bytes, answered by the real
+    // app; the cells only choose the order the network delivers
+    // them in, which no client controls. No revision, sequence,
+    // hash or field spelling is named anywhere: whatever ordering
+    // the page and server agree between themselves rides in these
+    // bytes whole, and the disk after the last delivery, with no
+    // further input to rescue it, is the outcome judged.
+    if (name === 'ord627_close_late_fetch' || name === 'ord627_rename_late_fetch'
+        || name === 'ord627_in_order_close') {
+      // The concrete cell (CodeRabbit, PR 613): autosave A posted
+      // and unanswered, B typed over it, the page closed so B
+      // leaves on its closing carrier without waiting for A, and
+      // only then A delivered. The rename twin types both texts
+      // under a BOOKMARK that is not the route. The control
+      // delivers A before the close, the order the page meant.
+      holdFetches = true;
+      typeText(spec.instruction_a); await blurAndWait(3000);
+      out.seqAfterA = carrierSeq;
+      if (name === 'ord627_in_order_close') { releaseFetches(); await settle(); await advance(1000); await settle(); }
+      holdFetches = false;
+      typeText(spec.instruction_b);
+      fireBeforeUnload();
+      closePage(false); await settle();
+      out.seqAfterClose = carrierSeq;
+      pageDead = true; timers.clear();   // closed: no timer or retry can rescue the disk
+      releaseFetches(); await settle();
+    } else if (name === 'ord627_late_beacon') {
+      // A closed into the cache, its beacon delayed on the wire,
+      // the page restored, B typed and acked for real, and only
+      // then the older beacon delivered. No input follows it.
+      holdBeacons = true;
+      typeText(spec.instruction_a);
+      closePage(true); await settle();
+      out.seqAfterA = carrierSeq;
+      document.visibilityState = 'visible'; document.hidden = false;
+      dispatch(window, 'pageshow', { persisted: true });
+      await advance(1000); await settle();
+      typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+      out.seqAfterClose = carrierSeq;
+      pageDead = true; timers.clear();
+      await releaseBeacons(); await settle();
+    } else if (name === 'ord627_tab_play') {
+      // One tab Playing: its form submit is a navigation the
+      // bridge never saw, captured whole with every field the
+      // page put on it. The cell delivers it when the network
+      // would, which can be after another tab has saved: the
+      // standing navigation locks this page, never the other tab.
+      typeText(spec.instruction_a); await pointerPlay();
+      await advance(1000); await settle();
+      out.hadSubmit = out.submits.length ? 1 : 0;
+    } else if (name === 'ord627_tab_save') {
+      // One tab, loaded whenever the cell loaded it: a text typed
+      // whole and blurred, the real answer whole. Two-tab cells
+      // load both editors before either saves, so a stale tab is
+      // stale in everything the server served it, not by claim.
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+      await advance(1000); await settle();
+    } else if (name === 'ord627_tab_close') {
+      typeText(spec.instruction_a);
+      fireBeforeUnload();
+      closePage(false); await settle(); pageDead = true; timers.clear();
+    } else if (name === 'ord627_tab_sequential') {
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+      typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+    } else if (name === 'ord627_tab_revert') {
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+      typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+    } else if (name === 'ord627_stale_restore') {
+      // This editor was loaded before the disk moved on. Its owed
+      // text is closed into the cache, the beacon delayed, the
+      // page restored and blurred so the page itself tries the
+      // owed text again while it stands, and only then the delayed
+      // beacon delivered too. Both roads carry the stale text.
+      holdBeacons = true;
+      typeText(spec.instruction_a);
+      closePage(true); await settle();
+      document.visibilityState = 'visible'; document.hidden = false;
+      dispatch(window, 'pageshow', { persisted: true });
+      await advance(1000); await settle();
+      await blurAndWait(3000); await settle();
+      out.alertsBeforeBeacon = out.alerts.length;
+      out.textsBeforeBeacon = out.texts.length;
+      out.seqBeforeBeacon = carrierSeq;
+      pageDead = true; timers.clear();
+      await releaseBeacons(); await settle();
+    } else if (name.indexOf('ord627_refused_then_') === 0) {
+      // The stale save first, answered for real; only then the
+      // road under test, its carriers counted from there.
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+      out.seqAtRefusal = carrierSeq;
+      out.navsAtRefusal = out.navigations.length;
+      out.submitsAtRefusal = out.submits.length;
+      if (name === 'ord627_refused_then_play') { await pointerPlay(); await settle(); }
+      else if (name === 'ord627_refused_then_retype') {
+        typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+      } else { fireBeforeUnload(); closePage(false); await settle(); pageDead = true; timers.clear(); }
+      out.editorValue = editor.value;
+      out.sourceValue = source.value;
+    } else if (name === 'ord627_normalisation_echo') {
+      // Non-canonical bytes saved, then the page left standing
+      // and blurred again with nothing typed: a page dirty
+      // against its own snapshot re-carries and meets itself.
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+      out.seqAfterSave = carrierSeq;
+      await blurAndWait(3000); await advance(3000); await settle();
+    } else if (name === 'ord627_hung_own_save') {
+      // The standing hung-navigation shape, judged for ordering:
+      // the older text on its own Save submit, captured whole and
+      // never delivered here, the watchdog unlocking the editor
+      // the page still stands in, a newer edit typed in that same
+      // editor and acked whole by the real app. Only the cell
+      // chooses when the hung submit finally lands, which is the
+      // network's choice, never the page's.
+      typeText(spec.instruction_a); await pressSave();
+      await advance(65000); await settle();
+      out.lockedAfterWatchdog = (editor.disabled || editor.readOnly
+        || source.disabled || source.readOnly) ? 1 : 0;
+      typeText(spec.instruction_b);
+      await blurAndWait(3000); await settle();
+    } else if (name === 'ord627_press_save' || name === 'ord627_press_play') {
+      // One explicit press in the editor as served, its real
+      // script running whole over its real inputs: the text
+      // standing in it when nothing is typed, a correction typed
+      // whole when the cell names one. A form navigation the
+      // press makes is captured in its wire bytes for the cell to
+      // deliver; a fetch is answered by the real app here.
+      if (spec.instruction_a != null) typeText(spec.instruction_a);
+      if (name === 'ord627_press_save') await pressSave();
+      else await pointerPlay();
+      await advance(1000); await settle();
+    }
+  }
+  else if (name === 'capture_play_651') {
+    // Issue 651: capture_play whole - typed, no blur, Play straight
+    // away - plus the page left standing recorded at the end, so a
+    // fix that checks the save before leaving is judged on the
+    // editor the user still holds, not only on its carriers.
+    document.activeElement = editor;
+    editor.value = spec.instruction;
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    await pointerPlay();
+    await settle(); await advance(3000); await settle();
+    out.finalEditorValue = editor.value;
+    out.finalSourceValue = source.value;
+    out.finalEditorLocked = fieldLocked(editor) ? 1 : 0;
+    out.finalSourceLocked = fieldLocked(source) ? 1 : 0;
+  }
+  else if (name === 'trim_651') {
+    // Issue 651: the real served ddTrimSectionText, judged on what
+    // it answers, never on the clock. The long interior run is the
+    // quadratic shape's own input, answered exact here; the cost
+    // shape is pinned in Perl over the served script.
+    const trim = ctx.ddTrimSectionText;
+    out.trimFound = typeof trim === 'function' ? 1 : 0;
+    if (out.trimFound) {
+      const run = ' '.repeat(16000);
+      out.trimInterior = trim('  x' + run + 'y \t\r\n') === 'x' + run + 'y' ? 1 : 0;
+      out.trimAllSpace = trim(' \t\r\n  ') === '' ? 1 : 0;
+      out.trimFeff = trim(' \uFEFFx\uFEFF ') === '\uFEFFx\uFEFF' ? 1 : 0;
+      out.trimEdges = trim('\t\n a\tb \n\r') === 'a\tb' ? 1 : 0;
+      out.trimEmpty = trim('') === '' && trim('x') === 'x' ? 1 : 0;
+    }
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -3650,11 +3932,19 @@ SKIP: {
             my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
             my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            # Issue 625 attack: every served attribute spelling
+            # (boolean, single-quoted, unquoted) on form, Play,
+            # body and source, nameless inputs included, so a
+            # saved-page signal is never lost by the harness.
+            my $all_attrs = sub { my ($attr_text) = @_; my %o; while ( ( $attr_text // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
+            my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
-            while ( $form_html =~ /<input([^>]*)>/g ) {
-                my $attrs = $1;
-                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
-                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $a = $all_attrs->($1);
+                my %input = ( map { $_ => $a->{$_} // '' } qw(id name value type) );
+                $input{attrs} = $a;
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && ( $input{name} ne '' || $input{id} ne '' );
             }
 
             my $dir = tempdir( CLEANUP => 1 );
@@ -3672,6 +3962,8 @@ SKIP: {
                 play_url     => $decoded_attr->($play_url),
                 form_action  => $decoded_attr->($form_action),
                 inputs       => \@inputs,
+                form_attrs => $all_attrs->($form_attrs), play_attrs => $all_attrs->($play_attrs),
+                body_attrs => $all_attrs->($body_attrs), source_attrs => $all_attrs->($source_attrs),
                 instruction  => $instruction_for->( $id, $marker ),
             };
             my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, $spec );
@@ -3725,9 +4017,12 @@ SKIP: {
         }
     }
 
-    # Ordinary render POSTs keep the legacy path. No editor field
-    # beyond the forwarded instruction itself stands in these
-    # bodies, so any honest Play discriminator leaves them alone.
+    # Ordinary render POSTs keep the legacy path. Issue 657
+    # supersedes the external half (Ryan, 20 Dec 2026): one
+    # shared strip list on every face, instruction not leaked,
+    # so an external redirect carries the ordinary pairs exact
+    # and no instruction, where 612 pinned it forwarded. The
+    # redirect itself and the untouched bookmark stand.
     my $forward_file = $store->page_file('forward612');
     make_path( dirname($forward_file) );
     my $forward_target = 'https://example.test/bookmark?from=saved';
@@ -3738,11 +4033,12 @@ SKIP: {
     };
     $stand_forward->();
     my ( $plain, $plain_err ) =
-      $request->( path => '/app/forward612', method => 'POST', body => 'instruction=Keep+upright' );
+      $request->( path => '/app/forward612', method => 'POST', body => 'instruction=Keep+upright&keep612=1&token=t612&mode=render&dd_ordering=o612' );
     is( $plain && $plain->[0], 302, '612 ordinary POST: a forwarded instruction field still redirects' )
       or diag $plain_err;
-    like( $plain ? ( $plain->[3]{Location} // '' ) : '', qr/[?&]instruction=Keep%20upright(?:&|\z)/,
-        '612 ordinary POST: the instruction field is forwarded to the destination, not parsed' );
+    is( $plain ? ( $plain->[3]{Location} // '' ) : '',
+        'https://example.test/bookmark?from=saved&keep612=1',
+        '612 ordinary POST: 657 - the external Location is the target and ordinary pair exact, no instruction, token, mode or dd_ordering leaving the machine' );
     is( $store->read_saved_entry('forward612'), $forward_target,
         '612 ordinary POST: the URL bookmark stands untouched' );
 
@@ -3752,8 +4048,9 @@ SKIP: {
         method => 'POST',
         body   => 'instruction=' . uri_escape( $instruction_for->( 'forward612', 'hijack-612' ) ),
     );
-    is( $document && $document->[0], 302,
-        '612 ordinary POST: even a valid bookmark document in a forwarded field redirects' )
+    ok( $document && $document->[0] == 302
+          && ( $document->[3]{Location} // '' ) !~ /[?&]instruction(?:=|&|\z)/,
+        '612 ordinary POST: even a valid bookmark document in a forwarded field redirects, and 657 leaks no instruction externally' )
       or diag $document_err;
     is( $store->read_saved_entry('forward612'), $forward_target,
         '612 ordinary POST: a forwarded document never overwrites the bookmark' );
@@ -4072,11 +4369,19 @@ CHILD
             my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
             my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            # Issue 625 attack: every served attribute spelling
+            # (boolean, single-quoted, unquoted) on form, Play,
+            # body and source, nameless inputs included, so a
+            # saved-page signal is never lost by the harness.
+            my $all_attrs = sub { my ($attr_text) = @_; my %o; while ( ( $attr_text // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
+            my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
-            while ( $form_html =~ /<input([^>]*)>/g ) {
-                my $attrs = $1;
-                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
-                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $a = $all_attrs->($1);
+                my %input = ( map { $_ => $a->{$_} // '' } qw(id name value type) );
+                $input{attrs} = $a;
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && ( $input{name} ne '' || $input{id} ne '' );
             }
 
             my $dir = tempdir( CLEANUP => 1 );
@@ -4094,6 +4399,8 @@ CHILD
                 play_url     => $decoded_attr->($play_url),
                 form_action  => $decoded_attr->($form_action),
                 inputs       => \@inputs,
+                form_attrs => $all_attrs->($form_attrs), play_attrs => $all_attrs->($play_attrs),
+                body_attrs => $all_attrs->($body_attrs), source_attrs => $all_attrs->($source_attrs),
                 instruction  => $instruction_for->( $id, $marker ),
             };
             my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, $spec );
@@ -5354,11 +5661,19 @@ CHILD
             my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
             my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            # Issue 625 attack: every served attribute spelling
+            # (boolean, single-quoted, unquoted) on form, Play,
+            # body and source, nameless inputs included, so a
+            # saved-page signal is never lost by the harness.
+            my $all_attrs = sub { my ($attr_text) = @_; my %o; while ( ( $attr_text // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
+            my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
-            while ( $form_html =~ /<input([^>]*)>/g ) {
-                my $attrs = $1;
-                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
-                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $a = $all_attrs->($1);
+                my %input = ( map { $_ => $a->{$_} // '' } qw(id name value type) );
+                $input{attrs} = $a;
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && ( $input{name} ne '' || $input{id} ne '' );
             }
             my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
                 scenarios    => [$scenario],
@@ -5366,6 +5681,8 @@ CHILD
                 play_url     => $decoded_attr->($play_url),
                 form_action  => $decoded_attr->($form_action),
                 inputs       => \@inputs,
+                form_attrs => $all_attrs->($form_attrs), play_attrs => $all_attrs->($play_attrs),
+                body_attrs => $all_attrs->($body_attrs), source_attrs => $all_attrs->($source_attrs),
                 %{ $extra || {} },
             } );
             my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
@@ -5708,11 +6025,19 @@ CHILD
             my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
             my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
             my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            # Issue 625 attack: every served attribute spelling
+            # (boolean, single-quoted, unquoted) on form, Play,
+            # body and source, nameless inputs included, so a
+            # saved-page signal is never lost by the harness.
+            my $all_attrs = sub { my ($attr_text) = @_; my %o; while ( ( $attr_text // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) { $o{$1} = $decoded_attr->( $2 // $3 // $4 // '' ) } return \%o };
+            my ($body_attrs) = $edit_html =~ /<body([^>]*)>/;
+            my ($source_attrs) = $edit_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
             my @inputs;
-            while ( $form_html =~ /<input([^>]*)>/g ) {
-                my $attrs = $1;
-                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
-                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $a = $all_attrs->($1);
+                my %input = ( map { $_ => $a->{$_} // '' } qw(id name value type) );
+                $input{attrs} = $a;
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && ( $input{name} ne '' || $input{id} ne '' );
             }
             my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
                 scenarios    => [$scenario],
@@ -5720,6 +6045,8 @@ CHILD
                 play_url     => $decoded_attr->($play_url),
                 form_action  => $decoded_attr->($form_action),
                 inputs       => \@inputs,
+                form_attrs => $all_attrs->($form_attrs), play_attrs => $all_attrs->($play_attrs),
+                body_attrs => $all_attrs->($body_attrs), source_attrs => $all_attrs->($source_attrs),
                 %{ $extra || {} },
             } );
             my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
@@ -6075,14 +6402,14 @@ CHILD
           . "FUTURE612: keep-me-612\n$sep\nHTML: <p>cleanplay-612</p>\n";
         $stand->( 'cleanplay612', $cleanplay_text );
         my ( $cleanplay, $cleanplay_err ) = $capture->( 'cleanplay612', 'clean_play_unknown',
-            { loaded_instruction => $cleanplay_text } );
+            { loaded_instruction => $cleanplay_text, real_blocks => 1 } );
         $replay_submits->($cleanplay);
-        { local $TODO = 'pre-existing on master, ruled out of 612 by Ryan 18 Dec 2026: follow-up ticket for non-ASCII editor source, clean Play rewrite and encoded internal bookmarks, to be raised by Ryan';
+        # Issue 625: standing live, no longer TODO.
         ok( $opened->($cleanplay)
               && ( !@{ [ $carriers->($cleanplay) ] }
                 || ( eval { $store->read_saved_entry('cleanplay612') } // '' ) eq $cleanplay_text ),
             '612 clean: Play over a loaded page nobody touched, unknown section and all, opens the render and posts no instruction carrier or leaves the disk byte for byte, never a canonical rewrite for nothing' )
-          or diag "$cleanplay_err; " . $summary->($cleanplay); }
+          or diag "$cleanplay_err; " . $summary->($cleanplay);
 
         # The restore forgot the ack the GET stood on, so a blur
         # and a close with no new input posted the acked text
@@ -6995,7 +7322,8 @@ CHILD
             '612 nav: a standing Chinese nav fragment leaves an unrelated ASCII page answering 200 whole, never a 500 for a file nobody asked for' )
           or diag $plain ? "answered $plain->[0]" : "died: $plain_err";
     }
-    # Hostile read, the encoding fix's own fallout. Decoding the
+    # Hostile read, pre-existing on master and not the encoding
+    # fix's fallout (issue 625 master probe, 19 Dec 2026). Decoding the
     # form once left every consumer that still wanted bytes
     # holding characters: the editor's ddSource came back
     # mojibake, so one typed character re-saved the corruption
@@ -7041,7 +7369,7 @@ CHILD
         }
         my $reack = $ack_of->($resaved);
         my $disk  = $disk_bytes->( $root612 . '/' . encode( 'UTF-8', $id ) );
-        local $TODO = 'pre-existing on master, ruled out of 612 by Ryan 18 Dec 2026: follow-up ticket for non-ASCII editor source, clean Play rewrite and encoded internal bookmarks, to be raised by Ryan';
+        # Issue 625: standing live, no longer TODO.
         ok( defined $source
               && index( $source, "$zh612 $cafe612 $emo612 body612" ) >= 0
               && index( $source, "BOOKMARK: $id" ) >= 0
@@ -7126,7 +7454,7 @@ CHILD
         my ( $label, $id, $target, $marker ) = @$case;
         $stand->( $id, $target );
         my ( $response, $error ) = $request->( path => "/app/$id", query => 'dd_render=1' );
-        local $TODO = 'pre-existing on master, ruled out of 612 by Ryan 18 Dec 2026: follow-up ticket for non-ASCII editor source, clean Play rewrite and encoded internal bookmarks, to be raised by Ryan';
+        # Issue 625: standing live, no longer TODO.
         ok( $renders->( $response, $marker ),
             "612 bookmark: an internal bookmark to $label renders the target marker whole, never a blank editor for a name that stands" )
           or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
@@ -7205,19 +7533,49 @@ CHILD
           or diag "location $location $error";
     }
 
+    # Issue 651: a saved page named in the blank editor no
+    # longer renders at the root it was typed into - the root
+    # road answers a redirect to where the page was written,
+    # before any preparation, so CODE runs once on the GET
+    # that lands. These CODE cells post that identical root
+    # render and judge the rendered page, so the fixture
+    # follows the redirect as a browser does, and only that
+    # one: a redirect whose path is not the named page under
+    # /app/, encoded segment by segment, is handed back
+    # unfollowed and the cell stands red on it, and a 200 in
+    # place is handed back as it stands (the landing itself
+    # is cell 563's to judge). The app is handed the landing
+    # path percent-decoded once as bytes with the query raw,
+    # as a production stack hands it PATH_INFO. No assertion
+    # below moves: 200 and the CODE outcome whole, now read
+    # where the browser reads them.
+    my $root_render612 = sub {
+        my ( $id, $instruction ) = @_;
+        my ( $response, $error ) = $request->(
+            path => '/', method => 'POST',
+            body => 'mode=render&instruction=' . uri_escape_utf8($instruction) );
+        return ( $response, $error )
+          if !$response || $response->[0] !~ /\A30[12378]\z/;
+        my ( $path, $query ) = split /\?/, ( $response->[3]{Location} // '' ), 2;
+        my $expected = '/app/'
+          . join '/', map { uri_escape( encode( 'UTF-8', $_ ) ) } split m{/+}, $id;
+        return ( $response, $error ) if ( $path // '' ) ne $expected;
+        return $request->(
+            path => uri_unescape($path),
+            ( defined $query ? ( query => $query ) : () ) );
+    };
+
     for my $case (
         [ 'Chinese', 'codezh612',   $zh612,   '%E4%B8%AD%E6%96%87' ],
         [ 'cafe',    'codecafe612', $cafe612, 'caf%C3%A9' ],
       )
     {
         my ( $label, $id, $value, $escaped ) = @$case;
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( $id,
                 "TITLE: T612\n$sep\nBOOKMARK: $id\n$sep\n"
                   . "CODE0: my \$a = acmdx(code => 'print 1', singleton => '$value', type => '$value'); "
                   . "print 'URL612=' . \$a->{url}{tokenised} . '=END612';\n"
-                  . "$sep\nHTML: <p>$id-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>$id-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         my ($url) = $body =~ /(URL612=.*?=END612)/s;
         $url //= '';
@@ -7236,13 +7594,11 @@ CHILD
         # allowed for this request alone, the token path is the
         # one under test; the saved-file shape stands just below.
         local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( 'ajaxzh612',
                 "TITLE: T612\n$sep\nBOOKMARK: ajaxzh612\n$sep\n"
                   . "CODE0: Ajax(jvar => 'window.x612', code => 'print 1', "
                   . "singleton => '$zh612', type => '$zh612');\n"
-                  . "$sep\nHTML: <p>ajaxzh612-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>ajaxzh612-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         ok( $response && $response->[0] == 200
               && ( () = $body =~ /%E4%B8%AD%E6%96%87/gi ) >= 2,
@@ -7262,15 +7618,18 @@ CHILD
     # carries Chinese died the same wide death on the way to
     # disk, absolute path and all in the page.
     {
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( 'ajaxsaved612',
                 "TITLE: T612\n$sep\nBOOKMARK: ajaxsaved612\n$sep\n"
                   . "CODE0: Ajax(jvar => 'window.x612', code => 'print 1', file => 'h612.pl', "
                   . "singleton => '$zh612', type => '$zh612');\n"
-                  . "$sep\nHTML: <p>ajaxsaved612-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>ajaxsaved612-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
+        # Issue 626 disposition, Ryan ruling 19 Dec 2026 on issue
+        # 626 comment 7866091661: the seven capture cells in this
+        # family (saved Ajax, plain CODE, transient and saved
+        # streamed, overload, both literal twins) are un-TODOed in
+        # the 626 tester branch and red until the middle shape
+        # lands; t/1212 pins the wider contract. No TODO-pass.
         ok( $response && $response->[0] == 200
               && ( () = $body =~ /%E4%B8%AD%E6%96%87/gi ) >= 2
               && ( index( $body, "dashboard_ajax_singleton_cleanup('$zh612')" ) >= 0
@@ -7284,14 +7643,11 @@ CHILD
           : 'died: ' . substr( $error // '', 0, 160 );
     }
     {
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( 'codeout612',
                 "TITLE: T612\n$sep\nBOOKMARK: codeout612\n$sep\n"
                   . "CODE0: print 'OUT612=$zh612 $cafe612=END612';\n"
-                  . "$sep\nHTML: <p>codeout612-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>codeout612-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $response && $response->[0] == 200
               && index( $body, "OUT612=$zh612 $cafe612=END612" ) >= 0
               && index( $body, "\x{e4}\x{b8}\x{ad}" ) < 0
@@ -7303,13 +7659,11 @@ CHILD
           : 'died: ' . substr( $error // '', 0, 160 );
     }
     {
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( 'handler612',
                 "TITLE: T612\n$sep\nBOOKMARK: handler612\n$sep\n"
                   . "CODE0: Ajax(jvar => 'window.y612', code => 'print \"$zh612\"', "
                   . "file => 'hz612.pl');\n"
-                  . "$sep\nHTML: <p>handler612-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>handler612-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         my $disk = $disk_bytes->("$root612/ajax/hz612.pl");
         ok( $response && $response->[0] == 200
@@ -7369,7 +7723,6 @@ CHILD
             path  => '/ajax',
             query => 'token=' . uri_escape($token)
               . '&q=' . uri_escape_utf8($zh612) . '&c=' . uri_escape_utf8($cafe612) );
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( defined $status && $status == 200
               && index( $bytes, encode( 'UTF-8', "P612=$zh612 $cafe612=END612" ) ) >= 0
               && defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) }
@@ -7385,7 +7738,6 @@ CHILD
         my ( $status, $bytes, $error ) = $wire_stream->(
             path  => '/ajax/child612.pl',
             query => 'q=' . uri_escape_utf8($zh612) . '&c=' . uri_escape_utf8($cafe612) );
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( defined $status && $status == 200
               && index( $bytes, encode( 'UTF-8', "P612=$zh612 $cafe612=END612" ) ) >= 0
               && defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) }
@@ -7406,9 +7758,7 @@ CHILD
         my $instruction = "TITLE: T612\n$sep\nBOOKMARK: $id\n$sep\n"
           . join( "$sep\n", map { "$_\n" } @blocks )
           . "$sep\nHTML: <p>$id-mk</p>\n";
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8($instruction) );
+        my ( $response, $error ) = $root_render612->( $id, $instruction );
         return ( $response, $response ? $as_text612->( $response->[2] ) : '', $error );
     };
     {
@@ -7524,7 +7874,6 @@ CHILD
             'overload612',
             q{CODE0: { package Ov612; use overload q{""} => sub { "\x{4e2d}\x{6587}" . 'OV'.'612' }; } }
               . q{print 'OVL'.'612=', bless( {}, 'Ov612' ), '=END'.'612';} );
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $response && $response->[0] == 200
               && index( $body, "OVL612=${zh612}OV612=END612" ) >= 0
               && $body !~ /Wide character/ && $body !~ /class="runtime-error"/
@@ -7536,6 +7885,10 @@ CHILD
           . '; leaks ' . ( $leaks->($body) ? 1 : 0 )
           : 'died: ' . substr( $error // '', 0, 160 );
     }
+    # Binmode table ruled out of issue 626 (Ryan, 19 Dec 2026,
+    # issue 626 comment 7866091661): these two cells were green
+    # on master and stand as 612 regression only, no new 626
+    # binmode requirement and no further table pinned.
     for my $case (
         [ 'UTF-16LE', 'utf16612.pl', ':encoding(UTF-16LE)',
             q{print 'U'.'612Z';}, encode( 'UTF-16LE', 'U612Z' ) ],
@@ -7557,7 +7910,7 @@ CHILD
         my ( $response, $body, $error ) = $code_page612->(
             'probe612',
             q{CODE0: my $s612 = seek( STDOUT, 0, 1 ); my $e612 = eof(STDOUT); print 'PROBE'.'612-ok';} );
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
+        local $TODO = 'Ryan ruling 19 Dec 2026 issue 626 comment 7866091661: probe612 seek/eof explicitly ruled out of 626, plain Perl handle/layer semantics not this capture defect; a TODO pass is to be reported, never accepted silently';
         ok( $response && $response->[0] == 200
               && index( $body, 'PROBE612-ok' ) >= 0
               && $body !~ /class="runtime-error"/ && $body !~ /locate object method/,
@@ -7709,7 +8062,7 @@ CHILD
             $result612->('scalar612.txt')
               . q{my $s612 = ''; my $o612 = open STDOUT, '>', \$s612; }
               . q{if ($o612) { print 'SCA'.'612-ok'; } res612($s612);} );
-        { local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
+        { local $TODO = 'Ryan ruling 19 Dec 2026 issue 626 comment 7866091661: openscalar612 explicitly ruled out of 626, plain Perl handle/layer semantics not this capture defect; a TODO pass is to be reported, never accepted silently';
         ok( $disk_bytes->("$hdir612/scalar612.txt") eq 'SCA612-ok',
             '612 handle: an open onto a scalar reference captures the print whole in that scalar, no descriptor invented for it' )
           or diag 'scalar [' . $disk_bytes->("$hdir612/scalar612.txt") . ']'; }
@@ -7718,7 +8071,7 @@ CHILD
             $result612->('enc612.txt')
               . "my \$o612 = eval { open STDOUT, '>:encoding(UTF-16LE)', '$hdir612/enc-out612.bin' }; "
               . q{if ( !$o612 ) { res612('REFUSED612'); } else { print 'U'.'612Z'; close STDOUT; res612('WROTE612'); }} );
-        { local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
+        { local $TODO = 'Ryan ruling 19 Dec 2026 issue 626 comment 7866091661: openenc612 UTF-16LE explicitly ruled out of 626, plain Perl handle/layer semantics not this capture defect; a TODO pass is to be reported, never accepted silently';
         ok( $disk_bytes->("$hdir612/enc-out612.bin") eq encode( 'UTF-16LE', 'U612Z' ),
             '612 handle: an open carrying an encoding layer spells that encoding on disk whole, as a real handle does, never raw bytes under a layer the caller asked for or a refusal for a count' )
           or diag 'verdict [' . $disk_bytes->("$hdir612/enc612.txt") . ']; bytes hex '
@@ -7824,7 +8177,7 @@ CHILD
 
         my ( $pf_status612, $pf_bytes612 ) = $hcode612->( 'printfmix612.pl',
             q{printf 'PF'.'612=%s|%s=END'.'612', "\x{4e2d}\x{6587}", "\xe4\xb8\xad\xe6\x96\x87";} );
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
+        local $TODO = 'Ryan ruling 19 Dec 2026 issue 626 comment 7866091661: printfmix612 explicitly ruled out of 626, plain Perl handle/layer semantics not this capture defect; a TODO pass is to be reported, never accepted silently';
         ok( defined $pf_status612 && $pf_status612 == 200
               && index( $pf_bytes612, encode( 'UTF-8', "PF612=$zh612|$zh612=END612" ) ) >= 0,
             '612 handle: printf over flagged text beside raw UTF-8 bytes spells both exact on the wire, each part judged alone, never the bytes upgraded in sprintf to mojibake' )
@@ -7849,8 +8202,7 @@ CHILD
         close $lfh612;
         my ( $status, $bytes, $error ) = $wire_stream->(
             path => '/ajax/lit612.pl', query => 'q=' . uri_escape_utf8($zh612) );
-        # Both literal twins in this block stand under the ruling.
-        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
+        # Both literal twins in this block are issue 626 cells, un-TODOed per comment 7866091661.
         ok( defined $status && $status == 200
               && index( $bytes, encode( 'UTF-8', "LIT612=$zh612 $zh612=END612" ) ) >= 0,
             '612 ajax: a saved handler concatenating a Chinese literal with a Chinese parameter spells both exact, never the literal upgraded to mojibake' )
@@ -10673,13 +11025,29 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 my ( $host, $bookmark, $marker, $label ) = @$case;
                 $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
                     $instruction_for->( $host, 'sec-old-612' ) ) );
+                # Issue 661 retired the closing-space control: a
+                # component closing in a space is stripped by Win32
+                # into a standing page, so it is refused in words
+                # on every leg now (t/1211 gates the wire). The
+                # opening-space control below stands whole.
+                if ( $bookmark =~ m{ /} ) {
+                    my $stored = eval {
+                        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                            $instruction_for->( $bookmark, $marker ) ) );
+                        1;
+                    };
+                    my $refusal = $@ // '';
+                    ok( !$stored && $refusal =~ /Invalid page id/
+                          && $disk_of->($host) =~ /sec-old-612/,
+                        "612 gate: retired by 661 - a BOOKMARK of $label is refused in words with the host whole, never stored under a segment Win32 strips" )
+                      or diag "stored=" . ( $stored // 'no' ) . "; refusal $refusal";
+                    next;
+                }
                 my ( $f, $err ) = $capture->( $host, 'gate_ws_blur_twice', {
                     instruction => $instruction_for->( $bookmark, $marker ),
                 } );
                 my @fetches = @{ $f->{fetches} || [] };
                 SKIP: {
-                skip 'Win32 strips a trailing space in a path segment, the closing-space control is POSIX only', 1
-                  if $^O eq 'MSWin32' && $bookmark =~ m{ /};
                 ok( @fetches == 1 && ( $fetches[0]{answerStatus} // 0 ) == 200
                       && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
                       && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
@@ -10734,24 +11102,22 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                   or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
                   . '; ' . $facts_of->($f);
             }
-            SKIP: {
-                skip 'the trailing dot segment staging is POSIX only', 1
-                  if $^O eq 'MSWin32';
+            {
+                # Issue 661 retired this control too: a component
+                # closing in dots is stripped by Win32, so x612/ ..
+                # is refused in words on every leg (t/1211).
                 $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
                     $instruction_for->( 'xspacehost612', 'sec-old-612' ) ) );
-                my ( $f, $err ) = $capture->( 'xspacehost612', 'gate_ws_blur_twice', {
-                    instruction => $instruction_for->( 'x612/ ..', 'xspace-m-612' ),
-                } );
-                my @fetches = @{ $f->{fetches} || [] };
-                ok( @fetches == 1 && ( $fetches[0]{answerStatus} // 0 ) == 200
-                      && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
-                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
-                      && $disk_of->('x612/ ..') =~ /xspace-m-612/
-                      && $renders612->( $ack612->($f)->{play_url}, 'xspace-m-612' )
+                my $stored = eval {
+                    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                        $instruction_for->( 'x612/ ..', 'xspace-m-612' ) ) );
+                    1;
+                };
+                my $refusal = $@ // '';
+                ok( !$stored && $refusal =~ /Invalid page id/
                       && $disk_of->('xspacehost612') =~ /sec-old-612/,
-                    '612 gate: the control - a genuine BOOKMARK of x612/ .., a space before dot dot in an interior segment, blurred and blurred again, stands whole believed with no alert, the marker on disk and the ack rendering it, a shape guard at the top never refusing the interior spelling the server stores' )
-                  or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
-                  . '; ' . $facts_of->($f);
+                    '612 gate: retired by 661 - a genuine BOOKMARK of x612/ .., a segment closing in dots, is refused in words with the host whole, never stored under a spelling Win32 strips' )
+                  or diag "stored=" . ( $stored // 'no' ) . "; refusal $refusal";
             }
         }
     }
@@ -11448,6 +11814,2282 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     }
 }
 
+# Issue 627: autosave ordering whole, the 612 residuals' sequence
+# ruling taken up as its own ticket. On master 3cfe43537 the ack
+# is saved, id and play_url alone (App.pm _autosave_ack_response),
+# page_edit_post_response saves whatever instruction arrives with
+# no revision, sequence, hash or lock between carriers, and the
+# guide says it plainly: last to land wins, no conflict shown.
+# These cells pin the outcome the ticket names and no mechanism:
+# an older carrier delivered after a newer save never takes the
+# disk back, a tab loaded before the disk moved on never wins in
+# silence, and a refusal a standing page can be shown is shown.
+# Every carrier is the real page's own wire bytes answered by the
+# real app, so whatever ordering the page and the server agree
+# rides whole; the cells choose only the delivery order, which
+# is the network's, never the client's. The served ddSource line
+# stands in these cells (only block loading is removed, the
+# editor stub loaded with the seed byte for byte), so a base the
+# page reads off its own loaded text is the real one, never an
+# empty harness artefact. Ryan's later rulings of 19 Dec 2026
+# stand below the controls: ordering scoped to the served
+# editor carrier only, direct posts the legacy road named
+# residual, a standing rename target, and a restart.
+{
+    my $sep627 = ':' . ( '-' x 80 ) . ':';
+    my $instruction627 = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin627\n$sep627\nBOOKMARK: $id\n$sep627\nHTML: <p>$marker</p>\n";
+    };
+    my $request627 = sub {
+        my (%args) = @_;
+        my $which = delete $args{_app627} || $app;
+        my $response = eval {
+            my $r = $which->handle(
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+                %args,
+            );
+            [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
+        };
+        return ( $response, $@ );
+    };
+    my $disk627 = sub { my ($id) = @_; return eval { $store->read_saved_entry($id) } // '' };
+    my $holds627 = sub {
+        my ( $id, $want, $not ) = @_;
+        my $disk = $disk627->($id);
+        return $disk =~ /\Q$want\E/ && $disk !~ /\Q$not\E/;
+    };
+
+    # Ryan, 19 Dec 2026: conflict words plain, words a user
+    # understands, never a code alone and never the standing
+    # generic "the edit could not be saved" either, which says
+    # nothing about why. Narrowing ruling, Ryan 19 Dec 2026: no
+    # exact sentence, at least three words, at least one naming
+    # changed, version or reload (their plain synonyms count:
+    # updated or modified, revision, reopen or refresh).
+    # Conflict, stale or sequence alone name no way out and no
+    # longer pass.
+    my $plain627 = sub {
+        my ($text) = @_;
+        $text //= '';
+        $text =~ s/<[^>]*>/ /g;
+        my @words = $text =~ /[A-Za-z]{2,}/g;
+        return @words >= 3
+          && $text =~ /\b(?:chang\w*|updated|modified|version|revision|reload\w*|reopen\w*|refresh\w*)\b/i;
+    };
+
+    SKIP: {
+        skip 'node is not available on this machine', 35 if !command_in_path('node');
+
+        my $decoded627 = sub {
+            my ($value) = @_;
+            return '' if !defined $value;
+            $value =~ s/&lt;/</g;  $value =~ s/&gt;/>/g;
+            $value =~ s/&quot;/"/g; $value =~ s/&#39;/'/g;
+            $value =~ s/&amp;/&/g;
+            return $value;
+        };
+        # Loading and running are two steps, so two tabs can both
+        # be served before either saves: a stale tab is stale in
+        # its script, its inputs and its loaded text alike.
+        # One editor page as the server answered it, however it
+        # was answered - a plain load, or a refusal landing the
+        # user back in the editor - so a refused editor runs its
+        # own served script over its own served inputs exactly as
+        # a loaded one does, nothing re-spelled by the cell. The
+        # standing text is what its blocks hold, the one thing
+        # the removed block loading would have put there.
+        my $tab627 = sub {
+            my ( $html, $standing ) = @_;
+            $html //= '';
+            my ($page_script) = grep { /ddPlayButton/ } ( $html =~ /<script>(.*?)<\/script>/gs );
+            $page_script //= '';
+            $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            my ( $form_attrs, $form_html ) =
+              $html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+            $form_attrs //= ''; $form_html //= '';
+            my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+            my ($play_attrs) = $html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+            my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            my @inputs;
+            while ( $form_html =~ /<input([^>]*)>/g ) {
+                my $attrs = $1;
+                my %input = map { $_ => $decoded627->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            }
+            my @ids = $html =~ /\bid="([^"]+)"/g;
+            return { script => $page_script, form_action => $decoded627->($form_action),
+                play_url => $decoded627->($play_url), inputs => \@inputs, page_ids => \@ids,
+                html => $html, loaded => $standing // '' };
+        };
+        my $load627 = sub {
+            my ( $id, $path627, $which ) = @_;
+            my ($edit) = $request627->( path => $path627 // "/app/$id/edit",
+                ( $which ? ( _app627 => $which ) : () ) );
+            return $tab627->( $edit ? $edit->[2] : '',
+                $path627 ? '' : $disk627->($id) );
+        };
+        my $run627 = sub {
+            my ( $tab, $scenario, $extra ) = @_;
+            my ( $out, $err, $exit ) = _run_driver( $driver, $tab->{script}, {
+                scenarios          => [$scenario],
+                has_play_url       => $tab->{play_url} ne '' ? 1 : 0,
+                play_url           => $tab->{play_url},
+                form_action        => $tab->{form_action},
+                inputs             => $tab->{inputs},
+                page_ids           => $tab->{page_ids},
+                loaded_instruction => $tab->{loaded},
+                %{ $extra || {} },
+            } );
+            my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+            return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err" );
+        };
+        my $seed627 = sub {
+            my ($id) = @_;
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction627->( $id, 'seed-627' ) ) );
+            return $load627->($id);
+        };
+        my $carriers627 = sub {
+            my ($f) = @_;
+            return sort { ( $a->{n} // 0 ) <=> ( $b->{n} // 0 ) }
+              ( @{ $f->{fetches} || [] }, @{ $f->{beacons} || [] } );
+        };
+        my $carries627 = sub {
+            my ( $record, $marker ) = @_;
+            # Wire bytes only, never the DOM copy recorded beside
+            # them: a fetch whose body never carried the text is
+            # no carrier of it, whatever stood in the editor.
+            return ( $record->{body} // '' ) =~ /\Q$marker\E/;
+        };
+        # Shown, and shown plain: an alert or a line on the page
+        # that passes $plain627. Any alert at all no longer
+        # counts, because the generic save-failed alert would
+        # satisfy it while telling the user nothing.
+        # Delivery is a premise, never a claim: a carrier the
+        # harness held, refused at quota or lost on the bridge
+        # carries no answer status, and a disk judged after one
+        # would green an ordering that was never asked. Both
+        # fetch and beacon records take the real app's status
+        # when, and only when, their bytes were bridged.
+        my $delivered627 = sub { my ($r) = @_; return $r && ( $r->{answerStatus} // 0 ) > 0 };
+        # A refusal, whole (Ryan narrowing, 19 Dec 2026): every
+        # conflict here - stale, create-create, rename onto a
+        # standing page - is delivered to the real app and
+        # answered exactly 409, never 2xx quietly discarding,
+        # never a 5xx crash, never another 4xx, with plain
+        # words as above in the answer body and no saved
+        # acknowledgement. Judged in every race cell through
+        # this helper, closed-page carriers included, never
+        # the disk alone.
+        my $refused627 = sub {
+            my ($r) = @_;
+            my $status = $r ? ( $r->{answerStatus} // 0 ) : 0;
+            return $r && $status == 409 && $plain627->( $r->{answerBody} )
+              && ( $r->{answerBody} // '' ) !~ /"saved"\s*:\s*"?1\b/;
+        };
+        my $acked627 = sub {
+            my ($r) = @_;
+            my $status = $r ? ( $r->{answerStatus} // 0 ) : 0;
+            return $r && $status >= 200 && $status < 300;
+        };
+        # Save carriers only: a POST whose wire bytes carry the
+        # text, never a refill or a GET that happened to answer.
+        my $saves627 = sub {
+            my ( $f, $marker ) = @_;
+            return grep { ( $_->{method} // '' ) eq 'POST' && $carries627->( $_, $marker ) }
+              $carriers627->($f);
+        };
+        # The refused carrier, or nothing: at least one delivered
+        # save carrier of the text, and every delivered one
+        # refused as above, so a retry that lands or crashes reds.
+        my $refused_carrier627 = sub {
+            my ( $f, $marker ) = @_;
+            my @delivered = grep { $delivered627->($_) } $saves627->( $f, $marker );
+            # Parentheses load bearing: without them grep's list
+            # swallows the ternary, so a refused carrier came
+            # back as plain 1 and $visible627 died on it as a
+            # hash ref - invisible on master, where nothing was
+            # ever refused, fatal the moment the fix greens.
+            return ( @delivered && !( grep { !$refused627->($_) } @delivered ) )
+              ? $delivered[0] : undef;
+        };
+        # Shown after that carrier was answered, in plain words,
+        # an alert or a line on the page; a confirm, or words
+        # standing from earlier in the scenario, count for nothing.
+        my $visible627 = sub {
+            my ( $f, $carrier ) = @_;
+            return $carrier && grep { ( $_->{kind} // '' ) ne 'confirm'
+                  && ( $_->{after} // 0 ) >= ( $carrier->{n} // 0 )
+                  && $plain627->( $_->{text} ) } @{ $f->{signals} || [] };
+        };
+        # A captured submit delivered as captured: its own wire
+        # body, duplicates and all, under its own content type.
+        my $deliver_submit627 = sub {
+            my ($submit) = @_;
+            my $destination = $submit->{action} // '';
+            $destination =~ s{\Ahttps?://[^/]+}{};
+            my ( $path, $query ) = split /\?/, $destination, 2;
+            my ($response) = $request627->(
+                path => $path, ( defined $query ? ( query => $query ) : () ),
+                method => 'POST', body => $submit->{body} // '',
+                headers => { host => '127.0.0.1',
+                    'content-type' => $submit->{contentType} // 'application/x-www-form-urlencoded',
+                    'Content-Type' => $submit->{contentType} // 'application/x-www-form-urlencoded' },
+            );
+            return $response;
+        };
+        my $next_load627 = sub {
+            my ( $id, $want, $not ) = @_;
+            my $tab = $load627->($id);
+            return ( $tab->{html} // '' ) =~ /\Q$want\E/
+              && ( $tab->{html} // '' ) !~ /\Q$not\E/;
+        };
+        my $summary627 = sub {
+            my ( $f, $id ) = @_;
+            return 'carriers ['
+              . join( ' ', map { ( $_->{n} // '?' ) . ':'
+                    . ( ( $_->{body} // '' ) =~ /([a-z]+-[a-z0-9-]*627)/ ? $1 : '?' )
+                    . ':' . ( $_->{answerStatus} // $_->{outcome} // '?' )
+                    . ':' . ( $_->{accepted} // '?' ) } $carriers627->($f) )
+              . '] submits ' . scalar( @{ $f->{submits} || [] } )
+              . ' alerts ' . scalar( @{ $f->{alerts} || [] } )
+              . ' errors [' . join( '; ', @{ $f->{errors} || [] } ) . '] disk '
+              . ( $disk627->($id) =~ /([a-z]+-[a-z0-9-]*627)/ ? $1 : 'neither' );
+        };
+
+        # The concrete cell off the ticket: A pending, B closed
+        # over it, A delivered last. The premises are load
+        # bearing - A really left, a B carrier really left after
+        # it and was accepted - so the disk is judged only where
+        # the race was really staged.
+        for my $case (
+            [ 'ordclose627', 'ord627_close_late_fetch', 'ordclose627',
+              '627 ordering: an autosave pending while a newer edit closes over it, delivered after the closing carrier, never takes the disk back, the next load shows the newer edit' ],
+            [ 'ordren627', 'ord627_rename_late_fetch', 'ordrennew627',
+              '627 rename: the same race typed under a BOOKMARK that is not the route ends with the renamed page at the newer edit, the older carrier never renaming over it' ],
+          )
+        {
+            my ( $id, $scenario, $target, $label ) = @$case;
+            my $tab = $seed627->($id);
+            my ( $f, $err ) = $run627->( $tab, $scenario, {
+                instruction_a => $instruction627->( $target, 'older-627' ),
+                instruction_b => $instruction627->( $target, 'newer-627' ),
+            } );
+            my ($a) = grep { ( $_->{kind} // '' ) eq 'fetch' } $saves627->( $f, 'older-627' );
+            my @b = grep { $a && ( $_->{n} // 0 ) > ( $a->{n} // 0 ) && $acked627->($_) }
+              $saves627->( $f, 'newer-627' );
+            ok( $refused627->($a) && @b && !@{ $f->{errors} || [] }
+                  && $holds627->( $target, 'newer-627', 'older-627' )
+                  && $next_load627->( $target, 'newer-627', 'older-627' ), $label )
+              or diag "$err; " . $summary627->( $f, $target );
+        }
+
+        {
+            my $tab = $seed627->('ordbeacon627');
+            my ( $f, $err ) = $run627->( $tab, 'ord627_late_beacon', {
+                instruction_a => $instruction627->( 'ordbeacon627', 'older-627' ),
+                instruction_b => $instruction627->( 'ordbeacon627', 'newer-627' ),
+            } );
+            my ($beacon) = grep { ( $_->{kind} // '' ) eq 'beacon' } $saves627->( $f, 'older-627' );
+            my @b = grep { $acked627->($_) } $saves627->( $f, 'newer-627' );
+            ok( $refused627->($beacon) && @b && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordbeacon627', 'newer-627', 'older-627' ),
+                '627 beacon: a closing beacon delayed past a newer acked save, delivered with no input after it, never takes the disk back' )
+              or diag "$err; " . $summary627->( $f, 'ordbeacon627' );
+        }
+
+        {
+            # The slow submit across tabs: this page locks under
+            # its own navigation on master, and that lock is no
+            # ordering, because the other tab stands free. Both
+            # served at the seed, one Plays into a submit the
+            # network holds, the other saves and is acked over a
+            # disk still at the seed, and only then the captured
+            # submit is delivered whole, every field as captured.
+            my $play_tab  = $seed627->('ordsubmit627');
+            my $other_tab = $load627->('ordsubmit627');
+            my ( $played, $perr ) = $run627->( $play_tab, 'ord627_tab_play',
+                { instruction_a => $instruction627->( 'ordsubmit627', 'older-627' ) } );
+            my ($submit) = @{ $played->{submits} || [] };
+            my $at_seed = $holds627->( 'ordsubmit627', 'seed-627', 'older-627' );
+            my ( $f, $err ) = $run627->( $other_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordsubmit627', 'newer-627' ) } );
+            my $stood = $holds627->( 'ordsubmit627', 'newer-627', 'seed-627' );
+            my $late = $submit ? $deliver_submit627->($submit) : undef;
+            my $late_status = $late ? $late->[0] : 0;
+            ok( $submit && ( $submit->{kind} // '' ) eq 'submit'
+                  && $carries627->( $submit, 'older-627' ) && $at_seed && $stood
+                  && $late_status == 409
+                  && $plain627->( $late->[2] ) && ( $late->[2] // '' ) !~ /"saved"\s*:\s*"?1\b/
+                  && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordsubmit627', 'newer-627', 'older-627' ),
+                '627 submit: a slow Play form submit delivered whole after another tab saved and was acked is refused 409 in plain words with no saved acknowledgement, never taking the disk back, the navigation lock on its own page no ordering at all' )
+              or diag "$perr $err; at seed $at_seed newer stood $stood late $late_status: "
+              . substr( $late ? $late->[2] // '' : '', 0, 160 ) . '; '
+              . $summary627->( $f, 'ordsubmit627' );
+        }
+
+        # Two tabs, both served before either saves. The first
+        # save is acked for real; the stale tab then tries its
+        # own text over a disk it never saw. No silent loss either
+        # way it is read: the acked text stands, and the page
+        # still standing is told, in an alert or in words on it.
+        {
+            my $first_tab = $seed627->('ordtabs627');
+            my $stale_tab = $load627->('ordtabs627');
+            my ( $first, $ferr ) = $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordtabs627', 'first-627' ) } );
+            my $stood = $holds627->( 'ordtabs627', 'first-627', 'seed-627' );
+            my ( $f, $err ) = $run627->( $stale_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordtabs627', 'stale-627' ) } );
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            ok( $stood && $tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordtabs627', 'first-627', 'stale-627' )
+                  && $visible627->( $f, $tried ),
+                '627 two tabs: a tab loaded before another tab saved, blurring its own text over the moved disk, is refused with the acked text standing and the refusal shown on the page, never last to land in silence' )
+              or diag "$ferr $err; first stood $stood; " . $summary627->( $f, 'ordtabs627' )
+              . '; texts [' . join( '; ', @{ $f->{texts} || [] } ) . ']';
+        }
+
+        # The stale tab closing instead: nobody stands to be
+        # shown anything, so the disk alone is judged.
+        {
+            my $first_tab = $seed627->('ordtabclose627');
+            my $stale_tab = $load627->('ordtabclose627');
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordtabclose627', 'first-627' ) } );
+            my $stood = $holds627->( 'ordtabclose627', 'first-627', 'seed-627' );
+            my ( $f, $err ) = $run627->( $stale_tab, 'ord627_tab_close',
+                { instruction_a => $instruction627->( 'ordtabclose627', 'stale-627' ) } );
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            ok( $stood && $tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordtabclose627', 'first-627', 'stale-627' ),
+                '627 two tabs: a stale tab closing over a moved disk leaves the acked text standing, its beacon or keepalive never the silent winner' )
+              or diag "$err; first stood $stood; " . $summary627->( $f, 'ordtabclose627' );
+        }
+
+        # Stale after restore, named on the ticket: loaded before
+        # the disk moved on, owed text frozen, restored, tried
+        # again by the standing page and by its delayed beacon.
+        {
+            my $restored_tab = $seed627->('ordrestore627');
+            my $other_tab    = $load627->('ordrestore627');
+            $run627->( $other_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordrestore627', 'moved-627' ) } );
+            my $stood = $holds627->( 'ordrestore627', 'moved-627', 'seed-627' );
+            my ( $f, $err ) = $run627->( $restored_tab, 'ord627_stale_restore',
+                { instruction_a => $instruction627->( 'ordrestore627', 'owed-627' ) } );
+            my $tried = $refused_carrier627->( $f, 'owed-627' );
+            my @roads = grep { $refused627->($_) } $saves627->( $f, 'owed-627' );
+            my $both = ( grep { ( $_->{kind} // '' ) eq 'fetch' } @roads )
+              && ( grep { ( $_->{kind} // '' ) eq 'beacon' } @roads );
+            ok( $stood && $tried && $both && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordrestore627', 'moved-627', 'owed-627' )
+                  && $visible627->( $f, $tried ),
+                '627 restore: owed text restored from the back-forward cache after the disk moved on never takes the disk back by re-carry or by its delayed beacon, and the standing page is told' )
+              or diag "$err; moved stood $stood; " . $summary627->( $f, 'ordrestore627' )
+              . '; texts [' . join( '; ', @{ $f->{texts} || [] } ) . ']';
+        }
+
+
+        # Create-create, ruled by Ryan 19 Dec 2026: two blank
+        # editors served before either saves, the same BOOKMARK
+        # typed in both. The first creates whole; the second is a
+        # conflict, refused loud with the created text standing,
+        # never a silent overwrite of a page it never saw.
+        {
+            my $first_tab  = $load627->( 'ordcreate627', '/' );
+            my $second_tab = $load627->( 'ordcreate627', '/' );
+            my $absent = $disk627->('ordcreate627') eq '';
+            my ( $first, $ferr ) = $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordcreate627', 'first-627' ) } );
+            my $stood = $holds627->( 'ordcreate627', 'first-627', 'stale-627' );
+            my ( $f, $err ) = $run627->( $second_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordcreate627', 'stale-627' ) } );
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            ok( $absent && $stood && $tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordcreate627', 'first-627', 'stale-627' )
+                  && $visible627->( $f, $tried ),
+                '627 create-create: two blank editors naming the same new BOOKMARK, the second save refused loud with the created page standing, never a silent overwrite' )
+              or diag "$ferr $err; absent $absent first stood $stood; " . $summary627->( $f, 'ordcreate627' )
+              . '; texts [' . join( '; ', @{ $f->{texts} || [] } ) . ']';
+        }
+        {
+            my $tab = $load627->( 'ordnew627', '/' );
+            my $absent = $disk627->('ordnew627') eq '';
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordnew627', 'fresh-627' ) } );
+            ok( $absent && ( grep { $acked627->($_) } $saves627->( $f, 'fresh-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordnew627', 'fresh-627', 'seed-627' ),
+                '627 control: one blank editor creating a new BOOKMARK saves whole with no alert, no false conflict on a true create' )
+              or diag "$err; absent $absent; " . $summary627->( $f, 'ordnew627' );
+        }
+
+        # Controls, so an ordering that refuses everything reds
+        # here: the same close in the order the page meant, a tab
+        # served after the save it follows, and one tab saving
+        # twice in sequence all land whole.
+        {
+            my $tab = $seed627->('ordinorder627');
+            my ( $f, $err ) = $run627->( $tab, 'ord627_in_order_close', {
+                instruction_a => $instruction627->( 'ordinorder627', 'older-627' ),
+                instruction_b => $instruction627->( 'ordinorder627', 'newer-627' ),
+            } );
+            my ($first_carrier) = grep { $acked627->($_) } $saves627->( $f, 'older-627' );
+            ok( $first_carrier
+                  && ( grep { $acked627->($_) && ( $_->{n} // 0 ) > ( $first_carrier->{n} // 0 ) }
+                      $saves627->( $f, 'newer-627' ) )
+                  && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordinorder627', 'newer-627', 'older-627' ),
+                '627 control: the pending autosave delivered before the close, the order the page meant, ends at the newer edit whole' )
+              or diag "$err; " . $summary627->( $f, 'ordinorder627' );
+        }
+        {
+            my $first_tab = $seed627->('ordfresh627');
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordfresh627', 'first-627' ) } );
+            my $stood = $holds627->( 'ordfresh627', 'first-627', 'seed-627' );
+            my $fresh_tab = $load627->('ordfresh627');
+            my ( $f, $err ) = $run627->( $fresh_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordfresh627', 'fresh-627' ) } );
+            ok( $stood && ( grep { $acked627->($_) } $saves627->( $f, 'fresh-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordfresh627', 'fresh-627', 'first-627' ),
+                '627 control: a tab served after the save it follows saves over it whole with no alert, no false conflict on the ordinary road' )
+              or diag "$err; first stood $stood; " . $summary627->( $f, 'ordfresh627' );
+        }
+        {
+            my $tab = $seed627->('ordseq627');
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_sequential', {
+                # Not the canonical bytes: trailing blank lines the
+                # server normalises away, so an ordering judged
+                # against the raw typed snapshot alone meets a disk
+                # that never held those bytes on the second save.
+                instruction_a => $instruction627->( 'ordseq627', 'older-627' ) . "\n\n\n",
+                instruction_b => $instruction627->( 'ordseq627', 'newer-627' ),
+            } );
+            my ($one) = grep { $acked627->($_) } $saves627->( $f, 'older-627' );
+            ok( $one && ( grep { $acked627->($_) && ( $_->{n} // 0 ) > ( $one->{n} // 0 ) }
+                      $saves627->( $f, 'newer-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordseq627', 'newer-627', 'older-627' ),
+                '627 control: one tab saving twice in sequence, the first in bytes the server normalises, is acked twice and ends at the newer edit, whatever ordering it carries advancing with it' )
+              or diag "$err; " . $summary627->( $f, 'ordseq627' );
+        }
+        {
+            my $tab = $seed627->('ordrevert627');
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_revert', {
+                instruction_a => $instruction627->( 'ordrevert627', 'older-627' ),
+                instruction_b => $instruction627->( 'ordrevert627', 'newer-627' ),
+            } );
+            my ($one) = grep { $acked627->($_) } $saves627->( $f, 'older-627' );
+            my ($two) = $one ? grep { $acked627->($_) && ( $_->{n} // 0 ) > ( $one->{n} // 0 ) }
+              $saves627->( $f, 'newer-627' ) : ();
+            ok( $two && ( grep { $acked627->($_) && ( $_->{n} // 0 ) > ( $two->{n} // 0 ) }
+                      $saves627->( $f, 'older-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordrevert627', 'older-627', 'newer-627' ),
+                '627 control: text typed back byte for byte over a current base saves whole, ordering judged by what a save follows, never by whether its content was seen before' )
+              or diag "$err; " . $summary627->( $f, 'ordrevert627' );
+        }
+
+        # Rename where the target already stands, ruled by Ryan
+        # 19 Dec 2026: a conflict refused loud, both pages
+        # standing. The guide today says an instruction whose
+        # BOOKMARK differs saves that other id, which over a
+        # standing target is exactly the silent overwrite this
+        # ticket ends; a rename to an absent name is the race
+        # cell above and the standing rename cells, untouched.
+        {
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction627->( 'ordtarget627', 'target-627' ) ) );
+            my $tab = $seed627->('ordroute627');
+            my $stood = $holds627->( 'ordtarget627', 'target-627', 'typed-627' );
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordtarget627', 'typed-627' ) } );
+            my $tried = $refused_carrier627->( $f, 'typed-627' );
+            ok( $stood && $tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordtarget627', 'target-627', 'typed-627' )
+                  && $holds627->( 'ordroute627', 'seed-627', 'typed-627' )
+                  && $visible627->( $f, $tried ),
+                '627 rename target: a BOOKMARK typed over a page already standing is refused loud in plain words with both pages standing whole, never the other id saved over in silence' )
+              or diag "$err; target stood $stood; " . $summary627->( $f, 'ordtarget627' )
+              . '; alerts [' . join( '; ', @{ $f->{alerts} || [] } ) . ']';
+        }
+
+        # Restart, ruled by Ryan 19 Dec 2026: no silent loss
+        # across one. The stale tab and the save that moved the
+        # disk belong to the app that served them; the stale
+        # carrier is then answered by fresh objects whole over
+        # the same home - paths, files, store, config, auth and
+        # sessions all new, so ordering held only in any one
+        # object's memory is gone exactly as a restart leaves
+        # it. A refusal naming a reload passes the plain words
+        # as honestly as one naming the conflict.
+        my $restarted627;
+        {
+            my $first_tab = $seed627->('ordrestart627');
+            my $stale_tab = $load627->('ordrestart627');
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordrestart627', 'first-627' ) } );
+            my $stood = $holds627->( 'ordrestart627', 'first-627', 'seed-627' );
+            my $paths2 = Developer::Dashboard::PathRegistry->new( home => $home );
+            my $files2 = Developer::Dashboard::FileRegistry->new( paths => $paths2 );
+            $restarted627 = Developer::Dashboard::Web::App->new(
+                auth     => Developer::Dashboard::Auth->new( files => $files2, paths => $paths2 ),
+                config   => Developer::Dashboard::Config->new( files => $files2, paths => $paths2 ),
+                pages    => Developer::Dashboard::PageStore->new( paths => $paths2 ),
+                sessions => Developer::Dashboard::SessionStore->new( paths => $paths2 ),
+            );
+            $bridge_app = $restarted627;
+            my ( $f, $err ) = $run627->( $stale_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordrestart627', 'stale-627' ) } );
+            $bridge_app = undef;
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            ok( $stood && $tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordrestart627', 'first-627', 'stale-627' )
+                  && $visible627->( $f, $tried ),
+                '627 restart: a tab stale before the restart, saving to fresh objects whole over the same home, is refused in plain words with the acked text standing, ordering never held in memory alone' )
+              or diag "$err; first stood $stood; " . $summary627->( $f, 'ordrestart627' )
+              . '; alerts [' . join( '; ', @{ $f->{alerts} || [] } ) . ']';
+        }
+        {
+            my $tab = $load627->( 'ordrestart627', undef, $restarted627 );
+            $bridge_app = $restarted627;
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordrestart627', 'after-627' ) } );
+            $bridge_app = undef;
+            ok( ( grep { $acked627->($_) } $saves627->( $f, 'after-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordrestart627', 'after-627', 'stale-627' ),
+                '627 control: a tab served by the restarted app itself saves over the standing text whole with no alert, the restart refusal never a brick on the ordinary road' )
+              or diag "$err; " . $summary627->( $f, 'ordrestart627' );
+        }
+
+        # Cross-process, ruled by Ryan 19 Dec 2026: the sequence
+        # stands in a file on disk, not in memory only. Judged by
+        # outcome, no file spelling pinned: the stale carrier is
+        # the real page's captured Play submit, every field whole,
+        # delivered to a second perl process building its own app
+        # over the same home after this process acked the newer
+        # save. Memory in this process can tell it nothing, so
+        # only what stands on disk can refuse it. Simultaneous
+        # writers and the lock between them are not staged here,
+        # named in the POD.
+        my $in_child627 = sub {
+            my ($submit) = @_;
+            my $dir = tempdir( CLEANUP => 1 );
+            my $child = File::Spec->catfile( $dir, 'second627.pl' );
+            open my $cfh, '>', $child or die "write $child: $!";
+            print {$cfh} <<'CHILD627';
+use strict;
+use warnings;
+use JSON::PP ();
+use MIME::Base64 qw(decode_base64 encode_base64);
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+my ( $home, $request_path ) = @ARGV;
+$ENV{HOME} = $home;
+delete @ENV{qw(DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS DEVELOPER_DASHBOARD_SSL_PROXIED
+  DEVELOPER_DASHBOARD_BOOKMARKS DEVELOPER_DASHBOARD_RUNTIME_LAYERS)};
+chdir $home or die "chdir $home: $!";
+open my $rfh, '<', $request_path or die "read $request_path: $!";
+local $/;
+my $ask = JSON::PP->new->decode( <$rfh> );
+close $rfh;
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $app = Developer::Dashboard::Web::App->new(
+    auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
+    config   => Developer::Dashboard::Config->new( files => $files, paths => $paths ),
+    pages    => Developer::Dashboard::PageStore->new( paths => $paths ),
+    sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
+);
+my $r = $app->handle(
+    path => $ask->{path},
+    ( defined $ask->{query} ? ( query => $ask->{query} ) : () ),
+    method => 'POST', body => decode_base64( $ask->{body_b64} ),
+    remote_addr => '127.0.0.1',
+    headers => { host => '127.0.0.1', 'content-type' => $ask->{contentType} // '',
+        'Content-Type' => $ask->{contentType} // '' },
+);
+my $body = $r->[2];
+if ( ref($body) eq 'HASH' && ref( $body->{stream} ) eq 'CODE' ) {
+    my $out = '';
+    $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+    $body = $out;
+}
+print JSON::PP->new->encode(
+    { status => $r->[0] + 0, body_b64 => encode_base64( $body // '', '' ) } );
+CHILD627
+            close $cfh or die "close $child: $!";
+            my $destination = $submit->{action} // '';
+            $destination =~ s{\Ahttps?://[^/]+}{};
+            my ( $path, $query ) = split /\?/, $destination, 2;
+            my $request_path = File::Spec->catfile( $dir, 'request627.json' );
+            open my $jfh, '>', $request_path or die "write $request_path: $!";
+            print {$jfh} JSON::PP->new->encode( {
+                path => $path, ( defined $query ? ( query => $query ) : () ),
+                contentType => $submit->{contentType} // 'application/x-www-form-urlencoded',
+                body_b64 => encode_base64( $submit->{body} // '', '' ),
+            } );
+            close $jfh or die "close $request_path: $!";
+            my ( $out, $err, $exit ) = capture {
+                system( $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+                    $child, $home, $request_path );
+            };
+            my $answer = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+            return $answer
+              ? ( $answer->{status}, decode_base64( $answer->{body_b64} // '' ), '' )
+              : ( 0, '', "child exit $exit: $err" );
+        };
+        {
+            my $play_tab  = $seed627->('ordprocess627');
+            my $other_tab = $load627->('ordprocess627');
+            my ( $played, $perr ) = $run627->( $play_tab, 'ord627_tab_play',
+                { instruction_a => $instruction627->( 'ordprocess627', 'stale-627' ) } );
+            my ($submit) = @{ $played->{submits} || [] };
+            my $at_seed = $holds627->( 'ordprocess627', 'seed-627', 'stale-627' );
+            $run627->( $other_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordprocess627', 'newer-627' ) } );
+            my $stood = $holds627->( 'ordprocess627', 'newer-627', 'seed-627' );
+            my ( $status, $body, $cerr ) = $submit ? $in_child627->($submit) : ( 0, '', 'no submit' );
+            ok( $submit && $carries627->( $submit, 'stale-627' ) && $at_seed && $stood
+                  && $status == 409 && $plain627->($body)
+                  && $body !~ /"saved"\s*:\s*"?1\b/
+                  && $holds627->( 'ordprocess627', 'newer-627', 'stale-627' ),
+                '627 cross-process: a stale submit delivered whole to a second process over the same home is refused 409 in plain words with the acked text standing, the sequence on disk and never in one memory' )
+              or diag "$perr $cerr; newer stood $stood child answered $status: "
+              . substr( $body, 0, 160 )
+              . '; disk ' . ( $disk627->('ordprocess627') =~ /stale-627/ ? 'stale' : 'newer' );
+        }
+        {
+            my $tab = $load627->('ordprocess627');
+            my ( $played, $perr ) = $run627->( $tab, 'ord627_tab_play',
+                { instruction_a => $instruction627->( 'ordprocess627', 'fresh-627' ) } );
+            my ($submit) = @{ $played->{submits} || [] };
+            my ( $status, $body, $cerr ) = $submit ? $in_child627->($submit) : ( 0, '', 'no submit' );
+            ok( $submit && $status && $status < 400
+                  && $holds627->( 'ordprocess627', 'fresh-627', 'stale-627' ),
+                '627 control: a tab served after the standing save, its submit delivered to the second process, saves whole there, the disk sequence read across processes and never a brick' )
+              or diag "$perr $cerr; child answered $status: " . substr( $body, 0, 160 );
+        }
+
+        # The legacy road moves the disk too, so it must move
+        # what the editor is judged against. Ryan scoped 627 to
+        # the served editor carrier on 19 Dec 2026 and direct
+        # posts stay legacy below, but a tab served before a
+        # direct post is stale in fact: if a legacy save left
+        # the sequence where it stood, that tab would overwrite
+        # the direct edit in silence and the editor contract
+        # would be a lie on the one road it claims.
+        {
+            my $tab = $seed627->('ordlegacymove627');
+            my ($direct) = $request627->(
+                path => '/app/ordlegacymove627/edit', method => 'POST',
+                body => 'mode=edit&instruction='
+                  . uri_escape( $instruction627->( 'ordlegacymove627', 'direct-627' ) ) );
+            my $stood = $direct && $direct->[0] < 400
+              && $holds627->( 'ordlegacymove627', 'direct-627', 'seed-627' );
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordlegacymove627', 'stale-627' ) } );
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            ok( $stood && $tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordlegacymove627', 'direct-627', 'stale-627' )
+                  && $visible627->( $f, $tried ),
+                '627 legacy move: a tab served before a direct legacy post moved the disk is refused in plain words with the direct text standing, a legacy save advancing what the editor is judged against' )
+              or diag "$err; direct stood $stood; " . $summary627->( $f, 'ordlegacymove627' );
+        }
+
+        # Scope, wedge and the roads past a refusal (Maya, second
+        # tester). Ordering is per page, a create or rename can be
+        # kept editing, a refusal wedges nothing once the page is
+        # loaded again, and no road past a refusal - Play, retype,
+        # close - quietly adopts what the refusal told it.
+        my $stage_stale627 = sub {
+            my ($id) = @_;
+            my $first_tab = $seed627->($id);
+            my $stale_tab = $load627->($id);
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( $id, 'first-627' ) } );
+            return ( $stale_tab, $holds627->( $id, 'first-627', 'seed-627' ) );
+        };
+        {
+            my $tab_x = $seed627->('ordpagex627');
+            my $tab_y = $seed627->('ordpagey627');
+            $run627->( $tab_y, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordpagey627', 'moved-627' ) } );
+            my $stood = $holds627->( 'ordpagey627', 'moved-627', 'seed-627' );
+            my ( $f, $err ) = $run627->( $tab_x, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordpagex627', 'fresh-627' ) } );
+            ok( $stood && ( grep { $acked627->($_) } $saves627->( $f, 'fresh-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordpagex627', 'fresh-627', 'seed-627' ),
+                '627 per page: a tab held open while another page saves still saves its own page whole with no alert, ordering never one sequence for the whole home' )
+              or diag "$err; other page stood $stood; " . $summary627->( $f, 'ordpagex627' );
+        }
+        for my $case (
+            [ 'ordkeepnew627', undef, 'ordkeepnew627',
+              '627 create then keep editing: a blank editor creating a page and saving it again is acked twice with no alert, never a false conflict on its own page' ],
+            [ 'ordkeeproute627', 'ordkeeproute627', 'ordkeepname627',
+              '627 rename then keep editing: an editor renaming to an absent name and saving again is acked twice with no alert and the route page standing, never a false conflict on its own page' ],
+          )
+        {
+            my ( $id, $seed_id, $target, $label ) = @$case;
+            my $tab = $seed_id ? $seed627->($seed_id) : $load627->( $id, '/' );
+            my $absent = $disk627->($target) eq '';
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_sequential', {
+                instruction_a => $instruction627->( $target, 'older-627' ),
+                instruction_b => $instruction627->( $target, 'newer-627' ),
+            } );
+            my ($one) = grep { $acked627->($_) } $saves627->( $f, 'older-627' );
+            ok( $absent && $one
+                  && ( grep { $acked627->($_) && ( $_->{n} // 0 ) > ( $one->{n} // 0 ) }
+                      $saves627->( $f, 'newer-627' ) )
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( $target, 'newer-627', 'older-627' )
+                  && ( !$seed_id || $holds627->( $seed_id, 'seed-627', 'newer-627' ) ), $label )
+              or diag "$err; absent $absent; " . $summary627->( $f, $target );
+        }
+        {
+            my ( $stale_tab, $stood ) = $stage_stale627->('ordreload627');
+            my ( $f, $err ) = $run627->( $stale_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordreload627', 'stale-627' ) } );
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            my $shown = $next_load627->( 'ordreload627', 'first-627', 'stale-627' );
+            my $fresh_tab = $load627->('ordreload627');
+            my ( $g, $gerr ) = $run627->( $fresh_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordreload627', 'after-627' ) } );
+            ok( $stood && $tried && $visible627->( $f, $tried ) && $shown
+                  && ( grep { $acked627->($_) } $saves627->( $g, 'after-627' ) )
+                  && !@{ $g->{alerts} || [] }
+                  && $holds627->( 'ordreload627', 'after-627', 'stale-627' ),
+                '627 reload after refusal: the next load through the app shows the standing text, and saving from it lands whole, a refusal never a wedge' )
+              or diag "$err $gerr; stood $stood shown $shown; " . $summary627->( $g, 'ordreload627' );
+        }
+        for my $case (
+            [ 'ordrefplay627', 'ord627_refused_then_play',
+              '627 Play past a refusal: Play over a refused edit opens nothing as saved, the refusal shown after that carrier and the refused edit still in the editor, any submit it makes refused 409 in plain words when delivered, the acked text standing' ],
+            [ 'ordrefretype627', 'ord627_refused_then_retype',
+              '627 retype past a refusal: text typed again in the stale tab never lands and is never acked, the refusal answer adopting no ordering for it, the acked text standing' ],
+            [ 'ordrefclose627', 'ord627_refused_then_close',
+              '627 close past a refusal: closing the stale tab lands nothing, every delivered carrier of its text refused, the acked text standing' ],
+          )
+        {
+            my ( $id, $scenario, $label ) = @$case;
+            my ( $stale_tab, $stood ) = $stage_stale627->($id);
+            my ( $f, $err ) = $run627->( $stale_tab, $scenario, {
+                instruction_a => $instruction627->( $id, 'stale-627' ),
+                instruction_b => $instruction627->( $id, 'retyped-627' ),
+            } );
+            my $tried = $refused_carrier627->( $f, 'stale-627' );
+            my $road = 1;
+            if ( $scenario eq 'ord627_refused_then_play' ) {
+                # Opens nothing as saved, and the refused edit
+                # stays in the editor for the user to keep; the
+                # refusal shown after the stale carrier is the
+                # visible check below, and any Play submit's
+                # 409 plain body is what that navigation shows.
+                $road = @{ $f->{navigations} || [] } == ( $f->{navsAtRefusal} // 0 )
+                  && ( $f->{editorValue} // '' ) =~ /stale-627/;
+                for my $submit ( @{ $f->{submits} || [] } ) {
+                    next if ( $submit->{n} // 0 ) <= ( $f->{seqAtRefusal} // 0 );
+                    my $answer = $deliver_submit627->($submit);
+                    $road = 0 if !$answer || $answer->[0] != 409
+                      || !$plain627->( $answer->[2] )
+                      || ( $answer->[2] // '' ) =~ /"saved"\s*:\s*"?1\b/;
+                }
+            }
+            elsif ( $scenario eq 'ord627_refused_then_retype' ) {
+                $road = !grep { $delivered627->($_) && !$refused627->($_) }
+                  $saves627->( $f, 'retyped-627' );
+            }
+            ok( $stood && $tried && $visible627->( $f, $tried ) && $road
+                  && !@{ $f->{errors} || [] }
+                  && $holds627->( $id, 'first-627', 'stale-627' )
+                  && $disk627->($id) !~ /retyped-627/, $label )
+              or diag "$err; stood $stood road $road; " . $summary627->( $f, $id )
+              . '; navs [' . join( ',', @{ $f->{navigations} || [] } ) . ']';
+        }
+        {
+            my $tab = $seed627->('ordecho627');
+            my $typed = $instruction627->( 'ordecho627', 'echo-627' ) . "\n\n\n";
+            my ( $f, $err ) = $run627->( $tab, 'ord627_normalisation_echo',
+                { instruction_a => $typed } );
+            my @delivered = grep { $delivered627->($_) } $saves627->( $f, 'echo-627' );
+            my $clean = @delivered && !grep { !$acked627->($_) } @delivered;
+            ok( $clean
+                  && $disk627->('ordecho627') ne $typed
+                  && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordecho627', 'echo-627', 'seed-627' ),
+                '627 normalisation echo: bytes the server normalises, the page blurred again with nothing typed, meet no refusal and no alert, never dirty against its own snapshot' )
+              or diag "$err; " . $summary627->( $f, 'ordecho627' );
+        }
+
+        # The refused editor itself, pressed again (hostile read
+        # of f602940e, 19 Dec 2026, both faults). The cells above
+        # post a refused form back with no script, and move the
+        # disk by a direct post, so neither can see what the
+        # editor a refusal lands the user in does when its own
+        # served script runs and the user presses a button in it.
+        # That is the whole of both faults: a refusal must never
+        # hand the text it refused a road over the disk that
+        # refused it, whatever the refusal was for and whoever
+        # moved the disk. Every editor below is the real answer
+        # whole, its script run over its inputs exactly as served,
+        # and no field, stamp or counter is named: the answers to
+        # the press and the disk after them are the outcome.
+        my $conflict_words627 = sub {
+            my ($body) = @_;
+            $body //= '';
+            # The words where the user stands: an editor's own
+            # alert when it carries one, never its script, which
+            # spells changed and version for its own reasons.
+            return $plain627->($1) if $body =~ /role="alert">\s*([^<]*)/;
+            $body =~ s/<script\b.*?<\/script>//gsi;
+            $body =~ s/<style\b.*?<\/style>//gsi;
+            return $plain627->($body);
+        };
+        # Every answer one press met: a fetch or beacon the real
+        # app answered while the page stood, and a form navigation
+        # the press made, delivered in its captured wire bytes.
+        # At least one must stand, or a press that sent nothing
+        # would green an ordering nobody asked.
+        my $press_answers627 = sub {
+            my ( $f, $marker ) = @_;
+            my @answers = map { [ $_->{answerStatus}, $_->{answerBody} // '' ] }
+              grep { $delivered627->($_) } $saves627->( $f, $marker );
+            for my $submit ( grep { $carries627->( $_, $marker ) }
+                @{ $f->{submits} || [] } )
+            {
+                my $answer = $deliver_submit627->($submit);
+                push @answers, $answer ? [ $answer->[0], $answer->[2] // '' ] : [ 0, '' ];
+            }
+            return \@answers;
+        };
+        my $all_conflict627 = sub {
+            my ($answers) = @_;
+            return @$answers && !grep { $_->[0] != 409
+                  || !$conflict_words627->( $_->[1] )
+                  || $_->[1] =~ /"saved"\s*:\s*"?1\b/ } @$answers;
+        };
+        my $answers_line627 = sub {
+            my ($answers) = @_;
+            return 'answers [' . join( ' ', map { $_->[0] } @$answers ) . ']';
+        };
+
+        # Fault one: the editor's own newer save standing. The
+        # older text hangs on its Save submit, the watchdog
+        # unlocks the page, a newer edit in that same editor is
+        # acked whole, and only then the hung submit lands and is
+        # refused into the editor, conflict words and older text
+        # standing. The user, told the page changed, presses Save
+        # or Play in that refused editor anyway: the older text
+        # is refused 409 in plain words on every carrier the
+        # press makes and the newer text stands, never the
+        # refusal re-serving that editor in a shape its own
+        # script can win with.
+        my $stage_own_refused627 = sub {
+            my ($id) = @_;
+            my $tab = $seed627->($id);
+            my ( $f, $err ) = $run627->( $tab, 'ord627_hung_own_save', {
+                instruction_a => $instruction627->( $id, 'older-627' ),
+                instruction_b => $instruction627->( $id, 'newer-627' ),
+            } );
+            my ($hung) = grep { $carries627->( $_, 'older-627' ) }
+              @{ $f->{submits} || [] };
+            my $stood = $hung
+              && ( grep { $acked627->($_) } $saves627->( $f, 'newer-627' ) )
+              && !( $f->{lockedAfterWatchdog} // 1 )
+              && $holds627->( $id, 'newer-627', 'older-627' );
+            my $late = $hung ? $deliver_submit627->($hung) : undef;
+            my $refused = $late && $late->[0] == 409
+              && $late->[2] =~ /id="instruction-form"/
+              && $conflict_words627->( $late->[2] )
+              && $late->[2] =~ /older-627/
+              && $holds627->( $id, 'newer-627', 'older-627' );
+            return ( $stood, $refused, $late, $f, $err );
+        };
+        for my $case (
+            [ 'ordownsave627', 'ord627_press_save',
+              '627 own refused editor: a hung older Save landing after the same editor acked a newer edit is refused into the editor, and Save pressed again in that refused editor, its real served script whole, is refused 409 in plain words with the newer text standing, never the older text winning back over its own newer save' ],
+            [ 'ordownplay627', 'ord627_press_play',
+              '627 own refused editor: Play pressed in that same refused editor is refused 409 in plain words on every carrier it makes with the newer text standing, never the older text rendered as saved over its own newer save' ],
+          )
+        {
+            my ( $id, $scenario, $label ) = @$case;
+            my ( $stood, $refused, $late, $staged, $serr ) =
+              $stage_own_refused627->($id);
+            my $editor = $tab627->( $late ? $late->[2] : '',
+                $instruction627->( $id, 'older-627' ) );
+            my ( $f, $err ) = $run627->( $editor, $scenario, {} );
+            my $answers = $press_answers627->( $f, 'older-627' );
+            ok( $stood && $refused && $all_conflict627->($answers)
+                  && !@{ $f->{errors} || [] }
+                  && $holds627->( $id, 'newer-627', 'older-627' ), $label )
+              or diag "$serr $err; newer stood $stood late refused $refused "
+              . ( $late ? "late $late->[0] " : 'no late submit ' )
+              . $answers_line627->($answers) . '; staged '
+              . $summary627->( $staged, $id ) . '; pressed '
+              . $summary627->( $f, $id );
+        }
+        {
+            # The other-editor control beside it: the disk moved
+            # by another tab, the stale Play refused into the
+            # editor, Save pressed there refused the same way, so
+            # the own-editor cells above judge whose save stands
+            # and never a refused editor nobody can press at all.
+            my $id        = 'ordothref627';
+            my $first_tab = $seed627->($id);
+            my $stale_tab = $load627->($id);
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( $id, 'newer-627' ) } );
+            my $stood = $holds627->( $id, 'newer-627', 'seed-627' );
+            my ( $played, $perr ) = $run627->( $stale_tab, 'ord627_tab_play',
+                { instruction_a => $instruction627->( $id, 'stale-627' ) } );
+            my ($submit) = grep { $carries627->( $_, 'stale-627' ) }
+              @{ $played->{submits} || [] };
+            my $late = $submit ? $deliver_submit627->($submit) : undef;
+            my $refused = $late && $late->[0] == 409
+              && $late->[2] =~ /id="instruction-form"/
+              && $conflict_words627->( $late->[2] )
+              && $holds627->( $id, 'newer-627', 'stale-627' );
+            my $editor = $tab627->( $late ? $late->[2] : '',
+                $instruction627->( $id, 'stale-627' ) );
+            my ( $f, $err ) = $run627->( $editor, 'ord627_press_save', {} );
+            my $answers = $press_answers627->( $f, 'stale-627' );
+            ok( $stood && $refused && $all_conflict627->($answers)
+                  && !@{ $f->{errors} || [] }
+                  && $holds627->( $id, 'newer-627', 'stale-627' ),
+                '627 control: a stale tab refused into the editor over another tab acked save, Save pressed again there with its real served script whole, is refused 409 in plain words with the acked text standing' )
+              or diag "$perr $err; newer stood $stood late refused $refused "
+              . ( $late ? "late $late->[0] " : 'no late submit ' )
+              . $answers_line627->($answers) . '; '
+              . $summary627->( $f, $id );
+        }
+
+        # Fault two: a refusal that is not about ordering at all.
+        # A stale tab Plays a BOOKMARK no page can stand under, or
+        # text with no sections, over a disk another tab already
+        # moved: the 651 refusal lands the user back in the
+        # editor with their text, as it must, and the user fixes
+        # the one thing named and saves. The stale text under the
+        # correction is still stale, so that save is refused 409
+        # in conflict words with the newer text standing, never a
+        # refusal for one reason quietly handing the stale tab a
+        # fresh standing for every other. Which refusal is
+        # answered first is no outcome here - the invalid text
+        # refused, or the stale text refused before it is read -
+        # only that the editor landed in cannot save over the
+        # move. The unmoved twins keep the refusal honest: the
+        # same correction over a disk nobody moved saves whole.
+        my $stage_invalid_refused627 = sub {
+            my ( $id, $bad, $moved ) = @_;
+            my $first_tab = $seed627->($id);
+            my $tab       = $load627->($id);
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( $id, 'newer-627' ) } )
+              if $moved;
+            my $stood = $moved
+              ? $holds627->( $id, 'newer-627', 'seed-627' )
+              : $holds627->( $id, 'seed-627', 'stale-627' );
+            my ( $played, $perr ) =
+              $run627->( $tab, 'ord627_tab_play', { instruction_a => $bad } );
+            my ($submit) = grep { $carries627->( $_, 'stale-627' ) }
+              @{ $played->{submits} || [] };
+            my $late = $submit ? $deliver_submit627->($submit) : undef;
+            my $refused = $late
+              && ( $moved ? ( $late->[0] == 400 || $late->[0] == 409 )
+                          : $late->[0] == 400 )
+              && $late->[2] =~ /id="instruction-form"/
+              && $late->[2] =~ /role="alert">\s*\S[^<]*</
+              && $late->[2] =~ /stale-627/
+              && ( $moved ? $holds627->( $id, 'newer-627', 'stale-627' )
+                          : $holds627->( $id, 'seed-627', 'stale-627' ) );
+            return ( $stood, $refused, $late, $played, $perr );
+        };
+        for my $case (
+            [ 'ordbadbm627', $instruction627->( '../escaped', 'stale-627' ),
+              'a BOOKMARK no page can stand under', 'the BOOKMARK fixed' ],
+            [ 'ordnosec627', "stale-627 with no sections at all\n",
+              'text with no sections', 'the sections typed whole' ],
+          )
+        {
+            my ( $stem, $bad, $what, $fixed ) = @$case;
+            for my $moved ( 1, 0 ) {
+                my $id = $moved ? $stem : $stem . 'u';
+                my ( $stood, $refused, $late, $played, $perr ) =
+                  $stage_invalid_refused627->( $id, $bad, $moved );
+                my $editor = $tab627->( $late ? $late->[2] : '', $bad );
+                my ( $f, $err ) = $run627->( $editor, 'ord627_press_save',
+                    { instruction_a => $instruction627->( $id, 'stale-627' ) } );
+                my $answers = $press_answers627->( $f, 'stale-627' );
+                my $outcome = $moved
+                  ? ( $all_conflict627->($answers)
+                      && $holds627->( $id, 'newer-627', 'stale-627' ) )
+                  : ( @$answers && !( grep { $_->[0] >= 400 } @$answers )
+                      && $holds627->( $id, 'stale-627', 'seed-627' ) );
+                ok( $stood && $refused && $outcome
+                      && !@{ $f->{errors} || [] },
+                    $moved
+                    ? "627 invalid refusal over a moved disk: a stale tab refused into the editor for $what, $fixed and Save pressed with its real served script whole, is refused 409 in conflict words with the newer text standing, never the refusal handing the stale tab the key"
+                    : "627 control: the same refusal for $what over a disk nobody moved, $fixed and Save pressed, saves whole with the corrected text standing, the refusal correctable and never a brick" )
+                  or diag "$perr $err; stood $stood refused $refused "
+                  . ( $late ? "late $late->[0] " : 'no late submit ' )
+                  . $answers_line627->($answers) . '; played '
+                  . $summary627->( $played, $id ) . '; pressed '
+                  . $summary627->( $f, $id );
+            }
+        }
+        {
+            my $id        = 'ordfreshref627';
+            my $first_tab = $seed627->($id);
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( $id, 'newer-627' ) } );
+            my $stood = $holds627->( $id, 'newer-627', 'seed-627' );
+            my ( $f, $err ) = $run627->( $load627->($id), 'ord627_press_save',
+                { instruction_a => $instruction627->( $id, 'fresh-627' ) } );
+            my $answers = $press_answers627->( $f, 'fresh-627' );
+            ok( $stood && @$answers && !( grep { $_->[0] >= 400 } @$answers )
+                  && !@{ $f->{errors} || [] }
+                  && $holds627->( $id, 'fresh-627', 'newer-627' ),
+                '627 control: an editor served fresh after the disk moved, Save pressed in it, saves whole over the standing text, the refused editors above refused for what they follow and never for pressing Save' )
+              or diag "$err; newer stood $stood "
+              . $answers_line627->($answers) . '; '
+              . $summary627->( $f, $id );
+        }
+    }
+
+    # No ordering at all, scoped by Ryan 19 Dec 2026: 627
+    # binds the served editor carrier only - the script and
+    # the form the server itself served, carrying whatever
+    # ordering they were given - and a direct post with no
+    # ordering is the legacy road, named residual in the POD,
+    # never refused here. The direct post is a standing road
+    # in the suites (t/03, t/08, t/101, t/105, t/1106, t/126,
+    # t/16, t/20 and this file's own 612 direct autosave
+    # cells) and in any script a user already posts with, so
+    # these are live controls, not TODOs: all three doors
+    # still save whole, and an implementation that refuses
+    # them, or bricks them by demanding a field only a served
+    # editor can know, reds here by name instead of in eight
+    # suites at once. What legacy costs stands in the POD: a
+    # direct carrier can still land last over an editor save,
+    # and an editor carrier stripped of its ordering is
+    # indistinguishable from one. There is no CLI page-save
+    # command to stage: the only CLI save_page caller is
+    # seeded-page sync, which preserves a user edit by
+    # manifest hash and is no carrier.
+    for my $case (
+        [ 'orddirectauto627', '/app/orddirectauto627/edit', 'mode=edit&dd_autosave=1&',
+          'an autosave-shaped post' ],
+        [ 'orddirectedit627', '/app/orddirectedit627/edit', 'mode=edit&',
+          'an ordinary edit post' ],
+        [ 'orddirectroot627', '/', 'mode=edit&dd_autosave=1&',
+          'a root post naming the standing page' ],
+      )
+    {
+        my ( $id, $path, $prefix, $label ) = @$case;
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction627->( $id, 'standing-627' ) ) );
+        my ( $response, $error ) = $request627->(
+            path => $path, method => 'POST',
+            body => $prefix . 'instruction='
+              . uri_escape( $instruction627->( $id, 'direct-627' ) ) );
+        ok( $response && $response->[0] < 400
+              && $holds627->( $id, 'direct-627', 'standing-627' ),
+            "627 legacy control: $label carrying no ordering at all still saves whole over standing text, the direct road legacy by ruling and never bricked by the editor sequence" )
+          or diag $response
+          ? "answered $response->[0]: " . substr( $response->[2] // '', 0, 160 )
+            . '; disk ' . ( $disk627->($id) =~ /direct-627/ ? 'direct' : 'standing' )
+          : "died: $error";
+    }
+    # The ordered road beside the refusals, no script at all:
+    # the editor as served, every field its form carries, in
+    # order and duplicates kept, posted back under the form
+    # content type. Fresh it saves; served before the disk moved
+    # it is refused, which is the twin that tells an ordered form
+    # from the legacy road - a fresh save alone cannot.
+    my $served_form627 = sub {
+        my ($id) = @_;
+        my ($edit) = $request627->( path => "/app/$id/edit" );
+        my $html = $edit ? $edit->[2] : '';
+        my ( $attrs, $form_html ) =
+          $html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+        my ($action) = ( $attrs // '' ) =~ /\baction="([^"]*)"/;
+        $action //= '';
+        $action =~ s/&amp;/&/g;
+        my @fields;
+        while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+            my $input = $1;
+            my ($name)  = $input =~ /\bname="([^"]*)"/;
+            my ($value) = $input =~ /\bvalue="([^"]*)"/;
+            next if !defined $name || $name eq '' || $name eq 'instruction';
+            $value //= '';
+            $value =~ s/&quot;/"/g; $value =~ s/&#39;/'/g;
+            $value =~ s/&lt;/</g;   $value =~ s/&gt;/>/g; $value =~ s/&amp;/&/g;
+            push @fields, [ $name, $name eq 'mode' ? 'edit' : $value ];
+        }
+        return ( $action, \@fields );
+    };
+    my $post_form627 = sub {
+        my ( $action, $fields, $instruction ) = @_;
+        return ( undef, 'no form served' ) if $action eq '';
+        my @all = ( @$fields, [ instruction => $instruction ] );
+        my ( $path, $query ) = split /\?/, $action, 2;
+        return $request627->(
+            path => $path, ( defined $query ? ( query => $query ) : () ),
+            method => 'POST',
+            headers => { host => '127.0.0.1',
+                'content-type' => 'application/x-www-form-urlencoded',
+                'Content-Type' => 'application/x-www-form-urlencoded' },
+            body => join '&', map { uri_escape( $_->[0] ) . '=' . uri_escape( $_->[1] ) } @all,
+        );
+    };
+    {
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction627->( 'ordform627', 'standing-627' ) ) );
+        my ( $action, $fields ) = $served_form627->('ordform627');
+        my ( $response, $error ) =
+          $post_form627->( $action, $fields, $instruction627->( 'ordform627', 'form-627' ) );
+        ok( $response && $response->[0] < 400
+              && $holds627->( 'ordform627', 'form-627', 'standing-627' ),
+            '627 control: the served editor form posted back whole, every field it carried, saves over the standing text with no script, the ordered road working beside the legacy road' )
+          or diag $response ? "answered $response->[0] fields ["
+            . join( ',', map { $_->[0] } @$fields ) . ']' : "died: $error";
+    }
+    {
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction627->( 'ordformstale627', 'standing-627' ) ) );
+        my ( $action, $fields ) = $served_form627->('ordformstale627');
+        my ($moved) = $request627->(
+            path => '/app/ordformstale627/edit', method => 'POST',
+            body => 'mode=edit&instruction='
+              . uri_escape( $instruction627->( 'ordformstale627', 'moved-627' ) ) );
+        my $stood = $moved && $moved->[0] < 400
+          && $holds627->( 'ordformstale627', 'moved-627', 'standing-627' );
+        my ( $response, $error ) =
+          $post_form627->( $action, $fields, $instruction627->( 'ordformstale627', 'stale-627' ) );
+        ok( $stood && $response && $response->[0] == 409
+              && $plain627->( $response->[2] )
+              && ( $response->[2] // '' ) !~ /"saved"\s*:\s*"?1\b/
+              && $holds627->( 'ordformstale627', 'moved-627', 'stale-627' ),
+            '627 no-script stale form: a form served before the disk moved, posted back whole with no script, is refused 409 in plain words with the moved text standing, the form ordered and never legacy in silence' )
+          or diag $response ? "stood $stood answered $response->[0]: "
+            . substr( $response->[2] // '', 0, 160 ) : "died: $error";
+    }
+
+    # The 651 seam, judged at composition: a form ordering
+    # refusal is a refusal like every other, so it answers the
+    # refused editor standing - 409, words announced, the stale
+    # typed text whole and marked unsaved - never a plain page
+    # over the only copy. And the editor it re-serves must not
+    # quietly adopt the moved disk's ordering: posting that
+    # refused form back whole is refused again, or the refusal
+    # itself hands the stale tab the key to win with, which the
+    # past-a-refusal cells above forbid on the script road.
+    {
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction627->( 'ordrefused627', 'standing-627' ) ) );
+        my ( $action, $fields ) = $served_form627->('ordrefused627');
+        my ($moved) = $request627->(
+            path => '/app/ordrefused627/edit', method => 'POST',
+            body => 'mode=edit&instruction='
+              . uri_escape( $instruction627->( 'ordrefused627', 'moved-627' ) ) );
+        my $stood = $moved && $moved->[0] < 400
+          && $holds627->( 'ordrefused627', 'moved-627', 'standing-627' );
+        my ( $response, $error ) =
+          $post_form627->( $action, $fields, $instruction627->( 'ordrefused627', 'stale-627' ) );
+        ok( $stood && $response && $response->[0] == 409
+              && ( $response->[1] // '' ) =~ m{text/html}
+              && $response->[2] =~ /id="instruction-form"/
+              && $response->[2] =~ /role="alert">\s*\S[^<]*</
+              && $plain627->( $response->[2] )
+              && $response->[2] =~ /stale-627/
+              && $response->[2] =~ /ddLoadedInstruction = null;\s*<\/script>/
+              && $response->[2] !~ /[?&]token=/
+              && $holds627->( 'ordrefused627', 'moved-627', 'stale-627' ),
+            '627 refused editor: a stale form save is refused 409 into the editor standing, the conflict announced in plain words, the stale text whole and marked unsaved and no token served, never a plain page over the only copy' )
+          or diag $response ? "stood $stood answered $response->[0] $response->[1]: "
+            . substr( $response->[2] // '', 0, 200 ) : "died: $error";
+        my $html = $response ? $response->[2] : '';
+        my ( $attrs, $form_html ) =
+          $html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+        my ($again) = ( $attrs // '' ) =~ /\baction="([^"]*)"/;
+        $again //= ''; $again =~ s/&amp;/&/g;
+        my @again_fields;
+        while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+            my $input = $1;
+            my ($name)  = $input =~ /\bname="([^"]*)"/;
+            my ($value) = $input =~ /\bvalue="([^"]*)"/;
+            next if !defined $name || $name eq '' || $name eq 'instruction';
+            $value //= '';
+            $value =~ s/&quot;/"/g; $value =~ s/&#39;/'/g;
+            $value =~ s/&lt;/</g;   $value =~ s/&gt;/>/g; $value =~ s/&amp;/&/g;
+            push @again_fields, [ $name, $name eq 'mode' ? 'edit' : $value ];
+        }
+        my ( $second, $serr ) = $again eq '' ? ( undef, 'no refused form' )
+          : $post_form627->( $again, \@again_fields,
+                $instruction627->( 'ordrefused627', 'stale-627' ) );
+        ok( $second && $second->[0] == 409
+              && $holds627->( 'ordrefused627', 'moved-627', 'stale-627' ),
+            '627 refused editor: posting the refused form back whole is refused 409 again with the moved text standing, the refusal never adopting the moved ordering and handing the stale tab the key to win with' )
+          or diag $second ? "answered $second->[0]: "
+            . substr( $second->[2] // '', 0, 160 ) : "died: $serr";
+    }
+
+    # Duplicate delivery and simultaneous writers, ruled by
+    # Ryan 19 Dec 2026: a duplicate of an accepted carrier is
+    # idempotent and answered ok, and under simultaneous
+    # writers the last sequenced wins. Read with the conflict
+    # ruling, never against it: idempotent is the same carrier
+    # over the text it itself left standing, so the same bytes
+    # after the disk moved on are stale and refused, never a
+    # road back; and two carriers off one base at the same
+    # moment cannot both be sequenced whole, so exactly one is
+    # sequenced and acked with its text standing and the other
+    # refused in plain words, while a carrier sequenced after
+    # another wins however the two arrive. No mechanism is
+    # pinned - lock, atomic compare or sequence file shape are
+    # Victor's - only outcomes a check-then-write without
+    # serialisation can break: both acked, a torn page, a 500,
+    # or the older text standing last.
+    my $form_request627 = sub {
+        my ( $action, $fields, $instruction ) = @_;
+        my @all = ( @$fields, [ instruction => $instruction ] );
+        my ( $path, $query ) = split /\?/, $action, 2;
+        return {
+            path => $path, ( defined $query ? ( query => $query ) : () ),
+            contentType => 'application/x-www-form-urlencoded',
+            body => join '&',
+            map { uri_escape( $_->[0] ) . '=' . uri_escape( $_->[1] ) } @all,
+        };
+    };
+    my $deliver627 = sub {
+        my ($ask) = @_;
+        return $request627->(
+            path => $ask->{path},
+            ( defined $ask->{query} ? ( query => $ask->{query} ) : () ),
+            method => 'POST', body => $ask->{body},
+            headers => { host => '127.0.0.1',
+                'content-type' => $ask->{contentType},
+                'Content-Type' => $ask->{contentType} },
+        );
+    };
+    {
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction627->( 'orddup627', 'standing-627' ) ) );
+        my ( $action, $fields ) = $served_form627->('orddup627');
+        my $carrier = $form_request627->( $action, $fields,
+            $instruction627->( 'orddup627', 'dup-627' ) );
+        my ($first)  = $deliver627->($carrier);
+        my $stood    = $first && $first->[0] < 400 && $holds627->( 'orddup627', 'dup-627', 'standing-627' );
+        my $before   = $disk627->('orddup627');
+        my ($again)  = $deliver627->($carrier);
+        my ($third)  = $deliver627->($carrier);
+        ok( $stood && $again && $again->[0] < 400 && $third && $third->[0] < 400
+              && $disk627->('orddup627') eq $before,
+            '627 duplicate delivery: an accepted editor carrier delivered again byte for byte, and a third time, is answered ok with the disk byte for byte what it left, idempotent and never a false conflict against your own text' )
+          or diag 'first ' . ( $first ? $first->[0] : 'none' ) . ' again '
+          . ( $again ? $again->[0] . ': ' . substr( $again->[2] // '', 0, 160 ) : 'none' )
+          . ' third ' . ( $third ? $third->[0] : 'none' );
+        # The same bytes once the disk has moved on are no longer
+        # a duplicate of what stands: stale, refused loud.
+        my ( $a2, $f2 ) = $served_form627->('orddup627');
+        my ($moved) = $deliver627->( $form_request627->( $a2, $f2,
+            $instruction627->( 'orddup627', 'moved-627' ) ) );
+        my $moved_stood = $moved && $moved->[0] < 400
+          && $holds627->( 'orddup627', 'moved-627', 'dup-627' );
+        my ($late) = $deliver627->($carrier);
+        ok( $moved_stood && $late && $late->[0] == 409
+              && $plain627->( $late->[2] )
+              && ( $late->[2] // '' ) !~ /"saved"\s*:\s*"?1\b/
+              && $holds627->( 'orddup627', 'moved-627', 'dup-627' ),
+            '627 duplicate after a move: the same accepted carrier delivered again after a newer save is refused 409 in plain words with the newer text standing, idempotency never a road back over moved disk' )
+          or diag "moved stood $moved_stood late " . ( $late ? $late->[0] . ': ' . substr( $late->[2] // '', 0, 160 ) : 'none' );
+    }
+
+    # Two real processes, each its own app over the same home,
+    # both built whole and held at a barrier file so neither
+    # pays its startup inside the race, then released together.
+    # Bounded every wait; a child that never answers is killed
+    # and judged, never a hang in the suite.
+    my $race627 = sub {
+        my (@asks) = @_;
+        my $dir = tempdir( CLEANUP => 1 );
+        my $child = File::Spec->catfile( $dir, 'race627.pl' );
+        open my $cfh, '>', $child or die "write $child: $!";
+        print {$cfh} <<'RACE627';
+use strict;
+use warnings;
+use JSON::PP ();
+use MIME::Base64 qw(decode_base64 encode_base64);
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+my ( $home, $request_path, $ready, $go ) = @ARGV;
+$ENV{HOME} = $home;
+delete @ENV{qw(DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS DEVELOPER_DASHBOARD_SSL_PROXIED
+  DEVELOPER_DASHBOARD_BOOKMARKS DEVELOPER_DASHBOARD_RUNTIME_LAYERS)};
+chdir $home or die "chdir $home: $!";
+my $ask = do { open my $fh, '<', $request_path or die $!; local $/; JSON::PP->new->decode( <$fh> ) };
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $app = Developer::Dashboard::Web::App->new(
+    auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
+    config   => Developer::Dashboard::Config->new( files => $files, paths => $paths ),
+    pages    => Developer::Dashboard::PageStore->new( paths => $paths ),
+    sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
+);
+open my $rfh, '>', $ready or die $!; print {$rfh} "ready\n"; close $rfh;
+my $deadline = time + 60;
+select undef, undef, undef, 0.005 while !-e $go && time < $deadline;
+die "barrier never opened\n" if !-e $go;
+my $r = $app->handle(
+    path => $ask->{path},
+    ( defined $ask->{query} ? ( query => $ask->{query} ) : () ),
+    method => 'POST', body => decode_base64( $ask->{body_b64} ),
+    remote_addr => '127.0.0.1',
+    headers => { host => '127.0.0.1', 'content-type' => $ask->{contentType} // '',
+        'Content-Type' => $ask->{contentType} // '' },
+);
+my $body = $r->[2];
+if ( ref($body) eq 'HASH' && ref( $body->{stream} ) eq 'CODE' ) {
+    my $out = '';
+    $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+    $body = $out;
+}
+print JSON::PP->new->encode(
+    { status => $r->[0] + 0, body_b64 => encode_base64( $body // '', '' ) } );
+RACE627
+        close $cfh or die "close $child: $!";
+        require IPC::Open3;
+        require POSIX;
+        my $go = File::Spec->catfile( $dir, 'go' );
+        my @kids;
+        for my $i ( 0 .. $#asks ) {
+            my $request_path = File::Spec->catfile( $dir, "request$i.json" );
+            open my $jfh, '>', $request_path or die $!;
+            print {$jfh} JSON::PP->new->encode( { %{ $asks[$i] },
+                body_b64 => encode_base64( $asks[$i]{body}, '' ) } );
+            close $jfh;
+            my $ready = File::Spec->catfile( $dir, "ready$i" );
+            my $out_path = File::Spec->catfile( $dir, "out$i.txt" );
+            my $err_path = File::Spec->catfile( $dir, "err$i.txt" );
+            open my $ofh, '>', $out_path or die $!;
+            open my $efh, '>', $err_path or die $!;
+            local $ENV{PERL5LIB} = join( $^O eq 'MSWin32' ? ';' : ':', @INC );
+            my $pid = IPC::Open3::open3( my $in, '>&' . fileno($ofh), '>&' . fileno($efh),
+                $^X, $child, $home, $request_path, $ready, $go );
+            close $in;
+            push @kids, { pid => $pid, ready => $ready, out => $out_path,
+                err => $err_path, ofh => $ofh, efh => $efh };
+        }
+        my $deadline = time + 90;
+        select undef, undef, undef, 0.05
+          while time < $deadline && grep { !-e $_->{ready} } @kids;
+        open my $gfh, '>', $go or die $!; print {$gfh} "go\n"; close $gfh;
+        my @answers;
+        for my $kid (@kids) {
+            my $until = time + 90;
+            my $done;
+            while ( time < $until ) {
+                $done = waitpid( $kid->{pid}, POSIX::WNOHANG() );
+                last if $done == $kid->{pid} || $done == -1;
+                select undef, undef, undef, 0.05;
+            }
+            if ( ( $done // 0 ) != $kid->{pid} ) {
+                kill 9, $kid->{pid};
+                waitpid( $kid->{pid}, 0 );
+            }
+            close $kid->{ofh}; close $kid->{efh};
+            my $slurp = sub { open my $fh, '<', $_[0] or return ''; local $/; return <$fh> // '' };
+            my $answer = eval { JSON::PP->new->decode( $slurp->( $kid->{out} ) ) };
+            push @answers, $answer && $answer->{status}
+              ? [ $answer->{status}, decode_base64( $answer->{body_b64} // '' ) ]
+              : [ 0, $slurp->( $kid->{err} ) ];
+        }
+        return @answers;
+    };
+    {
+        # Same base, same moment, three pages so one lucky
+        # serialisation is not the evidence.
+        my @rounds;
+        for my $n ( 1 .. 3 ) {
+            my $id = "ordrace${n}627";
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction627->( $id, 'standing-627' ) ) );
+            my ( $a1, $f1 ) = $served_form627->($id);
+            my ( $a2, $f2 ) = $served_form627->($id);
+            my @answers = $race627->(
+                $form_request627->( $a1, $f1, $instruction627->( $id, 'one-627' ) ),
+                $form_request627->( $a2, $f2, $instruction627->( $id, 'two-627' ) ),
+            );
+            my @acked   = grep { $answers[$_][0] && $answers[$_][0] < 400 } 0, 1;
+            my @refused = grep { $answers[$_][0] == 409
+                  && $plain627->( $answers[$_][1] )
+                  && $answers[$_][1] !~ /"saved"\s*:\s*"?1\b/ } 0, 1;
+            my $winner = @acked == 1 ? ( $acked[0] ? 'two-627' : 'one-627' ) : '';
+            my $loser  = $winner eq 'one-627' ? 'two-627' : 'one-627';
+            push @rounds, [ @acked == 1 && @refused == 1
+                  && $holds627->( $id, $winner, $loser )
+                  && $disk627->($id) !~ /standing-627/,
+                "$id answered $answers[0][0]/$answers[1][0] disk "
+                  . ( $disk627->($id) =~ /(one|two|standing)-627/ ? $1 : 'torn' ) ];
+        }
+        ok( (!grep { !$_->[0] } @rounds),
+            '627 simultaneous writers: two processes off one base released together, three pages, exactly one sequenced and acked with its whole text standing and the other refused 409 in plain words every time, never both acked, never a torn page or a 500' )
+          or diag join '; ', map { $_->[1] } @rounds;
+    }
+    {
+        # Last sequenced wins however they arrive: the older
+        # carrier is a duplicate of what stands when the race
+        # opens, the newer was served after it, and both are
+        # released at the same moment in two processes.
+        my @rounds;
+        for my $n ( 1 .. 3 ) {
+            my $id = "ordlast${n}627";
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction627->( $id, 'standing-627' ) ) );
+            my ( $a1, $f1 ) = $served_form627->($id);
+            my $older = $form_request627->( $a1, $f1, $instruction627->( $id, 'older-627' ) );
+            my ($stood_answer) = $deliver627->($older);
+            my $stood = $stood_answer && $stood_answer->[0] < 400
+              && $holds627->( $id, 'older-627', 'standing-627' );
+            my ( $a2, $f2 ) = $served_form627->($id);
+            my $newer = $form_request627->( $a2, $f2, $instruction627->( $id, 'newer-627' ) );
+            # Spawn order alternates, so a scheduler that always
+            # runs the first child first cannot green this by
+            # arrival alone on a server with no ordering.
+            my @answers = $n % 2 ? $race627->( $older, $newer ) : reverse $race627->( $newer, $older );
+            push @rounds, [ $stood && $answers[1][0] && $answers[1][0] < 400
+                  && $answers[0][0]
+                  && ( $answers[0][0] < 400
+                    || ( $answers[0][0] == 409 && $plain627->( $answers[0][1] )
+                      && $answers[0][1] !~ /"saved"\s*:\s*"?1\b/ ) )
+                  && $holds627->( $id, 'newer-627', 'older-627' ),
+                "$id stood $stood older $answers[0][0] newer $answers[1][0] disk "
+                  . ( $disk627->($id) =~ /(older|newer|standing)-627/ ? $1 : 'torn' ) ];
+        }
+        ok( (!grep { !$_->[0] } @rounds),
+            '627 last sequenced wins: an older carrier and the carrier sequenced after it released together in two processes, three pages, the newer acked and standing whole every time however they arrive, the older ok as a duplicate or refused 409 stale in plain words but never a 500 and never standing last' )
+          or diag join '; ', map { $_->[1] } @rounds;
+    }
+
+    # Q, PR706: where the ordering home cannot be made or its
+    # state file cannot be opened, an ordered carrier was checked
+    # and acked with no lock at all - two same-base processes can
+    # both pass, the exact guarantee 627 claims, in silence. The
+    # home is staged genuinely unmakeable (a regular file where
+    # the directory must stand, so root and Windows stage it the
+    # same, no chmod vacuity), the premise asserted by a failed
+    # open under it, never assumed. An ordered save there must
+    # fail loud and leave the disk standing; the writable control
+    # beside it saves whole.
+    {
+        my $stage627 = sub {
+            my ($blocked) = @_;
+            my $h = tempdir( CLEANUP => 1 );
+            my $p = Developer::Dashboard::PathRegistry->new( home => $h );
+            my $f = Developer::Dashboard::FileRegistry->new( paths => $p );
+            my $st = Developer::Dashboard::PageStore->new( paths => $p );
+            my $a = Developer::Dashboard::Web::App->new(
+                auth => Developer::Dashboard::Auth->new( files => $f, paths => $p ),
+                config => Developer::Dashboard::Config->new( files => $f, paths => $p ),
+                pages => $st,
+                sessions => Developer::Dashboard::SessionStore->new( paths => $p ) );
+            $st->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction627->( 'ordlock627', 'standing-627' ) ) );
+            my ($edit) = $request627->( _app627 => $a, path => '/app/ordlock627/edit' );
+            my $html = $edit ? $edit->[2] : '';
+            my ( $attrs, $form_html ) =
+              $html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+            my ($action) = ( $attrs // '' ) =~ /\baction="([^"]*)"/;
+            $action //= ''; $action =~ s/&amp;/&/g;
+            my @fields;
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $input = $1;
+                my ($name)  = $input =~ /\bname="([^"]*)"/;
+                my ($value) = $input =~ /\bvalue="([^"]*)"/;
+                next if !defined $name || $name eq '' || $name eq 'instruction';
+                $value //= '';
+                $value =~ s/&quot;/"/g; $value =~ s/&#39;/'/g;
+                $value =~ s/&lt;/</g;   $value =~ s/&gt;/>/g; $value =~ s/&amp;/&/g;
+                push @fields, [ $name, $name eq 'mode' ? 'edit' : $value ];
+            }
+            my $premise = 1;
+            if ($blocked) {
+                my $dir = File::Spec->catdir( dirname( $p->dashboards_root ), 'page-ordering' );
+                open my $bf, '>', $dir or die "block ordering home: $!";
+                print {$bf} "not a directory\n"; close $bf;
+                $premise = -f $dir
+                  && !open( my $probe, '+>>', File::Spec->catfile( $dir, 'probe.state' ) );
+            }
+            my @all = ( @fields,
+                [ instruction => $instruction627->( 'ordlock627', 'ordered-627' ) ] );
+            my ( $path, $query ) = split /\?/, $action, 2;
+            my ( $response, $error ) = $action eq '' ? ( undef, 'no form' )
+              : $request627->( _app627 => $a,
+                    path => $path, ( defined $query ? ( query => $query ) : () ),
+                    method => 'POST',
+                    headers => { host => '127.0.0.1',
+                        'content-type' => 'application/x-www-form-urlencoded',
+                        'Content-Type' => 'application/x-www-form-urlencoded' },
+                    body => join '&',
+                      map { uri_escape( $_->[0] ) . '=' . uri_escape( $_->[1] ) } @all );
+            my $disk = eval { $st->read_saved_entry('ordlock627') } // '';
+            return ( $premise, \@fields, $response, $error // '', $disk );
+        };
+        my ( $premise, $fields, $response, $error, $disk ) = $stage627->(1);
+        ok( $premise && @$fields > 1
+              && ( $error ne '' || ( $response && $response->[0] >= 400 ) )
+              && ( !$response || ( $response->[2] // '' ) !~ /"saved"\s*:\s*"?1\b/ )
+              && $disk =~ /standing-627/ && $disk !~ /ordered-627/,
+            '627 unwritable ordering: an ordered carrier where the ordering home cannot be made is never acked unlocked - it fails loud and the standing disk is unchanged, never a silent save with no lock' )
+          or diag "premise $premise fields " . scalar(@$fields)
+            . ' answered ' . ( $response ? $response->[0] : 'none' )
+            . " error [$error] disk " . ( $disk =~ /(standing|ordered)-627/ ? $1 : 'other' );
+        my ( $ok_premise, $ok_fields, $ok_response, $ok_error, $ok_disk ) = $stage627->(0);
+        ok( $ok_premise && @$ok_fields > 1 && $ok_response && $ok_response->[0] < 400
+              && $ok_disk =~ /ordered-627/ && $ok_disk !~ /standing-627/,
+            '627 control: the same ordered carrier in a writable home saves whole, so the unwritable refusal is the lock and not the staging' )
+          or diag 'answered ' . ( $ok_response ? $ok_response->[0] : 'none' ) . " error [$ok_error]";
+    }
+
+    # The ack contract documented, judged where the guide stands
+    # today: it may not go on claiming last to land wins with no
+    # conflict shown once the cells above hold, and the stale
+    # refusal must be in words somewhere in the same page. No
+    # field spelling is pinned. TODO by Ryan's ruling of 19 Dec
+    # 2026: the guide is Tim's after the implementation lands,
+    # so this cell never gates Victor, and nothing is deleted -
+    # it fails as TODO until Tim's words stand.
+    {
+        local $TODO = 'Tim docs after implementation, Ryan ruling 19 Dec 2026: the 627 guide words are Tim to write once the ordering lands, and this cell does not gate Victor';
+        my $guide = File::Spec->catfile( $Bin, '..', 'lib', 'Developer',
+            'Dashboard', 'Guide', 'Pages.pod' );
+        my $text = '';
+        if ( open my $fh, '<', $guide ) { local $/; $text = <$fh> // ''; close $fh }
+        $text =~ s/\s+/ /g;
+        ok( $text ne ''
+              && $text !~ /last-to-land wins with no conflict shown/
+              && $text =~ /(?:stale|older|out.of.order|conflict)[^.]{0,200}(?:refus|not saved|shown|told)/i,
+            '627 docs: the guide no longer claims last to land wins in silence, and the stale or out-of-order refusal stands in words beside the save contract' )
+          or diag 'guide bytes ' . length($text);
+    }
+}
+
+# Issue 651, the 612 follow-up from the PR 613 CodeRabbit round:
+# direct Play recovery. Three faults, all on the road where Play is
+# pressed straight after typing, no blur first. One: a refused
+# direct save - a BOOKMARK naming an existing directory - replaces
+# the editor with a plain 400, the typed text no longer editable in
+# place, where the blur road already keeps the edit pinned above.
+# Two: a direct Play rename saves the new bookmark whole and then
+# renders the new content at the old URL, where the blur road opens
+# the ack destination pinned above. Three: ddTrimSectionText scans
+# trailing whitespace with an unbounded end-anchored regex, which
+# is quadratic over a long interior space run (8000 spaces about
+# 133ms, 16000 about 574ms on the reviewer's measure), and direct
+# Play composes more times than the blur road.
+#
+# Outcome only, the standing shape of this file: the real served
+# editor, its real script in the vm, typed and Played with no blur,
+# fetches bridged to the real app live, and whatever navigation or
+# form submit leaves replayed to the real app and followed through
+# its redirects to where the user actually lands. Checking the save
+# before leaving, answering the refusal with the editor standing,
+# navigating the marked render for the id written, a redirect to
+# it - every honest mechanism passes if the outcome holds. The
+# marked render query is no fault: dd_render and dd_play are the
+# page's own markers, their stripping out of forwarded parameters
+# pinned in the 612 cells above, so the landed path is judged and
+# the query is not.
+{
+    # The trim cost, judged by shape and never by wall clock, as the
+    # ticket rules: a timing pin on a loaded proof machine is a
+    # flake with a number on it. The one known quadratic shape is
+    # forbidden over the whole served script, wherever a fix might
+    # move it - a regex literal opening on a character class, a
+    # group or \s, quantified without bound and anchored at the
+    # end alone, which the engine retries at every position of a
+    # long interior run that cannot match. A single pass scan from
+    # the end, a bounded slice, an anchored-whole match, composing
+    # once - none of those is spelled here and all pass. A pattern
+    # built at run time through RegExp is outside this shape cell;
+    # the behaviour cells below still judge what it answers.
+    ok( defined $script
+          && $script !~ m{/(?:\([^)]*\)|\[[^\]]*\]|\\s)(?:\+|\*|\{1,\})\??\$/[a-z]*},
+        '651 trim: the served editor script carries no unbounded end-anchored whitespace regex, the quadratic trailing scan over a long interior space run, judged by shape and never by a load-flaky clock' )
+      or diag 'the served script still spells the quadratic trailing scan';
+
+    my $sep651 = ':' . ( '-' x 80 ) . ':';
+    my $instruction651 = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin651\n$sep651\nBOOKMARK: $id\n$sep651\nHTML: <p>$marker</p>\n";
+    };
+    my $request651 = sub {
+        my (%args) = @_;
+        my $response = eval {
+            my $r = $app->handle(
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+                %args,
+            );
+            [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
+        };
+        return ( $response, $@ );
+    };
+    my $decoded651 = sub {
+        my ($value) = @_;
+        return '' if !defined $value;
+        $value =~ s/&lt;/</g; $value =~ s/&gt;/>/g;
+        $value =~ s/&quot;/"/g; $value =~ s/&#39;/'/g; $value =~ s/&amp;/&/g;
+        return $value;
+    };
+    # The capture helper of the 612 main-path cells, spelled again
+    # in this scope as those cells spell it in theirs: the served
+    # script, form action, data-play-url and inputs whole, the
+    # block-loading lines left out so the typed instruction stands
+    # in the one stub block exactly as capture_play stages it.
+    my $capture651 = sub {
+        my ( $edit_html, $scenario, $instruction ) = @_;
+        my ($page_script) = grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
+        $page_script //= '';
+        $page_script =~ s/^ddSource\.value = .*;$//m;
+        $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+        my ( $form_attrs, $form_html ) =
+          $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+        $form_attrs //= ''; $form_html //= '';
+        my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+        my ($attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+        my ($play_url) = ( $attrs // '' ) =~ /data-play-url="([^"]*)"/;
+        my @inputs;
+        while ( $form_html =~ /<input([^>]*)>/g ) {
+            my $one = $1;
+            my %input = map { $_ => $decoded651->( ( $one =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
+            push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+        }
+        my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
+            scenarios    => [$scenario],
+            has_play_url => defined $play_url && $play_url ne '' ? 1 : 0,
+            play_url     => $decoded651->($play_url),
+            form_action  => $decoded651->($form_action),
+            inputs       => \@inputs,
+            instruction  => $instruction,
+        } );
+        my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+        return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err" );
+    };
+    my $destination651 = sub {
+        my ($played) = @_;
+        if ( @{ $played->{submits} || [] } ) {
+            my $record = $played->{submits}[-1];
+            return {
+                destination => $record->{url} // $record->{action} // '',
+                method      => $record->{method} || 'POST',
+                contentType => $record->{contentType} // 'application/x-www-form-urlencoded',
+                body        => defined $record->{body} && $record->{body} ne '' ? $record->{body}
+                : join '&',
+                map { uri_escape($_) . '=' . uri_escape( $record->{fields}{$_} // '' ) }
+                  sort keys %{ $record->{fields} || {} },
+            };
+        }
+        return { destination => $played->{navigations}[-1] } if @{ $played->{navigations} || [] };
+        return undef;
+    };
+    # Followed as a browser follows it, redirects included, so the
+    # URL judged is the one standing in the address bar at the end,
+    # never the first hop a mechanism happened to choose.
+    my $land651 = sub {
+        my ($post) = @_;
+        return ( undef, '', 'Play went nowhere' ) if !$post;
+        my $current = $post;
+        for my $hop ( 1 .. 6 ) {
+            my $destination = $current->{destination} // '';
+            $destination =~ s{\Ahttps?://[^/]+}{};
+            # As a browser: a fragment is never sent, a raw space in
+            # the path is percent-encoded. A destination built by
+            # concatenating an unencoded id loses everything after
+            # its hash here, exactly as the user would lose it.
+            $destination =~ s/#.*\z//s;
+            $destination =~ s/ /%20/g;
+            my ( $path, $query ) = split /\?/, $destination, 2;
+            # The address bar keeps the percent spelling above, and
+            # that is what the cells judge; the app is handed what
+            # a production stack hands it, PATH_INFO percent-decoded
+            # once as bytes, the query raw beside it. Handing the
+            # encoded path over whole made the encoded rename red
+            # on the harness, not the product: no server ever asks
+            # the app for my%20page%231. Every hop alike, the first
+            # captured POST included, so an encoded form action is
+            # read the same way a redirect is.
+            my ( $response, $error ) = $request651->(
+                path => uri_unescape( utf8::is_utf8($path) ? encode( 'UTF-8', $path ) : $path ),
+                ( defined $query ? ( query => $query ) : () ),
+                ( $current->{method} ? ( method => $current->{method} ) : () ),
+                ( defined $current->{body} ? ( body => $current->{body} ) : () ),
+                headers => {
+                    host           => '127.0.0.1',
+                    'content-type' => $current->{contentType} // '',
+                    'Content-Type' => $current->{contentType} // '',
+                },
+            );
+            return ( undef, $destination, $error ) if !$response;
+            my $location = $response->[3]{Location};
+            return ( $response, $destination, '' )
+              if $response->[0] !~ /\A30[12378]\z/ || !$location;
+            $current = { destination => $location };
+        }
+        return ( undef, $current->{destination}, 'redirects never settled' );
+    };
+    my $path651 = sub { my ($url) = @_; $url //= ''; $url =~ s{\Ahttps?://[^/]+}{}; $url =~ s/\?.*\z//s; return $url };
+    my $rendered651 = sub {
+        my ( $response, $marker ) = @_;
+        return $response && $response->[0] == 200
+          && ( $response->[1] // '' ) =~ m{text/html}
+          && $response->[2] =~ /\Q$marker\E/
+          && $response->[2] !~ /id="instruction-form"/;
+    };
+    my @errors651;
+
+    SKIP: {
+        skip 'node is not available on this machine', 21 if !command_in_path('node');
+
+        # One: the refused direct save. dir651 stands as a directory
+        # holding a real child page, so the BOOKMARK typed over it
+        # cannot be stored by any honest fix; only what the user is
+        # left holding is in question.
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction651->( 'dir651/child651', 'child-old-651' ) ) );
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction651->( 'refuse651', 'refuse-old-651' ) ) );
+        ok( -d File::Spec->catdir( $home, '.developer-dashboard', 'dashboards', 'dir651' )
+              && ( eval { $store->read_saved_entry('dir651/child651') } // '' ) =~ /child-old-651/,
+            '651 setup: dir651 stands as an existing directory holding its child page, so a BOOKMARK naming it is a save the server must refuse' );
+        my ( $refuse_edit, $refuse_err ) = $request651->( path => '/app/refuse651/edit' );
+        is( $refuse_edit && $refuse_edit->[0], 200, '651 setup: the page to refuse serves its editor whole' )
+          or diag $refuse_err;
+        my ( $refused, $refused_err ) = $capture651->(
+            $refuse_edit ? $refuse_edit->[2] : '', 'capture_play_651',
+            $instruction651->( 'dir651', 'refused-typed-651' ) );
+        push @errors651, @{ $refused->{errors} || [] };
+        my $refuse_destination = $destination651->($refused);
+        my ( $refuse_response, $refuse_url, $refuse_land_err ) =
+          $refuse_destination ? $land651->($refuse_destination) : ( undef, '', '' );
+        # Editable either way a fix can honestly leave it: the page
+        # never left, its editor unlocked with the typed text whole,
+        # or the answer landed on an editor carrying that text.
+        my $editable = $refuse_destination
+          ? ( $refuse_response && $refuse_response->[2] =~ /id="instruction-form"/
+              && $refuse_response->[2] =~ /refused-typed-651/
+              && $refuse_response->[2] =~ /dir651/ )
+          : ( ( $refused->{finalEditorValue} // '' ) =~ /refused-typed-651/
+              && ( $refused->{finalEditorValue} // '' ) =~ /BOOKMARK: dir651/
+              && !$refused->{finalEditorLocked} );
+        ok( $editable,
+            '651 refusal: direct Play on a BOOKMARK naming an existing directory leaves the typed text editable in place, the editor never replaced by a plain 400 and no edit stranded' )
+          or diag "$refused_err; landed "
+          . ( $refuse_destination
+              ? "$refuse_url answered " . ( $refuse_response ? "$refuse_response->[0] $refuse_response->[1]: " . substr( $refuse_response->[2], 0, 160 ) : "died: $refuse_land_err" )
+              : 'nowhere, editor locked=' . ( $refused->{finalEditorLocked} // '?' ) . ' holding ' . substr( $refused->{finalEditorValue} // '', 0, 160 ) );
+        # Words where the user stands, never the page's own script:
+        # every editor script carries "Save failed: your session
+        # has expired", so judging the whole body greens an editor
+        # landed with no refusal shown at all. Script and style
+        # blocks go, and so do this cell's own markers - the typed
+        # text spells refused itself and must not answer for the
+        # product.
+        my $words = $refuse_destination
+          ? ( $refuse_response ? $refuse_response->[2] : '' )
+          : join ' ', @{ $refused->{alerts} || [] }, @{ $refused->{texts} || [] };
+        $words =~ s{<script\b.*?</script>}{}gsi;
+        $words =~ s{<style\b.*?</style>}{}gsi;
+        $words =~ s/refused-typed-651|refuse-old-651|refuse651//g;
+        ok( $words =~ /invalid|refus|not saved|could not|directory|failed/i,
+            '651 refusal: the refusal is shown in words where the user stands, never swallowed into silence or a render of nothing stored' )
+          or diag 'words standing: ' . substr( $words, 0, 300 );
+        ok( ( eval { $store->read_saved_entry('refuse651') } // '' ) =~ /refuse-old-651/
+              && ( eval { $store->read_saved_entry('dir651/child651') } // '' ) =~ /child-old-651/
+              && ( eval { $store->read_saved_entry('dir651') } // '' ) !~ /refused-typed-651/,
+            '651 refusal: the disk stands untouched whole, the old page, the child page and no page over the directory' );
+
+        # The ordinary control beside it: the same direct road, a
+        # save nothing refuses, so a recovery that holds every Play
+        # back is red here however kindly it refuses.
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction651->( 'plain651', 'plain-old-651' ) ) );
+        my ( $plain_edit, $plain_err ) = $request651->( path => '/app/plain651/edit' );
+        is( $plain_edit && $plain_edit->[0], 200, '651 setup: the ordinary page serves its editor whole' )
+          or diag $plain_err;
+        my ( $plain, $plain_node_err ) = $capture651->(
+            $plain_edit ? $plain_edit->[2] : '', 'capture_play_651',
+            $instruction651->( 'plain651', 'plain-new-651' ) );
+        push @errors651, @{ $plain->{errors} || [] };
+        my ( $plain_response, $plain_url, $plain_land_err ) = $land651->( $destination651->($plain) );
+        ok( $rendered651->( $plain_response, 'plain-new-651' ) && $path651->($plain_url) eq '/app/plain651',
+            '651 control: an ordinary direct Play still renders the typed page at its own URL' )
+          or diag "$plain_node_err; landed $plain_url answered "
+          . ( $plain_response ? $plain_response->[0] : "died: $plain_land_err" );
+        like( eval { $store->read_saved_entry('plain651') } // '', qr/plain-new-651/,
+            '651 control: the ordinary direct Play stands saved with the typed content' );
+
+        # Two: the direct rename. The old bookmark is judged by
+        # nobody here - whether a rename keeps or clears it is the
+        # standing rename contract above, not this ticket - only
+        # where the user lands and what stands at the new id.
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction651->( 'old651', 'old-page-651' ) ) );
+        my ( $old_edit, $old_err ) = $request651->( path => '/app/old651/edit' );
+        is( $old_edit && $old_edit->[0], 200, '651 setup: the page to rename serves its editor whole' )
+          or diag $old_err;
+        my ( $renamed651, $renamed_err ) = $capture651->(
+            $old_edit ? $old_edit->[2] : '', 'capture_play_651',
+            $instruction651->( 'team/new', 'renamed-new-651' ) );
+        push @errors651, @{ $renamed651->{errors} || [] };
+        my ( $rename_response, $rename_url, $rename_land_err ) = $land651->( $destination651->($renamed651) );
+        ok( $path651->($rename_url) eq '/app/team/new'
+              && $rendered651->( $rename_response, 'renamed-new-651' )
+              && $rename_response->[2] !~ /old-page-651/,
+            '651 rename: a direct Play rename lands /app/team/new rendering the new content, never the new page standing at the old URL' )
+          or diag "$renamed_err; landed $rename_url answered "
+          . ( $rename_response ? "$rename_response->[0] $rename_response->[1]" : "died: $rename_land_err" );
+        like( eval { $store->read_saved_entry('team/new') } // '', qr/renamed-new-651/,
+            '651 rename: the new bookmark stands on disk whole with the typed content' );
+
+        # The same rename to an id a URL cannot spell raw: a space
+        # and a hash. The ack play_url is already percent-encoded
+        # segment by segment, so an honest fix lands whole; a fix
+        # concatenating '/app/' and the typed id loses the fragment
+        # and everything after it, which the browser-shaped landing
+        # above makes visible instead of forgiving.
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction651->( 'oldenc651', 'old-enc-651' ) ) );
+        my ( $oldenc_edit, $oldenc_err ) = $request651->( path => '/app/oldenc651/edit' );
+        is( $oldenc_edit && $oldenc_edit->[0], 200, '651 setup: the page to rename to an encoded id serves its editor whole' )
+          or diag $oldenc_err;
+        my ( $enc651, $enc_err ) = $capture651->(
+            $oldenc_edit ? $oldenc_edit->[2] : '', 'capture_play_651',
+            $instruction651->( 'team/my page#1', 'renamed-enc-651' ) );
+        push @errors651, @{ $enc651->{errors} || [] };
+        my ( $enc_response, $enc_url, $enc_land_err ) = $land651->( $destination651->($enc651) );
+        ok( $path651->($enc_url) eq '/app/team/my%20page%231'
+              && $rendered651->( $enc_response, 'renamed-enc-651' )
+              && $enc_response->[2] !~ /old-enc-651/,
+            '651 rename: a direct Play rename to a space and hash id lands its percent-encoded URL rendering the new content, never a fragment-truncated or concatenated address' )
+          or diag "$enc_err; landed $enc_url answered "
+          . ( $enc_response ? "$enc_response->[0] $enc_response->[1]" : "died: $enc_land_err" );
+        like( eval { $store->read_saved_entry('team/my page#1') } // '', qr/renamed-enc-651/,
+            '651 rename: the encoded bookmark stands on disk whole with the typed content' );
+
+        # The skill control the ticket names: an unpersisted skill
+        # edit renders in memory today, and a fix that checks the
+        # save before leaving meets the skill 409 on this road - it
+        # must still render the typed page, never refuse Play with
+        # the save or open the stale file.
+        my $skill_dir651 = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'skill651', 'dashboards' );
+        make_path($skill_dir651);
+        my $skill_file651 = File::Spec->catfile( $skill_dir651, 'page651' );
+        open my $sfh651, '>', $skill_file651 or die "write $skill_file651: $!";
+        print {$sfh651} $instruction651->( 'skill651/page651', 'skill-old-651' );
+        close $sfh651;
+        my ( $skill_edit, $skill_err ) = $request651->( path => '/app/skill651/page651/edit' );
+        is( $skill_edit && $skill_edit->[0], 200, '651 setup: the skill page serves its editor whole' )
+          or diag $skill_err;
+        my ( $skill651, $skill_node_err ) = $capture651->(
+            $skill_edit ? $skill_edit->[2] : '', 'capture_play_651',
+            $instruction651->( 'skill651/page651', 'skill-new-651' ) );
+        push @errors651, @{ $skill651->{errors} || [] };
+        my ( $skill_response, $skill_url, $skill_land_err ) = $land651->( $destination651->($skill651) );
+        ok( $rendered651->( $skill_response, 'skill-new-651' ),
+            '651 skill: a direct Play on a typed skill page still renders the typed page in memory, the unpersisted edit never refused with its save and never the stale file' )
+          or diag "$skill_node_err; landed $skill_url answered "
+          . ( $skill_response ? "$skill_response->[0] $skill_response->[1]: " . substr( $skill_response->[2], 0, 160 ) : "died: $skill_land_err" );
+        my $skill_disk = do { open my $dfh, '<', $skill_file651 or die "read $skill_file651: $!"; local $/; <$dfh> // '' };
+        ok( $skill_disk =~ /skill-old-651/ && $skill_disk !~ /skill-new-651/,
+            '651 skill: the skill file stands old whole under the in-memory render, nothing persisted behind it' );
+
+        # Three, the behaviour beside the shape: the real served
+        # trim on the quadratic input itself and on the edges the
+        # standing cells fight over. FEFF is the documented edge -
+        # JavaScript whitespace eats it, the server keeps it whole -
+        # so a trimEnd fix is red here however linear it runs.
+        my ( $trim651, $trim_err ) = $capture651->( $html, 'trim_651', '' );
+        push @errors651, @{ $trim651->{errors} || [] };
+        ok( $trim651->{trimFound} && $trim651->{trimInterior},
+            '651 trim: a 16000-space interior run stands preserved exact with the edges trimmed, the long run answered whole and not one space eaten inside' )
+          or diag $trim_err;
+        ok( $trim651->{trimFeff},
+            '651 trim: a FEFF edge stands kept whole with the plain spaces outside it trimmed, the server whitespace and never JavaScript whitespace' );
+        ok( $trim651->{trimEdges} && $trim651->{trimAllSpace} && $trim651->{trimEmpty},
+            '651 trim: tab, carriage return and newline edges trim, an interior tab stands, and all-whitespace, empty and single character answer exact' );
+
+        is( scalar @errors651, 0, '651: no direct Play capture throws in the page script' )
+          or diag join '; ', @errors651;
+    }
+
+    # Recovery everywhere, the hostile read's server half: the
+    # editor cells above drive one refused road through the page
+    # script, and the same refusal stands at routes no script
+    # cell visits. Small direct posts to the real app, no node, so
+    # these stand on every machine. Own pages throughout, nothing
+    # borrowed from the skipped block above.
+    my $post651 = sub {
+        my ( $path, $instruction, %extra ) = @_;
+        return $request651->(
+            path   => $path,
+            method => 'POST',
+            body   => join( '&',
+                ( map { "$_=" . uri_escape( $extra{$_} ) } sort keys %extra ),
+                'instruction=' . uri_escape($instruction) ),
+            headers => { host => '127.0.0.1', 'content-type' => 'application/x-www-form-urlencoded' },
+        );
+    };
+    my $editor651 = sub {
+        my ( $response, $typed ) = @_;
+        return $response && $response->[0] == 400
+          && ( $response->[1] // '' ) =~ m{text/html}
+          && $response->[2] =~ /id="instruction-form"/
+          && $response->[2] =~ /role="alert"/
+          && $response->[2] =~ /\Q$typed\E/;
+    };
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        $instruction651->( 'recdir651/child651', 'rec-child-651' ) ) );
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        $instruction651->( 'rec651', 'rec-old-651' ) ) );
+
+    my ($sectionless651) = $post651->( '/app/rec651/edit', "just typed words 651, no sections at all\n", mode => 'render' );
+    my ($sectionless_root651) = $post651->( '/', "root typed words 651, no sections either\n", mode => 'render' );
+    ok( $editor651->( $sectionless651, 'just typed words 651' )
+          && $editor651->( $sectionless_root651, 'root typed words 651' ),
+        '651 recovery: a sectionless form save answers the editor standing at the page and at the root alike, 400 with the refusal announced and the typed text whole, never a plain line over the only copy' )
+      or diag 'answered ' . join '; ', map { $_ ? "$_->[0] $_->[1]" : 'nothing' } $sectionless651, $sectionless_root651;
+
+    my ($root_refused651) = $post651->( '/', $instruction651->( 'recdir651', 'root-refused-651' ), mode => 'render' );
+    ok( $editor651->( $root_refused651, 'root-refused-651' )
+          && ( eval { $store->read_saved_entry('recdir651/child651') } // '' ) =~ /rec-child-651/,
+        '651 recovery: a root save naming an existing directory is refused into the editor whole, the child page untouched under it' )
+      or diag 'answered ' . ( $root_refused651 ? "$root_refused651->[0] $root_refused651->[1]" : 'nothing' );
+
+    # The autosave beside it stays a machine answer: the script
+    # reads a plain refusal and keeps the edit itself, and an
+    # editor page fed to that reader would be a second fault.
+    my @autosave651 = (
+        ( $post651->( '/app/rec651/edit', $instruction651->( 'recdir651', 'auto-651' ), dd_autosave => 1 ) )[0],
+        ( $post651->( '/app/rec651/edit', "no sections here 651\n", dd_autosave => 1 ) )[0],
+        ( $post651->( '/', $instruction651->( 'recdir651', 'auto-root-651' ), dd_autosave => 1 ) )[0],
+    );
+    ok( 3 == ( grep { $_ && $_->[0] == 400 && ( $_->[1] // '' ) =~ m{text/plain} && $_->[2] !~ /id="instruction-form"/ } @autosave651 ),
+        '651 recovery: autosave refusals stay plain 400 at every route, invalid id and sectionless alike, the editor answer for form saves alone' )
+      or diag 'answered ' . join '; ', map { $_ ? "$_->[0] $_->[1]" : 'nothing' } @autosave651;
+
+    # Nothing refused is prepared: a page the server would not
+    # store runs no CODE on its way back. The control beside it
+    # runs the same spelling on a save nothing refuses, so the
+    # silence is the refusal and never a CODE block nobody reads.
+    my $side651 = sub {
+        my ($name) = @_;
+        my $file = File::Spec->catfile( $home, $name );
+        my $spelled = $file;
+        $spelled =~ s{\\}{/}g;
+        $spelled =~ s/'/\\'/g;
+        return ( $file, "$sep651\nCODE1: open my \$fh, '>', '$spelled'; print \$fh 'ran'; close \$fh;\n" );
+    };
+    my ( $refused_side651, $refused_code651 ) = $side651->('ran-refused-651');
+    my ($code_refused651) = $post651->( '/app/rec651/edit',
+        $instruction651->( 'recdir651', 'code-refused-651' ) . $refused_code651, mode => 'render' );
+    ok( $editor651->( $code_refused651, 'code-refused-651' ) && !-e $refused_side651,
+        '651 recovery: a refused save carrying CODE comes back in the editor with none of it run, no side effect from a page never stored' );
+    my ( $kept_side651, $kept_code651 ) = $side651->('ran-kept-651');
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        $instruction651->( 'code651', 'code-old-651' ) ) );
+    my ($code_kept651) = $post651->( '/app/code651/edit',
+        $instruction651->( 'code651', 'code-new-651' ) . $kept_code651, mode => 'render' );
+    ok( $code_kept651 && $code_kept651->[0] == 200 && -e $kept_side651,
+        '651 control: the same CODE on a save nothing refuses runs on the render, so the refused silence above is load-bearing' );
+
+    # The typed text comes back as text: a closing textarea and a
+    # script typed into a refused page stand escaped in the
+    # editor, never live markup the refusal itself served.
+    my ($xss651) = $post651->( '/app/rec651/edit',
+        "TITLE: Pin651\n$sep651\nBOOKMARK: recdir651\n$sep651\nHTML: </textarea><script>alert(651651)</script>\n",
+        mode => 'render' );
+    ok( $editor651->( $xss651, 'alert(651651)' )
+          && $xss651->[2] !~ m{</textarea><script>alert\(651651\)}
+          && $xss651->[2] =~ /&lt;script&gt;alert\(651651\)/,
+        '651 recovery: markup typed into a refused page stands escaped in the editor that comes back, the typed text readable and never executed' );
+
+    # The blank editor's direct Play, the rename fault at the
+    # root: a BOOKMARK typed into a page that had no id at all
+    # saves whole and must land where it was written, encoded
+    # segment by segment, never rendering the new page at the
+    # root address it was typed into. Red on the hostile head,
+    # which answers 200 at the root - the same fault class as the
+    # rename above, one route earlier.
+    my ( $root_play651, $root_url651, $root_land_err651 ) = $land651->( {
+        destination => '/',
+        method      => 'POST',
+        contentType => 'application/x-www-form-urlencoded',
+        body        => 'mode=render&instruction='
+          . uri_escape( $instruction651->( 'root651/my page#1', 'root-new-651' ) ),
+    } );
+    ok( $path651->($root_url651) eq '/app/root651/my%20page%231'
+          && $rendered651->( $root_play651, 'root-new-651' ),
+        '651 rename: a blank editor direct Play naming a space and hash bookmark lands its percent-encoded URL rendering the typed page, never the new page standing at the root' )
+      or diag "landed $root_url651 answered "
+      . ( $root_play651 ? "$root_play651->[0] $root_play651->[1]" : "died: $root_land_err651" );
+    like( eval { $store->read_saved_entry('root651/my page#1') } // '', qr/root-new-651/,
+        '651 rename: the blank editor bookmark stands on disk whole with the typed content, only the landing in question' );
+
+    # The refusals the recovery above left plain, found on the
+    # hostile read of the landing fix. One: the default config,
+    # transient token URLs off, a page typed into the blank editor
+    # with no BOOKMARK yet - the first thing a new user types -
+    # answered Play and Save alike with a plain 403, no form, no
+    # alert, not one typed word in the answer, the only copy gone
+    # with the editor it replaced. Two: an explicit Save on a
+    # typed skill page answered a plain 409 the same way, where
+    # its Play already renders in memory in the cells above. A
+    # refusal is a refusal at every route: the editor standing,
+    # the words announced, the typed text whole and marked
+    # unsaved, so a second Play never believes what loaded and
+    # bare-GETs over it. The status is the refusal's own or the
+    # 400 the standing recovery answers, never a 200 over nothing
+    # stored; the autosave beside each stays the plain machine
+    # answer the script reads. Outcome only, small server posts,
+    # no node, own fixtures throughout.
+    my $refused_editor651 = sub {
+        my ( $response, $typed, @statuses ) = @_;
+        return $response
+          && ( grep { $response->[0] == $_ } @statuses )
+          && ( $response->[1] // '' ) =~ m{text/html}
+          && $response->[2] =~ /id="instruction-form"/
+          && $response->[2] =~ /role="alert">\s*\S[^<]*</
+          && $response->[2] =~ /\Q$typed\E/
+          && $response->[2] =~ /ddLoadedInstruction = null;\s*<\/script>/;
+    };
+    my $dashboards651 = sub {
+        my $root = File::Spec->catdir( $home, '.developer-dashboard', 'dashboards' );
+        my @found;
+        my $walk;
+        $walk = sub {
+            my ($dir) = @_;
+            opendir my $dh, $dir or return;
+            for my $name ( sort grep { $_ ne '.' && $_ ne '..' } readdir $dh ) {
+                my $path = File::Spec->catfile( $dir, $name );
+                if    ( -d $path ) { $walk->($path) }
+                else {
+                    open my $fh, '<', $path or next;
+                    local $/;
+                    push @found, substr( $path, length $root ) . "\0" . ( <$fh> // '' );
+                    close $fh;
+                }
+            }
+            closedir $dh;
+        };
+        $walk->($root) if -d $root;
+        return join "\0\0", @found;
+    };
+    {
+        # The default config said out loud, never inherited from
+        # whatever an earlier cell or the machine left standing.
+        delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+        my $unnamed651 = sub {
+            my ($marker) = @_;
+            return "TITLE: Pin651 unnamed\n$sep651\nHTML: <p>$marker</p>\n";
+        };
+        my $disk_before651 = $dashboards651->();
+        my ($transient_play651) = $post651->( '/', $unnamed651->('transient-play-651'), mode => 'render' );
+        ok( $refused_editor651->( $transient_play651, 'transient-play-651', 403, 400 ),
+            '651 transient: direct Play on an unnamed page in the default config is refused into the editor standing, the refusal announced in words, the typed text whole and marked unsaved, never a plain 403 over the only copy' )
+          or diag 'answered ' . ( $transient_play651 ? "$transient_play651->[0] $transient_play651->[1]" : 'nothing' );
+        my ($transient_save651) = $post651->( '/', $unnamed651->('transient-save-651'), mode => 'edit' );
+        ok( $refused_editor651->( $transient_save651, 'transient-save-651', 403, 400 ),
+            '651 transient: an explicit Save on an unnamed page in the default config meets the same editor standing, words, typed text and unsaved mark, never the plain line Play earned' )
+          or diag 'answered ' . ( $transient_save651 ? "$transient_save651->[0] $transient_save651->[1]" : 'nothing' );
+        my ($transient_auto651) = $post651->( '/', $unnamed651->('transient-auto-651'), dd_autosave => 1 );
+        my $transient_ack651 = $transient_auto651
+          ? eval { JSON::PP->new->decode( $transient_auto651->[2] ) } : undef;
+        ok( $transient_auto651 && $transient_auto651->[0] == 403
+              && ( $transient_auto651->[1] // '' ) =~ m{application/json}
+              && ref($transient_ack651) eq 'HASH'
+              && !$transient_ack651->{saved}
+              && ( $transient_ack651->{error} // '' ) eq 'no BOOKMARK to save'
+              && $transient_auto651->[2] !~ /id="instruction-form"/,
+            '651 transient: the unnamed autosave beside them stays a 403 machine answer, 672 structured JSON error exactly no BOOKMARK to save, the editor for form saves alone' )
+          or diag 'answered ' . ( $transient_auto651 ? "$transient_auto651->[0] $transient_auto651->[1]" : 'nothing' );
+        is( $dashboards651->(), $disk_before651,
+            '651 transient: nothing reached the dashboards folder under any of the three refusals, no page invented for a page with no name' );
+
+        # The control: tokens allowed, the same unnamed page is
+        # no refusal at all, so the cells above judge the default
+        # deny and never a page nobody could render.
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        my ($transient_ok651) = $post651->( '/', $unnamed651->('transient-ok-651'), mode => 'render' );
+        ok( $rendered651->( $transient_ok651, 'transient-ok-651' ),
+            '651 control: with transient token URLs allowed the same unnamed direct Play renders the typed page whole' )
+          or diag 'answered ' . ( $transient_ok651 ? "$transient_ok651->[0] $transient_ok651->[1]" : 'nothing' );
+    }
+
+    # The skill Save, staged as the standing cells stage a skill:
+    # an installed skill shipping its own dashboards folder. Own
+    # fixture, since the script cells' skill stands inside the
+    # node skip and these posts run on every machine.
+    my $skill_dir_rec651 = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'skillrec651', 'dashboards' );
+    make_path($skill_dir_rec651);
+    my $skill_file_rec651 = File::Spec->catfile( $skill_dir_rec651, 'page651' );
+    open my $sfh_rec651, '>', $skill_file_rec651 or die "write $skill_file_rec651: $!";
+    print {$sfh_rec651} $instruction651->( 'skillrec651/page651', 'skill-rec-old-651' );
+    close $sfh_rec651;
+    my ( $skill_rec_edit651, $skill_rec_err651 ) = $request651->( path => '/app/skillrec651/page651/edit' );
+    is( $skill_rec_edit651 && $skill_rec_edit651->[0], 200,
+        '651 setup: the skill page to Save serves its editor whole' )
+      or diag $skill_rec_err651;
+    my ($skill_save651) = $post651->( '/app/skillrec651/page651/edit',
+        $instruction651->( 'skillrec651/page651', 'skill-rec-typed-651' ), mode => 'edit' );
+    ok( $refused_editor651->( $skill_save651, 'skill-rec-typed-651', 409, 400 ),
+        '651 skill: an explicit Save on a typed skill page is refused into the editor standing, read only announced in words, the typed text whole and marked unsaved, never a plain 409 over the only copy' )
+      or diag 'answered ' . ( $skill_save651 ? "$skill_save651->[0] $skill_save651->[1]" : 'nothing' );
+    my $skill_rec_disk651 = do {
+        open my $dfh, '<', $skill_file_rec651 or die "read $skill_file_rec651: $!";
+        local $/; <$dfh> // '';
+    };
+    ok( $skill_rec_disk651 =~ /skill-rec-old-651/ && $skill_rec_disk651 !~ /skill-rec-typed-651/,
+        '651 skill: the skill file stands old whole under the refused Save, nothing persisted behind the editor' );
+    my ($skill_auto651) = $post651->( '/app/skillrec651/page651/edit',
+        $instruction651->( 'skillrec651/page651', 'skill-rec-auto-651' ), dd_autosave => 1 );
+    ok( $skill_auto651 && $skill_auto651->[0] == 409
+          && ( $skill_auto651->[1] // '' ) =~ m{text/plain}
+          && $skill_auto651->[2] !~ /id="instruction-form"/,
+        '651 skill: the skill autosave beside it stays a plain 409 machine answer, so the script still shows the failure itself' )
+      or diag 'answered ' . ( $skill_auto651 ? "$skill_auto651->[0] $skill_auto651->[1]" : 'nothing' );
+
+    # The redirect status exact, unpinned until now: the landing
+    # helper follows 301, 302, 303, 307 and 308 alike and always
+    # as a GET, so a 307 or 308 would stand green here while a
+    # real browser re-posted the whole instruction at the new
+    # address, CODE and all, and a 301 or 308 could be cached
+    # past the next rename. 303 is the one status that says the
+    # landing is a GET whatever posted, judged at the first hop
+    # of the rename and the root alike.
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        $instruction651->( 'redir651', 'redir-old-651' ) ) );
+    my ($redir_rename651) = $post651->( '/app/redir651/edit',
+        $instruction651->( 'redirnew651', 'redir-new-651' ), mode => 'render' );
+    ok( $redir_rename651 && $redir_rename651->[0] == 303
+          && $path651->( $redir_rename651->[3]{Location} // '' ) eq '/app/redirnew651',
+        '651 rename: the direct Play rename redirects 303 exact to the new address, the landing a GET whatever posted, never a 307 or 308 re-posting the instruction there' )
+      or diag 'answered ' . ( $redir_rename651
+          ? "$redir_rename651->[0] " . ( $redir_rename651->[3]{Location} // 'no Location' ) : 'nothing' );
+    my ($redir_root651) = $post651->( '/',
+        $instruction651->( 'rootredir651', 'root-redir-651' ), mode => 'render' );
+    ok( $redir_root651 && $redir_root651->[0] == 303
+          && $path651->( $redir_root651->[3]{Location} // '' ) eq '/app/rootredir651',
+        '651 rename: the blank editor direct Play redirects 303 exact to where the page was written, the same GET landing at the root as at the rename' )
+      or diag 'answered ' . ( $redir_root651
+          ? "$redir_root651->[0] " . ( $redir_root651->[3]{Location} // 'no Location' ) : 'nothing' );
+
+    # Hugo's scan of PR 679 at 85f438b0f83d, Medium and gating:
+    # a refused root editor has no route id, so it stands
+    # transient, and its Play button was served a transient token
+    # URL spelling the whole typed text reversibly encoded, CODE
+    # and STASH included. The second Play then posts the body to
+    # that URL, and the typed page leaves the body for browser
+    # history, server and proxy logs and any later Referer, in
+    # the default tokens-off config above all, where the route
+    # itself refuses such a token; a large page mints a URL a
+    # server may refuse outright. Outcome only: no token anywhere
+    # in a refused editor, no URL in it carrying the typed text,
+    # a Play button standing with a bare destination, and that
+    # destination actually recovering the fixed edit. An empty
+    # destination is no fix, since the topbar drops the button
+    # with it. A normal transient page with tokens allowed keeps
+    # its share token, so a fix that kills tokens whole is red.
+    {
+        my $bare_play651 = sub {
+            my ( $response, $typed ) = @_;
+            return undef if !$response;
+            my $html = $response->[2] // '';
+            my ($play) = $html =~ /data-play-url="([^"]*)"/;
+            $play = $decoded651->($play);
+            my @urls = $html =~ /(?:href|action|data-play-url)="([^"]*)"/g;
+            return $html !~ /token=/
+              && $play =~ m{\A/(?:\?mode=render)?\z}
+              && !( grep { /\Q$typed\E/ || length($_) > 200 } @urls )
+              ? $play : undef;
+        };
+        my $secret651 = 'stash-secret-651-'
+          . join '', map { sprintf '%08x', ( $_ * 2654435761 ) % 4294967296 } 1 .. 500;
+        {
+            delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+            my @refusals651 = (
+                [ 'sectionless 400', "typed $secret651, no sections at all\n", 400 ],
+                [ 'unnamed 403', "TITLE: Pin651 hugo\n$sep651\nHTML: <p>$secret651</p>\n", 403 ],
+                [ 'invalid BOOKMARK 400', $instruction651->( 'recdir651', $secret651 ), 400 ],
+            );
+            for my $case (@refusals651) {
+                my ($refused) = $post651->( '/', $case->[1], mode => 'render' );
+                my $play = $bare_play651->( $refused, $secret651 );
+                ok( $refused_editor651->( $refused, $secret651, $case->[2], 400 ) && defined $play,
+                    "651 hugo: the default-config $case->[0] refused editor serves no token anywhere and no URL carrying the typed text, its Play button standing on a bare destination, the page never leaving the body for history, logs or a Referer" )
+                  or diag 'answered ' . ( $refused
+                      ? "$refused->[0] tokens=" . scalar( () = $refused->[2] =~ /token=/g )
+                        . ' play=' . substr( ( $refused->[2] =~ /data-play-url="([^"]*)"/ )[0] // 'none', 0, 120 )
+                      : 'nothing' );
+            }
+
+            # Recovery through the destination actually served,
+            # marked as the page script marks it: the fixed edit
+            # posts its body there and lands where it was written.
+            my ($refused) = $post651->( '/',
+                "TITLE: Pin651 hugo\n$sep651\nHTML: <p>hugo-rec-typed-651</p>\n", mode => 'render' );
+            my ($served) = ( $refused ? $refused->[2] : '' ) =~ /data-play-url="([^"]*)"/;
+            $served = $decoded651->($served);
+            my ( $landed, $landed_url, $land_err ) = $land651->( $served eq '' ? undef : {
+                destination => $served . ( $served =~ /\?/ ? '&' : '?' ) . 'dd_play=1',
+                method      => 'POST',
+                contentType => 'application/x-www-form-urlencoded',
+                body        => 'mode=render&instruction='
+                  . uri_escape( $instruction651->( 'hugorec651', 'hugo-recovered-651' ) ),
+            } );
+            ok( $path651->($landed_url) eq '/app/hugorec651'
+                  && $rendered651->( $landed, 'hugo-recovered-651' )
+                  && $landed_url !~ /token=/,
+                '651 hugo: Play from the refused editor still recovers whole through the destination served, landing the fixed page at its bookmark with no token in the address bar' )
+              or diag "landed $landed_url answered " . ( $landed ? $landed->[0] : "died: $land_err" );
+        }
+        {
+            # Tokens allowed changes nothing for a refusal: the
+            # typed text is the user's unsaved copy, not a page
+            # they chose to share.
+            local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+            my ($refused) = $post651->( '/', "typed $secret651, no sections either\n", mode => 'render' );
+            ok( $refused_editor651->( $refused, $secret651, 400 )
+                  && defined $bare_play651->( $refused, $secret651 ),
+                '651 hugo: with transient tokens allowed a refused editor still serves no token and a bare Play, an unsaved refusal never minted into a share URL' )
+              or diag 'answered ' . ( $refused
+                  ? "$refused->[0] tokens=" . scalar( () = $refused->[2] =~ /token=/g ) : 'nothing' );
+            my ($normal) = $post651->( '/',
+                "TITLE: Pin651 hugo\n$sep651\nHTML: <p>hugo-share-651</p>\n", mode => 'render' );
+            ok( $rendered651->( $normal, 'hugo-share-651' ) && $normal->[2] =~ /token=/,
+                '651 control: a normal transient page with tokens allowed renders whole and keeps its share token, only the refused editor losing one' )
+              or diag 'answered ' . ( $normal ? "$normal->[0] $normal->[1]" : 'nothing' );
+        }
+    }
+}
+
 # Issue 630, the acknowledgement content type, Hugo's ruling
 # relayed by Ryan: the gap RESIDUALS named - ddFetchAutosave
 # parses the answer as JSON whatever the answer calls itself -
@@ -11473,7 +14115,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
 # so every cell number the POD above cites stands where it stood.
 {
     SKIP: {
-        skip 'node is not available on this machine', 22 if !command_in_path('node');
+        skip 'node is not available on this machine', 39 if !command_in_path('node');
 
         my $sep630 = ':' . ( '-' x 80 ) . ':';
         $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
@@ -11509,13 +14151,22 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 ack_type_commajson_then_play ack_type_commahtml_then_play
                 ack_type_missing_then_close
                 ack_type_html_blur_again ack_type_genuine_then_play
-                ack_type_case_then_play ack_type_bare_then_play ) ],
+                ack_type_case_then_play ack_type_bare_then_play
+                ack_type_nbsp_trail_then_play ack_type_nbsp_semi_then_play
+                ack_type_nbsp_value_then_play ack_type_vtab_then_play
+                ack_type_ctrl_quoted_then_play ack_type_del_quoted_then_play
+                ack_type_ctrl_escaped_then_play ack_type_tab_ows_then_play
+                ack_type_quoted_escapes_then_play
+                ack_type_quoted_delims_then_play ) ],
             has_play_url => $play_url630 ne '' ? 1 : 0,
             play_url     => $play_url630,
             form_action  => $form_action630,
             inputs       => \@inputs630,
         } );
-        my $facts630 = $exit630 == 0 ? eval { JSON::PP->new->decode($out630) } : undef;
+        # Node writes UTF-8; decoded as such, or the no-break
+        # space premise below reads back as its two bytes and
+        # every such cell reds on the harness, never the product.
+        my $facts630 = $exit630 == 0 ? eval { JSON::PP->new->utf8(1)->decode($out630) } : undef;
         ok( $facts630 && $facts630->{ack_type_genuine_then_play},
             '630 ack type: the real served editor script ran the content-type scenarios in the vm' )
           or diag "node exit $exit630: $err630";
@@ -11540,11 +14191,107 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 grep { $_->{accepted} } @{ $f->{fetches} || [] },
                 grep { $_->{accepted} } @{ $f->{beacons} || [] } );
         };
-        my $render630 = sub {
+        # Play judged where the user lands, the headline shape
+        # above, never a mode string beside a location: an edit
+        # submit carrying the marker with a separate navigation
+        # to the play url passed the old pair of greps whole
+        # while the submit itself landed back in the editor.
+        # Here the one submit after the acknowledgement is
+        # replayed to the real app exactly as captured and its
+        # redirects followed, or, with no submit standing, the
+        # accepted carrier already bridged for real is followed
+        # by exactly one navigation, fetched and followed the
+        # same way. Either road must land on the rendered page:
+        # 200 text/html, the typed marker standing, no editor
+        # form in it. The mechanism stays the developer's; the
+        # edit submit plus stray location is neither road.
+        my $request630 = sub {
+            my (%args) = @_;
+            my $r = eval {
+                $app->handle( %args, remote_addr => '127.0.0.1',
+                    headers => { host => '127.0.0.1' } );
+            };
+            return $r ? [ $r->[0], $r->[1], _drain( $r->[2] ) // '', $r->[3] || {} ] : undef;
+        };
+        my $get630 = sub {
+            my ($url) = @_;
+            $url //= '';
+            $url =~ s{\Ahttps?://[^/]+}{};
+            return undef if $url !~ m{\A/};
+            my ( $path, $query ) = split /\?/, $url, 2;
+            return $request630->(
+                path => $path, ( defined $query ? ( query => $query ) : () ) );
+        };
+        my $follow630 = sub {
+            my ($response) = @_;
+            for my $hop ( 1 .. 6 ) {
+                last if !$response || $response->[0] !~ /\A30[12378]\z/;
+                my $location = $response->[3]{Location} // '';
+                last if $location eq '' || $location =~ m{\Ahttps?://};
+                $response = $get630->($location);
+            }
+            return $response;
+        };
+        my $landed630 = sub {
+            my ($response) = @_;
+            return $response && $response->[0] == 200
+              && ( $response->[1] // '' ) =~ m{text/html}
+              && $response->[2] =~ /typed-marker-612/
+              && $response->[2] !~ /id="instruction-form"/;
+        };
+        my $navs_after630 = sub {
             my ($f) = @_;
-            return 1 if grep { ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} || [] };
-            return $play_url630 ne ''
-              && grep { /\A\Q$play_url630\E(?:\?|\z)/ } @{ $f->{navigations} || [] };
+            my @navs = @{ $f->{navigations} || [] };
+            my $stood = $f->{navsAfterAck} // 0;
+            return $stood <= @navs ? @navs[ $stood .. $#navs ] : ();
+        };
+        my $play_carried630 = sub {
+            my ($f) = @_;
+            return 0 if !defined $f->{seqAfterAck};
+            my @submits = grep { ( $_->{n} // 0 ) > $f->{seqAfterAck} }
+              @{ $f->{submits} || [] };
+            my @navs = $navs_after630->($f);
+            if (@submits) {
+                return 0 if @submits != 1 || @navs;
+                my ($submit) = @submits;
+                return 0
+                  if ( $submit->{instruction} // '' ) !~ /typed-marker-612/;
+                my $destination = $submit->{action} // '';
+                $destination =~ s{\Ahttps?://[^/]+}{};
+                return 0 if $destination !~ m{\A/};
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                return $landed630->( $follow630->( $request630->(
+                    path   => $path,
+                    ( defined $query ? ( query => $query ) : () ),
+                    method => 'POST',
+                    body   => join '&',
+                    map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
+                      sort keys %{ $submit->{fields} || {} },
+                ) ) ) ? 1 : 0;
+            }
+            my @flights = grep {
+                ( $_->{n} // 0 ) > $f->{seqAfterAck} && $_->{accepted}
+                  && ( ( $_->{instruction} // '' ) =~ /typed-marker-612/
+                    || ( $_->{body} // '' ) =~ /typed-marker-612/ )
+            } ( @{ $f->{fetches} || [] }, @{ $f->{beacons} || [] } );
+            return @flights && @navs == 1
+              && $landed630->( $follow630->( $get630->( $navs[0] ) ) ) ? 1 : 0;
+        };
+        # A close counts only what survives one: an accepted
+        # beacon, or an accepted keepalive fetch. An ordinary
+        # fetch the closing page may abandon and a form submit
+        # nobody navigates are no closing carrier, however
+        # whole the marker stands in them; Play above keeps the
+        # broader set, the page standing while it acts.
+        my $closing_carrier630 = sub {
+            my ($f) = @_;
+            return () if !defined $f->{seqAfterAck};
+            return grep {
+                ( $_->{n} // 0 ) > $f->{seqAfterAck} && $_->{accepted}
+                  && ( ( $_->{instruction} // '' ) =~ /typed-marker-612/
+                    || ( $_->{body} // '' ) =~ /typed-marker-612/ )
+            } ( @{ $f->{beacons} || [] },
+                grep { $_->{keepalive} } @{ $f->{fetches} || [] } );
         };
         # The staging every wrong name shares, judged so no cell
         # can pass or red on a damaged answer: the server's own
@@ -11559,6 +14306,8 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
               && ( $flight->{genuineContentType} // '' ) eq 'application/json; charset=utf-8'
               && ( defined $type
                     ? ( $flight->{answerContentType} // '' ) eq $type
+                      && join( ',', @{ $flight->{answerContentTypeCodes} || [] } )
+                        eq join( ',', map { ord } split //, $type )
                     : !defined $flight->{answerContentType} )
               && ( $ack->{saved} // 0 ) == 1
               && ( $ack->{id} // '' ) eq 'acktype630'
@@ -11585,8 +14334,28 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 'application/json, text/html',
                 'comma-joined application/json first, a duplicated header no single type' ],
             [ 'ack_type_commahtml_then_play', 'ack_type_commahtml',
-                'text/html, application/json',
-                'comma-joined application/json second, containment no media type' ],
+                'text/html, application/json', 'comma-joined application/json second, containment no media type' ],
+            [ 'ack_type_nbsp_trail_then_play', 'ack_type_nbsp_trail',
+                "application/json\x{00A0}",
+                'trailing a no-break space, which the JS space class waves through and HTTP optional whitespace, space and tab alone, never carries' ],
+            [ 'ack_type_nbsp_semi_then_play', 'ack_type_nbsp_semi',
+                "application/json\x{00A0}; charset=utf-8",
+                'with a no-break space before its parameter semicolon, no optional whitespace in that seat either' ],
+            [ 'ack_type_nbsp_value_then_play', 'ack_type_nbsp_value',
+                "application/json; charset=\x{00A0}utf-8",
+                'with a no-break space between the equals and the parameter value' ],
+            [ 'ack_type_vtab_then_play', 'ack_type_vtab',
+                "application/json\x0b",
+                'trailing a vertical tab, the same JS space class and no HTTP whitespace at all' ],
+            [ 'ack_type_ctrl_quoted_then_play', 'ack_type_ctrl_quoted',
+                "application/json; x=\"\x01\"",
+                'carrying a bare control inside a quoted parameter, which RFC 9110 qdtext never carries' ],
+            [ 'ack_type_del_quoted_then_play', 'ack_type_del_quoted',
+                "application/json; x=\"\x7f\"",
+                'carrying DEL inside a quoted parameter, outside qdtext with the controls' ],
+            [ 'ack_type_ctrl_escaped_then_play', 'ack_type_ctrl_escaped',
+                "application/json; x=\"\\\x01\"",
+                'carrying an escaped control in a quoted parameter, a quoted-pair being tab, space or visible text and never a control laundered by its backslash' ],
           )
         {
             my ( $name, $outcome, $type, $label ) = @$case;
@@ -11596,19 +14365,19 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                   && !( $f->{navsAfterAck} // 1 )
                   && !( $f->{submitsAfterAck} // 1 ),
                 "630 ack type: the server's own well-formed saved 1 acknowledgement for this page, $label, is a shown failure with no navigation to its play_url and no submit, never JSON parsed whatever the answer calls itself" )
-              or diag( JSON::PP->new->encode($f) );
-            ok( $carried_after630->($f) && $render630->($f),
-                "630 ack type: after that acknowledgement $label the edit stands unsaved and owed, so Play carries it whole again and opens the render, never a bare navigation over a save nobody may trust" )
-              or diag( JSON::PP->new->encode($f) );
+              or diag( JSON::PP->new->ascii(1)->encode($f) );
+            ok( $play_carried630->($f),
+                "630 ack type: after that acknowledgement $label the edit stands unsaved and owed, so Play carries it whole again and the road it took, its one submit replayed or its one navigation followed to the real app, lands on the rendered page carrying the typed marker with no editor form, never a bare navigation, and never an edit submit beside a stray location" )
+              or diag( JSON::PP->new->ascii(1)->encode($f) );
         }
 
         my $closed630 = $facts630->{ack_type_missing_then_close} || {};
         ok( $genuine630->( $closed630, 'ack_type_missing', undef )
               && $shown630->($closed630)
               && !( $closed630->{navsAfterAck} // 1 )
-              && $carried_after630->($closed630),
-            '630 ack type: closing over the edit whose genuine acknowledgement carried no Content-Type still carries it out on an accepted closing carrier, the shown failure never the last word' )
-          or diag( JSON::PP->new->encode($closed630) );
+              && $closing_carrier630->($closed630),
+            '630 ack type: closing over the edit whose genuine acknowledgement carried no Content-Type still carries it out on a carrier that survives a close, an accepted beacon or an accepted keepalive fetch and nothing else counted, the shown failure never the last word' )
+          or diag( JSON::PP->new->ascii(1)->encode($closed630) );
 
         my $again630 = $facts630->{ack_type_html_blur_again} || {};
         ok( $genuine630->( $again630, 'ack_type_html', 'text/html; charset=utf-8' )
@@ -11616,7 +14385,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
               && ( grep { ( $_->{outcome} // '' ) eq 'ok' } $carried_after630->($again630) )
               && !@{ $again630->{submits} || [] },
             '630 ack type: a wrong name is no 4xx refusal, so the same text blurred again with nothing typed autosaves by fetch again and is answered for real, never suppressed as a text the server refused in words' )
-          or diag( JSON::PP->new->encode($again630) );
+          or diag( JSON::PP->new->ascii(1)->encode($again630) );
 
         # The controls: believed means believed. No failure shown,
         # no carrier after the acknowledgement at all - Play over
@@ -11624,6 +14393,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         # of an edit the server just confirmed.
         my $believed630 = sub {
             my ($f) = @_;
+            my @navs630 = $navs_after630->($f);
             return !$shown630->($f)
               && !@{ $f->{alerts} || [] }
               && !( $f->{navsAfterAck} // 1 )
@@ -11631,7 +14401,8 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
               && !( grep { ( $_->{n} // 0 ) > $f->{seqAfterAck} }
                     @{ $f->{submits} || [] }, @{ $f->{fetches} || [] },
                     @{ $f->{beacons} || [] } )
-              && $render630->($f)
+              && @navs630 == 1
+              && $landed630->( $follow630->( $get630->( $navs630[0] ) ) )
               && !@{ $f->{errors} || [] };
         };
         my $genuine_f630 = $facts630->{ack_type_genuine_then_play} || {};
@@ -11642,19 +14413,1649 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                     eq 'application/json; charset=utf-8'
               && $believed630->($genuine_f630),
             '630 ack type control: the genuine application/json; charset=utf-8 acknowledgement is believed whole, no failure shown and no second carrier, Play opening the render bare' )
-          or diag( JSON::PP->new->encode($genuine_f630) );
+          or diag( JSON::PP->new->ascii(1)->encode($genuine_f630) );
         my $case630 = $facts630->{ack_type_case_then_play} || {};
         ok( $genuine630->( $case630, 'ack_type_case', 'Application/JSON ; charset=utf-8' )
               && $believed630->($case630),
             '630 ack type control: the same genuine acknowledgement spelled Application/JSON with whitespace before its parameters is the same media type and believed whole, case and spacing no refusal' )
-          or diag( JSON::PP->new->encode($case630) );
+          or diag( JSON::PP->new->ascii(1)->encode($case630) );
         my $bare630 = $facts630->{ack_type_bare_then_play} || {};
         ok( $genuine630->( $bare630, 'ack_type_bare', 'application/json' )
               && $believed630->($bare630),
             '630 ack type control: the same genuine acknowledgement as bare application/json, no parameters at all, is believed whole, parameters allowed and never required' )
-          or diag( JSON::PP->new->encode($bare630) );
+          or diag( JSON::PP->new->ascii(1)->encode($bare630) );
+        for my $case (
+            [ 'ack_type_tab_ows_then_play', 'ack_type_tab_ows',
+                "\tapplication/json\t;\tcharset\t=\tutf-8\t",
+                'with tab optional whitespace in every seat a space may stand, leading, trailing and around the semicolon and equals, the tightening to space and tab refusing neither' ],
+            [ 'ack_type_quoted_escapes_then_play', 'ack_type_quoted_escapes',
+                'application/json; x="a\\"b\\\\c"; charset=utf-8',
+                'carrying a quoted parameter with an escaped quote and an escaped backslash beside its charset, quoted-pair whole and never collateral of the control refusal' ],
+            [ 'ack_type_quoted_delims_then_play', 'ack_type_quoted_delims',
+                "application/json; x=\"a;b,c d\te\"",
+                'carrying semicolon, comma, space and tab inside one quoted parameter, qdtext whole, the delimiters inside the quotes no second parameter and no duplicated header' ],
+          )
+        {
+            my ( $name, $outcome, $type, $label ) = @$case;
+            my $f = $facts630->{$name} || {};
+            ok( $genuine630->( $f, $outcome, $type ) && $believed630->($f),
+                "630 ack type control: the same genuine acknowledgement $label, is believed whole, no failure shown and no second carrier, Play landing on the render bare" )
+              or diag( JSON::PP->new->ascii(1)->encode($f) );
+        }
     }
 }
+
+# Issue 625, the three faces the five TODO cells above named,
+# now standing live in place: the editor ddSource mojibake, the
+# clean Play canonical rewrite, and encoded internal bookmarks
+# opening a blank editor. All three are pre-existing on master,
+# no 612 regression (master versus pre-612 probe, 19 Dec 2026),
+# so no priority claim stands here and no release place is
+# claimed. Rulings pinned, Ryan's recommended set of 19 Dec
+# 2026. R1: a clean render goes by bare GET only for a saved
+# page with a play URL; the transient editor, a blank id and a
+# read-only skill page keep today's submit, each pinned as a
+# control below. Preview counts as Play under that ruling, but
+# no preview button is served at this head (issue 373 removed
+# it; the script lookup stands null-guarded), so there is no
+# preview press to drive honestly: a premise cell pins the
+# served shape instead, and it reds if a preview button returns
+# unpinned. R2: exactly one percent-decode at the bookmark
+# forward, the 656 rule, never two: a double-encoded spelling
+# must not reach the target, and a decoded dot segment or NUL
+# is refused in words. A %2F nested spelling is ruled (Ryan,
+# 19 Dec 2026, fault 7): a single %2F is the server's one
+# decode, so it is a real separator and the nested page is
+# legitimate, the same as 656; a double %252F never reaches
+# the nested page. No more than that is pinned. R3: ddSource
+# exact for saved and transient editors, script breakout
+# held; invalid UTF-8 on
+# disk and Latin-1 standing names stay 660. R5: the clean Play
+# cells need Node and skip named without it, DD_REQUIRE_NODE
+# bailing whole above; a skip is not a pass. No coverage
+# percentage anywhere, that gate removed 18 Dec 2026.
+{
+    my $sep625 = ':' . ( '-' x 80 ) . ':';
+    my $zh625    = "\x{4e2d}\x{6587}";
+    my $cafe625  = "caf\x{e9}";
+    my $emo625   = "\x{1F600}";
+    my $moji625  = "\x{e4}\x{b8}\x{ad}";
+    my $instr625 = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin625\n$sep625\nBOOKMARK: $id\n$sep625\nHTML: <p>$marker</p>\n";
+    };
+    my $request625 = sub {
+        my (%args) = @_;
+        my $response = eval {
+            my $r = $app->handle(
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+                %args,
+            );
+            [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
+        };
+        return ( $response, $@ );
+    };
+    my $text625 = sub {
+        my ($s) = @_;
+        $s //= '';
+        return $s if utf8::is_utf8($s);
+        return eval { decode( 'UTF-8', $s, FB_CROAK ) } // $s;
+    };
+    my $leaks625 = sub {
+        my ($body) = @_;
+        $body = $text625->($body);
+        return $body =~ /\Q$home\E/
+          || $body =~ /\.pm\s+line\s+\d+/
+          || $body =~ m{(?:\A|[\s"'(=])/(?:home|tmp|var|usr|opt)/}m
+          || $body =~ /(?<![A-Za-z])[A-Za-z]:\\/;
+    };
+    my $stand625 = sub {
+        my ( $id, $content ) = @_;
+        my $file = $store->page_file($id);
+        make_path( dirname($file) );
+        open my $fh, '>', $file or die "write $file: $!";
+        binmode $fh;
+        print {$fh} utf8::is_utf8($content) ? encode( 'UTF-8', $content ) : $content;
+        close $fh or die "close $file: $!";
+    };
+    my $post625 = sub {
+        my ( $path, $instruction ) = @_;
+        return $request625->(
+            path => $path, method => 'POST',
+            body => 'mode=edit&dd_autosave=1&instruction=' . uri_escape_utf8($instruction) );
+    };
+    my $ack625 = sub {
+        my ($response) = @_;
+        return undef if !$response;
+        my $body = $response->[2] // '';
+        $body = encode( 'UTF-8', $body ) if utf8::is_utf8($body);
+        return eval { JSON::PP->new->utf8(1)->decode($body) };
+    };
+    # The ddSource literal and its decoded text, both: the text
+    # judges exactness, the literal judges breakout.
+    my $source625 = sub {
+        my ($response) = @_;
+        return ( undef, undef ) if !$response;
+        my ($json) = $text625->( $response->[2] )
+          =~ /ddSource\.value = (".*")\s*;\nddLoadBlocks\(ddSource/s;
+        return ( undef, undef ) if !defined $json;
+        return ( $json, eval { JSON::PP->new->decode($json) } );
+    };
+    my $renders625 = sub {
+        my ( $response, $marker ) = @_;
+        return $response && $response->[0] == 200
+          && ( $response->[1] // '' ) =~ m{text/html}
+          && index( $text625->( $response->[2] ), $marker ) >= 0
+          && $text625->( $response->[2] ) !~ /id="instruction-form"/;
+    };
+    my $disk625 = sub {
+        my ($id) = @_;
+        my $disk = eval { $store->read_saved_entry($id) };
+        return defined $disk ? $text625->($disk) : undef;
+    };
+    # The 625 combination seam cells below (632 id 0, 658 judged
+    # modes, 20 Dec 2026) need CODE whose running can be counted,
+    # never merely looked for: one letter appended per execution,
+    # the counter read whole before and after, so no execution,
+    # one execution and a dead counter are three different answers.
+    my $counter625 = sub {
+        my ($file) = @_;
+        return '' if !open my $fh, '<', $file;
+        local $/;
+        my $text = <$fh> // '';
+        close $fh;
+        return $text;
+    };
+    my $coded625 = sub {
+        my ( $id, $marker, $name, $extra ) = @_;
+        $extra //= '';
+        my $file    = File::Spec->catfile( $home, $name );
+        my $spelled = $file;
+        $spelled =~ s{\\}{/}g;
+        $spelled =~ s/'/\\'/g;
+        return ( $file,
+            "TITLE: Pin625\n$sep625\nBOOKMARK: $id\n$sep625\n$extra"
+              . "HTML: <p>$marker</p>\n$sep625\n"
+              . "CODE1: open my \$a, '>>', '$spelled'; print \$a 'A'; close \$a;\n" );
+    };
+
+    # Group A, editor source. The two TODO cells above judge the
+    # saved ASCII-id and Chinese-id faces; these hold the fork
+    # through the store listing, the transient editor, breakout,
+    # CRLF and the controls.
+    {
+        my $id = $zh625 . 'fork625';
+        my ($seed) = $post625->( '/app/seeded625/edit',
+            "TITLE: $zh625 t625\n$sep625\nBOOKMARK: $id\n$sep625\nHTML: <p>$zh625 fork-mk625</p>\n" );
+        my $path = '/app/' . encode( 'UTF-8', $id );
+        my ($edit) = $request625->( path => "$path/edit" );
+        my ( undef, $source ) = $source625->($edit);
+        my ($resaved);
+        if ( defined $source ) {
+            my $typed = $source;
+            $typed =~ s/fork-mk625/fork-mk625X/;
+            ($resaved) = $post625->( "$path/edit", $typed );
+        }
+        my $ack = $ack625->($resaved);
+        my @listed = grep { index( $text625->($_), 'fork625' ) >= 0 }
+          eval { $store->list_saved_pages };
+        ok( $seed && $seed->[0] == 200 && defined $source
+              && $resaved && $resaved->[0] == 200
+              && $ack && ( $ack->{id} // '' ) eq $id
+              && @listed == 1 && $text625->( $listed[0] ) eq $id
+              && index( $disk625->($id) // '', "$zh625 fork-mk625X" ) >= 0,
+            '625 editor: one character typed from a Chinese id editor saves under that id alone, the store listing holding exactly the real page, never a mojibake fork beside it' )
+          or diag 'listed ' . scalar(@listed) . '; ack id codepoints '
+          . ( $ack ? join( ',', map { sprintf '%X', ord } split //, $ack->{id} // '' ) : 'none' );
+    }
+    {
+        my ($response) = $request625->(
+            path  => '/',
+            query => 'instruction=' . uri_escape_utf8(
+                "TITLE: $zh625 $emo625 t625\n$sep625\nBOOKMARK: trans625\n$sep625\n"
+                  . "HTML: <p>$zh625 $cafe625 $emo625 trans-mk625</p>\n" ) );
+        my ( undef, $source ) = $source625->($response);
+        ok( $response && $response->[0] == 200 && defined $source
+              && index( $source, "$zh625 $cafe625 $emo625 trans-mk625" ) >= 0
+              && index( $source, 'BOOKMARK: trans625' ) >= 0
+              && index( $source, $moji625 ) < 0,
+            '625 editor: a transient Chinese, cafe and emoji instruction loads into ddSource as the exact text, no mojibake, the same one site as the saved page' )
+          or diag 'answered ' . ( $response ? $response->[0] : 'none' )
+          . '; source ' . ( defined $source ? 'decoded' : 'none' );
+    }
+    {
+        my ($seed) = $post625->( '/app/seeded625/edit',
+            "TITLE: $zh625 t625\n$sep625\nBOOKMARK: evil625\n$sep625\n"
+              . "HTML: <p>$zh625 evil-mk625 </script><script>alert(625)</script> "
+              . "a<b> c>d e&f \x{2028}ls\x{2029}ps $emo625</p>\n" );
+        my $disk = $disk625->('evil625');
+        my ($edit) = $request625->( path => '/app/evil625/edit' );
+        my ( $json, $source ) = $source625->($edit);
+        ok( $seed && $seed->[0] == 200 && defined $disk && defined $source
+              && $source eq $disk
+              && index( $source, '</script>' ) >= 0
+              && index( $source, "\x{2028}" ) >= 0 && index( $source, "\x{2029}" ) >= 0
+              && index( $json, '<' ) < 0 && index( $json, '>' ) < 0
+              && index( $json, '&' ) < 0,
+            '625 editor: a page carrying a closing script tag, angle brackets, an ampersand, U+2028, U+2029 and emoji round trips ddSource byte for byte against the disk, the inline literal carrying no raw breakout character' )
+          or diag 'disk ' . length( $disk // '' ) . ' source ' . length( $source // '' )
+          . '; literal breakout '
+          . ( defined $json && $json =~ /[<>&]/ ? 'yes' : 'no' );
+    }
+    {
+        $stand625->( 'raw625',
+            "TITLE: $zh625 raw625\r\n$sep625\r\nBOOKMARK: raw625\r\n$sep625\r\n"
+              . "HTML: <p>$zh625 raw-mk625  </p>   \r\n" );
+        my $disk = $disk625->('raw625');
+        my ($edit) = $request625->( path => '/app/raw625/edit' );
+        my ( undef, $source ) = $source625->($edit);
+        ok( defined $disk && index( $disk, "\r\n" ) >= 0
+              && index( $disk, '</p>   ' ) >= 0
+              && defined $source && $source eq $disk,
+            '625 editor: a CRLF page with trailing spaces and Chinese text loads into ddSource byte for byte against the disk, line endings and spaces never normalised away' )
+          or diag 'disk ' . length( $disk // '' ) . ' source ' . length( $source // '' );
+    }
+    {
+        my ($seed) = $post625->( '/app/seeded625/edit', $instr625->( 'plain625', 'plain-mk625' ) );
+        my $disk = $disk625->('plain625');
+        my ($edit) = $request625->( path => '/app/plain625/edit' );
+        my ( undef, $source ) = $source625->($edit);
+        my ($resaved);
+        if ( defined $source ) {
+            my $typed = $source;
+            $typed =~ s/plain-mk625/plain-mk625X/;
+            ($resaved) = $post625->( '/app/plain625/edit', $typed );
+        }
+        my $ack = $ack625->($resaved);
+        ok( $seed && $seed->[0] == 200 && defined $source && $source eq ( $disk // '' )
+              && $resaved && $resaved->[0] == 200
+              && $ack && ( $ack->{id} // '' ) eq 'plain625'
+              && index( $disk625->('plain625') // '', 'plain-mk625X' ) >= 0,
+            '625 editor control: a pure ASCII page loads ddSource byte for byte and one typed character saves acked under the same id, green before the fix and after' )
+          or diag 'source ' . ( defined $source ? 'decoded' : 'none' );
+    }
+    {
+        my $id   = $zh625 . 'target625';
+        my $path = '/app/' . encode( 'UTF-8', $id );
+        my ($seed) = $post625->( '/app/seeded625/edit',
+            "TITLE: $zh625 t625\n$sep625\nBOOKMARK: $id\n$sep625\nHTML: <p>zh-mk625</p>\n" );
+        my ($source_page) = $request625->( path => "$path/source" );
+        my ($rendered)    = $request625->( path => $path, query => 'dd_render=1' );
+        ok( $seed && $seed->[0] == 200
+              && $source_page && $source_page->[0] == 200
+              && index( $text625->( $source_page->[2] ), $zh625 ) >= 0
+              && index( $text625->( $source_page->[2] ), $moji625 ) < 0
+              && $renders625->( $rendered, 'zh-mk625' )
+              && index( $text625->( $rendered->[2] ), $zh625 ) >= 0,
+            '625 editor control: the source route and the rendered Chinese page stand exact, no mojibake, so a fix at the wrong layer reds here' )
+          or diag 'source ' . ( $source_page ? $source_page->[0] : 'none' )
+          . ' render ' . ( $rendered ? $rendered->[0] : 'none' );
+    }
+    {
+        my ($edit) = $request625->( path => '/app/plain625/edit' );
+        my $html = $edit ? $text625->( $edit->[2] ) : '';
+        ok( $edit && $edit->[0] == 200
+              && $html =~ /id="play-button"[^>]*data-play-url="[^"]+"/
+              && $html !~ /id="editor-preview-button"/,
+            '625 clean premise: the saved editor serves Play with a play URL and no preview button at this head, issue 373 having removed it, so the clean render ruling has one press to judge and a returning preview button reds here unpinned' )
+          or diag 'answered ' . ( $edit ? $edit->[0] : 'none' );
+    }
+
+    # Group C, internal bookmarks. The two TODO cells above judge
+    # the encoded Chinese and space faces; these hold the
+    # unencoded twins, cafe, query, chain, the negatives a decode
+    # can do harm through, and the controls. Targets stand first
+    # and direct renders are premises inside the cells, so a
+    # blank editor can never be blamed on a missing page.
+    $post625->( '/app/seeded625/edit', $instr625->( 'a b target625', 'space-mk625' ) );
+    $post625->( '/app/seeded625/edit', $instr625->( $cafe625 . '625', 'cafe-mk625' ) );
+    my ($direct_space625) = $request625->( path => '/app/a b target625', query => 'dd_render=1' );
+    my ($direct_zh625) = $request625->(
+        path => '/app/' . encode( 'UTF-8', $zh625 . 'target625' ), query => 'dd_render=1' );
+    my $jump625 = sub {
+        my ( $id, $target, $query ) = @_;
+        $stand625->( $id, $target );
+        return $request625->( path => "/app/$id", query => $query // 'dd_render=1' );
+    };
+    for my $case (
+        [ 'an unencoded space id', 'jumpus625', '/app/a b target625', 'space-mk625' ],
+        [ 'an unencoded Chinese id', 'jumpuz625', "/app/${zh625}target625", 'zh-mk625' ],
+        [ 'an encoded cafe id', 'jumpcafe625',
+            '/app/' . uri_escape( encode( 'UTF-8', $cafe625 . '625' ) ), 'cafe-mk625' ],
+      )
+    {
+        my ( $label, $id, $target, $marker ) = @$case;
+        my ( $response, $error ) = $jump625->( $id, $target );
+        ok( $renders625->( $direct_space625, 'space-mk625' )
+              && $renders625->( $direct_zh625, 'zh-mk625' )
+              && $renders625->( $response, $marker ),
+            "625 bookmark: an internal bookmark to $label renders the target marker whole, the direct pages standing as the premise, never a blank editor" )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        $stand625->( 'a b out625', 'https://example.test/out625' );
+        my ( $response, $error ) = $jump625->(
+            'jumpq625', '/app/a%20b%20out625?keep625=%E4%B8%AD%2520&dd_play=1',
+            'incoming625=2&dd_render=1' );
+        my $location = $response ? ( $response->[3]{Location} // '' ) : '';
+        ok( $response && $response->[0] == 302
+              && $location =~ m{\Ahttps://example\.test/out625\?}
+              && $location =~ /[?&]keep625=%E4%B8%AD%2520(?:&|\z)/
+              && $location =~ /[?&]incoming625=2(?:&|\z)/
+              && $location !~ /dd_play|dd_render/,
+            '625 bookmark: an encoded target carrying its own query forwards with that query and the incoming pair both whole and the editor markers stripped, the decode never re-decoding the query beside it' )
+          or diag "location $location $error";
+    }
+    {
+        $stand625->( 'chain b625x', '/app/a%20b%20target625' );
+        my ( $response, $error ) = $jump625->( 'chaina625x', '/app/chain%20b625x' );
+        ok( $renders625->( $response, 'space-mk625' ),
+            '625 bookmark: a chain of two internal bookmarks, both hops encoded, ending at an encoded space id renders the target whole, each forward decoding its own stored URL once' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        # Literal-percent pages stand, so exactly one decode is
+        # judged by which page renders, never by a blank 200.
+        $stand625->( 'a%20b%20target625', $instr625->( 'a%20b%20target625', 'literal-mk625' ) );
+        my ( $response, $error ) = $jump625->( 'jumpdbl625', '/app/a%2520b%2520target625' );
+        ok( $renders625->( $response, 'literal-mk625' )
+              && index( $text625->( $response->[2] ), 'space-mk625' ) < 0,
+            '625 bookmark negative: a double-encoded space spelling renders the standing literal percent page after exactly one decode, never the space target and never a blank editor' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+        $stand625->( '%zz625', $instr625->( '%zz625', 'zz-mk625' ) );
+        ( $response, $error ) = $jump625->( 'jumpzz625', '/app/%zz625' );
+        ok( $response && !$leaks625->( $response->[2] )
+              && ( $renders625->( $response, 'zz-mk625' )
+                || ( $response->[0] >= 400 && $response->[0] < 500 && $text625->( $response->[2] ) =~ /[A-Za-z]{3,}/ ) ),
+            '625 bookmark negative: a malformed percent spelling renders its standing literal page or is refused 4xx in words, never a blank 200, a 500 or a leaked path' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+        ( $response, $error ) = $jump625->( 'jumptrunc625', '/app/%E4%B8625' );
+        ok( $response && $response->[0] == 400
+              && $text625->( $response->[2] ) eq "Invalid bookmark target\n" && !$leaks625->( $response->[2] ),
+            '625 bookmark negative: a truncated UTF-8 spelling is refused exact 400 Invalid bookmark target, never a 404 from dispatch, a blank 200, a 500 or a leaked path' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        # Fault 7, ruled by Ryan 19 Dec 2026: a single %2F is
+        # the server's one decode, so the nested page it names
+        # is legitimate, the same as 656; a double %252F never
+        # reaches the nested page. Both pages stand, so exactly
+        # one decode is judged by which page renders: no decode
+        # leaves the single spelling on the literal page, two
+        # decodes put the double spelling on the nested one.
+        # The dot segment controls below still stand: a
+        # legitimate separator never legitimises a dot segment.
+        $stand625->( 'nest625/inner625', $instr625->( 'nest625/inner625', 'nested-mk625' ) );
+        $stand625->( 'nest625%2Finner625',
+            $instr625->( 'nest625%2Finner625', 'literal-slash-mk625' ) );
+        my ($direct_nested625) = $request625->(
+            path => '/app/nest625/inner625', query => 'dd_render=1' );
+        my $stood625 = $renders625->( $direct_nested625, 'nested-mk625' )
+          && index( $disk625->('nest625%2Finner625') // '', 'literal-slash-mk625' ) >= 0;
+        my ( $response, $error ) = $jump625->( 'jumpslash625', '/app/nest625%2Finner625' );
+        ok( $stood625 && $renders625->( $response, 'nested-mk625' )
+              && index( $text625->( $response->[2] ), 'literal-slash-mk625' ) < 0,
+            '625 bookmark: a single %2F spelling renders the nested page whole after the one decode, a real separator and legitimate, never the literal percent page beside it or a blank editor' )
+          or diag $response ? "answered $response->[0], premise "
+          . ( $stood625 ? 'stood' : 'did not stand' ) . ', literal marker '
+          . ( index( $text625->( $response->[2] ), 'literal-slash-mk625' ) >= 0 ? 'seen' : 'absent' )
+          : 'died: ' . substr( $error // '', 0, 160 );
+        ( $response, $error ) = $jump625->( 'jumpdblslash625', '/app/nest625%252Finner625' );
+        ok( $stood625 && $renders625->( $response, 'literal-slash-mk625' )
+              && index( $text625->( $response->[2] ), 'nested-mk625' ) < 0,
+            '625 bookmark negative: a double %252F spelling renders the standing literal percent page after exactly one decode, never the nested page and never a blank editor' )
+          or diag $response ? "answered $response->[0], premise "
+          . ( $stood625 ? 'stood' : 'did not stand' ) . ', nested marker '
+          . ( index( $text625->( $response->[2] ), 'nested-mk625' ) >= 0 ? 'seen' : 'absent' )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    for my $case (
+        # CodeRabbit, 20 Dec 2026: exact status and exact
+        # fixed body per case, never any 4xx in words. The NUL
+        # shared a loop accepting 400-499, so a mutant dropping
+        # \x00 from the control class dispatches it downstream
+        # (proven: 400 Invalid page id) and would green the
+        # whole file. Controls are
+        # refused by the bookmark road itself; dot segments
+        # decode lawfully and are refused downstream as page
+        # ids, which is their standing exact answer.
+        [ 'an encoded dot segment with an encoded slash, a standing 400 control', 'jumpdot625', '/app/%2e%2e%2fplain625', "Invalid page id\n" ],
+        [ 'an encoded dot segment before a real slash, a standing 400 control',   'jumpdotb625', '/app/%2e%2e/plain625', "Invalid page id\n" ],
+        [ 'an encoded NUL behind a standing page, the real defect here',        'jumpnul625', '/app/plain625%00junk625', "Invalid bookmark target\n" ],
+      )
+    {
+        my ( $label, $id, $target, $body625 ) = @$case;
+        my ( $response, $error ) = do {
+            local $SIG{__WARN__} = sub { };
+            $jump625->( $id, $target );
+        };
+        ok( $response && $response->[0] == 400
+              && $text625->( $response->[2] ) eq $body625
+              && !$renders625->( $response, 'plain-mk625' )
+              && !$leaks625->( $response->[2] ),
+            "625 bookmark negative: $label is refused exact 400 in its fixed words after the one decode, never dispatched to a 404, truncated onto the standing page, or answered with a path" )
+          or diag $response ? "answered $response->[0]: " . substr( $text625->( $response->[2] ), 0, 120 )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        my ( $response, $error ) = $jump625->( 'jumpplain625', '/app/plain625' );
+        ok( $renders625->( $response, 'plain-mk625' ),
+            '625 bookmark control: a plain ASCII internal bookmark still renders its target whole' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    for my $case (
+        [ 'an external https target', 'jumpext625',
+            'https://example.test/p%20a?x=%E4%B8%AD&keep625=1',
+            qr{\Ahttps://example\.test/p%20a\?} ],
+        [ 'a scheme-relative target', 'jumpsr625',
+            '//example.test/p%20a?keep625=1', qr{\A//example\.test/p%20a\?} ],
+      )
+    {
+        my ( $label, $id, $target, $shape ) = @$case;
+        my ( $response, $error ) = $jump625->( $id, $target, 'incoming625=2&dd_render=1' );
+        my $location = $response ? ( $response->[3]{Location} // '' ) : '';
+        ok( $response && $response->[0] == 302 && $location =~ $shape
+              && $location =~ /[?&]keep625=1(?:&|\z)/
+              && $location =~ /[?&]incoming625=2(?:&|\z)/
+              && $location !~ /dd_render/
+              && ( $target !~ /%E4/ || $location =~ /x=%E4%B8%AD/ ),
+            "625 bookmark control: $label redirects with its percent spellings byte for byte, ordinary pairs whole and the marker stripped, the internal decode never touching an external URL" )
+          or diag "location $location $error";
+    }
+
+
+    # CodeRabbit, PR 681, 20 Dec 2026: the one decode makes an
+    # encoded self bookmark reach itself, and the forward had no
+    # cycle or depth guard at all, literal cycles pre-existing.
+    # The class is pinned, never the encoded spelling alone. A
+    # dispatch counter is the hard guard in the test itself:
+    # forty dispatches and it dies, on every leg alike, so an
+    # unguarded product reds in seconds and no proof ever hangs
+    # on this cell. A correct refusal answers far under it.
+    {
+        my $guarded625 = sub {
+            my ($id, $query) = @_;
+            my $count = 0;
+            my $orig  = \&Developer::Dashboard::Web::App::dispatch_request;
+            my ( $response, $error );
+            {
+                no warnings 'redefine';
+                local *Developer::Dashboard::Web::App::dispatch_request = sub {
+                    die "CYCLEGUARD625\n" if ++$count > 40;
+                    return $orig->(@_);
+                };
+                ( $response, $error ) = $request625->(
+                    path => "/app/$id", query => $query // 'dd_render=1' );
+            }
+            return ( $response, $error, $count );
+        };
+        my $refused625 = sub {
+            my ( $response, $count ) = @_;
+            return $response && $response->[0] == 400
+              && $text625->( $response->[2] ) eq "Bookmark cycle\n"
+              && $count <= 12;
+        };
+        $stand625->( 'loop625e', "/app/%6Coop625e\n" );
+        $stand625->( 'loop625l', "/app/loop625l\n" );
+        my ( $enc, $enc_err, $enc_n ) = $guarded625->('loop625e');
+        my ( $lit, $lit_err, $lit_n ) = $guarded625->('loop625l');
+        ok( $refused625->( $enc, $enc_n ) && $refused625->( $lit, $lit_n )
+              && ( $disk625->('loop625e') // '' ) eq "/app/%6Coop625e\n"
+              && ( $disk625->('loop625l') // '' ) eq "/app/loop625l\n",
+            '625 bookmark cycle: an encoded self bookmark and its literal twin are each refused exact 400 Bookmark cycle well under the forty dispatch guard, no target reflected and both files byte for byte, never a request that never returns' )
+          or diag 'encoded ' . ( $enc ? $enc->[0] : "died $enc_err" ) . " dispatches $enc_n"
+          . '; literal ' . ( $lit ? $lit->[0] : "died $lit_err" ) . " dispatches $lit_n";
+        $stand625->( 'cyc a625', "/app/cyc%20b625\n" );
+        $stand625->( 'cyc b625', "/app/cyc%20a625\n" );
+        $stand625->( 'cycentry625', "/app/cyc%20a625\n" );
+        my ( $two, $two_err, $two_n )   = $guarded625->('cyc a625');
+        my ( $into, $into_err, $into_n ) = $guarded625->('cycentry625');
+        ok( $refused625->( $two, $two_n ) && $refused625->( $into, $into_n )
+              && ( $disk625->('cyc a625') // '' ) eq "/app/cyc%20b625\n"
+              && ( $disk625->('cyc b625') // '' ) eq "/app/cyc%20a625\n",
+            '625 bookmark cycle: a two entry encoded cycle and a plain entry chaining into it are refused exact 400 Bookmark cycle under the guard, the files whole, a self only check never passing here' )
+          or diag 'two ' . ( $two ? $two->[0] : "died $two_err" ) . " dispatches $two_n"
+          . '; into ' . ( $into ? $into->[0] : "died $into_err" ) . " dispatches $into_n";
+        $stand625->( 'hop5 625', "/app/plain625\n" );
+        $stand625->( "hop$_ 625", '/app/hop' . ( $_ + 1 ) . "%20625\n" ) for 1 .. 4;
+        my ( $chain, $chain_err, $chain_n ) = $guarded625->('hop1 625');
+        $stand625->( 'q2 625', "https://example.test/cycle625\n" );
+        $stand625->( 'q1 625', "/app/q2%20625?keep625=9&dd_render=1\n" );
+        my ( $out, $out_err, $out_n ) = $guarded625->( 'q1 625', 'incoming625=3&dd_play=1' );
+        my $location = $out ? ( $out->[3]{Location} // '' ) : '';
+        ok( $renders625->( $chain, 'plain-mk625' )
+              && $out && $out->[0] == 302
+              && $location =~ m{\Ahttps://example\.test/cycle625\?}
+              && $location =~ /[?&]keep625=9(?:&|\z)/
+              && $location =~ /[?&]incoming625=3(?:&|\z)/
+              && $location !~ /dd_render|dd_play/,
+            '625 bookmark cycle control: a legitimate five hop encoded acyclic chain renders its target whole and a chain out to an external target carries its own and the incoming pair with the markers stripped, the cycle guard never swallowing a real chain' )
+          or diag 'chain ' . ( $chain ? $chain->[0] : "died $chain_err" )
+          . " dispatches $chain_n; location $location $out_err";
+        # Hostile: no depth cap may hide behind the five hop
+        # control, the visited set is one request only, a nested
+        # encoded-slash cycle is the same class, and a chain to
+        # an invalid target keeps that refusal, never relabelled.
+        $stand625->( 'long20-625', "/app/plain625\n" );
+        $stand625->( "long$_-625", '/app/long' . ( $_ + 1 ) . "-625\n" ) for 1 .. 19;
+        my ( $long, $long_err, $long_n )   = $guarded625->('long1-625');
+        my ( $again, $again_err, $again_n ) = $guarded625->('long1-625');
+        $stand625->( 'nest625/inner', "/app/nest625%2Finner\n" );
+        my ( $nest, $nest_err, $nest_n ) = $guarded625->('nest625/inner');
+        $stand625->( 'toinvalid625', "/app/bad%FF625\n" );
+        $stand625->( 'viainvalid625', "/app/toinvalid625\n" );
+        my ( $inv, $inv_err, $inv_n ) = $guarded625->('viainvalid625');
+        ok( $renders625->( $long, 'plain-mk625' ) && $renders625->( $again, 'plain-mk625' )
+              && $refused625->( $nest, $nest_n )
+              && $inv && $inv->[0] == 400
+              && $text625->( $inv->[2] ) eq "Invalid bookmark target\n",
+            '625 bookmark cycle hostile: a twenty hop acyclic chain renders whole twice in two requests, so no depth cap and no chain state shared across requests, a nested encoded slash self cycle is refused exact Bookmark cycle, and a chain to an invalid target keeps exact Invalid bookmark target' )
+          or diag 'long ' . ( $long ? $long->[0] : "died $long_err" ) . " $long_n; again "
+          . ( $again ? $again->[0] : "died $again_err" ) . " $again_n; nest "
+          . ( $nest ? $nest->[0] : "died $nest_err" ) . " $nest_n; invalid "
+          . ( $inv ? "$inv->[0] " . $text625->( $inv->[2] ) : "died $inv_err" ) . " $inv_n";
+    }
+
+    # Group B, clean Play in the Node vm, the real served script
+    # and the real app through the bridge. The capture carries
+    # the served form and Play attributes whole into the stubs,
+    # so a server-emitted saved-page signal, whatever its
+    # spelling, is judged by outcome and never lost by the
+    # harness. Clean is judged as no instruction carrier, a
+    # navigation to the render destination that renders whole
+    # when followed, and the disk byte for byte after replay.
+    SKIP: {
+        skip 'node is not available on this machine, the 625 clean Play cells cannot run and their skip is not a pass', 12
+          if !command_in_path('node');
+        my $decoded625 = sub {
+            my ($value) = @_;
+            return '' if !defined $value;
+            $value =~ s/&lt;/</g;
+            $value =~ s/&gt;/>/g;
+            $value =~ s/&quot;/"/g;
+            $value =~ s/&#39;/'/g;
+            $value =~ s/&amp;/&/g;
+            return $value;
+        };
+        my $attrs625 = sub {
+            my ($attrs) = @_;
+            my %out;
+            while ( ( $attrs // '' ) =~ /([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g ) {
+                $out{$1} = $decoded625->( $2 // $3 // $4 // '' );
+            }
+            return \%out;
+        };
+        my $capture625 = sub {
+            my ( $scenario, $extra, %where ) = @_;
+            my ($edit) = $request625->(%where);
+            my $html = $edit ? $text625->( $edit->[2] ) : '';
+            $extra ||= {}; if ( my $hook = delete $extra->{after_load} ) { $hook->() }
+            my ($script) = grep { /ddPlayButton/ } ( $html =~ /<script>(.*?)<\/script>/gs );
+            $script //= '';
+            if ( !( $extra || {} )->{real_blocks} ) {
+                $script =~ s/^ddSource\.value = .*;$//m;
+                $script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            }
+            my ( $form_attrs, $form_html ) =
+              $html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+            my ($body_attrs625) = $html =~ /<body([^>]*)>/;
+            my ($source_attrs625) = $html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/;
+            my ($play_attrs) = $html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+            my $form = $attrs625->($form_attrs);
+            my $play = $attrs625->($play_attrs);
+            my @inputs;
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $input = $attrs625->($1);
+                push @inputs, { ( map { $_ => $input->{$_} // '' } qw(id name value type) ), attrs => $input }
+                  if ( $input->{id} // '' ) ne 'instruction-mode'
+                  && ( ( $input->{name} // '' ) ne '' || ( $input->{id} // '' ) ne '' );
+            }
+            my %seen625;
+            my @page_ids = grep { !$seen625{$_}++ } ( $html =~ /\bid="([\w-]+)"/g );
+            my ( $out, $err, $exit ) = _run_driver( $driver, $script, {
+                scenarios    => [$scenario],
+                has_play_url => ( $play->{'data-play-url'} // '' ) ne '' ? 1 : 0,
+                play_url     => $play->{'data-play-url'} // '',
+                form_action  => $form->{action} // '',
+                form_attrs   => $form,
+                play_attrs   => $play,
+                body_attrs => $attrs625->($body_attrs625), source_attrs => $attrs625->($source_attrs625),
+                inputs       => \@inputs,
+                page_ids     => \@page_ids,
+                %{ $extra || {} },
+            } );
+            my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+            return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err",
+                $edit && $script ne '' && defined $play_attrs ? 1 : 0,
+                ( $play->{'data-play-url'} // '' ) ne '' ? 1 : 0, \@inputs );
+        };
+        my $carriers625 = sub {
+            my ($f) = @_;
+            return ( @{ $f->{fetches} || [] }, @{ $f->{beacons} || [] }, @{ $f->{submits} || [] } );
+        };
+        my $replay625 = sub {
+            my ($f) = @_;
+            my $last;
+            for my $submit ( @{ $f->{submits} || [] } ) {
+                my $destination = $submit->{action} // '';
+                $destination =~ s{\Ahttps?://[^/]+}{};
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                ($last) = $request625->(
+                    path => $path,
+                    ( defined $query ? ( query => $query ) : () ),
+                    method => 'POST',
+                    body => join '&',
+                    map { uri_escape_utf8($_) . '=' . uri_escape_utf8( $submit->{fields}{$_} // '' ) }
+                      sort keys %{ $submit->{fields} || {} },
+                );
+            }
+            return $last;
+        };
+        my $summary625 = sub {
+            my ($f) = @_;
+            return 'carriers ' . scalar @{ [ $carriers625->($f) ] }
+              . ' submits ' . scalar @{ $f->{submits} || [] }
+              . ' navigations ' . join( ',', @{ $f->{navigations} || [] } )
+              . ' alerts ' . scalar @{ $f->{alerts} || [] }
+              . ' errors ' . join( '; ', @{ $f->{errors} || [] } );
+        };
+        my $follow625 = sub {
+            my ($f) = @_;
+            my $destination = @{ $f->{navigations} || [] } ? $f->{navigations}[-1] : '';
+            return ( undef, '' ) if $destination eq '';
+            my ( $path, $query ) = split /\?/, $destination, 2;
+            my ($response) = $request625->(
+                path => uri_unescape($path),
+                ( defined $query ? ( query => $query ) : () ) );
+            return ( $response, $path );
+        };
+
+        for my $case (
+            [ 'a modern format page with an unknown section', 'cleanmodern625',
+                "=== TITLE ===\nPin625\n=== BOOKMARK ===\ncleanmodern625\n"
+                  . "=== FUTURE625 ===\nkeep-me-625\n=== HTML ===\n<p>modern-mk625</p>\n",
+                'modern-mk625' ],
+            [ 'odd spacing and section order', 'cleanodd625',
+                "HTML: <p>odd-mk625</p>\n$sep625\n\n\nBOOKMARK:   cleanodd625\n$sep625\n"
+                  . "TITLE: Pin625\n$sep625\nFUTURE625: keep-me-625\n",
+                'odd-mk625' ],
+          )
+        {
+            my ( $label, $id, $content, $marker ) = @$case;
+            $stand625->( $id, $content );
+            my ( $f, $err, $stood, $has_url, $inputs625 ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
+                path => "/app/$id/edit" );
+            my @ordering625 = grep { ( $_->{name} // '' ) eq 'dd_ordering'
+                  && ( $_->{id} // '' ) eq 'dd-ordering' && ( $_->{value} // '' ) ne '' }
+              @{ $inputs625 || [] };
+            $replay625->($f);
+            my ( $followed, $path ) = $follow625->($f);
+            ok( $stood && $has_url && @ordering625 == 1
+                  && !@{ [ $carriers625->($f) ] }
+                  && @{ $f->{navigations} || [] } == 1
+                  && $f->{navigations}[0] eq "/app/$id?dd_render=1"
+                  && $path eq "/app/$id"
+                  && $renders625->( $followed, $marker )
+                  && ( $disk625->($id) // '' ) eq $content
+                  && !@{ $f->{errors} || [] },
+                "625 clean: Play over $label nobody touched goes by bare GET to the render destination, renders whole, posts no instruction carrier and leaves the disk byte for byte, never a canonical rewrite" )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            my $content = "TITLE: Pin625\n$sep625\nBOOKMARK: cleanclose625\n$sep625\n"
+              . "FUTURE625: keep-me-625\n$sep625\nHTML: <p>close-mk625</p>\n";
+            $stand625->( 'cleanclose625', $content );
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_close625', { loaded_instruction => $content, real_blocks => 1 },
+                path => '/app/cleanclose625/edit' );
+            $replay625->($f);
+            my @warned = grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' }
+              @{ $f->{beforeunload} || [] };
+            ok( $stood && @{ $f->{navigations} || [] } && !@{ [ $carriers625->($f) ] }
+                  && !@warned && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
+                  && ( $disk625->('cleanclose625') // '' ) eq $content,
+                '625 clean: a clean Play then beforeunload and close leaves no late carrier, no warning and no alert, the disk byte for byte, the bare GET never believed unsaved' )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            my $id = $zh625 . 'clean625';
+            my $content = "TITLE: $zh625 Pin625\n$sep625\nBOOKMARK: $id\n$sep625\n"
+              . "FUTURE625: keep-me-625\n$sep625\nHTML: <p>$zh625 zhclean-mk625</p>\n";
+            $stand625->( $id, $content );
+            my ( $f, $err, $stood, $has_url ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
+                path => '/app/' . encode( 'UTF-8', $id ) . '/edit' );
+            $replay625->($f);
+            my ($followed) = $follow625->($f);
+            ok( $stood && $has_url && !@{ [ $carriers625->($f) ] }
+                  && $renders625->( $followed, 'zhclean-mk625' )
+                  && ( $disk625->($id) // '' ) eq $content && !@{ $f->{errors} || [] },
+                '625 clean: Play over a real Chinese page loaded through its own ddSource and blocks goes by bare GET, renders whole, posts no carrier of any kind and leaves the disk byte for byte' )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instr625->( 'typed625', 'typed-old-625' ) ) );
+            my ( $f, $err, $stood ) = $capture625->(
+                'capture_play',
+                { loaded_instruction => $instr625->( 'typed625', 'typed-old-625' ),
+                  instruction        => $instr625->( 'typed625', 'typed-new-625' ) },
+                path => '/app/typed625/edit' );
+            $replay625->($f);
+            my @carrying = grep { ( $_->{instruction} // '' ) =~ /typed-new-625/
+                  || ( $_->{body} // '' ) =~ /typed-new-625/ } $carriers625->($f);
+            ok( $stood && @carrying == 1
+                  && ( @{ $f->{navigations} || [] }
+                    || grep { ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} || [] } )
+                  && index( $disk625->('typed625') // '', 'typed-new-625' ) >= 0
+                  && !@{ $f->{errors} || [] },
+                '625 clean control: typed then Play still leaves exactly one carrier for the typed text, opens the render and stores it, the clean guard never swallowing an edit' )
+              or diag "$err; carrying " . scalar(@carrying) . '; ' . $summary625->($f);
+        }
+        {
+            my $content = $instr625->( 'transplay625', 'trans-play-625' );
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
+                path => '/', query => 'instruction=' . uri_escape_utf8($content) );
+            my $answered = $replay625->($f);
+            # Issue 651 trued this cell's meaning, 19 Dec 2026: the
+            # named page that submit saves no longer renders at the
+            # root it was posted to - the root road answers the one
+            # 303 landing where the page was written. The 625 pin
+            # stands whole (exactly one render submit, no bare GET
+            # navigation) and the marker is read where the browser
+            # reads it, after that exact landing and no other: a
+            # 200 in place, another status or another destination
+            # is red here, never forgiven by following anything.
+            my $location = $answered ? ( $answered->[3]{Location} // '' ) : '';
+            my ($landed) = $location eq '/app/transplay625?dd_render=1'
+              ? $request625->( path => '/app/transplay625', query => 'dd_render=1' )
+              : (undef);
+            ok( $stood && @{ $f->{submits} || [] } == 1 && !@{ $f->{navigations} || [] }
+                  && $answered && $answered->[0] == 303
+                  && $location eq '/app/transplay625?dd_render=1'
+                  && $landed && $landed->[0] == 200
+                  && index( $text625->( $landed->[2] ), 'trans-play-625' ) >= 0
+                  && index( $disk625->('transplay625') // '', 'trans-play-625' ) >= 0
+                  && ( $f->{submits}[0]{mode} // '' ) eq 'render'
+                  && !@{ $f->{errors} || [] },
+                '625 clean control: an untouched transient editor keeps today submit in render mode, no disk page standing behind a bare GET, and the named page it saves lands by the 651 303 exact where it was written, rendering whole there' )
+              or diag "$err; answered " . ( $answered ? "$answered->[0] $location" : 'nothing' )
+                . '; ' . $summary625->($f);
+        }
+        {
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_unknown', { real_blocks => 1 },
+                path => '/app/blank625x/edit' );
+            my $answered = $replay625->($f);
+            ok( $stood && $answered && $answered->[0] < 500
+                  && !@{ $f->{navigations} || [] }
+                  && @{ $f->{submits} || [] } == 1
+                  && ( $f->{submits}[0]{mode} // '' ) eq 'render'
+                  && !@{ $f->{errors} || [] },
+                '625 clean control: a real blank editor, scaffold and all, for an id that did not stand keeps today submit replayed to the real app, never a bare GET of a page nobody saved' )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            my $dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
+                'skill625', 'dashboards' );
+            make_path($dir);
+            my $file = File::Spec->catfile( $dir, 'page625' );
+            my $content = $instr625->( 'skill625/page625', 'skill-mk625' );
+            open my $fh, '>', $file or die "write $file: $!";
+            print {$fh} $content;
+            close $fh or die "close $file: $!";
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
+                path => '/app/skill625/page625/edit' );
+            my $answered = $replay625->($f);
+            my $after = do { open my $d, '<', $file; local $/; my $t = <$d>; close $d; $t };
+            ok( $stood && @{ $f->{submits} || [] } == 1
+                  && ( $f->{submits}[0]{mode} // '' ) eq 'render'
+                  && $answered && $answered->[0] < 500 && $after eq $content && !@{ $f->{errors} || [] },
+                '625 clean control: an untouched read-only skill page keeps today render submit and its file stands byte for byte, the refused-save face never turned into a bare GET' )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            # The 625/651 seam itself, 19 Dec 2026: a refused form
+            # save answers the editor standing on the saved route,
+            # the one editor that could carry the clean signal by
+            # kind alone. It must carry neither signal - the disk
+            # behind it is the old page, not the typed text, and
+            # the text stands unsaved, never loaded - so Play
+            # nobody touched since the refusal posts the standing
+            # text whole and meets the refusal again, never a bare
+            # GET rendering the old page over the only copy.
+            $stand625->( 'seam625', $instr625->( 'seam625', 'seam-old-625' ) );
+            $stand625->( 'seamdir625/child625', $instr625->( 'seamdir625/child625', 'seam-child-625' ) );
+            my $typed = $instr625->( 'seamdir625', 'refused-seam-625' );
+            my %refusal = (
+                path => '/app/seam625/edit', method => 'POST',
+                body => 'mode=render&instruction=' . uri_escape_utf8($typed) );
+            my ($refused) = $request625->(%refusal);
+            my $refused_html = $refused ? $text625->( $refused->[2] ) : '';
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $typed, real_blocks => 1 },
+                %refusal );
+            my $answered = $replay625->($f);
+            ok( $refused && $refused->[0] == 400
+                  && $refused_html =~ /id="instruction-form"/
+                  && ( $refused_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/
+                    && $1 !~ /data-dd-saved-page/ )
+                  && $refused_html =~ /ddLoadedInstruction = null;\s*<\/script>/
+                  && $stood && @{ $f->{submits} || [] } == 1
+                  && !@{ $f->{navigations} || [] }
+                  && ( $f->{submits}[0]{mode} // '' ) eq 'render'
+                  && $answered && $answered->[0] == 400
+                  && index( $text625->( $answered->[2] ), 'refused-seam-625' ) >= 0
+                  && index( $disk625->('seam625') // '', 'seam-old-625' ) >= 0
+                  && index( $disk625->('seamdir625/child625') // '', 'seam-child-625' ) >= 0
+                  && !@{ $f->{errors} || [] },
+                '625/651 seam: Play over a refused saved editor nobody touched since posts the standing text whole and meets the editor standing again, no saved-page signal, nothing loaded, never a bare GET of the old page over the refusal' )
+              or diag "$err; refused " . ( $refused ? $refused->[0] : 'nothing' )
+                . ' answered ' . ( $answered ? $answered->[0] : 'nothing' )
+                . ' mode ' . ( $f->{submits}[0]{mode} // 'none' )
+                . ' stood ' . ( $stood ? 1 : 0 )
+                . ' marker ' . ( $answered && index( $text625->( $answered->[2] ), 'refused-seam-625' ) >= 0 ? 1 : 0 )
+                . ' old ' . ( index( $disk625->('seam625') // '', 'seam-old-625' ) >= 0 ? 1 : 0 )
+                . ' child ' . ( index( $disk625->('seamdir625/child625') // '', 'seam-child-625' ) >= 0 ? 1 : 0 )
+                . '; ' . $summary625->($f);
+        }
+        {
+            # The 625/632 seam, 20 Dec 2026: id 0 is falsy in Perl
+            # and in the served script alike, and the JS half of its
+            # clean Play stood unrun anywhere - 632 judged the ajax
+            # routes, the cells above judged ids a truthiness check
+            # can never lose. A CODE page at 0, an unknown section
+            # a canonical rewrite would drop, nobody touching it:
+            # the editor capture itself runs no CODE (658, the
+            # counter empty after the whole capture, editor load
+            # and Play press alike), Play posts no carrier of any
+            # kind and navigates exactly once, to /app/0 with the
+            # render marker and nothing else, and that destination
+            # followed renders the page whole with the CODE live
+            # there - so the empty counter was the editor and the
+            # press, never a counter nothing can move - the disk
+            # byte for byte throughout. On the 625 branch alone,
+            # before 658 and 632 land under it, the editor may
+            # still prepare the page: that red is the combination
+            # demanded, not a branch fault.
+            my ( $counter, $content ) = $coded625->(
+                '0', 'zero-clean-mk625', 'counter-zero625.txt',
+                "FUTURE625: keep-zero-625\n$sep625\n" );
+            $stand625->( '0', $content );
+            my ($edit) = $request625->( path => '/app/0/edit' );
+            my ( undef, $source ) = $source625->($edit);
+            my $premise = $edit && $edit->[0] == 200
+              && defined $source && $source eq $content
+              && $counter625->($counter) eq '';
+            my ( $f, $err, $stood, $has_url ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
+                path => '/app/0/edit' );
+            my $after_capture = $counter625->($counter);
+            $replay625->($f);
+            my @navigations = @{ $f->{navigations} || [] };
+            my ( $followed, $path ) = $follow625->($f);
+            ok( $premise && $stood && $has_url
+                  && $after_capture eq ''
+                  && !@{ [ $carriers625->($f) ] }
+                  && @navigations == 1
+                  && $navigations[0] eq '/app/0?dd_render=1'
+                  && $path eq '/app/0'
+                  && $renders625->( $followed, 'zero-clean-mk625' )
+                  && $counter625->($counter) =~ /\AA+\z/
+                  && ( $disk625->('0') // '' ) eq $content
+                  && !@{ $f->{errors} || [] },
+                '625/632 seam: clean Play over a CODE page at id 0 nobody touched runs no CODE in the editor or the press, posts no carrier, navigates exactly once to /app/0?dd_render=1, renders whole there with the CODE live and leaves the disk byte for byte, the falsy id never lost in the script' )
+              or diag "$err; premise " . ( $premise ? 1 : 0 )
+              . " counter after capture [$after_capture] after render ["
+              . $counter625->($counter) . ']; ' . $summary625->($f);
+        }
+
+        {
+            # Moved disk (20 Dec): untouched editor, disk replaced
+            # after load. Bare GET must render newer disk, no
+            # carrier, no 409, nothing overwritten.
+            my $old = $instr625->( 'moved625', 'moved-old-625' );
+            my $new = $instr625->( 'moved625', 'moved-new-625' );
+            $stand625->( 'moved625', $old );
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_unknown',
+                { loaded_instruction => $old, real_blocks => 1,
+                  after_load => sub { $stand625->( 'moved625', $new ) } },
+                path => '/app/moved625/edit' );
+            $replay625->($f);
+            my ($followed) = $follow625->($f);
+            ok( $stood && !@{ [ $carriers625->($f) ] }
+                  && $renders625->( $followed, 'moved-new-625' )
+                  && index( $text625->( $followed->[2] ), 'moved-old-625' ) < 0
+                  && ( $disk625->('moved625') // '' ) eq $new
+                  && !@{ $f->{errors} || [] },
+                '625 seam: an untouched editor over a disk moved under it bare-GETs the newer disk whole, no carrier, no 409 and nothing overwritten' )
+              or diag "$err; " . $summary625->($f);
+        }
+        {
+            # Refused then retyped identical: LOADED is null, so
+            # clean Play can never fire however exact the retype.
+            $stand625->( 'retype625', $instr625->( 'retype625', 'retype-old-625' ) );
+            $stand625->( 'retypedir625/child625', $instr625->( 'retypedir625/child625', 'retype-child-625' ) );
+            my $typed = $instr625->( 'retypedir625', 'refused-retype-625' );
+            my %refusal = ( path => '/app/retype625/edit', method => 'POST',
+                body => 'mode=render&instruction=' . uri_escape_utf8($typed) );
+            my ($refused) = $request625->(%refusal);
+            my $refused_html = $refused ? $text625->( $refused->[2] ) : '';
+            # Untouched control first: its submit IS the refused
+            # compose exact, the yardstick (not replayed).
+            my ($ctl) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $typed, real_blocks => 1 },
+                %refusal );
+            my $compose = @{ $ctl->{submits} || [] } == 1
+              ? ( $ctl->{submits}[0]{instruction} // '' ) : '';
+            my $old_disk = $disk625->('retype625');
+            my ( $f, $err, $stood ) = $capture625->(
+                'retype_identical_play625',
+                { loaded_instruction => $typed, real_blocks => 1 },
+                %refusal );
+            my $answered = $replay625->($f);
+            ok( $refused && $refused->[0] == 400
+                  && $refused_html =~ /id="instruction-form"/
+                  && $refused_html =~ /ddLoadedInstruction = null;\s*<\/script>/
+                  && index( $refused_html, 'refused-retype-625' ) >= 0
+                  && $compose ne '' && index( $compose, 'refused-retype-625' ) >= 0
+                  && $stood && ( $f->{retypedExact625} // 0 )
+                  && @{ $f->{submits} || [] } == 1
+                  && ( $f->{submits}[0]{mode} // '' ) eq 'render'
+                  && ( $f->{submits}[0]{instruction} // '' ) eq $compose
+                  && !@{ $f->{navigations} || [] }
+                  && $answered && $answered->[0] == 400
+                  && index( $text625->( $answered->[2] ), 'refused-retype-625' ) >= 0
+                  && ( $disk625->('retype625') // '' ) eq ( $old_disk // '' )
+                  && !@{ $f->{errors} || [] },
+                '625 seam: a refused editor retyped byte-identical still posts its text and never bare-GETs, nothing loaded can never be clean' )
+              or diag "$err; answered " . ( $answered ? $answered->[0] : 'none' ) . '; ' . $summary625->($f);
+        }
+    }
+
+    # The 625/658 seam, 20 Dec 2026, server side and on every
+    # machine, no Node in it. 625 decodes an encoded internal
+    # bookmark exactly once; 658 judges the mode at a destination
+    # that reads one, a skill page, and refuses a contradicted
+    # mode before execution. Neither suite stood the two together:
+    # 625 encoded bookmarks landed on saved pages, which read no
+    # mode, and the 658 judged cells arrived unencoded. A forward
+    # that dropped, rewrote or reordered the mode pairs on its way
+    # through the decode would pass both and run CODE here. The
+    # control beside it travels the same encoded forward, so the
+    # refusal can never pass on a dead route. On the 625 branch
+    # alone, before 658 lands under it, the contradicted cell reds
+    # by design: that red is the combination demanded.
+    {
+        my $dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
+            'skillseam625', 'dashboards' );
+        make_path($dir);
+        my $file = File::Spec->catfile( $dir, 'page625' );
+        my ( $counter, $content ) = $coded625->(
+            'skillseam625/page625', 'skill-seam-mk625', 'counter-skillseam625.txt' );
+        open my $fh, '>', $file or die "write $file: $!";
+        print {$fh} $content;
+        close $fh or die "close $file: $!";
+        # %73 is s: the stored target names the skill only after
+        # the one decode, never as it stands on disk.
+        $stand625->( 'fwdskillseam625', "/app/%73killseam625/page625\n" );
+        $stand625->( 'fwdskillqseam625', "/app/%73killseam625/page625?mode=edit\n" );
+        my @refused = (
+            ( $request625->( path => '/app/fwdskillseam625',
+                query => 'mode=edit&mode=render' ) )[0],
+            ( $request625->( path => '/app/fwdskillseam625',
+                query => 'mode=render&mode=edit' ) )[0],
+            ( $request625->( path => '/app/fwdskillqseam625',
+                query => 'mode=render' ) )[0],
+        );
+        my $after = do { open my $d, '<', $file; local $/; my $t = <$d>; close $d; $t };
+        ok( 3 == ( grep { $_ && $_->[0] == 400
+                    && $text625->( $_->[2] ) eq "Invalid mode\n"
+                    && index( $text625->( $_->[2] ), 'skill-seam-mk625' ) < 0
+                    && !$leaks625->( $_->[2] ) } @refused )
+              && $counter625->($counter) eq ''
+              && $after eq $content,
+            '625/658 seam: an encoded bookmark to a judged skill page under a contradicted mode is refused 400 in words before execution in all three faces, differing duplicates in both orders and the bookmark own mode against the incoming one, CODE plus nothing, no page in any refusal and the skill file byte for byte' )
+          or diag 'answered ' . join( ',', map { $_ ? $_->[0] : 'none' } @refused )
+          . ' counter [' . $counter625->($counter) . ']';
+
+        # The same encoded forward, modes nothing contradicts:
+        # identical duplicates stand inert and a lone render runs,
+        # judged as counter deltas so this control stands on its
+        # own whatever the cell above found - no cascade from its
+        # counter. The inert half is 658's own demand, so before
+        # 658 lands this control reds on the source execution
+        # alone, its route and counter shown live in the diag.
+        my $before = $counter625->($counter);
+        my ($inert) = $request625->( path => '/app/fwdskillseam625',
+            query => 'mode=source&mode=source' );
+        my $after_inert = $counter625->($counter);
+        my ($live) = $request625->( path => '/app/fwdskillseam625',
+            query => 'mode=render' );
+        ok( $inert && $inert->[0] == 200
+              && index( $text625->( $inert->[2] ), 'skill-seam-mk625' ) >= 0
+              && $after_inert eq $before
+              && $renders625->( $live, 'skill-seam-mk625' )
+              && $counter625->($counter) =~ /\A\Q$before\EA+\z/,
+            '625/658 seam control: the same encoded forward with identical mode=source twice stands inert, the page in the answer and the counter unmoved, and a lone mode=render renders whole with the CODE live, so the refusal above never passed on a dead route or a dead counter' )
+          or diag 'inert ' . ( $inert ? $inert->[0] : 'none' )
+          . ' live ' . ( $live ? $live->[0] : 'none' )
+          . " counter before [$before] inert [$after_inert] live ["
+          . $counter625->($counter) . ']';
+    }
+
+    # Sana pin attack, 20 Dec 2026: the joins with 661 and 686.
+    # 625 decodes an encoded bookmark exactly once; 661 refuses
+    # reserved names everywhere and stands NFC only; 686 counts
+    # editor identity once. Behaviour probed correct composed,
+    # but no cell held decode-then-validate order: validating
+    # the spelling as it stands on disk would pass every suite
+    # and open standing CON here.
+    {
+        my $root625 = dirname( $store->page_file('sana625') );
+        my $raw625 = sub {
+            my ( $name, $content ) = @_;
+            open my $fh, '>:raw', File::Spec->catfile( $root625, $name )
+              or die "write $name: $!";
+            print {$fh} utf8::is_utf8($content) ? encode( 'UTF-8', $content ) : $content;
+            close $fh or die "close $name: $!";
+        };
+        my $slurp625 = sub {
+            open my $fh, '<:raw', File::Spec->catfile( $root625, $_[0] ) or return undef;
+            local $/; my $t = <$fh>; close $fh; return $t;
+        };
+        my $tree625 = sub {
+            opendir my $d, $root625 or die $!;
+            my @n = sort grep { $_ ne '.' && $_ ne '..' } readdir $d;
+            closedir $d; return join "\0", @n;
+        };
+        my $count625 = sub { my ( $h, $n ) = @_; my $c = 0; $c++ while $h =~ /\Q$n\E/g; $c };
+
+        # Standing CON can only stand where the filesystem allows
+        # it; the refusal itself is judged on every leg.
+        my $con625 = $instr625->( 'CON', 'standing-con-sana625' );
+        $raw625->( 'CON', $con625 ) if $^O ne 'MSWin32';
+        $stand625->( 'fwdconsana625',   "/app/%43ON\n" );
+        $stand625->( 'fwdconmsana625',  "/app/%43ON?mode=source\n" );
+        $stand625->( 'fwdconssana625',  "/app/%43ON/source\n" );
+        $stand625->( 'fwdconspsana625', "/app/CON%20.txt\n" );
+        my $before625 = $tree625->();
+        my @refused625 = map { ( $request625->( path => "/app/$_" ) )[0] }
+          qw(fwdconsana625 fwdconmsana625 fwdconssana625 fwdconspsana625);
+        ok( 4 == ( grep { $_ && $_->[0] == 400
+                    && $text625->( $_->[2] ) eq "Invalid page id\n"
+                    && index( $text625->( $_->[2] ), 'standing-con-sana625' ) < 0
+                    && !$leaks625->( $_->[2] ) } @refused625 )
+              && $tree625->() eq $before625
+              && ( $^O eq 'MSWin32' || ( $slurp625->('CON') // '' ) eq $con625 ),
+            '625/661 seam: encoded bookmarks spelling CON, CON under an inert mode, CON source and CON space dot txt after the one decode are all refused 400 Invalid page id exact, the standing page never disclosed, nothing written and its bytes whole, decode before validate' )
+          or diag 'answered ' . join( ',', map { $_ ? "$_->[0]:$_->[2]" : 'none' } @refused625 );
+
+      SKIP: {
+            # Standing NFD alone is ruling-owed in 661 (rescue,
+            # migrate or leave); what this join holds is that the
+            # encoded forward neither discloses it under a forked
+            # spelling nor writes anything, bytes whole. A
+            # filesystem that normalises names cannot stage it.
+            my $nfd625 = "cafe\x{301}sana625";
+            my $nfc625 = "caf\x{e9}sana625";
+            my $content = $instr625->( $nfd625, 'standing-nfd-sana625' );
+            $raw625->( encode( 'UTF-8', $nfd625 ), $content );
+            skip 'this filesystem normalises page names, a standing NFD page cannot stand distinct; owed on a leg that can, not a pass', 1
+              if -e File::Spec->catfile( $root625, encode( 'UTF-8', $nfc625 ) );
+            $stand625->( 'fwdnfdsana625', '/app/' . uri_escape_utf8($nfd625) . "\n" );
+            $stand625->( 'fwdnfcsana625', '/app/' . uri_escape_utf8($nfc625) . "\n" );
+            my $tree_before = $tree625->();
+            my @faces = map { ( $request625->( path => "/app/$_" ) )[0] }
+              qw(fwdnfdsana625 fwdnfcsana625);
+            ok( 2 == ( grep { $_ && $_->[0] < 500
+                        && index( $text625->( $_->[2] ), 'standing-nfd-sana625' ) < 0 } @faces )
+                  && $tree625->() eq $tree_before
+                  && ( $slurp625->( encode( 'UTF-8', $nfd625 ) ) // '' )
+                     eq encode( 'UTF-8', $content ),
+                '625/661 seam: encoded bookmarks in the NFD and NFC spellings of a standing NFD page disclose no marker, fork no NFC twin and write nothing, the standing bytes whole under their own name' )
+              or diag 'answered ' . join( ',', map { $_ ? $_->[0] : 'none' } @faces );
+        }
+
+        # Legal controls through the same forward: the literal
+        # percent id 661 keeps legal, reached only by decoding
+        # %2543ON exactly once, and an ordinary encoded page.
+        $raw625->( '%43ON', $instr625->( '%43ON', 'literal-sana625' ) );
+        $stand625->( 'plainsana625', $instr625->( 'plainsana625', 'plain-sana625' ) );
+        $stand625->( 'fwdlitsana625',   "/app/%2543ON\n" );
+        $stand625->( 'fwdplainsana625', "/app/%70lainsana625\n" );
+        my ($lit625)   = $request625->( path => '/app/fwdlitsana625' );
+        my ($plain625) = $request625->( path => '/app/fwdplainsana625' );
+        ok( $renders625->( $lit625, 'literal-sana625' )
+              && $renders625->( $plain625, 'plain-sana625' ),
+            '625/661 seam control: a bookmark decoding once to the legal literal %43ON page and an ordinary encoded bookmark both render whole, the reserved refusal never swallowing a legal name or a dead route' )
+          or diag 'lit ' . ( $lit625 ? $lit625->[0] : 'none' )
+          . ' plain ' . ( $plain625 ? $plain625->[0] : 'none' );
+
+        # 686 join: identity counted, never presence, on a
+        # Chinese editor reached only through the encoded
+        # forward, beside the missing-page control. This road
+        # is the loopback admin, so Logout stands at zero.
+        my $zhid625 = "\x{4e2d}sana625";
+        my $zhcontent625 = $instr625->( $zhid625, 'zh-identity-sana625' );
+        $raw625->( encode( 'UTF-8', $zhid625 ), $zhcontent625 );
+        $stand625->( 'fwdeditsana625',
+            '/app/' . uri_escape_utf8($zhid625) . "/edit\n" );
+        $stand625->( 'fwdmisssana625', "/app/%6dissingsana625/edit\n" );
+        my ($zhedit625) = $request625->( path => '/app/fwdeditsana625' );
+        my ($miss625)   = $request625->( path => '/app/fwdmisssana625' );
+        my $zhhtml625 = $zhedit625 ? $text625->( $zhedit625->[2] ) : '';
+        my $misshtml625 = $miss625 ? $text625->( $miss625->[2] ) : '';
+        my ( undef, $zhsource625 ) = $source625->($zhedit625);
+        ok( $zhedit625 && $zhedit625->[0] == 200
+              && defined $zhsource625 && $zhsource625 eq $zhcontent625
+              && $count625->( $zhhtml625, 'data-dd-saved-page="1"' ) == 1
+              && $count625->( $zhhtml625, 'class="user-name-and-icon"' ) == 1
+              && $count625->( $zhhtml625, 'id="logout-url"' ) == 0
+              && $count625->( $zhhtml625, 'id="play-button"' ) == 1
+              && $count625->( $zhhtml625, 'class="dd-top-chrome"' ) == 0
+              && $miss625 && $miss625->[0] == 200
+              && $count625->( $misshtml625, 'data-dd-saved-page="1"' ) == 0
+              && $count625->( $misshtml625, 'class="user-name-and-icon"' ) == 1
+              && $count625->( $misshtml625, 'id="play-button"' ) == 1,
+            '625/686 seam: a Chinese saved editor through the encoded forward carries its source exact, the saved-page signal, identity and Play exactly once and no strip, while the missing-page editor through the same forward carries identity once and no saved signal' )
+          or diag 'zh ' . ( $zhedit625 ? $zhedit625->[0] : 'none' )
+          . ' attr ' . $count625->( $zhhtml625, 'data-dd-saved-page="1"' )
+          . ' user ' . $count625->( $zhhtml625, 'class="user-name-and-icon"' )
+          . ' miss attr ' . $count625->( $misshtml625, 'data-dd-saved-page="1"' );
+
+        # Meta bookmark files, named explicitly: meta.codes,
+        # meta.head and meta.icon are ordinary bookmark-file ids
+        # here, no special road. An encoded target reaches
+        # meta.codes, meta.head standing as the bookmark file
+        # itself forwards encoded, meta.icon edits saved, and
+        # every byte stands as staged.
+        $raw625->( 'meta.codes', $instr625->( 'meta.codes', 'metacodes-sana625' ) );
+        $raw625->( 'meta.head',  "/app/%70lainsana625\n" );
+        $raw625->( 'meta.icon',  $instr625->( 'meta.icon', 'metaicon-sana625' ) );
+        $stand625->( 'fwdmetasana625', "/app/meta%2Ecodes\n" );
+        my %meta_before625 = map { $_ => $slurp625->($_) } qw(meta.codes meta.head meta.icon);
+        my ($metacodes625) = $request625->( path => '/app/fwdmetasana625' );
+        my ($metahead625)  = $request625->( path => '/app/meta.head' );
+        my ($metaicon625)  = $request625->( path => '/app/meta.icon/edit' );
+        ok( $renders625->( $metacodes625, 'metacodes-sana625' )
+              && $renders625->( $metahead625, 'plain-sana625' )
+              && $metaicon625 && $metaicon625->[0] == 200
+              && $count625->( $text625->( $metaicon625->[2] ), 'data-dd-saved-page="1"' ) == 1
+              && 3 == ( grep { ( $slurp625->($_) // '' ) eq ( $meta_before625{$_} // '' ) }
+                    qw(meta.codes meta.head meta.icon) ),
+            '625 meta bookmarks: an encoded bookmark reaches meta.codes, meta.head as a bookmark file forwards its encoded target, meta.icon edits as a saved page, and all three files stand byte for byte' )
+          or diag 'codes ' . ( $metacodes625 ? $metacodes625->[0] : 'none' )
+          . ' head ' . ( $metahead625 ? $metahead625->[0] : 'none' )
+          . ' icon ' . ( $metaicon625 ? $metaicon625->[0] : 'none' );
+
+        # Owed at recompose (20 Dec 2026, Faye grounds 1 and 4).
+        {
+            my $ajaxdir = File::Spec->catdir( $root625, 'ajax' );
+            make_path($ajaxdir);
+            my $counter = File::Spec->catfile( $home, 'counter-owed625.txt' );
+            my $spelled = $counter; $spelled =~ s{\\}{/}g; $spelled =~ s/'/\\'/g;
+            open my $hfh, '>', File::Spec->catfile( $ajaxdir, 'h625.pl' ) or die $!;
+            print {$hfh} "open my \$a,'>>','$spelled';print \$a 'A';close \$a;print 'HAND625';";
+            close $hfh;
+            my ($direct) = $request625->( path => '/ajax/h625.pl' );
+            my $before = $counter625->($counter);
+            my @faces;
+            for my $case ( [ 'ajaxff625', '/ajax/h625.pl%FF' ],
+                [ 'staticff625', '/static/%FF' ], [ 'ajaxctl625', '/ajax/h625.pl%01' ] )
+            {
+                $stand625->( $case->[0], $case->[1] . "\n" );
+                push @faces, ( $request625->( path => "/app/$case->[0]" ) )[0];
+            }
+            ok( $direct && $direct->[0] == 200 && $before eq 'A'
+                  && 3 == ( grep { $_ && $_->[0] == 400
+                        && $text625->( $_->[2] ) eq "Invalid bookmark target\n"
+                        && !$leaks625->( $_->[2] ) } @faces )
+                  && $counter625->($counter) eq $before,
+                '625 seam: bookmarks to invalid ajax, static and control targets are exact 400 Invalid bookmark target with the handler counter unmoved, the refusal route-blind never /app only' )
+              or diag 'answered ' . join( ',', map { $_ ? $_->[0] : 'none' } @faces )
+              . ' counter ' . $counter625->($counter);
+        }
+        {
+            my ($saved) = $request625->( path => '/app/plainsana625/edit' );
+            my ($blank) = $request625->( path => '/' );
+            my $sh = $saved ? $text625->( $saved->[2] ) : '';
+            my $bh = $blank ? $text625->( $blank->[2] ) : '';
+            ok( $saved && $saved->[0] == 200 && $blank && $blank->[0] == 200
+                  && $sh !~ /__ORDERING_HTML__|__SAVED_PAGE_ATTR__/
+                  && $bh !~ /__ORDERING_HTML__|__SAVED_PAGE_ATTR__/
+                  && $count625->( $sh, 'name="dd_ordering"' ) == 1
+                  && $count625->( $sh, 'data-dd-saved-page="1"' ) == 1
+                  && $count625->( $bh, 'data-dd-saved-page="1"' ) == 0,
+                '625/627 seam: the served editor whole carries no literal ordering or saved-page placeholder, ordering and the saved signal once on a saved page and no signal blank' )
+              or diag 'saved ' . ( $saved ? $saved->[0] : 'none' );
+        }
+        {
+            my $nfcid = "caf\x{e9}owed625";
+            $post625->( '/app/seeded625/edit', $instr625->( $nfcid, 'nfc-owed-625' ) );
+            my ($edit) = $request625->( path => '/app/' . encode( 'UTF-8', $nfcid ) . '/edit' );
+            ok( $edit && $edit->[0] == 200
+                  && $count625->( $text625->( $edit->[2] ), 'data-dd-saved-page="1"' ) == 1
+                  && index( $text625->( $edit->[2] ), 'nfc-owed-625' ) >= 0,
+                '625/627/661 seam: a saved NFC page reloaded earns the saved signal once with its marker whole' )
+              or diag 'nfc ' . ( $edit ? $edit->[0] : 'none' );
+
+          SKIP: {
+            # Ruling, Ryan 20 Dec 2026: 661 NFC everywhere stands.
+            # A standing NFD file is no page under NFC and there is
+            # no legacy load, so the editor serves a blank form,
+            # never the legacy text and never a saved signal. What
+            # must hold load-bearing is that neither that GET nor
+            # the submit/Play road from it destroys the standing
+            # bytes: Play settles to the NFC name and lands there,
+            # the NFD file byte-identical throughout. A filesystem
+            # that normalises names cannot stage the distinct file.
+            my $nfdid = "cafe\x{301}legacy625";
+            my $nfclegacy = "caf\x{e9}legacy625";
+            my $legacy_content = $instr625->( $nfdid, 'nfd-legacy-625' );
+            $raw625->( encode( 'UTF-8', $nfdid ), $legacy_content );
+            skip 'this filesystem normalises page names, a standing NFD page cannot stand distinct; owed on a leg that can, not a pass', 1
+              if -e File::Spec->catfile( $root625, encode( 'UTF-8', $nfclegacy ) );
+            my ($legacy) = $request625->( path => '/app/' . encode( 'UTF-8', $nfdid ) . '/edit' );
+            my $legacy_html = $legacy ? $text625->( $legacy->[2] ) : '';
+            my $after_get = $slurp625->( encode( 'UTF-8', $nfdid ) );
+            my ($played) = $request625->(
+                path => '/app/' . encode( 'UTF-8', $nfdid ) . '/edit',
+                method => 'POST',
+                body => 'mode=render&instruction='
+                  . uri_escape_utf8( $instr625->( $nfdid, 'nfd-play-625' ) ) );
+            ok( $legacy && $legacy->[0] == 200
+                  && $legacy_html =~ /id="instruction-form"/
+                  && index( $legacy_html, 'nfd-legacy-625' ) < 0
+                  && $count625->( $legacy_html, 'data-dd-saved-page="1"' ) == 0
+                  && ( $after_get // '' ) eq encode( 'UTF-8', $legacy_content )
+                  && $played && $played->[0] == 303
+                  && index( $text625->( $slurp625->( encode( 'UTF-8', $nfclegacy ) ) // '' ),
+                        'nfd-play-625' ) >= 0
+                  && ( $slurp625->( encode( 'UTF-8', $nfdid ) ) // '' )
+                     eq encode( 'UTF-8', $legacy_content ),
+                '625/661 seam: a standing NFD file is no page under NFC, the editor a blank 200 form with no legacy text and no saved signal, and neither the GET nor a Play submit that lands under the NFC name touches the standing NFD bytes, byte-identical throughout' )
+              or diag 'legacy ' . ( $legacy ? $legacy->[0] : 'none' )
+                . ' form ' . ( $legacy_html =~ /id="instruction-form"/ ? 1 : 0 )
+                . ' text ' . ( index( $legacy_html, 'nfd-legacy-625' ) >= 0 ? 1 : 0 )
+                . ' played ' . ( $played ? $played->[0] : 'none' )
+                . ' nfd-whole '
+                . ( ( $slurp625->( encode( 'UTF-8', $nfdid ) ) // '' )
+                    eq encode( 'UTF-8', $legacy_content ) ? 1 : 0 );
+          }
+        }
+    }
+}
+
+# Issue 627 at the 658 and 659 composition seam. The mode is
+# judged before the save, ordering gates every accepted mode
+# alike, and no ordering value leaves in a redirect or reaches
+# CODE params. Composite cells: status, disk and a CODE counter
+# together, so a refusal that saves or runs first reds by name.
+{
+    local $ENV{HOME} = tempdir( CLEANUP => 1 );
+    my $home627x = $ENV{HOME};
+    my $paths627x = Developer::Dashboard::PathRegistry->new( home => $home627x );
+    my $files627x = Developer::Dashboard::FileRegistry->new( paths => $paths627x );
+    my $app627x = Developer::Dashboard::Web::App->new(
+        auth     => Developer::Dashboard::Auth->new( files => $files627x, paths => $paths627x ),
+        config   => Developer::Dashboard::Config->new( files => $files627x, paths => $paths627x ),
+        pages    => Developer::Dashboard::PageStore->new( paths => $paths627x ),
+        sessions => Developer::Dashboard::SessionStore->new( paths => $paths627x ),
+    );
+    my $root627x = $paths627x->dashboards_root;
+    make_path($root627x);
+    my $sep627x = ':' . ( '-' x 80 ) . ':';
+    my $counter627x = "$home627x/c627x.txt";
+    my $instr627x = sub {
+        my ( $id, $v ) = @_;
+        join( "\n$sep627x\n",
+            "TITLE: T $id", "BOOKMARK: $id", "HTML: <p>VER627-$v</p>",
+            "CODE1: open my \$a,'>>','$counter627x';print \$a 'A';close \$a;"
+              . "print 'PO=['.(params()->{dd_ordering}//'-').'] ran627-'.(6*7);" )
+          . "\n";
+    };
+    my $req627x = sub {
+        my %a = @_;
+        my $r = $app627x->handle(
+            remote_addr => '127.0.0.1',
+            headers => { host => '127.0.0.1', 'content-type' => 'application/x-www-form-urlencoded' },
+            %a );
+        my $b = $r->[2];
+        if ( ref $b eq 'HASH' && ref $b->{stream} eq 'CODE' ) {
+            my $o = ''; $b->{stream}->( sub { $o .= $_[0] if defined $_[0] } ); $b = $o;
+        }
+        [ $r->[0], $r->[1], $b // '', $r->[3] || {} ];
+    };
+    my $pairs627x = sub { join '&', map { uri_escape( $_->[0] ) . '=' . uri_escape( $_->[1] ) } @_ };
+    my $slurp627x = sub { open my $f, '<', $_[0] or return ''; local $/; <$f> // '' };
+    my $write627x = sub { open my $f, '>', $_[0] or die $!; print $f $_[1]; close $f };
+    my $ordering627x = sub {
+        my $r = $req627x->( path => "/app/$_[0]/edit" );
+        my ($o) = $r->[2] =~ /name="dd_ordering"[^>]*value="([^"]+)"/;
+        $o;
+    };
+    $write627x->( "$root627x/p627x", $instr627x->( 'p627x', 'one' ) );
+    $write627x->( "$root627x/ext627x", "https://example.com/page?a=1#section\n" );
+    my $r627x = $req627x->( path => '/app/p627x' );
+    my $ran627x = $slurp627x->($counter627x);
+    ok( $r627x->[0] == 200 && $r627x->[2] =~ /ran627-42/ && length $ran627x,
+        '627 seam premise: render runs CODE once, counter stands' );
+    my $ord627x = $ordering627x->('p627x');
+    $r627x = $req627x->( path => '/app/p627x/edit', method => 'POST',
+        body => $pairs627x->( [ mode => 'edit' ], [ dd_ordering => $ord627x ],
+            [ instruction => $instr627x->( 'p627x', 'two' ) ], [ dd_autosave => '1' ] ) );
+    ok( $r627x->[0] == 200 && $r627x->[2] =~ /"revision"\s*:\s*"[0-9a-f]{64}"/
+          && $slurp627x->("$root627x/p627x") =~ /VER627-two/
+          && $slurp627x->($counter627x) eq $ran627x,
+        '627 seam: fresh ordered autosave acked with revision, inert' );
+    my $stale627x = $ord627x;
+    $stale627x =~ s/(:[0-9a-f]{64}:)[0-9a-f]+:/$1 . ( 'a' x 32 ) . ':'/e;
+    for my $case627x (
+        [ 'autosave', [ [ mode => 'edit' ], [ dd_autosave => '1' ] ] ],
+        [ 'edit',     [ [ mode => 'edit' ] ] ],
+        [ 'source',   [ [ mode => 'source' ] ] ],
+        [ 'render',   [ [ mode => 'render' ] ] ],
+        [ 'identical duplicates', [ [ mode => 'edit' ], [ mode => 'edit' ] ] ],
+      )
+    {
+        my ( $name, $extra ) = @{$case627x};
+        my $x = $req627x->( path => '/app/p627x/edit', method => 'POST',
+            body => $pairs627x->( @{$extra}, [ dd_ordering => $stale627x ],
+                [ instruction => $instr627x->( 'p627x', 'STALE' ) ] ) );
+        ok( $x->[0] == 409 && $x->[2] !~ /"saved"\s*:\s*1/
+              && $slurp627x->("$root627x/p627x") =~ /VER627-two/
+              && $slurp627x->($counter627x) eq $ran627x,
+            "627 seam: stale carrier in $name refused 409, newer disk stands, CODE never runs" );
+    }
+    my $fresh627x = $ordering627x->('p627x');
+    for my $case627x (
+        [ 'unknown mode', [ [ mode => 'bogus627' ] ], '' ],
+        [ 'differing duplicates', [ [ mode => 'edit' ], [ mode => 'render' ] ], '' ],
+        [ 'query over body', [ [ mode => 'edit' ] ], 'mode=render' ],
+      )
+    {
+        my ( $name, $extra, $query ) = @{$case627x};
+        my $x = $req627x->( path => '/app/p627x/edit', method => 'POST', query => $query,
+            body => $pairs627x->( @{$extra}, [ dd_ordering => $fresh627x ],
+                [ instruction => $instr627x->( 'p627x', 'BADMODE' ) ] ) );
+        ok( $x->[0] == 400 && $x->[2] =~ /Invalid mode/
+              && $slurp627x->("$root627x/p627x") =~ /VER627-two/
+              && $slurp627x->($counter627x) eq $ran627x,
+            "627 seam: $name is 400 before the ordered save, disk and counter unchanged" );
+    }
+    $r627x = $req627x->( path => '/app/p627x/edit', method => 'POST',
+        body => $pairs627x->( [ mode => 'source' ], [ dd_ordering => $fresh627x ],
+            [ instruction => $instr627x->( 'p627x', 'three' ) ] ) );
+    ok( $r627x->[0] == 200 && $slurp627x->("$root627x/p627x") =~ /VER627-three/
+          && $slurp627x->($counter627x) eq $ran627x,
+        '627 seam: fresh source save stored whole and inert' );
+    $r627x = $req627x->( path => '/app/p627x',
+        query => 'dd_ordering=v1:secret627&mode=edit&mode=render' );
+    ok( $r627x->[0] == 200 && $r627x->[2] =~ /PO=\[-\]/ && $r627x->[2] !~ /secret627/,
+        '627 seam: CODE params never see dd_ordering beside duplicate modes' );
+    $r627x = $req627x->( path => '/app/ext627x', method => 'POST',
+        body => 'mode=edit&mode=render&extra=11&dd_ordering=v1:secret627' );
+    my $loc627x = $r627x->[3]{Location} // '';
+    # Issue 657 supersedes this 627 seam cell on external mode
+    # retention only (Ryan ruling, 20 Dec 2026): one shared strip
+    # list on every face, so mode never leaves the machine to an
+    # external site, duplicates or not. Internal mode travel and
+    # the nav stash stand elsewhere. The ordinary pairs and the
+    # fragment are the over-strip guard, asserted explicitly.
+    ok( $r627x->[0] == 302 && $loc627x =~ /#section\z/
+          && $loc627x =~ m{\Ahttps://example\.com/page\?}
+          && $loc627x =~ /(?:^|[?&;])a=1(?:[&#;]|\z)/
+          && $loc627x =~ /(?:^|[?&;])extra=11(?:[&#;]|\z)/
+          && $loc627x !~ /(?:^|[?&;])mode=/
+          && $loc627x !~ /dd_ordering|secret627/,
+        '657 over 627 seam: external fragment redirect keeps a=1 and extra=11 whole, mode absent entirely, ordering stripped' )
+      or diag "Location: $loc627x status $r627x->[0]";
+}
+
+# Issue 627 at the 661 and 628 composition seam (20 Dec 2026).
+# 661 settles a saved id to NFC inside the save, so the revision
+# an ordered carrier is acked with, the sequence left on disk and
+# the duplicate judgement must all be about the bytes that
+# actually stand - never the NFD spelling typed. Staged on the
+# real new-page road t/1211 proves: the root editor served whole,
+# its own form action, an NFD BOOKMARK typed into it, and the
+# client sequence the script makes (carrier advanced per carrier,
+# base adopted from the ack). A named-route text path is not used:
+# it mojibakes the id before the save, NFC of mojibake is itself,
+# and the seam would green vacuously. NFD gates on POSIX legs as
+# in t/1211; Windows Unicode is evidence there, a named skip here
+# and never a pass. The orphan sweep is not re-pinned: t/1215
+# already gates an unmarked directory beside the root standing
+# whole, which is the page-ordering class.
+{
+    require Unicode::Normalize;
+    local $ENV{HOME} = tempdir( CLEANUP => 1 );
+    my $home627n = $ENV{HOME};
+    my $paths627n = Developer::Dashboard::PathRegistry->new( home => $home627n );
+    my $files627n = Developer::Dashboard::FileRegistry->new( paths => $paths627n );
+    my $app627n = Developer::Dashboard::Web::App->new(
+        auth     => Developer::Dashboard::Auth->new( files => $files627n, paths => $paths627n ),
+        config   => Developer::Dashboard::Config->new( files => $files627n, paths => $paths627n ),
+        pages    => Developer::Dashboard::PageStore->new( paths => $paths627n ),
+        sessions => Developer::Dashboard::SessionStore->new( paths => $paths627n ),
+    );
+    my $root627n = $paths627n->dashboards_root;
+    make_path($root627n);
+    my $sep627n = ':' . ( '-' x 80 ) . ':';
+    my $instr627n = sub {
+        my ( $id, $v ) = @_;
+        "TITLE: T627\n$sep627n\nBOOKMARK: $id\n$sep627n\nHTML: <p>NFD627-$v</p>\n";
+    };
+    my $req627n = sub {
+        my %a = @_;
+        my $r = $app627n->handle(
+            remote_addr => '127.0.0.1',
+            headers => { host => '127.0.0.1', 'content-type' => 'application/x-www-form-urlencoded' },
+            %a );
+        my $b = $r->[2];
+        if ( ref $b eq 'HASH' && ref $b->{stream} eq 'CODE' ) {
+            my $o = ''; $b->{stream}->( sub { $o .= $_[0] if defined $_[0] } ); $b = $o;
+        }
+        [ $r->[0], $r->[1], $b // '', $r->[3] || {} ];
+    };
+    my $ack627n = sub {
+        my $b = $_[0][2];
+        $b = encode( 'UTF-8', $b ) if utf8::is_utf8($b);
+        eval { JSON::PP->new->utf8(1)->decode($b) } || {};
+    };
+    my $names627n = sub {
+        opendir my $d, $_[0] or return ();
+        sort grep { $_ ne '.' && $_ ne '..' } readdir $d;
+    };
+    my $slurp627n = sub { open my $f, '<:raw', $_[0] or return ''; local $/; <$f> // '' };
+
+    # One served root editor: its form action and its one ordering
+    # field, exactly as a new page is typed into it.
+    my $editor627n = sub {
+        my $r = $req627n->( path => '/' );
+        my @fields = $r->[2] =~ /name="dd_ordering"[^>]*value="([^"]+)"/g;
+        my ($action) = $r->[2] =~ /<form[^>]*action="([^"]*)"[^>]*id="instruction-form"/;
+        ( $r, \@fields, $action );
+    };
+    my $carrier627n = sub {
+        my ( $served, $base, $n ) = @_;
+        my $o = $served;
+        $o =~ s/\Av1:(?:absent|[0-9a-f]{64}):/v1:$base:/ if defined $base;
+        $o =~ s/:[0-9]+\z/:$n/;
+        $o;
+    };
+    my $post627n = sub {
+        my ( $action, $ordering, $id, $v ) = @_;
+        my $body = 'mode=edit&dd_autosave=1'
+          . ( defined $ordering ? '&dd_ordering=' . uri_escape($ordering) : '' )
+          . '&instruction=' . uri_escape_utf8( $instr627n->( $id, $v ) );
+        ( $req627n->( path => $action, method => 'POST', body => $body ), $body );
+    };
+
+    my ( $served627n, $fields627n, $action627n ) = $editor627n->();
+    ok( $served627n->[0] == 200 && @{$fields627n} == 1
+          && $fields627n->[0] =~ /\Av1:absent:[0-9a-f]{16,64}:[0-9]+:0\z/
+          && defined $action627n && length $action627n,
+        '627 NFD premise: the root editor is served with one ordering field at absent and a form action to post its carriers to' )
+      or diag "status $served627n->[0] fields [@{$fields627n}] action [" . ( $action627n // '-' ) . ']';
+
+    # 661 refuses the name before 627 may mint anything for it.
+    my ($con627n) = $post627n->( $action627n, $carrier627n->( $fields627n->[0], undef, 1 ), 'CON', 'con' );
+    my @state627n = $names627n->( File::Spec->catdir( dirname($root627n), 'page-ordering' ) );
+    my @conpages627n = $names627n->($root627n);
+    ok( $con627n->[0] == 400 && $con627n->[2] =~ /Invalid page/
+          && !@conpages627n && !@state627n,
+        '627 seam: an ordered carrier for a reserved name is refused 400 in words, no page and no ordering state minted for a name that may not stand' )
+      or diag "status $con627n->[0] state [@state627n]";
+
+  SKIP: {
+        skip 'NFD ordering gates on POSIX legs as in t/1211; Windows Unicode is evidence there, never a pass here', 11
+          if $^O eq 'MSWin32';
+        my $nfc627n = sub { decode( 'UTF-8', "caf\xc3\xa9627$_[0]" ) };
+        my $nfd627n = sub { Unicode::Normalize::NFD( $nfc627n->( $_[0] ) ) };
+        ok( encode( 'UTF-8', $nfd627n->('n') ) ne encode( 'UTF-8', $nfc627n->('n') )
+              && Unicode::Normalize::NFC( $nfd627n->('n') ) eq $nfc627n->('n'),
+            '627 NFD premise: the typed spelling differs from NFC in bytes and settles to it' );
+
+        # The editor's own next edit, base adopted from the ack.
+        my ( undef, $f627n, $a627n ) = $editor627n->();
+        my ($first627n) = $post627n->( $a627n, $carrier627n->( $f627n->[0], undef, 1 ), $nfd627n->('n'), 'one' );
+        my $ack1_627n = $ack627n->($first627n);
+        my @disk627n = $names627n->($root627n);
+        ok( $first627n->[0] == 200 && ( $ack1_627n->{id} // '' ) eq $nfc627n->('n')
+              && ( $ack1_627n->{revision} // '' ) =~ /\A[0-9a-f]{64}\z/
+              && ( grep { $_ eq encode( 'UTF-8', $nfc627n->('n') ) } @disk627n )
+              && !( grep { $_ eq encode( 'UTF-8', $nfd627n->('n') ) } @disk627n ),
+            '627 NFD: an NFD BOOKMARK ordered save acks 200 under the NFC id with a revision, NFC alone on disk, so the cells after it judge the seam and not a spelling nobody settled' )
+          or diag "status $first627n->[0] body $first627n->[2]";
+        my ($next627n) = $post627n->( $a627n,
+            $carrier627n->( $f627n->[0], $ack1_627n->{revision} // ( '0' x 64 ), 2 ),
+            $nfd627n->('n'), 'two' );
+        ok( $next627n->[0] == 200 && ( $ack627n->($next627n)->{saved} // 0 ) == 1
+              && $slurp627n->( File::Spec->catfile( $root627n, encode( 'UTF-8', $nfc627n->('n') ) ) ) =~ /NFD627-two/,
+            '627 NFD: the same editor next carrier on the revision it was acked with saves whole, never a false 409 against its own text because the acked revision was about the spelling typed' )
+          or diag "status $next627n->[0] body $next627n->[2]";
+
+        # Ordering still guards the page: a fix that simply stops
+        # judging NFD carriers reds here.
+        my ($moved627n) = $post627n->( $a627n, undef, $nfd627n->('n'), 'moved' );
+        my ($stale627n) = $post627n->( $a627n,
+            $carrier627n->( $f627n->[0], $ack1_627n->{revision} // ( '0' x 64 ), 9 ),
+            $nfd627n->('n'), 'stale' );
+        ok( $moved627n->[0] == 200 && $stale627n->[0] == 409
+              && $stale627n->[2] =~ /changed since you loaded it/
+              && $slurp627n->( File::Spec->catfile( $root627n, encode( 'UTF-8', $nfc627n->('n') ) ) ) =~ /NFD627-moved/,
+            '627 NFD: a carrier sequenced before a newer save is still refused 409 in plain words with the newer text standing, NFD judged and never waved through' )
+          or diag "moved $moved627n->[0] stale $stale627n->[0]";
+
+        # Duplicate delivery, byte for byte.
+        my ( undef, $fd627n, $ad627n ) = $editor627n->();
+        my ( $dupfirst627n, $dupbody627n ) =
+          $post627n->( $ad627n, $carrier627n->( $fd627n->[0], undef, 1 ), $nfd627n->('d'), 'one' );
+        my $dupack627n = $ack627n->($dupfirst627n);
+        my $dupfile627n = File::Spec->catfile( $root627n, encode( 'UTF-8', $nfc627n->('d') ) );
+        my $dupbytes627n = $slurp627n->($dupfile627n);
+        ok( $dupfirst627n->[0] == 200 && $dupbytes627n =~ /NFD627-one/,
+            '627 NFD duplicate premise: the first carrier stands whole under the NFC name' );
+        my $dupagain627n = $req627n->( path => $ad627n, method => 'POST', body => $dupbody627n );
+        ok( $dupagain627n->[0] == 200
+              && ( $ack627n->($dupagain627n)->{revision} // '' ) eq ( $dupack627n->{revision} // 'none' )
+              && $slurp627n->($dupfile627n) eq $dupbytes627n,
+            '627 NFD: an accepted NFD carrier delivered again byte for byte is idempotent, acked with the same revision and the disk byte for byte what it left, never a conflict against your own text' )
+          or diag "status $dupagain627n->[0] body $dupagain627n->[2]";
+
+        # The ack lost on the wire: base still absent, sequence on.
+        my ( undef, $fl627n, $al627n ) = $editor627n->();
+        my ($lostfirst627n) =
+          $post627n->( $al627n, $carrier627n->( $fl627n->[0], undef, 1 ), $nfd627n->('l'), 'one' );
+        my ($lostnext627n) =
+          $post627n->( $al627n, $carrier627n->( $fl627n->[0], undef, 2 ), $nfd627n->('l'), 'two' );
+        ok( $lostfirst627n->[0] == 200 && $lostnext627n->[0] == 200
+              && $slurp627n->( File::Spec->catfile( $root627n, encode( 'UTF-8', $nfc627n->('l') ) ) ) =~ /NFD627-two/,
+            '627 NFD: where the ack was lost, the same editor next carrier sequenced after its own save still lands whole, the sequence on disk about the bytes standing' )
+          or diag "first $lostfirst627n->[0] next $lostnext627n->[0] $lostnext627n->[2]";
+
+
+        # Nested, NFD in folder and leaf alike: the settled id is
+        # the whole id, never the leaf alone.
+        my ( undef, $fx627n, $ax627n ) = $editor627n->();
+        my $nested627n = Unicode::Normalize::NFD( $nfc627n->('x') ) . '/' . $nfd627n->('y');
+        my ($nxfirst627n) =
+          $post627n->( $ax627n, $carrier627n->( $fx627n->[0], undef, 1 ), $nested627n, 'one' );
+        my $nxack627n = $ack627n->($nxfirst627n);
+        my ($nxnext627n) = $post627n->( $ax627n,
+            $carrier627n->( $fx627n->[0], $nxack627n->{revision} // ( '0' x 64 ), 2 ),
+            $nested627n, 'two' );
+        ok( $nxfirst627n->[0] == 200 && $nxnext627n->[0] == 200
+              && $slurp627n->( File::Spec->catfile( $root627n,
+                    encode( 'UTF-8', $nfc627n->('x') ), encode( 'UTF-8', $nfc627n->('y') ) ) ) =~ /NFD627-two/,
+            '627 NFD: a nested page NFD in folder and leaf advances on its acked revision whole, standing NFC in both' )
+          or diag "first $nxfirst627n->[0] next $nxnext627n->[0] $nxnext627n->[2]";
+
+        # NFC typed: the harness and the settled spelling alike.
+        my ( undef, $fc627n, $ac627n ) = $editor627n->();
+        my ( $nfcfirst627n, $nfcbody627n ) =
+          $post627n->( $ac627n, $carrier627n->( $fc627n->[0], undef, 1 ), $nfc627n->('c'), 'one' );
+        my $nfcack627n = $ack627n->($nfcfirst627n);
+        my $nfcdup627n = $req627n->( path => $ac627n, method => 'POST', body => $nfcbody627n );
+        my ($nfcnext627n) = $post627n->( $ac627n,
+            $carrier627n->( $fc627n->[0], $nfcack627n->{revision} // ( '0' x 64 ), 2 ),
+            $nfc627n->('c'), 'two' );
+        ok( $nfcfirst627n->[0] == 200 && $nfcdup627n->[0] == 200 && $nfcnext627n->[0] == 200
+              && $slurp627n->( File::Spec->catfile( $root627n, encode( 'UTF-8', $nfc627n->('c') ) ) ) =~ /NFD627-two/,
+            '627 NFC control: the same sequence typed NFC duplicates and advances whole, so an NFD red is the spelling seam and not the staging' )
+          or diag "first $nfcfirst627n->[0] dup $nfcdup627n->[0] next $nfcnext627n->[0]";
+
+        # 628 refusals beside idempotency: an identical carrier
+        # writes nothing, so there is no overwrite to refuse.
+        my ( undef, $fr627n, $ar627n ) = $editor627n->();
+        my ( $rofirst627n, $robody627n ) =
+          $post627n->( $ar627n, $carrier627n->( $fr627n->[0], undef, 1 ), 'ordro627', 'one' );
+        my $rofile627n = File::Spec->catfile( $root627n, 'ordro627' );
+        chmod 0444, $rofile627n;
+        my $robytes627n = $slurp627n->($rofile627n);
+        my $rodup627n = $req627n->( path => $ar627n, method => 'POST', body => $robody627n );
+        ok( $rofirst627n->[0] == 200 && ( ( stat $rofile627n )[2] & 0777 ) == 0444
+              && $rodup627n->[0] == 200 && $slurp627n->($rofile627n) eq $robytes627n,
+            '627 seam: an identical carrier over a read-only page is idempotent with the bytes whole, nothing to write and no overwrite refused or made' )
+          or diag "first $rofirst627n->[0] dup $rodup627n->[0]";
+        chmod 0644, $rofile627n;
+
+        my ( undef, $fh627n, $ah627n ) = $editor627n->();
+        my ( $hlfirst627n, $hlbody627n ) =
+          $post627n->( $ah627n, $carrier627n->( $fh627n->[0], undef, 1 ), 'ordhl627', 'one' );
+        my $hlfile627n = File::Spec->catfile( $root627n, 'ordhl627' );
+        my $hllink627n = File::Spec->catfile( $home627n, 'ordhl627-link' );
+        my $linked627n = link $hlfile627n, $hllink627n;
+        my $hlbytes627n = $slurp627n->($hlfile627n);
+        my $hldup627n = $req627n->( path => $ah627n, method => 'POST', body => $hlbody627n );
+        ok( $hlfirst627n->[0] == 200 && $linked627n && ( stat $hlfile627n )[3] == 2
+              && $hldup627n->[0] == 200 && $slurp627n->($hlfile627n) eq $hlbytes627n
+              && $slurp627n->($hllink627n) eq $hlbytes627n,
+            '627 seam: an identical carrier over a hardlinked page is idempotent, both names byte for byte whole' )
+          or diag "first $hlfirst627n->[0] linked $linked627n dup $hldup627n->[0]";
+    }
+
+    my ( undef, $fa627n, $aa627n ) = $editor627n->();
+    my ( $ascfirst627n, $ascbody627n ) =
+      $post627n->( $aa627n, $carrier627n->( $fa627n->[0], undef, 1 ), 'ordascii627', 'one' );
+    my $ascack627n = $ack627n->($ascfirst627n);
+    my $ascdup627n = $req627n->( path => $aa627n, method => 'POST', body => $ascbody627n );
+    my ($ascnext627n) = $post627n->( $aa627n,
+        $carrier627n->( $fa627n->[0], $ascack627n->{revision} // ( '0' x 64 ), 2 ),
+        'ordascii627', 'two' );
+    ok( $ascfirst627n->[0] == 200 && $ascdup627n->[0] == 200 && $ascnext627n->[0] == 200
+          && $slurp627n->( File::Spec->catfile( $root627n, 'ordascii627' ) ) =~ /NFD627-two/,
+        '627 ASCII control: the same sequence in ASCII duplicates and advances whole on every leg' )
+      or diag "first $ascfirst627n->[0] dup $ascdup627n->[0] next $ascnext627n->[0]";
+}
+
 
 done_testing();
 
@@ -12762,9 +17163,12 @@ red.
 Cells 487-497 and 515-522, probed live at ba23188e8 before pinning;
 the parser cells between them shifted by the client eleven, the
 older numbers above of their day, no standing cell weakened.
-Thirteen red, six controls green: interior spaces x/ y and x /y
-(490-491), the percent-literal a%0Ab612 and interior x612/ ..
-(496-497, the trailing dot POSIX only), NOTE 0 (517) and a NEL-only
+Thirteen red, six controls green of their day: interior spaces x/ y
+and x /y (490-491), the percent-literal a%0Ab612 and interior
+x612/ .. (496-497), NOTE 0 (517) and a NEL-only. Issue 661 later
+retired the closing-space and closing-dots controls in place:
+those shapes are refused in words on every leg now, t/1211 gating
+the ruling, the cells here judging the refusal and the host whole.
 duplicate (519).
 
 Ryan ruled 18 Dec 2026: these thirteen exotic parser and id
@@ -12903,6 +17307,253 @@ answer and only form submits are replayed, the navigation
 followed where Play opened one. Both cells stand green after
 the fix, and no standing cell moved.
 
+=head1 ISSUE 627, ORDERING WHOLE
+
+The sequence ruling RESIDUALS named, taken up as issue 627 with
+the concrete cell off CodeRabbit on PR 613: autosave A pending, a
+newer B closed over it without waiting, A committing after B and
+the next load showing A. Thirty-five cells at the end of this
+file, twenty-seven of them node, in this harness because the carriers must be
+the real page's own wire bytes: a second copy of a driver this
+size would drift, and a server-only file would have to spell the
+ordering field it claims not to pin.
+
+Outcome only, no mechanism. The cells choose the order the
+network delivers real carriers in and judge the disk with no
+input after the last delivery to rescue it: the pending fetch
+delivered after the closing carrier, the same race under a
+BOOKMARK that is not the route, a beacon delayed past a newer
+acked save, a slow Play submit delivered whole after another tab
+saved (its own page locks under the navigation on master, and
+that lock is no ordering, because the other tab stands free), a
+tab served before another saved blurring and closing over the
+moved disk, and owed text restored from the back-forward cache
+after the disk moved on, tried by re-carry and by its delayed
+beacon. A refusal a standing page can be shown is shown, in an
+alert or in words on the page; a closed page is judged by the
+disk alone. Two tabs are both served before either saves, the
+served ddSource line standing and only block loading removed, so
+a base read off the loaded text is the real one. Controls beside
+them: the same close in the order meant, a tab served after the
+save it follows, one tab twice in sequence with the first in
+bytes the server normalises, and text typed back byte for byte
+over a current base. The guide cell pins the contract in words
+and no field spelling.
+
+On master 3cfe43537 every race cell reds with both carriers
+answered 200 and the older or stale text on disk, the controls
+green. Ryan ruled 19 Dec 2026: sequence, not last to
+land; a conflict refused loud, the standing page told; and a
+page created in two tabs at once refused the same way, pinned
+beside a true-create control.
+
+His later rulings the same day, applied whole, the last of them
+scoping the ticket: 627 binds the served editor carrier only,
+the script and the form the server itself served carrying
+whatever ordering they were given, and a direct post with no
+ordering at all is the legacy road, named residual below, never
+refused here. All three doors that save a standing page on an
+instruction alone today - the autosave shape, the ordinary edit
+post and the root post - stand as live legacy controls saving
+whole, beside a no-script control posting the served form back
+with every field it carried, so whatever ordering a form must
+carry must be on the form served or the no-script Save falls
+into legacy in silence. One editor cell holds the seam: a tab
+served before a direct legacy post moved the disk is refused in
+plain words, so a legacy save must advance what the editor is
+judged against, or the editor contract is a lie on its own road.
+There is no CLI page-save command: the only CLI save_page caller
+is seeded-page sync, preserving a user edit by manifest hash,
+no carrier, not pinned. A rename typed in the editor whose
+target already stands is a conflict refused loud with both
+pages standing; the guide's BOOKMARK-differing road stands on
+the legacy side, Tim's words to draw that line. Conflict words
+are plain wherever a page stands to be told or a post is
+answered: at least three words, one naming the change, the
+version or the reload, no exact string, and the standing
+generic save-failed alert no longer passes; closed-page
+carriers stay judged by the disk alone, nobody standing to read
+them. Ordering holds across a restart, fresh objects whole
+over the same home answering the stale tab, beside a control
+served by the restarted app itself. The docs cell stands TODO:
+the guide is Tim's after the implementation, never a gate on
+Victor, nothing deleted. Cross-process, his sequence-file
+ruling the same day: the sequence stands in a file on disk,
+judged here by outcome with no file spelling pinned - the real
+page's captured stale submit delivered whole to a second perl
+process over the same home, refused 409 in plain words, beside
+a fresh submit that process saves whole. That subsumes
+memory-only ordering; the restart cells stand beside it because
+a standing page being told plain is theirs to judge.
+Simultaneous writers stand ruled and staged below Maya's cells.
+
+Maya's pin attack, both rounds, applied as far as ruled.
+Delivery is a premise judged on wire bytes only, never the DOM
+copy beside them: every race carrier is delivered to the real
+app, its kind and answer status asserted, an abort on close
+recalling nothing already on the wire, and the closed page dead
+before the held carrier lands so no timer or client retry can
+rescue a last-to-land server. Restore judges both roads, the
+re-carry fetch and the delayed beacon, each refused. A refusal
+is exactly 409 with plain words and no saved acknowledgement,
+never a 500 in plain words
+or a 200 discarding, its plain signal shown after that carrier
+was answered, a confirm counting for nothing; the slow submit
+judges body and status whole, disk at the seed before it. The
+no-script form has its stale twin. Scope and wedge: per page,
+create and rename kept editing, the next load through the app
+and a save from it after a refusal. Past a refusal, Play,
+retype and close land nothing. Controls count save carriers
+only, in order; captured submits keep duplicate fields, their
+content type and dynamically added hidden inputs however named;
+blank editors are blank; normalisation echo stands. Ack parsing
+beyond no saved flag on a refusal is not pinned, no field
+spelling guessed. Duplicate delivery and simultaneous writers,
+ruled by Ryan on 19 Dec 2026 and now live cells, no TODO left on
+either: a duplicate of an accepted carrier is idempotent and
+answered ok byte for byte, the same bytes after the disk moved
+refused stale in plain words; two real processes held at a
+barrier and released together, three pages each, exactly one of
+two same-base carriers sequenced and acked whole with the other
+refused 409 plain, and the carrier sequenced last standing whole
+however it arrives beside the older. Mechanism unpinned; a
+check-then-write without serialisation can break every one of
+those outcomes, though a race cell green once is weaker evidence
+than a sequential red, which is why three pages stand in each.
+Ryan's narrowing ruling of 19 Dec 2026 closes the gate here.
+Conflict is exactly 409 - stale, create-create and rename onto
+a standing page alike, never 2xx or 5xx - with a non-ack body
+and at least three plain words naming changed, version or
+reload, their plain synonyms counted, no exact sentence
+pinned; the refusal is judged in every race cell, never the
+disk alone. The simultaneous same-base cell is the one true
+two-process concurrency cell of the gate, three pages inside
+that one cell so one lucky serialisation is not the evidence,
+check and write atomic per page and multi-worker in scope; the
+last-sequenced cell already pinned stays, no elaborate race
+suite and no new family. Carriers are the editor's only -
+fetch, beacon or keepalive, blur, form, Play submit - direct
+posts legacy, advancing the sequence, residual below. Cells
+already pinned stay, the per-page and normalisation-echo
+controls among them. Follow-up or residual, named and not
+this gate: global-sequence shapes beyond the per-page cell,
+normalisation echo beyond its control, ack parsing beyond no
+saved flag on a refusal, restore counters, and the docs regex,
+Tim's TODO. The ticket's stale 98 percent coverage line is
+dead: the coverage percentage gate was removed on 18 Dec 2026.
+For Hugo, unpinned: ordering is not auth and is guessable
+by construction; the check must sit after auth and CSRF or a
+refusal against a missing page is an existence oracle; any new
+field belongs in the param-strip list or it leaks into page
+state; a lock across CODE execution, unbounded entries, a
+forged future value wedging a page under a greater-or-equal
+compare, and a missing value reading as zero in a Perl numeric
+compare all want his scan.
+
+The legacy residual, named and priced. The direct post is a
+standing road in the suites if not in the guide: t/03, t/08,
+t/101, t/105, t/1106, t/126, t/16, t/20 and this file's own 612
+direct autosave cells post an instruction with no ordering and
+expect the save, and any script a user already posts with does
+the same, which is what the scoping protects. What it costs,
+plainly: a direct carrier delivered late can still land over a
+newer editor save with nothing to judge it by, two direct
+writers still last-to-land, and an editor carrier stripped of
+its ordering is indistinguishable from a direct one, so the
+sequence is a guard against races, never against a client that
+opts out. Closing that wants its own ticket and a migration of
+those suites and that road together, never a quiet widening of
+627. Not pinned either way: a direct create of an absent page,
+legacy by the same scoping; and any
+merge or keep-mine road past the refusal, which no cell here
+attempts.
+
+The 661 and 628 composition seam, 20 Dec 2026. 661 settles a
+saved id to NFC inside the save, so an ordered carrier typed
+NFD must be acked, sequenced and duplicate-judged about the
+bytes that stand: the next carrier on the acked revision, a
+byte-for-byte duplicate, the carrier after a lost ack and a
+nested NFD page all red 409 where the revision is about the
+spelling typed, a stale NFD carrier still refuses, and NFC and
+ASCII controls stand beside them. A reserved name mints no
+ordering state, and an identical carrier over a read-only or
+hardlinked page is idempotent, nothing to write. The sweep is
+t/1215's unmarked-directory class, not re-pinned here.
+
+=head1 ISSUE 651, DIRECT PLAY RECOVERY
+
+The 612 follow-up from the PR 613 CodeRabbit round, pinned at the
+end of this file because the harness is this file's: the real
+served editor, its real script in the vm, fetches bridged to the
+real app, the navigation or submit that leaves replayed and
+followed through its redirects. Play is pressed straight after
+typing in every cell, no blur first, because the blur road already
+keeps a refused edit and opens the ack destination in the cells
+above.
+
+Three reds on master, one per fault. A BOOKMARK naming an existing
+directory lands a plain 400, Invalid page id, the editor gone; the
+cell allows either honest recovery, the page never leaving with
+its editor unlocked and the typed text whole, or the answer landing
+on an editor carrying that text, with the refusal shown in words
+and the disk untouched beside it. A direct rename saves team/new
+whole and renders it at the old URL; the cell judges the landed
+path and the content, never the marked render query, whose
+stripping out of forwarded parameters stands pinned above, and
+whether the old bookmark stands is the standing rename contract,
+not this ticket. The trim cost is judged by shape and never by
+wall clock, as the ticket rules: the one known quadratic spelling,
+an unbounded end-anchored regex literal, is forbidden over the
+whole served script, and the real ddTrimSectionText answers the
+16000-space interior run exact, keeps a FEFF edge whole so a
+JavaScript-whitespace fix is red however linear it runs, and trims
+its documented edges. A pattern built at run time through RegExp
+is outside the shape cell, NEL and NBSP edges are left unpinned
+because the code and its own comment disagree there and this ticket
+is the cost, not the set, and a renamed trim function would need
+the behaviour cells re-pointed. The controls stand green on master:
+an ordinary direct Play renders and saves, and a typed skill page
+renders in memory with its file old, so a check-before-leaving fix
+that refuses Play with the skill 409 is red.
+
+The hostile round on the fix adds recovery everywhere, small
+server posts needing no node: a sectionless form save answers
+the editor standing at the page and the root, a root save naming
+a directory is refused into the editor with the child untouched,
+autosave refusals stay plain 400 at every route, a refused page
+runs no CODE with the same spelling running on a kept save
+beside it, and markup typed into a refused page stands escaped.
+The landing helper now hands the app the path percent-decoded
+once as bytes, every hop and the first captured POST alike, the
+query raw and the percent address kept for judging: the encoded
+rename had been red on the harness, no server asking the app for
+an encoded PATH_INFO. One red stands from that round, the
+developer's: the blank editor's direct Play naming a bookmark
+saves whole and renders the new page at the root it was typed
+into, the rename fault one route earlier, pinned encoded so the
+landing and its spelling are judged together. Named, not gated:
+the exotic slash-space ids, a segment opening on a space and its
+kin, stand unpinned residual for a follow-up ruling, never this
+ticket's gate; and for Hugo's scan, the blank editor's
+data-play-url still spells a transient token URL, a token riding
+served HTML and any history it reaches, whether or not the route
+honours it - his to judge, no red smuggled in here.
+
+The hostile read of that landing fix adds the refusals the
+recovery left plain. In the default config, transient token URLs
+off, a page typed into the blank editor with no BOOKMARK yet
+answered Play and Save alike with a plain 403 carrying not one
+typed word; an explicit Save on a typed skill page answered a
+plain 409 the same way. Each is pinned into the editor standing,
+the refusal announced, the typed text whole and marked unsaved,
+at the refusal's own status or the 400 the standing recovery
+answers, with the plain autosave beside it, nothing on disk, the
+skill file old, and the tokens-allowed render as control. The
+redirect status is pinned 303 exact at the first hop of the
+rename and the root: the landing helper follows every 30x as a
+GET, so a 307 or 308 stood green here while a real browser
+re-posted the instruction, CODE and all, at the new address.
+
 =head1 RESIDUALS
 
 The tidy list, pointers rather than a second copy of the rounds
@@ -13007,11 +17658,29 @@ the blur alert in 421 being the only warning a close-only edit
 never gets. The acknowledgement's content type stood here
 too - JSON parsed whatever the answer calls itself - and is a
 residual no longer: issue 630 pins it in the last block of this
-file, cells 535-550, the genuine saved body believed only as
+file, cells 535-573, the genuine saved body believed only as
 application/json, case and parameters allowed, every other
 name and no name at all a shown failure with the edit still
-owed. The counts above are their rounds' numbers, as stated;
-this block adds sixteen cells and moves no standing number.
+owed. The block stood at twenty-two cells, 535-556, when it
+merged - sixteen was its wrong-name loop alone, the setup,
+close, blur-again and three control cells standing beside it,
+and the range here said so wrongly until this round. The
+CodeRabbit follow-up adds seventeen: seven malformed
+spellings at two cells each (a no-break space trailing, before
+the semicolon and before the parameter value, a vertical tab,
+and a control, DEL and an escaped control inside a quoted
+parameter, the JS space class and an unjudged quoted-string
+having waved each through) and three controls the tightening
+must keep (tab optional whitespace in every seat, escaped
+quote and backslash in a quoted parameter, and the delimiters,
+space and tab qdtext carries). A percent in a parameter token
+is in neither set, % being an RFC 9110 tchar. Play in the
+block is judged where the user lands, its one submit replayed
+or its one navigation followed to the rendered page, and the
+close counts an accepted beacon or keepalive fetch alone. The
+counts above are their rounds' numbers, as stated; this block
+adds thirty-nine cells in all and moves no standing number,
+and its node skip says thirty-nine with it.
 
 Machine and harness limits: a vm with DOM stubs and a virtual
 clock, no browser, the page kept standing where a browser would
@@ -13028,6 +17697,48 @@ keyed on AUTOMATED_TESTING. The other half is Peter's and the
 Jenkins machinery's, named residual: confirm which legs carry
 node, provision it in both Jenkins routes, and set
 DD_REQUIRE_NODE=1 in the proof.
+
+=head1 ISSUE 625, THE FIVE TODO CELLS STANDING LIVE
+
+19 Dec 2026. The five pre-existing cells named above stand live
+in place for issue 625, with a 625 block at the end of the file:
+editor ddSource exactness for saved and transient pages, the
+no-fork listing, script breakout, CRLF and controls; internal
+bookmarks under exactly one percent-decode, unencoded twins,
+query, chain, negatives and external controls; and clean Play
+by bare GET only for a saved page with a play URL, transient,
+blank and skill pages keeping today's submit. No preview button
+is served at this head, so a premise cell pins that shape. A %2F
+nested bookmark spelling is ruled by Ryan, 19 Dec 2026: a single
+%2F is the server's one decode, so the nested page is legitimate;
+a double %252F never reaches the nested page. Both stand pinned
+with the nested and literal pages standing beside each other.
+The clean Play cells need Node and skip named without it. At
+master 98da9183f the file reds exactly the 23 defect cells and
+no other, Node shown.
+
+20 Dec 2026, three combination seam cells where 625 meets the
+tickets that landed after it: clean Play over a CODE page at
+id 0 in the Node vm (632, the JS half unrun anywhere before),
+an encoded bookmark to a judged skill page under a contradicted
+mode refused 400 before execution (658), and its control through
+the same encoded forward, identical duplicates inert and a lone
+render live. The id 0 and contradicted cells demand the
+combination, so on the 625 branch alone, before 658 and 632 land
+under it, all three red by design and no other cell does (638
+planned, 36 TODO, the editor preparing id 0, the contradicted
+faces answering 200 with CODE run, and the control's source
+face running CODE while its route and counter stand live). The
+control is judged as counter deltas, so none of that is a
+cascade from the cell above it. Sana's attack the same day
+adds the 661 and 686 joins: encoded reserved bookmarks
+refused Invalid page id exact after the one decode, standing
+NFD undisclosed and whole, legal literal and ordinary
+controls, Chinese editor identity counted once through the
+encoded forward beside the missing control, and the meta
+bookmark files meta.codes, meta.head and meta.icon named and
+pinned as ordinary ids. The contradicted-mode words stand
+exact, Invalid mode, never any three letters.
 
 =head1 WHY IT EXISTS
 
@@ -13050,6 +17761,17 @@ editor script and drives it in Node's vm with DOM stubs and a
 virtual clock in browser event order. No browser automation ships.
 It skips where node is not available; a skip is not a pass, and
 DD_REQUIRE_NODE=1 bails out instead. See RESIDUALS.
+
+Issue 626 update, 19 Dec 2026: Ryan's ruling on issue 626
+comment 7866091661 dispositions the eleven capture TODO cells
+above. Seven capture cells are un-TODOed and red until the
+middle shape lands (t/1212 pins the wider contract); probe612,
+openscalar612, openenc612 UTF-16LE and printfmix612 are
+explicitly ruled out in writing, their TODO words citing the
+ruling; the binmode table is ruled out, its two green cells
+standing as 612 regression only. Semicolon and reserved names
+stay 657, error bodies 656. No TODO-pass accepted silently.
+The counts above are of their round.
 
 =head1 WHAT USES IT
 

@@ -97,6 +97,7 @@ my @ids = sort keys %ids;
 SKIP: {
     skip 'the library or the header script was not served, so the driver cannot run', 5
       if $library !~ /D2WS/ || !defined $header_script;
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
     skip 'node is not available on this machine', 5 if !command_in_path('node');
 
     my $dir = tempdir( CLEANUP => 1 );
@@ -143,7 +144,7 @@ SKIP: {
 
         ok( ( grep { $_ eq 'ws:collectors' } @{ $facts->{sent} } ) > 0,
             'behaviour: the page sends its collectors subscription when the socket opens' );
-        like( $facts->{top_html} // '', qr/id="status-alpha">OK2A/,
+        like( $facts->{top_html} // '', qr/id="status-alpha"[^>]*>OK2A/,
             'behaviour: the top status area paints the snapshot and then the row update' );
         ok( ( grep { $_->{id} eq 'status-ws-state' } @{ $facts->{writes} } ) == 0,
             'behaviour: nothing writes to a connection-state element' );

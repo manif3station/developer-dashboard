@@ -2585,7 +2585,7 @@ subtest 'the checker catches a staged drift' => sub {
 
     my $drifted_text = $html;
     $done = $drifted_text =~
-      s/Start your first page - here is what you actually have/Start your first page - drifted/;
+      s/Start a new page - here is what you actually have/Start a new page - drifted/;
     ok( $done, 'the introduction heading drift is staged' );
     my ($text_differences) = _conformance_differences($drifted_text);
     ok( ( grep { /centre_column: introduction heading text/ } @$text_differences ),

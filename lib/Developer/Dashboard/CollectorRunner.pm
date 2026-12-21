@@ -15,7 +15,7 @@ use Time::HiRes qw(sleep time);
 
 use Developer::Dashboard::InternalCLI ();
 use Developer::Dashboard::FileSlurp qw(slurp_file);
-use Developer::Dashboard::JSON qw(json_encode json_decode);
+use Developer::Dashboard::JSON qw(json_decode json_decode_stored json_encode_stored);
 use Developer::Dashboard::Config;
 use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::CommandRunner ();
@@ -2918,7 +2918,7 @@ sub loop_state {
         my $payload = scalar <$fh>;
         close $fh;
         if ( $payload ne '' ) {
-            my $decoded = eval { json_decode($payload) };
+            my $decoded = eval { json_decode_stored($payload) };
             return $decoded if $decoded;
             $last_error = $@ || 'Unable to decode loop state JSON';
         }
@@ -3092,7 +3092,7 @@ sub _scanned_record_confirms_loop {
         local $/;
         my $payload = scalar <$fh>;
         close $fh;
-        json_decode( $payload // '' );
+        json_decode_stored( $payload // '' );
     };
     return $self->_loop_record_confirms( $state, $name, $pid, $dir, undef );
 }
@@ -3563,7 +3563,7 @@ sub _write_loop_state {
     }
     my $tmp = $self->_pending_loop_state_file($file);
     open my $fh, '>', $tmp or die "Unable to write $tmp: $!";
-    print {$fh} json_encode( \%state );
+    print {$fh} json_encode_stored( \%state );
     # CORE::close, not the plain close: this file imports POSIX::close, which
     # shadows the built-in with the raw close(2) - it closes the descriptor
     # WITHOUT flushing the stdio buffer, so the state JSON stayed buffered and

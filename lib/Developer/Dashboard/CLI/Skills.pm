@@ -127,7 +127,8 @@ sub _skills_action_uninstall {
     my $output = 'table';
     GetOptionsFromArray( \@argv, 'o|output=s' => \$output );
     my $manager = Developer::Dashboard::SkillManager->new( paths => _build_paths() );
-    my $repo_name = shift @argv || die "Usage: d2 skills uninstall <repo-name>\n";
+    my $repo_name = shift @argv;
+    die "Usage: d2 skills uninstall <repo-name>\n" if !defined $repo_name || $repo_name eq '';
     my $result = $manager->uninstall($repo_name);
     if ( $output eq 'json' ) {
         print json_encode($result);
@@ -149,7 +150,8 @@ sub _skills_action_enable {
     my $output = 'table';
     GetOptionsFromArray( \@argv, 'o|output=s' => \$output );
     my $manager = Developer::Dashboard::SkillManager->new( paths => _build_paths() );
-    my $repo_name = shift @argv || die "Usage: d2 skills enable <repo-name>\n";
+    my $repo_name = shift @argv;
+    die "Usage: d2 skills enable <repo-name>\n" if !defined $repo_name || $repo_name eq '';
     my $result = $manager->enable($repo_name);
     if ( $output eq 'json' ) {
         print json_encode($result);
@@ -171,7 +173,8 @@ sub _skills_action_disable {
     my $output = 'table';
     GetOptionsFromArray( \@argv, 'o|output=s' => \$output );
     my $manager = Developer::Dashboard::SkillManager->new( paths => _build_paths() );
-    my $repo_name = shift @argv || die "Usage: d2 skills disable <repo-name>\n";
+    my $repo_name = shift @argv;
+    die "Usage: d2 skills disable <repo-name>\n" if !defined $repo_name || $repo_name eq '';
     my $result = $manager->disable($repo_name);
     if ( $output eq 'json' ) {
         print json_encode($result);
@@ -217,7 +220,8 @@ sub _skills_action_usage {
     my $manager = Developer::Dashboard::SkillManager->new( paths => _build_paths() );
     my $output = 'table';
     GetOptionsFromArray( \@argv, 'o|output=s' => \$output );
-    my $repo_name = shift @argv || die "Usage: d2 skills usage <repo-name> [-o json|table]\n";
+    my $repo_name = shift @argv;
+    die "Usage: d2 skills usage <repo-name> [-o json|table]\n" if !defined $repo_name || $repo_name eq '';
     my $usage = $manager->usage($repo_name);
     if ( $output eq 'json' ) {
         print json_encode($usage);
@@ -240,7 +244,8 @@ sub _skills_action_exec {
     my ($argv) = @_;
     my @argv = @{$argv};
     require Developer::Dashboard::SkillDispatcher;
-    my $skill_name = shift @argv || die "Usage: d2 <skill-name>.<command> [args...]\n";
+    my $skill_name = shift @argv;
+    die "Usage: d2 <skill-name>.<command> [args...]\n" if !defined $skill_name || $skill_name eq '';
     my $skill_cmd  = shift @argv || die "Usage: d2 <skill-name>.<command> [args...]\n";
     my $dispatcher = Developer::Dashboard::SkillDispatcher->new();
     my $result = $dispatcher->exec_command( $skill_name, $skill_cmd, @argv );
@@ -332,7 +337,7 @@ sub _skills_install_summary_table {
     my ($result) = @_;
     my @rows = map {
         [
-            $_->{repo_name} || '-',
+            $_->{repo_name} // '-',
             $_->{source} || '-',
             defined $_->{version_before} ? $_->{version_before} : '-',
             defined $_->{version_after}  ? $_->{version_after}  : '-',

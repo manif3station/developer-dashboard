@@ -59,13 +59,52 @@ lib->import( File::Spec->catdir( $repo_root, 'lib' ) );
 require Developer::Dashboard::IndicatorStore;
 require Developer::Dashboard::PathRegistry;
 
+# Every status decode seam that exists in this tree, never one assumed name
+# (issue 788, Hugo caveat on PR789): before issue 785 a status file decodes
+# through json_decode_stored, after it through _decode_indicator_status and
+# json_decode_stored_state, while json_decode_stored stays for the inventory
+# signature - so a counter on that one name alone decides nothing in the
+# composed tree. All existing seams are hooked together, the hooked names are
+# asserted as a premise, and a positive control proves the counter moves when
+# a status decode really runs on this tree's own road
+# (_read_indicator_file_uncached). A future rename or new road therefore reds
+# the control loudly instead of greening a counter that cannot move.
+my @STATUS_DECODE_SEAMS = grep { Developer::Dashboard::IndicatorStore->can($_) }
+  qw(json_decode_stored json_decode_stored_state _decode_indicator_status);
+
+sub _with_status_decode_counter {
+    my ( $counter, $code ) = @_;
+    my %original;
+    no warnings 'redefine';
+    no strict 'refs';
+    for my $seam (@STATUS_DECODE_SEAMS) {
+        my $glob = "Developer::Dashboard::IndicatorStore::$seam";
+        my $orig = \&{$glob};
+        $original{$seam} = $orig;
+        *{$glob} = sub { ${$counter}++; return $orig->(@_); };
+    }
+    my $result;
+    my $ok    = eval { $result = $code->(); 1 };
+    my $error = $@;
+    for my $seam (@STATUS_DECODE_SEAMS) {
+        *{"Developer::Dashboard::IndicatorStore::$seam"} = $original{$seam};
+    }
+    die $error if !$ok;
+    return $result;
+}
+
 local $ENV{HOME} = tempdir( CLEANUP => 1 );
 chdir $ENV{HOME} or die "Unable to enter test HOME '$ENV{HOME}': $!\n";
 
 my $paths = Developer::Dashboard::PathRegistry->new;
 my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
-# This file verifies the portable metadata/stat validator and its path-cache
-# counters. Keep the optional native watcher disabled so these assertions stay
+# This file verifies the portable signature validator and its path-cache
+# counters. Issue 788 moved the wording tester-side: deciding content means
+# unchanged validation is not metadata-only and never claims "without
+# rereading" - the honest contract is no JSON decode, no reconciliation, and
+# at most one content read per file, every physical read (digest/signature
+# included) through _read_indicator_file_bytes_uncached so counters see it.
+# Keep the optional native watcher disabled so these assertions stay
 # deterministic on systems where the native XS watcher is available.
 $store->{_indicator_sync_watcher_unavailable} = 1;
 my @jobs = map {
@@ -82,7 +121,7 @@ is( scalar @{ $seeded->{indicators} }, 12,
     'initial sync creates all collector-backed indicators' );
 
 my $original_roots = \&Developer::Dashboard::PathRegistry::indicators_roots;
-my $original_uncached_read = \&Developer::Dashboard::IndicatorStore::_read_indicator_file_uncached;
+my $original_bytes_read = \&Developer::Dashboard::IndicatorStore::_read_indicator_file_bytes_uncached;
 my $original_local_indicator = \&Developer::Dashboard::IndicatorStore::_local_indicator;
 my $original_nearest_inherited = \&Developer::Dashboard::IndicatorStore::_nearest_inherited_indicator;
 my $original_sync_plan = \&Developer::Dashboard::IndicatorStore::_collector_sync_plan;
@@ -97,10 +136,13 @@ my %file_reads;
         $root_discoveries++;
         return $original_roots->(@_);
     };
-    local *Developer::Dashboard::IndicatorStore::_read_indicator_file_uncached = sub {
+    # The observable physical-read seam (issue 788): the signature/digest
+    # read and every other status-file read pass here, so this counter
+    # cannot green while files are read elsewhere in the store.
+    local *Developer::Dashboard::IndicatorStore::_read_indicator_file_bytes_uncached = sub {
         my ( $self, $file ) = @_;
         $file_reads{$file}++;
-        return $original_uncached_read->(@_);
+        return $original_bytes_read->(@_);
     };
     local *Developer::Dashboard::IndicatorStore::_local_indicator = sub {
         $local_lookups++;
@@ -126,34 +168,50 @@ is( $inherited_lookups, 0,
     'single-root sync skips an impossible inherited-layer lookup' );
 is( $sync_plan_calls, 0,
     'unchanged collector config and indicator files reuse the completed sync plan' );
-is( scalar keys %file_reads, 0,
-    'steady-state sync validates file metadata without rereading unchanged JSON' );
+ok( scalar keys %file_reads >= 12,
+    'steady-state sync decides content: every status file is physically read through the observable seam' );
 my $duplicate_reads = scalar grep { $_ != 1 } values %file_reads;
 ok( !$duplicate_reads,
-    'a stable sync performs no duplicate physical status-file reads' );
+    'a stable sync reads each status file at most once, signature read included' );
 
-my $original_json_decode = \&Developer::Dashboard::IndicatorStore::json_decode;
+ok( scalar @STATUS_DECODE_SEAMS,
+    "decode counter premise: status decode seams hooked are @STATUS_DECODE_SEAMS" );
+my ($control_status_file) = grep { /status\.json\z/ && -f $_ } sort keys %file_reads;
+my $control_decodes = 0;
+my $control_item    = _with_status_decode_counter(
+    \$control_decodes,
+    sub { $store->_read_indicator_file_uncached($control_status_file) } );
+ok( $control_decodes > 0 && ref($control_item) eq 'HASH' && $control_item->{name},
+    'decode counter positive control: a real status decode on this tree moves the counter' );
 my $stable_status_decodes = 0;
+my %stable_file_reads;
 my $stable_status_sync;
 {
     no warnings 'redefine';
-    local *Developer::Dashboard::IndicatorStore::json_decode = sub {
-        $stable_status_decodes++;
-        return $original_json_decode->(@_);
+    local *Developer::Dashboard::IndicatorStore::_read_indicator_file_bytes_uncached = sub {
+        $stable_file_reads{ $_[1] }++;
+        return $original_bytes_read->(@_);
     };
-    $stable_status_sync = $store->sync_collectors(
-        \@jobs,
-        return_indicators                 => 1,
-        return_unchanged                  => 1,
-        skip_indicators_if_unchanged      => 1,
-    );
+    $stable_status_sync = _with_status_decode_counter(
+        \$stable_status_decodes,
+        sub {
+            $store->sync_collectors(
+                \@jobs,
+                return_indicators            => 1,
+                return_unchanged             => 1,
+                skip_indicators_if_unchanged => 1,
+            );
+        } );
 }
 is( $stable_status_sync->{unchanged}, 1,
-    'metadata-only stable sync reports an unchanged indicator inventory' );
+    'signature stable sync reports an unchanged indicator inventory' );
 ok( !exists $stable_status_sync->{indicators},
-    'metadata-only stable sync omits records when the caller has a response cache' );
+    'signature stable sync omits records when the caller has a response cache' );
 is( $stable_status_decodes, 0,
-    'metadata-only stable sync validates persisted records without decoding JSON' );
+    'signature stable sync validates persisted records without decoding JSON' );
+ok( scalar keys %stable_file_reads >= 12
+      && !( grep { $_ != 1 } values %stable_file_reads ),
+    'signature stable sync: no reconciliation, at most one content read per file through the seam' );
 
 my $original_catfile = File::Spec->can('catfile');
 my $status_path_joins = 0;
@@ -167,13 +225,13 @@ my @stable_roots = $paths->indicators_roots;
     };
     ok(
         $store->_collector_sync_files_unchanged( \@stable_roots, \@jobs ),
-        'first stable status metadata validation succeeds'
+        'first stable status signature validation succeeds'
     );
     is( $status_path_joins, 12,
-        'the first metadata validation constructs one status path per inventory entry' );
+        'the first signature validation constructs one status path per inventory entry' );
     ok(
         $store->_collector_sync_files_unchanged( \@stable_roots, \@jobs ),
-        'repeated stable status metadata validation succeeds'
+        'repeated stable status signature validation succeeds'
     );
 }
 is( $status_path_joins, 12,
@@ -195,7 +253,7 @@ $status_path_joins = 0;
     };
     ok(
         $store->_collector_sync_files_unchanged( \@stable_roots, \@jobs ),
-        'metadata validation rebuilds malformed cached status-path maps'
+        'signature validation rebuilds malformed cached status-path maps'
     );
 }
 is( $status_path_joins, 12,
@@ -213,7 +271,7 @@ $status_path_joins = 0;
     };
     ok(
         $store->_collector_sync_files_unchanged( \@stable_roots, \@jobs ),
-        'metadata validation rebuilds a status-path cache without a signature'
+        'signature validation rebuilds a status-path cache without a signature'
     );
 }
 is( $status_path_joins, 12,
@@ -232,7 +290,7 @@ $status_path_joins = 0;
     };
     ok(
         $store->_collector_sync_files_unchanged( \@stable_roots, \@jobs ),
-        'metadata validation rebuilds a status-path cache with a stale signature'
+        'signature validation rebuilds a status-path cache with a stale signature'
     );
 }
 is( $status_path_joins, 12,
@@ -248,18 +306,18 @@ my $malformed_paths_inventory = Developer::Dashboard::JSON::json_encode(
     };
     ok(
         !$store->_collector_sync_files_unchanged( \@stable_roots, \@jobs ),
-        'metadata validation rejects a cached status path that is not an array'
+        'signature validation rejects a cached status path that is not an array'
     );
 }
 
 ok( !$store->_collector_sync_files_unchanged( undef, \@jobs ),
-    'metadata-only validation rejects roots that are not an array' );
+    'signature validation rejects roots that are not an array' );
 ok( !$store->_collector_sync_files_unchanged( \@stable_roots, undef ),
-    'metadata-only validation rejects jobs that are not an array' );
+    'signature validation rejects jobs that are not an array' );
 {
     local $store->{_indicator_sync_directory_inventory_signature} = undef;
     ok( !$store->_collector_sync_files_unchanged( \@stable_roots, \@jobs ),
-        'metadata-only validation falls back when no previous inventory signature exists' );
+        'signature validation falls back when no previous inventory signature exists' );
 }
 
 my $guard_root = File::Spec->catdir( $ENV{HOME}, 'p48-guard-root' );
@@ -283,31 +341,31 @@ my $guard_job = { name => $guard_name, indicator => { name => $guard_name } };
         $guard_file => { signature => $guard_signature },
     };
     ok( $store->_collector_sync_files_unchanged( [$guard_root], [$guard_job] ),
-        'metadata-only validation accepts a present, unchanged active status file' );
+        'signature validation accepts a present, unchanged active status file' );
     ok( $store->_collector_sync_files_unchanged( [$guard_root], ['malformed-job'] ),
-        'metadata-only validation skips malformed collector job entries' );
+        'signature validation skips malformed collector job entries' );
     ok( $store->_collector_sync_files_unchanged( [$guard_root], [ { name => $guard_name } ] ),
-        'metadata-only validation skips jobs without indicator configuration' );
+        'signature validation skips jobs without indicator configuration' );
     ok(
         $store->_collector_sync_files_unchanged(
             [$guard_root],
             [ { name => $guard_name, indicator => { name => '' } } ],
         ),
-        'metadata-only validation falls back to the collector name for a blank indicator name'
+        'signature validation falls back to the collector name for a blank indicator name'
     );
     ok(
         $store->_collector_sync_files_unchanged(
             [$guard_root],
             [ { name => $guard_name, indicator => {}, disable => 1 } ],
         ),
-        'metadata-only validation skips disabled collector jobs'
+        'signature validation skips disabled collector jobs'
     );
     ok(
         $store->_collector_sync_files_unchanged(
             [$guard_root],
             [ { name => undef, indicator => {} }, { name => '', indicator => {} } ],
         ),
-        'metadata-only validation skips jobs with undefined or empty names'
+        'signature validation skips jobs with undefined or empty names'
     );
 }
 
@@ -326,12 +384,12 @@ my $missing_guard_inventory = Developer::Dashboard::JSON::json_encode(
     };
     ok(
         !$store->_collector_sync_files_unchanged( [$missing_guard_root], [$guard_job] ),
-        'metadata-only validation reconciles when an active status file is missing'
+        'signature validation reconciles when an active status file is missing'
     );
     local $store->{_indicator_file_bytes_cache} = {};
     ok(
         !$store->_collector_sync_files_unchanged( [$missing_guard_root], [$guard_job] ),
-        'metadata-only validation reconciles when an inventory status path is not cached'
+        'signature validation reconciles when an inventory status path is not cached'
     );
 }
 
@@ -339,25 +397,25 @@ my $missing_guard_inventory = Developer::Dashboard::JSON::json_encode(
     local $store->{_indicator_sync_directory_inventory_signature} = 'stale-inventory';
     local $store->{_indicator_file_bytes_cache} = {};
     ok( !$store->_collector_sync_files_unchanged( [$guard_root], [] ),
-        'metadata-only validation reconciles a changed directory inventory' );
+        'signature validation reconciles a changed directory inventory' );
 }
 {
     local $store->{_indicator_sync_directory_inventory_signature} = $guard_inventory_signature;
     local $store->{_indicator_file_bytes_cache} = [];
     ok( !$store->_collector_sync_files_unchanged( [$guard_root], [] ),
-        'metadata-only validation rejects a malformed persistent byte cache' );
+        'signature validation rejects a malformed persistent byte cache' );
 }
 {
     local $store->{_indicator_sync_directory_inventory_signature} = $guard_inventory_signature;
     local $store->{_indicator_file_bytes_cache} = { malformed => {} };
     ok( !$store->_collector_sync_files_unchanged( [$guard_root], [] ),
-        'metadata-only validation rejects a cache entry without a signature' );
+        'signature validation rejects a cache entry without a signature' );
 }
 {
     local $store->{_indicator_sync_directory_inventory_signature} = $guard_inventory_signature;
     local $store->{_indicator_file_bytes_cache} = { malformed => 'not-a-hash' };
     ok( !$store->_collector_sync_files_unchanged( [$guard_root], [] ),
-        'metadata-only validation rejects a cache entry with a malformed type' );
+        'signature validation rejects a cache entry with a malformed type' );
 }
 {
     delete $store->{_indicator_sync_file_changed};
@@ -366,7 +424,7 @@ my $missing_guard_inventory = Developer::Dashboard::JSON::json_encode(
         $guard_file => { signature => 'stale-signature' },
     };
     ok( !$store->_collector_sync_files_unchanged( [$guard_root], [] ),
-        'metadata-only validation detects a changed signature without a sync marker' );
+        'signature validation detects a changed signature without a sync marker' );
     ok( !exists $store->{_indicator_sync_file_changed},
         'a direct freshness check does not add an absent sync-change marker' );
 }
@@ -377,7 +435,7 @@ my $missing_guard_inventory = Developer::Dashboard::JSON::json_encode(
     };
     local $store->{_indicator_sync_file_changed} = 0;
     ok( !$store->_collector_sync_files_unchanged( [$guard_root], [] ),
-        'metadata-only validation marks a changed signature during collector sync' );
+        'signature validation marks a changed signature during collector sync' );
     is( $store->{_indicator_sync_file_changed}, 1,
         'changed-signature marker is set for the reconciliation path' );
 }
@@ -391,7 +449,7 @@ my $nonexistent_guard_root = File::Spec->catdir( $ENV{HOME}, 'p48-guard-not-a-di
     ok( !-d $nonexistent_guard_root, 'missing-root fixture is absent before validation' );
     ok(
         $store->_collector_sync_files_unchanged( [$guard_root, $nonexistent_guard_root], [] ),
-        'metadata-only validation skips a missing root while preserving another root inventory'
+        'signature validation skips a missing root while preserving another root inventory'
     );
 }
 my $failed_open_root = File::Spec->catdir( $ENV{HOME}, 'p48-guard-open-failure' );
@@ -401,14 +459,14 @@ make_path($failed_open_root);
     local $store->{_indicator_file_bytes_cache} = {};
     local $P48_SYNC_FAIL_OPENDIR = $failed_open_root;
     ok( !$store->_collector_sync_files_unchanged( [$failed_open_root], [] ),
-        'metadata-only validation reconciles when opening a root fails' );
+        'signature validation reconciles when opening a root fails' );
 }
 {
     local $store->{_indicator_sync_directory_inventory_signature} = '[]';
     local $store->{_indicator_file_bytes_cache} = {};
     local $P48_SYNC_FAIL_READDIR = $guard_root;
     ok( !$store->_collector_sync_files_unchanged( [$guard_root], [] ),
-        'metadata-only validation reconciles after a directory-read error' );
+        'signature validation reconciles after a directory-read error' );
 }
 {
     local $store->{_indicator_sync_directory_inventory_signature} = '[]';
@@ -419,7 +477,7 @@ make_path($failed_open_root);
         '';
     } // $@;
     like( $closedir_error, qr/Unable to close indicator directory/,
-        'metadata-only validation exposes directory-close errors' );
+        'signature validation exposes directory-close errors' );
 }
 {
     local $store->{_indicator_sync_directory_inventory_signature} = '[]';
@@ -431,7 +489,7 @@ make_path($failed_open_root);
         '';
     } // $@;
     like( $read_cleanup_error, qr/Unable to close indicator directory/,
-        'metadata-only validation reports a close failure while cleaning up a read error' );
+        'signature validation reports a close failure while cleaning up a read error' );
 }
 
 delete $store->{_indicator_sync_directory_inventory_signature};
@@ -658,7 +716,7 @@ once for a stable synchronization operation, while retaining the current
 indicator inventory and observing changed state on the next operation. It also
 verifies that unchanged root and directory-inventory signatures reuse generated
 status-file path strings, while stale or malformed path caches are rebuilt and
-file metadata is checked before the stable fast path is accepted.
+file signatures are checked before the stable fast path is accepted.
 
 =head1 WHY IT EXISTS
 

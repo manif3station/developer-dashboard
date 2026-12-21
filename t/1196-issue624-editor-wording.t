@@ -59,6 +59,7 @@ use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageStore;
+use Developer::Dashboard::Platform qw(command_in_path_direct);
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
@@ -157,7 +158,7 @@ sub _pin_tab_list {
 my ( $status, $html ) = _get('/');
 _pin_tab_list(
     'fresh page', $status, $html,
-    'Start your first page - here is what you actually have',
+    'Start a new page - here is what you actually have',
     'Getting started',
 );
 
@@ -226,31 +227,18 @@ my @cases = (
     [ "   \n  ",                   $EMPTY_FIRST, 'a whitespace-only block stands unchanged' ],
 );
 
-# Node discovery the way t/1124 does it, never through a shell:
-# the suite also runs natively on Windows, where there is no
-# command builtin and no /dev/null, the executable is node.exe,
-# and a POSIX shell probe would skip this whole group in silence
-# on a leg that has node standing on its PATH. Both names are
-# sought, node first; a candidate must be a regular executable
-# file. The driver likewise runs list-form with its streams
-# captured, so no shell, quoting or redirection spelling stands
-# between the pin and the leg.
-sub _find_node {
-    for my $dir ( File::Spec->path ) {
-        for my $name ( 'node', 'node.exe' ) {
-            my $candidate = File::Spec->catfile( $dir, $name );
-            return $candidate if -f $candidate && -x $candidate;
-        }
-    }
-    return undef;
-}
-
-my $NODE = _find_node();
+# Issue 633, keeping 624's no-shell rule: the shared direct
+# resolver, never a hand-rolled search. There is no command
+# builtin or /dev/null on native Windows, and an extensionless
+# node cannot spawn by path, so direct is what a provisioned
+# leg is judged by. The driver runs list-form, streams captured.
+my $NODE = command_in_path_direct('node');
 my @required = qw(ddTrimSectionText ddBlockBody ddDirectiveName
   ddBlockStateText ddBlockText ddSetBlockHead ddCreateEditorBlock);
 my $call_site_pins = 12;
 my $node_pins = scalar(@required) + 1 + scalar(@cases) + 2 + $call_site_pins;
 SKIP: {
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !$NODE;
     skip 'node is not available, so the shipped state functions cannot be run', $node_pins
       unless $NODE;
 
@@ -478,7 +466,7 @@ JS
     my $pod = slurp( File::Spec->catfile(
         $ROOT, 'lib', 'Developer', 'Dashboard', 'Guide', 'Pages.pod' ) );
     ( my $flat = $pod ) =~ s/\s+/ /g;
-    ok( index( $flat, 'pressing Tab seeds the next section in the sequence' ) >= 0,
+    ok( index( $flat, 'Pressing Tab seeds the next section in the sequence' ) >= 0,
         'Guide Pages.pod: the Tab sequence sentence stands to be judged' );
     ok( index( $flat,
             'in the sequence TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2, then CODE3 upward, and Tab never creates a HEAD block' ) >= 0,
