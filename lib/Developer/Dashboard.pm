@@ -721,6 +721,13 @@ Its F<runtime.json> metadata is rewritten
 only when missing, stale, or not owner-only; an unchanged owner-owned regular
 file is left untouched, and a metadata symlink is refused.
 
+Before the housekeeper removes an aged, non-active state root, it walks the
+whole root for collector and supervisor pidfiles and JSON records. Any live
+PID, unreadable record, or unknown supervisor state keeps the root and all its
+records unchanged. A torn record is eligible for age-based removal only after
+the existing age threshold and only when the full walk finds no live holder.
+The housekeeper result names each retained root and gives the reason.
+
 For each path-registry instance, the account name used in the state-root path
 is reused while the relevant environment values stay unchanged; changes to
 those values are detected and resolved again.

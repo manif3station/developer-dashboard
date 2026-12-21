@@ -21,6 +21,13 @@
 - CPAN audit guards treated POD prose, comments, and JavaScript as Perl
   activation. The gate now filters those regions before scanning and retains
   real Dancer2, XSendfile, and File::Temp activation forms.
+- Housekeeper could remove an aged state root
+  while a live loop or supervisor was still
+  named by a pidfile or state record. It now
+  checks the complete root and keeps live,
+  unreadable or unknown state unchanged, while
+  still removing old torn records when no holder
+  can be found.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

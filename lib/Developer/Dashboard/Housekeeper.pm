@@ -37,7 +37,8 @@ sub new {
 # deterministic testing, and optional dry_run boolean (DD-613) - when true,
 # reports exactly what a real run would scan/remove/rotate without touching
 # any file, directory, collector log, or session record on disk.
-# Output: hash reference summary with scan counts and removed item details.
+# Output: hash reference with scan counts, removed item details, and retained
+# state-root details for any old root whose holder could not be ruled out.
 sub run {
     my ( $self, %args ) = @_;
     my $min_age_seconds = defined $args{min_age_seconds} ? $args{min_age_seconds} : 3600;
@@ -53,8 +54,14 @@ sub run {
         collector_logs    => 0,
         expired_sessions  => 0,
     };
+    my $retained = [];
 
-    push @{$removed}, $self->_cleanup_state_roots( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run );
+    push @{$removed}, $self->_cleanup_state_roots(
+        min_age_seconds => $min_age_seconds,
+        scanned         => $scanned,
+        retained        => $retained,
+        dry_run         => $dry_run,
+    );
     push @{$removed}, $self->_cleanup_temp_files( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run );
     push @{$removed}, $self->_rotate_collector_logs( scanned => $scanned, now_epoch => $args{now_epoch}, dry_run => $dry_run );
     $scanned->{expired_sessions} = $self->_sweep_expired_sessions( dry_run => $dry_run );
@@ -66,6 +73,7 @@ sub run {
         dry_run          => $dry_run,
         scanned          => $scanned,
         removed          => $removed,
+        retained         => $retained,
         removed_count    => scalar @{$removed},
     };
 }
@@ -107,7 +115,8 @@ sub _rotate_collector_logs {
 
 # _cleanup_state_roots(%args)
 # Removes stale hashed runtime state roots from the shared temp state tree.
-# Input: min_age_seconds integer, scanned hash reference, and optional dry_run boolean.
+# Input: min_age_seconds integer, scanned hash reference, optional retained array
+# reference, and optional dry_run boolean.
 # Output: list of removed (or would-be-removed) item hash references.
 sub _cleanup_state_roots {
     my ( $self, %args ) = @_;
@@ -126,7 +135,24 @@ sub _cleanup_state_roots {
         next if !-d $dir;
         $args{scanned}{state_roots}++;
         next if $active_roots{$dir};
-        next if !$self->_state_root_is_stale( $dir, $args{min_age_seconds} );
+        next if !$self->_path_is_old_enough( $dir, $args{min_age_seconds} );
+        my $census = $self->_state_root_holder_census($dir);
+        if ( $census->{retain} ) {
+            push @{ $args{retained} }, {
+                kind   => 'state-root',
+                path   => $dir,
+                reason => $census->{reason},
+            } if ref $args{retained} eq 'ARRAY';
+            next;
+        }
+        if ( !$self->_state_root_is_stale( $dir, $args{min_age_seconds}, $census ) ) {
+            push @{ $args{retained} }, {
+                kind   => 'state-root',
+                path   => $dir,
+                reason => $census->{reason} || 'State root still belongs to an existing runtime',
+            } if ref $args{retained} eq 'ARRAY';
+            next;
+        }
         push @removed, $self->_remove_tree( $dir, 'state-root', dry_run => $args{dry_run} );
     }
     closedir $dh;
@@ -216,20 +242,129 @@ sub _collector_rotation {
 
 # _state_root_is_stale($dir, $min_age_seconds)
 # Checks whether one hashed runtime state root is old enough and no longer needed.
-# Input: state root directory path and minimum-age integer.
+# Input: state root directory path, minimum-age integer, and optional prior census.
 # Output: boolean true when the state root should be removed.
 sub _state_root_is_stale {
-    my ( $self, $dir, $min_age_seconds ) = @_;
+    my ( $self, $dir, $min_age_seconds, $census ) = @_;
     return 0 if !$self->_path_is_old_enough( $dir, $min_age_seconds );
-    return 0 if $self->_state_root_has_live_collectors($dir);
+    $census ||= $self->_state_root_holder_census($dir);
+    return 0 if $census->{retain};
+    if ( $self->_state_root_has_live_collectors($dir) ) {
+        $census->{reason} = "Live managed collector remains in state root $dir";
+        return 0;
+    }
 
     my $metadata = $self->_read_state_metadata($dir);
     if ($metadata) {
         my $runtime_root = $metadata->{runtime_root} || '';
         return 1 if $runtime_root eq '' || !-d $runtime_root;
+        $census->{reason} = "Runtime root still exists at $runtime_root";
         return 0;
     }
 
+    return 1;
+}
+
+# _state_root_holder_census($dir)
+# Recursively checks every process record under a candidate state root before
+# age-based deletion, retaining roots with live holders or unreadable/unknown
+# state that prevents ruling out a holder.
+# Input: state-root directory path.
+# Output: hash reference containing a retain boolean and, when retained, a reason.
+sub _state_root_holder_census {
+    my ( $self, $dir ) = @_;
+    my @root_info = lstat $dir;
+    return { retain => 1, reason => "Unable to inspect state root $dir: $!" } if !@root_info;
+    return { retain => 1, reason => "State root is a symbolic link and its holder cannot be ruled out: $dir" }
+      if -l _;
+    my @pending = ($dir);
+    while ( my $directory = pop @pending ) {
+        opendir my $dh, $directory
+          or return { retain => 1, reason => "Unable to read state directory $directory: $!" };
+        my @entries = grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+        closedir $dh or return { retain => 1, reason => "Unable to close state directory $directory: $!" };
+        for my $entry (@entries) {
+            my $path = File::Spec->catfile( $directory, $entry );
+            my @info = lstat $path;
+            return { retain => 1, reason => "Unable to inspect state entry $path: $!" } if !@info;
+            if ( -l _ ) {
+                return { retain => 1, reason => "State entry is a symbolic link and its holder cannot be ruled out: $path" };
+            }
+            if ( -d _ ) {
+                if ( $entry =~ /(?:\.pid|\.json)(?:\z|\.)/ ) {
+                    return { retain => 1, reason => "State record is a directory and cannot be read: $path" };
+                }
+                push @pending, $path;
+                next;
+            }
+            next if !-f _;
+            next if $entry !~ /(?:\.pid|\.json)(?:\z|\.)/;
+
+            open my $fh, '<:raw', $path
+              or return { retain => 1, reason => "Unable to read state record $path: $!" };
+            local $/;
+            my $raw = <$fh>;
+            defined $raw or $raw = '';
+            close $fh
+              or return { retain => 1, reason => "Unable to close state record $path: $!" };
+
+            my @pids;
+            my $is_pidfile = $entry =~ /\.pid(?:\z|\.)/ ? 1 : 0;
+            if ($is_pidfile) {
+                while ( $raw =~ /\b([1-9][0-9]*)\b/g ) {
+                    push @pids, $1;
+                }
+            }
+            else {
+                my $record = eval { json_decode_stored($raw) };
+                if ( !$@ && ( ref($record) eq 'HASH' || ref($record) eq 'ARRAY' ) ) {
+                    _collect_record_pids( $record, \@pids );
+                    if ( $entry =~ /\Acollector-supervisor\.json(?:\z|\.)/ && ref($record) eq 'HASH' ) {
+                        my $status = $record->{status};
+                        if ( !defined $status || $status !~ /\A(?:starting|running|error|stopped)\z/ ) {
+                            return { retain => 1, reason => "Unknown collector supervisor state in $path" };
+                        }
+                        if ( $status ne 'stopped' && !defined $record->{pid} ) {
+                            return { retain => 1, reason => "Collector supervisor state may have a holder but has no PID in $path" };
+                        }
+                    }
+                    elsif ( $entry =~ /\Acollector-supervisor\.json(?:\z|\.)/ ) {
+                        return { retain => 1, reason => "Unknown collector supervisor state in $path" };
+                    }
+                }
+                else {
+                    while ( $raw =~ /(?:\A|[\{,\s])(?:"|')?(?:[A-Za-z_]+_)?pid(?:"|')?\s*:\s*(?:"|')?([1-9][0-9]*)/g ) {
+                        push @pids, $1;
+                    }
+                }
+            }
+            for my $pid (@pids) {
+                next if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+                return { retain => 1, reason => "Live PID $pid is named by state record $path" }
+                  if kill 0, $pid;
+            }
+        }
+    }
+    return { retain => 0, reason => '' };
+}
+
+# _collect_record_pids($record, $pids)
+# Adds numeric PID fields found recursively in one decoded state record.
+# Input: decoded JSON value and array reference to receive PID strings.
+# Output: true after all nested fields have been examined.
+sub _collect_record_pids {
+    my ( $record, $pids ) = @_;
+    if ( ref($record) eq 'HASH' ) {
+        for my $key ( keys %{$record} ) {
+            my $value = $record->{$key};
+            push @{$pids}, $value
+              if $key =~ /(?:\A|_)pid\z/ && defined $value && !ref($value) && $value =~ /\A[1-9][0-9]*\z/;
+            _collect_record_pids( $value, $pids );
+        }
+    }
+    elsif ( ref($record) eq 'ARRAY' ) {
+        _collect_record_pids( $_, $pids ) for @{$record};
+    }
     return 1;
 }
 
@@ -420,7 +555,10 @@ area. It currently targets hashed runtime state roots under
 F</tmp/E<lt>userE<gt>/developer-dashboard/state/>, oversized Ajax payload temp
 files created under F</tmp/>, file-backed runtime result payloads created
 under F</tmp/dashboard-result-*>, and configured collector log transcripts
-that exceed their declared retention windows.
+that exceed their declared retention windows. Aged, non-active state roots are
+removed only after a recursive record census finds no live process holder. A
+live proven or unproven PID, an unreadable state record, or an unknown
+collector-supervisor state keeps the complete root unchanged.
 
 Temp-file candidates are found by listing the system temp directory and keeping
 the entries whose names carry a dashboard-owned prefix. That listing is the
@@ -456,7 +594,8 @@ a session record. That is the whole guarantee: the lookups on the way can
 still create state directories and runtime records, and log rotation opens
 its lock file before the dry-run check, so a dry run is not disk-silent. Returns a hash
 reference: ok, happened_at, the age and dry-run flag used, scanned counts by
-kind, the removed items and their count.
+kind, removed items and their count, and retained state-root paths with the
+reason each root was kept.
 
 =for comment FULL-POD-DOC START
 
@@ -486,12 +625,12 @@ including collector log rotation policy.
 =head1 HOW TO USE
 
 Construct it with the active path registry, then call C<run>. The result is a
-hash reference that reports what was scanned and what was removed. Collector
+hash reference that reports what was scanned, removed and retained. Collector
 definitions can add C<rotation> or C<rotations> with C<lines>,
 C<minutes>/C<minute>, C<hours>/C<hour>, C<days>/C<day>, C<weeks>/C<week>, and
 C<months>/C<month> retention values for housekeeper-managed transcript
 rotation. Pass C<< dry_run => 1 >> to C<run> to get the same summary shape
-back - the same items reported as scanned/removed/rotated - without anything
+back - the same items reported as scanned/removed/retained/rotated - without anything
 actually being removed, rotated, or unlinked on disk.
 
 =head1 WHAT USES IT

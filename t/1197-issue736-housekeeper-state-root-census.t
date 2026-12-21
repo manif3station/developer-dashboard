@@ -1,0 +1,368 @@
+#!/usr/bin/env perl
+
+use strict;
+use warnings;
+
+use Test::More;
+use File::Basename qw(dirname);
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+
+use lib 'lib';
+
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Housekeeper;
+use Developer::Dashboard::JSON qw(json_encode_stored);
+
+my $home = tempdir( CLEANUP => 1 );
+my $state_parent = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state_parent;
+local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+local $ENV{DEVELOPER_DASHBOARD_CHECKERS};
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $keeper = Developer::Dashboard::Housekeeper->new( paths => $paths );
+my $state_base = $paths->state_base_root;
+my $current_pid = $$;
+
+# _state_root_fixture($name, $age, $files)
+# Creates one isolated stale-state root and ages it after writing its files.
+# Input: unique directory name, age in seconds, and relative-path/content pairs.
+# Output: absolute state-root directory path.
+sub _state_root_fixture {
+    my ( $name, $age, $files ) = @_;
+    my $root = File::Spec->catdir( $state_base, $name, 'candidate' );
+    for my $relative ( sort keys %{$files} ) {
+        my $file = File::Spec->catfile( $root, split m{/}, $relative );
+        my ( $volume, $directory ) = File::Spec->splitpath($file);
+        make_path( File::Spec->catpath( $volume, $directory, '' ) );
+        open my $fh, '>:raw', $file or die "Unable to write $file: $!";
+        print {$fh} $files->{$relative} or die "Unable to write $file: $!";
+        close $fh or die "Unable to close $file: $!";
+    }
+    make_path($root) if !-d $root;
+    my $old = time - $age;
+    utime $old, $old, $root or die "Unable to age $root: $!";
+    return $root;
+}
+
+# _root_bytes($root)
+# Reads every regular file in a fixture as path/content pairs for exact retention checks.
+# Input: state-root path.
+# Output: hash reference of relative file names to raw bytes.
+sub _root_bytes {
+    my ($root) = @_;
+    my %files;
+    return \%files if !-d $root;
+    require File::Find;
+    File::Find::find(
+        {
+            no_chdir => 1,
+            wanted   => sub {
+                return if !-f $_;
+                my $relative = substr( $_, length($root) + 1 );
+                open my $fh, '<:raw', $_ or die "Unable to read $_: $!";
+                local $/;
+                $files{$relative} = <$fh>;
+                close $fh or die "Unable to close $_: $!";
+            },
+        },
+        $root,
+    );
+    return \%files;
+}
+
+# _cleanup_root($root, $minimum_age)
+# Runs the product stale-root predicate and cleanup against one isolated root.
+# Input: state-root path and minimum age in seconds.
+# Output: list of cleanup summaries returned for that root.
+sub _cleanup_root {
+    my ( $root, $minimum_age ) = @_;
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::PathRegistry::state_base_root = sub {
+        return dirname($root);
+    };
+    my @retained;
+    my @removed = $keeper->_cleanup_state_roots(
+        min_age_seconds => $minimum_age,
+        scanned         => { state_roots => 0 },
+        retained        => \@retained,
+    );
+    return { removed => \@removed, retained => \@retained };
+}
+
+my $live_unproven = _state_root_fixture(
+    'issue736-live-unproven-pidfile',
+    7200,
+    {
+        'collectors/alpha.pid'                  => "$current_pid\n",
+        'collectors/alpha/loop.json'             => "{torn loop record",
+        'runtime.json'                           => json_encode_stored({ runtime_root => '/gone/alpha' }),
+    },
+);
+my $unproven_bytes = _root_bytes($live_unproven);
+my $live_unproven_result = _cleanup_root( $live_unproven, 60 );
+ok( -d $live_unproven, 'a stale root with a live unproven pidfile holder is retained' );
+is_deeply( _root_bytes($live_unproven), $unproven_bytes,
+    'the live-unproven root and every record remain byte-identical' );
+ok( kill( 0, $current_pid ), 'housekeeping does not signal the live unproven holder' );
+ok( !grep( { $_->{path} eq $live_unproven } @{ $live_unproven_result->{removed} } ),
+    'housekeeping does not report a live-unproven root as removed' );
+ok( grep( { $_->{path} eq $live_unproven } @{ $live_unproven_result->{retained} } ),
+    'housekeeping names a retained live-unproven root in its result' );
+
+my $released_root = _state_root_fixture(
+    'issue736-holder-release',
+    7200,
+    {
+        'collectors/alpha.pid'       => "$current_pid\n",
+        'collectors/alpha/loop.json' => '{torn while holder is live',
+    },
+);
+my $released_result = _cleanup_root( $released_root, 60 );
+ok( -d $released_root, 'a live holder retains its old root before the holder record is cleared' );
+ok( grep( { $_->{path} eq $released_root } @{ $released_result->{retained} } ),
+    'the first cleanup names the holder-retained root' );
+my $released_pidfile = File::Spec->catfile( $released_root, 'collectors', 'alpha.pid' );
+open my $released_fh, '>', $released_pidfile or die "Unable to update $released_pidfile: $!";
+print {$released_fh} "2147483647\n" or die "Unable to update $released_pidfile: $!";
+close $released_fh or die "Unable to close $released_pidfile: $!";
+my $released_again = _cleanup_root( $released_root, 60 );
+ok( !-e $released_root, 'a later cleanup removes the old root once no holder remains' );
+ok( grep( { $_->{path} eq $released_root } @{ $released_again->{removed} } ),
+    'retention does not latch after its holder is no longer discoverable' );
+
+my $run_retained = _state_root_fixture(
+    'issue736-run-retained-summary',
+    7200,
+    {
+        'collectors/alpha.pid'       => "$current_pid\n",
+        'collectors/alpha/loop.json' => '{torn loop record',
+    },
+);
+my $run_temp = tempdir( CLEANUP => 1 );
+my $run_summary;
+{
+    no warnings qw(redefine once);
+    local *File::Spec::tmpdir = sub { return $run_temp };
+    local *Developer::Dashboard::PathRegistry::state_base_root = sub { return dirname($run_retained) };
+    $run_summary = $keeper->run( min_age_seconds => 60 );
+}
+ok( grep( { $_->{path} eq $run_retained } @{ $run_summary->{retained} } ),
+    'run() exposes the retained state-root name and reason to its caller' );
+
+my $live_record_only = _state_root_fixture(
+    'issue736-live-readable-record',
+    7200,
+    {
+        'collectors/alpha/loop.json' => json_encode_stored({ pid => $current_pid, status => 'unknown' }),
+        'runtime.json'               => json_encode_stored({ runtime_root => '/gone/alpha' }),
+    },
+);
+my $record_bytes = _root_bytes($live_record_only);
+my $record_result = _cleanup_root( $live_record_only, 60 );
+ok( -d $live_record_only, 'a live pid named only by a readable record retains the whole stale root' );
+is_deeply( _root_bytes($live_record_only), $record_bytes,
+    'the readable-record holder root remains byte-identical' );
+ok( grep( { $_->{path} eq $live_record_only } @{ $record_result->{retained} } ),
+    'housekeeping names a root retained for a readable-record holder' );
+
+my $live_supervisor = _state_root_fixture(
+    'issue736-live-supervisor',
+    7200,
+    {
+        'collector-supervisor.pid'  => "$current_pid\n",
+        'collector-supervisor.json' => json_encode_stored({ pid => $current_pid, status => 'unknown' }),
+        'runtime.json'              => json_encode_stored({ runtime_root => '/gone/supervisor' }),
+    },
+);
+my $supervisor_bytes = _root_bytes($live_supervisor);
+my $supervisor_result = _cleanup_root( $live_supervisor, 60 );
+ok( -d $live_supervisor, 'a live supervisor holder in the complete root census is retained' );
+is_deeply( _root_bytes($live_supervisor), $supervisor_bytes,
+    'the live supervisor root and records remain byte-identical' );
+ok( grep( { $_->{path} eq $live_supervisor } @{ $supervisor_result->{retained} } ),
+    'housekeeping names a root retained for a supervisor holder' );
+
+my $live_proven_runner = $keeper->_collector_runner;
+my $live_proven_token = $live_proven_runner->_loop_start_token($current_pid)
+  or die 'Unable to establish the current process start token for the proven-loop premise';
+my %live_proven_token_field = defined $live_proven_token->{ticks}
+  ? ( startticks => $live_proven_token->{ticks} )
+  : ( starttime => $live_proven_token->{started} );
+my $live_proven = _state_root_fixture(
+    'issue736-live-proven-loop',
+    7200,
+    {
+        'collectors/alpha.pid' => "$current_pid\n",
+        'collectors/alpha/loop.json' => json_encode_stored({
+            pid          => $current_pid,
+            name         => 'alpha',
+            process_name => $live_proven_runner->_process_title('alpha'),
+            status       => 'running',
+            kind         => 'collector',
+            %live_proven_token_field,
+        }),
+        'runtime.json'               => json_encode_stored({ runtime_root => '/gone/proven' }),
+    },
+);
+ok( $live_proven_runner->_is_managed_loop_in_state_root( $current_pid, 'alpha', $live_proven ),
+    'the proven-loop premise is accepted by the real state-root identity check' );
+my $proven_result = _cleanup_root( $live_proven, 60 );
+ok( -d $live_proven, 'a collector loop proven by its root-scoped record is retained' );
+ok( grep( { $_->{path} eq $live_proven } @{ $proven_result->{retained} } ),
+    'housekeeping names a root retained for a proven loop' );
+
+my $unknown_supervisor = _state_root_fixture(
+    'issue736-unknown-supervisor-state',
+    7200,
+    {
+        'collector-supervisor.json' => json_encode_stored({ status => 'launching' }),
+        'runtime.json'              => json_encode_stored({ runtime_root => '/gone/unknown-supervisor' }),
+    },
+);
+my $unknown_supervisor_bytes = _root_bytes($unknown_supervisor);
+my $unknown_supervisor_result = _cleanup_root( $unknown_supervisor, 60 );
+ok( -d $unknown_supervisor, 'unknown supervisor state with a possible holder is retained' );
+is_deeply( _root_bytes($unknown_supervisor), $unknown_supervisor_bytes,
+    'unknown supervisor state remains byte-identical' );
+ok( grep( { $_->{path} eq $unknown_supervisor } @{ $unknown_supervisor_result->{retained} } ),
+    'housekeeping names the root retained for unknown supervisor state' );
+
+SKIP: {
+    my $target = tempdir( CLEANUP => 1 );
+    my $target_file = File::Spec->catfile( $target, 'state.json' );
+    open my $target_fh, '>:raw', $target_file or die "Unable to write $target_file: $!";
+    print {$target_fh} json_encode_stored({ pid => 2147483647 }) or die "Unable to write $target_file: $!";
+    close $target_fh or die "Unable to close $target_file: $!";
+    my $old = time - 7200;
+    utime $old, $old, $target or die "Unable to age $target: $!";
+    my $group = File::Spec->catdir( $state_base, 'issue736-root-symlink' );
+    make_path($group);
+    my $root_link = File::Spec->catfile( $group, 'candidate' );
+    skip 'symbolic links are unavailable on this platform', 2 if !symlink $target, $root_link;
+    my $link_result = _cleanup_root( $root_link, 60 );
+    ok( -l $root_link, 'a symbolic-link state root is retained without following or removing its target' );
+    ok( grep( { $_->{path} eq $root_link } @{ $link_result->{retained} } ),
+        'housekeeping names a symbolic-link state root it cannot safely census' );
+}
+
+SKIP: {
+    skip 'effective uid can read mode-zero records', 3 if $> == 0;
+    my $unreadable = _state_root_fixture(
+        'issue736-unreadable-record',
+        7200,
+        {
+            'collectors/alpha/loop.json' => json_encode_stored({ status => 'running' }),
+            'runtime.json'               => json_encode_stored({ runtime_root => '/gone/unreadable' }),
+        },
+    );
+    my $record = File::Spec->catfile( $unreadable, 'collectors', 'alpha', 'loop.json' );
+    chmod 0000, $record or die "Unable to make $record unreadable: $!";
+    my $unreadable_result = _cleanup_root( $unreadable, 60 );
+    ok( -d $unreadable, 'a root with an unreadable state record is retained' );
+    ok( grep( { $_->{path} eq $unreadable } @{ $unreadable_result->{retained} } ),
+        'housekeeping names the unreadable state root' );
+    chmod 0600, $record or die "Unable to restore permissions on $record: $!";
+    open my $record_fh, '<:raw', $record or die "Unable to read $record after restoring permissions: $!";
+    local $/;
+    my $record_bytes_after = <$record_fh>;
+    close $record_fh or die "Unable to close $record: $!";
+    is( $record_bytes_after, json_encode_stored({ status => 'running' }),
+        'unreadable state record bytes are unchanged after retention' );
+}
+
+my $torn_young = _state_root_fixture(
+    'issue736-torn-young',
+    30,
+    { 'collectors/alpha/loop.json' => '{' },
+);
+_cleanup_root( $torn_young, 60 );
+ok( -d $torn_young, 'a torn record without discoverable holders is retained before the existing age threshold' );
+
+my $torn_old = _state_root_fixture(
+    'issue736-torn-old',
+    7200,
+    { 'collectors/alpha/loop.json' => '{' },
+);
+my $torn_result = _cleanup_root( $torn_old, 60 );
+ok( !-e $torn_old, 'an old torn record with no discoverable holder is removed past the threshold' );
+ok( grep( { $_->{path} eq $torn_old } @{ $torn_result->{removed} } ),
+    'age-based removal reports the torn no-holder root' );
+
+my $dead_readable = _state_root_fixture(
+    'issue736-dead-readable-control',
+    7200,
+    {
+        'collectors/alpha.pid'      => "2147483647\n",
+        'collectors/alpha/loop.json' => json_encode_stored({ pid => 2147483647, status => 'stopped' }),
+        'runtime.json'              => json_encode_stored({ runtime_root => '/gone/dead' }),
+    },
+);
+_cleanup_root( $dead_readable, 60 );
+ok( !-e $dead_readable, 'a dead readable control root is removed normally' );
+
+my $active_root = $paths->state_root;
+make_path( File::Spec->catdir( $active_root, 'collectors', 'unknown' ) );
+my $active_record = File::Spec->catfile( $active_root, 'collectors', 'unknown', 'loop.json' );
+open my $active_fh, '>:raw', $active_record or die "Unable to write $active_record: $!";
+print {$active_fh} '{active torn record' or die "Unable to write $active_record: $!";
+close $active_fh or die "Unable to close $active_record: $!";
+my $active_old = time - 7200;
+utime $active_old, $active_old, $active_root or die "Unable to age $active_root: $!";
+my $active_result = _cleanup_root( $active_root, 60 );
+ok( -d $active_root, 'an active runtime root is untouched even when its record is torn and old' );
+ok( !grep( { $_->{path} eq $active_root } @{ $active_result->{removed} } ),
+    'cleanup does not report the active root as removed' );
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1197-issue736-housekeeper-state-root-census.t - pin Housekeeper protection of unknown and live state roots
+
+=head1 DESCRIPTION
+
+This test pins the issue 736 stale state-root cleanup boundary. It creates isolated
+state roots containing live collector and supervisor holders, torn loop records,
+dead readable records, and the active runtime root. The test checks that all live
+or active roots are retained without changing their records, that no holder is
+signalled, that a torn no-holder root is retained before the existing minimum age,
+and that the same root is removed after that age. The fixture uses the current test
+process as an unproven live PID so the test does not spawn or signal an unrelated
+process.
+
+=head1 PURPOSE
+
+The test prevents stale cleanup from deleting a whole root while a holder remains
+discoverable in a pidfile or readable record, while preserving age-based cleanup
+for torn records only after a complete no-holder census.
+
+=head1 WHEN TO RUN
+
+Run this test when changing Housekeeper state-root cleanup, collector loop records,
+supervisor state records, or the age threshold used by stale cleanup.
+
+=head1 HOW TO RUN
+
+Run the focused test from the repository root with:
+
+  prove -Ilib -Iblib/lib -Iblib/arch t/1197-issue736-housekeeper-state-root-census.t
+
+=head1 EXAMPLES
+
+Run the pin by itself with C<prove -lv t/1197-issue736-housekeeper-state-root-census.t>.
+
+Run the pin with Housekeeper's existing coverage file using C<prove -lv t/1197-issue736-housekeeper-state-root-census.t t/77-housekeeper-coverage.t> only when the active ticket or a reviewer explicitly requires that neighbour file.
+
+=head1 USERS
+
+This file is run by Perl's test harness and guards Housekeeper's production state-root cleanup behavior.
+
+=cut

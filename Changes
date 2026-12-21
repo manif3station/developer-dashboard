@@ -61,6 +61,13 @@
   - Housekeeping in the distribution: SECURITY.md
     is excluded from the tarball beside
     SECURITY_CHECKS.md.
+  - Housekeeping now checks every collector and
+    supervisor process record in an aged state
+    root. A live or unproven holder, unreadable
+    record, or unknown supervisor state keeps the
+    whole root and is named in the run summary;
+    torn roots without a discoverable holder are
+    removed only after the existing age threshold.
 
 6.58  2026-12-12
 
