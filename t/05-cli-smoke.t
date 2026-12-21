@@ -3733,6 +3733,21 @@ my ( $empty_nonrepo_stdout, undef, $empty_nonrepo_exit ) = _sh_capture("cd '$emp
 is( $empty_nonrepo_exit, 0, 'home custom command still exits successfully from a non-repo directory' );
 like( $empty_nonrepo_stdout, qr/^argv:one two\|stdin:$/m, 'home CLI command still resolves when a non-repo directory lacks a local CLI override' );
 
+# Issue 798, Michael option 1: macOS has no census listing (619
+# loud limit, ships named), so stopping a standing serve there
+# warns exactly this one line and nothing else. A stop/restart
+# with no standing serve has no roots and stays clean on every
+# platform (json/progress/trust-first restarts below, each after
+# a stop). Linux/Windows clean stderr is unchanged. Nothing is
+# suppressed: a changed, extra or missing Mac line reds.
+my $census_warning_798 = "d2 stop: no process listing could census the stopped serve's family, so family cleanup is incomplete - a worker no route named may still stand\n";
+my $assert_stop_stderr_798 = sub {
+    my ( $stderr, $name ) = @_;
+    if ( $^O eq 'darwin' ) { is( $stderr, $census_warning_798, $name ) }
+    else { unlike( $stderr, qr/\S/, $name ) }
+};
+my $census_count_798 = sub { my $n = () = $_[0] =~ /\Q$census_warning_798\E/g; return $n };
+
 my $plain_repo = File::Spec->catdir( $ENV{HOME}, 'projects', 'plain-restart-project' );
 make_path( File::Spec->catdir( $plain_repo, '.git' ) );
 my $plain_restart_port = _find_free_port();
@@ -3751,7 +3766,7 @@ my ( $plain_restart_stdout, $plain_restart_stderr, $plain_restart_exit ) = _sh_c
     { env => \%restart_env },
 );
 is( $plain_restart_exit, 0, 'd2 restart succeeds from a repo without a project-local dashboard root' );
-unlike( $plain_restart_stderr, qr/\S/, 'd2 restart keeps stderr clean in a repo without a project-local dashboard root' );
+$assert_stop_stderr_798->( $plain_restart_stderr, 'd2 restart stderr is exactly the named Mac census warning, clean elsewhere (798)' );
 like( $plain_restart_stdout, qr/Component\s+Target\s+Status/, 'd2 restart prints a table summary by default' );
 like( $plain_restart_stdout, qr/\bweb\b/, 'd2 restart table summary includes the web row' );
 ok( !-d File::Spec->catdir( $plain_repo, '.developer-dashboard' ), 'd2 restart does not create a project-local .developer-dashboard tree in repos that have not opted in' );
@@ -3762,7 +3777,7 @@ my ( $plain_stop_stdout, $plain_stop_stderr, $plain_stop_exit ) = capture {
     return $? >> 8;
 };
 is( $plain_stop_exit, 0, 'd2 stop succeeds after the plain-repo restart check' );
-unlike( $plain_stop_stderr, qr/\S/, 'd2 stop keeps stderr clean after the plain-repo restart check' );
+$assert_stop_stderr_798->( $plain_stop_stderr, 'd2 stop stderr is exactly the named Mac census warning, clean elsewhere (798)' );
 like( $plain_stop_stdout, qr/Component\s+Target\s+Status/, 'd2 stop prints a table summary by default' );
 like( $plain_stop_stdout, qr/\bweb\b/, 'd2 stop table summary includes the web row' );
 
@@ -3772,6 +3787,7 @@ my ( $json_restart_stdout, $json_restart_stderr, $json_restart_exit ) = _sh_capt
     { env => \%restart_env },
 );
 is( $json_restart_exit, 0, 'd2 restart -o json succeeds from a repo without a project-local dashboard root' );
+# No standing serve (plain stop above), so no roots and no warning on Mac either (798).
 unlike( $json_restart_stderr, qr/\S/, 'd2 restart -o json keeps stderr clean in a repo without a project-local dashboard root' );
 like( $json_restart_stdout, qr/"web_pid"\s*:/, 'd2 restart -o json prints the legacy machine-readable payload' );
 my ( $json_stop_stdout, $json_stop_stderr, $json_stop_exit ) = capture {
@@ -3781,7 +3797,7 @@ my ( $json_stop_stdout, $json_stop_stderr, $json_stop_exit ) = capture {
     return $? >> 8;
 };
 is( $json_stop_exit, 0, 'd2 stop -o json succeeds after the json restart check' );
-unlike( $json_stop_stderr, qr/\S/, 'd2 stop -o json keeps stderr clean after the json restart check' );
+$assert_stop_stderr_798->( $json_stop_stderr, 'd2 stop -o json stderr is exactly the named Mac census warning, clean elsewhere (798)' );
 like( $json_stop_stdout, qr/"collectors"\s*:/, 'd2 stop -o json prints the legacy machine-readable payload' );
 
 my $progress_restart_port = _find_free_port();
@@ -3801,6 +3817,8 @@ my ( $progress_stop_stdout, $progress_stop_stderr, $progress_stop_exit ) = captu
     return $? >> 8;
 };
 is( $progress_stop_exit, 0, 'd2 stop still succeeds when forced terminal progress output is enabled' );
+is( $census_count_798->($progress_restart_stderr), 0, 'progress restart with no standing serve carries no census warning (798)' );
+is( $census_count_798->($progress_stop_stderr), $^O eq 'darwin' ? 1 : 0, 'progress stop carries the exact Mac census warning once, none elsewhere (798)' );
 like( $progress_stop_stderr, qr/d2 stop progress/, 'd2 stop progress output prints the task-board title when enabled' );
 like( $progress_stop_stderr, qr/\[OK\] Stop dashboard web service/, 'd2 stop progress output marks the web shutdown task complete' );
 
@@ -3818,6 +3836,7 @@ my ( $trust_first_stdout, $trust_first_stderr, $trust_first_exit ) = _sh_capture
     { env => \%restart_env },
 );
 is( $trust_first_exit, 0, 'd2 restart succeeds before the recorded-pid trust seed' );
+unlike( $trust_first_stderr, qr/\S/, 'trust-first restart with no standing serve is clean on every platform (798)' );
 my $trust_files = Developer::Dashboard::FileRegistry->new(
     paths => Developer::Dashboard::PathRegistry->new_from_all_folders
 );
@@ -3918,6 +3937,7 @@ my ( $trust_stop_stdout, $trust_stop_stderr, $trust_stop_exit ) = capture {
     return $? >> 8;
 };
 is( $trust_stop_exit, 0, 'd2 stop succeeds after the recorded-pid trust restart check' );
+$assert_stop_stderr_798->( $trust_stop_stderr, 'trust stop stderr is exactly the named Mac census warning, clean elsewhere (798)' );
 if ( Developer::Dashboard::GoRoutine::process_running($trust_bystander) ) {
     Developer::Dashboard::GoRoutine::terminate_process( $trust_bystander, 'KILL' );
     Developer::Dashboard::GoRoutine::wait_process($trust_bystander);
