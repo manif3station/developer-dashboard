@@ -84,9 +84,9 @@ my @scenarios = (
       'home2x', 'home2dd', 1, 'home2', 'cwd2', '2,0,2' ],
 );
 
-# Plan: 1 comment + 2 tracker selftest + per scenario 5
+# Plan: 1 comment + 2 tracker selftest + 2 harness argv guards + per scenario 5
 # (counts premise, exit, result, delta zero, no tracker errors).
-plan tests => 1 + 2 + 5 * scalar @scenarios;
+plan tests => 1 + 2 + 2 + 5 * scalar @scenarios;
 
 ok( $header !~ /leak for the process lifetime/,
     'the comment admitting the candidate-tail leak is gone' );
@@ -130,6 +130,7 @@ make_path( $p{cwd2},
 # stdout and stderr are both kept without a pipe to deadlock.
 sub run_list {
     my (@cmd) = @_;
+    die 'run_list needs a command' if !@cmd || !defined $cmd[0] || !length $cmd[0];
     my $log = File::Temp->new;
     my $logpath = "$log";
     close $log;
@@ -284,7 +285,7 @@ static void *trk_realloc(void *ptr, size_t n) {
 #undef free
 
 int main(int argc, char **argv) {
-    if (argc > 1 && strcmp(argv[1], "selftest") == 0) {
+    if (argc == 2 && strcmp(argv[1], "selftest") == 0) {
         long before = trk_live();
         void *leaked = trk_malloc(37);
         (void)leaked;
@@ -294,12 +295,22 @@ int main(int argc, char **argv) {
         printf("delta=%ld errors=%ld\n", trk_live() - before, trk_errors);
         return 0;
     }
+    if (argc != 5) {
+        fprintf(stderr, "usage: %s selftest | HOME CWD PATH REPEATS\n", argv[0]);
+        return 2;
+    }
+    char *repeats_end = NULL;
+    long repeats_l = strtol(argv[4], &repeats_end, 10);
+    if (!*argv[4] || *repeats_end || repeats_l < 1 || repeats_l > 10000) {
+        fprintf(stderr, "usage: REPEATS must be a whole number 1..10000\n");
+        return 2;
+    }
+    int repeats = (int)repeats_l;
     Paths paths;
     memset(&paths, 0, sizeof paths);
     paths.home = xstrdup(argv[1]);
     paths.cwd  = xstrdup(argv[2]);
     const char *path = strcmp(argv[3], "__NULL__") == 0 ? NULL : argv[3];
-    int repeats = atoi(argv[4]);
 
     /* Premise counts from the real builders, freed whole. */
     int ne = 0, nh = 0, na = 0;
@@ -323,7 +334,7 @@ int main(int argc, char **argv) {
     /* Churn: a result freed under the caller was poisoned and its
        block is reused here, so it cannot still read true. */
     void *churn[64];
-    for (int i = 0; i < 64; i++) { churn[i] = trk_malloc(128); memset(churn[i], 0x5A, 128); }
+    for (int i = 0; i < 64; i++) { churn[i] = trk_malloc(128); if (churn[i]) memset(churn[i], 0x5A, 128); else trk_errors++; }
     printf("ne=%d nh=%d na=%d unstable=%d result=%s\n", ne, nh, na, unstable, result ? result : "(null)");
     for (int i = 0; i < 64; i++) trk_free(churn[i]);
     trk_free(result);
@@ -348,11 +359,24 @@ my ($build) = @cc
 
 SKIP: {
     skip "C seam harness did not build on this leg, leak cells named unrun never passes: $build",
-        2 + 5 * scalar @scenarios if !-x $exe;
+        2 + 2 + 5 * scalar @scenarios if !-x $exe;
 
     my ($self) = run_list( $exe, 'selftest' );
     like( $self, qr/\bdelta=1\b/, 'tracker premise: a deliberate leak is counted' );
     like( $self, qr/\berrors=1\b/, 'tracker premise: a deliberate double free is counted' );
+
+    # Q: argv past selftest was read unguarded, so a short call
+    # dereferenced NULL instead of naming its usage. A bad repeats
+    # count is the same class: zero calls would green every delta
+    # vacuously, so it is refused before any cell runs.
+    my ( $short, $short_status ) = run_list( $exe, $home );
+    ok( $short_status != 0 && $short =~ /usage:/,
+        'harness refuses a short argv by name, never dereferences past it' )
+        or diag "status=$short_status $short";
+    my ( $bad, $bad_status ) = run_list( $exe, $home, $cwd, $p{homex}, 0 );
+    ok( $bad_status != 0 && $bad =~ /REPEATS/,
+        'harness refuses zero repeats, no vacuous delta' )
+        or diag "status=$bad_status $bad";
 
     for my $s (@scenarios) {
         my ( $name, $key, $want, $repeats, $home_key, $cwd_key, $counts ) = @{$s};
@@ -361,14 +385,15 @@ SKIP: {
             $home_key ? $p{$home_key} : $home,
             $cwd_key  ? $p{$cwd_key}  : $cwd,
             $p{$key}, $repeats );
-        my $rc = $status >> 8;
         my ($ne, $nh, $na, $unstable, $result) =
             $out =~ /ne=(\d+) nh=(\d+) na=(\d+) unstable=(\d+) result=(.*)/;
         my ($delta, $errors) = $out =~ /delta=(-?\d+) errors=(\d+)/;
-        is( "$ne,$nh,$na", $counts // '2,2,2',
+        is( join( ',', map { $_ // '?' } $ne, $nh, $na ), $counts // '2,2,2',
             "$name: premise, env,home,ancestor builder counts as staged plus the home runtime push, a tail truly stands" )
             or diag $out;
-        is( $rc, 0, "$name: harness exits clean" ) or diag $out;
+        # Whole status, never >> 8 alone: a signal death has a zero
+        # exit byte and must not read as a clean exit.
+        is( $status, 0, "$name: harness exits clean, no signal" ) or diag $out;
         my $got = ( defined $result && length $result ) ? ( Cwd::abs_path($result) // $result ) : '';
         my $exp = length $want ? ( Cwd::abs_path( $p{$want} ) // $p{$want} ) : '';
         is( "$got unstable=" . ( $unstable // '?' ), "$exp unstable=0",
