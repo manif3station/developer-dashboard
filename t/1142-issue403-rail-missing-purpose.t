@@ -57,8 +57,8 @@ sub rail_purposes {
     is( $purpose->{HEAD},
         'Browser and search settings - click to add it, Tab never creates it',
         'guard: missing HEAD line unchanged' );
-    is( $purpose->{BOOKMARK}, 'A saved link that appears on the page.',
-        'guard: missing BOOKMARK line unchanged' );
+    is( $purpose->{BOOKMARK}, 'The name this page is saved under.',
+        'guard: missing BOOKMARK line at the issue 807 wording' );
     is( $purpose->{NOTE}, 'A note kept with the page.',
         'guard: missing NOTE line unchanged' );
 

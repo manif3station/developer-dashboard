@@ -5336,7 +5336,7 @@ sub _editor_rail_state_line {
       if $name eq 'ICON';
     return 'Browser and search settings - click to add it, Tab never creates it'
       if $name eq 'HEAD';
-    return 'A saved link that appears on the page.'
+    return 'The name this page is saved under.'
       if $name eq 'BOOKMARK';
     return 'A note kept with the page.'
       if $name eq 'NOTE';
