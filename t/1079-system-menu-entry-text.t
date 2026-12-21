@@ -12,13 +12,17 @@ use Test::More;
 # Forward slashes name the same file in that shell and in
 # PowerShell, the no-POSIX-shell route, where a quoted command
 # name would need the call operator instead. POSIX is identity.
-# A path containing a space was already broken unquoted on every
-# route and stays that named bound.
+# Argument paths are quoted, so a temp directory with a space
+# stands; only a space in the $^X command name itself stays the
+# named dual-grammar bound. The value read is own perl -pe1,
+# never cat: the Git-sh route carries no cat (build 932, 127),
+# and -pe1 needs no quoting of code in either grammar.
 sub _shell_path {
     my ($path) = @_;
     $path =~ s{\\}{/}g if $^O eq 'MSWin32';
     return $path;
 }
+my $perl_shell = _shell_path($^X);
 use File::Temp qw(tempdir);
 use File::Spec;
 
@@ -91,7 +95,7 @@ my $value_file = File::Spec->catfile( $home, 'value.json' );
 _write_file( $value_file, '{"cpu":{"load":7}}' );
 my $cpu_job = {
     name      => 'cpu.status',
-    command   => "cat ${\ _shell_path($value_file)}",
+    command   => "$perl_shell -pe1 \"${\ _shell_path($value_file)}\"",
     cwd       => $home,
     indicator => { macmenu => 1, icon => $TEMPLATE, label => 'CPU load' },
 };

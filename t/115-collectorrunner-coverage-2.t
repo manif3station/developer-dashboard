@@ -19,8 +19,8 @@ use Test::More;
 # Forward slashes name the same file in that shell and in
 # PowerShell, the no-POSIX-shell route, where a quoted command
 # name would need the call operator instead. POSIX is identity.
-# A path containing a space was already broken unquoted on every
-# route and stays that named bound.
+# Only a space in the $^X command name itself stays the named
+# dual-grammar bound; argument paths are quoted where they stand.
 sub _shell_path {
     my ($path) = @_;
     $path =~ s{\\}{/}g if $^O eq 'MSWin32';
@@ -211,11 +211,16 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
 # The sibling arm of the same guard: the alarm-driven timeout marker is
 # recognized and converted into the timeout exit code instead of being rethrown.
 {
+    # Issue 794: marker before sleep, timeout well above startup,
+    # so command-not-found reds even on a slow leg.
+    my $started = File::Spec->catfile( $home, 'timeout-started-794' );
+    unlink $started;
     my ( undef, undef, $exit_code, $timed_out ) = $runner->_run_command(
-        source     => qq{$perl_shell -e 'sleep 5'},
+        source     => $perl_shell . q{ -e 'open my $f, q(>), $ARGV[0] or die $!; print $f q(started794); close $f or die $!; sleep 60' "} . _shell_path($started) . '"',
         cwd        => $home,
-        timeout_ms => 100,
+        timeout_ms => 5000,
     );
+    ok( -f $started, 'the timed out perl genuinely started (marker before sleep)' );
     is( $exit_code, 124, '_run_command converts its own timeout marker into the timeout exit code' );
     ok( $timed_out, '_run_command flags the run as timed out rather than rethrowing the timeout marker' );
 }

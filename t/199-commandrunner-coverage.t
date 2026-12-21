@@ -13,8 +13,8 @@ use Test::More;
 # Forward slashes name the same file in that shell and in
 # PowerShell, the no-POSIX-shell route, where a quoted command
 # name would need the call operator instead. POSIX is identity.
-# A path containing a space was already broken unquoted on every
-# route and stays that named bound.
+# Only a space in the $^X command name itself stays the named
+# dual-grammar bound; argument paths are quoted where they stand.
 sub _shell_path {
     my ($path) = @_;
     $path =~ s{\\}{/}g if $^O eq 'MSWin32';

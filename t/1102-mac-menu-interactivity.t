@@ -92,13 +92,17 @@ use Test::More;
 # Forward slashes name the same file in that shell and in
 # PowerShell, the no-POSIX-shell route, where a quoted command
 # name would need the call operator instead. POSIX is identity.
-# A path containing a space was already broken unquoted on every
-# route and stays that named bound.
+# Argument paths are quoted, so a temp directory with a space
+# stands; only a space in the $^X command name itself stays the
+# named dual-grammar bound. The value read is own perl -pe1,
+# never cat: the Git-sh route carries no cat (build 932, 127),
+# and -pe1 needs no quoting of code in either grammar.
 sub _shell_path {
     my ($path) = @_;
     $path =~ s{\\}{/}g if $^O eq 'MSWin32';
     return $path;
 }
+my $perl_shell = _shell_path($^X);
 
 use lib 't/lib';
 
@@ -170,7 +174,7 @@ _write_file( $value_file, '{"cpu":{"load":7}}' );
 
 my $cpu_job = {
     name    => 'cpu.status',
-    command => "echo run >> ${\ _shell_path($cpu_counter)}; cat ${\ _shell_path($value_file)}",
+    command => "echo run >> \"${\ _shell_path($cpu_counter)}\"; $perl_shell -pe1 \"${\ _shell_path($value_file)}\"",
     cwd     => $home,
     indicator =>
       { macmenu => 1, icon => '[% cpu.load %] CPU', label => 'CPU load' },
@@ -203,7 +207,7 @@ my $lines_job = {
 # newline-byte _count_lines above exists for.
 my $fail_job = {
     name    => 'fail.status',
-    command => "echo run >> ${\ _shell_path($fail_counter)}; "
+    command => "echo run >> \"${\ _shell_path($fail_counter)}\"; "
       . "echo FAILURE_MARKER_287; exit 3",
     cwd     => $home,
     indicator => { macmenu => 1, icon => 'F', label => 'Failing' },
@@ -259,9 +263,13 @@ exit 0;
 PERL
 my $toggle_job = {
     name    => 'toggle.status',
-    command => $^O eq 'MSWin32'
-      ? qq{& "$^X" "$toggle_script" "$toggle_flag" "$toggle_value"}
-      : qq{"$^X" "$toggle_script" "$toggle_flag" "$toggle_value"},
+    # Dual grammar: unquoted forward-slash own perl (a quoted
+    # command name needs & in PowerShell, and & is a syntax
+    # error under Git sh), quoted shell-spelled arguments.
+    command => $perl_shell . ' "'
+      . _shell_path($toggle_script) . '" "'
+      . _shell_path($toggle_flag) . '" "'
+      . _shell_path($toggle_value) . '"',
     cwd       => $home,
     indicator =>
       { macmenu => 1, icon => '[% tog.value %] TOG', label => 'Toggle' },
