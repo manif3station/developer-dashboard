@@ -29,7 +29,7 @@ use Developer::Dashboard::CLI::Suggest;
 use Developer::Dashboard::StreamDrain qw(_drain_ready_handle _drain_child_streams_windows);
 use Developer::Dashboard::EnvLoader;
 use Developer::Dashboard::PathRegistry ();
-use Developer::Dashboard::PathIdentity qw(_same_or_descendant_path);
+use Developer::Dashboard::PathIdentity qw(_same_or_descendant_path _ancestor_walk_at_bound _ancestor_walk_examinable);
 use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::Runtime::Result;
 use Developer::Dashboard::SkillManager;
@@ -1495,8 +1495,10 @@ sub _cache_all_skill_nav_pages {
     my $add_existing_ancestor = sub {
         my ($target) = @_;
         return if !defined $target || ref($target) || $target eq '';
+        return if !_ancestor_walk_examinable($target);
         my $directory = $target;
         while ( !-d $directory ) {
+            return if _ancestor_walk_at_bound($directory);
             my $parent = dirname($directory);
             return if $parent eq $directory;
             $directory = $parent;
@@ -1506,7 +1508,7 @@ sub _cache_all_skill_nav_pages {
     for my $root ( @runtime_roots, @skills_roots ) {
         next if !defined $root || ref($root) || $root eq '';
         $add_existing_ancestor->($root);
-        $add_existing_ancestor->( dirname($root) );
+        $add_existing_ancestor->( _ancestor_walk_at_bound($root) ? undef : dirname($root) );
     }
     for my $root ( @{$skill_roots} ) {
         next if !defined $root || ref($root) || $root eq '';
@@ -1514,7 +1516,7 @@ sub _cache_all_skill_nav_pages {
         # inside the installed root. Inotify watches are not recursive, so the
         # parent watch alone cannot observe that marker changing.
         $add_existing_ancestor->($root);
-        $add_existing_ancestor->( dirname($root) );
+        $add_existing_ancestor->( _ancestor_walk_at_bound($root) ? undef : dirname($root) );
     }
     for my $layer ( @{$skill_layers} ) {
         next if !defined $layer || ref($layer) || $layer eq '';

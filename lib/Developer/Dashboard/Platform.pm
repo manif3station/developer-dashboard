@@ -12,6 +12,7 @@ use File::Spec;
 use File::Temp qw(tempdir tempfile);
 
 use Developer::Dashboard::Platform::TempSteward ();
+use Developer::Dashboard::PathIdentity qw(_ancestor_walk_at_bound _ancestor_walk_examinable);
 
 our @EXPORT_OK = qw(
   is_windows
@@ -858,13 +859,15 @@ sub _python_binary {
 sub _find_layer_venv_python {
     my ($path) = @_;
     my $dir = dirname($path);
+    return undef if !_ancestor_walk_examinable($dir);
     while (1) {
         my $python = is_windows()
           ? File::Spec->catfile( $dir, 'local', 'venv', 'Scripts', 'python.exe' )
           : File::Spec->catfile( $dir, 'local', 'venv', 'bin',     'python' );
         return $python if -f $python;
+        last if _ancestor_walk_at_bound($dir);
         my $parent = dirname($dir);
-        last if $parent eq $dir;    # reached filesystem root
+        last if $parent eq $dir;
         $dir = $parent;
     }
     return undef;
@@ -1023,11 +1026,13 @@ sub _exec_go_source {
 # Output: absolute go.mod path string, or undef when no layer has one.
 sub _find_layer_go_mod {
     my ($dir) = @_;
+    return undef if !_ancestor_walk_examinable($dir);
     while (1) {
         my $go_mod = File::Spec->catfile( $dir, 'go.mod' );
         return $go_mod if -f $go_mod;
+        last if _ancestor_walk_at_bound($dir);
         my $parent = dirname($dir);
-        last if $parent eq $dir;    # reached filesystem root
+        last if $parent eq $dir;
         $dir = $parent;
     }
     return undef;
@@ -1042,11 +1047,13 @@ sub _find_layer_go_mod {
 sub _find_layer_pom {
     my ($path) = @_;
     my $dir = dirname($path);
+    return undef if !_ancestor_walk_examinable($dir);
     while (1) {
         my $pom = File::Spec->catfile( $dir, 'config', 'pom.xml' );
         return $pom if -f $pom;
+        last if _ancestor_walk_at_bound($dir);
         my $parent = dirname($dir);
-        last if $parent eq $dir;    # reached filesystem root
+        last if $parent eq $dir;
         $dir = $parent;
     }
     return undef;
