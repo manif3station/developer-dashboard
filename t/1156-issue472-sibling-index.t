@@ -1,5 +1,24 @@
 use strict;
 use warnings;
+use Test::More;
+
+# Issue 803: the system menu is macOS only and this file forces
+# platform => 'macos' at every seat, so on Windows it judges no
+# shipped Windows behaviour. It still paid uncached icacls ACL
+# reads on every roots resolution (about 19 minutes, builds 1579/1586/1593),
+# so Windows skips the file whole, here in BEGIN, before any
+# product module loads or any fixture work runs. The logic is
+# judged whole on Mac and Linux, unchanged. The named trade:
+# incidental Windows path and ACL integration through this
+# fixture goes with it; that ground stays with the ACL and path
+# files. A skip is never a pass.
+BEGIN {
+    plan skip_all =>
+      'issue 803: macOS-only system menu, judged whole on Mac and Linux; '
+      . 'no shipped Windows behaviour here, and uncached icacls reads '
+      . 'cost about 19 minutes a Windows run'
+      if $^O eq 'MSWin32';
+}
 
 # t/1156-issue472-sibling-index.t
 #
@@ -44,7 +63,6 @@ use File::Path qw(make_path remove_tree);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More;
 
 use lib 't/lib';
 
