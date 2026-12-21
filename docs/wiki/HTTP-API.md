@@ -153,9 +153,17 @@ name is an invalid acknowledgement, not a refusal, and nothing is marked
 saved. `dd_autosave_token` and
 `dd_ack_nonces` are reserved marker names stripped the same way; nothing
 in the program sets either or reads a value from either today, so no
-meaning is claimed for them beyond the reservation. Setting any of the
-five yourself is unsupported: the first three only steer the editor's
-own requests, and none reaches a page.
+meaning is claimed for them beyond the reservation.
+`dd_ordering` is the hidden editor ordering field. An editor form
+carries it so the server can judge the save it rides on: the
+revision of the base the editor started from, an editor token and
+a sequence, under a per-page lock. A save outside the accepted set
+is refused with 409 in plain words, never a silent win over work
+it did not start from. It is transient machinery, not page input:
+page code never sees it in its parameters, and it is stripped
+from the external bookmark redirect roads, the login redirect
+above apart. Setting any of the six yourself is unsupported,
+and none reaches a page.
 
 On `/`, `instruction` in the query does not simply render: the default mode
 is edit, an unnamed transient document is 403 while transient URLs are

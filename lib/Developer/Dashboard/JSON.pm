@@ -571,6 +571,15 @@ when the argument is undefined, holds no non-space character, or does not
 parse. It never dies on bad input, which is the whole difference from
 json_decode: a caller that must tell absent from corrupt uses that one.
 
+=head2 CLONE
+
+Perl's ithreads special, called by Perl itself when an interpreter
+is cloned. It clears this module's cached encoder, cached
+decoder and cached canonical boolean pair in the new interpreter,
+so JSON work in a cloned interpreter builds its own state rather
+than using the state it was cloned from. It is not a caller face:
+nothing should call it directly, and no return value is promised.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE
