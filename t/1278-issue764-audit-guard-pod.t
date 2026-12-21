@@ -644,16 +644,18 @@ _case(
     my $locked = File::Spec->catdir( $repo, 'lib', 'locked' );
     _write( File::Spec->catfile( $locked, 'Hidden.pm' ), "package Hidden;\n1;\n" );
     _write( File::Spec->catfile( $repo, 'share', 'keep.txt' ), "ordinary text\n" );
-    if ( $> == 0 ) {
+    SKIP: {
+        if ( $> == 0 ) {
+            chmod 0755, $locked or die "restore $locked: $!";
+            skip 'root can read mode-000 directories; a non-root runner is required for this permission pin', 3;
+        }
+        chmod 0000, $locked or die "lock $locked: $!";
+        my ( $status, $out ) = _run( $gate, _seed_root($repo) );
         chmod 0755, $locked or die "restore $locked: $!";
-        skip 'root can read mode-000 directories; a non-root runner is required for this permission pin', 3;
+        is( $status, 4, 'unreadable nested source directory returns scan-error status 4' );
+        like( $out, qr/cannot traverse source path/, 'unreadable nested source directory reports its path' );
+        unlike( $out, qr/SHIM-AUDIT-RAN/, 'audit does not continue after an unreadable source directory' );
     }
-    chmod 0000, $locked or die "lock $locked: $!";
-    my ( $status, $out ) = _run( $gate, _seed_root($repo) );
-    chmod 0755, $locked or die "restore $locked: $!";
-    is( $status, 4, 'unreadable nested source directory returns scan-error status 4' );
-    like( $out, qr/cannot traverse source path/, 'unreadable nested source directory reports its path' );
-    unlike( $out, qr/SHIM-AUDIT-RAN/, 'audit does not continue after an unreadable source directory' );
 }
 
 done_testing();
