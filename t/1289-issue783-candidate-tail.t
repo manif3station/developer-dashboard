@@ -61,7 +61,8 @@ my $header = do {
 };
 
 # Scenarios: [name, path-key, expected-key-or-empty, repeats,
-#             optional home-key, cwd-key, env,home,ancestor counts]
+#             optional home-key, cwd-key, env,home,ancestor counts,
+#             optional env layer keys in order]
 # Keys resolved after staging below.
 my @scenarios = (
     [ 'env first match, whole tail behind it',      'env1x',    'env1',    1 ],
@@ -82,6 +83,20 @@ my @scenarios = (
     # Two ancestors stand behind it, so the tail leak is judged too.
     [ 'nonexistent home runtime match, ancestors behind it',
       'home2x', 'home2dd', 1, 'home2', 'cwd2', '2,0,2' ],
+    # CodeRabbit, PR813: every cell above has at most one DISTINCT
+    # candidate root matching the path (the home duplicate is the
+    # same string), so a last-match-wins road - match branch keeping
+    # free(result) but losing its break - greens them all while
+    # choosing a different layer. Here two distinct roots both
+    # contain the path, the second nested inside the first, so the
+    # first must win; and in the reverse order the nested root,
+    # standing first, must win too, so order is judged, never depth.
+    # Each carries its own env layers, since the loop otherwise
+    # fixes one env value for every scenario.
+    [ 'nested env layer behind its outer, first distinct match wins',
+      'nestedx', 'env1', 1, undef, undef, '2,2,2', [ 'env1', 'nested' ] ],
+    [ 'nested env layer before its outer, first distinct match wins',
+      'nestedx', 'nested', 1, undef, undef, '2,2,2', [ 'nested', 'env1' ] ],
 );
 
 # Plan: 1 comment + 2 tracker selftest + 2 harness argv guards + per scenario 5
@@ -105,6 +120,9 @@ my %p = (
 my $cwd = File::Spec->catdir( $home, 'a', 'b', 'c' );
 make_path( $_ ) for values %p, $cwd, File::Spec->catdir( $base, 'elsewhere' );
 $p{env1x} = File::Spec->catfile( $p{env1}, 'x' );
+$p{nested} = File::Spec->catdir( $p{env1}, 'nested' );
+make_path( $p{nested} );
+$p{nestedx} = File::Spec->catfile( $p{nested}, 'x' );
 $p{d2x}   = File::Spec->catfile( $p{d2}, 'x' );
 $p{homex} = File::Spec->catfile( $p{homedd}, 'state', 'x' );
 $p{ancax} = File::Spec->catfile( $p{anca}, 'x' );
@@ -385,8 +403,9 @@ SKIP: {
         or diag "status=$bad_status $bad";
 
     for my $s (@scenarios) {
-        my ( $name, $key, $want, $repeats, $home_key, $cwd_key, $counts ) = @{$s};
-        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = "$p{env1}\n$p{env2}";
+        my ( $name, $key, $want, $repeats, $home_key, $cwd_key, $counts, $env_keys ) = @{$s};
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} =
+            join "\n", map { $p{$_} } @{ $env_keys // [ 'env1', 'env2' ] };
         my ( $out, $status ) = run_list( $exe,
             $home_key ? $p{$home_key} : $home,
             $cwd_key  ? $p{$cwd_key}  : $cwd,
@@ -422,8 +441,9 @@ t/1289-issue783-candidate-tail.t - issue 783 ps1 candidate tail leak
 Pins runtime_layer_root_for in xlib/Ps1Engine.h freeing every
 candidate string on every road except the one the caller owns:
 environment, exact, home alias, home primary, shallow and last
-ancestor matches, the not-yet-created home runtime with no
-existing home layer to mask it, no match, sibling prefix, empty
+ancestor matches, two distinct nested roots both matching one
+path in each order so the first match is judged, the
+not-yet-created home runtime with no existing home layer to mask it, no match, sibling prefix, empty
 and NULL early returns, and 200 matching calls in one process holding steady,
 with the same layer chosen throughout and the admitting comment
 gone.
