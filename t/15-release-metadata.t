@@ -634,6 +634,7 @@ my @operator_local_files = qw(
         t/15-release-metadata.t
         t/1273-issue748-skill-zero.t
         t/1280-issue776-nested-clone-crash.t
+        t/1286-issue802-zombie-warning.t
         share/public/js/jquery-4.0.0.min.js
         CONTRIBUTING.pod
         SECURITY.pod

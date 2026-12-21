@@ -2424,16 +2424,29 @@ sub _terminate_streaming_command {
     # survivor. The group id is the child's own pid, never the
     # caller's group, and a group already empty is left alone:
     # nothing outside the staged tree is ever signalled. Empty
-    # is ESRCH alone. EPERM is the opposite reading: a member
-    # still stands, for example a descendant that changed uid,
-    # and none standing may be signalled by this process, so
-    # it is named in a warning rather than read as a clean
-    # teardown. A group mixing signalable and unsignalable
-    # members answers kill 0 while any member may be signalled,
-    # so the TERM and KILL windows still close what they can
-    # before EPERM is what remains. A descendant that setsids
-    # itself out of the group is the named honesty limit on
-    # issue 525, not caught here.
+    # is ESRCH alone. EPERM alone proves no survivor (issue
+    # 802): Darwin kill skips zombies walking a group and
+    # answers EPERM, not ESRCH, when no member could be
+    # signalled, so a group holding only this call's own
+    # exited leader zombie - held unreaped through the drain
+    # on purpose - or a descendant zombie its new parent has
+    # not collected yet reads exactly like a genuine
+    # unsignalable member. EPERM is therefore settled before
+    # it is judged: this process's own children in the group
+    # are reaped, the leader status stashed whole, and the
+    # group is re-probed inside a bound. ESRCH then is a clean
+    # teardown and nothing is signalled on trust afterwards;
+    # a group standing signalable again takes the ordinary
+    # TERM and KILL windows; EPERM still standing after our
+    # own are reaped and the bound has run is the genuine
+    # case, for example a descendant that changed uid, and it
+    # is named in a warning rather than read as clean. A group
+    # mixing signalable and unsignalable members answers
+    # kill 0 while any member may be signalled, so the TERM
+    # and KILL windows still close what they can before EPERM
+    # is what remains. A descendant that setsids itself out of
+    # the group is the named honesty limit on issue 525, not
+    # caught here.
     if ( defined $group && $group =~ /^\d+$/ && $group > 0 ) {
         my $probe = sub {
             return 'standing' if kill 0, -$group;
@@ -2453,17 +2466,54 @@ sub _terminate_streaming_command {
             return 0;
         }
         delete $STREAMING_PROVEN_GROUP{$group};
-        for my $signal ( 'TERM', 'KILL' ) {
-            last if $state ne 'standing';
-            kill $signal, -$group;
+
+        # Settle an EPERM reading before judging it (issue
+        # 802). Only the probe is sent here, never a signal:
+        # our own children in the group are reaped first, so
+        # the leader zombie this call held unreaped cannot be
+        # the member the reading stands on, and the bound lets
+        # a descendant zombie be collected by the parent it
+        # was reparented to. Reaping the leader is safe for
+        # identity: any member still in the group holds the id
+        # unreissuable, and an emptied group answers ESRCH and
+        # is never signalled afterwards.
+        my $eperm_settled = 0;
+        my $settle_eperm = sub {
+            return if $state ne 'eperm' || $eperm_settled;
             my $until = Time::HiRes::time() + 2;
-            while ( Time::HiRes::time() < $until ) {
+            while (1) {
                 _reap_streaming( -$group, $pid );
                 $state = $probe->();
-                last if $state ne 'standing';
+                last if $state ne 'eperm' || Time::HiRes::time() >= $until;
                 select( undef, undef, undef, 0.02 );
             }
+            $eperm_settled = 1 if $state eq 'eperm';
+            return;
+        };
+
+        # Two rounds at most: a settle can hand back a group
+        # standing signalable, which takes the ordinary TERM
+        # and KILL windows, and those windows can end on a
+        # zombie EPERM, which is settled in its turn rather
+        # than warned over. The final settle judges whatever
+        # the last windows left; every wait stays bounded.
+        for ( 1, 2 ) {
+            $settle_eperm->();
+            last if $state ne 'standing';
+            $eperm_settled = 0;
+            for my $signal ( 'TERM', 'KILL' ) {
+                last if $state ne 'standing';
+                kill $signal, -$group;
+                my $until = Time::HiRes::time() + 2;
+                while ( Time::HiRes::time() < $until ) {
+                    _reap_streaming( -$group, $pid );
+                    $state = $probe->();
+                    last if $state ne 'standing';
+                    select( undef, undef, undef, 0.02 );
+                }
+            }
         }
+        $settle_eperm->();
         if ( $state eq 'eperm' ) {
             warn "Warning: streaming command process group $group still has a descendant standing that cannot be signalled (EPERM); teardown left it standing\n";
         }
