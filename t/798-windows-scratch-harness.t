@@ -5,6 +5,7 @@ use FindBin;
 use File::Spec;
 use lib File::Spec->catdir( $FindBin::Bin, '..', 'lib' );
 use Developer::Dashboard::PerlEnv;
+use Capture::Tiny qw(capture);
 use Cwd qw(getcwd);
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::GoRoutine ();
@@ -21,8 +22,11 @@ use lib File::Spec->catdir( $FindBin::Bin, 'lib' );
 use Local::NativeCommand qw(run_shell_command);
 # SCRATCH ONLY (798 Windows deciding harness): never lands in PR801 or
 # master. The block below is t/05 lines 3736-4240 verbatim except the
-# four unbounded Capture::Tiny stop blocks, replaced by the bounded
-# road; see equivalence record. Wrapper setup only in this header.
+# three CRLF-indifferent Capture::Tiny stops on the bounded road; the
+# progress stop is verbatim Capture::Tiny so its Windows board bytes
+# (CRLF shape) are exactly what real t/05 captures, bound is Jenkins
+# FAIL-SAFE no-output kill, a hang there is a real block named never
+# softened. See equivalence record.
 my $UNDER_COVER = exists $INC{'Devel/Cover.pm'};
 my $repo = getcwd();
 my $COMMAND_TIMEOUT_SECONDS = 120;
@@ -293,7 +297,13 @@ like( $progress_restart_stderr, qr/\[ \] Stop dashboard web service/, 'd2 restar
 like( $progress_restart_stderr, qr/-> Start dashboard web service|\[OK\] Start dashboard web service/, 'd2 restart progress output updates the web start task while work runs' );
 my $progress_pid_798 = $assert_standing_798->( $progress_restart_port, 'the progress serve is standing before its stop (798)' );
 my $stop_names_798 = $board_names_798->();
-my ( $progress_stop_stdout, $progress_stop_stderr, $progress_stop_exit ) = _bounded_stop_798( 1, 'stop' );
+my ( $progress_stop_stdout, $progress_stop_stderr, $progress_stop_exit ) = capture {
+    local $ENV{DEVELOPER_DASHBOARD_PROGRESS} = 1;
+    local $ENV{PERL5OPT} if _coverage_requested();
+    local $ENV{HARNESS_PERL_SWITCHES} if _coverage_requested();
+    system $perl, '-I' . $lib, $dashboard, 'stop';
+    return $? >> 8;
+};
 is( $progress_stop_exit, 0, 'd2 stop still succeeds when forced terminal progress output is enabled' );
 is( $census_count_798->($progress_restart_stderr), 0, 'progress restart with no standing serve carries no census warning (798)' );
 # The board is noise an exact cell cannot judge, so absence is counted
