@@ -49,7 +49,23 @@ require Developer::Dashboard::JSON;
 
 my $json_encode = \&Developer::Dashboard::JSON::json_encode;
 my $WINDOWS     = $^O eq 'MSWin32';
-my $FIXED_MTIME = 1_700_000_000.25;
+# Time::HiRes::utime is unimplemented on MSWin32 (proof 1560 died at the
+# first staging call, 0 tests), so Windows stages mtime with core utime at an
+# exact integer second and POSIX keeps the fractional .25. This is not a
+# loosening: every restore feeds back the captured stat mtime, which on
+# Windows is that same integer second by construction, and the signed-fields
+# premise cells assert exact equality of what the product's HiRes stat sees
+# on each platform - a restore that landed anywhere else reds the premise by
+# name, never greens silently. Only atime, which no signature signs and no
+# premise judges, loses its fraction to core utime. No cell is skipped for
+# this, no tolerance, sleep or retry anywhere.
+my $FIXED_MTIME = $WINDOWS ? 1_700_000_000 : 1_700_000_000.25;
+
+sub _utime {
+    my ( $atime, $mtime, $file ) = @_;
+    return utime( int($atime), int($mtime), $file ) if $WINDOWS;
+    return Time::HiRes::utime( $atime, $mtime, $file );
+}
 
 local $ENV{HOME} = tempdir( CLEANUP => 1 );
 my $seq = 0;
@@ -89,7 +105,7 @@ sub _stage {
     my $raw = $json_encode->( \%record );
     if ( !$opts{missing} ) {
         _write( $file, $raw );
-        Time::HiRes::utime( $FIXED_MTIME, $FIXED_MTIME, $file )
+        _utime( $FIXED_MTIME, $FIXED_MTIME, $file )
           or die "utime $file: $!";
     }
     my $inventory = $json_encode->( [ [ $root, [$name] ] ] );
@@ -183,7 +199,7 @@ for my $road (qw(rename chmod)) {
     $edited =~ s/"ok"/"no"/ or die 'fixture status not found';
     die 'fixture edit changed size' if length($edited) != length( $s->{raw} );
     _write( $s->{file}, $edited );
-    Time::HiRes::utime( $s->{stat}[8], $s->{stat}[9], $s->{file} )
+    _utime( $s->{stat}[8], $s->{stat}[9], $s->{file} )
       or die "restore mtime: $!";
     my @now = Time::HiRes::stat( $s->{file} );
     is( _signed_fields( \@now ), _signed_fields( $s->{stat} ),
@@ -220,7 +236,7 @@ for my $road (qw(rename chmod)) {
     my $edited_detail = $detail;
     substr( $edited_detail, 131072, 2 ) = $b . $a;
     _write( $s->{file}, $edited );
-    Time::HiRes::utime( $s->{stat}[8], $s->{stat}[9], $s->{file} )
+    _utime( $s->{stat}[8], $s->{stat}[9], $s->{file} )
       or die "restore mtime: $!";
     my @now = Time::HiRes::stat( $s->{file} );
     ok( length( $s->{raw} ) >= 262144 && $pos > 65536
@@ -262,7 +278,7 @@ SKIP: {
     my $s   = _stage();
     my $new = $s->{file} . '.new';
     _write( $new, $s->{raw} );
-    Time::HiRes::utime( $s->{stat}[8], $s->{stat}[9], $new ) or die "utime: $!";
+    _utime( $s->{stat}[8], $s->{stat}[9], $new ) or die "utime: $!";
     rename $new, $s->{file} or die "replace identical: $!";
     my @now = Time::HiRes::stat( $s->{file} );
     isnt( $now[1], $s->{stat}[1],
@@ -479,7 +495,7 @@ SKIP: {
         my $raw = $json_encode->(
             { name => $name, status => 'ok', icon => 'x', detail => 'd' x 400 } );
         _write( $file, $raw );
-        Time::HiRes::utime( $FIXED_MTIME, $FIXED_MTIME, $file ) or die "utime: $!";
+        _utime( $FIXED_MTIME, $FIXED_MTIME, $file ) or die "utime: $!";
         $cache{$file} = { signature => $store->_indicator_file_signature($file), raw => $raw };
         push @jobs, { name => $name, indicator => { name => $name } };
     }
