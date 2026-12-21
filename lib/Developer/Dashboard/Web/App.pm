@@ -8563,8 +8563,9 @@ sub _prompt_summary {
 
 # _page_status_payload($unchanged_ref, $skip_when_unchanged)
 # Builds the `/system/status` payload from the indicator store.
-# Invalidates cached prompt text whenever synchronization changes configured or
-# persisted indicator data, including when the status route synchronizes first.
+# Invalidates cached status and prompt responses whenever the collector
+# projection changes or synchronization changes persisted indicator data,
+# including when the status route synchronizes first.
 # Input: optional scalar reference receiving the sync freshness result, and an
 #        optional boolean that allows a caller with a validated cached response
 #        to skip building an identical payload. A validated config snapshot
@@ -8611,15 +8612,26 @@ sub _page_status_payload {
         else {
             $collector_jobs_signature = json_encode_stored($collectors);
         }
+        my $previous_collector_jobs_signature = $self->{_collector_jobs_signature};
+        my $collector_projection_changed = 0;
+        if ( !defined $previous_collector_jobs_signature
+            || $previous_collector_jobs_signature ne $collector_jobs_signature )
+        {
+            $collector_projection_changed = 1;
+            delete $self->{_status_body_json_cache};
+            delete $self->{_prompt_summary_cache};
+            $self->{_collector_jobs_signature} = $collector_jobs_signature;
+            $$unchanged_ref = 0 if ref($unchanged_ref) eq 'SCALAR';
+        }
         my $sync = $indicators->sync_collectors(
             $collectors,
             return_indicators            => 1,
             return_unchanged             => 1,
-            skip_indicators_if_unchanged => $skip_when_unchanged ? 1 : 0,
+            skip_indicators_if_unchanged => $skip_when_unchanged && !$collector_projection_changed ? 1 : 0,
             collector_jobs_signature    => $collector_jobs_signature,
         );
         if ( ref($sync) eq 'HASH' ) {
-            my $sync_unchanged = $sync->{unchanged} ? 1 : 0;
+            my $sync_unchanged = $sync->{unchanged} && !$collector_projection_changed ? 1 : 0;
             $$unchanged_ref = $sync_unchanged if ref($unchanged_ref) eq 'SCALAR';
             delete $self->{_prompt_summary_cache} if !$sync_unchanged;
         }

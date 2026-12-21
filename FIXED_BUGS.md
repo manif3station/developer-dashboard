@@ -21,6 +21,14 @@
 - CPAN audit guards treated POD prose, comments, and JavaScript as Perl
   activation. The gate now filters those regions before scanning and retains
   real Dancer2, XSendfile, and File::Temp activation forms.
+- WebSocket collector snapshots could strand open tabs, empty
+  builder results could wipe their rows, and failed commands
+  could resolve as successful. Tabs now converge on the next
+  truthful tick, valid empty and hidden projections propagate,
+  and closing frames carry the actual exit code or signal.
+- Restoring a collector after deleting all collectors could
+  reuse the cached empty status response and prompt summary.
+  Both caches now track collector projection changes.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

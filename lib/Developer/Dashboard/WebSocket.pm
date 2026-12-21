@@ -2421,7 +2421,7 @@ sub _route_subscription {
             my $rows = _payload_rows($payload);
             if ( !keys %{$rows}
                 && keys %{ $producer->{last_rows} }
-                && _collectors_configured($state) )
+                && _collectors_visible_configured($state) )
             {
                 $payload = $producer->{last_payload};
             }
@@ -3416,24 +3416,35 @@ sub _tick_producers {
     return;
 }
 
-# _collectors_configured($state)
-# Whether indicator collectors stand configured, read on the
+# _collectors_visible_configured($state)
+# Whether any visible indicator collector stands configured, read on the
 # status host's own config exactly as the builder on this path
 # reads it (issue 548): the worker host carries no request
 # snapshot, so the builder calls indicator_collectors with no
-# arguments, and that call merges skill collectors in itself.
+# arguments, and that call merges skill collectors in itself. Hidden
+# collectors cannot produce a page row, so an empty projection when
+# only hidden collectors remain is authoritative and must be broadcast.
 # A config that cannot be read answers true: an unreadable
 # list must never license a wipe.
 # Input: serving state.
-# Output: true when collectors stand configured or unknown.
-sub _collectors_configured {
+# Output: true when a visible collector stands configured or the list is unknown.
+sub _collectors_visible_configured {
     my ($state) = @_;
     my $host   = $state->{status_host} || {};
     my $config = $host->{config};
     my $jobs   = $config && $config->can('indicator_collectors')
       ? eval { $config->indicator_collectors }
       : undef;
-    return ref($jobs) ne 'ARRAY' || @{$jobs} ? 1 : 0;
+    return 1 if ref($jobs) ne 'ARRAY';
+    for my $job (@{$jobs}) {
+        return 1 if ref($job) ne 'HASH';
+        my $indicator = $job->{indicator};
+        next if ref($indicator) eq 'HASH'
+          && exists $indicator->{prompt_visible}
+          && !$indicator->{prompt_visible};
+        return 1;
+    }
+    return 0;
 }
 
 # _tick_collectors($cfg, $state, $producer)
@@ -3465,7 +3476,7 @@ sub _tick_collectors {
     return
       if !keys %{$rows}
       && keys %{ $producer->{last_rows} }
-      && _collectors_configured($state);
+      && _collectors_visible_configured($state);
     # Past the guard the payload is truthful, empty only
     # when all are deleted: it is the snapshot a tab
     # subscribing inside a later empty window is sent.

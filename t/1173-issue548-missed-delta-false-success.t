@@ -7,7 +7,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
 use IO::Select ();
-use JSON::PP   ();
+use JSON::XS    ();
 use Test::More;
 use Time::HiRes ();
 
@@ -189,12 +189,14 @@ Developer::Dashboard::Collector->new( paths => $paths )->write_job($_) for @jobs
 # starts so its interpreter carries the wrapper.
 my $empty_flag = File::Spec->catfile( $home, 'issue548-empty-payload' );
 my $empty_calls = File::Spec->catfile( $home, 'issue548-empty-calls' );
+my $empty_subscribe_calls = File::Spec->catfile( $home, 'issue548-empty-subscribe-calls' );
 my $throw_flag = File::Spec->catfile( $home, 'issue548-throw-payload' );
 my $throw_calls = File::Spec->catfile( $home, 'issue548-throw-calls' );
+my $throw_subscribe_calls = File::Spec->catfile( $home, 'issue548-throw-subscribe-calls' );
 my $all_calls = File::Spec->catfile( $home, 'issue548-all-builder-calls' );
 my $real_builder = \&Developer::Dashboard::Web::App::_page_status_payload;
 {
-    no warnings 'redefine';
+    no warnings qw(redefine once);
     *Developer::Dashboard::Web::App::_page_status_payload = sub {
         if ( open my $afh, '>>', $all_calls ) { print $afh "x\n"; close $afh; }
         if ( -e $throw_flag ) {
@@ -206,6 +208,28 @@ my $real_builder = \&Developer::Dashboard::Web::App::_page_status_payload;
             return { array => [], hash => {}, status => {} };
         }
         return $real_builder->(@_);
+    };
+}
+my $real_status_payload = \&Developer::Dashboard::WebSocket::_status_payload;
+{
+    no warnings 'redefine';
+    *Developer::Dashboard::WebSocket::_status_payload = sub {
+        my $caller = ( caller(1) )[3] // '';
+        my $payload = $real_status_payload->(@_);
+        if ( $caller =~ /::_route_subscription\z/ ) {
+            my $marker = -e $throw_flag ? $throw_subscribe_calls
+              : -e $empty_flag ? $empty_subscribe_calls
+              : undef;
+            if ($marker) {
+                open my $fh, '>>', $marker
+                  or die "cannot record subscription builder marker '$marker': $!";
+                print {$fh} "subscription\n"
+                  or die "cannot write subscription builder marker '$marker': $!";
+                close $fh
+                  or die "cannot close subscription builder marker '$marker': $!";
+            }
+        }
+        return $payload;
     };
 }
 
@@ -241,7 +265,7 @@ my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds
 my $started = eval { $server->start; 1 };
 ok( $started, 'the WebSocket server starts' ) or diag $@;
 
-my $JSON = JSON::PP->new->allow_nonref;
+my $JSON = JSON::XS->new->allow_nonref;
 
 # Frame collection under a HiRes deadline. The probe's own
 # collectors read integer time(), which cannot express the
@@ -369,6 +393,18 @@ sub throw_call_count {
     my $text = <$fh>;
     return scalar( () = ( $text // '' ) =~ /x/g );
 }
+# subscription_call_count($file)
+# Counts markers written only by the live subscription route.
+# Input: marker file path.
+# Output: integer count of complete subscription markers, or zero.
+sub subscription_call_count {
+    my ($file) = @_;
+    return 0 if !-e $file;
+    open my $fh, '<', $file or die "cannot read subscription builder marker '$file': $!";
+    local $/;
+    my $text = <$fh>;
+    return scalar( () = ( $text // '' ) =~ /^subscription$/mg );
+}
 my %job_by = map { $_->{name} => $_ } @jobs;
 sub save_collectors {
     my (@names) = @_;
@@ -380,6 +416,42 @@ sub save_collectors {
     }
     $config->save_global(
         { %{ $config->load_global }, collectors => [ @job_by{@names} ] } );
+    return;
+}
+# save_hidden_collectors(@names)
+# Saves the named collectors with their page indicators hidden.
+# Input: collector names present in the local fixture map.
+# Output: nothing; updates the fixture configuration file.
+sub save_hidden_collectors {
+    my (@names) = @_;
+    my @hidden_jobs;
+    for my $name (@names) {
+        my %job = %{ $job_by{$name} };
+        my %indicator = %{ $job{indicator} || {} };
+        $indicator{prompt_visible} = 0;
+        $job{indicator} = \%indicator;
+        push @hidden_jobs, \%job;
+    }
+    $config->save_global(
+        { %{ $config->load_global }, collectors => \@hidden_jobs } );
+    return;
+}
+# save_visible_collectors(@names)
+# Saves the named collectors with their page indicators explicitly visible.
+# Input: collector names present in the local fixture map.
+# Output: nothing; updates the fixture configuration file.
+sub save_visible_collectors {
+    my (@names) = @_;
+    my @visible_jobs;
+    for my $name (@names) {
+        my %job = %{ $job_by{$name} };
+        my %indicator = %{ $job{indicator} || {} };
+        $indicator{prompt_visible} = 1;
+        $job{indicator} = \%indicator;
+        push @visible_jobs, \%job;
+    }
+    $config->save_global(
+        { %{ $config->load_global }, collectors => \@visible_jobs } );
     return;
 }
 sub align_tick {
@@ -538,6 +610,7 @@ SKIP: {
     recv_frames( $a, 0.2 );
     write_file( $empty_flag, "empty\n" );
     my $late_calls_before = empty_call_count();
+    my $late_subscribe_before = subscription_call_count($empty_subscribe_calls);
     my @a_late_window = recv_frames( $a, 2.6 );
     my $late_calls_ticks = empty_call_count();
     ok( $late_calls_ticks - $late_calls_before >= 2,
@@ -546,11 +619,18 @@ SKIP: {
       . ( $late_calls_ticks - $late_calls_before );
     my $flag_at_subscribe = -e $empty_flag;
     Local::WebSocketProbe::ws_send_text( $late, 'ws:collectors' );
+    my $late_subscribe_deadline = Time::HiRes::time() + 1.4;
+    while ( Time::HiRes::time() < $late_subscribe_deadline
+        && subscription_call_count($empty_subscribe_calls) <= $late_subscribe_before )
+    {
+        Time::HiRes::sleep(0.01);
+    }
+    my $subscription_met_empty =
+      subscription_call_count($empty_subscribe_calls) > $late_subscribe_before;
     my @late_window = recv_frames( $late, 1.4 );
     push @a_late_window, recv_frames( $a, 0.2 );
-    ok( $flag_at_subscribe && -e $empty_flag
-          && empty_call_count() > $late_calls_ticks,
-        'premise: the new tab subscribed while the builder stood flagged empty' );
+    ok( $flag_at_subscribe && -e $empty_flag && $subscription_met_empty,
+        'premise: the new tab subscription reached the flagged-empty builder' );
     unlink $empty_flag;
     my $late_converged = sub {
         my $rows = picture_rows( @late_window, @_ );
@@ -611,13 +691,16 @@ SKIP: {
                   && ref $_->{payload}{hash} eq 'HASH' } envelopes(@_);
         } );
         my $snapshot_at = Time::HiRes::time();
+        my @during = recv_frames( $a, 0.10 );
+        my $a_clean_through_snapshot = !carries_alpha( $ICON{$flip_target}, @during );
         flip_alpha($recovery);
         my $reverted_at = Time::HiRes::time();
         $revert_timing = scalar(@snapshot)
           && int($flip_at) == int($subscribed_at)
           && int($flip_at) == int($snapshot_at)
           && int($flip_at) == int($reverted_at)
-          && $snapshot_at <= $reverted_at;
+          && $snapshot_at <= $reverted_at
+          && $a_clean_through_snapshot;
         push @revert_attempt_log,
           sprintf 'attempt %d flip %.3f sub %.3f snap %.3f (%d frames) revert %.3f',
           $attempt, $flip_at - int($flip_at),
@@ -625,12 +708,12 @@ SKIP: {
           scalar(@snapshot), $reverted_at - int($flip_at);
         if ( !$revert_timing ) {
             close $r;
-            $a_standing = alpha_status_in( recv_frames( $a, 1.2 ) ) // $a_standing;
+            $a_standing = alpha_status_in( @during, recv_frames( $a, 1.2 ) ) // $a_standing;
             next;
         }
         $revert_tab       = $r;
         @revert_snapshot  = @snapshot;
-        @a_revert_window  = @pre;
+        @a_revert_window  = ( @pre, @during );
         last;
     }
     ok( $revert_tab && $revert_timing,
@@ -681,17 +764,17 @@ SKIP: {
       or diag 'throwing builder calls in window: '
       . ( $throw_calls_ticks - $throw_calls_before );
     align_tick(1.04);
-    my $throw_calls_aligned = throw_call_count();
+    my $throw_subscribe_before = subscription_call_count($throw_subscribe_calls);
     my $throw_at_subscribe  = -e $throw_flag;
     Local::WebSocketProbe::ws_send_text( $thrown_tab, 'ws:collectors' );
 
-    # The count must move inside this tick second, before the
-    # next tick can explain it: only the subscription itself
-    # can have met the throwing builder.
+    # The marker is written only after _route_subscription calls
+    # _status_payload, which reaches the throwing builder and returns
+    # from its caught failure. A tick cannot satisfy this premise.
     my $subscribe_threw = 0;
     my $poll_until      = int( Time::HiRes::time() ) + 0.90;
     while ( Time::HiRes::time() < $poll_until ) {
-        if ( throw_call_count() > $throw_calls_aligned ) {
+        if ( subscription_call_count($throw_subscribe_calls) > $throw_subscribe_before ) {
             $subscribe_threw = 1;
             last;
         }
@@ -701,8 +784,8 @@ SKIP: {
     push @a_throw_window, recv_frames( $a, 0.2 );
     ok( $throw_at_subscribe && -e $throw_flag && $subscribe_threw,
         'premise: the subscription itself met the throwing builder, inside one tick second' )
-      or diag sprintf 'aligned calls %d, calls now %d, frac %.3f',
-      $throw_calls_aligned, throw_call_count(),
+      or diag sprintf 'subscription markers before %d, now %d, frac %.3f',
+      $throw_subscribe_before, subscription_call_count($throw_subscribe_calls),
       Time::HiRes::time() - int( Time::HiRes::time() );
     unlink $throw_flag;
     my $thrown_converged = sub {
@@ -782,6 +865,25 @@ SKIP: {
     ok( carries_set( \@standing, @set_converged ),
         'tab A converges to the new collector set without reload' );
     close $set_staged if $set_staged;
+
+    save_hidden_collectors(@standing);
+    my @hidden_rows = wait_frames( $a, 8, sub { carries_set( [], @_ ) } );
+    ok( carries_set( [], @hidden_rows ),
+        'a successful empty projection for hidden collectors reaches existing tabs' )
+      or diag 'frames A saw: ' . join( ' | ', @hidden_rows );
+    save_visible_collectors(@standing);
+    my @visible_again = wait_frames( $a, 8, sub { carries_set( \@standing, @_ ) } );
+    ok( carries_set( \@standing, @visible_again ),
+        'restoring visible collectors delivers the full status set' )
+      or diag 'frames A saw: ' . join( ' | ', @visible_again );
+
+    {
+        no warnings qw(redefine once);
+        local *Developer::Dashboard::Config::indicator_collectors = sub { return [undef] };
+        ok( Developer::Dashboard::WebSocket::_collectors_visible_configured(
+                { status_host => { config => $config } } ),
+            'an unrecognised collector entry cannot authorise an empty projection' );
+    }
 
     my @shrunk = grep { $_ ne 'beta' } @standing;
     save_collectors(@shrunk);
@@ -1025,7 +1127,7 @@ $server->stop if $started;
 {
     my @answers = ( undef, 7 );
     my $reads = 0;
-    no warnings 'redefine';
+    no warnings qw(redefine once);
     local *Developer::Dashboard::WebSocket::is_windows = sub { 1 };
     local *Developer::Dashboard::GoRoutine::child_exit_code = sub { $reads++; shift @answers };
     my $producer = { pid => 424242 };
@@ -1055,7 +1157,12 @@ builder returning an empty payload must not broadcast a wipe
 over tabs holding real rows, and the next real move after the
 window must converge. A tab subscribing inside the empty window
 must converge to the full real set on its standing subscription
-even when the builder recovers with the rows unchanged. A command closing envelope always carries
+even when the builder recovers with the rows unchanged. Successful
+empty projections when every configured collector is hidden must
+reach existing tabs and converge back when visibility returns. The
+subscription-path markers prove that an empty or throwing builder
+was reached by the subscription itself, and the transient-row race
+rejects attempts where tab A saw an intervening tick. A command closing envelope always carries
 numeric-or-null exit_code and signal fields, the closing text
 names a non-zero code or a signal, exit 0 stands word for word,
 and D2WS.runCommand resolves only exit_code 0, rejecting kind
@@ -1068,8 +1175,14 @@ collectors baseline overwritten by any new subscription, leaving
 open tabs stale indefinitely, and the command exit status never
 read, so exit 1, 255 and signal death all resolved as success.
 Text-only or timing-hoped pins would pass vacuously, so the race
-asserts its staging premises, the wire pins check field types in
-the raw frame, and the JS driver lets the fields alone decide.
+asserts its staging premises, including a clean tab through the
+snapshot; route-specific markers separate subscription calls from
+tick calls; the wire pins check field types in the raw frame; and
+the JS driver lets the fields alone decide. Hidden collector
+visibility is tested as a legitimate empty projection, distinct
+from a temporarily unavailable builder. A malformed collector
+entry keeps the empty-payload guard conservative because the
+server cannot prove that the projection is empty.
 
 =head1 WHEN TO USE
 
@@ -1082,7 +1195,8 @@ runCommand settlement in the browser library.
 Run with prove from the repository root. The file builds its own
 fixture home and real server, stages the race live against the
 one-second tick, flags the builder empty for a bounded window,
-runs real commands per outcome, and drives the browser library
+runs real commands per outcome, hides and restores configured
+collectors, and drives the browser library
 through t/lib/Local/ws-run-command-exit-driver.js when node
 stands on the machine, bounded by the driver's watchdog.
 

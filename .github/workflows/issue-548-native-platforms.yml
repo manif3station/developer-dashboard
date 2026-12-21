@@ -1,0 +1,91 @@
+name: Issue 548 native platform proof
+
+on:
+  push:
+    branches:
+      - codex/issue-548
+  pull_request:
+    branches:
+      - revolution
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-548-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-platform-proof:
+    name: ${{ matrix.name }}
+    if: github.event_name != 'pull_request' || github.head_ref == 'codex/issue-548'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            runner: ubuntu-24.04
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+          - name: macOS ARM64
+            runner: macos-15
+          - name: Windows AMD64
+            runner: windows-2025
+
+    steps:
+      - name: Check out ticket branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Set up threaded Perl 5.40
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+          distribution: ${{ runner.os == 'Windows' && 'strawberry' || 'default' }}
+
+      - name: Install declared dependencies
+        run: cpanm --installdeps .
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Build XS and native targets
+        if: runner.os != 'Windows'
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Build XS and native targets on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gmake -j 10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Issue 548 and required neighbour tests
+        if: runner.os != 'Windows'
+        run: >-
+          prove -j 10 -b -lv
+          t/1173-issue548-missed-delta-false-success.t
+          t/668-problem48-status-response-cache.t
+          t/1043-websocket-handshake-frames.t
+          t/1057-websocket-collectors-payload-failure.t
+          t/1059-websocket-js-bridge-behaviour.t
+          t/1069-websocket-js-liveness.t
+
+      - name: Run Issue 548 and required neighbour tests on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: >-
+          prove -j 10 -b -lv
+          t/1173-issue548-missed-delta-false-success.t
+          t/668-problem48-status-response-cache.t
+          t/1043-websocket-handshake-frames.t
+          t/1057-websocket-collectors-payload-failure.t
+          t/1059-websocket-js-bridge-behaviour.t
+          t/1069-websocket-js-liveness.t

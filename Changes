@@ -16,6 +16,14 @@
   - Make the CPAN audit disposition guards scan executable source rather than
     POD, post-data text, comments, or JavaScript; retain the required activation
     forms and fail explicitly if source scanning cannot run.
+  - WebSocket collector tabs no longer lose a row or set change
+    when a new subscriber receives a snapshot. Empty builder
+    windows do not wipe existing tabs, valid hidden and deleted
+    collector projections converge, and command closings report
+    their real exit code or signal so the browser rejects failures.
+  - Status response and prompt-summary caches now follow the
+    configured collector projection, so restoring a collector
+    after an all-deleted state does not reuse an empty response.
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in

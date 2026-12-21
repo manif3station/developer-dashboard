@@ -335,7 +335,10 @@ empty window is sent the last truthful snapshot, so it holds
 the real set even when the builder recovers with the rows
 unchanged. One collector deleted, and all deleted, are real
 set changes and converge like any other, all-deleted truly
-empty.
+empty. An empty projection is also authoritative when every
+remaining configured collector is hidden with
+C<prompt_visible = 0>; visibility changes reach existing tabs
+and restoring visibility delivers the rows again.
 
 =head2 The stream server's own status
 

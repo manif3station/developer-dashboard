@@ -309,7 +309,13 @@ Fedora, a host Perl below that minimum makes it install
 C<perlbrew --notest install> of that Perl, with no threads flag, so whether
 the WebSocket streams start under it depends on how that Perl was built -
 streams need interpreter threads, and a Perl without them serves pages
-with no streams. On macOS there is no perlbrew fallback, but no Perl need
+with no streams. When the all-collectors stream is available, each tab gets
+its own status snapshot and later collector changes reach every open tab on
+the next tick. A temporary empty builder result does not wipe tabs; a valid
+empty projection from deleted collectors or collectors hidden with
+C<prompt_visible = 0> does. Command closing frames carry the exit code or
+signal, and the browser bridge resolves only a zero exit code. On macOS there
+is no perlbrew fallback, but no Perl need
 stand first either: the Homebrew packages, C<perl> among them, are
 installed first and that Perl is preferred, so the minimum stops the run
 only where the Homebrew Perl is still below C<5.40.5> or a custom manifest
