@@ -413,6 +413,11 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     local $ENV{DD781_MARKER}; delete $ENV{DD781_MARKER};
     no warnings 'once';
     local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = sub { ( $^X, $fake, @_ ) };
+    # Generous, like the t/1011 parse blocks: this cell judges
+    # bytes, not the bound (the driver cells judge the bound at
+    # the staged 5000ms), and the 3000ms product default could
+    # false-red a correct capture on a loaded Windows spawn.
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
     use warnings 'once';
     my ( $out, $err, $rc, $timed_out ) =
       Developer::Dashboard::Platform::_bounded_acl_capture( 'icacls', $dir );
@@ -523,6 +528,9 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     no warnings 'once';
     local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND =
       sub { ( File::Spec->catfile( $work, 'no-such-781-command' ), @_ ) };
+    # Same census as the byte-exact cell: spawn failure and $?
+    # are judged here, not the bound, so no 3000ms default.
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
     use warnings 'once';
     $? = 12345;
     my ( $out, $err, $rc, $timed_out ) =

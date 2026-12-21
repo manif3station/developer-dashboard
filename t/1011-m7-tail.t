@@ -572,6 +572,10 @@ sub _m7_acl_spawns {
 # Windows side all need a real Windows runtime. On Unix the probe
 # answers capable through the mode-bits path.
 {
+    # 781 census: the env-2 and unset cells run the real icacls
+    # probe on Windows; capability is judged here, the bound in
+    # t/1283, so no 3000ms product default on a loaded leg.
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
     {
         local $ENV{DD_TEST_WINDOWS_ACL} = '0';
         my ( $ok, $reason ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
