@@ -1,9 +1,6 @@
 name: Issue 756 native platform proof
 
 on:
-  push:
-    branches:
-      - codex/issue-756
   pull_request:
     branches:
       - revolution
