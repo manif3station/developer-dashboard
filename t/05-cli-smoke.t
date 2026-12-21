@@ -3763,14 +3763,26 @@ my $standing_pid_798 = sub {
     my $base = dirname( dirname( $files->web_state ) );
     opendir my $dh, $base or return undef;
     my @dirs = grep { $_ ne '.' && $_ ne '..' } readdir $dh; closedir $dh;
+    # Every match, never first in readdir order (798 loop-back 2): a
+    # stale retained record whose ephemeral port was reused must not
+    # shadow the live serve, and a stale pid reused by an unrelated
+    # running process must not pass for it either - running first,
+    # then the record written last, which is the serve just started.
+    # Non-hash, pidless and malformed records name nobody.
+    my @matches;
     for my $dir (@dirs) {
         my $candidate = File::Spec->catfile( $base, $dir, 'web.json' );
         open my $fh, '<:raw', $candidate or next;
         my $decoded = eval { json_decode( do { local $/; <$fh> } ) }; close $fh;
-        next if !$decoded || !defined $decoded->{port} || $decoded->{port} != $port;
-        return $decoded->{pid};
+        next if ref $decoded ne 'HASH' || !defined $decoded->{port}
+          || $decoded->{port} !~ /^\d+$/ || $decoded->{port} != $port
+          || !defined $decoded->{pid} || $decoded->{pid} !~ /^[1-9]\d*$/;
+        push @matches, { pid => $decoded->{pid} + 0,
+            running => Developer::Dashboard::GoRoutine::process_running( $decoded->{pid} ) ? 1 : 0,
+            mtime => ( Time::HiRes::stat($candidate) )[9] || 0 };
     }
-    return undef;
+    @matches = sort { $b->{running} <=> $a->{running} || $b->{mtime} <=> $a->{mtime} } @matches;
+    return @matches ? $matches[0]{pid} : undef;
 };
 my $assert_standing_798 = sub {
     my ( $port, $name ) = @_; my $pid; my $deadline = time + 30;
