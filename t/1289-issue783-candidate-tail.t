@@ -168,6 +168,12 @@ sub run_list {
 # closes, so -I"/opt/my inc" works too. An unmatched quote of either
 # kind is a literal character; it never truncates the token, and a
 # compiler that then cannot be found is the named skip below.
+# A quoted-empty token ("" or '' in cc) is dropped: an empty
+# argument names no compiler, flag or input here, and keeping it
+# as the first token tripped run_list's internal empty-command die
+# and broke the plan instead of judging or named-skipping. A token
+# that is only partly quoted-empty (-DNAME="") is non-empty and
+# survives whole; cc left with no tokens at all is the named skip.
 sub compiler_argv {
     my ($s) = @_;
     $s //= '';
@@ -195,7 +201,7 @@ sub compiler_argv {
             $i++;
             $seen = 1;
         }
-        push @argv, $token if $seen;
+        push @argv, $token if $seen && length $token;
     }
     return @argv;
 }
