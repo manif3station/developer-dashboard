@@ -73,7 +73,12 @@ use Test::More;
 # name would need the call operator instead. POSIX is identity.
 # Argument paths are quoted, so a temp directory with a space
 # stands; only a space in the $^X command name itself stays the
-# named dual-grammar bound. The value read is own perl -pe1,
+# named dual-grammar bound, as is a dollar sign or double quote
+# in a temp path, which would still expand or break inside
+# double-quoted arguments in either grammar; that can occur via
+# TMPDIR or a username and is not claimed impossible. POSIX is
+# path identity only, not command identity. The value read is
+# own perl -pe1,
 # never cat: the Git-sh route carries no cat (build 932, 127),
 # and -pe1 needs no quoting of code in either grammar.
 sub _shell_path {
