@@ -31,9 +31,16 @@ use Developer::Dashboard::GoRoutine ();
 # foreign-uid descendant is staged, and a fix that censused
 # group members by another road than kill would need this
 # cell re-judged, never silently dropped. An empty group is
-# never signalled on trust: the clean cells prove no warning
-# and the true exit, and identity is the proven-group gate
-# already pinned on issue 525. POSIX cells; Windows spawn and
+# never signalled on trust: the proven-group gate stands in
+# the product from issue 525 but was NOT pinned there (t/1168
+# has no gate cell; an earlier claim here said otherwise and
+# was wrong), so this file pins it at the kill seam: the
+# driver logs every group TERM/KILL it sends, a live
+# descendant proves the log works, and the darwin clean cell
+# asserts no group TERM/KILL at all (probe 0 is lawful; on
+# Linux TERM to the standing zombie is lawful, platform
+# shaped, count constant). A reap-then-signal-unconditionally
+# fix reds that cell. POSIX cells; Windows spawn and
 # teardown are a different road, named, never a pass.
 # Expected at master: Linux all green (the zombie is
 # signalable there); macOS the no-warning cells red, which is
@@ -42,7 +49,7 @@ use Developer::Dashboard::GoRoutine ();
 if ( $^O eq 'MSWin32' ) {
     plan skip_all => 'POSIX process groups; Windows teardown is a different road, named on issue 802';
 }
-plan tests => 13;
+plan tests => 16;
 
 my $home = tempdir( CLEANUP => 1 );
 my @tracked;
@@ -87,11 +94,16 @@ my $driver = _write( File::Spec->catfile( $home, 'driver.pl' ), <<'DRIVER' );
 use strict;
 use warnings;
 BEGIN { no warnings 'once';
-    if ( $ENV{DD_802_GROUP_EPERM} ) {
+    if ( $ENV{DD_802_GROUP_EPERM} || $ENV{DD_802_KILL_LOG} ) {
         require Errno;
         *CORE::GLOBAL::kill = sub (@) {
             my ( $signal, @targets ) = @_;
-            if ( grep { $_ < 0 } @targets ) { $! = Errno::EPERM(); return 0; }
+            if ( $ENV{DD_802_KILL_LOG} && $signal && grep { $_ < 0 } @targets ) {
+                if ( open my $lf, '>>', $ENV{DD_802_KILL_LOG} ) {
+                    print {$lf} "$signal @targets\n"; close $lf;
+                }
+            }
+            if ( $ENV{DD_802_GROUP_EPERM} && grep { $_ < 0 } @targets ) { $! = Errno::EPERM(); return 0; }
             return CORE::kill( $signal, @targets );
         };
     }
@@ -121,16 +133,17 @@ sub _run_case {
           $driver, $command, $mode, $pidfile, $timeout_ms, $result ],
         { cwd => $home, stdin => File::Spec->devnull(),
           stdout => $log, stderr => $log,
-          env => { %ENV, HOME => $home, %extra,
+          env => { %ENV, HOME => $home, DD_802_KILL_LOG => File::Spec->catfile( $home, "$name.kills" ), %extra,
                    PERL5LIB => join( ':', "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch", ( $ENV{PERL5LIB} // () ) ) } } );
     push @tracked, $pid;
     my $descendant;
+    my $alive_at_publish = 0;
     my $until = Time::HiRes::time() + 60;
     while ( Time::HiRes::time() < $until ) {
         if ( !$descendant && open my $fh, '<', $pidfile ) {
             my $line = <$fh>;
             close $fh;
-            if ( defined $line && $line =~ /\A(\d+)/ ) { $descendant = $1; push @tracked, $descendant; }
+            if ( defined $line && $line =~ /\A(\d+)/ ) { $descendant = $1; push @tracked, $descendant; $alive_at_publish = kill( 0, $descendant ) ? 1 : 0; }
         }
         last if Developer::Dashboard::GoRoutine::process_exited($pid);
         select undef, undef, undef, 0.05;
@@ -145,7 +158,9 @@ sub _run_case {
     }
     my $stderr = '';
     if ( open my $fh, '<', $log ) { local $/; $stderr = <$fh> // ''; close $fh; }
-    return { returned => $returned, descendant => $descendant, log => $stderr, %out };
+    my $kills = '';
+    if ( open my $fh, '<', File::Spec->catfile( $home, "$name.kills" ) ) { local $/; $kills = <$fh> // ''; close $fh; }
+    return { returned => $returned, descendant => $descendant, alive_at_publish => $alive_at_publish, kills => $kills, log => $stderr, %out };
 }
 
 sub _gone {
@@ -163,6 +178,9 @@ sub _gone {
     ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out} && $r->{stdout_has_out},
         'clean exit premise: true exit and transcript' ) or diag $r->{log};
     is( $r->{log}, '', 'clean exit: no false descendant warning, stderr empty' );
+    ok( $^O eq 'darwin' ? $r->{kills} eq '' : $r->{kills} =~ /\A(?:(?:TERM|KILL) -\d+\n)*\z/,
+        'empty group never signalled on trust: darwin clean sends no group TERM/KILL (Linux zombie TERM lawful)' )
+        or diag "group signals: $r->{kills}";
 }
 {
     my $r = _run_case( 'clean3', 'clean3', 0 );
@@ -175,18 +193,20 @@ sub _gone {
     ok( $r->{descendant}, 'live descendant premise: published' );
     ok( $r->{returned} && $r->{exit} == 0 && _gone( $r->{descendant} ),
         'live descendant torn down, true exit' ) or diag $r->{log};
+    like( $r->{kills}, qr/^TERM -\d+$/m,
+        'kill-log premise: a real group TERM is logged, so an empty clean log decides' );
     is( $r->{log}, '', 'live descendant teardown: no false warning after it ends' );
 }
 {
     my $r = _run_case( 'resistant', 'resistant', 0 );
-    ok( $r->{returned} && $r->{descendant} && _gone( $r->{descendant} ),
-        'TERM-resistant descendant escalates to KILL and is gone' ) or diag $r->{log};
+    ok( $r->{returned} && $r->{descendant} && $r->{alive_at_publish} && _gone( $r->{descendant} ),
+        'TERM-resistant descendant alive at publish, escalates to KILL and is gone' ) or diag $r->{log};
     is( $r->{log}, '', 'resistant teardown: no false warning' );
 }
 {
     my $r = _run_case( 'stall', 'stall', 2000 );
-    ok( $r->{returned} && $r->{timed_out} && _gone( $r->{descendant} ),
-        'timeout: reported, tree torn down' ) or diag $r->{log};
+    ok( $r->{returned} && $r->{timed_out} && $r->{alive_at_publish} && _gone( $r->{descendant} ),
+        'timeout: descendant alive at publish, reported, tree torn down' ) or diag $r->{log};
     is( $r->{log}, '', 'timeout teardown: no false warning' );
 }
 {
@@ -197,6 +217,10 @@ sub _gone {
     like( $r->{log},
         qr/Warning: streaming command process group \d+ still has a descendant standing that cannot be signalled \(EPERM\); teardown left it standing\n\z/,
         'genuine EPERM after own leader: loud warning kept, never read clean' );
+    my ($group) = $r->{log} =~ /process group (\d+) still/;
+    ok( $group && $r->{descendant} && getpgrp( $r->{descendant} ) == $group,
+        'genuine EPERM premise: descendant really stands in the group the warning names' )
+        or diag "group=" . ( $group // 'none' ) . " descendant=" . ( $r->{descendant} // 'none' );
     kill 'KILL', $r->{descendant} if $r->{descendant};
 }
 __END__
