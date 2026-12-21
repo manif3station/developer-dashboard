@@ -1,0 +1,308 @@
+use strict;
+use warnings;
+
+# Issue 783: runtime_layer_root_for in xlib/Ps1Engine.h leaks every
+# candidate string after an early match. P3 hygiene, no user-visible
+# effect (per-prompt short-lived process); P3 hygiene ruled into
+# 6.59 before build 34 by Michael about 13:41 GMT 21 Dec 2026.
+#
+# Deciding instrument, named with its limits (AC1/AC3): the real C
+# header is compiled into a harness whose malloc/calloc/realloc/free
+# are tracked exactly (every allocation the header makes goes through
+# those four; verified by read). Live-allocation delta across one call,
+# after the caller frees the result it owns, must be zero on every
+# road. A double free or a free of a pointer the tracker never handed
+# out is counted, not passed to the CRT; freed memory is poisoned and
+# the result is re-read after allocation churn, so a result the fix
+# freed under the caller does not green. This is the valgrind /
+# sanitiser equivalent for this function and it runs where neither is
+# installed; its limit is that it judges the header's own allocations
+# only, not libc internals, and a use after free that neither poisons
+# the result nor double-frees is outside it. Where the harness cannot
+# build or link (Windows standalone Perl symbols), the cells are named
+# skips, never passes. Repeated calls in one process stand in for the
+# embedder check: 200 matching calls, delta zero.
+#
+# The check is at the function, not over a whole ps1 run: a run's
+# exit report cannot separate this tail from every other allocation
+# the short-lived process lawfully leaves to exit, while the delta
+# across the call names this function exactly.
+#
+# Candidate counts are premises printed by the harness from the real
+# builder functions, so a staging collapse (no tail to leak) reds the
+# premise instead of greening the leak cell vacuously.
+
+use Config ();
+use Cwd ();
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp ();
+use Test::More;
+use FindBin qw($Bin);
+
+my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+
+# Requirement 4: the comment admitting the leak goes with the leak.
+my $header = do {
+    open my $fh, '<', File::Spec->catfile( $repo, 'xlib', 'Ps1Engine.h' ) or die $!;
+    local $/;
+    <$fh>;
+};
+
+# Scenarios: [name, path-key, expected-key-or-empty, repeats]
+# Keys resolved after staging below.
+my @scenarios = (
+    [ 'env first match, whole tail behind it',      'env1x',    'env1',    1 ],
+    [ 'exact strcmp match on second env layer',     'env2',     'env2',    1 ],
+    [ 'home alias match',                           'd2x',      'd2',      1 ],
+    [ 'home primary match, duplicate and ancestors behind it', 'homex', 'homedd', 1 ],
+    [ 'shallow ancestor match, deep ancestor behind it',       'ancax', 'anca',   1 ],
+    [ 'last candidate match, empty tail control',   'ancbx',    'ancb',    1 ],
+    [ 'no match',                                   'elsex',    '',        1 ],
+    [ 'sibling prefix is no match',                 'evilx',    '',        1 ],
+    [ 'empty path early return',                    'empty',    '',        1 ],
+    [ 'NULL path early return',                     'null',     '',        1 ],
+    [ '200 matching calls in one process',          'homex',    'homedd',  200 ],
+);
+
+# Plan: 1 comment + 2 tracker selftest + per scenario 5
+# (counts premise, exit, result, delta zero, no tracker errors).
+plan tests => 1 + 2 + 5 * scalar @scenarios;
+
+ok( $header !~ /leak for the process lifetime/,
+    'the comment admitting the candidate-tail leak is gone' );
+
+my $tmp = File::Temp->newdir;
+my $base = Cwd::abs_path("$tmp") // "$tmp";
+my $home = File::Spec->catdir( $base, 'home' );
+my %p = (
+    env1   => File::Spec->catdir( $base, 'env1' ),
+    env2   => File::Spec->catdir( $base, 'env2' ),
+    d2     => File::Spec->catdir( $home, '.d2' ),
+    homedd => File::Spec->catdir( $home, '.developer-dashboard' ),
+    anca   => File::Spec->catdir( $home, 'a', '.developer-dashboard' ),
+    ancb   => File::Spec->catdir( $home, 'a', 'b', '.developer-dashboard' ),
+);
+my $cwd = File::Spec->catdir( $home, 'a', 'b', 'c' );
+make_path( $_ ) for values %p, $cwd, File::Spec->catdir( $base, 'elsewhere' );
+$p{env1x} = File::Spec->catfile( $p{env1}, 'x' );
+$p{d2x}   = File::Spec->catfile( $p{d2}, 'x' );
+$p{homex} = File::Spec->catfile( $p{homedd}, 'state', 'x' );
+$p{ancax} = File::Spec->catfile( $p{anca}, 'x' );
+$p{ancbx} = File::Spec->catfile( $p{ancb}, 'x' );
+$p{elsex} = File::Spec->catfile( $base, 'elsewhere', 'x' );
+$p{evilx} = File::Spec->catfile( $home, '.developer-dashboard-evil', 'x' );
+$p{empty} = '';
+$p{null}  = '__NULL__';
+
+my $c = <<'C';
+#define PERL_NO_GET_CONTEXT
+#include "EXTERN.h"
+#include "perl.h"
+#include "XSUB.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <ctype.h>
+#include <math.h>
+#include <time.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <dirent.h>
+#ifndef _WIN32
+#include <pwd.h>
+#include <sys/wait.h>
+#endif
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/file.h>
+
+typedef struct { void *ptr; size_t size; int live; } Trk;
+static Trk trk[262144];
+static long trk_n = 0, trk_errors = 0;
+static void trk_add(void *ptr, size_t size) {
+    if (!ptr) return;
+    if (trk_n >= 262144) { trk_errors++; return; }
+    trk[trk_n].ptr = ptr; trk[trk_n].size = size; trk[trk_n].live = 1; trk_n++;
+}
+static Trk *trk_find(void *ptr) {
+    for (long i = trk_n - 1; i >= 0; i--) if (trk[i].ptr == ptr && trk[i].live) return &trk[i];
+    return NULL;
+}
+static long trk_live(void) { long n = 0; for (long i = 0; i < trk_n; i++) n += trk[i].live; return n; }
+static void *trk_malloc(size_t n) { void *p = malloc(n); trk_add(p, n); return p; }
+static void *trk_calloc(size_t a, size_t b) { void *p = calloc(a, b); trk_add(p, a * b); return p; }
+static void trk_free(void *ptr) {
+    if (!ptr) return;
+    Trk *t = trk_find(ptr);
+    if (!t) { trk_errors++; return; }   /* double free / foreign pointer */
+    memset(ptr, 0xDD, t->size);
+    t->live = 0;
+    free(ptr);
+}
+static void *trk_realloc(void *ptr, size_t n) {
+    if (!ptr) return trk_malloc(n);
+    Trk *t = trk_find(ptr);
+    if (!t) { trk_errors++; return NULL; }
+    void *p = realloc(ptr, n);
+    if (p) { t->live = 0; trk_add(p, n); }
+    return p;
+}
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
+#define malloc  trk_malloc
+#define calloc  trk_calloc
+#define realloc trk_realloc
+#define free    trk_free
+#include "Ps1Engine.h"
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
+
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "selftest") == 0) {
+        long before = trk_live();
+        void *leaked = trk_malloc(37);
+        (void)leaked;
+        void *q = trk_malloc(11);
+        trk_free(q);
+        trk_free(q);                    /* deliberate double free */
+        printf("delta=%ld errors=%ld\n", trk_live() - before, trk_errors);
+        return 0;
+    }
+    Paths paths;
+    memset(&paths, 0, sizeof paths);
+    paths.home = xstrdup(argv[1]);
+    paths.cwd  = xstrdup(argv[2]);
+    const char *path = strcmp(argv[3], "__NULL__") == 0 ? NULL : argv[3];
+    int repeats = atoi(argv[4]);
+
+    /* Premise counts from the real builders, freed whole. */
+    int ne = 0, nh = 0, na = 0;
+    char **e = runtime_layers_from_env(&ne);
+    for (int i = 0; i < ne; i++) trk_free(e[i]); trk_free(e);
+    char **h = existing_layer_dirs_for(&paths, paths.home, &nh);
+    for (int i = 0; i < nh; i++) trk_free(h[i]); trk_free(h);
+    char **a = ancestor_runtime_layers_for_scope(&paths, &na);
+    for (int i = 0; i < na; i++) trk_free(a[i]); trk_free(a);
+
+    long before = trk_live();
+    long errors_before = trk_errors;
+    char *result = NULL;
+    int unstable = 0;
+    for (int i = 0; i < repeats; i++) {
+        char *r = runtime_layer_root_for(&paths, path);
+        if (!r) { unstable++; continue; }
+        if (result && strcmp(result, r) != 0) unstable++;
+        if (!result) result = r; else trk_free(r);
+    }
+    /* Churn: a result freed under the caller was poisoned and its
+       block is reused here, so it cannot still read true. */
+    void *churn[64];
+    for (int i = 0; i < 64; i++) { churn[i] = trk_malloc(128); memset(churn[i], 0x5A, 128); }
+    printf("ne=%d nh=%d na=%d unstable=%d result=%s\n", ne, nh, na, unstable, result ? result : "(null)");
+    for (int i = 0; i < 64; i++) trk_free(churn[i]);
+    trk_free(result);
+    printf("delta=%ld errors=%ld\n", trk_live() - before, trk_errors - errors_before);
+    return 0;
+}
+C
+
+my $cfile = File::Spec->catfile( $base, 'p783.c' );
+my $exe   = File::Spec->catfile( $base, $^O eq 'MSWin32' ? 'p783.exe' : 'p783' );
+open my $cfh, '>', $cfile or die $!;
+print {$cfh} $c;
+close $cfh;
+my $core = $Config::Config{archlibexp} . '/CORE';
+my $link = $^O eq 'darwin' ? '-Wl,-undefined,dynamic_lookup'
+         : $^O eq 'MSWin32' ? ''
+         : '-Wl,--unresolved-symbols=ignore-all';
+my $cc = ( split / /, $Config::Config{cc} )[0];
+my $build = qx{$cc -I$core -I$repo/xlib $cfile -o $exe $link -lm 2>&1};
+
+SKIP: {
+    skip "C seam harness did not build on this leg, leak cells named unrun never passes: $build",
+        2 + 5 * scalar @scenarios if !-x $exe;
+
+    my $self = qx{$exe selftest};
+    like( $self, qr/\bdelta=1\b/, 'tracker premise: a deliberate leak is counted' );
+    like( $self, qr/\berrors=1\b/, 'tracker premise: a deliberate double free is counted' );
+
+    for my $s (@scenarios) {
+        my ( $name, $key, $want, $repeats ) = @{$s};
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = "$p{env1}\n$p{env2}";
+        my $out = qx{$exe $home $cwd "$p{$key}" $repeats 2>&1};
+        my $rc  = $? >> 8;
+        my ($ne, $nh, $na, $unstable, $result) =
+            $out =~ /ne=(\d+) nh=(\d+) na=(\d+) unstable=(\d+) result=(.*)/;
+        my ($delta, $errors) = $out =~ /delta=(-?\d+) errors=(\d+)/;
+        is( "$ne,$nh,$na", '2,2,2',
+            "$name: premise, 2 env + 2 home + home runtime + 2 ancestors staged, a tail truly stands" )
+            or diag $out;
+        is( $rc, 0, "$name: harness exits clean" ) or diag $out;
+        my $got = ( defined $result && length $result ) ? ( Cwd::abs_path($result) // $result ) : '';
+        my $exp = length $want ? ( Cwd::abs_path( $p{$want} ) // $p{$want} ) : '';
+        is( "$got unstable=" . ( $unstable // '?' ), "$exp unstable=0",
+            "$name: same layer chosen, result true after churn, stable across calls" )
+            or diag $out;
+        is( $delta, 0, "$name: no candidate string leaked, live allocations back to baseline" )
+            or diag $out;
+        is( $errors, 0, "$name: no double free, no foreign free" ) or diag $out;
+    }
+}
+
+__END__
+
+=head1 NAME
+
+t/1289-issue783-candidate-tail.t - issue 783 ps1 candidate tail leak
+
+=head1 PURPOSE
+
+Pins runtime_layer_root_for in xlib/Ps1Engine.h freeing every
+candidate string on every road except the one the caller owns:
+environment, exact, home alias, home primary, shallow and last
+ancestor matches, no match, sibling prefix, empty and NULL early
+returns, and 200 matching calls in one process holding steady,
+with the same layer chosen throughout and the admitting comment
+gone.
+
+=head1 WHY IT EXISTS
+
+The early break on a match leaked the unreached candidate tail on
+the ordinary successful road. There was no user-visible effect -
+the only production entry is a per-prompt short-lived process -
+it is P3 hygiene ruled into 6.59 by Michael on 21 Dec 2026,
+closed while the function is understood, because an embedder calling run_ps1 in a
+loop would grow without bound.
+
+=head1 WHEN TO USE
+
+Run for any change to runtime_layer_root_for, its candidate
+builders, or their ownership contract. Where the compiled harness
+cannot build, the leak cells are named skips, never passes.
+
+=head1 HOW TO USE
+
+Through the normal proof route, or prove directly. The harness
+tracks the header's own malloc, calloc, realloc and free exactly,
+the valgrind or sanitiser equivalent for this function where
+neither is installed; its limits stand in the file header.
+
+=head1 WHAT USES IT
+
+Issue 783 gates; existing ps1 behaviour pins keep the wider flow.
+
+=head1 EXAMPLES
+
+A home match with env layers, a duplicate home runtime and two
+ancestors staged returns the home layer and leaves live
+allocations exactly at baseline once the caller frees the result.
+
+=cut
