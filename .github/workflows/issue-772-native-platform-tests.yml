@@ -39,7 +39,7 @@ jobs:
             arch: X64
     steps:
       - name: Check out Issue 772 branch
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verify native runner architecture
         shell: bash
@@ -67,6 +67,16 @@ jobs:
           PERL_MM_USE_DEFAULT: '1'
         run: |
           perl -V
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          $expatHeader = Join-Path $expatInclude 'expat.h'
+          if (-not (Test-Path $expatHeader)) { throw "Strawberry Expat header not found: $expatHeader" }
+          if (-not (Test-Path $expatLibrary -PathType Container)) { throw "Strawberry Expat library directory not found: $expatLibrary" }
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          $env:PATH = (Join-Path $strawberryRoot 'c\bin') + ';' + $env:PATH
           if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) {
             cpan App::cpanminus
             if ($LASTEXITCODE -ne 0) { throw 'Unable to install cpanm with the runner Perl' }
@@ -74,7 +84,8 @@ jobs:
           if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) {
             throw 'cpanm is unavailable from the runner Perl'
           }
-          cpanm --installdeps --with-develop --with-configure .
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to install the declared test dependencies with native Strawberry Perl and Expat' }
 
       - name: Build the native XS extension on Unix
         if: runner.os != 'Windows'
@@ -87,6 +98,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryBin = Join-Path $strawberryRoot 'c\bin'
+          $env:PATH = $strawberryBin + ';' + $env:PATH
+          $gccPath = (Get-Command gcc).Source
+          if (-not $gccPath.StartsWith($strawberryBin, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected Strawberry GCC under $strawberryBin, resolved $gccPath"
+          }
+          Write-Output "Using Strawberry GCC: $gccPath"
           perl Makefile.PL
           dmake
 

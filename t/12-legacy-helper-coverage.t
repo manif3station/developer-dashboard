@@ -277,10 +277,16 @@ my $runtime = Developer::Dashboard::PageRuntime->new( paths => $paths );
     my $buffer = '';
     local *STREAM;
     tie *STREAM, 'Developer::Dashboard::PageRuntime::StreamHandle', writer => sub { $buffer .= $_[0] if defined $_[0] };
-    print STREAM "alpha", undef, "beta";
+    my @stream_warnings;
+    {
+        local $SIG{__WARN__} = sub { push @stream_warnings, @_ };
+        print STREAM "alpha", undef, "beta";
+    }
     printf STREAM "%s-%s", 'gamma', 'delta';
     close STREAM;
     untie *STREAM;
+    is( scalar @stream_warnings, 1, 'stream handle reports the undefined print part once' );
+    like( join( '', @stream_warnings ), qr/Use of uninitialized value in print/, 'stream handle exposes the undefined print warning for assertion' );
     is( $buffer, 'alphabetagamma-delta', 'stream handle forwards print and printf output chunks to the callback' );
 }
 {
