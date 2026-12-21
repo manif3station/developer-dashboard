@@ -158,21 +158,43 @@ sub run_list {
 # quotes around a path with spaces. Text::ParseWords::shellwords is
 # not used: it eats backslashes, turning a Windows
 # C:\Strawberry\c\bin\gcc.exe into C:Strawberrycbingcc.exe.
+# A quote is special only where it can mean quoting. An apostrophe
+# inside a word is a name, not a quote opener: unquoted
+# C:\Users\O'Brien\gcc.exe and /home/o'brien/gcc must survive whole,
+# so a single quote opens only at the start of a token or straight
+# after = or , (as in -DNAME='a b'), and only when it closes. A
+# double quote, which no Windows path can carry, opens wherever it
+# closes, so -I"/opt/my inc" works too. An unmatched quote of either
+# kind is a literal character; it never truncates the token, and a
+# compiler that then cannot be found is the named skip below.
 sub compiler_argv {
     my ($s) = @_;
     $s //= '';
     my @argv;
-    while (1) {
-        $s =~ /\G\s+/gc;
-        last if ( pos($s) // 0 ) >= length $s;
+    my $i = 0;
+    while ( $i < length $s ) {
+        $i++ while $i < length $s && substr( $s, $i, 1 ) =~ /\s/;
+        last if $i >= length $s;
         my $token = '';
         my $seen  = 0;
-        while ( $s =~ /\G(?:"([^"]*)"|'([^']*)'|([^\s"']+))/gc ) {
-            $token .= $1 // $2 // $3;
+        while ( $i < length $s && substr( $s, $i, 1 ) !~ /\s/ ) {
+            my $ch = substr( $s, $i, 1 );
+            my $opens = $ch eq '"'
+                || ( $ch eq "'" && ( !$seen || $token =~ /[=,]$/ ) );
+            if ($opens) {
+                my $close = index( $s, $ch, $i + 1 );
+                if ( $close >= 0 ) {
+                    $token .= substr( $s, $i + 1, $close - $i - 1 );
+                    $i = $close + 1;
+                    $seen = 1;
+                    next;
+                }
+            }
+            $token .= $ch;
+            $i++;
             $seen = 1;
         }
-        last if !$seen;
-        push @argv, $token;
+        push @argv, $token if $seen;
     }
     return @argv;
 }
