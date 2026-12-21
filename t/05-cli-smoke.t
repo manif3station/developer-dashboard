@@ -3746,7 +3746,15 @@ my $assert_stop_stderr_798 = sub {
     if ( $^O eq 'darwin' ) { is( $stderr, $census_warning_798, $name ) }
     else { unlike( $stderr, qr/\S/, $name ) }
 };
-my $census_count_798 = sub { my $n = () = $_[0] =~ /\Q$census_warning_798\E/g; return $n };
+# On Mac the count judges the exact line, newline included. Elsewhere
+# the claim is absence, so count the warning text itself: a spurious
+# line on Windows arrives CRLF from text-mode STDERR and an exact-\n
+# count would never see it (798 hostile read 2).
+my $census_text_798 = $census_warning_798; chomp $census_text_798;
+my $census_count_798 = sub {
+    my $needle = $^O eq 'darwin' ? $census_warning_798 : $census_text_798;
+    my $n = () = $_[0] =~ /\Q$needle\E/g; return $n;
+};
 
 # Faye premise (798): an exact-warning cell needs a staged, asserted
 # standing serve (recorded web state for its port, pid running, port
@@ -3813,9 +3821,8 @@ my %restart_env;
 if ( _coverage_requested() ) {
     %restart_env = ( PERL5OPT => undef, HARNESS_PERL_SWITCHES => undef );
 }
-# Stage the standing serve the plain restart stops: whatever earlier
-# checks left is unpremised, so this staging restart's stderr may be
-# clean or, on Mac, exactly the census warning - nothing else (798).
+# Stage the standing serve the plain restart stops (798). Whatever
+# earlier checks left is unpremised; see the unjudged-stderr note below.
 my $stage_port_798 = _find_free_port();
 my ( undef, $stage_stderr_798, $stage_exit_798 ) = _sh_capture(
     "cd '$plain_repo' && $perl -I'$repo/lib' '$repo/bin/d2' restart --host 127.0.0.1 --port $stage_port_798",
