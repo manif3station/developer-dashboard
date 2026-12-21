@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 use strict;
 use warnings;
-use Test::More tests => 18;
+use Test::More tests => 21;
 use File::Spec;
 use File::Temp qw(tempdir);
 use File::Basename qw(dirname);
@@ -38,6 +38,8 @@ for my $pair ( [ 't/73', $s73 ], [ 't/94', $s94 ], [ 't/102', $s102 ] ) {
     my ( $name, $s ) = @$pair;
     ok( $s =~ /EACCES/ && $s =~ /EPERM/,
         "$name: denial is judged by EACCES/EPERM errno" );
+    like( $s, qr/skip\b[^\n]*EACCES\/EPERM/,
+        "$name: skip names the EACCES/EPERM denial condition" );
 }
 
 # No proxy: t/73 gates directory read, file read and unlink, so its
@@ -56,14 +58,14 @@ ok( $block73 =~ /unlink\s+\$\w+/,
 # 225 cannot green on an empty root: a json file is staged inside
 # the root before the empty-migrate assertion.
 my ($before225) = $s73 =~ /\A(.*?)migrate returns empty when the root cannot be read/s;
-my $tail225 = substr( $before225 // '', -700 );
+my $tail225 = substr( $before225 // '', -1500 );
 $tail225 =~ s/.*chmod 0300//s if $tail225 !~ /\.json.*chmod 0300/s;
 like( $tail225, qr/\.json.*chmod 0[0-3]00/s,
     't/73 225: a json file stands inside the unreadable root' );
 
 # 227: the death must name the unlink, not any death.
-my ($cell227) = $s73 =~ /(.{0,600}migrate dies when the source file cannot be unlinked)/s;
-like( $cell227 // '', qr/Unable to remove/,
+my ($cell227) = $s73 =~ /migrate dies when the source file cannot be unlinked(.{0,500})/s;
+like( $cell227 // '', qr/qr\/Unable to remove/,
     't/73 227: death is asserted to name the unlink' );
 
 # t/94 gates opendir cells and an unlink cell.
@@ -112,21 +114,22 @@ sub run_168 {
 my $blind_subject = <<'PERL';
 use Test::More;
 use File::Temp qw(tempdir);
+use File::Spec;
 my $root = tempdir( CLEANUP => 1 );
 SKIP: {
+    my $target = File::Spec->catfile( $root, 'unreadable' );
+    open my $out, '>', $target or die "Unable to write $target: $!";
+    close $out or die "Unable to close $target: $!";
+    TARGET_MODE or skip 'chmod not honored on this filesystem', 1;
     my $probe_root = tempdir( CLEANUP => 1 );
-    chmod 0000, $probe_root or skip 'chmod not honored on this filesystem', 1;
     my $probe_dh;
-    my $denial_observable = opendir( $probe_dh, $probe_root ) ? do { closedir $probe_dh; 0 } : 1;
-    chmod 0700, $probe_root;
-    skip 'this process can open a mode-0000 directory, so these denials cannot occur', 1
-      if !$denial_observable;
-    chmod 0000, $root or die "Unable to chmod $root: $!";
-    ok( !opendir( my $dh, $root ), 'root cannot be read' );
-    chmod 0700, $root;
+    skip 'denial not observable', 1 if opendir( $probe_dh, $probe_root );
+    ok( !-r $target, 'mode bits claim file read is denied' );
+    chmod 0600, $target;
 }
 done_testing();
 PERL
+$blind_subject =~ s/TARGET_MODE/chmod 0000, \$target/;
 
 my $clean_subject = <<'PERL';
 use Test::More;

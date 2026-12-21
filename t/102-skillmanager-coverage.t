@@ -9,6 +9,7 @@ use File::Temp qw(tempdir);
 use File::Path qw(make_path remove_tree);
 use File::Basename qw(dirname);
 use File::Spec;
+use Errno qw(EACCES EPERM);
 use Cwd qw(getcwd realpath);
 use Capture::Tiny qw(capture);
 
@@ -25,23 +26,70 @@ use Developer::Dashboard::GoRoutine ();
 # deepest .developer-dashboard layer discovered from the cwd, so we must chdir
 # into the temp HOME before constructing the manager.
 # ---------------------------------------------------------------------------
-# purpose: report whether THIS process can actually be denied access to a file
-#          it owns. Not the same question as "is this root": a root process with
-#          CAP_DAC_OVERRIDE dropped is denied, and Perl's -r is mode-bit
-#          arithmetic that answers true for uid 0 whatever the mode. The only
-#          reliable probe is to attempt the operation.
-# input:   none.
-# output:  1 when a permission denial is observable here, 0 when it is not.
+# purpose: attempt each permission-sensitive operation a test block relies on.
+# input:   one or more names: read_file, read_directory, write_file,
+#          create_file, or unlink.
+# output:  1 only when every requested operation fails with EACCES or EPERM;
+#          0 when any operation succeeds; die on every other failure.
 sub denial_observable {
-    my $dir  = tempdir( CLEANUP => 1 );
-    my $file = File::Spec->catfile( $dir, 'denial-probe' );
-    open my $fh, '>', $file or die "Unable to write $file: $!";
-    close $fh or die "Unable to close $file: $!";
-    chmod 0000, $file or return 0;
-    my $readable = open my $probe, '<', $file;
-    close $probe if $readable;
-    chmod 0600, $file;
-    return $readable ? 0 : 1;
+    my (@operations) = @_;
+    die 'denial_observable requires an operation name' if !@operations;
+    my %allowed = map { $_ => 1 } qw(read_file read_directory write_file create_file unlink);
+    for my $operation (@operations) {
+        die "Unknown permission probe operation '$operation'" if !$allowed{$operation};
+        my $dir = tempdir( CLEANUP => 1 );
+        my $file = File::Spec->catfile( $dir, 'denial-probe' );
+        if ( $operation eq 'read_file' || $operation eq 'write_file' || $operation eq 'unlink' ) {
+            open my $seed, '>', $file or die "Unable to write probe $file: $!";
+            print {$seed} "probe\n" or die "Unable to write probe $file: $!";
+            close $seed or die "Unable to close probe $file: $!";
+        }
+
+        my ( $ok, $errno, $close_error );
+        if ( $operation eq 'read_file' ) {
+            chmod 0000, $file or die "Unable to chmod probe $file: $!";
+            my $probe;
+            $ok = open $probe, '<', $file;
+            $errno = 0 + $! if !$ok;
+            close $probe or $close_error = $! if $ok;
+            chmod 0600, $file or die "Unable to restore probe $file: $!";
+        }
+        elsif ( $operation eq 'read_directory' ) {
+            chmod 0000, $dir or die "Unable to chmod probe $dir: $!";
+            my $probe;
+            $ok = opendir $probe, $dir;
+            $errno = 0 + $! if !$ok;
+            closedir $probe or $close_error = $! if $ok;
+            chmod 0700, $dir or die "Unable to restore probe $dir: $!";
+        }
+        elsif ( $operation eq 'write_file' ) {
+            chmod 0400, $file or die "Unable to chmod probe $file: $!";
+            my $probe;
+            $ok = open $probe, '>>', $file;
+            $errno = 0 + $! if !$ok;
+            close $probe or $close_error = $! if $ok;
+            chmod 0600, $file or die "Unable to restore probe $file: $!";
+        }
+        elsif ( $operation eq 'create_file' ) {
+            chmod 0500, $dir or die "Unable to chmod probe $dir: $!";
+            my $probe;
+            $ok = open $probe, '>', $file;
+            $errno = 0 + $! if !$ok;
+            close $probe or $close_error = $! if $ok;
+            chmod 0700, $dir or die "Unable to restore probe $dir: $!";
+        }
+        else {    # unlink from a read-only parent directory
+            chmod 0500, $dir or die "Unable to chmod probe $dir: $!";
+            $ok = unlink $file;
+            $errno = 0 + $! if !$ok;
+            chmod 0700, $dir or die "Unable to restore probe $dir: $!";
+        }
+        die "Unable to close $operation probe $file: $close_error" if defined $close_error;
+        next if !$ok && ( $errno == EACCES || $errno == EPERM );
+        die "$operation permission probe failed for non-denial errno $errno" if !$ok;
+        return 0;
+    }
+    return 1;
 }
 
 my $home = tempdir( CLEANUP => 1 );
@@ -253,7 +301,8 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
 
     # open failure on a present-but-unreadable file (non-root only).
   SKIP: {
-        skip 'cannot deny read to root', 2 if !denial_observable();
+        skip 'no EACCES/EPERM: this process can read a mode-0000 file, so file-read denial cannot occur', 2
+          if !denial_observable('read_file');
         chmod 0000, $manifest;
         eval { $manager->_dependency_file_lines($manifest); 1 };
         like( $@, qr/Unable to read/, 'dependency file lines dies when the file cannot be opened' );
@@ -357,7 +406,8 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
 
     # _copy_tree failure surfaces through its eval wrapper (unreadable source).
   SKIP: {
-        skip 'cannot deny read to root', 1 if !denial_observable();
+        skip 'no EACCES/EPERM: this process can read a mode-0000 file, so file-read denial cannot occur', 1
+          if !denial_observable('read_file');
         my $locked = tempdir( CLEANUP => 1 );
         _spew( File::Spec->catfile( $locked, 'secret' ), "x\n" );
         chmod 0000, File::Spec->catfile( $locked, 'secret' );
@@ -749,7 +799,8 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
 
     # opendir failures on unreadable directories (non-root only).
   SKIP: {
-        skip 'cannot deny read to root', 4 if !denial_observable();
+        skip 'no EACCES/EPERM: this process can read a mode-0000 directory, so directory-read denial cannot occur', 4
+          if !denial_observable('read_directory');
         my $locked = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'locked-skill' );
         make_path( File::Spec->catdir( $locked, 'cli' ) );
         make_path( File::Spec->catdir( $locked, 'dashboards' ) );
@@ -798,7 +849,8 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
 
     # _local_skill_has_version open failure (non-root only).
   SKIP: {
-        skip 'cannot deny read to root', 1 if !denial_observable();
+        skip 'no EACCES/EPERM: this process can read a mode-0000 file, so file-read denial cannot occur', 1
+          if !denial_observable('read_file');
         chmod 0000, File::Spec->catfile( $checkout, '.env' );
         eval { $manager->_local_skill_has_version($checkout); 1 };
         like( $@, qr/Unable to read/, 'version detection dies when the .env file cannot be read' );
@@ -819,7 +871,8 @@ my $manager = Developer::Dashboard::SkillManager->new( paths => $paths );
     is( $manager->_skill_env_version($noversion), undef, 'env version is undef when VERSION is absent' );
 
   SKIP: {
-        skip 'cannot deny read to root', 1 if !denial_observable();
+        skip 'no EACCES/EPERM: this process can read a mode-0000 file, so file-read denial cannot occur', 1
+          if !denial_observable('read_file');
         chmod 0000, File::Spec->catfile( $dir, '.env' );
         eval { $manager->_skill_env_version($dir); 1 };
         like( $@, qr/Unable to read/, 'env version dies when the .env file cannot be read' );
@@ -1588,29 +1641,27 @@ my $repos = tempdir( CLEANUP => 1 );
     # unregister where nothing matches (removed == 0, so no rewrite).
     is( $rm2->_unregister_root_ddfile_source('nomatch')->{removed}, 0, 'unregister leaves the file untouched when nothing matches' );
 
+    my $rp3 = Developer::Dashboard::PathRegistry->new( home => tempdir( CLEANUP => 1 ) );
+    my $rm3 = Developer::Dashboard::SkillManager->new( paths => $rp3 );
+    my $dd3 = File::Spec->catfile( $rp3->home_runtime_root, 'ddfile' );
+    _spew( $dd3, "https://github.com/u/alpha.git\n" );
+
   SKIP: {
-        skip 'cannot deny access to root', 4 if !denial_observable();
-
-        # register read failure.
-        my $rp3 = Developer::Dashboard::PathRegistry->new( home => tempdir( CLEANUP => 1 ) );
-        my $rm3 = Developer::Dashboard::SkillManager->new( paths => $rp3 );
-        my $dd3 = File::Spec->catfile( $rp3->home_runtime_root, 'ddfile' );
-        _spew( $dd3, "https://github.com/u/alpha.git\n" );
-        chmod 0000, $dd3;
+        skip 'no EACCES/EPERM: this process can read a mode-0000 file, so file-read denial cannot occur', 2
+          if !denial_observable('read_file');
+        chmod 0000, $dd3 or die "Unable to chmod $dd3: $!";
         like( $rm3->_register_root_ddfile_source('beta')->{error}, qr/Unable to read root ddfile/, 'register reports a read failure' );
-
-        # register append failure: readable but not writable.
-        chmod 0400, $dd3;
-        like( $rm3->_register_root_ddfile_source('beta')->{error}, qr/Unable to update root ddfile/, 'register reports an append failure' );
-
-        # unregister read failure.
-        chmod 0000, $dd3;
         like( $rm3->_unregister_root_ddfile_source('alpha')->{error}, qr/Unable to read root ddfile/, 'unregister reports a read failure' );
+        chmod 0600, $dd3 or die "Unable to restore $dd3: $!";
+    }
 
-        # unregister write failure: readable, matching, but not writable.
-        chmod 0400, $dd3;
+  SKIP: {
+        skip 'this process can write a mode-0400 file, so file-write denial cannot occur', 2
+          if !denial_observable('write_file');
+        chmod 0400, $dd3 or die "Unable to chmod $dd3: $!";
+        like( $rm3->_register_root_ddfile_source('beta')->{error}, qr/Unable to update root ddfile/, 'register reports an append failure' );
         like( $rm3->_unregister_root_ddfile_source('alpha')->{error}, qr/Unable to update root ddfile/, 'unregister reports a write failure' );
-        chmod 0600, $dd3;
+        chmod 0600, $dd3 or die "Unable to restore $dd3: $!";
     }
 
     # register read of an empty ddfile hits the readline // '' fallback.
@@ -1661,17 +1712,25 @@ my $repos = tempdir( CLEANUP => 1 );
     _spew( $gi3, "existing/" );
     is( $rm3->_register_home_gitignore_skill('skill')->{registered}, 1, 'gitignore registration adds a separator when needed' );
 
+    my $rp4 = Developer::Dashboard::PathRegistry->new( home => tempdir( CLEANUP => 1 ) );
+    my $rm4 = Developer::Dashboard::SkillManager->new( paths => $rp4 );
+    my $gi4 = File::Spec->catfile( $rp4->home_runtime_root, '.gitignore' );
+    _spew( $gi4, "keep/\n" );
+
   SKIP: {
-        skip 'cannot deny access to root', 2 if !denial_observable();
-        my $rp4 = Developer::Dashboard::PathRegistry->new( home => tempdir( CLEANUP => 1 ) );
-        my $rm4 = Developer::Dashboard::SkillManager->new( paths => $rp4 );
-        my $gi4 = File::Spec->catfile( $rp4->home_runtime_root, '.gitignore' );
-        _spew( $gi4, "keep/\n" );
-        chmod 0000, $gi4;
+        skip 'no EACCES/EPERM: this process can read a mode-0000 file, so file-read denial cannot occur', 1
+          if !denial_observable('read_file');
+        chmod 0000, $gi4 or die "Unable to chmod $gi4: $!";
         like( $rm4->_register_home_gitignore_skill('skill')->{error}, qr/Unable to read home gitignore/, 'gitignore registration reports a read failure' );
-        chmod 0400, $gi4;
+        chmod 0600, $gi4 or die "Unable to restore $gi4: $!";
+    }
+
+  SKIP: {
+        skip 'this process can write a mode-0400 file, so file-write denial cannot occur', 1
+          if !denial_observable('write_file');
+        chmod 0400, $gi4 or die "Unable to chmod $gi4: $!";
         like( $rm4->_register_home_gitignore_skill('skill')->{error}, qr/Unable to update home gitignore/, 'gitignore registration reports an append failure' );
-        chmod 0600, $gi4;
+        chmod 0600, $gi4 or die "Unable to restore $gi4: $!";
     }
 }
 
@@ -1692,7 +1751,8 @@ my $repos = tempdir( CLEANUP => 1 );
 # ===========================================================================
 {
   SKIP: {
-        skip 'cannot deny access to root', 1 if !denial_observable();
+        skip 'no EACCES/EPERM: this process can unlink in a mode-0500 directory, so unlink denial cannot occur', 1
+          if !denial_observable('unlink');
         my $repo = _make_git_skill( 'rmfail-skill', version => '1.00' );
         my $installed = $manager->install( 'file://' . $repo );
         ok( !$installed->{error}, 'install a skill to exercise a protected uninstall' ) or diag $installed->{error};
@@ -1762,19 +1822,24 @@ my $repos = tempdir( CLEANUP => 1 );
 # enable/disable marker write and unlink failures (non-root only).
 # ===========================================================================
 {
+    my $sk = File::Spec->catdir( $paths->skills_root, 'marker-skill' );
+    make_path($sk);
   SKIP: {
-        skip 'cannot deny write to root', 2 if !denial_observable();
-        my $sk = File::Spec->catdir( $paths->skills_root, 'marker-skill' );
-        make_path($sk);
-        chmod 0500, $sk;
+        skip 'no EACCES/EPERM: this process can create files in a mode-0500 directory, so create denial cannot occur', 1
+          if !denial_observable('create_file');
+        chmod 0500, $sk or die "Unable to chmod $sk: $!";
         like( $manager->disable('marker-skill')->{error}, qr/Unable to write disabled marker/, 'disable reports a marker write failure' );
-        chmod 0755, $sk;
-        $manager->disable('marker-skill');
-        chmod 0500, $sk;
-        like( $manager->enable('marker-skill')->{error}, qr/Unable to remove disabled marker/, 'enable reports a marker removal failure' );
-        chmod 0755, $sk;
-        $manager->uninstall('marker-skill');
+        chmod 0755, $sk or die "Unable to restore $sk: $!";
     }
+    $manager->disable('marker-skill');
+  SKIP: {
+        skip 'no EACCES/EPERM: this process can unlink in a mode-0500 directory, so unlink denial cannot occur', 1
+          if !denial_observable('unlink');
+        chmod 0500, $sk or die "Unable to chmod $sk: $!";
+        like( $manager->enable('marker-skill')->{error}, qr/Unable to remove disabled marker/, 'enable reports a marker removal failure' );
+        chmod 0755, $sk or die "Unable to restore $sk: $!";
+    }
+    $manager->uninstall('marker-skill');
 }
 
 # ===========================================================================
@@ -2292,7 +2357,8 @@ SKIP: {
     }
 
   SKIP: {
-        skip 'cannot deny read to root', 1 if !denial_observable();
+        skip 'no EACCES/EPERM: this process can read a mode-0000 file, so file-read denial cannot occur', 1
+          if !denial_observable('read_file');
         my $locked = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'locked.json' );
         _spew( $locked, '{}' );
         chmod 0000, $locked;
@@ -2315,7 +2381,8 @@ SKIP: {
     like( $@, qr/Missing target tree/, '_copy_tree_contents rejects an empty target' );
 
   SKIP: {
-        skip 'cannot deny write to root', 1 if !denial_observable();
+        skip 'no EACCES/EPERM: this process can create files in a mode-0500 directory, so create denial cannot occur', 1
+          if !denial_observable('create_file');
         my $dst = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'dst' );
         make_path($dst);
         chmod 0500, $dst;    # read-only target dir makes the file copy fail
@@ -2404,7 +2471,8 @@ SKIP: {
 # ===========================================================================
 {
   SKIP: {
-        skip 'cannot deny read to root', 1 if !denial_observable();
+        skip 'no EACCES/EPERM: this process can read a mode-0000 file, so file-read denial cannot occur', 1
+          if !denial_observable('read_file');
         my $mk = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'Makefile' );
         _spew( $mk, "install:\n\t\@:\n" );
         chmod 0000, $mk;
@@ -2455,7 +2523,8 @@ SKIP: {
 # ===========================================================================
 {
   SKIP: {
-        skip 'cannot deny read to root', 1 if !denial_observable();
+        skip 'no EACCES/EPERM: this process can read a mode-0000 file, so file-read denial cannot occur', 1
+          if !denial_observable('read_file');
         my $sk = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'cfg-locked' );
         make_path( File::Spec->catdir( $sk, 'config' ) );
         _spew( File::Spec->catfile( $sk, 'config', 'config.json' ), '{}' );
