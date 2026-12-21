@@ -12,6 +12,7 @@ use File::Temp qw(tempdir);
 use File::Spec;
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
+use Errno qw(EACCES EPERM);
 
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::PageStore;
@@ -460,7 +461,12 @@ is( $reloaded_nested->{id}, 'team/status', 'a nested page reloads through existi
         if ( open my $probe, '<', $locked ) {
             close $probe or die "Unable to close probe on $locked: $!";
             chmod 0600, $locked or die "Unable to restore permissions on $locked: $!";
-            skip 'this process can read a mode-0000 file, so the open failure cannot occur', 1;
+            skip 'no EACCES/EPERM: this process can read a mode-0000 file, so the open failure cannot occur', 1;
+        }
+        my $probe_errno = 0 + $!;
+        if ( $probe_errno != EACCES && $probe_errno != EPERM ) {
+            chmod 0600, $locked or die "Unable to restore permissions on $locked: $!";
+            die "File-read probe for $locked failed for non-denial errno $probe_errno";
         }
 
         my $migrated = $store->migrate_legacy_json_pages;
@@ -532,7 +538,12 @@ is( $reloaded_nested->{id}, 'team/status', 'a nested page reloads through existi
         if ( open my $probe, '<', $locked ) {
             close $probe or die "Unable to close probe on $locked: $!";
             chmod 0600, $locked or die "Unable to restore permissions on $locked: $!";
-            skip 'this process can read a mode-0000 file, so the open failure cannot occur', 1;
+            skip 'no EACCES/EPERM: this process can read a mode-0000 file, so the open failure cannot occur', 1;
+        }
+        my $probe_errno = 0 + $!;
+        if ( $probe_errno != EACCES && $probe_errno != EPERM ) {
+            chmod 0600, $locked or die "Unable to restore permissions on $locked: $!";
+            die "File-read probe for $locked failed for non-denial errno $probe_errno";
         }
 
         ok( !eval { $store->read_saved_entry('fb-locked'); 1 }, 'fallback read dies when the file cannot be opened' );
@@ -1200,53 +1211,90 @@ ok( scalar( $store->_saved_page_entries_for_root($droot) ),
 #   line 188  unlink of a source file in a read-only root
 # ---------------------------------------------------------------------------
 SKIP: {
-    # Was `skip ... if $> == 0`. Identity is a proxy for the real condition and
-    # it comes apart: -r and $> both say "root can read this" whether or not the
-    # kernel would allow it, so the identity form skipped three assertions that
-    # a capability-dropped root would have run and passed. Probe once, by
-    # attempting the operation, and let the answer stand for all three sites.
-    my $probe_root = tempdir( CLEANUP => 1 );
-    chmod 0000, $probe_root or skip 'chmod not honored on this filesystem', 3;
+    # 225: probe directory read in the same root, with a JSON entry staged
+    # before permission is removed. Only EACCES or EPERM means denial.
+    my $ro = tempdir( CLEANUP => 1 );
+    write_raw( File::Spec->catfile( $ro, 'standing.json' ), '{"title":"t"}' );
+    chmod 0300, $ro or die "Unable to chmod $ro: $!";
     my $probe_dh;
-    my $denial_observable = opendir( $probe_dh, $probe_root ) ? do { closedir $probe_dh; 0 } : 1;
-    chmod 0700, $probe_root;
-    skip 'this process can open a mode-0000 directory, so these denials cannot occur', 3
-      if !$denial_observable;
-
-    # line 167: an unreadable bookmarks root makes opendir fail.
+    if ( opendir( $probe_dh, $ro ) ) {
+        closedir $probe_dh or die "Unable to close directory probe $ro: $!";
+        chmod 0700, $ro or die "Unable to restore $ro: $!";
+        skip 'this process can read a mode-0300 directory, so the denial cannot occur', 1;
+    }
+    my $dir_errno = 0 + $!;
+    if ( $dir_errno != EACCES && $dir_errno != EPERM ) {
+        chmod 0700, $ro or die "Unable to restore $ro: $!";
+        die "Directory-read probe for $ro failed for non-denial errno $dir_errno";
+    }
     {
-        my $ro = tempdir( CLEANUP => 1 );
-        chmod 0300, $ro or die "Unable to chmod $ro: $!";
         local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $ro;
         my $migrated = $store->migrate_legacy_json_pages;
         is_deeply( $migrated, [], 'migrate returns empty when the root cannot be read' );
-        chmod 0700, $ro;
     }
+    chmod 0700, $ro or die "Unable to restore $ro: $!";
+}
 
-    # line 175: an unreadable json file is skipped.
-    {
-        my $bm = tempdir( CLEANUP => 1 );
-        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $bm;
-        my $np = File::Spec->catfile( $bm, 'noperm.json' );
-        write_raw( $np, '{"title":"t"}' );
-        chmod 0000, $np or die "Unable to chmod $np: $!";
-        my $migrated = $store->migrate_legacy_json_pages;
-        is( scalar @$migrated, 0, 'migrate skips an unreadable json file' );
-        chmod 0644, $np;
+SKIP: {
+    # 226: probe file read on the actual unreadable JSON file.
+    my $bm = tempdir( CLEANUP => 1 );
+    local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $bm;
+    my $np = File::Spec->catfile( $bm, 'noperm.json' );
+    write_raw( $np, '{"title":"t"}' );
+    chmod 0000, $np or die "Unable to chmod $np: $!";
+    if ( open my $probe_fh, '<', $np ) {
+        close $probe_fh or die "Unable to close file probe $np: $!";
+        chmod 0644, $np or die "Unable to restore $np: $!";
+        skip 'no EACCES/EPERM: this process can read a mode-0000 file, so the denial cannot occur', 1;
     }
+    my $read_errno = 0 + $!;
+    if ( $read_errno != EACCES && $read_errno != EPERM ) {
+        chmod 0644, $np or die "Unable to restore $np: $!";
+        die "File-read probe for $np failed for non-denial errno $read_errno";
+    }
+    my $migrated = $store->migrate_legacy_json_pages;
+    is( scalar @$migrated, 0, 'migrate skips an unreadable json file' );
+    chmod 0644, $np or die "Unable to restore $np: $!";
+}
 
-    # line 188: a read-only root leaves the source unlink to fail after the
-    # target (in a still-writable subdirectory) is written.
-    {
-        my $bm = tempdir( CLEANUP => 1 );
-        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $bm;
-        write_raw( File::Spec->catfile( $bm, 'src.json' ), '{"id":"sub/page","title":"t"}' );
-        make_path( File::Spec->catdir( $bm, 'sub' ) );
-        chmod 0500, $bm or die "Unable to chmod $bm: $!";
-        ok( !eval { $store->migrate_legacy_json_pages; 1 },
-            'migrate dies when the source file cannot be unlinked' );
-        chmod 0700, $bm;
+SKIP: {
+    # 227: probe unlink in a read-only directory, not a directory-read proxy.
+    my $bm = tempdir( CLEANUP => 1 );
+    local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $bm;
+    my $src = File::Spec->catfile( $bm, 'src.json' );
+    my $probe = File::Spec->catfile( $bm, 'unlink-probe' );
+    write_raw( $src, '{"id":"sub/page","title":"t"}' );
+    write_raw( $probe, 'probe' );
+    make_path( File::Spec->catdir( $bm, 'sub' ) );
+    chmod 0500, $bm or die "Unable to chmod $bm: $!";
+    my $create_probe = File::Spec->catfile( $bm, 'create-probe' );
+    if ( open my $create_fh, '>', $create_probe ) {
+        close $create_fh or die "Unable to close create probe $create_probe: $!";
+        unlink $create_probe or die "Unable to remove create probe $create_probe: $!";
+        chmod 0700, $bm or die "Unable to restore $bm: $!";
+        skip 'no EACCES/EPERM: this process can create in a mode-0500 directory, so unlink denial cannot occur', 1;
     }
+    my $create_errno = 0 + $!;
+    if ( $create_errno != EACCES && $create_errno != EPERM ) {
+        chmod 0700, $bm or die "Unable to restore $bm: $!";
+        die "Directory-write probe for $create_probe failed for non-denial errno $create_errno";
+    }
+    my $probe_removed = unlink $probe;
+    my $unlink_errno = 0 + $!;
+    if ($probe_removed) {
+        chmod 0700, $bm or die "Unable to restore $bm: $!";
+        skip 'this process can unlink in a mode-0500 directory, so the denial cannot occur', 1;
+    }
+    if ( $unlink_errno != EACCES && $unlink_errno != EPERM ) {
+        chmod 0700, $bm or die "Unable to restore $bm: $!";
+        die "Unlink probe for $probe failed for non-denial errno $unlink_errno";
+    }
+    my $migration_ok = eval { $store->migrate_legacy_json_pages; 1 };
+    my $migration_error = $@;
+    ok( !$migration_ok,
+        'migrate dies when the source file cannot be unlinked' );
+    like( $migration_error, qr/Unable to remove/, 'migration failure names the source unlink' );
+    chmod 0700, $bm or die "Unable to restore $bm: $!";
 }
 
 # File type checks must work when a Windows Fcntl build omits S_ISLNK.
@@ -1333,8 +1381,10 @@ or validation fast path is added or reshaped.
 
 Run C<perl -Ilib t/73-pagestore-coverage.t> or C<prove -lv t/73-pagestore-coverage.t>
 while iterating. Confirm the page store stays fully covered under the repository
-coverage gate before release. The permission-based cases self-skip when run as
-the superuser, which bypasses the directory and file permission bits they probe.
+coverage gate before release. Permission probes first attempt the exact operation
+under test and skip only when that operation succeeds despite restrictive mode
+bits. If it fails for a reason other than EACCES or EPERM, the probe dies so an
+unrelated filesystem error cannot be mistaken for a permission denial.
 
 =head1 WHAT USES IT
 
