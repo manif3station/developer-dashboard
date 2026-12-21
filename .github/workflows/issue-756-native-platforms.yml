@@ -57,7 +57,11 @@ jobs:
             echo "perl Makefile.PL failed with exit code ${exit_code}" >&2
             exit "$exit_code"
           }
-          make -j 10
+          make -j 10 || {
+            exit_code=$?
+            echo "make -j 10 failed with exit code ${exit_code}" >&2
+            exit "$exit_code"
+          }
 
       - name: Build XS and native targets on Windows
         if: runner.os == 'Windows'
