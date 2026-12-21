@@ -17,6 +17,24 @@ use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::Platform ();
 
+# Issue 794: collector commands on Windows with a POSIX shell
+# present are written byte-for-byte to a .sh script, so the
+# PowerShell call operator is an sh syntax error and sh eats
+# unquoted backslashes. Dual grammar: unquoted forward-slash
+# $^X (true in Git sh and PowerShell, no call operator needed),
+# quoted shell-spelled argument paths. POSIX is identity. Named
+# bounds: a space in the $^X command name itself, and a dollar
+# sign or double quote in a temp path, which would still expand
+# or break inside double-quoted arguments in either grammar;
+# that can occur via TMPDIR or a username and is not claimed
+# impossible.
+sub _shell_path {
+    my ($path) = @_;
+    $path =~ s{\\}{/}g if $^O eq 'MSWin32';
+    return $path;
+}
+my $perl_shell = _shell_path($^X);
+
 my @test_perl_libs = map { abs_path($_) }
   grep { -d $_ }
   ( 'blib/lib', 'blib/arch', 'lib' );
@@ -206,16 +224,12 @@ sleep 30;
 HELPER
     close $helper_fh or die "Unable to close $helper: $!";
 
-    # Collector commands run through PowerShell on Windows (cmd is not a
-    # shell the product supports), where a quoted program path needs the
-    # call operator in front of it.
+    # Issue 794 dual grammar (see _shell_path): no PowerShell call
+    # operator, which is an sh syntax error on the Git-sh route.
     my $is_windows = Developer::Dashboard::Platform::is_windows();
-    my $shell = $is_windows ? Developer::Dashboard::Platform::native_shell_name() : 'sh';
-    my @build_inc = map { '-I' . $_ } @test_perl_libs;
-    my $command = join ' ',
-      map { Developer::Dashboard::Platform::shell_quote_for( $shell, $_ ) }
-      ( $^X, @build_inc, $helper, $pidfile );
-    $command = "& $command" if $is_windows;
+    my $command = join ' ', $perl_shell,
+      ( map { '"-I' . _shell_path($_) . '"' } @test_perl_libs ),
+      ( map { '"' . _shell_path($_) . '"' } ( $helper, $pidfile ) );
     my ( $stdout, $stderr, $exit_code, $timed_out );
     {
         local $ENV{PERL5LIB} = $test_perl5lib;

@@ -97,6 +97,10 @@ use Test::More;
 # named dual-grammar bound. The value read is own perl -pe1,
 # never cat: the Git-sh route carries no cat (build 932, 127),
 # and -pe1 needs no quoting of code in either grammar.
+# Further named bound (794): a dollar sign or double quote in a
+# temp path would still expand or break inside the double-quoted
+# arguments in either grammar; that can occur via TMPDIR or a
+# username and is not claimed impossible.
 sub _shell_path {
     my ($path) = @_;
     $path =~ s{\\}{/}g if $^O eq 'MSWin32';

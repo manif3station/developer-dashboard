@@ -21,6 +21,10 @@ use Test::More;
 # name would need the call operator instead. POSIX is identity.
 # Only a space in the $^X command name itself stays the named
 # dual-grammar bound; argument paths are quoted where they stand.
+# Further named bound (794): a dollar sign or double quote in a
+# temp path would still expand or break inside the double-quoted
+# arguments in either grammar; that can occur via TMPDIR or a
+# username and is not claimed impossible.
 sub _shell_path {
     my ($path) = @_;
     $path =~ s{\\}{/}g if $^O eq 'MSWin32';
