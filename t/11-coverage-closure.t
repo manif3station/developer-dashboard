@@ -401,39 +401,111 @@ dies_like(
     'action runner foreground command runner surfaces cwd chdir failures explicitly',
 );
 
-my $background_result = $actions->run_command_action(
-    command    => 'printf background-ok',
-    cwd        => $repo,
-    background => 1,
-    timeout_ms => 1000,
-);
-ok( $background_result->{pid} > 0, 'background action launches a child process' );
-# The supervisor is a fresh perl that loads ActionRunner before it can
-# stop: ~0.75s on the qemu ARM64 box, slower under load, and its
-# TERM/wait/KILL shutdown is also slow to schedule there. A 2s poll
-# budget flakes (round 3 and the solo repro failed test 36, and test 38
-# once in ten runs); six seconds gives a slow box room while the loop
-# still exits as soon as the pid stops, so fast machines are unaffected.
-my $background_wait_loops = $INC{'Devel/Cover.pm'} ? 500 : 60;
-# Issue 794 fold (proof 1573, first Windows execution of these cells;
-# these seats were never touched by the spelling work and never judged
-# on Windows before): the 6s poll above is sized for POSIX. On the
-# Windows leg, measured in that same proof at about 33x slower than
-# Linux, one stage alone can eat it - fresh supervisor perl with XS
-# about 5s, native shell startup about 5s, the command timeout 1s,
-# terminate census/taskkill/reap about 8s, plus slack. The Windows
-# deadline is therefore 60s, and the poll exits as soon as the pid
-# stops, so a healthy leg pays only the real exit time. Worst case if
-# every background cell ran to its deadline: four Windows cells at
-# 60s each is 240s of waiting in this file, but TAP lands between
-# cells, so the longest silence is one 60s wait, inside the standing
-# 180s no-output FAIL-SAFE, which is not raised. POSIX keeps its exact prior
-# budget (6s, 50s under Devel::Cover). Elapsed is diagged every wait
-# so the proof measures the real exit number, failure included.
-# Test waiting only: no product terminate or census code is touched.
-sub _wait_background_stopped {
+# Issue 794 background class (proof 1573 first Windows execution,
+# Nora i794f): every background-action cell this branch touched -
+# clean exit, signal exit, spawn failure, POSIX INT, timeout and
+# forced KILL - carries a load-bearing start premise recorded
+# before its deciding assertion and judges the child fate as well
+# as the supervisor. The spawn-failure cell launches no child by
+# construction (mocked spawn dies), so it has no child premise.
+# Native-process cells below are direct GoRoutine spawns, not
+# background actions, and already assert their own child state.
+# The child is a script file in the repo cwd named by relative
+# tokens only: no temp path stands in the shell string at all, so
+# a single quote, brace, dollar or space in the temp path cannot
+# kill the child early, silently or otherwise. A child that never
+# starts, dies early or is not found reds the premise by name.
+my $bg_is_windows = $^O eq 'MSWin32';
+my $bg_is_cover   = $INC{'Devel/Cover.pm'} ? 1 : 0;
+# Measured startup (1573): Windows supervisor about 5s plus native
+# shell about 5s, leg about 33x slower than Linux; POSIX supervisor
+# about 0.75s on qemu ARM64, longer under load. Premise budgets
+# outlive that with slack. Timeout cells: the command timeout must
+# fire only after the child stands, so 30s Windows/cover and 10s
+# POSIX, never the old 100ms. Waits then cover the remaining
+# timeout plus terminate (about 8s measured Windows) plus slack:
+# 60s Windows/cover, 25s POSIX. Longest silence anywhere is one
+# 60s poll or wait, TAP lands between, inside the standing 180s
+# no-output FAIL-SAFE, which is not raised. Worst broken cost is
+# about 60s a cell on Windows; healthy cells exit when stopped.
+my $bg_premise_budget = $bg_is_windows ? 60 : $bg_is_cover ? 50 : 20;
+my $bg_timeout_ms     = ( $bg_is_windows || $bg_is_cover ) ? 30000 : 10000;
+my $bg_timeout_wait   = ( $bg_is_windows || $bg_is_cover ) ? 60 : 25;
+my $bg_natural_ms     = ( $bg_is_windows || $bg_is_cover ) ? 120000 : 60000;
+{
+    open my $child_fh, '>', File::Spec->catfile( $repo, 'child-794.pl' )
+      or die "child-794.pl: $!";
+    print {$child_fh} <<'CHILD794';
+use strict;
+use warnings;
+my ( $pidfile, $mode ) = @ARGV;
+$SIG{TERM} = sub { } if $mode eq 'termignore';
+open my $f, '>', $pidfile or die $!;
+print {$f} $$;
+close $f;
+my $end = time + 120;
+if ( $mode eq 'clean' || $mode eq 'signal' ) {
+    sleep 1 while !-e "$pidfile.release" && time < $end;
+    kill 'KILL', $$ if $mode eq 'signal';
+    exit 0;
+}
+sleep 1 while time < $end;
+CHILD794
+    close $child_fh;
+}
+sub _bg_child_command {
+    my ( $name, $mode ) = @_;
+    return ( "$^X child-794.pl $name $mode",
+        File::Spec->catfile( $repo, $name ) );
+}
+# Identity where ordinary test means offer it: /proc start ticks
+# plus cmdline. Bound named plainly: Windows and Mac offer neither
+# here, so the existing red-path cleanup there still kills on the
+# pid the test itself launched and recorded, and no census ground
+# is approached to do better.
+sub _bg_identity {
     my ($pid) = @_;
-    my $budget = $^O eq 'MSWin32' ? 60 : $INC{'Devel/Cover.pm'} ? 50 : 6;
+    return undef if !$pid || $bg_is_windows || !-d "/proc/$pid";
+    open my $sf, '<', "/proc/$pid/stat" or return undef;
+    my $stat = <$sf>;
+    close $sf;
+    return undef if !defined $stat || $stat !~ /\)\s+(.*)\z/s;
+    my @fields = split /\s+/, $1;
+    open my $cf, '<', "/proc/$pid/cmdline" or return undef;
+    local $/;
+    my $cmdline = <$cf> // '';
+    close $cf;
+    return join "\0", $fields[19] // '', $cmdline;
+}
+sub _bg_poll_standing {
+    my ($pidfile) = @_;
+    my $started = time();
+    while ( time() - $started < $bg_premise_budget ) {
+        if ( open my $fh, '<', $pidfile ) {
+            my $child = <$fh> || 0;
+            close $fh;
+            $child =~ s/\D+//g;
+            if ( $child && $actions->_pid_is_running($child) ) {
+                diag sprintf 'background premise child %s standing after %.2fs',
+                  $child, time() - $started;
+                return ( $child, _bg_identity($child) );
+            }
+        }
+        sleep 0.1;
+    }
+    diag "background premise no standing child in $pidfile";
+    return ( 0, undef );
+}
+sub _bg_release {
+    my ($pidfile) = @_;
+    open my $fh, '>', "$pidfile.release" or die "$pidfile.release: $!";
+    print {$fh} "go\n";
+    close $fh;
+    return;
+}
+sub _wait_background_stopped {
+    my ( $pid, $budget ) = @_;
+    $budget = $bg_is_windows ? 60 : $bg_is_cover ? 50 : 10 if !defined $budget;
     my $started = time();
     while ( $actions->_pid_is_running($pid) ) {
         last if time() - $started >= $budget;
@@ -443,59 +515,70 @@ sub _wait_background_stopped {
       $pid, time() - $started, $budget, $actions->_pid_is_running($pid) ? 1 : 0;
     return;
 }
-# Issue 794: the timeout, forced-KILL and POSIX INT cells below
-# must red a broken terminate, so the child outlives every wait
-# budget (6s POSIX, 50s cover, 60s Windows): it loops to a 120s
-# end time, so a signal-interrupted sleep resumes instead of
-# exiting, and the 100ms timeout stands. A sleep 2 child greened
-# a no-op terminate by natural exit inside the budget. Healthy
-# road exits as soon as the supervisor stops; broken road reds
-# at the deadline, one 60s silence at most on Windows, inside
-# the 180s FAIL-SAFE, which is not raised. The child writes its
-# own pid first so the red road can clean up bounded: no survivor
-# and no hang. Test child only; no product seam is touched.
-sub _long_child_command {
-    my ( $name, $prelude ) = @_;
-    $prelude = '' if !defined $prelude;
-    my $pidfile = File::Spec->catfile( $home, $name );
-    my $sp      = _shell_path($pidfile);
-    my $code    = $prelude
-      . "open my \$f, q{>}, q{$sp} or die; print \$f \$\$; close \$f; "
-      . 'my $e = time + 120; sleep 1 while time < $e';
-    return ( "$^X -e '$code'", $pidfile );
-}
+# Existing bounded cleanup, red path only: it runs only when the
+# supervisor is still running after its deadline. A child left
+# standing behind a stopped supervisor is judged red by the cell
+# and reported as a finding, never cleaned up by a new mechanism.
 sub _cleanup_background_survivor {
-    my ( $pid, $pidfile ) = @_;
+    my ( $pid, $child, $pid_id, $child_id ) = @_;
     return if !$actions->_pid_is_running($pid);
-    my $child = 0;
-    if ( defined $pidfile && open my $fh, '<', $pidfile ) {
-        $child = <$fh> || 0;
-        close $fh;
-        $child =~ s/\D+//g;
+    for my $pair ( [ $child, $child_id ], [ $pid, $pid_id ] ) {
+        my ( $target, $identity ) = @{$pair};
+        next if !$target;
+        if ( defined $identity ) {
+            my $now = _bg_identity($target);
+            next if !defined $now || $now ne $identity;
+        }
+        kill 'KILL', $target;
     }
-    kill 'KILL', $child if $child;
-    kill 'KILL', $pid;
     my $started = time();
     while ( $actions->_pid_is_running($pid) ) {
         last if time() - $started >= 5;
         sleep 0.1;
     }
-    diag sprintf 'background survivor cleanup pid %s child %s running=%d',
+    diag sprintf 'background red-path cleanup pid %s child %s running=%d',
       $pid, $child || 'none', $actions->_pid_is_running($pid) ? 1 : 0;
     return;
 }
-_wait_background_stopped( $background_result->{pid} );
-ok( !$actions->_pid_is_running( $background_result->{pid} ), 'background action child exits cleanly after running without requiring the caller to reap an intermediate zombie' );
+my $background_wait_loops = $INC{'Devel/Cover.pm'} ? 500 : 60;
 
-my $signalled_background = $actions->run_command_action(
-    command    => qq{$^X -e 'kill q{KILL}, \$\$'},
+my ( $clean_command, $clean_pidfile ) = _bg_child_command( 'clean-794.pid', 'clean' );
+my $background_result = $actions->run_command_action(
+    command    => $clean_command,
     cwd        => $repo,
     background => 1,
-    timeout_ms => 1000,
+    timeout_ms => $bg_natural_ms,
+);
+ok( $background_result->{pid} > 0, 'background action launches a child process' );
+my $clean_sup_id = _bg_identity( $background_result->{pid} );
+my ( $clean_child, $clean_child_id ) = _bg_poll_standing($clean_pidfile);
+ok( $clean_child && $actions->_pid_is_running($clean_child),
+    'background clean child stands running before release' );
+_bg_release($clean_pidfile);
+_wait_background_stopped( $background_result->{pid} );
+ok( !$actions->_pid_is_running( $background_result->{pid} ), 'background action child exits cleanly after running without requiring the caller to reap an intermediate zombie' );
+ok( $clean_child && !$actions->_pid_is_running($clean_child),
+    'background clean child itself is dead, not left behind the supervisor' );
+_cleanup_background_survivor( $background_result->{pid}, $clean_child, $clean_sup_id, $clean_child_id );
+
+my ( $signal_command, $signal_pidfile ) = _bg_child_command( 'signal-794.pid', 'signal' );
+my $signalled_background = $actions->run_command_action(
+    command    => $signal_command,
+    cwd        => $repo,
+    background => 1,
+    timeout_ms => $bg_natural_ms,
 );
 ok( $signalled_background->{pid} > 0, 'background action returns a pid when the detached command exits by signal' );
+my $signal_sup_id = _bg_identity( $signalled_background->{pid} );
+my ( $signal_child, $signal_child_id ) = _bg_poll_standing($signal_pidfile);
+ok( $signal_child && $actions->_pid_is_running($signal_child),
+    'background signal child stands running before release' );
+_bg_release($signal_pidfile);
 _wait_background_stopped( $signalled_background->{pid} );
 ok( !$actions->_pid_is_running( $signalled_background->{pid} ), 'background action reaps a detached command that exits by signal' );
+ok( $signal_child && !$actions->_pid_is_running($signal_child),
+    'background signal child itself is dead, not left behind the supervisor' );
+_cleanup_background_survivor( $signalled_background->{pid}, $signal_child, $signal_sup_id, $signal_child_id );
 
 {
     require Developer::Dashboard::GoRoutine;
@@ -517,69 +600,80 @@ ok( !$actions->_pid_is_running( $signalled_background->{pid} ), 'background acti
     );
 }
 
-# POSIX INT is judged in the same touch: a 120s child and a 120s
-# command timeout, so neither natural exit nor the timeout road
-# can green a broken INT handler inside the 6s budget. Windows
-# keeps the short shape because the INT cell is skipped there and
-# no long supervisor may linger through the rest of the file.
+# POSIX INT: a 120s child and a 120s command timeout, so neither
+# natural exit nor the timeout road can green a broken INT handler.
+# Windows keeps the short shape because the INT cells are skipped
+# there and no long supervisor may linger through the file.
 my ( $interrupt_command, $interrupt_pidfile ) =
-  $^O eq 'MSWin32' ? ( "$^X -e 'sleep 2'", undef )
-  : _long_child_command('interrupt-child-794.pid');
+  $bg_is_windows ? ( "$^X -e 'sleep 2'", undef )
+  : _bg_child_command( 'interrupt-794.pid', 'long' );
 my $interrupt_result = $actions->run_command_action(
     command    => $interrupt_command,
     cwd        => $repo,
     background => 1,
-    timeout_ms => $^O eq 'MSWin32' ? 5000 : 120000,
+    timeout_ms => $bg_is_windows ? 5000 : 120000,
 );
 ok( $interrupt_result->{pid} > 0, 'background action returns a pid for interrupt coverage' );
 SKIP: {
-    # INT delivery to the supervisor is a Unix mechanism: on Windows Perl
-    # kill INT reaches a CreateProcess child only as a console-control
-    # event, which a child without a console never receives, so the
-    # handler never runs and the supervisor would only exit on its own
-    # timeout. Termination by timeout is covered by the block below.
-    skip 'INT delivery to a CreateProcess child does not exist on Windows', 1
-      if $^O eq 'MSWin32';
-    # Give the supervisor time to load and install its INT handler
-    # before signalling it. The supervisor is a fresh perl that loads
-    # ActionRunner first, which takes ~0.75s on the qemu ARM64 box and
-    # longer under load: a 0.5s sleep usually sent the INT while it was
-    # still loading, so the process died on the default disposition
-    # instead of exercising the handler at all, and under load the
-    # shutdown after the INT could still run past the poll budget.
-    # Two seconds lets the handler install and the child spawn first,
-    # so this test actually exercises the INT handler.
-    sleep 2;
+    skip 'INT delivery to a CreateProcess child does not exist on Windows', 3
+      if $bg_is_windows;
+    my $int_sup_id = _bg_identity( $interrupt_result->{pid} );
+    my ( $int_child, $int_child_id ) = _bg_poll_standing($interrupt_pidfile);
+    ok( $int_child && $actions->_pid_is_running($int_child),
+        'background INT child stands running before the interrupt' );
     kill 'INT', $interrupt_result->{pid};
     _wait_background_stopped( $interrupt_result->{pid} );
     ok( !$actions->_pid_is_running( $interrupt_result->{pid} ), 'background action INT handler stops the detached wrapper cleanly' );
-    _cleanup_background_survivor( $interrupt_result->{pid}, $interrupt_pidfile );
+    ok( $int_child && !$actions->_pid_is_running($int_child),
+        'background INT child itself is dead, not left behind the supervisor' );
+    _cleanup_background_survivor( $interrupt_result->{pid}, $int_child, $int_sup_id, $int_child_id );
 }
 
-my ( $timeout_command, $timeout_pidfile ) = _long_child_command('timeout-child-794.pid');
+# Timeout and forced KILL: the child loops to a 120s end time, so a
+# signal-interrupted sleep resumes and natural exit cannot green a
+# broken terminate inside any wait. The premise is asserted while
+# the child stands, before the sized timeout fires. TERM-ignore is
+# a Unix signal shape: on Windows no such claim is made, the long
+# child standing then dead stays deciding.
+my ( $timeout_command, $timeout_pidfile ) = _bg_child_command( 'timeout-794.pid', 'long' );
 my $timeout_background = $actions->run_command_action(
     command    => $timeout_command,
     cwd        => $repo,
     background => 1,
-    timeout_ms => 100,
+    timeout_ms => $bg_timeout_ms,
 );
 ok( $timeout_background->{pid} > 0, 'background action returns a pid for timeout coverage' );
-_wait_background_stopped( $timeout_background->{pid} );
+my $timeout_sup_id = _bg_identity( $timeout_background->{pid} );
+my ( $timeout_child, $timeout_child_id ) = _bg_poll_standing($timeout_pidfile);
+ok( $timeout_child && $actions->_pid_is_running($timeout_child),
+    'background timeout child stands running before the timeout fires' );
+_wait_background_stopped( $timeout_background->{pid}, $bg_timeout_wait );
 ok( !$actions->_pid_is_running( $timeout_background->{pid} ), 'background action timeout path stops the detached wrapper cleanly' );
-_cleanup_background_survivor( $timeout_background->{pid}, $timeout_pidfile );
+ok( $timeout_child && !$actions->_pid_is_running($timeout_child),
+    'background timeout child itself is dead, not left behind the supervisor' );
+_cleanup_background_survivor( $timeout_background->{pid}, $timeout_child, $timeout_sup_id, $timeout_child_id );
 
 my ( $forced_kill_command, $forced_kill_pidfile ) =
-  _long_child_command( 'forced-kill-child-794.pid', '$SIG{TERM}=sub{}; ' );
+  _bg_child_command( 'forced-kill-794.pid', $bg_is_windows ? 'long' : 'termignore' );
 my $forced_kill_timeout = $actions->run_command_action(
     command    => $forced_kill_command,
     cwd        => $repo,
     background => 1,
-    timeout_ms => 100,
+    timeout_ms => $bg_timeout_ms,
 );
 ok( $forced_kill_timeout->{pid} > 0, 'background action returns a pid for forced-KILL timeout coverage' );
-_wait_background_stopped( $forced_kill_timeout->{pid} );
-ok( !$actions->_pid_is_running( $forced_kill_timeout->{pid} ), 'background action timeout escalates through KILL when TERM is ignored' );
-_cleanup_background_survivor( $forced_kill_timeout->{pid}, $forced_kill_pidfile );
+my $kill_sup_id = _bg_identity( $forced_kill_timeout->{pid} );
+my ( $kill_child, $kill_child_id ) = _bg_poll_standing($forced_kill_pidfile);
+ok( $kill_child && $actions->_pid_is_running($kill_child),
+    'background forced-KILL child stands running before the timeout fires' );
+_wait_background_stopped( $forced_kill_timeout->{pid}, $bg_timeout_wait );
+ok( !$actions->_pid_is_running( $forced_kill_timeout->{pid} ),
+    $bg_is_windows
+    ? 'background action timeout stops the standing long child supervisor on Windows'
+    : 'background action timeout escalates through KILL when TERM is ignored' );
+ok( $kill_child && !$actions->_pid_is_running($kill_child),
+    'background forced-KILL child itself is dead, not left behind the supervisor' );
+_cleanup_background_survivor( $forced_kill_timeout->{pid}, $kill_child, $kill_sup_id, $kill_child_id );
 
 ok( !$actions->_reap_child_process('abc'), '_reap_child_process ignores invalid pid values' );
 ok( !$actions->_pid_is_running('abc'), '_pid_is_running ignores invalid pid values' );
