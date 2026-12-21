@@ -940,6 +940,18 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
             "725 layered $kind target still tells the truth about the fallback entry" );
         my $r = post_instruction( "/app/$id/edit", undef, mode => 'edit',
             instruction => template_for($id) );
+        if ( $kind eq 'dangling' && $r->[0] != 400 ) {
+            my @candidates = $store->_page_file_candidates($id);
+            my @candidate_details = map {
+                my @stat = lstat $_->{file};
+                $_->{file} . ': exists=' . ( @stat ? 1 : 0 )
+                  . ', mode=' . ( @stat ? sprintf( '%o', $stat[2] ) : 'none' )
+                  . ', symlink=' . ( -l $_->{file} ? 1 : 0 )
+            } @candidates;
+            diag '725 layered dangling diagnostics: invalid_write_target='
+              . $app->_invalid_write_target($id) . '; candidates='
+              . join( ' | ', @candidate_details );
+        }
         is( $r->[0], 400,
             "725 layered $kind write target keeps PageStore's exact 400" );
         is( slurp_bytes("$root/$id"), $fallback,
