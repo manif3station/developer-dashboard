@@ -57,8 +57,26 @@ my $preseed_jobs = $config->indicator_collectors(
 );
 $indicators->sync_collectors($preseed_jobs);
 
+# Issue 790: every hooked name is asserted to exist BEFORE any
+# reference is taken to it - taking a reference to a missing sub
+# creates a stub, which is how the issue 753 stored-JSON rename
+# left these counters structurally zero and the stable-zero cell
+# green vacuously. The next rename reds here, by name.
+ok( Developer::Dashboard::Web::App->can('json_encode'),
+    'premise: Web::App json_encode exists to hook' );
+ok( Developer::Dashboard::Web::App->can('json_encode_stored'),
+    'premise: Web::App json_encode_stored exists to hook' );
+ok( Developer::Dashboard::IndicatorStore->can('json_decode_stored'),
+    'premise: IndicatorStore json_decode_stored exists to hook' );
+ok( Developer::Dashboard::IndicatorStore->can('page_header_payload'),
+    'premise: IndicatorStore page_header_payload exists to hook' );
+ok( Developer::Dashboard::Config->can('indicator_collectors'),
+    'premise: Config indicator_collectors exists to hook' );
+ok( Developer::Dashboard::Config->can('collectors'),
+    'premise: Config collectors exists to forbid' );
 my $original_json_encode = \&Developer::Dashboard::Web::App::json_encode;
-my $original_json_decode = \&Developer::Dashboard::IndicatorStore::json_decode;
+my $original_json_encode_stored = \&Developer::Dashboard::Web::App::json_encode_stored;
+my $original_json_decode_stored = \&Developer::Dashboard::IndicatorStore::json_decode_stored;
 my $original_page_header_payload = \&Developer::Dashboard::IndicatorStore::page_header_payload;
 my $original_indicator_collectors = \&Developer::Dashboard::Config::indicator_collectors;
 my $status_encodes = 0;
@@ -82,14 +100,28 @@ my $request = sub {
     local *Developer::Dashboard::Web::App::json_encode = sub {
         my ($payload) = @_;
         $status_encodes++ if ref($payload) eq 'HASH' && exists $payload->{array} && exists $payload->{hash};
+        return $original_json_encode->(@_);
+    };
+    # The collector-job signature is stored JSON since issue 753,
+    # so its counter sits on the stored variant, the real seat.
+    local *Developer::Dashboard::Web::App::json_encode_stored = sub {
+        my ($payload) = @_;
         $collector_projection_signatures++
           if ref($payload) eq 'ARRAY' && @{$payload}
           && ref( $payload->[0] ) eq 'HASH' && exists $payload->[0]{indicator};
-        return $original_json_encode->(@_);
+        return $original_json_encode_stored->(@_);
     };
-    local *Developer::Dashboard::IndicatorStore::json_decode = sub {
-        $status_decodes++;
-        return $original_json_decode->(@_);
+    # Status-shaped decodes only: the directory inventory
+    # signature decoded on every full reconciliation is a JSON
+    # array, and counting it would let the changed-request cell
+    # green even if the status file decodes moved to another
+    # seam while this import stayed live for the inventory.
+    # Status files are canonical hashes, so the first non-space
+    # byte being an opening brace names the real seat exactly.
+    local *Developer::Dashboard::IndicatorStore::json_decode_stored = sub {
+        my ($raw) = @_;
+        $status_decodes++ if defined $raw && !ref $raw && $raw =~ /\A\s*\{/;
+        return $original_json_decode_stored->(@_);
     };
     local *Developer::Dashboard::IndicatorStore::page_header_payload = sub {
         $payload_builds++;
