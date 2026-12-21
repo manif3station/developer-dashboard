@@ -291,7 +291,7 @@ HELPER
     kill 9, grep { defined && kill( 0, $_ ) } ( $command_pid, $descendant_pid );
 }
 
-done_testing();
+done_testing(29);
 
 __END__
 
