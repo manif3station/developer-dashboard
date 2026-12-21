@@ -272,7 +272,7 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
         $stage_outside->();
         $saw_record = ( grep { $_->{name} eq 'outside.status' }
               $estore->list_indicators ) ? 1 : 0;
-        $estore->sync_collectors( [$plain_job] );
+        $estore->sync_collectors( $config->{collectors} );
         $control_deleted = !( grep { $_->{name} eq 'outside.status' }
               $estore->list_indicators ) ? 1 : 0;
         $stage_outside->();
@@ -288,7 +288,7 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
             );
             $guarded_blind = !( grep { $_->{name} eq 'outside.status' }
                   $gstore->list_indicators ) ? 1 : 0;
-            $gstore->sync_collectors( [$plain_job] );
+            $gstore->sync_collectors( $config->{collectors} );
         }
         $guarded_left_standing =
           ( grep { $_->{name} eq 'outside.status' }
@@ -311,6 +311,37 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
     ok( $guarded_left_standing,
         'guarded: the layer record stands after the same '
           . 'sync through the guarded paths' );
+}
+
+# Issue 796: the layer guard above must sync the whole fixture
+# configuration, never one collector. Sync cleanup deletes every
+# managed record whose collector is not in the synced set, so a
+# plain-only sync deleted the split and failing records in this
+# home too. Their captures still stood, but a bridged capture
+# settles only while the entry's own record proves ownership
+# (issue 472), and a record recreated by a later sync stands
+# missing until its collector runs again - so the payloads read
+# as no capture until a click ran the collector. That was the
+# fixture destroying its own premise, not the capture read: in
+# the synced state the split payload carries its capture.
+# These premises make any such destruction red here, by name,
+# before the capture cells judge.
+{
+    my %record = map { $_->{name} => $_ } $store->list_indicators;
+    ok( $record{'build.status'}
+          && ( $record{'build.status'}{collector_name} // '' ) eq 'builds'
+          && ( $record{'build.status'}{status} // '' ) ne 'missing'
+          && ( $record{'build.status'}{status} // '' ) ne '',
+        'premise: the split record still stands for its run '
+          . 'after the layer guard - builds, not missing' );
+    ok( $record{'broken.status'}
+          && ( $record{'broken.status'}{collector_name} // '' )
+          eq 'brokenbuilds'
+          && ( $record{'broken.status'}{status} // '' ) ne 'missing'
+          && ( $record{'broken.status'}{status} // '' ) ne '',
+        'premise: the failing split record still stands for '
+          . 'its run after the layer guard - brokenbuilds, not '
+          . 'missing' );
 }
 
 sub _wire {
