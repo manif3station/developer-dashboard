@@ -150,6 +150,33 @@ sub run_list {
     return ( $out // '', $rc );
 }
 
+# Config cc is a command, not a bare program name: it can carry a
+# wrapper and flags ("ccache gcc", "gcc -m64", "zig cc"), and taking
+# only its first word drops the rest, so the harness builds with the
+# wrong compiler or not at all and the leak cells skip on a leg that
+# could judge them. Split it into argv keeping every word, honouring
+# quotes around a path with spaces. Text::ParseWords::shellwords is
+# not used: it eats backslashes, turning a Windows
+# C:\Strawberry\c\bin\gcc.exe into C:Strawberrycbingcc.exe.
+sub compiler_argv {
+    my ($s) = @_;
+    $s //= '';
+    my @argv;
+    while (1) {
+        $s =~ /\G\s+/gc;
+        last if ( pos($s) // 0 ) >= length $s;
+        my $token = '';
+        my $seen  = 0;
+        while ( $s =~ /\G(?:"([^"]*)"|'([^']*)'|([^\s"']+))/gc ) {
+            $token .= $1 // $2 // $3;
+            $seen = 1;
+        }
+        last if !$seen;
+        push @argv, $token;
+    }
+    return @argv;
+}
+
 my $c = <<'C';
 /* Plain CRT only, no perl.h: see the file header. */
 #include <stdio.h>
@@ -291,9 +318,11 @@ close $cfh;
 # No CORE include and no unresolved-symbol tolerance: a harness that
 # needs either is not judging the plain header, and a link failure
 # must surface as the named skip below, never a half-linked binary.
-my $cc = ( split / /, $Config::Config{cc} )[0];
-my ($build) = run_list( $cc, "-I" . File::Spec->catdir( $repo, 'xlib' ),
-    $cfile, '-o', $exe, '-lm' );
+my @cc = compiler_argv( $Config::Config{cc} );
+my ($build) = @cc
+    ? run_list( @cc, "-I" . File::Spec->catdir( $repo, 'xlib' ),
+        $cfile, '-o', $exe, '-lm' )
+    : ('Config cc names no compiler');
 
 SKIP: {
     skip "C seam harness did not build on this leg, leak cells named unrun never passes: $build",
