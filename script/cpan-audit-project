@@ -114,6 +114,7 @@ for my $path (@paths) {
         File::Find::find(
             {
                 no_chdir => 1,
+                onerror => sub { die "cannot traverse source path $_[0]: $!\n" },
                 wanted => sub {
                     die "cannot scan symlink source $_\n" if -l $_;
                     _copy_guard_source( $_, $output_root, $repo_root ) if -f $_;
@@ -577,8 +578,9 @@ independent module version.
 Before invoking C<cpan-audit>, the disposition guards scan a private copy of
 C<app.psgi>, C<bin>, C<lib> and C<share>. The copy omits POD, text after
 C<__END__> or C<__DATA__>, comments and JavaScript. It retains the Perl source
-and the relevant quoted activation forms. A scan error returns status 4 rather
-than allowing the audit to continue without checking its dispositions.
+and the relevant quoted activation forms. Source symlinks are refused rather
+than followed outside the checkout. A scan error returns status 4 rather than
+allowing the audit to continue without checking its dispositions.
 
 =head1 EXAMPLES
 

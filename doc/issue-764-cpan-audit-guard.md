@@ -7,8 +7,9 @@ Documentation and comments must not trigger those guards.
 Before checking, `script/cpan-audit-project` creates a private source copy. The
 copy omits POD, `.pod` files, text after `__END__` or `__DATA__`, full-line and
 trailing comments, and JavaScript. It keeps the relevant activation syntax and
-preserves line positions. A source-copy or grep error is reported as an unusable
-audit (exit status 4); only a genuine match is a disposition failure (status 1).
+preserves line positions. Source symlinks are refused instead of followed. A
+source-copy or grep error is reported as an unusable audit (exit status 4);
+only a genuine match is a disposition failure (status 1).
 
 The focused contract test is:
 
