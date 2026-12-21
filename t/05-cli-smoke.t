@@ -3741,10 +3741,57 @@ like( $empty_nonrepo_stdout, qr/^argv:one two\|stdin:$/m, 'home CLI command stil
 # a stop). Linux/Windows clean stderr is unchanged. Nothing is
 # suppressed: a changed, extra or missing Mac line reds.
 my $census_warning_798 = "d2 stop: no process listing could census the stopped serve's family, so family cleanup is incomplete - a worker no route named may still stand\n";
+# Mac solo 1582 (798 loop-back): with no census, the listener route
+# also names each worker on the stopped port unproven and left
+# standing - product-correct loud lines, never suppressed. Their
+# count is premised, not guessed: 'd2 serve workers 3' above
+# persists web.workers=3 in the global config and nothing in this
+# file changes it after; the premise cell below reds by name if
+# that ever stops being true. Linux never showed them because its
+# census proves the workers. Exact shape only: that many distinct
+# non-master pids, the premised stopped port, then the census line
+# once, and not one other byte.
+my $workers_798 = do {
+    open my $fh, '<:raw', $global_config_file or die "Unable to read $global_config_file: $!";
+    my $cfg = json_decode( do { local $/; <$fh> } ); close $fh;
+    $cfg->{web}{workers};
+};
+is( $workers_798, 3, 'configured web workers are the persisted 3 the Mac unproven-listener cells premise (798)' );
+my $unproven_line_798 = sub {    # (line, port) -> pid or undef
+    my ( $line, $port ) = @_;
+    return $line =~ /^d2 stop: listener pid ([1-9]\d*) on port \Q$port\E is unproven; left standing\n$/ ? $1 + 0 : undef;
+};
+my $stop_stderr_ok_798 = sub {    # (stderr, port, master pid, os)
+    my ( $stderr, $port, $master, $os ) = @_;
+    return $stderr !~ /\S/ ? 1 : 0 if $os ne 'darwin';
+    return 0 if substr( $stderr, -length $census_warning_798 ) ne $census_warning_798;
+    my $head = substr( $stderr, 0, length($stderr) - length $census_warning_798 );
+    my @lines = $head =~ /.*\n/g;
+    return 0 if join( '', @lines ) ne $head || @lines != $workers_798;
+    my %seen;
+    for my $line (@lines) {
+        my $pid = $unproven_line_798->( $line, $port );
+        return 0 if !$pid || $pid == $master || $seen{$pid}++;
+    }
+    return 1;
+};
 my $assert_stop_stderr_798 = sub {
-    my ( $stderr, $name ) = @_;
-    if ( $^O eq 'darwin' ) { is( $stderr, $census_warning_798, $name ) }
-    else { unlike( $stderr, qr/\S/, $name ) }
+    my ( $stderr, $port, $master, $name ) = @_;
+    ok( $stop_stderr_ok_798->( $stderr, $port, $master, $^O ), $name )
+      or diag "stderr was: [$stderr]";
+};
+# Same class inside a noisier stderr (progress board, trust family):
+# every listener line present must be the exact premised-port shape,
+# distinct non-master pids, workers many on Mac and none elsewhere.
+my $assert_unproven_798 = sub {
+    my ( $stderr, $port, $master, $name ) = @_;
+    my @lines = grep { /listener pid/ } $stderr =~ /.*\n/g;
+    my %seen; my $good = @lines == ( $^O eq 'darwin' ? $workers_798 : 0 );
+    for my $line (@lines) {
+        my $pid = $unproven_line_798->( $line, $port );
+        $good = 0 if !$pid || $pid == $master || $seen{$pid}++;
+    }
+    ok( $good, $name ) or diag "stderr was: [$stderr]";
 };
 # On Mac the count judges the exact line, newline included. Elsewhere
 # the claim is absence, so count the warning text itself: a spurious
@@ -3832,13 +3879,13 @@ is( $stage_exit_798, 0, 'staging restart succeeds before the plain restart check
 # Its stderr is deliberately unjudged: whatever earlier checks left
 # is unpremised and may carry its own named stop warnings (798 hostile
 # read). The premised exact cells follow.
-$assert_standing_798->( $stage_port_798, 'a recorded serve is standing, pid running and port accepting, before the plain restart (798)' );
+my $stage_pid_798 = $assert_standing_798->( $stage_port_798, 'a recorded serve is standing, pid running and port accepting, before the plain restart (798)' );
 my ( $plain_restart_stdout, $plain_restart_stderr, $plain_restart_exit ) = _sh_capture(
     "cd '$plain_repo' && $perl -I'$repo/lib' '$repo/bin/d2' restart --host 127.0.0.1 --port $plain_restart_port",
     { env => \%restart_env },
 );
 is( $plain_restart_exit, 0, 'd2 restart succeeds from a repo without a project-local dashboard root' );
-$assert_stop_stderr_798->( $plain_restart_stderr, 'd2 restart stderr is exactly the named Mac census warning, clean elsewhere (798)' );
+$assert_stop_stderr_798->( $plain_restart_stderr, $stage_port_798, $stage_pid_798, 'd2 restart stderr is exactly the premised Mac unproven workers plus census warning, clean elsewhere (798)' );
 like( $plain_restart_stdout, qr/Component\s+Target\s+Status/, 'd2 restart prints a table summary by default' );
 like( $plain_restart_stdout, qr/\bweb\b/, 'd2 restart table summary includes the web row' );
 ok( !-d File::Spec->catdir( $plain_repo, '.developer-dashboard' ), 'd2 restart does not create a project-local .developer-dashboard tree in repos that have not opted in' );
@@ -3850,7 +3897,7 @@ my ( $plain_stop_stdout, $plain_stop_stderr, $plain_stop_exit ) = capture {
     return $? >> 8;
 };
 is( $plain_stop_exit, 0, 'd2 stop succeeds after the plain-repo restart check' );
-$assert_stop_stderr_798->( $plain_stop_stderr, 'd2 stop stderr is exactly the named Mac census warning, clean elsewhere (798)' );
+$assert_stop_stderr_798->( $plain_stop_stderr, $plain_restart_port, $plain_pid_798, 'd2 stop stderr is exactly the premised Mac unproven workers plus census warning, clean elsewhere (798)' );
 like( $plain_stop_stdout, qr/Component\s+Target\s+Status/, 'd2 stop prints a table summary by default' );
 like( $plain_stop_stdout, qr/\bweb\b/, 'd2 stop table summary includes the web row' );
 
@@ -3872,7 +3919,7 @@ my ( $json_stop_stdout, $json_stop_stderr, $json_stop_exit ) = capture {
     return $? >> 8;
 };
 is( $json_stop_exit, 0, 'd2 stop -o json succeeds after the json restart check' );
-$assert_stop_stderr_798->( $json_stop_stderr, 'd2 stop -o json stderr is exactly the named Mac census warning, clean elsewhere (798)' );
+$assert_stop_stderr_798->( $json_stop_stderr, $json_restart_port, $json_pid_798, 'd2 stop -o json stderr is exactly the premised Mac unproven workers plus census warning, clean elsewhere (798)' );
 like( $json_stop_stdout, qr/"collectors"\s*:/, 'd2 stop -o json prints the legacy machine-readable payload' );
 
 $assert_gone_798->( $json_pid_798, $json_restart_port, 'the json serve is gone, pid and port, before the clean progress restart (798)' );
@@ -3896,6 +3943,7 @@ my ( $progress_stop_stdout, $progress_stop_stderr, $progress_stop_exit ) = captu
 is( $progress_stop_exit, 0, 'd2 stop still succeeds when forced terminal progress output is enabled' );
 is( $census_count_798->($progress_restart_stderr), 0, 'progress restart with no standing serve carries no census warning (798)' );
 is( $census_count_798->($progress_stop_stderr), $^O eq 'darwin' ? 1 : 0, 'progress stop carries the exact Mac census warning once, none elsewhere (798)' );
+$assert_unproven_798->( $progress_stop_stderr, $progress_restart_port, $progress_pid_798, 'progress stop listener lines are exactly the premised Mac workers, none elsewhere (798)' );
 like( $progress_stop_stderr, qr/d2 stop progress/, 'd2 stop progress output prints the task-board title when enabled' );
 like( $progress_stop_stderr, qr/\[OK\] Stop dashboard web service/, 'd2 stop progress output marks the web shutdown task complete' );
 
@@ -4008,7 +4056,7 @@ like( $trust_restart_stdout, qr/\bweb\b/, 'd2 restart table summary includes the
 # killed bystander from a live one.
 ok( !Developer::Dashboard::GoRoutine::process_exited($trust_bystander),
     'd2 restart does not kill the bystander process named by the recorded web pid' );
-$assert_standing_798->( $trust_port_second, 'the trust serve is standing before its stop (798)' );
+my $trust_pid_798 = $assert_standing_798->( $trust_port_second, 'the trust serve is standing before its stop (798)' );
 my ( $trust_stop_stdout, $trust_stop_stderr, $trust_stop_exit ) = capture {
     local $ENV{PERL5OPT} if _coverage_requested();
     local $ENV{HARNESS_PERL_SWITCHES} if _coverage_requested();
@@ -4021,6 +4069,7 @@ is( $trust_stop_exit, 0, 'd2 stop succeeds after the recorded-pid trust restart 
 # so only the census warning itself is judged here, once on Mac and
 # never elsewhere. Plain, json and progress stops are the exact cells.
 is( $census_count_798->($trust_stop_stderr), $^O eq 'darwin' ? 1 : 0, 'trust stop carries the exact Mac census warning once, none elsewhere (798)' );
+$assert_unproven_798->( $trust_stop_stderr, $trust_port_second, $trust_pid_798, 'trust stop listener lines are exactly the premised Mac workers, none elsewhere (798)' );
 if ( Developer::Dashboard::GoRoutine::process_running($trust_bystander) ) {
     Developer::Dashboard::GoRoutine::terminate_process( $trust_bystander, 'KILL' );
     Developer::Dashboard::GoRoutine::wait_process($trust_bystander);
