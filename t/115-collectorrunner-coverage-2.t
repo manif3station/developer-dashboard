@@ -176,7 +176,17 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
 {
     no warnings 'redefine';
     local $SIG{PIPE} = 'IGNORE';
+    # Issue 794 fold (proof 1573, first Windows execution; this seat
+    # was never touched by the spelling work): keyed by template.
+    # On Windows _run_command creates the POSIX script tempfile
+    # (dashboard-posix-command) before the pid file, so an
+    # unconditional mock handed the broken pipe to the script writer
+    # and the close guard was never reached. Only the collector pid
+    # file gets the pipe; every other template is real File::Temp.
     local *Developer::Dashboard::CommandRunner::tempfile = sub {
+        my ($template) = @_;
+        return File::Temp::tempfile(@_)
+          if !defined $template || $template ne 'dashboard-collector-command-XXXXXX';
         pipe my $read, my $write or die "Unable to create a pipe: $!";
         close $read or die "Unable to close the pipe read end: $!";
         print {$write} 'pending';    # buffered: the flush inside close hits EPIPE
@@ -195,7 +205,13 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
 {
     my $pidfile = File::Spec->catfile( $home, 'rethrown-command.pid' );
     no warnings 'redefine';
+    # Same template keying as the close cell above (794): only the
+    # collector pid file is mocked, the Windows script tempfile and
+    # any other template stay real File::Temp.
     local *Developer::Dashboard::CommandRunner::tempfile = sub {
+        my ($template) = @_;
+        return File::Temp::tempfile(@_)
+          if !defined $template || $template ne 'dashboard-collector-command-XXXXXX';
         open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
         return ( $fh, $pidfile );
     };

@@ -29,7 +29,7 @@ sub _shell_path {
     return $path;
 }
 my $perl_shell = _shell_path($^X);
-use Time::HiRes qw(sleep);
+use Time::HiRes qw(sleep time);
 
 use lib 'lib';
 
@@ -415,10 +415,35 @@ ok( $background_result->{pid} > 0, 'background action launches a child process' 
 # once in ten runs); six seconds gives a slow box room while the loop
 # still exits as soon as the pid stops, so fast machines are unaffected.
 my $background_wait_loops = $INC{'Devel/Cover.pm'} ? 500 : 60;
-for ( 1 .. $background_wait_loops ) {
-    last if !$actions->_pid_is_running( $background_result->{pid} );
-    sleep 0.1;
+# Issue 794 fold (proof 1573, first Windows execution of these cells;
+# these seats were never touched by the spelling work and never judged
+# on Windows before): the 6s poll above is sized for POSIX. On the
+# Windows leg, measured in that same proof at about 33x slower than
+# Linux, one stage alone can eat it - fresh supervisor perl with XS
+# about 5s, native shell startup about 5s, the command timeout 1s,
+# terminate census/taskkill/reap about 8s, plus slack. The Windows
+# deadline is therefore 60s, and the poll exits as soon as the pid
+# stops, so a healthy leg pays only the real exit time. Worst case if
+# every background cell ran to its deadline: four Windows cells at
+# 60s each is 240s of waiting in this file, but TAP lands between
+# cells, so the longest silence is one 60s wait, inside the standing
+# 180s no-output FAIL-SAFE, which is not raised. POSIX keeps its exact prior
+# budget (6s, 50s under Devel::Cover). Elapsed is diagged every wait
+# so the proof measures the real exit number, failure included.
+# Test waiting only: no product terminate or census code is touched.
+sub _wait_background_stopped {
+    my ($pid) = @_;
+    my $budget = $^O eq 'MSWin32' ? 60 : $INC{'Devel/Cover.pm'} ? 50 : 6;
+    my $started = time();
+    while ( $actions->_pid_is_running($pid) ) {
+        last if time() - $started >= $budget;
+        sleep 0.1;
+    }
+    diag sprintf 'background wait pid %s elapsed %.2fs of %ss budget, running=%d',
+      $pid, time() - $started, $budget, $actions->_pid_is_running($pid) ? 1 : 0;
+    return;
 }
+_wait_background_stopped( $background_result->{pid} );
 ok( !$actions->_pid_is_running( $background_result->{pid} ), 'background action child exits cleanly after running without requiring the caller to reap an intermediate zombie' );
 
 my $signalled_background = $actions->run_command_action(
@@ -428,10 +453,7 @@ my $signalled_background = $actions->run_command_action(
     timeout_ms => 1000,
 );
 ok( $signalled_background->{pid} > 0, 'background action returns a pid when the detached command exits by signal' );
-for ( 1 .. $background_wait_loops ) {
-    last if !$actions->_pid_is_running( $signalled_background->{pid} );
-    sleep 0.1;
-}
+_wait_background_stopped( $signalled_background->{pid} );
 ok( !$actions->_pid_is_running( $signalled_background->{pid} ), 'background action reaps a detached command that exits by signal' );
 
 {
@@ -480,10 +502,7 @@ SKIP: {
     # so this test actually exercises the INT handler.
     sleep 2;
     kill 'INT', $interrupt_result->{pid};
-    for ( 1 .. $background_wait_loops ) {
-        last if !$actions->_pid_is_running( $interrupt_result->{pid} );
-        sleep 0.1;
-    }
+    _wait_background_stopped( $interrupt_result->{pid} );
     ok( !$actions->_pid_is_running( $interrupt_result->{pid} ), 'background action INT handler stops the detached wrapper cleanly' );
 }
 
@@ -494,10 +513,7 @@ my $timeout_background = $actions->run_command_action(
     timeout_ms => 100,
 );
 ok( $timeout_background->{pid} > 0, 'background action returns a pid for timeout coverage' );
-for ( 1 .. $background_wait_loops ) {
-    last if !$actions->_pid_is_running( $timeout_background->{pid} );
-    sleep 0.1;
-}
+_wait_background_stopped( $timeout_background->{pid} );
 ok( !$actions->_pid_is_running( $timeout_background->{pid} ), 'background action timeout path stops the detached wrapper cleanly' );
 
 my $forced_kill_timeout = $actions->run_command_action(
@@ -507,10 +523,7 @@ my $forced_kill_timeout = $actions->run_command_action(
     timeout_ms => 100,
 );
 ok( $forced_kill_timeout->{pid} > 0, 'background action returns a pid for forced-KILL timeout coverage' );
-for ( 1 .. $background_wait_loops ) {
-    last if !$actions->_pid_is_running( $forced_kill_timeout->{pid} );
-    sleep 0.1;
-}
+_wait_background_stopped( $forced_kill_timeout->{pid} );
 ok( !$actions->_pid_is_running( $forced_kill_timeout->{pid} ), 'background action timeout escalates through KILL when TERM is ignored' );
 
 ok( !$actions->_reap_child_process('abc'), '_reap_child_process ignores invalid pid values' );
