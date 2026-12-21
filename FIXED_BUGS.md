@@ -2,6 +2,9 @@
 
 ## 6.59
 
+- CPAN audit guards treated POD prose, comments, and JavaScript as Perl
+  activation. The gate now filters those regions before scanning and retains
+  real Dancer2, XSendfile, and File::Temp activation forms.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
