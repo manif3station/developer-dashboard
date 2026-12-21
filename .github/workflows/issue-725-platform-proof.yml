@@ -47,5 +47,16 @@ jobs:
       - name: Install project prerequisites
         run: cpanm --installdeps --notest .
 
+      - name: Show Windows prerequisite build logs on failure
+        if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:USERPROFILE '.cpanm\work'
+          $logs = Get-ChildItem -Path $root -Filter build.log -Recurse -ErrorAction SilentlyContinue
+          foreach ($log in $logs) {
+            Write-Output "===== $($log.FullName) ====="
+            Get-Content -Path $log.FullName -Tail 200
+          }
+
       - name: Run Issue 725 tests
         run: prove -j 10 -v -Ilib t/1257-issue725-uneditable-entry.t t/1251-issue698-missing-page.t
