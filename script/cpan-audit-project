@@ -86,27 +86,152 @@ EOF
   exit 3
 fi
 
-if grep -R -n -E "Plack::Middleware::XSendfile|(enable|enable_if)[[:space:]\(]+(['\"](Plack::Middleware::)?XSendfile['\"]|XSendfile([[:space:];,)]+|$))|X-Sendfile-Type|X-Accel-Mapping" \
-  "$repo_root/app.psgi" "$repo_root/bin" "$repo_root/lib" "$repo_root/share"; then
+guard_scan_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dd-cpan-audit-guard.XXXXXX")"
+trap 'rm -rf -- "$guard_scan_tmp"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+guard_scan_root="$guard_scan_tmp/source"
+guard_original_repo_root="$repo_root"
+
+# _copy_guard_sources($output_root, $repo_root, @source_paths)
+# Filter documentation and comments while preserving source strings and line
+# numbers. Input: output root, repository root, and source paths. Output: a
+# private tree for the disposition grep guards.
+if ! perl - "$guard_scan_root" "$repo_root" \
+  "$repo_root/app.psgi" "$repo_root/bin" "$repo_root/lib" "$repo_root/share" <<'PERL'
+use strict;
+use warnings;
+use File::Basename qw(dirname);
+use File::Path qw(make_path);
+use File::Spec;
+
+my ( $output_root, $repo_root, @paths ) = @ARGV;
+die "guard scan roots are required\n" if !defined $output_root || !defined $repo_root;
+for my $path (@paths) {
+    if ( -d $path ) {
+        require File::Find;
+        File::Find::find(
+            {
+                no_chdir => 1,
+                wanted => sub {
+                    die "cannot scan symlink source $_\n" if -l $_;
+                    _copy_guard_source( $_, $output_root, $repo_root ) if -f $_;
+                },
+            },
+            $path,
+        );
+    }
+    elsif ( -f $path ) {
+        _copy_guard_source( $path, $output_root, $repo_root );
+    }
+    else {
+        die "cannot scan missing source path $path\n";
+    }
+}
+
+# _copy_guard_source($path, $output_root, $repo_root)
+# Keep executable text and line positions while removing documentation and
+# comments. Input: source, output-tree and repository paths. Output: one
+# filtered source file under the private scan tree.
+sub _copy_guard_source {
+    my ( $path, $output_root, $repo_root ) = @_;
+    my $relative = File::Spec->abs2rel( $path, $repo_root );
+    my $target = File::Spec->catfile( $output_root, $relative );
+    make_path( dirname($target) );
+    open my $input, '<', $path or die "cannot read $path: $!\n";
+    open my $output, '>', $target or die "cannot write $target: $!\n";
+    my $pod_file = $path =~ /\.pod\z/i;
+    my $javascript = $path =~ /\.js\z/i;
+    my $in_pod = 0;
+    my $in_block_comment = 0;
+    while ( my $line = <$input> ) {
+        if ( $pod_file || $javascript ) { print {$output} "\n"; next }
+        if ( !$javascript && $line =~ /^=cut\b/ ) { $in_pod = 0; print {$output} "\n"; next }
+        if ( !$javascript && ( $in_pod || $line =~ /^=(?:pod|head[1-6]|over|item|back|begin|for|encoding)\b/ ) ) {
+            $in_pod = 1;
+            print {$output} "\n";
+            next;
+        }
+        last if !$javascript && $line =~ /^__(?:END|DATA)__\b/;
+        my ( $clean, $quote, $escape, $keep_string ) = ( '', '', 0, 0 );
+        for ( my $i = 0; $i < length $line; $i++ ) {
+            my $char = substr $line, $i, 1;
+            my $next = substr $line, $i + 1, 1;
+            if ($in_block_comment) {
+                if ( $char eq '*' && $next eq '/' ) { $in_block_comment = 0; $i++ }
+                next;
+            }
+            if ($quote) {
+                $clean .= ( $keep_string || $char eq $quote ) ? $char : ' ';
+                if ($escape) { $escape = 0; next }
+                if ( $char eq '\\' ) { $escape = 1; next }
+                $quote = '' if $char eq $quote;
+                next;
+            }
+            if ( $char eq "'" || $char eq '"' || ( $javascript && $char eq '`' ) ) {
+                $quote = $char;
+                $keep_string = $clean =~ /\b(?:session|enable|enable_if)\s*(?:\(\s*)?\z/
+                  || $clean =~ /\bset\s*(?:\(\s*)?\z/
+                  || ( $clean =~ /\benable_if\b/ && substr( $line, $i ) =~ /XSendfile/ )
+                  || substr( $line, $i ) =~ /X-Sendfile-Type|X-Accel-Mapping/;
+                $clean .= $char;
+                next;
+            }
+            if ( $javascript && $char eq '/' && $next eq '/' ) { last }
+            if ( $javascript && $char eq '/' && $next eq '*' ) { $in_block_comment = 1; $i++; next }
+            if ( !$javascript && $char eq '/' && substr( $clean, -8 ) =~ /(?:=~|!~)\s*\z/ ) {
+                $quote = '/';
+                $clean .= $char;
+                next;
+            }
+            if ( !$javascript && $char eq '#' && substr( $line, $i - 1, 1 ) ne '$' ) { last }
+            $clean .= $char;
+        }
+        print {$output} $clean;
+        print {$output} "\n" if $clean !~ /\n\z/;
+    }
+    close $input or die "cannot close $path: $!\n";
+    close $output or die "cannot close $target: $!\n";
+}
+PERL
+then
+  printf '%s\n' 'source scan failed; the audit dispositions could not be checked' >&2
+  exit 4
+fi
+repo_root="$guard_scan_root"
+
+if guard_matches="$(grep -R -n -E "Plack::Middleware::XSendfile|(enable|enable_if)[[:space:]\(]+(['\"](Plack::Middleware::)?XSendfile['\"]|XSendfile([[:space:];,)]+|$))|enable_if[^;]*XSendfile|X-Sendfile-Type|X-Accel-Mapping" \
+  "$repo_root/app.psgi" "$repo_root/bin" "$repo_root/lib" "$repo_root/share")"; then
+  printf '%s\n' "${guard_matches//$guard_scan_root/$guard_original_repo_root}" >&2
   printf '%s\n' 'CPANSA-Plack-2026-7381 exclusion invalid: XSendfile middleware is activated by production code' >&2
   exit 1
+else
+  guard_status=$?
+  if [ "$guard_status" -ne 1 ]; then printf '%s\n' 'source scan failed for the XSendfile guard' >&2; exit 4; fi
 fi
 
-if grep -R -n -E 'File::Temp[[:space:]]*(->|::)[[:space:]]*safe_level[[:space:]]*\(' \
-  "$repo_root/app.psgi" "$repo_root/bin" "$repo_root/lib" "$repo_root/share"; then
+if guard_matches="$(grep -R -n -E 'File::Temp[[:space:]]*(->|::)[[:space:]]*safe_level[[:space:]]*\(' \
+  "$repo_root/app.psgi" "$repo_root/bin" "$repo_root/lib" "$repo_root/share")"; then
+  printf '%s\n' "${guard_matches//$guard_scan_root/$guard_original_repo_root}" >&2
   printf '%s\n' 'CPANSA-File-Temp-2011-4116 exclusion invalid: File::Temp vulnerable safety checks are activated by production code' >&2
   exit 1
+else
+  guard_status=$?
+  if [ "$guard_status" -ne 1 ]; then printf '%s\n' 'source scan failed for the File::Temp guard' >&2; exit 4; fi
 fi
 
-# Dancer2 sessions are reached through the DSL keyword, not a method call, so an
-# arrow-anchored pattern would have missed every real use of them. The keyword
-# forms are anchored to statement position instead: unanchored `session '` also
-# matched POD prose and tmux session strings, which would have made this guard
-# fire on a tree that never touches Dancer2 sessions at all.
-if grep -R -n -E "Dancer2::Session|^[[:space:]]*session[[:space:]]*[('\"]|=[[:space:]]*session[[:space:]]*\(|^[[:space:]]*set[[:space:]]+'?session'?[[:space:]]" \
-  "$repo_root/app.psgi" "$repo_root/bin" "$repo_root/lib" "$repo_root/share"; then
+# The source copy has documentation and comments removed before these guards.
+# Match real DSL calls and settings anywhere in code, including returned and
+# conditional calls, while excluding an ordinary `$store->session(...)` call.
+if guard_matches="$(grep -R -n -E "Dancer2::Session|(^|[^[:alnum:]_>])session([[:space:]]*\(|[[:space:]]+['\"]|[[:space:]]*->(write|read)([[:space:]]*\())|(^|[^[:alnum:]_])set[[:space:]]*\(?[[:space:]]*['\"]?session(_engine)?['\"]?[[:space:]]*=>" \
+  "$repo_root/app.psgi" "$repo_root/bin" "$repo_root/lib" "$repo_root/share")"; then
+  printf '%s\n' "${guard_matches//$guard_scan_root/$guard_original_repo_root}" >&2
   printf '%s\n' 'CPANSA-Dancer2-2026-13577 exclusion invalid: Dancer2 session handling is activated by production code' >&2
   exit 1
+else
+  guard_status=$?
+  if [ "$guard_status" -ne 1 ]; then printf '%s\n' 'source scan failed for the Dancer2 session guard' >&2; exit 4; fi
 fi
 
 if ! command -v cpan-audit >/dev/null 2>&1; then
@@ -448,6 +573,12 @@ root. The scanned root must not inherit an older core copy as evidence of its
 own dependency version. The exact advisory exclusion is retained because the
 installed scanner currently attributes the distribution through C<Pod::Man>'s
 independent module version.
+
+Before invoking C<cpan-audit>, the disposition guards scan a private copy of
+C<app.psgi>, C<bin>, C<lib> and C<share>. The copy omits POD, text after
+C<__END__> or C<__DATA__>, comments and JavaScript. It retains the Perl source
+and the relevant quoted activation forms. A scan error returns status 4 rather
+than allowing the audit to continue without checking its dispositions.
 
 =head1 EXAMPLES
 

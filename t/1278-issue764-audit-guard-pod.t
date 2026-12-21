@@ -558,6 +558,28 @@ _case(
     unlike( $out, qr/exclusion invalid/, 'real tree: no exclusion refused' );
 }
 
+# A source symlink is rejected rather than followed outside the checkout or
+# silently omitted from the disposition scan.
+{
+    my $repo = tempdir( CLEANUP => 1 );
+    my $gate = File::Spec->catfile( $repo, 'script', 'cpan-audit-project' );
+    _write( $gate, _slurp($GATE) );
+    chmod 0755, $gate or die "chmod $gate: $!";
+    _write( File::Spec->catfile( $repo, 'app.psgi' ), "use strict;\n1;\n" );
+    _write( File::Spec->catfile( $repo, 'bin', 'keep' ), "#!/usr/bin/env perl\n1;\n" );
+    _write( File::Spec->catfile( $repo, 'lib', 'Keep.pm' ), "package Keep;\n1;\n" );
+    _write( File::Spec->catfile( $repo, 'share', 'keep.txt' ), "ordinary text\n" );
+    my $outside = File::Spec->catfile( $repo, 'outside.pm' );
+    _write( $outside, "package Outside;\nuse Dancer2::Session;\n" );
+    my $linked = File::Spec->catfile( $repo, 'lib', 'source-link.pm' );
+    symlink $outside, $linked or die "symlink $linked: $!";
+    my ( $status, $out ) = _run( $gate, _seed_root($repo) );
+    is( $status, 4, 'unresolved source symlink makes the audit unusable' );
+    like( $out, qr/source scan failed|cannot scan symlink source/,
+        'unresolved source symlink reports the scan failure' );
+    unlike( $out, qr/SHIM-AUDIT-RAN/, 'audit does not continue after a source scan failure' );
+}
+
 done_testing();
 
 __END__
