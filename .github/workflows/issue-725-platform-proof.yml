@@ -1,6 +1,9 @@
 name: Issue 725 platform proof
 
 on:
+  push:
+    branches:
+      - test/issue725-corrupt-bookmark
   pull_request:
     branches:
       - revolution
