@@ -7,6 +7,28 @@ use File::Path qw(make_path remove_tree);
 use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
+
+# Issue 794: a path interpolated unquoted into a collector command
+# string must survive the shell that receives it. On Windows with a
+# POSIX shell present the product writes the command byte-for-byte
+# to a .sh script, and sh eats unquoted backslashes
+# (C:\Strawberry\perl\bin\perl.exe becomes
+# C:Strawberryperlbinperl.exe, exit 127, diagnostic build 1559).
+# Forward slashes name the same file in that shell and in
+# PowerShell, the no-POSIX-shell route, where a quoted command
+# name would need the call operator instead. POSIX is identity.
+# Only a space in the $^X command name itself stays the named
+# dual-grammar bound; argument paths are quoted where they stand.
+# Further named bound (794): a dollar sign or double quote in a
+# temp path would still expand or break inside the double-quoted
+# arguments in either grammar; that can occur via TMPDIR or a
+# username and is not claimed impossible.
+sub _shell_path {
+    my ($path) = @_;
+    $path =~ s{\\}{/}g if $^O eq 'MSWin32';
+    return $path;
+}
+my $perl_shell = _shell_path($^X);
 use Time::HiRes qw(sleep);
 
 use lib 'lib';
@@ -613,7 +635,7 @@ my $collector_result = $runner->run_once(
         # printf is not a Windows cmd.exe command, so use a perl one-liner
         # (double-quoted program, which CommandRunner rewrites to a temp
         # file on Windows) so this runs on every platform.
-        command   => "$^X -e \"print 'collector-ok'\"",
+        command   => "$perl_shell -e \"print 'collector-ok'\"",
         cwd       => 'home',
         interval  => 2,
         indicator => { name => 'coverage.collector', icon => 'C' },
