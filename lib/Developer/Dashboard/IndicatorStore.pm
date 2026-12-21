@@ -13,7 +13,7 @@ use File::Spec;
 use Time::HiRes qw(time);
 use Errno qw(ENOENT ENOTDIR);
 
-use Developer::Dashboard::JSON qw(json_encode_stored json_decode_stored json_normalize_booleans);
+use Developer::Dashboard::JSON qw(json_encode_stored json_decode_stored json_decode_stored_state json_normalize_booleans);
 use Developer::Dashboard::WriteSequence qw(next_write_number destination_state_root);
 use Developer::Dashboard::CronSchedule ();
 use Developer::Dashboard::IndicatorStore::Watch;
@@ -1289,13 +1289,27 @@ sub _collector_sync_plan {
         next if !exists $comparison_existing->{$field};
         $comparison_candidate{$field} = $comparison_existing->{$field};
     }
+    # Issue 785: a present deepest file whose bytes decode to no
+    # hash - malformed and valid non-hash alike - reads as
+    # missing, so the comparison above may be against a matching
+    # inherited record and say no write, leaving those bytes
+    # standing forever. Present and undecodable is itself the
+    # need to write, and the write heals it in place. A missing
+    # file creates nothing for a matching inherited record, a
+    # valid file, an empty hash included, is never rewritten for
+    # this reason, and a real IO error is not turned into a heal
+    # decision here: the read and write roads surface it loud,
+    # naming the file, exactly as before.
+    my $deepest_undecodable = !%{$local_existing}
+      && ( eval { $self->_deepest_indicator_undecodable( $indicator_name, $roots ) } || 0 );
 
     return {
         candidate           => $candidate,
         comparison_existing => $comparison_existing,
         comparison_candidate => \%comparison_candidate,
         preserve_existing   => \@preserve_existing,
-        needs_write         => $self->_indicator_matches( $comparison_existing, \%comparison_candidate ) ? 0 : 1,
+        needs_write         => ( $deepest_undecodable
+          || !$self->_indicator_matches( $comparison_existing, \%comparison_candidate ) ) ? 1 : 0,
     };
 }
 
@@ -1333,6 +1347,24 @@ sub _local_indicator {
     my ($file) = $self->_indicator_file_candidates( $name, $roots );
     return if !defined $file;
     return $self->_read_indicator_file($file);
+}
+
+# _deepest_indicator_undecodable($name, $roots)
+# Tells whether the deepest layer holds a regular status file
+# whose bytes the one reader seam decodes to no hash: absent
+# bytes in an empty file, malformed bytes, and valid JSON that
+# is not a hash alike. Missing, a directory where the file
+# should be, and every valid hash, an empty one included, are
+# false. The read goes through _read_indicator_file, caches
+# and all, so a file that cannot be opened or closed still
+# dies there naming it; the caller decides what that means.
+# Input: indicator name string and optional ordered roots array reference.
+# Output: boolean true only for a present undecodable deepest file.
+sub _deepest_indicator_undecodable {
+    my ( $self, $name, $roots ) = @_;
+    my ($file) = $self->_indicator_file_candidates( $name, $roots );
+    return 0 if !defined $file || !-f $file;
+    return defined $self->_read_indicator_file($file) ? 0 : 1;
 }
 
 # _nearest_inherited_indicator($name)
@@ -1387,7 +1419,7 @@ sub _read_indicator_file {
         my $signature = $self->_indicator_file_signature($file);
         my $persistent = $self->{_indicator_file_bytes_cache} ||= {};
         if ( exists $persistent->{$file} && $persistent->{$file}{signature} eq $signature ) {
-            $item = defined $persistent->{$file}{raw} ? json_decode_stored( $persistent->{$file}{raw} ) : undef;
+            $item = $self->_decode_indicator_status( $persistent->{$file}{raw} );
         }
         else {
             $self->{_indicator_sync_file_changed} = 1
@@ -1400,7 +1432,7 @@ sub _read_indicator_file {
             else {
                 delete $persistent->{$file};
             }
-            $item = defined $raw ? json_decode_stored($raw) : undef;
+            $item = $self->_decode_indicator_status($raw);
         }
     }
     else {
@@ -1435,7 +1467,28 @@ sub _indicator_file_signature {
 sub _read_indicator_file_uncached {
     my ( $self, $file ) = @_;
     my $raw = $self->_read_indicator_file_bytes_uncached($file);
-    return defined $raw ? json_decode_stored($raw) : undef;
+    return $self->_decode_indicator_status($raw);
+}
+
+# _decode_indicator_status($raw)
+# The one decode seam for indicator status bytes, whichever road
+# read them: uncached, persistent sync cache fresh, or persistent
+# cache hit. A status file is derived state a concurrent writer
+# may have left truncated, so bytes that are absent, empty,
+# whitespace, malformed, trailing-garbage, or valid JSON that is
+# not a hash read exactly as a missing file, with no raw parser
+# text on any surface; every write road then overwrites the file
+# with valid state instead of dying on its own re-read. Forgiving
+# covers the decode, never the read: a file that cannot be opened
+# or closed still dies in _read_indicator_file_bytes_uncached,
+# naming the file. A valid hash, an empty hash included, stands
+# field for field.
+# Input: raw status bytes, or undef when the file is missing.
+# Output: indicator hash reference, or undef read as missing.
+sub _decode_indicator_status {
+    my ( $self, $raw ) = @_;
+    my $item = json_decode_stored_state($raw);
+    return ref($item) eq 'HASH' ? $item : undef;
 }
 
 # _read_indicator_file_bytes_uncached($file)
@@ -1529,8 +1582,10 @@ record as a hash reference.
 
 Takes an indicator name and returns the first record found under that
 name, searching the indicator roots in lookup order, or C<undef> when no
-root holds one. Only absence is quiet: a status file that exists but
-cannot be read, or does not decode as JSON, dies.
+root holds one. A status file that is empty, malformed, or valid JSON
+that is not a hash reads exactly as missing, so an inherited record
+beneath it stands and the next write heals the file in place; only a
+real read or close failure dies, naming the file.
 
   my $item = $store->get_indicator('builds');   # undef when never written
 
@@ -1542,8 +1597,9 @@ are discovered. It reads current records from the ordered runtime roots
 and returns them, as a list, in priority/collector/name order, one record
 per name with the first root holding it winning. A root that is not a
 directory, or cannot be opened, is skipped, and a name whose record
-cannot be read or decoded is left out rather than killing the list,
-unlike C<get_indicator>. When at least 32 records are present, its
+cannot be read is left out rather than killing the list; a malformed
+or non-hash status file reads as missing on every road. When at
+least 32 records are present, its
 private sorter decorates each item with those comparison fields once,
 then sorts the compact tuples to avoid repeated method calls and hash
 lookups in the comparator. The small-list path continues to use the
@@ -1568,6 +1624,11 @@ C<collectors_need_sync> notes.
 Otherwise a job that is not a hash, declares no indicator hash, has no
 name, or is disabled takes no part, and each remaining job, in order, has
 its indicator written only when the plan says it needs writing. A
+present deepest status file that decodes to no hash, malformed or
+valid non-hash, always needs writing and heals in place, even when
+an inherited record beneath it already matches; a missing deepest
+file is not created for a matching inherited record, and a valid
+matching one is not rewritten. A
 collector-managed indicator on disk whose C<collector_name> no active job
 claims, a disabled job's included, is then deleted and reported in
 C<written> as a copy of the record with C<deleted> set. The plain return
