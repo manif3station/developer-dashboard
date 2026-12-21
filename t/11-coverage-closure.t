@@ -443,6 +443,47 @@ sub _wait_background_stopped {
       $pid, time() - $started, $budget, $actions->_pid_is_running($pid) ? 1 : 0;
     return;
 }
+# Issue 794: the timeout, forced-KILL and POSIX INT cells below
+# must red a broken terminate, so the child outlives every wait
+# budget (6s POSIX, 50s cover, 60s Windows): it loops to a 120s
+# end time, so a signal-interrupted sleep resumes instead of
+# exiting, and the 100ms timeout stands. A sleep 2 child greened
+# a no-op terminate by natural exit inside the budget. Healthy
+# road exits as soon as the supervisor stops; broken road reds
+# at the deadline, one 60s silence at most on Windows, inside
+# the 180s FAIL-SAFE, which is not raised. The child writes its
+# own pid first so the red road can clean up bounded: no survivor
+# and no hang. Test child only; no product seam is touched.
+sub _long_child_command {
+    my ( $name, $prelude ) = @_;
+    $prelude = '' if !defined $prelude;
+    my $pidfile = File::Spec->catfile( $home, $name );
+    my $sp      = _shell_path($pidfile);
+    my $code    = $prelude
+      . "open my \$f, q{>}, q{$sp} or die; print \$f \$\$; close \$f; "
+      . 'my $e = time + 120; sleep 1 while time < $e';
+    return ( "$^X -e '$code'", $pidfile );
+}
+sub _cleanup_background_survivor {
+    my ( $pid, $pidfile ) = @_;
+    return if !$actions->_pid_is_running($pid);
+    my $child = 0;
+    if ( defined $pidfile && open my $fh, '<', $pidfile ) {
+        $child = <$fh> || 0;
+        close $fh;
+        $child =~ s/\D+//g;
+    }
+    kill 'KILL', $child if $child;
+    kill 'KILL', $pid;
+    my $started = time();
+    while ( $actions->_pid_is_running($pid) ) {
+        last if time() - $started >= 5;
+        sleep 0.1;
+    }
+    diag sprintf 'background survivor cleanup pid %s child %s running=%d',
+      $pid, $child || 'none', $actions->_pid_is_running($pid) ? 1 : 0;
+    return;
+}
 _wait_background_stopped( $background_result->{pid} );
 ok( !$actions->_pid_is_running( $background_result->{pid} ), 'background action child exits cleanly after running without requiring the caller to reap an intermediate zombie' );
 
@@ -476,11 +517,19 @@ ok( !$actions->_pid_is_running( $signalled_background->{pid} ), 'background acti
     );
 }
 
+# POSIX INT is judged in the same touch: a 120s child and a 120s
+# command timeout, so neither natural exit nor the timeout road
+# can green a broken INT handler inside the 6s budget. Windows
+# keeps the short shape because the INT cell is skipped there and
+# no long supervisor may linger through the rest of the file.
+my ( $interrupt_command, $interrupt_pidfile ) =
+  $^O eq 'MSWin32' ? ( "$^X -e 'sleep 2'", undef )
+  : _long_child_command('interrupt-child-794.pid');
 my $interrupt_result = $actions->run_command_action(
-    command    => "$^X -e 'sleep 2'",
+    command    => $interrupt_command,
     cwd        => $repo,
     background => 1,
-    timeout_ms => 5000,
+    timeout_ms => $^O eq 'MSWin32' ? 5000 : 120000,
 );
 ok( $interrupt_result->{pid} > 0, 'background action returns a pid for interrupt coverage' );
 SKIP: {
@@ -504,10 +553,12 @@ SKIP: {
     kill 'INT', $interrupt_result->{pid};
     _wait_background_stopped( $interrupt_result->{pid} );
     ok( !$actions->_pid_is_running( $interrupt_result->{pid} ), 'background action INT handler stops the detached wrapper cleanly' );
+    _cleanup_background_survivor( $interrupt_result->{pid}, $interrupt_pidfile );
 }
 
+my ( $timeout_command, $timeout_pidfile ) = _long_child_command('timeout-child-794.pid');
 my $timeout_background = $actions->run_command_action(
-    command    => "$^X -e 'sleep 2'",
+    command    => $timeout_command,
     cwd        => $repo,
     background => 1,
     timeout_ms => 100,
@@ -515,9 +566,12 @@ my $timeout_background = $actions->run_command_action(
 ok( $timeout_background->{pid} > 0, 'background action returns a pid for timeout coverage' );
 _wait_background_stopped( $timeout_background->{pid} );
 ok( !$actions->_pid_is_running( $timeout_background->{pid} ), 'background action timeout path stops the detached wrapper cleanly' );
+_cleanup_background_survivor( $timeout_background->{pid}, $timeout_pidfile );
 
+my ( $forced_kill_command, $forced_kill_pidfile ) =
+  _long_child_command( 'forced-kill-child-794.pid', '$SIG{TERM}=sub{}; ' );
 my $forced_kill_timeout = $actions->run_command_action(
-    command    => "$^X -e '\$SIG{TERM}=sub{}; sleep 2'",
+    command    => $forced_kill_command,
     cwd        => $repo,
     background => 1,
     timeout_ms => 100,
@@ -525,6 +579,7 @@ my $forced_kill_timeout = $actions->run_command_action(
 ok( $forced_kill_timeout->{pid} > 0, 'background action returns a pid for forced-KILL timeout coverage' );
 _wait_background_stopped( $forced_kill_timeout->{pid} );
 ok( !$actions->_pid_is_running( $forced_kill_timeout->{pid} ), 'background action timeout escalates through KILL when TERM is ignored' );
+_cleanup_background_survivor( $forced_kill_timeout->{pid}, $forced_kill_pidfile );
 
 ok( !$actions->_reap_child_process('abc'), '_reap_child_process ignores invalid pid values' );
 ok( !$actions->_pid_is_running('abc'), '_pid_is_running ignores invalid pid values' );
