@@ -1956,7 +1956,7 @@ sub _public_subs {
           . 'and the visible paragraph after an unknown =comment do' );
     is_deeply( \@shape, [], 'modules: every module carries NAME, SYNOPSIS and DESCRIPTION' )
       or diag join "\n  ", '', @shape;
-    _judge( 'public subs', $units, [ sort @missing ], 660 );
+    _judge( 'public subs', $units, [ sort @missing ], 681 );
 }
 
 # Literals compared with one of the named variables, eq or ne (a
@@ -3650,7 +3650,7 @@ is_deeply(
     is_deeply( \@stale, [], 'configuration keys: no stale exclusion' )
       or diag join "\n  ", '', map { s/\0/ /r } @stale;
     my ( $units, $missing ) = _config_key_verdict( \%keys, \%excluded, \%corpus_words );
-    _judge( 'configuration keys', $units, $missing, 116 );
+    _judge( 'configuration keys', $units, $missing, 118 );
 }
 
 # ---- 6. Environment variables ---------------------------------------
@@ -5363,7 +5363,7 @@ is_deeply(
               if !_sub_documented( $name, $pod );
         }
     }
-    _judge( 'exported names', $units, [ sort @missing ], 142 );
+    _judge( 'exported names', $units, [ sort @missing ], 150 );
 }
 
 # ---- 9. Documentation images -----------------------------------------
