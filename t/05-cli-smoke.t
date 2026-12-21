@@ -3943,9 +3943,14 @@ my ( $progress_stop_stdout, $progress_stop_stderr, $progress_stop_exit ) = captu
 is( $progress_stop_exit, 0, 'd2 stop still succeeds when forced terminal progress output is enabled' );
 is( $census_count_798->($progress_restart_stderr), 0, 'progress restart with no standing serve carries no census warning (798)' );
 # The board is noise an exact cell cannot judge, so absence is counted
-# by substring: a listener line hiding in it, CRLF or unterminated,
-# still reds (798 hostile read 4).
-is( scalar( () = $progress_restart_stderr =~ /listener pid/g ), 0, 'progress restart with no standing serve carries no unproven-listener line in its board (798)' );
+# by substring over the WHOLE warning class: every product seat that
+# warns on a stop prefixes 'd2 stop:' (listing lost, census bound,
+# family incomplete, pid unproven, dropped TERM, unprovable family,
+# ajax, collector, listener, holder), and no board title, label or
+# detail legitimately contains it (titles are 'd2 stop progress',
+# labels 'Stop dashboard...'). CRLF or unterminated, any of them
+# hiding in the board still reds (798).
+is( scalar( () = $progress_restart_stderr =~ /d2 stop:/g ), 0, 'progress restart with no standing serve carries no d2 stop warning of any class in its board (798)' );
 is( $census_count_798->($progress_stop_stderr), $^O eq 'darwin' ? 1 : 0, 'progress stop carries the exact Mac census warning once, none elsewhere (798)' );
 $assert_unproven_798->( $progress_stop_stderr, $progress_restart_port, $progress_pid_798, 'progress stop listener lines are exactly the premised Mac workers, none elsewhere (798)' );
 like( $progress_stop_stderr, qr/d2 stop progress/, 'd2 stop progress output prints the task-board title when enabled' );
