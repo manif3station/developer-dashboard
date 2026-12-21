@@ -25,6 +25,60 @@ separate service to run. A connection that has not completed
 its handshake within 30 seconds of being accepted is dropped,
 so a stuck client cannot hold the listener open.
 
+=head1 TLS: The wss Bridge
+
+Under an SSL serve the stream server terminates TLS on its own
+port, so an C<https:> page's C<wss:> bridge connects to the
+same server a plain page's C<ws:> bridge does, with the same
+handshake, framing, subscriptions and login gate inside it.
+There is no separate setting: the companion follows the web's
+SSL standing, on a background start as on a foreground one -
+the background child runs the foreground road, and the
+companion starts inside it under the same standing. Without
+SSL the plain listener is unchanged.
+
+The certificate is the dashboard pair, the web's own
+self-signed pair. The pair is proven before the listener
+binds: the certificate must parse, stand inside its validity
+window, and load with its key as one server context. An
+expired, not yet valid, unusable or mismatched certificate is
+a failed start naming it, and under an SSL serve that death
+is the serve's own - the web does not stand believing the
+bridge is up while every C<wss:> client is refused, and
+nothing ever serves plain behind an SSL construction. The web's
+own certificate preparation holds the same line in front of
+it: an existing pair outside its validity window fails the
+start by name and is never regenerated in silence, so an
+expired dashboard certificate cannot be replaced behind the
+operator's back before the companion proves anything;
+first-time generation, and legacy regeneration of a pair
+inside its window, stand. A
+browser still judges the certificate for itself: a self-signed
+pair the browser has not been told to trust is refused by the
+browser before any page code sees a reason, which is what the
+disconnected surface below is for.
+
+The pair is proven at start and proven again, its digest
+included, when serving is set up; the one TLS context built
+there is reused by every connection, so no connection reads
+the certificate or key from disk. A pair deleted or rotated
+after the start changes
+nothing for the connections the listener serves; the new pair
+is a restart's, proven at that start as this one was. Each
+TLS handshake is driven a non-blocking slice at a time under
+the same 30 second handshake bound as the websocket upgrade,
+so a plain client held open, or one that stalls mid-handshake,
+wedges no other connection. If the serving loop exits, automatic recovery re-proves the
+files and rejects a changed digest; after three failed
+attempts the worker retires, and the next start is a restart
+proving the pair then standing. In TLS mode connections still
+in a handshake are capped at 64, apart from the 64 open
+clients; plain admission is unchanged: a connection past the cap is closed at
+accept, and it and every failed TLS upgrade or handshake are
+counted and logged with their running count, never closed in
+silence. The refused client's own backed-off retry is its road
+back.
+
 =head1 Configuring It
 
 The port is a web setting, C<websocket_port>, in F<config.json>,
@@ -406,6 +460,32 @@ It defines one global, C<D2WS>, and offers a page this:
 =item * Automatic reconnect - when the socket drops, the bridge reconnects on its own and resumes every live subscription; the page does nothing. A command subscription under a name that stood when the socket dropped resumes by attaching: the resumption names the name and the command, claims no arguments, and rejoins the run standing under that name and command as it stands at the reconnect - even a run another subscription replaced the original with while the connection was down - and it never replaces a run. Where no run stands under that name and command, the attach is refused by name, no run is created for it, and the subscription it answers is not live, as a refused subscription is. Where entries share the one id, one attach goes out for them all, and a refusal answers one entry of the id: an entry it does not answer is not marked not live by it. A subscription declared while the connection was down - a new subscription, or a replacement issued inside the window - resumes as its own explicit subscription under its spelling, after any rejoin for its id: it can start a run, and it replaces a standing run whose arguments differ, as an explicit subscription does. A lapsed named command subscription revived by C<D2WS.resubscribe(identity)> while the connection is down is such a declaration, never an attach: any replacement spelling recorded on the wire before it lapsed is spent at the revival, so the replay declares the entry's own spelling, with its own arguments, not the replacement's spelling or the replacement's arguments. The built-in status command stands outside the attach under a name: its run is keyed by its short form, so an attach naming C<d2.ws.status> under a name is refused as finding no standing run even while the status stream stands; a page recovers the stream by subscribing with the short form, C<ws:cmd@d2.ws.status>, not under a name, since the snapshots travel under the short form and reach no named handler. The short form has no attach in either spelling - the spelling with the name equal to the command is the same form spelled long and is held as the short form - so it resumes by its spelling rather than by attaching, and a resumed spelling is an ordinary subscription, which starts a run where none stands: its runs are keyed by their full spelling and stand outside this account.
 
 =back
+
+A dropped bridge is shown, and its retry is bounded. When the
+socket closes, the bridge fires the named C<disconnected> state
+beside the standing C<reconnecting> one, and arms one retry:
+1 second after the first failure, doubling with each failure
+after it - 2, 4, 8, 16 seconds - and capped at 30 seconds,
+however long the bridge stays down. One failure takes one step,
+an error followed by its close included, and a successful open
+resets the delay to the first step, so a bridge that comes back
+and drops again retries promptly, not from the cap. There is no
+fixed one-second loop, and no silent one either: the shared
+page header carries a C<bridge-disconnected> surface, hidden
+while the bridge stands, shown with its text while it is
+disconnected - live updates disconnected, reconnecting, the
+page may be showing stale data - and cleared on a successful
+open. A browser refuses an expired or untrusted C<wss:>
+certificate before JavaScript sees a reason, so the surface
+says disconnected, never why. C<disconnected> is a standing
+condition, not only a transition: a state hook registered
+late, while the bridge is down, is told C<disconnected> first
+and the standing state after it, never C<reconnecting> alone,
+and an open clears the condition. Closing the bridge while it
+stands down fires C<closed> once to the hooks standing then, so
+the surface clears with the retry it announced; C<closed> is
+never remembered, and a hook registered after a user close
+still hears nothing until the next state fires.
 
 A page callback that throws does not fail silently. When a
 subscription handler throws, the bridge reports it on the

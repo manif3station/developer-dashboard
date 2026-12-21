@@ -74,6 +74,10 @@
 // already has a state is told the current state immediately, so
 // a late subscriber is never left guessing; a handler registered
 // before the first state fires hears the states as they come.
+// While the bridge is down the disconnected condition stands
+// beside the last state, and a late handler is told
+// disconnected first, then the standing state - never
+// reconnecting alone.
 // D2WS.send reports its outcome in its return value: true when
 // the frame went on the wire, false when the socket was not open
 // and nothing was sent. A failed send is never dropped silently
@@ -199,6 +203,25 @@
     return !!(sub && sub.pageHandlers && sub.pageHandlers.length);
   }
   var currentState = null;   // the last state fired, for late onstate replay
+  // Issue 547: disconnected is a standing condition, not only
+  // a transition. It fires beside reconnecting, which then
+  // stands as the last state fired, so the condition is held
+  // apart from currentState: a handler registered late, while
+  // the bridge is down, is replayed disconnected first and
+  // the standing state after it, never reconnecting alone.
+  // An open clears it; a user close clears it with the rest.
+  var bridgeDown = false;
+  // One dispatch at a time stands current (CodeRabbit,
+  // PR 557): a handler may change the session inside its
+  // own callback - closing the library on disconnected is
+  // the staged case - and the dispatch it superseded must
+  // not carry its stale state on to the handlers behind it.
+  // Every new dispatch, and every close that ends a session,
+  // takes the next number; a dispatch that finds its number
+  // gone stops. A repeated close ends no session and takes
+  // no number, or it would steal the standing closed notice
+  // from the handlers behind the one that closed again.
+  var stateDispatch = 0;
 
   // The canonical form of a subscription identity: the long
   // form of a command subscription whose name is the command
@@ -295,6 +318,12 @@
   var connecting = false;
   var closedByUser = false;
   var reconnectTimer = null;
+  // Issue 547: the reconnect delay doubles on consecutive
+  // failures, from one second to a thirty second cap, and a
+  // successful open resets it. A bridge that cannot connect -
+  // a refused wss certificate is the staged case - must never
+  // retry flat every second for ever.
+  var reconnectDelay = 1000;
   // The count of close paths run, in order: a socket
   // whose close path is no longer the latest has no
   // recovery decision left to publish or arm.
@@ -341,9 +370,20 @@
     }
   }
 
+  function dispatchState(state) {
+    var dispatch = ++stateDispatch;
+    var handlers = stateHandlers.slice();
+    for (var i = 0; i < handlers.length; i++) {
+      if (dispatch !== stateDispatch) return;
+      deliverState(handlers[i], state);
+    }
+  }
+
   function fireState(state) {
+    if (state === 'disconnected') bridgeDown = true;
+    else if (state === 'open' || state === 'reconnected') bridgeDown = false;
     currentState = state;
-    stateHandlers.slice().forEach(function (fn) { deliverState(fn, state); });
+    dispatchState(state);
   }
 
   function deliver(identity, frame) {
@@ -1253,6 +1293,7 @@
     var opened = false;
     ws.onopen = function () {
       opened = true;
+      reconnectDelay = 1000;
       connecting = false;
       lastFrameAt = Date.now();
       stale = false;
@@ -1503,7 +1544,24 @@
       // cancel the very timer the publication announces,
       // not a handle the arming then replaces.
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
-      reconnectTimer = global.setTimeout(openSocket, 1000);
+      // One failure steps the delay once: the arming stands
+      // here, on the close event alone, so an error followed
+      // by its close arms one timer and takes one step, never
+      // two. The named disconnected state fires beside the
+      // standing reconnecting one, so a page can show the
+      // bridge down without reading the retry machinery.
+      reconnectTimer = global.setTimeout(openSocket, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+      var armedTimer = reconnectTimer;
+      fireState('disconnected');
+      // A handler may answer disconnected by closing the
+      // library, synchronously (CodeRabbit, PR 557): that
+      // close cancels the timer and clears the remembered
+      // state, and publishing reconnecting behind it would
+      // tell every later handler a retry stands armed when
+      // none does. The second state is this session's only
+      // while the session and its very timer still stand.
+      if (closedByUser || reconnectTimer !== armedTimer) return;
       fireState('reconnecting');
     }
     // The bounded close watchdog (issue 549). Armed when a
@@ -2559,6 +2617,7 @@
     onstate: function (fn) {
       if (!fn) return;
       if (stateHandlers.indexOf(fn) < 0) stateHandlers.push(fn);
+      if (bridgeDown && currentState !== 'disconnected') deliverState(fn, 'disconnected');
       if (currentState !== null) deliverState(fn, currentState);
       return fn;
     },
@@ -2577,7 +2636,20 @@
       // detached, the settles run entirely locally. The
       // detached socket is closed through its own close()
       // once the settles are done.
+      var alreadyClosed = closedByUser;
       closedByUser = true;
+      // The close supersedes any state dispatch standing
+      // around it, whatever it was carrying: a handler
+      // behind the one that closed hears closed, never the
+      // stale state behind the close. Only the transition
+      // supersedes (CodeRabbit, PR 557): a handler closing
+      // again inside its closed callback changes no session
+      // and publishes nothing, so it must not invalidate the
+      // closed dispatch still carrying the notice to the
+      // page handler behind it. No early return either - a
+      // repeated close still settles pending calls created
+      // after the first.
+      if (!alreadyClosed) stateDispatch++;
       watchdogSession++;
       var ws = socket;
       socket = null;
@@ -2589,12 +2661,29 @@
       if (ws && ws._d2Retire) ws._d2Retire();
       var pending = pendingRunCalls.slice();
       for (var i = 0; i < pending.length; i++) pending[i].settleConnection();
+      var wasDown = bridgeDown;
       currentState = null;
+      bridgeDown = false;
+      // The backoff is this session's, not the next one's:
+      // a close at the 30 second cap must not hand a later
+      // connect() the stale cap as its first reconnect step.
+      reconnectDelay = 1000;
       stale = false;
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
       if (ws) {
         try { ws.close(); } catch (err) {}
+      }
+      // A bridge closed while it stood down says so, once, to
+      // the handlers standing now (CodeRabbit, PR 557): the
+      // page surface shown for disconnected must not keep
+      // saying reconnecting after the user stopped the bridge
+      // and its retry. Closed is never remembered - the
+      // standing state was cleared above - so a late handler
+      // still hears nothing after a user close, and a close
+      // of a standing bridge publishes nothing at all.
+      if (wasDown) {
+        dispatchState('closed');
       }
     }
   };

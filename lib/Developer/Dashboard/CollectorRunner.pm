@@ -1717,6 +1717,21 @@ sub _taskkill_verified_worker {
 # worker stands; a survivor stays in the active set.
 sub _terminate_loop_workers {
     my ( $self, $active_workers, $identity ) = @_;
+
+    # A STOP MUST NEVER DECIDE ITS CALLER'S EXIT STATUS. Both taskkill
+    # roads below run system() and read neither its status nor its
+    # output, and a tree kill that fails on any process in the subtree
+    # - the ordinary case for a churning collector, even when the
+    # target died - exits 255. Unguarded, that 255 stayed in the
+    # caller's $?: proof 1085 ended t/1059 with every cell green and
+    # exit 255, because Test::Builder read the taskkill status an END
+    # teardown left behind as the file's own. The guard stands over
+    # the whole sub, not each kill site, so $? stands exactly as the
+    # caller left it whichever road the stop takes - the same DD-585
+    # discipline every sibling kill and reap here already carries.
+    # The system() calls are parenthesised so the t/159 setter sweep
+    # can see them; bare "system @taskkill" is how this one escaped it.
+    local $?;
     $active_workers ||= {};
 
     # Issue 479: no identity, no signals. Every product

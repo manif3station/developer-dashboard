@@ -7812,6 +7812,7 @@ sub _top_chrome_html {
       );
     my $ws_port = $self->_web_settings->{websocket_port} || 7531;
     my $script_html = $hide_indicators ? q{} : <<'HTML';
+<div id="bridge-disconnected" role="status" hidden style="margin:0 0 12px;padding:8px 12px;border:1px solid #b3261e;color:#b3261e">Live updates disconnected - reconnecting. The page may be showing stale data.</div>
 <script src="/js/websocket.js"></script>
 <script>
 (function() {
@@ -7886,6 +7887,16 @@ sub _top_chrome_html {
     topRows.push(row);
     paintTopStatus();
   }
+  // Issue 547: the bridge standing is shown, never silent.
+  // A browser refuses an expired or untrusted wss certificate
+  // before JavaScript sees a reason, so the page shows
+  // disconnected, not why; a successful open clears it.
+  D2WS.onstate(function(state) {
+    var node = document.getElementById('bridge-disconnected');
+    if (!node) return;
+    if (state === 'disconnected') node.hidden = false;
+    else if (state === 'open' || state === 'reconnected' || state === 'closed') node.hidden = true;
+  });
   D2WS.connect({ port: __WS_PORT__ });
   D2WS.subscribe('ws:collectors', function(frame) {
     var payload = frame && frame.json;

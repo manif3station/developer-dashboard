@@ -186,7 +186,16 @@ sub start_web {
         # a later stop proves it instead of guessing from a
         # title. Best effort beside the serve itself.
         eval { $self->{files}->write( 'web_pid', "$$\n" ); 1; };
-        $self->_start_websocket_companion;
+        # 547 onto 479: a certificate death here is a failed
+        # start, so this serve's own starting record clears
+        # with it, exactly as a failed build's does - never a
+        # standing record over nothing serving.
+        my $companion = eval { $self->_start_websocket_companion; 1 };
+        if ( !$companion ) {
+            my $companion_error = $@;
+            $self->_clear_own_web_starting_record;
+            die $companion_error;
+        }
         my $result    = eval { $server->run };
         my $run_error = $@;
         $self->_stop_companion_before_web_end;
@@ -205,6 +214,41 @@ sub start_web {
     return $running->{pid}
       if $running
       && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl );
+
+    # Issue 547 criterion 3: a background SSL start judges
+    # the standing dashboard pair in this parent, before any
+    # child spawns. The child died pre-bind naming the
+    # certificate, but the poll only ever saw exhaustion, so
+    # the caller was returned pid, status and log paths alone
+    # (and on Windows only after the whole 33 second window).
+    # The one proof WebSocket runs decides it here: an expired
+    # or not-yet-valid or unusable pair is a named death to
+    # the caller, in its own wording, and nothing spawns,
+    # binds or records behind it. A pair that does not stand
+    # yet is not judged: the child's server build generates a
+    # fresh one, exactly as before.
+    if ($ssl) {
+        require Developer::Dashboard::Web::Server;
+        my @pair = eval {
+            Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+        };
+        if ( @pair == 2 ) {
+            require Developer::Dashboard::WebSocket;
+            my $proved = eval {
+                Developer::Dashboard::WebSocket::_prove_ssl_pair(@pair);
+                1;
+            };
+            if ( !$proved ) {
+                my $error = $@ || 'the dashboard certificate pair is unusable';
+                my $sentinel =
+                  Developer::Dashboard::WebSocket::CERTIFICATE_DEATH();
+                $error = substr( $error, length $sentinel )
+                  if index( $error, $sentinel ) == 0;
+                chomp $error;
+                die "Dashboard SSL start refused: $error\n";
+            }
+        }
+    }
 
     if (is_windows()) {
         return $self->_start_web_windows_background(
@@ -229,15 +273,26 @@ sub start_web {
 # follows the web: it starts with the web, on the web settings'
 # websocket port, and its listener is released when the web stops.
 # A companion that cannot start is reported as a warning and never
-# fails the web start itself.
+# fails the web start itself - with one exception, issue 547:
+# under an SSL serve (DEVELOPER_DASHBOARD_WEB_SSL, set by the
+# foreground roads before the companion starts, the background
+# child included through its --ssl foreground form) the
+# companion terminates TLS with the dashboard certificate, and
+# a certificate death there is rethrown, never swallowed as an
+# ordinary warning: the web must not serve believing the
+# bridge is up while every wss client is refused.
 # Input: none.
 # Output: true when the companion is running, false when it is not.
 sub _start_websocket_companion {
     my ($self) = @_;
     return 1 if $self->{websocket_server};
+    my $ssl = $ENV{DEVELOPER_DASHBOARD_WEB_SSL} ? 1 : 0;
     my $started = eval {
         require Developer::Dashboard::WebSocket;
-        my $server = Developer::Dashboard::WebSocket->new( paths => $self->{paths} );
+        my $server = Developer::Dashboard::WebSocket->new(
+            paths => $self->{paths},
+            ssl   => $ssl,
+        );
         # Issue 343, arm one: register this process's
         # companion teardown as the web server's close hook,
         # so a signal-driven close of the serve - whose
@@ -282,6 +337,20 @@ sub _start_websocket_companion {
             my $ws_port = $self->_configured_websocket_port;
             $self->_record_companion_bind_failure($ws_port)
               if defined $ws_port;
+        }
+        # Issue 547: the certificate death in the ssl form is
+        # the one failure that leaves here as a death, named,
+        # so the serve fails loudly instead of standing with
+        # a dead bridge. Judged by the sentinel WebSocket puts
+        # first on every certificate death (Q review), never
+        # by the wording behind it, and stripped before the
+        # death is shown.
+        my $sentinel = Developer::Dashboard::WebSocket->can('CERTIFICATE_DEATH')
+          ? Developer::Dashboard::WebSocket::CERTIFICATE_DEATH()
+          : undef;
+        if ( $ssl && defined $sentinel && index( $error, $sentinel ) == 0 ) {
+            $error = substr( $error, length $sentinel );
+            die "Dashboard websocket companion did not start: $error\n";
         }
         warn "Dashboard websocket companion did not start: $error\n";
         return 0;

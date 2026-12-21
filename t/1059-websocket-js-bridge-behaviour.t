@@ -61,7 +61,19 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
 # outlives its temporary home and loads the box the proofs are
 # timed on (Peter's sweep of the AMD64 leg, 9 Dec 2026).
 my @started_loops;
-END { for my $name (@started_loops) { eval { $runner->stop_loop($name) } } }
+
+# Emergency only, for a death before the inline teardown at
+# the end of this file, which empties the list on the normal
+# road. local $? because proof 1085 ended exactly here: a
+# failing taskkill inside the stop left its 255 in $? and
+# Test::Builder read it as this file's own exit, all 25
+# cells green and no death line. The product guard is the
+# fix (pinned in t/1179); this block must never be able to
+# decide the file's exit either way.
+END {
+    local $?;
+    for my $name (@started_loops) { eval { $runner->stop_loop($name) } }
+}
 
 my @jobs;
 for my $name (qw(flowA flowB pulse)) {
@@ -261,6 +273,15 @@ SKIP: {
 }
 
 $server->stop if $server && $started;
+
+# Teardown inline, unswallowed, before the plan closes: a
+# stop that dies or hangs reds this file by name instead of
+# vanishing into an END eval, and the emergency END above
+# is left an empty list. Inline alone is hygiene, not the
+# proof 1085 fix - $? persists past done_testing, so the
+# guard belongs in the stop itself.
+for my $name (@started_loops) { $runner->stop_loop($name) }
+@started_loops = ();
 
 done_testing();
 

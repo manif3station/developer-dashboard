@@ -50,9 +50,10 @@ my $_WINDOWS_PROCESS_API_FAILED;
 # right OpenProcess needs to query it (micro t/997, solo #385).
 my $_WINDOWS_STILL_ACTIVE              = 259;
 my $_WINDOWS_QUERY_LIMITED_INFORMATION = 0x1000;
+my $_WINDOWS_ERROR_ACCESS_DENIED       = 5;
 
 # _windows_process_api()
-# Imports the four kernel32 functions the Windows liveness check needs,
+# Imports the kernel32 functions the Windows liveness check needs,
 # once, and caches them. Win32::API is loaded lazily so Unix legs never
 # pay for it and a leg without it keeps working.
 # Input: none.
@@ -71,11 +72,17 @@ sub _windows_process_api {
         die "GetProcessId import failed\n" if !defined $get_process_id;
         my $close_handle = Win32::API->new( 'kernel32', 'CloseHandle', 'Q', 'I' );
         die "CloseHandle import failed\n" if !defined $close_handle;
+        # Imported up front, never after a failed open: the
+        # error is read in the next call, with no import
+        # machinery between the failure and its reading.
+        my $get_last_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
+        die "GetLastError import failed\n" if !defined $get_last_error;
         {
             open_process   => $open_process,
             get_exit_code  => $get_exit_code,
             get_process_id => $get_process_id,
             close_handle   => $close_handle,
+            get_last_error => $get_last_error,
         };
     };
     if ( !$api ) {
@@ -108,7 +115,20 @@ sub _pid_alive_windows {
     my $api = _windows_process_api();
     return kill( 0, $pid ) ? 1 : 0 if !$api;
     my $handle = $api->{open_process}->Call( $_WINDOWS_QUERY_LIMITED_INFORMATION, 0, $pid );
-    return 0 if !$handle;
+    if ( !$handle ) {
+
+        # A failed open is not one answer (CodeRabbit, PR 557;
+        # the GoRoutine XS process_running discipline, t/1145):
+        # ERROR_ACCESS_DENIED means the process stands and
+        # this user may not open it, and a live process this user
+        # merely may not open must never read dead, or its container
+        # is reclaimed under it.
+        # Confirmed absence - ERROR_INVALID_PARAMETER for a
+        # pid that does not stand - and every other failure
+        # read dead, as the XS answers.
+        my $error = $api->{get_last_error}->Call();
+        return defined $error && $error == $_WINDOWS_ERROR_ACCESS_DENIED ? 1 : 0;
+    }
     my $real_pid = $api->{get_process_id}->Call($handle);
     my $code_buf = pack 'L', 0;
     my $ok = $api->{get_exit_code}->Call( $handle, $code_buf );

@@ -2200,23 +2200,26 @@ C<-verify_ip>, once per SAN
 
 =back
 
-That last row is what makes expiry self-healing, and it is easy to miss.
-There is no explicit expiry check anywhere in the file -- no C<notAfter>
-comparison, no C<-checkend>. Expiry is caught because C<openssl verify>
-evaluates the validity period as part of verification: an expired
-certificate fails with "error 10 at 0 depth lookup: certificate has
-expired", the profile check returns false, both files are unlinked, and a
-fresh certificate is issued.
+Expiry is deliberately not one of those regenerations. C<openssl verify>
+evaluates the validity period as part of verification, so an expired
+certificate would fail the profile check and be replaced in silence if
+nothing stood in front of it -- a serve that should have failed by name
+succeeding with a certificate nobody had been told about. A validity
+guard therefore stands in C<generate_self_signed_cert> itself, in front
+of every regeneration road: an existing pair outside its validity
+window, expired or not yet valid, dies loudly naming the certificate
+and the road out, and the pair is left unchanged. The operator removes
+both files to generate a new pair, or replaces them with a valid pair,
+deliberately. First-time generation when no pair exists, and legacy or
+SAN regeneration of a pair inside its window, stand unchanged. The
+window is read with the same certificate reading the websocket
+companion proves with, so the web and the bridge cannot disagree about
+it.
 
-So rotation exists. It is a consequence of the SAN verification loop
-rather than a feature written for the purpose, which is precisely why
-reading the file for the word "expiry" finds nothing and suggests the
-opposite.
-
-The limit of that guarantee: rotation happens at certificate-generation
-time, which means at server start. A long-running server that was started
-before expiry keeps serving the expired certificate until it is restarted,
-and nothing warns as expiry approaches.
+The limit that remains: the guard runs at certificate-generation time,
+which means at server start. A long-running server that was started
+before expiry keeps serving the expired certificate until it is
+restarted, which is what C<dashboard doctor> warns about below.
 
 The verify loop is skipped if the expected-SAN list is empty -- which
 cannot happen, because C<_ssl_expected_subject_alt_names> always seeds
@@ -2321,20 +2324,18 @@ C<Web::App>
 
 =head2 A running server does not notice its own certificate expiring (DD-651)
 
-Regeneration is real but has a narrower trigger than it looks:
-C<generate_self_signed_cert> reuses an existing certificate only when
-C<_ssl_cert_has_expected_profile> passes, and that check ends in an
-C<openssl verify> whose exit status is tested -- C<verify> validates
-dates, so an expired certificate correctly fails the profile check and
-gets regenerated.
+An expired existing pair is never regenerated in silence: the validity
+guard in C<generate_self_signed_cert> fails the start loudly, naming the
+certificate, and the operator removes or replaces the pair deliberately
+(see above).
 
-But regeneration only runs when C<generate_self_signed_cert> is called,
+But that guard only runs when C<generate_self_signed_cert> is called,
 which is at server start. An instance already running when its certificate
-expires under it keeps serving the expired one until somebody restarts it.
+expires under it keeps serving the expired one until somebody restarts it,
+and that restart then dies by name until the pair is dealt with.
 With the default 365-day validity (configurable under C<web.*>, see
-above), that is a once-a-year event that arrives with no warning -- and
-the only fix, a restart, is one nobody knows to perform because nothing
-said anything was wrong.
+above), that is a once-a-year event that would otherwise arrive with no
+warning.
 
 The exposure is sharper under SSL than it first looks: with the
 loopback-admin shortcut disabled once SSL is on (see above), there is no
@@ -2344,13 +2345,14 @@ section describes, so an expired certificate does not merely look
 untrusted, it blocks the one path an operator would use to notice and fix
 it.
 
-C<dashboard doctor> closes the visibility gap, not the rotation gap: it
+C<dashboard doctor> closes the visibility gap: it
 reads the active certificate's own C<notAfter> (via
 C<openssl x509 -noout -enddate>, never from config or a generation
 timestamp) and reports a warning inside a configurable window
 (C<web.ssl_warn_days>, default 30) or a failure once past C<notAfter> --
 the two are distinguishable outcomes because they call for different
-actions, "plan a restart" versus "restart now". A certificate that does
+actions, "plan the pair's replacement" versus "replace it now, the
+next start will die by name until you do". A certificate that does
 not exist raises nothing at all: that is the normal, SSL-never-used state,
 not a finding. A certificate that is present but cannot be parsed
 (C<openssl x509> exits non-zero) is reported as its own outcome, distinct

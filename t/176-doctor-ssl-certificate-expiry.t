@@ -38,10 +38,13 @@ plan skip_all => 'Dashboard SSL modules or their XS dependencies are unavailable
 
 # DD-651: doctor reports nothing about the SSL certificate's validity dates, so a
 # long-running server whose certificate expires under it keeps serving the expired
-# one until somebody restarts it. Regeneration happens inside
-# generate_self_signed_cert, which runs at server START - an already-running
-# instance never re-enters it. With a 365-day default that is a once-a-year
-# failure arriving with no warning.
+# one until somebody restarts it. Nothing regenerates it on expiry: since
+# issue 547 an existing pair outside its validity window dies loudly inside
+# generate_self_signed_cert, which runs at server START, naming the
+# certificate and the road out - an already-running instance never re-enters
+# it, so the death arrives only at the next restart. With a 365-day default
+# that is a once-a-year failure arriving with no warning, which is what the
+# doctor check exists to give.
 #
 # These tests are RED until Doctor grows an SSL certificate check. They are
 # written against BEHAVIOUR (what the report says) rather than against a method
@@ -206,7 +209,9 @@ is( ( $soon[0]->{path} || '' ), $cert_file,
     'AC-1 and it names the certificate path' );
 
 # AC-2: expired is a FAILURE, separately reportable from the warning, because the
-# two call for different actions - plan a restart, versus restart now.
+# two call for different actions - plan a replacement, versus replace the
+# pair now, because an expired existing pair dies loudly at the next start
+# (issue 547) rather than being regenerated or reused.
 make_cert(1);
 my $past = time + ( 86_400 * 3 );
 my $expired_report = $doctor->run( fix => 0, now => $past );
@@ -319,18 +324,26 @@ close to expiry or already past it, and stays silent about one that is healthy.
 
 =head1 WHY IT EXISTS
 
-The self-signed certificate regenerates on expiry, but only inside
-C<generate_self_signed_cert>, which runs when the web server STARTS. A server
-already running when its certificate expires keeps serving the expired one until
-somebody restarts it. With the default 365-day validity that is a once-a-year
+The self-signed certificate is never regenerated on expiry. Since issue 547
+an existing pair outside its validity window dies loudly inside
+C<generate_self_signed_cert>, which runs when the web server STARTS, naming
+the certificate and the road out: remove the pair to generate a new one, or
+replace it with a valid pair. A server already running when its certificate
+expires keeps serving the expired one until somebody restarts it, and that
+restart is where the death lands. With the default 365-day validity that is a once-a-year
 event that arrives with no warning at all, and under SSL the loopback-admin
 shortcut is disabled, so every browser client needs a helper login and there is no
 trusted-local path that degrades gracefully.
 
 DD-623 established that an expired certificate is NOT reused across a restart -
 C<_ssl_cert_has_expected_profile> ends in an C<openssl verify> whose exit status is
-tested, and verify checks validity dates. This file therefore covers visibility,
-not rotation.
+tested, and verify checks validity dates. Issue 547 closed what that left open:
+the failed profile used to regenerate the pair in silence, and now the expired
+pair dies by name instead, bytes untouched (pinned in
+t/1174-issue547-wss-bridge.t). First-time generation, and legacy or SAN
+regeneration of a pair inside its window, stand unchanged. This file therefore
+covers visibility, not rotation: the doctor warning is how the expiry is seen
+before the restart that refuses it.
 
 =head1 WHEN TO USE
 

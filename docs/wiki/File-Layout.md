@@ -53,7 +53,7 @@ such as macOS `/var/...` and `/private/var/...` are one location, not two.
 | `cli/dd/` | Dashboard-managed built-in helpers in the home layer, the only helpers `d2 init` may add or update. User commands beside them are never overwritten | [Runtime](Runtime) |
 | `hooks/` | Main-gate hooks: every executable file directly under a layer's `hooks/`, in sorted order, deepest layer first, before every command. No `hooks/` directory anywhere changes nothing | [CLI-Reference](CLI-Reference) |
 | `skills/<repo-name>/` | Installed skills, below | [Skills](Skills) |
-| `certs/server.crt` and `certs/server.key` | The generated self-signed certificate and key, in the home runtime layer, reused while they match the expected profile and regenerated when they do not | [Security](Security) |
+| `certs/server.crt` and `certs/server.key` | The generated self-signed certificate and key, in the home runtime layer, reused while they match the expected profile, regenerated for legacy or SAN drift inside their validity window, and never regenerated in silence once expired: an existing pair outside its window fails the start by name until the operator removes or replaces it | [Security](Security) |
 | `logs/` | The log files below | [Runtime](Runtime) |
 | `cache/` | Runtime cache, including open-file Java and Maven source caches and, in the home layer, node package install staging | [Runtime](Runtime) |
 | `tmp/` | The layer temporary directory | [Runtime](Runtime) |

@@ -479,9 +479,13 @@ sub _mode_octal {
 
 # _ssl_certificate_issues(%args)
 # Reports on the active SSL certificate's remaining validity, so a long-running
-# server whose certificate expires under it is flagged before it fails silently -
-# regeneration only happens inside generate_self_signed_cert, which runs when the
-# web server STARTS, so an already-running instance never re-enters it (DD-651).
+# server whose certificate expires under it is flagged in time. An expired
+# existing pair is never regenerated in silence (issue 547): the validity
+# guard inside generate_self_signed_cert fails the next start loudly, naming
+# the certificate, and the operator removes or replaces the pair deliberately.
+# That guard runs when the web server STARTS, so an already-running instance
+# never re-enters it and keeps serving the expired certificate until restart
+# (DD-651) - this check is the warning before that restart dies by name.
 # A certificate that does not exist raises nothing: that is the normal,
 # SSL-never-used state, matching _audit_root's own idiom for an absent root
 # (exists => 0, issue_count => 0) rather than a failure to inspect. A certificate
@@ -782,7 +786,11 @@ still exist in the user's home directory, checking that directories are
 owner-only, that files are readable only by the owner unless they are meant
 to stay owner-executable, and that staged dashboard-managed helpers under
 F<~/.developer-dashboard/cli/dd/> still match the currently shipped helper
-assets.
+assets. It also reports the active SSL certificate's remaining validity:
+a warning inside C<web.ssl_warn_days>, a failure past expiry. An expired
+existing pair is never regenerated in silence -- the next start dies
+loudly naming it, and the operator removes or replaces the pair
+deliberately -- so this check is the warning before that restart.
 
 =head1 METHODS
 

@@ -89,6 +89,11 @@ my %REGISTER = (
     '1140-issue376-empty-block-state-line.t'    => 'node',
     '1152-websocket-error-armed-settlement.t'   => 'node+timeout',
     '1170-issue544-top-status-xss.t'            => 'node',
+    # 547 mixed shape: seventeen backoff cells run with node
+    # alone (own caller deadline, no external timeout); five
+    # DOM cells additionally need jsdom and skip by name, so an
+    # ordinary node leg never claims them judged.
+    '1174-issue547-wss-bridge.t'                => 'node',
     '1177-issue549-websocket-unicode-liveness.t' => 'node',
     '1191-issue612-play-after-typing.t'         => 'node',
     '1196-issue624-editor-wording.t'           => 'node',
