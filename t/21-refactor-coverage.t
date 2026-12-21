@@ -1769,16 +1769,45 @@ like( $paths_output, qr/home_runtime_root/, 'CLI::Paths default table includes t
     );
     my $project_dir = tempdir( CLEANUP => 1 );
 
-    no warnings 'once';
-    local *Local::PromptIndicators::list_indicators    = sub { return (); };
-    local *Local::PromptIndicators::prompt_status_icon = sub { return ''; };
-    local *Local::PromptIndicators::is_stale           = sub { return 0; };
-    local *Developer::Dashboard::Prompt::capture       = sub (&) { return ( "  main\n  detached\n", '', 0 ) };
+    # Issue 793: this block used to hook a Prompt capture sub that does not
+    # exist, against a bare tempdir, so _git_branch returned undef at the
+    # metadata guard whatever the hook returned. _git_branch reads
+    # .git/HEAD directly, so judge it through real metadata on disk, with
+    # no hook at all. The can() premise comes first so a renamed seam
+    # reds by name instead of dying mid-block.
+    ok( $prompt->can('_git_branch'), 'Prompt _git_branch seam exists before it is judged' );
 
+    my $git_dir = File::Spec->catdir( $project_dir, '.git' );
+    make_path($git_dir);
+    my $head_file = File::Spec->catfile( $git_dir, 'HEAD' );
+    my $write_head = sub {
+        my ($bytes) = @_;
+        open my $fh, '>', $head_file or die "Unable to write $head_file: $!";
+        binmode $fh;
+        print {$fh} $bytes or die "Unable to write $head_file: $!";
+        close $fh or die "Unable to close $head_file: $!";
+        return;
+    };
+
+    # Positive control in the same fixture first: if the metadata road
+    # were not staged, this reds, so the undef below cannot pass because
+    # no .git metadata was found.
+    $write_head->("ref: refs/heads/topic-793/deep\n");
+    is(
+        $prompt->_git_branch($project_dir),
+        'topic-793/deep',
+        'Prompt _git_branch reads a valid HEAD ref from real git metadata',
+    );
+
+    # The marker-less shape the dead hook claimed to stage, now on the
+    # road the product actually takes: HEAD text that is neither a ref
+    # nor a detached sha. A parser that accepted the first line as a
+    # branch name reds here.
+    $write_head->("  main\n  detached\n");
     is(
         $prompt->_git_branch($project_dir),
         undef,
-        'Prompt _git_branch returns undef when git branch output has no current-branch marker',
+        'Prompt _git_branch returns undef when HEAD has no current-branch marker',
     );
 }
 
