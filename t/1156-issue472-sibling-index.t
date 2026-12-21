@@ -2641,9 +2641,10 @@ for my $job_a (@mid_jobs) {
 
 # --- CodeRabbit 10:45 round at 0b283a1c ---------------
 #
-# Allocation-error preservation, committed identity
-# delivery, post-commit log failure, an entry record
-# disappearing during the index scan, and a stale
+# Post-commit log failure judged through the menu detail
+# (the direct allocation-error, committed-identity and
+# log-failure cells stand in t/1287, issue 803), an entry
+# record disappearing during the index scan, and a stale
 # same-owner sync plan erasing terminal identity.
 
 {
@@ -2662,50 +2663,11 @@ for my $job_a (@mid_jobs) {
     my $seq_lock =
       File::Spec->catfile( $paths->state_root, 'write-sequence.lock' );
 
-    $collectors->mark_run_started('r1');
-    my $r1_status_lock = File::Spec->catfile(
-        $collectors->collector_paths('r1')->{dir}, '.status.lock' );
-    unlink $seq_lock;        make_path($seq_lock);
-    unlink $r1_status_lock;  make_path($r1_status_lock);
-    eval {
-        $collectors->mark_run_finished( 'r1',
-            exit_code => 0, stdout => "R1\n", stderr => '' );
-    };
-    my $r1_error = $@;
-    remove_tree($seq_lock);
-    remove_tree($r1_status_lock);
-    like( $r1_error, qr/write-sequence/,
-        'allocation error: a failed run release does not '
-          . 'mask the write-sequence allocation error' );
-
-    my $r2_identity;
-    $collectors->write_result( 'r2',
-        committed_identity => \$r2_identity,
-        exit_code => 0, stdout => "R2_FIRST\n", stderr => '' );
-    my $r2_first_seq = $r2_identity->{capture_seq};
-    $collectors->write_result( 'r2',
-        committed_identity => \$r2_identity,
-        exit_code => 0, stdout => "R2_SECOND\n", stderr => '' );
-    ok( $r2_identity->{capture_seq} > $r2_first_seq
-          && $r2_identity->{capture_seq}
-          == $collectors->read_status('r2')->{capture_seq},
-        'identity delivery: a reused output scalar is '
-          . 'refreshed to the second committed capture' );
-
-    $collectors->mark_run_started('r3');
-    $collectors->mark_run_started('r3');
-    my $r3_raised = eval {
-        $collectors->mark_run_finished( 'r3',
-            committed_identity => \1,
-            exit_code => 0, stdout => "R3\n", stderr => '' );
-        1;
-    } ? 0 : 1;
-    ok( $r3_raised,
-        'identity delivery, premise held: read-only '
-          . 'identity delivery raised after the commit' );
-    is( $collectors->read_status('r3')->{active_runs}, 1,
-        'identity delivery: a post-commit delivery '
-          . 'failure does not release the other run' );
+    # Issue 803: the direct r1, r2, r3 cells and r4's
+    # first two cells (allocation error, committed
+    # identity delivery, post-commit log failure) stand
+    # in t/1287 so they run on Windows; only r4's staging
+    # is duplicated here, for the menu detail cell below.
 
     my $job_r4 = {
         name    => 'r4',
@@ -2731,14 +2693,6 @@ for my $job_a (@mid_jobs) {
         $r4_error = $@;
     }
     remove_tree($seq_lock);
-    like( $r4_error, qr/R4_LOG_FAILED/,
-        'log failure, premise held: the post-commit log '
-          . 'error still reaches the caller' );
-    my ($r4_rec) =
-      grep { $_->{name} eq 'r4.status' } $store->list_indicators;
-    is( $r4_rec->{status}, 'ok',
-        'log failure: a committed zero-exit run keeps '
-          . 'its ok terminal state' );
     is( $detail_for->( $job_r4_second, 'r4.status' ), "R4_SECOND\n",
         'log failure: the committed identity is carried '
           . 'even when terminal allocation then fails' );

@@ -16,7 +16,9 @@ use Test::More;
 # allocation and completion-error callers, publication
 # failure, counter domain from the pinned and issuing roots,
 # one root per write, counter maximum, and destination root
-# UNC, extended-length and drive prefixes. The inherited
+# UNC, extended-length and drive prefixes, and the direct
+# r1 to r4 allocation, committed-identity and log-failure
+# cells. The inherited
 # runtime-layer guard moves with them; it judges
 # IndicatorStore sync cleanup, not the menu. No cell is lost
 # or duplicated: these sections were removed from t/1156 in
@@ -900,6 +902,103 @@ SKIP: {
         '/state/abc',
         'destination root: a literal backslash in a '
           . 'POSIX name is not a separator' );
+}
+
+# --- CodeRabbit 10:45 direct cells r1 to r4 -----------
+#
+# Issue 803: the direct shipped Collector and runner cells
+# of t/1156's CodeRabbit 10:45 section, moved here verbatim
+# so they run on Windows - lock-directory and release
+# failure are exactly Windows-differing semantics, and none
+# of these is menu-judged. Allocation-error preservation
+# (r1), committed identity delivery (r2, r3; this is
+# committed_identity's sole test cover) and r4's first two
+# cells, the post-commit log error reaching the caller and
+# the committed zero-exit run keeping its ok terminal
+# state. r4's menu detail cell stays in t/1156 with its own
+# duplicated staging, named there; no cell is duplicated.
+
+{
+    my $seq_lock =
+      File::Spec->catfile( $paths->state_root, 'write-sequence.lock' );
+
+    $collectors->mark_run_started('r1');
+    my $r1_status_lock = File::Spec->catfile(
+        $collectors->collector_paths('r1')->{dir}, '.status.lock' );
+    unlink $seq_lock;        make_path($seq_lock);
+    unlink $r1_status_lock;  make_path($r1_status_lock);
+    eval {
+        $collectors->mark_run_finished( 'r1',
+            exit_code => 0, stdout => "R1\n", stderr => '' );
+    };
+    my $r1_error = $@;
+    remove_tree($seq_lock);
+    remove_tree($r1_status_lock);
+    like( $r1_error, qr/write-sequence/,
+        'allocation error: a failed run release does not '
+          . 'mask the write-sequence allocation error' );
+
+    my $r2_identity;
+    $collectors->write_result( 'r2',
+        committed_identity => \$r2_identity,
+        exit_code => 0, stdout => "R2_FIRST\n", stderr => '' );
+    my $r2_first_seq = $r2_identity->{capture_seq};
+    $collectors->write_result( 'r2',
+        committed_identity => \$r2_identity,
+        exit_code => 0, stdout => "R2_SECOND\n", stderr => '' );
+    ok( $r2_identity->{capture_seq} > $r2_first_seq
+          && $r2_identity->{capture_seq}
+          == $collectors->read_status('r2')->{capture_seq},
+        'identity delivery: a reused output scalar is '
+          . 'refreshed to the second committed capture' );
+
+    $collectors->mark_run_started('r3');
+    $collectors->mark_run_started('r3');
+    my $r3_raised = eval {
+        $collectors->mark_run_finished( 'r3',
+            committed_identity => \1,
+            exit_code => 0, stdout => "R3\n", stderr => '' );
+        1;
+    } ? 0 : 1;
+    ok( $r3_raised,
+        'identity delivery, premise held: read-only '
+          . 'identity delivery raised after the commit' );
+    is( $collectors->read_status('r3')->{active_runs}, 1,
+        'identity delivery: a post-commit delivery '
+          . 'failure does not release the other run' );
+
+    my $job_r4 = {
+        name    => 'r4',
+        command => 'echo R4_FIRST',
+        cwd     => $home,
+        indicator =>
+          { name => 'r4.status', macmenu => 1, icon => 'R', label => 'R4' },
+    };
+    $store->sync_collectors( [$job_r4] );
+    $collectors->write_job( 'r4', $job_r4 );
+    $runner->run_once($job_r4);
+    my $job_r4_second = { %{$job_r4}, command => 'echo R4_SECOND' };
+    $collectors->write_job( 'r4', $job_r4_second );
+    my $r4_error;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Collector::append_log_entry = sub {
+            unlink $seq_lock;
+            make_path($seq_lock);
+            die "R4_LOG_FAILED\n";
+        };
+        eval { $runner->run_once($job_r4_second) };
+        $r4_error = $@;
+    }
+    remove_tree($seq_lock);
+    like( $r4_error, qr/R4_LOG_FAILED/,
+        'log failure, premise held: the post-commit log '
+          . 'error still reaches the caller' );
+    my ($r4_rec) =
+      grep { $_->{name} eq 'r4.status' } $store->list_indicators;
+    is( $r4_rec->{status}, 'ok',
+        'log failure: a committed zero-exit run keeps '
+          . 'its ok terminal state' );
 }
 
 done_testing();
