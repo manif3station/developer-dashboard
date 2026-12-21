@@ -18,9 +18,20 @@ use warnings;
 # sanitiser equivalent for this function and it runs where neither is
 # installed; its limit is that it judges the header's own allocations
 # only, not libc internals, and a use after free that neither poisons
-# the result nor double-frees is outside it. Where the harness cannot
-# build or link (Windows standalone Perl symbols), the cells are named
-# skips, never passes. Repeated calls in one process stand in for the
+# the result nor double-frees is outside it. The harness compiles the
+# header against the plain CRT, never perl.h: proof 1604 showed
+# perl.h on Windows retargeting printf, getenv, stat and the rest to
+# interpreter win32_* symbols a standalone harness cannot link, so
+# all 62 leak cells skipped there. The header's only Perl name is
+# Stat_t, supplied here as the CRT's own struct stat so buffer and
+# stat call are one type on every leg (production's perl.h Stat_t
+# pairing is judged by the XS build and the 585 pins, not here), and
+# the two-argument mkdir perl.h gives Windows is shimmed to _mkdir,
+# with lstat, geteuid and flock shimmed likewise for roads no cell
+# here exercises (no link is staged, no metadata or lock road runs;
+# production's win32 forms are judged by the XS proofs).
+# Where the harness still cannot build, the cells are named skips,
+# never passes. Repeated calls in one process stand in for the
 # embedder check: 200 matching calls, delta zero.
 #
 # The check is at the function, not over a whole ps1 run: a run's
@@ -140,10 +151,7 @@ sub run_list {
 }
 
 my $c = <<'C';
-#define PERL_NO_GET_CONTEXT
-#include "EXTERN.h"
-#include "perl.h"
-#include "XSUB.h"
+/* Plain CRT only, no perl.h: see the file header. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -163,6 +171,23 @@ my $c = <<'C';
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/file.h>
+#ifdef _WIN32
+#include <direct.h>
+#define mkdir(path, mode) _mkdir(path)
+#ifndef S_ISLNK
+#define S_ISLNK(mode) 0
+#endif
+/* Roads no cell exercises, shimmed so the whole header links plain:
+   no link is staged (lstat as stat), CRT st_uid is 0 (geteuid 0),
+   and no lock road runs (flock a no-op). */
+#define lstat(path, st) stat(path, st)
+static int geteuid(void) { return 0; }
+#ifndef LOCK_EX
+#define LOCK_EX 2
+#endif
+static int flock(int fd, int operation) { (void)fd; (void)operation; return 0; }
+#endif
+typedef struct stat Stat_t;
 
 typedef struct { void *ptr; size_t size; int live; } Trk;
 static Trk trk[262144];
@@ -263,13 +288,12 @@ my $exe   = File::Spec->catfile( $base, $^O eq 'MSWin32' ? 'p783.exe' : 'p783' )
 open my $cfh, '>', $cfile or die $!;
 print {$cfh} $c;
 close $cfh;
-my $core = $Config::Config{archlibexp} . '/CORE';
-my $link = $^O eq 'darwin' ? '-Wl,-undefined,dynamic_lookup'
-         : $^O eq 'MSWin32' ? ''
-         : '-Wl,--unresolved-symbols=ignore-all';
+# No CORE include and no unresolved-symbol tolerance: a harness that
+# needs either is not judging the plain header, and a link failure
+# must surface as the named skip below, never a half-linked binary.
 my $cc = ( split / /, $Config::Config{cc} )[0];
-my ($build) = run_list( $cc, "-I$core", "-I" . File::Spec->catdir( $repo, 'xlib' ),
-    $cfile, '-o', $exe, ( length $link ? $link : () ), '-lm' );
+my ($build) = run_list( $cc, "-I" . File::Spec->catdir( $repo, 'xlib' ),
+    $cfile, '-o', $exe, '-lm' );
 
 SKIP: {
     skip "C seam harness did not build on this leg, leak cells named unrun never passes: $build",
