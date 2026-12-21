@@ -404,29 +404,169 @@ sub _feature_expr_holds {
     return ( $result || $group ) ? 1 : 0;
 }
 
-# The element as served for a guidance box class: the p tag
-# carrying the class in the page, with the ID from its own id
-# attribute where it stands - an attribute merely ending in
-# -id, such as data-id, is not the element's ID.
+# _tag_end($html, $start)
+# Finds the closing greater-than sign of one tag while treating
+# quoted attribute values as indivisible text.
+# Input: source HTML and the byte offset immediately after a tag name.
+# Output: byte offset of the closing greater-than sign, or undef.
+sub _tag_end {
+    my ( $html, $start ) = @_;
+    my $quote = '';
+    for my $offset ( $start .. length($html) - 1 ) {
+        my $char = substr( $html, $offset, 1 );
+        if ($quote) {
+            $quote = '' if $char eq $quote;
+            next;
+        }
+        if ( $char eq '"' || $char eq "'" ) {
+            $quote = $char;
+            next;
+        }
+        return $offset if $char eq '>';
+    }
+    return undef;
+}
+
+# _tag_attributes($text)
+# Reads actual HTML attributes without treating quoted value text as
+# additional attributes.
+# Input: the source between a tag name and its closing greater-than sign.
+# Output: a lower-case attribute-name hash; the first duplicate wins.
+sub _tag_attributes {
+    my ($text) = @_;
+    my %attributes;
+    my $length = length $text;
+    my $offset = 0;
+    while ( $offset < $length ) {
+        $offset++ while $offset < $length && substr( $text, $offset, 1 ) =~ /[\s\/]/;
+        last if $offset >= $length;
+        my $name_start = $offset;
+        $offset++ while $offset < $length && substr( $text, $offset, 1 ) !~ /[\s=<>\/]/;
+        if ( $offset == $name_start ) {
+            $offset++;
+            next;
+        }
+        my $name = lc substr( $text, $name_start, $offset - $name_start );
+        $offset++ while $offset < $length && substr( $text, $offset, 1 ) =~ /\s/;
+        my $value = '';
+        if ( $offset < $length && substr( $text, $offset, 1 ) eq '=' ) {
+            $offset++;
+            $offset++ while $offset < $length && substr( $text, $offset, 1 ) =~ /\s/;
+            if ( $offset < $length && substr( $text, $offset, 1 ) =~ /["']/ ) {
+                my $quote = substr( $text, $offset++, 1 );
+                my $value_start = $offset;
+                $offset++ while $offset < $length && substr( $text, $offset, 1 ) ne $quote;
+                $value = substr( $text, $value_start, $offset - $value_start );
+                $offset++ if $offset < $length;
+            }
+            else {
+                my $value_start = $offset;
+                $offset++ while $offset < $length && substr( $text, $offset, 1 ) !~ /[\s>]/;
+                $value = substr( $text, $value_start, $offset - $value_start );
+            }
+        }
+        $attributes{$name} = $value if !exists $attributes{$name};
+    }
+    return \%attributes;
+}
+
+# _next_tag($html, $start)
+# Finds and parses the next real tag, skipping comments and text.
+# Input: source HTML and the first byte offset to inspect.
+# Output: (tag record, next offset), or (undef, end offset).
+sub _next_tag {
+    my ( $html, $start ) = @_;
+    my $length = length $html;
+    my $offset = $start;
+    while ( $offset < $length ) {
+        my $open = index( $html, '<', $offset );
+        return ( undef, $length ) if $open < 0;
+        if ( substr( $html, $open, 4 ) eq '<!--' ) {
+            my $close = index( $html, '-->', $open + 4 );
+            return ( undef, $length ) if $close < 0;
+            $offset = $close + 3;
+            next;
+        }
+        my $source = substr( $html, $open );
+        if ( $source !~ /\A<(\/?)\s*([a-z][a-z0-9:-]*)/i ) {
+            $offset = $open + 1;
+            next;
+        }
+        my ( $closing, $tag, $head ) = ( $1, lc $2, $& );
+        my $attributes_start = $open + length $head;
+        my $end = _tag_end( $html, $attributes_start );
+        return ( undef, $length ) if !defined $end;
+        my $attribute_text = substr( $html, $attributes_start, $end - $attributes_start );
+        my $self_closing = !$closing && $attribute_text =~ /\/\s*\z/ ? 1 : 0;
+        return (
+            {
+                closing      => $closing ? 1 : 0,
+                tag          => $tag,
+                attributes   => _tag_attributes($attribute_text),
+                self_closing => $self_closing,
+            },
+            $end + 1,
+        );
+    }
+    return ( undef, $length );
+}
+
+# _markup_tags($html)
+# Tokenises the small set of served HTML that this conformance instrument
+# judges, keeping comments and raw/RCDATA contents out of the tag stream.
+# Input: served HTML text.
+# Output: ordered tag records with parsed attributes and closing state.
+sub _markup_tags {
+    my ($html) = @_;
+    my @tags;
+    my $offset = 0;
+    while ( $offset < length $html ) {
+        my ( $tag, $next ) = _next_tag( $html, $offset );
+        last if !defined $tag;
+        push @tags, $tag;
+        $offset = $next;
+        next if $tag->{closing} || $tag->{self_closing};
+        next if $tag->{tag} !~ /\A(?:script|style|textarea|title)\z/;
+        my $raw_end;
+        my $probe = $offset;
+        while ( $probe < length $html ) {
+            my $candidate = index( $html, '</', $probe );
+            last if $candidate < 0;
+            my $tail = substr( $html, $candidate );
+            if ( $tail =~ /\A<\/\Q$tag->{tag}\E(?=[\s>])/i ) {
+                $raw_end = $candidate;
+                last;
+            }
+            $probe = $candidate + 2;
+        }
+        last if !defined $raw_end;
+        $offset = $raw_end;
+    }
+    return \@tags;
+}
+
+# _served_element($html, $class)
+# Reads the first real paragraph carrying a guidance-box class.
+# Input: source HTML and the class name to find.
+# Output: element record with its own class, ID and inline declarations.
 sub _served_element {
     my ( $html, $class ) = @_;
     my $element = { tag => 'p', class => $class, id => '', inline => {}, inline_important => {} };
-    if ( $html =~ /<(p)\b[^>]*?\sclass="[^"]*\b\Q$class\E\b[^"]*"[^>]*>/ ) {
-        my $tag = $&;
-        # The element keeps its complete class list, not only
-        # the sought class: a rule naming a further class it
-        # carries must be able to match it (PR 367, item AA14).
-        # The attribute is read by its whole name, at an
-        # attribute-name boundary as the id reader below: the
-        # tail of a longer name, data-class, is not the class
-        # attribute (PR 367, comment 4915063907).
-        $element->{class} = $1 if $tag =~ /(?:^|\s)class="([^"]*)"/;
-        $element->{id} = $1 if $tag =~ /(?:^|\s)id="([^"]*)"/;
-        if ( $tag =~ /(?:^|\s)style="([^"]*)"/ ) {
-            my ( $decl, $important ) = _parse_declarations($1);
+    for my $tag ( @{ _markup_tags($html) } ) {
+        next if $tag->{closing} || $tag->{tag} ne 'p';
+        my $attributes = $tag->{attributes};
+        my $classes = $attributes->{class} // '';
+        next if !grep { $_ eq $class } split /\s+/, $classes;
+        # Keep the complete class list so additional class selectors
+        # remain available to the rule matcher (PR 367, item AA14).
+        $element->{class} = $classes;
+        $element->{id} = $attributes->{id} // '';
+        if ( exists $attributes->{style} ) {
+            my ( $decl, $important ) = _parse_declarations( $attributes->{style} );
             $element->{inline}           = $decl;
             $element->{inline_important} = $important;
         }
+        last;
     }
     return $element;
 }
@@ -440,35 +580,39 @@ my %VOID = map { $_ => 1 } qw(area base br col embed hr img input link meta
 # from the served markup: the tag stack standing open at the
 # element's own tag, nearest first, each as { tag, class, id }
 # with its inline declarations carried beside them.
+# Input: source HTML and the class name to find.
+# Output: nearest-first ancestor records, or an empty array reference.
 sub _ancestor_chain {
     my ( $html, $class ) = @_;
     my @stack;
-    while ( $html =~ /<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/gis ) {
-        my ( $closing, $tag, $attrs ) = ( $1, lc $2, $3 );
-        if ($closing) {
-            pop @stack while @stack && $stack[-1]{tag} ne $tag;
+    for my $tag ( @{ _markup_tags($html) } ) {
+        if ( $tag->{closing} ) {
+            pop @stack while @stack && $stack[-1]{tag} ne $tag->{tag};
             pop @stack;
             next;
         }
-        my %node = ( tag => $tag, class => '', id => '', inline => {}, inline_important => {} );
-        $node{class} = $1 if $attrs =~ /(?:^|\s)class="([^"]*)"/;
-        $node{id}    = $1 if $attrs =~ /(?:^|\s)id="([^"]*)"/;
+        my $attributes = $tag->{attributes};
+        my %node = (
+            tag              => $tag->{tag},
+            class            => $attributes->{class} // '',
+            id               => $attributes->{id} // '',
+            inline           => {},
+            inline_important => {},
+        );
         # The node carries its inline declarations, parsed by
         # the file's own declaration parser, so the
         # inheritance walk resolves a styled ancestor as
         # written instead of passing it as unstyled
         # (PR 367, comment 4915063923).
-        if ( $attrs =~ /(?:^|\s)style="([^"]*)"/ ) {
-            my ( $decl, $important ) = _parse_declarations($1);
+        if ( exists $attributes->{style} ) {
+            my ( $decl, $important ) = _parse_declarations( $attributes->{style} );
             $node{inline}           = $decl;
             $node{inline_important} = $important;
         }
         if ( grep { $_ eq $class } split /\s+/, $node{class} ) {
             return [ reverse @stack ];
         }
-        push @stack, \%node
-            unless $attrs =~ /\/\s*$/
-            || $VOID{$tag};
+        push @stack, \%node unless $tag->{self_closing} || $VOID{ $tag->{tag} };
     }
     return [];
 }
