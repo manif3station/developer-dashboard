@@ -3785,7 +3785,9 @@ my $assert_stop_stderr_798 = sub {
 # distinct non-master pids, workers many on Mac and none elsewhere.
 my $assert_unproven_798 = sub {
     my ( $stderr, $port, $master, $name ) = @_;
-    my @lines = grep { /listener pid/ } $stderr =~ /.*\n/g;
+    # Unterminated tail included (798 hostile 5): a final listener
+    # line with no newline is a line present, never dropped.
+    my @lines = grep { /listener pid/ } $stderr =~ /.*\n|.+\z/g;
     my %seen; my $good = @lines == ( $^O eq 'darwin' ? $workers_798 : 0 );
     for my $line (@lines) {
         my $pid = $unproven_line_798->( $line, $port );
@@ -3799,8 +3801,13 @@ my $assert_unproven_798 = sub {
 # count would never see it (798 hostile read 2).
 my $census_text_798 = $census_warning_798; chomp $census_text_798;
 my $census_count_798 = sub {
-    my $needle = $^O eq 'darwin' ? $census_warning_798 : $census_text_798;
-    my $n = () = $_[0] =~ /\Q$needle\E/g; return $n;
+    my $text = () = $_[0] =~ /\Q$census_text_798\E/g;
+    return $text if $^O ne 'darwin';
+    # Darwin exactness without blindness (798 hostile 5): an extra
+    # CRLF or unterminated census line makes text exceed exact, and
+    # -1 never equals an expected count.
+    my $exact = () = $_[0] =~ /\Q$census_warning_798\E/g;
+    return $text == $exact ? $exact : -1;
 };
 
 # Faye premise (798): an exact-warning cell needs a staged, asserted
@@ -3962,6 +3969,11 @@ my $restart_warning_798 = qr/d2 (?:stop|command|collector supervisor|web end):|d
 is( scalar( () = $progress_restart_stderr =~ /$restart_warning_798/g ), 0, 'progress restart with no standing serve carries no stop or start warning of any enumerated class in its board (798)' );
 is( $census_count_798->($progress_stop_stderr), $^O eq 'darwin' ? 1 : 0, 'progress stop carries the exact Mac census warning once, none elsewhere (798)' );
 $assert_unproven_798->( $progress_stop_stderr, $progress_restart_port, $progress_pid_798, 'progress stop listener lines are exactly the premised Mac workers, none elsewhere (798)' );
+# Whole warning accounting in the stop board (798 hostile 5): the
+# census line plus premised workers are the only warnings any
+# enumerated class may contribute on Mac, none elsewhere - an extra
+# family/companion/IO warning hiding in board noise reds.
+is( scalar( () = $progress_stop_stderr =~ /$restart_warning_798/g ), $^O eq 'darwin' ? 1 + $workers_798 : 0, 'progress stop board carries no warning beyond the premised Mac census and workers (798)' );
 like( $progress_stop_stderr, qr/d2 stop progress/, 'd2 stop progress output prints the task-board title when enabled' );
 like( $progress_stop_stderr, qr/\[OK\] Stop dashboard web service/, 'd2 stop progress output marks the web shutdown task complete' );
 
