@@ -1534,7 +1534,9 @@ loading it would: unreadable is never absent.
 
 =head2 save_page_with_ordering
 
-Takes a page document and an ordering hash. With ordering, the
+Takes a page document and an ordering hash, or undef for the
+ordinary unmarked save, which the sole caller passes where the
+ordering field is absent. With ordering, the
 save is judged on the server under a per-page lock by three
 things together: the SHA-256 revision of the base the editor
 started from, an editor token, and a sequence. A page not yet
@@ -1546,7 +1548,12 @@ undef, never a silent win over work it did not start from; an
 accepted save returns true and the revision left standing. No
 409 is made here: that answer belongs to the web layer. Without
 the per-page lock no ordered save is made - the method dies
-before writing, and the page on disk is unchanged.
+before writing, and the page on disk is unchanged. With undef,
+no base is judged and the page saves whole, a missing per-page
+lock does not make the save die, a held lock has its editor
+sequence cleared because the standing bytes are no editor's
+carrier, and the method returns true and the revision left
+standing.
 
 A deleted page can be recreated by a later save, and a forged
 sequence wedges only its own editor token, a fresh editor being
