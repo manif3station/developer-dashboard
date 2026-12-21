@@ -1771,7 +1771,11 @@ is( $payload_child->{detail} // '', 'PAYLOAD_DETAIL',
     'submenu premise: the same item reaches the helper with '
       . 'its detail' );
 
-done_testing();
+# Issue 796: the count is fixed - no skip, no platform
+# conditional, one fixed three-key loop, the two shape K
+# TODOs included - so a dropped cell, a premise above
+# included, reds the plan instead of vanishing silently.
+done_testing(177);
 
 __END__
 
