@@ -49,7 +49,8 @@ my $header = do {
     <$fh>;
 };
 
-# Scenarios: [name, path-key, expected-key-or-empty, repeats]
+# Scenarios: [name, path-key, expected-key-or-empty, repeats,
+#             optional home-key, cwd-key, env,home,ancestor counts]
 # Keys resolved after staging below.
 my @scenarios = (
     [ 'env first match, whole tail behind it',      'env1x',    'env1',    1 ],
@@ -63,6 +64,13 @@ my @scenarios = (
     [ 'empty path early return',                    'empty',    '',        1 ],
     [ 'NULL path early return',                     'null',     '',        1 ],
     [ '200 matching calls in one process',          'homex',    'homedd',  200 ],
+    # Nora attack fault 1: no existing home layer at all (nh=0 in the
+    # premise), so only the home_runtime_path push can match a path
+    # under the not-yet-created home .developer-dashboard. Dropping
+    # that push greens every cell above and reds this result cell.
+    # Two ancestors stand behind it, so the tail leak is judged too.
+    [ 'nonexistent home runtime match, ancestors behind it',
+      'home2x', 'home2dd', 1, 'home2', 'cwd2', '2,0,2' ],
 );
 
 # Plan: 1 comment + 2 tracker selftest + per scenario 5
@@ -94,6 +102,42 @@ $p{elsex} = File::Spec->catfile( $base, 'elsewhere', 'x' );
 $p{evilx} = File::Spec->catfile( $home, '.developer-dashboard-evil', 'x' );
 $p{empty} = '';
 $p{null}  = '__NULL__';
+# Second home with NO .developer-dashboard and NO .d2: the home
+# runtime candidate is the not-yet-created primary, unmasked.
+$p{home2}   = File::Spec->catdir( $base, 'home-no-layer' );
+$p{cwd2}    = File::Spec->catdir( $p{home2}, 'a', 'b', 'c' );
+$p{home2dd} = File::Spec->catdir( $p{home2}, '.developer-dashboard' );
+$p{home2x}  = File::Spec->catfile( $p{home2dd}, 'state', 'x' );
+make_path( $p{cwd2},
+    File::Spec->catdir( $p{home2}, 'a', '.developer-dashboard' ),
+    File::Spec->catdir( $p{home2}, 'a', 'b', '.developer-dashboard' ) );
+
+# Nora attack fault 2: every external command runs list-form, no
+# shell at all, so a TMPDIR (or repo, or CORE) path carrying spaces
+# is one argument, never a build failure that skips the leak cells
+# on a leg that could judge them. Output goes through a file so
+# stdout and stderr are both kept without a pipe to deadlock.
+sub run_list {
+    my (@cmd) = @_;
+    my $log = File::Temp->new;
+    my $logpath = "$log";
+    close $log;
+    my $rc;
+    {
+        open my $save_out, '>&', \*STDOUT or die $!;
+        open my $save_err, '>&', \*STDERR or die $!;
+        open STDOUT, '>', $logpath or die $!;
+        open STDERR, '>&', \*STDOUT or die $!;
+        $rc = system { $cmd[0] } @cmd;
+        open STDOUT, '>&', $save_out or die $!;
+        open STDERR, '>&', $save_err or die $!;
+    }
+    open my $lfh, '<', $logpath or die $!;
+    local $/;
+    my $out = <$lfh>;
+    close $lfh;
+    return ( $out // '', $rc );
+}
 
 my $c = <<'C';
 #define PERL_NO_GET_CONTEXT
@@ -224,26 +268,30 @@ my $link = $^O eq 'darwin' ? '-Wl,-undefined,dynamic_lookup'
          : $^O eq 'MSWin32' ? ''
          : '-Wl,--unresolved-symbols=ignore-all';
 my $cc = ( split / /, $Config::Config{cc} )[0];
-my $build = qx{$cc -I$core -I$repo/xlib $cfile -o $exe $link -lm 2>&1};
+my ($build) = run_list( $cc, "-I$core", "-I" . File::Spec->catdir( $repo, 'xlib' ),
+    $cfile, '-o', $exe, ( length $link ? $link : () ), '-lm' );
 
 SKIP: {
     skip "C seam harness did not build on this leg, leak cells named unrun never passes: $build",
         2 + 5 * scalar @scenarios if !-x $exe;
 
-    my $self = qx{$exe selftest};
+    my ($self) = run_list( $exe, 'selftest' );
     like( $self, qr/\bdelta=1\b/, 'tracker premise: a deliberate leak is counted' );
     like( $self, qr/\berrors=1\b/, 'tracker premise: a deliberate double free is counted' );
 
     for my $s (@scenarios) {
-        my ( $name, $key, $want, $repeats ) = @{$s};
+        my ( $name, $key, $want, $repeats, $home_key, $cwd_key, $counts ) = @{$s};
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = "$p{env1}\n$p{env2}";
-        my $out = qx{$exe $home $cwd "$p{$key}" $repeats 2>&1};
-        my $rc  = $? >> 8;
+        my ( $out, $status ) = run_list( $exe,
+            $home_key ? $p{$home_key} : $home,
+            $cwd_key  ? $p{$cwd_key}  : $cwd,
+            $p{$key}, $repeats );
+        my $rc = $status >> 8;
         my ($ne, $nh, $na, $unstable, $result) =
             $out =~ /ne=(\d+) nh=(\d+) na=(\d+) unstable=(\d+) result=(.*)/;
         my ($delta, $errors) = $out =~ /delta=(-?\d+) errors=(\d+)/;
-        is( "$ne,$nh,$na", '2,2,2',
-            "$name: premise, 2 env + 2 home + home runtime + 2 ancestors staged, a tail truly stands" )
+        is( "$ne,$nh,$na", $counts // '2,2,2',
+            "$name: premise, env,home,ancestor builder counts as staged plus the home runtime push, a tail truly stands" )
             or diag $out;
         is( $rc, 0, "$name: harness exits clean" ) or diag $out;
         my $got = ( defined $result && length $result ) ? ( Cwd::abs_path($result) // $result ) : '';
@@ -268,8 +316,9 @@ t/1289-issue783-candidate-tail.t - issue 783 ps1 candidate tail leak
 Pins runtime_layer_root_for in xlib/Ps1Engine.h freeing every
 candidate string on every road except the one the caller owns:
 environment, exact, home alias, home primary, shallow and last
-ancestor matches, no match, sibling prefix, empty and NULL early
-returns, and 200 matching calls in one process holding steady,
+ancestor matches, the not-yet-created home runtime with no
+existing home layer to mask it, no match, sibling prefix, empty
+and NULL early returns, and 200 matching calls in one process holding steady,
 with the same layer chosen throughout and the admitting comment
 gone.
 
