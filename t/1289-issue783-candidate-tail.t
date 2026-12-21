@@ -97,6 +97,19 @@ my @scenarios = (
       'nestedx', 'env1', 1, undef, undef, '2,2,2', [ 'env1', 'nested' ] ],
     [ 'nested env layer before its outer, first distinct match wins',
       'nestedx', 'nested', 1, undef, undef, '2,2,2', [ 'nested', 'env1' ] ],
+    # Nora attack: those two judge only the inside branch, since
+    # nested/x is a descendant of both roots. The function has a
+    # second match branch with its own break, the strcmp exact one,
+    # and an exact-only last-match road greened every cell above
+    # because no later candidate contains the only exact root. So
+    # the path is the nested root itself, both orders: exact first
+    # must win over the distinct outer root that contains it, and
+    # the containing outer standing first must win too. Path and
+    # env entry are the same string, so strcmp is exact on every leg.
+    [ 'exact nested root before its containing outer, first match wins',
+      'nested', 'nested', 1, undef, undef, '2,2,2', [ 'nested', 'env1' ] ],
+    [ 'containing outer before the exact nested root, first match wins',
+      'nested', 'env1', 1, undef, undef, '2,2,2', [ 'env1', 'nested' ] ],
 );
 
 # Plan: 1 comment + 2 tracker selftest + 2 harness argv guards + per scenario 5
@@ -442,7 +455,9 @@ Pins runtime_layer_root_for in xlib/Ps1Engine.h freeing every
 candidate string on every road except the one the caller owns:
 environment, exact, home alias, home primary, shallow and last
 ancestor matches, two distinct nested roots both matching one
-path in each order so the first match is judged, the
+path in each order so the first match is judged on both the
+inside branch and, with the nested root itself as the path, the
+exact strcmp branch, the
 not-yet-created home runtime with no existing home layer to mask it, no match, sibling prefix, empty
 and NULL early returns, and 200 matching calls in one process holding steady,
 with the same layer chosen throughout and the admitting comment
