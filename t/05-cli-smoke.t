@@ -3930,6 +3930,42 @@ $assert_stop_stderr_798->( $json_stop_stderr, $json_restart_port, $json_pid_798,
 like( $json_stop_stdout, qr/"collectors"\s*:/, 'd2 stop -o json prints the legacy machine-readable payload' );
 
 $assert_gone_798->( $json_pid_798, $json_restart_port, 'the json serve is gone, pid and port, before the clean progress restart (798)' );
+# Board labels premised, never any name in a charset (798 loop-back
+# 11): stop rows can only be loops with a pidfile standing before the
+# command (running_loops reads exactly those; a loop dying in between
+# only shrinks the board, subset stays true), start rows only the
+# non-manual configured collectors - builtin, layered and skill alike
+# through Config itself - with disabled named, since a disabled start
+# row legitimately never leaves pending. Plain repo has no local root
+# (asserted above), so this cwd resolves the same layers both commands do.
+my $board_names_798 = sub {
+    my $paths = Developer::Dashboard::PathRegistry->new_from_all_folders;
+    require Developer::Dashboard::Config;
+    my ( %stop, %start );
+    # Every hashed state root, not this process's cached one: the
+    # restart runs from the plain repo and its loops land under that
+    # root, which a HOME-cwd registry never sees (shown live: a healthy
+    # housekeeper stop board red against an empty premise).
+    my $base = dirname( dirname( Developer::Dashboard::FileRegistry->new( paths => $paths )->web_state ) );
+    my @roots = ( $paths->collectors_root );
+    if ( opendir my $dh, $base ) {
+        push @roots, map { File::Spec->catdir( $base, $_, 'collectors' ) } grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+        closedir $dh;
+    }
+    for my $root (@roots) {
+        next if !opendir my $dh, $root;
+        for my $entry ( readdir $dh ) { $stop{$1} = 1 if $entry =~ /^(.+)\.pid$/ }
+        closedir $dh;
+    }
+    for my $job ( @{ Developer::Dashboard::Config->for_paths($paths)->collectors } ) {
+        next if ref($job) ne 'HASH';
+        my $schedule = $job->{schedule} || ( $job->{cron} ? 'cron' : $job->{interval} ? 'interval' : 'manual' );
+        next if $schedule eq 'manual';
+        $start{ $job->{name} || '(unnamed)' } = $job->{disable} ? 1 : 0;
+    }
+    return { stop => \%stop, start => \%start };
+};
+my $restart_names_798 = $board_names_798->();
 my $progress_restart_port = _find_free_port();
 my ( $progress_restart_stdout, $progress_restart_stderr, $progress_restart_exit ) = _sh_capture(
     "cd '$plain_repo' && $perl -I'$repo/lib' '$repo/bin/d2' restart --host 127.0.0.1 --port $progress_restart_port",
@@ -3940,6 +3976,7 @@ like( $progress_restart_stderr, qr/d2 restart progress/, 'd2 restart progress ou
 like( $progress_restart_stderr, qr/\[ \] Stop dashboard web service/, 'd2 restart progress output prints the full task list before work begins' );
 like( $progress_restart_stderr, qr/-> Start dashboard web service|\[OK\] Start dashboard web service/, 'd2 restart progress output updates the web start task while work runs' );
 my $progress_pid_798 = $assert_standing_798->( $progress_restart_port, 'the progress serve is standing before its stop (798)' );
+my $stop_names_798 = $board_names_798->();
 my ( $progress_stop_stdout, $progress_stop_stderr, $progress_stop_exit ) = capture {
     local $ENV{DEVELOPER_DASHBOARD_PROGRESS} = 1;
     local $ENV{PERL5OPT} if _coverage_requested();
@@ -3991,14 +4028,21 @@ is( scalar( () = $progress_stop_stderr =~ /$restart_warning_798/g ), $^O eq 'dar
 # are the premised Mac stop warnings themselves, exact; remaining
 # stderr must be boards and not one other byte. Windows text-mode
 # STDERR may end board lines CRLF; elsewhere LF only.
-my $board_stderr_ok_798 = sub {    # (stderr, title, port, master, expect warnings, os)
-    my ( $stderr, $title, $port, $master, $expect, $os ) = @_;
+my $board_stderr_ok_798 = sub {    # (stderr, title, port, master, expect warnings, os, premised names)
+    my ( $stderr, $title, $port, $master, $expect, $os, $names ) = @_;
     my @lines = $stderr =~ /.*\n/g;
     return 0 if !@lines || join( '', @lines ) ne $stderr;
-    my ( @boards, @warnings );
+    my ( @boards, @warnings, @warning_at );
     for my $line (@lines) {
         if ( $expect && ( $line eq $census_warning_798 || defined $unproven_line_798->( $line, $port ) ) ) {
-            push @warnings, $line; next;
+            # Placement (798 loop-back 11): the initial board renders
+            # before any stop work and the warnings fire during
+            # stop_web, before its done render - never before the
+            # first board, never inside a render, never after the last.
+            return 0 if !@boards;
+            push @warnings, $line;
+            push @warning_at, [ scalar @boards, scalar @{ $boards[-1] } ];
+            next;
         }
         my $text = $line; $text =~ s/\n\z//;
         $text =~ s/\r\z// if $os eq 'MSWin32';
@@ -4030,14 +4074,38 @@ my $board_stderr_ok_798 = sub {    # (stderr, title, port, master, expect warnin
         }
     }
     return 0 if grep { $_->[0] ne '[ ]' } @{ $boards[0] };
-    return 0 if $boards[-1][0][0] ne '[OK]';
-    return 0 if $title eq 'd2 restart progress' && $boards[-1][-1][0] ne '[OK]';
+    # No duplicate label, product order only (stop web, stop collectors,
+    # start collectors, start web), every collector premised by name,
+    # and every row finished in the final board - a disabled start row
+    # alone stays pending, exactly as the product leaves it (798
+    # loop-back 11). A consistent extra row reds here.
+    my %label_seen;
+    return 0 if grep { $label_seen{$_}++ } @labels;
+    my $phase = 0;
+    for my $i ( 0 .. $#labels ) {
+        my $label = $labels[$i];
+        my $row_phase =
+            $label eq 'Stop dashboard web service'  ? 0
+          : $label =~ /^Stop collector /             ? 1
+          : $label =~ /^Start collector /            ? 2
+          :                                            3;
+        return 0 if $row_phase < $phase;
+        $phase = $row_phase;
+        my $want = '[OK]';
+        if ( $label =~ /^Stop collector (.+)$/ ) { return 0 if !$names->{stop}{$1} }
+        elsif ( $label =~ /^Start collector (.+)$/ ) {
+            return 0 if !exists $names->{start}{$1};
+            $want = '[ ]' if $names->{start}{$1};
+        }
+        return 0 if $boards[-1][$i][0] ne $want;
+    }
+    return 0 if grep { $_->[0] >= @boards || $_->[1] != @labels } @warning_at;
     return 1;
 };
-ok( $board_stderr_ok_798->( $progress_restart_stderr, 'd2 restart progress', $progress_restart_port, $progress_pid_798, 0, $^O ),
+ok( $board_stderr_ok_798->( $progress_restart_stderr, 'd2 restart progress', $progress_restart_port, $progress_pid_798, 0, $^O, $restart_names_798 ),
     'progress restart stderr is permitted boards only, no other byte (798)' )
   or diag "stderr was: [$progress_restart_stderr]";
-ok( $board_stderr_ok_798->( $progress_stop_stderr, 'd2 stop progress', $progress_restart_port, $progress_pid_798, $^O eq 'darwin' ? 1 : 0, $^O ),
+ok( $board_stderr_ok_798->( $progress_stop_stderr, 'd2 stop progress', $progress_restart_port, $progress_pid_798, $^O eq 'darwin' ? 1 : 0, $^O, $stop_names_798 ),
     'progress stop stderr is permitted boards plus the premised Mac warnings only, no other byte (798)' )
   or diag "stderr was: [$progress_stop_stderr]";
 like( $progress_stop_stderr, qr/d2 stop progress/, 'd2 stop progress output prints the task-board title when enabled' );
