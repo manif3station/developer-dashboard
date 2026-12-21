@@ -45,6 +45,26 @@ jobs:
         with:
           perl-version: '5.40'
 
+      - name: Configure Strawberry Expat for XML::Parser
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perl = (Get-Command perl).Source
+          $strawberry = Split-Path (Split-Path (Split-Path $perl -Parent) -Parent) -Parent
+          $include = Join-Path $strawberry 'c\include'
+          $library = Join-Path $strawberry 'c\lib'
+          $binary = Join-Path $strawberry 'c\bin'
+          if (-not (Test-Path (Join-Path $include 'expat.h'))) {
+            throw "Strawberry Expat header is missing: $include"
+          }
+          if (-not (Get-ChildItem -Path $library -Filter '*expat*' -ErrorAction SilentlyContinue)) {
+            throw "Strawberry Expat library is missing: $library"
+          }
+          "EXPATINCPATH=$include" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "EXPATLIBPATH=$library" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $binary | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Output "Using native Strawberry Perl at $perl with Expat from $strawberry"
+
       - name: Install project prerequisites
         run: cpanm --installdeps --notest .
 
