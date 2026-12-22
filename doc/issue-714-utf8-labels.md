@@ -9,6 +9,10 @@ start a complete scalar counts once. The helper stops at the string's NUL
 terminator and does not inspect bytes after it. Valid UTF-8 labels and their
 rendered output remain unchanged.
 
+The engine and ticket pin share the portable helper definitions in
+`xlib/Utf8Bounds.h`. Native Windows runs compile and exercise the helper
+directly; Unix runs also exercise the complete tmux renderer path.
+
 Run the ticket regression with:
 
 ```sh

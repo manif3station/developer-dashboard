@@ -22,9 +22,42 @@ my $source = <<'C_SOURCE';
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include "Utf8Bounds.h"
+typedef struct { char *data; size_t len; size_t cap; } Buf;
+/* Initialize the bounded copy buffer.
+ * Input: b points to writable buffer storage.
+ * Output: b is empty and ready to receive bytes.
+ */
+static void buf_init(Buf *b) { b->data = NULL; b->len = 0; b->cap = 0; }
+/* Append n bytes to the bounded copy buffer.
+ * Input: b is writable; s points to n readable bytes.
+ * Output: b contains the appended bytes and a trailing NUL.
+ */
+static void buf_putn(Buf *b, const char *s, size_t n) {
+    size_t needed = b->len + n + 1;
+    if (needed > b->cap) {
+        size_t capacity = b->cap ? b->cap : 16;
+        while (capacity < needed) capacity *= 2;
+        char *data = (char *)realloc(b->data, capacity);
+        if (!data) abort();
+        b->data = data;
+        b->cap = capacity;
+    }
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+/* Release buffer storage and restore its empty state.
+ * Input: b points to an initialized buffer.
+ * Output: allocated storage is freed and b is empty.
+ */
+static void buf_free(Buf *b) { free(b->data); buf_init(b); }
+#else
 #include <sys/stat.h>
 typedef struct stat Stat_t;
 #include "Ps1Engine.h"
+#endif
 
 static int decode_hex(const char *text, unsigned char *bytes, size_t capacity) {
     size_t length = strlen(text);
@@ -39,8 +72,13 @@ static int decode_hex(const char *text, unsigned char *bytes, size_t capacity) {
 }
 
 int main(int argc, char **argv) {
-    if (argc >= 3 && strcmp(argv[1], "render") == 0)
+    if (argc >= 3 && strcmp(argv[1], "render") == 0) {
+#ifndef _WIN32
         return ps1_run(argv + 2, argc - 2);
+#else
+        return 2;
+#endif
+    }
     if (argc == 2 && strcmp(argv[1], "surface") == 0) {
         for (unsigned int lead = 1; lead <= 255; lead++) {
             unsigned char valid[5] = { (unsigned char)lead, 0x80, 0x80, 0x80, 0 };
@@ -65,7 +103,8 @@ int main(int argc, char **argv) {
         size_t count = utf8_count((const char *)bytes);
         Buf first;
         buf_init(&first);
-        utf8_first_char((const char *)bytes, &first);
+        if (utf8_first_char_len((const char *)bytes))
+            buf_putn(&first, (const char *)bytes, utf8_first_char_len((const char *)bytes));
         printf("%zu %zu %zu", first_length, count, first.len);
         for (size_t i = 0; i < first.len; i++) printf(" %02X", (unsigned char)first.data[i]);
         putchar('\n');
@@ -88,7 +127,8 @@ int main(int argc, char **argv) {
         unsigned char bytes[] = { 0xF0, 0, 'X', 'Y', 0 };
         Buf first;
         buf_init(&first);
-        utf8_first_char((const char *)bytes, &first);
+        if (utf8_first_char_len((const char *)bytes))
+            buf_putn(&first, (const char *)bytes, utf8_first_char_len((const char *)bytes));
         printf("%zu", first.len);
         for (size_t i = 0; i < first.len; i++) printf(" %02X", (unsigned char)first.data[i]);
         putchar('\n');
@@ -110,7 +150,10 @@ my $object = $builder->compile(
     include_dirs => [ File::Spec->catdir( $REPO, 'xlib' ) ],
 );
 my $program = $builder->link_executable( objects => [$object], exe_file => $PROGRAM );
-ok( -x $program, 'the product Ps1Engine header compiles into the focused probe' );
+my $compile_message = $^O eq 'MSWin32'
+    ? 'the shared UTF-8 bounds header compiles into the focused Windows probe'
+    : 'the product Ps1Engine header compiles into the focused probe';
+ok( -x $program, $compile_message );
 
 # _run_probe($args...)
 # Runs the temporary probe against functions compiled directly from
@@ -198,6 +241,10 @@ open my $header_fh, '<:raw', $header or die "read $header: $!";
 local $/;
 my $header_source = <$header_fh>;
 close $header_fh or die "close $header: $!";
+my $bounds_path = File::Spec->catfile( $REPO, 'xlib', 'Utf8Bounds.h' );
+open my $bounds_fh, '<:raw', $bounds_path or die "read $bounds_path: $!";
+my $bounds_source = <$bounds_fh>;
+close $bounds_fh or die "close $bounds_path: $!";
 my @engine_sources = grep { -f $_ && /\.(?:c|h)\z/ }
     glob File::Spec->catfile( $REPO, 'xlib', '*' );
 my $engine_source = '';
@@ -206,22 +253,24 @@ for my $engine_path (@engine_sources) {
     $engine_source .= "\n/* FILE: $engine_path */\n" . <$engine_fh>;
     close $engine_fh or die "close $engine_path: $!";
 }
-is( scalar @engine_sources, 6, 'source census enumerates all C and header files in xlib' );
-my @length_calls = $header_source =~ /\butf8_char_len\s*\(/g;
+is( scalar @engine_sources, 7, 'source census enumerates all C and header files in xlib' );
+my @length_calls = $bounds_source =~ /\butf8_char_len\s*\(/g;
 my @engine_length_calls = $engine_source =~ /\butf8_char_len\s*\(/g;
 is( scalar @length_calls, 3,
-    'Ps1Engine.h has one lead-length definition and only the count and first-character callers' );
+    'Utf8Bounds.h has one lead-length definition and only the count and first-character callers' );
 is( scalar @engine_length_calls, 3,
     'engine-wide census finds no second utf8_char_len definition or call site' );
-my $without_length_definition = $header_source;
+my $without_length_definition = $bounds_source;
 $without_length_definition =~ s/\bstatic\s+size_t\s+utf8_char_len\s*\([^)]*\)\s*\{.*?^\}//ms;
 my @remaining_length_calls = $without_length_definition =~ /\butf8_char_len\s*\(/g;
 is( scalar @remaining_length_calls, 2,
     'source census leaves exactly the centralized count and first-character callers' );
-my $length_body = $header_source =~ /\bstatic\s+size_t\s+utf8_char_len\s*\([^)]*\)\s*\{(.*?)^\}/ms
+my $length_body = $bounds_source =~ /\bstatic\s+size_t\s+utf8_char_len\s*\([^)]*\)\s*\{(.*?)^\}/ms
   ? $1
   : '';
 ok( $length_body ne '', 'source census finds the central UTF-8 length helper body' );
+like( $header_source, qr/utf8_first_char_len\(s\)/,
+    'Ps1Engine first-character copying uses the portable bounded length helper' );
 my @lead_masks = $engine_source =~ /(?:\*\s*)?[A-Za-z_]\w*\s*&\s*0x(?:C0|E0|F0|F8)\b/gi;
 my @body_lead_masks = $length_body =~ /(?:\*\s*)?[A-Za-z_]\w*\s*&\s*0x(?:C0|E0|F0|F8)\b/gi;
 is( scalar @lead_masks, scalar @body_lead_masks,
@@ -243,26 +292,30 @@ my $width = _run_probe( 'width', $candidate_hex, 244 );
 is_deeply( $width, [ 0, 244 ],
     'the tmux exact-width decision uses the product count and keeps the truncated-label candidate within width' );
 
-my $home = File::Spec->catdir( "$WORK", 'home' );
-my $repo = File::Spec->catdir( $home, 'projects', 'issue714-repository' );
-make_path( File::Spec->catdir( $repo, '.git' ) );
-my $config_file = File::Spec->catfile( $repo, '.developer-dashboard.json' );
-my $long_icon = 'A' x 240;
-open my $config_fh, '>:raw', $config_file or die "write $config_file: $!";
-print {$config_fh}
-  '{"collectors":['
-  . '{"name":"long","command":"true","cwd":"home","interval":60,'
-  . '"indicator":{"name":"long","icon":"' . $long_icon . '","priority":1}},'
-  . '{"name":"truncated","command":"true","cwd":"home","interval":60,'
-  . '"indicator":{"name":"truncated","label":"' . "\xF0" . '","priority":2}}]}'
-  or die "write $config_file: $!";
-close $config_fh or die "close $config_file: $!";
-my ( $tmux_output, $tmux_error, $tmux_exit ) = _run_render( $home, $repo );
-is( $tmux_exit, 0, 'the C tmux renderer handles a truncated repository-config label' );
-is( $tmux_error, '', 'the C tmux renderer reports no unexpected error' );
-my $expected_top = "\xF0\x9F\x9A\xA8" . $long_icon . ' ' . "\xF0\x9F\x9A\xA8\xF0";
-is( $tmux_output, $expected_top,
-    'the real tmux width-244 path keeps the exactly fitting truncated-label candidate on top' );
+SKIP: {
+    skip 'Windows compiles the portable helper; the full Ps1Engine renderer probe requires its Unix APIs', 3
+        if $^O eq 'MSWin32';
+    my $home = File::Spec->catdir( "$WORK", 'home' );
+    my $repo = File::Spec->catdir( $home, 'projects', 'issue714-repository' );
+    make_path( File::Spec->catdir( $repo, '.git' ) );
+    my $config_file = File::Spec->catfile( $repo, '.developer-dashboard.json' );
+    my $long_icon = 'A' x 240;
+    open my $config_fh, '>:raw', $config_file or die "write $config_file: $!";
+    print {$config_fh}
+      '{"collectors":['
+      . '{"name":"long","command":"true","cwd":"home","interval":60,'
+      . '"indicator":{"name":"long","icon":"' . $long_icon . '","priority":1}},'
+      . '{"name":"truncated","command":"true","cwd":"home","interval":60,'
+      . '"indicator":{"name":"truncated","label":"' . "\xF0" . '","priority":2}}]}'
+      or die "write $config_file: $!";
+    close $config_fh or die "close $config_file: $!";
+    my ( $tmux_output, $tmux_error, $tmux_exit ) = _run_render( $home, $repo );
+    is( $tmux_exit, 0, 'the C tmux renderer handles a truncated repository-config label' );
+    is( $tmux_error, '', 'the C tmux renderer reports no unexpected error' );
+    my $expected_top = "\xF0\x9F\x9A\xA8" . $long_icon . ' ' . "\xF0\x9F\x9A\xA8\xF0";
+    is( $tmux_output, $expected_top,
+        'the real tmux width-244 path keeps the exactly fitting truncated-label candidate on top' );
+}
 
 done_testing();
 
@@ -276,7 +329,7 @@ t/1252-issue714-utf8-bounds.t - bound UTF-8 sizing in the C prompt engine
 
 =head1 PURPOSE
 
-This ticket-only test compiles the real C prompt engine header into a temporary probe and judges the lead-byte sizing and first-character routines directly.
+This ticket-only test compiles the shared UTF-8 bounds header into a temporary probe on every platform. Unix also compiles the full C prompt engine header and judges the tmux renderer path.
 
 =head1 WHY IT EXISTS
 
@@ -284,7 +337,7 @@ Issue 714 found that the C prompt engine trusted a UTF-8 lead byte's nominal wid
 
 =head1 WHEN TO USE
 
-Run this file when changing C UTF-8 sizing, prompt width counting, or compact first-character rendering in xlib/Ps1Engine.h.
+Run this file when changing C UTF-8 sizing, prompt width counting, or compact first-character rendering in xlib/Utf8Bounds.h or xlib/Ps1Engine.h.
 
 =head1 HOW TO USE
 
@@ -292,11 +345,11 @@ Run the ticket-only pin from the repository root with:
 
   prove -lv t/1252-issue714-utf8-bounds.t
 
-The test asks ExtUtils::CBuilder to compile a temporary C probe that includes the repository's Ps1Engine.h. It enumerates every non-NUL lead byte, valid and truncated widths, valid Unicode boundaries, invalid continuations, overlong values, surrogates, and out-of-range scalars. It also checks invalid-byte counting, first-character copying at NUL, and the code-point count used by an exact-width tmux candidate. The temporary probe is removed with the test's temporary directory.
+The test asks ExtUtils::CBuilder to compile a temporary C probe against xlib/Utf8Bounds.h. It enumerates every non-NUL lead byte, valid and truncated widths, valid Unicode boundaries, invalid continuations, overlong values, surrogates, and out-of-range scalars. It also checks invalid-byte counting, first-character copying at NUL, and the code-point count used by an exact-width tmux candidate. Unix additionally compiles Ps1Engine.h and checks the exact-width tmux render. Windows skips only that full-engine renderer check because the probe's full-header build requires Unix APIs; the UTF-8 helper tests still run natively. The temporary probe is removed with the test's temporary directory.
 
 =head1 WHAT USES IT
 
-The test uses ExtUtils::CBuilder, the C compiler configured for the current Perl, and the static UTF-8 helpers from xlib/Ps1Engine.h. It does not require AddressSanitizer, so a normal build can judge the deterministic width and copy contracts.
+The test uses ExtUtils::CBuilder, the C compiler configured for the current Perl, and the static UTF-8 helpers from xlib/Utf8Bounds.h, which Ps1Engine.h also includes. It does not require AddressSanitizer, so a normal build can judge the deterministic width and copy contracts.
 
 =head1 EXAMPLES
 

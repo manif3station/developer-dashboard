@@ -34,6 +34,7 @@
 #include <time.h>
 #include <errno.h>
 #include <fcntl.h>
+#include "Utf8Bounds.h"
 #include <unistd.h>
 #include <dirent.h>
 #ifndef _WIN32
@@ -438,53 +439,10 @@ static int val_str_eq(Val *a, Val *b) {
 /* so substr and length work on code points.                           */
 /* ------------------------------------------------------------------ */
 
-/* Return the validated byte length of the first UTF-8 scalar in s.
- * Input: s points to a NUL-terminated byte string with a non-NUL first byte.
- * Output: 1 for ASCII or any malformed byte; otherwise 2, 3, or 4.
- * Each continuation is checked only after confirming it is not the NUL,
- * keeping every read within the string's allocated terminator boundary.
- */
-static size_t utf8_char_len(const unsigned char *s) {
-    unsigned char a = s[0];
-    if (a < 0x80) return 1;
-
-    if (a >= 0xC2 && a <= 0xDF) {
-        unsigned char b = s[1];
-        return (b >= 0x80 && b <= 0xBF) ? 2 : 1;
-    }
-
-    if (a >= 0xE0 && a <= 0xEF) {
-        unsigned char b = s[1];
-        if (b == '\0' || b < 0x80 || b > 0xBF) return 1;
-        if ((a == 0xE0 && b < 0xA0) || (a == 0xED && b > 0x9F)) return 1;
-        unsigned char c = s[2];
-        return (c >= 0x80 && c <= 0xBF) ? 3 : 1;
-    }
-
-    if (a >= 0xF0 && a <= 0xF4) {
-        unsigned char b = s[1];
-        if (b == '\0' || b < 0x80 || b > 0xBF) return 1;
-        if ((a == 0xF0 && b < 0x90) || (a == 0xF4 && b > 0x8F)) return 1;
-        unsigned char c = s[2];
-        if (c == '\0' || c < 0x80 || c > 0xBF) return 1;
-        unsigned char d = s[3];
-        return (d >= 0x80 && d <= 0xBF) ? 4 : 1;
-    }
-
-    return 1;
-}
-
-static size_t utf8_count(const char *s) {
-    size_t n = 0;
-    const unsigned char *p = (const unsigned char *)s;
-    while (*p) { p += utf8_char_len(p); n++; }
-    return n;
-}
-
 /* First code point's bytes (Perl substr($s, 0, 1)). */
 static void utf8_first_char(const char *s, Buf *out) {
-    if (!s || !*s) return;
-    buf_putn(out, s, utf8_char_len((const unsigned char *)s));
+    size_t length = utf8_first_char_len(s);
+    if (length) buf_putn(out, s, length);
 }
 
 /* ASCII case fold, matching lc/uc on the ASCII status vocabulary. */

@@ -10,6 +10,7 @@ on:
     paths:
       - '.github/workflows/issue-714-native-utf8.yml'
       - 't/1252-issue714-utf8-bounds.t'
+      - 'xlib/Utf8Bounds.h'
       - 'xlib/Ps1Engine.h'
   push:
     branches:
@@ -17,6 +18,7 @@ on:
     paths:
       - '.github/workflows/issue-714-native-utf8.yml'
       - 't/1252-issue714-utf8-bounds.t'
+      - 'xlib/Utf8Bounds.h'
       - 'xlib/Ps1Engine.h'
   workflow_dispatch:
 
