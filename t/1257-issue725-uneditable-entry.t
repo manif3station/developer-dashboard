@@ -793,6 +793,48 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
         '725 corrupt alias: the skill bytes whole' );
 
 
+    # A raw saved bookmark takes precedence as the standing
+    # destination even when the same address has a valid skill
+    # fallback. GET and Play must both refuse the saved entry.
+    my $raw_skill_alias = "CORRUPT SAVED SKILL ALIAS725 {{{\n";
+    write_bytes( "$root/skill725/bookmarks/index", $raw_skill_alias );
+    pin_truthful_edit( '725 saved raw entry over skill alias edit',
+        request( path => '/app/skill725/bookmarks/index/edit' ) );
+    my $raw_skill_tree = tree_of($root);
+    $r = post_instruction( '/app/skill725/bookmarks/index', 'dd_play=1',
+        mode => 'render', instruction => template_for('skill725/bookmarks/index') );
+    ok( $r->[0] =~ /\A4[0-9][0-9]\z/ && visible( $r->[2] ) =~ $NOT_SAVED,
+        '725 saved raw entry over skill alias Play: refused rather than rendering' )
+      or diag "status=$r->[0] body=" . substr( $r->[2] =~ s/\s+/ /gr, 0, 240 );
+    is_deeply( tree_of($root), $raw_skill_tree,
+        '725 saved raw entry over skill alias Play: tree remains unchanged' );
+    is( slurp_bytes("$root/skill725/bookmarks/index"), $raw_skill_alias,
+        '725 saved raw entry over skill alias: saved bytes remain unchanged' );
+    unlink "$root/skill725/bookmarks/index";
+
+    SKIP: {
+        skip 'FIFO and skill alias overlap require POSIX; not a pass', 6 if $is_windows;
+        require POSIX;
+        my $alias_fifo = "$root/skill725/bookmarks/index";
+        POSIX::mkfifo( $alias_fifo, 0600 ) or die "mkfifo $alias_fifo: $!";
+        pin_truthful_edit( '725 standing FIFO over skill alias edit',
+            request( path => '/app/skill725/bookmarks/index/edit' ) );
+        my $alias_fifo_tree = tree_of($root);
+        $r = post_instruction( '/app/skill725/bookmarks/index', 'dd_play=1',
+            mode => 'render', instruction => template_for('skill725/bookmarks/index') );
+        ok( $r->[0] == 409 && visible( $r->[2] ) =~ $UNEDITABLE
+              && visible( $r->[2] ) =~ $STANDING && visible( $r->[2] ) =~ $NOT_SAVED,
+            '725 standing FIFO over skill alias Play: uneditable entry refusal, not skill render' )
+          or diag "status=$r->[0] body=" . substr( $r->[2] =~ s/\s+/ /gr, 0, 240 );
+        is( -p $alias_fifo ? 1 : 0, 1,
+            '725 standing FIFO over skill alias: the standing FIFO remains intact' );
+        is_deeply( tree_of($root), $alias_fifo_tree,
+            '725 standing FIFO over skill alias: dashboard tree stays intact' );
+        is( slurp_bytes("$skill_dir/index"), $skill_index,
+            '725 standing FIFO over skill alias: skill source stays unchanged' );
+        unlink $alias_fifo;
+    }
+
     # The corrupt direct EDIT road too (Elif attack): GET today
     # is 200 with the instruction form and the blank template, so
     # a POST-only guard greens the Save cell and leaves a
@@ -994,6 +1036,21 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
         is( $kind eq 'directory' ? ( -d "$write_root/$id" ? 1 : 0 ) : ( -l "$write_root/$id" ? 1 : 0 ), 1,
             "725 layered $kind write target remains intact" );
     }
+
+    # A regular-file ancestor in the deepest write layer keeps
+    # PageStore's existing Invalid page path 400, even when a
+    # lower layer has an uneditable descendant at that address.
+    my $ancestor_id = 'team725/raw';
+    write_bytes( "$root/$ancestor_id", "https://example.com/team-raw725\n" );
+    write_bytes( "$write_root/team725", "not-a-directory725\n" );
+    my $ancestor_response = post_instruction( "/app/$ancestor_id/edit", undef,
+        mode => 'edit', instruction => template_for($ancestor_id) );
+    is( $ancestor_response->[0], 400,
+        '725 layered regular-file ancestor keeps PageStore exact 400' );
+    is( slurp_bytes("$root/$ancestor_id"), "https://example.com/team-raw725\n",
+        '725 layered regular-file ancestor leaves lower raw entry unchanged' );
+    is( slurp_bytes("$write_root/team725"), "not-a-directory725\n",
+        '725 layered regular-file ancestor remains intact' );
 }
 
 {

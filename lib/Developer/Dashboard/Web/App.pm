@@ -2496,8 +2496,8 @@ sub _uneditable_entry_response {
 }
 
 # _invalid_write_target($id)
-# Whether the first page candidate, the actual write target, is
-# an existing symlink or directory that PageStore already refuses.
+# Whether the first page candidate, the actual write target, or
+# an existing ancestor makes PageStore refuse the path with 400.
 # Perl on Windows can report a symlink through -l while lstat's
 # mode bits do not carry the POSIX S_IFLNK value, so both signals
 # are checked before deciding to preserve PageStore's 400. A
@@ -2515,6 +2515,18 @@ sub _invalid_write_target {
     if ( $self->{pages}->can('_page_file_candidates') ) {
         my @candidates = $self->{pages}->_page_file_candidates($canonical);
         return 0 if !@candidates || !defined $candidates[0]{file};
+        my $root = $candidates[0]{root};
+        if ( defined $root && $root ne '' ) {
+            my $ancestor = $root;
+            my @components = File::Spec->splitdir(
+                File::Spec->abs2rel( $candidates[0]{file}, $root ) );
+            pop @components;
+            for my $component (@components) {
+                $ancestor = File::Spec->catdir( $ancestor, $component );
+                return 1 if ( -e $ancestor || -l $ancestor )
+                  && ( -l $ancestor || !-d $ancestor );
+            }
+        }
         $target = $candidates[0]{file};
     }
     elsif ( $self->{pages}->can('page_file') ) {
