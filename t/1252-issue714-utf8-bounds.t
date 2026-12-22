@@ -236,6 +236,46 @@ my $nul = _run_probe('first-nul');
 is_deeply( $nul, [ 1, 'F0' ],
     'compact first-character copying never includes bytes after an embedded NUL' );
 
+# _engine_source_paths($xlib)
+# Enumerate maintained C and header sources for the UTF-8 census.
+# Input: an xlib directory path.
+# Output: sorted paths to maintained C and header source files.
+sub _engine_source_paths {
+    my ($xlib) = @_;
+    opendir my $xlib_fh, $xlib or die "open xlib directory $xlib: $!";
+    my @names = sort grep { /\.(?:c|h)\z/ && $_ ne 'HtmlEscape.c' } readdir $xlib_fh;
+    closedir $xlib_fh or die "close xlib directory $xlib: $!";
+    return [ map { File::Spec->catfile( $xlib, $_ ) } @names ];
+}
+
+my $fixture_root = File::Spec->catdir( "$WORK", 'xlib-fixture' );
+my $space_fixture = File::Spec->catdir( "$WORK", 'xlib fixture with spaces' );
+for my $fixture_dir ( $fixture_root, $space_fixture ) {
+    make_path($fixture_dir);
+    for my $name (qw(engine.c engine.h HtmlEscape.c)) {
+        my $path = File::Spec->catfile( $fixture_dir, $name );
+        open my $fixture_fh, '>', $path or die "write $path: $!";
+        print {$fixture_fh} "/* $name */\n" or die "write $path: $!";
+        close $fixture_fh or die "close $path: $!";
+    }
+}
+my $plain_sources = _engine_source_paths($fixture_root);
+is_deeply( [ map { File::Spec->abs2rel( $_, $fixture_root ) } @{$plain_sources} ],
+    [qw(engine.c engine.h)],
+    'the source census excludes generated HtmlEscape.c after a build' );
+my $space_sources = _engine_source_paths($space_fixture);
+is_deeply( [ map { File::Spec->abs2rel( $_, $space_fixture ) } @{$space_sources} ],
+    [qw(engine.c engine.h)],
+    'the source census handles xlib paths containing spaces and excludes generated output' );
+
+my $readme_path = File::Spec->catfile( $REPO, 'README.md' );
+open my $readme_fh, '<:raw', $readme_path or die "read $readme_path: $!";
+local $/;
+my $readme_source = <$readme_fh>;
+close $readme_fh or die "close $readme_path: $!";
+unlike( $readme_source, qr/\[UTF-8 prompt labels\]\(doc\/issue-714-utf8-labels\.md\)/,
+    'the generated README does not carry a manual-only Markdown link absent from the canonical POD' );
+
 my $header = File::Spec->catfile( $REPO, 'xlib', 'Ps1Engine.h' );
 open my $header_fh, '<:raw', $header or die "read $header: $!";
 local $/;
@@ -245,8 +285,7 @@ my $bounds_path = File::Spec->catfile( $REPO, 'xlib', 'Utf8Bounds.h' );
 open my $bounds_fh, '<:raw', $bounds_path or die "read $bounds_path: $!";
 my $bounds_source = <$bounds_fh>;
 close $bounds_fh or die "close $bounds_path: $!";
-my @engine_sources = grep { -f $_ && /\.(?:c|h)\z/ }
-    glob File::Spec->catfile( $REPO, 'xlib', '*' );
+my @engine_sources = @{ _engine_source_paths( File::Spec->catdir( $REPO, 'xlib' ) ) };
 my $engine_source = '';
 for my $engine_path (@engine_sources) {
     open my $engine_fh, '<:raw', $engine_path or die "read $engine_path: $!";
@@ -353,7 +392,7 @@ Run the ticket-only pin from the repository root with:
 
   prove -lv t/1252-issue714-utf8-bounds.t
 
-The test asks ExtUtils::CBuilder to compile a temporary C probe against xlib/Utf8Bounds.h. It enumerates every non-NUL lead byte, valid and truncated widths, valid Unicode boundaries, invalid continuations, overlong values, surrogates, and out-of-range scalars. It checks MakeMaker dependencies for the generated XS C and native object, invalid-byte counting, first-character copying at NUL, and the code-point count used by an exact-width tmux candidate. Unix additionally compiles Ps1Engine.h and checks the exact-width tmux render. Windows skips only that full-engine renderer check because the probe's full-header build requires Unix APIs; the UTF-8 helper tests still run natively. The temporary probe is removed with the test's temporary directory.
+The test asks ExtUtils::CBuilder to compile a temporary C probe against xlib/Utf8Bounds.h. It enumerates every non-NUL lead byte, valid and truncated widths, valid Unicode boundaries, invalid continuations, overlong values, surrogates, and out-of-range scalars. It checks MakeMaker dependencies for the generated XS C and native object, invalid-byte counting, first-character copying at NUL, and the code-point count used by an exact-width tmux candidate. The maintained-source census reads directory entries so checkout paths with spaces work, and it excludes generated HtmlEscape.c so a prior build does not change the census. Unix additionally compiles Ps1Engine.h and checks the exact-width tmux render. Windows skips only that full-engine renderer check because the probe's full-header build requires Unix APIs; the UTF-8 helper tests still run natively. The temporary probe is removed with the test's temporary directory.
 
 =head1 WHAT USES IT
 

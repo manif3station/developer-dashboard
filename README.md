@@ -262,8 +262,7 @@ list.
 The compiled prompt engine counts valid UTF-8 code points when it decides
 whether collector text fits the tmux status width. Each malformed or
 truncated byte counts once, and the engine does not read beyond the NUL
-terminator; valid UTF-8 output is unchanged. See
-[UTF-8 prompt labels](doc/issue-714-utf8-labels.md).
+terminator; valid UTF-8 output is unchanged.
 The engine and ticket pin share the portable bounds helpers in
 `xlib/Utf8Bounds.h`; native Windows runs compile those helpers directly, while
 the full tmux renderer pin runs on Unix.
