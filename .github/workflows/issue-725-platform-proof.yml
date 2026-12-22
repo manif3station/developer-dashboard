@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - test/issue725-corrupt-bookmark
+      - codex/issue-725
   pull_request:
     branches:
       - revolution
