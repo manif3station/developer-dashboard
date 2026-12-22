@@ -1,9 +1,21 @@
 6.59  2026-12-14
 
+  - The editor no longer offers an uneditable standing bookmark
+    as a blank page: save, play and autosave leave it unchanged.
+    Its recovery link opens a blank editor even when the saved
+    index page is the normal root destination.
+  - Invalid directory and symlink targets in the active write
+    layer keep PageStore's existing 400 refusal when a lower
+    layer contains an uneditable bookmark.
+  - An invalid non-directory ancestor in the active write layer
+    also keeps PageStore's 400 refusal when a lower layer contains
+    an uneditable descendant.
+  - A standing unreadable entry at a direct skill route now takes
+    precedence over the skill fallback on edit, autosave, Save and
+    Play, so it cannot be presented or rendered as the skill page.
   - Make the CPAN audit disposition guards scan executable source rather than
     POD, post-data text, comments, or JavaScript; retain the required activation
     forms and fail explicitly if source scanning cannot run.
-
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in
