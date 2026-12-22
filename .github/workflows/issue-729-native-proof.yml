@@ -116,6 +116,14 @@ jobs:
         run: |
           perl -MConfig -e 'die "threaded Perl required\n" unless $Config::Config{useithreads}; print "threaded Perl verified\n"'
           $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $perlRoot = Split-Path $perlBin -Parent
+          $siteLib = Join-Path $perlRoot 'site\lib'
+          $env:PERL5LIB = $siteLib + ';' + $env:PERL5LIB
+          $env:PERL5OPT = "-I$siteLib" + ' ' + $env:PERL5OPT
+          "PERL5LIB=$env:PERL5LIB" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PERL5OPT=$env:PERL5OPT" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          perl -MSocket -e 'print "$Socket::VERSION $INC{q{Socket.pm}}\n"; exit($Socket::VERSION < 2.041 ? 1 : 0)'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows focused tests require installed Strawberry Socket 2.041 or newer' }
           $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
           $strawberryBin = Join-Path $strawberryRoot 'c\bin'
           $env:PATH = $strawberryBin + ';' + $env:PATH
