@@ -2,6 +2,12 @@
 
 ## 6.59
 
+- A bare Windows home such as `D:` could be treated as the drive root by
+  runtime and feature-specific joins. PathRegistry now resolves bare drives
+  through their per-drive current directory and provides a shared child-path
+  join used by doctor, skills, configuration, helpers, static assets, source
+  listings, Java lookup, environment expansion and workspace discovery.
+
 - Saving an uneditable standing bookmark could silently replace it
   with a blank page. Save, Play and autosave now refuse without
   changing its bytes. The recovery link opens a blank editor even

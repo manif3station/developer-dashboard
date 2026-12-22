@@ -40,9 +40,12 @@ our @EXPORT_OK = qw(run_open_file_command build_path_registry _unique_matches _u
 # Input: none.
 # Output: Developer::Dashboard::PathRegistry instance.
 sub build_path_registry {
+    my $paths = Developer::Dashboard::PathRegistry->new;
+    my @roots = grep { -d } map { $paths->home_path($_) } qw(projects src work);
     return Developer::Dashboard::PathRegistry->new(
-        workspace_roots => [ grep { -d } map { "$ENV{HOME}/$_" } qw(projects src work) ],
-        project_roots   => [ grep { -d } map { "$ENV{HOME}/$_" } qw(projects src work) ],
+        home            => $paths->home,
+        workspace_roots => \@roots,
+        project_roots   => \@roots,
     );
 }
 

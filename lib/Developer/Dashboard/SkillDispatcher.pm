@@ -1997,7 +1997,7 @@ sub _skill_env {
     my ( $self, %args ) = @_;
     my $skill_path = $args{skill_path} || die 'Missing skill path';
     my $local_root = File::Spec->catdir( $skill_path, 'perl5' );
-    my $shared_root = File::Spec->catdir( $self->{manager}{paths}->home, 'perl5' );
+    my $paths = $self->{manager}{paths};
     my @perl5lib_extra;
     my %seen_perl5lib_extra;
     my @skill_paths = ( $skill_path, reverse @{ $args{skill_layers} || [] } );
@@ -2017,13 +2017,19 @@ sub _skill_env {
         }
     }
     for my $shared_lib (
-        File::Spec->catdir( $shared_root, 'lib', 'perl5' ),
-        File::Spec->catdir( $shared_root, 'lib', 'perl5', $Config::Config{archname} ),
+        $paths->home_path( 'perl5', 'lib', 'perl5' ),
+        $paths->home_path( 'perl5', 'lib', 'perl5', $Config::Config{archname} ),
     ) {
         if ( -d $shared_lib && !$seen_perl5lib_extra{$shared_lib}++ ) {
             push @perl5lib_extra, $shared_lib;
         }
     }
+
+    my $path_sep = $^O eq 'MSWin32' || $paths->home =~ /\A[A-Za-z]:/ ? ';' : $Config::Config{path_sep};
+    my $child_env = Developer::Dashboard::PerlEnv->dashboard_child_env(
+        extra    => \@perl5lib_extra,
+        path_sep => $path_sep,
+    );
 
     return (
         DEVELOPER_DASHBOARD_SKILL_NAME        => $args{skill_name},
@@ -2035,9 +2041,7 @@ sub _skill_env {
         DEVELOPER_DASHBOARD_SKILL_STATE_ROOT  => File::Spec->catdir( $skill_path, 'state' ),
         DEVELOPER_DASHBOARD_SKILL_LOGS_ROOT   => File::Spec->catdir( $skill_path, 'logs' ),
         DEVELOPER_DASHBOARD_SKILL_LOCAL_ROOT  => $local_root,
-        %{ Developer::Dashboard::PerlEnv->dashboard_child_env(
-            extra => \@perl5lib_extra,
-        ) },
+        %{$child_env},
     );
 }
 

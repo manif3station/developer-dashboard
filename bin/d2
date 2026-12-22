@@ -258,9 +258,12 @@ sub _load_runtime_env {
 sub _switchboard_paths {
     return $switchboard_paths if defined $switchboard_paths;
     require Developer::Dashboard::PathRegistry;
+    my $home = Developer::Dashboard::PathRegistry::normalize_home( $ENV{HOME} )
+      || Developer::Dashboard::PathRegistry::normalize_home( $ENV{USERPROFILE} )
+      || Developer::Dashboard::PathRegistry::_resolved_home_from_env();
     $switchboard_paths = Developer::Dashboard::PathRegistry->new(
         cwd             => $switchboard_cwd,
-        home            => $ENV{HOME},
+        home            => $home,
         workspace_roots => [],
         project_roots   => [],
     );

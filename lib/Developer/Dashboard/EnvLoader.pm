@@ -10,6 +10,7 @@ use File::Spec;
 
 use Developer::Dashboard::JSON qw(json_decode);
 use Developer::Dashboard::EnvAudit;
+use Developer::Dashboard::PathRegistry ();
 use Developer::Dashboard::PathIdentity ();
 use Developer::Dashboard::PerlEnv ();
 
@@ -361,7 +362,7 @@ sub _is_home_runtime_layer {
     my ( $class, $paths, $root ) = @_;
     my $root_id = $class->_path_identity($root);
     for my $name ( '.d2', '.developer-dashboard' ) {
-        my $home_layer = File::Spec->catdir( $paths->home, $name );
+        my $home_layer = $paths->home_path($name);
         return 1 if $root_id eq $class->_path_identity($home_layer);
     }
     return 0;
@@ -743,8 +744,23 @@ sub _expand_env_value {
     # producing a mixed-separator path that never equals the native form.
     # Canonicalize the joined path so the expansion is separator-clean.
     # With no home set the value is left untouched, as before.
-    if ( $value =~ /\A~(?=\/|\z)/ && defined $ENV{HOME} && $ENV{HOME} ne '' ) {
-        $value = File::Spec->canonpath( $ENV{HOME} . substr( $value, 1 ) );
+    if ( $value =~ /\A~(?=[\\\/]|\z)/ && defined $ENV{HOME} && $ENV{HOME} ne '' ) {
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
+        my $tail = substr( $value, 1 );
+        $tail =~ s{\A[\\\/]+}{};
+        $value = $tail eq '' ? $paths->home : $paths->home_path( grep { length } split m{[\\\/]+}, $tail );
+    }
+    if ( $value =~ /\A\$HOME(?=[\\\/]|\z)/ && defined $ENV{HOME} && $ENV{HOME} ne '' ) {
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
+        my $tail = substr( $value, 5 );
+        $tail =~ s{\A[\\\/]+}{};
+        $value = $tail eq '' ? $paths->home : $paths->home_path( grep { length } split m{[\\\/]+}, $tail );
+    }
+    if ( $value =~ /\A\$\{HOME\}(?=[\\\/]|\z)/ && defined $ENV{HOME} && $ENV{HOME} ne '' ) {
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
+        my $tail = substr( $value, 7 );
+        $tail =~ s{\A[\\\/]+}{};
+        $value = $tail eq '' ? $paths->home : $paths->home_path( grep { length } split m{[\\\/]+}, $tail );
     }
     $value =~ s/\$\{([^}]+)\}/$class->_expand_braced_env_expression(
         expression => $1,

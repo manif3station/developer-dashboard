@@ -22,18 +22,31 @@ use Developer::Dashboard::PathIdentity ();
 # Output: home directory path string or undef when no supported home variables exist.
 sub _resolved_home_from_env {
     my $home = $ENV{HOME};
-    return $home if defined $home && $home ne '';
+    return normalize_home($home) if defined $home && $home ne '';
 
     my $userprofile = $ENV{USERPROFILE};
-    return $userprofile if defined $userprofile && $userprofile ne '';
+    return normalize_home($userprofile) if defined $userprofile && $userprofile ne '';
 
     my $homedrive = $ENV{HOMEDRIVE};
     my $homepath  = $ENV{HOMEPATH};
     if ( defined $homedrive && $homedrive ne '' && defined $homepath && $homepath ne '' ) {
-        return File::Spec->catdir( $homedrive, $homepath );
+        return normalize_home( File::Spec->catdir( $homedrive, $homepath ) );
     }
 
     return undef;
+}
+
+# normalize_home($home)
+# Resolves a bare Windows drive to its current directory while preserving
+# rooted and drive-relative paths that already include a path component.
+# Input: optional home directory path string.
+# Output: normalized home path string, or the original undefined value.
+sub normalize_home {
+    my $home = @_ > 1 ? $_[1] : $_[0];
+    return $home if !defined $home || $home eq '';
+    return $home if $^O ne 'MSWin32';
+    return File::Spec->rel2abs($home) if $home =~ /\A[A-Za-z]:\z/;
+    return $home;
 }
 
 # new(%args)
@@ -43,7 +56,7 @@ sub _resolved_home_from_env {
 sub new {
     my ( $class, %args ) = @_;
 
-    my $home = $args{home} || _resolved_home_from_env() || die 'Missing home directory';
+    my $home = normalize_home( $args{home} ) || _resolved_home_from_env() || die 'Missing home directory';
 
     my $self = bless {
         home            => $home,
@@ -73,6 +86,18 @@ sub new_from_all_folders {
 # Input: none.
 # Output: home directory path string.
 sub home { $_[0]->{home} }
+
+# home_path(@parts)
+# Joins child components beneath the configured home without turning a bare
+# drive-relative home into a drive-rooted path.
+# Input: registry object and zero or more relative path components.
+# Output: joined home path string.
+sub home_path {
+    my ( $self, @parts ) = @_;
+    my $path = File::Spec->catdir( $self->home, @parts );
+    $path =~ s/\A([A-Za-z]:)[\\\/]/$1/ if $self->home =~ /\A[A-Za-z]:\z/;
+    return $path;
+}
 
 # app_name()
 # Returns the runtime application name.
@@ -186,10 +211,11 @@ sub _layer_dir_for {
         return $cache->{$parent} if exists $cache->{$parent};
     }
 
-    my $primary = File::Spec->catdir( $parent, '.developer-dashboard' );
+    my $join = $parent eq $self->home ? sub { $self->home_path(@_) } : sub { File::Spec->catdir( $parent, @_ ) };
+    my $primary = $join->('.developer-dashboard');
     my $selected = $primary;
     if ( !-d $primary ) {
-        my $alias = File::Spec->catdir( $parent, '.d2' );
+        my $alias = $join->('.d2');
         $selected = $alias if -d $alias;
     }
     $cache->{$parent} = $selected if $cache;

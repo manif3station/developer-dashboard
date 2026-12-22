@@ -83,7 +83,6 @@ sub _audit_roots {
 # Output: list of hash references with label and path keys.
 sub _known_roots {
     my ($self) = @_;
-    my $home = $self->{paths}->home;
     return (
         {
             label => 'home_runtime',
@@ -92,7 +91,7 @@ sub _known_roots {
         map {
             +{
                 label => $_->{label},
-                path  => File::Spec->catdir( $home, $_->{name} ),
+                path  => $self->{paths}->home_path( $_->{name} ),
             }
         } (
             { label => 'legacy_bookmarks', name => 'bookmarks' },

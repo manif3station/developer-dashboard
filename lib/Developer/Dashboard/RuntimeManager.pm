@@ -8283,9 +8283,10 @@ sub _web_lifetime_owner_watcher_object {
 # Output: Developer::Dashboard::PathRegistry object.
 sub _web_lifetime_owner_watcher_paths {
     require Developer::Dashboard::PathRegistry;
-    my $home = Developer::Dashboard::PathRegistry::_resolved_home_from_env();
-    my @roots = defined $home && $home ne '' ? grep { -d } map { "$home/$_" } qw(projects src work) : ();
+    my $paths = Developer::Dashboard::PathRegistry->new;
+    my @roots = grep { -d } map { $paths->home_path($_) } qw(projects src work);
     return Developer::Dashboard::PathRegistry->new(
+        home            => $paths->home,
         workspace_roots => [@roots],
         project_roots   => [@roots],
     );

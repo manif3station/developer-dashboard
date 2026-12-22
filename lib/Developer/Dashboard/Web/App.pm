@@ -20,6 +20,7 @@ use Cwd qw(abs_path);
 use Time::HiRes ();
 use bytes ();
 use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path _ancestor_walk_at_bound _ancestor_walk_examinable);
+use Developer::Dashboard::PathRegistry ();
 
 use Developer::Dashboard::JSON qw(json_encode json_encode_with_options json_encode_stored);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
@@ -8776,13 +8777,9 @@ sub _static_file_roots {
         push @roots, $root if !$seen{$root}++;
     }
 
-    my $home_root = File::Spec->catdir(
-        $ENV{HOME} || $ENV{USERPROFILE} || '/root',
-        '.developer-dashboard',
-        'dashboard',
-        'public',
-        $type
-    );
+    my $home = $ENV{HOME} || $ENV{USERPROFILE} || '/root';
+    my $home_paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $home_root = $home_paths->home_path( '.developer-dashboard', 'dashboard', 'public', $type );
     push @roots, $home_root if !$seen{$home_root}++;
 
     $cache->{$type} = { key => $cache_key, roots => \@roots };

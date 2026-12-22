@@ -1,0 +1,118 @@
+name: Issue 784 native bare-drive home proof
+
+on:
+  pull_request:
+    branches: [revolution]
+  push:
+    branches: [codex/issue-784]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-784-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selected-test:
+    if: github.event_name != 'pull_request' || github.head_ref == 'codex/issue-784'
+    name: Issue 784 on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            os: ubuntu-24.04
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
+          - name: Windows AMD64
+            os: windows-2025
+
+    steps:
+      - name: Check out Issue 784 branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Perl and dependencies on Linux
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@731a1cc491e84727c03a267e9450d079595b6bf3 # v1
+        with:
+          perl-version: '5.40'
+          install-modules-with: cpanm
+          install-modules-args: --with-develop --with-configure
+
+      - name: Install declared dependencies on Linux
+        if: runner.os != 'Windows'
+        shell: bash
+        run: cpanm --installdeps --notest .
+
+      - name: Install declared dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PERL_MM_USE_DEFAULT: '1'
+        run: |
+          $perl = (Get-Command perl).Source
+          $perlBin = Split-Path $perl -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          $strawberryBin = Join-Path $strawberryRoot 'c\bin'
+          if (-not (Test-Path (Join-Path $expatInclude 'expat.h'))) { throw "Strawberry Expat header not found: $expatInclude" }
+          if (-not (Test-Path $expatLibrary -PathType Container)) { throw "Strawberry Expat library directory not found: $expatLibrary" }
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          $env:PATH = $strawberryBin + ';' + $env:PATH
+          if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) {
+            cpan App::cpanminus
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to install cpanm with Strawberry Perl' }
+          }
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to install declared dependencies with Strawberry Perl' }
+
+      - name: Build XS on Linux
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Build XS on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryBin = Join-Path $strawberryRoot 'c\bin'
+          $env:PATH = $strawberryBin + ';' + $env:PATH
+          $gcc = (Get-Command gcc).Source
+          if (-not $gcc.StartsWith($strawberryBin, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected Strawberry GCC under $strawberryBin, resolved $gcc"
+          }
+          $gmake = (Get-Command gmake).Source
+          if (-not $gmake.StartsWith($strawberryBin, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected Strawberry gmake under $strawberryBin, resolved $gmake"
+          }
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { throw 'Makefile.PL failed on native Strawberry Perl' }
+          gmake -j 10
+          if ($LASTEXITCODE -ne 0) { throw 'Native Strawberry gmake failed to build XS' }
+
+      - name: Run Issue 784 test on Linux
+        if: runner.os != 'Windows'
+        shell: bash
+        run: prove -j 10 -b -lv -Ilib -Iblib/lib -Iblib/arch t/1282-issue784-bare-drive-home.t
+
+      - name: Run Issue 784 test on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $perlRoot = Split-Path $perlBin -Parent
+          $siteLib = Join-Path $perlRoot 'site\lib'
+          $env:PERL5LIB = $siteLib + ';' + $env:PERL5LIB
+          $env:PERL5OPT = "-I$siteLib" + ' ' + $env:PERL5OPT
+          prove -j 10 -b -lv -Ilib -Iblib/lib -Iblib/arch t/1282-issue784-bare-drive-home.t
+          if ($LASTEXITCODE -ne 0) { throw 'Issue 784 test failed on native Windows' }

@@ -119,8 +119,8 @@ sub _java_source_archive_roots {
     my %is_inc = map { $_ => 1 } @INC;
     my @candidates = (
         ( grep { defined($_) && !$is_inc{$_} } @$roots ),
-        File::Spec->catdir( $paths->home, '.m2', 'repository' ),
-        File::Spec->catdir( $paths->home, '.gradle', 'caches' ),
+        $paths->home_path( '.m2', 'repository' ),
+        $paths->home_path( '.gradle', 'caches' ),
         grep { defined && $_ ne '' } ( $ENV{JAVA_HOME}, $ENV{JDK_HOME} ),
     );
 

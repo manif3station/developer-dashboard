@@ -377,6 +377,12 @@ at all, so a checkout-local tree built for another Perl cannot shadow the
 modules you named. If neither home variable is set, it uses only the
 project-local candidate and emits no undefined-variable warning.
 
+On Windows, a bare drive value such as `D:` is resolved through that drive's
+current directory before it becomes the home path. Home-relative runtime,
+configuration, skill, source and workspace paths use `PathRegistry` joins, so
+a drive-relative path such as `D:Users\casey` stays drive-relative and a
+rooted path such as `D:\Users\casey` stays rooted.
+
 ## First Run
 
 Initialise the runtime:
