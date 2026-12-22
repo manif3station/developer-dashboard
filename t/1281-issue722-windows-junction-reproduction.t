@@ -110,6 +110,8 @@ $ps_stdout = '' if !defined $ps_stdout;
 $ps_stderr = '' if !defined $ps_stderr;
 utf8::decode($ps_stdout) if !utf8::is_utf8($ps_stdout);
 utf8::decode($ps_stderr) if !utf8::is_utf8($ps_stderr);
+$ps_stdout =~ s/\r\n/\n/g;
+$ps_stderr =~ s/\r\n/\n/g;
 
 my $is_link = -l $linked_home ? 1 : 0;
 my $readlink_target = readlink $linked_home;
