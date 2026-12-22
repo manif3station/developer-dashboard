@@ -172,8 +172,10 @@ my $state_dirs = sub {
     return \@found;
 };
 is_deeply( $state_dirs->(), [$key], 'premise: Perl created exactly one hashed state root before the C render' );
-is( Developer::Dashboard::PathIdentity::_path_identity($linked_home, empty_fallback => 0),
-    Developer::Dashboard::PathIdentity::_path_identity($physical_home, empty_fallback => 0),
+my $linked_identity = Developer::Dashboard::PathIdentity::_path_identity($linked_home, empty_fallback => 0);
+my $physical_identity = Developer::Dashboard::PathIdentity::_path_identity($physical_home, empty_fallback => 0);
+diag 'PERL_IDENTITY_PREMISE: linked=' . $linked_identity . '; physical=' . $physical_identity;
+is( $linked_identity, $physical_identity,
     'premise: Perl resolves junction home to the physical home identity' );
 
 my $metadata_path = File::Spec->catfile( $state, $key, 'runtime.json' );
