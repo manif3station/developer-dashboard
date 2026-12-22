@@ -475,6 +475,8 @@ sub _state_root_has_live_collectors {
         close $fh or die "Unable to close $pidfile: $!";
         chomp $pid if defined $pid;
         next if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+        # Issue 736 requires keeping live but identity-unproven holders. A
+        # recycled PID may extend retention, but must not authorise deletion.
         my $pid_status = $self->_probe_state_pid($pid);
         if ( !defined $pid_status || $pid_status ) {
             closedir $dh;
