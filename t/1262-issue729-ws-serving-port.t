@@ -5,6 +5,7 @@ use lib 'lib';
 use lib 't/lib';
 use Test::More;
 use Config ();
+use Capture::Tiny qw(capture);
 use Developer::Dashboard::Web::Source qw(valid_port);
 require IO::Socket::SSL;
 
@@ -166,6 +167,29 @@ sub _startup_failure_diagnostics {
     return "child stdout log:\n" . _diagnostic_log_tail( $stdout_path, 8192 )
       . "\nchild stderr log:\n" . _diagnostic_log_tail( $stderr_path, 8192 );
 }
+
+# _child_socket_load()
+# Re-executes Perl with the same literal -I path list used by dashboard child
+# launches, then loads Socket and reports its Perl and native XS paths.
+# Input: none; reads the current interpreter's @INC.
+# Output: stdout, stderr, and numeric child exit code.
+sub _child_socket_load {
+    my @include_args = map { '-I' . File::Spec->rel2abs($_) }
+      grep { defined && !ref && length } @INC;
+    my ( $stdout, $stderr, $exit ) = capture {
+        system {$^X} $^X, @include_args, '-MSocket', '-e',
+          q{use DynaLoader (); print "$Socket::VERSION $INC{q{Socket.pm}} ", join(',', grep {/Socket/} @DynaLoader::dl_shared_objects), "\n";};
+        return $? >> 8;
+    };
+    return ( $stdout, $stderr, $exit );
+}
+
+my ( $socket_child_out, $socket_child_err, $socket_child_exit ) = _child_socket_load();
+is( $socket_child_exit, 0,
+    'a re-exec child can load Socket through the dashboard child include paths' );
+like( $socket_child_out, qr/\d+\.\d+\s+.*Socket\.pm.*Socket/s,
+    're-exec child reports Socket.pm and its native XS module paths' );
+diag("re-exec Socket stderr: $socket_child_err") if $socket_child_exit != 0;
 
 my ( $diagnostic_fh, $diagnostic_path ) = tempfile();
 binmode $diagnostic_fh;
@@ -507,6 +531,15 @@ reports useful while bounding their size.
 Builds labelled diagnostics for both child streams from their paths. It uses
 the same fixed 8 KB tail bound for each stream and returns the combined text
 for C<diag> before the startup failure is reported with C<BAIL_OUT>.
+
+=item C<_child_socket_load()>
+
+Runs the current interpreter as a child with one C<-I> argument for every
+filesystem path in the parent C<@INC>, matching dashboard detached process
+launches. It loads C<Socket> and returns the child's standard output, standard
+error, and exit code. The output identifies both the Perl module and the
+loaded native XS library so the test can catch a split module and bootstrap
+path before starting the server.
 
 =back
 
