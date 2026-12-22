@@ -925,10 +925,55 @@ sub _pair {
     return [ $pid, $token, $name ];
 }
 
+# Issue 732: one file-global heartbeat clock for every long
+# silent wait. The proof harness kills after 180 seconds
+# without output, so no wait may stay silent anywhere near
+# that: every poll loop calls _heartbeat in its body and the
+# global clock diags only when due, never reset per wait, so
+# stacked waits each just under the interval still beat.
+# Diag only; no bound, judgement, poll or scale seat moves.
+my $heartbeat_last_beat;
+
+sub _heartbeat_seconds {
+    my $v = $ENV{DD1123_HEARTBEAT_SECONDS};
+    return 20 if !defined $v || $v !~ /\A(?:\d+(?:\.\d+)?|\.\d+)\z/;
+    return ( $v > 0 && $v <= 60 ) ? $v + 0 : 20;
+}
+
+sub _heartbeat {
+    my ( $label, $started, $bound ) = @_;
+    my $now = Time::HiRes::time();
+    return
+      if defined $heartbeat_last_beat
+      && $now - $heartbeat_last_beat < _heartbeat_seconds();
+    $heartbeat_last_beat = $now;
+    my $elapsed = $now - $started;
+    $elapsed = 0 if $elapsed < 0;
+    diag( sprintf
+          'issue 732 heartbeat: %s waiting %.1fs of a %ss bound at %.3f',
+        $label, $elapsed, $bound, $now );
+    return;
+}
+
+sub _heartbeat_sleep {
+    my ( $seconds, $label ) = @_;
+    my $started = Time::HiRes::time();
+    my $remain  = $seconds;
+    while ( $remain > 0 ) {
+        _heartbeat( $label, $started, $seconds );
+        my $slice = $remain < 0.25 ? $remain : 0.25;
+        Time::HiRes::sleep($slice);
+        $remain = $seconds - ( Time::HiRes::time() - $started );
+    }
+    _heartbeat( $label, $started, $seconds );
+    return;
+}
+
 sub _wait_dead {
     my ( $pairs, $bound ) = @_;
     my $deadline = time() + $bound;
     while ( time() < $deadline ) {
+        _heartbeat( '_wait_dead', $deadline - $bound, $bound );
         my @alive = grep { _alive( $_->[0], $_->[1] ) } @$pairs;
         return if !@alive;
         Time::HiRes::sleep(0.25);
@@ -1006,6 +1051,7 @@ sub _await_exit {
     my ( $pid, $bound ) = @_;
     my $deadline = time() + $bound;
     while ( time() < $deadline ) {
+        _heartbeat( '_await_exit', $deadline - $bound, $bound );
         return 1 if process_exited($pid);
         Time::HiRes::sleep(0.25);
     }
@@ -1066,6 +1112,7 @@ sub _http_status {
     $deadline = $cap_deadline if $cap_deadline && $cap_deadline < $deadline;
     my $line     = q{};
     while ( $line !~ /\n/ ) {
+        _heartbeat( '_http_status', $deadline - 10, 10 );
         my $remain = $deadline - Time::HiRes::time();
         last if $remain <= 0;
         last if !$sel->can_read($remain);
@@ -1082,7 +1129,10 @@ sub _await_http {
     my ( $port, $bound ) = @_;
     my $deadline = time() + $bound;
     while ( time() < $deadline ) {
-        return 1 if _http_status($port);
+        _heartbeat( '_await_http', $deadline - $bound, $bound );
+        my $answered = _http_status($port);
+        _heartbeat( '_await_http', $deadline - $bound, $bound );
+        return 1 if $answered;
         Time::HiRes::sleep(0.5);
     }
     return 0;
@@ -1189,6 +1239,8 @@ sub _await_port_timewait_clear {
     my ( $port, $bound ) = @_;
     my $deadline = time() + ( $bound || 90 );
     while (1) {
+        _heartbeat( '_await_port_timewait_clear',
+            $deadline - ( $bound || 90 ), $bound || 90 );
         my $waiting = 0;
         for my $table ( '/proc/net/tcp', '/proc/net/tcp6' ) {
             open my $fh, '<', $table or next;
@@ -1313,6 +1365,7 @@ sub _clear_port_holders {
     my $deadline = Time::HiRes::time() + $bound;
     my %named;
     while (1) {
+        _heartbeat( '_clear_port_holders', $deadline - $bound, $bound );
         my %seen;
         my @pids = grep { !$seen{$_}++ }
           ( _listener_pids($p1), _listener_pids($p2) );
@@ -2044,6 +2097,8 @@ sub _await_census {
     my ( $home, $case, $want, $bound ) = @_;
     my $deadline = time() + ( $bound || 30 );
     while ( time() < $deadline ) {
+        _heartbeat( '_await_census', $deadline - ( $bound || 30 ),
+            $bound || 30 );
         my $pairs = _census_pairs( $home, $case );
         return $pairs if @$pairs >= $want;
         Time::HiRes::sleep(0.25);
@@ -2071,7 +2126,9 @@ sub _census_pids {
 }
 
 sub _drive_ajax {
-    my ( $home, $port, $file, $query, $case, $want ) = @_;
+    my ( $home, $port, $file, $query, $case, $want, $census_bound, $record_bound ) = @_;
+    $census_bound = 60 if !defined $census_bound;
+    $record_bound = 10 if !defined $record_bound;
     # The handlers write to one census file per case for
     # the whole run, so a drive reads only the pids that
     # are new since its own snapshot: pairs from an earlier
@@ -2103,15 +2160,19 @@ sub _drive_ajax {
     my $pid = _spawn_self( $home, $log,
         DD1123_CHILD => 'httpdrive', DD1123_URL => $url, DD1123_OUT => $out );
     my $pairs    = [];
-    my $deadline = time() + 60;
+    my $deadline = time() + $census_bound;
     while ( time() < $deadline ) {
+        _heartbeat( '_drive_ajax census', $deadline - $census_bound,
+            $census_bound );
         my $all = _census_pairs( $home, $case );
         $pairs = [ grep { !$seen{ $_->[0] } } @$all ];
         last if @$pairs >= $want;
         Time::HiRes::sleep(0.25);
     }
-    my $rdeadline = time() + 10;
+    my $rdeadline = time() + $record_bound;
     while ( time() < $rdeadline ) {
+        _heartbeat( '_drive_ajax record', $rdeadline - $record_bound,
+            $record_bound );
         my @rnow = grep { !$rbefore{$_} } glob("$rdir/*.record");
         last if @rnow;
         Time::HiRes::sleep(0.25);
@@ -2134,7 +2195,8 @@ sub _ws_pairs {
 }
 
 sub _drive_ws {
-    my ( $home, $wsport, $identity, $case, $user, $tag ) = @_;
+    my ( $home, $wsport, $identity, $case, $user, $tag, $bound ) = @_;
+    $bound = 150 if !defined $bound;
     # The driver's census file is named for the section as
     # well as the case, so one section's family lines can
     # never satisfy another section's staging.
@@ -2151,9 +2213,10 @@ sub _drive_ws {
         DD1123_USER     => $user || 'ws-helper',
         DD1123_HOLD     => 900,
     );
-    my $deadline = time() + 150;
+    my $deadline = time() + $bound;
     my $pairs    = [];
     while ( time() < $deadline ) {
+        _heartbeat( '_drive_ws', $deadline - $bound, $bound );
         $pairs = _ws_pairs( $census, $case );
         last if @$pairs >= 2;
         Time::HiRes::sleep(0.25);
@@ -2334,6 +2397,7 @@ sub _form_section {
             my @gc;
             my $dl = time() + 15;
             while ( time() < $dl ) {
+                _heartbeat( 'inline $dl wait', $dl - 15, 15 );
                 @gc = _children_of( $pairs->[1][0] );
                 last if @gc;
                 Time::HiRes::sleep(0.25);
@@ -2456,6 +2520,8 @@ sub _await_frame1 {
     my ( $census, $bound ) = @_;
     my $deadline = time() + ( $bound || 40 );
     while ( time() < $deadline ) {
+        _heartbeat( '_await_frame1', $deadline - ( $bound || 40 ),
+            $bound || 40 );
         if ( open my $fh, '<', $census ) {
             while ( my $line = <$fh> ) {
                 if ( $line =~ /^frame1: (.*)$/ ) { close $fh; return $1; }
@@ -2465,6 +2531,590 @@ sub _await_frame1 {
         Time::HiRes::sleep(0.25);
     }
     return undef;
+}
+
+# ----------------------------------------------------------------
+# Issue 732 pins begin. Heartbeats in every long silent wait.
+# Michael's option 1 (20 Dec 2026): heartbeats plus one
+# dedicated-leg whole run in 6.59 before build 34 - no split,
+# no parallel staging, no scale cut. The census found the
+# silence wider than the ticket's two helpers: TIME_WAIT pairs
+# at 180s exactly, a 120s settle, stacked websocket drives at
+# 300s, census/http/frame/driver/window waits and inline
+# sleeps. The confirmed shape these pins judge:
+#   _heartbeat_seconds() - 20 default; DD1123_HEARTBEAT_SECONDS
+#     honoured only when a plain number in (0,60], anything
+#     else (invalid, zero, negative, huge, empty) answers 20,
+#     so the override can never silence the file.
+#   _heartbeat($label,$started,$bound) - ONE file-global clock,
+#     never reset per wait, so stacked waits each just under
+#     the interval still beat; diag only, in the shape
+#     "issue 732 heartbeat: <label> waiting <n>s of a <n>s
+#     bound at <epoch>", labels naming their helper.
+#   _heartbeat_sleep($seconds,$label) - inline sleeps sliced
+#     (no slice past 0.25s) through the same clock.
+#   Bound parameters on _drive_ws (7th $bound, written
+#     $bound = 150 if !defined $bound) and _drive_ajax
+#     (7th/8th $census_bound/$record_bound, likewise 60/10),
+#     ajax phases labelled '_drive_ajax census' and
+#     '_drive_ajax record'; every default, judgement, poll
+#     deadline, scale seat and return byte-unchanged. Every
+#     parent poll loop calls _heartbeat in its body (the
+#     global clock diags only when due); _await_staging keeps
+#     its own 479 beat.
+# Beats are diag only: no bound, scale or premise moves.
+# DD1123_HEARTBEAT_PINS_ONLY=1 is a direct-run section aid
+# only: it refuses under prove/harness, never a whole.
+{
+    my $hb_capture = sub {
+        my ($code) = @_;
+        my $buf = q{};
+        open my $fh, '>', \$buf or die $!;
+        my $b   = Test::More->builder;
+        my $old = $b->failure_output;
+        $b->failure_output($fh);
+        my @r;
+        my $lived = eval { @r = $code->(); 1 };
+        my $err   = $lived ? q{} : ( $@ || 'died' );
+        $b->failure_output($old);
+        close $fh;
+        return ( $buf, \@r, $err );
+    };
+    my $hb_beats = sub {
+        my ( $buf, $label ) = @_;
+        my @beats;
+        while ( $buf =~ /issue 732 heartbeat: (\S.*?) waiting ([\d.]+)s of a ([\d.]+)s bound at (\d+(?:\.\d+)?)/g ) {
+            push @beats, [ $1, $2, $3, $4 ] if index( $1, $label ) >= 0;
+        }
+        return @beats;
+    };
+
+    # Interval: default and every silencing spelling.
+    {
+        my @cases = (
+            [ undef, 20 ], [ q{}, 20 ], [ '0', 20 ], [ '-5', 20 ],
+            [ 'abc', 20 ], [ '9999', 20 ], [ '61', 20 ],
+            [ '0.4', 0.4 ], [ '20', 20 ], [ '60', 60 ],
+        );
+        my @bad;
+        for my $c (@cases) {
+            local %ENV = %ENV;
+            if ( defined $c->[0] ) { $ENV{DD1123_HEARTBEAT_SECONDS} = $c->[0] }
+            else                   { delete $ENV{DD1123_HEARTBEAT_SECONDS} }
+            my $got = eval { _heartbeat_seconds() };
+            push @bad, ( defined $c->[0] ? $c->[0] : 'absent' ) . '=>'
+              . ( defined $got ? $got : 'undef/died' )
+              if !defined $got || $got != $c->[1];
+        }
+        ok( !@bad,
+            '732: heartbeat interval 20 by default and for every invalid, zero, negative or huge override, plain (0,60] honoured' )
+          or diag( 'bad intervals: ' . join( ', ', @bad ) );
+    }
+
+    local $ENV{DD1123_HEARTBEAT_SECONDS} = '0.4';
+    make_path( File::Spec->catdir( $home, 'wscratch' ) );
+    make_path( File::Spec->catdir( $home, 'census' ) );
+    my $hb_sleeper = spawn( [ $PERL, '-e', 'sleep 120;' ], {} );
+    _note_pid($hb_sleeper);
+    my $hb_pair = _pair( $hb_sleeper, '732:sleeper' );
+    ok( _alive( $hb_pair->[0], $hb_pair->[1] ),
+        '732 premise: the standing sleeper the exit and dead waits judge is alive' );
+
+    # Cadence whole on _await_exit: first beat promptly, gaps
+    # inside interval plus poll plus margin, return unchanged.
+    {
+        my $t0 = Time::HiRes::time();
+        my ( $buf, $r, $err ) = $hb_capture->( sub { _await_exit( $hb_sleeper, 4 ) } );
+        my @b = $hb_beats->( $buf, '_await_exit' );
+        my $gaps_ok = @b >= 4;
+        $gaps_ok = 0 if @b && $b[0][3] - $t0 > 2.0;
+        for my $i ( 1 .. $#b ) { $gaps_ok = 0 if $b[$i][3] - $b[ $i - 1 ][3] > 2.5 }
+        ok( !$err && $r->[0] == 0 && $gaps_ok
+              && ( grep { $_->[2] == 4 } @b ) == @b,
+            '732: _await_exit beats on the global clock with label, elapsed, bound and timestamp, first beat prompt, return 0 unchanged' )
+          or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
+        my $gone = spawn( [ $PERL, '-e', 'exit 0;' ], {} );
+        my ( $b2, $r2 ) = $hb_capture->( sub { _await_exit( $gone, 10 ) } );
+        ok( $r2->[0] == 1, '732 control: an exited pid still answers 1 at once' );
+    }
+
+    # Every other helper road, small bounds, returns unchanged.
+    my $hb_dead_port = _unique_free_port();
+    my @hb_roads = (
+        [ '_wait_dead',    sub { _wait_dead( [$hb_pair], 3 ); return 'returned' }, 'returned' ],
+        [ '_await_http',   sub { _await_http( $hb_dead_port, 3 ) },                  0 ],
+        [ '_await_census', sub { my $p = _await_census( $home, 'hb732none', 1, 3 ); return scalar @$p }, 0 ],
+        [ '_await_frame1', sub { my $f = _await_frame1( File::Spec->catfile( $home, 'wscratch', 'hb732-none.txt' ), 3 ); return defined $f ? $f : 'undef' }, 'undef' ],
+    );
+    for my $road (@hb_roads) {
+        my ( $buf, $r, $err ) = $hb_capture->( $road->[1] );
+        my @b = $hb_beats->( $buf, $road->[0] );
+        ok( !$err && defined $r->[0] && $r->[0] eq $road->[2] && @b >= 2
+              && ( grep { $_->[2] == 3 && $_->[1] >= 0 && $_->[1] <= 6 } @b ) == @b,
+            "732: $road->[0] beats through a silent wait and answers unchanged" )
+          or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
+    }
+
+    # TIME_WAIT for real: the client closes first, so its own
+    # local port stands in TIME_WAIT in /proc/net/tcp.
+    {
+        require IO::Socket::INET;
+        my $srv = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Proto => 'tcp', Listen => 5 );
+        my $local = _unique_free_port();
+        my $cli   = $srv && IO::Socket::INET->new(
+            PeerHost => '127.0.0.1', PeerPort => $srv->sockport,
+            LocalAddr => '127.0.0.1', LocalPort => $local, Proto => 'tcp' );
+        my $acc = $cli && $srv->accept;
+        close $cli if $cli;
+        Time::HiRes::sleep(0.3);
+        close $acc if $acc;
+        close $srv if $srv;
+        Time::HiRes::sleep(0.3);
+        my $waiting = 0;
+        for my $table ( '/proc/net/tcp', '/proc/net/tcp6' ) {
+            open my $fh, '<', $table or next;
+            while ( my $line = <$fh> ) {
+                my @f = split ' ', $line;
+                next if @f < 4 || $f[3] ne '06';
+                my ($p) = $f[1] =~ /:([0-9A-Fa-f]+)$/;
+                $waiting = 1 if defined $p && hex($p) == $local;
+            }
+            close $fh;
+        }
+        ok( $waiting, '732 premise: a real TIME_WAIT stands on the staged port' );
+        my ( $buf, $r, $err ) =
+          $hb_capture->( sub { _await_port_timewait_clear( $local, 3 ) } );
+        my @b = $hb_beats->( $buf, '_await_port_timewait_clear' );
+        ok( !$err && $r->[0] == 0 && @b >= 2,
+            '732: _await_port_timewait_clear beats (the 180s stacked pairs) and answers 0 unchanged' )
+          or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
+        ok( _await_port_timewait_clear( _unique_free_port(), 3 ) == 1,
+            '732 control: a free port still clears at once' );
+    }
+
+    # Foreign holder: waited out, never signalled, beating.
+    {
+        my $fp    = _unique_free_port();
+        my $ready = File::Spec->catfile( $home, 'wscratch', 'hb732-ear.ready' );
+        my $ear   = spawn(
+            [ $PERL, '-MIO::Socket::INET', '-e',
+              'my $s=IO::Socket::INET->new(LocalAddr=>q{127.0.0.1},LocalPort=>$ARGV[0],Proto=>q{tcp},Listen=>5) or exit 3;'
+              . 'open my $f,q{>},$ARGV[1]; print {$f} q{r}; close $f; sleep 60;',
+              $fp, $ready ], {} );
+        my $dl = time() + 15;
+        Time::HiRes::sleep(0.1) while time() < $dl && !-e $ready;
+        ok( -e $ready && _listener_pids($fp),
+            '732 premise: the foreign listener stands before the clearing wait' );
+        my ( $buf, $r, $err ) =
+          $hb_capture->( sub { _clear_port_holders( $fp, _unique_free_port(), 3 ) } );
+        my @b = $hb_beats->( $buf, '_clear_port_holders' );
+        ok( !$err && $r->[0] == 0 && @b >= 2 && _listener_pids($fp),
+            '732: _clear_port_holders beats, answers 0, foreign holder unsignalled' )
+          or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
+        kill 'KILL', $ear;
+    }
+
+    # The drives, bound parameters small. The alarm keeps a
+    # branch without the parameters red in seconds, never a
+    # 150s hang: it is the pin's guard, not the product bound.
+    {
+        my $known_before = scalar @known_pairs;
+        my ( $buf, $r, $err ) = $hb_capture->(
+            sub {
+                local $SIG{ALRM} = sub { die "732 alarm\n" };
+                alarm 10;
+                my @out = _drive_ws( $home, _unique_free_port(),
+                    'ws:cmd@d2.ws.status', 'hb732ws', 'hb732', 'hb732', 3 );
+                alarm 0;
+                return @out;
+            } );
+        alarm 0;
+        my @b = $hb_beats->( $buf, '_drive_ws' );
+        ok( !$err && $r->[1] && !@{ $r->[1] } && @b >= 2,
+            '732: _drive_ws takes a bound, beats through it, empty pairs unchanged' )
+          or diag("err=$err beats=" . scalar(@b) . " buf=$buf");
+        kill 'KILL', $r->[0] if $r->[0];
+        kill 'KILL', $_->[0] for @known_pairs[ $known_before .. $#known_pairs ];
+    }
+    {
+        my $known_before = scalar @known_pairs;
+        my ( $buf, $r, $err ) = $hb_capture->(
+            sub {
+                local $SIG{ALRM} = sub { die "732 alarm\n" };
+                alarm 12;
+                my @out = _drive_ajax( $home, _unique_free_port(),
+                    'tree.pl', q{}, 'hb732ajax', 1, 3, 2 );
+                alarm 0;
+                return @out;
+            } );
+        alarm 0;
+        my @c = $hb_beats->( $buf, '_drive_ajax census' );
+        my @w = $hb_beats->( $buf, '_drive_ajax record' );
+        ok( !$err && $r->[1] && !@{ $r->[1] } && @c >= 2 && @w >= 2
+              && ( grep { $_->[2] == 3 } @c ) == @c
+              && ( grep { $_->[2] == 2 } @w ) == @w
+              && $w[0][3] >= $c[-1][3],
+            '732: _drive_ajax beats each phase separately, census bound 3 then record bound 2, empty pairs unchanged' )
+          or diag("err=$err census=" . scalar(@c) . " record=" . scalar(@w) . " buf=$buf");
+        kill 'KILL', $_->[0] for @known_pairs[ $known_before .. $#known_pairs ];
+    }
+
+    # One global clock: three sleeps each just under the
+    # interval. A per-wait reset beats never; the global
+    # clock beats at least twice across the stack.
+    {
+        local $ENV{DD1123_HEARTBEAT_SECONDS} = '0.8';
+        my $t0 = Time::HiRes::time();
+        my ( $buf, $r, $err ) = $hb_capture->(
+            sub {
+                _heartbeat_sleep( 0.6, '732 stack one' );
+                _heartbeat_sleep( 0.6, '732 stack two' );
+                _heartbeat_sleep( 0.6, '732 stack three' );
+                return 1;
+            } );
+        my $took = Time::HiRes::time() - $t0;
+        my @b = $hb_beats->( $buf, '732 stack' );
+        ok( !$err && @b >= 2 && $took >= 1.7 && $took < 4,
+            '732: stacked sub-interval waits still beat - one file-global clock, sleep length honoured' )
+          or diag("err=$err beats=" . scalar(@b) . " took=$took buf=$buf");
+    }
+    kill 'KILL', $hb_sleeper;
+
+    # Source guard (Marta attack): comments and quoted
+    # child programs stripped, loop bodies extracted by
+    # brace balance, and the beat judged INSIDE the body -
+    # a beat in a comment, before the loop or after it
+    # reds. Every parent while/until/for loop that sleeps
+    # or reads time() must beat in its body, every deadline
+    # of 10s or more (any variable name, literal or variable
+    # bound) must reach a beating loop or a beating helper,
+    # no sleep of 6s or more or of a variable outside
+    # _heartbeat_sleep/_await_staging, no modifier sleep
+    # loop. Short for-loops whose literal count times
+    # literal sleep is under 10s are the one exemption.
+    # Honest limit, named: this is a brace/comment/string
+    # lexer, not a Perl parser - a wait spelled through
+    # eval, a computed sub name or select() as sleep would
+    # escape it; no such road stands in the file today and
+    # hostile diff review owns that class.
+    my $hb_strip = sub {
+        my ($src) = @_;
+        my @lines;
+        my $tag;
+        for my $line ( split /\n/, $src ) {
+            if ( defined $tag ) { $tag = undef if $line =~ /^\Q$tag\E\s*$/; push @lines, q{}; next }
+            if ( $line =~ /<<'(\w+)'/ ) { $tag = $1 }
+            $line =~ s/^\s*#.*$//;
+            # A comment may sit tight after ; { } as well as
+            # after space ({#_heartbeat(1) escaped a spaced
+            # strip); $#array and q#..# are not comments,
+            # the hash there follows $ or q, never a seat here.
+            $line =~ s/(^|[;{}]|\s)#.*$/$1/;
+            $line =~ s/\bq[qw]?\{[^{}]*\}//g;
+            $line =~ s/\bq[qw]?\([^()]*\)//g;
+            $line =~ s/\bq[qw]?\[[^\[\]]*\]//g;
+            $line =~ s/\bq[qw]?<[^<>]*>//g;
+            $line =~ s/\bq[qw]?([^\w\s{(\[<]).*?\1//g;
+            $line =~ s/'(?:\\.|[^'\\])*'//g;
+            $line =~ s/"(?:\\.|[^"\\])*"//g;
+            push @lines, $line;
+        }
+        return join "\n", @lines;
+    };
+    my $hb_guard = sub {
+        my ($src) = @_;
+        my $t = $hb_strip->($src);
+        $t =~ s/^sub (?:_heartbeat\w*|_await_staging) \{.*?^\}//gms;
+        my @loops;
+        while ( $t =~ /\b(?:while|until|for|foreach)\b\s*(?:my\s+\$\w+\s*)?(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?\s*\{/g ) {
+            my ( $start, $head, $brace ) = ( $-[0], $&, pos($t) - 1 );
+            my $depth = 0;
+            my $end   = length $t;
+            for my $i ( $brace .. length($t) - 1 ) {
+                my $c = substr( $t, $i, 1 );
+                $depth++ if $c eq '{';
+                $depth-- if $c eq '}';
+                if ( $depth == 0 ) { $end = $i; last }
+            }
+            push @loops, [ $start, $head, substr( $t, $brace, $end - $brace + 1 ) ];
+            pos($t) = $brace + 1;
+        }
+        # do { ... } while (...) is an ordinary loop whose
+        # body precedes its head; a plain do block is not.
+        while ( $t =~ /\bdo\s*\{/g ) {
+            my ( $start, $brace ) = ( $-[0], pos($t) - 1 );
+            my $depth = 0;
+            my $end   = length $t;
+            for my $i ( $brace .. length($t) - 1 ) {
+                my $c = substr( $t, $i, 1 );
+                $depth++ if $c eq '{';
+                $depth-- if $c eq '}';
+                if ( $depth == 0 ) { $end = $i; last }
+            }
+            my $after = substr( $t, $end + 1 );
+            if ( $after =~ /\A\s*((?:while|until)\b\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))/ ) {
+                push @loops, [ $start, "do $1", substr( $t, $brace, $end - $brace + 1 ) ];
+            }
+            pos($t) = $brace + 1;
+        }
+        my @bad;
+        for my $l (@loops) {
+            my ( $start, $head, $body ) = @$l;
+            next if $body =~ /_heartbeat\(/;
+            my $sleeps = $body =~ /(?:Time::HiRes::)?\bsleep\s*[\(\d\$]/;
+            next if !$sleeps && $head !~ /\btime\(\)/;
+            if ( $head =~ /\(\s*1\s*\.\.\s*(\d+)\s*\)/ ) {
+                my $n = $1;
+                my @s = $body =~ /(?:Time::HiRes::)?\bsleep\s*\(?\s*(\d+(?:\.\d+)?)/g;
+                next if @s && $n * ( sort { $b <=> $a } @s )[0] < 10
+                  && $body !~ /\bsleep\s*\(?\s*\$/;
+            }
+            my $line = 1 + ( () = substr( $t, 0, $start ) =~ /\n/g );
+            push @bad, "silent loop near line $line: $head";
+        }
+        my @lines = split /\n/, $t;
+        for my $i ( 0 .. $#lines ) {
+            my $l = $lines[$i];
+            push @bad, "modifier sleep loop line " . ( $i + 1 ) . ": $l"
+              if $l =~ /\bsleep\s*\(?[^\n;]*\b(?:while|until|for)\b/
+              && $l !~ /^\s*(?:while|until|for)\b/;
+            while ( $l =~ /(?:^|[;{}])\s*(?:Time::HiRes::)?sleep\s*\(?\s*(\$\w+|\d+(?:\.\d+)?)/g ) {
+                my $v = $1;
+                push @bad, "long or variable sleep line " . ( $i + 1 ) . ": $l"
+                  if $v =~ /^\$/ || $v >= 6;
+            }
+        }
+        while ( $t =~ /\$(\w+)\s*=\s*(?:Time::HiRes::)?time\(\)\s*\+\s*(\(\s*\$\w+\s*(?:\|\||\/\/)\s*\d+\s*\)|\$\w+|\d+(?:\.\d+)?)/g ) {
+            my ( $var, $bound, $pos ) = ( $1, $2, $-[0] );
+            next if $bound =~ /^\d/ && $bound < 10;
+            my $after = substr( $t, $pos, 4000 );
+            next if $after =~ /(?:_await_staging|_await_serve_ready)\([^;]*\$\Q$var\E\b/s;
+            my @cand = grep {
+                $_->[0] > $pos && $_->[0] < $pos + 4000
+                  && ( $_->[1] . $_->[2] ) =~ /\$\Q$var\E\b/
+            } @loops;
+            push @bad, "deadline \$$var + $bound reaches no beating loop"
+              if !grep { $_->[2] =~ /_heartbeat\(/ } @cand;
+        }
+        return @bad;
+    };
+    {
+        my $loop = "while (time() < \$x) { Time::HiRes::sleep(0.5); }\n";
+        my @mutants = (
+            [ 'comment beat',  "my \$x = time() + 120;\nwhile (time() < \$x) { # _heartbeat(1)\n Time::HiRes::sleep(0.5); }\n" ],
+            [ 'beat before',   "_heartbeat(1);\nmy \$x = time() + 120;\n$loop" ],
+            [ 'beat after',    "my \$x = time() + 120;\n$loop" . "_heartbeat(1);\n" ],
+            [ 'end name',      "my \$end = time() + 120;\nwhile (time() < \$end) { sleep 1; }\n" ],
+            [ 'settle name',   "my \$settle = time() + 45;\nwhile (time() < \$settle) { sleep 1; }\n" ],
+            [ 'bare sleep',    "sleep 120;\n" ],
+            [ 'variable sleep',"sleep(\$n);\n" ],
+            [ 'variable bound',"my \$x = time() + \$bound;\n$loop" ],
+            [ 'waited loop',   "while (\$waited < 240) { Time::HiRes::sleep(1); \$waited++; }\n" ],
+            [ 'for sleeps',    "for (1 .. 100) { Time::HiRes::sleep(0.5); }\n" ],
+            [ 'stacked 30s',   join( q{}, map { "my \$d$_ = time() + 30;\nwhile (time() < \$d$_) { sleep 1; }\n" } 1 .. 7 ) ],
+            [ 'stacked sleep9', "Time::HiRes::sleep(9);\n" x 21 ],
+            [ 'modifier',      "Time::HiRes::sleep(0.05) while !-e \$gate;\n" ],
+            [ 'busy deadline', "my \$x = time() + 60;\nwhile (time() < \$x) { poll(); }\n" ],
+            [ 'tight comment', "while (time() < \$x) { #_heartbeat(1)\n sleep 1; }\n" ],
+            [ 'word comment',  "while (time() < \$x) { #x _heartbeat(1)\n sleep 1; }\n" ],
+            [ 'q string beat', "while (time() < \$x) { my \$s = q{_heartbeat(1)}; sleep 1; }\n" ],
+            [ 'for my',        "for my \$i (1 .. 240) { Time::HiRes::sleep(0.5); }\n" ],
+            [ 'c for',         "for (my \$i = 0; \$i < 240; \$i++) { Time::HiRes::sleep(0.5); }\n" ],
+            [ 'tight brace comment', "while (time() < \$x) {#_heartbeat(1)\n sleep 1; }\n" ],
+            [ 'tight semi comment', "while (time() < \$x) { poll();#_heartbeat(1)\n sleep 1; }\n" ],
+            [ 'hash array silent', "while (\$i <= \$#array) { sleep 1; \$i++; }\n" ],
+            [ 'q hash beat', "while (time() < \$x) { my \$s = q#_heartbeat(1)#; sleep 1; }\n" ],
+            [ 'do while', "do { sleep 1; \$w++ } while (\$w < 240);\n" ],
+            [ 'do while deep parens', "do { sleep 1; } while ((time() < \$x));\n" ],
+            [ 'do until', "do { Time::HiRes::sleep(0.5); } until (time() >= \$x);\n" ],
+            [ 'multiline while', "while (\n \$waited < 240\n) {\n Time::HiRes::sleep(1); \$waited++; }\n" ],
+        );
+        my @escaped = grep { !$hb_guard->( $_->[1] ) } @mutants;
+        my @good = $hb_guard->(
+            "my \$x = time() + 120;\nwhile (time() < \$x) { _heartbeat(1); Time::HiRes::sleep(0.5); }\n"
+              . "_heartbeat_sleep(40, 1);\nfor (1 .. 20) { Time::HiRes::sleep(0.1); }\n"
+              . "do { _heartbeat(1); sleep 1; } while (\$w < 240);\nmy \$c = do { local \$/; <\$fh> };\nwhile (\$i <= \$#array) { _heartbeat(1); sleep 1; \$i++; }\ndo { _heartbeat(1); sleep 1; } while ((time() < \$x));\n" );
+        ok( !@escaped && !@good,
+            '732: the guard reds comment/before/after beats and every named silent shape, and passes a beating loop (mutants)' )
+          or diag( 'escaped: ' . join( ', ', map { $_->[0] } @escaped )
+              . ' good flagged: ' . join( '; ', @good ) );
+
+        my $path = File::Spec->catfile( $Bin, '1123-serve-stop-spawned-trees.t' );
+        open my $sfh, '<', $path or die $!;
+        my $raw = do { local $/; <$sfh> };
+        close $sfh;
+        my $src = $raw;
+        $src =~ s/\A.*?(?=^plan skip_all)//ms;    # child modes are not parent waits
+        $src =~ s/# Issue 732 pins begin\..*?# Issue 732 pins end\.//s;
+        $src =~ s/^__END__.*//ms;
+        my @bad = $hb_guard->($src);
+        ok( !@bad,
+            '732: every parent poll loop beats in its body, no long or variable inline sleep, no silent deadline' )
+          or diag( join( "\n", @bad ) );
+
+        # Exact seats, comments and strings stripped: a
+        # bound or scale cut in this same file reds here.
+        my $t = $hb_strip->($src);
+        my %body;
+        for my $sub (qw(_wait_dead _await_exit _await_http _http_status
+            _await_port_timewait_clear _clear_port_holders _await_census
+            _drive_ajax _drive_ws _await_frame1 _run_form _await_companion
+            _start_serve))
+        {
+            ($body{$sub}) = $t =~ /^sub \Q$sub\E \{(.*?)^\}/ms;
+        }
+        my @missing;
+        push @missing, "$_ absent" for grep { !defined $body{$_} } keys %body;
+        my %exact = (
+            _run_form => [ qr/_await_exit\(\s*\$pid,\s*180\s*\)/ ],
+            _await_port_timewait_clear =>
+              [ qr/time\(\)\s*\+\s*\(\s*\$bound\s*\|\|\s*90\s*\)/, qr/sleep\(0\.5\)/ ],
+            _clear_port_holders =>
+              [ qr/\$bound\s*=\s*20\s+if\s+!defined\s+\$bound/, qr/sleep\(0\.25\)/ ],
+            _await_census  => [ qr/\(\s*\$bound\s*\|\|\s*30\s*\)/, qr/sleep\(0\.25\)/ ],
+            _await_frame1  => [ qr/\(\s*\$bound\s*\|\|\s*40\s*\)/, qr/sleep\(0\.25\)/ ],
+            _await_exit    => [ qr/time\(\)\s*\+\s*\$bound\b/,     qr/sleep\(0\.25\)/ ],
+            _wait_dead     => [ qr/time\(\)\s*\+\s*\$bound\b/,     qr/sleep\(0\.25\)/ ],
+            _await_http    => [ qr/time\(\)\s*\+\s*\$bound\b/,     qr/sleep\(0\.5\)/ ],
+            _http_status   => [ qr/Time::HiRes::time\(\)\s*\+\s*10\b/ ],
+            _drive_ws      => [ qr/\$bound\s*=\s*150\s+if\s+!defined\s+\$bound/,
+                                qr/time\(\)\s*\+\s*\$bound\b/, qr/sleep\(0\.25\)/ ],
+            _drive_ajax    => [ qr/\$census_bound\s*=\s*60\s+if\s+!defined\s+\$census_bound/,
+                                qr/\$record_bound\s*=\s*10\s+if\s+!defined\s+\$record_bound/,
+                                qr/time\(\)\s*\+\s*\$census_bound\b/,
+                                qr/time\(\)\s*\+\s*\$record_bound\b/ ],
+            _await_companion => [ qr/while\s*\(\s*\$waited\s*<\s*240\s*\)/,
+                                  qr/_await_frame1\(\s*\$census,\s*20\s*\)/,
+                                  qr/my \$waited = 0;/, qr/\$waited \+= 20;/ ],
+            _start_serve     => [ qr/Time::HiRes::time\(\)\s*\+\s*180\b/ ],
+        );
+        for my $sub ( sort keys %exact ) {
+            next if !defined $body{$sub};
+            push @missing, "$sub exact seat $_ moved"
+              for grep { $body{$sub} !~ $_ } @{ $exact{$sub} };
+        }
+        # _await_http beats both sides of the probe itself,
+        # in order, comments already stripped.
+        if ( defined $body{_await_http} ) {
+            my $b = $body{_await_http};
+            $b = substr( $b, index( $b, 'while' ) ) if index( $b, 'while' ) >= 0;
+            my $probe = index( $b, '_http_status(' );
+            push @missing, '_await_http no beat before its probe'
+              if $probe < 0 || substr( $b, 0, $probe ) !~ /_heartbeat\(/;
+            push @missing, '_await_http no beat after its probe'
+              if $probe < 0 || substr( $b, $probe ) !~ /_heartbeat\(/;
+        }
+        # Scale: 14 workers at every form seat, 12 ajax
+        # trees with their census counts, inline long bounds.
+        push @missing, 'form section no longer starts 14 workers'
+          if $t !~ /_start_serve\(\s*\$home,\s*\$port,\s*14,\s*\$tag\s*\)/;
+        my $w14 = () = $raw =~ /--workers',\s*14\b/g;
+        push @missing, "workers-14 CLI seats $w14, not 3" if $w14 != 3;
+        my ($set) = $raw =~ /my \@AJAX_SET = \((.*?)\n\);/s;
+        my @rows = defined $set ? ( $set =~ /^\s*\[ '([\w.-]+)',\s*q\{\},\s*'[\w-]+',\s*(\d+) \]/gm ) : ();
+        my %trees = @rows;
+        push @missing, 'ajax set is not the 12 trees at their counts'
+          if join( q{,}, map { "$_=$trees{$_}" } sort keys %trees ) ne
+          'daemon.pl=2,deep.pl=6,detached.pl=1,escapee.pl=3,leaf.pl=1,orphan.pl=2,slowterm.pl=2,stubborn-child.pl=2,stubborn-root.pl=2,tree.pl=3,two.pl=2,wide.pl=9';
+        # Inline seats exact (Marta re-attack): every
+        # deadline assignment by variable and bound, counted,
+        # outside the drive helpers (their bounds pinned
+        # above as parameters) and the heartbeat helpers;
+        # cutting load 60 to 6 or settle 120 to 12 reds.
+        # Long sleep durations likewise, _heartbeat_sleep
+        # counting at its stated duration, so 20/40 cannot
+        # become 2/4.
+        my $census_src = $t;
+        $census_src =~ s/^sub (?:_drive_ajax|_drive_ws|_heartbeat\w*) \{.*?^\}//gms;
+        my %dl;
+        while ( $census_src =~ /\$(\w+)\s*=\s*(?:Time::HiRes::)?time\(\)\s*\+\s*([^;]+);/g ) {
+            my ( $v, $b ) = ( $1, $2 ); $b =~ s/\s+//g; $dl{"$v+$b"}++;
+        }
+        my $dl_got = join( q{,}, map { "$_=$dl{$_}" } sort keys %dl );
+        push @missing, "deadline seats moved: $dl_got" if $dl_got ne 'adl+20=1,bdl+20=1,deadline+$bound=4,deadline+($bound||30)=1,deadline+($bound||40)=1,deadline+($bound||90)=1,deadline+10=1,deadline+180=1,deadline+20=1,deadline+30=2,deadline+40=1,dl+15=1,dl+20=3,dl+30=1,dl+5=1,dl+90=1,f_dl+20=1,hold_window+3=1,load_deadline+60=1,rdl+15=1,rdl+5=1,sdeadline+120=1,settle+10=2,settle+2=1,settle_deadline+120=1,settle_deadline+45=1,stand+20=1,title_deadline+30=1,udl+5=1,wdl+20=1,window_deadline+30=1,window_deadline+60=1,zdeadline+10=1';
+        my %sl;
+        while ( $census_src =~ /(?:_heartbeat_sleep|Time::HiRes::sleep|\bsleep)\s*\(?\s*(\d+(?:\.\d+)?)/g ) {
+            $sl{$1}++ if $1 >= 2;
+        }
+        my $sl_got = join( q{,}, map { "$_=$sl{$_}" } sort { $a <=> $b } keys %sl );
+        push @missing, "long sleep durations moved: $sl_got" if $sl_got ne '2=2,3=1,5=1,20=1,40=1';
+        push @missing, 'bystander 20s is not a heartbeat sleep'
+          if $census_src !~ /_heartbeat_sleep\(\s*20\b/;
+        push @missing, 'past-grace 40s is not a heartbeat sleep'
+          if $census_src !~ /_heartbeat_sleep\(\s*40\b/;
+        # _await_staging whole seat in order (Marta rounds
+        # two and three): the init the clock depends on -
+        # started from time, cap 3x, cap_deadline started
+        # plus cap (hard clamp only), quiet_since and
+        # last_beat at started (a future last_beat silencing
+        # the 479 beat reds), poll 0, straight into the
+        # loop - then poll sleep 0.5 clamped,
+        # then the 479 clock itself - beat_now read from
+        # time (a frozen $beat_now = $started reds), the
+        # half-cadence comparison, last_beat updated, the
+        # diag, all before the sample skip. Comments and
+        # strings stripped for the code; the diag words
+        # judged on the raw body.
+        my ($staging) = $raw =~ /^sub _await_staging \{(.*?)^\}/ms;
+        my $staging_code = defined $staging ? $hb_strip->($staging) : q{};
+        if ( !defined $staging
+            || $staging !~ /issue 479 staging heartbeat: port %d waiting %\.0fs of a %ds bound, cap %\.0fs/
+            || $staging_code !~ /my \$started\s+= Time::HiRes::time\(\);\s*my \$cap_seconds = 3 \* \$bound;\s*my \$cap_deadline = \$started \+ \$cap_seconds;\s*if \( defined \$hard_deadline && \$hard_deadline < \$cap_deadline \) \{\s*\$cap_deadline = \$hard_deadline;\s*\$cap_seconds\s+= \$hard_deadline - \$started;\s*\$cap_seconds\s+= 0 if \$cap_seconds < 0;\s*\}.*?my \$quiet_since = \$started;\s*my \$last_beat\s+= \$started;\s*my \$poll\s+= 0;\s*while \(1\) \{.*?my \$sleep\s+= 0\.5;.*?\$sleep = \$remain if \$remain < \$sleep;.*?Time::HiRes::sleep\(\$sleep\) if \$sleep > 0;\s*\$poll\+\+;\s*my \$beat_now = Time::HiRes::time\(\);\s*if \( \$beat_now - \$last_beat >= \( \$bound < 60 \? \$bound : 60 \) \/ 2 \) \{\s*\$last_beat = \$beat_now;\s*diag\( sprintf.*?\$port, \$beat_now - \$started, \$bound, \$cap_seconds \);\s*\}\s*next if \$poll % \$sample_every;/s )
+        { push @missing, '_await_staging cap, poll or 479 heartbeat clock seat moved or gone' }
+        # Assignment census (Marta round four): the seat
+        # gaps (the $ask closure, the loop head) must not
+        # admit an overwrite one line later - cap_deadline
+        # reset to bound cutting 3x to 1x, last_beat at
+        # loop top silencing the 479 beat, started/poll/
+        # quiet_since reset. Exact counts in the stripped
+        # sub, compound assignments included, $poll++ not
+        # an assignment; any overwrite anywhere reds.
+        my %hb_assign = ( started => 1, cap_deadline => 2,
+            cap_seconds => 3, last_beat => 2, poll => 1,
+            quiet_since => 2 );
+        for my $var ( sort keys %hb_assign ) {
+            my $n = () = $staging_code =~ /\$\Q$var\E\b\s*(?:\+=|-=|\*=|\/=|%=|\.=|\|\|=|&&=|\/\/=|=(?![=~>]))/g;
+            push @missing, "_await_staging \$$var assigned $n times, want $hb_assign{$var}"
+              if $n != $hb_assign{$var};
+        }
+        # Mention census (Marta round five), the one census
+        # that ends this seat: direct-assignment counts
+        # alone admit list assignment, a my shadow, the
+        # closure form, unlisted compounds (**= &= >>= x=
+        # |= ^= <<=), $poll--, for/map $_ aliasing, =~ s///
+        # and ${var}. Exact mentions of each name in the
+        # stripped sub instead - comments and strings
+        # stripped, standing comparisons in the baseline,
+        # similar names ($poll_count, $started_at) outside
+        # the word boundary - so the standing seat greens
+        # and any added mention, any form, reds. The 479
+        # beat already stands, so no lawful round needs a
+        # new staging mention; a deliberate new use updates
+        # this pin in the open. Named limit, hostile diff
+        # owned: nested-brace string, dead branch,
+        # eval/select/goto, triple-paren parity, indirect
+        # refs.
+        my %hb_mentions = ( started => 7, cap_deadline => 7,
+            cap_seconds => 6, last_beat => 3, poll => 3,
+            quiet_since => 3 );
+        for my $var ( sort keys %hb_mentions ) {
+            my $n = () = $staging_code =~ /\b\Q$var\E\b/g;
+            push @missing, "_await_staging $var mentioned $n times, want $hb_mentions{$var}"
+              if $n != $hb_mentions{$var};
+        }
+        ok( !@missing,
+            '732: exact call, default, poll and scale seats unmoved, http beats both sides of its probe' )
+          or diag( join( '; ', @missing ) );
+    }
+}
+# Issue 732 pins end.
+if ( $ENV{DD1123_HEARTBEAT_PINS_ONLY} ) {
+    die "DD1123_HEARTBEAT_PINS_ONLY refuses under prove/harness: a section is never the whole file\n"
+      if $ENV{HARNESS_ACTIVE};
+    diag('732 SECTION ONLY: heartbeat pins alone, NOT the whole t/1123, never a whole-file verdict');
+    done_testing();
+    exit 0;
 }
 
 # The bystander runtime: a second home with its own serve,
@@ -2496,7 +3146,7 @@ if ($by_home) {
     # other on a small box, and the companion of a starved
     # serve answers its first handshake minutes late, which
     # is a staging artefact, not the behaviour under pin.
-    Time::HiRes::sleep(20) if $ready;
+    _heartbeat_sleep( 20, 'bystander settle' ) if $ready;
     if ($ready) {
         my ( $dpid, $pairs ) = _drive_ajax( $by_home, $by_port, 'tree.pl', q{}, 'tree', 3 );
         $by_pairs = $pairs;
@@ -2525,6 +3175,7 @@ my $premise = sub {
             "prem-nosuch$attempt", "pu3$attempt" );
         my $deadline = time() + 20;
         while ( time() < $deadline && !$refused ) {
+            _heartbeat( 'inline $deadline wait', $deadline - 20, 20 );
             if ( open my $fh, '<', $c3 ) {
                 while ( my $line = <$fh> ) { $refused = $1 if $line =~ /^refused: (.*)$/; }
                 close $fh;
@@ -2637,7 +3288,7 @@ my $restart_post = sub {
     ok( _http_status($p), 'collector scope: the web serve still answers' );
     _kill_pairs($leaf_pair);
     if ($orphan_pairs) {
-        Time::HiRes::sleep(40);
+        _heartbeat_sleep( 40, 'past grace' );
         _judge_dead( 'restart: forty seconds on, past the grace and a margin, the restarted-away family stays terminated',
             $orphan_pairs, 0 );
     }
@@ -2850,6 +3501,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         {
             my $deadline = time() + 40;
             while ( time() < $deadline ) {
+                _heartbeat( 'inline $deadline wait', $deadline - 40, 40 );
                 my $all = _census_pairs( $home, 'single' );
                 $set1 = [ grep { !$prior{ $_->[0] } } @$all ];
                 last if @$set1 >= 3;
@@ -2900,6 +3552,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
             my $deadline = time() + 30;
             my @new;
             while ( time() < $deadline ) {
+                _heartbeat( 'inline $deadline wait', $deadline - 30, 30 );
                 my $all = _census_pairs( $home, 'single' );
                 @new = grep { !$base{ $_->[0] } } @$all;
                 last if @new >= 3;
@@ -3195,6 +3848,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         if ( defined $record_file ) {
             my $rdl = time() + 15;
             while ( time() < $rdl ) {
+                _heartbeat( 'inline $rdl wait', $rdl - 15, 15 );
                 if ( -f $record_file ) { $record_seen = 1; last; }
                 Time::HiRes::sleep(0.25);
             }
@@ -3296,6 +3950,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     {
         my $dl = time() + 30;
         while ( time() < $dl ) {
+            _heartbeat( 'inline $dl wait', $dl - 30, 30 );
             if ( -f $ready_file ) { $fm_ready = 1; last; }
             Time::HiRes::sleep(0.25);
         }
@@ -3492,6 +4147,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     {
         my $dl = time() + 90;
         while ( time() < $dl ) {
+            _heartbeat( 'inline $dl wait', $dl - 90, 90 );
             if ( -f $th_out && open my $of, '<', $th_out ) {
                 while ( my $line = <$of> ) {
                     chomp $line;
@@ -4420,6 +5076,7 @@ package main;
     my ($zrow);
     my $zdeadline = time() + 10;
     while ( time() < $zdeadline ) {
+        _heartbeat( 'inline $zdeadline wait', $zdeadline - 10, 10 );
         $zrows = $zrm->_proc_tree_rows;
         ($zrow) = grep { $_->{pid} == $zpid } @$zrows;
         last if $zrow && ( $zrow->{state} || q{} ) eq 'Z';
@@ -4633,6 +5290,7 @@ package main;
         my @s1_pairs;
         my $settle = time() + 10;
         while (1) {
+            _heartbeat( 'inline $settle wait', $settle - 10, 10 );
             @s1_pairs = map { _pair( $_, "ports2:worker:$_" ) } _children_of($master);
             last if @s1_pairs && _listener_pids($port) && _listener_pids($wsport);
             last if time() >= $settle;
@@ -4651,6 +5309,7 @@ package main;
         my $held = 0;
         my $hold_window = time() + 3;
         while ( time() < $hold_window ) {
+            _heartbeat( 'inline $hold_window wait', $hold_window - 3, 3 );
             if ( _listener_pids($port) && _listener_pids($wsport) ) { $held = 1; last; }
             Time::HiRes::sleep(0.1);
         }
@@ -4851,6 +5510,7 @@ LOAD
     }
     my $load_deadline = time() + 60;
     while ( time() < $load_deadline ) {
+        _heartbeat( 'inline $load_deadline wait', $load_deadline - 60, 60 );
         my @working = glob( File::Spec->catfile( $pc_home, 'wscratch', 'pool479-*.working' ) );
         last if @working >= @load;
         Time::HiRes::sleep(0.25);
@@ -5045,6 +5705,7 @@ WATCH
         my ($file) = @_;
         my $deadline = time() + 30;
         while ( time() < $deadline ) {
+            _heartbeat( 'inline $deadline wait', $deadline - 30, 30 );
             return 1 if -e $file;
             Time::HiRes::sleep(0.1);
         }
@@ -5625,6 +6286,7 @@ SLOW
         my $title_deadline = time() + 30;
         my $titled_ok = 0;
         while ( time() < $title_deadline ) {
+            _heartbeat( 'inline $title_deadline wait', $title_deadline - 30, 30 );
             $titled_ok = _cmdline_of($a_titled) =~ /d2 web: 127\.0\.0\.1:$a_port/
               && _cmdline_of($b_titled) =~ /d2 web: 127\.0\.0\.1:$b_port/ ? 1 : 0;
             last if $titled_ok;
@@ -6206,6 +6868,7 @@ CAP479
     my $in_window = 0;
     my $window_deadline = time() + 60;
     while ( time() < $window_deadline ) {
+        _heartbeat( 'inline $window_deadline wait', $window_deadline - 60, 60 );
         my $after = _masters();
         my @new = grep { !$before->{$_} } keys %$after;
         my $state = _web_state($home);
@@ -6223,6 +6886,7 @@ CAP479
     my $gen2_seen = 0;
     my $settle_deadline = time() + 45;
     while ( time() < $settle_deadline ) {
+        _heartbeat( 'inline $settle_deadline wait', $settle_deadline - 45, 45 );
         my $now = _masters();
         my @new = grep { !$before->{$_} } keys %$now;
         $gen2_seen = 1
@@ -6261,7 +6925,8 @@ CAP479
         DD1123_COUNT => File::Spec->catfile( $home, 'wscratch', 'noprocs-count.txt' ),
         DD1123_READY => $eready );
     my $erpair = _pair( $epid, 'noprocs:ear' );
-    for ( 1 .. 100 ) { last if -e $eready; Time::HiRes::sleep(0.2); }
+    my $hb_start_6848 = Time::HiRes::time();
+    for ( 1 .. 100 ) { _heartbeat( 'inline staging poll', $hb_start_6848, 20 ); last if -e $eready; Time::HiRes::sleep(0.2); }
     my $spid = Developer::Dashboard::GoRoutine::spawn(
         [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
     my $rm = bless {}, 'Developer::Dashboard::RuntimeManager';
@@ -6309,7 +6974,9 @@ CAP479
           process_group => 1 } );
     _note_pid($wpid);
     my $cpid;
+    my $hb_start_6896 = Time::HiRes::time();
     for ( 1 .. 100 ) {
+        _heartbeat( 'inline staging poll', $hb_start_6896, 20 );
         if ( -e $out ) { $cpid = _slurp($out); $cpid =~ s/\s+//g; last if $cpid; }
         Time::HiRes::sleep(0.2);
     }
@@ -6560,6 +7227,7 @@ package main;
         my $dl = time() + 5;
         my $seen_title = 0;
         while ( time() < $dl ) {
+            _heartbeat( 'inline $dl wait', $dl - 5, 5 );
             # The launcher's arguments carry the title
             # from exec, so a substring match can pass
             # before the child assigns $0 (CodeRabbit
@@ -6610,6 +7278,7 @@ package main;
     my $rdl = time() + 5;
     my $rseen = 0;
     while ( time() < $rdl ) {
+        _heartbeat( 'inline $rdl wait', $rdl - 5, 5 );
         my $cmd = _cmdline_of($rpid);
         $cmd =~ s/\s+$//;
         if ( $cmd eq join( q{ }, @rargv ) ) {
@@ -6641,6 +7310,7 @@ package main;
     {
         my $udl = time() + 5;
         while ( time() < $udl ) {
+            _heartbeat( 'inline $udl wait', $udl - 5, 5 );
             last if _cmdline_of($upid) =~ /serve --port $port/;
             Time::HiRes::sleep(0.1);
         }
@@ -6695,6 +7365,7 @@ package main;
     my $bready_ok = 0;
     my $bdl       = time() + 20;
     while ( time() < $bdl ) {
+        _heartbeat( 'inline $bdl wait', $bdl - 20, 20 );
         if ( -e $bready ) { $bready_ok = 1; last; }
         Time::HiRes::sleep(0.25);
     }
@@ -6752,6 +7423,7 @@ package main;
     my $wready_ok = 0;
     my $wdl       = time() + 20;
     while ( time() < $wdl ) {
+        _heartbeat( 'inline $wdl wait', $wdl - 20, 20 );
         if ( -e $wready ) { $wready_ok = 1; last; }
         Time::HiRes::sleep(0.25);
     }
@@ -7098,6 +7770,7 @@ package main;
     my $ready = 0;
     my $dl    = time() + 20;
     while ( time() < $dl ) {
+        _heartbeat( 'inline $dl wait', $dl - 20, 20 );
         if ( -e $eready ) { $ready = 1; last; }
         Time::HiRes::sleep(0.25);
     }
@@ -7114,7 +7787,7 @@ package main;
             'realtime-held staging: the serve does not report staged while its companion cannot take the realtime port' );
         _kill_pairs( [$cli_pair] ) if !$exited;
         my $settle = time() + 10;
-        while ( _listener_pids($port) && time() < $settle ) { Time::HiRes::sleep(0.25); }
+        while ( _listener_pids($port) && time() < $settle ) { _heartbeat( 'inline $settle wait', $settle - 10, 10 ); Time::HiRes::sleep(0.25); }
         # Build 962, test 455: a survivor here must name
         # itself, or the red cannot separate the serve's
         # own orphaned workers from a foreign listener.
@@ -7204,7 +7877,7 @@ MASTER
         DD1123_CHILD => 'foreign-ear', DD1123_PORT => $f_port,
         DD1123_COUNT => $f_count,     DD1123_READY => $f_ready );
     my $f_dl = time() + 20;
-    while ( time() < $f_dl && !-e $f_ready ) { Time::HiRes::sleep(0.25); }
+    while ( time() < $f_dl && !-e $f_ready ) { _heartbeat( 'inline $f_dl wait', $f_dl - 20, 20 ); Time::HiRes::sleep(0.25); }
     ok( -e $f_ready && _listener_pids($f_port),
         'issue 515: the foreign listener stood before the teardowns (premise)' );
     my $rm = bless {}, 'Developer::Dashboard::RuntimeManager';
@@ -7224,10 +7897,11 @@ MASTER
             { env => _child_env($o_home), stdout => $log, stderr => $log } );
         _note_pid($master);
         my $dl = time() + 20;
-        while ( time() < $dl && !-e $marker ) { Time::HiRes::sleep(0.05); }
+        while ( time() < $dl && !-e $marker ) { _heartbeat( 'inline $dl wait', $dl - 20, 20 ); Time::HiRes::sleep(0.05); }
         my $stand = time() + 20;
         my @before;
         while ( time() < $stand ) {
+            _heartbeat( 'inline $stand wait', $stand - 20, 20 );
             @before = _listener_pids($o_port);
             last if @before >= 10;
             Time::HiRes::sleep(0.05);
@@ -7240,6 +7914,7 @@ MASTER
         $slowest = $elapsed if $elapsed > $slowest;
         my $settle = time() + 2;
         while ( _listener_pids($o_port) && time() < $settle ) {
+            _heartbeat( 'inline $settle wait', $settle - 2, 2 );
             Time::HiRes::sleep(0.1);
         }
         my @after = _listener_pids($o_port);
@@ -7284,11 +7959,31 @@ MASTER
         $self->{_calls}++;
         my $kid_ticks =
           $self->{_calls} == 1 ? $self->{_first} : $self->{_later};
+        # Issue 732 whole run (build 1479, test 546): the
+        # rows stood scripted forever, so after issue 619
+        # added the verify listing a really closed family
+        # warned "still standing after KILL" and the 515
+        # control could never green. State and ticks stay
+        # scripted while a process lives; a real death
+        # (gone, or a zombie awaiting its parent) leaves
+        # the listing, as procfs itself answers.
+        my $gone = sub {
+            my ($p) = @_;
+            return 1 if !kill 0, $p;
+            if ( open my $st, '<', "/proc/$p/stat" ) {
+                my $line = <$st>;
+                close $st;
+                return 1 if defined $line && $line =~ /\) [ZX] /;
+            }
+            return 0;
+        };
         return [
-            { pid => $self->{_master}, ppid => 1, pgid => 1,
-              state => 'T', started => 1, ticks => 100 },
-            { pid => $self->{_kid}, ppid => $self->{_master}, pgid => 1,
-              state => $self->{_state} || 'T', started => 1, ticks => $kid_ticks },
+            ( $gone->( $self->{_master} ) ? () :
+              { pid => $self->{_master}, ppid => 1, pgid => 1,
+                state => 'T', started => 1, ticks => 100 } ),
+            ( $gone->( $self->{_kid} ) ? () :
+              { pid => $self->{_kid}, ppid => $self->{_master}, pgid => 1,
+                state => $self->{_state} || 'T', started => 1, ticks => $kid_ticks } ),
         ];
     }
     package main;
@@ -7359,7 +8054,8 @@ MASTER
         'issue 515 expiry: the expired teardown still returned bounded' );
     my ($closed) = $run_expiry->('T');
     ok( $closed !~ /incomplete|did not close|not closed/i,
-        'issue 515 expiry: a closed family warns nothing (control)' );
+        'issue 515 expiry: a closed family warns nothing (control)' )
+      or diag("closed family warnings: $closed");
 }
 }
 
@@ -7397,6 +8093,7 @@ MASTER
     my $aready_ok = 0;
     my $adl       = time() + 20;
     while ( time() < $adl ) {
+        _heartbeat( 'inline $adl wait', $adl - 20, 20 );
         if ( -e $aready ) { $aready_ok = 1; last; }
         Time::HiRes::sleep(0.25);
     }
@@ -7458,6 +8155,7 @@ MASTER
     my $ready = 0;
     my $dl    = time() + 20;
     while ( time() < $dl ) {
+        _heartbeat( 'inline $dl wait', $dl - 20, 20 );
         if ( -e $fready ) { $ready = 1; last; }
         Time::HiRes::sleep(0.25);
     }
@@ -7503,6 +8201,7 @@ MASTER
     my $in_window = 0;
     my $window_deadline = time() + 30;
     while ( time() < $window_deadline ) {
+        _heartbeat( 'inline $window_deadline wait', $window_deadline - 30, 30 );
         # The marker is the web launch itself: a child of
         # the start CLI running the dashboard core serve
         # form. A transient process-read child (a ps the
@@ -7543,6 +8242,7 @@ MASTER
     my $settle_deadline = time() + 120;
     my $clear_since;
     while ( time() < $settle_deadline ) {
+        _heartbeat( 'inline $settle_deadline wait', $settle_deadline - 120, 120 );
         my $after = _masters();
         my @new = grep { !$before->{$_} } keys %$after;
         if ( !_listener_pids($port) && !_listener_pids($wsport) && !@new ) {
@@ -7610,7 +8310,9 @@ MASTER
     _note_pid($fam);
     my $fpair = _pair( $fam, 'family:parent' );
     my $stood = 0;
+    my $hb_start_8197 = Time::HiRes::time();
     for ( 1 .. 100 ) {
+        _heartbeat( 'inline staging poll', $hb_start_8197, 20 );
         if ( -e $fready && 2 == grep { -e $_ } glob("$fready.kid-*") ) { $stood = 1; last; }
         # A family that exited - its bind refused by holders
         # an earlier cell left standing, proof 1225 - will
@@ -7663,7 +8365,8 @@ MASTER
         DD1123_COUNT => File::Spec->catfile( $home, 'wscratch', 'addr-count.txt' ),
         DD1123_READY => $eready );
     my $erpair = _pair( $epid, 'addr:ear' );
-    for ( 1 .. 100 ) { last if -e $eready; Time::HiRes::sleep(0.2); }
+    my $hb_start_8250 = Time::HiRes::time();
+    for ( 1 .. 100 ) { _heartbeat( 'inline staging poll', $hb_start_8250, 20 ); last if -e $eready; Time::HiRes::sleep(0.2); }
     ok( -e $eready, 'other-address realtime: the other-address listener stands' );
     my $log = File::Spec->catfile( $home, 'wscratch', 'serve-addr.log' );
     my $cli = _spawn_cli( $home, $log, 'serve', '--host', '127.0.0.1',
@@ -7744,6 +8447,7 @@ MASTER
         my $inflight = 0;
         my $sdeadline = time() + 120;
         while ( time() < $sdeadline ) {
+            _heartbeat( 'inline $sdeadline wait', $sdeadline - 120, 120 );
             $inflight = 1 if !process_exited($servecli);
             if ( process_exited($stopcli) ) { $sdone = 1; last; }
             Time::HiRes::sleep(0.25);
@@ -7813,7 +8517,8 @@ MASTER
         DD1123_COUNT => File::Spec->catfile( $home, 'wscratch', 'fg-count.txt' ),
         DD1123_READY => $eready );
     my $erpair = _pair( $epid, 'fg:ear' );
-    for ( 1 .. 100 ) { last if -e $eready; Time::HiRes::sleep(0.2); }
+    my $hb_start_8400 = Time::HiRes::time();
+    for ( 1 .. 100 ) { _heartbeat( 'inline staging poll', $hb_start_8400, 20 ); last if -e $eready; Time::HiRes::sleep(0.2); }
     my $ear_ok = -e $eready
       && ( grep { $_ == $epid } _listener_pids($wsport) );
     ok( $ear_ok,

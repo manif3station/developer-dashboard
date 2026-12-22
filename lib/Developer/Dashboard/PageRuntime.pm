@@ -705,7 +705,7 @@ sub _run_single_block {
            && $args{page}
            && ref( $args{page} ) eq 'Developer::Dashboard::PageDocument'
            && ref( $args{page}->as_hash->{meta} ) eq 'HASH'
-        ) ? ( $args{page}->as_hash->{meta}{skill_name} || '' ) : '',
+        ) ? ( $args{page}->as_hash->{meta}{skill_name} // '' ) : '',
         paths         => $self->{paths},
         source       => $args{source} || '',
     };

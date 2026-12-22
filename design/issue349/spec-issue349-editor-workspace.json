@@ -181,7 +181,7 @@
           "tag": "missing"
         },
         {
-          "description": "A saved link that appears on the page.",
+          "description": "The name this page is saved under.",
           "name": "BOOKMARK",
           "order": 4,
           "state": "normal",

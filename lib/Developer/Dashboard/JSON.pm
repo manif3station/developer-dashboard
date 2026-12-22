@@ -5,14 +5,15 @@ use warnings;
 
 our $VERSION = '6.59';
 
-use Encode qw(encode);
+use B ();
+use Encode qw(decode encode FB_CROAK);
 use Exporter 'import';
 use JSON::PP ();
 use JSON::XS ();
 use Scalar::Util qw(blessed refaddr);
 use overload ();
 
-our @EXPORT_OK = qw(json_encode json_encode_with_options json_decode json_decode_state json_canonical_boolean json_normalize_booleans);
+our @EXPORT_OK = qw(json_encode json_encode_with_options json_decode json_decode_state json_encode_stored json_decode_stored json_decode_stored_state json_canonical_boolean json_normalize_booleans);
 
 # The canonical pretty encoder's settings are constant for this module, so
 # construct it only on the first encode call and reuse it per interpreter.
@@ -303,6 +304,208 @@ sub json_decode_state {
     return undef;
 }
 
+# Stored JSON (issue 753): records that carry filesystem paths,
+# commands or environment values back to the operating system.
+# The utf8 house encoder treats an unflagged byte string as
+# Latin-1 characters, so UTF-8 path bytes double-encode and a
+# Latin-1 byte becomes a different directory; Perl eq greens
+# through upgrade, which is how a standing runtime read gone.
+# The stored pair is byte JSON instead: a flagged string is
+# text and rides as its UTF-8 bytes, an unflagged string rides
+# as the bytes it already is, and on read a string whose bytes
+# are valid UTF-8 comes back flagged text (the same bytes to
+# the filesystem) while bytes that are not valid UTF-8 stay
+# bytes, whole. That is also the C writer's form: raw path
+# bytes in the same canonical pretty envelope, so neither
+# side rewrites runtime.json on encoding alone. Wire and CLI
+# output keep the utf8 encoder: they speak text to a browser
+# or a terminal, never a path back to the disk.
+
+# _is_string_scalar($value)
+# Whether a plain scalar stands as a string, judged by its
+# flags so a number is never stringified into a JSON string.
+# Input: plain scalar. Output: boolean.
+sub _is_string_scalar {
+    return ( B::svref_2object( \$_[0] )->FLAGS & B::SVf_POK() ) ? 1 : 0;
+}
+
+# _stored_bytes_string($string)
+# One string as byte-characters for the non-utf8 backend: text
+# first becomes its UTF-8 bytes, bytes stand, and each byte
+# then stands as the character of its own value, so the
+# backend emits it raw instead of re-encoding it.
+# Input: string. Output: string of characters 0-255.
+sub _stored_bytes_string {
+    my ($string) = @_;
+    my $bytes = utf8::is_utf8($string) ? encode( 'UTF-8', $string ) : $string;
+    return $string if $bytes !~ /[^\x00-\x7f]/;
+    return decode( 'iso-8859-1', $bytes );
+}
+
+# _stored_encode_value($value, $ancestors)
+# Deep-copies plain containers with every string and key in
+# byte-character form. Numbers, booleans, undef and blessed
+# values stand exactly as they are, so the salvage walk and
+# the backend judge them as before. The seen set is the
+# current path only, never the whole walk: a container shared
+# by two fields, two keys of one hash, or two depths is copied
+# byte-true at every occurrence (leaving a repeat original
+# would hand flagged text to the byte backend, which writes
+# "?" for it, whichever field hash order reached second),
+# while a container that is its own ancestor is a cycle and
+# dies here, bounded, before any file is touched.
+# Input: any value. Output: the copy.
+sub _stored_encode_value {
+    my ( $value, $ancestors ) = @_;
+    $ancestors ||= {};
+    if ( !ref $value ) {
+        return $value if !defined $value || !_is_string_scalar($value);
+        return _stored_bytes_string($value);
+    }
+    return $value if blessed $value;
+    return $value if ref $value ne 'HASH' && ref $value ne 'ARRAY';
+    my $addr = refaddr($value);
+    die "Unable to encode stored JSON: the value contains a cycle\n"
+      if $ancestors->{$addr};
+    local $ancestors->{$addr} = 1;
+    if ( ref $value eq 'HASH' ) {
+        my %copy;
+        for my $key ( keys %{$value} ) {
+            $copy{ _stored_bytes_string($key) } = _stored_encode_value( $value->{$key}, $ancestors );
+        }
+        return \%copy;
+    }
+    return [ map { _stored_encode_value( $_, $ancestors ) } @{$value} ];
+}
+
+# json_encode_stored($value)
+# Canonical pretty stored JSON, as bytes: see the stored-JSON
+# note above. ASCII and flagged text encode byte-identical to
+# json_encode; only unflagged non-ASCII bytes differ, and they
+# differ by standing true.
+# Input: scalar/array/hash reference. Output: JSON bytes.
+sub json_encode_stored {
+    my $value = _stored_encode_value( $_[0] );
+    my $encoded = _encode_with_salvage(
+        $value,
+        sub { JSON::XS->new->canonical->pretty->encode( $_[0] ) },
+        sub { JSON::PP->new->canonical->pretty->encode( $_[0] ) },
+    );
+    return encode( 'iso-8859-1', $encoded );
+}
+
+# _stored_unicode_escape($escape)
+# One backslash escape inside a stored string token. A \u
+# escape names a character, never a byte, so a non-ASCII one
+# becomes that character's UTF-8 bytes before the byte
+# backend reads the token - otherwise \u00e9 and a raw Latin-1
+# byte would collapse into one. Surrogate pairs combine; an
+# ASCII or control escape, a lone surrogate and every other
+# escape stand for the backend to judge as before.
+# Input: the escape body after the backslash.
+# Output: replacement bytes.
+sub _stored_unicode_escape {
+    my ($escape) = @_;
+    return "\\$escape" if $escape !~ /\Au[0-9a-fA-F]{4}/;
+    my @codes = $escape =~ /u([0-9a-fA-F]{4})/g;
+    if ( @codes == 2 ) {
+        my ( $high, $low ) = map { hex } @codes;
+        if ( $high >= 0xD800 && $high <= 0xDBFF && $low >= 0xDC00 && $low <= 0xDFFF ) {
+            return encode( 'UTF-8',
+                chr( 0x10000 + ( $high - 0xD800 ) * 0x400 + ( $low - 0xDC00 ) ) );
+        }
+        return join '', map { _stored_unicode_escape("u$_") } @codes;
+    }
+    my $code = hex $codes[0];
+    return "\\$escape" if $code < 0x80 || ( $code >= 0xD800 && $code <= 0xDFFF );
+    return encode( 'UTF-8', chr $code );
+}
+
+# _stored_decode_string($string)
+# One decoded byte-character string back to its standing form:
+# valid UTF-8 bytes are text and come back flagged, any other
+# bytes stay bytes whole, ASCII stands plain.
+# Input: string of characters 0-255. Output: string.
+sub _stored_decode_string {
+    my ($string) = @_;
+    return $string if $string =~ /[^\x00-\xff]/;
+    my $bytes = encode( 'iso-8859-1', $string );
+    return $bytes if $bytes !~ /[^\x00-\x7f]/;
+    my $text = eval { decode( 'UTF-8', $bytes, FB_CROAK ) };
+    return defined $text ? $text : $bytes;
+}
+
+# _stored_decode_value($value)
+# Walks a byte-backend decode, restoring every string and key
+# by _stored_decode_string. Numbers and booleans stand.
+# Input: decoded value. Output: the restored value.
+sub _stored_decode_value {
+    my ($value) = @_;
+    if ( !ref $value ) {
+        return $value if !defined $value || !_is_string_scalar($value);
+        return _stored_decode_string($value);
+    }
+    return $value if blessed $value;
+    if ( ref $value eq 'HASH' ) {
+        my %copy;
+        for my $key ( keys %{$value} ) {
+            $copy{ _stored_decode_string($key) } = _stored_decode_value( $value->{$key} );
+        }
+        return \%copy;
+    }
+    return [ map { _stored_decode_value($_) } @{$value} ] if ref $value eq 'ARRAY';
+    return $value;
+}
+
+# json_decode_stored($json)
+# Parses stored JSON bytes: see the stored-JSON note above.
+# Raw non-UTF-8 bytes in a string are a path standing true,
+# never a parse death; torn or malformed JSON still dies as
+# json_decode dies.
+# Input: JSON bytes. Output: decoded Perl value.
+sub json_decode_stored {
+    my ($json) = @_;
+    $json = encode( 'UTF-8', $json ) if defined $json && utf8::is_utf8($json);
+    if ( defined $json ) {
+        $json =~ s{("(?:\\.|[^"\\])*")}{
+            my $token = $1;
+            $token =~ s{\\(u[0-9a-fA-F]{4}(?:\\u[0-9a-fA-F]{4})?|.)}{ _stored_unicode_escape($1) }ges;
+            $token;
+        }ges;
+    }
+    return _stored_decode_value( JSON::XS->new->decode($json) );
+}
+
+# json_decode_stored_state($json)
+# The forgiving stored decode, json_decode_state's twin for
+# state files a concurrent writer may be replacing.
+# Input: JSON bytes, possibly undef or truncated.
+# Output: decoded value, or undef when none is available.
+sub json_decode_stored_state {
+    my ($json) = @_;
+    return undef if !defined $json;
+    return undef if $json !~ /\S/;
+    my $decoded = eval { json_decode_stored($json) };
+    return $decoded if !$@;
+    return undef;
+}
+
+# CLONE()
+# A cloned interpreter must not inherit this module's cached
+# backend objects (issue 776): a JSON::XS decoder caches its
+# boolean singleton pointers inside its own C struct, and
+# cloning copies those pointers naming the parent interpreter,
+# so a cloned decoder decodes true and false through foreign
+# storage. Clearing the encoder, decoder and canonical pair
+# here lets each interpreter build its own, in its own pool;
+# the spawning interpreter's caches stand untouched.
+sub CLONE {
+    $JSON_ENCODER       = undef;
+    $JSON_DECODER       = undef;
+    $CANONICAL_BOOLEANS = undef;
+    return;
+}
+
 1;
 
 __END__
@@ -332,6 +535,14 @@ Encode a Perl value as canonical JSON with explicit C<ascii>/C<pretty>/C<utf8>
 option choices (DD-1002), for call sites that need a different combination
 than C<json_encode>'s fixed defaults.
 
+=head2 json_encode_stored, json_decode_stored, json_decode_stored_state
+
+Byte JSON for stored records that carry filesystem paths, commands or
+environment values (issue 753): flagged text rides as UTF-8 bytes,
+unflagged bytes stand raw, valid UTF-8 reads back flagged and invalid
+bytes stay bytes, so a path round-trips byte-identical and matches the
+C writer's raw form. The state form is the forgiving decode.
+
 =head2 json_decode
 
 Decode JSON text into a Perl value.
@@ -359,6 +570,15 @@ left behind. Takes one JSON string and returns the decoded value, or undef
 when the argument is undefined, holds no non-space character, or does not
 parse. It never dies on bad input, which is the whole difference from
 json_decode: a caller that must tell absent from corrupt uses that one.
+
+=head2 CLONE
+
+Perl's ithreads special, called by Perl itself when an interpreter
+is cloned. It clears this module's cached encoder, cached
+decoder and cached canonical boolean pair in the new interpreter,
+so JSON work in a cloned interpreter builds its own state rather
+than using the state it was cloned from. It is not a caller face:
+nothing should call it directly, and no return value is promised.
 
 =for comment FULL-POD-DOC START
 

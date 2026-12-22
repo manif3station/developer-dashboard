@@ -392,7 +392,19 @@ sub _plain_directory_layers {
     my @layers;
     my $dir = $cwd;
     while ($dir) {
+        # Issue 782 eighth walk: same raw home intake and stop
+        # directory as the ancestor runtime layers, so the stop can
+        # stand at or above a UNC share root (share root, bare server
+        # or rooted home) and these layers feed the .env candidates.
+        # Bound the climb itself: the bare server is never a layer,
+        # and the share root is listed exactly once and is the last
+        # directory, so the loop never climbs lexically through the
+        # bare server to the current drive root. POSIX is untouched
+        # (the bound is MSWin32 only) and extended-length UNC stays
+        # unjudged, falling through as before.
+        last if !Developer::Dashboard::PathIdentity::_ancestor_walk_examinable($dir);
         push @layers, $dir;
+        last if Developer::Dashboard::PathIdentity::_ancestor_walk_at_bound($dir);
         last if $class->_path_identity($dir) eq $class->_path_identity($stop_dir);
         my $parent = dirname($dir);
         last if $parent eq $dir;

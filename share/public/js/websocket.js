@@ -175,7 +175,14 @@
   var STALE_AFTER_MS = 45000;
   var CLOSE_WATCHDOG_MS = 5000;
 
-  var subscriptions = {};    // identity -> { handlers: [], live: bool }
+  // Identity dictionaries are null-prototype (issue 728):
+  // a bare inherited-member identity (__proto__, constructor,
+  // toString, any Object.prototype member) is an ordinary own
+  // entry or plainly absent, never an inherited member a
+  // frame could stamp wireSpelling, live or serverEnded onto.
+  // The prefixed and newline-keyed dictionaries below hold
+  // the same shape as belt and braces.
+  var subscriptions = Object.create(null);    // identity -> { handlers: [], live: bool }
   var stateHandlers = [];
   var pendingRunCalls = [];  // D2WS.runCommand calls still pending
   // Set only while a one-shot call makes its own subscribe,
@@ -329,7 +336,7 @@
   function deliverState(fn, state) {
     try { fn(state); } catch (err) {
       if (global.console && typeof global.console.error === 'function') {
-        global.console.error('D2WS: a connection state handler threw for state ' + state + ':', err);
+        global.console.error('D2WS: a connection state handler threw for state', state, err);
       }
     }
   }
@@ -384,7 +391,7 @@
     sub.handlers.slice().forEach(function (fn) {
       try { fn(frame); } catch (err) {
         if (global.console && typeof global.console.error === 'function') {
-          global.console.error('D2WS: a subscription handler threw for ' + identity + ':', err);
+          global.console.error('D2WS: a subscription handler threw for', identity, err);
         }
       }
     });
@@ -844,8 +851,8 @@
   // here: it becomes the group's latest, which a call joining
   // an already-replaced spelling consults, and it sets every
   // pending one-shot call in the group watching it.
-  var latestByGroup = {};
-  var groupDeclarations = {};
+  var latestByGroup = Object.create(null);
+  var groupDeclarations = Object.create(null);
   // Identities whose declaration was refused and rolled
   // back (noteDeclarationRefused): the server kept nothing
   // under the identity, so when it is declared again the
@@ -856,7 +863,7 @@
   // revival is a replacement like any other (its
   // completion only took it off the order,
   // noteDeclarationCompleted).
-  var refusedDeclarations = {};
+  var refusedDeclarations = Object.create(null);
   // How many declarations each group has had rolled
   // back. A rollback breaks the group's replacement
   // chain: whether the refused subscription displaced
@@ -871,14 +878,14 @@
   // standing from before the break is not bound by it:
   // the next declaration the server keeps is a
   // replacement it follows like any other.
-  var groupRollbackCount = {};
+  var groupRollbackCount = Object.create(null);
   // Declarations whose run has produced a frame: the
   // declaration stood and the server kept it. A watch
   // superseded by a declaration not yet confirmed is not
   // spent on that account alone - the declaration may
   // still be refused, and its rollback restores the
   // pointer to the watched identity.
-  var confirmedDeclarations = {};
+  var confirmedDeclarations = Object.create(null);
   // The frame sequence declarations are stamped with:
   // route counts the frames it delivers, and a declaration
   // made during a frame's own delivery carries that
@@ -886,7 +893,7 @@
   // a pointer that moved during the delivery from one
   // that had already moved before the frame arrived.
   var frameSeq = 0;
-  var declarationFrame = {};
+  var declarationFrame = Object.create(null);
 
   function declareReplacement(identity) {
     var name = identity.split(':')[2];
@@ -1107,7 +1114,7 @@
   // entitled to its delivery. Retirements and rebases are
   // sequenced here, outside the entries themselves, so the
   // order survives an entry's deletion and recreation.
-  var spellingMarks = {};
+  var spellingMarks = Object.create(null);
   var spellingSeq = 0;
 
   function markSpelling(vacated, kind) {
@@ -1268,7 +1275,7 @@
       // per id, however many of its spellings stood. Every
       // other stood entry rejoins on its recorded spelling,
       // as before.
-      var rejoinedIds = {};
+      var rejoinedIds = Object.create(null);
       entryKeys.forEach(function (identity) {
         var sub = subscriptions[identity];
         if (!sub.live || !sub.stoodAtClose) return;
@@ -1649,8 +1656,32 @@
       // listening to.
       retainPageHandlers(sub);
       sub.pageHandlers = [];
+      // An entry the server has already ended is no longer
+      // held there, so the leave below, when it actually
+      // goes out on an open socket, draws the server's
+      // not-subscribed refusal (issue 744). That refusal
+      // answers this leave, not any fresh subscription
+      // opened for the entry before it lands, so this
+      // entry's own stale-refusal exception is armed for
+      // it, exactly as a resubscribe arms it for its
+      // leading unsubscribe: per entry, spent by the one
+      // refusal it waits for, and cleared with the socket
+      // by the close paths. A collector never stands
+      // ended, so no exception is armed there, and a leave
+      // never sent owes no refusal. An exception already
+      // armed is preserved, never cleared here: in the
+      // ended cycle - leave, subscribe, leave, subscribe,
+      // all before the first leave's refusal lands - the
+      // second leave is for a subscription the server
+      // holds, so it draws no refusal of its own, and the
+      // one refusal still owed is the first leave's. The
+      // mark stays a boolean, not a count: counting this
+      // leave too would shield a genuine refusal standing
+      // behind the stale one.
+      sub.staleUnsubRefusal = sub.staleUnsubRefusal
+        || !!(sub.serverEnded
+          && socket && socket.readyState === 1);
       sub.serverEnded = false;
-      sub.staleUnsubRefusal = false;
       // The entry's leave has gone out under this call:
       // a helper settling on the entry afterwards owes
       // no second leave of its own (its cleanup reads

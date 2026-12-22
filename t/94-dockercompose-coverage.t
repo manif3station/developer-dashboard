@@ -10,6 +10,7 @@ use File::Basename qw(dirname);
 use File::Spec;
 use File::Temp qw(tempdir);
 use Capture::Tiny qw(capture);
+use Errno qw(EACCES EPERM);
 use Encode qw(encode);
 use YAML::XS ();
 use Test::More;
@@ -1405,47 +1406,84 @@ STUB
     like( $@, qr/Usage: d2 docker list/, 'invalid filter dies' );
 }
 
-# ---- opendir-failure paths via an unreadable directory --------------------
+# ---- permission failures: each guarded operation proves its own premise ----
 SKIP: {
-    # Was `skip ... if $> == 0`. Identity is a proxy for the real condition and
-    # it comes apart: a root process with CAP_DAC_OVERRIDE dropped IS denied
-    # here, so the identity form skipped three assertions it would have passed.
-    # Probe once, by attempting the operation, for all three sites below.
-    my $probe_root = File::Spec->catdir( $ddroot, 'denial-probe' );
-    make_path($probe_root);
-    chmod 0000, $probe_root or skip 'chmod not honored on this filesystem', 3;
-    my $probe_dh;
-    my $denial_observable = opendir( $probe_dh, $probe_root ) ? do { closedir $probe_dh; 0 } : 1;
-    chmod 0700, $probe_root;
-    skip 'this process can open a mode-0000 directory, so these denials cannot occur', 3
-      if !$denial_observable;
-
-    # (a) unreadable nested skills dir -> _installed_skill_docker_roots_for_runtime
+    # (a) Directory-read probe for _service_lookup_roots.
     my $bad_nested = File::Spec->catdir( $ddroot, 'skills', 'badskill', 'skills' );
     make_path( File::Spec->catdir( $ddroot, 'skills', 'badskill', 'config', 'docker' ) );
     make_path($bad_nested);
-    chmod 0000, $bad_nested;
+    chmod 0000, $bad_nested or die "Unable to chmod $bad_nested: $!";
+    my $probe_dh;
+    if ( opendir( $probe_dh, $bad_nested ) ) {
+        closedir $probe_dh or die "Unable to close directory probe $bad_nested: $!";
+        chmod 0755, $bad_nested or die "Unable to restore $bad_nested: $!";
+        skip 'no EACCES/EPERM: this process can read a mode-0000 directory, so directory denial cannot occur', 1;
+    }
+    my $dir_errno = 0 + $!;
+    if ( $dir_errno != EACCES && $dir_errno != EPERM ) {
+        chmod 0755, $bad_nested or die "Unable to restore $bad_nested: $!";
+        die "Directory-read probe for $bad_nested failed for non-denial errno $dir_errno";
+    }
     my @roots = $docker->_service_lookup_roots( service => 'green', project_root => $repo );
-    chmod 0755, $bad_nested;
+    chmod 0755, $bad_nested or die "Unable to restore $bad_nested: $!";
     ok( scalar @roots, 'service lookup roots survive an unreadable nested skills dir' );
+}
 
-    # (b) unreadable skill config/docker root -> _discover_service_names opendir
+SKIP: {
+    # (b) A second directory-read probe covers _discover_service_names itself.
     my $bad_cfg = File::Spec->catdir( $ddroot, 'skills', 'badcfg', 'config', 'docker' );
     make_path($bad_cfg);
-    chmod 0000, $bad_cfg;
+    chmod 0000, $bad_cfg or die "Unable to chmod $bad_cfg: $!";
+    my $probe_dh;
+    if ( opendir( $probe_dh, $bad_cfg ) ) {
+        closedir $probe_dh or die "Unable to close directory probe $bad_cfg: $!";
+        chmod 0755, $bad_cfg or die "Unable to restore $bad_cfg: $!";
+        skip 'no EACCES/EPERM: this process can read a mode-0000 directory, so directory denial cannot occur', 1;
+    }
+    my $dir_errno = 0 + $!;
+    if ( $dir_errno != EACCES && $dir_errno != EPERM ) {
+        chmod 0755, $bad_cfg or die "Unable to restore $bad_cfg: $!";
+        die "Directory-read probe for $bad_cfg failed for non-denial errno $dir_errno";
+    }
     my @names = $docker->_discover_service_names( project_root => $repo );
-    chmod 0755, $bad_cfg;
+    chmod 0755, $bad_cfg or die "Unable to restore $bad_cfg: $!";
     ok( scalar @names, 'service names survive an unreadable config/docker root' );
+}
 
-    # (c) unlink failure: a marker inside a read-only directory cannot be removed.
+SKIP: {
+    # (c) Unlink probe in the same read-only directory as the marker.
     my $locked_marker = $docker->_service_disabled_marker_path( project_root => $repo, service => 'lockedsvc' );
     my ( undef, $locked_dir ) = File::Spec->splitpath($locked_marker);
     make_path($locked_dir);
     mkfile( $locked_marker, "---\ndisabled: 1\n" );
-    chmod 0500, $locked_dir;
+    my $probe_file = File::Spec->catfile( $locked_dir, 'unlink-probe' );
+    mkfile( $probe_file, 'probe' );
+    chmod 0500, $locked_dir or die "Unable to chmod $locked_dir: $!";
+    my $create_probe = File::Spec->catfile( $locked_dir, 'create-probe' );
+    if ( open my $create_fh, '>', $create_probe ) {
+        close $create_fh or die "Unable to close create probe $create_probe: $!";
+        unlink $create_probe or die "Unable to remove create probe $create_probe: $!";
+        chmod 0755, $locked_dir or die "Unable to restore $locked_dir: $!";
+        skip 'no EACCES/EPERM: this process can create in a mode-0500 directory, so unlink denial cannot occur', 1;
+    }
+    my $create_errno = 0 + $!;
+    if ( $create_errno != EACCES && $create_errno != EPERM ) {
+        chmod 0755, $locked_dir or die "Unable to restore $locked_dir: $!";
+        die "Directory-write probe for $create_probe failed for non-denial errno $create_errno";
+    }
+    my $probe_removed = unlink $probe_file;
+    my $unlink_errno = 0 + $!;
+    if ($probe_removed) {
+        chmod 0755, $locked_dir or die "Unable to restore $locked_dir: $!";
+        skip 'no EACCES/EPERM: this process can unlink in a mode-0500 directory, so unlink denial cannot occur', 1;
+    }
+    if ( $unlink_errno != EACCES && $unlink_errno != EPERM ) {
+        chmod 0755, $locked_dir or die "Unable to restore $locked_dir: $!";
+        die "Unlink probe for $probe_file failed for non-denial errno $unlink_errno";
+    }
     eval { $docker->enable_service( project_root => $repo, service => 'lockedsvc' ); 1 };
     my $unlink_err = $@;
-    chmod 0755, $locked_dir;
+    chmod 0755, $locked_dir or die "Unable to restore $locked_dir: $!";
     like( $unlink_err, qr/Unable to remove/, 'enable_service dies when the marker cannot be unlinked' );
 }
 

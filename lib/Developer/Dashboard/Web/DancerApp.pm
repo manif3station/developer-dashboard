@@ -154,6 +154,7 @@ sub _request_headers {
     return {
         host              => scalar( $env->{HTTP_HOST} // '' ),
         cookie            => scalar( $env->{HTTP_COOKIE} // '' ),
+        accept            => scalar( $env->{HTTP_ACCEPT} // '' ),
         origin            => scalar( $env->{HTTP_ORIGIN} // '' ),
         referer           => scalar( $env->{HTTP_REFERER} // '' ),
         'sec-fetch-site'  => scalar( $env->{HTTP_SEC_FETCH_SITE} // '' ),

@@ -592,10 +592,15 @@ my @operator_local_files = qw(
         t/lib/Local/conformance-render-driver.js
         t/lib/Local/ws-549-driver.js
         t/1191-issue612-play-after-typing.t
+        t/1178-issue555-documentation-coverage-gate.t
         t/1221-issue631-client-robustness.t
         t/1170-issue544-top-status-xss.t
         t/1223-issue672-editor-saving-alerts.t
         t/1218-issue633-node-census.t
+        t/1261-issue728-ws-proto-identity.t
+        t/lib/Local/ws-728-driver.js
+        t/1271-issue744-unsub-after-closing.t
+        t/lib/Local/ws-744-driver.js
         updates/2026-01-01-migrate.pl
         script/coverage-gate
         integration/blank-env/run-integration.pl
@@ -628,6 +633,11 @@ my @operator_local_files = qw(
         lib/Developer/Dashboard.pm
         bin/d2
         t/15-release-metadata.t
+        t/1273-issue748-skill-zero.t
+        t/1280-issue776-nested-clone-crash.t
+        t/1286-issue802-zombie-warning.t
+        t/1288-issue807-bookmark-rail-line.t
+        t/1290-issue810-errno-probe.t
         share/public/js/jquery-4.0.0.min.js
         CONTRIBUTING.pod
         SECURITY.pod

@@ -9,7 +9,7 @@ use Exporter 'import';
 use Cwd qw(abs_path cwd getcwd);
 use File::Spec;
 
-our @EXPORT_OK = qw(_path_identity _same_or_descendant_path current_working_directory _resolve_symlinks);
+our @EXPORT_OK = qw(_path_identity _same_or_descendant_path current_working_directory _resolve_symlinks _ancestor_walk_at_bound _ancestor_walk_examinable);
 
 # current_working_directory()
 # Uses native getcwd for the common physical-PWD case, verifies distinct
@@ -198,6 +198,53 @@ sub _same_or_descendant_identity {
     return index( $candidate, $prefix ) == 0 ? 1 : 0;
 }
 
+# _unc_walk_state($dir)
+# Classifies an ordinary Windows UNC directory for ancestor walks:
+# 'bare' for the bare server, 'share' for the share root (trailing
+# separator included), 'below' under a share, undef for anything else.
+# Platform-gated exactly as the C ps1 root rule is: off Windows // is
+# ordinary POSIX with no fictitious share bound. Extended-length and
+# device spellings are deliberately not ordinary UNC
+# here - issue 782 leaves them unjudged, falling through to the plain
+# dirname behaviour they had before, never claimed bounded.
+# Input: directory path string. Output: state string or undef.
+sub _unc_walk_state {
+    my ($dir) = @_;
+    return if $^O ne 'MSWin32' || !defined $dir;
+    my ($rest) = $dir =~ m{\A[\\/]{2}(.*)\z}s;
+    return if !defined $rest || $rest =~ m{\A[?.](?:[\\/]|\z)};
+    my @parts = grep { length } split m{[\\/]+}, $rest;
+    return if !@parts;
+    return 'bare'  if @parts == 1;
+    return 'share' if @parts == 2;
+    return 'below';
+}
+
+# _ancestor_walk_examinable($dir)
+# Issue 782: no ancestor walk ever hands the bare UNC server to a file
+# test - statting it can stall on the redirector and nothing under it
+# belongs to the share. Every other directory is examinable as before.
+# Input: directory path string. Output: boolean.
+sub _ancestor_walk_examinable {
+    my ($dir) = @_;
+    my $state = _unc_walk_state($dir);
+    return !( defined $state && $state eq 'bare' );
+}
+
+# _ancestor_walk_at_bound($dir)
+# Issue 782: true when an ancestor walk must climb no higher - on
+# Windows the ordinary UNC share root (included by the caller exactly
+# once) or the bare server, so no walk reaches the bare server or the
+# current drive root, the bound the C ps1 engine already keeps. The
+# climb itself stays each walking package's own dirname, so POSIX,
+# drive-letter, rooted and drive-relative meanings are unchanged.
+# Input: directory path string. Output: boolean.
+sub _ancestor_walk_at_bound {
+    my ($dir) = @_;
+    my $state = _unc_walk_state($dir);
+    return defined $state && $state ne 'below';
+}
+
 1;
 
 __END__
@@ -240,6 +287,13 @@ that target stays as spelled, and a loop reached only through such an
 intermediate link is not detected - with C<a> pointing at C<b/x> and C<b>
 pointing back at C<a>, the defined path through C<b/x> is returned, not
 undef.
+
+C<_ancestor_walk_at_bound($dir)> and C<_ancestor_walk_examinable($dir)> are the
+shared ancestor-walk bound (issue 782): on Windows an ordinary UNC walk
+stops at the share root and the bare server is never examinable, while
+POSIX, drive-letter, rooted and drive-relative paths keep plain dirname
+meanings. Extended-length and device spellings are unjudged and fall
+through unchanged, never claimed bounded.
 
 =head1 FUNCTIONS
 
