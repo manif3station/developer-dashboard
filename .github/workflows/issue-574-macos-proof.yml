@@ -28,6 +28,7 @@ jobs:
         with:
           perl-version: '5.40'
           multi-thread: true
+          enable-modules-cache: false
 
       - name: Install declared dependencies
         run: cpanm --installdeps --notest .
