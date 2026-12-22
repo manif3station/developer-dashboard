@@ -14,6 +14,10 @@
   misreport the same fallback refusal as 409. Ancestors are now
   checked before choosing the uneditable-entry response, preserving
   PageStore's existing 400 and leaving the fallback unchanged.
+- A standing unreadable bookmark at a direct skill route could fall
+  through to the skill editor and Play renderer. The standing entry
+  now takes precedence on GET, autosave, Save, and Play, leaving both
+  the entry and skill source untouched.
 - CPAN audit guards treated POD prose, comments, and JavaScript as Perl
   activation. The gate now filters those regions before scanning and retains
   real Dancer2, XSendfile, and File::Temp activation forms.

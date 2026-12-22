@@ -791,7 +791,7 @@ Start the local app:
 
 Open the root path with no bookmark path to get the free-form bookmark editor directly. The browser now splits bookmark sections into separate editor blocks instead of making you manage one long source textarea by hand, but it still saves the same on-disk bookmark file format behind the scenes.
 
-An existing bookmark that the editor cannot read is shown as uneditable. Save, Play, and autosave are refused without changing it. Invalid write targets, including non-directory ancestors in the active layer, retain PageStore's 400 response. The recovery link opens a blank editor even when the saved index page is the ordinary root destination.
+An existing bookmark that the editor cannot read is shown as uneditable. Save, Play, and autosave are refused without changing it, including when the bookmark shares a direct route with a skill page. Invalid write targets, including non-directory ancestors in the active layer, retain PageStore's 400 response. The recovery link opens a blank editor even when the saved index page is the ordinary root destination.
 
 If you start the web service with C<d2 serve --no-editor> or C<d2 serve --no-endit>, the browser stays read-only instead and direct editor/source routes are blocked.
 

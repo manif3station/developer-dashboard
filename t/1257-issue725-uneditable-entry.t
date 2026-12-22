@@ -835,6 +835,40 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
         unlink $alias_fifo;
     }
 
+    SKIP: {
+        skip 'FIFO and direct skill overlap require POSIX; not a pass', 8 if $is_windows;
+        require POSIX;
+        my $direct_fifo = "$root/skill725/index";
+        POSIX::mkfifo( $direct_fifo, 0600 ) or die "mkfifo $direct_fifo: $!";
+        pin_truthful_edit( '725 standing FIFO over direct skill edit',
+            request( path => '/app/skill725/index/edit' ) );
+        my $direct_fifo_tree = tree_of($root);
+        $r = post_instruction( '/app/skill725/index/edit', undef,
+            mode => 'edit', dd_autosave => 1,
+            instruction => template_for('skill725/index') );
+        ok( $r->[0] == 409 && $r->[2] =~ /"saved"\s*:\s*0/,
+            '725 standing FIFO over direct skill autosave: refused in the acknowledgement' )
+          or diag "status=$r->[0] body=$r->[2]";
+        $r = post_instruction( '/app/skill725/index/edit', undef,
+            mode => 'edit', instruction => template_for('skill725/index') );
+        ok( $r->[0] == 409 && visible( $r->[2] ) =~ $UNEDITABLE
+              && visible( $r->[2] ) =~ $STANDING && visible( $r->[2] ) =~ $NOT_SAVED,
+            '725 standing FIFO over direct skill Save: uneditable refusal' );
+        $r = post_instruction( '/app/skill725/index', 'dd_play=1',
+            mode => 'render', instruction => template_for('skill725/index') );
+        ok( $r->[0] == 409 && visible( $r->[2] ) =~ $UNEDITABLE
+              && visible( $r->[2] ) =~ $STANDING && visible( $r->[2] ) =~ $NOT_SAVED,
+            '725 standing FIFO over direct skill Play: uneditable refusal, not skill render' )
+          or diag "status=$r->[0] body=" . substr( $r->[2] =~ s/\s+/ /gr, 0, 240 );
+        is( -p $direct_fifo ? 1 : 0, 1,
+            '725 standing FIFO over direct skill: the FIFO remains intact' );
+        is_deeply( tree_of($root), $direct_fifo_tree,
+            '725 standing FIFO over direct skill: dashboard tree stays intact' );
+        is( slurp_bytes("$skill_dir/index"), $skill_index,
+            '725 standing FIFO over direct skill: skill source stays unchanged' );
+        unlink $direct_fifo;
+    }
+
     # The corrupt direct EDIT road too (Elif attack): GET today
     # is 200 with the instruction form and the blank template, so
     # a POST-only guard greens the Save cell and leaves a

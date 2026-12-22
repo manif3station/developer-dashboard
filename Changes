@@ -10,6 +10,9 @@
   - An invalid non-directory ancestor in the active write layer
     also keeps PageStore's 400 refusal when a lower layer contains
     an uneditable descendant.
+  - A standing unreadable entry at a direct skill route now takes
+    precedence over the skill fallback on edit, autosave, Save and
+    Play, so it cannot be presented or rendered as the skill page.
   - Make the CPAN audit disposition guards scan executable source rather than
     POD, post-data text, comments, or JavaScript; retain the required activation
     forms and fail explicitly if source scanning cannot run.

@@ -2686,6 +2686,30 @@ sub page_edit_post_response {
         $page->{id} = $args{id} if !defined $page->{id} || $page->{id} eq '';
         my $source_kind = 'saved';
         if ( $existing_page && ( $existing_page->{meta}{source_kind} || '' ) eq 'skill' ) {
+            # A non-regular saved leaf cannot load as a bookmark,
+            # so a skill page may stand behind it. Judge the disk
+            # before the skill Save/Play branch renders the fallback.
+            my $standing = $self->_uneditable_destination_words( $args{id} );
+            if ( defined $standing && $standing eq $UNEDITABLE_ENTRY_WORDS
+                && !$self->_invalid_write_target( $args{id} ) )
+            {
+                return $self->_autosave_ack_response( 409, undef, $standing )
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                return $self->_refused_save_editor_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    status      => 409,
+                    source_kind => 'skill',
+                    words       => $standing,
+                    route_id    => $args{id},
+                    path        => $args{path},
+                    remote_addr => $args{remote_addr},
+                    headers     => $args{headers},
+                    body_params => $body_params,
+                );
+            }
+        }
+        if ( $existing_page && ( $existing_page->{meta}{source_kind} || '' ) eq 'skill' ) {
             $source_kind = 'skill';
             $page->{id} = $args{id};
             $page->{meta}{source_kind} = 'skill';
@@ -2831,9 +2855,12 @@ sub page_edit_response {
     # and only where nothing loaded does standing on disk - a
     # saved entry or a skill file, alias included - answer the
     # truth instead of a saveable blank.
+    # An unreadable saved entry wins before a direct skill fallback
+    # can be loaded for this address.
     my $judged = $self->_uneditable_destination_words( $args{id} );
     return $self->_uneditable_entry_response( $args{id}, $judged )
-      if defined $judged && $judged eq $META_ENTRY_WORDS;
+      if defined $judged
+      && ( $judged eq $META_ENTRY_WORDS || $judged eq $UNEDITABLE_ENTRY_WORDS );
     my $page = $self->_load_editable_named_page( $args{id} );
     if ( !$page ) {
         return $self->_uneditable_entry_response( $args{id}, $judged ) if defined $judged;
