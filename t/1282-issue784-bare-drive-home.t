@@ -117,10 +117,10 @@ is_deeply( $posix_config->_expand_path_aliases( { fixture => '$HOME/a\\b' } ),
             value => '$HOME/a\\b', file => 'fixture', line_no => 1 ),
         File::Spec->catfile( $sandbox, 'a\\b' ),
         'EnvLoader preserves a literal backslash in a POSIX home-relative component' );
-    $ENV{HOME} = "$sandbox/\$cash";
+    $ENV{HOME} = File::Spec->catdir( $sandbox, '$cash' );
     is( Developer::Dashboard::EnvLoader->_expand_env_value(
             value => '$HOME/cache', file => 'fixture', line_no => 1 ),
-        "$sandbox/\$cash/cache",
+        File::Spec->catdir( $sandbox, '$cash', 'cache' ),
         'EnvLoader does not expand variable syntax inside the inserted HOME value' );
 }
 if ( $^O ne 'MSWin32' ) {
@@ -141,7 +141,6 @@ if ( $^O ne 'MSWin32' ) {
     chdir $original_cwd or die "Cannot restore cwd after POSIX SkillDispatcher pin: $!";
 }
 _behavioral_path_pins();
-_native_windows_scratch_drive_pins();
 
 my $registry_source = _read_source('lib/Developer/Dashboard/PathRegistry.pm');
 ok( $registry_source =~ /\bsub\s+normalize_home\b/,
@@ -228,6 +227,7 @@ die "Unable to compile d2 command-hook result-key seam: $@" if $@;
     is( $d2_command_hook_result_key->($hook_path), $expected_key,
         'd2 command-hook result keys are relative to the normalized bare-drive home' );
 }
+_native_windows_scratch_drive_pins($d2_command_hook_result_key);
 
 my @intake_definitions = $registry_source =~ /\bsub\s+normalize_home\b/g;
 is( scalar @intake_definitions, 1, 'source census finds exactly one bare-drive intake normalizer' );
@@ -307,9 +307,10 @@ sub _behavioral_path_pins {
 
 # _native_windows_scratch_drive_pins()
 # Exercises native Windows drive-relative filesystem and ACL behavior in an isolated SUBST fixture.
-# Input: none; uses the current OS to decide whether native assertions can run.
+# Input: command-hook key coderef extracted from bin/d2; uses the current OS to decide whether native assertions can run.
 # Output: emits Test::More assertions, with named skips off Windows or when SUBST is unavailable.
 sub _native_windows_scratch_drive_pins {
+    my ($hook_key_sub) = @_;
     SKIP: {
         skip 'native drive IO is only exercised on Windows; File::Spec lexical pins run on other hosts', 44
           if $^O ne 'MSWin32';
@@ -372,10 +373,10 @@ sub _native_windows_scratch_drive_pins {
             $ENV{USERPROFILE} = File::Spec->catdir( $root, 'Users', 'wrong-profile' );
             my $hook_path = File::Spec->catfile( $current, '.developer-dashboard', 'cli', 'help.d', 'same-hook' );
             my $normalized_hook_key = File::Spec->abs2rel( $hook_path, $current );
-            isnt( $d2_command_hook_result_key->($hook_path), $normalized_hook_key,
+            isnt( $hook_key_sub->($hook_path), $normalized_hook_key,
                 'raw bare-drive HOME would produce a different d2 command-hook result key' );
             $ENV{HOME} = $resolved;
-            is( $d2_command_hook_result_key->($hook_path),
+            is( $hook_key_sub->($hook_path),
                 $normalized_hook_key,
                 'native d2 command-hook key uses normalized per-drive HOME' );
             $ENV{HOME} = "$drive:";
