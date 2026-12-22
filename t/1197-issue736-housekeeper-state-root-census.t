@@ -566,6 +566,19 @@ ok( -d $invalid_supervisor_pid, 'a running supervisor with an invalid PID retain
 like( $invalid_supervisor_result->{retained}[0]{reason} // '', qr/no valid PID/,
     'an invalid running-supervisor PID has a visible retention reason' );
 
+my $empty_pidfile_root = _state_root_fixture(
+    'issue736-aged-empty-pidfile',
+    7200,
+    {
+        'collectors/alpha/alpha.pid' => '',
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/empty-pidfile' }),
+    },
+);
+my $empty_pidfile_result = _cleanup_root( $empty_pidfile_root, 60 );
+ok( !-e $empty_pidfile_root, 'an unchanged aged empty PID file does not retain a root forever' );
+ok( grep( { $_->{path} eq $empty_pidfile_root } @{ $empty_pidfile_result->{removed} } ),
+    'age cleanup reports the root with an unchanged empty PID file' );
+
 SKIP: {
     my $mkfifo_available = eval { require POSIX; POSIX->can('mkfifo') };
     skip 'POSIX::mkfifo is unavailable on this platform', 2 if !$mkfifo_available;

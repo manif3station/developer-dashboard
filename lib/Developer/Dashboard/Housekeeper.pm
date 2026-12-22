@@ -253,7 +253,7 @@ sub _state_root_is_stale {
     }
     $census ||= $self->_state_root_holder_census($dir);
     return 0 if $census->{retain};
-    my $collector_recheck_reason = $self->_state_root_has_live_collectors($dir);
+    my $collector_recheck_reason = $self->_state_root_has_live_collectors( $dir, $census );
     if (defined $collector_recheck_reason) {
         $census->{reason} = $collector_recheck_reason;
         return 0;
@@ -282,6 +282,7 @@ sub _state_root_is_stale {
 # Output: hash reference containing a retain boolean and, when retained, a reason.
 sub _state_root_holder_census {
     my ( $self, $dir ) = @_;
+    my %collector_pidfiles;
     my @root_info = lstat $dir;
     return { retain => 1, reason => "Unable to inspect state root $dir: $!" } if !@root_info;
     return { retain => 1, reason => "State root is a symbolic link and its holder cannot be ruled out: $dir" }
@@ -311,9 +312,11 @@ sub _state_root_holder_census {
             next if $entry !~ /(?:\.pid|\.json)(?:\z|\.)/;
             return { retain => 1, reason => "State record is a non-regular entry and cannot be read: $path" }
               if !-f _;
-
             my ( $raw, $record_error ) = $self->_read_state_record($path);
             return { retain => 1, reason => $record_error } if defined $record_error;
+            if ( $entry =~ /\.pid\z/ && File::Spec->abs2rel( $path, $dir ) =~ m{\Acollectors/} ) {
+                $collector_pidfiles{$path} = defined $raw ? $raw : '';
+            }
 
             my @pids;
             my $is_pidfile = $entry =~ /\.pid(?:\z|\.)/ ? 1 : 0;
@@ -372,7 +375,7 @@ sub _state_root_holder_census {
             }
         }
     }
-    return { retain => 0, reason => '' };
+    return { retain => 0, reason => '', collector_pidfiles => \%collector_pidfiles };
 }
 
 # _read_state_directory_entries($directory_handle, $directory)
@@ -473,7 +476,9 @@ sub _collect_record_pids {
 # Input: state root directory path.
 # Output: retain reason string when a holder is live or cannot be checked; undef when clear.
 sub _state_root_has_live_collectors {
-    my ( $self, $dir ) = @_;
+    my ( $self, $dir, $census ) = @_;
+    my $seen_before = ref($census) eq 'HASH' && ref( $census->{collector_pidfiles} ) eq 'HASH'
+      ? $census->{collector_pidfiles} : {};
     my $collectors_root = File::Spec->catdir( $dir, 'collectors' );
     my @collectors_info = lstat $collectors_root;
     if ( !@collectors_info ) {
@@ -504,6 +509,8 @@ sub _state_root_has_live_collectors {
             return "Collector PID entry cannot be safely read: $path" if !-f _;
             my ( $pid, $pid_error ) = $self->_read_collector_pidfile($path);
             return $pid_error if defined $pid_error;
+            next if exists $seen_before->{$path}
+              && $seen_before->{$path} eq ( defined $pid ? $pid : '' );
             chomp $pid if defined $pid;
             return "Collector PID entry is empty or invalid: $path"
               if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
