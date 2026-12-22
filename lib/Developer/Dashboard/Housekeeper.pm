@@ -535,28 +535,43 @@ sub _read_collector_pidfile {
 # Output: (metadata hash reference or undef when missing, error string or undef).
 sub _read_state_metadata {
     my ( $self, $dir ) = @_;
+    my $want_error = wantarray;
     my $file = File::Spec->catfile( $dir, 'runtime.json' );
     my @file_info = lstat $file;
     if ( !@file_info ) {
-        return if $! == ENOENT;
-        return ( undef, "Unable to inspect runtime metadata $file: $!" );
+        return _state_metadata_result( $want_error, undef, undef ) if $! == ENOENT;
+        return _state_metadata_result( $want_error, undef, "Unable to inspect runtime metadata $file: $!" );
     }
-    return ( undef, "Runtime metadata cannot be safely read: $file" ) if -l _ || !-f _;
+    return _state_metadata_result( $want_error, undef, "Runtime metadata cannot be safely read: $file" )
+      if -l _ || !-f _;
     open my $fh, '<', $file
-      or return ( undef, "Unable to read runtime metadata $file: $!" );
+      or return _state_metadata_result( $want_error, undef, "Unable to read runtime metadata $file: $!" );
     local $/;
     my $raw = <$fh>;
     my $read_error = $!;
     if ( !defined $raw && $read_error ) {
         close $fh;
-        return ( undef, "Unable to read runtime metadata $file: $read_error" );
+        return _state_metadata_result( $want_error, undef, "Unable to read runtime metadata $file: $read_error" );
     }
-    close $fh or return ( undef, "Unable to close runtime metadata $file: $!" );
+    close $fh
+      or return _state_metadata_result( $want_error, undef, "Unable to close runtime metadata $file: $!" );
     my $data = eval { json_decode_stored($raw) };
-    return ( undef, "Runtime metadata is invalid: $file" ) if !$data || ref($data) ne 'HASH';
+    return _state_metadata_result( $want_error, undef, "Runtime metadata is invalid: $file" )
+      if !$data || ref($data) ne 'HASH';
     $data->{runtime_root} = _repaired_runtime_root( $data->{runtime_root} )
       if defined $data->{runtime_root} && !ref $data->{runtime_root};
-    return ( $data, undef );
+    return _state_metadata_result( $want_error, $data, undef );
+}
+
+# _state_metadata_result($want_error, $metadata, $error)
+# Preserves the metadata reader's scalar API while exposing errors in list context.
+# Input: caller-context boolean, metadata hash reference or undef, error string or undef.
+# Output: metadata hash reference or undef in scalar context; metadata/error pair in list context.
+sub _state_metadata_result {
+    my ( $want_error, $metadata, $error ) = @_;
+    return ( $metadata, $error ) if $want_error;
+    die "$error\n" if defined $error;
+    return $metadata;
 }
 
 # _repaired_runtime_root($root)

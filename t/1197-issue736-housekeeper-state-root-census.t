@@ -443,6 +443,11 @@ my $metadata_read_race = _state_root_fixture(
     7200,
     { 'runtime.json' => json_encode_stored({ runtime_root => '/gone/metadata-race' }) },
 );
+my $metadata_scalar = $keeper->_read_state_metadata($metadata_read_race);
+is( ref($metadata_scalar), 'HASH', 'runtime metadata keeps its hash return in scalar context' );
+my ( $metadata_list, $metadata_list_error ) = $keeper->_read_state_metadata($metadata_read_race);
+is( ref($metadata_list), 'HASH', 'runtime metadata returns its hash in list context' );
+ok( !defined $metadata_list_error, 'a successful list-context metadata read has no error' );
 my @metadata_read_retained;
 my $metadata_read_census_calls = 0;
 {
