@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Encode qw(decode encode FB_CROAK);
+use Errno qw(EPERM ENOENT);
 use File::Path qw(remove_tree);
 use File::Spec;
 use Time::HiRes qw(time);
@@ -37,7 +38,8 @@ sub new {
 # deterministic testing, and optional dry_run boolean (DD-613) - when true,
 # reports exactly what a real run would scan/remove/rotate without touching
 # any file, directory, collector log, or session record on disk.
-# Output: hash reference summary with scan counts and removed item details.
+# Output: hash reference with scan counts, removed item details, and retained
+# state-root details for any old root whose holder could not be ruled out.
 sub run {
     my ( $self, %args ) = @_;
     my $min_age_seconds = defined $args{min_age_seconds} ? $args{min_age_seconds} : 3600;
@@ -53,8 +55,14 @@ sub run {
         collector_logs    => 0,
         expired_sessions  => 0,
     };
+    my $retained = [];
 
-    push @{$removed}, $self->_cleanup_state_roots( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run );
+    push @{$removed}, $self->_cleanup_state_roots(
+        min_age_seconds => $min_age_seconds,
+        scanned         => $scanned,
+        retained        => $retained,
+        dry_run         => $dry_run,
+    );
     push @{$removed}, $self->_cleanup_temp_files( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run );
     push @{$removed}, $self->_rotate_collector_logs( scanned => $scanned, now_epoch => $args{now_epoch}, dry_run => $dry_run );
     $scanned->{expired_sessions} = $self->_sweep_expired_sessions( dry_run => $dry_run );
@@ -66,6 +74,7 @@ sub run {
         dry_run          => $dry_run,
         scanned          => $scanned,
         removed          => $removed,
+        retained         => $retained,
         removed_count    => scalar @{$removed},
     };
 }
@@ -107,7 +116,8 @@ sub _rotate_collector_logs {
 
 # _cleanup_state_roots(%args)
 # Removes stale hashed runtime state roots from the shared temp state tree.
-# Input: min_age_seconds integer, scanned hash reference, and optional dry_run boolean.
+# Input: min_age_seconds integer, scanned hash reference, optional retained array
+# reference, and optional dry_run boolean.
 # Output: list of removed (or would-be-removed) item hash references.
 sub _cleanup_state_roots {
     my ( $self, %args ) = @_;
@@ -126,7 +136,24 @@ sub _cleanup_state_roots {
         next if !-d $dir;
         $args{scanned}{state_roots}++;
         next if $active_roots{$dir};
-        next if !$self->_state_root_is_stale( $dir, $args{min_age_seconds} );
+        next if !$self->_path_is_old_enough( $dir, $args{min_age_seconds} );
+        my $census = $self->_state_root_holder_census($dir);
+        if ( $census->{retain} ) {
+            push @{ $args{retained} }, {
+                kind   => 'state-root',
+                path   => $dir,
+                reason => $census->{reason},
+            } if ref $args{retained} eq 'ARRAY';
+            next;
+        }
+        if ( !$self->_state_root_is_stale( $dir, $args{min_age_seconds}, $census ) ) {
+            push @{ $args{retained} }, {
+                kind   => 'state-root',
+                path   => $dir,
+                reason => $census->{reason} || 'State root still belongs to an existing runtime',
+            } if ref $args{retained} eq 'ARRAY';
+            next;
+        }
         push @removed, $self->_remove_tree( $dir, 'state-root', dry_run => $args{dry_run} );
     }
     closedir $dh;
@@ -216,80 +243,406 @@ sub _collector_rotation {
 
 # _state_root_is_stale($dir, $min_age_seconds)
 # Checks whether one hashed runtime state root is old enough and no longer needed.
-# Input: state root directory path and minimum-age integer.
+# Input: state root directory path, minimum-age integer, and optional prior census.
 # Output: boolean true when the state root should be removed.
 sub _state_root_is_stale {
-    my ( $self, $dir, $min_age_seconds ) = @_;
-    return 0 if !$self->_path_is_old_enough( $dir, $min_age_seconds );
-    return 0 if $self->_state_root_has_live_collectors($dir);
+    my ( $self, $dir, $min_age_seconds, $census ) = @_;
+    if ( !$self->_path_is_old_enough( $dir, $min_age_seconds ) ) {
+        $census->{reason} = "State root changed after age check: $dir" if $census;
+        return 0;
+    }
+    $census ||= $self->_state_root_holder_census($dir);
+    return 0 if $census->{retain};
+    my $collector_recheck_reason = $self->_state_root_has_live_collectors( $dir, $census );
+    if (defined $collector_recheck_reason) {
+        $census->{reason} = $collector_recheck_reason;
+        return 0;
+    }
 
-    my $metadata = $self->_read_state_metadata($dir);
+    my ( $metadata, $metadata_error ) = $self->_read_state_metadata($dir);
+    if (defined $metadata_error) {
+        return 1 if $metadata_error =~ /\ARuntime metadata is invalid:/;
+        $census->{reason} = $metadata_error;
+        return 0;
+    }
     if ($metadata) {
         my $runtime_root = $metadata->{runtime_root} || '';
         return 1 if $runtime_root eq '' || !-d $runtime_root;
+        $census->{reason} = "Runtime root still exists at $runtime_root";
         return 0;
     }
 
     return 1;
 }
 
-# _state_root_has_live_collectors($dir)
-# Checks whether one state root still tracks any live managed collector process.
-# Input: state root directory path.
-# Output: boolean true when a collector pidfile still points at a live process.
-sub _state_root_has_live_collectors {
+# _state_root_holder_census($dir)
+# Recursively checks every process record under a candidate state root before
+# age-based deletion, retaining roots with live holders or unreadable/unknown
+# state that prevents ruling out a holder.
+# Input: state-root directory path.
+# Output: hash reference containing a retain boolean and, when retained, a reason.
+sub _state_root_holder_census {
     my ( $self, $dir ) = @_;
-    my $collectors_root = File::Spec->catdir( $dir, 'collectors' );
-    return 0 if !-d $collectors_root;
-    opendir my $dh, $collectors_root or die "Unable to read $collectors_root: $!";
-    while ( my $entry = readdir $dh ) {
-        next if $entry eq '.' || $entry eq '..';
-        next if $entry !~ /\.pid\z/;
-        my $pidfile = File::Spec->catfile( $collectors_root, $entry );
-        next if !-f $pidfile;
-        open my $fh, '<', $pidfile or die "Unable to read $pidfile: $!";
-        my $pid = <$fh>;
-        close $fh or die "Unable to close $pidfile: $!";
-        chomp $pid if defined $pid;
-        next if !defined $pid || $pid !~ /\A\d+\z/;
-        # DD-598: a bare kill(0,$pid) only proves SOME process holds this pid,
-        # not that it is still the collector that recorded it - low pids are
-        # reused quickly after a reboot, and an unrelated process inheriting a
-        # dead collector's old pid made this return a false "still alive"
-        # forever. Reuse CollectorRunner's already-established identity check
-        # (pid namespace + env marker/process-title match) instead of
-        # duplicating it, keyed off the collector name the pidfile is named for.
-        # Issue 479: judged in the SCANNED root's own scope, read-only -
-        # the current runtime's gate refused a neighbour's living loop
-        # for naming the neighbour, and accepted the current runtime's
-        # own collector named by a stale pidfile here.
-        my ($name) = $entry =~ /\A(.*)\.pid\z/;
-        if ( $name ne '' && $self->_collector_runner->_is_managed_loop_in_state_root( $pid, $name, $dir ) ) {
-            closedir $dh;
-            return 1;
+    my %collector_pidfiles;
+    my @root_info = lstat $dir;
+    return { retain => 1, reason => "Unable to inspect state root $dir: $!" } if !@root_info;
+    return { retain => 1, reason => "State root is a symbolic link and its holder cannot be ruled out: $dir" }
+      if -l _;
+    my @pending = ($dir);
+    while ( my $directory = pop @pending ) {
+        opendir my $dh, $directory
+          or return { retain => 1, reason => "Unable to read state directory $directory: $!" };
+        my ( $entries, $read_error ) = $self->_read_state_directory_entries( $dh, $directory );
+        if (defined $read_error) {
+            my $close_error = $self->_close_state_directory( $dh, $directory );
+            my $reason = $read_error;
+            $reason .= "; $close_error" if defined $close_error;
+            return { retain => 1, reason => $reason };
+        }
+        my $close_error = $self->_close_state_directory( $dh, $directory );
+        return { retain => 1, reason => $close_error } if defined $close_error;
+        for my $entry ( @{$entries} ) {
+            my $path = File::Spec->catfile( $directory, $entry );
+            my @info = lstat $path;
+            return { retain => 1, reason => "Unable to inspect state entry $path: $!" } if !@info;
+            if ( -l _ ) {
+                return { retain => 1, reason => "State entry is a symbolic link and its holder cannot be ruled out: $path" };
+            }
+            if ( -d _ ) {
+                my $relative = File::Spec->abs2rel( $path, $dir );
+                if ( $self->_is_state_record_directory($relative) ) {
+                    return { retain => 1, reason => "State record is a directory and cannot be read: $path" };
+                }
+                push @pending, File::Spec->catdir( $directory, $entry );
+                next;
+            }
+            next if $entry !~ /(?:\.pid|\.json)(?:\z|\.)/;
+            return { retain => 1, reason => "State record is a non-regular entry and cannot be read: $path" }
+              if !-f _;
+            my ( $raw, $record_error ) = $self->_read_state_record($path);
+            return { retain => 1, reason => $record_error } if defined $record_error;
+            my @relative_parts = File::Spec->splitdir( File::Spec->abs2rel( $path, $dir ) );
+            my $is_collector_pid = @relative_parts >= 2 && $relative_parts[0] eq 'collectors';
+            my $is_supervisor_pid = @relative_parts == 1 && $relative_parts[0] eq 'collector-supervisor.pid';
+            if ( $entry =~ /\.pid\z/ && ( $is_collector_pid || $is_supervisor_pid ) ) {
+                $collector_pidfiles{$path} = defined $raw ? $raw : '';
+            }
+
+            my @pids;
+            my $is_pidfile = $entry =~ /\.pid(?:\z|\.)/ ? 1 : 0;
+            if ($is_pidfile) {
+                while ( $raw =~ /\b([1-9][0-9]*)\b/g ) {
+                    push @pids, $1;
+                }
+            }
+            else {
+                my $record = eval { json_decode_stored($raw) };
+                if ( !$@ && ( ref($record) eq 'HASH' || ref($record) eq 'ARRAY' ) ) {
+                    _collect_record_pids( $record, \@pids );
+                    my @relative_parts = File::Spec->splitdir( File::Spec->abs2rel( $path, $dir ) );
+                    if ( @relative_parts == 3
+                        && $relative_parts[0] eq 'collectors'
+                        && $relative_parts[2] eq 'loop.json'
+                        && ref($record) eq 'HASH' ) {
+                        my $status = $record->{status};
+                        my $loop_pid = $record->{pid};
+                        if ( (!defined $status || $status ne 'stopped')
+                            && (!defined $loop_pid || ref($loop_pid) || $loop_pid !~ /\A[1-9][0-9]*\z/) ) {
+                            return { retain => 1, reason => "Collector loop may have a holder but has no valid PID in $path" };
+                        }
+                    }
+                    if ( $entry =~ /\Acollector-supervisor\.json(?:\z|\.)/ && ref($record) eq 'HASH' ) {
+                        my $status = $record->{status};
+                        if ( !defined $status || $status !~ /\A(?:starting|running|error|stopped)\z/ ) {
+                            return { retain => 1, reason => "Unknown collector supervisor state in $path" };
+                        }
+                        my $supervisor_pid = $record->{pid};
+                        if ( $status ne 'stopped'
+                            && ( !defined $supervisor_pid || ref($supervisor_pid)
+                                || $supervisor_pid !~ /\A[1-9][0-9]*\z/ ) ) {
+                            return { retain => 1, reason => "Collector supervisor state may have a holder but has no valid PID in $path" };
+                        }
+                    }
+                    elsif ( $entry =~ /\Acollector-supervisor\.json(?:\z|\.)/ ) {
+                        return { retain => 1, reason => "Unknown collector supervisor state in $path" };
+                    }
+                }
+                else {
+                    while ( $raw =~ /(?:\A|[\{,\s])(?:"|')?(?:[A-Za-z_]+_)?pid(?:"|')?\s*:\s*(?:"|')?([1-9][0-9]*)/g ) {
+                        push @pids, $1;
+                    }
+                }
+            }
+            my %seen_pid;
+            @pids = grep { !$seen_pid{$_}++ } @pids;
+            for my $pid (@pids) {
+                next if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+                my $pid_status = $self->_probe_state_pid($pid);
+                return { retain => 1, reason => "PID $pid in $path exists but cannot be ruled out (EPERM)" }
+                  if !defined $pid_status;
+                return { retain => 1, reason => "Live PID $pid is named by state record $path" }
+                  if $pid_status;
+            }
         }
     }
-    closedir $dh;
+    return { retain => 0, reason => '', collector_pidfiles => \%collector_pidfiles };
+}
+
+# _read_state_directory_entries($directory_handle, $directory)
+# Reads all names from one directory and reports an incomplete read explicitly.
+# Input: open directory handle and its path for a useful error message.
+# Output: ( array reference of non-dot entries, undef ) or ( undef, error text ).
+sub _read_state_directory_entries {
+    my ( $self, $dh, $directory ) = @_;
+    my @entries;
+    $! = 0;
+    while ( defined( my $entry = readdir $dh ) ) {
+        push @entries, $entry if $entry ne '.' && $entry ne '..';
+    }
+    return ( undef, "Unable to read state directory $directory: $!" ) if $!;
+    return ( \@entries, undef );
+}
+
+# _close_state_directory($directory_handle, $directory)
+# Closes one state directory handle and reports close failures.
+# Input: open directory handle and its path.
+# Output: undef after a successful close or an explicit error string.
+sub _close_state_directory {
+    my ( $self, $dh, $directory ) = @_;
+    closedir $dh or return "Unable to close state directory $directory: $!";
+    return;
+}
+
+# _is_state_record_directory($relative_path)
+# Identifies directories occupying a known state-record file location.
+# Input: path relative to one state root.
+# Output: true only for exact record-file locations, not collector names that
+#         merely contain a .pid or .json suffix.
+sub _is_state_record_directory {
+    my ( $self, $relative_path ) = @_;
+    $relative_path =~ s{\\}{/}g;
+    return 1 if $relative_path eq 'runtime.json'
+      || $relative_path eq 'collector-supervisor.json'
+      || $relative_path eq 'collector-supervisor.pid'
+      || $relative_path =~ m{\Acollectors/[^/]+/loop\.json\z};
     return 0;
+}
+
+# _read_state_record($path)
+# Reads one state record without treating a failed slurp as a valid empty file.
+# Input: state-record path.
+# Output: ( raw file bytes, undef ) or ( undef, explicit error text ).
+sub _read_state_record {
+    my ( $self, $path ) = @_;
+    open my $fh, '<:raw', $path
+      or return ( undef, "Unable to read state record $path: $!" );
+    local $/;
+    $! = 0;
+    my $raw = <$fh>;
+    if ( !defined $raw ) {
+        my $read_error = $!;
+        if ($read_error) {
+            close $fh;
+            return ( undef, "Unable to read state record $path: $read_error" );
+        }
+        $raw = '';
+    }
+    close $fh
+      or return ( undef, "Unable to close state record $path: $!" );
+    return ( $raw, undef );
+}
+
+# _probe_state_pid($pid, $probe)
+# Determines whether a recorded PID exists without mistaking permission denial
+# for a dead process.
+# Input: positive PID and optional callback that emulates kill(0, PID) in tests.
+# Output: true for a live PID, false for a missing PID, undef when EPERM leaves
+#         process existence uncertain.
+sub _probe_state_pid {
+    my ( $self, $pid, $probe ) = @_;
+    local $! = 0;
+    my $alive = $probe ? $probe->($pid) : kill 0, $pid;
+    return 1 if $alive;
+    return undef if $! == EPERM;
+    return 0;
+}
+
+# _collect_record_pids($record, $pids)
+# Adds numeric PID fields recursively, including persisted active worker lists
+# and the PID keys of active worker-token maps.
+# Input: decoded JSON value and array reference to receive PID strings.
+# Output: true after all nested fields have been examined.
+sub _collect_record_pids {
+    my ( $record, $pids ) = @_;
+    if ( ref($record) eq 'HASH' ) {
+        for my $key ( keys %{$record} ) {
+            my $value = $record->{$key};
+            push @{$pids}, $value
+              if $key =~ /(?:\A|_)pid\z/ && defined $value && !ref($value) && $value =~ /\A[1-9][0-9]*\z/;
+            if ( $key eq 'active_worker_pids' && ref($value) eq 'ARRAY' ) {
+                push @{$pids}, grep { defined && !ref && /\A[1-9][0-9]*\z/ } @{$value};
+            }
+            if ( $key eq 'active_worker_tokens' && ref($value) eq 'HASH' ) {
+                push @{$pids}, grep { /\A[1-9][0-9]*\z/ } keys %{$value};
+            }
+            next if $key eq 'active_worker_pids' || $key eq 'active_worker_tokens';
+            _collect_record_pids( $value, $pids );
+        }
+    }
+    elsif ( ref($record) eq 'ARRAY' ) {
+        _collect_record_pids( $_, $pids ) for @{$record};
+    }
+    return 1;
+}
+
+# _state_root_has_live_collectors($dir)
+# Checks whether a live or unproven collector PID appeared after the root census.
+# Input: state root directory path.
+# Output: retain reason string when a holder is live or cannot be checked; undef when clear.
+sub _state_root_has_live_collectors {
+    my ( $self, $dir, $census ) = @_;
+    my $seen_before = ref($census) eq 'HASH' && ref( $census->{collector_pidfiles} ) eq 'HASH'
+      ? $census->{collector_pidfiles} : {};
+    my $supervisor_pidfile = File::Spec->catfile( $dir, 'collector-supervisor.pid' );
+    my @supervisor_info = lstat $supervisor_pidfile;
+    if (@supervisor_info) {
+        return "Supervisor PID entry cannot be safely rechecked: $supervisor_pidfile" if -l _ || !-f _;
+        my ( $supervisor_pid, $supervisor_error, $supervisor_raw ) = $self->_read_collector_pidfile($supervisor_pidfile);
+        return $supervisor_error if defined $supervisor_error;
+        my $supervisor_unchanged = exists $seen_before->{$supervisor_pidfile}
+          && $seen_before->{$supervisor_pidfile} eq $supervisor_raw;
+        chomp $supervisor_pid if defined $supervisor_pid;
+        my $supervisor_pid_valid = defined $supervisor_pid && $supervisor_pid =~ /\A[1-9][0-9]*\z/;
+        return "New or changed supervisor PID entry is empty or invalid: $supervisor_pidfile"
+          if !$supervisor_unchanged && !$supervisor_pid_valid;
+        if ($supervisor_pid_valid) {
+            my $supervisor_status = $self->_probe_state_pid($supervisor_pid);
+            return "Live or unproven supervisor PID present at final recheck: $supervisor_pidfile"
+              if !defined $supervisor_status || $supervisor_status;
+        }
+    }
+    elsif ( $! != ENOENT ) {
+        return "Unable to inspect supervisor PID entry $supervisor_pidfile: $!";
+    }
+    my $collectors_root = File::Spec->catdir( $dir, 'collectors' );
+    my @collectors_info = lstat $collectors_root;
+    if ( !@collectors_info ) {
+        return if $! == ENOENT;
+        return "Unable to inspect collector directory $collectors_root: $!";
+    }
+    return "Collector directory cannot be safely rechecked: $collectors_root" if -l _ || !-d _;
+    my @pending = ($collectors_root);
+    while ( my $collector_directory = pop @pending ) {
+        opendir my $dh, $collector_directory
+          or return "Unable to recheck collector directory $collector_directory: $!";
+        my ( $entries, $read_error ) = $self->_read_state_directory_entries( $dh, $collector_directory );
+        if (defined $read_error) {
+            my $close_error = $self->_close_state_directory( $dh, $collector_directory );
+            return defined $close_error ? "$read_error; $close_error" : $read_error;
+        }
+        my $close_error = $self->_close_state_directory( $dh, $collector_directory );
+        return $close_error if defined $close_error;
+        for my $entry ( @{$entries} ) {
+            my $path = File::Spec->catfile( $collector_directory, $entry );
+            my @entry_info = lstat $path;
+            return "Unable to inspect collector entry $path: $!" if !@entry_info;
+            return "Collector entry cannot be safely rechecked: $path" if -l _;
+            if ( -d _ ) {
+                push @pending, File::Spec->catdir( $collector_directory, $entry );
+                next;
+            }
+            next if $entry !~ /\.pid\z/;
+            return "Collector PID entry cannot be safely read: $path" if !-f _;
+            my ( $pid, $pid_error, $raw_pidfile ) = $self->_read_collector_pidfile($path);
+            return $pid_error if defined $pid_error;
+            my $unchanged = exists $seen_before->{$path} && $seen_before->{$path} eq $raw_pidfile;
+            chomp $pid if defined $pid;
+            next if $unchanged && ( !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ );
+            return "New or changed collector PID entry is empty or invalid: $path"
+              if !$unchanged && ( !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ );
+            # Issue 736 requires keeping live but identity-unproven holders. A
+            # recycled PID may extend retention, but must not authorise deletion.
+            my %seen_recheck_pid;
+            my @recheck_pids = $raw_pidfile =~ /\b([1-9][0-9]*)\b/g;
+            for my $recheck_pid ( grep { !$seen_recheck_pid{$_}++ } @recheck_pids ) {
+                my $pid_status = $self->_probe_state_pid($recheck_pid);
+                if ( !defined $pid_status || $pid_status ) {
+                    return "Live or unproven collector PID present at final recheck: $path";
+                }
+            }
+        }
+    }
+    return;
+}
+
+# _read_collector_pidfile($pidfile)
+# Reads the current contents of one collector PID file and reports I/O errors.
+# Input: collector PID file path.
+# Output: (first line, undef, raw bytes) or (undef, visible error string).
+sub _read_collector_pidfile {
+    my ( $self, $pidfile ) = @_;
+    open my $fh, '<:raw', $pidfile
+      or return ( undef, "Unable to read collector PID entry $pidfile: $!" );
+    local $/;
+    $! = 0;
+    my $raw = <$fh>;
+    my $read_error = $!;
+    if ( !defined $raw && $read_error ) {
+        close $fh;
+        return ( undef, "Unable to read collector PID entry $pidfile: $read_error" );
+    }
+    $raw = '' if !defined $raw;
+    close $fh or return ( undef, "Unable to close collector PID entry $pidfile: $!" );
+    my ($pid) = split /\r?\n/, $raw, 2;
+    return ( $pid, undef, $raw );
 }
 
 # _read_state_metadata($dir)
 # Loads the runtime metadata recorded for one hashed state root.
 # Input: state root directory path.
-# Output: hash reference or undef when metadata is missing or unreadable.
+# Output: (metadata hash reference or undef when missing, error string or undef).
 sub _read_state_metadata {
     my ( $self, $dir ) = @_;
+    my $want_error = wantarray;
     my $file = File::Spec->catfile( $dir, 'runtime.json' );
-    return if !-f $file;
-    open my $fh, '<', $file or die "Unable to read $file: $!";
+    my @file_info = lstat $file;
+    if ( !@file_info ) {
+        return _state_metadata_result( $want_error, undef, undef ) if $! == ENOENT;
+        return _state_metadata_result( $want_error, undef, "Unable to inspect runtime metadata $file: $!" );
+    }
+    return _state_metadata_result( $want_error, undef, "Runtime metadata cannot be safely read: $file" )
+      if -l _ || !-f _;
+    open my $fh, '<:raw', $file
+      or return _state_metadata_result( $want_error, undef, "Unable to read runtime metadata $file: $!" );
     local $/;
+    $! = 0;
     my $raw = <$fh>;
-    close $fh or die "Unable to close $file: $!";
+    my $read_error = $!;
+    if ( !defined $raw && $read_error ) {
+        close $fh;
+        return _state_metadata_result( $want_error, undef, "Unable to read runtime metadata $file: $read_error" );
+    }
+    close $fh
+      or return _state_metadata_result( $want_error, undef, "Unable to close runtime metadata $file: $!" );
     my $data = eval { json_decode_stored($raw) };
-    return if !$data || ref($data) ne 'HASH';
+    return _state_metadata_result( $want_error, undef, "Runtime metadata is invalid: $file", 'undef' )
+      if !$data || ref($data) ne 'HASH';
     $data->{runtime_root} = _repaired_runtime_root( $data->{runtime_root} )
       if defined $data->{runtime_root} && !ref $data->{runtime_root};
-    return $data;
+    return _state_metadata_result( $want_error, $data, undef );
+}
+
+# _state_metadata_result($want_error, $metadata, $error, $scalar_error_mode)
+# Preserves the metadata reader's scalar API while exposing errors in list context.
+# Input: caller-context boolean, metadata hash reference or undef, error string or undef,
+# and optional scalar error mode (die by default; undef preserves decode failures).
+# Output: metadata hash reference or undef in scalar context; metadata/error pair in list context.
+sub _state_metadata_result {
+    my ( $want_error, $metadata, $error, $scalar_error_mode ) = @_;
+    return ( $metadata, $error ) if $want_error;
+    return if defined $error && defined $scalar_error_mode && $scalar_error_mode eq 'undef';
+    die "$error\n" if defined $error;
+    return $metadata;
 }
 
 # _repaired_runtime_root($root)
@@ -420,7 +773,10 @@ area. It currently targets hashed runtime state roots under
 F</tmp/E<lt>userE<gt>/developer-dashboard/state/>, oversized Ajax payload temp
 files created under F</tmp/>, file-backed runtime result payloads created
 under F</tmp/dashboard-result-*>, and configured collector log transcripts
-that exceed their declared retention windows.
+that exceed their declared retention windows. Aged, non-active state roots are
+removed only after a recursive record census finds no live process holder. A
+live proven or unproven PID, an unreadable state record, or an unknown
+collector-supervisor state keeps the complete root unchanged.
 
 Temp-file candidates are found by listing the system temp directory and keeping
 the entries whose names carry a dashboard-owned prefix. That listing is the
@@ -456,7 +812,8 @@ a session record. That is the whole guarantee: the lookups on the way can
 still create state directories and runtime records, and log rotation opens
 its lock file before the dry-run check, so a dry run is not disk-silent. Returns a hash
 reference: ok, happened_at, the age and dry-run flag used, scanned counts by
-kind, the removed items and their count.
+kind, removed items and their count, and retained state-root paths with the
+reason each root was kept.
 
 =for comment FULL-POD-DOC START
 
@@ -486,12 +843,12 @@ including collector log rotation policy.
 =head1 HOW TO USE
 
 Construct it with the active path registry, then call C<run>. The result is a
-hash reference that reports what was scanned and what was removed. Collector
+hash reference that reports what was scanned, removed and retained. Collector
 definitions can add C<rotation> or C<rotations> with C<lines>,
 C<minutes>/C<minute>, C<hours>/C<hour>, C<days>/C<day>, C<weeks>/C<week>, and
 C<months>/C<month> retention values for housekeeper-managed transcript
 rotation. Pass C<< dry_run => 1 >> to C<run> to get the same summary shape
-back - the same items reported as scanned/removed/rotated - without anything
+back - the same items reported as scanned/removed/retained/rotated - without anything
 actually being removed, rotated, or unlinked on disk.
 
 =head1 WHAT USES IT

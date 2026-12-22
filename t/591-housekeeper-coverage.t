@@ -127,13 +127,12 @@ sub write_file {
     my $collectors = File::Spec->catdir( $dir, 'collectors' );
     make_path($collectors);
     my $pidfile = write_file( File::Spec->catfile( $collectors, 'probe.pid' ), "99999999\n" );
-    local $FAIL_CLOSE{"<|$pidfile"} = 1;
-    my $ok = eval { $keeper->_state_root_has_live_collectors($dir); 1 };
-    ok( !$ok, 'a close failure while reading a pidfile is fatal' );
-    like( $@, qr/Unable to close \Q$pidfile\E/, 'the pidfile close failure names the file' );
+    local $FAIL_CLOSE{"<:raw|$pidfile"} = 1;
+    my $pidfile_error = $keeper->_state_root_has_live_collectors($dir);
+    like( $pidfile_error // '', qr/Unable to close \Q$pidfile\E/, 'the pidfile close failure names the file' );
 
     my $meta = write_file( File::Spec->catfile( $dir, 'runtime.json' ), "{}\n" );
-    local $FAIL_CLOSE{"<|$meta"} = 1;
+    local $FAIL_CLOSE{"<:raw|$meta"} = 1;
     $ok = eval { $keeper->_read_state_metadata($dir); 1 };
     ok( !$ok, 'a close failure while reading runtime metadata is fatal' );
     like( $@, qr/Unable to close \Q$meta\E/, 'the metadata close failure names the file' );

@@ -132,15 +132,17 @@ my $keeper = Developer::Dashboard::Housekeeper->new( paths => $paths );
 
     {
         local $FAIL{$collectors} = 1;
-        my $ok = eval { $keeper->_state_root_has_live_collectors($state); 1 };
-        ok( !$ok && $@ =~ qr/Unable to read/, '_state_root_has_live_collectors dies when the collectors directory cannot be opened' );
+        my $error = $keeper->_state_root_has_live_collectors($state);
+        like( $error // '', qr/Unable to recheck collector directory/,
+            '_state_root_has_live_collectors returns a reason when the collectors directory cannot be opened' );
     }
 
     my $pidfile = write_file( File::Spec->catfile( $collectors, 'x.pid' ), "1\n" );
     {
         local $FAIL{$pidfile} = 1;
-        my $ok = eval { $keeper->_state_root_has_live_collectors($state); 1 };
-        ok( !$ok && $@ =~ qr/Unable to read/, '_state_root_has_live_collectors dies when a pidfile cannot be opened' );
+        my $error = $keeper->_state_root_has_live_collectors($state);
+        like( $error // '', qr/Unable to read collector PID entry/,
+            '_state_root_has_live_collectors returns a reason when a pidfile cannot be opened' );
     }
 
     my $meta = write_file( File::Spec->catfile( $state, 'runtime.json' ), '{}' );

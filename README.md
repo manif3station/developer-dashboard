@@ -619,6 +619,19 @@ Its `runtime.json` metadata is rewritten
 only when missing, stale, or not owner-only; an unchanged owner-owned regular
 file is left untouched, and a metadata symlink is refused.
 
+Before the housekeeper removes an aged, non-active state root, it walks the
+whole root for collector and supervisor pidfiles and JSON records, including
+persisted worker PID lists and token maps. Any live or unproven PID, EPERM
+probe, unreadable record, incomplete directory census, or unknown supervisor
+state keeps the root and all its records unchanged. Collector directories are
+inspected even when their names contain `.pid` or `.json`. A torn record is
+eligible for age-based removal only after the existing age threshold and only
+when the full walk finds no live holder. A collector loop record with an
+active or unknown status and no valid numeric PID also keeps its root. A
+live or unproven collector PID that appears after the census is checked again
+before removal.
+The housekeeper result names each retained root and gives the reason.
+
 For each path-registry instance, the account name used in the state-root path
 is reused while the relevant environment values stay unchanged; changes to
 those values are detected and resolved again.
