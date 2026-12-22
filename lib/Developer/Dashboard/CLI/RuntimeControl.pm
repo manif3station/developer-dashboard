@@ -123,6 +123,51 @@ sub _run_lifecycle_command {
     else {
         print _lifecycle_summary_table($result);
     }
+
+    # A lifecycle result is the confirmation boundary for the command:
+    # visible output alone is not success when a process family remains.
+    # Missing or unfamiliar statuses fail closed so a future result shape
+    # cannot silently restore the old false-success exit code.
+    my %successful_status = map { $_ => 1 }
+      ( 'stopped', 'not running', 'restarted' );
+    my @statuses;
+    my $result_shape_valid = ref($result) eq 'HASH' ? 1 : 0;
+    if ( $result_shape_valid && exists $result->{web} ) {
+        if ( ref( $result->{web} ) eq 'HASH' && exists $result->{web}{status} ) {
+            push @statuses, $result->{web}{status};
+        }
+        else {
+            $result_shape_valid = 0;
+        }
+    }
+    if ( $result_shape_valid && exists $result->{web_status} ) {
+        push @statuses, $result->{web_status};
+    }
+    if ( $result_shape_valid && exists $result->{collectors} ) {
+        if ( ref( $result->{collectors} ) eq 'ARRAY' ) {
+            for my $collector ( @{ $result->{collectors} } ) {
+                if ( ref($collector) eq 'HASH' && exists $collector->{status} ) {
+                    push @statuses, $collector->{status};
+                }
+                else {
+                    $result_shape_valid = 0;
+                }
+            }
+        }
+        else {
+            $result_shape_valid = 0;
+        }
+    }
+    my $web_status_present = $result_shape_valid
+      && ( exists $result->{web} || exists $result->{web_status} );
+    my $collector_status_present = $result_shape_valid && exists $result->{collectors};
+    return 1 if !$result_shape_valid;
+    return 1 if $scope ne 'collector' && !$web_status_present;
+    return 1 if $scope eq 'collector' && !$collector_status_present;
+    return 1 if $scope eq 'all' && !$collector_status_present;
+    return 0 if $scope eq 'collector' && !@statuses;
+    return 1 if !@statuses;
+    return 1 if grep { !defined $_ || !$successful_status{$_} } @statuses;
     return 0;
 }
 
@@ -593,6 +638,11 @@ timestamps; collector entries use their recorded event time and raw web output
 uses the time it is read. C<-f> follows newly appended lines in web, collector,
 or combined scope; when combined, it polls both sources without blocking on one.
 Follow output places the web stream first, then collector streams alphabetically.
+
+Stop and restart return a non-zero exit code when the runtime result reports
+an unconfirmed process family or collector survivor. A missing or malformed
+status fails closed; visible output alone cannot turn an unconfirmed stop into
+success.
 
 =head1 FUNCTIONS
 

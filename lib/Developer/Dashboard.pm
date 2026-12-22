@@ -805,6 +805,13 @@ Interactive terminal runs now print a task board on C<stderr> first, then
 mark each stop step as it finishes so the command does not appear hung while
 the runtime waits for managed shutdown.
 
+Stop returns success only after its owned web process family is confirmed
+gone. It waits up to 10 seconds after TERM, sends KILL only to members whose
+identity still matches, then confirms for up to 5 further elapsed seconds.
+An already-gone family returns without waiting. If a member or collector
+survivor cannot be confirmed, C<d2 stop> names it and exits non-zero; it does
+not signal another runtime's process.
+
 Restart the local app and configured collector loops:
 
   d2 restart
