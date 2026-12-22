@@ -57,6 +57,20 @@ jobs:
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
+          case "$RUNNER_ARCH" in
+            X64|ARM64) ;;
+            *)
+              printf 'Unexpected native runner architecture value: %s\n' "$RUNNER_ARCH" >&2
+              exit 1
+              ;;
+          esac
+          case "$EXPECTED_ARCH" in
+            X64|ARM64) ;;
+            *)
+              printf 'Unexpected expected architecture value: %s\n' "$EXPECTED_ARCH" >&2
+              exit 1
+              ;;
+          esac
           if [[ "$RUNNER_ARCH" != "$EXPECTED_ARCH" ]]; then
             printf 'Expected native architecture %s, got %s\n' "$EXPECTED_ARCH" "$RUNNER_ARCH" >&2
             exit 1

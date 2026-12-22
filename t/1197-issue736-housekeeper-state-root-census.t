@@ -397,6 +397,8 @@ ok( -d $collector_start_race, 'a collector starting between census and removal r
 is( scalar @race_removed, 0, 'a post-census live collector is not reported as removed' );
 ok( grep( { $_->{path} eq $collector_start_race } @race_retained ),
     'housekeeping reports the root retained for the post-census collector' );
+like( $race_retained[0]{reason} // '', qr/Live managed collector remains/,
+    'the post-census identity check supplies the retained-root reason' );
 
 my $unknown_supervisor = _state_root_fixture(
     'issue736-unknown-supervisor-state',
