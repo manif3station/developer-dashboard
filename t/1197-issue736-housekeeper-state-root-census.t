@@ -288,9 +288,12 @@ my $partial_directory = _state_root_fixture(
     { 'runtime.json' => json_encode_stored({ runtime_root => '/gone/partial-directory' }) },
 );
 my $partial_directory_result;
+my $partial_directory_handle;
 {
     no warnings qw(redefine once);
     local *Developer::Dashboard::Housekeeper::_read_state_directory_entries = sub {
+        my ( $self, $dh ) = @_;
+        $partial_directory_handle = $dh;
         return ( undef, 'simulated readdir error after partial results' );
     };
     $partial_directory_result = _cleanup_root( $partial_directory, 60 );
@@ -298,6 +301,7 @@ my $partial_directory_result;
 ok( -d $partial_directory, 'a partial directory listing error retains the root' );
 like( $partial_directory_result->{retained}[0]{reason} // '', qr/partial results/,
     'the partial directory listing error is named' );
+ok( !defined fileno($partial_directory_handle), 'the directory handle closes after a partial read error' );
 
 my $failed_record_read = _state_root_fixture(
     'issue736-record-read-error',

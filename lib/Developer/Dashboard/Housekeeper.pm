@@ -292,7 +292,10 @@ sub _state_root_holder_census {
         opendir my $dh, $directory
           or return { retain => 1, reason => "Unable to read state directory $directory: $!" };
         my ( $entries, $read_error ) = $self->_read_state_directory_entries( $dh, $directory );
-        return { retain => 1, reason => $read_error } if defined $read_error;
+        if (defined $read_error) {
+            closedir $dh;
+            return { retain => 1, reason => $read_error };
+        }
         closedir $dh or return { retain => 1, reason => "Unable to close state directory $directory: $!" };
         for my $entry ( @{$entries} ) {
             my $path = File::Spec->catfile( $directory, $entry );
@@ -421,14 +424,12 @@ sub _read_state_record {
     $! = 0;
     my $raw = <$fh>;
     if ( !defined $raw ) {
-        if ( !$! && eof $fh ) {
-            $raw = '';
-        }
-        else {
-            my $error = $! || 'record read returned no data';
+        my $read_error = $!;
+        if ($read_error) {
             close $fh;
-            return ( undef, "Unable to read state record $path: $error" );
+            return ( undef, "Unable to read state record $path: $read_error" );
         }
+        $raw = '';
     }
     close $fh
       or return ( undef, "Unable to close state record $path: $!" );
