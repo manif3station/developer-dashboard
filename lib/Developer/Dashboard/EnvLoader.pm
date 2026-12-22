@@ -741,8 +741,10 @@ sub _expand_env_value {
     my $value = defined $args{value} ? $args{value} : '';
     # Expand only the leading home marker, retaining the inserted home as a
     # literal value while ordinary variables in the original tail are expanded.
-    my $home_token;
+    my ( $home_token, $literal_home );
     if ( defined $ENV{HOME} && $ENV{HOME} ne '' ) {
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
+        my $home = $paths->home;
         my $separator_re = File::Spec->catdir( 'probe', 'child' ) =~ /\\/
           ? qr{[\\/]+}
           : qr{/+};
@@ -757,14 +759,14 @@ sub _expand_env_value {
             ($marker, $tail) = ( '${HOME}', substr( $value, 7 ) );
         }
         if ( defined $marker ) {
-            my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
             my $suffix = substr( $value, length($marker) );
             $suffix =~ s/\A$separator_re//;
             my @parts = grep { length } split $separator_re, $suffix;
             $home_token = "\0DD_HOME_LITERAL\0";
-            $home_token .= 'X' while index( $value, $home_token ) >= 0 || index( $ENV{HOME}, $home_token ) >= 0;
+            $home_token .= 'X' while index( $value, $home_token ) >= 0 || index( $home, $home_token ) >= 0;
             my $literal_paths = Developer::Dashboard::PathRegistry->new( home => $home_token );
             $value = @parts ? $literal_paths->home_path(@parts) : $home_token;
+            $literal_home = $home;
         }
     }
     $value =~ s/\$\{([^}]+)\}/$class->_expand_braced_env_expression(
@@ -773,9 +775,9 @@ sub _expand_env_value {
         line_no    => $args{line_no},
     )/ge;
     $value =~ s/\$([A-Za-z_][A-Za-z0-9_]*)/$class->_lookup_env_symbol($1)/ge;
-    $value =~ s/\Q$home_token\E/$ENV{HOME}/ if defined $home_token;
+    $value =~ s/\Q$home_token\E/$literal_home/ if defined $home_token;
     $value =~ s/\A([A-Za-z]:)\\/$1/
-      if defined $home_token && $ENV{HOME} =~ /\A[A-Za-z]:\z/ && File::Spec->catdir( 'probe', 'child' ) =~ /\\/;
+      if defined $home_token && $literal_home =~ /\A[A-Za-z]:\z/ && File::Spec->catdir( 'probe', 'child' ) =~ /\\/;
     return $value;
 }
 

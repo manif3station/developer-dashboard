@@ -373,8 +373,8 @@ sub _native_windows_scratch_drive_pins {
             $ENV{USERPROFILE} = File::Spec->catdir( $root, 'Users', 'wrong-profile' );
             my $hook_path = File::Spec->catfile( $current, '.developer-dashboard', 'cli', 'help.d', 'same-hook' );
             my $normalized_hook_key = File::Spec->abs2rel( $hook_path, $current );
-            isnt( $hook_key_sub->($hook_path), $normalized_hook_key,
-                'raw bare-drive HOME would produce a different d2 command-hook result key' );
+            is( $hook_key_sub->($hook_path), $normalized_hook_key,
+                'native drive-relative hook base resolves to the same mapped per-drive current directory' );
             $ENV{HOME} = $resolved;
             is( $hook_key_sub->($hook_path),
                 $normalized_hook_key,
