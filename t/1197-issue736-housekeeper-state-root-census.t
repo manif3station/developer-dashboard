@@ -586,6 +586,10 @@ my $empty_pidfile_root = _state_root_fixture(
         'runtime.json' => json_encode_stored({ runtime_root => '/gone/empty-pidfile' }),
     },
 );
+my $empty_pidfile_census = $keeper->_state_root_holder_census($empty_pidfile_root);
+my $empty_pidfile_path = File::Spec->catfile( $empty_pidfile_root, 'collectors', 'alpha', 'alpha.pid' );
+is( $empty_pidfile_census->{collector_pidfiles}{$empty_pidfile_path}, '',
+    'the census snapshots nested PID files using the native path separator' );
 my $empty_pidfile_result = _cleanup_root( $empty_pidfile_root, 60 );
 ok( !-e $empty_pidfile_root, 'an unchanged aged empty PID file does not retain a root forever' );
 ok( grep( { $_->{path} eq $empty_pidfile_root } @{ $empty_pidfile_result->{removed} } ),

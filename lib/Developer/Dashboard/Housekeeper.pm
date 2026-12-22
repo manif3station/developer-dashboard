@@ -314,7 +314,8 @@ sub _state_root_holder_census {
               if !-f _;
             my ( $raw, $record_error ) = $self->_read_state_record($path);
             return { retain => 1, reason => $record_error } if defined $record_error;
-            if ( $entry =~ /\.pid\z/ && File::Spec->abs2rel( $path, $dir ) =~ m{\Acollectors/} ) {
+            my @relative_parts = File::Spec->splitdir( File::Spec->abs2rel( $path, $dir ) );
+            if ( $entry =~ /\.pid\z/ && @relative_parts >= 2 && $relative_parts[0] eq 'collectors' ) {
                 $collector_pidfiles{$path} = defined $raw ? $raw : '';
             }
 
