@@ -308,8 +308,9 @@ sub _state_root_holder_census {
                 push @pending, File::Spec->catdir( $directory, $entry );
                 next;
             }
-            next if !-f _;
             next if $entry !~ /(?:\.pid|\.json)(?:\z|\.)/;
+            return { retain => 1, reason => "State record is a non-regular entry and cannot be read: $path" }
+              if !-f _;
 
             my ( $raw, $record_error ) = $self->_read_state_record($path);
             return { retain => 1, reason => $record_error } if defined $record_error;
@@ -342,8 +343,11 @@ sub _state_root_holder_census {
                         if ( !defined $status || $status !~ /\A(?:starting|running|error|stopped)\z/ ) {
                             return { retain => 1, reason => "Unknown collector supervisor state in $path" };
                         }
-                        if ( $status ne 'stopped' && !defined $record->{pid} ) {
-                            return { retain => 1, reason => "Collector supervisor state may have a holder but has no PID in $path" };
+                        my $supervisor_pid = $record->{pid};
+                        if ( $status ne 'stopped'
+                            && ( !defined $supervisor_pid || ref($supervisor_pid)
+                                || $supervisor_pid !~ /\A[1-9][0-9]*\z/ ) ) {
+                            return { retain => 1, reason => "Collector supervisor state may have a holder but has no valid PID in $path" };
                         }
                     }
                     elsif ( $entry =~ /\Acollector-supervisor\.json(?:\z|\.)/ ) {
@@ -356,6 +360,8 @@ sub _state_root_holder_census {
                     }
                 }
             }
+            my %seen_pid;
+            @pids = grep { !$seen_pid{$_}++ } @pids;
             for my $pid (@pids) {
                 next if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
                 my $pid_status = $self->_probe_state_pid($pid);
@@ -452,6 +458,7 @@ sub _collect_record_pids {
             if ( $key eq 'active_worker_tokens' && ref($value) eq 'HASH' ) {
                 push @{$pids}, grep { /\A[1-9][0-9]*\z/ } keys %{$value};
             }
+            next if $key eq 'active_worker_pids' || $key eq 'active_worker_tokens';
             _collect_record_pids( $value, $pids );
         }
     }
@@ -468,43 +475,44 @@ sub _collect_record_pids {
 sub _state_root_has_live_collectors {
     my ( $self, $dir ) = @_;
     my $collectors_root = File::Spec->catdir( $dir, 'collectors' );
-    my @root_info = lstat $collectors_root;
-    if ( !@root_info ) {
+    my @collectors_info = lstat $collectors_root;
+    if ( !@collectors_info ) {
         return if $! == ENOENT;
         return "Unable to inspect collector directory $collectors_root: $!";
     }
     return "Collector directory cannot be safely rechecked: $collectors_root" if -l _ || !-d _;
-    opendir my $dh, $collectors_root
-      or return "Unable to recheck collector directory $collectors_root: $!";
-    my @entries;
-    $! = 0;
-    while ( defined( my $entry = readdir $dh ) ) {
-        push @entries, $entry if $entry ne '.' && $entry ne '..';
-    }
-    if ($!) {
-        my $error = "Unable to finish collector directory recheck $collectors_root: $!";
-        closedir $dh;
-        return $error;
-    }
-    closedir $dh or return "Unable to close collector directory $collectors_root: $!";
-    for my $entry (@entries) {
-        next if $entry !~ /\.pid\z/;
-        my $pidfile = File::Spec->catfile( $collectors_root, $entry );
-        my @pid_info = lstat $pidfile;
-        return "Unable to inspect collector PID entry $pidfile: $!" if !@pid_info;
-        return "Collector PID entry cannot be safely read: $pidfile" if -l _;
-        next if -d _;
-        return "Collector PID entry cannot be safely read: $pidfile" if !-f _;
-        my ( $pid, $read_error ) = $self->_read_collector_pidfile($pidfile);
-        return $read_error if defined $read_error;
-        chomp $pid if defined $pid;
-        return "Collector PID entry is empty or invalid: $pidfile"
-          if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
-        # Issue 736 requires keeping live but identity-unproven holders. A
-        # recycled PID may extend retention, but must not authorise deletion.
-        my $pid_status = $self->_probe_state_pid($pid);
-        if ( !defined $pid_status || $pid_status ) {
-            return "Live or unproven collector PID appeared after state census: $pidfile";
+    my @pending = ($collectors_root);
+    while ( my $collector_directory = pop @pending ) {
+        opendir my $dh, $collector_directory
+          or return "Unable to recheck collector directory $collector_directory: $!";
+        my ( $entries, $read_error ) = $self->_read_state_directory_entries( $dh, $collector_directory );
+        if (defined $read_error) {
+            closedir $dh;
+            return $read_error;
+        }
+        closedir $dh or return "Unable to close collector directory $collector_directory: $!";
+        for my $entry ( @{$entries} ) {
+            my $path = File::Spec->catfile( $collector_directory, $entry );
+            my @entry_info = lstat $path;
+            return "Unable to inspect collector entry $path: $!" if !@entry_info;
+            return "Collector entry cannot be safely rechecked: $path" if -l _;
+            if ( -d _ ) {
+                push @pending, File::Spec->catdir( $collector_directory, $entry );
+                next;
+            }
+            next if $entry !~ /\.pid\z/;
+            return "Collector PID entry cannot be safely read: $path" if !-f _;
+            my ( $pid, $pid_error ) = $self->_read_collector_pidfile($path);
+            return $pid_error if defined $pid_error;
+            chomp $pid if defined $pid;
+            return "Collector PID entry is empty or invalid: $path"
+              if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+            # Issue 736 requires keeping live but identity-unproven holders. A
+            # recycled PID may extend retention, but must not authorise deletion.
+            my $pid_status = $self->_probe_state_pid($pid);
+            if ( !defined $pid_status || $pid_status ) {
+                return "Live or unproven collector PID appeared after state census: $path";
+            }
         }
     }
     return;
@@ -547,6 +555,7 @@ sub _read_state_metadata {
     open my $fh, '<', $file
       or return _state_metadata_result( $want_error, undef, "Unable to read runtime metadata $file: $!" );
     local $/;
+    $! = 0;
     my $raw = <$fh>;
     my $read_error = $!;
     if ( !defined $raw && $read_error ) {

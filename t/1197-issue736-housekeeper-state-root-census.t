@@ -228,6 +228,14 @@ ok( -d $live_worker_tokens, 'a live PID key in active_worker_tokens retains the 
 ok( grep( { $_->{path} eq $live_worker_tokens } @{ $worker_tokens_result->{retained} } ),
     'the active_worker_tokens retention is named' );
 
+my @worker_token_pids;
+Developer::Dashboard::Housekeeper::_collect_record_pids(
+    { active_worker_tokens => { 41 => { pid => 42 } } },
+    \@worker_token_pids,
+);
+is_deeply( \@worker_token_pids, ['41'],
+    'worker token metadata is not recursively treated as another PID source' );
+
 my $dead_workers = _state_root_fixture(
     'issue736-dead-workers',
     7200,
@@ -240,6 +248,17 @@ my $dead_workers = _state_root_fixture(
         'runtime.json' => json_encode_stored({ runtime_root => '/gone/dead-workers' }),
     },
 );
+my $worker_probe_count = 0;
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::Housekeeper::_probe_state_pid = sub {
+        $worker_probe_count++;
+        return 0;
+    };
+    my $worker_census = $keeper->_state_root_holder_census($dead_workers);
+    ok( !$worker_census->{retain}, 'dead worker PID sources produce a clean holder census' );
+}
+is( $worker_probe_count, 1, 'duplicate direct worker PID sources are probed only once' );
 _cleanup_root( $dead_workers, 60 );
 ok( !-e $dead_workers, 'roots with only dead persisted worker PIDs remain cleanable' );
 
@@ -373,7 +392,7 @@ my @race_removed;
     local *Developer::Dashboard::Housekeeper::_state_root_holder_census = sub {
         my ( $self, $root ) = @_;
         $race_census_called++;
-        my $pidfile = File::Spec->catfile( $root, 'collectors', 'alpha.pid' );
+        my $pidfile = File::Spec->catfile( $root, 'collectors', 'alpha', 'alpha.pid' );
         make_path( dirname($pidfile) );
         open my $fh, '>', $pidfile or die "Unable to create raced pidfile $pidfile: $!";
         print {$fh} "$current_pid\n" or die "Unable to write raced pidfile $pidfile: $!";
@@ -533,6 +552,38 @@ is_deeply( _root_bytes($unknown_supervisor), $unknown_supervisor_bytes,
     'unknown supervisor state remains byte-identical' );
 ok( grep( { $_->{path} eq $unknown_supervisor } @{ $unknown_supervisor_result->{retained} } ),
     'housekeeping names the root retained for unknown supervisor state' );
+
+my $invalid_supervisor_pid = _state_root_fixture(
+    'issue736-invalid-supervisor-pid',
+    7200,
+    {
+        'collector-supervisor.json' => json_encode_stored({ status => 'running', pid => '0' }),
+        'runtime.json'              => json_encode_stored({ runtime_root => '/gone/invalid-supervisor-pid' }),
+    },
+);
+my $invalid_supervisor_result = _cleanup_root( $invalid_supervisor_pid, 60 );
+ok( -d $invalid_supervisor_pid, 'a running supervisor with an invalid PID retains the state root' );
+like( $invalid_supervisor_result->{retained}[0]{reason} // '', qr/no valid PID/,
+    'an invalid running-supervisor PID has a visible retention reason' );
+
+SKIP: {
+    my $mkfifo_available = eval { require POSIX; POSIX->can('mkfifo') };
+    skip 'POSIX::mkfifo is unavailable on this platform', 2 if !$mkfifo_available;
+    my $nonregular_record = _state_root_fixture(
+        'issue736-nonregular-record',
+        7200,
+        { 'runtime.json' => json_encode_stored({ runtime_root => '/gone/nonregular-record' }) },
+    );
+    my $fifo = File::Spec->catfile( $nonregular_record, 'collector.pid' );
+    skip 'unable to create a named pipe for the non-regular record check', 2
+      if POSIX::mkfifo( $fifo, 0600 ) != 0;
+    my $old = time - 7200;
+    utime $old, $old, $nonregular_record or die "Unable to age $nonregular_record: $!";
+    my $nonregular_result = _cleanup_root( $nonregular_record, 60 );
+    ok( -d $nonregular_record, 'a non-regular PID record retains the state root without opening it' );
+    like( $nonregular_result->{retained}[0]{reason} // '', qr/non-regular|cannot be read/,
+        'a non-regular PID record has a visible retention reason' );
+}
 
 SKIP: {
     my $target = tempdir( CLEANUP => 1 );
