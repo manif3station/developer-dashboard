@@ -25,7 +25,9 @@
   builder results could wipe their rows, and failed commands
   could resolve as successful. Tabs now converge on the next
   truthful tick, valid empty and hidden projections propagate,
-  and closing frames carry the actual exit code or signal.
+  malformed collector config cannot authorise deletion, macOS
+  menu visibility follows the payload builder, and closing frames
+  carry the actual exit code or signal.
 - Restoring a collector after deleting all collectors could
   reuse the cached empty status response and prompt summary.
   Both caches now track collector projection changes.

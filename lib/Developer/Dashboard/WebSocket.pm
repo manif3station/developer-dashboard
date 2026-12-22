@@ -3417,32 +3417,48 @@ sub _tick_producers {
 }
 
 # _collectors_visible_configured($state)
-# Whether any visible indicator collector stands configured, read on the
-# status host's own config exactly as the builder on this path
-# reads it (issue 548): the worker host carries no request
-# snapshot, so the builder calls indicator_collectors with no
-# arguments, and that call merges skill collectors in itself. Hidden
-# collectors cannot produce a page row, so an empty projection when
-# only hidden collectors remain is authoritative and must be broadcast.
+# Whether any collector can produce a page row, using the same platform,
+# stopped-state and prompt visibility rules as the payload builder. The worker
+# host carries no request snapshot, so its config resolves the merged layers
+# and skill collectors itself. Hidden or macmenu-moved collectors cannot
+# produce a page row, so their empty projection is authoritative. Malformed or
+# unreadable config cannot authorise a wipe.
 # A config that cannot be read answers true: an unreadable
 # list must never license a wipe.
 # Input: serving state.
-# Output: true when a visible collector stands configured or the list is unknown.
+# Output: true when a visible collector stands configured or config is unknown.
 sub _collectors_visible_configured {
     my ($state) = @_;
     my $host   = $state->{status_host} || {};
     my $config = $host->{config};
+    return 1
+      if !$config || !$config->can('indicator_collector_config_valid');
+    my $valid = eval { $config->indicator_collector_config_valid };
+    return 1 if !$valid;
     my $jobs   = $config && $config->can('indicator_collectors')
       ? eval { $config->indicator_collectors }
       : undef;
     return 1 if ref($jobs) ne 'ARRAY';
     for my $job (@{$jobs}) {
-        return 1 if ref($job) ne 'HASH';
         my $indicator = $job->{indicator};
         next if ref($indicator) eq 'HASH'
           && exists $indicator->{prompt_visible}
           && !$indicator->{prompt_visible};
-        return 1;
+        my $store = $host->{prompt} && $host->{prompt}{indicators};
+        return 1 if !$store || !$store->can('page_header_items');
+        my $platform = $^O eq 'darwin' ? 'macos'
+          : $^O eq 'MSWin32' ? 'windows'
+          : $^O eq 'linux'   ? 'ubuntu'
+          : undef;
+        return 1 if !defined $platform;
+        my @inventory = grep {
+            ref($_) eq 'HASH' && $_->{managed_by_collector}
+              && ( $_->{collector_name} // '' ) eq ( $job->{name} // '' )
+        } $store->list_indicators;
+        return 1 if $store->page_header_items(
+            indicators => \@inventory,
+            platform   => $platform,
+        );
     }
     return 0;
 }

@@ -54,7 +54,7 @@ use Developer::Dashboard::Web::App;
 # (exactly 3 skips on Windows, where exit cells red until a
 # native exit-code read exists); the JS cells judge wherever
 # node stands, bounded by the driver's own watchdog rather than
-# a GNU timeout binary (exactly 13 skips without node, named in
+# a GNU timeout binary (exactly 16 skips without node, named in
 # the skip line). A leg that skips a cell has not judged it.
 #
 # Missed delta: one shared collectors producer, and a new
@@ -471,7 +471,7 @@ sub align_tick {
 }
 
 SKIP: {
-    skip 'server did not start', 48 if !$started;
+    skip 'server did not start', 53 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );
@@ -877,13 +877,20 @@ SKIP: {
         'restoring visible collectors delivers the full status set' )
       or diag 'frames A saw: ' . join( ' | ', @visible_again );
 
-    {
-        no warnings qw(redefine once);
-        local *Developer::Dashboard::Config::indicator_collectors = sub { return [undef] };
-        ok( Developer::Dashboard::WebSocket::_collectors_visible_configured(
-                { status_host => { config => $config } } ),
-            'an unrecognised collector entry cannot authorise an empty projection' );
-    }
+    $config->save_global( { %{ $config->load_global }, collectors => [undef] } );
+    ok( Developer::Dashboard::WebSocket::_collectors_visible_configured(
+            { status_host => { config => $config } } ),
+        'a malformed collector declaration from real config cannot authorise an empty projection' );
+    my ($bad_config_client) = Local::WebSocketProbe::ws_handshake($port);
+    Local::WebSocketProbe::ws_send_text( $bad_config_client, 'ws:collectors' );
+    my @bad_config_frames = wait_frames( $bad_config_client, 8, sub {
+        carries_set( \@standing, @_ );
+    } );
+    ok( carries_set( \@standing, @bad_config_frames ),
+        'a subscription during malformed config retains the standing managed rows' )
+      or diag 'frames for malformed config: ' . join( ' | ', @bad_config_frames );
+    close $bad_config_client;
+    save_collectors(@standing);
 
     my @shrunk = grep { $_ ne 'beta' } @standing;
     save_collectors(@shrunk);
@@ -895,6 +902,17 @@ SKIP: {
     ok( carries_set( [], @all_gone ),
         'all collectors deleted through config, tab A converges to truly empty' )
       or diag 'frames A saw: ' . join( ' | ', @all_gone );
+    my $macmenu_job = {
+        name => 'macmenu-test', command => q{perl -e "print 1"}, cwd => 'home',
+        interval => 60,
+        indicator => { name => 'macmenu-test', icon => 'M', macmenu => 1 },
+    };
+    $config->save_global( { %{ $config->load_global }, collectors => [$macmenu_job] } );
+    $indicators->sync_collectors( $config->indicator_collectors );
+    my $visible_on_platform = Developer::Dashboard::WebSocket::_collectors_visible_configured(
+        { status_host => { config => $config, prompt => { indicators => $indicators } } } );
+    is( $visible_on_platform, $^O eq 'darwin' ? 0 : 1,
+        'the empty projection guard uses native platform macmenu visibility' );
     close $a;
 
     # C. Exit shapes on the real wire.

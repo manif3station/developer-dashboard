@@ -318,6 +318,37 @@ sub indicator_collectors {
     return \@indicators;
 }
 
+# indicator_collector_config_valid(%args)
+# Reports whether raw collector declarations can safely authorise removal of
+# managed indicator records. Malformed declarations are otherwise filtered by
+# indicator_collectors(), making them indistinguishable from an explicit empty
+# set.
+# Input: optional merged_config and matching skill_config_entries snapshots.
+# Output: true when every collector declaration has a valid shape, otherwise 0.
+sub indicator_collector_config_valid {
+    my ( $self, @options ) = @_;
+    my ( $cfg, $skill_config_entries ) = $self->_collector_config_snapshot(@options);
+    my $valid_jobs = sub {
+        my ( $jobs, $declared ) = @_;
+        return 1 if !$declared;
+        return 0 if ref($jobs) ne 'ARRAY';
+        for my $job ( @{$jobs} ) {
+            return 0 if ref($job) ne 'HASH';
+            next if !exists $job->{indicator};
+            return 0 if ref( $job->{indicator} ) ne 'HASH';
+            return 0 if !defined $job->{name} || $job->{name} eq '';
+        }
+        return 1;
+    };
+    return 0 if !$valid_jobs->( $cfg->{collectors}, exists $cfg->{collectors} );
+    for my $entry ( @{$skill_config_entries} ) {
+        next if ref($entry) ne 'HASH' || ref( $entry->{config} ) ne 'HASH';
+        next if !exists $entry->{config}{collectors};
+        return 0 if !$valid_jobs->( $entry->{config}{collectors}, 1 );
+    }
+    return 1;
+}
+
 # _configured_collector_jobs(%args)
 # Merges built-in, layered, and skill collector declarations while preserving
 # identity precedence and the optional checker filter, before caller-specific
@@ -2068,6 +2099,23 @@ collector C<code> and C<cwd>.
 =head1 WHAT USES IT
 
 It is used by init flows, path alias commands, auth/session bootstrap, collector refresh, web server settings, and release/integration tests that verify runtime config behavior.
+
+=head1 INDICATOR COLLECTOR VALIDATION
+
+=head2 indicator_collector_config_valid
+
+Returns a boolean indicating whether raw collector declarations have a shape
+that can safely authorise removal of collector-managed indicator records.
+The ordinary C<indicator_collectors> projection filters malformed entries, so
+an explicit malformed declaration could otherwise look like an empty list.
+This check examines merged repository and layer configuration before that
+filtering occurs.
+
+It accepts the same optional C<merged_config> and
+C<skill_config_entries> pair as C<indicator_collectors>. Both options must be
+provided together. It returns false for a non-array declared collector list,
+a non-hash collector entry, or a malformed indicator declaration. An omitted
+collector list is valid and means that source contributes no collectors.
 
 =head1 ALIAS AND SSL METHODS
 

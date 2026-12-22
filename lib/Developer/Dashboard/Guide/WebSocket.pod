@@ -340,6 +340,11 @@ remaining configured collector is hidden with
 C<prompt_visible = 0>; visibility changes reach existing tabs
 and restoring visibility delivers the rows again.
 
+Malformed collector configuration cannot authorise removal of managed
+indicator rows. The status builder retains the standing inventory until a
+valid configuration is available, and the WebSocket worker keeps the empty
+projection guard conservative for malformed input.
+
 =head2 The stream server's own status
 
   ws:cmd@d2.ws.status

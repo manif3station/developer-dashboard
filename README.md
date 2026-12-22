@@ -212,7 +212,9 @@ its own status snapshot and later collector changes reach every open tab on
 the next tick. A temporary empty builder result does not wipe tabs; a valid
 empty projection from deleted collectors or collectors hidden with
 `prompt_visible = 0` does. Command closing frames carry the exit code or
-signal, and the browser bridge resolves only a zero exit code. On macOS there
+signal, and the browser bridge resolves only a zero exit code. Malformed
+collector configuration cannot authorise removal of managed indicator rows;
+they remain until a valid configuration is available. On macOS there
 is no perlbrew fallback, but no Perl need
 stand first either: the Homebrew packages, `perl` among them, are
 installed first and that Perl is preferred, so the minimum stops the run
