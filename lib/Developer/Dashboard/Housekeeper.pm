@@ -247,7 +247,10 @@ sub _collector_rotation {
 # Output: boolean true when the state root should be removed.
 sub _state_root_is_stale {
     my ( $self, $dir, $min_age_seconds, $census ) = @_;
-    return 0 if !$self->_path_is_old_enough( $dir, $min_age_seconds );
+    if ( !$self->_path_is_old_enough( $dir, $min_age_seconds ) ) {
+        $census->{reason} = "State root changed after age check: $dir" if $census;
+        return 0;
+    }
     $census ||= $self->_state_root_holder_census($dir);
     return 0 if $census->{retain};
     if ( $self->_state_root_has_live_collectors($dir) ) {

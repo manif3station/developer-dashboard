@@ -29,6 +29,8 @@ my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
 my $keeper = Developer::Dashboard::Housekeeper->new( paths => $paths );
 my $state_base = $paths->state_base_root;
 my $current_pid = $$;
+my $dead_pid_fixture = 2147483646;
+my $real_probe_state_pid = \&Developer::Dashboard::Housekeeper::_probe_state_pid;
 
 # _state_root_fixture($name, $age, $files)
 # Creates one isolated stale-state root and ages it after writing its files.
@@ -82,10 +84,16 @@ sub _root_bytes {
 # Input: state-root path and minimum age in seconds.
 # Output: list of cleanup summaries returned for that root.
 sub _cleanup_root {
-    my ( $root, $minimum_age ) = @_;
+    my ( $root, $minimum_age, %options ) = @_;
     no warnings qw(redefine once);
     local *Developer::Dashboard::PathRegistry::state_base_root = sub {
         return dirname($root);
+    };
+    local *Developer::Dashboard::Housekeeper::_probe_state_pid = sub {
+        my ( $self, $pid, $probe ) = @_;
+        return $options{probe_status} if exists $options{probe_status};
+        return 0 if !defined $probe && $pid eq "$dead_pid_fixture";
+        return $real_probe_state_pid->( $self, $pid, $probe );
     };
     my @retained;
     my @removed = $keeper->_cleanup_state_roots(
@@ -130,7 +138,7 @@ ok( grep( { $_->{path} eq $released_root } @{ $released_result->{retained} } ),
     'the first cleanup names the holder-retained root' );
 my $released_pidfile = File::Spec->catfile( $released_root, 'collectors', 'alpha.pid' );
 open my $released_fh, '>', $released_pidfile or die "Unable to update $released_pidfile: $!";
-print {$released_fh} "2147483647\n" or die "Unable to update $released_pidfile: $!";
+print {$released_fh} "$dead_pid_fixture\n" or die "Unable to update $released_pidfile: $!";
 close $released_fh or die "Unable to close $released_pidfile: $!";
 my $released_again = _cleanup_root( $released_root, 60 );
 ok( !-e $released_root, 'a later cleanup removes the old root once no holder remains' );
@@ -181,14 +189,9 @@ my $permission_denied = _state_root_fixture(
     },
 );
 my $permission_bytes = _root_bytes($permission_denied);
-my $permission_result;
 my $permission_probe = $keeper->_probe_state_pid( 2147483647, sub { $! = EPERM; return 0 } );
 ok( !defined $permission_probe, 'the PID probe reports EPERM as uncertain rather than dead' );
-{
-    no warnings qw(redefine once);
-    local *Developer::Dashboard::Housekeeper::_probe_state_pid = sub { return undef };
-    $permission_result = _cleanup_root( $permission_denied, 60 );
-}
+my $permission_result = _cleanup_root( $permission_denied, 60, probe_status => undef );
 ok( -d $permission_denied, 'a PID probe denied with EPERM retains the root as uncertain' );
 is_deeply( _root_bytes($permission_denied), $permission_bytes,
     'the EPERM root remains byte-identical' );
@@ -200,7 +203,7 @@ my $live_worker_array = _state_root_fixture(
     7200,
     {
         'collectors/alpha/loop.json' => json_encode_stored({
-            pid => 2147483647, active_worker_pids => [$current_pid],
+            pid => $dead_pid_fixture, active_worker_pids => [$current_pid],
         }),
         'runtime.json' => json_encode_stored({ runtime_root => '/gone/worker-array' }),
     },
@@ -215,7 +218,7 @@ my $live_worker_tokens = _state_root_fixture(
     7200,
     {
         'collectors/alpha/loop.json' => json_encode_stored({
-            pid => 2147483647, active_worker_tokens => { $current_pid => { ticks => 1 } },
+            pid => $dead_pid_fixture, active_worker_tokens => { $current_pid => { ticks => 1 } },
         }),
         'runtime.json' => json_encode_stored({ runtime_root => '/gone/worker-tokens' }),
     },
@@ -230,9 +233,9 @@ my $dead_workers = _state_root_fixture(
     7200,
     {
         'collectors/alpha/loop.json' => json_encode_stored({
-            pid => 2147483647,
-            active_worker_pids => [2147483647],
-            active_worker_tokens => { 2147483647 => { ticks => 1 } },
+            pid => $dead_pid_fixture,
+            active_worker_pids => [$dead_pid_fixture],
+            active_worker_tokens => { $dead_pid_fixture => { ticks => 1 } },
         }),
         'runtime.json' => json_encode_stored({ runtime_root => '/gone/dead-workers' }),
     },
@@ -244,9 +247,9 @@ my $name_suffix_directories = _state_root_fixture(
     'issue736-collector-directory-suffixes',
     7200,
     {
-        'collectors/report.json/worker.pid'       => "2147483647\n",
-        'collectors/report.pid/worker.json'       => json_encode_stored({ pid => 2147483647 }),
-        'collectors/report.json.daily/worker.pid' => "2147483647\n",
+        'collectors/report.json/worker.pid'       => "$dead_pid_fixture\n",
+        'collectors/report.pid/worker.json'       => json_encode_stored({ pid => $dead_pid_fixture }),
+        'collectors/report.json.daily/worker.pid' => "$dead_pid_fixture\n",
         'runtime.json' => json_encode_stored({ runtime_root => '/gone/suffix-directories' }),
     },
 );
@@ -393,6 +396,32 @@ ok( grep( { $_->{path} eq $collector_start_race } @race_retained ),
 like( $race_retained[0]{reason} // '', qr/Live or unproven collector PID/,
     'the post-census live PID check supplies the retained-root reason' );
 
+my $age_change_root = _state_root_fixture(
+    'issue736-age-check-changed',
+    7200,
+    { 'runtime.json' => json_encode_stored({ runtime_root => '/gone/age-check' }) },
+);
+my ( $age_check_count, @age_change_retained ) = (0);
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::PathRegistry::state_base_root = sub {
+        return dirname($age_change_root);
+    };
+    local *Developer::Dashboard::Housekeeper::_path_is_old_enough = sub {
+        $age_check_count++;
+        return $age_check_count == 1;
+    };
+    $keeper->_cleanup_state_roots(
+        min_age_seconds => 60,
+        scanned         => { state_roots => 0 },
+        retained        => \@age_change_retained,
+    );
+}
+is( $age_check_count, 2, 'state-root age is checked again immediately before deletion' );
+ok( -d $age_change_root, 'a state root that changes age status is retained' );
+like( $age_change_retained[0]{reason} // '', qr/changed after age check/,
+    'the retention reason reports an age-check race instead of a live runtime' );
+
 my $unknown_supervisor = _state_root_fixture(
     'issue736-unknown-supervisor-state',
     7200,
@@ -413,7 +442,7 @@ SKIP: {
     my $target = tempdir( CLEANUP => 1 );
     my $target_file = File::Spec->catfile( $target, 'state.json' );
     open my $target_fh, '>:raw', $target_file or die "Unable to write $target_file: $!";
-    print {$target_fh} json_encode_stored({ pid => 2147483647 }) or die "Unable to write $target_file: $!";
+    print {$target_fh} json_encode_stored({ pid => $dead_pid_fixture }) or die "Unable to write $target_file: $!";
     close $target_fh or die "Unable to close $target_file: $!";
     my $old = time - 7200;
     utime $old, $old, $target or die "Unable to age $target: $!";
@@ -478,8 +507,8 @@ my $dead_readable = _state_root_fixture(
     'issue736-dead-readable-control',
     7200,
     {
-        'collectors/alpha.pid'      => "2147483647\n",
-        'collectors/alpha/loop.json' => json_encode_stored({ pid => 2147483647, status => 'stopped' }),
+        'collectors/alpha.pid'      => "$dead_pid_fixture\n",
+        'collectors/alpha/loop.json' => json_encode_stored({ pid => $dead_pid_fixture, status => 'stopped' }),
         'runtime.json'              => json_encode_stored({ runtime_root => '/gone/dead' }),
     },
 );
