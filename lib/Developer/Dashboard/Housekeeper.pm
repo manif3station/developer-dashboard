@@ -317,6 +317,18 @@ sub _state_root_holder_census {
                 my $record = eval { json_decode_stored($raw) };
                 if ( !$@ && ( ref($record) eq 'HASH' || ref($record) eq 'ARRAY' ) ) {
                     _collect_record_pids( $record, \@pids );
+                    my @relative_parts = File::Spec->splitdir( File::Spec->abs2rel( $path, $dir ) );
+                    if ( @relative_parts == 3
+                        && $relative_parts[0] eq 'collectors'
+                        && $relative_parts[2] eq 'loop.json'
+                        && ref($record) eq 'HASH' ) {
+                        my $status = $record->{status};
+                        my $loop_pid = $record->{pid};
+                        if ( (!defined $status || $status ne 'stopped')
+                            && (!defined $loop_pid || ref($loop_pid) || $loop_pid !~ /\A[1-9][0-9]*\z/) ) {
+                            return { retain => 1, reason => "Collector loop may have a holder but has no valid PID in $path" };
+                        }
+                    }
                     if ( $entry =~ /\Acollector-supervisor\.json(?:\z|\.)/ && ref($record) eq 'HASH' ) {
                         my $status = $record->{status};
                         if ( !defined $status || $status !~ /\A(?:starting|running|error|stopped)\z/ ) {
@@ -442,7 +454,7 @@ sub _collect_record_pids {
 }
 
 # _state_root_has_live_collectors($dir)
-# Checks whether one state root still tracks any live managed collector process.
+# Checks whether one state root gained a live managed collector after its census.
 # Input: state root directory path.
 # Output: boolean true when a collector pidfile still points at a live process.
 sub _state_root_has_live_collectors {
@@ -460,17 +472,6 @@ sub _state_root_has_live_collectors {
         close $fh or die "Unable to close $pidfile: $!";
         chomp $pid if defined $pid;
         next if !defined $pid || $pid !~ /\A\d+\z/;
-        # DD-598: a bare kill(0,$pid) only proves SOME process holds this pid,
-        # not that it is still the collector that recorded it - low pids are
-        # reused quickly after a reboot, and an unrelated process inheriting a
-        # dead collector's old pid made this return a false "still alive"
-        # forever. Reuse CollectorRunner's already-established identity check
-        # (pid namespace + env marker/process-title match) instead of
-        # duplicating it, keyed off the collector name the pidfile is named for.
-        # Issue 479: judged in the SCANNED root's own scope, read-only -
-        # the current runtime's gate refused a neighbour's living loop
-        # for naming the neighbour, and accepted the current runtime's
-        # own collector named by a stale pidfile here.
         my ($name) = $entry =~ /\A(.*)\.pid\z/;
         if ( $name ne '' && $self->_collector_runner->_is_managed_loop_in_state_root( $pid, $name, $dir ) ) {
             closedir $dh;

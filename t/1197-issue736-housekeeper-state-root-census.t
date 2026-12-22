@@ -334,6 +334,70 @@ ok( -d $live_proven, 'a collector loop proven by its root-scoped record is retai
 ok( grep( { $_->{path} eq $live_proven } @{ $proven_result->{retained} } ),
     'housekeeping names a root retained for a proven loop' );
 
+my $running_loop_without_pid = _state_root_fixture(
+    'issue736-running-loop-without-pid',
+    7200,
+    {
+        'collectors/alpha/loop.json' => json_encode_stored({ status => 'running' }),
+        'runtime.json'               => json_encode_stored({ runtime_root => '/gone/running-no-pid' }),
+    },
+);
+my $running_loop_bytes = _root_bytes($running_loop_without_pid);
+my $running_loop_result = _cleanup_root( $running_loop_without_pid, 60 );
+ok( -d $running_loop_without_pid,
+    'a running collector loop without a numeric PID is retained as an unproven holder' );
+is_deeply( _root_bytes($running_loop_without_pid), $running_loop_bytes,
+    'an active loop record without a numeric PID remains byte-identical' );
+ok( grep( { $_->{path} eq $running_loop_without_pid } @{ $running_loop_result->{retained} } ),
+    'housekeeping names a root retained for an active loop without a numeric PID' );
+
+my $collector_start_race = _state_root_fixture(
+    'issue736-collector-start-race',
+    7200,
+    {
+        'collectors/seed.pid' => "not a pid\n",
+        'runtime.json'        => json_encode_stored({ runtime_root => '/gone/racing' }),
+    },
+);
+my ( $race_census_called, $race_probe_called, $race_probe_pid, $race_probe_name, $race_probe_root ) = (0);
+my @race_retained;
+my @race_removed;
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::PathRegistry::state_base_root = sub {
+        return dirname($collector_start_race);
+    };
+    local *Developer::Dashboard::Housekeeper::_state_root_holder_census = sub {
+        my ( $self, $root ) = @_;
+        $race_census_called++;
+        my $pidfile = File::Spec->catfile( $root, 'collectors', 'alpha.pid' );
+        make_path( dirname($pidfile) );
+        open my $fh, '>', $pidfile or die "Unable to create raced pidfile $pidfile: $!";
+        print {$fh} "$current_pid\n" or die "Unable to write raced pidfile $pidfile: $!";
+        close $fh or die "Unable to close raced pidfile $pidfile: $!";
+        return { retain => 0, reason => '' };
+    };
+    local *Developer::Dashboard::CollectorRunner::_is_managed_loop_in_state_root = sub {
+        my ( $runner, $pid, $name, $root ) = @_;
+        ( $race_probe_called, $race_probe_pid, $race_probe_name, $race_probe_root ) = ( 1, $pid, $name, $root );
+        return 1;
+    };
+    @race_removed = $keeper->_cleanup_state_roots(
+        min_age_seconds => 60,
+        scanned         => { state_roots => 0 },
+        retained        => \@race_retained,
+    );
+}
+is( $race_census_called, 1, 'the collector-start race is staged after a completed census' );
+is( $race_probe_called, 1, 'a collector started after the census is checked before removal' );
+is_deeply( [ $race_probe_pid, $race_probe_name, $race_probe_root ],
+    [ $current_pid, 'alpha', $collector_start_race ],
+    'the post-census identity check uses the raced pidfile and scanned root' );
+ok( -d $collector_start_race, 'a collector starting between census and removal retains its root' );
+is( scalar @race_removed, 0, 'a post-census live collector is not reported as removed' );
+ok( grep( { $_->{path} eq $collector_start_race } @race_retained ),
+    'housekeeping reports the root retained for the post-census collector' );
+
 my $unknown_supervisor = _state_root_fixture(
     'issue736-unknown-supervisor-state',
     7200,

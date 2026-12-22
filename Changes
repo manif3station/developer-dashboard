@@ -70,6 +70,10 @@
     discoverable holder are removed only after the
     existing age threshold; collector directories
     are inspected regardless of suffix-like names.
+    Active or unknown collector loop states without
+    a valid PID are retained, and a managed collector
+    that starts after the census is checked before
+    removal.
 
 6.58  2026-12-12
 

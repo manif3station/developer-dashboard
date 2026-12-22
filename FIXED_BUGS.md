@@ -30,7 +30,10 @@
   can be found. The census also preserves worker
   PIDs, treats EPERM and incomplete reads as
   uncertain, and traverses collector directories
-  whose names contain record-like suffixes.
+  whose names contain record-like suffixes. Active
+  or unknown loop state without a valid numeric PID
+  now keeps the root; a collector started after the
+  census is checked again before removal.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
