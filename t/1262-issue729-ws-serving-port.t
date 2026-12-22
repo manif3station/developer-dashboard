@@ -157,6 +157,16 @@ sub _diagnostic_log_tail {
     return "$label\n$content";
 }
 
+# _startup_failure_diagnostics($stdout_path, $stderr_path)
+# Builds a bounded, labelled report for both streams from a failed web child.
+# Input: child stdout log path and child stderr log path.
+# Output: diagnostic text containing each stream's bounded tail or read error.
+sub _startup_failure_diagnostics {
+    my ( $stdout_path, $stderr_path ) = @_;
+    return "child stdout log:\n" . _diagnostic_log_tail( $stdout_path, 8192 )
+      . "\nchild stderr log:\n" . _diagnostic_log_tail( $stderr_path, 8192 );
+}
+
 my ( $diagnostic_fh, $diagnostic_path ) = tempfile();
 binmode $diagnostic_fh;
 print {$diagnostic_fh} 'older line' . ( 'x' x 20 ) . "\nlatest startup failure\n";
@@ -167,7 +177,14 @@ like( _diagnostic_log_tail( $diagnostic_path, 32 ), qr/\A\[last 32 bytes of /,
     'startup diagnostic tail states when older output was clipped' );
 like( _diagnostic_log_tail( "$diagnostic_path.missing", 32 ), qr/\A\[unavailable: /,
     'missing startup log is reported explicitly' );
+my ( $stderr_fh, $stderr_path ) = tempfile();
+print {$stderr_fh} "native child error\n";
+close $stderr_fh or die "close stderr diagnostic fixture: $!";
+like( _startup_failure_diagnostics( $diagnostic_path, $stderr_path ),
+    qr/child stdout log:\n\[complete log \Q$diagnostic_path\E\].*child stderr log:\n\[complete log \Q$stderr_path\E\]\nnative child error\n\z/s,
+    'startup diagnostics format both child streams for an explicit TAP diagnostic' );
 unlink $diagnostic_path or die "remove diagnostic fixture: $!";
+unlink $stderr_path or die "remove stderr diagnostic fixture: $!";
 
 ok( !_command_available( 'openssl', $home ),
     'TLS prerequisite lookup detects a PATH directory without openssl' );
@@ -331,9 +348,8 @@ eval { $server->stop }; $server = undef;
     my $err = $@;
     if ( !$pid ) {
         my $log = $files->dashboard_log;
-        BAIL_OUT( "real --port serve did not start: $err\n"
-            . "child stdout log:\n" . _diagnostic_log_tail( $log, 8192 ) . "\n"
-            . "child stderr log:\n" . _diagnostic_log_tail( "$log.stderr", 8192 ) );
+        diag _startup_failure_diagnostics( $log, "$log.stderr" );
+        BAIL_OUT("real --port serve did not start: $err");
     }
     ok( $pid, "premise: RuntimeManager serve running on requested $ractual" );
     $ws = $rws;
@@ -485,6 +501,12 @@ result with its path. The arguments are a log path and a positive byte limit.
 It returns the labelled tail or an explicit unavailable reason if the file
 cannot be opened, sized, sought, read, or closed. This keeps startup failure
 reports useful while bounding their size.
+
+=item C<_startup_failure_diagnostics($stdout_path, $stderr_path)>
+
+Builds labelled diagnostics for both child streams from their paths. It uses
+the same fixed 8 KB tail bound for each stream and returns the combined text
+for C<diag> before the startup failure is reported with C<BAIL_OUT>.
 
 =back
 
