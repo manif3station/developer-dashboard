@@ -166,8 +166,26 @@ like( $workflow, qr/- name: Run Issue 784 test on Windows\n\s+if: runner\.os == 
 }
 
 my $entrypoint = _read_source('bin/d2');
-ok( $entrypoint =~ /normalize_home\s*\(/,
+ok( $entrypoint =~ /_resolved_home_from_env\s*\(/,
     'd2 routes HOME and USERPROFILE through the shared intake normalizer' );
+ok( $entrypoint =~ /\$ENV\{HOME\}\s*=\s*\$intake_home/,
+    'd2 writes normalized intake back to HOME for hook-key consumers' );
+my ($hook_key_source) = $entrypoint =~ /(sub _command_hook_result_key\s*\{.*?^\})/ms;
+die 'Unable to locate d2 command-hook result-key seam' if !defined $hook_key_source;
+{
+    no strict 'refs';
+    eval $hook_key_source;
+    die "Unable to compile d2 command-hook result-key seam: $@" if $@;
+}
+{
+    local %ENV = %ENV;
+    local @File::Spec::ISA = ('File::Spec::Win32');
+    $ENV{HOME} = 'Z:\\Users\\casey';
+    my $hook_path = 'Z:\\Users\\casey\\.developer-dashboard\\cli\\help.d\\same-hook';
+    my $expected_key = File::Spec->abs2rel( $hook_path, $ENV{HOME} );
+    is( _command_hook_result_key($hook_path), $expected_key,
+        'd2 command-hook result keys are relative to the normalized bare-drive home' );
+}
 
 my @intake_definitions = $registry_source =~ /\bsub\s+normalize_home\b/g;
 is( scalar @intake_definitions, 1, 'source census finds exactly one bare-drive intake normalizer' );
@@ -266,7 +284,7 @@ sub _behavioral_path_pins {
 # Output: emits Test::More assertions, with named skips off Windows or when SUBST is unavailable.
 sub _native_windows_scratch_drive_pins {
     SKIP: {
-        skip 'native drive IO is only exercised on Windows; File::Spec lexical pins run on other hosts', 42
+        skip 'native drive IO is only exercised on Windows; File::Spec lexical pins run on other hosts', 43
           if $^O ne 'MSWin32';
 
         my $old_cwd = getcwd();
@@ -282,7 +300,7 @@ sub _native_windows_scratch_drive_pins {
         }
         if ( !$mapped ) {
             remove_tree($scratch);
-            skip 'no unused drive letter could be mapped with the native subst command', 42;
+            skip 'no unused drive letter could be mapped with the native subst command', 43;
         }
         ( $ISSUE784_SUBST_DRIVE, $ISSUE784_SUBST_SCRATCH, $ISSUE784_SUBST_ORIGINAL_CWD ) =
           ( $drive, $scratch, $old_cwd );
@@ -325,6 +343,15 @@ sub _native_windows_scratch_drive_pins {
                 'HOMEDRIVE plus rooted HOMEPATH normalises beneath mapped drive' );
             $ENV{HOME} = "$drive:";
             $ENV{USERPROFILE} = File::Spec->catdir( $root, 'Users', 'wrong-profile' );
+            my $hook_path = File::Spec->catfile( $current, '.developer-dashboard', 'cli', 'help.d', 'same-hook' );
+            my $normalized_hook_key = File::Spec->abs2rel( $hook_path, $current );
+            isnt( _command_hook_result_key($hook_path), $normalized_hook_key,
+                'raw bare-drive HOME would produce a different d2 command-hook result key' );
+            $ENV{HOME} = $resolved;
+            is( _command_hook_result_key($hook_path),
+                $normalized_hook_key,
+                'native d2 command-hook key uses normalized per-drive HOME' );
+            $ENV{HOME} = "$drive:";
             my $paths = Developer::Dashboard::PathRegistry->new( home => $resolved );
 
             my @helper_candidates = Developer::Dashboard::InternalCLI::_home_private_cli_root_candidates();
@@ -643,7 +670,7 @@ From the repository root, run:
 
   prove -lv t/1282-issue784-bare-drive-home.t
 
-The lexical pins run on every host. The Windows-only IO section uses a temporary directory mapped through C<subst> to an unused drive letter, enters a per-drive current directory under that mapping, and then uses the bare drive as HOME. It verifies the mapping resolves the current directory inside the fixture before creating any canaries. It also checks HOMEDRIVE with dot and rooted HOMEPATH values, and rejects a helper planted only at the mapped drive root through both candidate enumeration and the asset resolver. If the test is not running on Windows, its 42 native assertions have a named skip. If no unused letter can be mapped with C<subst>, the same assertions are skipped with that explicit reason.
+The lexical pins run on every host. The Windows-only IO section uses a temporary directory mapped through C<subst> to an unused drive letter, enters a per-drive current directory under that mapping, and then uses the bare drive as HOME. It verifies the mapping resolves the current directory inside the fixture before creating any canaries. It also checks HOMEDRIVE with dot and rooted HOMEPATH values, pins the d2 command-hook key against the raw and normalized HOME values, and rejects a helper planted only at the mapped drive root through both candidate enumeration and the asset resolver. If the test is not running on Windows, its 43 native assertions have a named skip. If no unused letter can be mapped with C<subst>, the same assertions are skipped with that explicit reason.
 
 
 The Windows fixture also verifies Config aliases and EnvLoader expansion/runtime-layer behavior with C<HOME> set to the bare mapped drive. Web/App must include the normalized home static root and exclude the mapped drive-root candidate. The fixture gives config and cli canary trees a broad Everyone read ACL with list-form C<icacls> calls, verifies the DACL is readable and not owner-only, and snapshots parsed ACE arrays returned by C<Developer::Dashboard::Platform::_windows_icacls_aces>. It runs the narrow doctor audit and shell-bootstrap fix seams, then compares DACL entries and canary bytes. It does not call full C<Doctor::run(fix =E<gt> 1)>, which could stage other managed files. A cleanup guard restores the original working directory, removes the SUBST mapping, and deletes the temporary directory even if a fixture assertion or IO operation dies.
