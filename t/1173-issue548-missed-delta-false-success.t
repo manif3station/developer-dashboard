@@ -245,6 +245,15 @@ sub write_file {
     close $fh;
 }
 write_file( File::Spec->catfile( $skill_dir, 'SKILL.md' ), "# ws548\n" );
+my $skill_config_path = File::Spec->catfile( $skill_dir, 'config', 'config.json' );
+make_path( File::Spec->catdir( $skill_dir, 'config' ) );
+write_file( $skill_config_path, "{ invalid json\n" );
+my $skill_config_error;
+eval { $config->indicator_collector_config_valid; 1 }
+  or $skill_config_error = $@;
+like( $skill_config_error, qr/Unable to decode skill config/,
+    'collector validation preserves a skill configuration decode failure' );
+unlink $skill_config_path or die "cannot remove $skill_config_path: $!";
 my %body = (
     exit0   => q{print "line exit0\n"; exit 0;},
     exit1   => q{print "line exit1\n"; exit 1;},
@@ -471,7 +480,7 @@ sub align_tick {
 }
 
 SKIP: {
-    skip 'server did not start', 54 if !$started;
+    skip 'server did not start', 59 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );
@@ -481,6 +490,33 @@ SKIP: {
           envelopes(@_);
     } );
     ok( scalar @snap, 'tab A receives the initial snapshot, alpha and beta standing' );
+
+    my $alpha_status_file = File::Spec->catfile(
+        $paths->indicator_dir('alpha'), 'status.json' );
+    my $alpha_original;
+    {
+        open my $alpha_fh, '<', $alpha_status_file
+          or die "cannot read $alpha_status_file: $!";
+        local $/;
+        $alpha_original = <$alpha_fh>;
+        close $alpha_fh;
+    }
+    write_file( $alpha_status_file, "this is not json\n" );
+    my ($corrupt_client) = Local::WebSocketProbe::ws_handshake($port);
+    my @corrupt_frames;
+    my ( $corrupt_stdout, $corrupt_stderr ) = capture {
+        Local::WebSocketProbe::ws_send_text( $corrupt_client, 'ws:collectors' );
+        @corrupt_frames = recv_frames( $corrupt_client, 2 );
+    };
+    ok( !scalar(envelopes(@corrupt_frames)),
+        'a subscription receives no snapshot when a configured indicator record is corrupt' );
+    like( $corrupt_stderr, qr/status payload|indicator|websocket/i,
+        'corrupt collector state emits a visible WebSocket payload warning' );
+    write_file( $alpha_status_file, $alpha_original );
+    close $corrupt_client;
+    my @after_corrupt_recovery = wait_frames( $a, 4, sub { carries_set( [qw(alpha beta)], @_ ) } );
+    ok( carries_set( [qw(alpha beta)], @after_corrupt_recovery ),
+        'restoring the valid indicator record lets the standing projection continue' );
 
     # A. The missed delta race, staged until its premises stand.
     my ( $staged, $target, $b_snapshot_new, $a_clean, $not_target,
@@ -902,6 +938,15 @@ SKIP: {
     ok( carries_set( [], @all_gone ),
         'all collectors deleted through config, tab A converges to truly empty' )
       or diag 'frames A saw: ' . join( ' | ', @all_gone );
+    $config->save_global( { %{ $config->load_global }, collectors => [undef] } );
+    my ($malformed_empty_client) = Local::WebSocketProbe::ws_handshake($port);
+    Local::WebSocketProbe::ws_send_text( $malformed_empty_client, 'ws:collectors' );
+    my @malformed_empty_frames = wait_frames( $malformed_empty_client, 4,
+        sub { carries_set( [], @_ ) || carries_name( 'alpha', @_ ) } );
+    ok( carries_set( [], @malformed_empty_frames ),
+        'malformed configuration retains a previously valid empty projection' )
+      or diag 'frames for malformed empty projection: ' . join( ' | ', @malformed_empty_frames );
+    close $malformed_empty_client;
     my $macmenu_job = {
         name => 'macmenu-test', command => q{perl -e "print 1"}, cwd => 'home',
         interval => 60,
@@ -934,6 +979,18 @@ SKIP: {
     ok( !Developer::Dashboard::WebSocket::_collectors_visible_configured(
             { status_host => { config => $config, prompt => { indicators => $indicators } } } ),
         'a corrupt indicator record does not turn a broken payload into a retained snapshot' );
+    write_file( $macmenu_status, $macmenu_original );
+    my $visible_job = {
+        name => 'visible-test', command => q{perl -e "print 1"}, cwd => 'home',
+        interval => 60,
+        indicator => { name => 'visible-test', icon => 'V' },
+    };
+    $config->save_global( { %{ $config->load_global }, collectors => [ $macmenu_job, $visible_job ] } );
+    $indicators->sync_collectors( $config->indicator_collectors );
+    write_file( $macmenu_status, "this is not json\n" );
+    ok( Developer::Dashboard::WebSocket::_collectors_visible_configured(
+            { status_host => { config => $config, prompt => { indicators => $indicators } } } ),
+        'a later visible collector keeps a corrupt earlier collector from authorising an empty projection' );
     write_file( $macmenu_status, $macmenu_original );
     close $a;
 
@@ -1201,8 +1258,10 @@ even when the builder recovers with the rows unchanged. Successful
 empty projections when every configured collector is hidden must
 reach existing tabs and converge back when visibility returns. The
 malformed real-config declaration and missing managed inventory must
-not authorise an empty projection, while malformed indicator records
-must remain visible payload failures. Native macmenu visibility follows
+not authorise an empty projection; malformed skill JSON must remain a
+configuration error; and malformed indicator records must remain visible
+payload failures without suppressing later recovery. Malformed config after
+a valid delete-all must retain the valid empty projection. Native macmenu visibility follows
 the platform-specific page payload. The subscription-path markers prove
 that an empty or throwing builder
 was reached by the subscription itself, and the transient-row race

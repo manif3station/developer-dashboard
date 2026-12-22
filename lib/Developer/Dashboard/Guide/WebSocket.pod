@@ -331,9 +331,11 @@ subscriber has no other tab to strand, so its snapshot is the
 baseline itself. A status builder returning empty while collectors stand
 configured wipes nothing: the tick sends nothing and leaves
 the baseline standing, and a tab subscribing inside that
-empty window is sent the last truthful snapshot, so it holds
-the real set even when the builder recovers with the rows
-unchanged. One collector deleted, and all deleted, are real
+empty window is sent the last truthful snapshot when one has
+already been cached, so it holds the real set even when the
+builder recovers with the rows unchanged. Before any rows have
+been cached, the empty payload is sent and rows can arrive on a
+later tick after recovery. One collector deleted, and all deleted, are real
 set changes and converge like any other, all-deleted truly
 empty. An empty projection is also authoritative when every
 remaining configured collector is hidden with
@@ -673,10 +675,15 @@ refuses by name a subscription this connection does not hold, a stream
 that takes no input (a collector, the collectors stream and an internal
 producer), an ended command and a full queue; the bridge's C<send> boolean says
 only that the socket was open locally, true even where the server refuses.
-C<runCommand> success resolves the output string with no kind and a nonzero
-exit is not distinguished; invalid, cancelled, connection, refused, error
-and timeout are rejection kinds only, timeout only where C<timeoutMs> was
+C<runCommand> success resolves the output string with no kind; a nonzero exit
+is distinguished as a C<failed> rejection. Invalid, cancelled, connection,
+refused, failed, error and timeout are rejection kinds, timeout only where C<timeoutMs> was
 supplied, and an C<AbortSignal> is honoured.
+
+C<unsubscribeAll()> removes every subscription but does not itself settle a
+pending C<runCommand()> promise. While the socket remains open that promise can
+stay pending; use C<timeoutMs>, an C<AbortSignal>, or C<close()> to ensure it
+settles.
 
 =head1 Connection Liveness
 
@@ -720,7 +727,9 @@ stale through the state hooks after 45 seconds of silence, then closes an
 open socket in the same tick rather than leaving it permanent; a later
 frame does not clear that close. A close event withheld by the transport
 is completed locally once per socket at five seconds. The standing close
-path reconnects on its fixed 1 second timer; the states run stale, close,
+path reconnects on its fixed 1 second timer; if an error arrives without a
+close event, the error handler's watchdog completes that close path and
+reconnects. The error alone does not schedule reconnect. The states run stale, close,
 reconnecting, reconnected. There is no lengthening backoff and no
 disconnected display in this shape. A short-form command entry standing at
 a stale close, a 4001 eviction or a 4002 overflow ends there, its handlers

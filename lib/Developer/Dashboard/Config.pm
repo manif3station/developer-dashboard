@@ -1694,9 +1694,17 @@ sub _skill_config_hash {
         next if !-f $config_file;
         open my $fh, '<:raw', $config_file or die "Unable to read $config_file: $!";
         local $/;
-        my $config = eval { json_decode_stored(<$fh>) } || {};
-        close $fh;
-        return {} if ref($config) ne 'HASH';
+        my $raw = <$fh>;
+        close $fh or die "Unable to close $config_file: $!";
+        my $config;
+        my $decoded = eval { $config = json_decode_stored($raw); 1 };
+        if ( !$decoded ) {
+            my $error = $@ || 'unknown JSON decoding error';
+            chomp $error;
+            die "Unable to decode skill config $config_file: $error\n";
+        }
+        die "Skill config $config_file must be a JSON object\n"
+          if ref($config) ne 'HASH';
         if ( defined $args{only_key} ) {
             $config = exists $config->{ $args{only_key} }
               ? { $args{only_key} => $config->{ $args{only_key} } }

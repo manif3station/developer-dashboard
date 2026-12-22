@@ -314,7 +314,8 @@ its own status snapshot and later collector changes reach every open tab on
 the next tick. A temporary empty builder result does not wipe tabs; a valid
 empty projection from deleted collectors or collectors hidden with
 C<prompt_visible = 0> does. Command closing frames carry the exit code or
-signal, and the browser bridge resolves only a zero exit code. Malformed
+signal; status-bearing closings resolve only with exit code zero, while the
+legacy fieldless ordinary-finished closing still resolves. Malformed
 collector configuration cannot authorise removal of managed indicator rows;
 unavailable managed inventory is treated the same way, and rows remain until
 a valid configuration and inventory are available. On macOS there

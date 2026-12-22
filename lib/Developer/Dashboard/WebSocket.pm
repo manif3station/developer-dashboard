@@ -2752,6 +2752,11 @@ sub _read_small_file {
 sub _status_payload {
     my ($state) = @_;
     my $host = $state->{status_host} or return undef;
+    my $invalid_status = _invalid_collector_status_record($host);
+    if ( defined $invalid_status ) {
+        warn "websocket status payload failed: $invalid_status";
+        return undef;
+    }
     my $unchanged = 0;
     my $payload = eval { $host->_page_status_payload( \$unchanged, 0 ) };
     if ($@) {
@@ -2761,6 +2766,64 @@ sub _status_payload {
         return undef;
     }
     return $payload && ref($payload) eq 'HASH' ? $payload : undef;
+}
+
+# _invalid_collector_status_record($host)
+# Checks configured, visible collector records before the payload builder can
+# repair a malformed derived status file and accidentally publish stale rows.
+# Input: the serving Web::App host.
+# Output: an explicit failure string for a malformed or unreadable record, or
+#         undef when every relevant record is readable or genuinely absent.
+sub _invalid_collector_status_record {
+    my ($host) = @_;
+    my $config = $host->{config};
+    my $store = $host->{prompt} && $host->{prompt}{indicators};
+    return if !$config || !$store || !$store->can('list_indicators');
+    return if !$config->can('indicator_collector_config_valid');
+    my $valid = eval { $config->indicator_collector_config_valid };
+    if ($@) {
+        my $error = $@;
+        chomp $error;
+        return "cannot validate collector configuration: $error";
+    }
+    return if !$valid;
+    my $jobs = eval { $config->indicator_collectors };
+    if ($@) {
+        my $error = $@;
+        chomp $error;
+        return "cannot load collector configuration: $error";
+    }
+    return if ref($jobs) ne 'ARRAY';
+    my $paths = $store->{paths};
+    return if !$paths || !$paths->can('indicators_roots');
+    my $platform = $^O eq 'darwin' ? 'macos'
+      : $^O eq 'MSWin32' ? 'windows'
+      : $^O eq 'linux'   ? 'ubuntu'
+      : undef;
+    return if !defined $platform;
+    for my $job ( @{$jobs} ) {
+        next if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
+        my $indicator = $job->{indicator};
+        next if ref($indicator) eq 'HASH'
+          && exists $indicator->{prompt_visible}
+          && !$indicator->{prompt_visible};
+        next if ref($indicator) eq 'HASH'
+          && $indicator->{macmenu}
+          && $platform ne 'macos';
+        for my $root ( $paths->indicators_roots ) {
+            my $file = File::Spec->catfile(
+                $root, $job->{name}, 'status.json' );
+            next if !-e $file;
+            my $record = eval { $store->_read_indicator_file_uncached($file) };
+            if ($@) {
+                my $error = $@;
+                chomp $error;
+                return "cannot read indicator status for collector '$job->{name}': $error";
+            }
+            return "malformed indicator status for collector '$job->{name}'" if !$record;
+        }
+    }
+    return;
 }
 
 # _payload_rows($payload)
@@ -3459,14 +3522,19 @@ sub _collectors_visible_configured {
         if ( !@inventory ) {
             my $paths = $store->{paths};
             return 1 if !$paths || !$paths->can('indicators_roots');
+            my $corrupt = 0;
             for my $root ( $paths->indicators_roots ) {
                 my $file = File::Spec->catfile(
                     $root, $job->{name}, 'status.json' );
                 next if !-e $file;
                 my $record = eval { $store->_read_indicator_file_uncached($file) };
                 return 1 if $@;
-                return 0 if !$record;
+                if ( !$record ) {
+                    $corrupt = 1;
+                    last;
+                }
             }
+            next if $corrupt;
             return 1;
         }
         return 1 if $store->page_header_items(

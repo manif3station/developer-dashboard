@@ -8634,9 +8634,12 @@ sub _page_status_payload {
         }
         if ( !$collector_config_valid ) {
             # A filtered malformed declaration is not an explicit deletion.
-            # Keep the standing inventory until configuration is readable and
-            # valid again; otherwise an empty projection can erase good rows.
-            $inventory = $indicators->list_indicators;
+            # Keep the last valid collector projection, including a genuinely
+            # empty one. Falling back to the disk inventory would resurrect
+            # managed rows after a valid delete-all followed by bad config.
+            $inventory = ref( $self->{_last_valid_collector_inventory} ) eq 'ARRAY'
+              ? [ @{ $self->{_last_valid_collector_inventory} } ]
+              : $indicators->list_indicators;
         }
         else {
             my $sync = $indicators->sync_collectors(
@@ -8661,6 +8664,9 @@ sub _page_status_payload {
         # manages stand untouched.
         if ( $collector_config_valid && ref($collectors) eq 'ARRAY' && !@{$collectors} && defined $inventory ) {
             $inventory = [ grep { ref($_) ne 'HASH' || !$_->{managed_by_collector} } @{$inventory} ];
+        }
+        if ( $collector_config_valid && ref($inventory) eq 'ARRAY' ) {
+            $self->{_last_valid_collector_inventory} = [ @{$inventory} ];
         }
         return undef
           if $skip_when_unchanged
