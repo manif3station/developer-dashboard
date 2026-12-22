@@ -1,0 +1,80 @@
+name: Issue 722 native Windows junction reproduction
+
+on:
+  pull_request:
+    branches: [revolution]
+    paths:
+      - '.github/workflows/issue-722-native-windows-reproduction.yml'
+      - 't/1281-issue722-windows-junction-reproduction.t'
+      - 'lib/Developer/Dashboard/PathIdentity.pm'
+      - 'lib/Developer/Dashboard/PathRegistry.pm'
+      - 'xlib/Ps1Engine.h'
+  push:
+    branches: [codex/issue-722]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-junction-reproduction:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.ref == 'codex/issue-722'
+    name: Issue 722 junction reproduction (native Windows)
+    runs-on: windows-2025
+    steps:
+      - name: Check out Issue 722 branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify native Windows runner and Strawberry Perl
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_OS -ne 'Windows') { throw "Expected Windows, got $env:RUNNER_OS" }
+          if ($env:RUNNER_ARCH -ne 'X64') { throw "Expected native X64, got $env:RUNNER_ARCH" }
+          perl -V
+          if ($LASTEXITCODE -ne 0) { throw 'Runner Perl is unavailable' }
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryBin = Join-Path $strawberryRoot 'c\bin'
+          $env:PATH = $strawberryBin + ';' + $env:PATH
+          $gccPath = (Get-Command gcc).Source
+          $gmakePath = (Get-Command gmake).Source
+          if (-not $gccPath.StartsWith($strawberryBin, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected Strawberry GCC under $strawberryBin, resolved $gccPath"
+          }
+          if (-not $gmakePath.StartsWith($strawberryBin, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected Strawberry gmake under $strawberryBin, resolved $gmakePath"
+          }
+          Write-Output "Native Windows $env:RUNNER_ARCH; Perl=$perlBin; GCC=$gccPath; gmake=$gmakePath"
+
+      - name: Install declared dependencies with native Strawberry Perl
+        shell: pwsh
+        env:
+          PERL_MM_USE_DEFAULT: '1'
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $env:PATH = (Join-Path $strawberryRoot 'c\bin') + ';' + $env:PATH
+          if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) {
+            cpan App::cpanminus
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to install cpanm with runner Perl' }
+          }
+          if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) { throw 'cpanm is unavailable' }
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to install declared test dependencies' }
+
+      - name: Build native XS extension with Strawberry GCC and gmake
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $env:PATH = (Join-Path $strawberryRoot 'c\bin') + ';' + $env:PATH
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { throw 'Makefile.PL failed on native Windows' }
+          gmake -j10
+          if ($LASTEXITCODE -ne 0) { throw 'Native Windows XS build failed' }
+
+      - name: Run only the Issue 722 reproduction test
+        shell: pwsh
+        run: |
+          prove -b -lv t/1281-issue722-windows-junction-reproduction.t
+          if ($LASTEXITCODE -ne 0) { throw 'Issue 722 native junction reproduction failed' }
