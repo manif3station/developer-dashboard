@@ -60,7 +60,7 @@ jobs:
         with:
           perl-version: '5.40'
           install-modules-with: cpanm
-          install-modules-args: Capture::Tiny
+          install-modules-args: --with-develop --with-configure
 
       - name: Prepare native Strawberry compiler and Capture::Tiny
         if: runner.os == 'Windows'
