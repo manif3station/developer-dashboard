@@ -321,7 +321,9 @@ sub _state_root_holder_census {
             my ( $raw, $record_error ) = $self->_read_state_record($path);
             return { retain => 1, reason => $record_error } if defined $record_error;
             my @relative_parts = File::Spec->splitdir( File::Spec->abs2rel( $path, $dir ) );
-            if ( $entry =~ /\.pid\z/ && @relative_parts >= 2 && $relative_parts[0] eq 'collectors' ) {
+            my $is_collector_pid = @relative_parts >= 2 && $relative_parts[0] eq 'collectors';
+            my $is_supervisor_pid = @relative_parts == 1 && $relative_parts[0] eq 'collector-supervisor.pid';
+            if ( $entry =~ /\.pid\z/ && ( $is_collector_pid || $is_supervisor_pid ) ) {
                 $collector_pidfiles{$path} = defined $raw ? $raw : '';
             }
 
@@ -500,6 +502,24 @@ sub _state_root_has_live_collectors {
     my ( $self, $dir, $census ) = @_;
     my $seen_before = ref($census) eq 'HASH' && ref( $census->{collector_pidfiles} ) eq 'HASH'
       ? $census->{collector_pidfiles} : {};
+    my $supervisor_pidfile = File::Spec->catfile( $dir, 'collector-supervisor.pid' );
+    my @supervisor_info = lstat $supervisor_pidfile;
+    if (@supervisor_info) {
+        return "Supervisor PID entry cannot be safely rechecked: $supervisor_pidfile" if -l _ || !-f _;
+        my ( $supervisor_pid, $supervisor_error, $supervisor_raw ) = $self->_read_collector_pidfile($supervisor_pidfile);
+        return $supervisor_error if defined $supervisor_error;
+        if ( !exists $seen_before->{$supervisor_pidfile} || $seen_before->{$supervisor_pidfile} ne $supervisor_raw ) {
+            chomp $supervisor_pid if defined $supervisor_pid;
+            return "New or changed supervisor PID entry is empty or invalid: $supervisor_pidfile"
+              if !defined $supervisor_pid || $supervisor_pid !~ /\A[1-9][0-9]*\z/;
+            my $supervisor_status = $self->_probe_state_pid($supervisor_pid);
+            return "Live or unproven supervisor PID appeared after state census: $supervisor_pidfile"
+              if !defined $supervisor_status || $supervisor_status;
+        }
+    }
+    elsif ( $! != ENOENT ) {
+        return "Unable to inspect supervisor PID entry $supervisor_pidfile: $!";
+    }
     my $collectors_root = File::Spec->catdir( $dir, 'collectors' );
     my @collectors_info = lstat $collectors_root;
     if ( !@collectors_info ) {
@@ -584,7 +604,7 @@ sub _read_state_metadata {
     }
     return _state_metadata_result( $want_error, undef, "Runtime metadata cannot be safely read: $file" )
       if -l _ || !-f _;
-    open my $fh, '<', $file
+    open my $fh, '<:raw', $file
       or return _state_metadata_result( $want_error, undef, "Unable to read runtime metadata $file: $!" );
     local $/;
     $! = 0;

@@ -438,6 +438,39 @@ ok( grep( { $_->{path} eq $collector_start_race } @race_retained ),
 like( $race_retained[0]{reason} // '', qr/Live or unproven collector PID/,
     'the post-census live PID check supplies the retained-root reason' );
 
+my $supervisor_start_race = _state_root_fixture(
+    'issue736-supervisor-start-race',
+    7200,
+    { 'runtime.json' => json_encode_stored({ runtime_root => '/gone/supervisor-racing' }) },
+);
+my @supervisor_race_retained;
+my @supervisor_race_removed;
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::PathRegistry::state_base_root = sub {
+        return dirname($supervisor_start_race);
+    };
+    local *Developer::Dashboard::Housekeeper::_state_root_holder_census = sub {
+        my ( $self, $root ) = @_;
+        my $pidfile = File::Spec->catfile( $root, 'collector-supervisor.pid' );
+        open my $fh, '>', $pidfile or die "Unable to create raced supervisor pidfile $pidfile: $!";
+        print {$fh} "$current_pid\n" or die "Unable to write raced supervisor pidfile $pidfile: $!";
+        close $fh or die "Unable to close raced supervisor pidfile $pidfile: $!";
+        my $old = time - 7200;
+        utime $old, $old, $root or die "Unable to age supervisor race root $root: $!";
+        return { retain => 0, reason => '', collector_pidfiles => {} };
+    };
+    @supervisor_race_removed = $keeper->_cleanup_state_roots(
+        min_age_seconds => 60,
+        scanned         => { state_roots => 0 },
+        retained        => \@supervisor_race_retained,
+    );
+}
+ok( -d $supervisor_start_race, 'a supervisor PID file appearing after census retains its state root' );
+is( scalar @supervisor_race_removed, 0, 'a post-census supervisor is not reported as removed' );
+like( $supervisor_race_retained[0]{reason} // '', qr/supervisor PID appeared/,
+    'post-census supervisor retention has an explicit reason' );
+
 my $collector_read_race = _state_root_fixture(
     'issue736-collector-read-race',
     7200,
