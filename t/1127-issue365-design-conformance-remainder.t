@@ -404,29 +404,202 @@ sub _feature_expr_holds {
     return ( $result || $group ) ? 1 : 0;
 }
 
-# The element as served for a guidance box class: the p tag
-# carrying the class in the page, with the ID from its own id
-# attribute where it stands - an attribute merely ending in
-# -id, such as data-id, is not the element's ID.
+# _tag_end($html, $start)
+# Finds the closing greater-than sign of one tag while treating
+# quoted attribute values as indivisible text.
+# Input: source HTML and the byte offset immediately after a tag name.
+# Output: byte offset of the closing greater-than sign, or undef.
+sub _tag_end {
+    my ( $html, $start ) = @_;
+    my $quote = '';
+    my $after_equals = 0;
+    for my $offset ( $start .. length($html) - 1 ) {
+        my $char = substr( $html, $offset, 1 );
+        if ($quote) {
+            $quote = '' if $char eq $quote;
+            next;
+        }
+        if ( $after_equals && $char =~ /\s/ ) {
+            next;
+        }
+        if ( $after_equals && ( $char eq '"' || $char eq "'" ) ) {
+            $quote = $char;
+            $after_equals = 0;
+            next;
+        }
+        $after_equals = $char eq '=' ? 1 : 0;
+        return $offset if $char eq '>';
+    }
+    return undef;
+}
+
+# _tag_attributes($text)
+# Reads actual HTML attributes without treating quoted value text as
+# additional attributes.
+# Input: the source between a tag name and its closing greater-than sign.
+# Output: a lower-case attribute-name hash; the first duplicate wins.
+sub _tag_attributes {
+    my ($text) = @_;
+    my %attributes;
+    my $length = length $text;
+    my $offset = 0;
+    while ( $offset < $length ) {
+        $offset++ while $offset < $length && substr( $text, $offset, 1 ) =~ /[\s\/]/;
+        last if $offset >= $length;
+        my $name_start = $offset;
+        $offset++ while $offset < $length && substr( $text, $offset, 1 ) !~ /[\s=<>\/]/;
+        if ( $offset == $name_start ) {
+            $offset++;
+            next;
+        }
+        my $name = lc substr( $text, $name_start, $offset - $name_start );
+        $offset++ while $offset < $length && substr( $text, $offset, 1 ) =~ /\s/;
+        my $value = '';
+        if ( $offset < $length && substr( $text, $offset, 1 ) eq '=' ) {
+            $offset++;
+            $offset++ while $offset < $length && substr( $text, $offset, 1 ) =~ /\s/;
+            if ( $offset < $length && substr( $text, $offset, 1 ) =~ /["']/ ) {
+                my $quote = substr( $text, $offset++, 1 );
+                my $value_start = $offset;
+                $offset++ while $offset < $length && substr( $text, $offset, 1 ) ne $quote;
+                $value = substr( $text, $value_start, $offset - $value_start );
+                $offset++ if $offset < $length;
+            }
+            else {
+                my $value_start = $offset;
+                $offset++ while $offset < $length && substr( $text, $offset, 1 ) !~ /[\s>]/;
+                $value = substr( $text, $value_start, $offset - $value_start );
+            }
+        }
+        $attributes{$name} = $value if !exists $attributes{$name};
+    }
+    return \%attributes;
+}
+
+# _next_tag($html, $start)
+# Finds and parses the next real tag, skipping comments and text.
+# Input: source HTML and the first byte offset to inspect.
+# Output: (tag record, next offset), or (undef, end offset).
+sub _next_tag {
+    my ( $html, $start ) = @_;
+    my $length = length $html;
+    my $offset = $start;
+    while ( $offset < $length ) {
+        my $open = index( $html, '<', $offset );
+        return ( undef, $length ) if $open < 0;
+        if ( substr( $html, $open, 4 ) eq '<!--' ) {
+            if ( substr( $html, $open, 5 ) eq '<!-->' ) {
+                $offset = $open + 5;
+                next;
+            }
+            if ( substr( $html, $open, 6 ) eq '<!--->' ) {
+                $offset = $open + 6;
+                next;
+            }
+            my $close = index( $html, '-->', $open + 4 );
+            my $bang_close = index( $html, '--!>', $open + 4 );
+            $close = $bang_close if $bang_close >= 0 && ( $close < 0 || $bang_close < $close );
+            return ( undef, $length ) if $close < 0;
+            $offset = $close + ( substr( $html, $close, 4 ) eq '--!>' ? 4 : 3 );
+            next;
+        }
+        my $source = substr( $html, $open );
+        if ( $source !~ /\A<(\/?)([a-z][a-z0-9:-]*)/i ) {
+            $offset = $open + 1;
+            next;
+        }
+        my ( $closing, $tag, $head ) = ( $1, lc $2, $& );
+        my $attributes_start = $open + length $head;
+        my $end = _tag_end( $html, $attributes_start );
+        return ( undef, $length ) if !defined $end;
+        my $attribute_text = substr( $html, $attributes_start, $end - $attributes_start );
+        my $self_closing = !$closing && $attribute_text =~ /\/\s*\z/ ? 1 : 0;
+        return (
+            {
+                closing      => $closing ? 1 : 0,
+                tag          => $tag,
+                attributes   => _tag_attributes($attribute_text),
+                self_closing => $self_closing,
+            },
+            $end + 1,
+        );
+    }
+    return ( undef, $length );
+}
+
+# _markup_tags($html)
+# Tokenises the small set of served HTML that this conformance instrument
+# judges, keeping comments and raw/RCDATA contents out of the tag stream.
+# Input: served HTML text.
+# Output: ordered tag records with parsed attributes and closing state.
+sub _markup_tags {
+    my ($html) = @_;
+    my @tags;
+    my @foreign_roots;
+    my $offset = 0;
+    while ( $offset < length $html ) {
+        my ( $tag, $next ) = _next_tag( $html, $offset );
+        last if !defined $tag;
+        push @tags, $tag;
+        $offset = $next;
+        if ( $tag->{closing} ) {
+            if ( $tag->{tag} eq 'svg' || $tag->{tag} eq 'math' ) {
+                for ( my $index = $#foreign_roots; $index >= 0; $index-- ) {
+                    if ( $foreign_roots[$index] eq $tag->{tag} ) {
+                        splice @foreign_roots, $index;
+                        last;
+                    }
+                }
+            }
+            next;
+        }
+        my $in_foreign_content = @foreign_roots ? 1 : 0;
+        if ( ( $tag->{tag} eq 'svg' || $tag->{tag} eq 'math' ) && !$tag->{self_closing} ) {
+            push @foreign_roots, $tag->{tag};
+            $in_foreign_content = 1;
+        }
+        # HTML ignores a trailing solidus on non-void raw-text elements.
+        next if $in_foreign_content || $tag->{tag} !~ /\A(?:script|style|textarea|title)\z/;
+        my $raw_end;
+        my $probe = $offset;
+        while ( $probe < length $html ) {
+            my $candidate = index( $html, '</', $probe );
+            last if $candidate < 0;
+            my $tail = substr( $html, $candidate );
+            if ( $tail =~ /\A<\/\Q$tag->{tag}\E(?=[\s\/>])/i ) {
+                $raw_end = $candidate;
+                last;
+            }
+            $probe = $candidate + 2;
+        }
+        last if !defined $raw_end;    # An unclosed raw element consumes input through EOF.
+        $offset = $raw_end;
+    }
+    return \@tags;
+}
+
+# _served_element($html, $class)
+# Reads the first real paragraph carrying a guidance-box class.
+# Input: source HTML and the class name to find.
+# Output: element record with its own class, ID and inline declarations.
 sub _served_element {
     my ( $html, $class ) = @_;
     my $element = { tag => 'p', class => $class, id => '', inline => {}, inline_important => {} };
-    if ( $html =~ /<(p)\b[^>]*?\sclass="[^"]*\b\Q$class\E\b[^"]*"[^>]*>/ ) {
-        my $tag = $&;
-        # The element keeps its complete class list, not only
-        # the sought class: a rule naming a further class it
-        # carries must be able to match it (PR 367, item AA14).
-        # The attribute is read by its whole name, at an
-        # attribute-name boundary as the id reader below: the
-        # tail of a longer name, data-class, is not the class
-        # attribute (PR 367, comment 4915063907).
-        $element->{class} = $1 if $tag =~ /(?:^|\s)class="([^"]*)"/;
-        $element->{id} = $1 if $tag =~ /(?:^|\s)id="([^"]*)"/;
-        if ( $tag =~ /(?:^|\s)style="([^"]*)"/ ) {
-            my ( $decl, $important ) = _parse_declarations($1);
+    for my $tag ( @{ _markup_tags($html) } ) {
+        next if $tag->{closing} || $tag->{tag} ne 'p';
+        my $attributes = $tag->{attributes};
+        my $classes = $attributes->{class} // '';
+        next if !grep { $_ eq $class } split /\s+/, $classes;
+        # Keep the complete class list so additional class selectors
+        # remain available to the rule matcher (PR 367, item AA14).
+        $element->{class} = $classes;
+        $element->{id} = $attributes->{id} // '';
+        if ( exists $attributes->{style} ) {
+            my ( $decl, $important ) = _parse_declarations( $attributes->{style} );
             $element->{inline}           = $decl;
             $element->{inline_important} = $important;
         }
+        last;
     }
     return $element;
 }
@@ -440,35 +613,65 @@ my %VOID = map { $_ => 1 } qw(area base br col embed hr img input link meta
 # from the served markup: the tag stack standing open at the
 # element's own tag, nearest first, each as { tag, class, id }
 # with its inline declarations carried beside them.
+# A closing tag removes its matching open element and anything
+# nested inside it; a closing tag with no open match changes
+# nothing in the stack.
+# Input: source HTML and the class name to find.
+# Output: nearest-first ancestor records, or an empty array reference.
 sub _ancestor_chain {
     my ( $html, $class ) = @_;
     my @stack;
-    while ( $html =~ /<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/gis ) {
-        my ( $closing, $tag, $attrs ) = ( $1, lc $2, $3 );
-        if ($closing) {
-            pop @stack while @stack && $stack[-1]{tag} ne $tag;
-            pop @stack;
+    my @foreign_roots;
+    for my $tag ( @{ _markup_tags($html) } ) {
+        if ( $tag->{closing} ) {
+            my $match;
+            for ( my $index = $#stack; $index >= 0; $index-- ) {
+                if ( $stack[$index]{tag} eq $tag->{tag} ) {
+                    $match = $index;
+                    last;
+                }
+            }
+            splice @stack, $match if defined $match;
+            if ( $tag->{tag} eq 'svg' || $tag->{tag} eq 'math' ) {
+                for ( my $index = $#foreign_roots; $index >= 0; $index-- ) {
+                    if ( $foreign_roots[$index] eq $tag->{tag} ) {
+                        splice @foreign_roots, $index;
+                        last;
+                    }
+                }
+            }
             next;
         }
-        my %node = ( tag => $tag, class => '', id => '', inline => {}, inline_important => {} );
-        $node{class} = $1 if $attrs =~ /(?:^|\s)class="([^"]*)"/;
-        $node{id}    = $1 if $attrs =~ /(?:^|\s)id="([^"]*)"/;
+        my $in_foreign_content = @foreign_roots ? 1 : 0;
+        if ( ( $tag->{tag} eq 'svg' || $tag->{tag} eq 'math' ) && !$tag->{self_closing} ) {
+            push @foreign_roots, $tag->{tag};
+            $in_foreign_content = 1;
+        }
+        my $attributes = $tag->{attributes};
+        my %node = (
+            tag              => $tag->{tag},
+            class            => $attributes->{class} // '',
+            id               => $attributes->{id} // '',
+            inline           => {},
+            inline_important => {},
+        );
         # The node carries its inline declarations, parsed by
         # the file's own declaration parser, so the
         # inheritance walk resolves a styled ancestor as
         # written instead of passing it as unstyled
         # (PR 367, comment 4915063923).
-        if ( $attrs =~ /(?:^|\s)style="([^"]*)"/ ) {
-            my ( $decl, $important ) = _parse_declarations($1);
+        if ( exists $attributes->{style} ) {
+            my ( $decl, $important ) = _parse_declarations( $attributes->{style} );
             $node{inline}           = $decl;
             $node{inline_important} = $important;
         }
         if ( grep { $_ eq $class } split /\s+/, $node{class} ) {
             return [ reverse @stack ];
         }
+        # HTML ignores a trailing solidus on non-void HTML elements; foreign
+        # elements honour it and therefore do not enter the ancestor stack.
         push @stack, \%node
-            unless $attrs =~ /\/\s*$/
-            || $VOID{$tag};
+          unless $VOID{ $tag->{tag} } || ( $in_foreign_content && $tag->{self_closing} );
     }
     return [];
 }
@@ -1387,6 +1590,372 @@ my $empty_value = _decl_for_box(
 is( $empty_value->{'line-height'}, '1.5',
     'a value left empty by the annotation strip fails the test' );
 
+# Issue 756: the ancestor-chain instrument judges markup only.
+# Cells 49-50 red on master itself because _ancestor_chain
+# parses the raw text inside script elements as markup: the
+# served chrome script's replace(/</g, ...) reads as a closing
+# tag g and empties the stack, so correct markup reports
+# aside,div. The cells below stage the whole class the helper
+# can meet in a served page, each with tag-like text that a
+# browser never puts in the element stack, and judge the exact
+# chain beside it. Raw text: script and style. RCDATA:
+# textarea (the editor serves the bookmark source inside one,
+# Web/App.pm instruction-source) and title (every served
+# page). Comments. Quoted attribute values holding angle
+# brackets, double and single quoted. The same readers in
+# _served_element, which can otherwise take a paragraph that
+# exists only inside a script, a comment or a textarea.
+# Named out, with the ground in the issue 756 record: xmp,
+# iframe, noembed, noframes, plaintext and noscript (none is
+# served anywhere in lib or share), CDATA and other bogus
+# comments, the script-data double-escape shape (a comment
+# opener and a nested script opener inside one script), and
+# the inline style and rail extractions above, which read the
+# served page alone and take no staged markup. No skip is
+# added and no product file is touched by this ticket.
+my $i756_tags = sub {
+    my ($chain) = @_;
+    return join( ',', map { $_->{tag} } @$chain );
+};
+my $i756_guide = '<div class="editor-workspace"><aside class="editor-guide">'
+  . '<p class="editor-guide-check">x</p></aside></div>';
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><head><title>T</title><style>.a { color: red; }</style>'
+          . '<script src="x.js"></script></head><body><main>&lt;/main&gt;'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756 control: an external script, a plain style and escaped tag text leave the chain whole' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script>var s = t.replace(/</g, \'&lt;\');'
+          . ' var h = "</main><div class=\"fake\">"; if (a < b) { go(); }</script>'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: script raw text holding a replace pattern and tag-like strings never enters the stack' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script>var h = \'<p class="editor-guide-check">fake</p>\';</script>'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a sought paragraph that exists only inside a script is not the element judged' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><style>.x::after { content: "</main><div>"; }'
+          . ' .a > .b { color: red; }</style>'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: style raw text holding tag-like content never enters the stack' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><!-- </main><div class="fake">'
+          . '<p class="editor-guide-check">fake</p> -->'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a comment holding closing tags and a fake paragraph is not markup' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><div class="editor-workspace">'
+          . '<textarea class="instruction-source"></main>'
+          . '<p class="editor-guide-check">source</p></textarea>'
+          . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+          . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: textarea source text holding tags is text, never the stack or the element' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><head><title>Notes </main><div class="fake"></title></head>'
+          . '<body><main>' . $i756_guide . '</main></body></html>',
+        'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: title text holding tag-like words leaves the body chain whole' );
+
+my $i756_quoted = _ancestor_chain(
+    '<html><body><main><div title="a > b" class="editor-workspace" id="ws">'
+      . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+      . '</main></body></html>', 'editor-guide-check' );
+is( $i756_tags->($i756_quoted) . '|' . $i756_quoted->[1]{class} . '|' . $i756_quoted->[1]{id},
+    'aside,div,main,body,html|editor-workspace|ws',
+    'issue 756: a greater-than inside a quoted attribute does not end the tag or lose its class and id' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><div title="</main><span>" class="editor-workspace">'
+          . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+          . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: tag-like text inside a quoted attribute opens and closes nothing' );
+
+is( $i756_tags->( _ancestor_chain(
+        q{<html><body><main><div title='a > </main><span>' class="editor-workspace">}
+          . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+          . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a single-quoted attribute holding angle brackets is one value' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script data-note="</script>">var h = "</main><div>";</script>'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a script end tag named inside its own quoted attribute does not end the raw text early' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><SCRIPT>var h = "</main>";</SCRIPT>'
+          . '<Style>.x { content: "<div>"; }</sTyLe>'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: raw text elements are read without regard to letter case' );
+
+is( $i756_tags->( _ancestor_chain(
+        "<html><body><main><script>var h = \"</main>\";</script >"
+          . "<style>.x { content: \"<div>\"; }</style\n>"
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a raw text end tag carrying trailing space still ends it' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script>var a = "</style></textarea><!--";</script>'
+          . '<style>.x { content: "</script></main>"; }</style>'
+          . '<div class="editor-workspace" style="line-height: 2">'
+          . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+          . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: one raw element naming another end tag does not cross their boundaries' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script>var h = \'<p class="editor-guide-check">x</p>\';',
+        'editor-guide-check' ) ),
+    '',
+    'issue 756: an unclosed script holds the rest of the page as raw text, so no element stands' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><!-- <p class="editor-guide-check">x</p>',
+        'editor-guide-check' ) ),
+    '',
+    'issue 756: an unclosed comment likewise yields no element' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main></unopened>' . $i756_guide . '</main></body></html>',
+        'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: an unmatched closing tag preserves the real open ancestors' );
+
+# The instrument must still tell the truth the other way: with
+# the same script standing, a guide moved out of main reports
+# no main, and a rule scoped under main does not match. A fix
+# that fabricated or retained main would green cells 49-50 and
+# red here by name.
+my $i756_outside = _ancestor_chain(
+    '<html><body><script>var s = t.replace(/</g, \'&lt;\');</script>'
+      . '<main><p>elsewhere</p></main>' . $i756_guide . '</body></html>',
+    'editor-guide-check' );
+is( $i756_tags->($i756_outside), 'aside,div,body,html',
+    'issue 756: a guide moved out of main reports a chain with no main in it' );
+is( _decl_for_box(
+        _rules('main .editor-guide p.editor-guide-check { line-height: 2; }'),
+        { tag => 'p', class => 'editor-guide-check', id => '' }, $i756_outside
+    )->{'line-height'},
+    undef,
+    'issue 756: a rule scoped under main does not match a guide standing outside it' );
+
+my $i756_served_script = _served_element(
+    '<script>var h = \'<p class="editor-guide-check" id="fake" style="line-height: 9">f</p>\';</script>'
+      . '<p class="editor-guide-check" id="real" style="line-height: 2">x</p>',
+    'editor-guide-check' );
+is( $i756_served_script->{id} . '|' . ( $i756_served_script->{inline}{'line-height'} // '' ),
+    'real|2',
+    'issue 756: the served element is never a paragraph inside a script' );
+
+my $i756_served_comment = _served_element(
+    '<!-- <p class="editor-guide-check" id="fake" style="line-height: 9">f</p> -->'
+      . '<textarea><p class="editor-guide-check" id="source" style="line-height: 8">s</p></textarea>'
+      . '<p class="editor-guide-check" id="real" style="line-height: 2">x</p>',
+    'editor-guide-check' );
+is( $i756_served_comment->{id} . '|' . ( $i756_served_comment->{inline}{'line-height'} // '' ),
+    'real|2',
+    'issue 756: the served element is never a paragraph inside a comment or a textarea' );
+
+my $i756_served_quoted = _served_element(
+    '<p title="a > </main>" class="editor-guide-check" id="real" style="line-height: 2">x</p>',
+    'editor-guide-check' );
+is( $i756_served_quoted->{id} . '|' . ( $i756_served_quoted->{inline}{'line-height'} // '' ),
+    'real|2',
+    'issue 756: a quoted attribute holding angle brackets before the class does not hide the served element' );
+
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script data-note="</script>">'
+          . '<p class="editor-guide-check">x</p>',
+        'editor-guide-check' ) ),
+    '',
+    'issue 756: a script end tag inside a quoted attribute closes nothing, so the unclosed script holds the rest' );
+
+# Visitor attack (Iris): three shapes a sequential strip, a
+# naive raw opener or the standing attribute readers green by
+# accident above. A raw opener inside another region: stripping
+# script first finds the opener in the comment, and the unclosed
+# script the cells above demand then swallows the page; the
+# textarea source likewise holds a script opener and a comment
+# opener. Only a scanner that judges each region where it
+# stands leaves the chain whole.
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><!-- retired <script> markup -->'
+          . '<div class="editor-workspace">'
+          . '<textarea class="instruction-source"><script><!-- source</textarea>'
+          . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+          . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a script opener inside a comment or a textarea opens no raw text' );
+
+# The biting quoted-opener form: a greater-than before the end
+# tag inside the attribute, so a naive [^>]* opener ends inside
+# the quotes and the strip stops at the attribute end tag,
+# leaving the raw </main> standing as markup. (The end-tag-only
+# cells above green that opener by accident.)
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main><script data-note="> </script>">var h = "</main>";</script>'
+          . $i756_guide . '</main></body></html>', 'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: a greater-than and an end tag inside a script quoted attribute end neither tag nor raw text' );
+
+# Attribute readers judge attributes, never quoted text: a
+# single-quoted title naming fake class, id and style beside the
+# real ones, on the ancestor and on the served paragraph alike.
+my $i756_fake_attrs = q{title=' class="fake" id="fake" style="line-height: 9"'};
+my $i756_attr_page =
+    '<html><body><main><div ' . $i756_fake_attrs
+  . ' class="editor-workspace" id="ws" style="line-height: 2">'
+  . '<aside class="editor-guide"><p ' . $i756_fake_attrs
+  . ' class="editor-guide-check" id="real" style="line-height: 2">x</p></aside></div>'
+  . '</main></body></html>';
+my $i756_attr_chain  = _ancestor_chain( $i756_attr_page, 'editor-guide-check' );
+my $i756_attr_served = _served_element( $i756_attr_page, 'editor-guide-check' );
+is( join( '|',
+        $i756_tags->($i756_attr_chain),
+        $i756_attr_chain->[1]{class} // '', $i756_attr_chain->[1]{id} // '',
+        $i756_attr_chain->[1]{inline}{'line-height'} // '',
+        $i756_attr_served->{class}, $i756_attr_served->{id},
+        $i756_attr_served->{inline}{'line-height'} // '' ),
+    'aside,div,main,body,html|editor-workspace|ws|2|editor-guide-check|real|2',
+    'issue 756: fake attributes inside a quoted title are never the class, id or inline style read' );
+
+my $i756_served_style = _served_element(
+    q{<style>.x::after { content: '<p class="editor-guide-check" id="fake" style="line-height: 9">f</p>'; }</style>}
+      . '<title><p class="editor-guide-check" id="titled" style="line-height: 8">t</p></title>'
+      . '<p class="editor-guide-check" id="real" style="line-height: 2">x</p>',
+    'editor-guide-check' );
+is( $i756_served_style->{id} . '|' . ( $i756_served_style->{inline}{'line-height'} // '' ),
+    'real|2',
+    'issue 756: the served element is never a paragraph inside a style or a title' );
+
+# Delta attack (Iris), two bounded cells. The fake title above
+# stands only before the real attributes, so a last-wins hash
+# attribute parser (the natural lazy fix; first-match was the
+# standing fault) greens it. Fake after real must read real on
+# the ancestor and the served paragraph alike, staged on
+# separate pages so neither reader masks the other.
+my $i756_after_chain = _ancestor_chain(
+    '<html><body><main><div class="editor-workspace" id="ws"'
+      . ' style="line-height: 2" ' . $i756_fake_attrs . '>'
+      . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+      . '</main></body></html>', 'editor-guide-check' );
+my $i756_after_served = _served_element(
+    '<p class="editor-guide-check" id="real" style="line-height: 2" '
+      . $i756_fake_attrs . '>x</p>', 'editor-guide-check' );
+is( join( '|',
+        $i756_tags->($i756_after_chain),
+        $i756_after_chain->[1]{class} // '', $i756_after_chain->[1]{id} // '',
+        $i756_after_chain->[1]{inline}{'line-height'} // '',
+        $i756_after_served->{class}, $i756_after_served->{id},
+        $i756_after_served->{inline}{'line-height'} // '' ),
+    'aside,div,main,body,html|editor-workspace|ws|2|editor-guide-check|real|2',
+    'issue 756: fake attributes in a quoted title after the real ones are never the class, id or inline style read' );
+
+# A region search that does not skip ordinary tags takes a
+# script opener inside a quoted attribute as unclosed raw text
+# and swallows the page. Tag-like quoted text opens nothing,
+# raw openers included, and the tag carrying it keeps its class.
+my $i756_opener = _ancestor_chain(
+    '<html><body><main><div title="<script>" class="editor-workspace">'
+      . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside></div>'
+      . '</main></body></html>', 'editor-guide-check' );
+is( $i756_tags->($i756_opener) . '|' . ( $i756_opener->[1]{class} // '' ),
+    'aside,div,main,body,html|editor-workspace',
+    'issue 756: a script opener inside a quoted attribute opens no raw text' );
+
+my $i756_whitespace_opener = _ancestor_chain(
+    '<html><body><main></main>< main>' . $i756_guide . '</body></html>',
+    'editor-guide-check' );
+is( $i756_tags->($i756_whitespace_opener), 'aside,div,body,html',
+    'issue 756: whitespace before a tag name does not create an outside main ancestor' );
+ok( !_selector_matches(
+        'main .editor-guide p.editor-guide-check',
+        { tag => 'p', class => 'editor-guide-check', id => '' },
+        $i756_whitespace_opener ),
+    'issue 756: a main-scoped rule does not match through a whitespace-prefixed opener' );
+
+for my $i756_raw_tag (qw(script style textarea title)) {
+    my $i756_end_tag = _served_element(
+        '<' . $i756_raw_tag . '>source</' . $i756_raw_tag . '/>'
+          . '<p class="editor-guide-check" id="real">x</p>',
+        'editor-guide-check' );
+    is( $i756_end_tag->{id}, 'real',
+        "issue 756: a solidus after the $i756_raw_tag end name closes raw text" );
+
+    my $i756_self_closing_raw = _served_element(
+        '<' . $i756_raw_tag . '/><p class="editor-guide-check" id="fake">f</p>'
+          . '</' . $i756_raw_tag . '><p class="editor-guide-check" id="real">x</p>',
+        'editor-guide-check' );
+    is( $i756_self_closing_raw->{id}, 'real',
+        "issue 756: a self-closing $i756_raw_tag opener still holds its raw text" );
+}
+
+my $i756_self_closing_raw_chain = _ancestor_chain(
+    '<html><body><main><script/>source</main></script>' . $i756_guide
+      . '</main></body></html>',
+    'editor-guide-check' );
+is( $i756_tags->($i756_self_closing_raw_chain), 'aside,div,main,body,html',
+    'issue 756: a self-closing raw opener keeps its script content out of the ancestor stack' );
+
+my $i756_unquoted_apostrophe_chain = _ancestor_chain(
+    '<html><body><main><div title=Ada\'s></div>' . $i756_guide . '</main></body></html>',
+    'editor-guide-check' );
+is( $i756_tags->($i756_unquoted_apostrophe_chain), 'aside,div,main,body,html',
+    'issue 756: an apostrophe in an unquoted attribute value does not hide following markup' );
+
+my $i756_svg_self_closing_title_chain = _ancestor_chain(
+    '<svg><title/></svg><html><body><main>' . $i756_guide . '</main></body></html>',
+    'editor-guide-check' );
+is( $i756_tags->($i756_svg_self_closing_title_chain), 'aside,div,main,body,html',
+    'issue 756: a self-closing SVG title does not hide later HTML markup' );
+
+my $i756_unquoted_solidus_chain = _ancestor_chain(
+    '<html><body><main><div class="editor-workspace"><div data-base=/app/></div>'
+      . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside>'
+      . '</div></main></body></html>',
+    'editor-guide-check' );
+is( $i756_tags->($i756_unquoted_solidus_chain), 'aside,div,main,body,html',
+    'issue 756: a solidus in an unquoted value does not self-close a non-void HTML element' );
+
+my $i756_long_end_name = _served_element(
+    '<script>var x = "</scripture><p class="editor-guide-check" id="fake">";</script>'
+      . '<p class="editor-guide-check" id="real">x</p>',
+    'editor-guide-check' );
+is( $i756_long_end_name->{id}, 'real',
+    'issue 756: a longer raw end-tag name does not close script text' );
+
+for my $i756_comment_open_close (
+    [ '<!-->',  'abrupt empty comment' ],
+    [ '<!--->', 'second abrupt empty comment' ],
+    [ '<!-- retired </main> --!>', 'bang terminator' ],
+  )
+{
+    my ( $i756_comment, $i756_comment_name ) = @{$i756_comment_open_close};
+    my $i756_comment_chain = _ancestor_chain(
+        '<html><body>' . $i756_comment . '<main>' . $i756_guide
+          . '</main><!-- end --></body></html>', 'editor-guide-check' );
+    is( $i756_tags->($i756_comment_chain), 'aside,div,main,body,html',
+        "issue 756: markup after the $i756_comment_name remains visible" );
+}
+
 done_testing();
 
 __END__
@@ -1402,7 +1971,11 @@ the narrow-width stacking of the rail and guidance panel, the
 rail's construction and entry styling, the workspace
 min-height, and the guidance panel boxes' line-height - each
 judged from the served page and its stylesheet, as the issue
-349 conformance harness judges them.
+349 conformance harness judges them. It also pins the test
+instrument's markup reader: comments, raw-text and RCDATA
+content, quoted attributes, malformed tag openers and
+unmatched closing tags must not fabricate served elements or
+ancestor chains.
 
 =head1 WHY IT EXISTS
 
@@ -1412,14 +1985,21 @@ standing deliberately. Without pins in the suite, those 23
 readings live only in the harness's own branch; this file
 holds them in the standing suite, in the same terms the
 harness reads, so the correction lands test-first and the
-readings cannot silently return.
+readings cannot silently return. Issue 756 adds regressions
+for the reader itself because a false ancestor chain can make
+these conformance checks red on correct markup or green on
+incorrect markup.
 
 =head1 WHEN TO USE
 
 Run this file when the editor stylesheet's rail, layout,
 guidance panel or narrow-width rules change, or when the
-Editor Workspace markup for the rail changes. It stands
-beside t/1106, t/1107 and t/1126 in the suite.
+Editor Workspace markup for the rail changes. Run it when
+the helper that reads served markup changes, including its
+handling of comments, raw-text elements, quoted attributes,
+tag boundaries or ancestor chains. Unmatched closing tags
+leave the open ancestor chain intact. It stands beside
+t/1106, t/1107 and t/1126 in the suite.
 
 =head1 HOW TO USE
 
@@ -1430,7 +2010,9 @@ library on the include path:
 
 The file boots the web application against a fixture home,
 serves the blank editor, and asserts against the served
-page's markup and stylesheet.
+page's markup and stylesheet. Its focused reader pins use
+staged HTML strings to verify that only real tags, attributes
+and ancestor relationships are judged.
 
 =head1 WHAT USES IT
 
@@ -1445,6 +2027,11 @@ stacking pins; one that stacks the regions passes them. A
 rail entry built as a list item fails the entry pin; a link
 displayed as a block passes it. A guidance check box whose
 effective line-height is the panel's 1.55 fails its pin; one
-standing at 1.5 passes.
+standing at 1.5 passes. A fake paragraph inside a script or
+comment must not become the served guidance box; a quoted
+attribute containing a tag opener must not change the
+ancestor chain; an unmatched closing tag must preserve that
+chain; and a real script end tag followed by a solidus must
+still expose the markup that follows it.
 
 =cut
