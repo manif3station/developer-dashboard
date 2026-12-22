@@ -358,8 +358,8 @@ my $collector_start_race = _state_root_fixture(
     'issue736-collector-start-race',
     7200,
     {
-        'collectors/seed.pid' => "not a pid\n",
-        'runtime.json'        => json_encode_stored({ runtime_root => '/gone/racing' }),
+        'collectors/seed/placeholder' => 'present',
+        'runtime.json'                => json_encode_stored({ runtime_root => '/gone/racing' }),
     },
 );
 my $race_census_called = 0;
@@ -395,6 +395,48 @@ ok( grep( { $_->{path} eq $collector_start_race } @race_retained ),
     'housekeeping reports the root retained for the post-census collector' );
 like( $race_retained[0]{reason} // '', qr/Live or unproven collector PID/,
     'the post-census live PID check supplies the retained-root reason' );
+
+my $collector_read_race = _state_root_fixture(
+    'issue736-collector-read-race',
+    7200,
+    {
+        'collectors/seed/placeholder' => 'present',
+        'runtime.json'                => json_encode_stored({ runtime_root => '/gone/read-race' }),
+    },
+);
+my @collector_read_retained;
+my $read_race_census_calls = 0;
+my $read_race_pidfile = File::Spec->catfile( $collector_read_race, 'collectors', 'alpha.pid' );
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::PathRegistry::state_base_root = sub {
+        return dirname($collector_read_race);
+    };
+    local *Developer::Dashboard::Housekeeper::_state_root_holder_census = sub {
+        my ( $self, $root ) = @_;
+        $read_race_census_calls++;
+        my $pidfile = File::Spec->catfile( $root, 'collectors', 'alpha.pid' );
+        open my $fh, '>', $pidfile or die "Unable to create raced PID file $pidfile: $!";
+        print {$fh} "$current_pid\n" or die "Unable to write raced PID file $pidfile: $!";
+        close $fh or die "Unable to close raced PID file $pidfile: $!";
+        return { retain => 0, reason => '' };
+    };
+    # Deterministic race seam: fail only the newly staged PID file read.
+    local *Developer::Dashboard::Housekeeper::_read_collector_pidfile = sub {
+        my ( $self, $pidfile ) = @_;
+        return ( undef, "simulated open failure for $pidfile" ) if $pidfile eq $read_race_pidfile;
+        return ( undef, "unexpected PID file read: $pidfile" );
+    };
+    $keeper->_cleanup_state_roots(
+        min_age_seconds => 60,
+        scanned         => { state_roots => 0 },
+        retained        => \@collector_read_retained,
+    );
+}
+is( $read_race_census_calls, 1, 'the PID-entry read race is staged after the holder census' );
+ok( -d $collector_read_race, 'an unreadable PID entry added after census retains the state root' );
+like( $collector_read_retained[0]{reason} // '', qr/simulated open failure/,
+    'a post-census PID entry open failure has a visible retain reason' );
 
 my $age_change_root = _state_root_fixture(
     'issue736-age-check-changed',

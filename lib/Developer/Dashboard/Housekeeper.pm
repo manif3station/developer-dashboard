@@ -6,7 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Encode qw(decode encode FB_CROAK);
-use Errno qw(EPERM);
+use Errno qw(EPERM ENOENT);
 use File::Path qw(remove_tree);
 use File::Spec;
 use Time::HiRes qw(time);
@@ -253,8 +253,9 @@ sub _state_root_is_stale {
     }
     $census ||= $self->_state_root_holder_census($dir);
     return 0 if $census->{retain};
-    if ( $self->_state_root_has_live_collectors($dir) ) {
-        $census->{reason} = "Live or unproven collector PID appeared after state census in $dir";
+    my $collector_recheck_reason = $self->_state_root_has_live_collectors($dir);
+    if (defined $collector_recheck_reason) {
+        $census->{reason} = $collector_recheck_reason;
         return 0;
     }
 
@@ -459,32 +460,69 @@ sub _collect_record_pids {
 # _state_root_has_live_collectors($dir)
 # Checks whether a live or unproven collector PID appeared after the root census.
 # Input: state root directory path.
-# Output: boolean true when a collector pidfile still points at a live process.
+# Output: retain reason string when a holder is live or cannot be checked; undef when clear.
 sub _state_root_has_live_collectors {
     my ( $self, $dir ) = @_;
     my $collectors_root = File::Spec->catdir( $dir, 'collectors' );
-    return 0 if !-d $collectors_root;
-    opendir my $dh, $collectors_root or die "Unable to read $collectors_root: $!";
-    while ( my $entry = readdir $dh ) {
-        next if $entry eq '.' || $entry eq '..';
+    my @root_info = lstat $collectors_root;
+    if ( !@root_info ) {
+        return if $! == ENOENT;
+        return "Unable to inspect collector directory $collectors_root: $!";
+    }
+    return "Collector directory cannot be safely rechecked: $collectors_root" if -l _ || !-d _;
+    opendir my $dh, $collectors_root
+      or return "Unable to recheck collector directory $collectors_root: $!";
+    my @entries;
+    $! = 0;
+    while ( defined( my $entry = readdir $dh ) ) {
+        push @entries, $entry if $entry ne '.' && $entry ne '..';
+    }
+    if ($!) {
+        my $error = "Unable to finish collector directory recheck $collectors_root: $!";
+        closedir $dh;
+        return $error;
+    }
+    closedir $dh or return "Unable to close collector directory $collectors_root: $!";
+    for my $entry (@entries) {
         next if $entry !~ /\.pid\z/;
         my $pidfile = File::Spec->catfile( $collectors_root, $entry );
-        next if !-f $pidfile;
-        open my $fh, '<', $pidfile or die "Unable to read $pidfile: $!";
-        my $pid = <$fh>;
-        close $fh or die "Unable to close $pidfile: $!";
+        my @pid_info = lstat $pidfile;
+        return "Unable to inspect collector PID entry $pidfile: $!" if !@pid_info;
+        return "Collector PID entry cannot be safely read: $pidfile" if -l _;
+        next if -d _;
+        return "Collector PID entry cannot be safely read: $pidfile" if !-f _;
+        my ( $pid, $read_error ) = $self->_read_collector_pidfile($pidfile);
+        return $read_error if defined $read_error;
         chomp $pid if defined $pid;
-        next if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+        return "Collector PID entry is empty or invalid: $pidfile"
+          if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
         # Issue 736 requires keeping live but identity-unproven holders. A
         # recycled PID may extend retention, but must not authorise deletion.
         my $pid_status = $self->_probe_state_pid($pid);
         if ( !defined $pid_status || $pid_status ) {
-            closedir $dh;
-            return 1;
+            return "Live or unproven collector PID appeared after state census: $pidfile";
         }
     }
-    closedir $dh;
-    return 0;
+    return;
+}
+
+# _read_collector_pidfile($pidfile)
+# Reads the current contents of one collector PID file and reports I/O errors.
+# Input: collector PID file path.
+# Output: (first line, undef) or (undef, visible error string).
+sub _read_collector_pidfile {
+    my ( $self, $pidfile ) = @_;
+    open my $fh, '<', $pidfile
+      or return ( undef, "Unable to read collector PID entry $pidfile: $!" );
+    $! = 0;
+    my $pid = <$fh>;
+    my $read_error = $!;
+    if ( !defined $pid && $read_error ) {
+        close $fh;
+        return ( undef, "Unable to read collector PID entry $pidfile: $read_error" );
+    }
+    close $fh or return ( undef, "Unable to close collector PID entry $pidfile: $!" );
+    return ( $pid, undef );
 }
 
 # _read_state_metadata($dir)
