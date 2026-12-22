@@ -194,12 +194,63 @@ CHILD_PERL
     return ( $stdout, $stderr, $exit );
 }
 
+# _child_dashboard_auth_load()
+# Re-executes Perl through the private helper's compile-time imports and
+# PERL5LIB bootstrap, then loads Auth and reports the resolved Socket module
+# and native XS library paths.
+# Input: none; reads the current interpreter's @INC and checkout lib path.
+# Output: stdout, stderr, and numeric child exit code.
+sub _child_dashboard_auth_load {
+    my @include_args = map { '-I' . File::Spec->rel2abs($_) }
+      grep { defined && !ref && length } @INC;
+    my ( $child_fh, $child_path ) = tempfile();
+    print {$child_fh} <<'CHILD_PERL' or die "write dashboard Auth child probe: $!";
+use strict;
+use warnings;
+use Config ();
+use FindBin qw($Bin);
+use lib grep { defined && -d } ( $ENV{DEVELOPER_DASHBOARD_REPO_LIB}, "$Bin/../lib" );
+use Developer::Dashboard::PerlEnv ();
+use File::Spec;
+BEGIN {
+    my $dashboard_lib = File::Spec->catdir( $Bin, '..', 'lib' );
+    Developer::Dashboard::PerlEnv->bootstrap_perl5lib(
+        dashboard_lib => $dashboard_lib,
+    );
+}
+require Developer::Dashboard::Auth;
+use DynaLoader ();
+print join( ' ', 'perl=' . $^X, 'Socket=' . $Socket::VERSION,
+    'Socket.pm=' . ( $INC{'Socket.pm'} || '' ),
+    'Socket.xs=' . join( ',', grep { /Socket/ } @DynaLoader::dl_shared_objects ),
+    'PERL5LIB=' . ( $ENV{PERL5LIB} || '' ),
+    'PERL5OPT=' . ( $ENV{PERL5OPT} || '' ) ), "\n";
+CHILD_PERL
+    close $child_fh or die "close dashboard Auth child probe: $!";
+    local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->rel2abs('lib');
+    my ( $stdout, $stderr, $exit ) = capture {
+        system {$^X} $^X, @include_args, $child_path;
+        return $? >> 8;
+    };
+    unlink $child_path or die "remove dashboard Auth child probe: $!";
+    return ( $stdout, $stderr, $exit );
+}
+
 my ( $socket_child_out, $socket_child_err, $socket_child_exit ) = _child_socket_load();
 is( $socket_child_exit, 0,
     'a re-exec child can load Socket through the dashboard child include paths' );
 like( $socket_child_out, qr/\d+\.\d+\s+.*Socket\.pm.*Socket/s,
     're-exec child reports Socket.pm and its native XS module paths' );
 diag("re-exec Socket stderr: $socket_child_err") if $socket_child_exit != 0;
+
+my ( $auth_child_out, $auth_child_err, $auth_child_exit ) = _child_dashboard_auth_load();
+is( $auth_child_exit, 0,
+    'a re-exec child loads Auth after the dashboard helper Perl bootstrap' );
+like( $auth_child_out, qr/perl=\S+\s+Socket=\d+\.\d+\s+Socket\.pm=.*Socket\.xs=.*PERL5LIB=.*PERL5OPT=/s,
+    'helper-bootstrap child reports interpreter, Socket.pm and native XS paths' );
+diag("re-exec Socket load: $socket_child_out") if $socket_child_exit == 0;
+diag("helper-bootstrap Socket load: $auth_child_out") if $auth_child_exit == 0;
+diag("helper-bootstrap Socket child stderr: $auth_child_err") if $auth_child_exit != 0;
 
 my ( $diagnostic_fh, $diagnostic_path ) = tempfile();
 binmode $diagnostic_fh;
@@ -550,6 +601,15 @@ launches. It loads C<Socket> and returns the child's standard output, standard
 error, and exit code. The output identifies both the Perl module and the
 loaded native XS library so the test can catch a split module and bootstrap
 path before starting the server.
+
+=item C<_child_dashboard_auth_load()>
+
+Re-executes the current interpreter with the dashboard helper's early imports
+and Perl library bootstrap, then loads C<Developer::Dashboard::Auth>. It takes
+no arguments and returns the child's standard output, standard error, and exit
+code. The output reports the interpreter, Socket module path, and loaded native
+XS library paths so a standalone Socket probe cannot hide a helper startup
+load-order failure.
 
 =back
 
