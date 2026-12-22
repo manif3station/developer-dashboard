@@ -9,6 +9,7 @@ on:
       - revolution
     paths:
       - '.github/workflows/issue-714-native-utf8.yml'
+      - 'Makefile.PL'
       - 't/1252-issue714-utf8-bounds.t'
       - 'xlib/Utf8Bounds.h'
       - 'xlib/Ps1Engine.h'
@@ -17,6 +18,7 @@ on:
       - codex/issue-714
     paths:
       - '.github/workflows/issue-714-native-utf8.yml'
+      - 'Makefile.PL'
       - 't/1252-issue714-utf8-bounds.t'
       - 'xlib/Utf8Bounds.h'
       - 'xlib/Ps1Engine.h'

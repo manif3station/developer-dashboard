@@ -254,6 +254,14 @@ for my $engine_path (@engine_sources) {
     close $engine_fh or die "close $engine_path: $!";
 }
 is( scalar @engine_sources, 7, 'source census enumerates all C and header files in xlib' );
+my $makefile_path = File::Spec->catfile( $REPO, 'Makefile.PL' );
+open my $makefile_fh, '<:raw', $makefile_path or die "read $makefile_path: $!";
+my $makefile_source = <$makefile_fh>;
+close $makefile_fh or die "close $makefile_path: $!";
+like( $makefile_source, qr/'xlib\/HtmlEscape\.c'\s*=>\s*'[^']*xlib\/Utf8Bounds\.h'/,
+    'generated XS C depends on the shared UTF-8 bounds header' );
+like( $makefile_source, qr/'xlib\/HtmlEscape\$\(OBJ_EXT\)'\s*=>\s*'[^']*xlib\/Utf8Bounds\.h'/,
+    'the native XS object depends on the shared UTF-8 bounds header' );
 my @length_calls = $bounds_source =~ /\butf8_char_len\s*\(/g;
 my @engine_length_calls = $engine_source =~ /\butf8_char_len\s*\(/g;
 is( scalar @length_calls, 3,
@@ -345,7 +353,7 @@ Run the ticket-only pin from the repository root with:
 
   prove -lv t/1252-issue714-utf8-bounds.t
 
-The test asks ExtUtils::CBuilder to compile a temporary C probe against xlib/Utf8Bounds.h. It enumerates every non-NUL lead byte, valid and truncated widths, valid Unicode boundaries, invalid continuations, overlong values, surrogates, and out-of-range scalars. It also checks invalid-byte counting, first-character copying at NUL, and the code-point count used by an exact-width tmux candidate. Unix additionally compiles Ps1Engine.h and checks the exact-width tmux render. Windows skips only that full-engine renderer check because the probe's full-header build requires Unix APIs; the UTF-8 helper tests still run natively. The temporary probe is removed with the test's temporary directory.
+The test asks ExtUtils::CBuilder to compile a temporary C probe against xlib/Utf8Bounds.h. It enumerates every non-NUL lead byte, valid and truncated widths, valid Unicode boundaries, invalid continuations, overlong values, surrogates, and out-of-range scalars. It checks MakeMaker dependencies for the generated XS C and native object, invalid-byte counting, first-character copying at NUL, and the code-point count used by an exact-width tmux candidate. Unix additionally compiles Ps1Engine.h and checks the exact-width tmux render. Windows skips only that full-engine renderer check because the probe's full-header build requires Unix APIs; the UTF-8 helper tests still run natively. The temporary probe is removed with the test's temporary directory.
 
 =head1 WHAT USES IT
 
