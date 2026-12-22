@@ -594,6 +594,7 @@ sub _filing_name_for {
 # Output: the payload, capped where it stood over.
 sub _cap_payload {
     my ( $text, $cap ) = @_;
+    return '' if !defined $text;
     # The ruling is bytes, marker included (issue 551
     # reviewer round): a decoded status can make the hint a
     # character string standing under 500 characters and
@@ -609,8 +610,12 @@ sub _cap_payload {
     my $total = length $bytes;
     return $text if $total <= $cap;
     my $marker = "\n... elided: $total bytes captured, showing head and tail ...\n";
+    if ( length($marker) > $cap ) {
+        my $compact = "...$total...";
+        $compact = substr( $compact, 0, $cap );
+        return $was_utf8 ? Encode::decode( 'UTF-8', $compact ) : $compact;
+    }
     my $keep = $cap - length $marker;
-    $keep = 0 if $keep < 0;
     my $head      = int( $keep / 2 );
     my $head_text = substr( $bytes, 0, $head );
     my $tail_text = $keep ? substr( $bytes, $total - ( $keep - $head ) ) : '';

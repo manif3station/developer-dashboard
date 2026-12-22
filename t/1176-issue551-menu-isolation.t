@@ -1018,6 +1018,19 @@ SKIP: {
         $bytes_of->( $expected{smallwide} ),
         'byte cap under the bound: a multibyte hint is exact, '
           . 'no marker invented' );
+
+    my $tiny = Developer::Dashboard::SystemMenu::_cap_payload( 'x' x 100, 8 );
+    cmp_ok( length($tiny), '<=', 8,
+        'byte cap below the marker size still honours its byte bound' );
+    my @warnings;
+    my $empty;
+    {
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        $empty = Developer::Dashboard::SystemMenu::_cap_payload( undef, 500 );
+    }
+    is( $empty, '', 'undefined payload is an empty payload' );
+    is( scalar @warnings, 0,
+        'undefined payload does not emit an uninitialized warning' );
 }
 
 # t/241 and t/1070 start a real runner, so each must stage
@@ -1092,6 +1105,14 @@ SKIP: {
     }
     close $fh;
     my $code = join '', @code;
+    my ($arbiter_body) = $code =~ /sub _take_arbiter_bounded\s*\{(.*?)\n\}/s;
+    like( $arbiter_body || '', qr/\brequire\s+Time::HiRes\s*;/,
+        'bounded arbiter loads Time::HiRes before its clock calls' );
+    my ($orphan_body) = $code =~ /sub _end_own_orphan\s*\{(.*?)\n\}/s;
+    like( $orphan_body || '', qr/\$self\s*->\s*_signal_worker\s*\(\s*\$pid\s*,\s*'TERM'\s*\)/,
+        'orphan TERM goes through the worker identity gate' );
+    unlike( $orphan_body || '', qr/\bkill\s*\(?\s*'TERM'\s*,\s*\$pid/,
+        'orphan teardown never sends TERM to a bare pid' );
     # Qualified calls and inline imports count too:
     # GoRoutine::go(...) and qw(go) are the same reach.
     my @imports = $code =~ /^\s*use\s+[^;]*;/gm;

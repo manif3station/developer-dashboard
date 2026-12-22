@@ -910,6 +910,7 @@ sub _clear_instance_record {
 # Output: the locked arbiter handle, or undef.
 sub _take_arbiter_bounded {
     my ($self) = @_;
+    require Time::HiRes;
     my $arbiter_path = $self->_instance_arbiter_path;
     my $unopenable   = sub {
         my ($error) = @_;
@@ -2295,13 +2296,21 @@ sub _end_own_orphan {
       && !$self->_member_gone($pid)
       && ( _noted_pid($file) || 0 ) == $pid;
     if ( ( _noted_pid($file) || 0 ) != $pid ) { unlink $items if $items; return 1 }
-    kill 'TERM', $pid;
+    if ( !$self->_signal_worker( $pid, 'TERM' ) ) {
+        unlink $items if $items && ( _noted_pid($file) || 0 ) != $pid;
+        return ( _noted_pid($file) || 0 ) == $pid && process_running($pid)
+          ? 0 : 1;
+    }
     my $until = Time::HiRes::time() + 3;
     Time::HiRes::sleep(0.05)
       while process_running($pid) && Time::HiRes::time() < $until;
     # Every KILL rejudged after the wait, family and worker alike.
     my $killed = $kill_stands->( @{$family}, @saved );
-    kill 'KILL', $pid if ( _noted_pid($file) || 0 ) == $pid;
+    if ( ( _noted_pid($file) || 0 ) == $pid
+        && !$self->_signal_worker( $pid, 'KILL' ) )
+    {
+        return 0 if process_running($pid);
+    }
     $self->_family_gone_within( $killed, 5 );
     my $gone = Time::HiRes::time() + 3;
     Time::HiRes::sleep(0.05)
