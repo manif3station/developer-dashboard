@@ -505,6 +505,38 @@ is( scalar @reused_pid_removed, 0, 'a newly live reused PID is not reported as r
 like( $reused_pid_retained[0]{reason} // '', qr/Live or unproven collector PID.*final recheck/,
     'the reused live PID retention reason identifies the final check' );
 
+my $multiline_reused_pid_race = _state_root_fixture(
+    'issue736-multiline-reused-pid-race',
+    7200,
+    {
+        'collectors/alpha.pid' => "$dead_pid_fixture\n2147483645\n",
+        'runtime.json'         => json_encode_stored({ runtime_root => '/gone/multiline-reused-pid' }),
+    },
+);
+my $multiline_probe_count = 0;
+my @multiline_retained;
+my @multiline_removed;
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::PathRegistry::state_base_root = sub {
+        return dirname($multiline_reused_pid_race);
+    };
+    local *Developer::Dashboard::Housekeeper::_probe_state_pid = sub {
+        $multiline_probe_count++;
+        return $multiline_probe_count == 4 ? 1 : 0;
+    };
+    @multiline_removed = $keeper->_cleanup_state_roots(
+        min_age_seconds => 60,
+        scanned         => { state_roots => 0 },
+        retained        => \@multiline_retained,
+    );
+}
+is( $multiline_probe_count, 4, 'every numeric PID token is checked during census and final recheck' );
+ok( -d $multiline_reused_pid_race, 'a later live numeric token retains a multiline PID file root' );
+is( scalar @multiline_removed, 0, 'a later live PID token prevents removal' );
+like( $multiline_retained[0]{reason} // '', qr/Live or unproven collector PID.*final recheck/,
+    'the later live token supplies the final-recheck retention reason' );
+
 my $collector_read_race = _state_root_fixture(
     'issue736-collector-read-race',
     7200,
@@ -790,6 +822,16 @@ my $active_result = _cleanup_root( $active_root, 60 );
 ok( -d $active_root, 'an active runtime root is untouched even when its record is torn and old' );
 ok( !grep( { $_->{path} eq $active_root } @{ $active_result->{removed} } ),
     'cleanup does not report the active root as removed' );
+
+my $invalid_metadata_control = _state_root_fixture(
+    'issue736-invalid-metadata-control',
+    7200,
+    { 'runtime.json' => "[]\n" },
+);
+my $invalid_metadata_result = _cleanup_root( $invalid_metadata_control, 60 );
+ok( !-e $invalid_metadata_control, 'readable invalid metadata with no holders remains eligible for age cleanup' );
+ok( grep( { $_->{path} eq $invalid_metadata_control } @{ $invalid_metadata_result->{removed} } ),
+    'age cleanup reports the readable invalid-metadata root as removed' );
 
 done_testing();
 

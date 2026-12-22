@@ -261,6 +261,7 @@ sub _state_root_is_stale {
 
     my ( $metadata, $metadata_error ) = $self->_read_state_metadata($dir);
     if (defined $metadata_error) {
+        return 1 if $metadata_error =~ /\ARuntime metadata is invalid:/;
         $census->{reason} = $metadata_error;
         return 0;
     }
@@ -561,9 +562,13 @@ sub _state_root_has_live_collectors {
               if !$unchanged && ( !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ );
             # Issue 736 requires keeping live but identity-unproven holders. A
             # recycled PID may extend retention, but must not authorise deletion.
-            my $pid_status = $self->_probe_state_pid($pid);
-            if ( !defined $pid_status || $pid_status ) {
-                return "Live or unproven collector PID present at final recheck: $path";
+            my %seen_recheck_pid;
+            my @recheck_pids = $raw_pidfile =~ /\b([1-9][0-9]*)\b/g;
+            for my $recheck_pid ( grep { !$seen_recheck_pid{$_}++ } @recheck_pids ) {
+                my $pid_status = $self->_probe_state_pid($recheck_pid);
+                if ( !defined $pid_status || $pid_status ) {
+                    return "Live or unproven collector PID present at final recheck: $path";
+                }
             }
         }
     }

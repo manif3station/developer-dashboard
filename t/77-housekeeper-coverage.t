@@ -415,9 +415,10 @@ my $is_root = ( $> == 0 );
         pass('_state_root_has_live_collectors opendir failure path is skipped when mode bits do not block access');
     }
     else {
-        my $opendir_error = _capture_die( sub { $keeper->_state_root_has_live_collectors($opendir_root) } );
+        my $opendir_error = $keeper->_state_root_has_live_collectors($opendir_root);
         chmod 0700, $opendir_collectors or die "Unable to restore $opendir_collectors: $!";
-        like( $opendir_error, qr/Unable to read .*collectors/, '_state_root_has_live_collectors dies when the collectors directory cannot be opened' );
+        like( $opendir_error // '', qr/Unable to recheck collector directory/,
+            '_state_root_has_live_collectors returns a reason when the collectors directory cannot be opened' );
     }
 
     chmod 0000, $unreadable_pid or die "Unable to chmod $unreadable_pid: $!";
@@ -427,9 +428,10 @@ my $is_root = ( $> == 0 );
         pass('_state_root_has_live_collectors pidfile failure path is skipped when mode bits do not block access');
     }
     else {
-        my $open_error = _capture_die( sub { $keeper->_state_root_has_live_collectors($open_root) } );
+        my $open_error = $keeper->_state_root_has_live_collectors($open_root);
         chmod 0600, $unreadable_pid or die "Unable to restore $unreadable_pid: $!";
-        like( $open_error, qr/Unable to read .*locked\.pid/, '_state_root_has_live_collectors dies when a pidfile cannot be read' );
+        like( $open_error // '', qr/Unable to read collector PID entry .*locked\.pid/,
+            '_state_root_has_live_collectors returns a reason when a pidfile cannot be read' );
     }
 }
 
