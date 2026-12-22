@@ -1,0 +1,96 @@
+use strict;
+use warnings FATAL => 'all';
+
+use File::Spec;
+use FindBin qw($RealBin);
+use Test::More;
+
+my $repository = File::Spec->catdir( $RealBin, File::Spec->updir );
+my $workflow = File::Spec->catfile( $repository, '.github', 'workflows', 'issue-729-native-proof.yml' );
+ok( -f $workflow, 'Issue 729 has a dedicated native proof workflow' );
+
+open my $fh, '<', $workflow or die "Unable to read $workflow: $!";
+my $source = do { local $/; <$fh> };
+close $fh or die "Unable to close $workflow: $!";
+
+for my $runner ( qw(ubuntu-24.04 ubuntu-24.04-arm macos-15 windows-2025) ) {
+    like( $source, qr/^\s+runner:\s*\Q$runner\E\s*$/m, "$runner is a native proof runner" );
+}
+
+for my $architecture ( qw(X64 ARM64) ) {
+    like( $source, qr/^\s+arch:\s*\Q$architecture\E\s*$/m, "$architecture architecture is declared" );
+}
+
+like( $source, qr/RUNNER_ARCH.*EXPECTED_ARCH|EXPECTED_ARCH.*RUNNER_ARCH/s,
+    'each matrix job verifies the native runner architecture' );
+like( $source, qr/github\.event\.pull_request\.head\.ref\s*==\s*'test\/issue729-ws-serving-port'/,
+    'the pull request source branch is admitted explicitly' );
+like( $source, qr/enable-modules-cache:\s*false/,
+    'the Perl setup action does not enable a cache without a configured path' );
+like( $source, qr/prove\s+-j\s+10\s+-b\s+-lv\s+t\/1262-issue729-ws-serving-port\.t/,
+    'the workflow runs only the Issue 729 handshake pin with ten workers' );
+unlike( $source, qr/\b(?:qemu|docker|sbx|simulation)\b/i,
+    'the workflow uses native runners without emulation' );
+like( $source, qr/branches:\s*\[\s*revolution\s*\]/,
+    'pull requests targeting revolution trigger the proof workflow' );
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+1263-issue729-native-proof-workflow.t - verify native Issue 729 proof legs
+
+=head1 DESCRIPTION
+
+This repository-only test reads the Issue 729 GitHub Actions workflow and
+checks that each proof runs on the expected native operating system and
+architecture. It also protects the pull request source-branch guard, the
+focused test command, and the prohibition on emulated runners.
+
+=head1 PURPOSE
+
+Issue 729 requires the real WebSocket handshake pin to be judged on Linux
+AMD64, Linux ARM64, macOS ARM64 and Windows AMD64. Without a workflow contract
+pin, the proof could silently disappear, run only on one platform, or use
+simulation instead of a native runner.
+
+=head1 WHEN TO USE
+
+Run this test when changing the Issue 729 native proof workflow or its branch
+admission, runner matrix, architecture checks or selected test command.
+
+=head1 HOW TO USE
+
+From the repository root, run:
+
+    prove -Ilib -Iblib/lib -Iblib/arch t/1263-issue729-native-proof-workflow.t
+
+The workflow itself runs only C<t/1262-issue729-ws-serving-port.t> on its four
+native matrix legs.
+
+=head1 WHAT USES IT
+
+Maintainers use this test to review workflow edits. It uses core
+C<File::Spec>, C<FindBin> and C<Test::More>, and reads the workflow file from
+the repository checkout.
+
+=head1 EXAMPLES
+
+The workflow runner labels are C<ubuntu-24.04>, C<ubuntu-24.04-arm>,
+C<macos-15> and C<windows-2025>. The selected native test command is
+C<prove -j 10 -b -lv t/1262-issue729-ws-serving-port.t>.
+
+=head1 INPUTS
+
+No command-line arguments are read. The input is the checked-out workflow
+file at C<.github/workflows/issue-729-native-proof.yml>.
+
+=head1 OUTPUT
+
+The test reports one assertion for each runner, both architecture values, the
+native architecture guard, branch admission, selected test command, absence
+of emulation and target branch. It exits non-zero if a contract is missing.
+
+=cut
