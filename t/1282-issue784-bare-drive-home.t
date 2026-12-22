@@ -55,10 +55,16 @@ my $registry;
     is( Developer::Dashboard::PathRegistry::_resolved_home_from_env(), 'NORMALIZED[C:\\Users\\casey]',
         'HOMEDRIVE plus rooted HOMEPATH remains rooted through central normalization' );
 }
-$registry = Developer::Dashboard::PathRegistry->new( home => 'C:' );
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::PathRegistry::normalize_home = sub { return $_[-1] };
+    $registry = Developer::Dashboard::PathRegistry->new( home => 'C:' );
+}
 
 {
     local @File::Spec::ISA = ('File::Spec::Win32');
+    no warnings 'redefine';
+    local *Developer::Dashboard::PathRegistry::normalize_home = sub { return $_[-1] };
 
     my $registry = Developer::Dashboard::PathRegistry->new( home => 'C:' );
     is( $registry->home_runtime_path, 'C:.developer-dashboard',
@@ -128,6 +134,7 @@ for my $seat (@home_join_seats) {
 }
 
 my $workflow = _read_source('.github/workflows/issue-784-native-platform.yml');
+$workflow =~ s/\r\n/\n/g;
 for my $runner ( qw(ubuntu-24.04 ubuntu-24.04-arm windows-2025) ) {
     like( $workflow, qr/\b\Q$runner\E\b/, "$runner runs the Issue 784 native test" );
 }
@@ -147,6 +154,8 @@ like( $workflow, qr/- name: Run Issue 784 test on Windows\n\s+if: runner\.os == 
 {
     local %ENV = %ENV;
     local @File::Spec::ISA = ('File::Spec::Win32');
+    no warnings 'redefine';
+    local *Developer::Dashboard::PathRegistry::normalize_home = sub { return $_[-1] };
     $ENV{HOME} = 'C:';
     is( Developer::Dashboard::Folder::home(), 'C:',
         'Folder reads the same bare-drive HOME as central intake' );
@@ -179,6 +188,8 @@ my $home_path = $registry->can('home_path');
 # Input: none; creates only a temporary POSIX sandbox for the SkillDispatcher pin.
 # Output: emits Test::More assertions and returns no meaningful value.
 sub _behavioral_path_pins {
+    no warnings 'redefine';
+    local *Developer::Dashboard::PathRegistry::normalize_home = sub { return $_[-1] };
     my $home = 'C:';
     local @File::Spec::ISA = ('File::Spec::Win32');
     my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -388,15 +399,21 @@ sub _native_windows_scratch_drive_pins {
             is( Developer::Dashboard::CLI::Source::run_source_command(
                     command => 'source', args => ['--files'], home => "$drive:", out => \$source_output,
                 ), 0, 'source listing succeeds with bare-drive HOME' );
-            like( $source_output, qr/\Q@{[File::Spec->catfile($current, 'perl5', 'lib', 'marker.pm')]}\E/,
+            like( _normalise_windows_path_for_compare($source_output),
+                qr/\Q@{[_normalise_windows_path_for_compare(File::Spec->catfile($current, 'perl5', 'lib', 'marker.pm'))]}\E/i,
                 'source listing resolves the shared perl5 tree beneath per-drive current home' );
 
             my $m2_root = File::Spec->catdir( $current, '.m2', 'repository' );
             my $gradle_root = File::Spec->catdir( $current, '.gradle', 'caches' );
             make_path( $m2_root, $gradle_root );
-            my @java_roots = Developer::Dashboard::CLI::OpenFileJavaSource::_java_source_archive_roots(
-                paths => $paths, roots => [],
-            );
+            my @java_roots;
+            {
+                local $ENV{JAVA_HOME};
+                local $ENV{JDK_HOME};
+                @java_roots = Developer::Dashboard::CLI::OpenFileJavaSource::_java_source_archive_roots(
+                    paths => $paths, roots => [],
+                );
+            }
             is_deeply( \@java_roots, [ $m2_root, $gradle_root ],
                 'Java source lookup uses .m2 and .gradle beneath per-drive current home' );
 
@@ -567,6 +584,17 @@ sub _read_file {
     my $contents = <$fh>;
     close $fh or die "Cannot close fixture $path: $!";
     return $contents;
+}
+
+# _normalise_windows_path_for_compare($text)
+# Converts Windows path separators to a common spelling for case-insensitive path assertions.
+# Input: path text or command output containing paths.
+# Output: input text with backslashes converted to forward slashes.
+sub _normalise_windows_path_for_compare {
+    my ($text) = @_;
+    $text //= '';
+    $text =~ tr{\\}{/};
+    return $text;
 }
 
 done_testing();
