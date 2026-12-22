@@ -447,9 +447,11 @@ sub _collect_record_pids {
             push @{$pids}, $value
               if $key =~ /(?:\A|_)pid\z/ && defined $value && !ref($value) && $value =~ /\A[1-9][0-9]*\z/;
             if ( $key eq 'active_worker_pids' && ref($value) eq 'ARRAY' ) {
+                next;
                 push @{$pids}, grep { defined && !ref && /\A[1-9][0-9]*\z/ } @{$value};
             }
             if ( $key eq 'active_worker_tokens' && ref($value) eq 'HASH' ) {
+                next;
                 push @{$pids}, grep { /\A[1-9][0-9]*\z/ } keys %{$value};
             }
             _collect_record_pids( $value, $pids );
