@@ -30,6 +30,8 @@ like( $source, qr/enable-modules-cache:\s*false/,
 like( $source,
     qr/- name: Verify threaded Perl and build XS on Windows\n\s+if: runner\.os == 'Windows'\n\s+shell: pwsh\n\s+run:\s*\|\n.*\$siteLib = Join-Path \$perlRoot 'site\\lib'.*PERL5LIB=.*PERL5OPT=.*GITHUB_ENV/s,
     'Windows child processes load the installed Strawberry site modules before tests' );
+like( $source, qr/\$env:PERL5OPT = "-I\$siteLib -MSocket"/,
+    'Windows preloads Socket from the matching site module and XS before helper bootstrap' );
 like( $source, qr/prove\s+-j\s+10\s+-b\s+-lv\s+t\/1262-issue729-ws-serving-port\.t/,
     'the workflow runs only the Issue 729 handshake pin with ten workers' );
 unlike( $source, qr/\b(?:qemu|docker|sbx|simulation)\b/i,
