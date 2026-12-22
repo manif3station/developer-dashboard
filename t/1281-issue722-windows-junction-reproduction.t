@@ -69,9 +69,37 @@ my $ps_link = $linked_home;
 my $ps_target = $physical_home;
 $ps_link =~ s/'/''/g;
 $ps_target =~ s/'/''/g;
-my $create_junction = "New-Item -ItemType Junction -Path '$ps_link' -Target '$ps_target' -Force -ErrorAction Stop | Out-Null";
-my $junction_status = system( 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', $create_junction );
-BAIL_OUT("cannot create Windows junction (PowerShell exit=$junction_status)") if $junction_status != 0;
+my $verify_junction = join q{},
+    "\$ErrorActionPreference = 'Stop'; ",
+    "New-Item -ItemType Junction -Path '$ps_link' -Target '$ps_target' -Force -ErrorAction Stop | Out-Null; ",
+    "\$item = Get-Item -LiteralPath '$ps_link' -Force; ",
+    "\$details = (& fsutil.exe reparsepoint query '$ps_link' 2>&1 | Out-String); ",
+    "if (\$LASTEXITCODE -ne 0) { throw 'fsutil could not read junction reparse metadata' }; ",
+    "if (\$details -notmatch '(?i)0xA0000003') { throw 'reparse tag is not IO_REPARSE_TAG_MOUNT_POINT' }; ",
+    "\$expected = [IO.Path]::GetFullPath('$ps_target').TrimEnd('\\'); ",
+    "if (\$details.IndexOf(\$expected, [StringComparison]::OrdinalIgnoreCase) -lt 0) { throw 'reparse target does not match the staged physical home' }; ",
+    "Write-Output ('JUNCTION_LINKTYPE=' + \$item.LinkType); ",
+    "Write-Output ('JUNCTION_TARGET=' + (@(\$item.Target) -join '|')); ",
+    "Write-Output 'JUNCTION_REPARSE_TAG=0xA0000003'; ",
+    "Write-Output ('JUNCTION_REPARSE_DETAILS=' + (\$details -replace '[\\r\\n]+', ' '))";
+my ( $ps_err_fh, $ps_err_path ) = File::Temp::tempfile( UNLINK => 1 );
+binmode $ps_err_fh, ':raw';
+my $ps_err_dup = '>&' . fileno($ps_err_fh);
+my $ps_pid = IPC::Open3::open3( undef, my $ps_out_fh, $ps_err_dup,
+    'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', $verify_junction );
+die "cannot start PowerShell junction probe: $!" if !$ps_pid;
+binmode $ps_out_fh, ':raw';
+my $ps_stdout;
+{ local $/; $ps_stdout = <$ps_out_fh>; }
+waitpid $ps_pid, 0;
+my $junction_status = $?;
+seek $ps_err_fh, 0, 0 or die "cannot rewind PowerShell stderr: $!";
+my $ps_stderr;
+{ local $/; $ps_stderr = <$ps_err_fh>; }
+$ps_stdout = '' if !defined $ps_stdout;
+$ps_stderr = '' if !defined $ps_stderr;
+utf8::decode($ps_stdout) if !utf8::is_utf8($ps_stdout);
+utf8::decode($ps_stderr) if !utf8::is_utf8($ps_stderr);
 
 my $is_link = -l $linked_home ? 1 : 0;
 my $readlink_target = readlink $linked_home;
@@ -79,9 +107,14 @@ $ENV{HOME} = $linked_home;
 diag 'JUNCTION_PREMISE: path=' . $linked_home
     . '; target=' . $physical_home
     . '; -l=' . $is_link
-    . '; readlink=' . ( defined $readlink_target ? $readlink_target : '<undef>' );
-BAIL_OUT('Windows junction staging did not satisfy Perl -l/readlink premises; do not count this as a reproduction.')
-    if !$is_link || !defined $readlink_target || $readlink_target eq '';
+    . '; readlink=' . ( defined $readlink_target ? $readlink_target : '<undef>' )
+    . '; PowerShell/fsutil status=' . ( $junction_status >> 8 )
+    . '; metadata=[' . $ps_stdout . ']'
+    . '; stderr=[' . $ps_stderr . ']';
+BAIL_OUT('native reparse metadata did not prove a directory junction to the physical home; do not run the C render or count a reproduction.')
+    if ( ( $junction_status >> 8 ) != 0
+      || $ps_stdout !~ /^JUNCTION_REPARSE_TAG=0xA0000003$/m
+      || $ps_stdout !~ /^JUNCTION_TARGET=/m );
 
 local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state;
 my $paths = Developer::Dashboard::PathRegistry->new(
@@ -218,7 +251,7 @@ Run this file on Linux for lexical checks and on the dedicated C<windows-2025> G
 
 =head1 HOW IT WORKS
 
-The Windows leg makes a physical home and a directory junction, records the Perl C<-l> and C<readlink> premises, and uses Perl to create one state root containing an active collector, a stopped collector, and runtime metadata. It then invokes the C ps1 helper through the junction spelling and reports the state-root count, collector visibility, and metadata byte comparison. It classifies either a reproduced split or an already-correct result so Issue 722 can stop before implementation when the stated defect is absent.
+The Windows leg makes a physical home and a directory junction, then uses native C<fsutil> reparse-point metadata to verify the mount-point tag and physical target. It records Perl C<-l> and C<readlink> results as observations; Strawberry Perl may report false and undefined for a real junction. The test stops before identity comparison and C rendering only when native reparse metadata is absent or does not confirm the expected junction. After that premise is proven, Perl creates one state root containing an active collector, a stopped collector, and runtime metadata. The test invokes the C ps1 helper through the junction spelling and reports the state-root count, collector visibility, and metadata byte comparison. It classifies either a reproduced split or an already-correct result so Issue 722 can stop before implementation when the stated defect is absent.
 
 =head1 EXAMPLES
 
