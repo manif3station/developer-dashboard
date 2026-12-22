@@ -33,7 +33,10 @@ concurrency:
 
 jobs:
   ticket-native-test:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.ref == 'codex/issue-714'
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.ref == 'codex/issue-714' ||
+      github.event.pull_request.head.ref == 'test/issue714-utf8-bounded-length'
     name: Issue 714 - ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30

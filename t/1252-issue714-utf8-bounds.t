@@ -276,6 +276,14 @@ close $readme_fh or die "close $readme_path: $!";
 unlike( $readme_source, qr/\[UTF-8 prompt labels\]\(doc\/issue-714-utf8-labels\.md\)/,
     'the generated README does not carry a manual-only Markdown link absent from the canonical POD' );
 
+my $workflow_path = File::Spec->catfile( $REPO, '.github', 'workflows', 'issue-714-native-utf8.yml' );
+open my $workflow_fh, '<:raw', $workflow_path or die "read $workflow_path: $!";
+local $/;
+my $workflow_source = <$workflow_fh>;
+close $workflow_fh or die "close $workflow_path: $!";
+like( $workflow_source, qr/github\.event\.pull_request\.head\.ref\s*==\s*['"]test\/issue714-utf8-bounded-length['"]|github\.event\.pull_request\.head\.ref\s+in\s+\[[^\]]*['"]test\/issue714-utf8-bounded-length['"]/,
+    'the native proof workflow admits the actual Issue 714 pull request source branch' );
+
 my $header = File::Spec->catfile( $REPO, 'xlib', 'Ps1Engine.h' );
 open my $header_fh, '<:raw', $header or die "read $header: $!";
 local $/;
@@ -377,6 +385,8 @@ t/1252-issue714-utf8-bounds.t - bound UTF-8 sizing in the C prompt engine
 =head1 PURPOSE
 
 This ticket-only test compiles the shared UTF-8 bounds header into a temporary probe on every platform. Unix also compiles the full C prompt engine header and judges the tmux renderer path.
+
+It also checks that the native proof workflow accepts the actual Issue 714 pull request source branch, so PR-triggered native evidence cannot silently skip.
 
 =head1 WHY IT EXISTS
 
