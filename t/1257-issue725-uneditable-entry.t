@@ -86,6 +86,7 @@ use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::PageStore;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::SkillDispatcher;
 use Developer::Dashboard::Web::App;
 
 delete @ENV{ grep { /^DEVELOPER_DASHBOARD_/ } keys %ENV };
@@ -689,6 +690,22 @@ my $skill_bad   = "CORRUPT SKILL725 {{{\n";
 write_bytes( "$skill_dir/index",  $skill_index );
 write_bytes( "$skill_dir/bad725", $skill_bad );
 {
+    local *Developer::Dashboard::Web::App::_resolve_skill_route_spec = sub {
+        return {
+            skill_name     => 'skill725',
+            skill_layers   => ['test-layer'],
+            route_segments => ['index'],
+        };
+    };
+    local *Developer::Dashboard::SkillDispatcher::_page_location = sub {
+        die "725 skill page lookup failure\n";
+    };
+    my $error = eval { $app->_skill_file_standing('skill725/index'); 1 };
+    ok( !$error, '725 skill standing lookup exposes dispatcher failures' );
+    like( $@, qr/725 skill page lookup failure/,
+        '725 skill standing lookup does not mistake a dispatcher failure for a missing file' );
+}
+{
     my $bare = request( path => '/app/skill725/bookmarks/index' );
     ok( $bare->[0] == 200 && index( $bare->[2], 'SK725' ) >= 0,
         '725 premise: the valid alias bare road serves the skill marker' );
@@ -983,7 +1000,9 @@ road with no saveable blank, meta names by name, skill alias
 and direct valid and corrupt, explicit blank-editor recovery,
 layered invalid write targets, and the working controls. It also
 keeps the ordinary saved-index root redirect intact after the
-recovery link is followed with an index page present.
+recovery link is followed with an index page present. A skill
+dispatcher error must propagate rather than make an existing
+skill page appear missing and saveable.
 
 =head1 WHY IT EXISTS
 

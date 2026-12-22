@@ -2193,13 +2193,15 @@ my $META_ENTRY_WORDS =
 # Whether a skill dashboard file stands for one id, direct or
 # through its bookmarks/ alias in its place only, judged by the
 # dispatcher's own location face so corrupt content stands
-# exactly as valid content does.
+# exactly as valid content does. Route lookup errors propagate so
+# a broken dispatcher cannot turn a standing skill file into a
+# saveable missing destination.
 # Input: canonical page id. Output: boolean.
 sub _skill_file_standing {
     my ( $self, $id ) = @_;
     my @ids = ($id);
     my @segments = grep { $_ ne '' } split m{/+}, $id;
-    my $spec = eval { $self->_resolve_skill_route_spec(@segments) };
+    my $spec = $self->_resolve_skill_route_spec(@segments);
     my @route = $spec ? @{ $spec->{route_segments} || [] } : ();
     if ( $spec && @route > 1 && $route[0] eq 'bookmarks' ) {
         push @ids, join '/', $spec->{skill_name}, @route[ 1 .. $#route ];
@@ -2207,13 +2209,12 @@ sub _skill_file_standing {
     for my $candidate (@ids) {
         my @parts = grep { $_ ne '' } split m{/+}, $candidate;
         next if !@parts;
-        my $route_spec = eval { $self->_resolve_skill_route_spec(@parts) };
+        my $route_spec = $self->_resolve_skill_route_spec(@parts);
         next if !$route_spec || !@{ $route_spec->{skill_layers} || [] };
         my @route_segments = @{ $route_spec->{route_segments} || [] };
         my $route_id = @route_segments ? join( '/', @route_segments ) : 'index';
-        my ($file) = eval {
+        my ($file) =
             $self->_skill_dispatcher->_page_location( $route_spec->{skill_name}, $route_id );
-        };
         return 1 if defined $file;
     }
     return 0;
