@@ -1340,14 +1340,17 @@ sub _expand_config_path {
 
     my $home = $self->{paths}->home;
     return $home if defined $home && $path eq '$HOME';
-    if ( defined $home && $path =~ /^\$HOME([\\\/])/) {
-        my $tail = substr( $path, 6 );
-        return $tail eq '' ? $home : $self->{paths}->home_path( grep { length } split m{[\\\/]+}, $tail );
+    my $separator_re = $^O eq 'MSWin32' ? qr{[\\/]+} : qr{/+};
+    if ( defined $home && $path =~ /^\$HOME(?=$separator_re)/ ) {
+        my $tail = substr( $path, 5 );
+        $tail =~ s/\A$separator_re//;
+        return $tail eq '' ? $home : $self->{paths}->home_path( grep { length } split $separator_re, $tail );
     }
     return $home if defined $home && $path eq '~';
-    if ( defined $home && $path =~ m{^~[\\\/]}) {
+    if ( defined $home && $path =~ m{^~(?=$separator_re)} ) {
         my $tail = substr( $path, 2 );
-        return $tail eq '' ? $home : $self->{paths}->home_path( grep { length } split m{[\\\/]+}, $tail );
+        $tail =~ s/\A$separator_re//;
+        return $tail eq '' ? $home : $self->{paths}->home_path( grep { length } split $separator_re, $tail );
     }
 
     return $path;

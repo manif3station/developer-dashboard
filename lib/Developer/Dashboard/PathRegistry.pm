@@ -95,7 +95,7 @@ sub home { $_[0]->{home} }
 sub home_path {
     my ( $self, @parts ) = @_;
     my $path = File::Spec->catdir( $self->home, @parts );
-    $path =~ s/\A([A-Za-z]:)[\\\/]/$1/ if $self->home =~ /\A[A-Za-z]:\z/;
+    $path =~ s/\A([A-Za-z]:)\\/$1/ if $self->home =~ /\A[A-Za-z]:\z/;
     return $path;
 }
 
@@ -2466,7 +2466,37 @@ dashboard runtime, shell helpers, and background services.
 
 =head2 new
 
-Construct the path registry.
+Construct the path registry from C<home> and optional application, working
+directory, workspace, project, and named-path values. A bare Windows drive
+home is resolved once to that drive's current directory. Returns a
+C<Developer::Dashboard::PathRegistry> object. For example:
+
+  my $paths = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
+
+=head2 normalize_home
+
+Normalize a supplied home directory for the current execution platform. On
+Windows a bare drive such as C<C:> resolves to that drive's current directory;
+all other values, including drive-relative paths with a child and rooted
+paths, are preserved. On other platforms the input is returned unchanged.
+Accepts a home string (or a class and home string) and returns the normalized
+string, or the original undefined value. For example:
+
+  my $home = Developer::Dashboard::PathRegistry::normalize_home($ENV{HOME});
+
+=head2 home_path
+
+Join zero or more child components beneath the registry home. The join keeps a
+bare drive-relative home drive-relative under Windows semantics. Accepts a
+registry object and child path components, and returns the joined path string.
+For example:
+
+  my $config = $paths->home_path('.developer-dashboard', 'config');
+
+=head2 home, app_name
+
+Return the configured home directory or application name. Each accepts only
+the registry object and returns the corresponding string.
 
 =head2 resolve_dir, resolve_any, locate_projects, locate_dirs_under, current_project_root, project_root_for
 

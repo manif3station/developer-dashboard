@@ -739,28 +739,33 @@ sub _strip_env_comments {
 sub _expand_env_value {
     my ( $class, %args ) = @_;
     my $value = defined $args{value} ? $args{value} : '';
-    # A leading tilde expands to the home directory, but on Windows the
-    # home uses backslashes while the remainder keeps its forward slash,
-    # producing a mixed-separator path that never equals the native form.
-    # Canonicalize the joined path so the expansion is separator-clean.
-    # With no home set the value is left untouched, as before.
-    if ( $value =~ /\A~(?=[\\\/]|\z)/ && defined $ENV{HOME} && $ENV{HOME} ne '' ) {
-        my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
-        my $tail = substr( $value, 1 );
-        $tail =~ s{\A[\\\/]+}{};
-        $value = $tail eq '' ? $paths->home : $paths->home_path( grep { length } split m{[\\\/]+}, $tail );
-    }
-    if ( $value =~ /\A\$HOME(?=[\\\/]|\z)/ && defined $ENV{HOME} && $ENV{HOME} ne '' ) {
-        my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
-        my $tail = substr( $value, 5 );
-        $tail =~ s{\A[\\\/]+}{};
-        $value = $tail eq '' ? $paths->home : $paths->home_path( grep { length } split m{[\\\/]+}, $tail );
-    }
-    if ( $value =~ /\A\$\{HOME\}(?=[\\\/]|\z)/ && defined $ENV{HOME} && $ENV{HOME} ne '' ) {
-        my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
-        my $tail = substr( $value, 7 );
-        $tail =~ s{\A[\\\/]+}{};
-        $value = $tail eq '' ? $paths->home : $paths->home_path( grep { length } split m{[\\\/]+}, $tail );
+    # Expand only the leading home marker, retaining the inserted home as a
+    # literal value while ordinary variables in the original tail are expanded.
+    my $home_token;
+    if ( defined $ENV{HOME} && $ENV{HOME} ne '' ) {
+        my $separator_re = File::Spec->catdir( 'probe', 'child' ) =~ /\\/
+          ? qr{[\\/]+}
+          : qr{/+};
+        my ($marker, $tail);
+        if ( $value =~ /\A~(?=$separator_re|\z)/ ) {
+            ($marker, $tail) = ( '~', substr( $value, 1 ) );
+        }
+        elsif ( $value =~ /\A\$HOME(?=$separator_re|\z)/ ) {
+            ($marker, $tail) = ( '$HOME', substr( $value, 5 ) );
+        }
+        elsif ( $value =~ /\A\$\{HOME\}(?=$separator_re|\z)/ ) {
+            ($marker, $tail) = ( '${HOME}', substr( $value, 7 ) );
+        }
+        if ( defined $marker ) {
+            my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
+            my $suffix = substr( $value, length($marker) );
+            $suffix =~ s/\A$separator_re//;
+            my @parts = grep { length } split $separator_re, $suffix;
+            $home_token = "\0DD_HOME_LITERAL\0";
+            $home_token .= 'X' while index( $value, $home_token ) >= 0 || index( $ENV{HOME}, $home_token ) >= 0;
+            my $literal_paths = Developer::Dashboard::PathRegistry->new( home => $home_token );
+            $value = @parts ? $literal_paths->home_path(@parts) : $home_token;
+        }
     }
     $value =~ s/\$\{([^}]+)\}/$class->_expand_braced_env_expression(
         expression => $1,
@@ -768,6 +773,9 @@ sub _expand_env_value {
         line_no    => $args{line_no},
     )/ge;
     $value =~ s/\$([A-Za-z_][A-Za-z0-9_]*)/$class->_lookup_env_symbol($1)/ge;
+    $value =~ s/\Q$home_token\E/$ENV{HOME}/ if defined $home_token;
+    $value =~ s/\A([A-Za-z]:)\\/$1/
+      if defined $home_token && $ENV{HOME} =~ /\A[A-Za-z]:\z/ && File::Spec->catdir( 'probe', 'child' ) =~ /\\/;
     return $value;
 }
 

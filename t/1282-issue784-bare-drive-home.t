@@ -100,6 +100,46 @@ my $posix_registry = Developer::Dashboard::PathRegistry->new( home => $sandbox )
 is( $posix_registry->home_runtime_path,
     File::Spec->catdir( $sandbox, '.developer-dashboard' ),
     'POSIX home runtime path keeps its native rooted spelling' );
+my $posix_c_drive_name = Developer::Dashboard::PathRegistry->new( home => 'C:' );
+is( $posix_c_drive_name->home_path('projects'), File::Spec->catdir( 'C:', 'projects' ),
+    'POSIX home named C: retains the native directory separator' );
+my $posix_config = Developer::Dashboard::Config->for_path_config($posix_registry);
+is( $posix_config->_expand_config_path('$HOME/a\\b'), File::Spec->catfile( $sandbox, 'a\\b' ),
+    'Config preserves a literal backslash in a POSIX home-relative target' );
+is_deeply( $posix_config->_expand_path_aliases( { fixture => '$HOME/a\\b' } ),
+    { fixture => File::Spec->catfile( $sandbox, 'a\\b' ) },
+    'Config aliases preserve a literal backslash in POSIX targets' );
+{
+    local %ENV = %ENV;
+    local $ENV{HOME} = $sandbox;
+    delete $ENV{cash};
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '$HOME/a\\b', file => 'fixture', line_no => 1 ),
+        File::Spec->catfile( $sandbox, 'a\\b' ),
+        'EnvLoader preserves a literal backslash in a POSIX home-relative component' );
+    $ENV{HOME} = "$sandbox/\$cash";
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '$HOME/cache', file => 'fixture', line_no => 1 ),
+        "$sandbox/\$cash/cache",
+        'EnvLoader does not expand variable syntax inside the inserted HOME value' );
+}
+if ( $^O ne 'MSWin32' ) {
+    my $original_cwd = getcwd();
+    chdir $sandbox or die "Cannot enter POSIX SkillDispatcher sandbox: $!";
+    my $posix_drive_named_home = 'C:profile';
+    make_path( File::Spec->catdir( $posix_drive_named_home, 'perl5', 'lib', 'perl5' ) );
+    my $posix_dispatcher_paths = Developer::Dashboard::PathRegistry->new( home => $posix_drive_named_home );
+    my $posix_manager = Developer::Dashboard::SkillManager->new( paths => $posix_dispatcher_paths );
+    my $posix_dispatcher = bless { manager => $posix_manager }, 'Developer::Dashboard::SkillDispatcher';
+    my %posix_skill_env = $posix_dispatcher->skill_env(
+        skill_name => 'fixture', skill_path => File::Spec->catdir( $sandbox, 'fixture-skill' ), command => 'probe',
+    );
+    my $expected_posix_lib = File::Spec->catdir( $posix_drive_named_home, 'perl5', 'lib', 'perl5' );
+    like( $posix_skill_env{PERL5LIB} || '',
+        qr/(?:\A|\Q$Config::Config{path_sep}\E)\Q$expected_posix_lib\E(?:\Q$Config::Config{path_sep}\E|\z)/,
+        'SkillDispatcher uses the execution platform separator for a POSIX home named C:profile' );
+    chdir $original_cwd or die "Cannot restore cwd after POSIX SkillDispatcher pin: $!";
+}
 _behavioral_path_pins();
 _native_windows_scratch_drive_pins();
 
@@ -133,23 +173,27 @@ for my $seat (@home_join_seats) {
         "$relative_path $seat_name calls central $helper" );
 }
 
-my $workflow = _read_source('.github/workflows/issue-784-native-platform.yml');
-$workflow =~ s/\r\n/\n/g;
-for my $runner ( qw(ubuntu-24.04 ubuntu-24.04-arm windows-2025) ) {
-    like( $workflow, qr/\b\Q$runner\E\b/, "$runner runs the Issue 784 native test" );
+my $workflow_path = File::Spec->catfile( '.github', 'workflows', 'issue-784-native-platform.yml' );
+SKIP: {
+    skip 'checkout workflow metadata is absent from this release tree', 9 if !-f $workflow_path;
+    my $workflow = _read_source('.github/workflows/issue-784-native-platform.yml');
+    $workflow =~ s/\r\n/\n/g;
+    for my $runner ( qw(ubuntu-24.04 ubuntu-24.04-arm windows-2025) ) {
+        like( $workflow, qr/\b\Q$runner\E\b/, "$runner runs the Issue 784 native test" );
+    }
+    like( $workflow, qr/branches:\s*\[\s*revolution\s*\]/,
+        'the native proof workflow runs for pull requests targeting revolution' );
+    like( $workflow, qr/branches:\s*\[\s*codex\/issue-784\s*\]/,
+        'push runs are scoped to the Issue 784 branch' );
+    like( $workflow, qr/prove\s+-j\s+10\s+-b\s+-lv\s+-Ilib\s+-Iblib\/lib\s+-Iblib\/arch\s+t\/1282-issue784-bare-drive-home\.t/,
+        'native workflow runs only the Issue 784 path regression test' );
+    unlike( $workflow, qr/prove\s+(?:-[^\s]*\s+)*t(?:\s|$)/m,
+        'native workflow does not run the full test suite' );
+    like( $workflow, qr/- name: Windows AMD64\n\s+os: windows-2025/,
+        'native filesystem checks have a Windows runner in the matrix' );
+    like( $workflow, qr/- name: Run Issue 784 test on Windows\n\s+if: runner\.os == 'Windows'\n\s+shell: pwsh/s,
+        'the Windows matrix leg runs the native fixture under PowerShell' );
 }
-like( $workflow, qr/branches:\s*\[\s*revolution\s*\]/,
-    'the native proof workflow runs for pull requests targeting revolution' );
-like( $workflow, qr/branches:\s*\[\s*codex\/issue-784\s*\]/,
-    'push runs are scoped to the Issue 784 branch' );
-like( $workflow, qr/prove\s+-j\s+10\s+-b\s+-lv\s+-Ilib\s+-Iblib\/lib\s+-Iblib\/arch\s+t\/1282-issue784-bare-drive-home\.t/,
-    'native workflow runs only the Issue 784 path regression test' );
-unlike( $workflow, qr/prove\s+(?:-[^\s]*\s+)*t(?:\s|$)/m,
-    'native workflow does not run the full test suite' );
-like( $workflow, qr/- name: Windows AMD64\n\s+os: windows-2025/,
-    'native filesystem checks have a Windows runner in the matrix' );
-like( $workflow, qr/- name: Run Issue 784 test on Windows\n\s+if: runner\.os == 'Windows'\n\s+shell: pwsh/s,
-    'the Windows matrix leg runs the native fixture under PowerShell' );
 
 {
     local %ENV = %ENV;
@@ -172,18 +216,16 @@ ok( $entrypoint =~ /\$ENV\{HOME\}\s*=\s*\$intake_home/,
     'd2 writes normalized intake back to HOME for hook-key consumers' );
 my ($hook_key_source) = $entrypoint =~ /(sub _command_hook_result_key\s*\{.*?^\})/ms;
 die 'Unable to locate d2 command-hook result-key seam' if !defined $hook_key_source;
-{
-    no strict 'refs';
-    eval $hook_key_source;
-    die "Unable to compile d2 command-hook result-key seam: $@" if $@;
-}
+$hook_key_source =~ s/\Asub _command_hook_result_key/sub/;
+my $d2_command_hook_result_key = eval $hook_key_source;
+die "Unable to compile d2 command-hook result-key seam: $@" if $@;
 {
     local %ENV = %ENV;
     local @File::Spec::ISA = ('File::Spec::Win32');
     $ENV{HOME} = 'Z:\\Users\\casey';
     my $hook_path = 'Z:\\Users\\casey\\.developer-dashboard\\cli\\help.d\\same-hook';
     my $expected_key = File::Spec->abs2rel( $hook_path, $ENV{HOME} );
-    is( _command_hook_result_key($hook_path), $expected_key,
+    is( $d2_command_hook_result_key->($hook_path), $expected_key,
         'd2 command-hook result keys are relative to the normalized bare-drive home' );
 }
 
@@ -203,7 +245,7 @@ my $home_path = $registry->can('home_path');
 
 # _behavioral_path_pins()
 # Exercises lexical home-path behavior across named production seats on every host.
-# Input: none; creates only a temporary POSIX sandbox for the SkillDispatcher pin.
+# Input: none; uses the already-created temporary POSIX sandbox for a SkillDispatcher pin.
 # Output: emits Test::More assertions and returns no meaningful value.
 sub _behavioral_path_pins {
     no warnings 'redefine';
@@ -215,21 +257,6 @@ sub _behavioral_path_pins {
     my $skills = Developer::Dashboard::SkillManager->new( paths => $paths );
     is( $skills->_shared_perl_root, 'C:perl5',
         'SkillManager shared perl5 root stays drive-relative' );
-    my $skill_path = File::Spec->catdir( 'C:', 'fixture-skill' );
-    my %dispatcher = ( manager => $skills );
-    my $dispatcher = bless \%dispatcher, 'Developer::Dashboard::SkillDispatcher';
-    my $original_cwd = getcwd();
-    chdir $sandbox or die "Cannot enter SkillDispatcher lexical sandbox: $!";
-    my $shared_lib_fixture = File::Spec->catdir( 'C:perl5', 'lib', 'perl5' );
-    make_path($shared_lib_fixture);
-    my %skill_env = $dispatcher->skill_env(
-        skill_name => 'fixture', skill_path => $skill_path, command => 'probe',
-    );
-    remove_tree($shared_lib_fixture);
-    chdir $original_cwd or die "Cannot restore cwd after SkillDispatcher lexical sandbox: $!";
-    like( $skill_env{PERL5LIB} || '', qr{(?:\A|;)C:perl5[\\/]lib[\\/]perl5(?:;|\z)},
-        'SkillDispatcher derives shared perl5 lookup from drive-relative home when present' );
-
     my $config = Developer::Dashboard::Config->for_path_config($paths);
     is( $config->_expand_config_path('$HOME/config'), 'C:config',
         'Config $HOME expansion keeps a bare-drive child drive-relative' );
@@ -284,7 +311,7 @@ sub _behavioral_path_pins {
 # Output: emits Test::More assertions, with named skips off Windows or when SUBST is unavailable.
 sub _native_windows_scratch_drive_pins {
     SKIP: {
-        skip 'native drive IO is only exercised on Windows; File::Spec lexical pins run on other hosts', 43
+        skip 'native drive IO is only exercised on Windows; File::Spec lexical pins run on other hosts', 44
           if $^O ne 'MSWin32';
 
         my $old_cwd = getcwd();
@@ -300,7 +327,7 @@ sub _native_windows_scratch_drive_pins {
         }
         if ( !$mapped ) {
             remove_tree($scratch);
-            skip 'no unused drive letter could be mapped with the native subst command', 43;
+            skip 'no unused drive letter could be mapped with the native subst command', 44;
         }
         ( $ISSUE784_SUBST_DRIVE, $ISSUE784_SUBST_SCRATCH, $ISSUE784_SUBST_ORIGINAL_CWD ) =
           ( $drive, $scratch, $old_cwd );
@@ -345,10 +372,10 @@ sub _native_windows_scratch_drive_pins {
             $ENV{USERPROFILE} = File::Spec->catdir( $root, 'Users', 'wrong-profile' );
             my $hook_path = File::Spec->catfile( $current, '.developer-dashboard', 'cli', 'help.d', 'same-hook' );
             my $normalized_hook_key = File::Spec->abs2rel( $hook_path, $current );
-            isnt( _command_hook_result_key($hook_path), $normalized_hook_key,
+            isnt( $d2_command_hook_result_key->($hook_path), $normalized_hook_key,
                 'raw bare-drive HOME would produce a different d2 command-hook result key' );
             $ENV{HOME} = $resolved;
-            is( _command_hook_result_key($hook_path),
+            is( $d2_command_hook_result_key->($hook_path),
                 $normalized_hook_key,
                 'native d2 command-hook key uses normalized per-drive HOME' );
             $ENV{HOME} = "$drive:";
@@ -419,7 +446,19 @@ sub _native_windows_scratch_drive_pins {
 
             my $source_lib = File::Spec->catdir( $current, 'perl5', 'lib' );
             my $source_bin = File::Spec->catdir( $current, 'perl5', 'bin' );
-            make_path( $source_lib, $source_bin );
+            my $shared_perl_lib = File::Spec->catdir( $current, 'perl5', 'lib', 'perl5' );
+            make_path( $source_lib, $source_bin, $shared_perl_lib );
+            my $skill_manager = Developer::Dashboard::SkillManager->new( paths => $paths );
+            my $skill_dispatcher = bless { manager => $skill_manager }, 'Developer::Dashboard::SkillDispatcher';
+            my %native_skill_env = $skill_dispatcher->skill_env(
+                skill_name => 'fixture',
+                skill_path => File::Spec->catdir( $current, 'fixture-skill' ),
+                command    => 'probe',
+            );
+            my $native_skill_lib = File::Spec->catdir( $shared_perl_lib );
+            like( $native_skill_env{PERL5LIB} || '',
+                qr/(?:\A|\Q$Config::Config{path_sep}\E)\Q$native_skill_lib\E(?:\Q$Config::Config{path_sep}\E|\z)/,
+                'SkillDispatcher includes the per-drive shared library using the execution platform separator' );
             _write_file( File::Spec->catfile( $source_lib, 'marker.pm' ), "1;\n" );
             _write_file( File::Spec->catfile( $source_bin, 'marker-tool' ), "fixture\n" );
             my $source_output = '';
@@ -670,7 +709,7 @@ From the repository root, run:
 
   prove -lv t/1282-issue784-bare-drive-home.t
 
-The lexical pins run on every host. The Windows-only IO section uses a temporary directory mapped through C<subst> to an unused drive letter, enters a per-drive current directory under that mapping, and then uses the bare drive as HOME. It verifies the mapping resolves the current directory inside the fixture before creating any canaries. It also checks HOMEDRIVE with dot and rooted HOMEPATH values, pins the d2 command-hook key against the raw and normalized HOME values, and rejects a helper planted only at the mapped drive root through both candidate enumeration and the asset resolver. If the test is not running on Windows, its 43 native assertions have a named skip. If no unused letter can be mapped with C<subst>, the same assertions are skipped with that explicit reason.
+The lexical pins run on every host. The Windows-only IO section uses a temporary directory mapped through C<subst> to an unused drive letter, enters a per-drive current directory under that mapping, and then uses the bare drive as HOME. It verifies the mapping resolves the current directory inside the fixture before creating any canaries. It also checks HOMEDRIVE with dot and rooted HOMEPATH values, pins the d2 command-hook key against the raw and normalized HOME values, and rejects a helper planted only at the mapped drive root through both candidate enumeration and the asset resolver. If the test is not running on Windows, its 44 native assertions have a named skip. If no unused letter can be mapped with C<subst>, the same assertions are skipped with that explicit reason.
 
 
 The Windows fixture also verifies Config aliases and EnvLoader expansion/runtime-layer behavior with C<HOME> set to the bare mapped drive. Web/App must include the normalized home static root and exclude the mapped drive-root candidate. The fixture gives config and cli canary trees a broad Everyone read ACL with list-form C<icacls> calls, verifies the DACL is readable and not owner-only, and snapshots parsed ACE arrays returned by C<Developer::Dashboard::Platform::_windows_icacls_aces>. It runs the narrow doctor audit and shell-bootstrap fix seams, then compares DACL entries and canary bytes. It does not call full C<Doctor::run(fix =E<gt> 1)>, which could stage other managed files. A cleanup guard restores the original working directory, removes the SUBST mapping, and deletes the temporary directory even if a fixture assertion or IO operation dies.

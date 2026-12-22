@@ -2025,10 +2025,8 @@ sub _skill_env {
         }
     }
 
-    my $path_sep = $^O eq 'MSWin32' || $paths->home =~ /\A[A-Za-z]:/ ? ';' : $Config::Config{path_sep};
     my $child_env = Developer::Dashboard::PerlEnv->dashboard_child_env(
         extra    => \@perl5lib_extra,
-        path_sep => $path_sep,
     );
 
     return (
