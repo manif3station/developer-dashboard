@@ -420,9 +420,14 @@ sub _read_state_record {
     $! = 0;
     my $raw = <$fh>;
     if ( !defined $raw ) {
-        my $error = $! || 'record read returned no data';
-        close $fh;
-        return ( undef, "Unable to read state record $path: $error" );
+        if ( !$! && eof $fh ) {
+            $raw = '';
+        }
+        else {
+            my $error = $! || 'record read returned no data';
+            close $fh;
+            return ( undef, "Unable to read state record $path: $error" );
+        }
     }
     close $fh
       or return ( undef, "Unable to close state record $path: $!" );

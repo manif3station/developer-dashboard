@@ -336,7 +336,11 @@ ok( grep( { $_->{path} eq $live_supervisor } @{ $supervisor_result->{retained} }
 SKIP: {
     my $live_proven_runner = $keeper->_collector_runner;
     my $live_proven_token = $live_proven_runner->_loop_start_token($current_pid);
-    skip 'process start-token inspection is unavailable on this platform', 3 if !defined $live_proven_token;
+    if ( !defined $live_proven_token ) {
+        skip 'process start-token inspection is unsupported on this operating system', 3
+          if $^O !~ /\A(?:linux|darwin|MSWin32)\z/;
+        die "Unable to inspect the current process start token on supported platform $^O";
+    }
     my %live_proven_token_field = defined $live_proven_token->{ticks}
       ? ( startticks => $live_proven_token->{ticks} )
       : ( starttime => $live_proven_token->{started} );
