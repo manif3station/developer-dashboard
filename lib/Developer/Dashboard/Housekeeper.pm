@@ -558,20 +558,22 @@ sub _read_state_metadata {
     close $fh
       or return _state_metadata_result( $want_error, undef, "Unable to close runtime metadata $file: $!" );
     my $data = eval { json_decode_stored($raw) };
-    return _state_metadata_result( $want_error, undef, "Runtime metadata is invalid: $file" )
+    return _state_metadata_result( $want_error, undef, "Runtime metadata is invalid: $file", 'undef' )
       if !$data || ref($data) ne 'HASH';
     $data->{runtime_root} = _repaired_runtime_root( $data->{runtime_root} )
       if defined $data->{runtime_root} && !ref $data->{runtime_root};
     return _state_metadata_result( $want_error, $data, undef );
 }
 
-# _state_metadata_result($want_error, $metadata, $error)
+# _state_metadata_result($want_error, $metadata, $error, $scalar_error_mode)
 # Preserves the metadata reader's scalar API while exposing errors in list context.
-# Input: caller-context boolean, metadata hash reference or undef, error string or undef.
+# Input: caller-context boolean, metadata hash reference or undef, error string or undef,
+# and optional scalar error mode (die by default; undef preserves decode failures).
 # Output: metadata hash reference or undef in scalar context; metadata/error pair in list context.
 sub _state_metadata_result {
-    my ( $want_error, $metadata, $error ) = @_;
+    my ( $want_error, $metadata, $error, $scalar_error_mode ) = @_;
     return ( $metadata, $error ) if $want_error;
+    return if defined $error && defined $scalar_error_mode && $scalar_error_mode eq 'undef';
     die "$error\n" if defined $error;
     return $metadata;
 }

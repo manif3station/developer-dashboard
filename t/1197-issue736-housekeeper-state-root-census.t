@@ -448,6 +448,22 @@ is( ref($metadata_scalar), 'HASH', 'runtime metadata keeps its hash return in sc
 my ( $metadata_list, $metadata_list_error ) = $keeper->_read_state_metadata($metadata_read_race);
 is( ref($metadata_list), 'HASH', 'runtime metadata returns its hash in list context' );
 ok( !defined $metadata_list_error, 'a successful list-context metadata read has no error' );
+my $invalid_metadata = _state_root_fixture(
+    'issue736-invalid-runtime-metadata',
+    7200,
+    { 'runtime.json' => '[]' },
+);
+my $invalid_metadata_scalar;
+my $invalid_metadata_scalar_ok = eval {
+    $invalid_metadata_scalar = $keeper->_read_state_metadata($invalid_metadata);
+    1;
+};
+ok( $invalid_metadata_scalar_ok && !defined $invalid_metadata_scalar,
+    'invalid runtime metadata keeps its undef return in scalar context' );
+my ( $invalid_metadata_list, $invalid_metadata_error ) = $keeper->_read_state_metadata($invalid_metadata);
+ok( !defined $invalid_metadata_list, 'invalid runtime metadata has no hash in list context' );
+like( $invalid_metadata_error // '', qr/Runtime metadata is invalid/,
+    'list context reports an invalid runtime metadata reason' );
 my @metadata_read_retained;
 my $metadata_read_census_calls = 0;
 {
