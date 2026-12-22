@@ -26,7 +26,8 @@
   could resolve as successful. Tabs now converge on the next
   truthful tick, valid empty and hidden projections propagate,
   malformed config or missing managed inventory cannot authorise
-  deletion, macOS menu visibility follows the payload builder, and
+  deletion, malformed indicator records remain visible payload
+  failures, macOS menu visibility follows the payload builder, and
   closing frames carry the actual exit code or signal.
 - Restoring a collector after deleting all collectors could
   reuse the cached empty status response and prompt summary.

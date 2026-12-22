@@ -21,7 +21,8 @@
     windows do not wipe existing tabs, valid hidden and deleted
     collector projections converge, malformed config or missing
     managed inventory cannot authorise deletion, macOS menu
-    visibility follows the payload builder, and command closings
+    visibility follows the payload builder, malformed indicator
+    records still report payload failures, and command closings
     report their real exit code or signal so the browser rejects
     failures.
   - Status response and prompt-summary caches now follow the

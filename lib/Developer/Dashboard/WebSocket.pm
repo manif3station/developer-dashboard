@@ -3423,8 +3423,9 @@ sub _tick_producers {
 # and skill collectors itself. Hidden or macmenu-moved collectors cannot
 # produce a page row, so their empty projection is authoritative. Malformed or
 # unreadable config or missing managed inventory cannot authorise a wipe.
-# A config that cannot be read answers true: an unreadable
-# list must never license a wipe.
+# A malformed existing status record is different from missing inventory: it
+# must leave the payload builder's failure visible. Unreadable config, roots,
+# or status files answer true because uncertainty must never license a wipe.
 # Input: serving state.
 # Output: true when a visible collector stands configured or config is unknown.
 sub _collectors_visible_configured {
@@ -3455,7 +3456,19 @@ sub _collectors_visible_configured {
             ref($_) eq 'HASH' && $_->{managed_by_collector}
               && ( $_->{collector_name} // '' ) eq ( $job->{name} // '' )
         } $store->list_indicators;
-        return 1 if !@inventory;
+        if ( !@inventory ) {
+            my $paths = $store->{paths};
+            return 1 if !$paths || !$paths->can('indicators_roots');
+            for my $root ( $paths->indicators_roots ) {
+                my $file = File::Spec->catfile(
+                    $root, $job->{name}, 'status.json' );
+                next if !-e $file;
+                my $record = eval { $store->_read_indicator_file_uncached($file) };
+                return 1 if $@;
+                return 0 if !$record;
+            }
+            return 1;
+        }
         return 1 if $store->page_header_items(
             indicators => \@inventory,
             platform   => $platform,

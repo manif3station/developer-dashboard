@@ -920,6 +920,21 @@ SKIP: {
                 { status_host => { config => $config, prompt => { indicators => $indicators } } } ),
             'missing managed indicator inventory cannot authorise an empty projection' );
     }
+    my $macmenu_status = File::Spec->catfile(
+        $paths->indicator_dir('macmenu-test'), 'status.json' );
+    my $macmenu_original;
+    {
+        open my $macmenu_fh, '<', $macmenu_status
+          or die "cannot read $macmenu_status: $!";
+        local $/;
+        $macmenu_original = <$macmenu_fh>;
+        close $macmenu_fh;
+    }
+    write_file( $macmenu_status, "this is not json\n" );
+    ok( !Developer::Dashboard::WebSocket::_collectors_visible_configured(
+            { status_host => { config => $config, prompt => { indicators => $indicators } } } ),
+        'a corrupt indicator record does not turn a broken payload into a retained snapshot' );
+    write_file( $macmenu_status, $macmenu_original );
     close $a;
 
     # C. Exit shapes on the real wire.
@@ -1186,7 +1201,8 @@ even when the builder recovers with the rows unchanged. Successful
 empty projections when every configured collector is hidden must
 reach existing tabs and converge back when visibility returns. The
 malformed real-config declaration and missing managed inventory must
-not authorise an empty projection. Native macmenu visibility follows
+not authorise an empty projection, while malformed indicator records
+must remain visible payload failures. Native macmenu visibility follows
 the platform-specific page payload. The subscription-path markers prove
 that an empty or throwing builder
 was reached by the subscription itself, and the transient-row race
