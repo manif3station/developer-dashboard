@@ -508,12 +508,15 @@ sub _state_root_has_live_collectors {
         return "Supervisor PID entry cannot be safely rechecked: $supervisor_pidfile" if -l _ || !-f _;
         my ( $supervisor_pid, $supervisor_error, $supervisor_raw ) = $self->_read_collector_pidfile($supervisor_pidfile);
         return $supervisor_error if defined $supervisor_error;
-        if ( !exists $seen_before->{$supervisor_pidfile} || $seen_before->{$supervisor_pidfile} ne $supervisor_raw ) {
-            chomp $supervisor_pid if defined $supervisor_pid;
-            return "New or changed supervisor PID entry is empty or invalid: $supervisor_pidfile"
-              if !defined $supervisor_pid || $supervisor_pid !~ /\A[1-9][0-9]*\z/;
+        my $supervisor_unchanged = exists $seen_before->{$supervisor_pidfile}
+          && $seen_before->{$supervisor_pidfile} eq $supervisor_raw;
+        chomp $supervisor_pid if defined $supervisor_pid;
+        my $supervisor_pid_valid = defined $supervisor_pid && $supervisor_pid =~ /\A[1-9][0-9]*\z/;
+        return "New or changed supervisor PID entry is empty or invalid: $supervisor_pidfile"
+          if !$supervisor_unchanged && !$supervisor_pid_valid;
+        if ($supervisor_pid_valid) {
             my $supervisor_status = $self->_probe_state_pid($supervisor_pid);
-            return "Live or unproven supervisor PID appeared after state census: $supervisor_pidfile"
+            return "Live or unproven supervisor PID present at final recheck: $supervisor_pidfile"
               if !defined $supervisor_status || $supervisor_status;
         }
     }
@@ -551,16 +554,16 @@ sub _state_root_has_live_collectors {
             return "Collector PID entry cannot be safely read: $path" if !-f _;
             my ( $pid, $pid_error, $raw_pidfile ) = $self->_read_collector_pidfile($path);
             return $pid_error if defined $pid_error;
-            next if exists $seen_before->{$path}
-              && $seen_before->{$path} eq $raw_pidfile;
+            my $unchanged = exists $seen_before->{$path} && $seen_before->{$path} eq $raw_pidfile;
             chomp $pid if defined $pid;
+            next if $unchanged && ( !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ );
             return "New or changed collector PID entry is empty or invalid: $path"
-              if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+              if !$unchanged && ( !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ );
             # Issue 736 requires keeping live but identity-unproven holders. A
             # recycled PID may extend retention, but must not authorise deletion.
             my $pid_status = $self->_probe_state_pid($pid);
             if ( !defined $pid_status || $pid_status ) {
-                return "Live or unproven collector PID appeared after state census: $path";
+                return "Live or unproven collector PID present at final recheck: $path";
             }
         }
     }

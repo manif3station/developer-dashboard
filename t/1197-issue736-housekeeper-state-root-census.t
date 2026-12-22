@@ -468,8 +468,42 @@ my @supervisor_race_removed;
 }
 ok( -d $supervisor_start_race, 'a supervisor PID file appearing after census retains its state root' );
 is( scalar @supervisor_race_removed, 0, 'a post-census supervisor is not reported as removed' );
-like( $supervisor_race_retained[0]{reason} // '', qr/supervisor PID appeared/,
-    'post-census supervisor retention has an explicit reason' );
+like( $supervisor_race_retained[0]{reason} // '', qr/supervisor PID.*final recheck/,
+    'post-census supervisor retention identifies the final PID recheck' );
+
+my $reused_pid_race = _state_root_fixture(
+    'issue736-reused-pid-race',
+    7200,
+    {
+        'collectors/alpha.pid' => "$dead_pid_fixture\n",
+        'runtime.json'         => json_encode_stored({ runtime_root => '/gone/reused-pid' }),
+    },
+);
+my $reused_pid_probe_count = 0;
+my @reused_pid_retained;
+my @reused_pid_removed;
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::PathRegistry::state_base_root = sub {
+        return dirname($reused_pid_race);
+    };
+    local *Developer::Dashboard::Housekeeper::_probe_state_pid = sub {
+        my ( $self, $pid ) = @_;
+        is( $pid, "$dead_pid_fixture", 'the reused PID fixture is probed from its recorded numeric PID' );
+        $reused_pid_probe_count++;
+        return $reused_pid_probe_count == 1 ? 0 : 1;
+    };
+    @reused_pid_removed = $keeper->_cleanup_state_roots(
+        min_age_seconds => 60,
+        scanned         => { state_roots => 0 },
+        retained        => \@reused_pid_retained,
+    );
+}
+is( $reused_pid_probe_count, 2, 'an unchanged numeric PID is probed again at the final removal decision' );
+ok( -d $reused_pid_race, 'a PID that becomes live after census retains its state root' );
+is( scalar @reused_pid_removed, 0, 'a newly live reused PID is not reported as removed' );
+like( $reused_pid_retained[0]{reason} // '', qr/Live or unproven collector PID.*final recheck/,
+    'the reused live PID retention reason identifies the final check' );
 
 my $collector_read_race = _state_root_fixture(
     'issue736-collector-read-race',
