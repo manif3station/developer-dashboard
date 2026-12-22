@@ -1153,6 +1153,7 @@ my $JSON = JSON::PP->new->allow_nonref->canonical;
 {
     my @front = (
         File::Spec->catdir( $REPO, 'lib' ),
+        File::Spec->catdir( $REPO, 'blib', 'lib' ),
         File::Spec->catdir( $REPO, 'blib', 'arch' ),
     );
     $ENV{PERL5LIB} = join( $Config::Config{path_sep},
@@ -7581,6 +7582,8 @@ sub lan_ip {
       : undef;
     my $load_error = $loaded ? '' : ( $@ || '' );
     my $lan        = $loaded ? lan_ip() : undef;
+    die 'DD_REQUIRE_NON_LOOPBACK=1 but no reachable non-loopback peer can be presented'
+      if $ENV{DD_REQUIRE_NON_LOOPBACK} && $loaded && !$lan;
 
     SKIP: {
         skip 'this perl is built without interpreter threads', $WS_CELLS
@@ -7594,6 +7597,7 @@ sub lan_ip {
         # the server-start cell included, though the server needs
         # no LAN to start. The skip now stands after that cell.
 
+        chdir_to( File::Spec->tmpdir );
         my $home = Local::WebSocketProbe::make_home();
         $ENV{HOME} = $home;
         chdir_to( $home );
@@ -7650,7 +7654,11 @@ sub lan_ip {
         # not, and the cells would skip on every machine.
         Local::WebSocketProbe::set_web_config( $config,
             { host => '0.0.0.0', websocket_port => $port, ssl_subject_alt_names => [ $lan || '127.0.0.1' ] } );
-        my $server  = Developer::Dashboard::WebSocket->new( paths => $paths );
+        # The expiry control must outlive the real 45-second expiry
+        # window without being evicted by the independent idle-transport
+        # bound; keep that bound explicitly longer for this fixture.
+        my $server  = Developer::Dashboard::WebSocket->new(
+            paths => $paths, liveness_seconds => 90 );
         my $started = eval { $server->start; 1 };
         ok( $started, 'wide bind: the WebSocket server starts' );
 
@@ -7716,6 +7724,9 @@ sub lan_ip {
                 } );
             }
             close $probe_sock if $probe_sock;
+
+            die 'DD_REQUIRE_NON_LOOPBACK=1 but the non-loopback WebSocket peer gave no HTTP response'
+              if $ENV{DD_REQUIRE_NON_LOOPBACK} && ( !$probe_sock || !$answered );
 
             SKIP: {
                 # Ruth's pin check: silence on the LAN address alone
@@ -8100,8 +8111,14 @@ sub lan_ip {
                 ok( !@exp_echoed && !$input_reached->('after-exp-573'),
                     '(4) a send after the expiry bound never reaches the command - no echo, and nothing in its input marker' );
                 close $exp_sock if $exp_sock;
-                ok( still_streaming( $exp_stand, $exp_stand_id ),
-                    '(4) the control keeps streaming through the expiry' );
+                my $exp_stand_live = still_streaming( $exp_stand, $exp_stand_id );
+                ok( $exp_stand_live,
+                    '(4) the control keeps streaming through the expiry' )
+                  or do {
+                    my ( $after_control, $control_closed ) = read_frames( $exp_stand, 1 );
+                    diag( 'expiry control closed=' . ( $control_closed ? 1 : 0 )
+                          . ', frames=' . join( ' | ', @{$after_control} ) );
+                  };
                 close $exp_stand if $exp_stand;
                 }
             }
@@ -9568,6 +9585,7 @@ SEAM
           if !$Config::Config{useithreads};
         skip 'the WebSocket module did not load - red above', $LAN_CELLS if !$loaded;
         require Developer::Dashboard::Collector;
+        chdir_to( File::Spec->tmpdir );
         my $home = Local::WebSocketProbe::make_home();
         $ENV{HOME} = $home;
         chdir_to($home);
@@ -9663,6 +9681,8 @@ SEAM
                 # product's.
                 my ( $up, $status, $probe ) =
                   $ask->( $port, $lan, 'ws:cmd:lan573probe:wsfixture.lines?lan573', undef );
+                die 'DD_REQUIRE_NON_LOOPBACK=1 but the specific-address WebSocket peer gave no upgrade response'
+                  if $ENV{DD_REQUIRE_NON_LOOPBACK} && ( !defined $status || $status !~ /\S/ );
                 skip 'no non-loopback peer could be presented - no upgrade answer on the interface address', 11
                   if !defined $status || $status !~ /\S/;
                 my $gated = $up && ( join "\n", @{$probe} ) =~ /\Q$GATE_REFUSAL\E/;

@@ -260,6 +260,7 @@ my %ACTION_ORDER = (
 
 my %OPTIONS = (
     ask                       => [qw(--claude --codex --copilot --gemini --nova --model -m --file -f --new --reset --no-memory --docs)],
+    'auth revoke-sessions'   => [qw(--all)],
     api                       => [qw(--key --output -o)],
     'api ls'                  => [qw(--output -o --key)],
     'api add'                 => [qw(--key --secret --maybe-secret --route --output -o)],

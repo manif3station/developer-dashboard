@@ -1,0 +1,35 @@
+name: Issue 573 non-loopback WebSocket proof
+
+on:
+  pull_request:
+    branches: [revolution]
+    paths:
+      - 'lib/Developer/Dashboard/Auth.pm'
+      - 'lib/Developer/Dashboard/SessionStore.pm'
+      - 'lib/Developer/Dashboard/WebSocket.pm'
+      - 't/1180-issue573-session-revocation.t'
+      - '.github/workflows/issue573-nonloopback.yml'
+  push:
+    branches: [revolution]
+    paths:
+      - 'lib/Developer/Dashboard/Auth.pm'
+      - 'lib/Developer/Dashboard/SessionStore.pm'
+      - 'lib/Developer/Dashboard/WebSocket.pm'
+      - 't/1180-issue573-session-revocation.t'
+      - '.github/workflows/issue573-nonloopback.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  native-linux-nonloopback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DD_REQUIRE_NON_LOOPBACK: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Perl dependencies
+        run: cpanm --notest --installdeps --with-develop .
+      - name: Prove session revocation with a real non-loopback peer
+        run: prove -lv t/1180-issue573-session-revocation.t
