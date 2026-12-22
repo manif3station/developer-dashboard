@@ -628,7 +628,8 @@ inspected even when their names contain `.pid` or `.json`. A torn record is
 eligible for age-based removal only after the existing age threshold and only
 when the full walk finds no live holder. A collector loop record with an
 active or unknown status and no valid numeric PID also keeps its root. A
-managed collector that starts after the census is checked again before removal.
+live or unproven collector PID that appears after the census is checked again
+before removal.
 The housekeeper result names each retained root and gives the reason.
 
 For each path-registry instance, the account name used in the state-root path

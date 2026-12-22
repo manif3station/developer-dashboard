@@ -359,7 +359,7 @@ my $collector_start_race = _state_root_fixture(
         'runtime.json'        => json_encode_stored({ runtime_root => '/gone/racing' }),
     },
 );
-my ( $race_census_called, $race_probe_called, $race_probe_pid, $race_probe_name, $race_probe_root ) = (0);
+my $race_census_called = 0;
 my @race_retained;
 my @race_removed;
 {
@@ -377,11 +377,6 @@ my @race_removed;
         close $fh or die "Unable to close raced pidfile $pidfile: $!";
         return { retain => 0, reason => '' };
     };
-    local *Developer::Dashboard::CollectorRunner::_is_managed_loop_in_state_root = sub {
-        my ( $runner, $pid, $name, $root ) = @_;
-        ( $race_probe_called, $race_probe_pid, $race_probe_name, $race_probe_root ) = ( 1, $pid, $name, $root );
-        return 1;
-    };
     @race_removed = $keeper->_cleanup_state_roots(
         min_age_seconds => 60,
         scanned         => { state_roots => 0 },
@@ -389,16 +384,14 @@ my @race_removed;
     );
 }
 is( $race_census_called, 1, 'the collector-start race is staged after a completed census' );
-is( $race_probe_called, 1, 'a collector started after the census is checked before removal' );
-is_deeply( [ $race_probe_pid, $race_probe_name, $race_probe_root ],
-    [ $current_pid, 'alpha', $collector_start_race ],
-    'the post-census identity check uses the raced pidfile and scanned root' );
+is( $keeper->_probe_state_pid($current_pid), 1,
+    'the process used for the post-census race is live but has no collector identity proof' );
 ok( -d $collector_start_race, 'a collector starting between census and removal retains its root' );
 is( scalar @race_removed, 0, 'a post-census live collector is not reported as removed' );
 ok( grep( { $_->{path} eq $collector_start_race } @race_retained ),
     'housekeeping reports the root retained for the post-census collector' );
-like( $race_retained[0]{reason} // '', qr/Live managed collector remains/,
-    'the post-census identity check supplies the retained-root reason' );
+like( $race_retained[0]{reason} // '', qr/Live or unproven collector PID/,
+    'the post-census live PID check supplies the retained-root reason' );
 
 my $unknown_supervisor = _state_root_fixture(
     'issue736-unknown-supervisor-state',

@@ -251,7 +251,7 @@ sub _state_root_is_stale {
     $census ||= $self->_state_root_holder_census($dir);
     return 0 if $census->{retain};
     if ( $self->_state_root_has_live_collectors($dir) ) {
-        $census->{reason} = "Live managed collector remains in state root $dir";
+        $census->{reason} = "Live or unproven collector PID appeared after state census in $dir";
         return 0;
     }
 
@@ -454,7 +454,7 @@ sub _collect_record_pids {
 }
 
 # _state_root_has_live_collectors($dir)
-# Checks whether one state root gained a live managed collector after its census.
+# Checks whether a live or unproven collector PID appeared after the root census.
 # Input: state root directory path.
 # Output: boolean true when a collector pidfile still points at a live process.
 sub _state_root_has_live_collectors {
@@ -471,9 +471,9 @@ sub _state_root_has_live_collectors {
         my $pid = <$fh>;
         close $fh or die "Unable to close $pidfile: $!";
         chomp $pid if defined $pid;
-        next if !defined $pid || $pid !~ /\A\d+\z/;
-        my ($name) = $entry =~ /\A(.*)\.pid\z/;
-        if ( $name ne '' && $self->_collector_runner->_is_managed_loop_in_state_root( $pid, $name, $dir ) ) {
+        next if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+        my $pid_status = $self->_probe_state_pid($pid);
+        if ( !defined $pid_status || $pid_status ) {
             closedir $dh;
             return 1;
         }
