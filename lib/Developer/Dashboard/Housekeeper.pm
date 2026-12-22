@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Encode qw(decode encode FB_CROAK);
+use Errno qw(EPERM);
 use File::Path qw(remove_tree);
 use File::Spec;
 use Time::HiRes qw(time);
@@ -281,9 +282,10 @@ sub _state_root_holder_census {
     while ( my $directory = pop @pending ) {
         opendir my $dh, $directory
           or return { retain => 1, reason => "Unable to read state directory $directory: $!" };
-        my @entries = grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+        my ( $entries, $read_error ) = $self->_read_state_directory_entries( $dh, $directory );
+        return { retain => 1, reason => $read_error } if defined $read_error;
         closedir $dh or return { retain => 1, reason => "Unable to close state directory $directory: $!" };
-        for my $entry (@entries) {
+        for my $entry ( @{$entries} ) {
             my $path = File::Spec->catfile( $directory, $entry );
             my @info = lstat $path;
             return { retain => 1, reason => "Unable to inspect state entry $path: $!" } if !@info;
@@ -291,22 +293,18 @@ sub _state_root_holder_census {
                 return { retain => 1, reason => "State entry is a symbolic link and its holder cannot be ruled out: $path" };
             }
             if ( -d _ ) {
-                if ( $entry =~ /(?:\.pid|\.json)(?:\z|\.)/ ) {
+                my $relative = File::Spec->abs2rel( $path, $dir );
+                if ( $self->_is_state_record_directory($relative) ) {
                     return { retain => 1, reason => "State record is a directory and cannot be read: $path" };
                 }
-                push @pending, $path;
+                push @pending, File::Spec->catdir( $directory, $entry );
                 next;
             }
             next if !-f _;
             next if $entry !~ /(?:\.pid|\.json)(?:\z|\.)/;
 
-            open my $fh, '<:raw', $path
-              or return { retain => 1, reason => "Unable to read state record $path: $!" };
-            local $/;
-            my $raw = <$fh>;
-            defined $raw or $raw = '';
-            close $fh
-              or return { retain => 1, reason => "Unable to close state record $path: $!" };
+            my ( $raw, $record_error ) = $self->_read_state_record($path);
+            return { retain => 1, reason => $record_error } if defined $record_error;
 
             my @pids;
             my $is_pidfile = $entry =~ /\.pid(?:\z|\.)/ ? 1 : 0;
@@ -340,16 +338,85 @@ sub _state_root_holder_census {
             }
             for my $pid (@pids) {
                 next if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+                my $pid_status = $self->_probe_state_pid($pid);
+                return { retain => 1, reason => "PID $pid in $path exists but cannot be ruled out (EPERM)" }
+                  if !defined $pid_status;
                 return { retain => 1, reason => "Live PID $pid is named by state record $path" }
-                  if kill 0, $pid;
+                  if $pid_status;
             }
         }
     }
     return { retain => 0, reason => '' };
 }
 
+# _read_state_directory_entries($directory_handle, $directory)
+# Reads all names from one directory and reports an incomplete read explicitly.
+# Input: open directory handle and its path for a useful error message.
+# Output: ( array reference of non-dot entries, undef ) or ( undef, error text ).
+sub _read_state_directory_entries {
+    my ( $self, $dh, $directory ) = @_;
+    my @entries;
+    $! = 0;
+    while ( defined( my $entry = readdir $dh ) ) {
+        push @entries, $entry if $entry ne '.' && $entry ne '..';
+    }
+    return ( undef, "Unable to read state directory $directory: $!" ) if $!;
+    return ( \@entries, undef );
+}
+
+# _is_state_record_directory($relative_path)
+# Identifies directories occupying a known state-record file location.
+# Input: path relative to one state root.
+# Output: true only for exact record-file locations, not collector names that
+#         merely contain a .pid or .json suffix.
+sub _is_state_record_directory {
+    my ( $self, $relative_path ) = @_;
+    $relative_path =~ s{\\}{/}g;
+    return 1 if $relative_path eq 'runtime.json'
+      || $relative_path eq 'collector-supervisor.json'
+      || $relative_path eq 'collector-supervisor.pid'
+      || $relative_path =~ m{\Acollectors/[^/]+/loop\.json\z};
+    return 0;
+}
+
+# _read_state_record($path)
+# Reads one state record without treating a failed slurp as a valid empty file.
+# Input: state-record path.
+# Output: ( raw file bytes, undef ) or ( undef, explicit error text ).
+sub _read_state_record {
+    my ( $self, $path ) = @_;
+    open my $fh, '<:raw', $path
+      or return ( undef, "Unable to read state record $path: $!" );
+    local $/;
+    $! = 0;
+    my $raw = <$fh>;
+    if ( !defined $raw ) {
+        my $error = $! || 'record read returned no data';
+        close $fh;
+        return ( undef, "Unable to read state record $path: $error" );
+    }
+    close $fh
+      or return ( undef, "Unable to close state record $path: $!" );
+    return ( $raw, undef );
+}
+
+# _probe_state_pid($pid, $probe)
+# Determines whether a recorded PID exists without mistaking permission denial
+# for a dead process.
+# Input: positive PID and optional callback that emulates kill(0, PID) in tests.
+# Output: true for a live PID, false for a missing PID, undef when EPERM leaves
+#         process existence uncertain.
+sub _probe_state_pid {
+    my ( $self, $pid, $probe ) = @_;
+    my $alive = $probe ? $probe->($pid) : kill 0, $pid;
+    return 1 if $alive;
+    return undef if $! == EPERM;
+    return 0;
+}
+
 # _collect_record_pids($record, $pids)
-# Adds numeric PID fields found recursively in one decoded state record.
+# Adds numeric PID fields recursively, including persisted active worker lists
+# and the PID keys of active worker-token maps.
 # Input: decoded JSON value and array reference to receive PID strings.
 # Output: true after all nested fields have been examined.
 sub _collect_record_pids {
@@ -359,6 +426,12 @@ sub _collect_record_pids {
             my $value = $record->{$key};
             push @{$pids}, $value
               if $key =~ /(?:\A|_)pid\z/ && defined $value && !ref($value) && $value =~ /\A[1-9][0-9]*\z/;
+            if ( $key eq 'active_worker_pids' && ref($value) eq 'ARRAY' ) {
+                push @{$pids}, grep { defined && !ref && /\A[1-9][0-9]*\z/ } @{$value};
+            }
+            if ( $key eq 'active_worker_tokens' && ref($value) eq 'HASH' ) {
+                push @{$pids}, grep { /\A[1-9][0-9]*\z/ } keys %{$value};
+            }
             _collect_record_pids( $value, $pids );
         }
     }

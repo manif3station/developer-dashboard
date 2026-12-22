@@ -8,6 +8,7 @@ use File::Basename qw(dirname);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
+use Errno qw(EPERM);
 
 use lib 'lib';
 
@@ -171,6 +172,122 @@ is_deeply( _root_bytes($live_record_only), $record_bytes,
 ok( grep( { $_->{path} eq $live_record_only } @{ $record_result->{retained} } ),
     'housekeeping names a root retained for a readable-record holder' );
 
+my $permission_denied = _state_root_fixture(
+    'issue736-pid-probe-eperm',
+    7200,
+    {
+        'collectors/alpha.pid' => "2147483647\n",
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/eperm' }),
+    },
+);
+my $permission_bytes = _root_bytes($permission_denied);
+my $permission_result;
+my $permission_probe = $keeper->_probe_state_pid( 2147483647, sub { $! = EPERM; return 0 } );
+ok( !defined $permission_probe, 'the PID probe reports EPERM as uncertain rather than dead' );
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::Housekeeper::_probe_state_pid = sub { return undef };
+    $permission_result = _cleanup_root( $permission_denied, 60 );
+}
+ok( -d $permission_denied, 'a PID probe denied with EPERM retains the root as uncertain' );
+is_deeply( _root_bytes($permission_denied), $permission_bytes,
+    'the EPERM root remains byte-identical' );
+like( $permission_result->{retained}[0]{reason} // '', qr/EPERM|cannot be signalled/i,
+    'the EPERM retention reason is reported' );
+
+my $live_worker_array = _state_root_fixture(
+    'issue736-live-worker-array',
+    7200,
+    {
+        'collectors/alpha/loop.json' => json_encode_stored({
+            pid => 2147483647, active_worker_pids => [$current_pid],
+        }),
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/worker-array' }),
+    },
+);
+my $worker_array_result = _cleanup_root( $live_worker_array, 60 );
+ok( -d $live_worker_array, 'a live PID in active_worker_pids retains the root' );
+ok( grep( { $_->{path} eq $live_worker_array } @{ $worker_array_result->{retained} } ),
+    'the active_worker_pids retention is named' );
+
+my $live_worker_tokens = _state_root_fixture(
+    'issue736-live-worker-tokens',
+    7200,
+    {
+        'collectors/alpha/loop.json' => json_encode_stored({
+            pid => 2147483647, active_worker_tokens => { $current_pid => { ticks => 1 } },
+        }),
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/worker-tokens' }),
+    },
+);
+my $worker_tokens_result = _cleanup_root( $live_worker_tokens, 60 );
+ok( -d $live_worker_tokens, 'a live PID key in active_worker_tokens retains the root' );
+ok( grep( { $_->{path} eq $live_worker_tokens } @{ $worker_tokens_result->{retained} } ),
+    'the active_worker_tokens retention is named' );
+
+my $dead_workers = _state_root_fixture(
+    'issue736-dead-workers',
+    7200,
+    {
+        'collectors/alpha/loop.json' => json_encode_stored({
+            pid => 2147483647,
+            active_worker_pids => [2147483647],
+            active_worker_tokens => { 2147483647 => { ticks => 1 } },
+        }),
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/dead-workers' }),
+    },
+);
+_cleanup_root( $dead_workers, 60 );
+ok( !-e $dead_workers, 'roots with only dead persisted worker PIDs remain cleanable' );
+
+my $name_suffix_directories = _state_root_fixture(
+    'issue736-collector-directory-suffixes',
+    7200,
+    {
+        'collectors/report.json/worker.pid'       => "2147483647\n",
+        'collectors/report.pid/worker.json'       => json_encode_stored({ pid => 2147483647 }),
+        'collectors/report.json.daily/worker.pid' => "2147483647\n",
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/suffix-directories' }),
+    },
+);
+_cleanup_root( $name_suffix_directories, 60 );
+ok( !-e $name_suffix_directories,
+    'collector directories whose names contain .json or .pid are inspected and cleanable' );
+
+my $partial_directory = _state_root_fixture(
+    'issue736-partial-directory-read',
+    7200,
+    { 'runtime.json' => json_encode_stored({ runtime_root => '/gone/partial-directory' }) },
+);
+my $partial_directory_result;
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::Housekeeper::_read_state_directory_entries = sub {
+        return ( undef, 'simulated readdir error after partial results' );
+    };
+    $partial_directory_result = _cleanup_root( $partial_directory, 60 );
+}
+ok( -d $partial_directory, 'a partial directory listing error retains the root' );
+like( $partial_directory_result->{retained}[0]{reason} // '', qr/partial results/,
+    'the partial directory listing error is named' );
+
+my $failed_record_read = _state_root_fixture(
+    'issue736-record-read-error',
+    7200,
+    { 'runtime.json' => json_encode_stored({ runtime_root => '/gone/read-error' }) },
+);
+my $failed_record_result;
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::Housekeeper::_read_state_record = sub {
+        return ( undef, 'simulated read error after open' );
+    };
+    $failed_record_result = _cleanup_root( $failed_record_read, 60 );
+}
+ok( -d $failed_record_read, 'a failed state record read retains the root' );
+like( $failed_record_result->{retained}[0]{reason} // '', qr/simulated read error/,
+    'the failed state record read is named' );
+
 my $live_supervisor = _state_root_fixture(
     'issue736-live-supervisor',
     7200,
@@ -252,7 +369,6 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'effective uid can read mode-zero records', 3 if $> == 0;
     my $unreadable = _state_root_fixture(
         'issue736-unreadable-record',
         7200,
@@ -263,6 +379,11 @@ SKIP: {
     );
     my $record = File::Spec->catfile( $unreadable, 'collectors', 'alpha', 'loop.json' );
     chmod 0000, $record or die "Unable to make $record unreadable: $!";
+    if ( open my $probe_fh, '<:raw', $record ) {
+        close $probe_fh or die "Unable to close permission probe for $record: $!";
+        chmod 0600, $record or die "Unable to restore permissions on $record: $!";
+        skip 'the current process can open mode-zero records', 3;
+    }
     my $unreadable_result = _cleanup_root( $unreadable, 60 );
     ok( -d $unreadable, 'a root with an unreadable state record is retained' );
     ok( grep( { $_->{path} eq $unreadable } @{ $unreadable_result->{retained} } ),
@@ -330,12 +451,13 @@ t/1197-issue736-housekeeper-state-root-census.t - pin Housekeeper protection of 
 =head1 DESCRIPTION
 
 This test pins the issue 736 stale state-root cleanup boundary. It creates isolated
-state roots containing live collector and supervisor holders, torn loop records,
-dead readable records, and the active runtime root. The test checks that all live
-or active roots are retained without changing their records, that no holder is
-signalled, that a torn no-holder root is retained before the existing minimum age,
-and that the same root is removed after that age. The fixture uses the current test
-process as an unproven live PID so the test does not spawn or signal an unrelated
+state roots containing live collector and supervisor holders, persisted worker
+PIDs, torn loop records, dead readable records, and the active runtime root. It
+also checks EPERM, partial directory reads, failed record reads, and collector
+names that resemble record suffixes. All possible-holder roots remain unchanged,
+no holder is signalled, and torn roots with no discoverable holder are retained
+before the existing minimum age and removed after it. The fixture uses the current
+test process as an unproven live PID so it does not spawn or signal an unrelated
 process.
 
 =head1 PURPOSE

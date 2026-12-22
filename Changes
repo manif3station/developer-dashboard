@@ -63,11 +63,13 @@
     SECURITY_CHECKS.md.
   - Housekeeping now checks every collector and
     supervisor process record in an aged state
-    root. A live or unproven holder, unreadable
-    record, or unknown supervisor state keeps the
-    whole root and is named in the run summary;
-    torn roots without a discoverable holder are
-    removed only after the existing age threshold.
+    root. A live or unproven holder, worker PID,
+    EPERM probe, unreadable record, or incomplete
+    directory census keeps the whole root and is
+    named in the run summary. Torn roots without a
+    discoverable holder are removed only after the
+    existing age threshold; collector directories
+    are inspected regardless of suffix-like names.
 
 6.58  2026-12-12
 
