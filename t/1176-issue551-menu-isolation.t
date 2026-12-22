@@ -5048,7 +5048,7 @@ SKIP: {
 # a pid recycle cannot be ordered, so the live successor
 # stands at the noted pid with its own real token.
 SKIP: {
-    skip 'rollback claim cells need POSIX flock and tokens', 48
+    skip 'rollback claim cells need POSIX flock and tokens', 51
       if $^O eq 'MSWin32' || _runner( [ $^X, '-e', '1' ] )->_token_mode eq 'none';
     my $sleeper = sub {
         open my $pipe, '-|', '/bin/sh', '-c',
@@ -5201,6 +5201,38 @@ SKIP: {
         ok( $c->{stopped} && $c->{left} eq '',
             'stop none-token: the own marker still clears' )
           or diag $cell_diag->($c);
+    }
+    {    # A worker can end after the family was named but
+         # before TERM. Its already identified helper still
+         # has to be stopped and confirmed before success.
+        my $worker = $sleeper->('sleep 300');
+        my $worker_token = $token_of->($worker);
+        my $helper = $sleeper->('sleep 300');
+        my $helper_token = $token_of->($helper);
+        my $dir = tempdir( CLEANUP => 1 );
+        my $file = File::Spec->catfile( $dir, 'worker' );
+        $put->( $file, "$worker $worker_token\n" );
+        $put->( $file . '.family', "$helper $helper_token\n" );
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        my $closed_worker;
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::Runner::_close_worker_family =
+          sub {
+            my ( $self, $pid ) = @_;
+            kill 'KILL', $pid;
+            $closed_worker = _not_running_inside( 5, $pid );
+            return ( [ { pid => $helper, start_token => $helper_token } ], 'unclosed' );
+          };
+        ok( $worker_token && $helper_token && kill( 0, $worker ) && kill( 0, $helper ),
+            'orphan family premise: worker and identified helper stand' );
+        my $result = eval { $r->_end_own_orphan($file) };
+        ok( $closed_worker && $result,
+            'orphan family: worker gone before TERM still completes the named-family stop' )
+          or diag "worker_gone=$closed_worker result=" . ( $result // 'undef' );
+        ok( $r->_member_gone($helper),
+            'orphan family: success leaves no identified helper running' )
+          or diag "helper $helper still stands";
+        kill 'KILL', $helper if kill 0, $helper;
     }
     {    # held arbiter, own and successor, in children so a
          # blocking flock reds inside a bound

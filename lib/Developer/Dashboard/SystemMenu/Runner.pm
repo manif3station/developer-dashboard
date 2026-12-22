@@ -2264,8 +2264,16 @@ sub _end_own_orphan {
     @saved = grep { $_->{pid} != $$ && $self->_member_identity($_) eq 'stands' } @saved;
     my $kill_stands = sub {
         my @now = grep { $self->_member_identity($_) eq 'stands' } @_;
-        terminate_process( $_->{pid}, 'KILL' ) for @now;
+        $self->_signal_member( $_, 'KILL' ) for @now;
         return [ map { $_->{pid} } @now ];
+    };
+    my $finish_named_family = sub {
+        my @roots = grep { !$self->_member_gone( $_->{pid} ) } @_;
+        return 1 if !@roots;
+        my ( $named, $family_state ) = $self->_close_named_family( \@roots );
+        return 0 if $family_state ne 'closed';
+        my $killed = $kill_stands->( @{$named}, @roots );
+        return $self->_family_gone_within( $killed, 5 ) ? 1 : 0;
     };
     if ( !$pid || $pid == $$ || !process_running($pid) ) {
         my $killed = $kill_stands->(@saved);
@@ -2295,7 +2303,11 @@ sub _end_own_orphan {
       if $state ne 'closed'
       && !$self->_member_gone($pid)
       && ( _noted_pid($file) || 0 ) == $pid;
-    if ( ( _noted_pid($file) || 0 ) != $pid ) { unlink $items if $items; return 1 }
+    if ( ( _noted_pid($file) || 0 ) != $pid ) {
+        return 0 if !$finish_named_family->( @{$family}, @saved );
+        unlink $items if $items;
+        return 1;
+    }
     if ( !$self->_signal_worker( $pid, 'TERM' ) ) {
         unlink $items if $items && ( _noted_pid($file) || 0 ) != $pid;
         return ( _noted_pid($file) || 0 ) == $pid && process_running($pid)
