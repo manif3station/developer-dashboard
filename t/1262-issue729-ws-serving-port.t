@@ -176,11 +176,21 @@ sub _startup_failure_diagnostics {
 sub _child_socket_load {
     my @include_args = map { '-I' . File::Spec->rel2abs($_) }
       grep { defined && !ref && length } @INC;
+    my ( $child_fh, $child_path ) = tempfile();
+    print {$child_fh} <<'CHILD_PERL' or die "write Socket child probe: $!";
+use strict;
+use warnings;
+use Socket ();
+use DynaLoader ();
+print join( ' ', $Socket::VERSION, $INC{'Socket.pm'},
+    grep { /Socket/ } @DynaLoader::dl_shared_objects ), "\n";
+CHILD_PERL
+    close $child_fh or die "close Socket child probe: $!";
     my ( $stdout, $stderr, $exit ) = capture {
-        system {$^X} $^X, @include_args, '-MSocket', '-e',
-          q{use DynaLoader (); print "$Socket::VERSION $INC{q{Socket.pm}} ", join(',', grep {/Socket/} @DynaLoader::dl_shared_objects), "\n";};
+        system {$^X} $^X, @include_args, $child_path;
         return $? >> 8;
     };
+    unlink $child_path or die "remove Socket child probe: $!";
     return ( $stdout, $stderr, $exit );
 }
 
