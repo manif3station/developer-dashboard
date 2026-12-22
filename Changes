@@ -19,10 +19,11 @@
   - WebSocket collector tabs no longer lose a row or set change
     when a new subscriber receives a snapshot. Empty builder
     windows do not wipe existing tabs, valid hidden and deleted
-    collector projections converge, malformed collector config
-    cannot authorise deletion, macOS menu visibility follows the
-    payload builder, and command closings report their real exit
-    code or signal so the browser rejects failures.
+    collector projections converge, malformed config or missing
+    managed inventory cannot authorise deletion, macOS menu
+    visibility follows the payload builder, and command closings
+    report their real exit code or signal so the browser rejects
+    failures.
   - Status response and prompt-summary caches now follow the
     configured collector projection, so restoring a collector
     after an all-deleted state does not reuse an empty response.

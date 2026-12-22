@@ -471,7 +471,7 @@ sub align_tick {
 }
 
 SKIP: {
-    skip 'server did not start', 53 if !$started;
+    skip 'server did not start', 54 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );
@@ -913,6 +913,13 @@ SKIP: {
         { status_host => { config => $config, prompt => { indicators => $indicators } } } );
     is( $visible_on_platform, $^O eq 'darwin' ? 0 : 1,
         'the empty projection guard uses native platform macmenu visibility' );
+    {
+        no warnings qw(redefine once);
+        local *Developer::Dashboard::IndicatorStore::list_indicators = sub { return; };
+        ok( Developer::Dashboard::WebSocket::_collectors_visible_configured(
+                { status_host => { config => $config, prompt => { indicators => $indicators } } } ),
+            'missing managed indicator inventory cannot authorise an empty projection' );
+    }
     close $a;
 
     # C. Exit shapes on the real wire.
@@ -1178,7 +1185,10 @@ must converge to the full real set on its standing subscription
 even when the builder recovers with the rows unchanged. Successful
 empty projections when every configured collector is hidden must
 reach existing tabs and converge back when visibility returns. The
-subscription-path markers prove that an empty or throwing builder
+malformed real-config declaration and missing managed inventory must
+not authorise an empty projection. Native macmenu visibility follows
+the platform-specific page payload. The subscription-path markers prove
+that an empty or throwing builder
 was reached by the subscription itself, and the transient-row race
 rejects attempts where tab A saw an intervening tick. A command closing envelope always carries
 numeric-or-null exit_code and signal fields, the closing text

@@ -3422,7 +3422,7 @@ sub _tick_producers {
 # host carries no request snapshot, so its config resolves the merged layers
 # and skill collectors itself. Hidden or macmenu-moved collectors cannot
 # produce a page row, so their empty projection is authoritative. Malformed or
-# unreadable config cannot authorise a wipe.
+# unreadable config or missing managed inventory cannot authorise a wipe.
 # A config that cannot be read answers true: an unreadable
 # list must never license a wipe.
 # Input: serving state.
@@ -3455,6 +3455,7 @@ sub _collectors_visible_configured {
             ref($_) eq 'HASH' && $_->{managed_by_collector}
               && ( $_->{collector_name} // '' ) eq ( $job->{name} // '' )
         } $store->list_indicators;
+        return 1 if !@inventory;
         return 1 if $store->page_header_items(
             indicators => \@inventory,
             platform   => $platform,

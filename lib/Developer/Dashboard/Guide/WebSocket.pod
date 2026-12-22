@@ -342,8 +342,8 @@ and restoring visibility delivers the rows again.
 
 Malformed collector configuration cannot authorise removal of managed
 indicator rows. The status builder retains the standing inventory until a
-valid configuration is available, and the WebSocket worker keeps the empty
-projection guard conservative for malformed input.
+valid configuration is available, and the WebSocket worker treats missing
+managed inventory as unknown, keeping the empty projection guard conservative.
 
 =head2 The stream server's own status
 
