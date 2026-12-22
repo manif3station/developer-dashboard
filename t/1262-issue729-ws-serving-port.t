@@ -105,19 +105,24 @@ sub cell {
 
 # _command_available($name)
 # Checks whether one executable is present on PATH using platform-aware file
-# names and executable permissions.
-# Input: executable basename without a platform extension.
+# names and executable permissions. A supplied directory list makes the PATH
+# lookup deterministic for the prerequisite-absence test.
+# Input: executable basename and optional ordered PATH directories.
 # Output: true when an executable candidate exists, otherwise false.
 sub _command_available {
-    my ($name) = @_;
+    my ( $name, @directories ) = @_;
     return 0 if !defined $name || ref $name || $name eq '';
+    @directories = File::Spec->path if !@directories;
     my $candidate_name = $^O eq 'MSWin32' ? "$name.exe" : $name;
-    for my $directory ( File::Spec->path ) {
+    for my $directory (@directories) {
         my $candidate = File::Spec->catfile( $directory, $candidate_name );
         return 1 if -f $candidate && ( $^O eq 'MSWin32' || -x $candidate );
     }
     return 0;
 }
+
+ok( !_command_available( 'openssl', $home ),
+    'TLS prerequisite lookup detects a PATH directory without openssl' );
 
 my ( $w, $web, $other ) = distinct_ports(3);
 my $alien = IO::Socket::INET->new( LocalAddr => '127.0.0.1', LocalPort => $other, Listen => 4, Proto => 'tcp' )
@@ -415,8 +420,10 @@ and adds a named-refusal assertion for expected 403 responses.
 =item C<_command_available($name)>
 
 Checks PATH for one executable, adding the Windows executable suffix and
-using the platform's executable rule. The argument is a basename; the return
-value is true when an executable is found and false otherwise.
+using the platform's executable rule. The first argument is a basename; an
+optional list of PATH directories supports deterministic lookup tests. With
+no directory list, the helper uses the process PATH. The return value is true
+when an executable is found and false otherwise.
 
 =back
 
