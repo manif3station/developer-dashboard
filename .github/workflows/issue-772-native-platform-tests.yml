@@ -106,9 +106,16 @@ jobs:
           if (-not $gccPath.StartsWith($strawberryBin, [StringComparison]::OrdinalIgnoreCase)) {
             throw "Expected Strawberry GCC under $strawberryBin, resolved $gccPath"
           }
+          $gmakePath = (Get-Command gmake).Source
+          if (-not $gmakePath.StartsWith($strawberryBin, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected Strawberry gmake under $strawberryBin, resolved $gmakePath"
+          }
           Write-Output "Using Strawberry GCC: $gccPath"
+          Write-Output "Using Strawberry gmake: $gmakePath"
           perl Makefile.PL
-          dmake
+          if ($LASTEXITCODE -ne 0) { throw 'Makefile.PL failed on native Strawberry Perl' }
+          gmake -j10
+          if ($LASTEXITCODE -ne 0) { throw 'Native Strawberry gmake failed to build the XS extension' }
 
       - name: Run Issue 772 focused tests on Unix
         if: runner.os != 'Windows'
