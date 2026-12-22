@@ -934,6 +934,8 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
             symlink "$home/missing-layer-target725", "$write_root/$id"
               or die "symlink $write_root/$id: $!";
         }
+        is( $app->_invalid_write_target($id), 1,
+            "725 layered $kind write target is recognised as invalid" );
         my $edit = request( path => "/app/$id/edit" );
         ok( $edit->[0] == 409 && visible( $edit->[2] ) =~ $UNEDITABLE
               && visible( $edit->[2] ) =~ $STANDING && !blank_template( $edit->[2] ),

@@ -2311,6 +2311,9 @@ sub _uneditable_entry_response {
 # _invalid_write_target($id)
 # Whether the first page candidate, the actual write target, is
 # an existing symlink or directory that PageStore already refuses.
+# Perl on Windows can report a symlink through -l while lstat's
+# mode bits do not carry the POSIX S_IFLNK value, so both signals
+# are checked before deciding to preserve PageStore's 400.
 # Input: requested page id. Output: true for an invalid write target.
 sub _invalid_write_target {
     my ( $self, $id ) = @_;
@@ -2325,7 +2328,9 @@ sub _invalid_write_target {
     my @target_stat = lstat $candidates[0]{file};
     return 0 if !@target_stat;
     my $target_type = $target_stat[2] & 0170000;
-    return $target_type == 0120000 || $target_type == 0040000 ? 1 : 0;
+    return -l $candidates[0]{file}
+      || $target_type == 0120000
+      || $target_type == 0040000 ? 1 : 0;
 }
 
 # _save_editor_page($page, $body_params)
