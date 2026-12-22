@@ -31,6 +31,7 @@ use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers separate_
 use Developer::Dashboard::Zipper ();
 use Developer::Dashboard::SkillDispatcher ();
 use Developer::Dashboard::Auth ();
+use Developer::Dashboard::Web::Source qw(source_authority effective_authority_port);
 our $MODULE_SOURCE_PATH = File::Spec->rel2abs(__FILE__);
 our $ORIG_CWD = current_working_directory();    # compile-time CWD so rel2abs resolves correctly even after chdir
 our $MACHINE_IP_CACHE_TTL_SECONDS = 5;
@@ -192,7 +193,7 @@ sub _browser_source_value {
 # Output: boolean true when the source is this dashboard's own origin.
 sub _request_source_is_same_site {
     my ( $self, %args ) = @_;
-    my $authority = _source_authority( $args{source} );
+    my $authority = source_authority( $args{source} );
     return 0 if !defined $authority;
     my $headers = $args{headers} || {};
     my $request_host = defined $headers->{host} && !ref( $headers->{host} ) ? lc $headers->{host} : '';
@@ -212,29 +213,9 @@ sub _request_source_is_same_site {
     my ($scheme) = ( $args{source} // '' ) =~ /\A\s*([A-Za-z][A-Za-z0-9+.-]*):\/\//s;
     my %default_port = ( http => 80, ws => 80, https => 443, wss => 443 );
     my $default = $default_port{ lc( $scheme // '' ) };
-    my $source_port = _effective_authority_port( $authority, $default );
-    my $host_port   = _effective_authority_port( $request_host, $default );
+    my $source_port = effective_authority_port( $authority, $default );
+    my $host_port   = effective_authority_port( $request_host, $default );
     return defined $source_port && defined $host_port && $source_port == $host_port ? 1 : 0;
-}
-
-# _effective_authority_port($authority, $default)
-# Reads the port one authority actually names: the explicit port where one
-# stands, the scheme default where a browser omitted it. A malformed port
-# spelling, a port outside 1 to 65535, or an absent port under a scheme with
-# no default here is no port at all, never a guessed one - a crafted
-# authority must not be laundered into the serving port.
-# Input: host[:port] or [v6][:port] authority, default port or undef.
-# Output: port number, or undef when the authority names none cleanly.
-sub _effective_authority_port {
-    my ( $authority, $default ) = @_;
-    return undef if !defined $authority;
-    my $port;
-    if ( $authority =~ /\A\[[^\]]+\](?::([0-9]+))?\z/ ) { $port = $1 }
-    elsif ( $authority =~ /\A[^:\s]+(?::([0-9]+))?\z/ ) { $port = $1 }
-    else { return undef }
-    return $default if !defined $port;
-    $port += 0;
-    return $port >= 1 && $port <= 65535 ? $port : undef;
 }
 
 # _source_authority($value)
@@ -249,14 +230,7 @@ sub _effective_authority_port {
 # Output: authority string, or undef when the value is opaque or unparsable.
 sub _source_authority {
     my ($value) = @_;
-    return undef if !defined $value;
-    $value =~ s/^\s+//;
-    $value =~ s/\s+$//;
-    return undef if $value eq '' || lc($value) eq 'null';
-    return undef if $value !~ m{\A[A-Za-z][A-Za-z0-9+.-]*://([^/?#]+)}s;
-    my $authority = $1;
-    return undef if $authority =~ /[\@\s]/;
-    return $authority;
+    return source_authority($value);
 }
 
 # _csrf_forbidden_response()

@@ -1,5 +1,13 @@
 6.59  2026-12-14
 
+  - WebSocket browser sources are checked against
+    the dashboard's actual serving port, including
+    the SSL front proxy and an overridden serve
+    port. An explicit Host port must match the
+    WebSocket listener, while an absent Host skips
+    only Host validation. Duplicate Host, Origin and
+    Referer headers are refused to prevent a later
+    trusted value hiding an earlier authority.
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in

@@ -2,6 +2,17 @@
 
 ## 6.59
 
+- A WebSocket browser source on a trusted local
+  name but another port could pass the handshake
+  trust check. The handshake now checks the
+  effective source port against the actual
+  dashboard serving port, including SSL
+  front-proxy and overridden serve-port runs.
+  Explicit Host ports must match the WebSocket
+  listener, and a missing Host skips only Host
+  validation. Duplicate Host, Origin and Referer
+  headers are refused so last-value-wins parsing
+  cannot hide an earlier hostile authority.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

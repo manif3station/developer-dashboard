@@ -20,6 +20,7 @@ use Developer::Dashboard::EnvLoader;
 use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process write_stdin close_stdin);
 use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
 use Developer::Dashboard::Platform qw(is_windows);
+use Developer::Dashboard::Web::Source qw(source_authority authority_parts effective_authority_port valid_port);
 use POSIX ();
 
 # The per-producer input queue bound for the send verb (item 85):
@@ -62,6 +63,9 @@ my $NEXT_SERVER_ID = 0;
 #        setup_seconds (how long start() waits for the serving
 #        routine's first setup outcome before reporting the start
 #        as failed; 5 when omitted) and optional
+#        serving_port (the actual public web port from RuntimeManager;
+#        omitted only by standalone/test callers, which fall back to the
+#        valid runtime environment value then configured web port), and
 #        liveness_seconds (issue 549: how long an open connection
 #        may receive nothing before it is dropped and its slot
 #        and producers reclaimed; 45 when omitted, the production
@@ -90,6 +94,8 @@ sub new {
         handshake_seconds => $handshake + 0,
         setup_seconds => $setup + 0,
         liveness_seconds => $liveness + 0,
+        serving_port => $args{serving_port},
+        serving_port_explicit => exists $args{serving_port} ? 1 : 0,
         running      => 0,
         listener     => undef,
         port         => undef,
@@ -125,6 +131,14 @@ sub start {
     my $settings = $config->web_settings;
     my $host     = $settings->{host};
     my $port     = $settings->{websocket_port};
+    my $serving_port;
+    if ( $self->{serving_port_explicit} ) {
+        $serving_port = valid_port( $self->{serving_port} );
+    }
+    else {
+        $serving_port = valid_port( $ENV{DEVELOPER_DASHBOARD_WEB_PORT} );
+        $serving_port = valid_port( $settings->{port} ) if !defined $serving_port;
+    }
     my $listener = IO::Socket::INET->new(
         LocalAddr => $host,
         LocalPort => $port,
@@ -168,6 +182,8 @@ sub start {
             paths        => $self->{paths},
             host         => $host,
             wide_open    => $host eq '0.0.0.0' ? 1 : 0,
+            serving_port => $serving_port,
+            listener_port => $listener->sockport,
             windows      => is_windows() ? 1 : 0,
             idle_seconds => $self->{idle_seconds},
             handshake_seconds => $self->{handshake_seconds},
@@ -1090,6 +1106,8 @@ sub _serve_setup {
 
     return {
         listener  => $listener,
+        serving_port => $cfg->{serving_port},
+        listener_port => $listener->sockport,
         clients   => {},    # fd => client record
         producers => {},    # identity => producer record
         dying     => [],    # displaced terminating records (issue 342)
@@ -1400,8 +1418,14 @@ sub _read_client {
 # key, and a plain 400 otherwise. Before the upgrade, the web
 # layer's own trust checks run on every bind, because a WebSocket
 # is not same-origin-bound: the Host must be a trusted local alias
-# through Auth's semantics, and a cross-site Origin (or Referer,
-# its legacy fallback) is refused - both with a named 403 refusal,
+# through Auth's semantics, any explicit Host port must name this
+# listener, and a browser Origin (or Referer, its legacy fallback)
+# must name the trusted alias on the actual serving web port. The
+# serving port is explicit runtime state; standalone/test starts
+# resolve the valid environment port before the configured port.
+# Refusals carry a named 403, and a missing effective serving port
+# refuses browser sources instead of reverting to a port-blind check.
+# Non-browser requests with neither source remain unchanged.
 # never a silent drop. Requests carrying neither Origin nor Referer
 # are non-browser clients and pass the source check, mirroring the
 # web layer. The session cookie is remembered for the subscription
@@ -1416,10 +1440,13 @@ sub _answer_handshake {
     my $end = index( $client->{in}, "\r\n\r\n" );
     my $head = substr( $client->{in}, 0, $end );
     $client->{in} = substr( $client->{in}, $end + 4 );
-    my %headers;
+    my ( %headers, %header_count );
     for my $line ( split /\r\n/, $head ) {
-        my ( $name, $value ) = split /:\s*/, $line, 2;
-        $headers{ lc $name } = $value if defined $name && defined $value;
+        my ( $name, $value ) = $line =~ /\A([^:]+):[ \t]*(.*)\z/s;
+        next if !defined $name;
+        $name = lc $name;
+        $header_count{$name}++ if $name eq 'host' || $name eq 'origin' || $name eq 'referer';
+        $headers{$name} = $value;
     }
     $client->{cookie}  = $headers{cookie};
     $client->{referer} = $headers{referer};
@@ -1433,19 +1460,42 @@ sub _answer_handshake {
         delete $state->{clients}{$fd} if defined $fd;
         return;
     }
+    for my $name (qw(host origin referer)) {
+        if ( ( $header_count{$name} // 0 ) > 1 ) {
+            _refuse_handshake( $state, $client, "duplicate $name header" );
+            return;
+        }
+    }
     my $host = $headers{host};
-    if ( defined $host && $host ne ''
-        && !$state->{auth}->host_is_local_alias(
-            host                 => $host,
-            extra_loopback_hosts => $state->{sans},
-        ) )
-    {
-        _refuse_handshake( $state, $client, 'untrusted Host' );
-        return;
+    if ( defined $host && $host ne '' ) {
+        my $parts = authority_parts($host);
+        if ( !$parts || !$parts->{valid} ) {
+            _refuse_handshake( $state, $client, 'malformed Host port' );
+            return;
+        }
+        if ( !$state->{auth}->host_is_local_alias(
+                host                 => $host,
+                extra_loopback_hosts => $state->{sans},
+            ) )
+        {
+            _refuse_handshake( $state, $client, 'untrusted Host' );
+            return;
+        }
+        if ( $parts->{has_port}
+            && ( !defined $state->{listener_port}
+                || $parts->{port} != $state->{listener_port} ) )
+        {
+            _refuse_handshake( $state, $client, 'Host port does not match WebSocket listener' );
+            return;
+        }
     }
     my ( $source, $source_kind ) = _browser_source( \%headers );
+    if ( $source ne '' && !defined $state->{serving_port} ) {
+        _refuse_handshake( $state, $client, 'serving port is unavailable for browser source' );
+        return;
+    }
     if ( $source ne ''
-        && !_source_is_same_site( $state, $source, $host ) )
+        && !_source_is_same_site( $state, $source ) )
     {
         _refuse_handshake( $state, $client, "cross-site $source_kind" );
         return;
@@ -1502,48 +1552,31 @@ sub _browser_source {
     return ( '', 'Origin' );
 }
 
-# _source_is_same_site($state, $source, $host)
-# Decides whether one Origin or Referer value names this dashboard
-# itself, mirroring the web layer's same-site rule: the serialized
-# authority must equal the request's own Host header, or the source
-# host must be a trusted local alias through Auth. An opaque "null"
-# origin never matches.
-# Input: serving state, the source header value, and the request's
-#        Host header.
+# _source_is_same_site($state, $source)
+# Decides whether one Origin or Referer names this dashboard itself.
+# The source host must be a trusted local alias and its effective
+# port must equal the actual public serving web port; a Host-equality
+# shortcut is not a trust path. Scheme defaults use the shared web
+# authority parser. An opaque "null" origin, malformed port or
+# missing effective serving port never matches.
+# Input: serving state and the Origin or Referer header value.
 # Output: boolean true when the source is this dashboard's own.
 sub _source_is_same_site {
-    my ( $state, $source, $host ) = @_;
-    my $authority = _source_authority($source);
+    my ( $state, $source ) = @_;
+    my $authority = source_authority($source);
     return 0 if !defined $authority;
-    my $request_host = defined $host && !ref $host ? lc $host : '';
-    $request_host =~ s/^\s+//;
-    $request_host =~ s/\s+$//;
-    return 1 if $request_host ne '' && lc($authority) eq $request_host;
-    return 1 if $state->{auth}->host_is_local_alias(
+    return 0 if !$state->{auth}->host_is_local_alias(
         host                 => $authority,
         extra_loopback_hosts => $state->{sans},
     );
-    return 0;
-}
-
-# _source_authority($value)
-# Extracts the host[:port] authority from one Origin or Referer
-# header value, mirroring the web layer: everything from the first
-# path, query or fragment delimiter is dropped, and the opaque
-# "null" origin and values with embedded userinfo or whitespace are
-# unparsable, which callers treat as foreign.
-# Input: raw header string.
-# Output: authority string, or undef when unparsable.
-sub _source_authority {
-    my ($value) = @_;
-    return undef if !defined $value;
-    $value =~ s/^\s+//;
-    $value =~ s/\s+$//;
-    return undef if $value eq '' || lc($value) eq 'null';
-    return undef if $value !~ m{\A[A-Za-z][A-Za-z0-9+.-]*://([^/?#]+)}s;
-    my $authority = $1;
-    return undef if $authority =~ /[\@\s]/;
-    return $authority;
+    return 0 if !defined $state->{serving_port};
+    my ($scheme) = ( $source // '' ) =~ /\A\s*([A-Za-z][A-Za-z0-9+.-]*):\/\//s;
+    my %default_port = ( http => 80, ws => 80, https => 443, wss => 443 );
+    my $effective_port = effective_authority_port(
+        $authority,
+        $default_port{ lc( $scheme // '' ) },
+    );
+    return defined $effective_port && $effective_port == $state->{serving_port} ? 1 : 0;
 }
 
 # _decode_file_text($bytes)
@@ -4561,6 +4594,7 @@ tools that need a server bound to a fixture home's web settings.
 
   my $server = Developer::Dashboard::WebSocket->new(
       paths             => $paths,
+      serving_port      => 7890,   # normally supplied by RuntimeManager
       idle_seconds      => 30,    # optional; 30 is the production default
       handshake_seconds => 30,    # optional; 30 is the production default
       setup_seconds     => 5,     # optional; 5 is the production default
@@ -4573,8 +4607,10 @@ tools that need a server bound to a fixture home's web settings.
   $server->stop;             # releases the listener
 
 Construction requires the paths registry and dies without it;
-idle_seconds, handshake_seconds, setup_seconds and liveness_seconds are
-optional
+serving_port is the actual public web port selected by RuntimeManager.
+Standalone and test callers may omit it; start then uses a valid
+C<DEVELOPER_DASHBOARD_WEB_PORT> value before the configured web port.
+idle_seconds, handshake_seconds, setup_seconds and liveness_seconds are optional
 and must each be a non-negative number. start binds the listener
 before anything is served, and a bind failure dies there,
 synchronously, rather than leaving a half-started server behind.
@@ -4593,18 +4629,22 @@ reading is strict: a client frame with any RSV bit set, or without
 the mask bit, is a protocol error and closes the connection.
 
 Because a WebSocket is not same-origin-bound, the handshake also
-performs its own trust checks on every bind: a Host that stands
-must be a trusted local alias through Auth's semantics, and a
-cross-site Origin (or Referer, its legacy fallback) is refused -
-both as a named 403 refusal. These handshake checks judge the
-alias name only, unlike the web layer's cross-site check: a
-numeric port is stripped before the name is compared and no
-effective-port comparison is made, so a trusted local name on
-another port passes the source check here where the web layer
-would refuse it, and an absent or empty Host passes the Host
-check. A source authority equal to the Host header whole also
-counts. Requests carrying neither Origin nor Referer are
-non-browser clients and pass the source check.
+performs trust checks on every bind. A present Host must be a
+trusted local alias through Auth's semantics. If Host includes an
+explicit port, that port must be the bound WebSocket listener
+port; malformed and over-range ports are refused by name. An
+absent or empty Host skips only the Host check. A present browser
+Origin, or Referer when Origin is absent, must use a trusted local
+alias whose effective port equals the actual public web serving
+port carried by RuntimeManager. The shared web authority parser
+handles explicit ports and the http/ws 80 and https/wss 443
+defaults. A missing or invalid serving port refuses a browser
+source with a named 403; there is no port-blind fallback. The SSL
+front-proxy uses the same public serving port. Requests carrying
+neither Origin nor Referer remain non-browser clients and pass the
+source check, provided any present Host passes its own check. Duplicate
+Host, Origin or Referer headers are refused instead of using the last value
+to hide an earlier authority.
 
 The listener bounds what an unauthenticated caller can make it
 hold: the handshake head is capped at 16 KB, a reassembled

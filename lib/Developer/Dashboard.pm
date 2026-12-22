@@ -849,7 +849,7 @@ The deep topics live in their own guides:
 
 =item * L<Developer::Dashboard::Guide::Collectors> - working with collectors
 
-=item * L<Developer::Dashboard::Guide::WebSocket> - live streams over WebSocket
+=item * L<Developer::Dashboard::Guide::WebSocket> - live streams over WebSocket; browser sources are checked against the actual public serving port, including SSL front-proxy and overridden C<--port> runs, explicit Host ports must match the WebSocket listener, and duplicate authority headers are refused
 
 =item * L<Developer::Dashboard::Guide::Docker> - Docker Compose workflows
 

@@ -56,6 +56,25 @@ true of any bind that is not exactly 0.0.0.0, a specific non-loopback
 address included, so collector streams there are ungated. Do not read the
 gate as covering every wide bind.
 
+=head1 Handshake Source Check
+
+The handshake judges a browser Origin, or Referer when Origin is absent, by
+trusted local alias and the actual public web serving port. RuntimeManager
+passes the selected port explicitly, including for C<--port> overrides and
+the SSL front-proxy. The effective-port parser applies 80 for http/ws and 443
+for https/wss when the source omits a port. A missing or invalid serving port
+refuses a present browser source with a named 403; it never falls back to a
+port-blind alias check.
+
+A present Host must name a trusted local alias. When Host carries an explicit
+port, it must equal the bound WebSocket listener port; malformed, over-range
+and mismatched ports are refused by name. An absent or empty Host skips only
+the Host check, so a present browser source is still judged against the
+serving port. Duplicate Host, Origin or Referer headers are refused because
+last-value-wins parsing could hide a hostile authority. Requests with neither
+Origin nor Referer remain non-browser clients and keep their existing
+source-check behaviour, subject to any Host check that is present.
+
 =head1 Lifecycle
 
 The server's lifecycle follows the web's. Starting the web

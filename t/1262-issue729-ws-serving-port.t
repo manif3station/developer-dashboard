@@ -5,6 +5,7 @@ use lib 'lib';
 use lib 't/lib';
 use Test::More;
 use Config ();
+require IO::Socket::SSL;
 
 # The whole file needs a real listener, and the WebSocket serving
 # loop is a plain go() that dies loud without ithreads, so a
@@ -146,6 +147,12 @@ cell( 403, 'explicit Host port is alien, not bound listener', "Host: localhost:$
 cell( 403, 'explicit Host port is serving port, not listener', "Host: 127.0.0.1:$web", "Origin: http://127.0.0.1:$web" );
 cell( 403, 'explicit Host port malformed', 'Host: localhost:abc', "Origin: http://127.0.0.1:$web" );
 cell( 403, 'explicit Host port over-range', 'Host: localhost:99999', "Origin: http://127.0.0.1:$web" );
+cell( 403, 'duplicate Host cannot hide an alien port',
+    "Host: localhost:$other", "Host: localhost:$w", "Origin: http://localhost:$web" );
+cell( 403, 'duplicate Origin cannot hide a cross-port source',
+    $H, "Origin: http://localhost:$other", "Origin: http://localhost:$web" );
+cell( 403, 'duplicate Referer cannot hide a cross-port source',
+    $H, "Referer: http://localhost:$other/page", "Referer: http://localhost:$web/page" );
 cell( 403, 'wrong Host port refused even non-browser', "Host: localhost:$other" );
 
 # Absent/empty Host: option (a), source still judged in full
@@ -254,6 +261,32 @@ eval { $server->stop }; $server = undef;
     cell( 403, 'real --port: stale config port refused', $RH, "Origin: http://127.0.0.1:$web" );
     cell( 403, 'real --port: alien refused', $RH, "Origin: http://localhost:$other" );
     eval { $runtime->stop_web };
+
+    my ($ssl_actual) = distinct_ports(1);
+    BAIL_OUT('SSL serving port collides with a ticket test port')
+      if $ssl_actual == $rws || $ssl_actual == $web || $ssl_actual == $other;
+    my $ssl_pid = eval {
+        $runtime->start_web(
+            host => '127.0.0.1', port => $ssl_actual, workers => 1, ssl => 1,
+        );
+    };
+    my $ssl_error = $@;
+    BAIL_OUT("real SSL front-proxy did not start on $ssl_actual: $ssl_error") if !$ssl_pid;
+    ok( $ssl_pid, "premise: SSL RuntimeManager serve running on public port $ssl_actual" );
+    $ws = $rws;
+    my $tls = IO::Socket::SSL->new(
+        PeerAddr        => '127.0.0.1',
+        PeerPort        => $ssl_actual,
+        SSL_verify_mode => 0,
+        Timeout         => 5,
+    );
+    ok( $tls, 'real SSL front-proxy accepts TLS on its public serving port' )
+      or BAIL_OUT("HTTPS front-proxy TLS handshake failed: " . IO::Socket::SSL::errstr());
+    close $tls;
+    cell( 101, 'real SSL --port: own https page connects', $RH, "Origin: https://127.0.0.1:$ssl_actual" );
+    cell( 403, 'real SSL --port: stale config port refused', $RH, "Origin: https://127.0.0.1:$web" );
+    cell( 403, 'real SSL --port: alien refused', $RH, "Origin: https://localhost:$other" );
+    eval { $runtime->stop_web };
 }
 
 eval { $server->stop } if $server;
@@ -278,7 +311,7 @@ web layer already refused those sources, the handshake did not.
 
 =head1 SYNOPSIS
 
-    prove -Ilib t/1262-issue729-ws-serving-port.t
+    prove -j 10 -Iblib/lib -Iblib/arch -lv t/1262-issue729-ws-serving-port.t
 
 =head1 DESCRIPTION
 
@@ -292,7 +325,8 @@ config, no valid port a loud refusal), the Host-equality bypass
 removed, absent or empty Host skipping the Host check only, an
 explicit Host port naming the bound listener, scheme defaults
 80 and 443, LAN not widened. Real upgrades, distinct ports
-asserted, skips are never passes.
+asserted, duplicate Host/Origin/Referer rejected before a trusted
+last value can hide a hostile one, skips are never passes.
 
 =head1 WHEN TO USE
 
@@ -302,16 +336,30 @@ delta must prove this judge still stands.
 
 =head1 HOW TO USE
 
-Run with prove from the repository root, beside the 630
-port-aware alias pins.
+Run from the repository root after building the local library. Run
+beside the 630 port-aware alias pins; this ticket's gate also names
+t/1048-websocket-handshake-trust.t.
 
 =head1 WHAT USES IT
 
-The issue 729 branch gates: pin attack, hostile read, proof.
+The WebSocket handshake implementation and RuntimeManager consume the
+behaviour pinned here. The test itself uses Local::WebSocketProbe and
+starts isolated WebSocket listeners and RuntimeManager web services.
 
 =head1 EXAMPLES
 
-A cross-port Origin with no Host at all is refused 403 by name;
-the dashboard's own page on an overridden port connects.
+A cross-port Origin with no Host at all is refused 403 by name. The
+dashboard's own page on an overridden public port upgrades, while the
+stale configured port is refused. Duplicate Host, Origin and Referer
+headers are refused even if their last values look trusted. The SSL
+front-proxy serves HTTPS on its public port and the matching HTTPS
+Origin upgrades through the WebSocket companion.
+
+=head1 EXPECTED STATE
+
+The ticket-specific thread-capable Linux test run passes every named
+cell without skips. A threadless Perl skips this file by name because
+the real serving loop requires interpreter threads; that skip remains
+unjudged and is not a pass.
 
 =cut
