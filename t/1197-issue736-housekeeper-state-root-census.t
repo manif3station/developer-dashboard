@@ -588,8 +588,9 @@ SKIP: {
         { 'runtime.json' => json_encode_stored({ runtime_root => '/gone/nonregular-record' }) },
     );
     my $fifo = File::Spec->catfile( $nonregular_record, 'collector.pid' );
-    skip 'unable to create a named pipe for the non-regular record check', 2
-      if POSIX::mkfifo( $fifo, 0600 ) != 0;
+    my $mkfifo_status = eval { POSIX::mkfifo( $fifo, 0600 ) };
+    skip 'named pipes are unsupported by this POSIX implementation', 2
+      if $@ || !defined $mkfifo_status || $mkfifo_status != 0;
     my $old = time - 7200;
     utime $old, $old, $nonregular_record or die "Unable to age $nonregular_record: $!";
     my $nonregular_result = _cleanup_root( $nonregular_record, 60 );
