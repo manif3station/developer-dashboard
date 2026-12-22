@@ -437,6 +437,7 @@ sub _read_state_record {
 #         process existence uncertain.
 sub _probe_state_pid {
     my ( $self, $pid, $probe ) = @_;
+    local $! = 0;
     my $alive = $probe ? $probe->($pid) : kill 0, $pid;
     return 1 if $alive;
     return undef if $! == EPERM;
@@ -512,7 +513,7 @@ sub _state_root_has_live_collectors {
             next if exists $seen_before->{$path}
               && $seen_before->{$path} eq ( defined $pid ? $pid : '' );
             chomp $pid if defined $pid;
-            return "Collector PID entry is empty or invalid: $path"
+            return "New or changed collector PID entry is empty or invalid: $path"
               if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
             # Issue 736 requires keeping live but identity-unproven holders. A
             # recycled PID may extend retention, but must not authorise deletion.

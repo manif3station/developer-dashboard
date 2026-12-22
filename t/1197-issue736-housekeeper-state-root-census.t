@@ -191,6 +191,12 @@ my $permission_denied = _state_root_fixture(
 my $permission_bytes = _root_bytes($permission_denied);
 my $permission_probe = $keeper->_probe_state_pid( 2147483647, sub { $! = EPERM; return 0 } );
 ok( !defined $permission_probe, 'the PID probe reports EPERM as uncertain rather than dead' );
+my $stale_errno_probe;
+{
+    local $! = EPERM;
+    $stale_errno_probe = $keeper->_probe_state_pid( $dead_pid_fixture, sub { return 0 } );
+}
+is( $stale_errno_probe, 0, 'a stale EPERM value does not classify a dead PID as uncertain' );
 my $permission_result = _cleanup_root( $permission_denied, 60, probe_status => undef );
 ok( -d $permission_denied, 'a PID probe denied with EPERM retains the root as uncertain' );
 is_deeply( _root_bytes($permission_denied), $permission_bytes,
@@ -327,34 +333,36 @@ is_deeply( _root_bytes($live_supervisor), $supervisor_bytes,
 ok( grep( { $_->{path} eq $live_supervisor } @{ $supervisor_result->{retained} } ),
     'housekeeping names a root retained for a supervisor holder' );
 
-my $live_proven_runner = $keeper->_collector_runner;
-my $live_proven_token = $live_proven_runner->_loop_start_token($current_pid)
-  or die 'Unable to establish the current process start token for the proven-loop premise';
-my %live_proven_token_field = defined $live_proven_token->{ticks}
-  ? ( startticks => $live_proven_token->{ticks} )
-  : ( starttime => $live_proven_token->{started} );
-my $live_proven = _state_root_fixture(
-    'issue736-live-proven-loop',
-    7200,
-    {
-        'collectors/alpha.pid' => "$current_pid\n",
-        'collectors/alpha/loop.json' => json_encode_stored({
-            pid          => $current_pid,
-            name         => 'alpha',
-            process_name => $live_proven_runner->_process_title('alpha'),
-            status       => 'running',
-            kind         => 'collector',
-            %live_proven_token_field,
-        }),
-        'runtime.json'               => json_encode_stored({ runtime_root => '/gone/proven' }),
-    },
-);
-ok( $live_proven_runner->_is_managed_loop_in_state_root( $current_pid, 'alpha', $live_proven ),
-    'the proven-loop premise is accepted by the real state-root identity check' );
-my $proven_result = _cleanup_root( $live_proven, 60 );
-ok( -d $live_proven, 'a collector loop proven by its root-scoped record is retained' );
-ok( grep( { $_->{path} eq $live_proven } @{ $proven_result->{retained} } ),
-    'housekeeping names a root retained for a proven loop' );
+SKIP: {
+    my $live_proven_runner = $keeper->_collector_runner;
+    my $live_proven_token = $live_proven_runner->_loop_start_token($current_pid);
+    skip 'process start-token inspection is unavailable on this platform', 3 if !defined $live_proven_token;
+    my %live_proven_token_field = defined $live_proven_token->{ticks}
+      ? ( startticks => $live_proven_token->{ticks} )
+      : ( starttime => $live_proven_token->{started} );
+    my $live_proven = _state_root_fixture(
+        'issue736-live-proven-loop',
+        7200,
+        {
+            'collectors/alpha.pid' => "$current_pid\n",
+            'collectors/alpha/loop.json' => json_encode_stored({
+                pid          => $current_pid,
+                name         => 'alpha',
+                process_name => $live_proven_runner->_process_title('alpha'),
+                status       => 'running',
+                kind         => 'collector',
+                %live_proven_token_field,
+            }),
+            'runtime.json' => json_encode_stored({ runtime_root => '/gone/proven' }),
+        },
+    );
+    ok( $live_proven_runner->_is_managed_loop_in_state_root( $current_pid, 'alpha', $live_proven ),
+        'the proven-loop premise is accepted by the real state-root identity check' );
+    my $proven_result = _cleanup_root( $live_proven, 60 );
+    ok( -d $live_proven, 'a collector loop proven by its root-scoped record is retained' );
+    ok( grep( { $_->{path} eq $live_proven } @{ $proven_result->{retained} } ),
+        'housekeeping names a root retained for a proven loop' );
+}
 
 my $running_loop_without_pid = _state_root_fixture(
     'issue736-running-loop-without-pid',
@@ -589,8 +597,12 @@ SKIP: {
     );
     my $fifo = File::Spec->catfile( $nonregular_record, 'collector.pid' );
     my $mkfifo_status = eval { POSIX::mkfifo( $fifo, 0600 ) };
-    skip 'named pipes are unsupported by this POSIX implementation', 2
-      if $@ || !defined $mkfifo_status || $mkfifo_status != 0;
+    if ($@) {
+        skip 'POSIX::mkfifo is not implemented on this architecture', 2
+          if $@ =~ /POSIX::mkfifo not implemented on this architecture/;
+        die "Unable to create named pipe $fifo: $@";
+    }
+    die "Unable to create named pipe $fifo: $!" if !defined $mkfifo_status || $mkfifo_status != 0;
     my $old = time - 7200;
     utime $old, $old, $nonregular_record or die "Unable to age $nonregular_record: $!";
     my $nonregular_result = _cleanup_root( $nonregular_record, 60 );
