@@ -591,6 +591,9 @@ my %VOID = map { $_ => 1 } qw(area base br col embed hr img input link meta
 # from the served markup: the tag stack standing open at the
 # element's own tag, nearest first, each as { tag, class, id }
 # with its inline declarations carried beside them.
+# A closing tag removes its matching open element and anything
+# nested inside it; a closing tag with no open match changes
+# nothing in the stack.
 # Input: source HTML and the class name to find.
 # Output: nearest-first ancestor records, or an empty array reference.
 sub _ancestor_chain {
@@ -598,8 +601,14 @@ sub _ancestor_chain {
     my @stack;
     for my $tag ( @{ _markup_tags($html) } ) {
         if ( $tag->{closing} ) {
-            pop @stack while @stack && $stack[-1]{tag} ne $tag->{tag};
-            pop @stack;
+            my $match;
+            for ( my $index = $#stack; $index >= 0; $index-- ) {
+                if ( $stack[$index]{tag} eq $tag->{tag} ) {
+                    $match = $index;
+                    last;
+                }
+            }
+            splice @stack, $match if defined $match;
             next;
         }
         my $attributes = $tag->{attributes};
@@ -1688,6 +1697,12 @@ is( $i756_tags->( _ancestor_chain(
     '',
     'issue 756: an unclosed comment likewise yields no element' );
 
+is( $i756_tags->( _ancestor_chain(
+        '<html><body><main></unopened>' . $i756_guide . '</main></body></html>',
+        'editor-guide-check' ) ),
+    'aside,div,main,body,html',
+    'issue 756: an unmatched closing tag preserves the real open ancestors' );
+
 # The instrument must still tell the truth the other way: with
 # the same script standing, a guide moved out of main reports
 # no main, and a rule scoped under main does not match. A fix
@@ -1902,8 +1917,9 @@ min-height, and the guidance panel boxes' line-height - each
 judged from the served page and its stylesheet, as the issue
 349 conformance harness judges them. It also pins the test
 instrument's markup reader: comments, raw-text and RCDATA
-content, quoted attributes and malformed tag openers must not
-fabricate served elements or ancestor chains.
+content, quoted attributes, malformed tag openers and
+unmatched closing tags must not fabricate served elements or
+ancestor chains.
 
 =head1 WHY IT EXISTS
 
@@ -1925,8 +1941,9 @@ guidance panel or narrow-width rules change, or when the
 Editor Workspace markup for the rail changes. Run it when
 the helper that reads served markup changes, including its
 handling of comments, raw-text elements, quoted attributes,
-tag boundaries or ancestor chains. It stands beside t/1106,
-t/1107 and t/1126 in the suite.
+tag boundaries or ancestor chains. Unmatched closing tags
+leave the open ancestor chain intact. It stands beside
+t/1106, t/1107 and t/1126 in the suite.
 
 =head1 HOW TO USE
 
@@ -1957,7 +1974,8 @@ effective line-height is the panel's 1.55 fails its pin; one
 standing at 1.5 passes. A fake paragraph inside a script or
 comment must not become the served guidance box; a quoted
 attribute containing a tag opener must not change the
-ancestor chain; and a real script end tag followed by a
-solidus must still expose the markup that follows it.
+ancestor chain; an unmatched closing tag must preserve that
+chain; and a real script end tag followed by a solidus must
+still expose the markup that follows it.
 
 =cut
