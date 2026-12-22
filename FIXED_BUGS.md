@@ -13,6 +13,9 @@
   validation. Duplicate Host, Origin and Referer
   headers are refused so last-value-wins parsing
   cannot hide an earlier hostile authority.
+  The Host parser accepts legal trailing optional
+  whitespace, and explicit port spellings reject
+  Unicode decimal digits before conversion.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

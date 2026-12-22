@@ -1468,6 +1468,7 @@ sub _answer_handshake {
     }
     my $host = $headers{host};
     if ( defined $host && $host ne '' ) {
+        $host =~ s/\A[ \t]+|[ \t]+\z//g;
         my $parts = authority_parts($host);
         if ( !$parts || !$parts->{valid} ) {
             _refuse_handshake( $state, $client, 'malformed Host port' );

@@ -66,7 +66,7 @@ sub authority_parts {
 # Output: integer from 1 through 65535, or undef when invalid.
 sub valid_port {
     my ($value) = @_;
-    return undef if !defined $value || ref $value || $value !~ /\A\d+\z/;
+    return undef if !defined $value || ref $value || $value !~ /\A[0-9]+\z/;
     my $digits = "$value";
     $digits =~ s/\A0+//;
     return undef if $digits eq '' || length($digits) > 5;
@@ -137,5 +137,99 @@ same helpers for handshake source and Host-port checks.
 
     my $host = authority_parts('localhost:7531');
     die 'wrong listener port' if !$host->{valid} || $host->{port} != 7531;
+
+=head1 FUNCTIONS
+
+=head2 source_authority($value)
+
+Extracts the authority from one Origin or Referer URL. It excludes path,
+query and fragment data, and rejects opaque null origins, userinfo and
+whitespace inside the authority.
+
+=over 4
+
+=item Arguments
+
+One scalar raw Origin or Referer value.
+
+=item Returns
+
+The C<host[:port]> authority, or C<undef> for an invalid or unsupported
+source value.
+
+=item Example
+
+    my $authority = source_authority('https://localhost:443/page');
+
+=back
+
+=head2 authority_parts($authority)
+
+Separates a hostname or bracketed IPv6 authority from its optional port and
+preserves whether a port delimiter appeared even when its value is invalid.
+
+=over 4
+
+=item Arguments
+
+One scalar C<host[:port]> or C<[IPv6][:port]> authority.
+
+=item Returns
+
+A hash reference with C<host>, C<has_port>, C<port> and C<valid> keys, or
+C<undef> for an unparseable authority. C<port> is C<undef> for an absent or
+invalid port.
+
+=item Example
+
+    my $parts = authority_parts('[::1]:7531');
+    die 'invalid port' if !$parts || !$parts->{valid};
+
+=back
+
+=head2 effective_authority_port($authority, $default)
+
+Returns the explicit port in a valid authority or validates and returns the
+provided scheme default when no port was written. A malformed explicit port
+never falls back to the default.
+
+=over 4
+
+=item Arguments
+
+One scalar host authority and an optional scalar default port.
+
+=item Returns
+
+An integer from 1 through 65535, or C<undef> if neither an explicit valid
+port nor a valid default exists.
+
+=item Example
+
+    my $port = effective_authority_port('localhost', 443);
+
+=back
+
+=head2 valid_port($value)
+
+Validates a port spelling as ASCII decimal digits and a TCP port number in
+the supported range.
+
+=over 4
+
+=item Arguments
+
+One scalar port spelling.
+
+=item Returns
+
+An integer from 1 through 65535, or C<undef> for a non-ASCII spelling, zero,
+an out-of-range value, or a non-scalar argument.
+
+=item Example
+
+    my $port = valid_port('7531');
+
+=back
 
 =cut

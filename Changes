@@ -7,7 +7,9 @@
     WebSocket listener, while an absent Host skips
     only Host validation. Duplicate Host, Origin and
     Referer headers are refused to prevent a later
-    trusted value hiding an earlier authority.
+    trusted value hiding an earlier authority. Host values
+    accept HTTP optional whitespace at the field edges, while
+    explicit port spellings must use ASCII decimal digits.
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in

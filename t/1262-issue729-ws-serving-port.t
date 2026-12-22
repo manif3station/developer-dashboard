@@ -5,6 +5,7 @@ use lib 'lib';
 use lib 't/lib';
 use Test::More;
 use Config ();
+use Developer::Dashboard::Web::Source qw(valid_port);
 require IO::Socket::SSL;
 
 # The whole file needs a real listener, and the WebSocket serving
@@ -15,9 +16,13 @@ require IO::Socket::SSL;
 # guard. Threaded, every start failure below still BAIL_OUTs.
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
+
+is( valid_port('7531'), 7531, 'ASCII port spelling is accepted' );
+is( valid_port("80\x{0661}"), undef, 'Unicode decimal digit is rejected in a port spelling' );
 use IO::Socket::INET;
 use IO::Select;
 use MIME::Base64 qw(encode_base64);
+use File::Spec ();
 use Local::WebSocketProbe;
 require Developer::Dashboard::WebSocket;
 
@@ -98,6 +103,22 @@ sub cell {
     return $cause;
 }
 
+# _command_available($name)
+# Checks whether one executable is present on PATH using platform-aware file
+# names and executable permissions.
+# Input: executable basename without a platform extension.
+# Output: true when an executable candidate exists, otherwise false.
+sub _command_available {
+    my ($name) = @_;
+    return 0 if !defined $name || ref $name || $name eq '';
+    my $candidate_name = $^O eq 'MSWin32' ? "$name.exe" : $name;
+    for my $directory ( File::Spec->path ) {
+        my $candidate = File::Spec->catfile( $directory, $candidate_name );
+        return 1 if -f $candidate && ( $^O eq 'MSWin32' || -x $candidate );
+    }
+    return 0;
+}
+
 my ( $w, $web, $other ) = distinct_ports(3);
 my $alien = IO::Socket::INET->new( LocalAddr => '127.0.0.1', LocalPort => $other, Listen => 4, Proto => 'tcp' )
   or die "alien service: $!";
@@ -116,6 +137,8 @@ cell( 101, 'own loopback 127.0.0.2', $H, "Origin: http://127.0.0.2:$web" );
 cell( 101, 'non-browser neither header', $H );
 cell( 101, 'Host no explicit port, no Host-port judge', 'Host: 127.0.0.1', "Origin: http://127.0.0.1:$web" );
 cell( 101, 'Host alias explicit listener port', "Host: localhost:$w", "Origin: http://localhost:$web" );
+cell( 101, 'Host with trailing optional space is accepted', "Host: 127.0.0.1:$w  ", "Origin: http://127.0.0.1:$web" );
+cell( 101, 'Host with trailing optional tab is accepted', "Host: 127.0.0.1:$w\t", "Origin: http://127.0.0.1:$web" );
 
 # Cross-port class, whole
 cell( 403, 'cross Origin alien service', $H, "Origin: http://localhost:$other" );
@@ -262,6 +285,9 @@ eval { $server->stop }; $server = undef;
     cell( 403, 'real --port: alien refused', $RH, "Origin: http://localhost:$other" );
     eval { $runtime->stop_web };
 
+    SKIP: {
+    skip 'OpenSSL executable is required for certificate integration checks', 7
+      if !_command_available('openssl');
     my ($ssl_actual) = distinct_ports(1);
     BAIL_OUT('SSL serving port collides with a ticket test port')
       if $ssl_actual == $rws || $ssl_actual == $web || $ssl_actual == $other;
@@ -287,6 +313,7 @@ eval { $server->stop }; $server = undef;
     cell( 403, 'real SSL --port: stale config port refused', $RH, "Origin: https://127.0.0.1:$web" );
     cell( 403, 'real SSL --port: alien refused', $RH, "Origin: https://localhost:$other" );
     eval { $runtime->stop_web };
+    }
 }
 
 eval { $server->stop } if $server;
@@ -354,6 +381,44 @@ stale configured port is refused. Duplicate Host, Origin and Referer
 headers are refused even if their last values look trusted. The SSL
 front-proxy serves HTTPS on its public port and the matching HTTPS
 Origin upgrades through the WebSocket companion.
+
+=head2 Internal test helpers
+
+=over 4
+
+=item C<distinct_ports($count)>
+
+Gets the requested number of distinct available TCP port numbers, excluding
+the HTTP and HTTPS defaults. It fails the test with C<BAIL_OUT> if the bounded
+search cannot find enough ports. The argument is the requested count; the
+return value is the list of selected port numbers.
+
+=item C<start_with(%web_settings)>
+
+Writes isolated web settings and starts the WebSocket listener for the test.
+The arguments are the web setting key/value pairs, including listener and
+serving ports. It returns no value and bails out with the startup error if the
+listener cannot bind.
+
+=item C<hs(@header_lines)>
+
+Opens a real TCP connection and sends a WebSocket handshake with the supplied
+header lines. It returns the HTTP status and named refusal text, or a
+connection-failure status when the listener cannot be reached.
+
+=item C<cell($status, $name, @header_lines)>
+
+Runs one handshake assertion. The arguments are the expected HTTP status, a
+descriptive test name, and request header lines. It returns the refusal cause
+and adds a named-refusal assertion for expected 403 responses.
+
+=item C<_command_available($name)>
+
+Checks PATH for one executable, adding the Windows executable suffix and
+using the platform's executable rule. The argument is a basename; the return
+value is true when an executable is found and false otherwise.
+
+=back
 
 =head1 EXPECTED STATE
 
