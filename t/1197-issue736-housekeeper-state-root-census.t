@@ -438,6 +438,39 @@ ok( -d $collector_read_race, 'an unreadable PID entry added after census retains
 like( $collector_read_retained[0]{reason} // '', qr/simulated open failure/,
     'a post-census PID entry open failure has a visible retain reason' );
 
+my $metadata_read_race = _state_root_fixture(
+    'issue736-metadata-read-race',
+    7200,
+    { 'runtime.json' => json_encode_stored({ runtime_root => '/gone/metadata-race' }) },
+);
+my @metadata_read_retained;
+my $metadata_read_census_calls = 0;
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::PathRegistry::state_base_root = sub {
+        return dirname($metadata_read_race);
+    };
+    local *Developer::Dashboard::Housekeeper::_state_root_holder_census = sub {
+        $metadata_read_census_calls++;
+        return { retain => 0, reason => '' };
+    };
+    local *Developer::Dashboard::Housekeeper::_state_root_has_live_collectors = sub {
+        return;
+    };
+    local *Developer::Dashboard::Housekeeper::_read_state_metadata = sub {
+        return ( undef, 'simulated metadata read failure after census' );
+    };
+    $keeper->_cleanup_state_roots(
+        min_age_seconds => 60,
+        scanned         => { state_roots => 0 },
+        retained        => \@metadata_read_retained,
+    );
+}
+is( $metadata_read_census_calls, 1, 'metadata failure is injected after the holder census' );
+ok( -d $metadata_read_race, 'a runtime metadata read failure after census retains the state root' );
+like( $metadata_read_retained[0]{reason} // '', qr/simulated metadata read failure/,
+    'a post-census metadata read failure has a visible retain reason' );
+
 my $age_change_root = _state_root_fixture(
     'issue736-age-check-changed',
     7200,

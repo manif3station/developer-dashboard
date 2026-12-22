@@ -259,7 +259,11 @@ sub _state_root_is_stale {
         return 0;
     }
 
-    my $metadata = $self->_read_state_metadata($dir);
+    my ( $metadata, $metadata_error ) = $self->_read_state_metadata($dir);
+    if (defined $metadata_error) {
+        $census->{reason} = $metadata_error;
+        return 0;
+    }
     if ($metadata) {
         my $runtime_root = $metadata->{runtime_root} || '';
         return 1 if $runtime_root eq '' || !-d $runtime_root;
@@ -528,20 +532,31 @@ sub _read_collector_pidfile {
 # _read_state_metadata($dir)
 # Loads the runtime metadata recorded for one hashed state root.
 # Input: state root directory path.
-# Output: hash reference or undef when metadata is missing or unreadable.
+# Output: (metadata hash reference or undef when missing, error string or undef).
 sub _read_state_metadata {
     my ( $self, $dir ) = @_;
     my $file = File::Spec->catfile( $dir, 'runtime.json' );
-    return if !-f $file;
-    open my $fh, '<', $file or die "Unable to read $file: $!";
+    my @file_info = lstat $file;
+    if ( !@file_info ) {
+        return if $! == ENOENT;
+        return ( undef, "Unable to inspect runtime metadata $file: $!" );
+    }
+    return ( undef, "Runtime metadata cannot be safely read: $file" ) if -l _ || !-f _;
+    open my $fh, '<', $file
+      or return ( undef, "Unable to read runtime metadata $file: $!" );
     local $/;
     my $raw = <$fh>;
-    close $fh or die "Unable to close $file: $!";
+    my $read_error = $!;
+    if ( !defined $raw && $read_error ) {
+        close $fh;
+        return ( undef, "Unable to read runtime metadata $file: $read_error" );
+    }
+    close $fh or return ( undef, "Unable to close runtime metadata $file: $!" );
     my $data = eval { json_decode_stored($raw) };
-    return if !$data || ref($data) ne 'HASH';
+    return ( undef, "Runtime metadata is invalid: $file" ) if !$data || ref($data) ne 'HASH';
     $data->{runtime_root} = _repaired_runtime_root( $data->{runtime_root} )
       if defined $data->{runtime_root} && !ref $data->{runtime_root};
-    return $data;
+    return ( $data, undef );
 }
 
 # _repaired_runtime_root($root)
