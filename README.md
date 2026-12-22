@@ -259,6 +259,12 @@ tmux prompt behaviour, where a `tmux` binary stands to run it in. In a `d2 works
 two-line bottom status block. The second row keeps tmux's session and window
 list.
 
+The compiled prompt engine counts valid UTF-8 code points when it decides
+whether collector text fits the tmux status width. Each malformed or
+truncated byte counts once, and the engine does not read beyond the NUL
+terminator; valid UTF-8 output is unchanged. See
+[UTF-8 prompt labels](doc/issue-714-utf8-labels.md).
+
 The inline
 prompt suppresses indicator fragments with `d2 ps1 --no-indicators`.
 

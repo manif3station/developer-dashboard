@@ -438,11 +438,39 @@ static int val_str_eq(Val *a, Val *b) {
 /* so substr and length work on code points.                           */
 /* ------------------------------------------------------------------ */
 
+/* Return the validated byte length of the first UTF-8 scalar in s.
+ * Input: s points to a NUL-terminated byte string with a non-NUL first byte.
+ * Output: 1 for ASCII or any malformed byte; otherwise 2, 3, or 4.
+ * Each continuation is checked only after confirming it is not the NUL,
+ * keeping every read within the string's allocated terminator boundary.
+ */
 static size_t utf8_char_len(const unsigned char *s) {
-    if (*s < 0x80) return 1;
-    if ((*s & 0xE0) == 0xC0) return 2;
-    if ((*s & 0xF0) == 0xE0) return 3;
-    if ((*s & 0xF8) == 0xF0) return 4;
+    unsigned char a = s[0];
+    if (a < 0x80) return 1;
+
+    if (a >= 0xC2 && a <= 0xDF) {
+        unsigned char b = s[1];
+        return (b >= 0x80 && b <= 0xBF) ? 2 : 1;
+    }
+
+    if (a >= 0xE0 && a <= 0xEF) {
+        unsigned char b = s[1];
+        if (b == '\0' || b < 0x80 || b > 0xBF) return 1;
+        if ((a == 0xE0 && b < 0xA0) || (a == 0xED && b > 0x9F)) return 1;
+        unsigned char c = s[2];
+        return (c >= 0x80 && c <= 0xBF) ? 3 : 1;
+    }
+
+    if (a >= 0xF0 && a <= 0xF4) {
+        unsigned char b = s[1];
+        if (b == '\0' || b < 0x80 || b > 0xBF) return 1;
+        if ((a == 0xF0 && b < 0x90) || (a == 0xF4 && b > 0x8F)) return 1;
+        unsigned char c = s[2];
+        if (c == '\0' || c < 0x80 || c > 0xBF) return 1;
+        unsigned char d = s[3];
+        return (d >= 0x80 && d <= 0xBF) ? 4 : 1;
+    }
+
     return 1;
 }
 
