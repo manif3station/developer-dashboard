@@ -296,11 +296,18 @@ my $partial_directory_handle;
         $partial_directory_handle = $dh;
         return ( undef, 'simulated readdir error after partial results' );
     };
+    local *Developer::Dashboard::Housekeeper::_close_state_directory = sub {
+        my ( $self, $dh, $directory ) = @_;
+        CORE::closedir($dh) or die "Unable to close simulated directory $directory: $!";
+        return "simulated closedir error for $directory";
+    };
     $partial_directory_result = _cleanup_root( $partial_directory, 60 );
 }
 ok( -d $partial_directory, 'a partial directory listing error retains the root' );
 like( $partial_directory_result->{retained}[0]{reason} // '', qr/partial results/,
     'the partial directory listing error is named' );
+like( $partial_directory_result->{retained}[0]{reason} // '', qr/simulated closedir error/,
+    'the close error is reported alongside the partial listing error' );
 ok( !defined fileno($partial_directory_handle), 'the directory handle closes after a partial read error' );
 
 my $failed_record_read = _state_root_fixture(
@@ -587,6 +594,7 @@ my $empty_pidfile_root = _state_root_fixture(
     7200,
     {
         'collectors/alpha/alpha.pid' => '',
+        'collectors/beta/beta.pid' => "$dead_pid_fixture\nmetadata\n",
         'runtime.json' => json_encode_stored({ runtime_root => '/gone/empty-pidfile' }),
     },
 );
@@ -594,6 +602,9 @@ my $empty_pidfile_census = $keeper->_state_root_holder_census($empty_pidfile_roo
 my $empty_pidfile_path = File::Spec->catfile( $empty_pidfile_root, 'collectors', 'alpha', 'alpha.pid' );
 is( $empty_pidfile_census->{collector_pidfiles}{$empty_pidfile_path}, '',
     'the census snapshots nested PID files using the native path separator' );
+my $multiline_pidfile_path = File::Spec->catfile( $empty_pidfile_root, 'collectors', 'beta', 'beta.pid' );
+is( $empty_pidfile_census->{collector_pidfiles}{$multiline_pidfile_path}, "$dead_pid_fixture\nmetadata\n",
+    'the census snapshots complete PID file bytes for recheck comparison' );
 my $empty_pidfile_result = _cleanup_root( $empty_pidfile_root, 60 );
 ok( !-e $empty_pidfile_root, 'an unchanged aged empty PID file does not retain a root forever' );
 ok( grep( { $_->{path} eq $empty_pidfile_root } @{ $empty_pidfile_result->{removed} } ),

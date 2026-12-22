@@ -293,10 +293,13 @@ sub _state_root_holder_census {
           or return { retain => 1, reason => "Unable to read state directory $directory: $!" };
         my ( $entries, $read_error ) = $self->_read_state_directory_entries( $dh, $directory );
         if (defined $read_error) {
-            closedir $dh;
-            return { retain => 1, reason => $read_error };
+            my $close_error = $self->_close_state_directory( $dh, $directory );
+            my $reason = $read_error;
+            $reason .= "; $close_error" if defined $close_error;
+            return { retain => 1, reason => $reason };
         }
-        closedir $dh or return { retain => 1, reason => "Unable to close state directory $directory: $!" };
+        my $close_error = $self->_close_state_directory( $dh, $directory );
+        return { retain => 1, reason => $close_error } if defined $close_error;
         for my $entry ( @{$entries} ) {
             my $path = File::Spec->catfile( $directory, $entry );
             my @info = lstat $path;
@@ -395,6 +398,16 @@ sub _read_state_directory_entries {
     }
     return ( undef, "Unable to read state directory $directory: $!" ) if $!;
     return ( \@entries, undef );
+}
+
+# _close_state_directory($directory_handle, $directory)
+# Closes one state directory handle and reports close failures.
+# Input: open directory handle and its path.
+# Output: undef after a successful close or an explicit error string.
+sub _close_state_directory {
+    my ( $self, $dh, $directory ) = @_;
+    closedir $dh or return "Unable to close state directory $directory: $!";
+    return;
 }
 
 # _is_state_record_directory($relative_path)
@@ -500,10 +513,11 @@ sub _state_root_has_live_collectors {
           or return "Unable to recheck collector directory $collector_directory: $!";
         my ( $entries, $read_error ) = $self->_read_state_directory_entries( $dh, $collector_directory );
         if (defined $read_error) {
-            closedir $dh;
-            return $read_error;
+            my $close_error = $self->_close_state_directory( $dh, $collector_directory );
+            return defined $close_error ? "$read_error; $close_error" : $read_error;
         }
-        closedir $dh or return "Unable to close collector directory $collector_directory: $!";
+        my $close_error = $self->_close_state_directory( $dh, $collector_directory );
+        return $close_error if defined $close_error;
         for my $entry ( @{$entries} ) {
             my $path = File::Spec->catfile( $collector_directory, $entry );
             my @entry_info = lstat $path;
@@ -515,10 +529,10 @@ sub _state_root_has_live_collectors {
             }
             next if $entry !~ /\.pid\z/;
             return "Collector PID entry cannot be safely read: $path" if !-f _;
-            my ( $pid, $pid_error ) = $self->_read_collector_pidfile($path);
+            my ( $pid, $pid_error, $raw_pidfile ) = $self->_read_collector_pidfile($path);
             return $pid_error if defined $pid_error;
             next if exists $seen_before->{$path}
-              && $seen_before->{$path} eq ( defined $pid ? $pid : '' );
+              && $seen_before->{$path} eq $raw_pidfile;
             chomp $pid if defined $pid;
             return "New or changed collector PID entry is empty or invalid: $path"
               if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
@@ -536,20 +550,23 @@ sub _state_root_has_live_collectors {
 # _read_collector_pidfile($pidfile)
 # Reads the current contents of one collector PID file and reports I/O errors.
 # Input: collector PID file path.
-# Output: (first line, undef) or (undef, visible error string).
+# Output: (first line, undef, raw bytes) or (undef, visible error string).
 sub _read_collector_pidfile {
     my ( $self, $pidfile ) = @_;
-    open my $fh, '<', $pidfile
+    open my $fh, '<:raw', $pidfile
       or return ( undef, "Unable to read collector PID entry $pidfile: $!" );
+    local $/;
     $! = 0;
-    my $pid = <$fh>;
+    my $raw = <$fh>;
     my $read_error = $!;
-    if ( !defined $pid && $read_error ) {
+    if ( !defined $raw && $read_error ) {
         close $fh;
         return ( undef, "Unable to read collector PID entry $pidfile: $read_error" );
     }
+    $raw = '' if !defined $raw;
     close $fh or return ( undef, "Unable to close collector PID entry $pidfile: $!" );
-    return ( $pid, undef );
+    my ($pid) = split /\r?\n/, $raw, 2;
+    return ( $pid, undef, $raw );
 }
 
 # _read_state_metadata($dir)
