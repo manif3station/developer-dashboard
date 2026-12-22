@@ -177,7 +177,7 @@ sub expected_intro {
 }
 my $EXISTING = '<h1>Editing this page</h1>'
   . '<p>This page already holds its own blocks. They stand below in the order they are emitted, '
-  . 'and the section list carries the state of every section up to CODE9999, on the page or not.</p>';
+  . 'and the section list carries the state of every section it lists, on the page or not.</p>';
 
 # A real saved page, a skill, and (POSIX) a non-ASCII nav
 # fragment, staged before any missing GET so the tree snapshot

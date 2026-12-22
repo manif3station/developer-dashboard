@@ -502,9 +502,9 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
 # --- 611: the sentences stay true at the bounds ---
 # Ryan ruled copy true, behaviour unchanged. The fresh intro makes
 # no every-section claim; the existing intro and guide now name
-# the CODE9999 bound and the shared purpose line.
+# the listed-sections claim (issue 827) and the shared purpose line.
 {
-    my $intro_new = 'the section list carries the state of every section up to CODE9999, on the page or not.';
+    my $intro_new = 'the section list carries the state of every section it lists, on the page or not.';
     my $guide_new = 'Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.';
     for my $case (
         [ 'collapsed', states( CODE20 => 'present' ) ],
@@ -515,7 +515,7 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
     {
         my ( $label, $st ) = @$case;
         my $i = intro($st); my $g = guide($st);
-        ok( index( $i, $intro_new ) >= 0, "$label intro: bound named exact" );
+        ok( index( $i, $intro_new ) >= 0, "$label intro: listed claim exact" );
         ok( index( $g, $guide_new ) >= 0, "$label guide: shared purpose exact" );
         ok( index( $i, 'every section, on the page or not' ) < 0,
             "$label intro: old false claim absent" );

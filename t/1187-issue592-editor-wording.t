@@ -49,7 +49,7 @@ my %existing = map { $_ => 'present' } qw(TITLE BOOKMARK NOTE STASH HTML CODE1);
 $existing{ICON} = 'missing'; $existing{HEAD} = 'missing';
 my $intro = Developer::Dashboard::Web::App::_editor_intro_html( \%existing );
 my $guide = Developer::Dashboard::Web::App::_editor_guide_html( \%existing );
-ok( index( $intro, 'the section list carries the state of every section up to CODE9999, on the page or not.' ) >= 0,
+ok( index( $intro, 'the section list carries the state of every section it lists, on the page or not.' ) >= 0,
     'existing intro true with missing chips' );
 for my $old ( 'on the left', 'on the right' ) {
     ok( index( $intro . $guide, $old ) < 0, "existing view carries no '$old'" );
