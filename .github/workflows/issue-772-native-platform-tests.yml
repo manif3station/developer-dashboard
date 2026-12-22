@@ -125,4 +125,12 @@ jobs:
       - name: Run Issue 772 focused tests on Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: prove -b -lv t/99-pageruntime-coverage.t t/12-legacy-helper-coverage.t
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $perlRoot = Split-Path $perlBin -Parent
+          $siteLib = Join-Path $perlRoot 'site\lib'
+          $env:PERL5LIB = $siteLib + ';' + $env:PERL5LIB
+          perl -MSocket -e 'print "$Socket::VERSION $INC{q{Socket.pm}}\n"; exit($Socket::VERSION < 2.041 ? 1 : 0)'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows focused tests require the installed Strawberry Socket 2.041 or newer' }
+          prove -b -lv t/99-pageruntime-coverage.t t/12-legacy-helper-coverage.t
+          if ($LASTEXITCODE -ne 0) { throw 'Issue 772 focused tests failed on native Windows' }
