@@ -412,16 +412,22 @@ sub _feature_expr_holds {
 sub _tag_end {
     my ( $html, $start ) = @_;
     my $quote = '';
+    my $after_equals = 0;
     for my $offset ( $start .. length($html) - 1 ) {
         my $char = substr( $html, $offset, 1 );
         if ($quote) {
             $quote = '' if $char eq $quote;
             next;
         }
-        if ( $char eq '"' || $char eq "'" ) {
-            $quote = $char;
+        if ( $after_equals && $char =~ /\s/ ) {
             next;
         }
+        if ( $after_equals && ( $char eq '"' || $char eq "'" ) ) {
+            $quote = $char;
+            $after_equals = 0;
+            next;
+        }
+        $after_equals = $char eq '=' ? 1 : 0;
         return $offset if $char eq '>';
     }
     return undef;
@@ -529,15 +535,31 @@ sub _next_tag {
 sub _markup_tags {
     my ($html) = @_;
     my @tags;
+    my @foreign_roots;
     my $offset = 0;
     while ( $offset < length $html ) {
         my ( $tag, $next ) = _next_tag( $html, $offset );
         last if !defined $tag;
         push @tags, $tag;
         $offset = $next;
-        next if $tag->{closing};
+        if ( $tag->{closing} ) {
+            if ( $tag->{tag} eq 'svg' || $tag->{tag} eq 'math' ) {
+                for ( my $index = $#foreign_roots; $index >= 0; $index-- ) {
+                    if ( $foreign_roots[$index] eq $tag->{tag} ) {
+                        splice @foreign_roots, $index;
+                        last;
+                    }
+                }
+            }
+            next;
+        }
+        my $in_foreign_content = @foreign_roots ? 1 : 0;
+        if ( ( $tag->{tag} eq 'svg' || $tag->{tag} eq 'math' ) && !$tag->{self_closing} ) {
+            push @foreign_roots, $tag->{tag};
+            $in_foreign_content = 1;
+        }
         # HTML ignores a trailing solidus on non-void raw-text elements.
-        next if $tag->{tag} !~ /\A(?:script|style|textarea|title)\z/;
+        next if $in_foreign_content || $tag->{tag} !~ /\A(?:script|style|textarea|title)\z/;
         my $raw_end;
         my $probe = $offset;
         while ( $probe < length $html ) {
@@ -599,6 +621,7 @@ my %VOID = map { $_ => 1 } qw(area base br col embed hr img input link meta
 sub _ancestor_chain {
     my ( $html, $class ) = @_;
     my @stack;
+    my @foreign_roots;
     for my $tag ( @{ _markup_tags($html) } ) {
         if ( $tag->{closing} ) {
             my $match;
@@ -609,7 +632,20 @@ sub _ancestor_chain {
                 }
             }
             splice @stack, $match if defined $match;
+            if ( $tag->{tag} eq 'svg' || $tag->{tag} eq 'math' ) {
+                for ( my $index = $#foreign_roots; $index >= 0; $index-- ) {
+                    if ( $foreign_roots[$index] eq $tag->{tag} ) {
+                        splice @foreign_roots, $index;
+                        last;
+                    }
+                }
+            }
             next;
+        }
+        my $in_foreign_content = @foreign_roots ? 1 : 0;
+        if ( ( $tag->{tag} eq 'svg' || $tag->{tag} eq 'math' ) && !$tag->{self_closing} ) {
+            push @foreign_roots, $tag->{tag};
+            $in_foreign_content = 1;
         }
         my $attributes = $tag->{attributes};
         my %node = (
@@ -632,10 +668,10 @@ sub _ancestor_chain {
         if ( grep { $_ eq $class } split /\s+/, $node{class} ) {
             return [ reverse @stack ];
         }
-        # A trailing solidus does not close these HTML raw-text elements.
-        my $raw_text = $tag->{tag} =~ /\A(?:script|style|textarea|title)\z/;
+        # HTML ignores a trailing solidus on non-void HTML elements; foreign
+        # elements honour it and therefore do not enter the ancestor stack.
         push @stack, \%node
-          unless ( $tag->{self_closing} && !$raw_text ) || $VOID{ $tag->{tag} };
+          unless $VOID{ $tag->{tag} } || ( $in_foreign_content && $tag->{self_closing} );
     }
     return [];
 }
@@ -1879,8 +1915,28 @@ my $i756_self_closing_raw_chain = _ancestor_chain(
 is( $i756_tags->($i756_self_closing_raw_chain), 'aside,div,main,body,html',
     'issue 756: a self-closing raw opener keeps its script content out of the ancestor stack' );
 
+my $i756_unquoted_apostrophe_chain = _ancestor_chain(
+    '<html><body><main><div title=Ada\'s></div>' . $i756_guide . '</main></body></html>',
+    'editor-guide-check' );
+is( $i756_tags->($i756_unquoted_apostrophe_chain), 'aside,div,main,body,html',
+    'issue 756: an apostrophe in an unquoted attribute value does not hide following markup' );
+
+my $i756_svg_self_closing_title_chain = _ancestor_chain(
+    '<svg><title/></svg><html><body><main>' . $i756_guide . '</main></body></html>',
+    'editor-guide-check' );
+is( $i756_tags->($i756_svg_self_closing_title_chain), 'aside,div,main,body,html',
+    'issue 756: a self-closing SVG title does not hide later HTML markup' );
+
+my $i756_unquoted_solidus_chain = _ancestor_chain(
+    '<html><body><main><div class="editor-workspace"><div data-base=/app/></div>'
+      . '<aside class="editor-guide"><p class="editor-guide-check">x</p></aside>'
+      . '</div></main></body></html>',
+    'editor-guide-check' );
+is( $i756_tags->($i756_unquoted_solidus_chain), 'aside,div,main,body,html',
+    'issue 756: a solidus in an unquoted value does not self-close a non-void HTML element' );
+
 my $i756_long_end_name = _served_element(
-    '<script>var x = "</scripture><p class=\"editor-guide-check\" id=\"fake\">";</script>'
+    '<script>var x = "</scripture><p class="editor-guide-check" id="fake">";</script>'
       . '<p class="editor-guide-check" id="real">x</p>',
     'editor-guide-check' );
 is( $i756_long_end_name->{id}, 'real',
