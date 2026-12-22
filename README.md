@@ -453,6 +453,12 @@ testing it against multiple layers. Each root remains freshly canonicalised
 and compared at a path-component boundary, preserving symlink-aware security
 checks while avoiding repeated candidate resolution.
 
+The native prompt engine uses the same component-wise identity walk for
+Windows directory junctions as the Perl path registry. A junctioned home or
+ancestor therefore resolves to one state-root identity in both engines; the
+walk preserves the supplied spelling where the Windows target cannot be
+resolved instead of inventing a different root.
+
 The aggregate `d2 paths` inventory shares its runtime-layer candidate
 list only for the duration of that one inventory call. This avoids repeating
 the same ancestor scan across its permission checks without retaining a stale

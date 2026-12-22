@@ -41,7 +41,14 @@
   - Corrections in the test suite: the
     benchmark package, the SIGPIPE probe writes,
     the reap-stall deadline and the watcher
-    delivery waits.
+    delivery waits. The junction-state prompt
+    test also clears inherited tmux status values
+    so its ordinary indicator checks stay
+    deterministic inside tmux.
+  - The C prompt engine now frees unvisited
+    runtime-layer candidates after finding a
+    matching root, avoiding a small leak on each
+    matching permission check.
   - Housekeeping in the distribution: SECURITY.md
     is excluded from the tarball beside
     SECURITY_CHECKS.md.

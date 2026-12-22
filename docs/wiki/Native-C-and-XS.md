@@ -92,7 +92,9 @@ small self-contained runtime:
 - **Path and layer resolution** - the full runtime layer chain,
   canonical path identity, state roots, permission securing
   (`0600` files, `0700` executables), `flock` around the sync
-  writes.
+  writes. On Windows, the prompt engine resolves junctions
+  component by component, matching the Perl path registry before it
+  derives a hashed state-root key.
 - **A git metadata reader** - `HEAD`, loose refs and `packed-refs`
   read straight off disk, detached HEAD resolved to the matching
   origin ref or short id. The prompt never forks `git`.

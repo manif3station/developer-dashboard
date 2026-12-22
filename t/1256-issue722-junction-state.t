@@ -77,6 +77,11 @@ my $HELPER   = File::Spec->catfile( $REPO, 'share', 'private-cli', 'ps1' );
 my $PATH_SEP = $Config::Config{path_sep};
 my $WIN      = $^O eq 'MSWin32';
 delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
+# The test renders the ordinary prompt, independent of the shell
+# running the test. A contributor may run prove inside tmux; its
+# inherited TMUX/TICKET_REF/WORKSPACE_REF would activate status mode
+# and intentionally hide the indicator assertions below.
+delete @ENV{qw(TMUX TMUX_PANE TICKET_REF WORKSPACE_REF)};
 my $STAMP = qr/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/;
 
 require Developer::Dashboard::PathRegistry;
@@ -1532,6 +1537,9 @@ only.
 Run it under prove from the repository root, in a built tree:
 
   prove -Ilib -Iblib/lib -Iblib/arch t/1256-issue722-junction-state.t
+
+The test clears inherited tmux status variables before spawning the prompt
+helper, so ordinary indicator checks behave the same inside and outside tmux.
 
 =head1 WHAT USES IT
 

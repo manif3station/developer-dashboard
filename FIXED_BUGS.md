@@ -2,6 +2,9 @@
 
 ## 6.59
 
+- The C prompt engine retained unvisited runtime-layer candidate strings
+  after finding a matching root. It now frees the remaining strings before
+  returning the match.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
