@@ -23,6 +23,7 @@ use IO::Socket::INET;
 use IO::Select;
 use MIME::Base64 qw(encode_base64);
 use File::Spec ();
+use File::Temp qw(tempfile);
 use Local::WebSocketProbe;
 require Developer::Dashboard::WebSocket;
 
@@ -120,6 +121,53 @@ sub _command_available {
     }
     return 0;
 }
+
+# _diagnostic_log_tail($path, $limit)
+# Reads the end of a startup log for a test failure report, with a fixed byte
+# limit so a child failure cannot flood the TAP output.
+# Input: log path and positive maximum number of bytes to include.
+# Output: labelled log tail, or a labelled reason when the log cannot be read.
+sub _diagnostic_log_tail {
+    my ( $path, $limit ) = @_;
+    return '[unavailable: invalid diagnostic path]' if !defined $path || ref $path || $path eq '';
+    return '[unavailable: invalid diagnostic byte limit]' if !defined $limit || $limit !~ /\A[1-9]\d*\z/;
+    open my $fh, '<:raw', $path
+      or return "[unavailable: $path: $!]";
+    my $size = -s $fh;
+    if ( !defined $size ) {
+        my $error = $!;
+        close $fh;
+        return "[unavailable: cannot size $path: $error]";
+    }
+    my $offset = $size > $limit ? $size - $limit : 0;
+    if ( !seek $fh, $offset, 0 ) {
+        my $error = $!;
+        close $fh;
+        return "[unavailable: cannot seek $path: $error]";
+    }
+    local $/;
+    my $content = <$fh>;
+    if ( !defined $content ) {
+        my $error = $!;
+        close $fh;
+        return "[unavailable: cannot read $path: $error]";
+    }
+    close $fh or return "[unavailable: cannot close $path: $!]";
+    my $label = $size > $limit ? "[last $limit bytes of $path]" : "[complete log $path]";
+    return "$label\n$content";
+}
+
+my ( $diagnostic_fh, $diagnostic_path ) = tempfile();
+binmode $diagnostic_fh;
+print {$diagnostic_fh} 'older line' . ( 'x' x 20 ) . "\nlatest startup failure\n";
+close $diagnostic_fh or die "close diagnostic fixture: $!";
+like( _diagnostic_log_tail( $diagnostic_path, 32 ), qr/latest startup failure\n\z/,
+    'startup diagnostic tail includes the final child error' );
+like( _diagnostic_log_tail( $diagnostic_path, 32 ), qr/\A\[last 32 bytes of /,
+    'startup diagnostic tail states when older output was clipped' );
+like( _diagnostic_log_tail( "$diagnostic_path.missing", 32 ), qr/\A\[unavailable: /,
+    'missing startup log is reported explicitly' );
+unlink $diagnostic_path or die "remove diagnostic fixture: $!";
 
 ok( !_command_available( 'openssl', $home ),
     'TLS prerequisite lookup detects a PATH directory without openssl' );
@@ -281,7 +329,12 @@ eval { $server->stop }; $server = undef;
     delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
     my $pid = eval { $runtime->start_web( host => '127.0.0.1', port => $ractual, workers => 1 ) };
     my $err = $@;
-    if ( !$pid ) { BAIL_OUT("real --port serve did not start: $err") }
+    if ( !$pid ) {
+        my $log = $files->dashboard_log;
+        BAIL_OUT( "real --port serve did not start: $err\n"
+            . "child stdout log:\n" . _diagnostic_log_tail( $log, 8192 ) . "\n"
+            . "child stderr log:\n" . _diagnostic_log_tail( "$log.stderr", 8192 ) );
+    }
     ok( $pid, "premise: RuntimeManager serve running on requested $ractual" );
     $ws = $rws;
     my $RH = "Host: 127.0.0.1:$rws";
@@ -424,6 +477,14 @@ using the platform's executable rule. The first argument is a basename; an
 optional list of PATH directories supports deterministic lookup tests. With
 no directory list, the helper uses the process PATH. The return value is true
 when an executable is found and false otherwise.
+
+=item C<_diagnostic_log_tail($path, $limit)>
+
+Reads at most the final C<$limit> bytes from a startup log and labels the
+result with its path. The arguments are a log path and a positive byte limit.
+It returns the labelled tail or an explicit unavailable reason if the file
+cannot be opened, sized, sought, read, or closed. This keeps startup failure
+reports useful while bounding their size.
 
 =back
 
