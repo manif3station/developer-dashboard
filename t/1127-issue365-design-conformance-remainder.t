@@ -550,7 +550,7 @@ sub _markup_tags {
             }
             $probe = $candidate + 2;
         }
-        last if !defined $raw_end;
+        last if !defined $raw_end;    # An unclosed raw element consumes input through EOF.
         $offset = $raw_end;
     }
     return \@tags;

@@ -1,5 +1,8 @@
 name: Issue 756 native platform proof
 
+# One-time native runner evidence for issue 756. This workflow is not
+# repository-wide CI and must not be repurposed for other ticket branches.
+
 on:
   pull_request:
     branches:
@@ -55,13 +58,14 @@ jobs:
           $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
           $expatInclude = Join-Path $strawberryRoot 'c\include'
           $expatLibrary = Join-Path $strawberryRoot 'c\lib'
-          $expatRuntime = Join-Path $strawberryRoot 'c\bin'
+          # Strawberry c\bin contains both Expat DLLs and the native compiler.
+          $strawberryBin = Join-Path $strawberryRoot 'c\bin'
           if (!(Test-Path (Join-Path $expatInclude 'expat.h')) -or !(Test-Path $expatLibrary)) {
             throw "Strawberry Perl Expat development files missing: $expatInclude / $expatLibrary"
           }
           $env:EXPATINCPATH = $expatInclude
           $env:EXPATLIBPATH = $expatLibrary
-          $env:PATH = "$expatRuntime;$env:PATH"
+          $env:PATH = "$strawberryBin;$env:PATH"
           cpanm --verbose --installdeps --notest .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
