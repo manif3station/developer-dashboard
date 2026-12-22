@@ -2194,7 +2194,6 @@ static SkillEntry *installed_skill_entries(Paths *p, int *n_out) {
                 entries[idx].skill_root = xstrdup(root);
                 entries[idx].layers = NULL;
                 entries[idx].n_layers = 0;
-                entries[idx].skill_root = xstrdup(root);
                 if (disabled) {
                     /* masked: first layer disabled masks the skill */
                     entries[idx].n_layers = -1;

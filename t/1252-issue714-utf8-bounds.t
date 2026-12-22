@@ -301,6 +301,12 @@ for my $engine_path (@engine_sources) {
     close $engine_fh or die "close $engine_path: $!";
 }
 is( scalar @engine_sources, 7, 'source census enumerates all C and header files in xlib' );
+my $skill_entries_body = $engine_source =~ /\bstatic\s+SkillEntry\s*\*installed_skill_entries\([^)]*\)\s*\{(.*?)^\}/ms
+    ? $1
+    : '';
+my @skill_root_initialisers = $skill_entries_body =~ /entries\s*\[\s*idx\s*\]\s*\.\s*skill_root\s*=\s*xstrdup\(root\)/g;
+is( scalar @skill_root_initialisers, 1,
+    'installed skill entry duplicates its owned root only once' );
 my $makefile_path = File::Spec->catfile( $REPO, 'Makefile.PL' );
 open my $makefile_fh, '<:raw', $makefile_path or die "read $makefile_path: $!";
 my $makefile_source = <$makefile_fh>;
