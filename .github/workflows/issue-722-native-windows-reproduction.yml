@@ -76,5 +76,5 @@ jobs:
       - name: Run only the Issue 722 reproduction test
         shell: pwsh
         run: |
-          prove -b -lv t/1281-issue722-windows-junction-reproduction.t
+          prove -j 10 -b -lv t/1281-issue722-windows-junction-reproduction.t
           if ($LASTEXITCODE -ne 0) { throw 'Issue 722 native junction reproduction failed' }
