@@ -2447,7 +2447,7 @@ sub _uneditable_destination_words {
             my @leaf_stat = lstat $leaf;
             next if !@leaf_stat;
             my $type = $leaf_stat[2] & 0170000;
-            next if $type == 0120000 || $type == 0040000;
+            next if -l $leaf || $type == 0120000 || $type == 0040000;
             return $UNEDITABLE_ENTRY_WORDS;
         }
     }
@@ -2500,7 +2500,9 @@ sub _uneditable_entry_response {
 # an existing symlink or directory that PageStore already refuses.
 # Perl on Windows can report a symlink through -l while lstat's
 # mode bits do not carry the POSIX S_IFLNK value, so both signals
-# are checked before deciding to preserve PageStore's 400.
+# are checked before deciding to preserve PageStore's 400. A
+# store without candidate lookup supplies the target through its
+# public page_file method.
 # Input: requested page id. Output: true for an invalid write target.
 sub _invalid_write_target {
     my ( $self, $id ) = @_;
@@ -2509,13 +2511,20 @@ sub _invalid_write_target {
       ? eval { $self->{pages}->canonical_page_id($id) }
       : undef;
     return 0 if !defined $canonical || $canonical eq '';
-    return 0 if !$self->{pages}->can('_page_file_candidates');
-    my @candidates = eval { $self->{pages}->_page_file_candidates($canonical) };
-    return 0 if !@candidates || !defined $candidates[0]{file};
-    my @target_stat = lstat $candidates[0]{file};
+    my $target;
+    if ( $self->{pages}->can('_page_file_candidates') ) {
+        my @candidates = $self->{pages}->_page_file_candidates($canonical);
+        return 0 if !@candidates || !defined $candidates[0]{file};
+        $target = $candidates[0]{file};
+    }
+    elsif ( $self->{pages}->can('page_file') ) {
+        $target = $self->{pages}->page_file($canonical);
+    }
+    return 0 if !defined $target;
+    my @target_stat = lstat $target;
     return 0 if !@target_stat;
     my $target_type = $target_stat[2] & 0170000;
-    return -l $candidates[0]{file}
+    return -l $target
       || $target_type == 0120000
       || $target_type == 0040000 ? 1 : 0;
 }

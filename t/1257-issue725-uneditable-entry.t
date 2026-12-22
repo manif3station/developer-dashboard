@@ -89,6 +89,15 @@ use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::SkillDispatcher;
 use Developer::Dashboard::Web::App;
 
+{
+    package Local::Issue725::PageStoreWithoutCandidates;
+
+    # Return the first write path and its canonical id so the App can
+    # exercise its compatibility path without private candidate lookup.
+    sub canonical_page_id { return $_[1] }
+    sub page_file         { return $_[0]->{write_target} }
+}
+
 delete @ENV{ grep { /^DEVELOPER_DASHBOARD_/ } keys %ENV };
 my $home = tempdir( CLEANUP => 1 );
 $ENV{HOME} = $home;
@@ -950,6 +959,13 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
         else {
             symlink "$home/missing-layer-target725", "$write_root/$id"
               or die "symlink $write_root/$id: $!";
+            my $minimal_store = bless { write_target => "$write_root/$id" },
+              'Local::Issue725::PageStoreWithoutCandidates';
+            {
+                local $app->{pages} = $minimal_store;
+                is( $app->_invalid_write_target($id), 1,
+                    '725 invalid symlink is found from page_file when candidates are unavailable' );
+            }
         }
         is( $app->_invalid_write_target($id), 1,
             "725 layered $kind write target is recognised as invalid" );
@@ -980,6 +996,18 @@ write_bytes( "$skill_dir/bad725", $skill_bad );
     }
 }
 
+{
+    my $id = 'symlink-only725';
+    my $link = "$root/$id";
+    SKIP: {
+        skip 'symlink creation is unavailable here; not a pass', 1
+          if !symlink "$home/missing-symlink-only725", $link;
+        is( $app->_uneditable_destination_words($id), undef,
+            '725 symlink leaf is passed over even when Windows lstat bits are non-POSIX' );
+        unlink $link;
+    }
+}
+
 done_testing();
 
 __END__
@@ -998,7 +1026,9 @@ revision and a stale absent form: 4xx in words, bytes and tree
 byte-identical, no copy in the home outside a symlinked parent, a truthful edit
 road with no saveable blank, meta names by name, skill alias
 and direct valid and corrupt, explicit blank-editor recovery,
-layered invalid write targets, and the working controls. It also
+layered invalid write targets, non-regular Windows symlink mode
+handling, and the page_file compatibility fallback for stores
+without candidate lookup, plus the working controls. It also
 keeps the ordinary saved-index root redirect intact after the
 recovery link is followed with an index page present. A skill
 dispatcher error must propagate rather than make an existing
