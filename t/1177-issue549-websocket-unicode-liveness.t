@@ -1370,13 +1370,15 @@ SKIP: {
                 my $short_output = $observed_output->( $short_peer,
                     $short_client->{fixture_filler_bytes}, $short_client );
                 my $protocol_error = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1002 ) );
-                ok( $short_state->{clients}{ $short_client->{fd} }
-                      && $short_client->{phase} eq 'draining'
-                      && $short_output eq $protocol_error,
+                my $short_standing = $short_state->{clients}{ $short_client->{fd} } ? 1 : 0;
+                ok( $short_output eq $protocol_error
+                      && ( !$short_standing || $short_client->{phase} eq 'draining' ),
                     'a one-byte close payload is rejected with bounded 1002, not echoed as a malformed close' )
-                  or diag 'standing ' . ( $short_state->{clients}{ $short_client->{fd} } ? 1 : 0 )
+                  or diag 'standing ' . $short_standing
                     . ' phase ' . $short_client->{phase}
-                    . ' protocol error queued ' . ( index( $short_client->{out}, $protocol_error ) >= 0 ? 1 : 0 );
+                    . ' protocol error queued ' . ( index( $short_client->{out}, $protocol_error ) >= 0 ? 1 : 0 )
+                    . ' output bytes ' . length($short_output)
+                    . ' output hex ' . unpack( 'H*', $short_output );
             } );
         close $short_peer;
         close $short_sock;
@@ -2648,7 +2650,9 @@ liveness bound, ponging idle sockets kept, and valid, invalid,
 and backpressured close-frame handling. In a repository checkout it
 also pins that the Unix workflow requires Node and timeout rather
 than accepting skipped driver assertions as a green proof, and that
-the native proof runs on the pull request without a duplicate push run.
+the native proof runs on the pull request without a duplicate push run. The
+malformed-close backpressure check requires the exact 1002 response and
+accepts a completed drain that has already removed its client record.
 
 =head1 WHY IT EXISTS
 

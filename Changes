@@ -38,7 +38,10 @@ Unreleased
     fragmented input. Windows native proof now requires Node so skipped client
     assertions cannot count as a pass. The macOS ARM64 proof now uses GitHub's
     current macOS 26 native runner after the macOS 15 job remained unassigned
-    and was cancelled without running tests.
+    and was cancelled without running tests. The malformed-close backpressure
+    check accepts either a still-draining client or a client already dropped
+    after its exact 1002 frame was fully sent; it still rejects any other wire
+    output.
 
 6.59  2026-12-14
 

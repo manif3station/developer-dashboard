@@ -41,4 +41,7 @@ the peer to read.
 
 The native proof runs the two focused Issue 549 tests on Linux AMD64, Linux
 ARM64, macOS ARM64, and Windows AMD64. The macOS leg uses GitHub's `macos-26`
-Apple Silicon runner; its job label is not a platform simulation.
+Apple Silicon runner; its job label is not a platform simulation. Under
+backpressure, the malformed-close proof verifies the exact 1002 frame on the
+wire and accepts either a pending drain or a connection already dropped after
+the frame was fully sent.

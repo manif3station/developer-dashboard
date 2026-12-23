@@ -41,6 +41,12 @@
   assertions as a pass. The macOS proof now uses GitHub's current native
   macOS 26 ARM64 runner after the macOS 15 job was cancelled without a runner
   or test steps.
+- The malformed-close backpressure test required the socket to remain
+  registered even after the complete 1002 response had been sent. The server
+  correctly drops a fully drained connection, so the native macOS test could
+  fail despite receiving the exact protocol-error frame. The test now checks
+  the complete wire response and permits either a pending drain or a completed
+  drop.
 
 ## 6.59
 
