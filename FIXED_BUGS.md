@@ -45,7 +45,8 @@
   close snapshot and wire spelling and joins ordered replay as a fresh
   declaration. Leave verbs are sent only when the current socket holds the
   entry, while stale recovery retains the retiring socket's captured hold
-  state. Native drain observation waits longer only while filler remains
+  state. Displaced-entry recovery keeps its separate leave and refusal
+  tracking. Native drain observation waits longer only while filler remains
   unread, preventing pending filler from counting as a completed close frame.
   Bounded close drains clear unfinished fragment payloads, and the Windows
   proof fails when Node is missing instead of counting skipped client

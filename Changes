@@ -40,7 +40,8 @@ Unreleased
     A named resubscribe from a reconnected-state callback now clears stale
     standing and spelling evidence and joins replay as a fresh declaration.
     Leave verbs are sent only for entries held by the current socket, with
-    stale recovery retaining evidence for a leave on its retiring socket.
+    stale recovery retaining evidence for a leave on its retiring socket;
+    displaced-entry recovery keeps its separate leave and refusal tracking.
     Withdrawing a
     deduplicated sibling after a shared attach now uses current-socket evidence
     to clear the remaining sibling's local liveness. Windows native proof now

@@ -42,7 +42,9 @@ so the successor declares the requested run instead of attaching to the old
 one. Unsubscribe and resubscribe send a leading leave only when the current
 socket transmitted or rejoined the entry. This prevents a refusal for a
 declaration the successor has not sent, while stale recovery preserves the
-retiring socket's hold evidence long enough to send its own leave.
+retiring socket's hold evidence long enough to send its own leave. A displaced
+entry is the exception: resubscribe sends a leave on an open successor to
+retire the server-side hold, and tracks any refusal separately.
 When a reconnect has rejoined a command id with a shared attach, withdrawing a
 deduplicated sibling uses its current-socket transmission mark to clear the
 remaining sibling's local liveness. A later page subscription then sends a

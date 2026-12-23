@@ -1821,14 +1821,17 @@
       var openingNamedResubscribe = !!(socket && socket._d2OpeningReplay
         && sub.live && identity.indexOf('ws:cmd:') === 0);
       // A live entry whose spelling a later declaration
-      // in its group has superseded is left untouched:
-      // the connection holds the replacement run under
-      // this identity, and the re-send churn - an
-      // unsubscribe that resolves to the held run, then
-      // a subscribe that replaces it - would terminate
-      // the replacement's producer. A reconnect replays
-      // live entries on open, which is the re-send a
-      // standing subscription ever needs.
+      // in its group has superseded is ordinarily left
+      // untouched: the connection holds the replacement
+      // run under this identity, and the re-send churn -
+      // an unsubscribe that resolves to the held run,
+      // then a subscribe that replaces it - would
+      // terminate the replacement's producer. During
+      // opening replay, an explicit named resubscribe from
+      // the reconnected callback is the exception: it
+      // stages the requested spelling as a new declaration.
+      // Otherwise a reconnect replays live entries on open,
+      // which is the re-send a standing subscription needs.
       if (sub.live && !openingNamedResubscribe
           && identity.indexOf('ws:cmd:') === 0) {
         var groupKey = identity.split(':')[2] + '\n'

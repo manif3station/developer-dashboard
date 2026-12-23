@@ -254,7 +254,9 @@ declaration with its requested spelling, rather than replaying an attach for
 the previous run. Unsubscribe and resubscribe send a leading leave only when
 the current socket has transmitted or rejoined that entry; this avoids a
 server refusal for a declaration the successor has not sent yet, while stale
-recovery retains the old socket's captured hold state. A replacement's
+recovery retains the old socket's captured hold state. A displaced entry is
+the exception: its resubscribe sends a leave on an open successor to retire
+the server-side hold, tracking any refusal separately. A replacement's
 historical acceptance remains separate from current-socket transmission: withdrawing a
 deduplicated sibling after an attach clears the shared hold, allowing the
 remaining spelling to declare a fresh run. A transmitted replacement keeps
