@@ -281,8 +281,10 @@ open my $workflow_fh, '<:raw', $workflow_path or die "read $workflow_path: $!";
 local $/;
 my $workflow_source = <$workflow_fh>;
 close $workflow_fh or die "close $workflow_path: $!";
-like( $workflow_source, qr/github\.event\.pull_request\.head\.ref\s*==\s*['"]test\/issue714-utf8-bounded-length['"]|github\.event\.pull_request\.head\.ref\s+in\s+\[[^\]]*['"]test\/issue714-utf8-bounded-length['"]/,
+like( $workflow_source, qr/github\.event\.pull_request\.head\.ref\s*==\s*['"](?:test\/issue714-utf8-bounded-length|codex\/issue-714-clean)['"]|github\.event\.pull_request\.head\.ref\s+in\s+\[[^\]]*['"](?:test\/issue714-utf8-bounded-length|codex\/issue-714-clean)['"]/,
     'the native proof workflow admits the actual Issue 714 pull request source branch' );
+like( $workflow_source, qr/github\.event\.pull_request\.head\.ref\s*==\s*['"]codex\/issue-714-clean['"]|github\.event\.pull_request\.head\.ref\s+in\s+\[[^\]]*['"]codex\/issue-714-clean['"]/,
+    'the native proof workflow admits the isolated Issue 714 branch' );
 
 my $header = File::Spec->catfile( $REPO, 'xlib', 'Ps1Engine.h' );
 open my $header_fh, '<:raw', $header or die "read $header: $!";

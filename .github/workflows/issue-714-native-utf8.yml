@@ -16,6 +16,7 @@ on:
   push:
     branches:
       - codex/issue-714
+      - codex/issue-714-clean
     paths:
       - '.github/workflows/issue-714-native-utf8.yml'
       - 'Makefile.PL'
@@ -36,6 +37,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.ref == 'codex/issue-714' ||
+      github.event.pull_request.head.ref == 'codex/issue-714-clean' ||
       github.event.pull_request.head.ref == 'test/issue714-utf8-bounded-length'
     name: Issue 714 - ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
