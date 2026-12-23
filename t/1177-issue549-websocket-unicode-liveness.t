@@ -148,13 +148,14 @@ SKIP: {
     ok( ( grep { $_ eq "live \x{00A3}\x{4E2D}" } @live ),
         'a live Unicode line roundtrips too' );
     # A refusal naming a non-ASCII collector keeps its identity.
-    Local::WebSocketProbe::ws_send_text( $sock,
+    my ($refusal_sock) = Local::WebSocketProbe::ws_handshake($port);
+    Local::WebSocketProbe::ws_send_text( $refusal_sock,
         encode_utf8("ws:collector:no-\x{4E2D}") );
     my ( @raw_ref, @other_ref );
     my $ref_deadline = Time::HiRes::time() + 4;
     while ( Time::HiRes::time() < $ref_deadline ) {
         my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame(
-            $sock, $ref_deadline - Time::HiRes::time() );
+            $refusal_sock, $ref_deadline - Time::HiRes::time() );
         last if !defined $opcode;
         if ( $opcode == 1 ) {
             push @raw_ref, $payload;
@@ -171,6 +172,7 @@ SKIP: {
         . '; control frames: ' . join( ' | ', @other_ref )
         . '; identities: '
         . join( ' | ', map { encode_utf8( $_->{identity} // '?' ) } @ref );
+    close $refusal_sock;
     close $sock;
 
     my ($named) = Local::WebSocketProbe::ws_handshake($port);
