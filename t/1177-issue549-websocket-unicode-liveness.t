@@ -24,7 +24,7 @@ my $JSON = JSON::PP->new->utf8->allow_nonref;
 my $workflow_path = File::Spec->catfile(
     $Bin, '..', '.github', 'workflows', 'issue-549-native-websocket.yml' );
 SKIP: {
-    skip 'repository workflow metadata is unavailable in a source distribution', 10
+    skip 'repository workflow metadata is unavailable in a source distribution', 11
       if !-f $workflow_path;
     open my $workflow_fh, '<', $workflow_path or die "Cannot read $workflow_path: $!";
     local $/;
@@ -50,6 +50,8 @@ SKIP: {
         'native proof runs for the pull request' );
     unlike( $workflow, qr/^  push:\n/m,
         'native proof avoids duplicate push and pull request runs' );
+    like( $workflow, qr/runner: macos-26\n/,
+        'macOS proof uses the current native ARM64 runner label' );
 }
 
 # Issue 549, ruled 17 Dec 2026: decode once at the boundary with

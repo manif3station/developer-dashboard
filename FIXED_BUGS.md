@@ -38,7 +38,9 @@
   recovery sends revived named spellings in the page's declaration order.
   Bounded close drains clear unfinished fragment payloads, and the Windows
   proof fails when Node is missing instead of counting skipped client
-  assertions as a pass.
+  assertions as a pass. The macOS proof now uses GitHub's current native
+  macOS 26 ARM64 runner after the macOS 15 job was cancelled without a runner
+  or test steps.
 
 ## 6.59
 

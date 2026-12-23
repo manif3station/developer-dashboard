@@ -36,7 +36,9 @@ Unreleased
     withdrawal preserves accepted replacement history separately from current
     socket transmission evidence, and bounded close drains release incomplete
     fragmented input. Windows native proof now requires Node so skipped client
-    assertions cannot count as a pass.
+    assertions cannot count as a pass. The macOS ARM64 proof now uses GitHub's
+    current macOS 26 native runner after the macOS 15 job remained unassigned
+    and was cancelled without running tests.
 
 6.59  2026-12-14
 
