@@ -240,7 +240,9 @@ attach is transmitted. A live named command explicitly
 resubscribed by a stale-state listener replays its requested spelling rather
 than an attach. If a close-state listener closes and reconnects while the old
 close is being published, that old completion cannot arm a retry in the new
-session.
+session. Reviving an unsubscribed sibling after a shared attach clears its old
+rejoin mark, and a stale named resubscribe clears the earlier close snapshot
+before retirement so the successor sends the requested declaration.
 Elapsed-time checks use a monotonic clock, and both server heartbeat frames stay within the browser's
 45-second stale window even when an embedding caller widens the server bound.
 Stale listeners can declare a fresh short-form command for replay, while

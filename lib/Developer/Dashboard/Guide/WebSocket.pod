@@ -713,6 +713,12 @@ and is replayed on the successor socket; a declaration made by a
 reconnected-state listener is sent once, without a second replay send.
 An explicit resubscribe of a live long-form command from a stale-state
 listener also replays its requested spelling, not an attach to the old run.
+Reviving an unsubscribed sibling that had rejoined through a shared attach
+clears its old rejoin mark, so a later reconnect declares the revived spelling
+instead of attaching it to the old run. A stale resubscribe of a live named
+command also clears its prior close snapshot before explicit retirement, so
+the successor declares the requested spelling even when the old socket emits
+no terminal event.
 An explicit close advances the connection session, so a delayed terminal
 event from an older, detached socket cannot arm recovery for a later
 connection. The session is checked again after close-state callbacks run, so

@@ -1637,6 +1637,11 @@
         // run this declaration has not started.
         sub.transmitted = false;
         sub.stoodAtClose = false;
+        // A shared attach may have marked this entry as
+        // rejoined beside its sibling. Reviving the entry
+        // starts a new declaration, so that old mark must
+        // not make the successor attach to the old run.
+        sub.rejoined = false;
         if (socket && socket.readyState === 1) {
           // A stale socket is waiting for close recovery. Keep a
           // fresh declaration for that successor instead of
@@ -1815,6 +1820,11 @@
           && identity.indexOf('ws:cmd:') === 0) {
         sub.transmitted = false;
         sub.rejoined = false;
+        // This is a fresh declaration too. An explicit
+        // retirement may skip the stale socket's close
+        // snapshot, so do not carry its previous standing
+        // stamp into the successor's replay.
+        sub.stoodAtClose = false;
         sub.wireSpelling = null;
       }
       if (socket && socket._d2StaleClose

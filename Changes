@@ -24,7 +24,10 @@ Unreleased
     closes and reconnects cannot let the old close completion arm a retry in
     the new session. Input remains refused locally after reconnect until the
     successor sends its declaration or shared attach. A deduplicated command
-    entry becomes sendable after its shared attach is transmitted.
+    entry becomes sendable after its shared attach is transmitted. Reviving an
+    unsubscribed shared-attach sibling clears its old rejoin mark, and a stale
+    named resubscribe clears the old close snapshot before retirement so the
+    successor sends the requested declaration.
 
 6.59  2026-12-14
 

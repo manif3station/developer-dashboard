@@ -229,11 +229,21 @@ SKIP: {
         'replay sends one shared attach for deduplicated command entries (issue 549)' );
     ok( $pd->{deduplicatedInputAccepted} && $pd->{deduplicatedInputAfterAttach},
         'input for a deduplicated entry is accepted after its shared attach reaches the successor (issue 549)' );
+    is( $pd->{deduplicatedRevivalDeclarationCount} // 0, 1,
+        'a revived shared-attach sibling is declared on the successor, not reattached (issue 549)' );
+    is( $pd->{deduplicatedRevivalAttachCount} // 0, 0,
+        'a revived shared-attach sibling does not reuse its stale rejoined mark (issue 549)' );
     ok( $pd->{staleNamedResubscribePreservesIntent},
         'resubscribe of a named command from a stale listener replays its explicit spelling, not an attach (issue 549)' )
       or diag 'named resubscribe old identity=' . ( $pd->{staleNamedOldIdentityCount} // '?' )
         . ' old unsubscribe=' . ( $pd->{staleNamedOldUnsubscribeCount} // '?' )
         . ' attach=' . ( $pd->{staleNamedAttachCount} // '?' );
+    is( $pd->{staleRestartDeclarationCount} // 0, 1,
+        'a second stale-listener resubscribe declares the requested spelling after an earlier reconnect (issue 549)' );
+    is( $pd->{staleRestartAttachCount} // 0, 0,
+        'a second stale-listener resubscribe does not reuse its old close snapshot (issue 549)' );
+    is( $pd->{staleRestartOldSocketDeclarationCount} // 0, 0,
+        'a second stale-listener resubscribe is not sent to the retiring socket (issue 549)' );
     ok( !$pd->{reentrantCloseRetryArmed},
         'a close listener that closes and reconnects into a constructor failure arms no stale retry (issue 549)' );
     ok( !$pd->{lateCloseReconnectArmed},
@@ -307,6 +317,11 @@ already-standing declaration repeated by that listener
 refuse immediate input locally, instead of sending it to the
 retiring run. A stale-state resubscribe of a named long-form
 command replays the requested spelling instead of an attach.
+A revived sibling after a shared attach clears its old rejoin mark and is
+declared with its own spelling. A second stale resubscribe after an earlier
+reconnect clears its old close snapshot, including when explicit retirement
+suppresses the old socket's terminal event, and declares the requested
+spelling on the successor.
 A delayed close event from a retired socket
 cannot arm another reconnect after successor construction
 fails, and a close-state callback that closes and reconnects

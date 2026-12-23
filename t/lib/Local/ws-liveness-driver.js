@@ -311,6 +311,8 @@ function loadLibrary(transport) {
   let deduplicatedAttachCount = 0;
   let deduplicatedInputAccepted = false;
   let deduplicatedInputAfterAttach = false;
+  let deduplicatedRevivalDeclarationCount = 0;
+  let deduplicatedRevivalAttachCount = 0;
   let staleNamedResubscribePreservesIntent = false;
   let staleNamedOldIdentityCount = 0;
   let staleNamedAttachCount = 0;
@@ -451,6 +453,21 @@ function loadLibrary(transport) {
   const deduplicatedAttachIndex = deduplicatedL2 ? deduplicatedL2.sent.indexOf(deduplicatedAttach) : -1;
   const deduplicatedInputIndex = deduplicatedL2 ? deduplicatedL2.sent.indexOf(deduplicatedInput) : -1;
   deduplicatedInputAfterAttach = deduplicatedAttachIndex >= 0 && deduplicatedInputIndex > deduplicatedAttachIndex;
+  libL.unsubscribe(deduplicatedSibling);
+  libL.onstate((state) => {
+    if (state === 'stale') libL.subscribe(deduplicatedSibling, () => {});
+  });
+  fakeNow += 46000;
+  if (staleTick) staleTick();
+  const retryL3 = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (retryL3) retryL3.fn();
+  const deduplicatedL3 = FakeWS.last;
+  if (deduplicatedL3 && deduplicatedL3 !== deduplicatedL2) deduplicatedL3.openNow();
+  deduplicatedRevivalDeclarationCount = deduplicatedL3
+    ? deduplicatedL3.sent.filter((item) => item === deduplicatedSibling).length : 0;
+  deduplicatedRevivalAttachCount = deduplicatedL3
+    ? deduplicatedL3.sent.filter((item) => item === deduplicatedAttach).length : 0;
+  timers = [];
   libL.close();
 
   timers = [];
@@ -480,6 +497,43 @@ function loadLibrary(transport) {
   staleNamedResubscribePreservesIntent = staleJ1.sent.includes('unsubscribe ' + namedResubscribe)
     && staleNamedOldIdentityCount === 1 && staleNamedAttachCount === 0;
   libJ.close();
+
+  timers = [];
+  const libM = loadLibrary(FakeWS);
+  const staleRestart = 'ws:cmd:stale-restart549:wsfixture.echoargs?restart';
+  libM.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const staleM1 = FakeWS.last;
+  staleM1.openNow();
+  libM.subscribe(staleRestart, () => {});
+  let staleRestartCount = 0;
+  libM.onstate((state) => {
+    if (state === 'stale' && ++staleRestartCount === 2) {
+      libM.resubscribe(staleRestart);
+      libM.close();
+      libM.connect({ url: 'ws://127.0.0.1:9/ws' });
+    }
+  });
+  fakeNow += 46000;
+  if (staleTick) staleTick();
+  const retryM2 = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (retryM2) retryM2.fn();
+  const staleM2 = FakeWS.last;
+  if (staleM2 && staleM2 !== staleM1) staleM2.openNow();
+  const staleRestartOldSocketBefore = staleM2
+    ? staleM2.sent.filter((item) => item === staleRestart).length : 0;
+  staleM2.close = function () { this.readyState = 3; };
+  timers = [];
+  fakeNow += 46000;
+  if (staleTick) staleTick();
+  const staleM3 = FakeWS.last;
+  if (staleM3 && staleM3 !== staleM2) staleM3.openNow();
+  const staleRestartDeclarationCount = staleM3
+    ? staleM3.sent.filter((item) => item === staleRestart).length : 0;
+  const staleRestartAttachCount = staleM3
+    ? staleM3.sent.filter((item) => item === 'ws:attach:stale-restart549:wsfixture.echoargs').length : 0;
+  const staleRestartOldSocketDeclarationCount = staleM2
+    ? staleM2.sent.filter((item) => item === staleRestart).length - staleRestartOldSocketBefore : 0;
+  libM.close();
 
   timers = [];
   const libK = loadLibrary(FakeWS);
@@ -531,6 +585,8 @@ function loadLibrary(transport) {
     staleExistingInputAccepted, staleExistingInputOldSocketCount,
     staleExistingOldSocketSendCount, explicitReconnectReplayCount, staleNamedResubscribePreservesIntent,
     deduplicatedAttachCount, deduplicatedInputAccepted, deduplicatedInputAfterAttach,
+    deduplicatedRevivalDeclarationCount, deduplicatedRevivalAttachCount,
+    staleRestartDeclarationCount, staleRestartAttachCount, staleRestartOldSocketDeclarationCount,
     staleNamedOldIdentityCount, staleNamedAttachCount, staleNamedOldUnsubscribeCount,
     staleNamedOldSent, staleNamedSuccessorSent,
     reentrantCloseRetryArmed, lateCloseReconnectArmed, lateCloseTimerDelays, lateCloseStates });

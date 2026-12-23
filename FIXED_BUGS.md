@@ -27,6 +27,9 @@
   after reconnect until the successor sends its declaration or shared attach,
   so it cannot reach the retiring run or an unready successor. A deduplicated
   command entry becomes sendable after its shared attach is transmitted.
+  Reviving an unsubscribed shared-attach sibling now clears its old rejoin
+  mark, and a stale named resubscribe clears the old close snapshot before
+  retirement so the successor sends the requested declaration.
 
 ## 6.59
 
