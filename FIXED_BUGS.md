@@ -10,12 +10,18 @@
   reasons are rejected with bounded 1002 and 1007 responses respectively.
   Ordinary client closes could displace pending server eviction drains, and a
   close arriving after output overflow could hide the 4002 signal; both paths
-  now preserve the server close classification.
+  now preserve the server close classification. A mixed drain cap now selects
+  an ordinary drain before a priority drain, and client-supplied 4001 or 4002
+  status codes cannot claim server priority.
 - WebSocket wall-clock changes could distort receive-silence eviction, wider
   embedding bounds could let the browser mark an otherwise healthy connection
   stale, and synchronous stale/reconnected listeners could lose or duplicate
   short-form subscription declarations. Monotonic timing, a capped shared
   liveness beat, and lifecycle-aware replay now cover those cases.
+- Explicitly resubscribing a live named command from a stale listener could
+  replay an attach instead of the requested spelling. The successor now
+  declares that requested run, and a re-entrant close-state callback cannot
+  arm an old retry in a newly connected session.
 
 ## 6.59
 

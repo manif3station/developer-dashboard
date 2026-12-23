@@ -1489,6 +1489,13 @@
       // the successor session.
       if (socketSession !== watchdogSession) return;
       runClosePath();
+      // runClosePath publishes close synchronously. A state
+      // listener can close this session, reconnect, and have
+      // the replacement constructor throw before this old
+      // completion resumes. That callback advanced the
+      // session; its replacement must never inherit this
+      // socket's retry.
+      if (socketSession !== watchdogSession) return;
       if (closedByUser) return;
       // A close that arrives after a successor socket has
       // taken this socket's place is stale: the error arm
@@ -1797,6 +1804,18 @@
           }
         });
         sub.retainedPageHandlers = [];
+      }
+      // A live long-form command can be explicitly
+      // redeclared from a stale-state listener. Its old
+      // transmission proves only that the retiring socket
+      // held the previous run; preserving that mark would
+      // make replay attach to the old id instead of sending
+      // the requested spelling to start the requested run.
+      if (socket && socket._d2StaleClose
+          && identity.indexOf('ws:cmd:') === 0) {
+        sub.transmitted = false;
+        sub.rejoined = false;
+        sub.wireSpelling = null;
       }
       if (socket && socket._d2StaleClose
           && identity.indexOf('ws:cmd@') === 0) {

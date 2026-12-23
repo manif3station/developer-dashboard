@@ -229,6 +229,13 @@ replay retained subscriptions on the successor socket; stale-listener
 declarations are deferred to that socket to prevent duplicate command runs.
 At the drain cap, ordinary peer closes cannot displace pending server eviction
 or overflow closes, and an output-loss close keeps its 4002 classification.
+At a mixed drain cap, the oldest ordinary drain is selected first; only
+server-owned eviction and overflow closes can claim priority, never a peer
+close that echoes those status codes. A live named command explicitly
+resubscribed by a stale-state listener replays its requested spelling rather
+than an attach. If a close-state listener closes and reconnects while the old
+close is being published, that old completion cannot arm a retry in the new
+session.
 Elapsed-time checks use a monotonic clock, and both server heartbeat frames stay within the browser's
 45-second stale window even when an embedding caller widens the server bound.
 Stale listeners can declare a fresh short-form command for replay, while

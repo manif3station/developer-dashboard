@@ -1275,6 +1275,54 @@ SKIP: {
         close $_->{sock} for values %{ $state->{clients} };
     }
 
+    {
+        my $cap = Developer::Dashboard::WebSocket::MAX_CLIENTS();
+        my $state = { clients => {}, producers => {}, cfg => { liveness_seconds => 6 } };
+        my @loud;
+        for my $i ( 1 .. $cap - 1 ) {
+            my $client = $record->( $devnull->(), 'draining', out => 'D',
+                drain_deadline => 100 + $i, drain_loud => 1 );
+            $state->{clients}{ $client->{fd} } = $client;
+            push @loud, $client;
+        }
+        my $older_loud = $loud[0];
+        my $ordinary = $record->( $devnull->(), 'draining', out => 'D',
+            drain_deadline => 1000, drain_loud => 0 );
+        $state->{clients}{ $ordinary->{fd} } = $ordinary;
+        my $normal = $record->( $devnull->(), 'open' );
+        $state->{clients}{ $normal->{fd} } = $normal;
+        Developer::Dashboard::WebSocket::_begin_draining_close(
+            $state, $normal, 1000, '', 6, 1 );
+        ok( $state->{clients}{ $older_loud->{fd} }
+              && !$state->{clients}{ $ordinary->{fd} }
+              && $state->{clients}{ $normal->{fd} }
+              && ( scalar grep { ( $_->{phase} // '' ) eq 'draining' } values %{ $state->{clients} } ) == $cap,
+            'a mixed drain cap evicts an ordinary drain before the oldest priority drain' );
+        close $_->{sock} for values %{ $state->{clients} };
+    }
+
+    {
+        my $cap = Developer::Dashboard::WebSocket::MAX_CLIENTS();
+        my $state = { clients => {}, producers => {}, cfg => { liveness_seconds => 6 } };
+        my @loud;
+        for my $i ( 1 .. $cap ) {
+            my $client = $record->( $devnull->(), 'draining', out => 'D',
+                drain_deadline => 100 + $i, drain_loud => 1 );
+            $state->{clients}{ $client->{fd} } = $client;
+            push @loud, $client;
+        }
+        my $peer = $record->( $devnull->(), 'open' );
+        $peer->{in} = $masked->( 1, 8, pack( 'n', 4001 ) . 'd2-liveness' );
+        $state->{clients}{ $peer->{fd} } = $peer;
+        Developer::Dashboard::WebSocket::_consume_frames(
+            {}, $state, $peer, $collectors, undef, undef );
+        ok( !$state->{clients}{ $peer->{fd} }
+              && $state->{clients}{ $loud[0]{fd} }
+              && ( scalar grep { ( $_->{phase} // '' ) eq 'draining' } values %{ $state->{clients} } ) == $cap,
+            'a peer-supplied 4001 close cannot claim priority or displace a server close' );
+        close $_->{sock} for values %{ $state->{clients} };
+    }
+
     SKIP: {
         # The handshake phase. A socket that never speaks is
         # held until the handshake reap, so an uncapped accept
@@ -2382,8 +2430,11 @@ The issue 549 TDD cycle and its branch proof.
 A collector line with a pound sign and CJK arrives as itself.
 Invalid text stages 1007, a valid peer close echoes its exact
 status and reason, and a one-byte close payload stages a bounded
-1002 response. Expected at master: mojibake, unrouted name,
-half-open held, and the malformed close echoed unchanged.
+1002 response. A mixed drain-cap test makes an ordinary close
+choose the oldest ordinary drain before a priority close, and a
+peer-supplied 4001 cannot claim server priority. Expected at
+master: mojibake, unrouted name, half-open held, malformed close
+echoed unchanged, and both priority-drain assertions failing.
 
 =head1 EXPECTED STATE
 

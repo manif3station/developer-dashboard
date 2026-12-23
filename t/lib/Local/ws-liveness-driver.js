@@ -300,7 +300,14 @@ function loadLibrary(transport) {
   let staleResubscribeOldSocketSendCount = 0;
   let staleExistingOldSocketSendCount = 0;
   let explicitReconnectReplayCount = 0;
+  let staleNamedResubscribePreservesIntent = false;
+  let staleNamedOldIdentityCount = 0;
+  let staleNamedAttachCount = 0;
+  let staleNamedOldUnsubscribeCount = 0;
+  let staleNamedOldSent = [];
+  let staleNamedSuccessorSent = [];
   let lateCloseReconnectArmed = false;
+  let reentrantCloseRetryArmed = false;
 
   const libD = loadLibrary(FakeWS);
   libD.connect({ url: 'ws://127.0.0.1:9/ws' });
@@ -392,6 +399,55 @@ function loadLibrary(transport) {
   libI.close();
 
   timers = [];
+  const libJ = loadLibrary(FakeWS);
+  const namedResubscribe = 'ws:cmd:resubscribe549:wsfixture.echoargs?more';
+  libJ.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const staleJ1 = FakeWS.last;
+  staleJ1.openNow();
+  libJ.subscribe(namedResubscribe, () => {});
+  libJ.onstate((state) => {
+    if (state === 'stale') libJ.resubscribe(namedResubscribe);
+  });
+  fakeNow += 46000;
+  if (staleTick) staleTick();
+  const retryJ = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (retryJ) retryJ.fn();
+  const staleJ2 = FakeWS.last;
+  if (staleJ2 && staleJ2 !== staleJ1) staleJ2.openNow();
+  staleNamedOldIdentityCount = staleJ2
+    ? staleJ2.sent.filter((item) => item === namedResubscribe).length : 0;
+  staleNamedAttachCount = staleJ2
+    ? staleJ2.sent.filter((item) => item === 'ws:attach:resubscribe549:wsfixture.echoargs').length : 0;
+  staleNamedOldUnsubscribeCount = staleJ1.sent
+    .filter((item) => item === 'unsubscribe ' + namedResubscribe).length;
+  staleNamedOldSent = staleJ1.sent.slice();
+  staleNamedSuccessorSent = staleJ2 ? staleJ2.sent.slice() : [];
+  staleNamedResubscribePreservesIntent = staleJ1.sent.includes('unsubscribe ' + namedResubscribe)
+    && staleNamedOldIdentityCount === 1 && staleNamedAttachCount === 0;
+  libJ.close();
+
+  timers = [];
+  const libK = loadLibrary(FakeWS);
+  let reentrantCloseHandled = false;
+  const nativeWebSocket = globalThis.WebSocket;
+  libK.onstate((state) => {
+    if (state !== 'close' || reentrantCloseHandled) return;
+    reentrantCloseHandled = true;
+    globalThis.WebSocket = class ReentrantConstructorFailureWS {
+      constructor() { throw new Error('staged reentrant successor construction failure'); }
+    };
+    libK.close();
+    libK.connect({ url: 'ws://127.0.0.1:9/ws' });
+  });
+  libK.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const staleK1 = FakeWS.last;
+  staleK1.openNow();
+  staleK1._fire('close', {});
+  reentrantCloseRetryArmed = timers.some((timer) => !timer.cleared && timer.delay === 1000);
+  globalThis.WebSocket = nativeWebSocket;
+  libK.close();
+
+  timers = [];
   const libH = loadLibrary(FakeWS);
   const lateCloseStates = [];
   libH.onstate((state) => lateCloseStates.push(state));
@@ -414,8 +470,10 @@ function loadLibrary(transport) {
   libH.close();
   obs('phaseD', { staleListenerSendCount, reconnectListenerSendCount, staleResubscribeSendCount,
     staleExistingSubscribeSendCount, staleListenerOldSocketSendCount, staleResubscribeOldSocketSendCount,
-    staleExistingOldSocketSendCount, explicitReconnectReplayCount, lateCloseReconnectArmed,
-    lateCloseTimerDelays, lateCloseStates });
+    staleExistingOldSocketSendCount, explicitReconnectReplayCount, staleNamedResubscribePreservesIntent,
+    staleNamedOldIdentityCount, staleNamedAttachCount, staleNamedOldUnsubscribeCount,
+    staleNamedOldSent, staleNamedSuccessorSent,
+    reentrantCloseRetryArmed, lateCloseReconnectArmed, lateCloseTimerDelays, lateCloseStates });
   libF.close();
   Date.now = realNow;
   globalThis.setInterval = realSetInterval;

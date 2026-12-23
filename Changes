@@ -4,16 +4,23 @@ Unreleased
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot
     flush followed by an immediate drop. A malformed one-byte close payload
-  now receives a bounded 1002 protocol-error close. Reserved status codes
-  receive 1002, invalid UTF-8 close reasons receive 1007, and valid close
-  payloads are echoed unchanged.
-  Ordinary peer closes cannot displace pending 4001 or 4002 drains, and a
-  pending output-overflow latch keeps its 4002 close classification.
+    now receives a bounded 1002 protocol-error close. Reserved status codes
+    receive 1002, invalid UTF-8 close reasons receive 1007, and valid close
+    payloads are echoed unchanged.
+    Ordinary peer closes cannot displace pending 4001 or 4002 drains. At a
+    mixed drain cap, the oldest ordinary drain is selected first, and only
+    server-owned eviction or overflow closes can claim priority; peer-supplied
+    4001 or 4002 statuses remain ordinary. A pending output-overflow latch
+    keeps its 4002 close classification.
   - WebSocket liveness uses monotonic elapsed time, caps both heartbeat frames
     at 15 seconds for the browser stale window, and preserves declarations
     made by stale and reconnected state listeners without duplicate replay.
     Stale-listener declarations wait for the successor socket, and explicit
-    reconnects replay retained subscriptions on their new socket.
+    reconnects replay retained subscriptions on their new socket. A live
+    named command explicitly resubscribed from a stale listener replays its
+    requested spelling instead of an attach. A close-state callback that
+    closes and reconnects cannot let the old close completion arm a retry in
+    the new session.
 
 6.59  2026-12-14
 

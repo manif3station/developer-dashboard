@@ -1625,7 +1625,7 @@ sub _consume_frames {
                 _begin_draining_close(
                     $state, $client, 4002, 'd2-overflow',
                     ( $state->{cfg} || {} )->{liveness_seconds},
-                    _monotonic_now() );
+                    _monotonic_now(), 1 );
                 _flush_client( $state, $client );
                 return;
             }
@@ -1928,12 +1928,14 @@ sub _queue_bounded_refusal {
     return;
 }
 
-# _begin_draining_close($state, $client, $code, $reason, $bound, $now)
-# The one loud bounded close (issue 549), shared by the liveness
-# eviction (4001) and the output overflow (4002) so the two can
-# never drift apart. A plain socket close reads to the page as an
-# ordinary network drop, and its replay would restart short-form
-# commands that finished meanwhile, so the application code is
+# _begin_draining_close($state, $client, $code, $reason, $bound, $now, $server_priority)
+# The one bounded close transition (issue 549), used for peer
+# closes and for server liveness eviction (4001) and output
+# overflow (4002), so all three drain through the same frame path.
+# Only the server-owned cases may request priority; a peer's echoed
+# 4001 or 4002 status never grants it. A plain socket close reads to
+# the page as an ordinary network drop, and its replay would restart
+# short-form commands that finished meanwhile, so the server code is
 # what ends those entries. The frame drains, it is not discarded:
 # the client can stand here with a backlog pending, the kernel
 # may end mid-frame, and one flush then a drop would lose the
@@ -1950,10 +1952,12 @@ sub _queue_bounded_refusal {
 # close, and the drain stays bounded either way.
 # Input: serving state, client record, a close code and reason (or
 #        undef code and the raw close payload), drain bound in seconds,
-#        and the current HiRes time.
+#        current HiRes time, and a boolean that only server-owned
+#        eviction or overflow closes may set to claim priority.
 # Output: nothing.
 sub _begin_draining_close {
-    my ( $state, $client, $code, $reason, $bound, $now ) = @_;
+    my ( $state, $client, $code, $reason, $bound, $now, $server_priority ) = @_;
+    $server_priority = $server_priority ? 1 : 0;
     $bound = 45 if !defined $bound || $bound <= 0;
     # The draining phase is bounded by MAX_CLIENTS (issue 549
     # security scan), here at the one transition both loud
@@ -1961,21 +1965,21 @@ sub _begin_draining_close {
     # road can accumulate transports and retained backlogs past
     # it by repeated cycles. Server eviction and overflow closes
     # take priority over ordinary peer closes: a normal close cannot
-    # evict a pending 4001 or 4002. At the cap a loud close evicts
-    # the oldest ordinary drain first, then the oldest loud drain;
-    # an ordinary close at an all-loud cap is dropped immediately.
+    # evict a pending 4001 or 4002. At a mixed cap, any arrival evicts
+    # the oldest ordinary drain first. A server-priority close at an
+    # all-priority cap evicts the oldest priority drain; an ordinary
+    # close at that cap is dropped immediately.
     my @draining = grep { ( $_->{phase} // '' ) eq 'draining' }
       values %{ $state->{clients} };
     while ( @draining >= MAX_CLIENTS ) {
-        my $loud = defined $code && ( $code == 4001 || $code == 4002 );
         my @ordinary = grep { !$_->{drain_loud} } @draining;
-        my ($oldest) = sort {
-            ( $a->{drain_deadline} // 0 ) <=> ( $b->{drain_deadline} // 0 )
-        } ( $loud && @ordinary ? @ordinary : @draining );
-        if ( !$loud && !@ordinary ) {
+        if ( !$server_priority && !@ordinary ) {
             _drop_client( $state->{cfg} || {}, $state, $client );
             return;
         }
+        my ($oldest) = sort {
+            ( $a->{drain_deadline} // 0 ) <=> ( $b->{drain_deadline} // 0 )
+        } ( @ordinary ? @ordinary : @draining );
         _drop_client( $state->{cfg} || {}, $state, $oldest );
         @draining = grep { $_ != $oldest } @draining;
     }
@@ -1983,7 +1987,7 @@ sub _begin_draining_close {
     $client->{out} .= _frame_bytes( 8, $payload );
     $client->{overflow}       = 0;
     $client->{phase}          = 'draining';
-    $client->{drain_loud}     = defined $code && ( $code == 4001 || $code == 4002 ) ? 1 : 0;
+    $client->{drain_loud}     = $server_priority;
     $client->{drain_deadline} = $now + $bound;
     $client->{in}             = '';
     _leave_subscriptions( $state, $client );
@@ -2016,7 +2020,7 @@ sub _flush_client {
         _begin_draining_close(
             $state, $client, 4002, 'd2-overflow',
             ( $state->{cfg} || {} )->{liveness_seconds},
-            _monotonic_now() );
+            _monotonic_now(), 1 );
         # Fall through: this slice already tries the drain.
     }
     if ( !length $client->{out} ) {
@@ -2116,7 +2120,7 @@ sub _tick_liveness {
             # pending, and the close must drain behind it, not
             # be lost with it.
             _begin_draining_close( $state, $client, 4001,
-                'd2-liveness', $bound, $now );
+                'd2-liveness', $bound, $now, 1 );
             _flush_client( $state, $client );
             next;
         }

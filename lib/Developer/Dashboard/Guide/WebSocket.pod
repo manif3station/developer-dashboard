@@ -602,7 +602,10 @@ bounded closes under L<Connection Liveness>, 4001 for liveness eviction
 and 4002 for output overflow. Files, logs and command lines are decoded once at the
 boundary; ordinary peer closes cannot displace pending 4001 or 4002 drains,
 and a pending output-overflow latch keeps its 4002 classification even when a
-peer close arrives next. Invalid sequences become U+FFFD with valid text around them
+peer close arrives next. At a mixed drain cap, the oldest ordinary drain is
+selected before a priority drain. Only server-detected liveness eviction and
+output overflow can claim drain priority; an echoed peer status of 4001 or
+4002 remains an ordinary close. Invalid sequences become U+FFFD with valid text around them
 intact, and a character split across a tail read is held as bytes until it
 decodes whole. A valid non-ASCII collector name roundtrips and routes, and
 an unknown name gets the standing refusal correctly encoded. Command input
@@ -707,9 +710,13 @@ declaration sends a retired short form again. A declaration made
 synchronously by a stale-state listener is marked before that listener runs
 and is replayed on the successor socket; a declaration made by a
 reconnected-state listener is sent once, without a second replay send.
+An explicit resubscribe of a live long-form command from a stale-state
+listener also replays its requested spelling, not an attach to the old run.
 An explicit close advances the connection session, so a delayed terminal
 event from an older, detached socket cannot arm recovery for a later
-connection.
+connection. The session is checked again after close-state callbacks run, so
+a callback that closes and reconnects while close is published cannot let the
+old completion arm a retry in the new session.
 Under heavy congestion a live connection can read stale while the server
 counts it healthy; the three-beat threshold is what absorbs ordinary bursts.
 

@@ -142,11 +142,12 @@ ok( $served && $rbody =~ /socketSession !== watchdogSession/,
     'setup: the served client fences close recovery by socket session (issue 549)' );
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 17 if !$served;
+    skip 'the library was not served, so the driver cannot run', 23 if !$served;
     BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
-    skip 'node is not available on this machine', 17 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 17 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 17 if !$Config::Config{useithreads};
+    skip 'node is not available on this machine', 23 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 23
+      if $^O ne 'MSWin32' && !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 23 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -156,8 +157,10 @@ SKIP: {
     $server->start;
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-liveness-driver.js' );
     my $libfile = File::Spec->catfile( $dir, 'websocket.js' );
+    my @driver_command = ( 'node', $driver, "ws://127.0.0.1:$port/ws", $libfile, $cookie );
+    @driver_command = ( 'timeout', '150', @driver_command ) if $^O ne 'MSWin32';
     my ($out) = capture {
-        system( 'timeout', '150', 'node', $driver, "ws://127.0.0.1:$port/ws", $libfile, $cookie );
+        system(@driver_command);
     };
     $server->stop;
 
@@ -214,6 +217,13 @@ SKIP: {
         'already-standing declaration is not duplicated on the retiring socket (issue 549)' );
     is( $pd->{explicitReconnectReplayCount} // 0, 1,
         'explicit reconnect replays a retained collector subscription on its successor (issue 549)' );
+    ok( $pd->{staleNamedResubscribePreservesIntent},
+        'resubscribe of a named command from a stale listener replays its explicit spelling, not an attach (issue 549)' )
+      or diag 'named resubscribe old identity=' . ( $pd->{staleNamedOldIdentityCount} // '?' )
+        . ' old unsubscribe=' . ( $pd->{staleNamedOldUnsubscribeCount} // '?' )
+        . ' attach=' . ( $pd->{staleNamedAttachCount} // '?' );
+    ok( !$pd->{reentrantCloseRetryArmed},
+        'a close listener that closes and reconnects into a constructor failure arms no stale retry (issue 549)' );
     ok( !$pd->{lateCloseReconnectArmed},
         'a retired socket close cannot arm recovery after reconnect construction fails (issue 549)' )
         or diag 'late-close timers: ' . join( ',', @{ $pd->{lateCloseTimerDelays} || [] } )
@@ -259,8 +269,8 @@ prove -Ilib t/1069-websocket-js-liveness.t
 
 =head1 WHAT USES IT
 
-The item 87 TDD branch and the AMD64 proof over it. The
-wire half is pinned in t/1068.
+The issue 549 TDD cycle and its browser liveness proof. The
+wire and server halves are pinned in t/1068 and t/1177.
 
 =head1 EXAMPLES
 
@@ -275,9 +285,12 @@ listener is not sent twice by the later replay pass. Its
 listener cases use a fake clock and timers, so they do not
 wait 45 real seconds. The stale listener also repeats an
 already-standing short-form declaration and the successor
-sends it once. A delayed close event from a retired socket
+sends it once. A stale-state resubscribe of a named
+long-form command replays the requested spelling instead
+of an attach. A delayed close event from a retired socket
 cannot arm another reconnect after successor construction
-fails.
+fails, and a close-state callback that closes and reconnects
+into a constructor failure cannot inherit the old retry.
 
 =head1 EXPECTED STATE
 
