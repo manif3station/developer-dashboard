@@ -36,7 +36,9 @@ Unreleased
     withdrawal now attaches the previous spelling after an unconfirmed
     replacement, and declares it only if the attach is refused because no run
     stands. An open-socket withdrawal also attaches first and declares only
-    after refusal. Confirmed replacements still retire the spelling they displaced.
+    after refusal. A delayed attach refusal cannot declare an older spelling
+    over a newer live spelling already sent on that socket. Confirmed
+    replacements still retire the spelling they displaced.
     Bounded close drains release incomplete
     fragmented input. Declarations from reconnected-state callbacks join the
     ordered replay, preserving page order when older declarations are pending.

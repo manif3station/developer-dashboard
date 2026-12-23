@@ -538,11 +538,20 @@
       && typeof frame.json.identity === 'string'
       && frame.json.identity.indexOf('ws:attach:') === 0
       && /^Subscription refused: the attach for '.*' found no standing run$/.test(frame.raw);
+    var attachGroupKey = identity.indexOf('ws:cmd:') === 0
+      ? identity.split(':')[2] + '\n' + identityBaseCommand(identity) : '';
+    var latestIdentityForAttach = attachGroupKey
+      ? latestByGroup[attachGroupKey] : null;
+    var newerLiveDeclaration = latestIdentityForAttach
+      && latestIdentityForAttach !== identity
+      && subscriptions[latestIdentityForAttach]
+      && subscriptions[latestIdentityForAttach].live;
     if (attachFoundNoRun && sub && sub.live
-        && socket && socket.readyState === 1) {
+        && socket && socket.readyState === 1 && !newerLiveDeclaration) {
       // Attach is deliberately non-replacing. If its refusal
       // proves no run stands under the id, retry the retained
-      // page spelling as a fresh declaration on this socket.
+      // page spelling as a fresh declaration on this socket,
+      // unless the page has since sent a newer spelling.
       // Do not roll back the declaration group for a refusal
       // that answered the attach rather than the spelling.
       sub.stoodAtClose = false;

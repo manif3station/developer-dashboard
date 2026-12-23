@@ -863,6 +863,42 @@ function loadLibrary(transport) {
     && openReplacementSocket.sent.lastIndexOf(openReplacementOld) > openReplacementAttachAt;
   libW.close();
 
+  // An attach refusal can arrive after a newer spelling has
+  // already been sent on the successor. It must not use the
+  // older attached spelling to replace that newer request.
+  timers = [];
+  const libAttachRace = loadLibrary(FakeWS);
+  const attachRaceOld = 'ws:cmd:attach-race549:wsfixture.echoargs?alpha';
+  const attachRaceWithdrawn = 'ws:cmd:attach-race549:wsfixture.echoargs?beta';
+  const attachRaceNewer = 'ws:cmd:attach-race549:wsfixture.echoargs?gamma';
+  libAttachRace.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const attachRaceFirst = FakeWS.last;
+  attachRaceFirst.openNow();
+  libAttachRace.subscribe(attachRaceOld, () => {});
+  attachRaceFirst.deliver(JSON.stringify({
+    identity: attachRaceOld, payload: 'old run started', kind: 'output'
+  }));
+  libAttachRace.subscribe(attachRaceWithdrawn, () => {});
+  attachRaceFirst.close();
+  libAttachRace.unsubscribe(attachRaceWithdrawn);
+  const attachRaceRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (attachRaceRetry) attachRaceRetry.fn();
+  const attachRaceSuccessor = FakeWS.last;
+  if (attachRaceSuccessor && attachRaceSuccessor !== attachRaceFirst) attachRaceSuccessor.openNow();
+  const attachRaceAttach = 'ws:attach:attach-race549:wsfixture.echoargs';
+  libAttachRace.subscribe(attachRaceNewer, () => {});
+  const attachRaceNewerAt = attachRaceSuccessor.sent.indexOf(attachRaceNewer);
+  attachRaceSuccessor.deliver(JSON.stringify({
+    identity: attachRaceAttach,
+    payload: "Subscription refused: the attach for 'attach-race549' found no standing run",
+    kind: 'refusal'
+  }));
+  const attachRefusalDoesNotRestoreOlderOverNewer = !!attachRaceSuccessor
+    && attachRaceSuccessor.sent.includes(attachRaceAttach)
+    && attachRaceNewerAt >= 0
+    && attachRaceSuccessor.sent.filter((item) => item === attachRaceOld).length === 0;
+  libAttachRace.close();
+
   timers = [];
   const libV = loadLibrary(FakeWS);
   const acceptedReplacementOld = 'ws:cmd:accepted-replacement549:wsfixture.echoargs?alpha';
@@ -924,6 +960,7 @@ function loadLibrary(transport) {
     synchronousOpenCloseOldDeclarationCount, synchronousOpenCloseSuccessorDeclarationCount,
     withdrawnReplacementUncertainRestoresPrevious,
     openReplacementWithdrawalRestoresPrevious: openReplacementRestoresPrevious,
+    attachRefusalDoesNotRestoreOlderOverNewer,
     withdrawnReplacementConfirmedPreservesRetirement,
     staleNamedRecoveryUsesDeclarationOrder,
     openCallbackPreservesDeclarationOrder,

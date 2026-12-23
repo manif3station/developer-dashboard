@@ -33,7 +33,9 @@ refusal rejects it. If the socket closes without either response and the page
 withdraws it while offline, the previous live spelling is reattached on the
 successor and declared only if the attach is refused because no run stands. An
 open-socket withdrawal also attaches first and declares the previous spelling
-only after refusal. A send alone cannot retire a run the server may never have replaced. Withdrawing a
+only after refusal. If a newer spelling is sent while that attach is pending,
+its later refusal cannot redeclare the older spelling over the newer request.
+A send alone cannot retire a run the server may never have replaced. Withdrawing a
 confirmed replacement still retires the earlier
 declaration it displaced. When stale
 recovery revives more than one named spelling, replay follows the page's latest

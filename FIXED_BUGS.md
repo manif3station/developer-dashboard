@@ -43,6 +43,8 @@
   never processed it. Offline withdrawal now attaches the prior spelling and
   declares it only if the attach is refused because no run stands; an
   open-socket withdrawal also attaches first and declares only after refusal.
+  A delayed attach refusal cannot declare an older spelling over a newer live
+  spelling already sent on that socket.
   Confirmed replacements still retire the spelling they displaced. Stale recovery sends revived named
   spellings in the page's declaration order.
   Declarations made by reconnected-state callbacks now join that order instead

@@ -264,9 +264,11 @@ server stood the new run; a refusal rejects it. If the socket closes without
 either response, an offline withdrawal reattaches the previous live spelling
 on the successor, declaring it only if the attach is refused because no run
 stands. Withdrawing an unconfirmed replacement on an open socket also attaches
-first and declares the previous spelling only after refusal. A send alone cannot retire a run the server
-may not have replaced. Withdrawing a confirmed replacement still retires the
-older spelling it displaced. Entering the bounded close
+first and declares the previous spelling only after refusal. If a newer spelling
+has been sent before that refusal arrives, the older spelling is not declared
+over it. A send alone cannot retire a run the server may not have replaced.
+Withdrawing a confirmed replacement still retires the older spelling it
+displaced. Entering the bounded close
 drain also releases any incomplete fragmented input payload.
 Elapsed-time checks use a monotonic clock. The protocol ping and application
 heartbeat use min(liveness_seconds / 3, 15 seconds), keeping the browser-visible

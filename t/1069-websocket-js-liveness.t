@@ -154,12 +154,12 @@ ok( $served && $rbody =~ /socketSession !== watchdogSession/,
     'setup: the served client fences close recovery by socket session (issue 549)' );
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 50 if !$served;
+    skip 'the library was not served, so the driver cannot run', 51 if !$served;
     BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
-    skip 'node is not available on this machine', 50 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 50
+    skip 'node is not available on this machine', 51 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 51
       if $^O ne 'MSWin32' && !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 50 if !$Config::Config{useithreads};
+    skip 'this perl is built without interpreter threads', 51 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -268,6 +268,8 @@ SKIP: {
         'withdrawing an unconfirmed replacement offline attaches the previous subscription and declares only after attach refusal (issue 549)' );
     ok( $pd->{openReplacementWithdrawalRestoresPrevious},
         'withdrawing an unconfirmed replacement on an open socket attaches the previous spelling, then declares after refusal (issue 549)' );
+    ok( $pd->{attachRefusalDoesNotRestoreOlderOverNewer},
+        'an older attach refusal cannot redeclare over a newer spelling sent while the attach was pending (issue 549)' );
     ok( $pd->{withdrawnReplacementConfirmedPreservesRetirement},
         'withdrawing a confirmed replacement offline keeps its displaced spelling retired (issue 549)' );
     ok( $pd->{staleNamedRecoveryUsesDeclarationOrder},
