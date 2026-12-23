@@ -248,7 +248,13 @@ handler stops before replay so only the successor sends declarations.
 Named declarations revived during stale recovery replay in the page's latest
 declaration order, so the final replacement remains the run selected by the
 page. Declarations made by reconnected-state callbacks join that ordered replay,
-preserving page order when older declarations are pending. A replacement's
+preserving page order when older declarations are pending. A named command
+explicitly resubscribed by a reconnected-state callback is staged as a fresh
+declaration with its requested spelling, rather than replaying an attach for
+the previous run. Unsubscribe and resubscribe send a leading leave only when
+the current socket has transmitted or rejoined that entry; this avoids a
+server refusal for a declaration the successor has not sent yet, while stale
+recovery retains the old socket's captured hold state. A replacement's
 historical acceptance remains separate from current-socket transmission: withdrawing a
 deduplicated sibling after an attach clears the shared hold, allowing the
 remaining spelling to declare a fresh run. A transmitted replacement keeps

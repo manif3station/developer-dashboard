@@ -41,6 +41,12 @@
   replacement acceptance no longer hides that it was not transmitted on the
   current socket, so withdrawing it after a shared attach clears the remaining
   sibling's local liveness and permits a fresh declaration.
+  A named resubscribe made during the reconnected callback now clears the old
+  close snapshot and wire spelling and joins ordered replay as a fresh
+  declaration. Leave verbs are sent only when the current socket holds the
+  entry, while stale recovery retains the retiring socket's captured hold
+  state. Native drain observation waits longer only while filler remains
+  unread, preventing pending filler from counting as a completed close frame.
   Bounded close drains clear unfinished fragment payloads, and the Windows
   proof fails when Node is missing instead of counting skipped client
   assertions as a pass. The macOS proof now uses GitHub's current native

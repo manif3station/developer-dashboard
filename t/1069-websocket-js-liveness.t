@@ -256,6 +256,10 @@ SKIP: {
         'a declaration made by the reconnected callback follows older pending declarations (issue 549)' );
     ok( $pd->{sharedHoldWithdrawalRevivesSibling},
         'withdrawing a deduplicated sibling clears the current shared hold and permits a fresh declaration (issue 549)' );
+    ok( $pd->{reconnectedNamedResubscribePreservesIntent},
+        'a named resubscribe from the reconnected callback is replayed as its requested declaration (issue 549)' );
+    ok( $pd->{openingReplayWithdrawalAvoidsLeave},
+        'withdrawing and reviving a declaration during opening replay sends no leave for an unheld identity (issue 549)' );
     ok( !$pd->{reentrantCloseRetryArmed},
         'a close listener that closes and reconnects into a constructor failure arms no stale retry (issue 549)' );
     ok( !$pd->{lateCloseReconnectArmed},
@@ -329,6 +333,10 @@ already-standing declaration repeated by that listener
 refuse immediate input locally, instead of sending it to the
 retiring run. A stale-state resubscribe of a named long-form
 command replays the requested spelling instead of an attach.
+A named resubscribe during the reconnected callback likewise clears
+the previous close snapshot and is replayed as the requested declaration.
+A declaration staged, withdrawn and revived in that callback sends one
+declaration and no leave for an identity the successor never held.
 A revived sibling after a shared attach clears its old rejoin mark and is
 declared with its own spelling. A second stale resubscribe after an earlier
 reconnect clears its old close snapshot, including when explicit retirement

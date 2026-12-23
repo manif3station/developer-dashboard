@@ -1072,8 +1072,11 @@ SKIP: {
         my $wire = '';
         my $quiet = 0;
         my $deadline = Time::HiRes::time() + 1;
+        my $hard_deadline = $deadline + 9;
         my $select = IO::Select->new($peer);
-        while ( Time::HiRes::time() < $deadline ) {
+        while ( Time::HiRes::time() < $deadline
+            || ( ( $filler_bytes // 0 ) > length($wire)
+                && Time::HiRes::time() < $hard_deadline ) ) {
             if ( $select->can_read(0.025) ) {
                 my $chunk = '';
                 my $read = sysread( $peer, $chunk, 65536 );
@@ -1372,7 +1375,8 @@ SKIP: {
                 my $protocol_error = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1002 ) );
                 my $short_standing = $short_state->{clients}{ $short_client->{fd} } ? 1 : 0;
                 ok( $short_output eq $protocol_error
-                      && ( !$short_standing || $short_client->{phase} eq 'draining' ),
+                      && ( !$short_standing || $short_client->{phase} eq 'draining' )
+                      && ( $short_standing || !length( $short_client->{out} // '' ) ),
                     'a one-byte close payload is rejected with bounded 1002, not echoed as a malformed close' )
                   or diag 'standing ' . $short_standing
                     . ' phase ' . $short_client->{phase}
@@ -2653,6 +2657,9 @@ than accepting skipped driver assertions as a green proof, and that
 the native proof runs on the pull request without a duplicate push run. The
 malformed-close backpressure check requires the exact 1002 response and
 accepts a completed drain that has already removed its client record.
+The peer observation waits up to ten seconds only while known filler bytes
+remain unread, and a removed client counts as a completed drain only when its
+output queue is empty.
 
 =head1 WHY IT EXISTS
 

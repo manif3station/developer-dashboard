@@ -35,7 +35,14 @@ recovery revives more than one named spelling, replay follows the page's latest
 declaration order so the server's last-writer order matches the page's choice.
 Subscriptions declared by reconnected-state callbacks join that same ordered
 replay, so a newer callback declaration cannot go out before an older pending
-one.
+one. A named command explicitly resubscribed by a reconnected-state callback
+is staged as a fresh declaration with its requested spelling. Its previous
+close-time standing mark and recorded wire spelling are cleared before replay,
+so the successor declares the requested run instead of attaching to the old
+one. Unsubscribe and resubscribe send a leading leave only when the current
+socket transmitted or rejoined the entry. This prevents a refusal for a
+declaration the successor has not sent, while stale recovery preserves the
+retiring socket's hold evidence long enough to send its own leave.
 When a reconnect has rejoined a command id with a shared attach, withdrawing a
 deduplicated sibling uses its current-socket transmission mark to clear the
 remaining sibling's local liveness. A later page subscription then sends a

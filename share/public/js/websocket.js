@@ -1696,6 +1696,7 @@
       identity = canonicalIdentity(identity);
       var sub = subscriptions[identity];
       if (!sub) return;
+      var heldByCurrentSocket = !!(sub.transmitted || sub.rejoined);
       // An ended entry owes no verb, but the leave still
       // ends the page's interest (issue 549): a helper
       // reviving the identity must not read the stale
@@ -1746,7 +1747,7 @@
       // leave too would shield a genuine refusal standing
       // behind the stale one.
       sub.staleUnsubRefusal = sub.staleUnsubRefusal
-        || !!(sub.serverEnded
+        || !!(sub.serverEnded && heldByCurrentSocket
           && socket && socket.readyState === 1);
       sub.serverEnded = false;
       // The entry's leave has gone out under this call:
@@ -1754,8 +1755,8 @@
       // no second leave of its own (its cleanup reads
       // this mark), where an entry the helper retired
       // locally still owes the server its leave.
-      sub.unsubscribed = true;
-      sendRaw('unsubscribe ' + identity);
+      sub.unsubscribed = heldByCurrentSocket;
+      if (heldByCurrentSocket) sendRaw('unsubscribe ' + identity);
       // The withdrawal ends the identity's standing as a
       // declaration too: it comes off its group's order,
       // and the latest pointer falls back to the
@@ -1801,7 +1802,8 @@
         // resubscribe is a clean revival. The transmitted
         // withdrawals above keep their own ground, the
         // 317 displacement, untouched by this.
-        if (!transmittedOnCurrentSocket && socket && socket.readyState === 1) {
+        if (!transmittedOnCurrentSocket && sub.rejoined
+            && socket && socket.readyState === 1) {
           var bare = bareForm(identity);
           Object.keys(subscriptions).forEach(function (other) {
             if (other !== identity && bareForm(other) === bare) {
@@ -1815,6 +1817,9 @@
       identity = canonicalIdentity(identity);
       var sub = subscriptions[identity];
       if (!sub) return;
+      var heldByCurrentSocket = !!(sub.transmitted || sub.rejoined);
+      var openingNamedResubscribe = !!(socket && socket._d2OpeningReplay
+        && sub.live && identity.indexOf('ws:cmd:') === 0);
       // A live entry whose spelling a later declaration
       // in its group has superseded is left untouched:
       // the connection holds the replacement run under
@@ -1824,7 +1829,8 @@
       // the replacement's producer. A reconnect replays
       // live entries on open, which is the re-send a
       // standing subscription ever needs.
-      if (sub.live && identity.indexOf('ws:cmd:') === 0) {
+      if (sub.live && !openingNamedResubscribe
+          && identity.indexOf('ws:cmd:') === 0) {
         var groupKey = identity.split(':')[2] + '\n'
           + identityBaseCommand(identity);
         if (latestByGroup[groupKey]
@@ -1832,6 +1838,20 @@
           if (!socket || socket.readyState !== 1) openSocket();
           return;
         }
+      }
+      // A named resubscribe made by the reconnected callback
+      // explicitly asks for a new run. The successor has not
+      // replayed this identity yet, so discard the old socket's
+      // standing and spelling evidence and stage this declaration
+      // in callback order for the opening replay.
+      if (openingNamedResubscribe) {
+        sub.declarationOrder = ++declarationOrderSeq;
+        sub.transmitted = false;
+        sub.rejoined = false;
+        sub.stoodAtClose = false;
+        sub.replacementTransmitted = false;
+        sub.wireSpelling = null;
+        declareReplacement(identity);
       }
       // The page's own resubscribe restores the ownership
       // its unsubscribe set apart (issue 549), for the
@@ -1912,11 +1932,13 @@
       // refusal is coming, and the next subscription
       // refusal is a genuine answer to the new subscribe:
       // it must clear liveness as usual.
-      if (sub.live && sub.serverEnded
+      if (sub.live && sub.serverEnded && heldByCurrentSocket
           && socket && socket.readyState === 1) {
         sub.staleUnsubRefusal = true;
       }
-      if (sub.live || displaced) sendRaw('unsubscribe ' + identity);
+      if ((sub.live && heldByCurrentSocket) || displaced) {
+        sendRaw('unsubscribe ' + identity);
+      }
       sub.serverEnded = false;
       if (displaced) {
         sub.displaced = false;

@@ -326,6 +326,8 @@ function loadLibrary(transport) {
   let staleNamedRecoveryUsesDeclarationOrder = false;
   let openCallbackPreservesDeclarationOrder = false;
   let sharedHoldWithdrawalRevivesSibling = false;
+  let reconnectedNamedResubscribePreservesIntent = false;
+  let openingReplayWithdrawalAvoidsLeave = false;
 
   const libD = loadLibrary(FakeWS);
   libD.connect({ url: 'ws://127.0.0.1:9/ws' });
@@ -686,6 +688,57 @@ function loadLibrary(transport) {
     && sharedS2.sent.filter((item) => item === sharedA).length === 1;
   libS.close();
 
+  // An explicit named resubscribe from the reconnected callback
+  // is a new declaration, even when the previous socket's close
+  // snapshot says the identity stood there. It must not turn into
+  // an attach on the successor.
+  timers = [];
+  const libT = loadLibrary(FakeWS);
+  const resubscribeNamed = 'ws:cmd:open-resubscribe549:wsfixture.echoargs?restart';
+  libT.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const resubscribeT1 = FakeWS.last;
+  resubscribeT1.openNow();
+  libT.subscribe(resubscribeNamed, () => {});
+  let resubscribeOpenHandled = false;
+  libT.onstate((state) => {
+    if (state !== 'reconnected' || resubscribeOpenHandled) return;
+    resubscribeOpenHandled = true;
+    libT.resubscribe(resubscribeNamed);
+  });
+  resubscribeT1.close();
+  const resubscribeRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (resubscribeRetry) resubscribeRetry.fn();
+  const resubscribeT2 = FakeWS.last;
+  resubscribeT2.openNow();
+  reconnectedNamedResubscribePreservesIntent = resubscribeT2.sent.filter((item) => item === resubscribeNamed).length === 1
+    && !resubscribeT2.sent.includes('ws:attach:open-resubscribe549:wsfixture.echoargs')
+    && !resubscribeT2.sent.includes('unsubscribe ' + resubscribeNamed);
+  libT.close();
+
+  // A declaration staged by an open callback can be withdrawn and
+  // revived before replay. Since the successor never held it, neither
+  // withdrawal may send a leave which the server would refuse.
+  timers = [];
+  const libU = loadLibrary(FakeWS);
+  const stagedWithdrawal = 'ws:cmd:opening-withdraw549:wsfixture.echoargs?restart';
+  libU.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const stagedU1 = FakeWS.last;
+  stagedU1.openNow();
+  libU.onstate((state) => {
+    if (state !== 'reconnected') return;
+    libU.subscribe(stagedWithdrawal, () => {});
+    libU.unsubscribe(stagedWithdrawal);
+    libU.subscribe(stagedWithdrawal, () => {});
+  });
+  stagedU1.close();
+  const stagedRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (stagedRetry) stagedRetry.fn();
+  const stagedU2 = FakeWS.last;
+  stagedU2.openNow();
+  openingReplayWithdrawalAvoidsLeave = stagedU2.sent.filter((item) => item === stagedWithdrawal).length === 1
+    && !stagedU2.sent.includes('unsubscribe ' + stagedWithdrawal);
+  libU.close();
+
   libP.unsubscribe(replacementNew);
   libP.connect({ url: 'ws://127.0.0.1:9/ws' });
   const replacementSuccessor = FakeWS.last;
@@ -733,6 +786,8 @@ function loadLibrary(transport) {
     staleNamedRecoveryUsesDeclarationOrder,
     openCallbackPreservesDeclarationOrder,
     sharedHoldWithdrawalRevivesSibling,
+    reconnectedNamedResubscribePreservesIntent,
+    openingReplayWithdrawalAvoidsLeave,
     reentrantCloseRetryArmed, lateCloseReconnectArmed, lateCloseTimerDelays, lateCloseStates });
   libF.close();
   Date.now = realNow;
