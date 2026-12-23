@@ -259,6 +259,14 @@ tmux prompt behaviour, where a `tmux` binary stands to run it in. In a `d2 works
 two-line bottom status block. The second row keeps tmux's session and window
 list.
 
+The compiled prompt engine counts valid UTF-8 code points when it decides
+whether collector text fits the tmux status width. Each malformed or
+truncated byte counts once, and the engine does not read beyond the NUL
+terminator; valid UTF-8 output is unchanged.
+The engine and ticket pin share the portable bounds helpers in
+`xlib/Utf8Bounds.h`; native Windows runs compile those helpers directly, while
+the full tmux renderer pin runs on Unix.
+
 The inline
 prompt suppresses indicator fragments with `d2 ps1 --no-indicators`.
 
@@ -717,6 +725,13 @@ Stop the local app and collector loops:
 Interactive terminal runs now print a task board on `stderr` first, then
 mark each stop step as it finishes so the command does not appear hung while
 the runtime waits for managed shutdown.
+
+Stop returns success only after its owned web process family is confirmed
+gone. It waits up to 10 seconds after TERM, sends KILL only to members whose
+identity still matches, then confirms for up to 5 further elapsed seconds.
+An already-gone family returns without waiting. If a member or collector
+survivor cannot be confirmed, `d2 stop` names it and exits non-zero; it does
+not signal another runtime's process.
 
 Restart the local app and configured collector loops:
 

@@ -13,6 +13,10 @@
   against the configured home. Static-file fallback also uses the registry's
   HOMEDRIVE/HOMEPATH resolution when HOME and USERPROFILE are unset.
 
+- A truncated or malformed UTF-8 collector label could make the compiled
+  prompt engine read past the string terminator while deciding tmux status
+  width. The length helper now validates each byte before advancing, counts
+  each invalid byte once, and leaves valid UTF-8 rendering unchanged.
 - Saving an uneditable standing bookmark could silently replace it
   with a blank page. Save, Play and autosave now refuse without
   changing its bytes. The recovery link opens a blank editor even
