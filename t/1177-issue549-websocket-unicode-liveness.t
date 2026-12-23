@@ -1056,6 +1056,19 @@ SKIP: {
         }
         return $wire . ( $client->{out} // '' );
     };
+    # _judge_full($full, $reason, $check)
+    # Runs one backpressure assertion, or skips only that assertion
+    # when this platform cannot prove the socket-full premise.
+    # Input: boolean premise, skip reason, and assertion callback.
+    # Output: nothing.
+    my $judge_full = sub {
+        my ( $full, $reason, $check ) = @_;
+        SKIP: {
+            skip $reason, 1 if !$full;
+            $check->();
+        }
+        return;
+    };
 
     {
         # Retained bytes at queue time. The latch is the only
@@ -1191,23 +1204,22 @@ SKIP: {
             $client->{in} = $masked->( 1, 1, $message );
             my $state = { clients => { $client->{fd} => $client },
                 producers => {}, cfg => { liveness_seconds => 6 } };
-            if ( !$consume_full->( $state, $client, $collectors ) ) {
-                skip 'platform no longer blocks a one-byte write when the hostile frame is judged', 1;
-                close $peer;
-                close $sock;
-                next;
-            }
-            my $response = $observed_output->( $peer,
-                $client->{fixture_filler_bytes}, $client );
-            my $standing = $state->{clients}{ $client->{fd} } ? 1 : 0;
-            my $named = $response =~ /refused|Protocol error/ ? 1 : 0;
-            ok( length($response) <= $MAX_HEAD
-                  && ( $named || !$standing || $client->{phase} ne 'open' ),
-                "hostile refusal bounded: $label draws a named refusal inside MAX_HANDSHAKE_BYTES or the end of the connection" )
-              or diag 'message ' . length($message)
-                . ' response ' . length($response)
-                . ' bound ' . $MAX_HEAD . ' named ' . $named
-                . ' standing ' . $standing . ' phase ' . $client->{phase};
+            my $full = $consume_full->( $state, $client, $collectors );
+            $judge_full->( $full,
+                'platform no longer blocks a one-byte write when the hostile frame is judged',
+                sub {
+                    my $response = $observed_output->( $peer,
+                        $client->{fixture_filler_bytes}, $client );
+                    my $standing = $state->{clients}{ $client->{fd} } ? 1 : 0;
+                    my $named = $response =~ /refused|Protocol error/ ? 1 : 0;
+                    ok( length($response) <= $MAX_HEAD
+                          && ( $named || !$standing || $client->{phase} ne 'open' ),
+                        "hostile refusal bounded: $label draws a named refusal inside MAX_HANDSHAKE_BYTES or the end of the connection" )
+                      or diag 'message ' . length($message)
+                        . ' response ' . length($response)
+                        . ' bound ' . $MAX_HEAD . ' named ' . $named
+                        . ' standing ' . $standing . ' phase ' . $client->{phase};
+                } );
             close $peer;
             close $sock;
         }
@@ -1256,18 +1268,20 @@ SKIP: {
         my $bad_state = { clients => { $bad_client->{fd} => $bad_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
         my $bad_full = $consume_full->( $bad_state, $bad_client, $collectors );
-        skip 'platform no longer blocks a one-byte write when invalid text is judged', 1
-          if !$bad_full;
-        my $bad_output = $observed_output->( $bad_peer,
-            $bad_client->{fixture_filler_bytes}, $bad_client );
-        my $bad_close = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
-        ok( $bad_state->{clients}{ $bad_client->{fd} }
-              && $bad_client->{phase} eq 'draining'
-              && $bad_output eq $bad_close,
-            'invalid UTF-8 retains its 1007 close while the peer applies backpressure' )
-          or diag 'standing ' . ( $bad_state->{clients}{ $bad_client->{fd} } ? 1 : 0 )
-            . ' phase ' . $bad_client->{phase}
-            . ' close queued ' . ( index( $bad_client->{out}, $bad_close ) >= 0 ? 1 : 0 );
+        $judge_full->( $bad_full,
+            'platform no longer blocks a one-byte write when invalid text is judged',
+            sub {
+                my $bad_output = $observed_output->( $bad_peer,
+                    $bad_client->{fixture_filler_bytes}, $bad_client );
+                my $bad_close = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
+                ok( $bad_state->{clients}{ $bad_client->{fd} }
+                      && $bad_client->{phase} eq 'draining'
+                      && $bad_output eq $bad_close,
+                    'invalid UTF-8 retains its 1007 close while the peer applies backpressure' )
+                  or diag 'standing ' . ( $bad_state->{clients}{ $bad_client->{fd} } ? 1 : 0 )
+                    . ' phase ' . $bad_client->{phase}
+                    . ' close queued ' . ( index( $bad_client->{out}, $bad_close ) >= 0 ? 1 : 0 );
+            } );
         close $bad_peer;
         close $bad_sock;
 
@@ -1278,18 +1292,20 @@ SKIP: {
         my $echo_state = { clients => { $echo_client->{fd} => $echo_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
         my $echo_full = $consume_full->( $echo_state, $echo_client, $collectors );
-        skip 'platform no longer blocks a one-byte write when a close is judged', 1
-          if !$echo_full;
-        my $echo_output = $observed_output->( $echo_peer,
-            $echo_client->{fixture_filler_bytes}, $echo_client );
-        my $echo_frame = Developer::Dashboard::WebSocket::_frame_bytes( 8, $close_payload );
-        ok( $echo_state->{clients}{ $echo_client->{fd} }
-              && $echo_client->{phase} eq 'draining'
-              && $echo_output eq $echo_frame,
-            'a close received under backpressure is echoed byte-for-byte and drained' )
-          or diag 'standing ' . ( $echo_state->{clients}{ $echo_client->{fd} } ? 1 : 0 )
-            . ' phase ' . $echo_client->{phase}
-            . ' echo queued ' . ( index( $echo_client->{out}, $echo_frame ) >= 0 ? 1 : 0 );
+        $judge_full->( $echo_full,
+            'platform no longer blocks a one-byte write when a close is judged',
+            sub {
+                my $echo_output = $observed_output->( $echo_peer,
+                    $echo_client->{fixture_filler_bytes}, $echo_client );
+                my $echo_frame = Developer::Dashboard::WebSocket::_frame_bytes( 8, $close_payload );
+                ok( $echo_state->{clients}{ $echo_client->{fd} }
+                      && $echo_client->{phase} eq 'draining'
+                      && $echo_output eq $echo_frame,
+                    'a close received under backpressure is echoed byte-for-byte and drained' )
+                  or diag 'standing ' . ( $echo_state->{clients}{ $echo_client->{fd} } ? 1 : 0 )
+                    . ' phase ' . $echo_client->{phase}
+                    . ' echo queued ' . ( index( $echo_client->{out}, $echo_frame ) >= 0 ? 1 : 0 );
+            } );
         close $echo_peer;
         close $echo_sock;
 
@@ -1299,18 +1315,20 @@ SKIP: {
         my $short_state = { clients => { $short_client->{fd} => $short_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
         my $short_full = $consume_full->( $short_state, $short_client, $collectors );
-        skip 'platform no longer blocks a one-byte write when a malformed close is judged', 1
-          if !$short_full;
-        my $short_output = $observed_output->( $short_peer,
-            $short_client->{fixture_filler_bytes}, $short_client );
-        my $protocol_error = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1002 ) );
-        ok( $short_state->{clients}{ $short_client->{fd} }
-              && $short_client->{phase} eq 'draining'
-              && $short_output eq $protocol_error,
-            'a one-byte close payload is rejected with bounded 1002, not echoed as a malformed close' )
-          or diag 'standing ' . ( $short_state->{clients}{ $short_client->{fd} } ? 1 : 0 )
-            . ' phase ' . $short_client->{phase}
-            . ' protocol error queued ' . ( index( $short_client->{out}, $protocol_error ) >= 0 ? 1 : 0 );
+        $judge_full->( $short_full,
+            'platform no longer blocks a one-byte write when a malformed close is judged',
+            sub {
+                my $short_output = $observed_output->( $short_peer,
+                    $short_client->{fixture_filler_bytes}, $short_client );
+                my $protocol_error = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1002 ) );
+                ok( $short_state->{clients}{ $short_client->{fd} }
+                      && $short_client->{phase} eq 'draining'
+                      && $short_output eq $protocol_error,
+                    'a one-byte close payload is rejected with bounded 1002, not echoed as a malformed close' )
+                  or diag 'standing ' . ( $short_state->{clients}{ $short_client->{fd} } ? 1 : 0 )
+                    . ' phase ' . $short_client->{phase}
+                    . ' protocol error queued ' . ( index( $short_client->{out}, $protocol_error ) >= 0 ? 1 : 0 );
+            } );
         close $short_peer;
         close $short_sock;
 
@@ -1320,13 +1338,17 @@ SKIP: {
         my $status_state = { clients => { $status_client->{fd} => $status_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
         my $status_full = $consume_full->( $status_state, $status_client, $collectors );
-        skip 'platform no longer blocks a one-byte write when a reserved close is judged', 1
-          if !$status_full;
-        my $status_output = $observed_output->( $status_peer,
-            $status_client->{fixture_filler_bytes}, $status_client );
-        ok( $status_client->{phase} eq 'draining'
-              && $status_output eq $protocol_error,
-            'a reserved close status is rejected with bounded 1002' );
+        $judge_full->( $status_full,
+            'platform no longer blocks a one-byte write when a reserved close is judged',
+            sub {
+                my $status_output = $observed_output->( $status_peer,
+                    $status_client->{fixture_filler_bytes}, $status_client );
+                my $status_error = Developer::Dashboard::WebSocket::_frame_bytes(
+                    8, pack( 'n', 1002 ) );
+                ok( $status_client->{phase} eq 'draining'
+                      && $status_output eq $status_error,
+                    'a reserved close status is rejected with bounded 1002' );
+            } );
         close $status_peer;
         close $status_sock;
 
@@ -1336,14 +1358,16 @@ SKIP: {
         my $reason_state = { clients => { $reason_client->{fd} => $reason_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
         my $reason_full = $consume_full->( $reason_state, $reason_client, $collectors );
-        skip 'platform no longer blocks a one-byte write when an invalid reason is judged', 1
-          if !$reason_full;
-        my $reason_output = $observed_output->( $reason_peer,
-            $reason_client->{fixture_filler_bytes}, $reason_client );
-        my $invalid_reason = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
-        ok( $reason_client->{phase} eq 'draining'
-              && $reason_output eq $invalid_reason,
-            'an invalid UTF-8 close reason is rejected with bounded 1007' );
+        $judge_full->( $reason_full,
+            'platform no longer blocks a one-byte write when an invalid reason is judged',
+            sub {
+                my $reason_output = $observed_output->( $reason_peer,
+                    $reason_client->{fixture_filler_bytes}, $reason_client );
+                my $invalid_reason = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
+                ok( $reason_client->{phase} eq 'draining'
+                      && $reason_output eq $invalid_reason,
+                    'an invalid UTF-8 close reason is rejected with bounded 1007' );
+            } );
         close $reason_peer;
         close $reason_sock;
 
@@ -1353,15 +1377,17 @@ SKIP: {
         my $overflow_state = { clients => { $overflow_client->{fd} => $overflow_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
         my $overflow_full = $consume_full->( $overflow_state, $overflow_client, $collectors );
-        skip 'platform no longer blocks a one-byte write when overflow close is judged', 1
-          if !$overflow_full;
-        my $overflow_output = $observed_output->( $overflow_peer,
-            $overflow_client->{fixture_filler_bytes}, $overflow_client );
-        my $overflow_close = Developer::Dashboard::WebSocket::_frame_bytes(
-            8, pack( 'n', 4002 ) . 'd2-overflow' );
-        ok( $overflow_client->{phase} eq 'draining'
-              && $overflow_output eq $overflow_close,
-            'an already-latched output loss keeps its 4002 classification when a close arrives' );
+        $judge_full->( $overflow_full,
+            'platform no longer blocks a one-byte write when overflow close is judged',
+            sub {
+                my $overflow_output = $observed_output->( $overflow_peer,
+                    $overflow_client->{fixture_filler_bytes}, $overflow_client );
+                my $overflow_close = Developer::Dashboard::WebSocket::_frame_bytes(
+                    8, pack( 'n', 4002 ) . 'd2-overflow' );
+                ok( $overflow_client->{phase} eq 'draining'
+                      && $overflow_output eq $overflow_close,
+                    'an already-latched output loss keeps its 4002 classification when a close arrives' );
+            } );
         close $overflow_peer;
         close $overflow_sock;
     }
@@ -2542,9 +2568,13 @@ The issue 549 TDD cycle and its branch proof.
 A collector line with a pound sign and CJK arrives as itself.
 Invalid text stages 1007, a valid peer close echoes its exact
 status and reason, and a one-byte close payload stages a bounded
-1002 response. A mixed drain-cap test makes an ordinary close
-choose the oldest ordinary drain before a priority close, and a
-peer-supplied 4001 cannot claim server priority. Expected at
+1002 response. Hostile refusal and close tests fill the output
+socket immediately before flush and inspect the complete response
+across peer bytes and the application queue; a platform skip is
+limited to its single unsupported backpressure assertion. A mixed
+drain-cap test makes an ordinary close choose the oldest ordinary
+drain before a priority close, and a peer-supplied 4001 cannot claim
+server priority. Expected at
 master: mojibake, unrouted name, half-open held, malformed close
 echoed unchanged, and both priority-drain assertions failing.
 

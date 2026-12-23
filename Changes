@@ -20,8 +20,9 @@ Unreleased
     named command explicitly resubscribed from a stale listener replays its
     requested spelling instead of an attach. A close-state callback that
     closes and reconnects cannot let the old close completion arm a retry in
-    the new session. Input sent for a declaration deferred by stale recovery
-    is refused locally until that declaration is transmitted on the successor.
+    the new session. Input sent for a declaration made or re-declared during
+    stale recovery is refused locally until that declaration is transmitted
+    on the successor.
 
 6.59  2026-12-14
 

@@ -299,6 +299,8 @@ function loadLibrary(transport) {
   let staleListenerOldSocketSendCount = 0;
   let staleListenerInputAccepted = false;
   let staleListenerInputOldSocketCount = 0;
+  let staleExistingInputAccepted = false;
+  let staleExistingInputOldSocketCount = 0;
   let staleResubscribeOldSocketSendCount = 0;
   let staleExistingOldSocketSendCount = 0;
   let explicitReconnectReplayCount = 0;
@@ -377,7 +379,10 @@ function loadLibrary(transport) {
   staleG1.openNow();
   libG.subscribe('ws:cmd@already-standing549', () => {});
   libG.onstate((state) => {
-    if (state === 'stale') libG.subscribe('ws:cmd@already-standing549', () => {});
+    if (state === 'stale') {
+      libG.subscribe('ws:cmd@already-standing549', () => {});
+      staleExistingInputAccepted = libG.send('ws:cmd@already-standing549', 'early input');
+    }
   });
   fakeNow += 46000;
   if (staleTick) staleTick();
@@ -386,6 +391,7 @@ function loadLibrary(transport) {
   const staleG2 = FakeWS.last;
   if (staleG2 && staleG2 !== staleG1) staleG2.openNow();
   staleExistingOldSocketSendCount = staleG1.sent.filter((item) => item === 'ws:cmd@already-standing549').length;
+  staleExistingInputOldSocketCount = staleG1.sent.filter((item) => item === 'send ws:cmd@already-standing549 early input').length;
   staleExistingSubscribeSendCount = staleG2
     ? staleG2.sent.filter((item) => item === 'ws:cmd@already-standing549').length : 0;
   libG.close();
@@ -477,6 +483,7 @@ function loadLibrary(transport) {
   obs('phaseD', { staleListenerSendCount, reconnectListenerSendCount, staleResubscribeSendCount,
     staleExistingSubscribeSendCount, staleListenerOldSocketSendCount, staleResubscribeOldSocketSendCount,
     staleListenerInputAccepted, staleListenerInputOldSocketCount,
+    staleExistingInputAccepted, staleExistingInputOldSocketCount,
     staleExistingOldSocketSendCount, explicitReconnectReplayCount, staleNamedResubscribePreservesIntent,
     staleNamedOldIdentityCount, staleNamedAttachCount, staleNamedOldUnsubscribeCount,
     staleNamedOldSent, staleNamedSuccessorSent,

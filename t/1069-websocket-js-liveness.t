@@ -213,6 +213,8 @@ SKIP: {
         'stale listener declaration is not sent on the retiring socket (issue 549)' );
     ok( !$pd->{staleListenerInputAccepted} && !$pd->{staleListenerInputOldSocketCount},
         'input for a declaration deferred by stale recovery is not accepted or sent to the retiring run (issue 549)' );
+    ok( !$pd->{staleExistingInputAccepted} && !$pd->{staleExistingInputOldSocketCount},
+        'input for an already-standing short form redeclared during stale recovery is not sent to its retiring run (issue 549)' );
     is( $pd->{staleResubscribeOldSocketSendCount} // 0, 1,
         'stale listener resubscribe adds no declaration on the retiring socket (issue 549)' );
     is( $pd->{staleExistingOldSocketSendCount} // 0, 1,
@@ -287,9 +289,12 @@ listener is not sent twice by the later replay pass. Its
 listener cases use a fake clock and timers, so they do not
 wait 45 real seconds. The stale listener also repeats an
 already-standing short-form declaration and the successor
-sends it once. A stale-state resubscribe of a named
-long-form command replays the requested spelling instead
-of an attach. A delayed close event from a retired socket
+sends it once. Both a fresh deferred declaration and an
+already-standing declaration repeated by that listener
+refuse immediate input locally, instead of sending it to the
+retiring run. A stale-state resubscribe of a named long-form
+command replays the requested spelling instead of an attach.
+A delayed close event from a retired socket
 cannot arm another reconnect after successor construction
 fails, and a close-state callback that closes and reconnects
 into a constructor failure cannot inherit the old retry.

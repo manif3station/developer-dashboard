@@ -21,9 +21,9 @@
 - Explicitly resubscribing a live named command from a stale listener could
   replay an attach instead of the requested spelling. The successor now
   declares that requested run, and a re-entrant close-state callback cannot
-  arm an old retry in a newly connected session. Input for a declaration
-  deferred to the successor is refused locally instead of being sent to the
-  retiring run.
+  arm an old retry in a newly connected session. Input for a command declared
+  or re-declared during stale recovery is refused locally instead of being
+  sent to the retiring run.
 
 ## 6.59
 
