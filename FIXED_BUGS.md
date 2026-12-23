@@ -6,6 +6,25 @@
   prompt engine read past the string terminator while deciding tmux status
   width. The length helper now validates each byte before advancing, counts
   each invalid byte once, and leaves valid UTF-8 rendering unchanged.
+- Saving an uneditable standing bookmark could silently replace it
+  with a blank page. Save, Play and autosave now refuse without
+  changing its bytes. The recovery link opens a blank editor even
+  when a saved index page is the normal root destination.
+- A directory or symlink at the active write target could be
+  reported as a 409 because a lower layer held raw bookmark data.
+  PageStore's existing 400 refusal now takes precedence, and the
+  fallback bookmark remains untouched.
+- A regular-file ancestor in the active write layer could also
+  misreport the same fallback refusal as 409. Ancestors are now
+  checked before choosing the uneditable-entry response, preserving
+  PageStore's existing 400 and leaving the fallback unchanged.
+- A standing unreadable bookmark at a direct skill route could fall
+  through to the skill editor and Play renderer. The standing entry
+  now takes precedence on GET, autosave, Save, and Play, leaving both
+  the entry and skill source untouched.
+- CPAN audit guards treated POD prose, comments, and JavaScript as Perl
+  activation. The gate now filters those regions before scanning and retains
+  real Dancer2, XSendfile, and File::Temp activation forms.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

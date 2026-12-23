@@ -2746,8 +2746,53 @@ sub _escalate_proven_pids {
             warn "d2 stop: KILL refused for proven pid(s) "
               . join( ',', @unchanged ) . " ($error); left standing\n";
         }
+        else {
+            $self->_wait_for_web_kill_confirmation( $snapshot, @unchanged );
+        }
     }
     return @own;
+}
+
+# _wait_for_web_kill_confirmation($snapshot, @pids)
+# Waits for proven process generations to disappear after KILL, up to the
+# issue 574 five-second confirmation bound. A positively changed generation
+# is no longer this stop's target; an unreadable or unchanged live identity
+# remains unconfirmed. Already-gone targets return immediately without sleep.
+# Input: generation snapshot hash reference and numeric process ids.
+# Output: true when all named generations are confirmed gone, otherwise false.
+sub _wait_for_web_kill_confirmation {
+    my ( $self, $snapshot, @pids ) = @_;
+    $snapshot = {} if ref($snapshot) ne 'HASH';
+    my %seen;
+    @pids = grep { defined $_ && /^\d+$/ && $_ > 0 && !$seen{$_}++ } @pids;
+    my $standing = sub {
+        my @found;
+        for my $pid (@pids) {
+            next if !$self->_pid_is_running($pid);
+            next if defined $snapshot->{$pid}
+              && $self->_generation_state( $snapshot, $pid, kind => 'serve' ) eq 'changed';
+            push @found, $pid;
+        }
+        return @found;
+    };
+    my $deadline = $self->_runtime_monotonic_now + 5;
+    while ( $standing->() ) {
+        my $remaining = $deadline - $self->_runtime_monotonic_now;
+        last if $remaining <= 0;
+        my $interval = $self->_runtime_poll_interval;
+        $interval = $remaining if $interval > $remaining;
+        die "Runtime poll interval must be positive for stop confirmation\n"
+          if $interval <= 0;
+        sleep $interval;
+    }
+    my @remaining = $standing->();
+    if (@remaining) {
+        $self->{_stop_kill_confirmation_failed} = 1;
+        warn "d2 stop: process pid(s) " . join( ',', @remaining )
+          . " remained after the five-second KILL confirmation bound; left standing\n";
+        return 0;
+    }
+    return 1;
 }
 
 # _capture_proven_serve_family(\@roots, $snapshot, \@known)
@@ -2977,6 +3022,7 @@ sub _complete_serve_family {
 # definedness. No pid is ever 0, and 0 is never a pid.
 sub stop_web {
     my ( $self, %args ) = @_;
+    $self->{_stop_kill_confirmation_failed} = 0;
     my $progress = $args{progress};
     $self->_progress_emit(
         $progress,
@@ -3333,6 +3379,7 @@ sub stop_web {
         return @kept;
     };
 
+    my $kill_confirmation_failed = 0;
     if (is_windows()) {
         # The TERM burst is deduplicated, as in the POSIX
         # branch below (issue 343, finding 4903465772): the
@@ -3404,21 +3451,28 @@ sub stop_web {
         # and only then does the KILL below touch the web
         # pid, so the companion teardown the TERM triggered
         # inside the web process gets its bound first.
-        my $shutdown_waited = 0;
+        my $shutdown_deadline = $self->_runtime_monotonic_now + 10;
         while ( $self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids, !$port_from_record, $host ) ) {
-            last if $shutdown_waited >= 10;
-            sleep $self->_runtime_poll_interval;
-            $shutdown_waited += $self->_runtime_poll_interval;
+            my $remaining = $shutdown_deadline - $self->_runtime_monotonic_now;
+            last if $remaining <= 0;
+            my $interval = $self->_runtime_poll_interval;
+            $interval = $remaining if $interval > $remaining;
+            sleep $interval;
         }
+        my @win_killed;
+        my @win_root = $pid && kill 0, $pid ? $win_unchanged->( 'serve', $pid ) : ();
+        $send_checked->( 'KILL', 'token-exact-unchanged', @win_root ) if @win_root;
+        push @win_killed, @win_root;
         my @still_listening = grep { kill 0, $_ } @listener_pids;
-        $send_checked->( 'KILL', 'token-exact-unchanged', $pid )
-          if $pid && kill 0, $pid && $win_unchanged->( 'serve', $pid );
-        $send_checked->( 'KILL', 'token-exact-unchanged',
-            $win_unchanged->( 'serve', @still_listening ) );
+        my @win_listeners = $win_unchanged->( 'serve', @still_listening );
+        $send_checked->( 'KILL', 'token-exact-unchanged', @win_listeners ) if @win_listeners;
+        push @win_killed, @win_listeners;
         my @lingering_ajax = $win_unchanged->( 'ajax', grep { $self->_pid_is_running($_) } @ajax_worker_pids );
         $send_checked->( 'KILL', 'token-exact-unchanged', @lingering_ajax ) if @lingering_ajax;
+        push @win_killed, @lingering_ajax;
         my @lingering_legacy = $win_unchanged->( 'serve', grep { $self->_pid_is_running($_) } @legacy_web_pids );
         $send_checked->( 'KILL', 'token-exact-unchanged', @lingering_legacy ) if @lingering_legacy;
+        push @win_killed, @lingering_legacy;
         # Issue 695: captured members still standing take
         # the KILL only on the exact captured token, one
         # pid at a time so one denied send ends nobody
@@ -3433,6 +3487,8 @@ sub stop_web {
           grep { !$family_unchanged{$_} } @family_standing_win;
         $send_checked->( 'KILL', 'token-exact-unchanged', $_ )
           for @family_unchanged;
+        push @win_killed, @family_unchanged;
+        $kill_confirmation_failed = !$self->_wait_for_web_kill_confirmation( $win_snapshot, @win_killed );
         # Finding 4912894298: on a configuration-only port
         # the release waits judge the proven listeners, not
         # the port number alone; on a recorded port the
@@ -3520,7 +3576,7 @@ sub stop_web {
         # above (stop_target, restart) believed it. Left
         # standing is 0, never the undef a clean down-already
         # stop returns (the contract above stop_web).
-        return $win_clean ? _numeric_pid($pid) : 0;
+        return $self->_web_stop_result( $pid, $win_clean );
     }
 
     # Issue 384, sixth CodeRabbit round, finding
@@ -3690,16 +3746,24 @@ sub stop_web {
         my $kind = shift;
         return $self->_identity_unchanged( \%term_ticks, @_, { kind => $kind } );
     };
-    if ( $pid && $self->_pid_is_running($pid) && $unchanged->( 'serve', $pid ) ) {
-        $send_checked->( 'KILL', 'token-exact-unchanged', $pid );
-    }
-    $send_checked->( 'KILL', 'token-exact-unchanged',
-        $unchanged->( 'ajax', grep { $ajax_termed{$_} } @ajax_worker_pids ) );
+    my @posix_killed;
+    my @posix_root = $pid && $self->_pid_is_running($pid) ? $unchanged->( 'serve', $pid ) : ();
+    $send_checked->( 'KILL', 'token-exact-unchanged', @posix_root ) if @posix_root;
+    push @posix_killed, @posix_root;
+    my @posix_ajax = $unchanged->( 'ajax', grep { $ajax_termed{$_} } @ajax_worker_pids );
+    $send_checked->( 'KILL', 'token-exact-unchanged', @posix_ajax ) if @posix_ajax;
+    push @posix_killed, @posix_ajax;
     my @still_listening = grep { kill 0, $_ } @listener_pids;
-    $send_checked->( 'KILL', 'token-exact-unchanged', $unchanged->( 'serve', @still_listening ) );
-    $send_checked->( 'KILL', 'token-exact-unchanged', $unchanged->( 'serve', grep { $self->_pid_is_running($_) } @legacy_web_pids ) );
-    $send_checked->( 'KILL', 'token-exact-unchanged', $unchanged->( 'serve', grep { $self->_pid_is_running($_) } @titled_web_pids ) );
-    sleep $self->_runtime_poll_interval;
+    my @posix_listeners = $unchanged->( 'serve', @still_listening );
+    $send_checked->( 'KILL', 'token-exact-unchanged', @posix_listeners ) if @posix_listeners;
+    push @posix_killed, @posix_listeners;
+    my @posix_legacy = $unchanged->( 'serve', grep { $self->_pid_is_running($_) } @legacy_web_pids );
+    $send_checked->( 'KILL', 'token-exact-unchanged', @posix_legacy ) if @posix_legacy;
+    push @posix_killed, @posix_legacy;
+    my @posix_titled = $unchanged->( 'serve', grep { $self->_pid_is_running($_) } @titled_web_pids );
+    $send_checked->( 'KILL', 'token-exact-unchanged', @posix_titled ) if @posix_titled;
+    push @posix_killed, @posix_titled;
+    $kill_confirmation_failed = !$self->_wait_for_web_kill_confirmation( \%term_ticks, @posix_killed );
     my $released = $self->_wait_for_port_release( $port, $host );
     my @late_escalated;
     if ( !$released && $port ) {
@@ -3821,7 +3885,18 @@ sub stop_web {
     # stop that left a generation standing returns no
     # stopped pid, whatever it signalled, and says which
     # not: 0 left standing, undef clean with no named pid.
-    return $clean ? _numeric_pid($pid) : 0;
+    return $self->_web_stop_result( $pid, $clean && !$kill_confirmation_failed );
+}
+
+# _web_stop_result($pid, $cleanup_confirmed)
+# Converts stop cleanup and post-KILL confirmation into stop_web's public
+# result, preserving the contract that zero means a survivor remains.
+# Input: candidate process id and cleanup confirmation boolean.
+# Output: numeric process id for confirmed stop, or zero for left standing.
+sub _web_stop_result {
+    my ( $self, $pid, $cleanup_confirmed ) = @_;
+    return 0 if !$cleanup_confirmed || $self->{_stop_kill_confirmation_failed};
+    return _numeric_pid($pid);
 }
 
 # _cli_serve_options($arguments)
@@ -4451,20 +4526,21 @@ sub _stop_web_late_generations {
 # Issue 479: a titled generation the sweep alone reached is
 # a web master on the same terms, so it stands inside the
 # same bound, counted once for the whole set. The bound is
-# counted in poll intervals, not wall-clock readings, so the
-# wait is the same ten seconds of polling however the clock
-# behaves.
+# bounded by a monotonic deadline, so slow polling cannot
+# extend the wait beyond ten elapsed seconds.
 # Input: web pids (undef entries ignored).
 # Output: true value.
 sub _wait_for_web_teardown_bound {
     my ( $self, @pids ) = @_;
     @pids = grep { defined $_ && $_ =~ /^\d+$/ && $_ > 0 } @pids;
     return 1 if !@pids;
-    my $waited = 0;
+    my $deadline = $self->_runtime_monotonic_now + 10;
     while ( grep { $self->_pid_is_running($_) } @pids ) {
-        last if $waited >= 10;
-        sleep $self->_runtime_poll_interval;
-        $waited += $self->_runtime_poll_interval;
+        my $remaining = $deadline - $self->_runtime_monotonic_now;
+        last if $remaining <= 0;
+        my $interval = $self->_runtime_poll_interval;
+        $interval = $remaining if $interval > $remaining;
+        sleep $interval;
     }
     return 1;
 }
@@ -6234,10 +6310,11 @@ sub serve_all {
     };
 }
 
-# stop_collectors()
-# Stops all managed collector loops.
-# Input: none.
-# Output: list of stopped collector name strings.
+# stop_collectors(%args)
+# Stops selected managed collector loops, retaining an unproven live
+# collector as a structured left-standing result for command callers.
+# Input: optional progress callback, names array reference, and structured flag.
+# Output: structured collector result hashes when requested; otherwise names.
 sub stop_collectors {
     my ( $self, %args ) = @_;
     my $progress = $args{progress};
@@ -6264,6 +6341,7 @@ sub stop_collectors {
         my $loop_marker = defined $loop->{pid}
           ? $self->_runtime_marker_judgement( { pid => $loop->{pid} } )
           : undef;
+        my $status = 'stopped';
         my $proven_snapshot =
           $loop->{runner_proven} && defined $loop->{pid}
           && !( defined $loop_marker && !$loop_marker )
@@ -6305,6 +6383,7 @@ sub stop_collectors {
         {
             warn "d2 stop: collector '$name' pidfile pid $loop->{pid} is unproven "
               . "(no own marker, no managed-loop proof); left standing\n";
+            $status = 'left standing';
         }
         else {
             # Issue 479 hostile nine A3: the runner-proven
@@ -6313,13 +6392,14 @@ sub stop_collectors {
             # snapshot captured before stop_loop, token exact
             # or nothing - never as a bare caller assertion
             # the escalation mints a basis from unchecked.
-            $self->_ensure_collector_pid_stopped(
+            my $confirmed = $self->_ensure_collector_pid_stopped(
                 $name, $loop->{pid},
                 $proven_snapshot
                 ? { proof => $self->_checked_proof(
                         'caller-proven-collector', $loop->{pid} ),
                     snapshot => $proven_snapshot }
                 : undef );
+            $status = 'left standing' if !$confirmed;
         }
         if ( $args{structured} && !defined $loop->{pid} ) {
             # The command layer's stop (d2 collector stop, and the
@@ -6341,14 +6421,14 @@ sub stop_collectors {
             $progress,
             {
                 task_id => "stop_collector:$name",
-                status  => 'done',
+                status  => $status eq 'stopped' ? 'done' : 'failed',
                 label   => "Stop collector $name",
             }
         );
         push @stopped, {
             name   => $name,
             pid    => $pid,
-            status => 'stopped',
+            status => $status,
         };
     }
     return @stopped if $args{structured};
@@ -6405,9 +6485,8 @@ sub _collector_pid_proven {
 # Input: collector name string, optional collector pid integer, and
 # optional runner-proven generation evidence (a sealed proof beside
 # the start-token snapshot captured before stop_loop).
-# Output: true when no live proven collector pid remains for that
-# target; an unproven live holder is named and left standing, the
-# same judgement stop_collectors makes of an unproven pidfile pid.
+# Output: true when the target is confirmed down or already absent;
+# false when an unproven live holder is named and left standing.
 sub _ensure_collector_pid_stopped {
     my ( $self, $name, $pid, $evidence ) = @_;
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
@@ -6463,7 +6542,7 @@ sub _ensure_collector_pid_stopped {
             warn "d2 stop: collector '$name' pid $pid is unproven "
               . "(no managed-loop proof standing, no token-exact "
               . "runner-proven generation); left standing\n";
-            return 1;
+            return 0;
         }
     }
     # The generation the TERM goes to, captured at the send
@@ -6654,15 +6733,19 @@ sub _collector_stop_fallback_names {
     return @names;
 }
 
-# stop_all()
+# stop_all(%args)
 # Stops the web service and all managed collectors.
-# Input: none.
-# Output: hash reference describing stopped processes.
+# Input: optional progress callback and structured flag for collector results.
+# Output: hash reference describing the web and collector stop results.
 sub stop_all {
     my ( $self, %args ) = @_;
+    my @collectors = $self->stop_collectors(
+        progress => $args{progress},
+        ( $args{structured} ? ( structured => 1 ) : () ),
+    );
     return {
-        web_pid   => $self->stop_web( progress => $args{progress} ),
-        collectors => [ $self->stop_collectors( progress => $args{progress} ) ],
+        web_pid    => $self->stop_web( progress => $args{progress} ),
+        collectors => \@collectors,
     };
 }
 
@@ -6790,7 +6873,7 @@ sub stop_target {
         return \%result;
     }
 
-    my $stopped = $self->stop_all( progress => $args{progress} );
+    my $stopped = $self->stop_all( progress => $args{progress}, structured => 1 );
     $result{web_pid} = $stopped->{web_pid};
     $result{web} = {
         pid     => $stopped->{web_pid} ? $stopped->{web_pid} : undef,
@@ -6799,7 +6882,7 @@ sub stop_target {
     };
     $result{collectors} = [
         map {
-            {
+            ref($_) eq 'HASH' ? $_ : {
                 name   => $_,
                 status => 'stopped',
             }
@@ -11818,6 +11901,19 @@ sub _runtime_confirmation_polls {
 # Output: fractional seconds between polls.
 sub _runtime_poll_interval {
     return 0.1;
+}
+
+# _runtime_monotonic_now()
+# Returns monotonic time for bounded lifecycle waits. Fails visibly if the
+# platform cannot provide CLOCK_MONOTONIC because a wall-clock fallback cannot
+# guarantee the ticket's elapsed-time bound.
+# Input: none. Output: seconds as a floating-point number.
+sub _runtime_monotonic_now {
+    my ($self) = @_;
+    my $now = eval { Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) };
+    die "Monotonic clock unavailable; refusing an unbounded stop confirmation\n"
+      if !defined $now;
+    return $now;
 }
 
 # _resolved_web_host(@candidates)
