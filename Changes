@@ -30,7 +30,8 @@ Unreleased
     successor sends the requested declaration. Liveness documentation now
     states the capped beat and monotonic elapsed-time behaviour accurately.
     An open-state callback that closes and reconnects cannot let the retired
-    handler send or mark subscriptions before successor replay.
+    handler send or mark subscriptions before successor replay. The native
+    proof also watches both liveness drivers in its path filter.
 
 6.59  2026-12-14
 

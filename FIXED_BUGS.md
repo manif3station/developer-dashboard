@@ -32,7 +32,8 @@
   retirement so the successor sends the requested declaration. Liveness
   documentation now describes the capped beat and monotonic elapsed time.
   An open-state callback that closes and reconnects cannot let the retired
-  handler send or mark subscriptions before successor replay.
+  handler send or mark subscriptions before successor replay. The native
+  proof path filter covers both ticket liveness drivers.
 
 ## 6.59
 

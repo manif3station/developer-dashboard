@@ -11,6 +11,7 @@ on:
       - 'share/public/js/websocket.js'
       - 't/1069-websocket-js-liveness.t'
       - 't/1177-issue549-websocket-unicode-liveness.t'
+      - 't/lib/Local/ws-549-driver.js'
       - 't/lib/Local/ws-liveness-driver.js'
   workflow_dispatch:
 
