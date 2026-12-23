@@ -151,7 +151,9 @@ SKIP: {
         encode_utf8("ws:collector:no-\x{4E2D}") );
     my @ref = _payloads( Local::WebSocketProbe::ws_collect_text( $sock, 4 ) );
     ok( ( grep { ( $_->{identity} // '' ) eq "ws:collector:no-\x{4E2D}" } @ref ),
-        'a non-ASCII refusal answers under its own identity' );
+        'a non-ASCII refusal answers under its own identity' )
+      or diag 'refusal identities: '
+        . join( ' | ', map { encode_utf8( $_->{identity} // '?' ) } @ref );
     close $sock;
 
     my ($named) = Local::WebSocketProbe::ws_handshake($port);
