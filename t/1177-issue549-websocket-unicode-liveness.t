@@ -1005,7 +1005,24 @@ SKIP: {
         close $listen;
         binmode $sock;
         $sock->blocking(0);
-        return $fill->($sock) ? ( $sock, $peer ) : ();
+        return ( $sock, $peer );
+    };
+    my $consume_full = sub {
+        my ( $state, $client, $collectors ) = @_;
+        my $full;
+        my $flush = \&Developer::Dashboard::WebSocket::_flush_client;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::WebSocket::_flush_client = sub {
+                my ( $flush_state, $flush_client ) = @_;
+                $full = $fill->( $flush_client->{sock} )
+                  if $flush_client == $client;
+                return $flush->(@_);
+            };
+            Developer::Dashboard::WebSocket::_consume_frames(
+                {}, $state, $client, $collectors, undef, undef );
+        }
+        return $full;
     };
 
     {
@@ -1108,8 +1125,9 @@ SKIP: {
     SKIP: {
         # Hostile refusal identities. Every road is driven
         # through the frame boundary with the kernel buffer
-        # full, so a flush can never drain the evidence away
-        # and a bound at any layer - frame, router, refusal
+        # filled immediately before the output flush, so a
+        # flush can never drain the evidence away and a bound
+        # at any layer - frame, router, refusal
         # or queue - is met where it stands. The whole answer
         # to one hostile frame, queued from an empty queue,
         # fits MAX_HANDSHAKE_BYTES, the bound the server
@@ -1129,7 +1147,7 @@ SKIP: {
             [ 'bare protocol token',              $controls ],
         );
         my @pairs = map { [ $full_pair->() ] } 1 .. 6;
-        skip 'platform will not stage six full kernel buffers', 7
+        skip 'platform will not stage six backpressure peers', 7
           if grep { !$_->[0] } @pairs;
         ok( ( !grep { length( $_->[1] ) < 500_000 } @cases )
               && $MAX_HEAD < 500_000 && $MAX_HEAD < $MAX_OUT,
@@ -1141,14 +1159,12 @@ SKIP: {
             $client->{in} = $masked->( 1, 1, $message );
             my $state = { clients => { $client->{fd} => $client },
                 producers => {}, cfg => { liveness_seconds => 6 } };
-            if ( !$fill->($sock) ) {
+            if ( !$consume_full->( $state, $client, $collectors ) ) {
                 skip 'platform no longer blocks a one-byte write when the hostile frame is judged', 1;
                 close $peer;
                 close $sock;
                 next;
             }
-            Developer::Dashboard::WebSocket::_consume_frames(
-                {}, $state, $client, $collectors, undef, undef );
             my $standing = $state->{clients}{ $client->{fd} } ? 1 : 0;
             my $named = $client->{out} =~ /refused|Protocol error/ ? 1 : 0;
             ok( length( $client->{out} ) <= $MAX_HEAD
@@ -1197,7 +1213,7 @@ SKIP: {
         # client close is echoed with its original payload; neither
         # close may be lost by one partial flush followed by a drop.
         my @close_pairs = map { [ $full_pair->() ] } 1 .. 6;
-        skip 'platform will not stage six full kernel buffers', 6
+        skip 'platform will not stage six backpressure peers', 6
           if grep { !$_->[0] } @close_pairs;
 
         my ( $bad_sock, $bad_peer ) = @{ $close_pairs[0] };
@@ -1205,9 +1221,9 @@ SKIP: {
         $bad_client->{in} = $masked->( 1, 1, "ws:collector:\xFF" );
         my $bad_state = { clients => { $bad_client->{fd} => $bad_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
-        $fill->($bad_sock);
-        Developer::Dashboard::WebSocket::_consume_frames(
-            {}, $bad_state, $bad_client, $collectors, undef, undef );
+        my $bad_full = $consume_full->( $bad_state, $bad_client, $collectors );
+        skip 'platform no longer blocks a one-byte write when invalid text is judged', 1
+          if !$bad_full;
         my $bad_close = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
         ok( $bad_state->{clients}{ $bad_client->{fd} }
               && $bad_client->{phase} eq 'draining'
@@ -1225,9 +1241,9 @@ SKIP: {
         $echo_client->{in} = $masked->( 1, 8, $close_payload );
         my $echo_state = { clients => { $echo_client->{fd} => $echo_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
-        $fill->($echo_sock);
-        Developer::Dashboard::WebSocket::_consume_frames(
-            {}, $echo_state, $echo_client, $collectors, undef, undef );
+        my $echo_full = $consume_full->( $echo_state, $echo_client, $collectors );
+        skip 'platform no longer blocks a one-byte write when a close is judged', 1
+          if !$echo_full;
         my $echo_frame = Developer::Dashboard::WebSocket::_frame_bytes( 8, $close_payload );
         ok( $echo_state->{clients}{ $echo_client->{fd} }
               && $echo_client->{phase} eq 'draining'
@@ -1244,9 +1260,9 @@ SKIP: {
         $short_client->{in} = $masked->( 1, 8, "\x03" );
         my $short_state = { clients => { $short_client->{fd} => $short_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
-        $fill->($short_sock);
-        Developer::Dashboard::WebSocket::_consume_frames(
-            {}, $short_state, $short_client, $collectors, undef, undef );
+        my $short_full = $consume_full->( $short_state, $short_client, $collectors );
+        skip 'platform no longer blocks a one-byte write when a malformed close is judged', 1
+          if !$short_full;
         my $protocol_error = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1002 ) );
         ok( $short_state->{clients}{ $short_client->{fd} }
               && $short_client->{phase} eq 'draining'
@@ -1263,9 +1279,9 @@ SKIP: {
         $status_client->{in} = $masked->( 1, 8, pack( 'n', 1005 ) );
         my $status_state = { clients => { $status_client->{fd} => $status_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
-        $fill->($status_sock);
-        Developer::Dashboard::WebSocket::_consume_frames(
-            {}, $status_state, $status_client, $collectors, undef, undef );
+        my $status_full = $consume_full->( $status_state, $status_client, $collectors );
+        skip 'platform no longer blocks a one-byte write when a reserved close is judged', 1
+          if !$status_full;
         ok( $status_client->{phase} eq 'draining'
               && $status_client->{out} eq $protocol_error,
             'a reserved close status is rejected with bounded 1002' );
@@ -1277,9 +1293,9 @@ SKIP: {
         $reason_client->{in} = $masked->( 1, 8, pack( 'n', 1000 ) . "\xFF" );
         my $reason_state = { clients => { $reason_client->{fd} => $reason_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
-        $fill->($reason_sock);
-        Developer::Dashboard::WebSocket::_consume_frames(
-            {}, $reason_state, $reason_client, $collectors, undef, undef );
+        my $reason_full = $consume_full->( $reason_state, $reason_client, $collectors );
+        skip 'platform no longer blocks a one-byte write when an invalid reason is judged', 1
+          if !$reason_full;
         my $invalid_reason = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
         ok( $reason_client->{phase} eq 'draining'
               && $reason_client->{out} eq $invalid_reason,
@@ -1292,9 +1308,9 @@ SKIP: {
         $overflow_client->{in} = $masked->( 1, 8, pack( 'n', 1000 ) . 'normal close' );
         my $overflow_state = { clients => { $overflow_client->{fd} => $overflow_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
-        $fill->($overflow_sock);
-        Developer::Dashboard::WebSocket::_consume_frames(
-            {}, $overflow_state, $overflow_client, $collectors, undef, undef );
+        my $overflow_full = $consume_full->( $overflow_state, $overflow_client, $collectors );
+        skip 'platform no longer blocks a one-byte write when overflow close is judged', 1
+          if !$overflow_full;
         my $overflow_close = Developer::Dashboard::WebSocket::_frame_bytes(
             8, pack( 'n', 4002 ) . 'd2-overflow' );
         ok( $overflow_client->{phase} eq 'draining'
