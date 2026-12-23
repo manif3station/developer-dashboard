@@ -296,6 +296,10 @@ function loadLibrary(transport) {
   let reconnectListenerSendCount = 0;
   let staleResubscribeSendCount = 0;
   let staleExistingSubscribeSendCount = 0;
+  let staleListenerOldSocketSendCount = 0;
+  let staleResubscribeOldSocketSendCount = 0;
+  let staleExistingOldSocketSendCount = 0;
+  let explicitReconnectReplayCount = 0;
   let lateCloseReconnectArmed = false;
 
   const libD = loadLibrary(FakeWS);
@@ -311,6 +315,7 @@ function loadLibrary(transport) {
   if (staleRetry) staleRetry.fn();
   const staleD2 = FakeWS.last;
   if (staleD2 && staleD2 !== staleD1) staleD2.openNow();
+  staleListenerOldSocketSendCount = staleD1.sent.filter((item) => item === 'ws:cmd@stale-listener549').length;
   staleListenerSendCount = staleD2
     ? staleD2.sent.filter((item) => item === 'ws:cmd@stale-listener549').length : 0;
   libD.close();
@@ -349,6 +354,7 @@ function loadLibrary(transport) {
   if (retryF) retryF.fn();
   const staleF2 = FakeWS.last;
   if (staleF2 && staleF2 !== staleF1) staleF2.openNow();
+  staleResubscribeOldSocketSendCount = staleF1.sent.filter((item) => item === 'ws:cmd@resubscribe-listener549').length;
   staleResubscribeSendCount = staleF2
     ? staleF2.sent.filter((item) => item === 'ws:cmd@resubscribe-listener549').length : 0;
   timers = [];
@@ -366,9 +372,24 @@ function loadLibrary(transport) {
   if (retryG) retryG.fn();
   const staleG2 = FakeWS.last;
   if (staleG2 && staleG2 !== staleG1) staleG2.openNow();
+  staleExistingOldSocketSendCount = staleG1.sent.filter((item) => item === 'ws:cmd@already-standing549').length;
   staleExistingSubscribeSendCount = staleG2
     ? staleG2.sent.filter((item) => item === 'ws:cmd@already-standing549').length : 0;
   libG.close();
+
+  timers = [];
+  const libI = loadLibrary(FakeWS);
+  libI.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const explicitI1 = FakeWS.last;
+  explicitI1.openNow();
+  libI.subscribe('ws:collector:explicit-reconnect549', () => {});
+  libI.close();
+  libI.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const explicitI2 = FakeWS.last;
+  if (explicitI2 && explicitI2 !== explicitI1) explicitI2.openNow();
+  explicitReconnectReplayCount = explicitI2 && explicitI2 !== explicitI1
+    ? explicitI2.sent.filter((item) => item === 'ws:collector:explicit-reconnect549').length : 0;
+  libI.close();
 
   timers = [];
   const libH = loadLibrary(FakeWS);
@@ -392,7 +413,9 @@ function loadLibrary(transport) {
   globalThis.WebSocket = FakeWS;
   libH.close();
   obs('phaseD', { staleListenerSendCount, reconnectListenerSendCount, staleResubscribeSendCount,
-    staleExistingSubscribeSendCount, lateCloseReconnectArmed, lateCloseTimerDelays, lateCloseStates });
+    staleExistingSubscribeSendCount, staleListenerOldSocketSendCount, staleResubscribeOldSocketSendCount,
+    staleExistingOldSocketSendCount, explicitReconnectReplayCount, lateCloseReconnectArmed,
+    lateCloseTimerDelays, lateCloseStates });
   libF.close();
   Date.now = realNow;
   globalThis.setInterval = realSetInterval;

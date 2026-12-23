@@ -1152,8 +1152,8 @@ SKIP: {
         # accept output. Invalid text is answered with 1007, and a
         # client close is echoed with its original payload; neither
         # close may be lost by one partial flush followed by a drop.
-        my @close_pairs = map { [ $full_pair->() ] } 1 .. 3;
-        skip 'platform will not stage three full kernel buffers', 3
+        my @close_pairs = map { [ $full_pair->() ] } 1 .. 6;
+        skip 'platform will not stage six full kernel buffers', 6
           if grep { !$_->[0] } @close_pairs;
 
         my ( $bad_sock, $bad_peer ) = @{ $close_pairs[0] };
@@ -1210,6 +1210,69 @@ SKIP: {
             . ' protocol error queued ' . ( index( $short_client->{out}, $protocol_error ) >= 0 ? 1 : 0 );
         close $short_peer;
         close $short_sock;
+
+        my ( $status_sock, $status_peer ) = @{ $close_pairs[3] };
+        my $status_client = $record->( $status_sock, 'open' );
+        $status_client->{in} = $masked->( 1, 8, pack( 'n', 1005 ) );
+        my $status_state = { clients => { $status_client->{fd} => $status_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        Developer::Dashboard::WebSocket::_consume_frames(
+            {}, $status_state, $status_client, $collectors, undef, undef );
+        ok( $status_client->{phase} eq 'draining'
+              && $status_client->{out} eq $protocol_error,
+            'a reserved close status is rejected with bounded 1002' );
+        close $status_peer;
+        close $status_sock;
+
+        my ( $reason_sock, $reason_peer ) = @{ $close_pairs[4] };
+        my $reason_client = $record->( $reason_sock, 'open' );
+        $reason_client->{in} = $masked->( 1, 8, pack( 'n', 1000 ) . "\xFF" );
+        my $reason_state = { clients => { $reason_client->{fd} => $reason_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        Developer::Dashboard::WebSocket::_consume_frames(
+            {}, $reason_state, $reason_client, $collectors, undef, undef );
+        my $invalid_reason = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
+        ok( $reason_client->{phase} eq 'draining'
+              && $reason_client->{out} eq $invalid_reason,
+            'an invalid UTF-8 close reason is rejected with bounded 1007' );
+        close $reason_peer;
+        close $reason_sock;
+
+        my ( $overflow_sock, $overflow_peer ) = @{ $close_pairs[5] };
+        my $overflow_client = $record->( $overflow_sock, 'open', overflow => 1 );
+        $overflow_client->{in} = $masked->( 1, 8, pack( 'n', 1000 ) . 'normal close' );
+        my $overflow_state = { clients => { $overflow_client->{fd} => $overflow_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        Developer::Dashboard::WebSocket::_consume_frames(
+            {}, $overflow_state, $overflow_client, $collectors, undef, undef );
+        my $overflow_close = Developer::Dashboard::WebSocket::_frame_bytes(
+            8, pack( 'n', 4002 ) . 'd2-overflow' );
+        ok( $overflow_client->{phase} eq 'draining'
+              && $overflow_client->{out} eq $overflow_close,
+            'an already-latched output loss keeps its 4002 classification when a close arrives' );
+        close $overflow_peer;
+        close $overflow_sock;
+    }
+
+    {
+        my $cap = Developer::Dashboard::WebSocket::MAX_CLIENTS();
+        my $state = { clients => {}, producers => {}, cfg => { liveness_seconds => 6 } };
+        my @loud;
+        for my $i ( 1 .. $cap ) {
+            my $client = $record->( $devnull->(), 'draining', out => 'D',
+                drain_deadline => 100 + $i, drain_loud => 1 );
+            $state->{clients}{ $client->{fd} } = $client;
+            push @loud, $client;
+        }
+        my $normal = $record->( $devnull->(), 'open' );
+        $state->{clients}{ $normal->{fd} } = $normal;
+        Developer::Dashboard::WebSocket::_begin_draining_close(
+            $state, $normal, 1000, '', 6, 1 );
+        ok( !$state->{clients}{ $normal->{fd} }
+              && $state->{clients}{ $loud[0]{fd} }
+              && ( scalar grep { ( $_->{phase} // '' ) eq 'draining' } values %{ $state->{clients} } ) == $cap,
+            'an ordinary peer close cannot displace a pending server eviction close at the drain cap' );
+        close $_->{sock} for values %{ $state->{clients} };
     }
 
     SKIP: {

@@ -1621,6 +1621,14 @@ sub _consume_frames {
         substr( $client->{in}, 0, $consumed ) = '';
         $client->{last_received_at} = _monotonic_now();
         if ( $opcode == 8 ) {     # close
+            if ( $client->{overflow} ) {
+                _begin_draining_close(
+                    $state, $client, 4002, 'd2-overflow',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now() );
+                _flush_client( $state, $client );
+                return;
+            }
             if ( length($payload) == 1 ) {
                 _begin_draining_close(
                     $state, $client, 1002, '',
@@ -1633,6 +1641,32 @@ sub _consume_frames {
               ? unpack( 'n', substr( $payload, 0, 2 ) )
               : undef;
             my $reason = defined $code ? substr( $payload, 2 ) : $payload;
+            if ( defined $code
+                && !( ( $code >= 1000 && $code <= 1014
+                        && $code != 1004 && $code != 1005 && $code != 1006 )
+                    || ( $code >= 3000 && $code <= 4999 ) ) ) {
+                _begin_draining_close(
+                    $state, $client, 1002, '',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now() );
+                _flush_client( $state, $client );
+                return;
+            }
+            if ( length $reason ) {
+                my $checked_reason = $reason;
+                my $valid_reason = eval {
+                    Encode::decode( 'UTF-8', $checked_reason, Encode::FB_CROAK() );
+                    1;
+                };
+                if ( !$valid_reason ) {
+                    _begin_draining_close(
+                        $state, $client, 1007, '',
+                        ( $state->{cfg} || {} )->{liveness_seconds},
+                        _monotonic_now() );
+                    _flush_client( $state, $client );
+                    return;
+                }
+            }
             _begin_draining_close(
                 $state, $client, $code, $reason,
                 ( $state->{cfg} || {} )->{liveness_seconds},
@@ -1925,17 +1959,23 @@ sub _begin_draining_close {
     # security scan), here at the one transition both loud
     # closes share, so neither the eviction nor the overflow
     # road can accumulate transports and retained backlogs past
-    # it by repeated cycles. Past the cap the oldest draining
-    # transport - the earliest deadline, the one that has had
-    # longest to deliver its close - is dropped for the new
-    # one, rather than a total cap that would block legitimate
-    # new clients behind peers that never read.
+    # it by repeated cycles. Server eviction and overflow closes
+    # take priority over ordinary peer closes: a normal close cannot
+    # evict a pending 4001 or 4002. At the cap a loud close evicts
+    # the oldest ordinary drain first, then the oldest loud drain;
+    # an ordinary close at an all-loud cap is dropped immediately.
     my @draining = grep { ( $_->{phase} // '' ) eq 'draining' }
       values %{ $state->{clients} };
     while ( @draining >= MAX_CLIENTS ) {
+        my $loud = defined $code && ( $code == 4001 || $code == 4002 );
+        my @ordinary = grep { !$_->{drain_loud} } @draining;
         my ($oldest) = sort {
             ( $a->{drain_deadline} // 0 ) <=> ( $b->{drain_deadline} // 0 )
-        } @draining;
+        } ( $loud && @ordinary ? @ordinary : @draining );
+        if ( !$loud && !@ordinary ) {
+            _drop_client( $state->{cfg} || {}, $state, $client );
+            return;
+        }
         _drop_client( $state->{cfg} || {}, $state, $oldest );
         @draining = grep { $_ != $oldest } @draining;
     }
@@ -1943,6 +1983,7 @@ sub _begin_draining_close {
     $client->{out} .= _frame_bytes( 8, $payload );
     $client->{overflow}       = 0;
     $client->{phase}          = 'draining';
+    $client->{drain_loud}     = defined $code && ( $code == 4001 || $code == 4002 ) ? 1 : 0;
     $client->{drain_deadline} = $now + $bound;
     $client->{in}             = '';
     _leave_subscriptions( $state, $client );
@@ -1967,6 +2008,7 @@ sub _begin_draining_close {
 # Output: nothing.
 sub _flush_client {
     my ( $state, $client ) = @_;
+    return if !$state->{clients}{ $client->{fd} };
     if ( $client->{overflow} ) {
         # Only a client still standing can drain; one already
         # dropped has no transport left to be loud on.

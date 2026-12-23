@@ -1468,6 +1468,8 @@
         subscriptions[identity].staleUnsubRefusal = false;
         subscriptions[identity].serverEnded = false;
         subscriptions[identity].declaredAfterStale = false;
+        subscriptions[identity].transmitted = false;
+        subscriptions[identity].rejoined = false;
       });
     };
     // The close event's whole recovery, run by the event
@@ -1629,8 +1631,13 @@
         sub.transmitted = false;
         sub.stoodAtClose = false;
         if (socket && socket.readyState === 1) {
-          socket.send(identity);
-          sub.transmitted = true;
+          // A stale socket is waiting for close recovery. Keep a
+          // fresh declaration for that successor instead of
+          // executing it once here and again during replay.
+          if (!socket._d2StaleClose) {
+            socket.send(identity);
+            sub.transmitted = true;
+          }
         }
         else openSocket();
         if (identity.indexOf('ws:cmd:') === 0) {
@@ -1865,7 +1872,7 @@
         }
       }
       sub.live = true;
-      if (socket && socket.readyState === 1) {
+      if (socket && socket.readyState === 1 && !socket._d2StaleClose) {
         socket.send(identity);
         sub.transmitted = true;
         // The emission above re-declares the entry's own

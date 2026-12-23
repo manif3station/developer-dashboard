@@ -206,6 +206,14 @@ SKIP: {
         'resubscribe from a stale listener is replayed exactly once (issue 549)' );
     is( $pd->{staleExistingSubscribeSendCount} // 0, 1,
         'redeclaring an already-standing short form from a stale listener is replayed exactly once (issue 549)' );
+    is( $pd->{staleListenerOldSocketSendCount} // 0, 0,
+        'stale listener declaration is not sent on the retiring socket (issue 549)' );
+    is( $pd->{staleResubscribeOldSocketSendCount} // 0, 1,
+        'stale listener resubscribe adds no declaration on the retiring socket (issue 549)' );
+    is( $pd->{staleExistingOldSocketSendCount} // 0, 1,
+        'already-standing declaration is not duplicated on the retiring socket (issue 549)' );
+    is( $pd->{explicitReconnectReplayCount} // 0, 1,
+        'explicit reconnect replays a retained collector subscription on its successor (issue 549)' );
     ok( !$pd->{lateCloseReconnectArmed},
         'a retired socket close cannot arm recovery after reconnect construction fails (issue 549)' )
         or diag 'late-close timers: ' . join( ',', @{ $pd->{lateCloseTimerDelays} || [] } )

@@ -223,8 +223,13 @@ B<WebSocket close handling> preserves a received close status and reason.
 Invalid UTF-8 text is never routed and closes with code 1007. These close
 frames drain behind buffered output within the existing bounded deadline, so
 one partial write does not discard the close; a malformed one-byte close
-gets a bounded 1002 protocol-error close. Elapsed-time checks use a
-monotonic clock, and both server heartbeat frames stay within the browser's
+gets a bounded 1002 protocol-error close. Reserved close statuses are rejected
+with 1002, and invalid UTF-8 close reasons with 1007. Explicit reconnects
+replay retained subscriptions on the successor socket; stale-listener
+declarations are deferred to that socket to prevent duplicate command runs.
+At the drain cap, ordinary peer closes cannot displace pending server eviction
+or overflow closes, and an output-loss close keeps its 4002 classification.
+Elapsed-time checks use a monotonic clock, and both server heartbeat frames stay within the browser's
 45-second stale window even when an embedding caller widens the server bound.
 Stale listeners can declare a fresh short-form command for replay, while
 subscriptions declared during reconnect are sent only once. Delayed close

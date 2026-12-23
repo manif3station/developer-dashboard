@@ -587,7 +587,10 @@ pong stamps the received clock, which is its whole job; a close is answered
 with the received status and reason echoed, or an empty payload when the
 client sent none; a malformed one-byte close payload gets a bounded 1002
 protocol-error close instead of being echoed. The transport remains in the
-bounded draining phase until the close is written or its deadline passes. A reserved opcode,
+bounded draining phase until the close is written or its deadline passes.
+Reserved close statuses are rejected with a bounded 1002 close, and invalid
+UTF-8 close reasons with a bounded 1007 close; valid status and reason bytes
+are echoed unchanged. A reserved opcode,
 any RSV bit, an unmasked
 client frame and a non-zero 64-bit length high word are each a silent drop,
 no close frame sent and no error named on the wire, exactly as a frame
@@ -597,7 +600,9 @@ fragmented. Server close frames are drained behind whole buffered frames:
 the echoed client close, 1007 for invalid UTF-8 text, and the two loud
 bounded closes under L<Connection Liveness>, 4001 for liveness eviction
 and 4002 for output overflow. Files, logs and command lines are decoded once at the
-boundary; invalid sequences become U+FFFD with valid text around them
+boundary; ordinary peer closes cannot displace pending 4001 or 4002 drains,
+and a pending output-overflow latch keeps its 4002 classification even when a
+peer close arrives next. Invalid sequences become U+FFFD with valid text around them
 intact, and a character split across a tail read is held as bytes until it
 decodes whole. A valid non-ASCII collector name roundtrips and routes, and
 an unknown name gets the standing refusal correctly encoded. Command input

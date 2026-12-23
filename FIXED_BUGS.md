@@ -6,7 +6,11 @@
   replace a client close payload with an empty frame when the peer applied
   backpressure. Both paths now preserve the required close payload and use
   the bounded drain. A one-byte close payload is rejected with a bounded
-  1002 protocol-error close.
+  1002 protocol-error close. Reserved status codes and invalid UTF-8 close
+  reasons are rejected with bounded 1002 and 1007 responses respectively.
+  Ordinary client closes could displace pending server eviction drains, and a
+  close arriving after output overflow could hide the 4002 signal; both paths
+  now preserve the server close classification.
 - WebSocket wall-clock changes could distort receive-silence eviction, wider
   embedding bounds could let the browser mark an otherwise healthy connection
   stale, and synchronous stale/reconnected listeners could lose or duplicate
