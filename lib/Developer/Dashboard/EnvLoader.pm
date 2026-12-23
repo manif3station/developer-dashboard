@@ -745,7 +745,8 @@ sub _expand_env_value {
     if ( defined $ENV{HOME} && $ENV{HOME} ne '' ) {
         my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
         my $home = $paths->home;
-        my $separator_re = File::Spec->catdir( 'probe', 'child' ) =~ /\\/
+        my $windows_paths = File::Spec->catdir( 'probe', 'child' ) =~ /\\/;
+        my $separator_re = $windows_paths
           ? qr{[\\/]+}
           : qr{/+};
         my $marker;
@@ -771,8 +772,8 @@ sub _expand_env_value {
             my $literal_paths = Developer::Dashboard::PathRegistry->new( home => $home_token );
             $value = $literal_paths->home_path( { literal_suffix => $tail } );
             $literal_home = $paths->home_path( { parent_levels => $parent_levels } );
-            if ( length($tail) && $literal_home =~ m{[\\/]\z} ) {
-                $value =~ s/\Q$home_token\E(?:\\|\/)/$home_token/;
+            if ( length($tail) && $literal_home =~ /$separator_re\z/ ) {
+                $value =~ s/\Q$home_token\E$separator_re/$home_token/;
             }
         }
     }

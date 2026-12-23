@@ -140,6 +140,16 @@ is_deeply( $posix_config->_expand_path_aliases( { fixture => '$HOME/a\\b' } ),
         'EnvLoader preserves a POSIX root when the home marker has no suffix' );
 }
 SKIP: {
+    skip 'POSIX backslashes are filename characters, not separators, on native Windows', 1
+      if $^O eq 'MSWin32';
+    local %ENV = %ENV;
+    local $ENV{HOME} = File::Spec->catdir( $sandbox, 'home' ) . '\\';
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~/cache', file => 'fixture', line_no => 1 ),
+        $ENV{HOME} . '/cache',
+        'EnvLoader preserves a trailing literal backslash in a POSIX home before a suffix' );
+}
+SKIP: {
     skip 'POSIX symlink spelling is unavailable on native Windows', 1 if $^O eq 'MSWin32';
     my $physical_home = File::Spec->catdir( $sandbox, 'physical-home' );
     my $linked_root = File::Spec->catdir( $sandbox, 'linked-root' );
