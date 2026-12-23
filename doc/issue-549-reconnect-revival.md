@@ -19,3 +19,10 @@ stale recovery and checks the successor sends that sibling's declaration. Its
 stale-resubscribe case first reconnects a named command, then explicitly
 retires the stale socket without a close event and checks that the next socket
 sends the requested declaration rather than an attach.
+
+An open-state callback can close the current connection and immediately start
+another one. Once that happens, the old open handler must stop before replay;
+otherwise it can send on the retired socket and mark the subscription as
+transmitted before the successor opens. The successor then skips the required
+declaration. The driver pins that the retired socket sends nothing and the
+successor sends the declaration once.

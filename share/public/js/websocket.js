@@ -1265,8 +1265,15 @@
       lastFrameAt = Date.now();
       stale = false;
       if (!staleTimer && setIntervalFn) staleTimer = setIntervalFn(checkStale, 1000);
-      fireState(hasConnected ? 'reconnected' : 'open');
+      var state = hasConnected ? 'reconnected' : 'open';
       hasConnected = true;
+      fireState(state);
+      // An open-state callback may explicitly close this
+      // connection and immediately start its successor. Do
+      // not let this retired onopen handler resume replay:
+      // it could send on the old socket and mark the entry
+      // transmitted before the successor gets its own pass.
+      if (socket !== ws || closedByUser || ws.readyState !== 1) return;
       var entryKeys = Object.keys(subscriptions);
       // The replay's first pass rejoins what stood on the
       // socket that dropped. A colon-form command entry

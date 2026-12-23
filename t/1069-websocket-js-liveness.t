@@ -244,6 +244,10 @@ SKIP: {
         'a second stale-listener resubscribe does not reuse its old close snapshot (issue 549)' );
     is( $pd->{staleRestartOldSocketDeclarationCount} // 0, 0,
         'a second stale-listener resubscribe is not sent to the retiring socket (issue 549)' );
+    is( $pd->{synchronousOpenCloseOldDeclarationCount} // 0, 0,
+        'a synchronous close from the open callback does not send the declaration to its retired socket (issue 549)' );
+    is( $pd->{synchronousOpenCloseSuccessorDeclarationCount} // 0, 1,
+        'a synchronous close and reconnect from the open callback replays the declaration on the successor (issue 549)' );
     ok( !$pd->{reentrantCloseRetryArmed},
         'a close listener that closes and reconnects into a constructor failure arms no stale retry (issue 549)' );
     ok( !$pd->{lateCloseReconnectArmed},
@@ -326,6 +330,8 @@ A delayed close event from a retired socket
 cannot arm another reconnect after successor construction
 fails, and a close-state callback that closes and reconnects
 into a constructor failure cannot inherit the old retry.
+A synchronous close and reconnect from the open callback also stops replay on
+the retired socket and leaves the successor to send the declaration.
 
 =head1 EXPECTED STATE
 

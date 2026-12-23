@@ -655,8 +655,9 @@ supplied, and an C<AbortSignal> is honoured.
 =head1 Connection Liveness
 
 The server keeps every connection speaking, and reclaims one that has
-stopped. The bound is 45 seconds in production, with a beat at a third of
-it, 15 seconds. It is a constructor seam only, C<liveness_seconds> in
+stopped. The bound is 45 seconds in production. The protocol ping and
+application heartbeat use a beat of C<min(liveness_seconds / 3, 15 seconds)>.
+It is a constructor seam only, C<liveness_seconds> in
 L<Developer::Dashboard::WebSocket>: no configuration key sets it, the
 production server always runs 45, and 0 disables the drop, the protocol
 ping and the heartbeat together.
@@ -664,20 +665,21 @@ ping and the heartbeat together.
 Elapsed-time checks use the monotonic clock, so a wall-clock adjustment
 cannot make a healthy connection appear silent or postpone its eviction.
 Two clocks stand. The sent clock: on an open connection, a liveness frame
-is queued when 15 whole seconds have passed since the last queued text
-frame, enveloped like every other frame under the reserved identity
-C<ws:liveness>, its payload an object carrying a rising sequence number.
+is queued when monotonic elapsed time since the last queued text frame
+reaches the same capped beat, enveloped like every other frame under the
+reserved identity C<ws:liveness>, its payload an object carrying a rising
+sequence number.
 Only a queued text frame stamps that clock, so an inbound-only connection
 still receives beats and a connection busy with text receives none.
-Queued is not arrived: the clock is whole seconds, up to one second early,
-and the flush may not move the frame at once. The reserved identity is not
-subscribable; asking for it is refused. Browser JavaScript cannot see a
+Queued is not arrived: the flush may not move the frame at once. The reserved
+identity is not subscribable; asking for it is refused. Browser JavaScript cannot see a
 protocol ping, so this envelope alone holds off the page stale clock.
 
 The received clock is stamped at accept, at handshake open and on every
-frame, pong included. After a beat of received silence the server sends a
-protocol ping, at most once per beat; a browser pongs it itself. No frame
-for the bound evicts the client inside the bound plus one loop tick: its
+frame, pong included. After the same capped beat of received silence the
+server sends a protocol ping, at most once per beat; a browser pongs it
+itself. No frame for the bound evicts the client inside the bound plus one
+loop tick: its
 subscriptions leave their producers, empty producers take the idle stamp,
 and the slot returns at once, while the transport drains its whole-frame
 backlog and a close frame with application code 4001 and reason
@@ -724,6 +726,10 @@ event from an older, detached socket cannot arm recovery for a later
 connection. The session is checked again after close-state callbacks run, so
 a callback that closes and reconnects while close is published cannot let the
 old completion arm a retry in the new session.
+After an open or reconnected-state callback returns, replay proceeds only if
+the same socket remains attached and open. If the callback closes and replaces
+it, the retired handler cannot send or mark subscription state for the
+successor.
 Under heavy congestion a live connection can read stale while the server
 counts it healthy; the three-beat threshold is what absorbs ordinary bursts.
 

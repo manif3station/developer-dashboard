@@ -29,7 +29,10 @@
   command entry becomes sendable after its shared attach is transmitted.
   Reviving an unsubscribed shared-attach sibling now clears its old rejoin
   mark, and a stale named resubscribe clears the old close snapshot before
-  retirement so the successor sends the requested declaration.
+  retirement so the successor sends the requested declaration. Liveness
+  documentation now describes the capped beat and monotonic elapsed time.
+  An open-state callback that closes and reconnects cannot let the retired
+  handler send or mark subscriptions before successor replay.
 
 ## 6.59
 

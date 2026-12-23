@@ -149,8 +149,12 @@ close is being published, that old completion cannot arm a retry in the new
 session. Reviving an unsubscribed sibling after a shared attach clears its old
 rejoin mark, and a stale named resubscribe clears the earlier close snapshot
 before retirement so the successor sends the requested declaration.
-Elapsed-time checks use a monotonic clock, and both server heartbeat frames stay within the browser's
-45-second stale window even when an embedding caller widens the server bound.
+If an open-state callback closes and immediately reconnects, the retired
+handler stops before replay so only the successor sends declarations.
+Elapsed-time checks use a monotonic clock. The protocol ping and application
+heartbeat use min(liveness_seconds / 3, 15 seconds), keeping the browser-visible
+heartbeat within its 45-second stale window even when an embedding caller widens
+the server bound.
 Stale listeners can declare a fresh short-form command for replay, while
 subscriptions declared during reconnect are sent only once. Delayed close
 events from a socket retired by an explicit close cannot arm recovery in a

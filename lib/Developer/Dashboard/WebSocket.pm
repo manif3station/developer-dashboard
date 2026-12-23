@@ -73,7 +73,8 @@ sub _monotonic_now {
 #        liveness_seconds (issue 549: how long an open connection
 #        may receive nothing before it is dropped and its slot
 #        and producers reclaimed; 45 when omitted, the production
-#        bound, with the ping and heartbeat beat at a third).
+#        bound, with both ping and heartbeat at
+#        min(liveness_seconds / 3, 15 seconds)).
 # Output: server object.
 sub new {
     my ( $class, %args ) = @_;
@@ -4547,8 +4548,8 @@ liveness_seconds to 45; each must be a non-negative number or the
 constructor dies naming it. Liveness_seconds is how long an open
 connection may receive nothing before it is evicted with close code 4001
 and its slot and producers reclaimed, with the protocol ping and the
-C<ws:liveness> heartbeat at a third of it; 0 disables drop, ping and
-heartbeat together, though an overflow close 4002 still drains inside 45
+C<ws:liveness> heartbeat at min(liveness_seconds / 3, 15 seconds); 0 disables
+drop, ping and heartbeat together, though an overflow close 4002 still drains inside 45
 seconds. It is a constructor seam only: the production server is built
 with the paths registry alone, so production always runs 45, and no
 configuration key sets it.

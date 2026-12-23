@@ -321,6 +321,8 @@ function loadLibrary(transport) {
   let staleNamedSuccessorSent = [];
   let lateCloseReconnectArmed = false;
   let reentrantCloseRetryArmed = false;
+  let synchronousOpenCloseOldDeclarationCount = 0;
+  let synchronousOpenCloseSuccessorDeclarationCount = 0;
 
   const libD = loadLibrary(FakeWS);
   libD.connect({ url: 'ws://127.0.0.1:9/ws' });
@@ -557,6 +559,30 @@ function loadLibrary(transport) {
   libK.close();
 
   timers = [];
+  const libO = loadLibrary(FakeWS);
+  const synchronousOpenCloseIdentity = 'ws:collector:open-close549';
+  libO.subscribe(synchronousOpenCloseIdentity, () => {});
+  let synchronousOpenCloseHandled = false;
+  libO.onstate((state) => {
+    if (state !== 'open' || synchronousOpenCloseHandled) return;
+    synchronousOpenCloseHandled = true;
+    libO.close();
+    libO.connect({ url: 'ws://127.0.0.1:9/ws' });
+  });
+  libO.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const synchronousOpenCloseOld = FakeWS.last;
+  synchronousOpenCloseOld.openNow();
+  const synchronousOpenCloseSuccessor = FakeWS.last;
+  if (synchronousOpenCloseSuccessor && synchronousOpenCloseSuccessor !== synchronousOpenCloseOld) {
+    synchronousOpenCloseSuccessor.openNow();
+  }
+  synchronousOpenCloseOldDeclarationCount = synchronousOpenCloseOld
+    ? synchronousOpenCloseOld.sent.filter((item) => item === synchronousOpenCloseIdentity).length : 0;
+  synchronousOpenCloseSuccessorDeclarationCount = synchronousOpenCloseSuccessor
+    ? synchronousOpenCloseSuccessor.sent.filter((item) => item === synchronousOpenCloseIdentity).length : 0;
+  libO.close();
+
+  timers = [];
   const libH = loadLibrary(FakeWS);
   const lateCloseStates = [];
   libH.onstate((state) => lateCloseStates.push(state));
@@ -589,6 +615,7 @@ function loadLibrary(transport) {
     staleRestartDeclarationCount, staleRestartAttachCount, staleRestartOldSocketDeclarationCount,
     staleNamedOldIdentityCount, staleNamedAttachCount, staleNamedOldUnsubscribeCount,
     staleNamedOldSent, staleNamedSuccessorSent,
+    synchronousOpenCloseOldDeclarationCount, synchronousOpenCloseSuccessorDeclarationCount,
     reentrantCloseRetryArmed, lateCloseReconnectArmed, lateCloseTimerDelays, lateCloseStates });
   libF.close();
   Date.now = realNow;
