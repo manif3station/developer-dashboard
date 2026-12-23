@@ -225,6 +225,10 @@ SKIP: {
         'already-standing declaration is not duplicated on the retiring socket (issue 549)' );
     is( $pd->{explicitReconnectReplayCount} // 0, 1,
         'explicit reconnect replays a retained collector subscription on its successor (issue 549)' );
+    is( $pd->{deduplicatedAttachCount} // 0, 1,
+        'replay sends one shared attach for deduplicated command entries (issue 549)' );
+    ok( $pd->{deduplicatedInputAccepted} && $pd->{deduplicatedInputAfterAttach},
+        'input for a deduplicated entry is accepted after its shared attach reaches the successor (issue 549)' );
     ok( $pd->{staleNamedResubscribePreservesIntent},
         'resubscribe of a named command from a stale listener replays its explicit spelling, not an attach (issue 549)' )
       or diag 'named resubscribe old identity=' . ( $pd->{staleNamedOldIdentityCount} // '?' )
@@ -292,7 +296,9 @@ on the successor. Input retained by a stale listener stays
 locally refused when retried from the reconnected listener,
 until replay sends its declaration on the successor. A
 subscribe from a reconnected listener is not sent twice by
-the later replay pass. Its
+the later replay pass. When two long-form entries share a
+command id, replay sends one attach and allows the sibling's
+input only after that attach is sent. Its
 listener cases use a fake clock and timers, so they do not
 wait 45 real seconds. The stale listener also repeats an
 already-standing short-form declaration and the successor

@@ -21,9 +21,10 @@
 - Explicitly resubscribing a live named command from a stale listener could
   replay an attach instead of the requested spelling. The successor now
   declares that requested run, and a re-entrant close-state callback cannot
-  arm an old retry in a newly connected session. Input for a command declared
-  or re-declared during stale recovery is refused locally instead of being
-  sent to the retiring run.
+  arm an old retry in a newly connected session. Input is refused locally
+  after reconnect until the successor sends its declaration or shared attach,
+  so it cannot reach the retiring run or an unready successor. A deduplicated
+  command entry becomes sendable after its shared attach is transmitted.
 
 ## 6.59
 

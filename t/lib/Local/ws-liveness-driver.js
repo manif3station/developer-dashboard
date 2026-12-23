@@ -308,6 +308,9 @@ function loadLibrary(transport) {
   let staleResubscribeOldSocketSendCount = 0;
   let staleExistingOldSocketSendCount = 0;
   let explicitReconnectReplayCount = 0;
+  let deduplicatedAttachCount = 0;
+  let deduplicatedInputAccepted = false;
+  let deduplicatedInputAfterAttach = false;
   let staleNamedResubscribePreservesIntent = false;
   let staleNamedOldIdentityCount = 0;
   let staleNamedAttachCount = 0;
@@ -367,7 +370,6 @@ function loadLibrary(transport) {
   if (staleE2 && staleE2 !== staleE1) staleE2.openNow();
   reconnectListenerSendCount = staleE2
     ? staleE2.sent.filter((item) => item === 'ws:cmd@reconnected-listener549').length : 0;
-  const reconnectListenerInputOrder = staleE2 ? staleE2.sent.slice() : [];
   libE.close();
 
   timers = [];
@@ -425,6 +427,31 @@ function loadLibrary(transport) {
   explicitReconnectReplayCount = explicitI2 && explicitI2 !== explicitI1
     ? explicitI2.sent.filter((item) => item === 'ws:collector:explicit-reconnect549').length : 0;
   libI.close();
+
+  timers = [];
+  const libL = loadLibrary(FakeWS);
+  const deduplicatedFirst = 'ws:cmd:deduplicated549:wsfixture.echoargs?first';
+  const deduplicatedSibling = 'ws:cmd:deduplicated549:wsfixture.echoargs?second';
+  libL.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const deduplicatedL1 = FakeWS.last;
+  deduplicatedL1.openNow();
+  libL.subscribe(deduplicatedFirst, () => {});
+  libL.subscribe(deduplicatedSibling, () => {});
+  fakeNow += 46000;
+  if (staleTick) staleTick();
+  const retryL = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (retryL) retryL.fn();
+  const deduplicatedL2 = FakeWS.last;
+  if (deduplicatedL2 && deduplicatedL2 !== deduplicatedL1) deduplicatedL2.openNow();
+  const deduplicatedAttach = 'ws:attach:deduplicated549:wsfixture.echoargs';
+  deduplicatedAttachCount = deduplicatedL2
+    ? deduplicatedL2.sent.filter((item) => item === deduplicatedAttach).length : 0;
+  deduplicatedInputAccepted = libL.send(deduplicatedSibling, 'after shared attach');
+  const deduplicatedInput = 'send ' + deduplicatedSibling + ' after shared attach';
+  const deduplicatedAttachIndex = deduplicatedL2 ? deduplicatedL2.sent.indexOf(deduplicatedAttach) : -1;
+  const deduplicatedInputIndex = deduplicatedL2 ? deduplicatedL2.sent.indexOf(deduplicatedInput) : -1;
+  deduplicatedInputAfterAttach = deduplicatedAttachIndex >= 0 && deduplicatedInputIndex > deduplicatedAttachIndex;
+  libL.close();
 
   timers = [];
   const libJ = loadLibrary(FakeWS);
@@ -497,12 +524,13 @@ function loadLibrary(transport) {
   globalThis.WebSocket = FakeWS;
   libH.close();
   obs('phaseD', { staleListenerSendCount, reconnectListenerSendCount, staleResubscribeSendCount,
-    reconnectListenerInputAccepted, reconnectListenerInputSentBeforeReplay, reconnectListenerInputOrder,
+    reconnectListenerInputAccepted, reconnectListenerInputSentBeforeReplay,
     staleExistingSubscribeSendCount, staleListenerOldSocketSendCount, staleResubscribeOldSocketSendCount,
     staleListenerInputAccepted, staleListenerInputOldSocketCount,
     staleListenerRetryAccepted, staleListenerRetrySentCount,
     staleExistingInputAccepted, staleExistingInputOldSocketCount,
     staleExistingOldSocketSendCount, explicitReconnectReplayCount, staleNamedResubscribePreservesIntent,
+    deduplicatedAttachCount, deduplicatedInputAccepted, deduplicatedInputAfterAttach,
     staleNamedOldIdentityCount, staleNamedAttachCount, staleNamedOldUnsubscribeCount,
     staleNamedOldSent, staleNamedSuccessorSent,
     reentrantCloseRetryArmed, lateCloseReconnectArmed, lateCloseTimerDelays, lateCloseStates });

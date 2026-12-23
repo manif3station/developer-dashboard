@@ -137,9 +137,10 @@ At the drain cap, ordinary peer closes cannot displace pending server eviction
 or overflow closes, and an output-loss close keeps its 4002 classification.
 At a mixed drain cap, the oldest ordinary drain is selected first; only
 server-owned eviction and overflow closes can claim priority, never a peer
-close that echoes those status codes. Input for a command declared or
-re-declared during stale recovery is refused locally until the successor
-socket transmits the declaration. A live named command explicitly
+close that echoes those status codes. Input for a command remains locally
+refused after reconnect until the successor socket transmits its declaration
+or its shared attach. A deduplicated command entry becomes sendable once that
+attach is transmitted. A live named command explicitly
 resubscribed by a stale-state listener replays its requested spelling rather
 than an attach. If a close-state listener closes and reconnects while the old
 close is being published, that old completion cannot arm a retry in the new

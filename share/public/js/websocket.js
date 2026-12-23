@@ -1952,7 +1952,10 @@
         // transport cannot yet own input for that command.
         // Returning false lets the caller retry after reconnect
         // instead of sending input to the retiring run (issue 549).
-        if (sub && (!sub.transmitted
+        // A shared attach marks its deduplicated sibling as
+        // rejoined, which is current-socket evidence too; both
+        // marks clear when that socket closes.
+        if (sub && (!(sub.transmitted || sub.rejoined)
             || (socket._d2StaleClose && sub.declaredAfterStale))) return false;
         // Where the run stands under another spelling -
         // a replacement observed on the wire, or the run
