@@ -983,16 +983,20 @@ SKIP: {
         # room for a short close or refusal frame. Fill in smaller
         # steps until even one byte is refused, or reject this pair
         # as an unproven backpressure fixture.
+        my $filled = 0;
         for my $size ( 8192, 4096, 2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1 ) {
             my $attempts = $size == 1 ? 16_384 : 400;
             for ( 1 .. $attempts ) {
                 my $written = syswrite( $sock, 'K' x $size );
-                next if defined $written && $written > 0;
+                if ( defined $written && $written > 0 ) {
+                    $filled += $written;
+                    next;
+                }
                 return 0 if defined $written;
                 my $errno = $! + 0;
                 return 0
                   if $errno != Errno::EAGAIN() && $errno != Errno::EWOULDBLOCK();
-                return 1 if $size == 1;
+                return ( 1, $filled ) if $size == 1;
                 last;
             }
         }
@@ -1015,14 +1019,42 @@ SKIP: {
             no warnings 'redefine';
             local *Developer::Dashboard::WebSocket::_flush_client = sub {
                 my ( $flush_state, $flush_client ) = @_;
-                $full = $fill->( $flush_client->{sock} )
-                  if $flush_client == $client;
+                if ( $flush_client == $client ) {
+                    my ( $blocked, $filled ) = $fill->( $flush_client->{sock} );
+                    $full = $blocked;
+                    $client->{fixture_filler_bytes} = $filled;
+                }
                 return $flush->(@_);
             };
             Developer::Dashboard::WebSocket::_consume_frames(
                 {}, $state, $client, $collectors, undef, undef );
         }
         return $full;
+    };
+    my $observed_output = sub {
+        my ( $peer, $filler_bytes, $client ) = @_;
+        my $wire = '';
+        my $quiet = 0;
+        my $deadline = Time::HiRes::time() + 1;
+        my $select = IO::Select->new($peer);
+        while ( Time::HiRes::time() < $deadline ) {
+            if ( $select->can_read(0.025) ) {
+                my $chunk = '';
+                my $read = sysread( $peer, $chunk, 65536 );
+                last if !defined $read || !$read;
+                $wire .= $chunk;
+                $quiet = 0;
+                next;
+            }
+            if ( length($wire) >= ( $filler_bytes // 0 ) ) {
+                $quiet += 0.025;
+                last if $quiet >= 0.1;
+            }
+        }
+        if ( length($wire) >= ( $filler_bytes // 0 ) ) {
+            substr( $wire, 0, $filler_bytes, '' );
+        }
+        return $wire . ( $client->{out} // '' );
     };
 
     {
@@ -1165,13 +1197,15 @@ SKIP: {
                 close $sock;
                 next;
             }
+            my $response = $observed_output->( $peer,
+                $client->{fixture_filler_bytes}, $client );
             my $standing = $state->{clients}{ $client->{fd} } ? 1 : 0;
-            my $named = $client->{out} =~ /refused|Protocol error/ ? 1 : 0;
-            ok( length( $client->{out} ) <= $MAX_HEAD
+            my $named = $response =~ /refused|Protocol error/ ? 1 : 0;
+            ok( length($response) <= $MAX_HEAD
                   && ( $named || !$standing || $client->{phase} ne 'open' ),
                 "hostile refusal bounded: $label draws a named refusal inside MAX_HANDSHAKE_BYTES or the end of the connection" )
               or diag 'message ' . length($message)
-                . ' retained ' . length( $client->{out} )
+                . ' response ' . length($response)
                 . ' bound ' . $MAX_HEAD . ' named ' . $named
                 . ' standing ' . $standing . ' phase ' . $client->{phase};
             close $peer;
@@ -1224,10 +1258,12 @@ SKIP: {
         my $bad_full = $consume_full->( $bad_state, $bad_client, $collectors );
         skip 'platform no longer blocks a one-byte write when invalid text is judged', 1
           if !$bad_full;
+        my $bad_output = $observed_output->( $bad_peer,
+            $bad_client->{fixture_filler_bytes}, $bad_client );
         my $bad_close = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
         ok( $bad_state->{clients}{ $bad_client->{fd} }
               && $bad_client->{phase} eq 'draining'
-              && $bad_client->{out} eq $bad_close,
+              && $bad_output eq $bad_close,
             'invalid UTF-8 retains its 1007 close while the peer applies backpressure' )
           or diag 'standing ' . ( $bad_state->{clients}{ $bad_client->{fd} } ? 1 : 0 )
             . ' phase ' . $bad_client->{phase}
@@ -1244,10 +1280,12 @@ SKIP: {
         my $echo_full = $consume_full->( $echo_state, $echo_client, $collectors );
         skip 'platform no longer blocks a one-byte write when a close is judged', 1
           if !$echo_full;
+        my $echo_output = $observed_output->( $echo_peer,
+            $echo_client->{fixture_filler_bytes}, $echo_client );
         my $echo_frame = Developer::Dashboard::WebSocket::_frame_bytes( 8, $close_payload );
         ok( $echo_state->{clients}{ $echo_client->{fd} }
               && $echo_client->{phase} eq 'draining'
-              && $echo_client->{out} eq $echo_frame,
+              && $echo_output eq $echo_frame,
             'a close received under backpressure is echoed byte-for-byte and drained' )
           or diag 'standing ' . ( $echo_state->{clients}{ $echo_client->{fd} } ? 1 : 0 )
             . ' phase ' . $echo_client->{phase}
@@ -1263,10 +1301,12 @@ SKIP: {
         my $short_full = $consume_full->( $short_state, $short_client, $collectors );
         skip 'platform no longer blocks a one-byte write when a malformed close is judged', 1
           if !$short_full;
+        my $short_output = $observed_output->( $short_peer,
+            $short_client->{fixture_filler_bytes}, $short_client );
         my $protocol_error = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1002 ) );
         ok( $short_state->{clients}{ $short_client->{fd} }
               && $short_client->{phase} eq 'draining'
-              && $short_client->{out} eq $protocol_error,
+              && $short_output eq $protocol_error,
             'a one-byte close payload is rejected with bounded 1002, not echoed as a malformed close' )
           or diag 'standing ' . ( $short_state->{clients}{ $short_client->{fd} } ? 1 : 0 )
             . ' phase ' . $short_client->{phase}
@@ -1282,8 +1322,10 @@ SKIP: {
         my $status_full = $consume_full->( $status_state, $status_client, $collectors );
         skip 'platform no longer blocks a one-byte write when a reserved close is judged', 1
           if !$status_full;
+        my $status_output = $observed_output->( $status_peer,
+            $status_client->{fixture_filler_bytes}, $status_client );
         ok( $status_client->{phase} eq 'draining'
-              && $status_client->{out} eq $protocol_error,
+              && $status_output eq $protocol_error,
             'a reserved close status is rejected with bounded 1002' );
         close $status_peer;
         close $status_sock;
@@ -1296,9 +1338,11 @@ SKIP: {
         my $reason_full = $consume_full->( $reason_state, $reason_client, $collectors );
         skip 'platform no longer blocks a one-byte write when an invalid reason is judged', 1
           if !$reason_full;
+        my $reason_output = $observed_output->( $reason_peer,
+            $reason_client->{fixture_filler_bytes}, $reason_client );
         my $invalid_reason = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
         ok( $reason_client->{phase} eq 'draining'
-              && $reason_client->{out} eq $invalid_reason,
+              && $reason_output eq $invalid_reason,
             'an invalid UTF-8 close reason is rejected with bounded 1007' );
         close $reason_peer;
         close $reason_sock;
@@ -1311,10 +1355,12 @@ SKIP: {
         my $overflow_full = $consume_full->( $overflow_state, $overflow_client, $collectors );
         skip 'platform no longer blocks a one-byte write when overflow close is judged', 1
           if !$overflow_full;
+        my $overflow_output = $observed_output->( $overflow_peer,
+            $overflow_client->{fixture_filler_bytes}, $overflow_client );
         my $overflow_close = Developer::Dashboard::WebSocket::_frame_bytes(
             8, pack( 'n', 4002 ) . 'd2-overflow' );
         ok( $overflow_client->{phase} eq 'draining'
-              && $overflow_client->{out} eq $overflow_close,
+              && $overflow_output eq $overflow_close,
             'an already-latched output loss keeps its 4002 classification when a close arrives' );
         close $overflow_peer;
         close $overflow_sock;
