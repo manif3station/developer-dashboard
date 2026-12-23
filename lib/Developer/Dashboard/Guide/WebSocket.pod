@@ -217,15 +217,19 @@ file that was being read and then could not be.
 
 =head2 Attaching to a standing run
 
-  ws:attach:<name>:<dotted.command>
+  ws:attach:<name>:<dotted.command>[#<attempt-id>]
 
 The attach form names a colon-form command id - a name and a command, and
 no arguments. It claims nothing about the run it joins, so it can join the
 run standing under that name and command and can never replace it or start
 one. An attach carrying an arguments part is refused, as is one with no
 command, and an attach finding no standing run is refused by name with no
-run created for it. This is the spelling the page bridge resumes a named
-command with after a reconnect, and a raw client may send it directly.
+run created for it. A repeated bridge attach can carry a decimal attempt id
+after C<#>; the id is correlation metadata, not command input. Its refusal
+echoes the exact attach identity and carries C<attach_attempt_id>, so a
+delayed refusal cannot answer a later restoration attempt. Raw clients may
+omit the id. This is the spelling the page bridge resumes a named command
+with after a reconnect, and a raw client may send it directly.
 
 =head2 Sending input to a command
 
@@ -463,8 +467,10 @@ frame answering a subscription also carries a C<kind> field
 saying what the frame is:
 
 Producer frames also carry C<run_id>, a server-generated identifier
-for the producer run. It lets the browser distinguish a delayed frame
-from an earlier run when the same named identity is declared again.
+containing the server generation and producer sequence. It lets the browser
+distinguish a delayed frame from an earlier run when the same named identity
+is declared again. The browser reads C<run_id> and C<identity> from the wire
+envelope, not from the application payload.
 
 =over 4
 

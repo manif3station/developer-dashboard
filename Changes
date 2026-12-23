@@ -43,7 +43,12 @@ Unreleased
     only replacement-withdrawal recovery may declare after a no-run refusal.
     Restored attach recipients remain eligible for cross-spelling output and
     closing frames. Producer envelopes carry a run id so delayed output from a
-    previous run cannot confirm a later declaration of the same spelling.
+    previous run cannot confirm a later declaration of the same spelling; the
+    id includes the server generation and is read from envelope metadata, not
+    application payload. Repeated attach requests use distinct correlation ids,
+    so an earlier refusal cannot take a later restoration's fallback authority.
+    A cancelled attach refusal cannot disable a fresh target, and fanout also
+    preserves direct delivery to a live spelling that was not attached.
     Bounded close drains release incomplete
     fragmented input. Declarations from reconnected-state callbacks join the
     ordered replay, preserving page order when older declarations are pending.

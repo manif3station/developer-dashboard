@@ -28,10 +28,14 @@ declaration. The driver pins that the retired socket sends nothing and the
 successor sends the declaration once.
 
 Replacement transmission history is separate from the mark for the current
-socket. Producer envelopes carry a server run identifier. A frame from an
-earlier run of the same spelling cannot confirm a later declaration. An output
-frame from a different run confirms that the replacement stood on the server; a
-refusal rejects it. If the socket closes without either response and the page
+socket. Producer envelopes carry a server run identifier containing the server
+generation and producer sequence. A frame from an earlier run of the same
+spelling cannot confirm a later declaration. The bridge reads this identifier
+from the envelope, not application payload data. An output frame from a
+different run confirms that the replacement stood on the server; a refusal
+rejects it. Repeated attach attempts carry a decimal correlation suffix echoed
+on refusal, so a delayed refusal cannot inherit a later restoration attempt's
+fallback authority. If the socket closes without either response and the page
 withdraws it while offline, the previous live spelling is reattached on the
 successor and declared only if the attach is refused because no run stands. An
 open-socket withdrawal also attaches first and declares the previous spelling

@@ -128,6 +128,18 @@ my $server = $LOADED
   ? Developer::Dashboard::WebSocket->new(
     paths => $paths, idle_seconds => 2, liveness_seconds => 6 )
   : undef;
+my $producer_run_id_builder = Developer::Dashboard::WebSocket->can('_producer_run_id');
+ok( $producer_run_id_builder,
+    'producer run ids are built from a helper that accepts the server generation' );
+SKIP: {
+    skip 'producer run id helper is unavailable', 1 if !$producer_run_id_builder;
+    my $first_generation = $producer_run_id_builder->(
+        { server_id => 'ws-test', server_generation => 1 } );
+    my $next_generation = $producer_run_id_builder->(
+        { server_id => 'ws-test', server_generation => 2 } );
+    isnt( $first_generation, $next_generation,
+        'producer run ids differ across server generations even when worker counters restart' );
+}
 my $started = $server && eval { $server->start; 1 };
 ok( $started, 'server starts' ) or diag $@;
 {
@@ -397,6 +409,17 @@ SKIP: {
           && defined $_->{run_id} && $_->{run_id} ne '' } @echo_envs ),
         'command producer envelopes carry a non-empty run id for declaration correlation' );
     close $cmd;
+    my ($attach) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );
+    my $attach_attempt = 'ws:attach:missing549:wsfixture549.echo#731';
+    Local::WebSocketProbe::ws_send_text( $attach, $attach_attempt );
+    my @attach_refusals = _payloads( Local::WebSocketProbe::ws_collect_text( $attach, 2 ) );
+    my ($attach_refusal) = grep {
+        ( $_->{identity} // '' ) eq $attach_attempt
+          && ( $_->{kind} // '' ) eq 'refusal'
+      } @attach_refusals;
+    is( $attach_refusal ? ( $attach_refusal->{attach_attempt_id} // '' ) : '', '731',
+        'attach refusal echoes the request correlation id (issue 549)' );
+    close $attach;
     # A busy client, traffic every second, is never dropped.
     my ($busy) = Local::WebSocketProbe::ws_handshake($port);
     for ( 1 .. 9 ) {

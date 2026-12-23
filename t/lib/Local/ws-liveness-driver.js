@@ -904,22 +904,27 @@ function loadLibrary(transport) {
   const libOldRunConfirmation = loadLibrary(FakeWS);
   const oldRunA = 'ws:cmd:old-run-confirm549:wsfixture.echoargs?alpha';
   const oldRunB = 'ws:cmd:old-run-confirm549:wsfixture.echoargs?beta';
+  const oldRunAFrames = [];
   libOldRunConfirmation.connect({ url: 'ws://127.0.0.1:9/ws' });
   const oldRunSocket1 = FakeWS.last;
   oldRunSocket1.openNow();
-  libOldRunConfirmation.subscribe(oldRunA, () => {});
+  libOldRunConfirmation.subscribe(oldRunA, (frame) => oldRunAFrames.push(String(frame.raw || '')));
   oldRunSocket1.deliver(JSON.stringify({ identity: oldRunA, payload: 'A old run', kind: 'output', run_id: 'a-old' }));
   libOldRunConfirmation.subscribe(oldRunB, () => {});
   oldRunSocket1.deliver(JSON.stringify({ identity: oldRunB, payload: 'B current run', kind: 'output', run_id: 'b-current' }));
-  libOldRunConfirmation.resubscribe(oldRunA);
+  libOldRunConfirmation.unsubscribe(oldRunA);
+  libOldRunConfirmation.subscribe(oldRunA, (frame) => oldRunAFrames.push(String(frame.raw || '')));
+  const oldRunFreshDeclarationCount = oldRunSocket1.sent.filter((item) => item === oldRunA).length;
   oldRunSocket1.deliver(JSON.stringify({ identity: oldRunA, payload: 'delayed A old run', kind: 'output', run_id: 'a-old' }));
+  const oldRunDelayedDidNotConfirm = oldRunFreshDeclarationCount === 2
+    && oldRunAFrames.some((line) => line.indexOf('delayed A old run') >= 0);
   libOldRunConfirmation.unsubscribe(oldRunA);
   oldRunSocket1.close();
   const oldRunRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
   if (oldRunRetry) oldRunRetry.fn();
   const oldRunSocket2 = FakeWS.last;
   if (oldRunSocket2 && oldRunSocket2 !== oldRunSocket1) oldRunSocket2.openNow();
-  const oldRunBRemainsAfterAWithdrawal = !!oldRunSocket2
+  const oldRunBRemainsAfterAWithdrawal = oldRunDelayedDidNotConfirm && !!oldRunSocket2
     && (oldRunSocket2.sent.includes(oldRunB)
       || oldRunSocket2.sent.includes('ws:attach:old-run-confirm549:wsfixture.echoargs'));
   libOldRunConfirmation.close();
@@ -998,12 +1003,12 @@ function loadLibrary(transport) {
   const liveFanoutSocket1 = FakeWS.last;
   liveFanoutSocket1.openNow();
   libLiveSpellingFanout.subscribe(liveFanoutA, (frame) => liveFanoutAFrames.push(String(frame.raw || '')));
-  libLiveSpellingFanout.subscribe(liveFanoutB, (frame) => liveFanoutBFrames.push(String(frame.raw || '')));
   liveFanoutSocket1.close();
   const liveFanoutRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
   if (liveFanoutRetry) liveFanoutRetry.fn();
   const liveFanoutSocket2 = FakeWS.last;
   if (liveFanoutSocket2 && liveFanoutSocket2 !== liveFanoutSocket1) liveFanoutSocket2.openNow();
+  libLiveSpellingFanout.subscribe(liveFanoutB, (frame) => liveFanoutBFrames.push(String(frame.raw || '')));
   liveFanoutSocket2.deliver(JSON.stringify({
     identity: liveFanoutB, payload: 'live spelling output', kind: 'output'
   }));
@@ -1034,11 +1039,16 @@ function loadLibrary(transport) {
   libAttachAttemptReplacement.subscribe(attemptReplacement, () => {});
   libAttachAttemptReplacement.unsubscribe(attemptReplacement);
   const attemptAttach = 'ws:attach:attempt-record549:wsfixture.echoargs';
-  attemptSocket2.deliver(JSON.stringify({ identity: attemptAttach,
+  const attemptForms = attemptSocket2.sent.filter((item) => item.indexOf(attemptAttach) === 0);
+  const restorationAttempt = attemptForms[1];
+  attemptSocket2.deliver(JSON.stringify({ identity: attemptForms[0],
+    payload: "Subscription refused: the attach for 'attempt-record549' found no standing run",
+    kind: 'refusal' }));
+  attemptSocket2.deliver(JSON.stringify({ identity: restorationAttempt,
     payload: "Subscription refused: the attach for 'attempt-record549' found no standing run",
     kind: 'refusal' }));
   const laterAttachOwnsRefusal = !!attemptSocket2
-    && attemptSocket2.sent.filter((item) => item === attemptAttach).length === 2
+    && attemptForms.length === 2 && attemptForms[0] !== attemptForms[1]
     && attemptSocket2.sent.filter((item) => item === attemptPrevious).length === 1;
   const laterAttachDebug = JSON.stringify({ sent: attemptSocket2 && attemptSocket2.sent });
   libAttachAttemptReplacement.close();
@@ -1050,10 +1060,12 @@ function loadLibrary(transport) {
   const libWithdrawnAttachTarget = loadLibrary(FakeWS);
   const withdrawnAttachTarget = 'ws:cmd:withdrawn-attach549:wsfixture.echoargs?alpha';
   const withdrawnAttachReplacement = 'ws:cmd:withdrawn-attach549:wsfixture.echoargs?beta';
+  const withdrawnAttachTargetFrames = [];
   libWithdrawnAttachTarget.connect({ url: 'ws://127.0.0.1:9/ws' });
   const withdrawnAttachSocket = FakeWS.last;
   withdrawnAttachSocket.openNow();
-  libWithdrawnAttachTarget.subscribe(withdrawnAttachTarget, () => {});
+  libWithdrawnAttachTarget.subscribe(withdrawnAttachTarget,
+    (frame) => withdrawnAttachTargetFrames.push(String(frame.raw || '')));
   withdrawnAttachSocket.deliver(JSON.stringify({ identity: withdrawnAttachTarget, payload: 'old run', kind: 'output' }));
   libWithdrawnAttachTarget.subscribe(withdrawnAttachReplacement, () => {});
   libWithdrawnAttachTarget.unsubscribe(withdrawnAttachReplacement);
@@ -1069,6 +1081,10 @@ function loadLibrary(transport) {
     .filter((item) => item === withdrawnAttachTarget).length;
   const withdrawnTargetLosesOldFallbackAuthority = withdrawnTargetDeclarationsAfterRefusal
     === withdrawnTargetDeclarationsBeforeRefusal;
+  withdrawnAttachSocket.deliver(JSON.stringify({ identity: withdrawnAttachTarget,
+    payload: 'fresh declaration output', kind: 'output', run_id: 'fresh-attach-target-run' }));
+  const withdrawnTargetReceivesAfterOldRefusal = withdrawnAttachTargetFrames
+    .some((line) => line.indexOf('fresh declaration output') >= 0);
   const withdrawnTargetDebug = JSON.stringify({ sent: withdrawnAttachSocket.sent });
   libWithdrawnAttachTarget.close();
 
@@ -1170,6 +1186,7 @@ function loadLibrary(transport) {
     withdrawnReplacementUncertainRestoresPrevious,
     openReplacementWithdrawalRestoresPrevious: openReplacementRestoresPrevious,
     ordinaryAttachRefusalPreservesEndedState,
+    oldRunDelayedDidNotConfirm,
     oldRunBRemainsAfterAWithdrawal,
     restoreRefusalTargetsLiveEntry,
     restoreRefusalTargetDebug,
@@ -1180,6 +1197,7 @@ function loadLibrary(transport) {
     laterAttachOwnsRefusal,
     laterAttachDebug,
     withdrawnTargetLosesOldFallbackAuthority,
+    withdrawnTargetReceivesAfterOldRefusal,
     withdrawnTargetDebug,
     attachRefusalDoesNotRestoreOlderOverNewer,
     withdrawnReplacementConfirmedPreservesRetirement,

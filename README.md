@@ -176,7 +176,11 @@ first and declares the previous spelling only after refusal. If a newer spelling
 has been sent before that refusal arrives, the older spelling is not declared
 over it. A send alone cannot retire a run the server may not have replaced.
 Withdrawing a confirmed replacement still retires the older spelling it
-displaced. Entering the bounded close
+displaced. Repeated attach attempts carry a decimal `#attempt-id` suffix and
+the server echoes that id on a refusal, so a delayed refusal cannot be assigned
+to a later restoration. Producer `run_id` values include the server generation
+and producer sequence; the bridge reads them from the envelope, not from the
+application payload, when judging delayed output. Entering the bounded close
 drain also releases any incomplete fragmented input payload.
 Elapsed-time checks use a monotonic clock. The protocol ping and application
 heartbeat use min(liveness\_seconds / 3, 15 seconds), keeping the browser-visible

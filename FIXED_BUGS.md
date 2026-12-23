@@ -6,8 +6,11 @@
   withdrawn spelling, or leave a restored subscription without cross-spelling
   output. Attach attempts now record their recipient and fallback authority;
   only replacement-withdrawal recovery may declare after an attach refusal.
-  Producer run ids also prevent delayed output from confirming a later
-  declaration of the same spelling.
+  Correlation ids distinguish repeated attach attempts, and cancelled refusals
+  cannot affect a fresh declaration. Producer run ids include the server
+  generation and are read from the envelope, so delayed output cannot confirm
+  a later declaration of the same spelling. Fanout delivers to every attached
+  recipient and preserves direct delivery to other live spellings.
 
 - The real-server liveness proof could pass while protocol pings were still
   working even if browser-visible application heartbeats stopped. Phase A now

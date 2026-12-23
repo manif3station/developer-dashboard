@@ -154,12 +154,12 @@ ok( $served && $rbody =~ /socketSession !== watchdogSession/,
     'setup: the served client fences close recovery by socket session (issue 549)' );
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 52 if !$served;
+    skip 'the library was not served, so the driver cannot run', 54 if !$served;
     BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
-    skip 'node is not available on this machine', 52 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 52
+    skip 'node is not available on this machine', 54 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 54
       if $^O ne 'MSWin32' && !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 52 if !$Config::Config{useithreads};
+    skip 'this perl is built without interpreter threads', 54 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -272,6 +272,8 @@ SKIP: {
         'an ordinary reconnect attach refusal reaches its handler without restarting the ended command (issue 549)' );
     ok( $pd->{oldRunBRemainsAfterAWithdrawal},
         'delayed output from an earlier spelling does not confirm its redeclaration or retire the current spelling (issue 549)' );
+    ok( $pd->{oldRunDelayedDidNotConfirm},
+        'a fresh declaration cannot be confirmed by output from its earlier producer run (issue 549)' );
     ok( $pd->{restoreRefusalTargetsLiveEntry},
         'a restoration attach refusal is delivered to the live entry that sent that attach (issue 549)' )
       or diag 'restore refusal routing=' . ( $pd->{restoreRefusalTargetDebug} // '?' );
@@ -287,6 +289,8 @@ SKIP: {
     ok( $pd->{withdrawnTargetLosesOldFallbackAuthority},
         'a fresh declaration cannot inherit fallback authority from a withdrawn attach target (issue 549)' )
       or diag 'withdrawn attach target=' . ( $pd->{withdrawnTargetDebug} // '?' );
+    ok( $pd->{withdrawnTargetReceivesAfterOldRefusal},
+        'a stale attach refusal cannot disable a freshly declared target (issue 549)' );
     ok( $pd->{attachRefusalDoesNotRestoreOlderOverNewer},
         'an older attach refusal cannot redeclare over a newer spelling sent while the attach was pending (issue 549)' );
     ok( $pd->{withdrawnReplacementConfirmedPreservesRetirement},

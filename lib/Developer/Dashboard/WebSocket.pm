@@ -48,6 +48,7 @@ use constant MAX_OUT_BUFFER    => 1_048_576;
 
 my $NEXT_SERVER_ID = 0;
 my $NEXT_PRODUCER_RUN_ID = 0;
+my $WEBSOCKET_PROCESS_NONCE = join '-', $$, sprintf( '%.9f', Time::HiRes::time() );
 
 # _monotonic_now()
 # Reads the monotonic clock used for WebSocket elapsed-time bounds.
@@ -182,6 +183,8 @@ sub start {
             idle_seconds => $self->{idle_seconds},
             handshake_seconds => $self->{handshake_seconds},
             liveness_seconds => $self->{liveness_seconds},
+            server_id => $self->{id},
+            server_generation => $self->{generation},
             listener_fd  => fileno($listener),
             chan_registry => $self->{chan_registry},
             chan_setup    => $chan_setup,
@@ -679,6 +682,10 @@ sub _parse_subscription {
         my ( $command, $args ) = split /\?/, $rest, 2;
         return ( undef, 'Subscription refused: an attach takes no arguments - it names the id and claims none' )
           if defined $args;
+        my $attempt_id;
+        $attempt_id = $1 if $command =~ s/#([0-9]{1,20})\z//;
+        return ( undef, 'Subscription refused: malformed subscription (invalid attach attempt id)' )
+          if index( $command, '#' ) >= 0;
         return ( undef, 'Subscription refused: malformed subscription (an attach needs a command)' )
           if $command eq '';
         return (
@@ -688,6 +695,7 @@ sub _parse_subscription {
                 name     => $name,
                 command  => $command,
                 args     => undef,
+                ( defined $attempt_id ? ( attempt_id => $attempt_id ) : () ),
                 identity => _cmd_identity( $name, $command, undef ),
             },
             undef
@@ -1883,6 +1891,21 @@ sub _envelope {
     return json_encode( { identity => $identity, payload => $payload, %extra } );
 }
 
+# _producer_run_id($cfg)
+# Builds a producer run id that stays unique across server starts.
+# Input: serving configuration with optional server_id and
+#        server_generation fields.
+# Output: a text id containing the process nonce, server identity,
+#         generation, worker process id, and local producer sequence.
+sub _producer_run_id {
+    my ($cfg) = @_;
+    my $server_id = defined $cfg->{server_id} ? $cfg->{server_id} : 'server';
+    my $generation = defined $cfg->{server_generation}
+      ? $cfg->{server_generation} : 0;
+    return join '-', $WEBSOCKET_PROCESS_NONCE, $server_id,
+      $generation, $$, ++$NEXT_PRODUCER_RUN_ID;
+}
+
 # _queue_envelope($client, $identity, $payload, %extra)
 # Queues one enveloped frame to one client.
 # Input: client record, subscription string form, payload value,
@@ -1902,9 +1925,9 @@ sub _queue_envelope {
 # Input: client record, subscription string form, refusal text.
 # Output: nothing.
 sub _queue_subscription_refusal {
-    my ( $client, $identity, $message ) = @_;
+    my ( $client, $identity, $message, %extra ) = @_;
     _queue_bounded_refusal( $client, $identity, $message,
-        kind => 'refusal', refusal_kind => 'subscription' );
+        kind => 'refusal', refusal_kind => 'subscription', %extra );
     return;
 }
 
@@ -2386,8 +2409,11 @@ sub _route_subscription {
           ? undef
           : _id_run_for( $state, $parsed );
         if ( !$standing ) {
+            my %attempt_extra = defined $parsed->{attempt_id}
+              ? ( attach_attempt_id => $parsed->{attempt_id} ) : ();
             _queue_subscription_refusal( $client, $raw,
-                "Subscription refused: the attach for '$parsed->{name}' found no standing run" );
+                "Subscription refused: the attach for '$parsed->{name}' found no standing run",
+                %attempt_extra );
             _flush_client( $state, $client );
             return;
         }
@@ -2452,7 +2478,7 @@ sub _route_subscription {
             }
             $producer = $created;
         }
-        $producer->{run_id} = join '-', $$, ++$NEXT_PRODUCER_RUN_ID;
+        $producer->{run_id} = _producer_run_id($cfg);
         $producer->{started_at} = time();
         $producer->{owner}      = _owner_label($client);
         $state->{producers}{$identity} = $producer;
