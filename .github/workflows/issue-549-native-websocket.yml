@@ -151,5 +151,6 @@ jobs:
           $env:PERL5OPT = "-I$siteLib" + ' ' + $env:PERL5OPT
           perl -MSocket -e 'print "$Socket::VERSION $INC{q{Socket.pm}}\n"; exit($Socket::VERSION < 2.041 ? 1 : 0)'
           if ($LASTEXITCODE -ne 0) { throw 'Windows focused tests require the installed Strawberry Socket 2.041 or newer' }
+          $env:DD_REQUIRE_NODE = '1'
           prove -j 10 -blv t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
           if ($LASTEXITCODE -ne 0) { throw 'Issue 549 focused tests failed on native Windows' }

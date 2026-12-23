@@ -323,6 +323,7 @@ function loadLibrary(transport) {
   let reentrantCloseRetryArmed = false;
   let synchronousOpenCloseOldDeclarationCount = 0;
   let synchronousOpenCloseSuccessorDeclarationCount = 0;
+  let staleNamedRecoveryUsesDeclarationOrder = false;
 
   const libD = loadLibrary(FakeWS);
   libD.connect({ url: 'ws://127.0.0.1:9/ws' });
@@ -582,6 +583,63 @@ function loadLibrary(transport) {
     ? synchronousOpenCloseSuccessor.sent.filter((item) => item === synchronousOpenCloseIdentity).length : 0;
   libO.close();
 
+  // An explicitly transmitted named replacement remains the
+  // last declaration even when the socket closes before the
+  // page withdraws it. Its replacement history must outlive
+  // the socket-scoped transmission mark so withdrawal while
+  // offline retires the older spelling it displaced.
+  timers = [];
+  const libP = loadLibrary(FakeWS);
+  const replacementOld = 'ws:cmd:replacement549:wsfixture.echoargs?alpha';
+  const replacementNew = 'ws:cmd:replacement549:wsfixture.echoargs?beta';
+  libP.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const replacementFirst = FakeWS.last;
+  replacementFirst.openNow();
+  libP.subscribe(replacementOld, () => {});
+  libP.subscribe(replacementNew, () => {});
+  libP.close();
+
+  // When the page revives two previously known spellings in
+  // a different order during stale recovery, the successor
+  // must preserve that new declaration order. Subscription
+  // object insertion order is not the server's last-writer
+  // order for this group.
+  timers = [];
+  const libQ = loadLibrary(FakeWS);
+  const recoveryFirst = 'ws:cmd:recovery-order549:wsfixture.echoargs?alpha';
+  const recoverySecond = 'ws:cmd:recovery-order549:wsfixture.echoargs?beta';
+  libQ.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const recoveryQ1 = FakeWS.last;
+  recoveryQ1.openNow();
+  libQ.subscribe(recoveryFirst, () => {});
+  libQ.subscribe(recoverySecond, () => {});
+  libQ.unsubscribe(recoveryFirst);
+  libQ.unsubscribe(recoverySecond);
+  libQ.onstate((state) => {
+    if (state !== 'stale') return;
+    libQ.resubscribe(recoverySecond);
+    libQ.resubscribe(recoveryFirst);
+  });
+  fakeNow += 46000;
+  if (staleTick) staleTick();
+  const recoveryRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (recoveryRetry) recoveryRetry.fn();
+  const recoveryQ2 = FakeWS.last;
+  if (recoveryQ2 && recoveryQ2 !== recoveryQ1) recoveryQ2.openNow();
+  const recoverySecondAt = recoveryQ2 ? recoveryQ2.sent.indexOf(recoverySecond) : -1;
+  const recoveryFirstAt = recoveryQ2 ? recoveryQ2.sent.indexOf(recoveryFirst) : -1;
+  staleNamedRecoveryUsesDeclarationOrder = recoverySecondAt >= 0
+    && recoveryFirstAt > recoverySecondAt;
+  libQ.close();
+  libP.unsubscribe(replacementNew);
+  libP.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const replacementSuccessor = FakeWS.last;
+  if (replacementSuccessor !== replacementFirst) replacementSuccessor.openNow();
+  const withdrawnReplacementPreservesRetirement = !!replacementSuccessor
+    && replacementSuccessor.sent.filter((item) => item === replacementOld).length === 0
+    && replacementSuccessor.sent.filter((item) => item === replacementNew).length === 0;
+  libP.close();
+
   timers = [];
   const libH = loadLibrary(FakeWS);
   const lateCloseStates = [];
@@ -616,6 +674,8 @@ function loadLibrary(transport) {
     staleNamedOldIdentityCount, staleNamedAttachCount, staleNamedOldUnsubscribeCount,
     staleNamedOldSent, staleNamedSuccessorSent,
     synchronousOpenCloseOldDeclarationCount, synchronousOpenCloseSuccessorDeclarationCount,
+    withdrawnReplacementPreservesRetirement,
+    staleNamedRecoveryUsesDeclarationOrder,
     reentrantCloseRetryArmed, lateCloseReconnectArmed, lateCloseTimerDelays, lateCloseStates });
   libF.close();
   Date.now = realNow;

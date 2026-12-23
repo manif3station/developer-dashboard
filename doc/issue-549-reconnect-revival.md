@@ -26,3 +26,15 @@ otherwise it can send on the retired socket and mark the subscription as
 transmitted before the successor opens. The successor then skips the required
 declaration. The driver pins that the retired socket sends nothing and the
 successor sends the declaration once.
+
+Replacement transmission history is separate from the mark for the current
+socket. An accepted named replacement may be withdrawn while offline; that
+withdrawal still retires the earlier declaration it displaced, while the
+successor starts with no stale current-socket transmission mark. When stale
+recovery revives more than one named spelling, replay follows the page's latest
+declaration order so the server's last-writer order matches the page's choice.
+
+The bounded server close drain needs only pending output. Entering the drain
+clears both the raw input buffer and any incomplete fragmented message payload,
+releasing up to the 4 MiB inbound message cap while the close reply waits for
+the peer to read.

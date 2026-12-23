@@ -33,7 +33,12 @@
   documentation now describes the capped beat and monotonic elapsed time.
   An open-state callback that closes and reconnects cannot let the retired
   handler send or mark subscriptions before successor replay. The native
-  proof path filter covers both ticket liveness drivers.
+  proof path filter covers both ticket liveness drivers. A replacement
+  withdrawn offline no longer lets its displaced spelling replay, and stale
+  recovery sends revived named spellings in the page's declaration order.
+  Bounded close drains clear unfinished fragment payloads, and the Windows
+  proof fails when Node is missing instead of counting skipped client
+  assertions as a pass.
 
 ## 6.59
 

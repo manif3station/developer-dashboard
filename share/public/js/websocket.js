@@ -1024,6 +1024,11 @@
   // group's rollback count moves, and a call declares
   // with the count as it stands then (declareReplacement).
   function noteDeclarationRefused(identity) {
+    // A refusal invalidates the saved replacement evidence as
+    // well as this group's current standing declaration.
+    if (subscriptions[identity]) {
+      subscriptions[identity].replacementTransmitted = false;
+    }
     var name = identity.split(':')[2];
     if (!name) return;
     var key = name + '\n' + identityBaseCommand(identity);
@@ -1108,6 +1113,9 @@
   // declared identity's last detach - its unsubscribe -
   // settles every retirement tracking it.
   var deferredRetirements = [];
+  // Deferred replay uses the page's latest declaration order,
+  // not the subscription table's insertion order.
+  var declarationOrderSeq = 0;
 
   // A vacated spelling can be re-based: a fresh subscription
   // under it, after the deferral was registered, gives the
@@ -1320,11 +1328,20 @@
       // first connect nothing stood, so every live entry
       // takes this pass with its own spelling, as the
       // replay has always sent them.
-      entryKeys.forEach(function (identity) {
+      // A page can revive old group spellings in an order
+      // different from subscription-table insertion order.
+      // Send these fresh declarations in their latest page
+      // order so the server's last-writer rule matches it.
+      entryKeys.slice().sort(function (left, right) {
+        var leftOrder = subscriptions[left].declarationOrder || 0;
+        var rightOrder = subscriptions[right].declarationOrder || 0;
+        return leftOrder - rightOrder;
+      }).forEach(function (identity) {
         var sub = subscriptions[identity];
         if (!sub.live || sub.stoodAtClose || sub.transmitted) return;
         ws.send(sub.wireSpelling || identity);
         sub.transmitted = true;
+        if (isColonCmd(identity)) sub.replacementTransmitted = true;
       });
     };
     ws.onmessage = function (event) { route(event.data, ws); };
@@ -1618,6 +1635,7 @@
       }
       if (!sub.live) {
         sub.live = true;
+        sub.declarationOrder = ++declarationOrderSeq;
         sub.serverEnded = false;
         sub.wireSpelling = identity;
         sub.unsubscribed = false;
@@ -1644,6 +1662,7 @@
         // run this declaration has not started.
         sub.transmitted = false;
         sub.stoodAtClose = false;
+        sub.replacementTransmitted = false;
         // A shared attach may have marked this entry as
         // rejoined beside its sibling. Reviving the entry
         // starts a new declaration, so that old mark must
@@ -1656,6 +1675,7 @@
           if (!socket._d2StaleClose) {
             socket.send(identity);
             sub.transmitted = true;
+            if (isColonCmd(identity)) sub.replacementTransmitted = true;
           }
         }
         else openSocket();
@@ -1739,7 +1759,10 @@
         var groupKey = identity.split(':')[2] + '\n'
           + identityBaseCommand(identity);
         var wasLatest = latestByGroup[groupKey] === identity;
-        var wasTransmitted = !!sub.transmitted;
+        // The socket-scoped mark is cleared on close. Keep
+        // accepted replacement history independently so an
+        // offline withdrawal can still retire what it displaced.
+        var wasTransmitted = !!sub.replacementTransmitted;
         withdrawDeclaration(identity);
         // Withdrawing a replacement the server accepted -
         // its verb went out and no refusal came back -
@@ -1826,6 +1849,7 @@
       if (socket && socket._d2StaleClose
           && identity.indexOf('ws:cmd:') === 0) {
         sub.transmitted = false;
+        sub.replacementTransmitted = false;
         sub.rejoined = false;
         // This is a fresh declaration too. An explicit
         // retirement may skip the stale socket's close
@@ -1848,8 +1872,10 @@
       // the next connection starts it with its own
       // spelling, never an attach.
       if (!wasLive) {
+        sub.declarationOrder = ++declarationOrderSeq;
         sub.transmitted = false;
         sub.stoodAtClose = false;
+        sub.replacementTransmitted = false;
         // The rejoined mark is taken in the same block
         // (issue 480): the close snapshot judges standing
         // as live and (transmitted or rejoined), so a
@@ -1911,6 +1937,7 @@
       if (socket && socket.readyState === 1 && !socket._d2StaleClose) {
         socket.send(identity);
         sub.transmitted = true;
+        if (isColonCmd(identity)) sub.replacementTransmitted = true;
         // The emission above re-declares the entry's own
         // spelling, on the live restart and the inactive
         // revival alike: the recorded standing spelling

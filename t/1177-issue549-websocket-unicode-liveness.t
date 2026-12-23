@@ -24,7 +24,7 @@ my $JSON = JSON::PP->new->utf8->allow_nonref;
 my $workflow_path = File::Spec->catfile(
     $Bin, '..', '.github', 'workflows', 'issue-549-native-websocket.yml' );
 SKIP: {
-    skip 'repository workflow metadata is unavailable in a source distribution', 8
+    skip 'repository workflow metadata is unavailable in a source distribution', 10
       if !-f $workflow_path;
     open my $workflow_fh, '<', $workflow_path or die "Cannot read $workflow_path: $!";
     local $/;
@@ -36,6 +36,10 @@ SKIP: {
         'Unix proof fails clearly if Node is unavailable' );
     like( $tools_step // '', qr/command -v timeout/,
         'Unix proof fails clearly if timeout is unavailable' );
+    my ($windows_step) = $workflow =~ /(^      - name: Run Issue 549 liveness tests on Windows\n.*?)(?=^      - name:|\z)/ms;
+    ok( defined $windows_step, 'Windows proof has a dedicated liveness test step' );
+    like( $windows_step // '', qr/\$env:DD_REQUIRE_NODE = '1'/,
+        'Windows proof fails instead of passing when Node is unavailable' );
     my ($macos_step) = $workflow =~ /(^      - name: Install GNU timeout on macOS\n.*?)(?=^      - name:|\z)/ms;
     ok( defined $macos_step, 'macOS proof installs GNU timeout before its preflight' );
     like( $macos_step // '', qr/brew install coreutils/,
@@ -1470,6 +1474,21 @@ SKIP: {
             } );
         close $mixed_peer;
         close $mixed_sock;
+    }
+
+    {
+        my $fragment_client = $record->( $devnull->(), 'open',
+            in => 'raw-fragment-buffer', frag_opcode => 1,
+            frag_data => 'F' x Developer::Dashboard::WebSocket::MAX_FRAME_PAYLOAD() );
+        my $fragment_state = { clients => { $fragment_client->{fd} => $fragment_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        Developer::Dashboard::WebSocket::_begin_draining_close(
+            $fragment_state, $fragment_client, 1000, '', 6, 1 );
+        is( length( $fragment_client->{frag_data} // '' ), 0,
+            'entering bounded close drain releases incomplete fragmented input payload' );
+        ok( !defined $fragment_client->{frag_opcode},
+            'entering bounded close drain clears incomplete fragment opcode state' );
+        close $fragment_client->{sock};
     }
 
     {

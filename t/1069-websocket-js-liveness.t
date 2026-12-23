@@ -248,6 +248,10 @@ SKIP: {
         'a synchronous close from the open callback does not send the declaration to its retired socket (issue 549)' );
     is( $pd->{synchronousOpenCloseSuccessorDeclarationCount} // 0, 1,
         'a synchronous close and reconnect from the open callback replays the declaration on the successor (issue 549)' );
+    ok( $pd->{withdrawnReplacementPreservesRetirement},
+        'withdrawing an accepted replacement offline does not revive its displaced spelling (issue 549)' );
+    ok( $pd->{staleNamedRecoveryUsesDeclarationOrder},
+        'stale recovery sends revived named declarations in the page declaration order (issue 549)' );
     ok( !$pd->{reentrantCloseRetryArmed},
         'a close listener that closes and reconnects into a constructor failure arms no stale retry (issue 549)' );
     ok( !$pd->{lateCloseReconnectArmed},

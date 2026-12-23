@@ -151,8 +151,14 @@ rejoin mark, and a stale named resubscribe clears the earlier close snapshot
 before retirement so the successor sends the requested declaration.
 If an open-state callback closes and immediately reconnects, the retired
 handler stops before replay so only the successor sends declarations.
+Named declarations revived during stale recovery replay in the page's latest
+declaration order, so the final replacement remains the run selected by the
+page. A transmitted replacement keeps separate history after its socket closes,
+allowing an offline withdrawal to retire the older spelling it displaced
+without treating it as transmitted on a new socket. Entering the bounded close
+drain also releases any incomplete fragmented input payload.
 Elapsed-time checks use a monotonic clock. The protocol ping and application
-heartbeat use min(liveness_seconds / 3, 15 seconds), keeping the browser-visible
+heartbeat use min(liveness\_seconds / 3, 15 seconds), keeping the browser-visible
 heartbeat within its 45-second stale window even when an embedding caller widens
 the server bound.
 Stale listeners can declare a fresh short-form command for replay, while

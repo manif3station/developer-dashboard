@@ -31,7 +31,12 @@ Unreleased
     states the capped beat and monotonic elapsed-time behaviour accurately.
     An open-state callback that closes and reconnects cannot let the retired
     handler send or mark subscriptions before successor replay. The native
-    proof also watches both liveness drivers in its path filter.
+    proof also watches both liveness drivers in its path filter. Stale recovery
+    now sends revived named declarations in page declaration order, offline
+    withdrawal preserves accepted replacement history separately from current
+    socket transmission evidence, and bounded close drains release incomplete
+    fragmented input. Windows native proof now requires Node so skipped client
+    assertions cannot count as a pass.
 
 6.59  2026-12-14
 

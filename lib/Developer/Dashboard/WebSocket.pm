@@ -1999,6 +1999,12 @@ sub _begin_draining_close {
     $client->{drain_loud}     = $server_priority;
     $client->{drain_deadline} = $now + $bound;
     $client->{in}             = '';
+    # A draining connection only needs its pending output. An
+    # unfinished fragmented message can hold up to the whole
+    # 4 MiB inbound cap, so release its payload and opcode at
+    # the transition while the close reply drains.
+    $client->{frag_opcode}    = undef;
+    $client->{frag_data}      = '';
     _leave_subscriptions( $state, $client );
     return;
 }
