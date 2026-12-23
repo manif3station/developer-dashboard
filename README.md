@@ -444,6 +444,15 @@ runtime remains portable across different developer accounts. Re-adding an
 existing alias updates it without error, and deleting a missing alias is also
 safe.
 
+On Windows, a bare drive supplied as `HOME` or `USERPROFILE` is resolved at
+intake to that drive's current directory. Child paths then use the shared home
+path registry, so drive-root paths are not selected by an individual feature.
+In plain `.env` values, a leading `~`, `$HOME`, or `${HOME}` uses this
+normalized home. Only the separator immediately after the marker is
+normalized; the remaining text is preserved, including command arguments and
+URLs. Leading `.` and `..` path components are resolved against the real
+home before it is inserted.
+
 For `d2 paths`, the global alias view and skill-qualified aliases
 share one installed-skill configuration inventory. Each participating skill's
 layered `config/config.json` data is read once for that operation, preserving

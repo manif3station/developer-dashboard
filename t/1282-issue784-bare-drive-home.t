@@ -100,9 +100,11 @@ my $posix_registry = Developer::Dashboard::PathRegistry->new( home => $sandbox )
 is( $posix_registry->home_runtime_path,
     File::Spec->catdir( $sandbox, '.developer-dashboard' ),
     'POSIX home runtime path keeps its native rooted spelling' );
-my $posix_c_drive_name = Developer::Dashboard::PathRegistry->new( home => 'C:' );
-is( $posix_c_drive_name->home_path('projects'), File::Spec->catdir( 'C:', 'projects' ),
-    'POSIX home named C: retains the native directory separator' );
+if ( $^O ne 'MSWin32' ) {
+    my $posix_c_drive_name = Developer::Dashboard::PathRegistry->new( home => 'C:' );
+    is( $posix_c_drive_name->home_path('projects'), File::Spec->catdir( 'C:', 'projects' ),
+        'POSIX home named C: retains the native directory separator' );
+}
 my $posix_config = Developer::Dashboard::Config->for_path_config($posix_registry);
 is( $posix_config->_expand_config_path('$HOME/a\\b'), File::Spec->catfile( $sandbox, 'a\\b' ),
     'Config preserves a literal backslash in a POSIX home-relative target' );
@@ -117,11 +119,47 @@ is_deeply( $posix_config->_expand_path_aliases( { fixture => '$HOME/a\\b' } ),
             value => '$HOME/a\\b', file => 'fixture', line_no => 1 ),
         File::Spec->catfile( $sandbox, 'a\\b' ),
         'EnvLoader preserves a literal backslash in a POSIX home-relative component' );
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '$HOME/bin/tool --url=https://example.test', file => 'fixture', line_no => 1 ),
+        File::Spec->catfile( $sandbox, 'bin', 'tool' ) . ' --url=https://example.test',
+        'EnvLoader keeps text after a leading home marker literal' );
     $ENV{HOME} = File::Spec->catdir( $sandbox, '$cash' );
     is( Developer::Dashboard::EnvLoader->_expand_env_value(
             value => '$HOME/cache', file => 'fixture', line_no => 1 ),
         File::Spec->catdir( $sandbox, '$cash', 'cache' ),
         'EnvLoader does not expand variable syntax inside the inserted HOME value' );
+}
+{
+    local %ENV = %ENV;
+    local @File::Spec::ISA = ('File::Spec::Win32');
+    local $ENV{HOME} = 'C:\\Users\\casey';
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~/../cache', file => 'fixture', line_no => 1 ),
+        File::Spec->catdir( 'C:\\Users\\cache' ),
+        'EnvLoader resolves a parent component against the real Windows home' );
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '$HOME/../cache', file => 'fixture', line_no => 1 ),
+        File::Spec->catdir( 'C:\\Users\\cache' ),
+        'EnvLoader resolves a parent component for the HOME marker' );
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '${HOME}/../cache', file => 'fixture', line_no => 1 ),
+        File::Spec->catdir( 'C:\\Users\\cache' ),
+        'EnvLoader resolves a parent component for the braced HOME marker' );
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~/cache', file => 'fixture', line_no => 1 ),
+        File::Spec->catdir( 'C:\\Users\\casey', 'cache' ),
+        'EnvLoader keeps ordinary Windows home children beneath the home' );
+}
+{
+    local %ENV = %ENV;
+    local @File::Spec::ISA = ('File::Spec::Win32');
+    delete @ENV{qw(HOME USERPROFILE)};
+    $ENV{HOMEDRIVE} = 'C:';
+    $ENV{HOMEPATH}  = '\\Users\\casey';
+    my $app = bless { pages => undef }, 'Developer::Dashboard::Web::App';
+    my @roots = $app->_static_file_roots('js');
+    is( $roots[-1], File::Spec->catdir( 'C:\\Users\\casey', '.developer-dashboard', 'dashboard', 'public', 'js' ),
+        'Web/App static fallback uses the registry home when HOME and USERPROFILE are unset' );
 }
 if ( $^O ne 'MSWin32' ) {
     my $original_cwd = getcwd();
@@ -281,11 +319,18 @@ sub _behavioral_path_pins {
             $paths, File::Spec->catdir( 'C:', 'other', '.developer-dashboard' ) ),
         'EnvLoader does not classify a non-home runtime layer as home' );
 
-    my $page_store = bless { paths => $paths }, 'Developer::Dashboard::PageStore';
-    my $app = bless { pages => $page_store }, 'Developer::Dashboard::Web::App';
-    my @static_roots = $app->_static_file_roots('js');
-    ok( grep( { $_ eq 'C:.developer-dashboard\\dashboard\\public\\js' } @static_roots ),
-        'Web/App public static root is built beneath the drive-relative home' );
+    {
+        local %ENV = %ENV;
+        local $ENV{HOME} = 'C:';
+        no warnings 'redefine';
+        local *Developer::Dashboard::PathRegistry::runtime_roots = sub { return () };
+        local *Developer::Dashboard::PathRegistry::dashboards_roots = sub { return () };
+        my $page_store = bless { paths => $paths }, 'Developer::Dashboard::PageStore';
+        my $app = bless { pages => $page_store }, 'Developer::Dashboard::Web::App';
+        my @static_roots = $app->_static_file_roots('js');
+        ok( grep( { $_ eq 'C:.developer-dashboard\\dashboard\\public\\js' } @static_roots ),
+            'Web/App public static root is built beneath the drive-relative home without creating roots' );
+    }
 
     {
         local %ENV = %ENV;

@@ -748,25 +748,32 @@ sub _expand_env_value {
         my $separator_re = File::Spec->catdir( 'probe', 'child' ) =~ /\\/
           ? qr{[\\/]+}
           : qr{/+};
-        my ($marker, $tail);
+        my $marker;
         if ( $value =~ /\A~(?=$separator_re|\z)/ ) {
-            ($marker, $tail) = ( '~', substr( $value, 1 ) );
+            $marker = '~';
         }
         elsif ( $value =~ /\A\$HOME(?=$separator_re|\z)/ ) {
-            ($marker, $tail) = ( '$HOME', substr( $value, 5 ) );
+            $marker = '$HOME';
         }
         elsif ( $value =~ /\A\$\{HOME\}(?=$separator_re|\z)/ ) {
-            ($marker, $tail) = ( '${HOME}', substr( $value, 7 ) );
+            $marker = '${HOME}';
         }
         if ( defined $marker ) {
-            my $suffix = substr( $value, length($marker) );
-            $suffix =~ s/\A$separator_re//;
-            my @parts = grep { length } split $separator_re, $suffix;
+            my $tail = substr( $value, length($marker) );
+            $tail =~ s/\A$separator_re//;
+            my $parent_levels = 0;
+            while ( $tail =~ s/\A\.(?=$separator_re|\z)// ) {
+                $tail =~ s/\A$separator_re//;
+            }
+            while ( $tail =~ s/\A\.\.(?=$separator_re|\z)// ) {
+                $parent_levels++;
+                $tail =~ s/\A$separator_re//;
+            }
             $home_token = "\0DD_HOME_LITERAL\0";
             $home_token .= 'X' while index( $value, $home_token ) >= 0 || index( $home, $home_token ) >= 0;
             my $literal_paths = Developer::Dashboard::PathRegistry->new( home => $home_token );
-            $value = @parts ? $literal_paths->home_path(@parts) : $home_token;
-            $literal_home = $home;
+            $value = $literal_paths->home_path( { literal_suffix => $tail } );
+            $literal_home = $paths->home_path( { parent_levels => $parent_levels } );
         }
     }
     $value =~ s/\$\{([^}]+)\}/$class->_expand_braced_env_expression(
@@ -881,8 +888,12 @@ retain the distinct precedence described above. At every participating
 directory, plain C<.env> files load before C<.env.pl>.
 The plain-file parser accepts C<KEY=VALUE> lines, ignores blank lines, whole
 line C<#> comments, whole line C<//> comments, and C</* ... */> block comments
-that can span multiple lines. It expands a leading C<~> to C<$ENV{HOME}>, bare
-C<$NAME> references, C<${NAME:-default}> expressions, and
+that can span multiple lines. A leading C<~>, C<$HOME>, or C<${HOME}> uses the
+normalized home path. Only the separator immediately after the marker is
+normalized; remaining text is preserved, so command arguments and URLs are not
+rewritten. Leading C<.> and C<..> path components are resolved against the real
+home before it is inserted. It also expands bare C<$NAME> references,
+C<${NAME:-default}> expressions, and
 C<${Namespace::function():-default}> expressions where the function resolves to
 one static Perl subroutine. Missing functions, malformed keys, malformed
 lines, and unterminated block comments fail explicitly instead of being

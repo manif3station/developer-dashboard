@@ -87,13 +87,31 @@ sub new_from_all_folders {
 # Output: home directory path string.
 sub home { $_[0]->{home} }
 
-# home_path(@parts)
+# home_path(@parts | \%options)
 # Joins child components beneath the configured home without turning a bare
-# drive-relative home into a drive-rooted path.
-# Input: registry object and zero or more relative path components.
+# drive-relative home into a drive-rooted path. The options form supports
+# literal_suffix and parent_levels for environment-value expansion.
+# Input: registry object and child components, or one hash reference with
+# literal_suffix (text appended after the home) or parent_levels (leading
+# parent directories to resolve against home).
 # Output: joined home path string.
 sub home_path {
     my ( $self, @parts ) = @_;
+    if ( @parts == 1 && ref( $parts[0] ) eq 'HASH'
+        && ( exists $parts[0]{literal_suffix} || exists $parts[0]{parent_levels} ) ) {
+        my $home = $self->home;
+        my $parent_levels = $parts[0]{parent_levels} || 0;
+        for ( 1 .. $parent_levels ) {
+            $home = File::Spec->canonpath( File::Spec->catdir( $home, '..' ) );
+        }
+        if ( exists $parts[0]{literal_suffix} && length $parts[0]{literal_suffix} ) {
+            my $separator = File::Spec->catdir( 'probe', 'child' ) =~ /\\/ ? '\\' : '/';
+            $home .= $separator if $home !~ /\Q$separator\E\z/;
+            $home .= $parts[0]{literal_suffix};
+        }
+        $home =~ s/\A([A-Za-z]:)\\/$1/ if $self->home =~ /\A[A-Za-z]:\z/;
+        return $home;
+    }
     my $path = File::Spec->catdir( $self->home, @parts );
     $path =~ s/\A([A-Za-z]:)\\/$1/ if $self->home =~ /\A[A-Za-z]:\z/;
     return $path;
@@ -2492,6 +2510,16 @@ registry object and child path components, and returns the joined path string.
 For example:
 
   my $config = $paths->home_path('.developer-dashboard', 'config');
+
+For environment expansion, the method also accepts one options hash reference.
+C<literal_suffix> appends text after the home without splitting or rewriting
+that text. C<parent_levels> resolves leading C<..> components against the
+configured home before the suffix is appended. These options keep an inserted
+home path separate from literal command arguments and URLs in a plain C<.env>
+value. For example:
+
+  my $target = $paths->home_path({ literal_suffix => 'bin/tool --url=https://example.test' });
+  my $parent = $paths->home_path({ parent_levels => 1 });
 
 =head2 home, app_name
 

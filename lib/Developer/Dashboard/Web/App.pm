@@ -8760,7 +8760,7 @@ sub _static_file_roots {
       : undef;
     my @runtime_roots    = $paths ? $paths->runtime_roots    : ();
     my @dashboards_roots = $paths ? $paths->dashboards_roots : ();
-    my $home = $ENV{HOME} || $ENV{USERPROFILE} || '/root';
+    my $home = Developer::Dashboard::PathRegistry::_resolved_home_from_env() || '/root';
     my $home_paths = Developer::Dashboard::PathRegistry->new( home => $home );
     my $normalized_home = $home_paths->home;
     my $cache_key = join "\n", $type, $normalized_home, @runtime_roots, @dashboards_roots;

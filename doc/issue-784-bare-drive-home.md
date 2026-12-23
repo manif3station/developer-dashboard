@@ -4,7 +4,10 @@ On Windows, a home value such as `D:` means the current directory associated
 with drive D. It does not mean the drive root `D:\`. `PathRegistry` resolves
 bare drive values at intake and provides `home_path` for children. Rooted
 homes and drive-relative homes that already contain a path component keep
-their spelling.
+their spelling. A leading `~`, `$HOME`, or `${HOME}` in a plain `.env` value
+uses the normalized home. The first separator is normalized, while the rest
+of the value is preserved so command arguments and URLs stay intact. Leading
+`.` and `..` components resolve against the real home.
 
 The central helpers are used by runtime roots, Doctor legacy roots, shared
 skill libraries and node modules, the private helper resolver, static assets,

@@ -546,6 +546,15 @@ runtime remains portable across different developer accounts. Re-adding an
 existing alias updates it without error, and deleting a missing alias is also
 safe.
 
+On Windows, a bare drive supplied as C<HOME> or C<USERPROFILE> is resolved at
+intake to that drive's current directory. Child paths then use the shared home
+path registry, so drive-root paths are not selected by an individual feature.
+In plain C<.env> values, a leading C<~>, C<$HOME>, or C<${HOME}> uses this
+normalized home. Only the separator immediately after the marker is
+normalized; the remaining text is preserved, including command arguments and
+URLs. Leading C<.> and C<..> path components are resolved against the real
+home before it is inserted.
+
 For C<d2 paths>, the global alias view and skill-qualified aliases
 share one installed-skill configuration inventory. Each participating skill's
 layered C<config/config.json> data is read once for that operation, preserving
