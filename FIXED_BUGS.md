@@ -2,6 +2,10 @@
 
 ## 6.59
 
+- A truncated or malformed UTF-8 collector label could make the compiled
+  prompt engine read past the string terminator while deciding tmux status
+  width. The length helper now validates each byte before advancing, counts
+  each invalid byte once, and leaves valid UTF-8 rendering unchanged.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

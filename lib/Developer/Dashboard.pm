@@ -361,6 +361,14 @@ C<DEVELOPER_DASHBOARD_TMUX_STATUS=1>, indicators appear on the first row of the
 two-line bottom status block. The second row keeps tmux's session and window
 list.
 
+The compiled prompt engine counts valid UTF-8 code points when it decides
+whether collector text fits the tmux status width. Each malformed or
+truncated byte counts once, and the engine does not read beyond the NUL
+terminator; valid UTF-8 output is unchanged.
+The engine and ticket pin share the portable bounds helpers in
+C<xlib/Utf8Bounds.h>; native Windows runs compile those helpers directly, while
+the full tmux renderer pin runs on Unix.
+
 The inline
 prompt suppresses indicator fragments with C<d2 ps1 --no-indicators>.
 

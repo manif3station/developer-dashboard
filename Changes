@@ -45,6 +45,9 @@
   - Housekeeping in the distribution: SECURITY.md
     is excluded from the tarball beside
     SECURITY_CHECKS.md.
+  - The compiled prompt engine now bounds UTF-8 label counting at the NUL
+    terminator. Malformed and truncated bytes count once each; valid prompt
+    output remains unchanged.
 
 6.58  2026-12-12
 
