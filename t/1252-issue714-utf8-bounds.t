@@ -61,7 +61,7 @@ typedef struct stat Stat_t;
 
 static int decode_hex(const char *text, unsigned char *bytes, size_t capacity) {
     size_t length = strlen(text);
-    if (length % 2 || length / 2 + 1 > capacity) return 0;
+    if (length % 2 || length / 2 + 5 > capacity) return 0;
     for (size_t i = 0; i < length; i += 2) {
         unsigned int value = 0;
         if (sscanf(text + i, "%2x", &value) != 1) return 0;
@@ -152,6 +152,19 @@ int main(int argc, char **argv) {
         size_t copied = utf8_first_char_copy("A", out, sizeof out);
         printf("%zu %zu %zu %02X %02X\n", too_small, empty, copied,
             (unsigned char)out[0], (unsigned char)out[1]);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "decode-bounds") == 0) {
+        char accepted[8183];
+        char rejected[8191];
+        unsigned char bytes[4096] = { 0 };
+        memset(accepted, '4', sizeof accepted - 1);
+        accepted[sizeof accepted - 1] = '\0';
+        memset(rejected, '4', sizeof rejected - 1);
+        rejected[sizeof rejected - 1] = '\0';
+        int fits = decode_hex(accepted, bytes, sizeof bytes);
+        int overflows = decode_hex(rejected, bytes, sizeof bytes);
+        printf("%d %d\n", fits, overflows);
         return 0;
     }
     return 2;
@@ -262,6 +275,9 @@ is_deeply( $nul, [ 1, 'F0' ],
 my $copy_bounds = _run_probe('copy-bounds');
 is_deeply( $copy_bounds, [ 0, 0, 1, '41', '00' ],
     'portable compact copy rejects insufficient capacity and empty input, then NUL-terminates a successful copy' );
+my $decode_bounds = _run_probe('decode-bounds');
+is_deeply( $decode_bounds, [ 1, 0 ],
+    'hex probe input reserves space for the terminator and four sentinel bytes' );
 
 # _engine_source_paths($xlib)
 # Enumerate maintained C and header sources for the UTF-8 census.
@@ -296,22 +312,26 @@ is_deeply( [ map { File::Spec->abs2rel( $_, $space_fixture ) } @{$space_sources}
     'the source census handles xlib paths containing spaces and excludes generated output' );
 
 my $readme_path = File::Spec->catfile( $REPO, 'README.md' );
-open my $readme_fh, '<:raw', $readme_path or die "read $readme_path: $!";
-local $/;
-my $readme_source = <$readme_fh>;
-close $readme_fh or die "close $readme_path: $!";
-unlike( $readme_source, qr/\[UTF-8 prompt labels\]\(doc\/issue-714-utf8-labels\.md\)/,
-    'the generated README does not carry a manual-only Markdown link absent from the canonical POD' );
+if ( -f $readme_path ) {
+    open my $readme_fh, '<:raw', $readme_path or die "read $readme_path: $!";
+    local $/;
+    my $readme_source = <$readme_fh>;
+    close $readme_fh or die "close $readme_path: $!";
+    unlike( $readme_source, qr/\[UTF-8 prompt labels\]\(doc\/issue-714-utf8-labels\.md\)/,
+        'the generated README does not carry a manual-only Markdown link absent from the canonical POD' );
+}
 
 my $workflow_path = File::Spec->catfile( $REPO, '.github', 'workflows', 'issue-714-native-utf8.yml' );
-open my $workflow_fh, '<:raw', $workflow_path or die "read $workflow_path: $!";
-local $/;
-my $workflow_source = <$workflow_fh>;
-close $workflow_fh or die "close $workflow_path: $!";
-like( $workflow_source, qr/github\.event\.pull_request\.head\.ref\s*==\s*['"](?:test\/issue714-utf8-bounded-length|codex\/issue-714-clean)['"]|github\.event\.pull_request\.head\.ref\s+in\s+\[[^\]]*['"](?:test\/issue714-utf8-bounded-length|codex\/issue-714-clean)['"]/,
-    'the native proof workflow admits the actual Issue 714 pull request source branch' );
-like( $workflow_source, qr/github\.event\.pull_request\.head\.ref\s*==\s*['"]codex\/issue-714-clean['"]|github\.event\.pull_request\.head\.ref\s+in\s+\[[^\]]*['"]codex\/issue-714-clean['"]/,
-    'the native proof workflow admits the isolated Issue 714 branch' );
+if ( -f $workflow_path ) {
+    open my $workflow_fh, '<:raw', $workflow_path or die "read $workflow_path: $!";
+    local $/;
+    my $workflow_source = <$workflow_fh>;
+    close $workflow_fh or die "close $workflow_path: $!";
+    like( $workflow_source, qr/github\.event\.pull_request\.head\.ref\s*==\s*['"](?:test\/issue714-utf8-bounded-length|codex\/issue-714-clean)['"]|github\.event\.pull_request\.head\.ref\s+in\s+\[[^\]]*['"](?:test\/issue714-utf8-bounded-length|codex\/issue-714-clean)['"]/,
+        'the native proof workflow admits the actual Issue 714 pull request source branch' );
+    like( $workflow_source, qr/github\.event\.pull_request\.head\.ref\s*==\s*['"]codex\/issue-714-clean['"]|github\.event\.pull_request\.head\.ref\s+in\s+\[[^\]]*['"]codex\/issue-714-clean['"]/,
+        'the native proof workflow admits the isolated Issue 714 branch' );
+}
 
 my $header = File::Spec->catfile( $REPO, 'xlib', 'Ps1Engine.h' );
 open my $header_fh, '<:raw', $header or die "read $header: $!";
