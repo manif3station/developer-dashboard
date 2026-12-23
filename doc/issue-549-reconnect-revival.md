@@ -28,9 +28,12 @@ declaration. The driver pins that the retired socket sends nothing and the
 successor sends the declaration once.
 
 Replacement transmission history is separate from the mark for the current
-socket. An accepted named replacement may be withdrawn while offline; that
-withdrawal still retires the earlier declaration it displaced, while the
-successor starts with no stale current-socket transmission mark. When stale
+socket. An output frame confirms that the replacement stood on the server; a
+refusal rejects it. If the socket closes without either response and the page
+withdraws it while offline, the previous live spelling is staged as a fresh
+declaration on the successor. A send alone cannot retire a run the server may
+never have replaced. Withdrawing a confirmed replacement still retires the earlier
+declaration it displaced. When stale
 recovery revives more than one named spelling, replay follows the page's latest
 declaration order so the server's last-writer order matches the page's choice.
 Subscriptions declared by reconnected-state callbacks join that same ordered

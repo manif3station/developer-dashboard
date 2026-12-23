@@ -142,12 +142,12 @@ ok( $served && $rbody =~ /socketSession !== watchdogSession/,
     'setup: the served client fences close recovery by socket session (issue 549)' );
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 23 if !$served;
+    skip 'the library was not served, so the driver cannot run', 45 if !$served;
     BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
-    skip 'node is not available on this machine', 23 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 23
+    skip 'node is not available on this machine', 45 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 45
       if $^O ne 'MSWin32' && !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 23 if !$Config::Config{useithreads};
+    skip 'this perl is built without interpreter threads', 45 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -159,12 +159,14 @@ SKIP: {
     my $libfile = File::Spec->catfile( $dir, 'websocket.js' );
     my @driver_command = ( 'node', $driver, "ws://127.0.0.1:$port/ws", $libfile, $cookie );
     @driver_command = ( 'timeout', '150', @driver_command ) if $^O ne 'MSWin32';
-    my ($out) = capture {
+    my ( $out, $driver_err, $driver_exit ) = capture {
         system(@driver_command);
     };
     $server->stop;
 
     my %obs;
+    is( $driver_exit, 0, 'liveness: browser driver exits successfully' )
+      or diag 'browser driver stderr: ' . ( $driver_err // '' );
     for my $line ( split /\n/, $out // '' ) {
         next if $line !~ /^OBS (\S+) (\{.*\})$/;
         my $obj = eval { $JSON->decode($2) };
@@ -250,8 +252,10 @@ SKIP: {
         'a synchronous close from the open callback does not send the declaration to its retired socket (issue 549)' );
     is( $pd->{synchronousOpenCloseSuccessorDeclarationCount} // 0, 1,
         'a synchronous close and reconnect from the open callback replays the declaration on the successor (issue 549)' );
-    ok( $pd->{withdrawnReplacementPreservesRetirement},
-        'withdrawing an accepted replacement offline does not revive its displaced spelling (issue 549)' );
+    ok( $pd->{withdrawnReplacementUncertainRestoresPrevious},
+        'withdrawing an unconfirmed replacement offline replays the previous subscription (issue 549)' );
+    ok( $pd->{withdrawnReplacementConfirmedPreservesRetirement},
+        'withdrawing a confirmed replacement offline keeps its displaced spelling retired (issue 549)' );
     ok( $pd->{staleNamedRecoveryUsesDeclarationOrder},
         'stale recovery sends revived named declarations in the page declaration order (issue 549)' );
     ok( $pd->{openCallbackPreservesDeclarationOrder},
@@ -340,6 +344,11 @@ retiring run. A stale-state resubscribe of a named long-form
 command replays the requested spelling instead of an attach.
 A named resubscribe during the reconnected callback likewise clears
 the previous close snapshot and is replayed as the requested declaration.
+A replacement withdrawn offline is also covered both before and after a
+server frame confirms it: an uncertain send restores the previous live
+spelling on the successor, while a confirmed replacement keeps its displaced
+spelling retired. The real-server driver must exit successfully and reports
+its captured error output when it does not.
 A declaration staged, withdrawn and revived in that callback sends one
 declaration and no leave for an identity the successor never held.
 A revived sibling after a shared attach clears its old rejoin mark and is

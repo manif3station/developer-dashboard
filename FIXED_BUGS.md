@@ -38,9 +38,12 @@
   documentation now describes the capped beat and monotonic elapsed time.
   An open-state callback that closes and reconnects cannot let the retired
   handler send or mark subscriptions before successor replay. The native
-  proof path filter covers both ticket liveness drivers. A replacement
-  withdrawn offline no longer lets its displaced spelling replay, and stale
-  recovery sends revived named spellings in the page's declaration order.
+  proof path filter covers both ticket liveness drivers. A replacement sent
+  before a socket drop could retire the previous spelling even when the server
+  never processed it. Offline withdrawal now replays that prior spelling as a
+  fresh declaration unless a server frame confirmed the replacement; confirmed
+  replacements still retire the spelling they displaced. Stale recovery sends
+  revived named spellings in the page's declaration order.
   Declarations made by reconnected-state callbacks now join that order instead
   of overtaking older pending declarations. A deduplicated sibling's historical
   replacement acceptance no longer hides that it was not transmitted on the

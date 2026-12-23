@@ -259,10 +259,12 @@ the exception: its resubscribe sends a leave on an open successor to retire
 the server-side hold, tracking any refusal separately. A replacement's
 historical acceptance remains separate from current-socket transmission: withdrawing a
 deduplicated sibling after an attach clears the shared hold, allowing the
-remaining spelling to declare a fresh run. A transmitted replacement keeps
-separate history after its socket closes, allowing an offline withdrawal to
-retire the older spelling it displaced
-without treating it as transmitted on a new socket. Entering the bounded close
+remaining spelling to declare a fresh run. An output frame confirms that the
+server stood the new run; a refusal rejects it. If the socket closes without
+either response, an offline withdrawal stages the previous live spelling as a
+fresh declaration on the successor. A send alone cannot retire a run the server
+may not have replaced. Withdrawing a confirmed replacement still retires the
+older spelling it displaced. Entering the bounded close
 drain also releases any incomplete fragmented input payload.
 Elapsed-time checks use a monotonic clock. The protocol ping and application
 heartbeat use min(liveness_seconds / 3, 15 seconds), keeping the browser-visible

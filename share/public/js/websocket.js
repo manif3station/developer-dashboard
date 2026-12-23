@@ -1768,25 +1768,33 @@
           + identityBaseCommand(identity);
         var wasLatest = latestByGroup[groupKey] === identity;
         // The socket-scoped mark is cleared on close. Keep
-        // accepted replacement history independently so an
-        // offline withdrawal can still retire what it displaced.
-        var wasAcceptedReplacement = !!sub.replacementTransmitted;
+        // replacement transmission history independently so an
+        // offline withdrawal can resolve the uncertain send.
+        var wasTransmittedReplacement = !!sub.replacementTransmitted;
+        var replacementConfirmed = !!confirmedDeclarations[identity];
         var transmittedOnCurrentSocket = !!sub.transmitted;
         withdrawDeclaration(identity);
-        // Withdrawing a replacement the server accepted -
-        // its verb went out and no refusal came back -
-        // leaves the entries it displaced falsely live:
-        // the server terminated their runs when it moved
-        // this connection to the replacement, and the
-        // withdrawal does not restore them. They are
-        // retired here and marked displaced, so their
-        // resubscribe restarts them as the displaced
-        // entries they are. A replacement withdrawn
-        // before its verb ever went out displaced nothing
-        // on the server, and its group's entries stand
-        // untouched.
-        if (wasLatest && wasAcceptedReplacement) {
-          retireDisplacedEntries(identity);
+        // A run frame confirms that the server stood the new
+        // spelling. A send without such a frame is uncertain even
+        // if it was made on an open socket: the connection may end
+        // before the server processes it. Restore the preceding
+        // live spelling as a fresh declaration on the successor
+        // instead of retiring it based on send() alone.
+        if (wasLatest && wasTransmittedReplacement) {
+          if (replacementConfirmed) {
+            retireDisplacedEntries(identity);
+          } else {
+            var previousIdentity = latestByGroup[groupKey];
+            var previousSub = subscriptions[previousIdentity];
+            if (previousSub && previousSub.live) {
+              previousSub.stoodAtClose = false;
+              previousSub.transmitted = false;
+              previousSub.rejoined = false;
+              previousSub.replacementTransmitted = false;
+              previousSub.wireSpelling = previousIdentity;
+              delete confirmedDeclarations[previousIdentity];
+            }
+          }
         }
         // The ruled dual (issue 437): withdrawing an entry
         // whose verb never went out on this socket - the

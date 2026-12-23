@@ -612,6 +612,9 @@ function loadLibrary(transport) {
   const replacementFirst = FakeWS.last;
   replacementFirst.openNow();
   libP.subscribe(replacementOld, () => {});
+  replacementFirst.deliver(JSON.stringify({
+    identity: replacementOld, payload: 'old run started', kind: 'output'
+  }));
   libP.subscribe(replacementNew, () => {});
   libP.close();
 
@@ -755,10 +758,35 @@ function loadLibrary(transport) {
   libP.connect({ url: 'ws://127.0.0.1:9/ws' });
   const replacementSuccessor = FakeWS.last;
   if (replacementSuccessor !== replacementFirst) replacementSuccessor.openNow();
-  const withdrawnReplacementPreservesRetirement = !!replacementSuccessor
-    && replacementSuccessor.sent.filter((item) => item === replacementOld).length === 0
+  const withdrawnReplacementUncertainRestoresPrevious = !!replacementSuccessor
+    && replacementSuccessor.sent.filter((item) => item === replacementOld).length === 1
     && replacementSuccessor.sent.filter((item) => item === replacementNew).length === 0;
   libP.close();
+
+  timers = [];
+  const libV = loadLibrary(FakeWS);
+  const acceptedReplacementOld = 'ws:cmd:accepted-replacement549:wsfixture.echoargs?alpha';
+  const acceptedReplacementNew = 'ws:cmd:accepted-replacement549:wsfixture.echoargs?beta';
+  libV.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const acceptedReplacementFirst = FakeWS.last;
+  acceptedReplacementFirst.openNow();
+  libV.subscribe(acceptedReplacementOld, () => {});
+  acceptedReplacementFirst.deliver(JSON.stringify({
+    identity: acceptedReplacementOld, payload: 'old run started', kind: 'output'
+  }));
+  libV.subscribe(acceptedReplacementNew, () => {});
+  acceptedReplacementFirst.deliver(JSON.stringify({
+    identity: acceptedReplacementNew, payload: 'new run started', kind: 'output'
+  }));
+  libV.close();
+  libV.unsubscribe(acceptedReplacementNew);
+  libV.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const acceptedReplacementSuccessor = FakeWS.last;
+  if (acceptedReplacementSuccessor !== acceptedReplacementFirst) acceptedReplacementSuccessor.openNow();
+  const withdrawnReplacementConfirmedPreservesRetirement = !!acceptedReplacementSuccessor
+    && acceptedReplacementSuccessor.sent.filter((item) => item === acceptedReplacementOld).length === 0
+    && acceptedReplacementSuccessor.sent.filter((item) => item === acceptedReplacementNew).length === 0;
+  libV.close();
 
   timers = [];
   const libH = loadLibrary(FakeWS);
@@ -794,7 +822,8 @@ function loadLibrary(transport) {
     staleNamedOldIdentityCount, staleNamedAttachCount, staleNamedOldUnsubscribeCount,
     staleNamedOldSent, staleNamedSuccessorSent,
     synchronousOpenCloseOldDeclarationCount, synchronousOpenCloseSuccessorDeclarationCount,
-    withdrawnReplacementPreservesRetirement,
+    withdrawnReplacementUncertainRestoresPrevious,
+    withdrawnReplacementConfirmedPreservesRetirement,
     staleNamedRecoveryUsesDeclarationOrder,
     openCallbackPreservesDeclarationOrder,
     sharedHoldWithdrawalRevivesSibling,
