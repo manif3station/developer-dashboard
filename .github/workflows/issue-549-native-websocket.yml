@@ -120,6 +120,12 @@ jobs:
           gmake -j 10
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Install GNU timeout on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install coreutils
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+
       - name: Require Unix liveness driver tools
         if: runner.os != 'Windows'
         run: |

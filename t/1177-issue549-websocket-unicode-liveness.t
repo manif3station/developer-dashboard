@@ -23,7 +23,7 @@ my $JSON = JSON::PP->new->utf8->allow_nonref;
 my $workflow_path = File::Spec->catfile(
     $Bin, '..', '.github', 'workflows', 'issue-549-native-websocket.yml' );
 SKIP: {
-    skip 'repository workflow metadata is unavailable in a source distribution', 3
+    skip 'repository workflow metadata is unavailable in a source distribution', 6
       if !-f $workflow_path;
     open my $workflow_fh, '<', $workflow_path or die "Cannot read $workflow_path: $!";
     local $/;
@@ -35,6 +35,12 @@ SKIP: {
         'Unix proof fails clearly if Node is unavailable' );
     like( $tools_step // '', qr/command -v timeout/,
         'Unix proof fails clearly if timeout is unavailable' );
+    my ($macos_step) = $workflow =~ /(^      - name: Install GNU timeout on macOS\n.*?)(?=^      - name:|\z)/ms;
+    ok( defined $macos_step, 'macOS proof installs GNU timeout before its preflight' );
+    like( $macos_step // '', qr/brew install coreutils/,
+        'macOS proof installs coreutils when the runner lacks timeout' );
+    like( $macos_step // '', qr{libexec/gnubin.*GITHUB_PATH}s,
+        'macOS proof adds the GNU coreutils commands to PATH' );
 }
 
 # Issue 549, ruled 17 Dec 2026: decode once at the boundary with
