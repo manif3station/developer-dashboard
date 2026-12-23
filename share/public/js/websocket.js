@@ -534,6 +534,29 @@
       deliver(identity, frame);
       return;
     }
+    var attachFoundNoRun = frame && frame.json
+      && typeof frame.json.identity === 'string'
+      && frame.json.identity.indexOf('ws:attach:') === 0
+      && /^Subscription refused: the attach for '.*' found no standing run$/.test(frame.raw);
+    if (attachFoundNoRun && sub && sub.live
+        && socket && socket.readyState === 1) {
+      // Attach is deliberately non-replacing. If its refusal
+      // proves no run stands under the id, retry the retained
+      // page spelling as a fresh declaration on this socket.
+      // Do not roll back the declaration group for a refusal
+      // that answered the attach rather than the spelling.
+      sub.stoodAtClose = false;
+      sub.transmitted = false;
+      sub.rejoined = false;
+      sub.wireSpelling = identity;
+      sub.declarationOrder = ++declarationOrderSeq;
+      markSpelling(identity, 'rebased');
+      declareReplacement(identity);
+      sendRaw(identity);
+      sub.transmitted = true;
+      if (isColonCmd(identity)) sub.replacementTransmitted = true;
+      return;
+    }
     // A refusal delivered on an identity rolls its
     // declaration back at the point of delivery, whoever
     // declared it: the declaring call's own refusal reaches
@@ -1773,13 +1796,14 @@
         var wasTransmittedReplacement = !!sub.replacementTransmitted;
         var replacementConfirmed = !!confirmedDeclarations[identity];
         var transmittedOnCurrentSocket = !!sub.transmitted;
+        var currentSocketOpen = !!(socket && socket.readyState === 1);
         withdrawDeclaration(identity);
         // A run frame confirms that the server stood the new
         // spelling. A send without such a frame is uncertain even
         // if it was made on an open socket: the connection may end
         // before the server processes it. Restore the preceding
-        // live spelling as a fresh declaration on the successor
-        // instead of retiring it based on send() alone.
+        // live spelling without replacing a run that may still
+        // stand under the id.
         if (wasLatest && wasTransmittedReplacement) {
           if (replacementConfirmed) {
             retireDisplacedEntries(identity);
@@ -1787,12 +1811,23 @@
             var previousIdentity = latestByGroup[groupKey];
             var previousSub = subscriptions[previousIdentity];
             if (previousSub && previousSub.live) {
-              previousSub.stoodAtClose = false;
+              previousSub.stoodAtClose = !currentSocketOpen;
               previousSub.transmitted = false;
               previousSub.rejoined = false;
               previousSub.replacementTransmitted = false;
               previousSub.wireSpelling = previousIdentity;
               delete confirmedDeclarations[previousIdentity];
+              if (currentSocketOpen) {
+                previousSub.stoodAtClose = false;
+                previousSub.declarationOrder = ++declarationOrderSeq;
+                // The id may still name a run started by the
+                // uncertain replacement. Rejoin without claiming
+                // arguments first; an attach refusal proves that
+                // no run stands and permits a fresh declaration.
+                sendRaw(isColonCmd(previousIdentity)
+                  ? attachForm(previousIdentity) : previousIdentity);
+                previousSub.transmitted = true;
+              }
             }
           }
         }

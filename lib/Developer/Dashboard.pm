@@ -261,8 +261,10 @@ historical acceptance remains separate from current-socket transmission: withdra
 deduplicated sibling after an attach clears the shared hold, allowing the
 remaining spelling to declare a fresh run. An output frame confirms that the
 server stood the new run; a refusal rejects it. If the socket closes without
-either response, an offline withdrawal stages the previous live spelling as a
-fresh declaration on the successor. A send alone cannot retire a run the server
+either response, an offline withdrawal reattaches the previous live spelling
+on the successor, declaring it only if the attach is refused because no run
+stands. Withdrawing an unconfirmed replacement on an open socket also attaches
+first and declares the previous spelling only after refusal. A send alone cannot retire a run the server
 may not have replaced. Withdrawing a confirmed replacement still retires the
 older spelling it displaced. Entering the bounded close
 drain also releases any incomplete fragmented input payload.

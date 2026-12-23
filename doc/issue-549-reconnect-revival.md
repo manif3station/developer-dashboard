@@ -30,9 +30,11 @@ successor sends the declaration once.
 Replacement transmission history is separate from the mark for the current
 socket. An output frame confirms that the replacement stood on the server; a
 refusal rejects it. If the socket closes without either response and the page
-withdraws it while offline, the previous live spelling is staged as a fresh
-declaration on the successor. A send alone cannot retire a run the server may
-never have replaced. Withdrawing a confirmed replacement still retires the earlier
+withdraws it while offline, the previous live spelling is reattached on the
+successor and declared only if the attach is refused because no run stands. An
+open-socket withdrawal also attaches first and declares the previous spelling
+only after refusal. A send alone cannot retire a run the server may never have replaced. Withdrawing a
+confirmed replacement still retires the earlier
 declaration it displaced. When stale
 recovery revives more than one named spelling, replay follows the page's latest
 declaration order so the server's last-writer order matches the page's choice.

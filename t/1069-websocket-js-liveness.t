@@ -63,8 +63,9 @@ use warnings;
 use Capture::Tiny qw(capture);
 use File::Spec;
 use File::Temp qw(tempdir);
+use File::Path qw(make_path);
 use FindBin qw($Bin);
-use JSON::PP ();
+use JSON::XS ();
 use Test::More;
 use Config ();
 use Time::HiRes ();
@@ -83,12 +84,23 @@ use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
 use Developer::Dashboard::WebSocket;
 
-my $JSON = JSON::PP->new->allow_nonref;
+my $JSON = JSON::XS->new->allow_nonref;
 
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+
+my $skill_dir = $paths->skill_root('wsfixture549');
+make_path( File::Spec->catdir( $skill_dir, 'cli' ) );
+_write( File::Spec->catfile( $skill_dir, 'SKILL.md' ), "# WebSocket liveness fixture\n" );
+_write(
+    File::Spec->catfile( $skill_dir, 'cli', 'echo' ),
+    "#!/usr/bin/env perl\nuse strict;\nuse warnings;\n\$| = 1;\n"
+      . 'print "args: " . join(" ", @ARGV) . "\\n";' . "\n"
+      . 'while (my $line = <STDIN>) { chomp $line; print "echo: $line\\n"; }' . "\n"
+);
+chmod 0755, File::Spec->catfile( $skill_dir, 'cli', 'echo' );
 
 sub _write {
     my ( $path, $content ) = @_;
@@ -142,12 +154,12 @@ ok( $served && $rbody =~ /socketSession !== watchdogSession/,
     'setup: the served client fences close recovery by socket session (issue 549)' );
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 45 if !$served;
+    skip 'the library was not served, so the driver cannot run', 50 if !$served;
     BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
-    skip 'node is not available on this machine', 45 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 45
+    skip 'node is not available on this machine', 50 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 50
       if $^O ne 'MSWin32' && !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 45 if !$Config::Config{useithreads};
+    skip 'this perl is built without interpreter threads', 50 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -253,7 +265,9 @@ SKIP: {
     is( $pd->{synchronousOpenCloseSuccessorDeclarationCount} // 0, 1,
         'a synchronous close and reconnect from the open callback replays the declaration on the successor (issue 549)' );
     ok( $pd->{withdrawnReplacementUncertainRestoresPrevious},
-        'withdrawing an unconfirmed replacement offline replays the previous subscription (issue 549)' );
+        'withdrawing an unconfirmed replacement offline attaches the previous subscription and declares only after attach refusal (issue 549)' );
+    ok( $pd->{openReplacementWithdrawalRestoresPrevious},
+        'withdrawing an unconfirmed replacement on an open socket attaches the previous spelling, then declares after refusal (issue 549)' );
     ok( $pd->{withdrawnReplacementConfirmedPreservesRetirement},
         'withdrawing a confirmed replacement offline keeps its displaced spelling retired (issue 549)' );
     ok( $pd->{staleNamedRecoveryUsesDeclarationOrder},
@@ -274,6 +288,15 @@ SKIP: {
         . '; states: ' . join( ',', @{ $pd->{lateCloseStates} || [] } );
     ok( !( grep { $_ eq 'reconnecting' } @{ $pd->{lateCloseStates} || [] } ),
         'a delayed retired-socket close does not publish reconnecting (issue 549)' );
+    my $pe = $obs{phaseE} || {};
+    ok( $pe->{differentSpellingWasStanding},
+        'real server: a different named spelling was standing while its client confirmation was withheld (issue 549)' );
+    ok( $pe->{realAttached},
+        'real server: reconnect attaches to the standing run by id (issue 549)' );
+    is( $pe->{realReplacementDeclarationCount} // -1, 0,
+        'real server: reconnect does not redeclare the previous spelling over the standing run (issue 549)' );
+    ok( $pe->{differentSpellingStayedLive},
+        'real server: the differently spelled standing run stays usable after the reconnect attach (issue 549)' );
 }
 
 done_testing();
@@ -344,11 +367,13 @@ retiring run. A stale-state resubscribe of a named long-form
 command replays the requested spelling instead of an attach.
 A named resubscribe during the reconnected callback likewise clears
 the previous close snapshot and is replayed as the requested declaration.
-A replacement withdrawn offline is also covered both before and after a
-server frame confirms it: an uncertain send restores the previous live
-spelling on the successor, while a confirmed replacement keeps its displaced
-spelling retired. The real-server driver must exit successfully and reports
-its captured error output when it does not.
+A replacement withdrawn offline is covered both before and after a server
+frame confirms it: an uncertain send reattaches the previous live spelling,
+then declares it only if the attach is refused. A confirmed replacement keeps
+its displaced spelling retired. An unconfirmed replacement withdrawn on an
+open socket also attaches first. The real server holds a different spelling
+through reconnect and proves that the attach leaves that run in place. The
+driver reports its captured error output when it does not exit successfully.
 A declaration staged, withdrawn and revived in that callback sends one
 declaration and no leave for an identity the successor never held.
 A revived sibling after a shared attach clears its old rejoin mark and is

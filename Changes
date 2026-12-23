@@ -33,9 +33,11 @@ Unreleased
     handler send or mark subscriptions before successor replay. The native
     proof also watches both liveness drivers in its path filter. Stale recovery
     now sends revived named declarations in page declaration order. Offline
-    withdrawal now restores the previous spelling when a replacement send was
-    not confirmed by a server frame; confirmed replacements still retire the
-    spelling they displaced. Bounded close drains release incomplete
+    withdrawal now attaches the previous spelling after an unconfirmed
+    replacement, and declares it only if the attach is refused because no run
+    stands. An open-socket withdrawal also attaches first and declares only
+    after refusal. Confirmed replacements still retire the spelling they displaced.
+    Bounded close drains release incomplete
     fragmented input. Declarations from reconnected-state callbacks join the
     ordered replay, preserving page order when older declarations are pending.
     A named resubscribe from a reconnected-state callback now clears stale

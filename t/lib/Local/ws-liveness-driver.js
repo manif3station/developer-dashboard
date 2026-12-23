@@ -33,6 +33,7 @@ class CookieWebSocket {
     this._frag = [];
     this.pingsAnswered = 0;
     this.applicationHeartbeats = 0;
+    this.sent = [];
     CookieWebSocket.last = this;
     const m = /^ws:\/\/([^/:]+):(\d+)(\/.*)$/.exec(wsUrl);
     if (!m) throw new Error('unsupported url ' + wsUrl);
@@ -91,6 +92,11 @@ class CookieWebSocket {
             this._frag = [];
             if (opcode === 1) {
               const envelope = JSON.parse(data);
+              if (CookieWebSocket.suppressIdentity
+                  && envelope && envelope.identity === CookieWebSocket.suppressIdentity) {
+                CookieWebSocket.suppressedEnvelope = envelope;
+                continue;
+              }
               if (envelope && envelope.identity === 'ws:liveness'
                   && envelope.payload && typeof envelope.payload === 'object'
                   && !Array.isArray(envelope.payload)
@@ -118,7 +124,10 @@ class CookieWebSocket {
     const idx = arr.indexOf(fn);
     if (idx >= 0) arr.splice(idx, 1);
   }
-  send(data) { this._sendFrame(0x81, Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8')); }
+  send(data) {
+    this.sent.push(String(data));
+    this._sendFrame(0x81, Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8'));
+  }
   _sendFrame(first, payload) {
     const mask = crypto.randomBytes(4);
     let head;
@@ -190,6 +199,65 @@ function loadLibrary(transport) {
     pingsAnswered: CookieWebSocket.last ? CookieWebSocket.last.pingsAnswered : 0,
     applicationHeartbeats: CookieWebSocket.last ? CookieWebSocket.last.applicationHeartbeats : 0 });
   libA.close();
+  await sleep(300);
+
+  // Phase E: leave a different named spelling standing on the
+  // server while its first confirmation is withheld from D2WS.
+  // After the socket drops and that spelling is withdrawn offline,
+  // reconnect must attach to the id instead of replacing the run.
+  const libReal = loadLibrary(CookieWebSocket);
+  const realPrevious = 'ws:cmd:real-replacement549:wsfixture549.echo?alpha';
+  const realUnconfirmed = 'ws:cmd:real-replacement549:wsfixture549.echo?beta';
+  const realOutput = [];
+  libReal.connect({ url });
+  const realStartedAt = Date.now();
+  while ((!CookieWebSocket.last || CookieWebSocket.last.readyState !== 1)
+         && Date.now() - realStartedAt < 10000) { await sleep(50); }
+  libReal.subscribe(realPrevious, (frame) => realOutput.push(String(frame.raw)));
+  while (!realOutput.some((line) => line.indexOf('args: alpha') >= 0)
+         && Date.now() - realStartedAt < 15000) { await sleep(50); }
+  CookieWebSocket.suppressIdentity = realUnconfirmed;
+  CookieWebSocket.suppressedEnvelope = null;
+  libReal.subscribe(realUnconfirmed, (frame) => realOutput.push(String(frame.raw)));
+  while (!CookieWebSocket.suppressedEnvelope
+         && Date.now() - realStartedAt < 20000) { await sleep(50); }
+  const differentSpellingWasStanding = !!CookieWebSocket.suppressedEnvelope;
+  CookieWebSocket.suppressIdentity = null;
+  const realRetiredSocket = CookieWebSocket.last;
+  const holderLib = loadLibrary(CookieWebSocket);
+  const holderOutput = [];
+  holderLib.connect({ url });
+  const holderStartedAt = Date.now();
+  while ((!CookieWebSocket.last || CookieWebSocket.last === realRetiredSocket
+          || CookieWebSocket.last.readyState !== 1)
+         && Date.now() - holderStartedAt < 10000) { await sleep(50); }
+  holderLib.subscribe(realUnconfirmed, (frame) => holderOutput.push(String(frame.raw)));
+  while (!CookieWebSocket.last.sent.includes(realUnconfirmed)
+         && Date.now() - holderStartedAt < 15000) { await sleep(50); }
+  const realHolderSocket = CookieWebSocket.last;
+  if (realRetiredSocket) realRetiredSocket._sock.destroy();
+  await sleep(100);
+  libReal.unsubscribe(realUnconfirmed);
+  const realReconnectStartedAt = Date.now();
+  while ((!CookieWebSocket.last || CookieWebSocket.last === realHolderSocket
+          || CookieWebSocket.last.readyState !== 1)
+         && Date.now() - realReconnectStartedAt < 10000) { await sleep(50); }
+  const realSuccessor = CookieWebSocket.last;
+  const realAttach = 'ws:attach:real-replacement549:wsfixture549.echo';
+  const realAttached = !!realSuccessor && realSuccessor !== realHolderSocket
+    && realSuccessor.sent.indexOf(realAttach) >= 0;
+  const realReplacementDeclarationCount = realSuccessor
+    ? realSuccessor.sent.filter((item) => item === realPrevious).length : 0;
+  const holderWakeupAccepted = realAttached && holderLib.send(realUnconfirmed, 'holder-wakeup');
+  while (!holderOutput.some((line) => line.indexOf('echo: holder-wakeup') >= 0)
+         && Date.now() - realReconnectStartedAt < 15000) { await sleep(50); }
+  const differentSpellingStayedLive = holderWakeupAccepted
+    && holderOutput.some((line) => line.indexOf('echo: holder-wakeup') >= 0);
+  obs('phaseE', { differentSpellingWasStanding, realAttached,
+    realReplacementDeclarationCount,
+    differentSpellingStayedLive });
+  libReal.close();
+  holderLib.close();
   await sleep(300);
 
   // Phase B: silent fake transport - the stale threshold,
@@ -599,11 +667,10 @@ function loadLibrary(transport) {
     ? synchronousOpenCloseSuccessor.sent.filter((item) => item === synchronousOpenCloseIdentity).length : 0;
   libO.close();
 
-  // An explicitly transmitted named replacement remains the
-  // last declaration even when the socket closes before the
-  // page withdraws it. Its replacement history must outlive
-  // the socket-scoped transmission mark so withdrawal while
-  // offline retires the older spelling it displaced.
+  // A replacement sent before a socket close is uncertain
+  // until a server frame confirms it. Offline withdrawal
+  // reattaches the preceding live spelling and declares it
+  // only if the attach is refused for lack of a standing run.
   timers = [];
   const libP = loadLibrary(FakeWS);
   const replacementOld = 'ws:cmd:replacement549:wsfixture.echoargs?alpha';
@@ -758,10 +825,43 @@ function loadLibrary(transport) {
   libP.connect({ url: 'ws://127.0.0.1:9/ws' });
   const replacementSuccessor = FakeWS.last;
   if (replacementSuccessor !== replacementFirst) replacementSuccessor.openNow();
+  const replacementAttach = 'ws:attach:replacement549:wsfixture.echoargs';
+  replacementSuccessor.deliver(JSON.stringify({
+    identity: replacementAttach,
+    payload: "Subscription refused: the attach for 'replacement549' found no standing run",
+    kind: 'refusal'
+  }));
   const withdrawnReplacementUncertainRestoresPrevious = !!replacementSuccessor
+    && replacementSuccessor.sent.filter((item) => item === replacementAttach).length === 1
     && replacementSuccessor.sent.filter((item) => item === replacementOld).length === 1
     && replacementSuccessor.sent.filter((item) => item === replacementNew).length === 0;
   libP.close();
+
+  timers = [];
+  const libW = loadLibrary(FakeWS);
+  const openReplacementOld = 'ws:cmd:open-replacement549:wsfixture.echoargs?alpha';
+  const openReplacementNew = 'ws:cmd:open-replacement549:wsfixture.echoargs?beta';
+  libW.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const openReplacementSocket = FakeWS.last;
+  openReplacementSocket.openNow();
+  libW.subscribe(openReplacementOld, () => {});
+  openReplacementSocket.deliver(JSON.stringify({
+    identity: openReplacementOld, payload: 'old run started', kind: 'output'
+  }));
+  libW.subscribe(openReplacementNew, () => {});
+  libW.unsubscribe(openReplacementNew);
+  const openReplacementAttach = 'ws:attach:open-replacement549:wsfixture.echoargs';
+  const openReplacementLeaveAt = openReplacementSocket.sent.indexOf('unsubscribe ' + openReplacementNew);
+  const openReplacementAttachAt = openReplacementSocket.sent.indexOf(openReplacementAttach);
+  openReplacementSocket.deliver(JSON.stringify({
+    identity: openReplacementAttach,
+    payload: "Subscription refused: the attach for 'open-replacement549' found no standing run",
+    kind: 'refusal'
+  }));
+  const openReplacementRestoresPrevious = openReplacementLeaveAt >= 0
+    && openReplacementAttachAt > openReplacementLeaveAt
+    && openReplacementSocket.sent.lastIndexOf(openReplacementOld) > openReplacementAttachAt;
+  libW.close();
 
   timers = [];
   const libV = loadLibrary(FakeWS);
@@ -823,6 +923,7 @@ function loadLibrary(transport) {
     staleNamedOldSent, staleNamedSuccessorSent,
     synchronousOpenCloseOldDeclarationCount, synchronousOpenCloseSuccessorDeclarationCount,
     withdrawnReplacementUncertainRestoresPrevious,
+    openReplacementWithdrawalRestoresPrevious: openReplacementRestoresPrevious,
     withdrawnReplacementConfirmedPreservesRetirement,
     staleNamedRecoveryUsesDeclarationOrder,
     openCallbackPreservesDeclarationOrder,
