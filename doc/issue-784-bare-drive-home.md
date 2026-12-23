@@ -7,7 +7,9 @@ homes and drive-relative homes that already contain a path component keep
 their spelling. A leading `~`, `$HOME`, or `${HOME}` in a plain `.env` value
 uses the normalized home. The first separator is normalized, while the rest
 of the value is preserved so command arguments and URLs stay intact. Leading
-`.` and `..` components resolve against the real home.
+`.` and `..` components are consumed in sequence and resolved lexically
+against the configured home spelling, including for rooted or symlinked homes.
+The rest of the suffix remains literal.
 
 The central helpers are used by runtime roots, Doctor legacy roots, shared
 skill libraries and node modules, the private helper resolver, static assets,

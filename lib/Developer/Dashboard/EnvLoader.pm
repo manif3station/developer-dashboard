@@ -762,11 +762,8 @@ sub _expand_env_value {
             my $tail = substr( $value, length($marker) );
             $tail =~ s/\A$separator_re//;
             my $parent_levels = 0;
-            while ( $tail =~ s/\A\.(?=$separator_re|\z)// ) {
-                $tail =~ s/\A$separator_re//;
-            }
-            while ( $tail =~ s/\A\.\.(?=$separator_re|\z)// ) {
-                $parent_levels++;
+            while ( $tail =~ s/\A(\.\.|\.)(?=$separator_re|\z)// ) {
+                $parent_levels++ if $1 eq '..';
                 $tail =~ s/\A$separator_re//;
             }
             $home_token = "\0DD_HOME_LITERAL\0";
@@ -774,6 +771,12 @@ sub _expand_env_value {
             my $literal_paths = Developer::Dashboard::PathRegistry->new( home => $home_token );
             $value = $literal_paths->home_path( { literal_suffix => $tail } );
             $literal_home = $paths->home_path( { parent_levels => $parent_levels } );
+            if ( length($tail) ) {
+                my $path_separator = File::Spec->catdir( 'probe', 'child' ) =~ /\\/ ? '\\' : '/';
+                if ( $literal_home =~ /\Q$path_separator\E\z/ ) {
+                    $value =~ s/\Q$home_token\E\Q$path_separator\E/$home_token/;
+                }
+            }
         }
     }
     $value =~ s/\$\{([^}]+)\}/$class->_expand_braced_env_expression(

@@ -131,6 +131,36 @@ is_deeply( $posix_config->_expand_path_aliases( { fixture => '$HOME/a\\b' } ),
 }
 {
     local %ENV = %ENV;
+    local $ENV{HOME} = '/';
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~/cache', file => 'fixture', line_no => 1 ), '/cache',
+        'EnvLoader joins a suffix to a POSIX root without doubling the root separator' );
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~', file => 'fixture', line_no => 1 ), '/',
+        'EnvLoader preserves a POSIX root when the home marker has no suffix' );
+}
+SKIP: {
+    skip 'POSIX symlink spelling is unavailable on native Windows', 1 if $^O eq 'MSWin32';
+    my $physical_home = File::Spec->catdir( $sandbox, 'physical-home' );
+    my $linked_root = File::Spec->catdir( $sandbox, 'linked-root' );
+    make_path($physical_home);
+    if ( !symlink( $physical_home, $linked_root ) ) {
+        skip "unable to create the lexical-home symlink fixture: $!", 1;
+    }
+    local %ENV = %ENV;
+    local $ENV{HOME} = File::Spec->catdir( $linked_root, 'user' );
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~/../cache', file => 'fixture', line_no => 1 ),
+        File::Spec->catdir( $linked_root, 'cache' ),
+        'EnvLoader resolves a leading parent lexically against the home spelling' );
+    local $ENV{HOME} = File::Spec->catdir( $linked_root, '..', 'configured-home', 'user' );
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~/../cache', file => 'fixture', line_no => 1 ),
+        File::Spec->catdir( $sandbox, 'configured-home', 'cache' ),
+        'EnvLoader lexically resolves parent traversal when the configured home already contains a parent component' );
+}
+{
+    local %ENV = %ENV;
     local @File::Spec::ISA = ('File::Spec::Win32');
     local $ENV{HOME} = 'C:\\Users\\casey';
     is( Developer::Dashboard::EnvLoader->_expand_env_value(
@@ -145,6 +175,30 @@ is_deeply( $posix_config->_expand_path_aliases( { fixture => '$HOME/a\\b' } ),
             value => '${HOME}/../cache', file => 'fixture', line_no => 1 ),
         File::Spec->catdir( 'C:\\Users\\cache' ),
         'EnvLoader resolves a parent component for the braced HOME marker' );
+    local $ENV{HOME} = 'C:\\Users\\casey';
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~/.././../cache', file => 'fixture', line_no => 1 ),
+        'C:\\cache',
+        'EnvLoader resolves leading parent and dot components in any order' );
+    local $ENV{HOME} = 'C:Users';
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~/../../cache', file => 'fixture', line_no => 1 ),
+        'C:..\\cache',
+        'EnvLoader parent traversal preserves drive-relative semantics after reaching the drive' );
+    local $ENV{HOME} = '\\';
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~/cache/file', file => 'fixture', line_no => 1 ),
+        '\\cache/file',
+        'EnvLoader joins suffixes to a current-drive root without creating a UNC path' );
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~', file => 'fixture', line_no => 1 ), '\\',
+        'EnvLoader preserves a current-drive root when the home marker has no suffix' );
+    local $ENV{HOME} = 'C:\\';
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~/cache', file => 'fixture', line_no => 1 ),
+        'C:\\cache',
+        'EnvLoader joins suffixes to an explicit drive root without doubling its separator' );
+    local $ENV{HOME} = 'C:\\Users\\casey';
     is( Developer::Dashboard::EnvLoader->_expand_env_value(
             value => '~/cache', file => 'fixture', line_no => 1 ),
         File::Spec->catdir( 'C:\\Users\\casey', 'cache' ),
@@ -279,6 +333,11 @@ my $home_path = $registry->can('home_path');
         'shared home join keeps a bare-drive child drive-relative' );
     is( $home_path ? $home_path->( $registry, 'projects', 'src' ) : undef, 'C:projects\\src',
         'shared home join handles multiple relative components without rooting the drive' );
+    my $drive_relative_home = Developer::Dashboard::PathRegistry->new( home => 'C:Users' );
+    is( $drive_relative_home->home_path( { parent_levels => 1 } ), 'C:',
+        'one lexical parent of a drive-relative home reaches its drive-relative current directory' );
+    is( $drive_relative_home->home_path( { parent_levels => 2 } ), 'C:..',
+        'further lexical parents stay drive-relative instead of becoming a drive root' );
 }
 
 # _behavioral_path_pins()
@@ -335,6 +394,9 @@ sub _behavioral_path_pins {
     {
         local %ENV = %ENV;
         local $Developer::Dashboard::Folder::PATHS;
+        no warnings 'redefine';
+        local *Developer::Dashboard::PathRegistry::runtime_roots = sub { return () };
+        local *Developer::Dashboard::PathRegistry::dashboards_roots = sub { return () };
         $ENV{HOME} = 'C:';
         my $folder_paths = Developer::Dashboard::Folder::_paths_obj();
         is( Developer::Dashboard::Folder::home(), 'C:', 'Folder home accessor returns the shared raw intake value' );

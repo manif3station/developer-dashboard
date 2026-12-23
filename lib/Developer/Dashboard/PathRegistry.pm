@@ -102,7 +102,7 @@ sub home_path {
         my $home = $self->home;
         my $parent_levels = $parts[0]{parent_levels} || 0;
         for ( 1 .. $parent_levels ) {
-            $home = File::Spec->canonpath( File::Spec->catdir( $home, '..' ) );
+            $home = _parent_home_path($home);
         }
         if ( exists $parts[0]{literal_suffix} && length $parts[0]{literal_suffix} ) {
             my $separator = File::Spec->catdir( 'probe', 'child' ) =~ /\\/ ? '\\' : '/';
@@ -115,6 +115,45 @@ sub home_path {
     my $path = File::Spec->catdir( $self->home, @parts );
     $path =~ s/\A([A-Za-z]:)\\/$1/ if $self->home =~ /\A[A-Za-z]:\z/;
     return $path;
+}
+
+# _parent_home_path($home)
+# Resolves one parent component lexically without changing a drive-relative home
+# into a drive-rooted path. POSIX paths canonicalize the dirname spelling without
+# following symlinks, so existing /.. components are resolved lexically.
+# Input: home path string.
+# Output: lexical parent path string.
+sub _parent_home_path {
+    my ($home) = @_;
+    my $windows_paths = File::Spec->catdir( 'probe', 'child' ) =~ /\\/;
+    return _normalize_posix_path( dirname($home) ) if !$windows_paths;
+    return $home . '..' if $home =~ /\A[A-Za-z]:\z/;
+    return File::Spec->canonpath( File::Spec->catdir( $home, '..' ) );
+}
+
+# _normalize_posix_path($path)
+# Resolves dot segments lexically while preserving whether the path is rooted.
+# Input: POSIX path string.
+# Output: normalized POSIX path string, retaining unresolved leading parents on relative paths.
+sub _normalize_posix_path {
+    my ($path) = @_;
+    my $rooted = $path =~ m{\A/};
+    my @segments;
+    for my $segment ( split m{/+}, $path ) {
+        next if $segment eq '' || $segment eq '.';
+        if ( $segment eq '..' ) {
+            if ( @segments && $segments[-1] ne '..' ) {
+                pop @segments;
+            }
+            elsif ( !$rooted ) {
+                push @segments, $segment;
+            }
+            next;
+        }
+        push @segments, $segment;
+    }
+    my $normalized = join '/', @segments;
+    return $rooted ? ( length($normalized) ? "/$normalized" : '/' ) : ( length($normalized) ? $normalized : '.' );
 }
 
 # app_name()

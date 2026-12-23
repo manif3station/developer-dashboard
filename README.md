@@ -458,8 +458,9 @@ path registry, so drive-root paths are not selected by an individual feature.
 In plain `.env` values, a leading `~`, `$HOME`, or `${HOME}` uses this
 normalized home. Only the separator immediately after the marker is
 normalized; the remaining text is preserved, including command arguments and
-URLs. Leading `.` and `..` path components are resolved against the real
-home before it is inserted.
+URLs. Leading `.` and `..` components are consumed in sequence and resolved
+lexically against the configured home spelling, including for rooted or
+symlinked homes. The remaining suffix is preserved literally.
 
 For `d2 paths`, the global alias view and skill-qualified aliases
 share one installed-skill configuration inventory. Each participating skill's
