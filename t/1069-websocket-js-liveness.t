@@ -183,6 +183,8 @@ SKIP: {
         or diag 'phase A states: ' . join( ',', @{ $pa->{states} || [] } );
     cmp_ok( $pa->{pingsAnswered} // 0, '>=', 1,
         'liveness: the server protocol ping really arrived and was ponged (issue 549)' );
+    cmp_ok( $pa->{applicationHeartbeats} // 0, '>=', 1,
+        'liveness: the production-bound server heartbeat reached the browser client (issue 549)' );
     my $pb = $obs{phaseB} || {};
     ok( ( $pb->{staleAt} // -1 ) >= 43 && ( $pb->{staleAt} // 999 ) <= 52,
         'stale: 45 seconds of silence marks the connection stale' );
@@ -312,7 +314,10 @@ wire and server halves are pinned in t/1068 and t/1177.
 
 =head1 EXAMPLES
 
-The driver sees open and never stale over heartbeat-only
+The real-server phase checks both a protocol ping and a valid
+application heartbeat envelope under the production default
+45-second bound, so a ping-only server regression fails. The
+driver sees open and never stale over heartbeat-only
 traffic, stale land between 43 and 52 seconds over a silent
 transport, that socket closed, no open from a late frame
 on it, and stale, close, reconnecting, reconnected with

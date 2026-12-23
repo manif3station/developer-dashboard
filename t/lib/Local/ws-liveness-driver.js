@@ -32,6 +32,7 @@ class CookieWebSocket {
     this._buf = Buffer.alloc(0);
     this._frag = [];
     this.pingsAnswered = 0;
+    this.applicationHeartbeats = 0;
     CookieWebSocket.last = this;
     const m = /^ws:\/\/([^/:]+):(\d+)(\/.*)$/.exec(wsUrl);
     if (!m) throw new Error('unsupported url ' + wsUrl);
@@ -88,6 +89,16 @@ class CookieWebSocket {
           if (fin) {
             const data = Buffer.concat(this._frag).toString('utf8');
             this._frag = [];
+            if (opcode === 1) {
+              const envelope = JSON.parse(data);
+              if (envelope && envelope.identity === 'ws:liveness'
+                  && envelope.payload && typeof envelope.payload === 'object'
+                  && !Array.isArray(envelope.payload)
+                  && Number.isSafeInteger(envelope.payload.seq)
+                  && envelope.payload.seq > 0) {
+                this.applicationHeartbeats++;
+              }
+            }
             this._emit('message', { data });
           }
         }
@@ -176,7 +187,8 @@ function loadLibrary(transport) {
          && Date.now() - aOpen < 40000) { await sleep(200); }
   obs('phaseA', { states: statesA, staleSeen: statesA.indexOf('stale') >= 0, openSeen: statesA.indexOf('open') >= 0,
     closeSeen: statesA.some((s) => s === 'close' || s === 'reconnecting' || s === 'reconnected'),
-    pingsAnswered: CookieWebSocket.last ? CookieWebSocket.last.pingsAnswered : 0 });
+    pingsAnswered: CookieWebSocket.last ? CookieWebSocket.last.pingsAnswered : 0,
+    applicationHeartbeats: CookieWebSocket.last ? CookieWebSocket.last.applicationHeartbeats : 0 });
   libA.close();
   await sleep(300);
 

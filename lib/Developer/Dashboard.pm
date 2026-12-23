@@ -268,6 +268,9 @@ Elapsed-time checks use a monotonic clock. The protocol ping and application
 heartbeat use min(liveness_seconds / 3, 15 seconds), keeping the browser-visible
 heartbeat within its 45-second stale window even when an embedding caller widens
 the server bound.
+The real-server browser proof checks both protocol pings and application
+heartbeat envelopes with the production default bound, so protocol traffic
+alone cannot hide a missing browser-visible heartbeat.
 Stale listeners can declare a fresh short-form command for replay, while
 subscriptions declared during reconnect are sent only once. Delayed close
 events from a socket retired by an explicit close cannot arm recovery in a

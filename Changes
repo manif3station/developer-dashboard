@@ -51,7 +51,9 @@ Unreleased
     and was cancelled without running tests. The malformed-close backpressure
     check accepts either a still-draining client or a client already dropped
     after its exact 1002 frame was fully sent; it still rejects any other wire
-    output.
+    output. The real-server liveness test now requires a valid browser-visible
+    application heartbeat envelope as well as a protocol ping under the
+    production default bound, so a ping-only regression cannot pass Phase A.
 
 6.59  2026-12-14
 

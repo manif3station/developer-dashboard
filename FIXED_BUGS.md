@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The real-server liveness proof could pass while protocol pings were still
+  working even if browser-visible application heartbeats stopped. Phase A now
+  validates a sequenced `ws:liveness` application envelope from the server
+  under the production default bound.
+
 - WebSocket close handling could discard the 1007 invalid-text close or
   replace a client close payload with an empty frame when the peer applied
   backpressure. Both paths now preserve the required close payload and use
