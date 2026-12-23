@@ -1,3 +1,7 @@
+END {
+    print STDERR "t/1177 final process status: $?\n" if $?;
+}
+
 use strict;
 use warnings;
 
@@ -6,6 +10,7 @@ use Errno ();
 use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
+use IO::Select;
 use Test::More;
 use Config ();
 plan skip_all => 'this perl is built without interpreter threads, so the WebSocket server cannot start here'
@@ -23,7 +28,7 @@ my $JSON = JSON::PP->new->utf8->allow_nonref;
 my $workflow_path = File::Spec->catfile(
     $Bin, '..', '.github', 'workflows', 'issue-549-native-websocket.yml' );
 SKIP: {
-    skip 'repository workflow metadata is unavailable in a source distribution', 6
+    skip 'repository workflow metadata is unavailable in a source distribution', 8
       if !-f $workflow_path;
     open my $workflow_fh, '<', $workflow_path or die "Cannot read $workflow_path: $!";
     local $/;
@@ -41,6 +46,10 @@ SKIP: {
         'macOS proof installs coreutils when the runner lacks timeout' );
     like( $macos_step // '', qr{libexec/gnubin.*GITHUB_PATH}s,
         'macOS proof adds the GNU coreutils commands to PATH' );
+    like( $workflow, qr/^  pull_request:\n/m,
+        'native proof runs for the pull request' );
+    unlike( $workflow, qr/^  push:\n/m,
+        'native proof avoids duplicate push and pull request runs' );
 }
 
 # Issue 549, ruled 17 Dec 2026: decode once at the boundary with
@@ -2570,7 +2579,8 @@ UTF-8 replaced by U+FFFD, half-open sockets reclaimed inside the
 liveness bound, ponging idle sockets kept, and valid, invalid,
 and backpressured close-frame handling. In a repository checkout it
 also pins that the Unix workflow requires Node and timeout rather
-than accepting skipped driver assertions as a green proof.
+than accepting skipped driver assertions as a green proof, and that
+the native proof runs on the pull request without a duplicate push run.
 
 =head1 WHY IT EXISTS
 

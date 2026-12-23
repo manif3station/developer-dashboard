@@ -1,9 +1,6 @@
 name: Issue 549 native WebSocket proof
 
 on:
-  push:
-    branches:
-      - codex/issue-549-revolution
   pull_request:
     branches:
       - revolution
