@@ -119,14 +119,14 @@ sub home_path {
 
 # _parent_home_path($home)
 # Resolves one parent component lexically without changing a drive-relative home
-# into a drive-rooted path. POSIX paths canonicalize the dirname spelling without
-# following symlinks, so existing /.. components are resolved lexically.
+# into a drive-rooted path. POSIX paths normalize the appended parent component
+# without following symlinks or losing unresolved parents on relative paths.
 # Input: home path string.
 # Output: lexical parent path string.
 sub _parent_home_path {
     my ($home) = @_;
     my $windows_paths = File::Spec->catdir( 'probe', 'child' ) =~ /\\/;
-    return _normalize_posix_path( dirname($home) ) if !$windows_paths;
+    return _normalize_posix_path( $home . '/..' ) if !$windows_paths;
     return $home . '..' if $home =~ /\A[A-Za-z]:\z/;
     return File::Spec->canonpath( File::Spec->catdir( $home, '..' ) );
 }

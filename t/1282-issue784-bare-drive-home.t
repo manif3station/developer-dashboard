@@ -343,6 +343,16 @@ my $home_path = $registry->can('home_path');
     is( $drive_relative_home->home_path( { parent_levels => 2 } ), 'C:..',
         'further lexical parents stay drive-relative instead of becoming a drive root' );
 }
+{
+    local @File::Spec::ISA = ('File::Spec::Unix');
+    my $relative_home = Developer::Dashboard::PathRegistry->new( home => 'relative/home' );
+    is( $relative_home->home_path( { parent_levels => 1 } ), 'relative',
+        'one lexical parent of a relative home removes its final component' );
+    is( $relative_home->home_path( { parent_levels => 2 } ), '.',
+        'two lexical parents of a relative home reach the current directory' );
+    is( $relative_home->home_path( { parent_levels => 3 } ), '..',
+        'further lexical parents of a relative home retain the unresolved parent' );
+}
 
 # _behavioral_path_pins()
 # Exercises lexical home-path behavior across named production seats on every host.
