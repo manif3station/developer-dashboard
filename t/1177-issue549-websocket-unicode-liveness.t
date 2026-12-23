@@ -1,7 +1,3 @@
-END {
-    print STDERR "t/1177 final process status: $?\n" if $?;
-}
-
 use strict;
 use warnings;
 
@@ -1046,12 +1042,14 @@ SKIP: {
     my $consume_full = sub {
         my ( $state, $client, $collectors ) = @_;
         my $full;
+        my $flush_ran = 0;
         my $flush = \&Developer::Dashboard::WebSocket::_flush_client;
         {
             no warnings 'redefine';
             local *Developer::Dashboard::WebSocket::_flush_client = sub {
                 my ( $flush_state, $flush_client ) = @_;
                 if ( $flush_client == $client ) {
+                    $flush_ran = 1;
                     my ( $blocked, $filled ) = $fill->( $flush_client->{sock} );
                     $full = $blocked;
                     $client->{fixture_filler_bytes} = $filled;
@@ -1061,7 +1059,7 @@ SKIP: {
             Developer::Dashboard::WebSocket::_consume_frames(
                 {}, $state, $client, $collectors, undef, undef );
         }
-        return $full;
+        return ( $full, $flush_ran );
     };
     my $observed_output = sub {
         my ( $peer, $filler_bytes, $client ) = @_;
@@ -1088,15 +1086,18 @@ SKIP: {
         }
         return $wire . ( $client->{out} // '' );
     };
-    # _judge_full($full, $reason, $check)
+    # _judge_full($full, $flush_ran, $reason, $check)
     # Runs one backpressure assertion, or skips only that assertion
     # when this platform cannot prove the socket-full premise.
-    # Input: boolean premise, skip reason, and assertion callback.
+    # Input: socket-fill premise, flush observation, skip reason,
+    # and assertion callback.
     # Output: nothing.
     my $judge_full = sub {
-        my ( $full, $reason, $check ) = @_;
+        my ( $full, $flush_ran, $reason, $check ) = @_;
         SKIP: {
-            skip $reason, 1 if !$full;
+            skip $reason, 1 if defined $full && !$full;
+            ok( defined $full && $flush_ran,
+                'backpressure path reached output flush after proving the socket full' ) or last;
             $check->();
         }
         return;
@@ -1236,8 +1237,8 @@ SKIP: {
             $client->{in} = $masked->( 1, 1, $message );
             my $state = { clients => { $client->{fd} => $client },
                 producers => {}, cfg => { liveness_seconds => 6 } };
-            my $full = $consume_full->( $state, $client, $collectors );
-            $judge_full->( $full,
+            my ( $full, $flush_ran ) = $consume_full->( $state, $client, $collectors );
+            $judge_full->( $full, $flush_ran,
                 'platform no longer blocks a one-byte write when the hostile frame is judged',
                 sub {
                     my $response = $observed_output->( $peer,
@@ -1261,12 +1262,21 @@ SKIP: {
             $client->{in} = $masked->( 1, 1, 'unsubscribe ws:collector:fix549.short' );
             my $state = { clients => { $client->{fd} => $client },
                 producers => {}, cfg => { liveness_seconds => 6 } };
-            my ( $blocked, $filler_bytes ) = $fill->($sock);
+            my $filled = $fill->($sock);
             skip 'platform no longer blocks a one-byte write when the refusal control is judged', 1
-              if !$blocked;
-            Developer::Dashboard::WebSocket::_consume_frames(
-                {}, $state, $client, $collectors, undef, undef );
-            my $rest = $observed_output->( $peer, $filler_bytes, $client );
+              if !$filled;
+            my $flush = \&Developer::Dashboard::WebSocket::_flush_client;
+            {
+                no warnings 'redefine';
+                local *Developer::Dashboard::WebSocket::_flush_client = sub {
+                    my ( $flush_state, $flush_client ) = @_;
+                    return 0 if $flush_client == $client;
+                    return $flush->(@_);
+                };
+                Developer::Dashboard::WebSocket::_consume_frames(
+                    {}, $state, $client, $collectors, undef, undef );
+            }
+            my $rest = $client->{out} // '';
             my $payload = '';
             if ( length($rest) >= 2 ) {
                 my $len  = unpack( 'C', substr( $rest, 1, 1 ) ) & 0x7F;
@@ -1300,8 +1310,8 @@ SKIP: {
         $bad_client->{in} = $masked->( 1, 1, "ws:collector:\xFF" );
         my $bad_state = { clients => { $bad_client->{fd} => $bad_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
-        my $bad_full = $consume_full->( $bad_state, $bad_client, $collectors );
-        $judge_full->( $bad_full,
+        my ( $bad_full, $bad_flush_ran ) = $consume_full->( $bad_state, $bad_client, $collectors );
+        $judge_full->( $bad_full, $bad_flush_ran,
             'platform no longer blocks a one-byte write when invalid text is judged',
             sub {
                 my $bad_output = $observed_output->( $bad_peer,
@@ -1324,8 +1334,8 @@ SKIP: {
         $echo_client->{in} = $masked->( 1, 8, $close_payload );
         my $echo_state = { clients => { $echo_client->{fd} => $echo_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
-        my $echo_full = $consume_full->( $echo_state, $echo_client, $collectors );
-        $judge_full->( $echo_full,
+        my ( $echo_full, $echo_flush_ran ) = $consume_full->( $echo_state, $echo_client, $collectors );
+        $judge_full->( $echo_full, $echo_flush_ran,
             'platform no longer blocks a one-byte write when a close is judged',
             sub {
                 my $echo_output = $observed_output->( $echo_peer,
@@ -1347,8 +1357,8 @@ SKIP: {
         $short_client->{in} = $masked->( 1, 8, "\x03" );
         my $short_state = { clients => { $short_client->{fd} => $short_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
-        my $short_full = $consume_full->( $short_state, $short_client, $collectors );
-        $judge_full->( $short_full,
+        my ( $short_full, $short_flush_ran ) = $consume_full->( $short_state, $short_client, $collectors );
+        $judge_full->( $short_full, $short_flush_ran,
             'platform no longer blocks a one-byte write when a malformed close is judged',
             sub {
                 my $short_output = $observed_output->( $short_peer,
@@ -1370,8 +1380,8 @@ SKIP: {
         $status_client->{in} = $masked->( 1, 8, pack( 'n', 1005 ) );
         my $status_state = { clients => { $status_client->{fd} => $status_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
-        my $status_full = $consume_full->( $status_state, $status_client, $collectors );
-        $judge_full->( $status_full,
+        my ( $status_full, $status_flush_ran ) = $consume_full->( $status_state, $status_client, $collectors );
+        $judge_full->( $status_full, $status_flush_ran,
             'platform no longer blocks a one-byte write when a reserved close is judged',
             sub {
                 my $status_output = $observed_output->( $status_peer,
@@ -1390,8 +1400,8 @@ SKIP: {
         $reason_client->{in} = $masked->( 1, 8, pack( 'n', 1000 ) . "\xFF" );
         my $reason_state = { clients => { $reason_client->{fd} => $reason_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
-        my $reason_full = $consume_full->( $reason_state, $reason_client, $collectors );
-        $judge_full->( $reason_full,
+        my ( $reason_full, $reason_flush_ran ) = $consume_full->( $reason_state, $reason_client, $collectors );
+        $judge_full->( $reason_full, $reason_flush_ran,
             'platform no longer blocks a one-byte write when an invalid reason is judged',
             sub {
                 my $reason_output = $observed_output->( $reason_peer,
@@ -1409,8 +1419,8 @@ SKIP: {
         $overflow_client->{in} = $masked->( 1, 8, pack( 'n', 1000 ) . 'normal close' );
         my $overflow_state = { clients => { $overflow_client->{fd} => $overflow_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
-        my $overflow_full = $consume_full->( $overflow_state, $overflow_client, $collectors );
-        $judge_full->( $overflow_full,
+        my ( $overflow_full, $overflow_flush_ran ) = $consume_full->( $overflow_state, $overflow_client, $collectors );
+        $judge_full->( $overflow_full, $overflow_flush_ran,
             'platform no longer blocks a one-byte write when overflow close is judged',
             sub {
                 my $overflow_output = $observed_output->( $overflow_peer,

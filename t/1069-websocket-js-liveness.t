@@ -205,6 +205,10 @@ SKIP: {
         'stale listener declaration is replayed exactly once on the successor socket (issue 549)' );
     is( $pd->{reconnectListenerSendCount} // 0, 1,
         'reconnected listener declaration is not duplicated by the second replay pass (issue 549)' );
+    ok( !$pd->{reconnectListenerInputAccepted} && !$pd->{reconnectListenerInputSentBeforeReplay},
+        'input retained by a stale listener stays blocked on the successor until its declaration is transmitted (issue 549)' );
+    ok( !$pd->{staleListenerRetryAccepted} && !$pd->{staleListenerRetrySentCount},
+        'retrying input retained by a stale listener cannot reach the successor before replay transmits its declaration (issue 549)' );
     is( $pd->{staleResubscribeSendCount} // 0, 1,
         'resubscribe from a stale listener is replayed exactly once (issue 549)' );
     is( $pd->{staleExistingSubscribeSendCount} // 0, 1,
@@ -284,8 +288,11 @@ transport, that socket closed, no open from a late frame
 on it, and stale, close, reconnecting, reconnected with
 the subscription replayed on the successor. It also proves
 that subscribe and resubscribe from a stale listener survive
-on the successor, while a subscribe from a reconnected
-listener is not sent twice by the later replay pass. Its
+on the successor. Input retained by a stale listener stays
+locally refused when retried from the reconnected listener,
+until replay sends its declaration on the successor. A
+subscribe from a reconnected listener is not sent twice by
+the later replay pass. Its
 listener cases use a fake clock and timers, so they do not
 wait 45 real seconds. The stale listener also repeats an
 already-standing short-form declaration and the successor

@@ -294,10 +294,14 @@ function loadLibrary(transport) {
   globalThis.clearTimeout = (timer) => { if (timer) timer.cleared = true; };
   let staleListenerSendCount = 0;
   let reconnectListenerSendCount = 0;
+  let reconnectListenerInputAccepted = false;
+  let reconnectListenerInputSentBeforeReplay = false;
   let staleResubscribeSendCount = 0;
   let staleExistingSubscribeSendCount = 0;
   let staleListenerOldSocketSendCount = 0;
   let staleListenerInputAccepted = false;
+  let staleListenerRetryAccepted = false;
+  let staleListenerRetrySentCount = 0;
   let staleListenerInputOldSocketCount = 0;
   let staleExistingInputAccepted = false;
   let staleExistingInputOldSocketCount = 0;
@@ -322,6 +326,9 @@ function loadLibrary(transport) {
       libD.subscribe('ws:cmd@stale-listener549', () => {});
       staleListenerInputAccepted = libD.send('ws:cmd@stale-listener549', 'early input');
     }
+    if (state === 'reconnected') {
+      staleListenerRetryAccepted = libD.send('ws:cmd@stale-listener549', 'early input');
+    }
   });
   fakeNow += 46000;
   if (staleTick) staleTick();
@@ -331,6 +338,8 @@ function loadLibrary(transport) {
   if (staleD2 && staleD2 !== staleD1) staleD2.openNow();
   staleListenerOldSocketSendCount = staleD1.sent.filter((item) => item === 'ws:cmd@stale-listener549').length;
   staleListenerInputOldSocketCount = staleD1.sent.filter((item) => item === 'send ws:cmd@stale-listener549 early input').length;
+  staleListenerRetrySentCount = staleD2
+    ? staleD2.sent.filter((item) => item === 'send ws:cmd@stale-listener549 early input').length : 0;
   staleListenerSendCount = staleD2
     ? staleD2.sent.filter((item) => item === 'ws:cmd@stale-listener549').length : 0;
   libD.close();
@@ -342,7 +351,13 @@ function loadLibrary(transport) {
   staleE1.openNow();
   libE.subscribe('ws:cmd@reconnected-listener549', () => {});
   libE.onstate((state) => {
-    if (state === 'reconnected') libE.subscribe('ws:cmd@reconnected-listener549', () => {});
+    if (state === 'reconnected') {
+      reconnectListenerInputAccepted = libE.send('ws:cmd@reconnected-listener549', 'retry input');
+      reconnectListenerInputSentBeforeReplay = !!(FakeWS.last && FakeWS.last.sent.some(
+        (item) => item === 'send ws:cmd@reconnected-listener549 retry input'
+      ));
+      libE.subscribe('ws:cmd@reconnected-listener549', () => {});
+    }
   });
   fakeNow += 46000;
   if (staleTick) staleTick();
@@ -352,6 +367,7 @@ function loadLibrary(transport) {
   if (staleE2 && staleE2 !== staleE1) staleE2.openNow();
   reconnectListenerSendCount = staleE2
     ? staleE2.sent.filter((item) => item === 'ws:cmd@reconnected-listener549').length : 0;
+  const reconnectListenerInputOrder = staleE2 ? staleE2.sent.slice() : [];
   libE.close();
 
   timers = [];
@@ -481,8 +497,10 @@ function loadLibrary(transport) {
   globalThis.WebSocket = FakeWS;
   libH.close();
   obs('phaseD', { staleListenerSendCount, reconnectListenerSendCount, staleResubscribeSendCount,
+    reconnectListenerInputAccepted, reconnectListenerInputSentBeforeReplay, reconnectListenerInputOrder,
     staleExistingSubscribeSendCount, staleListenerOldSocketSendCount, staleResubscribeOldSocketSendCount,
     staleListenerInputAccepted, staleListenerInputOldSocketCount,
+    staleListenerRetryAccepted, staleListenerRetrySentCount,
     staleExistingInputAccepted, staleExistingInputOldSocketCount,
     staleExistingOldSocketSendCount, explicitReconnectReplayCount, staleNamedResubscribePreservesIntent,
     staleNamedOldIdentityCount, staleNamedAttachCount, staleNamedOldUnsubscribeCount,

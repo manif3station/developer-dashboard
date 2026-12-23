@@ -1952,8 +1952,8 @@
         // transport cannot yet own input for that command.
         // Returning false lets the caller retry after reconnect
         // instead of sending input to the retiring run (issue 549).
-        if (socket._d2StaleClose && sub
-            && (!sub.transmitted || sub.declaredAfterStale)) return false;
+        if (sub && (!sub.transmitted
+            || (socket._d2StaleClose && sub.declaredAfterStale))) return false;
         // Where the run stands under another spelling -
         // a replacement observed on the wire, or the run
         // an attach rejoined under another actor's
