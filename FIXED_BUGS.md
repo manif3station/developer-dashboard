@@ -1,5 +1,18 @@
 # Fixed Bugs
 
+## Unreleased
+
+- WebSocket close handling could discard the 1007 invalid-text close or
+  replace a client close payload with an empty frame when the peer applied
+  backpressure. Both paths now preserve the required close payload and use
+  the bounded drain. A one-byte close payload is rejected with a bounded
+  1002 protocol-error close.
+- WebSocket wall-clock changes could distort receive-silence eviction, wider
+  embedding bounds could let the browser mark an otherwise healthy connection
+  stale, and synchronous stale/reconnected listeners could lose or duplicate
+  short-form subscription declarations. Monotonic timing, a capped shared
+  liveness beat, and lifecycle-aware replay now cover those cases.
+
 ## 6.59
 
 - Saving an uneditable standing bookmark could silently replace it

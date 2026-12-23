@@ -219,6 +219,20 @@ appear in the browser and shell prompt.
 
 =item *
 
+B<WebSocket close handling> preserves a received close status and reason.
+Invalid UTF-8 text is never routed and closes with code 1007. These close
+frames drain behind buffered output within the existing bounded deadline, so
+one partial write does not discard the close; a malformed one-byte close
+gets a bounded 1002 protocol-error close. Elapsed-time checks use a
+monotonic clock, and both server heartbeat frames stay within the browser's
+45-second stale window even when an embedding caller widens the server bound.
+Stale listeners can declare a fresh short-form command for replay, while
+subscriptions declared during reconnect are sent only once. Delayed close
+events from a socket retired by an explicit close cannot arm recovery in a
+later connection session.
+
+=item *
+
 B<Project configuration> for path aliases, command extensions, API settings,
 and Docker Compose overlays, with project settings layered over shared settings.
 

@@ -269,5 +269,135 @@ function loadLibrary(transport) {
   const notLiveAfterRefusal = resent2.indexOf('ws:liveness') < 0 && resent2.indexOf('ws:collector:flowA') >= 0;
   obs('phaseC', { heartbeatDelivered, liveAfterHeartbeat, refusalDelivered, notLiveAfterRefusal });
   libC.close();
+
+  // Deterministic stale/reconnect regressions: exercise the
+  // client lifecycle without waiting through a 45 second clock.
+  // A stale listener that declares a short form must preserve it
+  // for the successor; a reconnected listener that declares an
+  // ended short form must send it only once on that socket.
+  const realNow = Date.now;
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  let fakeNow = 100000;
+  let staleTick = null;
+  let timers = [];
+  Date.now = () => fakeNow;
+  globalThis.setInterval = (fn) => { staleTick = fn; return 1; };
+  globalThis.clearInterval = () => {};
+  globalThis.setTimeout = (fn, delay) => {
+    const timer = { fn, delay, cleared: false };
+    timers.push(timer);
+    return timer;
+  };
+  globalThis.clearTimeout = (timer) => { if (timer) timer.cleared = true; };
+  let staleListenerSendCount = 0;
+  let reconnectListenerSendCount = 0;
+  let staleResubscribeSendCount = 0;
+  let staleExistingSubscribeSendCount = 0;
+  let lateCloseReconnectArmed = false;
+
+  const libD = loadLibrary(FakeWS);
+  libD.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const staleD1 = FakeWS.last;
+  staleD1.openNow();
+  libD.onstate((state) => {
+    if (state === 'stale') libD.subscribe('ws:cmd@stale-listener549', () => {});
+  });
+  fakeNow += 46000;
+  if (staleTick) staleTick();
+  let staleRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (staleRetry) staleRetry.fn();
+  const staleD2 = FakeWS.last;
+  if (staleD2 && staleD2 !== staleD1) staleD2.openNow();
+  staleListenerSendCount = staleD2
+    ? staleD2.sent.filter((item) => item === 'ws:cmd@stale-listener549').length : 0;
+  libD.close();
+
+  timers = [];
+  const libE = loadLibrary(FakeWS);
+  libE.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const staleE1 = FakeWS.last;
+  staleE1.openNow();
+  libE.subscribe('ws:cmd@reconnected-listener549', () => {});
+  libE.onstate((state) => {
+    if (state === 'reconnected') libE.subscribe('ws:cmd@reconnected-listener549', () => {});
+  });
+  fakeNow += 46000;
+  if (staleTick) staleTick();
+  const retryE = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (retryE) retryE.fn();
+  const staleE2 = FakeWS.last;
+  if (staleE2 && staleE2 !== staleE1) staleE2.openNow();
+  reconnectListenerSendCount = staleE2
+    ? staleE2.sent.filter((item) => item === 'ws:cmd@reconnected-listener549').length : 0;
+  libE.close();
+
+  timers = [];
+  const libF = loadLibrary(FakeWS);
+  libF.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const staleF1 = FakeWS.last;
+  staleF1.openNow();
+  libF.subscribe('ws:cmd@resubscribe-listener549', () => {});
+  libF.onstate((state) => {
+    if (state === 'stale') libF.resubscribe('ws:cmd@resubscribe-listener549', () => {});
+  });
+  fakeNow += 46000;
+  if (staleTick) staleTick();
+  const retryF = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (retryF) retryF.fn();
+  const staleF2 = FakeWS.last;
+  if (staleF2 && staleF2 !== staleF1) staleF2.openNow();
+  staleResubscribeSendCount = staleF2
+    ? staleF2.sent.filter((item) => item === 'ws:cmd@resubscribe-listener549').length : 0;
+  timers = [];
+  const libG = loadLibrary(FakeWS);
+  libG.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const staleG1 = FakeWS.last;
+  staleG1.openNow();
+  libG.subscribe('ws:cmd@already-standing549', () => {});
+  libG.onstate((state) => {
+    if (state === 'stale') libG.subscribe('ws:cmd@already-standing549', () => {});
+  });
+  fakeNow += 46000;
+  if (staleTick) staleTick();
+  const retryG = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (retryG) retryG.fn();
+  const staleG2 = FakeWS.last;
+  if (staleG2 && staleG2 !== staleG1) staleG2.openNow();
+  staleExistingSubscribeSendCount = staleG2
+    ? staleG2.sent.filter((item) => item === 'ws:cmd@already-standing549').length : 0;
+  libG.close();
+
+  timers = [];
+  const libH = loadLibrary(FakeWS);
+  const lateCloseStates = [];
+  libH.onstate((state) => lateCloseStates.push(state));
+  libH.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const staleH1 = FakeWS.last;
+  staleH1.openNow();
+  const originalFakeClose = FakeWS.prototype.close;
+  FakeWS.prototype.close = function () { this.readyState = 3; };
+  staleH1._fire('error', new Error('staged close without terminal event'));
+  libH.close();
+  globalThis.WebSocket = class ConstructorFailureWS {
+    constructor() { throw new Error('staged successor construction failure'); }
+  };
+  libH.connect({ url: 'ws://127.0.0.1:9/ws' });
+  staleH1._fire('close', {});
+  lateCloseReconnectArmed = timers.some((timer) => !timer.cleared && timer.delay === 1000);
+  const lateCloseTimerDelays = timers.filter((timer) => !timer.cleared).map((timer) => timer.delay);
+  FakeWS.prototype.close = originalFakeClose;
+  globalThis.WebSocket = FakeWS;
+  libH.close();
+  obs('phaseD', { staleListenerSendCount, reconnectListenerSendCount, staleResubscribeSendCount,
+    staleExistingSubscribeSendCount, lateCloseReconnectArmed, lateCloseTimerDelays, lateCloseStates });
+  libF.close();
+  Date.now = realNow;
+  globalThis.setInterval = realSetInterval;
+  globalThis.clearInterval = realClearInterval;
+  globalThis.setTimeout = realSetTimeout;
+  globalThis.clearTimeout = realClearTimeout;
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });

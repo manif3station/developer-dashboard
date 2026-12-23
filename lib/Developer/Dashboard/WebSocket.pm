@@ -48,6 +48,14 @@ use constant MAX_OUT_BUFFER    => 1_048_576;
 
 my $NEXT_SERVER_ID = 0;
 
+# _monotonic_now()
+# Reads the monotonic clock used for WebSocket elapsed-time bounds.
+# Input: none.
+# Output: seconds from an unspecified monotonic epoch.
+sub _monotonic_now {
+    return Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() );
+}
+
 # new(%args)
 # Builds a WebSocket server object. The server does not listen until
 # start() is called.
@@ -1329,7 +1337,7 @@ sub _accept_clients {
             sock        => $sock,
             fd          => $fd,
             phase       => 'handshake',
-            accepted_at => time(),
+            accepted_at => _monotonic_now(),
             in          => '',
             out         => '',
             cookie      => undef,
@@ -1345,10 +1353,10 @@ sub _accept_clients {
             frag_data   => '',
             subs        => {},
             ended_subs  => {},
-            last_sent_at => time(),
+            last_sent_at => _monotonic_now(),
             # Issue 549: the last-received clock, stamped at
             # accept and on every frame, pong included.
-            last_received_at => Time::HiRes::time(),
+            last_received_at => _monotonic_now(),
             last_ping_at     => undef,
             liveness_seq     => 0,
         };
@@ -1457,7 +1465,7 @@ sub _answer_handshake {
       . "Connection: Upgrade\r\n"
       . "Sec-WebSocket-Accept: $accept\r\n\r\n";
     $client->{phase} = 'open';
-    $client->{last_received_at} = Time::HiRes::time();
+    $client->{last_received_at} = _monotonic_now();
     _flush_client( $state, $client );
     my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
     _drop_client( $cfg, $state, $client ) if $open > MAX_CLIENTS;
@@ -1611,11 +1619,25 @@ sub _consume_frames {
             return;
         }
         substr( $client->{in}, 0, $consumed ) = '';
-        $client->{last_received_at} = Time::HiRes::time();
+        $client->{last_received_at} = _monotonic_now();
         if ( $opcode == 8 ) {     # close
-            _queue_frame( $client, 8, '' );
+            if ( length($payload) == 1 ) {
+                _begin_draining_close(
+                    $state, $client, 1002, '',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now() );
+                _flush_client( $state, $client );
+                return;
+            }
+            my $code = length($payload) >= 2
+              ? unpack( 'n', substr( $payload, 0, 2 ) )
+              : undef;
+            my $reason = defined $code ? substr( $payload, 2 ) : $payload;
+            _begin_draining_close(
+                $state, $client, $code, $reason,
+                ( $state->{cfg} || {} )->{liveness_seconds},
+                _monotonic_now() );
             _flush_client( $state, $client );
-            _drop_client( $cfg, $state, $client );
             return;
         }
         if ( $opcode == 9 ) {     # ping
@@ -1647,9 +1669,11 @@ sub _consume_frames {
             next if defined $kind && $kind == 2;
             my $text = eval { Encode::decode( 'UTF-8', $message, Encode::FB_CROAK() ) };
             if ( !defined $text ) {
-                _queue_frame( $client, 8, pack( 'n', 1007 ) );
+                _begin_draining_close(
+                    $state, $client, 1007, '',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now() );
                 _flush_client( $state, $client );
-                _drop_client( $cfg, $state, $client );
                 return;
             }
             _route_subscription( $cfg, $state, $client, $text, $collectors, $sessions, $dispatcher );
@@ -1783,7 +1807,7 @@ sub _queue_frame {
 # Output: nothing.
 sub _queue_text {
     my ( $client, $text ) = @_;
-    $client->{last_sent_at} = time();
+    $client->{last_sent_at} = _monotonic_now();
     # The envelope arrives as JSON bytes already; a bare
     # character string (a protocol error naming a non-ASCII
     # token) is encoded once, here at the wire.
@@ -1890,8 +1914,9 @@ sub _queue_bounded_refusal {
 # is not positive (liveness disabled) takes the production 45
 # seconds: disabling liveness must not silence the overflow
 # close, and the drain stays bounded either way.
-# Input: serving state, client record, close code and reason,
-#        drain bound in seconds, and the current HiRes time.
+# Input: serving state, client record, a close code and reason (or
+#        undef code and the raw close payload), drain bound in seconds,
+#        and the current HiRes time.
 # Output: nothing.
 sub _begin_draining_close {
     my ( $state, $client, $code, $reason, $bound, $now ) = @_;
@@ -1914,7 +1939,8 @@ sub _begin_draining_close {
         _drop_client( $state->{cfg} || {}, $state, $oldest );
         @draining = grep { $_ != $oldest } @draining;
     }
-    $client->{out} .= _frame_bytes( 8, pack( 'n', $code ) . $reason );
+    my $payload = defined $code ? pack( 'n', $code ) . ( $reason // '' ) : ( $reason // '' );
+    $client->{out} .= _frame_bytes( 8, $payload );
     $client->{overflow}       = 0;
     $client->{phase}          = 'draining';
     $client->{drain_deadline} = $now + $bound;
@@ -1948,7 +1974,7 @@ sub _flush_client {
         _begin_draining_close(
             $state, $client, 4002, 'd2-overflow',
             ( $state->{cfg} || {} )->{liveness_seconds},
-            Time::HiRes::time() );
+            _monotonic_now() );
         # Fall through: this slice already tries the drain.
     }
     if ( !length $client->{out} ) {
@@ -2023,7 +2049,7 @@ sub _tick_liveness {
     my $bound = $cfg->{liveness_seconds};
     $bound = 45 if !defined $bound;
     my $beat = $bound / 3;
-    my $now  = Time::HiRes::time();
+    my $now  = _monotonic_now();
     my @clients = values %{ $state->{clients} };
     for my $client (@clients) {
         next if !$state->{clients}{ $client->{fd} };
@@ -2039,6 +2065,7 @@ sub _tick_liveness {
         }
         next if $client->{phase} ne 'open';
         my $received = $client->{last_received_at};
+        my $application_beat = $beat > 15 ? 15 : $beat;
         if ( $bound > 0 && defined $received && $now - $received >= $bound ) {
             # The eviction is distinguishable on the wire
             # (issue 549): application code 4001 with reason
@@ -2051,17 +2078,19 @@ sub _tick_liveness {
             _flush_client( $state, $client );
             next;
         }
-        if ( $beat > 0
+        if ( $application_beat > 0
             && defined $received
-            && $now - $received >= $beat
-            && ( !defined $client->{last_ping_at} || $now - $client->{last_ping_at} >= $beat ) )
+            && $now - $received >= $application_beat
+            && ( !defined $client->{last_ping_at} || $now - $client->{last_ping_at} >= $application_beat ) )
         {
             $client->{last_ping_at} = $now;
             _queue_frame( $client, 9, '' );
             _flush_client( $state, $client );
             next if !$state->{clients}{ $client->{fd} };
+            next if ( $client->{phase} // '' ) eq 'draining';
         }
-        next if $beat <= 0 || time() - ( $client->{last_sent_at} // time() ) < $beat;
+        next if $application_beat <= 0
+          || $now - ( $client->{last_sent_at} // $now ) < $application_beat;
         _queue_envelope( $client, 'ws:liveness',
             { seq => ++$client->{liveness_seq} } );
         _flush_client( $state, $client );
@@ -3605,7 +3634,7 @@ sub _reap_handshakes {
     my ( $cfg, $state ) = @_;
     my $bound = $cfg->{handshake_seconds};
     return if !defined $bound;
-    my $now = time();
+    my $now = _monotonic_now();
     # Collect first, drop after: _drop_client deletes from the
     # clients hash, and deleting while iterating its values can
     # silently skip entries, which would let a stalled connection

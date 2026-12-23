@@ -138,12 +138,15 @@ ok( $page !~ /D2WS\.onstate/, 'dashboard: the page wires no bridge connection st
 ok( $page !~ /status-ws-state/,
     'dashboard: no part of the page addresses a connection state element (issue 256)' );
 
+ok( $served && $rbody =~ /socketSession !== watchdogSession/,
+    'setup: the served client fences close recovery by socket session (issue 549)' );
+
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 11 if !$served;
+    skip 'the library was not served, so the driver cannot run', 17 if !$served;
     BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
-    skip 'node is not available on this machine', 11 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 11 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 11 if !$Config::Config{useithreads};
+    skip 'node is not available on this machine', 17 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 17 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 17 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -194,6 +197,21 @@ SKIP: {
         'liveness identity: a heartbeat envelope is consumed as a beat only - not delivered, and the subscription stays live' );
     ok( $pc->{refusalDelivered} && $pc->{notLiveAfterRefusal},
         'liveness identity: a refusal envelope is delivered to its handler and marks the subscription not-live' );
+    my $pd = $obs{phaseD} || {};
+    is( $pd->{staleListenerSendCount} // 0, 1,
+        'stale listener declaration is replayed exactly once on the successor socket (issue 549)' );
+    is( $pd->{reconnectListenerSendCount} // 0, 1,
+        'reconnected listener declaration is not duplicated by the second replay pass (issue 549)' );
+    is( $pd->{staleResubscribeSendCount} // 0, 1,
+        'resubscribe from a stale listener is replayed exactly once (issue 549)' );
+    is( $pd->{staleExistingSubscribeSendCount} // 0, 1,
+        'redeclaring an already-standing short form from a stale listener is replayed exactly once (issue 549)' );
+    ok( !$pd->{lateCloseReconnectArmed},
+        'a retired socket close cannot arm recovery after reconnect construction fails (issue 549)' )
+        or diag 'late-close timers: ' . join( ',', @{ $pd->{lateCloseTimerDelays} || [] } )
+        . '; states: ' . join( ',', @{ $pd->{lateCloseStates} || [] } );
+    ok( !( grep { $_ eq 'reconnecting' } @{ $pd->{lateCloseStates} || [] } ),
+        'a delayed retired-socket close does not publish reconnecting (issue 549)' );
 }
 
 done_testing();
@@ -208,8 +226,9 @@ websocket-js-liveness - item 87 acceptance pins, client half: the stale threshol
 
 Pin the library's stale marking (onstate after 45 seconds
 of silence, the stale socket closed in the same tick since
-issue 549, a late frame on it resurrecting nothing, and
-recovery by reconnect alone with subscriptions replayed)
+issue 549, a late frame on it resurrecting nothing, recovery
+by reconnect alone with subscriptions replayed, and short-form
+declarations from stale and reconnected listeners sent once)
 and, since issue 256
 removed the dashboard page's reflection of it, the absence
 of any connection state element or state wiring from the
@@ -241,7 +260,16 @@ The driver sees open and never stale over heartbeat-only
 traffic, stale land between 43 and 52 seconds over a silent
 transport, that socket closed, no open from a late frame
 on it, and stale, close, reconnecting, reconnected with
-the subscription replayed on the successor.
+the subscription replayed on the successor. It also proves
+that subscribe and resubscribe from a stale listener survive
+on the successor, while a subscribe from a reconnected
+listener is not sent twice by the later replay pass. Its
+listener cases use a fake clock and timers, so they do not
+wait 45 real seconds. The stale listener also repeats an
+already-standing short-form declaration and the successor
+sends it once. A delayed close event from a retired socket
+cannot arm another reconnect after successor construction
+fails.
 
 =head1 EXPECTED STATE
 

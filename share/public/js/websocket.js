@@ -433,6 +433,13 @@
     if (!socket || socket.readyState !== 1 || stale || !lastFrameAt) return;
     if (Date.now() - lastFrameAt >= STALE_AFTER_MS) {
       stale = true;
+      var staleSocket = socket;
+      // Mark the exact socket before listeners run: a stale
+      // listener may declare a fresh short form synchronously,
+      // and its subscription must survive this close.
+      if (staleSocket && staleSocket.readyState === 1) {
+        staleSocket._d2StaleClose = true;
+      }
       fireState('stale');
       // Issue 549: a stale socket is closed, never left
       // permanent. The close runs the standing close path,
@@ -441,13 +448,8 @@
       // close, reconnecting, reconnected. A handler that
       // answered the stale state by closing the library
       // leaves no socket standing here.
-      if (socket && socket.readyState === 1) {
-        var closing = socket;
-        // Named before the close, so the close path - the
-        // event's, synchronous here, or the watchdog's -
-        // knows this was the stale close and ends the
-        // short-form entries standing at it (issue 549).
-        closing._d2StaleClose = true;
+      if (socket === staleSocket && staleSocket.readyState === 1) {
+        var closing = staleSocket;
         try { closing.close(); } catch (err) {}
         // The close event may already have run, in which
         // case the arming is a no-op; if the transport
@@ -1229,6 +1231,12 @@
 
   function openSocket() {
     if (socket || connecting || closedByUser) return;
+    // Every close recovery belongs to the explicit-close
+    // session in which this socket was created. An error
+    // can detach a socket before D2WS.close() sees it, so
+    // the retirement hook alone cannot fence its delayed
+    // terminal event after a later connect starts.
+    var socketSession = watchdogSession;
     connecting = true;
     var ws;
     try {
@@ -1307,7 +1315,7 @@
       // replay has always sent them.
       entryKeys.forEach(function (identity) {
         var sub = subscriptions[identity];
-        if (!sub.live || sub.stoodAtClose) return;
+        if (!sub.live || sub.stoodAtClose || sub.transmitted) return;
         ws.send(sub.wireSpelling || identity);
         sub.transmitted = true;
       });
@@ -1454,6 +1462,7 @@
     ws._d2Retire = function () {
       cancelCloseWatchdog();
       closePathRan = true;
+      closeRecoveryRan = true;
       connecting = false;
       Object.keys(subscriptions).forEach(function (identity) {
         subscriptions[identity].staleUnsubRefusal = false;
@@ -1472,6 +1481,11 @@
     function completeClose() {
       if (closeRecoveryRan) return;
       closeRecoveryRan = true;
+      // D2WS.close() advances the session even when an
+      // error already detached this socket. Its later
+      // close event must not recover or arm a retry for
+      // the successor session.
+      if (socketSession !== watchdogSession) return;
       runClosePath();
       if (closedByUser) return;
       // A close that arrives after a successor socket has

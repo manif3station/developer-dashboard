@@ -575,24 +575,28 @@ accepted C<send>, are silent.
 
 The wire layer, for a hand-rolled client: a text message is decoded once,
 strictly, and routed to the subscription router; invalid UTF-8 is closed
-with code 1007 and never routed. A binary message is received and left at
+with code 1007 and never routed. Both that close and a client-initiated
+close use the bounded draining path, so backpressure cannot discard the
+close after one partial flush. A client close is echoed with its original
+status and reason payload. A binary message is received and left at
 that - bytes, never UTF-8 judged, no binary verb exists - and one
 connection can hold many subscriptions; fragmentation and continuation
 frames are assembled, a lone continuation is accepted, and a new data
 frame discards a partial message; a ping is answered with a pong, and a
 pong stamps the received clock, which is its whole job; a close is answered
-best-effort with an empty close frame, its status and reason not echoed -
-one flush attempt, then the socket drops, so a blocked or partial write can
-leave that answer unsent; a reserved opcode, any RSV bit, an unmasked
+with the received status and reason echoed, or an empty payload when the
+client sent none; a malformed one-byte close payload gets a bounded 1002
+protocol-error close instead of being echoed. The transport remains in the
+bounded draining phase until the close is written or its deadline passes. A reserved opcode,
+any RSV bit, an unmasked
 client frame and a non-zero 64-bit length high word are each a silent drop,
 no close frame sent and no error named on the wire, exactly as a frame
 beyond the 4,194,304 byte cap on both the declared frame payload and the
 reassembled message is. Control frames are at most 125 bytes and never
-fragmented. The close frames the server sends are that empty answer, the
-1007 close for invalid UTF-8 text (each one flush, then the drop), and the
-two loud bounded closes under L<Connection Liveness>: 4001 for liveness
-eviction and 4002 for output overflow, which drain behind whole buffered
-frames instead. Files, logs and command lines are decoded once at the
+fragmented. Server close frames are drained behind whole buffered frames:
+the echoed client close, 1007 for invalid UTF-8 text, and the two loud
+bounded closes under L<Connection Liveness>, 4001 for liveness eviction
+and 4002 for output overflow. Files, logs and command lines are decoded once at the
 boundary; invalid sequences become U+FFFD with valid text around them
 intact, and a character split across a tail read is held as bytes until it
 decodes whole. A valid non-ASCII collector name roundtrips and routes, and
@@ -648,6 +652,8 @@ L<Developer::Dashboard::WebSocket>: no configuration key sets it, the
 production server always runs 45, and 0 disables the drop, the protocol
 ping and the heartbeat together.
 
+Elapsed-time checks use the monotonic clock, so a wall-clock adjustment
+cannot make a healthy connection appear silent or postpone its eviction.
 Two clocks stand. The sent clock: on an open connection, a liveness frame
 is queued when 15 whole seconds have passed since the last queued text
 frame, enveloped like every other frame under the reserved identity
@@ -676,8 +682,12 @@ delivering or leaving a silent hole. Handshake, open and draining phases
 are each bounded by the client cap; past the draining cap the oldest
 draining transport is dropped for the new one.
 
-The bridge tracks when the connection last carried a frame and reports it
-stale through the state hooks after 45 seconds of silence, then closes an
+Both the protocol ping and application heartbeat use a beat capped at 15
+seconds even when an embedding caller widens C<liveness_seconds>, keeping
+the browser's own stale clock below its 45-second threshold. The bridge
+tracks when the connection last carried a
+frame and reports it stale through the state hooks after 45 seconds of
+silence, then closes an
 open socket in the same tick rather than leaving it permanent; a later
 frame does not clear that close. A close event withheld by the transport
 is completed locally once per socket at five seconds. The standing close
@@ -688,9 +698,15 @@ a stale close, a 4001 eviction or a 4002 overflow ends there, its handlers
 kept, so no side-effect command repeats unasked; the exact read-only
 C<ws:cmd@d2.ws.status> alone replays, named attach and collector entries
 replay as before, and an ordinary drop retires nothing. Only a fresh page
-declaration sends a retired short form again. Under heavy congestion a
-live connection can read stale while the server counts it healthy; the
-three-beat threshold is what absorbs ordinary bursts.
+declaration sends a retired short form again. A declaration made
+synchronously by a stale-state listener is marked before that listener runs
+and is replayed on the successor socket; a declaration made by a
+reconnected-state listener is sent once, without a second replay send.
+An explicit close advances the connection session, so a delayed terminal
+event from an older, detached socket cannot arm recovery for a later
+connection.
+Under heavy congestion a live connection can read stale while the server
+counts it healthy; the three-beat threshold is what absorbs ordinary bursts.
 
 =head1 Sharing: One Producer Per Identity
 

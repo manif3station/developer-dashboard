@@ -1,3 +1,14 @@
+Unreleased
+
+  - WebSocket close frames now preserve the received status and reason and
+    drain under backpressure. Invalid UTF-8 text still closes with 1007, and
+    its close frame now uses the same bounded drain instead of a one-shot
+    flush followed by an immediate drop. A malformed one-byte close payload
+    now receives a bounded 1002 protocol-error close.
+  - WebSocket liveness uses monotonic elapsed time, caps both heartbeat frames
+    at 15 seconds for the browser stale window, and preserves declarations
+    made by stale and reconnected state listeners without duplicate replay.
+
 6.59  2026-12-14
 
   - The editor no longer offers an uneditable standing bookmark
