@@ -1121,6 +1121,12 @@ SKIP: {
         for my $i ( 0 .. $#cases ) {
             my ( $label, $message ) = @{ $cases[$i] };
             my ( $sock, $peer ) = @{ $pairs[$i] };
+            if ( !$fill->($sock) ) {
+                skip 'platform no longer blocks a one-byte write when the hostile frame is judged', 1;
+                close $peer;
+                close $sock;
+                next;
+            }
             my $client = $record->( $sock, 'open' );
             $client->{in} = $masked->( 1, 1, $message );
             my $state = { clients => { $client->{fd} => $client },
@@ -1140,27 +1146,31 @@ SKIP: {
             close $sock;
         }
         my ( $sock, $peer ) = @{ $pairs[5] };
-        my $client = $record->( $sock, 'open' );
-        $client->{in} = $masked->( 1, 1, 'unsubscribe ws:collector:fix549.short' );
-        my $state = { clients => { $client->{fd} => $client },
-            producers => {}, cfg => { liveness_seconds => 6 } };
-        Developer::Dashboard::WebSocket::_consume_frames(
-            {}, $state, $client, $collectors, undef, undef );
-        my $rest = $client->{out};
-        my $payload = '';
-        if ( length($rest) >= 2 ) {
-            my $len  = unpack( 'C', substr( $rest, 1, 1 ) ) & 0x7F;
-            my $head = 2;
-            if ( $len == 126 ) { $len = unpack( 'n', substr( $rest, 2, 2 ) ); $head = 4 }
-            $payload = substr( $rest, $head, $len );
+        SKIP: {
+            skip 'platform no longer blocks a one-byte write when the refusal control is judged', 1
+              if !$fill->($sock);
+            my $client = $record->( $sock, 'open' );
+            $client->{in} = $masked->( 1, 1, 'unsubscribe ws:collector:fix549.short' );
+            my $state = { clients => { $client->{fd} => $client },
+                producers => {}, cfg => { liveness_seconds => 6 } };
+            Developer::Dashboard::WebSocket::_consume_frames(
+                {}, $state, $client, $collectors, undef, undef );
+            my $rest = $client->{out};
+            my $payload = '';
+            if ( length($rest) >= 2 ) {
+                my $len  = unpack( 'C', substr( $rest, 1, 1 ) ) & 0x7F;
+                my $head = 2;
+                if ( $len == 126 ) { $len = unpack( 'n', substr( $rest, 2, 2 ) ); $head = 4 }
+                $payload = substr( $rest, $head, $len );
+            }
+            my $env = eval { $JSON->decode($payload) };
+            ok( $state->{clients}{ $client->{fd} } && $client->{phase} eq 'open'
+                  && $env && ( $env->{identity} // '' ) eq 'ws:collector:fix549.short'
+                  && index( $env->{payload} // '', 'ws:collector:fix549.short' ) >= 0,
+                'refusal control: a short unheld identity is still refused by its exact name and the connection stands' )
+              or diag 'out ' . length( $client->{out} ) . ' phase ' . $client->{phase}
+                . ' payload ' . $payload;
         }
-        my $env = eval { $JSON->decode($payload) };
-        ok( $state->{clients}{ $client->{fd} } && $client->{phase} eq 'open'
-              && $env && ( $env->{identity} // '' ) eq 'ws:collector:fix549.short'
-              && index( $env->{payload} // '', 'ws:collector:fix549.short' ) >= 0,
-            'refusal control: a short unheld identity is still refused by its exact name and the connection stands' )
-          or diag 'out ' . length( $client->{out} ) . ' phase ' . $client->{phase}
-            . ' payload ' . $payload;
         close $peer;
         close $sock;
     }
@@ -1175,6 +1185,7 @@ SKIP: {
           if grep { !$_->[0] } @close_pairs;
 
         my ( $bad_sock, $bad_peer ) = @{ $close_pairs[0] };
+        $fill->($bad_sock);
         my $bad_client = $record->( $bad_sock, 'open' );
         $bad_client->{in} = $masked->( 1, 1, "ws:collector:\xFF" );
         my $bad_state = { clients => { $bad_client->{fd} => $bad_client },
@@ -1193,6 +1204,7 @@ SKIP: {
         close $bad_sock;
 
         my ( $echo_sock, $echo_peer ) = @{ $close_pairs[1] };
+        $fill->($echo_sock);
         my $echo_client = $record->( $echo_sock, 'open' );
         my $close_payload = pack( 'n', 1000 ) . 'client says bye';
         $echo_client->{in} = $masked->( 1, 8, $close_payload );
@@ -1212,6 +1224,7 @@ SKIP: {
         close $echo_sock;
 
         my ( $short_sock, $short_peer ) = @{ $close_pairs[2] };
+        $fill->($short_sock);
         my $short_client = $record->( $short_sock, 'open' );
         $short_client->{in} = $masked->( 1, 8, "\x03" );
         my $short_state = { clients => { $short_client->{fd} => $short_client },
@@ -1230,6 +1243,7 @@ SKIP: {
         close $short_sock;
 
         my ( $status_sock, $status_peer ) = @{ $close_pairs[3] };
+        $fill->($status_sock);
         my $status_client = $record->( $status_sock, 'open' );
         $status_client->{in} = $masked->( 1, 8, pack( 'n', 1005 ) );
         my $status_state = { clients => { $status_client->{fd} => $status_client },
@@ -1243,6 +1257,7 @@ SKIP: {
         close $status_sock;
 
         my ( $reason_sock, $reason_peer ) = @{ $close_pairs[4] };
+        $fill->($reason_sock);
         my $reason_client = $record->( $reason_sock, 'open' );
         $reason_client->{in} = $masked->( 1, 8, pack( 'n', 1000 ) . "\xFF" );
         my $reason_state = { clients => { $reason_client->{fd} => $reason_client },
@@ -1257,6 +1272,7 @@ SKIP: {
         close $reason_sock;
 
         my ( $overflow_sock, $overflow_peer ) = @{ $close_pairs[5] };
+        $fill->($overflow_sock);
         my $overflow_client = $record->( $overflow_sock, 'open', overflow => 1 );
         $overflow_client->{in} = $masked->( 1, 8, pack( 'n', 1000 ) . 'normal close' );
         my $overflow_state = { clients => { $overflow_client->{fd} => $overflow_client },
