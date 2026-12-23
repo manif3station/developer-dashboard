@@ -162,6 +162,10 @@ SKIP: {
 {
     local %ENV = %ENV;
     local @File::Spec::ISA = ('File::Spec::Win32');
+    local $ENV{HOME} = '/';
+    is( Developer::Dashboard::EnvLoader->_expand_env_value(
+            value => '~/cache', file => 'fixture', line_no => 1 ), '/cache',
+        'EnvLoader preserves a POSIX root separator when using Windows path rules' );
     local $ENV{HOME} = 'C:\\Users\\casey';
     is( Developer::Dashboard::EnvLoader->_expand_env_value(
             value => '~/../cache', file => 'fixture', line_no => 1 ),

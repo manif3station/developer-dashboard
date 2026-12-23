@@ -771,11 +771,8 @@ sub _expand_env_value {
             my $literal_paths = Developer::Dashboard::PathRegistry->new( home => $home_token );
             $value = $literal_paths->home_path( { literal_suffix => $tail } );
             $literal_home = $paths->home_path( { parent_levels => $parent_levels } );
-            if ( length($tail) ) {
-                my $path_separator = File::Spec->catdir( 'probe', 'child' ) =~ /\\/ ? '\\' : '/';
-                if ( $literal_home =~ /\Q$path_separator\E\z/ ) {
-                    $value =~ s/\Q$home_token\E\Q$path_separator\E/$home_token/;
-                }
+            if ( length($tail) && $literal_home =~ m{[\\/]\z} ) {
+                $value =~ s/\Q$home_token\E(?:\\|\/)/$home_token/;
             }
         }
     }
