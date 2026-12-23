@@ -20,6 +20,23 @@ use JSON::PP ();
 
 my $JSON = JSON::PP->new->utf8->allow_nonref;
 
+my $workflow_path = File::Spec->catfile(
+    $Bin, '..', '.github', 'workflows', 'issue-549-native-websocket.yml' );
+SKIP: {
+    skip 'repository workflow metadata is unavailable in a source distribution', 3
+      if !-f $workflow_path;
+    open my $workflow_fh, '<', $workflow_path or die "Cannot read $workflow_path: $!";
+    local $/;
+    my $workflow = <$workflow_fh>;
+    close $workflow_fh or die "Cannot close $workflow_path: $!";
+    my ($tools_step) = $workflow =~ /(^      - name: Require Unix liveness driver tools\n.*?)(?=^      - name:|\z)/ms;
+    ok( defined $tools_step, 'Unix proof has an explicit liveness driver tools check' );
+    like( $tools_step // '', qr/command -v node/,
+        'Unix proof fails clearly if Node is unavailable' );
+    like( $tools_step // '', qr/command -v timeout/,
+        'Unix proof fails clearly if timeout is unavailable' );
+}
+
 # Issue 549, ruled 17 Dec 2026: decode once at the boundary with
 # invalid sequences replaced by U+FFFD; a server ping rides the
 # liveness beat, any received frame stamps last-received, and 45
@@ -2544,7 +2561,9 @@ t/1177-issue549-websocket-unicode-liveness.t - Unicode and liveness pins
 Pins issue 549: byte-exact Unicode in data and names, invalid
 UTF-8 replaced by U+FFFD, half-open sockets reclaimed inside the
 liveness bound, ponging idle sockets kept, and valid, invalid,
-and backpressured close-frame handling.
+and backpressured close-frame handling. In a repository checkout it
+also pins that the Unix workflow requires Node and timeout rather
+than accepting skipped driver assertions as a green proof.
 
 =head1 WHY IT EXISTS
 

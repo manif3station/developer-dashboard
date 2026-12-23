@@ -120,6 +120,18 @@ jobs:
           gmake -j 10
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Require Unix liveness driver tools
+        if: runner.os != 'Windows'
+        run: |
+          command -v node >/dev/null 2>&1 || {
+            echo 'Node is required for the Issue 549 liveness driver.' >&2
+            exit 1
+          }
+          command -v timeout >/dev/null 2>&1 || {
+            echo 'GNU timeout is required for the Issue 549 liveness driver.' >&2
+            exit 1
+          }
+
       - name: Run Issue 549 liveness tests on Unix
         if: runner.os != 'Windows'
         run: prove -j 10 -blv t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
