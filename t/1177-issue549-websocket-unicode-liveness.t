@@ -2,6 +2,7 @@ use strict;
 use warnings;
 
 use Encode qw(encode_utf8 decode_utf8);
+use Errno ();
 use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
@@ -149,10 +150,12 @@ SKIP: {
     # A refusal naming a non-ASCII collector keeps its identity.
     Local::WebSocketProbe::ws_send_text( $sock,
         encode_utf8("ws:collector:no-\x{4E2D}") );
-    my @ref = _payloads( Local::WebSocketProbe::ws_collect_text( $sock, 4 ) );
+    my @raw_ref = Local::WebSocketProbe::ws_collect_text( $sock, 4 );
+    my @ref = _payloads(@raw_ref);
     ok( ( grep { ( $_->{identity} // '' ) eq "ws:collector:no-\x{4E2D}" } @ref ),
         'a non-ASCII refusal answers under its own identity' )
-      or diag 'refusal identities: '
+      or diag 'refusal frames: ' . join( ' | ', @raw_ref )
+        . '; identities: '
         . join( ' | ', map { encode_utf8( $_->{identity} // '?' ) } @ref );
     close $sock;
 
@@ -960,9 +963,22 @@ SKIP: {
     my $fill = sub {
         my ($sock) = @_;
         setsockopt( $sock, Socket::SOL_SOCKET(), Socket::SO_SNDBUF(), 4096 );
-        for ( 1 .. 400 ) {
-            my $w = syswrite( $sock, 'K' x 8192 );
-            return 1 if !defined $w;
+        # A large write can block while the platform still has
+        # room for a short close or refusal frame. Fill in smaller
+        # steps until even one byte is refused, or reject this pair
+        # as an unproven backpressure fixture.
+        for my $size ( 8192, 4096, 2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1 ) {
+            my $attempts = $size == 1 ? 16_384 : 400;
+            for ( 1 .. $attempts ) {
+                my $written = syswrite( $sock, 'K' x $size );
+                next if defined $written && $written > 0;
+                return 0 if defined $written;
+                my $errno = $! + 0;
+                return 0
+                  if $errno != Errno::EAGAIN() && $errno != Errno::EWOULDBLOCK();
+                return 1 if $size == 1;
+                last;
+            }
         }
         return 0;
     };
