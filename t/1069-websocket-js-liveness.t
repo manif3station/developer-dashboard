@@ -252,6 +252,10 @@ SKIP: {
         'withdrawing an accepted replacement offline does not revive its displaced spelling (issue 549)' );
     ok( $pd->{staleNamedRecoveryUsesDeclarationOrder},
         'stale recovery sends revived named declarations in the page declaration order (issue 549)' );
+    ok( $pd->{openCallbackPreservesDeclarationOrder},
+        'a declaration made by the reconnected callback follows older pending declarations (issue 549)' );
+    ok( $pd->{sharedHoldWithdrawalRevivesSibling},
+        'withdrawing a deduplicated sibling clears the current shared hold and permits a fresh declaration (issue 549)' );
     ok( !$pd->{reentrantCloseRetryArmed},
         'a close listener that closes and reconnects into a constructor failure arms no stale retry (issue 549)' );
     ok( !$pd->{lateCloseReconnectArmed},

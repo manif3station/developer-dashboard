@@ -324,6 +324,8 @@ function loadLibrary(transport) {
   let synchronousOpenCloseOldDeclarationCount = 0;
   let synchronousOpenCloseSuccessorDeclarationCount = 0;
   let staleNamedRecoveryUsesDeclarationOrder = false;
+  let openCallbackPreservesDeclarationOrder = false;
+  let sharedHoldWithdrawalRevivesSibling = false;
 
   const libD = loadLibrary(FakeWS);
   libD.connect({ url: 'ws://127.0.0.1:9/ws' });
@@ -631,6 +633,59 @@ function loadLibrary(transport) {
   staleNamedRecoveryUsesDeclarationOrder = recoverySecondAt >= 0
     && recoveryFirstAt > recoverySecondAt;
   libQ.close();
+
+  // A declaration made by a reconnected-state callback must join
+  // the same ordered replay as declarations already waiting for
+  // the successor. Otherwise the callback can become the last
+  // writer before an older declaration is replayed.
+  timers = [];
+  const libR = loadLibrary(FakeWS);
+  const openOlder = 'ws:cmd:open-order549:wsfixture.echoargs?older';
+  const openNewer = 'ws:cmd:open-order549:wsfixture.echoargs?newer';
+  libR.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const openR1 = FakeWS.last;
+  openR1.openNow();
+  openR1.close();
+  const openRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (openRetry) openRetry.fn();
+  const openR2 = FakeWS.last;
+  libR.subscribe(openOlder, () => {});
+  libR.onstate((state) => {
+    if (state === 'reconnected') libR.subscribe(openNewer, () => {});
+  });
+  openR2.openNow();
+  const openOlderAt = openR2.sent.indexOf(openOlder);
+  const openNewerAt = openR2.sent.indexOf(openNewer);
+  openCallbackPreservesDeclarationOrder = openOlderAt >= 0
+    && openNewerAt > openOlderAt;
+  libR.close();
+
+  // A historical replacement marker must not be mistaken for a
+  // replacement transmitted on this socket. After a new socket
+  // rejoins A's id, withdrawing deduplicated B must retire B locally
+  // and allow A to declare again on its next subscribe.
+  timers = [];
+  const libS = loadLibrary(FakeWS);
+  const sharedA = 'ws:cmd:shared-withdraw549:wsfixture.echoargs?alpha';
+  const sharedB = 'ws:cmd:shared-withdraw549:wsfixture.echoargs?beta';
+  libS.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const sharedS1 = FakeWS.last;
+  sharedS1.openNow();
+  libS.subscribe(sharedA, () => {});
+  libS.subscribe(sharedB, () => {});
+  libS.unsubscribe(sharedA);
+  libS.subscribe(sharedA, () => {});
+  sharedS1.close();
+  const sharedRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (sharedRetry) sharedRetry.fn();
+  const sharedS2 = FakeWS.last;
+  sharedS2.openNow();
+  libS.unsubscribe(sharedB);
+  libS.subscribe(sharedA, () => {});
+  sharedHoldWithdrawalRevivesSibling = sharedS2.sent.includes('ws:attach:shared-withdraw549:wsfixture.echoargs')
+    && sharedS2.sent.filter((item) => item === sharedA).length === 1;
+  libS.close();
+
   libP.unsubscribe(replacementNew);
   libP.connect({ url: 'ws://127.0.0.1:9/ws' });
   const replacementSuccessor = FakeWS.last;
@@ -676,6 +731,8 @@ function loadLibrary(transport) {
     synchronousOpenCloseOldDeclarationCount, synchronousOpenCloseSuccessorDeclarationCount,
     withdrawnReplacementPreservesRetirement,
     staleNamedRecoveryUsesDeclarationOrder,
+    openCallbackPreservesDeclarationOrder,
+    sharedHoldWithdrawalRevivesSibling,
     reentrantCloseRetryArmed, lateCloseReconnectArmed, lateCloseTimerDelays, lateCloseStates });
   libF.close();
   Date.now = realNow;

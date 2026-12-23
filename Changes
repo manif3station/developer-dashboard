@@ -35,7 +35,12 @@ Unreleased
     now sends revived named declarations in page declaration order, offline
     withdrawal preserves accepted replacement history separately from current
     socket transmission evidence, and bounded close drains release incomplete
-    fragmented input. Windows native proof now requires Node so skipped client
+    fragmented input. Declarations from reconnected-state callbacks join the
+    ordered replay, preserving page order when older declarations are pending.
+    Withdrawing a
+    deduplicated sibling after a shared attach now uses current-socket evidence
+    to clear the remaining sibling's local liveness. Windows native proof now
+    requires Node so skipped client
     assertions cannot count as a pass. The macOS ARM64 proof now uses GitHub's
     current macOS 26 native runner after the macOS 15 job remained unassigned
     and was cancelled without running tests. The malformed-close backpressure

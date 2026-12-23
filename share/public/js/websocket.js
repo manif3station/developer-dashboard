@@ -1275,6 +1275,12 @@
       if (!staleTimer && setIntervalFn) staleTimer = setIntervalFn(checkStale, 1000);
       var state = hasConnected ? 'reconnected' : 'open';
       hasConnected = true;
+      // Subscriptions made by this state callback must join
+      // the ordered replay below. Sending one immediately
+      // would let a newer callback declaration go out before
+      // an older pending declaration and reverse the server's
+      // last-writer order (issue 549).
+      ws._d2OpeningReplay = true;
       fireState(state);
       // An open-state callback may explicitly close this
       // connection and immediately start its successor. Do
@@ -1343,6 +1349,7 @@
         sub.transmitted = true;
         if (isColonCmd(identity)) sub.replacementTransmitted = true;
       });
+      ws._d2OpeningReplay = false;
     };
     ws.onmessage = function (event) { route(event.data, ws); };
     // The close path, shared by the close event and the
@@ -1672,7 +1679,7 @@
           // A stale socket is waiting for close recovery. Keep a
           // fresh declaration for that successor instead of
           // executing it once here and again during replay.
-          if (!socket._d2StaleClose) {
+          if (!socket._d2StaleClose && !socket._d2OpeningReplay) {
             socket.send(identity);
             sub.transmitted = true;
             if (isColonCmd(identity)) sub.replacementTransmitted = true;
@@ -1762,7 +1769,8 @@
         // The socket-scoped mark is cleared on close. Keep
         // accepted replacement history independently so an
         // offline withdrawal can still retire what it displaced.
-        var wasTransmitted = !!sub.replacementTransmitted;
+        var wasAcceptedReplacement = !!sub.replacementTransmitted;
+        var transmittedOnCurrentSocket = !!sub.transmitted;
         withdrawDeclaration(identity);
         // Withdrawing a replacement the server accepted -
         // its verb went out and no refusal came back -
@@ -1776,7 +1784,7 @@
         // before its verb ever went out displaced nothing
         // on the server, and its group's entries stand
         // untouched.
-        if (wasLatest && wasTransmitted) {
+        if (wasLatest && wasAcceptedReplacement) {
           retireDisplacedEntries(identity);
         }
         // The ruled dual (issue 437): withdrawing an entry
@@ -1793,7 +1801,7 @@
         // resubscribe is a clean revival. The transmitted
         // withdrawals above keep their own ground, the
         // 317 displacement, untouched by this.
-        if (!wasTransmitted && socket && socket.readyState === 1) {
+        if (!transmittedOnCurrentSocket && socket && socket.readyState === 1) {
           var bare = bareForm(identity);
           Object.keys(subscriptions).forEach(function (other) {
             if (other !== identity && bareForm(other) === bare) {
@@ -1934,7 +1942,8 @@
         }
       }
       sub.live = true;
-      if (socket && socket.readyState === 1 && !socket._d2StaleClose) {
+      if (socket && socket.readyState === 1 && !socket._d2StaleClose
+          && !socket._d2OpeningReplay) {
         socket.send(identity);
         sub.transmitted = true;
         if (isColonCmd(identity)) sub.replacementTransmitted = true;

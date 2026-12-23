@@ -153,8 +153,13 @@ If an open-state callback closes and immediately reconnects, the retired
 handler stops before replay so only the successor sends declarations.
 Named declarations revived during stale recovery replay in the page's latest
 declaration order, so the final replacement remains the run selected by the
-page. A transmitted replacement keeps separate history after its socket closes,
-allowing an offline withdrawal to retire the older spelling it displaced
+page. Declarations made by reconnected-state callbacks join that ordered replay,
+preserving page order when older declarations are pending. A replacement's
+historical acceptance remains separate from current-socket transmission: withdrawing a
+deduplicated sibling after an attach clears the shared hold, allowing the
+remaining spelling to declare a fresh run. A transmitted replacement keeps
+separate history after its socket closes, allowing an offline withdrawal to
+retire the older spelling it displaced
 without treating it as transmitted on a new socket. Entering the bounded close
 drain also releases any incomplete fragmented input payload.
 Elapsed-time checks use a monotonic clock. The protocol ping and application

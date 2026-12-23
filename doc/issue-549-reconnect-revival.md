@@ -33,6 +33,13 @@ withdrawal still retires the earlier declaration it displaced, while the
 successor starts with no stale current-socket transmission mark. When stale
 recovery revives more than one named spelling, replay follows the page's latest
 declaration order so the server's last-writer order matches the page's choice.
+Subscriptions declared by reconnected-state callbacks join that same ordered
+replay, so a newer callback declaration cannot go out before an older pending
+one.
+When a reconnect has rejoined a command id with a shared attach, withdrawing a
+deduplicated sibling uses its current-socket transmission mark to clear the
+remaining sibling's local liveness. A later page subscription then sends a
+fresh declaration instead of assuming the server still holds the detached run.
 
 The bounded server close drain needs only pending output. Entering the drain
 clears both the raw input buffer and any incomplete fragmented message payload,

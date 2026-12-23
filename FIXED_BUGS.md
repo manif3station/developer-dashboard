@@ -36,6 +36,11 @@
   proof path filter covers both ticket liveness drivers. A replacement
   withdrawn offline no longer lets its displaced spelling replay, and stale
   recovery sends revived named spellings in the page's declaration order.
+  Declarations made by reconnected-state callbacks now join that order instead
+  of overtaking older pending declarations. A deduplicated sibling's historical
+  replacement acceptance no longer hides that it was not transmitted on the
+  current socket, so withdrawing it after a shared attach clears the remaining
+  sibling's local liveness and permits a fresh declaration.
   Bounded close drains clear unfinished fragment payloads, and the Windows
   proof fails when Node is missing instead of counting skipped client
   assertions as a pass. The macOS proof now uses GitHub's current native
