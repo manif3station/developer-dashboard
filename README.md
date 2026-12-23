@@ -259,6 +259,14 @@ tmux prompt behaviour, where a `tmux` binary stands to run it in. In a `d2 works
 two-line bottom status block. The second row keeps tmux's session and window
 list.
 
+The compiled prompt engine counts valid UTF-8 code points when it decides
+whether collector text fits the tmux status width. Each malformed or
+truncated byte counts once, and the engine does not read beyond the NUL
+terminator; valid UTF-8 output is unchanged.
+The engine and ticket pin share the portable bounds helpers in
+`xlib/Utf8Bounds.h`; native Windows runs compile those helpers directly, while
+the full tmux renderer pin runs on Unix.
+
 The inline
 prompt suppresses indicator fragments with `d2 ps1 --no-indicators`.
 
@@ -689,6 +697,8 @@ Start the local app:
 
 Open the root path with no bookmark path to get the free-form bookmark editor directly. The browser now splits bookmark sections into separate editor blocks instead of making you manage one long source textarea by hand, but it still saves the same on-disk bookmark file format behind the scenes.
 
+An existing bookmark that the editor cannot read is shown as uneditable. Save, Play, and autosave are refused without changing it, including when the bookmark shares a direct route with a skill page. Invalid write targets, including non-directory ancestors in the active layer, retain PageStore's 400 response. The recovery link opens a blank editor even when the saved index page is the ordinary root destination.
+
 If you start the web service with `d2 serve --no-editor` or `d2 serve --no-endit`, the browser stays read-only instead and direct editor/source routes are blocked.
 
 If you start it with `d2 serve --no-indicators` or `d2 serve --no-indicator`, the right-top browser chrome is cleared while normal page rendering still works.
@@ -700,6 +710,13 @@ Stop the local app and collector loops:
 Interactive terminal runs now print a task board on `stderr` first, then
 mark each stop step as it finishes so the command does not appear hung while
 the runtime waits for managed shutdown.
+
+Stop returns success only after its owned web process family is confirmed
+gone. It waits up to 10 seconds after TERM, sends KILL only to members whose
+identity still matches, then confirms for up to 5 further elapsed seconds.
+An already-gone family returns without waiting. If a member or collector
+survivor cannot be confirmed, `d2 stop` names it and exits non-zero; it does
+not signal another runtime's process.
 
 Restart the local app and configured collector loops:
 
@@ -736,6 +753,8 @@ Exact-loopback admin requests do not show a Logout link.
 # SECURITY
 
 Security-sensitive changes require an OWASP ASVS review and a cross-check against the OWASP Top 10, alongside repository security checks. The repository checklist still lists the fourteen ASVS 4.0 chapters; OWASP ASVS 5.0.0 has seventeen, and the remap of the checklist and its evidence to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
+
+The CPAN audit gate checks Perl source in `app.psgi`, `bin`, `lib` and `share`. Its disposition guards ignore POD, text after `__END__` or `__DATA__`, comments and JavaScript, while retaining the executable Dancer2, XSendfile and File::Temp activation forms. Source symlinks and scan errors stop the gate explicitly rather than being followed or ignored.
 
 # SEE ALSO
 

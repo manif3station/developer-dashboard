@@ -193,3 +193,30 @@ The body was rendered in a headless Chromium at 1280 x 940, a
 little taller than the capture before it so the whole CODE1 block
 stands in frame. Username and date-time in the status strip are
 volatile, as before.
+
+Replaced again at the issue 807 build ae62aa58e
+(test/issue807-bookmark-rail-line), under the rule that a
+design-carrying pull request is documented with a screenshot
+of the working branch as built, never the design mock:
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory, in an isolated network
+  namespace so the status strip carries the loopback address only
+  status 200, page body 108,510 bytes - BOOKMARK's purpose
+  line now reads "The name this page is saved under.", the old
+  line appearing nowhere in the body.
+
+Viewed beside the standing 18 Dec 2026 capture before this
+entry was written: that picture was older than this branch in
+more than the BOOKMARK line, so no "everything else unchanged"
+claim stands. The new capture also shows the branch as it
+stands - the "Start a new page" welcome, the longer ICON and
+HEAD purpose lines, "The visible page content." for HTML,
+CODE2 then CODE3 upward under How Tab works, and the How
+saving works panel - all merged work the standing picture
+predated, none of it changed by issue 807 itself, whose
+product diff is the one BOOKMARK string.
+
+The body was rendered in a headless Chromium at 1280 x 940.
+Username and date-time in the status strip are volatile, as
+before. Desktop capture only; no phone claim stands on it.

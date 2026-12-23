@@ -506,12 +506,23 @@ SKIP: {
     my $plan0 = $s0->_collector_sync_plan( { name => 'jobonly', indicator => {} }, collector_order => 0 );
     is( $plan0->{candidate}{name}, 'jobonly', '_collector_sync_plan resolves the indicator name from the job when the indicator has none' );
 
-    # 524 A-false: a corrupt (array) local indicator is not a hash.
+    # Issue 785: a corrupt (array) local indicator is derived state and
+    # reads exactly as missing, so its plan is the missing file's plan
+    # field for field and the sync write heals it in place (t/1284).
+    # A reader that surfaces the array again, dies on it, or carries any
+    # of it into the plan reds this cell.
     my ( $s, $p ) = fresh_store();
     my ($root) = $p->indicators_roots;
     plant( $root, 'arrplan', [ 1, 2, 3 ] );
-    my $died = eval { $s->_collector_sync_plan( { name => 'arrplan', indicator => { name => 'arrplan' } } ); 1 } ? 0 : 1;
-    ok( $died, '_collector_sync_plan surfaces a corrupt array indicator rather than healing it' );
+    my ( $sm, $pm ) = fresh_store();
+    my $job = { name => 'arrplan', indicator => { name => 'arrplan' } };
+    my $plan = eval { $s->_collector_sync_plan($job) };
+    my $plan_err = $@;
+    is_deeply(
+        [ $plan_err, $plan ],
+        [ '', $sm->_collector_sync_plan($job) ],
+        '_collector_sync_plan plans a corrupt array indicator exactly as missing, needs_write and all'
+    ) or diag "error=$plan_err";
 }
 
 # ---------------------------------------------------------------------------

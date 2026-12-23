@@ -1,0 +1,118 @@
+name: Issue 756 native platform proof
+
+# One-time native runner evidence for issue 756. This workflow is not
+# repository-wide CI and must not be repurposed for other ticket branches.
+
+on:
+  pull_request:
+    branches:
+      - revolution
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-756-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-platform-proof:
+    name: ${{ matrix.name }}
+    if: github.event_name != 'pull_request' || github.head_ref == 'codex/issue-756'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            runner: ubuntu-24.04
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+          - name: macOS ARM64
+            runner: macos-15
+          - name: Windows AMD64
+            runner: windows-2025
+
+    steps:
+      - name: Check out ticket branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up threaded Perl 5.40
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+
+      - name: Install declared dependencies
+        if: runner.os != 'Windows'
+        run: cpanm --installdeps --notest .
+
+      - name: Install declared dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          # Strawberry c\bin contains both Expat DLLs and the native compiler.
+          $strawberryBin = Join-Path $strawberryRoot 'c\bin'
+          if (!(Test-Path (Join-Path $expatInclude 'expat.h')) -or !(Test-Path $expatLibrary)) {
+            throw "Strawberry Perl Expat development files missing: $expatInclude / $expatLibrary"
+          }
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          $env:PATH = "$strawberryBin;$env:PATH"
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Build XS and native targets
+        if: runner.os != 'Windows'
+        run: |
+          perl Makefile.PL || {
+            exit_code=$?
+            echo "perl Makefile.PL failed with exit code ${exit_code}" >&2
+            exit "$exit_code"
+          }
+          make -j 10 || {
+            exit_code=$?
+            echo "make -j 10 failed with exit code ${exit_code}" >&2
+            exit "$exit_code"
+          }
+
+      - name: Build XS and native targets on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryTools = Join-Path $strawberryRoot 'c\bin'
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          if (!(Test-Path (Join-Path $strawberryTools 'gcc.exe'))) {
+            throw "Strawberry Perl compiler missing: $strawberryTools\gcc.exe"
+          }
+          if (!(Test-Path (Join-Path $expatInclude 'expat.h')) -or !(Test-Path $expatLibrary)) {
+            throw "Strawberry Perl Expat development files missing: $expatInclude / $expatLibrary"
+          }
+          $env:PATH = "$strawberryTools;$env:PATH"
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          $gcc = (Get-Command gcc).Source
+          Write-Host "Native compiler: $gcc"
+          if (!$gcc.StartsWith($strawberryTools, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Unexpected Windows compiler selected: $gcc"
+          }
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gmake -j 10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Issue 756 test
+        run: prove -j 10 -b -lv t/1127-issue365-design-conformance-remainder.t

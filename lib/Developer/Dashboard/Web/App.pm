@@ -19,9 +19,9 @@ use URI::Escape qw(uri_escape uri_unescape);
 use Cwd qw(abs_path);
 use Time::HiRes ();
 use bytes ();
-use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path);
+use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path _ancestor_walk_at_bound _ancestor_walk_examinable);
 
-use Developer::Dashboard::JSON qw(json_encode);
+use Developer::Dashboard::JSON qw(json_encode json_encode_with_options json_encode_stored);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
 use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
@@ -247,6 +247,135 @@ sub _csrf_forbidden_response {
     ];
 }
 
+
+# _accept_parts($text, $separator)
+# Issue 740: split one Accept list on a separator that stands
+# outside any quoted string, honouring quoted-pair escapes, so
+# a comma or semicolon inside a parameter value is data and
+# never a new entry or parameter. A quote left open keeps the
+# rest whole and is named, never guessed closed.
+# Input: text, one separator character.
+# Output: list of [part, unclosed-quote boolean].
+sub _accept_parts {
+    my ( $text, $separator ) = @_;
+    my @parts;
+    my $part   = '';
+    my $quoted = 0;
+    my @chars  = split //, $text;
+    while (@chars) {
+        my $char = shift @chars;
+        if ( $quoted && $char eq '\\' && @chars ) { $part .= $char . shift @chars; next }
+        if ( $char eq '"' ) { $quoted = !$quoted; $part .= $char; next }
+        if ( !$quoted && $char eq $separator ) { push @parts, [ $part, 0 ]; $part = ''; next }
+        $part .= $char;
+    }
+    push @parts, [ $part, $quoted ? 1 : 0 ];
+    return @parts;
+}
+
+# _browser_navigation()
+# Issue 740: a browser navigation is a GET whose Accept
+# explicitly lists text/html with a non-zero quality. The
+# request judged is the outermost one that arrived, so an
+# internal bookmark forward re-dispatched as GET never shells
+# an outer POST or HEAD. Every text/html entry and every q
+# parameter on it, name case-insensitive, is judged whole:
+# any q=0, malformed quality or unclosed quote anywhere on
+# text/html is doubt, and doubt, no Accept, wildcards and
+# every other method keep the standing body byte for byte, so
+# no machine client is ever reshelled on a guess. A fault on
+# another media type says nothing about text/html.
+# Input: none. Output: boolean.
+sub _browser_navigation {
+    my ($self) = @_;
+    my $request = $self->{_error_shell_request} || return 0;
+    return 0 if uc( $request->{method} || 'GET' ) ne 'GET';
+    my $accept = ( $request->{headers} || {} )->{accept};
+    return 0 if !defined $accept || ref $accept;
+    my $html = 0;
+    for my $entry ( _accept_parts( $accept, ',' ) ) {
+        my @parts = _accept_parts( $entry->[0], ';' );
+        my $media = lc( _trim( ( shift @parts )->[0] // '' ) );
+        next if $media ne 'text/html';
+        return 0 if $entry->[1];
+        $html = 1;
+        for my $param (@parts) {
+            if ( $param->[0] !~ /\A\s*([^=\s]+)\s*=\s*(.*?)\s*\z/s ) {
+                return 0 if $param->[0] =~ /\A\s*q(?:\s|\z)/i;
+                next;
+            }
+            my ( $name, $value ) = ( $1, $2 );
+            next if lc($name) ne 'q';
+            return 0
+              if $value !~ /\A(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)\z/
+              || $value + 0 == 0;
+        }
+    }
+    return $html;
+}
+
+# _error_shell_response($status, $heading, $sentence)
+# Issue 740: the one approved error shell, built only at the
+# in-scope seats for a browser navigation. Heading and
+# sentence arrive fixed by the seat (the 404 path already
+# percent-encoded once), so no query, token, cookie or
+# filesystem path can ride into it. No script, no external
+# asset. The style is Ada's pass-39 mock exact, browser
+# h1 and p defaults and all, plus the one prescribed
+# focus-visible outline: no phone media, no overflow-wrap
+# and no silent design improvement, so the built page is
+# the approved page (Ada FAIL and Ryan rulings, 20 Dec 2026).
+# Input: status, exact heading, exact sentence.
+# Output: HTML response array reference at that status.
+sub _error_shell_response {
+    my ( $status, $heading, $sentence ) = @_;
+    for my $text ( $heading, $sentence ) {
+        $text =~ s/&/&amp;/g;
+        $text =~ s/</&lt;/g;
+        $text =~ s/>/&gt;/g;
+    }
+    return [ $status, 'text/html; charset=utf-8', <<"HTML" ];
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Developer Dashboard</title>
+  <style>
+    body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; background: #f7f9fb; margin: 0; color: #1c2733; }
+    header { background: #16212e; color: #ffffff; padding: 16px 20px; font-weight: 700; }
+    main { max-width: 460px; margin: 60px auto; background: #ffffff; border: 1px solid #d5dde5; border-radius: 12px; padding: 24px; }
+    a.btn { display: inline-block; margin-top: 14px; background: #2273c2; color: #ffffff; text-decoration: none; border-radius: 8px; padding: 11px 18px; font-weight: 600; }
+    a.btn:focus-visible { outline: 3px solid #16212e; outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <header>Developer Dashboard</header>
+  <main>
+    <h1>$heading</h1>
+    <p>$sentence</p>
+    <a class="btn" href="/">Go to the dashboard</a>
+  </main>
+</body>
+</html>
+HTML
+}
+
+# _not_found_shell_or_standing($self, $path)
+# Issue 740: the in-scope 404 seats alone. The shown address
+# is the path only, percent-encoded once segment by segment,
+# so hostile markup, spaces, quotes and non-ASCII never
+# reflect raw and a literal percent is never decoded again.
+# Input: request path. Output: shell or standing plain 404.
+sub _not_found_shell_or_standing {
+    my ( $self, $path ) = @_;
+    return [ 404, 'text/plain; charset=utf-8', "Not found\n" ]
+      if !$self->_browser_navigation;
+    my $shown = join '/', map { uri_escape($_) } split m{/}, _utf8_bytes( $path // '/' ), -1;
+    return _error_shell_response( 404, 'This page does not exist',
+        "Nothing is saved at $shown. Check the address, or go to the dashboard." );
+}
+
 # _transient_url_tokens_allowed()
 # Reports whether tokenized transient web execution is enabled by environment.
 # Input: none.
@@ -334,7 +463,7 @@ sub _request_config_snapshot {
     my @skill_entries;
     my $watch_paths;
     $watch_paths = $self->_config_snapshot_watch_paths( \@skill_entries );
-    $portable_signature = $self->_config_snapshot_portable_signature( $watch_paths, \@skill_entries, $watcher ? 1 : 0 );
+    $portable_signature = $self->_config_snapshot_portable_signature( $watch_paths, \@skill_entries );
     if ( !$watcher ) {
         if ( ref($cached) eq 'HASH' ) {
             if ( defined $cached->{environment_signature} ) {
@@ -406,7 +535,7 @@ sub _request_config_snapshot {
     if ($watch_ready) {
         my @fresh_skill_entries;
         my $fresh_paths = $self->_config_snapshot_watch_paths( \@fresh_skill_entries );
-        my $fresh_portable_signature = $self->_config_snapshot_portable_signature( $fresh_paths, \@fresh_skill_entries, 1 );
+        my $fresh_portable_signature = $self->_config_snapshot_portable_signature( $fresh_paths, \@fresh_skill_entries );
         if ( join( "\0", @{$fresh_paths} ) eq join( "\0", @{$watch_paths} )
             && defined $portable_signature
             && $fresh_portable_signature eq $portable_signature
@@ -444,19 +573,24 @@ sub _request_config_snapshot {
 
 # _config_snapshot_portable_signature($watch_paths, $skill_entries)
 # Builds a cross-platform freshness signature for configuration snapshots.
-# Directory metadata catches layer and skill additions/removals. When native
-# filesystem notifications are unavailable, SHA-256 of every exact config
-# input catches same-size in-place edits regardless of timestamp resolution.
-# With a native watcher, high-resolution metadata provides a cheap guard against
-# delayed event delivery while the watcher remains the primary invalidator.
+# Directory metadata catches layer and skill additions/removals, and SHA-256
+# of every exact config input catches same-size in-place and utime-disguised
+# edits regardless of timestamp resolution, on every road: portable, native
+# watcher, and the watcher-rejected fallback. ctime (stat field 10) is
+# deliberately not signed. A just-closed file's ctime can refine forward by
+# sub-millisecond steps with no write (issue 761), so signing it rebuilt
+# unchanged snapshots; no bucket, tolerance or settle sleep can tell that
+# refinement from a disguised edit inside the same window, which is exactly
+# what the content digest decides. Device, inode, mode, size and mtime still
+# sign every directory and file, and a native watcher event still
+# invalidates in _request_config_snapshot().
 # Input: array reference of existing directories returned by
 # _config_snapshot_watch_paths(), and optional array reference of installed
-# skill entries captured during that same discovery pass, plus an optional true
-# value to omit content reads when a native watcher is active.
+# skill entries captured during that same discovery pass.
 # Output: deterministic SHA-256 signature string; filesystem read failures die
 #         visibly rather than allowing stale configuration to be reused.
 sub _config_snapshot_portable_signature {
-    my ( $self, $watch_paths, $skill_entries, $metadata_only ) = @_;
+    my ( $self, $watch_paths, $skill_entries ) = @_;
     die "Config snapshot watch paths must be an array reference\n"
       if ref($watch_paths) ne 'ARRAY';
     die "Config snapshot skill entries must be an array reference\n"
@@ -483,6 +617,26 @@ sub _config_snapshot_portable_signature {
             } @{ $skill->{layers} };
         }
     }
+    if ( blessed($paths) && $paths->can('nested_skill_entries') ) {
+
+        # Nested skill config is merged at every depth: Config
+        # _skill_config_entries() walks this same recursive enumerator and
+        # skips only the top-level (fewer than two segments) entries, which
+        # the installed layers above already sign. Mirror that selection
+        # exactly, disabled nested skills included in neither, so every
+        # config/config.json the merge can read is digested here however
+        # deep it stands. Their watched directories do not move on an
+        # in-place edit, so without this a nested edit, plain or disguised,
+        # served the old snapshot until a native event (issue 761). A
+        # depth cap or a one-level skills scan would leave deeper skills
+        # stale in the same way.
+        for my $nested ( $paths->nested_skill_entries ) {
+            next if ref($nested) ne 'HASH' || ref( $nested->{segments} ) ne 'ARRAY';
+            next if @{ $nested->{segments} } < 2;
+            next if !defined $nested->{dir} || ref( $nested->{dir} ) || $nested->{dir} eq '';
+            push @files, File::Spec->catfile( $nested->{dir}, 'config', 'config.json' );
+        }
+    }
     if ( blessed($paths) && $paths->can('current_project_root') ) {
         my $project = $config->{repo_root} || $paths->current_project_root;
         push @files, File::Spec->catfile( $project, '.developer-dashboard.json' )
@@ -496,7 +650,7 @@ sub _config_snapshot_portable_signature {
         my @stat = $self->_config_snapshot_stat($directory);
         die "Unable to inspect config snapshot directory '$directory': $!\n" if !@stat;
         push @inventory,
-          [ 'directory', $directory, @link_stat[ 0, 1, 2, 7, 9, 10 ], @stat[ 0, 1, 2, 7, 9, 10 ] ];
+          [ 'directory', $directory, @link_stat[ 0, 1, 2, 7, 9 ], @stat[ 0, 1, 2, 7, 9 ] ];
     }
     my %seen;
     for my $file ( sort grep { defined $_ && !ref($_) && $_ ne '' && !$seen{$_}++ } @files ) {
@@ -508,7 +662,7 @@ sub _config_snapshot_portable_signature {
         my @stat = $self->_config_snapshot_stat($file);
         die "Unable to inspect config snapshot file '$file': $!\n" if !@stat;
         my $digest;
-        if ( -f $file && !$metadata_only ) {
+        if ( -f $file ) {
             my $fh = $self->_config_snapshot_open($file);
             die "Unable to read config snapshot file '$file': $!\n" if !$fh;
             my $sha = Digest::SHA->new(256);
@@ -518,7 +672,7 @@ sub _config_snapshot_portable_signature {
             $digest = $sha->hexdigest;
         }
         push @inventory,
-          [ 'file', $file, @link_stat[ 0, 1, 2, 7, 9, 10 ], @stat[ 0, 1, 2, 7, 9, 10 ], $digest ];
+          [ 'file', $file, @link_stat[ 0, 1, 2, 7, 9 ], @stat[ 0, 1, 2, 7, 9 ], $digest ];
     }
     return sha256_hex( json_encode(\@inventory) );
 }
@@ -654,8 +808,10 @@ sub _config_snapshot_watch_paths {
     my $add = sub {
         my ($target) = @_;
         return if !defined $target || ref($target) || $target eq '';
+        return if !_ancestor_walk_examinable($target);
         my $directory = $target;
         while ( !-d $directory ) {
+            return if _ancestor_walk_at_bound($directory);
             my $parent = dirname($directory);
             return if $parent eq $directory;
             $directory = $parent;
@@ -669,7 +825,7 @@ sub _config_snapshot_watch_paths {
 
     my @runtime_roots = $paths->runtime_roots;
     $add->($_) for @runtime_roots;
-    $add->( dirname($_) ) for grep { defined $_ && $_ ne '' } @runtime_roots;
+    $add->( _ancestor_walk_at_bound($_) ? undef : dirname($_) ) for grep { defined $_ && $_ ne '' } @runtime_roots;
     if ( ref($paths) eq 'Developer::Dashboard::PathRegistry' ) {
         $add->($_) for $paths->config_roots( runtime_roots => \@runtime_roots );
         $add->($_) for $paths->skills_roots( runtime_roots => \@runtime_roots );
@@ -704,6 +860,7 @@ sub _config_snapshot_watch_paths {
             $at_boundary = $paths->_path_identity($cwd) eq $paths->_path_identity($stop_dir);
         }
         last if $at_boundary;
+        last if _ancestor_walk_at_bound($cwd);
         my $parent = dirname($cwd);
         last if $parent eq $cwd;
         $cwd = $parent;
@@ -745,6 +902,17 @@ sub _no_editor_response {
         'text/plain; charset=utf-8',
         "Dashboard serve is running in read-only no-editor mode.\n",
     ];
+}
+
+# _no_editor_shell_or_standing()
+# Issue 740: a browser GET refused read-only gets the shell;
+# every POST and machine request keeps the standing plain 403.
+# Input: none. Output: shell or standing 403 response.
+sub _no_editor_shell_or_standing {
+    my ($self) = @_;
+    return _no_editor_response() if !$self->_browser_navigation;
+    return _error_shell_response( 403, 'Editing is switched off',
+        'This dashboard is running read-only, so pages can be viewed but not edited.' );
 }
 
 # handle(%args)
@@ -928,6 +1096,9 @@ sub dispatch_request {
     $args{path} = _utf8_text( $args{path} ) if defined $args{path};
     my $path   = $args{path} || '/';
     my $method = uc( $args{method} || 'GET' );
+    # Issue 740: the outermost request decides the error shell;
+    # a bookmark forward re-dispatched as GET inherits it whole.
+    local $self->{_error_shell_request} = $self->{_error_shell_request} || \%args;
 
     if ( $path =~ m{^/app/(.+)$} ) {
         # PATH_INFO stands decoded once already, and validation
@@ -936,7 +1107,11 @@ sub dispatch_request {
         # BOOKMARK was acknowledged and then answered 400 at the
         # destination it named.
         my $invalid_id = $self->_invalid_saved_page_id_response($1);
-        return $invalid_id if $invalid_id;
+        return $self->_browser_navigation
+          ? _error_shell_response( 400, 'Invalid page id',
+              'That address cannot be a page. Check the address, or go to the dashboard.' )
+          : $invalid_id
+          if $invalid_id;
     }
 
     return $self->root_response(%args) if $path eq '/';
@@ -1024,7 +1199,7 @@ sub dispatch_request {
         return $custom_route;
     }
 
-    return [ 404, 'text/plain; charset=utf-8', "Not found\n" ];
+    return $self->_not_found_shell_or_standing($path);
 }
 
 # _invalid_saved_page_id_response($id)
@@ -1262,6 +1437,8 @@ sub _handle_login {
             'text/html; charset=utf-8',
             $self->{auth}->login_page(
                 message     => 'Invalid username or password.',
+                failed      => 1,
+                username    => $form{username},
                 redirect_to => $redirect_to,
             ),
         ];
@@ -1373,6 +1550,7 @@ sub authorized_login_redirect_response {
 # Output: response array reference.
 sub root_response {
     my ( $self, %args ) = @_;
+    local $self->{_error_shell_request} = $self->{_error_shell_request} || \%args;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $path = $args{path} || '/';
     my $headers = $args{headers} || {};
@@ -1389,7 +1567,7 @@ sub root_response {
         # to a mode the route accepted.
         my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
         return _invalid_mode_response() if $bad_mode;
-        return _no_editor_response() if $self->_editor_disabled;
+        return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
         $mode ||= 'edit';
         my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
         my $page = _instruction_page_or_undef($instruction);
@@ -1444,6 +1622,23 @@ sub root_response {
                     page        => $page,
                     instruction => $instruction,
                     words       => _invalid_page_id_words(),
+                    path        => $path,
+                    remote_addr => $args{remote_addr},
+                    headers     => $headers,
+                    body_params => $body_params,
+                );
+            }
+            if ( !$outcome[0] && defined $outcome[2] ) {
+                # Issue 725: autosave is told in its own JSON, a
+                # form save keeps the typed text standing in the
+                # refused editor at 409, nothing executed.
+                return $self->_autosave_ack_response( 409, undef, $outcome[2] )
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                return $self->_refused_save_editor_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    status      => 409,
+                    words       => $outcome[2],
                     path        => $path,
                     remote_addr => $args{remote_addr},
                     headers     => $headers,
@@ -1508,8 +1703,16 @@ sub root_response {
         return $self->_page_response( $page, $mode );
     }
 
-    if ( my $token = $params->{token} ) {
-        return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
+    if ( defined $params->{token} && length $params->{token} ) { my $token = $params->{token};
+        # Issue 740: the root token road alone shells for a
+        # browser, real and garbage tokens byte-identical and
+        # the token nowhere in it; the query-instruction and
+        # Ajax transient refusals keep their standing bytes.
+        return $self->_browser_navigation
+          ? _error_shell_response( 403, 'This link needs token URLs switched on',
+              'The owner can switch them on with DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.' )
+          : _transient_url_forbidden_response()
+          if !_transient_url_tokens_allowed();
         # Issue 658: judged before the page is even loaded, the
         # body beside the query, so an unknown or contradicted
         # mode refuses without executing first, no-editor
@@ -1517,7 +1720,7 @@ sub root_response {
         my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
         return _invalid_mode_response() if $bad_mode;
         $mode ||= 'edit';
-        return _no_editor_response() if $self->_editor_disabled && $mode eq 'source';
+        return $self->_no_editor_shell_or_standing if $self->_editor_disabled && $mode eq 'source';
         $mode = 'render' if $self->_editor_disabled && $mode eq 'edit';
         my $page = $self->{pages}->load_transient_page($token);
         $page->{meta}{raw_instruction} = $page->canonical_instruction;
@@ -1538,6 +1741,12 @@ sub root_response {
         return $self->_page_response( $page, $mode );
     }
 
+    # The recovery link from an uneditable entry must reach the
+    # blank editor even when the normal root redirects to a saved
+    # index page. Other root requests keep their usual redirect.
+    return $self->_blank_editor_response
+      if defined $params->{new_page} && $params->{new_page} eq '1';
+
     if ( $self->_saved_page_exists('index') ) {
         return [
             302,
@@ -1547,7 +1756,7 @@ sub root_response {
         ];
     }
 
-    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     return $self->_blank_editor_response;
 }
 
@@ -1587,7 +1796,7 @@ sub legacy_ajax_response {
 # Output: response array reference.
 sub legacy_ajax_file_response {
     my ( $self, %args ) = @_;
-    my $ajax_file = $args{ajax_file} || '';
+    my $ajax_file = $args{ajax_file} // '';
     my ( $params, $body_params ) = $self->_request_params(%args);
     my %request_params = ( %{$params}, %{$body_params}, file => $ajax_file );
     return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%request_params );
@@ -1605,8 +1814,8 @@ sub legacy_ajax_file_response {
 # Output: response array reference.
 sub skill_ajax_file_response {
     my ( $self, %args ) = @_;
-    my $skill_name = $args{skill_name} || '';
-    my $ajax_file  = $args{ajax_file}  || '';
+    my $skill_name = $args{skill_name} // '';
+    my $ajax_file  = $args{ajax_file}  // '';
     return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if $skill_name eq '';
     my %params = _parse_query( $args{query} || '' );
     my %body_params = _parse_query( $args{body} || '' );
@@ -1638,7 +1847,7 @@ sub skill_ajax_file_response {
 # Output: response array reference.
 sub prefixed_ajax_file_response {
     my ( $self, %args ) = @_;
-    my $ajax_path = $args{ajax_path} || '';
+    my $ajax_path = $args{ajax_path} // '';
     my @segments = grep { $_ ne '' } split m{/+}, $ajax_path;
     if ( my $spec = $self->_resolve_skill_route_spec(@segments) ) {
         my $ajax_file = join '/', @{ $spec->{route_segments} || [] };
@@ -1857,7 +2066,7 @@ sub static_file_response {
 sub prefixed_static_file_response {
     my ( $self, %args ) = @_;
     my $type = $args{type} || '';
-    my $file = $args{file} || '';
+    my $file = $args{file} // '';
     my @segments = grep { $_ ne '' } split m{/+}, $file;
     if ( my $spec = $self->_resolve_skill_route_spec(@segments) ) {
         my $skill_file = join '/', @{ $spec->{route_segments} || [] };
@@ -1899,11 +2108,11 @@ sub legacy_app_response {
 # Output: response array reference.
 sub skill_route_response {
     my ( $self, %args ) = @_;
-    my $skill_name = $args{skill_name} || '';
-    my $route = $args{route} || '';
+    my $skill_name = $args{skill_name} // '';
+    my $route = $args{route} // '';
     
-    return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if !$skill_name;
-    return [ 400, 'text/plain; charset=utf-8', "Invalid skill route\n" ] if !$route;
+    return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if (!defined $skill_name || $skill_name eq '');
+    return [ 400, 'text/plain; charset=utf-8', "Invalid skill route\n" ] if $route eq '';
 
     my $dispatcher = Developer::Dashboard::SkillDispatcher->new( paths => $self->{pages} ? $self->{pages}{paths} : undef );
     my ( $query_params, $body_params ) = $self->_request_params(%args);
@@ -1930,9 +2139,9 @@ sub skill_route_response {
 # Output: response array reference.
 sub skill_static_file_response {
     my ( $self, %args ) = @_;
-    my $skill_name = $args{skill_name} || '';
+    my $skill_name = $args{skill_name} // '';
     my $type       = $args{type}       || '';
-    my $file       = $args{file}       || '';
+    my $file       = $args{file}       // '';
     return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if $skill_name eq '';
     my $skill_file = $self->_skill_static_file_path( $skill_name, $type, $file );
     return $self->_serve_static_file_at_path(
@@ -1952,7 +2161,7 @@ sub transient_action_response {
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $headers = $args{headers} || {};
     my $path = $args{path} || '/action';
-    if ( my $atoken = $params->{atoken} ) {
+    if ( defined $params->{atoken} && length $params->{atoken} ) { my $atoken = $params->{atoken};
         return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
         return $self->_encoded_action_response(
             token  => $atoken,
@@ -1960,9 +2169,9 @@ sub transient_action_response {
         );
     }
 
-    my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} || '' );
+    my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} // '' );
     return _transient_url_forbidden_response() if $token ne '' && !_transient_url_tokens_allowed();
-    my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} || '' );
+    my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} // '' );
     my $page = $self->{pages}->load_transient_page($token);
     $page = $self->_page_with_runtime_state(
         $page,
@@ -1986,7 +2195,7 @@ sub transient_action_response {
 # Output: response array reference.
 sub page_source_response {
     my ( $self, %args ) = @_;
-    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $page = $self->_load_editable_named_page( $args{id} );
     return [ 404, 'text/plain; charset=utf-8', "Not found\n" ] if !$page;
@@ -2099,16 +2308,230 @@ sub _form_ordering_conflict_response {
     );
 }
 
+# Issue 725: an entry the editor never loaded is never saved
+# over. The destination is judged on the disk at save time, by
+# the validated BOOKMARK target alone, at the one funnel both
+# editor callers save through - route, mode, carrier and typed
+# text never decide it, so the root door, a rename onto the
+# entry, inert autosave, Play and a carrier carrying the
+# standing revision all meet the same judgement. Standing is
+# a leaf on the disk, never a successful load and never a
+# regular file alone: raw, corrupt, empty, binary and
+# unreadable entries all stand, a FIFO, socket or device leaf
+# stands exactly as they do, and a corrupt skill file stands
+# where every loader fails. A non-regular leaf is judged by
+# lstat alone, never opened - opening a FIFO would block - and
+# never renamed over. A saved page that loads is editable and
+# saves whole, skill behind it or none; a skill file standing
+# with no saved page over it is never shadowed, direct or
+# through its bookmarks/ alias. meta.codes, meta.head and
+# meta.icon are bookmark data, never written by the editor by
+# name, whatever they hold or whether they stand, in any case
+# spelling, so a case-insensitive disk is never a way in.
+# A symlink or directory leaf keeps the write road's own exact
+# 400 (698: no page stands under a directory), and an
+# id validation refuses keeps its own refusal: this judgement
+# answers only where the disk itself is the cause. No backup,
+# history or staging copy is made - nothing is written at all.
+# The pre-check stands outside the per-page ordering lock, so a
+# carrier save is base-caught there and a legacy save racing a
+# file landing in the same instant is the named limit.
+my $UNEDITABLE_ENTRY_WORDS =
+  'An entry already stands at this bookmark address that the editor cannot edit, '
+  . 'so nothing was saved or changed. Your edit stands below - choose another '
+  . 'BOOKMARK, or change or remove the entry on disk first.';
+my $SKILL_ENTRY_WORDS =
+  'A skill page already stands at this bookmark address and the editor cannot edit '
+  . 'it here, so nothing was saved or changed. Your edit stands below - choose '
+  . 'another BOOKMARK.';
+my $META_ENTRY_WORDS =
+  'This bookmark name is reserved for dashboard data the editor cannot edit: an '
+  . 'entry standing under it, or none, is never written by the editor, and '
+  . 'nothing was saved or changed. Your edit stands below - choose another BOOKMARK.';
+
+# _skill_file_standing($id)
+# Whether a skill dashboard file stands for one id, direct or
+# through its bookmarks/ alias in its place only, judged by the
+# dispatcher's own location face so corrupt content stands
+# exactly as valid content does. Route lookup errors propagate so
+# a broken dispatcher cannot turn a standing skill file into a
+# saveable missing destination.
+# Input: canonical page id. Output: boolean.
+sub _skill_file_standing {
+    my ( $self, $id ) = @_;
+    my @ids = ($id);
+    my @segments = grep { $_ ne '' } split m{/+}, $id;
+    my $spec = $self->_resolve_skill_route_spec(@segments);
+    my @route = $spec ? @{ $spec->{route_segments} || [] } : ();
+    if ( $spec && @route > 1 && $route[0] eq 'bookmarks' ) {
+        push @ids, join '/', $spec->{skill_name}, @route[ 1 .. $#route ];
+    }
+    for my $candidate (@ids) {
+        my @parts = grep { $_ ne '' } split m{/+}, $candidate;
+        next if !@parts;
+        my $route_spec = $self->_resolve_skill_route_spec(@parts);
+        next if !$route_spec || !@{ $route_spec->{skill_layers} || [] };
+        my @route_segments = @{ $route_spec->{route_segments} || [] };
+        my $route_id = @route_segments ? join( '/', @route_segments ) : 'index';
+        my ($file) =
+            $self->_skill_dispatcher->_page_location( $route_spec->{skill_name}, $route_id );
+        return 1 if defined $file;
+    }
+    return 0;
+}
+
+# _uneditable_destination_words($id)
+# The 725 disk judgement for one destination, or undef where
+# the editor may write: a genuinely missing address, a saved
+# page that loads, a symlink leaf or an invalid id, the last
+# two keeping the refusals the write road already earns them.
+# Input: destination id, any spelling. Output: words or undef.
+sub _uneditable_destination_words {
+    my ( $self, $id ) = @_;
+    return if !defined $id || $id eq '' || !$self->{pages};
+    my $canonical = $self->{pages}->can('canonical_page_id')
+      ? eval { $self->{pages}->canonical_page_id($id) }
+      : undef;
+    return if !defined $canonical || $canonical eq '';
+    my ($basename) = $canonical =~ m{([^/]+)\z};
+    return $META_ENTRY_WORDS
+      if defined $basename && lc($basename) =~ /\Ameta\.(?:codes|head|icon)\z/;
+    # The candidates in lookup order, judged leaf by leaf: the
+    # first regular file is the saved page _existing_page_file
+    # would answer, and nothing behind it is judged, so a page
+    # that loads saves whole whatever a later layer holds. A
+    # leaf standing before it, or with no regular file at all,
+    # that is neither symlink nor directory - a FIFO, a socket,
+    # a device - is an entry the editor never loaded, refused
+    # in the same words on lstat alone: it is never opened, so
+    # a FIFO cannot block the judgement, and never renamed
+    # over. Symlink and directory leaves are passed over here;
+    # edit reads still identify an uneditable fallback, while the
+    # save path leaves an invalid first write target to PageStore
+    # for its exact 400.
+    my @candidates = $self->{pages}->can('_page_file_candidates')
+      ? eval { $self->{pages}->_page_file_candidates($canonical) }
+      : ();
+    my $file;
+    if (@candidates) {
+        for my $candidate (@candidates) {
+            my $leaf = $candidate->{file};
+            next if !defined $leaf;
+            if ( -f $leaf ) { $file = $leaf; last; }
+            my @leaf_stat = lstat $leaf;
+            next if !@leaf_stat;
+            my $type = $leaf_stat[2] & 0170000;
+            next if -l $leaf || $type == 0120000 || $type == 0040000;
+            return $UNEDITABLE_ENTRY_WORDS;
+        }
+    }
+    else {
+        $file = $self->{pages}->can('_existing_page_file')
+          ? eval { $self->{pages}->_existing_page_file($canonical) }
+          : undef;
+    }
+    if ( defined $file ) {
+        return if -l $file;
+        return if eval { $self->{pages}->load_saved_page($canonical); 1 };
+        return $UNEDITABLE_ENTRY_WORDS;
+    }
+    return $SKILL_ENTRY_WORDS if $self->_skill_file_standing($canonical);
+    return;
+}
+
+# _uneditable_entry_response($id, $words)
+# Issue 725 on the edit road: the truth, standing and
+# uneditable, with no instruction form, no blank template and
+# no carrier minted over the standing bytes - a saveable blank
+# here was the key to the destruction. The address named is
+# the canonical browser href alone, never a filesystem path.
+# Input: requested id and the judgement words.
+# Output: 409 HTML response.
+sub _uneditable_entry_response {
+    my ( $self, $id, $words ) = @_;
+    my $href = $self->_saved_page_href($id);
+    my $address = $href ne '' ? '<p><code>' . _escape_html($href) . '</code></p>' : '';
+    my $body = '<!DOCTYPE html>' . "\n"
+      . '<html lang="en"><head><meta charset="utf-8">'
+      . '<meta name="viewport" content="width=device-width, initial-scale=1">'
+      . '<title>Developer Dashboard</title><style>'
+      . 'body { margin: 0; font-family: Arial, Helvetica, sans-serif; background: #eef1f4; color: #1c2733; }'
+      . 'main { max-width: 720px; margin: 48px auto; padding: 24px; background: #ffffff;'
+      . ' border: 1px solid #c9d2dc; border-radius: 8px; box-sizing: border-box; }'
+      . 'h1 { font-size: 20px; margin: 0 0 12px; } p { line-height: 1.5; }'
+      . '</style></head><body><main>'
+      . '<h1>This entry cannot be edited here</h1>'
+      . $address
+      . '<p>' . _escape_html($words) . '</p>'
+      . '<p>No editor is offered for this address, so nothing typed here can '
+      . 'replace what stands on disk. <a href="/?new_page=1">Start a new page</a> instead.</p>'
+      . '</main></body></html>' . "\n";
+    return [ 409, 'text/html; charset=utf-8', $body ];
+}
+
+# _invalid_write_target($id)
+# Whether the first page candidate, the actual write target, or
+# an existing ancestor makes PageStore refuse the path with 400.
+# Perl on Windows can report a symlink through -l while lstat's
+# mode bits do not carry the POSIX S_IFLNK value, so both signals
+# are checked before deciding to preserve PageStore's 400. A
+# store without candidate lookup supplies the target through its
+# public page_file method.
+# Input: requested page id. Output: true for an invalid write target.
+sub _invalid_write_target {
+    my ( $self, $id ) = @_;
+    return 0 if !defined $id || $id eq '' || !$self->{pages};
+    my $canonical = $self->{pages}->can('canonical_page_id')
+      ? eval { $self->{pages}->canonical_page_id($id) }
+      : undef;
+    return 0 if !defined $canonical || $canonical eq '';
+    my $target;
+    if ( $self->{pages}->can('_page_file_candidates') ) {
+        my @candidates = $self->{pages}->_page_file_candidates($canonical);
+        return 0 if !@candidates || !defined $candidates[0]{file};
+        my $root = $candidates[0]{root};
+        if ( defined $root && $root ne '' ) {
+            my $ancestor = $root;
+            my @components = File::Spec->splitdir(
+                File::Spec->abs2rel( $candidates[0]{file}, $root ) );
+            pop @components;
+            for my $component (@components) {
+                $ancestor = File::Spec->catdir( $ancestor, $component );
+                return 1 if ( -e $ancestor || -l $ancestor )
+                  && ( -l $ancestor || !-d $ancestor );
+            }
+        }
+        $target = $candidates[0]{file};
+    }
+    elsif ( $self->{pages}->can('page_file') ) {
+        $target = $self->{pages}->page_file($canonical);
+    }
+    return 0 if !defined $target;
+    my @target_stat = lstat $target;
+    return 0 if !@target_stat;
+    my $target_type = $target_stat[2] & 0170000;
+    return -l $target
+      || $target_type == 0120000
+      || $target_type == 0040000 ? 1 : 0;
+}
+
 # _save_editor_page($page, $body_params)
 # One save through the ordered road where the store carries it,
 # the standing save where a store does not. Dies as the standing
 # save dies, so each door keeps its own error answer whole.
 # Input: page document, body parameter hash.
-# Output: (1, revision or undef) saved, (0, undef) conflict.
+# Output: (1, revision or undef) saved, (0, undef) conflict,
+# (0, undef, words) an uneditable destination (issue 725).
 # The revision rides back only where the carrier carried
 # ordering, so the legacy acknowledgement stands byte for byte.
 sub _save_editor_page {
     my ( $self, $page, $body_params ) = @_;
+    # Issue 725: the disk is judged before ordering, because a
+    # carrier carrying the standing revision itself passes
+    # ordering clean and only this judgement refuses it.
+    my $uneditable = $self->_uneditable_destination_words( $page->id );
+    return ( 0, undef, $uneditable )
+      if defined $uneditable && !$self->_invalid_write_target( $page->id );
     my $ordering = $self->_editor_ordering($body_params);
     return ( 0, undef ) if defined $ordering && !ref($ordering);
     if ( $self->{pages}->can('save_page_with_ordering') ) {
@@ -2213,7 +2636,7 @@ sub page_edit_post_response {
     my ( $mode, $bad_mode ) =
       defined $instruction ? page_request_mode( $params, $body_params ) : ( undef, 0 );
     return _invalid_mode_response() if $bad_mode;
-    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     return $self->_autosave_ack_response( 400, undef, 'instruction missing' )
       if ( $body_params->{dd_autosave} // '' ) eq '1' && !defined $instruction;
     if ( defined $instruction ) {
@@ -2236,6 +2659,30 @@ sub page_edit_post_response {
         $page->{meta}{raw_instruction} = $instruction;
         $page->{id} = $args{id} if !defined $page->{id} || $page->{id} eq '';
         my $source_kind = 'saved';
+        if ( $existing_page && ( $existing_page->{meta}{source_kind} || '' ) eq 'skill' ) {
+            # A non-regular saved leaf cannot load as a bookmark,
+            # so a skill page may stand behind it. Judge the disk
+            # before the skill Save/Play branch renders the fallback.
+            my $standing = $self->_uneditable_destination_words( $args{id} );
+            if ( defined $standing && $standing eq $UNEDITABLE_ENTRY_WORDS
+                && !$self->_invalid_write_target( $args{id} ) )
+            {
+                return $self->_autosave_ack_response( 409, undef, $standing )
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                return $self->_refused_save_editor_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    status      => 409,
+                    source_kind => 'skill',
+                    words       => $standing,
+                    route_id    => $args{id},
+                    path        => $args{path},
+                    remote_addr => $args{remote_addr},
+                    headers     => $args{headers},
+                    body_params => $body_params,
+                );
+            }
+        }
         if ( $existing_page && ( $existing_page->{meta}{source_kind} || '' ) eq 'skill' ) {
             $source_kind = 'skill';
             $page->{id} = $args{id};
@@ -2283,6 +2730,21 @@ sub page_edit_post_response {
                     page        => $page,
                     instruction => $instruction,
                     words       => _invalid_page_id_words(),
+                    route_id    => $args{id},
+                    path        => $args{path},
+                    remote_addr => $args{remote_addr},
+                    headers     => $args{headers},
+                    body_params => $body_params,
+                );
+            }
+            if ( !$outcome[0] && defined $outcome[2] ) {
+                return $self->_autosave_ack_response( 409, undef, $outcome[2] )
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                return $self->_refused_save_editor_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    status      => 409,
+                    words       => $outcome[2],
                     route_id    => $args{id},
                     path        => $args{path},
                     remote_addr => $args{remote_addr},
@@ -2359,10 +2821,25 @@ sub page_edit_post_response {
 # Output: response array reference.
 sub page_edit_response {
     my ( $self, %args ) = @_;
-    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
+    # Issue 725: reserved meta names are truthful whatever they
+    # hold, parseable included, so they are judged before the
+    # loaders; every other loaded page opens as it always has,
+    # and only where nothing loaded does standing on disk - a
+    # saved entry or a skill file, alias included - answer the
+    # truth instead of a saveable blank.
+    # An unreadable saved entry wins before a direct skill fallback
+    # can be loaded for this address.
+    my $judged = $self->_uneditable_destination_words( $args{id} );
+    return $self->_uneditable_entry_response( $args{id}, $judged )
+      if defined $judged
+      && ( $judged eq $META_ENTRY_WORDS || $judged eq $UNEDITABLE_ENTRY_WORDS );
     my $page = $self->_load_editable_named_page( $args{id} );
-    return $self->_missing_named_page_response( $args{id} ) if !$page;
+    if ( !$page ) {
+        return $self->_uneditable_entry_response( $args{id}, $judged ) if defined $judged;
+        return $self->_missing_named_page_response( $args{id} );
+    }
     $page->{meta}{raw_instruction} = _page_raw_instruction($page);
     $page = $self->_page_with_runtime_state(
         $page,
@@ -2414,7 +2891,7 @@ sub page_action_response {
 # Output: response array reference.
 sub _blank_editor_response {
     my ($self) = @_;
-    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my $page = Developer::Dashboard::PageDocument->new(
         title       => 'Developer Dashboard',
         description => '',
@@ -2584,14 +3061,14 @@ sub _page_response {
     my $source = _page_raw_instruction($page);
 
     if ( $mode eq 'source' ) {
-        return _no_editor_response() if $self->_editor_disabled;
+        return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
         return [ 200, 'text/plain; charset=utf-8', $source ];
     }
     if ( $mode eq 'render' ) {
         return [ 200, 'text/html; charset=utf-8', $self->_render_page_html( $page, 'render' ) ];
     }
 
-    return _no_editor_response() if $self->_editor_disabled;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     return [ 200, 'text/html; charset=utf-8', $self->_edit_html($page) ];
 }
 
@@ -2609,6 +3086,17 @@ sub _edit_html {
 
     my $urls = $self->_page_route_urls($page);
     my $form_action = $urls->{form_action};
+    # Issue 625: the client may open a clean saved page with a
+    # bare GET only when a disk page truly stands behind the
+    # source served. Saved kind alone is not enough: the blank
+    # scaffold carries it too, and a just-posted editor can
+    # differ from the canonical disk. Exact disk equality is
+    # the signal; everything else keeps today's submit.
+    my $page_id = $page->id // '';
+    my $disk_source = ( $page->{meta}{source_kind} || '' ) eq 'saved' && $page_id ne ''
+      ? eval { $self->{pages}->read_saved_entry($page_id) } : undef;
+    my $saved_page_attr = defined $disk_source && $disk_source eq $raw_source
+      ? ' data-dd-saved-page="1"' : '';
 
     my $title = $page->as_hash->{title};
     $title =~ s/&/&amp;/g;
@@ -2985,7 +3473,7 @@ sub _edit_html {
     __ORDERING_HTML__
     __NOTICE_HTML__
     __INTRO_HTML__
-    <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">__SOURCE__</textarea>
+    <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"__SAVED_PAGE_ATTR__>__SOURCE__</textarea>
     <div class="editor-blocks" id="instruction-blocks">__ADDABLES_HTML__</div>
   </form>
   __GUIDE_HTML__
@@ -3641,6 +4129,7 @@ const ddKeepaliveDecayMs = 120000;
 let ddKeepaliveHolds = [];
 let ddClosingSeq = 0;
 let ddLoadedInstruction = null;
+const ddLoadedSavedPage = !!(ddSource.getAttribute && ddSource.getAttribute('data-dd-saved-page') === '1');
 let ddClosingCarrier = false;
 let ddClosingInstruction = null;
 let ddRenderOwedText = null;
@@ -4441,6 +4930,24 @@ function ddSubmitEditor(mode, action, explicit) {
   }
   if (explicit && mode !== 'render' && ddUnsavedInstruction() === null) return;
   const instruction = ddComposeInstruction();
+  if (explicit && mode === 'render' && action && ddLoadedSavedPage
+      && !ddAutosavePromise && ddSavedInstruction === null
+      && ddDoubtedInstruction === null && ddRefusedInstruction !== instruction
+      && ddLoadedInstruction !== null && instruction === ddLoadedInstruction
+      && ddUnsavedInstruction() === null) {
+    // Issue 625: Play over a saved page nobody touched posts
+    // no carrier at all. The disk already stands exact, so a
+    // bare GET renders it; submitting the canonical compose
+    // dropped sections the parser never knew.
+    ddCancelAutosaveTimer();
+    ddCancelReleaseTimer();
+    const destination = action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '');
+    ddBeginNavigation('render');
+    ddSubmittedInstruction = null; ddSubmittedMode = null;
+    window.location.href = destination
+      + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
+    return;
+  }
   if (explicit && (ddAutosavePromise
       || (ddSavedInstruction !== null && instruction === ddSavedInstruction))) {
     // The edit stands posted, or saved, already: this action
@@ -4952,6 +5459,7 @@ HTML
         SOURCE      => $source,
         SOURCE_JSON => _json_for_inline_script($raw_source),
         FORM_ACTION => _escape_html_attr($form_action),
+        SAVED_PAGE_ATTR => $saved_page_attr,
         ORDERING_HTML => $self->_ordering_field_html($page),
     );
     $html =~ s/__([A-Z_]+)__/exists $template{$1} ? $template{$1} : "__$1__"/ge;
@@ -5093,7 +5601,7 @@ sub _editor_rail_state_line {
       if $name eq 'ICON';
     return 'Browser and search settings - click to add it, Tab never creates it'
       if $name eq 'HEAD';
-    return 'A saved link that appears on the page.'
+    return 'The name this page is saved under.'
       if $name eq 'BOOKMARK';
     return 'A note kept with the page.'
       if $name eq 'NOTE';
@@ -5473,7 +5981,13 @@ sub _editor_addables_html {
 # Output: JSON string literal safe for inclusion inside a <script> block.
 sub _json_for_inline_script {
     my ($text) = @_;
-    my $json = json_encode( defined $text ? $text : '' );
+    # An ASCII literal, never UTF-8 bytes: json_encode returns
+    # bytes, and bytes spliced into the character HTML upgrade
+    # as Latin-1, the ddSource mojibake of issue 625. ascii
+    # escapes every non-ASCII codepoint, U+2028 and U+2029
+    # included, so the literal is encoding-invariant.
+    my $json = json_encode_with_options( _utf8_text( defined $text ? $text : '' ),
+        ascii => 1, pretty => 1 );
     $json =~ s/</\\u003c/g;
     $json =~ s/>/\\u003e/g;
     $json =~ s/&/\\u0026/g;
@@ -6011,7 +6525,9 @@ sub _saved_nav_items_watch_paths {
     for my $root ( @{$roots} ) {
         for my $target ( File::Spec->catdir( $root, 'nav' ) ) {
             my $directory = $target;
+            next if !_ancestor_walk_examinable($directory);
             while ( !-d $directory ) {
+                last if _ancestor_walk_at_bound($directory);
                 my $parent = dirname($directory);
                 last if $parent eq $directory;
                 $directory = $parent;
@@ -6026,13 +6542,14 @@ sub _saved_nav_items_watch_paths {
                     } @boundaries;
                 }
                 last if $at_boundary;
+                last if _ancestor_walk_at_bound($directory);
                 my $parent = dirname($directory);
                 last if $parent eq $directory;
                 $directory = $parent;
             }
         }
     }
-    push @directories, map { dirname($_) } @boundaries;
+    push @directories, grep { defined } map { _ancestor_walk_at_bound($_) ? undef : dirname($_) } @boundaries;
     my %seen;
     return sort grep { !$seen{$_}++ } @directories;
 }
@@ -6437,6 +6954,13 @@ sub _load_named_page {
     return;
 }
 
+# Issue 625: the saved bookmarks one request has already
+# forwarded through, by canonical page identity. Dynamically
+# localised at the first internal forward, so it rides every
+# nested dispatch in that request, whatever road it takes,
+# and unwinds with it; no request ever sees another's chain.
+our $BOOKMARK_FORWARD_CHAIN;
+
 # _legacy_app_response(%args)
 # Loads an older /app/<name> resource as either a bookmark page or saved URL forward.
 # Input: bookmark id and request metadata.
@@ -6503,12 +7027,34 @@ sub _legacy_app_response {
     }
     my $path = $uri->path;
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark target\n" ] if !defined $path || $path eq '';
-    # Issue 656: a saved target never went through the server, so
-    # its ajax or static spelling still stands wire-encoded where
-    # PATH_INFO arrives decoded once. This is that one decode, for
-    # those routes alone: dispatch makes no second, and an /app
-    # target keeps the spelling it has always been judged by.
-    $path = uri_unescape($path) if $path =~ m{\A/(?:ajax|js|css|others)/};
+    # Issue 625: the one decode the server gives PATH_INFO,
+    # supplied here because an internal forward never meets
+    # the server. Path only, exactly once: the query beside
+    # it keeps its own spellings, a double-encoded spelling
+    # lands on the literal percent page, a malformed percent
+    # stands literal, and bytes that are no UTF-8 or carry a
+    # control are refused in fixed words, never dispatched.
+    $path = eval { decode( 'UTF-8', uri_unescape($path), FB_CROAK | LEAVE_SRC ) };
+    return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark target\n" ]
+      if !defined $path || $path =~ /[\x00-\x1f\x7f]/;
+    # Issue 625: a raw bookmark forwards at most once in one
+    # request. Its target path is fixed on disk, so meeting
+    # the same bookmark again is a cycle by construction -
+    # self, two entry, or a plain entry chaining into one -
+    # and refusing it here bounds every chain by the saved
+    # bookmarks standing, with no depth cap to swallow a
+    # legitimate acyclic chain however long. Identity is the
+    # canonical page id, decoded and NFC as it stands on
+    # disk, never the raw spelling: an encoded or decomposed
+    # spelling is the same bookmark, and a case spelling a
+    # case-insensitive disk resolves to the same file repeats
+    # exactly on its next hop, so it is caught there. Fixed
+    # words, no target reflected, nothing written.
+    local $BOOKMARK_FORWARD_CHAIN = $BOOKMARK_FORWARD_CHAIN || {};
+    my $forward_identity = eval { $self->{pages}->canonical_page_id($id) };
+    $forward_identity = $id if !defined $forward_identity || $forward_identity eq '';
+    return [ 400, 'text/plain; charset=utf-8', "Bookmark cycle\n" ]
+      if $BOOKMARK_FORWARD_CHAIN->{$forward_identity}++;
     my %bookmark_params = _parse_query( _strip_editor_markers( scalar( $uri->query // '' ) ) );
     # The raw query, markers stripped before it is parsed: parsed
     # first, a semicolon marker is already swallowed into a value
@@ -6629,7 +7175,7 @@ sub _skill_app_fallback_response {
     my $dispatcher = Developer::Dashboard::SkillDispatcher->new( paths => $self->{pages} ? $self->{pages}{paths} : undef );
     my $manager = Developer::Dashboard::SkillManager->new( paths => $self->{pages} ? $self->{pages}{paths} : undef );
     my $installed_skill = $manager->get_skill_path( $segments[0], include_disabled => 1 );
-    return $segments[1] ? [ 404, 'text/plain; charset=utf-8', "Not found\n" ] : undef if !$installed_skill;
+    return defined $segments[1] ? [ 404, 'text/plain; charset=utf-8', "Not found\n" ] : undef if !$installed_skill;
     # A disabled skill is no skill: the enabled resolution
     # stands first, so a disabled nested skill never shadows a
     # dashboard its parent ships. Disabled is consulted only
@@ -6637,7 +7183,7 @@ sub _skill_app_fallback_response {
     # blank editor.
     my $spec = $dispatcher->resolve_route_segments( \@segments )
       || $dispatcher->resolve_route_segments( \@segments, include_disabled => 1 );
-    return $segments[1] ? [ 404, 'text/plain; charset=utf-8', "Not found\n" ] : undef if !$spec;
+    return defined $segments[1] ? [ 404, 'text/plain; charset=utf-8', "Not found\n" ] : undef if !$spec;
     if ( !@{ $spec->{skill_layers} || [] } ) {
         return [ 404, 'text/plain; charset=utf-8', "Not found\n" ];
     }
@@ -6676,17 +7222,17 @@ sub _custom_skill_route_response {
     return if $route_path eq '' || $route_path eq '/';
     my $spec = $self->_skill_dispatcher->resolve_custom_route_path($route_path);
     return if !$spec;
-    if ( !( $spec->{skill_name} || '' ) ) {
+    if ( ( $spec->{skill_name} // '' ) eq '' ) {
         my $kind = $spec->{kind} || '';
         my $dispatch_path = '';
         if ( $kind eq 'app' ) {
-            $dispatch_path = '/app/' . ( $spec->{route_id} || '' );
+            $dispatch_path = '/app/' . ( $spec->{route_id} // '' );
         }
         elsif ( $kind eq 'ajax' ) {
-            $dispatch_path = '/ajax/' . ( $spec->{ajax_file} || '' );
+            $dispatch_path = '/ajax/' . ( $spec->{ajax_file} // '' );
         }
         elsif ( grep { $_ eq $kind } qw(js css others) ) {
-            $dispatch_path = '/' . $kind . '/' . ( $spec->{file} || '' );
+            $dispatch_path = '/' . $kind . '/' . ( $spec->{file} // '' );
         }
         return if $dispatch_path eq '';
         return $self->dispatch_request(
@@ -6745,7 +7291,7 @@ sub _skill_dispatcher {
 # Output: route spec hash reference or undef.
 sub _skill_route_spec {
     my ( $self, $kind, $skill_name, $target ) = @_;
-    return if !$kind || !$skill_name || !$target;
+    return if !defined $kind || !length $kind || !defined $skill_name || !length $skill_name || !defined $target || !length $target;
     return $self->_skill_dispatcher->skill_route_spec( $kind, $skill_name, $target );
 }
 
@@ -6764,7 +7310,7 @@ sub _skill_ajax_route_spec {
 # Output: response array reference containing the edit view.
 sub _missing_named_page_response {
     my ( $self, $id ) = @_;
-    return [ 404, 'text/plain; charset=utf-8', "Not found\n" ] if $self->_editor_disabled;
+    return $self->_not_found_shell_or_standing( '/app/' . $id ) if $self->_editor_disabled;
     my $bookmark_path = $self->_saved_page_url($id);
     my $instruction = join "\n",
         'TITLE: Developer Dashboard',
@@ -7106,17 +7652,17 @@ sub _legacy_ajax_response {
     my $type  = $params->{type} || 'text';
     my $code;
     my $saved_path = '';
-    if ( my $token = $params->{token} ) {
+    if ( defined $params->{token} && length $params->{token} ) { my $token = $params->{token};
         $code = eval { decode_payload($token) };
         # Issue 656: never the raw $@, which names the module by
         # its absolute install path.
         return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
     }
-    elsif ( ( $args{saved_ajax_path} || '' ) ne '' ) {
+    elsif ( ( $args{saved_ajax_path} // '' ) ne '' ) {
         $saved_path = $args{saved_ajax_path};
         return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ] if !-f $saved_path;
     }
-    elsif ( ( $params->{file} || '' ) ne '' ) {
+    elsif ( ( $params->{file} // '' ) ne '' ) {
         my $runtime_root = $self->{pages}{paths} ? $self->{pages}{paths}->runtime_root : '';
         $saved_path = eval {
             Developer::Dashboard::Zipper::saved_ajax_file_path(
@@ -7204,7 +7750,7 @@ sub _ajax_content_type {
 sub _legacy_ajax_allowed {
     my ( $self, $params ) = @_;
     return 1 if ref($params) ne 'HASH';
-    return 1 if ( $params->{token} || '' ) eq '';
+    return 1 if ( $params->{token} // '' ) eq '';
     return _transient_url_tokens_allowed();
 }
 
@@ -7566,6 +8112,12 @@ sub _top_chrome_html {
     }
     return escapeTopText(text);
   }
+  function escapeTopAttr(value) {
+    // Double-quoted attribute text (issue 741): the text
+    // escapes plus the quote that would close it. No numeric
+    // reference is ever restored into an attribute.
+    return escapeTopText(value).replace(/"/g, '&quot;');
+  }
   function renderTopStatus(items) {
     return (items || []).map(function(row) {
       // The id carries the name percent-encoded outside a
@@ -7576,7 +8128,10 @@ sub _top_chrome_html {
           var h = c.charCodeAt(0).toString(16).toUpperCase();
           return '%' + (h.length < 2 ? '0' + h : h);
         });
-      return '<span id="status-' + prog + '">' + escapeTopStatus(row.status) + escapeTopAlias(row.alias) + '</span> ';
+      var name = String(row.prog == null ? '' : row.prog);
+      var state = String(row.state == null ? '' : row.state);
+      var label = escapeTopAttr(state ? name + ': ' + state : name);
+      return '<span id="status-' + prog + '" role="img" title="' + label + '" aria-label="' + label + '">' + escapeTopStatus(row.status) + escapeTopAlias(row.alias) + '</span> ';
     }).join('');
   }
   function paintTopStatus() {
@@ -7590,7 +8145,13 @@ sub _top_chrome_html {
   }
   function applyStatusRow(row) {
     if (!row || !row.prog) return;
-    for (var i = 0; i < topRows.length; i++) {
+    // This loop is spelled !==, not a less-than: a text parser
+    // reading the page took that one for a tag and lost the
+    // editor words that follow the chrome (issue 725). Other
+    // less-thans stand in this script (the h.length one above)
+    // and are not claimed away; the length cannot move inside this
+    // loop, so the two spellings run identically.
+    for (var i = 0; i !== topRows.length; i++) {
       if (topRows[i].prog === row.prog) { topRows[i] = row; paintTopStatus(); return; }
     }
     topRows.push(row);
@@ -7912,6 +8473,47 @@ sub _escape_top_alias {
     return _escape_html($text);
 }
 
+# _top_status_element($row)
+# Renders one top-bar indicator element (issue 741), the exact twin of
+# the header script's renderTopStatus element: percent-encoded id (UTF-16
+# code units, as the script's charCodeAt), role img, and title and
+# aria-label identical - "<name>: <state>", or the name alone when the
+# server state is empty. Attribute text is escaped with no numeric
+# reference restored; visible icon and alias keep the 544 rules.
+# Input: page-header row hash reference.
+# Output: span element string.
+sub _top_status_element {
+    my ($row) = @_;
+    $row = {} if ref($row) ne 'HASH';
+    my $name  = defined $row->{prog}  && !ref( $row->{prog} )  ? $row->{prog}  : '';
+    my $state = defined $row->{state} && !ref( $row->{state} ) ? $row->{state} : '';
+    my $prog  = $name;
+    $prog =~ s/([^A-Za-z0-9_.-])/_top_id_escape($1)/ge;
+    my $label = _escape_html( $state ne '' ? "$name: $state" : $name );
+    $label =~ s/"/&quot;/g;
+    return
+        '<span id="status-' . $prog
+      . '" role="img" title="' . $label
+      . '" aria-label="' . $label . '">'
+      . _escape_top_status( $row->{status} )
+      . _escape_top_alias( $row->{alias} )
+      . '</span>';
+}
+
+# _top_id_escape($char)
+# Percent-escapes one character as the header script does: one escape
+# per UTF-16 code unit, at least two upper-case hex digits.
+# Input: single character.
+# Output: percent escape string.
+sub _top_id_escape {
+    my ($char) = @_;
+    my $cp = ord $char;
+    my @units = $cp > 0xFFFF
+      ? ( 0xD800 + ( ( $cp - 0x10000 ) >> 10 ), 0xDC00 + ( ( $cp - 0x10000 ) & 0x3FF ) )
+      : ($cp);
+    return join '', map { sprintf '%%%02X', $_ } @units;
+}
+
 # _prompt_summary()
 # Renders the older page-header indicator summary for page chrome without
 # copying the payload array or building a second intermediate list. Reuses the
@@ -7927,7 +8529,7 @@ sub _prompt_summary {
     return $cached_summary if $unchanged && defined $cached_summary;
 
     my $summary = join ' ',
-      map { _escape_top_status( $_->{status} ) . _escape_top_alias( $_->{alias} ) }
+      map { _top_status_element($_) }
       @{ $payload->{array} || [] };
     $self->{_prompt_summary_cache} = $summary;
     return $summary;
@@ -7967,16 +8569,21 @@ sub _page_status_payload {
         else {
             $collectors = $self->{config}->$collector_method;
         }
+        # Issue 753: the collector signature is stored JSON, never
+        # the utf8 house encoder - that writes a flagged UTF-8
+        # label and its unflagged Latin-1 twin identically, so a
+        # swap between standing twins read unchanged and the
+        # indicator never updated.
         my $collector_jobs_signature;
         if ( ref($snapshot) eq 'HASH' ) {
             $collector_jobs_signature = $snapshot->{indicator_collectors_signature};
             if ( !defined $collector_jobs_signature ) {
-                $collector_jobs_signature = json_encode($collectors);
+                $collector_jobs_signature = json_encode_stored($collectors);
                 $snapshot->{indicator_collectors_signature} = $collector_jobs_signature;
             }
         }
         else {
-            $collector_jobs_signature = json_encode($collectors);
+            $collector_jobs_signature = json_encode_stored($collectors);
         }
         my $sync = $indicators->sync_collectors(
             $collectors,
@@ -8096,7 +8703,7 @@ sub _serve_static_file_from_roots {
 # Output: absolute file path string or empty string.
 sub _skill_ajax_file_path {
     my ( $self, $skill_name, $ajax_file ) = @_;
-    return '' if !$skill_name || !$ajax_file;
+    return '' if !defined $skill_name || $skill_name eq '' || !defined $ajax_file || $ajax_file eq '';
     return $self->_skill_dispatcher->skill_ajax_file_path( $skill_name, $ajax_file ) || '';
 }
 
@@ -8106,7 +8713,7 @@ sub _skill_ajax_file_path {
 # Output: absolute file path string or empty string.
 sub _skill_static_file_path {
     my ( $self, $skill_name, $type, $file ) = @_;
-    return '' if !$skill_name || !$type || !$file;
+    return '' if (!defined $skill_name || $skill_name eq '') || !$type || !defined $file || $file eq '';
     return $self->_skill_dispatcher->skill_static_file_path( $skill_name, $type, $file ) || '';
 }
 
@@ -8369,7 +8976,10 @@ bookmark and request parameters merged. The legacy
 C<E<lt>nameE<gt>.selected.pos> array selection is dead in the shipped
 stack, because the query parser only ever produces strings. Raw HTTP(S) URL bookmarks
 return a C<302> redirect with the request query appended. Unsupported URL
-schemes and malformed targets are rejected.
+schemes and malformed targets are rejected. A raw bookmark forwards at most
+once in one request, by canonical page identity, so a cycle is refused
+C<400 Bookmark cycle> in fixed words while an acyclic chain of any length
+stands whole.
 
 Input: saved bookmark id and normalized request metadata.
 Output: response array reference of status, content type, body, and optional
@@ -8479,7 +9089,9 @@ loopback-admin tier on a 404. Its arguments are unused; the target is fixed.
 
 C<root_response> is the C</> route: a saved index redirect, the blank editor, a
 transient instruction, or a page saved from the root, with the editor-disabled
-and transient-token refusals applied where they belong.
+and transient-token refusals applied where they belong. A root request with
+C<new_page=1> explicitly opens the blank editor even when a saved C<index> page
+exists; an ordinary root request still redirects to that saved page.
 C<apps_redirect_response> is the C</apps> compatibility redirect to
 C</app/index>. C<status_response> is C</system/status>, the collector and page
 status payload as JSON, reusing the cached body when the payload is unchanged.

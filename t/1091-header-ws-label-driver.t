@@ -144,7 +144,7 @@ SKIP: {
 
         ok( ( grep { $_ eq 'ws:collectors' } @{ $facts->{sent} } ) > 0,
             'behaviour: the page sends its collectors subscription when the socket opens' );
-        like( $facts->{top_html} // '', qr/id="status-alpha">OK2A/,
+        like( $facts->{top_html} // '', qr/id="status-alpha"[^>]*>OK2A/,
             'behaviour: the top status area paints the snapshot and then the row update' );
         ok( ( grep { $_->{id} eq 'status-ws-state' } @{ $facts->{writes} } ) == 0,
             'behaviour: nothing writes to a connection-state element' );

@@ -10,6 +10,28 @@ use File::Temp qw(tempdir);
 use POSIX ();
 use Test::More;
 
+# Issue 794: a path interpolated unquoted into a collector command
+# string must survive the shell that receives it. On Windows with a
+# POSIX shell present the product writes the command byte-for-byte
+# to a .sh script, and sh eats unquoted backslashes
+# (C:\Strawberry\perl\bin\perl.exe becomes
+# C:Strawberryperlbinperl.exe, exit 127, diagnostic build 1559).
+# Forward slashes name the same file in that shell and in
+# PowerShell, the no-POSIX-shell route, where a quoted command
+# name would need the call operator instead. POSIX is identity.
+# Only a space in the $^X command name itself stays the named
+# dual-grammar bound; argument paths are quoted where they stand.
+# Further named bound (794): a dollar sign or double quote in a
+# temp path would still expand or break inside the double-quoted
+# arguments in either grammar; that can occur via TMPDIR or a
+# username and is not claimed impossible.
+sub _shell_path {
+    my ($path) = @_;
+    $path =~ s{\\}{/}g if $^O eq 'MSWin32';
+    return $path;
+}
+my $perl_shell = _shell_path($^X);
+
 use lib 'lib';
 
 use Developer::Dashboard::Collector;
@@ -154,7 +176,17 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
 {
     no warnings 'redefine';
     local $SIG{PIPE} = 'IGNORE';
+    # Issue 794 fold (proof 1573, first Windows execution; this seat
+    # was never touched by the spelling work): keyed by template.
+    # On Windows _run_command creates the POSIX script tempfile
+    # (dashboard-posix-command) before the pid file, so an
+    # unconditional mock handed the broken pipe to the script writer
+    # and the close guard was never reached. Only the collector pid
+    # file gets the pipe; every other template is real File::Temp.
     local *Developer::Dashboard::CommandRunner::tempfile = sub {
+        my ($template) = @_;
+        return File::Temp::tempfile(@_)
+          if !defined $template || $template ne 'dashboard-collector-command-XXXXXX';
         pipe my $read, my $write or die "Unable to create a pipe: $!";
         close $read or die "Unable to close the pipe read end: $!";
         print {$write} 'pending';    # buffered: the flush inside close hits EPIPE
@@ -173,7 +205,13 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
 {
     my $pidfile = File::Spec->catfile( $home, 'rethrown-command.pid' );
     no warnings 'redefine';
+    # Same template keying as the close cell above (794): only the
+    # collector pid file is mocked, the Windows script tempfile and
+    # any other template stay real File::Temp.
     local *Developer::Dashboard::CommandRunner::tempfile = sub {
+        my ($template) = @_;
+        return File::Temp::tempfile(@_)
+          if !defined $template || $template ne 'dashboard-collector-command-XXXXXX';
         open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
         return ( $fh, $pidfile );
     };
@@ -193,11 +231,16 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
 # The sibling arm of the same guard: the alarm-driven timeout marker is
 # recognized and converted into the timeout exit code instead of being rethrown.
 {
+    # Issue 794: marker before sleep, timeout well above startup,
+    # so command-not-found reds even on a slow leg.
+    my $started = File::Spec->catfile( $home, 'timeout-started-794' );
+    unlink $started;
     my ( undef, undef, $exit_code, $timed_out ) = $runner->_run_command(
-        source     => qq{$^X -e 'sleep 5'},
+        source     => $perl_shell . q{ -e 'open my $f, q(>), $ARGV[0] or die $!; print $f q(started794); close $f or die $!; sleep 60' "} . _shell_path($started) . '"',
         cwd        => $home,
-        timeout_ms => 100,
+        timeout_ms => 5000,
     );
+    ok( -f $started, 'the timed out perl genuinely started (marker before sleep)' );
     is( $exit_code, 124, '_run_command converts its own timeout marker into the timeout exit code' );
     ok( $timed_out, '_run_command flags the run as timed out rather than rethrowing the timeout marker' );
 }

@@ -108,8 +108,8 @@ is( join( ' ', sort keys %purpose ),
 
 is( $purpose{ICON} // '', 'An icon for the page - click to add it, Tab never creates it',
     'ICON\'s purpose line is the issue 687 click wording' );
-is( $purpose{BOOKMARK} // '', 'A saved link that appears on the page.',
-    'BOOKMARK\'s purpose line teaches the section: A saved link that appears on the page.' );
+is( $purpose{BOOKMARK} // '', 'The name this page is saved under.',
+    'BOOKMARK\'s purpose line teaches the section, issue 807: The name this page is saved under.' );
 is( $purpose{NOTE} // '', 'A note kept with the page.',
     'NOTE\'s purpose line teaches the section: A note kept with the page.' );
 

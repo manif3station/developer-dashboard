@@ -7,12 +7,14 @@ use utf8;
 our $VERSION = '6.59';
 
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
+use Digest::SHA qw(sha256_hex);
+use Encode qw(encode);
 use Fcntl qw(:flock);
 use File::Spec;
 use Time::HiRes qw(time);
 use Errno qw(ENOENT ENOTDIR);
 
-use Developer::Dashboard::JSON qw(json_encode json_decode json_normalize_booleans);
+use Developer::Dashboard::JSON qw(json_encode_stored json_decode_stored json_decode_stored_state json_normalize_booleans);
 use Developer::Dashboard::WriteSequence qw(next_write_number destination_state_root);
 use Developer::Dashboard::CronSchedule ();
 use Developer::Dashboard::IndicatorStore::Watch;
@@ -150,7 +152,7 @@ sub set_indicator {
     # pid + wall-clock time + a per-process monotonic counter) and it
     # secures that staging file's permissions BEFORE the rename, not after.
     my $tmp = $self->_pending_indicator_file($file);
-    $self->{paths}->atomic_write_secure( $tmp, $file, json_encode( \%data ) );
+    $self->{paths}->atomic_write_secure( $tmp, $file, json_encode_stored( \%data ) );
     delete $self->{_indicator_sync_read_cache}{$file}
       if ref( $self->{_indicator_sync_read_cache} ) eq 'HASH';
     delete $self->{_indicator_file_bytes_cache}{$file}
@@ -226,7 +228,7 @@ sub list_indicators {
         closedir $dh;
         push @directory_inventory, [ $root, [ sort @entries ] ];
     }
-    $self->{_indicator_sync_directory_inventory_current} = json_encode( \@directory_inventory )
+    $self->{_indicator_sync_directory_inventory_current} = json_encode_stored( \@directory_inventory )
       if exists $self->{_indicator_sync_directory_inventory_current};
 
     return $self->_sort_indicators( values %items );
@@ -315,9 +317,9 @@ sub sync_collectors {
         $jobs_signature = $opts{collector_jobs_signature};
     }
     else {
-        $jobs_signature = json_encode($jobs);
+        $jobs_signature = json_encode_stored($jobs);
     }
-    my $config_signature = json_encode( { jobs_signature => $jobs_signature, roots => \@indicator_roots } );
+    my $config_signature = json_encode_stored( { jobs_signature => $jobs_signature, roots => \@indicator_roots } );
 
     if ( defined $self->{_collector_sync_config_signature}
         && $self->{_collector_sync_config_signature} eq $config_signature )
@@ -487,12 +489,12 @@ sub _collector_sync_files_unchanged {
         push @directory_inventory, [ $root, [ sort @entries ] ];
     }
 
-    my $current_inventory_signature = json_encode( \@directory_inventory );
+    my $current_inventory_signature = json_encode_stored( \@directory_inventory );
     $self->{_indicator_sync_directory_inventory_current} = $current_inventory_signature
       if exists $self->{_indicator_sync_directory_inventory_current};
     return 0 if $current_inventory_signature ne $self->{_indicator_sync_directory_inventory_signature};
 
-    my $status_paths_signature = json_encode( { roots => $roots, inventory => $current_inventory_signature } );
+    my $status_paths_signature = json_encode_stored( { roots => $roots, inventory => $current_inventory_signature } );
     my $status_paths_cache = $self->{_indicator_status_paths_cache};
     if ( ref($status_paths_cache) ne 'HASH'
         || !defined $status_paths_cache->{cache_signature}
@@ -578,7 +580,7 @@ sub _configure_indicator_sync_watcher {
     return 0 if ref($roots) ne 'ARRAY' || ref($jobs) ne 'ARRAY';
     return 0 if !defined $self->{_indicator_sync_directory_inventory_signature};
     my $watcher = $self->_indicator_sync_watcher or return 0;
-    my $inventory = json_decode( $self->{_indicator_sync_directory_inventory_signature} );
+    my $inventory = json_decode_stored( $self->{_indicator_sync_directory_inventory_signature} );
     die "Indicator directory inventory is not an array reference\n" if ref($inventory) ne 'ARRAY';
 
     my @watch_paths;
@@ -593,7 +595,7 @@ sub _configure_indicator_sync_watcher {
         }
     }
 
-    my $watch_signature = json_encode(
+    my $watch_signature = json_encode_stored(
         {
             roots     => $roots,
             inventory => $self->{_indicator_sync_directory_inventory_signature},
@@ -1007,7 +1009,11 @@ sub _indicator_is_stopped {
 #        or named arguments - indicators (the same array reference)
 #        and platform, a named platform value in the prompt's
 #        vocabulary ('macos', 'ubuntu', 'linux', 'windows', or none).
-# Output: list of hashes with prog, alias, and status fields.
+# Output: list of hashes with prog, alias, status and state fields. State
+#        (issue 741) is the record's real state in words, resolved beside
+#        the icon from the same record: a known table state lower case,
+#        empty for empty or unknown, never guessed and never invented by
+#        an explicit icon.
 sub page_header_items {
     my ( $self, @rest ) = @_;
     my ( $indicators, $platform );
@@ -1053,6 +1059,7 @@ sub page_header_items {
             prog   => $indicator->{name},
             alias  => $alias,
             status => $self->_page_status_icon($indicator),
+            state  => $self->_page_status_state($indicator),
         };
     }
     return @items;
@@ -1106,6 +1113,45 @@ sub _page_status_icon {
     return $self->_status_icon_for( $indicator, $STATUS_ICONS );
 }
 
+# _page_status_state($indicator)
+# Resolves the page-header text state (issue 741) beside the icon, from
+# the same record. The vocabulary is the shared tables' own plus none;
+# one icon covers many states, so no client reverse-maps it. An explicit
+# page_status_icon wins the icon only and never invents this.
+# Input: indicator hash reference.
+# Output: lower-case known state, or empty string for empty or unknown.
+sub _page_status_state {
+    my ( $self, $indicator ) = @_;
+    return '' if ref($indicator) ne 'HASH';
+    my $status = $indicator->{status};
+    return '' if !defined $status || ref($status);
+    $status = lc $status;
+    return $status
+      if $status eq 'none'
+      || exists $STATUS_ICONS->{ok}{$status}
+      || exists $STATUS_ICONS->{error}{$status};
+    return '';
+}
+
+# _same_stored_bytes($left, $right)
+# Whether two stored indicator fields stand as the same bytes
+# on disk (issue 753): flagged text as its UTF-8 bytes,
+# unflagged bytes raw. Perl eq alone cannot judge this - the
+# flagged UTF-8 cafe and the unflagged Latin-1 cafe are equal
+# to eq and different directories, so an eq comparison kept
+# the old twin's label after a real swap. Undef stands as the
+# empty string and a blessed boolean as its string form,
+# exactly as the eq comparisons this replaces judged them.
+# Input: two field values. Output: boolean.
+sub _same_stored_bytes {
+    my @bytes = map {
+        my $value = defined $_ ? $_ : '';
+        $value = "$value" if ref $value;
+        utf8::is_utf8($value) ? encode( 'UTF-8', $value ) : $value;
+    } @_;
+    return $bytes[0] eq $bytes[1] ? 1 : 0;
+}
+
 # _indicator_matches($existing, $candidate)
 # Compares persisted and candidate indicator fields to avoid rewriting files on
 # every dashboard prompt render.
@@ -1120,7 +1166,7 @@ sub _indicator_matches {
         my $right = exists $candidate->{$key} ? $candidate->{$key} : undef;
         $left  = '' if !defined $left;
         $right = '' if !defined $right;
-        return 0 if $left ne $right;
+        return 0 if !_same_stored_bytes( $left, $right );
     }
     return 1;
 }
@@ -1204,33 +1250,29 @@ sub _collector_sync_plan {
     ) {
         if (
             exists $effective_existing->{configured_label}
-            && ( defined $effective_existing->{configured_label} ? $effective_existing->{configured_label} : '' )
-                eq $candidate->{configured_label}
-            && ( defined $effective_existing->{label} ? $effective_existing->{label} : '' ) ne $candidate->{configured_label}
+            && _same_stored_bytes( $effective_existing->{configured_label}, $candidate->{configured_label} )
+            && !_same_stored_bytes( $effective_existing->{label}, $candidate->{configured_label} )
         ) {
             push @preserve_existing, 'label';
         }
         if (
             exists $effective_existing->{configured_alias}
-            && ( defined $effective_existing->{configured_alias} ? $effective_existing->{configured_alias} : '' )
-                eq $candidate->{configured_alias}
-            && ( defined $effective_existing->{alias} ? $effective_existing->{alias} : '' ) ne $candidate->{configured_alias}
+            && _same_stored_bytes( $effective_existing->{configured_alias}, $candidate->{configured_alias} )
+            && !_same_stored_bytes( $effective_existing->{alias}, $candidate->{configured_alias} )
         ) {
             push @preserve_existing, 'alias';
         }
         if (
             exists $effective_existing->{configured_page_status_icon}
-            && ( defined $effective_existing->{configured_page_status_icon} ? $effective_existing->{configured_page_status_icon} : '' )
-                eq $candidate->{configured_page_status_icon}
-            && ( defined $effective_existing->{page_status_icon} ? $effective_existing->{page_status_icon} : '' ) ne $candidate->{configured_page_status_icon}
+            && _same_stored_bytes( $effective_existing->{configured_page_status_icon}, $candidate->{configured_page_status_icon} )
+            && !_same_stored_bytes( $effective_existing->{page_status_icon}, $candidate->{configured_page_status_icon} )
         ) {
             push @preserve_existing, 'page_status_icon';
         }
         if (
             exists $effective_existing->{configured_icon}
-            && ( defined $effective_existing->{configured_icon} ? $effective_existing->{configured_icon} : '' )
-                eq $candidate->{configured_icon}
-            && ( defined $effective_existing->{icon} ? $effective_existing->{icon} : '' ) ne $candidate->{configured_icon}
+            && _same_stored_bytes( $effective_existing->{configured_icon}, $candidate->{configured_icon} )
+            && !_same_stored_bytes( $effective_existing->{icon}, $candidate->{configured_icon} )
         ) {
             push @preserve_existing, 'icon';
         }
@@ -1239,7 +1281,7 @@ sub _collector_sync_plan {
         defined $candidate->{icon_template}
         # redundant "ne ''" removed: icon_template is non-empty whenever defined.
         && defined $effective_existing->{icon_template}
-        && $effective_existing->{icon_template} eq $candidate->{icon_template}
+        && _same_stored_bytes( $effective_existing->{icon_template}, $candidate->{icon_template} )
     ) {
         push @preserve_existing, qw(icon icon_template);
     }
@@ -1248,13 +1290,27 @@ sub _collector_sync_plan {
         next if !exists $comparison_existing->{$field};
         $comparison_candidate{$field} = $comparison_existing->{$field};
     }
+    # Issue 785: a present deepest file whose bytes decode to no
+    # hash - malformed and valid non-hash alike - reads as
+    # missing, so the comparison above may be against a matching
+    # inherited record and say no write, leaving those bytes
+    # standing forever. Present and undecodable is itself the
+    # need to write, and the write heals it in place. A missing
+    # file creates nothing for a matching inherited record, a
+    # valid file, an empty hash included, is never rewritten for
+    # this reason, and a real IO error is not turned into a heal
+    # decision here: the read and write roads surface it loud,
+    # naming the file, exactly as before.
+    my $deepest_undecodable = !%{$local_existing}
+      && ( eval { $self->_deepest_indicator_undecodable( $indicator_name, $roots ) } || 0 );
 
     return {
         candidate           => $candidate,
         comparison_existing => $comparison_existing,
         comparison_candidate => \%comparison_candidate,
         preserve_existing   => \@preserve_existing,
-        needs_write         => $self->_indicator_matches( $comparison_existing, \%comparison_candidate ) ? 0 : 1,
+        needs_write         => ( $deepest_undecodable
+          || !$self->_indicator_matches( $comparison_existing, \%comparison_candidate ) ) ? 1 : 0,
     };
 }
 
@@ -1292,6 +1348,24 @@ sub _local_indicator {
     my ($file) = $self->_indicator_file_candidates( $name, $roots );
     return if !defined $file;
     return $self->_read_indicator_file($file);
+}
+
+# _deepest_indicator_undecodable($name, $roots)
+# Tells whether the deepest layer holds a regular status file
+# whose bytes the one reader seam decodes to no hash: absent
+# bytes in an empty file, malformed bytes, and valid JSON that
+# is not a hash alike. Missing, a directory where the file
+# should be, and every valid hash, an empty one included, are
+# false. The read goes through _read_indicator_file, caches
+# and all, so a file that cannot be opened or closed still
+# dies there naming it; the caller decides what that means.
+# Input: indicator name string and optional ordered roots array reference.
+# Output: boolean true only for a present undecodable deepest file.
+sub _deepest_indicator_undecodable {
+    my ( $self, $name, $roots ) = @_;
+    my ($file) = $self->_indicator_file_candidates( $name, $roots );
+    return 0 if !defined $file || !-f $file;
+    return defined $self->_read_indicator_file($file) ? 0 : 1;
 }
 
 # _nearest_inherited_indicator($name)
@@ -1346,7 +1420,7 @@ sub _read_indicator_file {
         my $signature = $self->_indicator_file_signature($file);
         my $persistent = $self->{_indicator_file_bytes_cache} ||= {};
         if ( exists $persistent->{$file} && $persistent->{$file}{signature} eq $signature ) {
-            $item = defined $persistent->{$file}{raw} ? json_decode( $persistent->{$file}{raw} ) : undef;
+            $item = $self->_decode_indicator_status( $persistent->{$file}{raw} );
         }
         else {
             $self->{_indicator_sync_file_changed} = 1
@@ -1359,7 +1433,7 @@ sub _read_indicator_file {
             else {
                 delete $persistent->{$file};
             }
-            $item = defined $raw ? json_decode($raw) : undef;
+            $item = $self->_decode_indicator_status($raw);
         }
     }
     else {
@@ -1374,7 +1448,18 @@ sub _read_indicator_file {
 # Returns a high-resolution identity for one status file so a collector sync can
 # reuse cached raw bytes only while the same file state remains on disk.
 # Input: absolute indicator status file path.
-# Output: stable stat-signature string, or the literal missing marker for ENOENT.
+# Output: stable signature string, or the literal missing marker for ENOENT.
+# Ctime (field 10) is deliberately not signed: a just-closed file can see its
+# ctime refine forward with no write (overlay filesystems), which would
+# invalidate the stable fast path by itself, and no bucket or tolerance can
+# tell that refinement from a disguised edit. Content is decided instead by
+# a SHA-256 digest of the whole file, read once through the observable
+# _read_indicator_file_bytes_uncached seam, so a same-size edit with mtime
+# restored is still caught. Unchanged validation is therefore not
+# metadata-only: it reads each file once, but decodes no JSON and runs no
+# reconciliation. A non-regular file is never opened, an unreadable file
+# reconciles instead of dying here, and a file vanishing between stat and
+# read differs from any capture.
 sub _indicator_file_signature {
     my ( $self, $file ) = @_;
     $! = 0;
@@ -1383,7 +1468,19 @@ sub _indicator_file_signature {
         return 'missing' if $! == ENOENT || $! == ENOTDIR;
         die "Unable to inspect indicator file $file: $!";
     }
-    return join "\0", @stat[ 0, 1, 2, 3, 4, 5, 7, 9, 10 ];
+    my $identity = join "\0", @stat[ 0, 1, 2, 3, 4, 5, 7, 9 ];
+    return $identity . "\0non-regular" if ( $stat[2] & 0170000 ) != 0100000;
+    my $raw = eval { $self->_read_indicator_file_bytes_uncached($file) };
+    return $identity . "\0unreadable" if $@;
+    if ( !defined $raw ) {
+
+        # The seam returns undef both for an empty file and for one that
+        # vanished after the stat; a second stat tells them apart.
+        my @again = Time::HiRes::stat($file);
+        return $identity . "\0vanished" if !@again;
+        $raw = '';
+    }
+    return $identity . "\0" . sha256_hex($raw);
 }
 
 # _read_indicator_file_uncached($file)
@@ -1394,7 +1491,28 @@ sub _indicator_file_signature {
 sub _read_indicator_file_uncached {
     my ( $self, $file ) = @_;
     my $raw = $self->_read_indicator_file_bytes_uncached($file);
-    return defined $raw ? json_decode($raw) : undef;
+    return $self->_decode_indicator_status($raw);
+}
+
+# _decode_indicator_status($raw)
+# The one decode seam for indicator status bytes, whichever road
+# read them: uncached, persistent sync cache fresh, or persistent
+# cache hit. A status file is derived state a concurrent writer
+# may have left truncated, so bytes that are absent, empty,
+# whitespace, malformed, trailing-garbage, or valid JSON that is
+# not a hash read exactly as a missing file, with no raw parser
+# text on any surface; every write road then overwrites the file
+# with valid state instead of dying on its own re-read. Forgiving
+# covers the decode, never the read: a file that cannot be opened
+# or closed still dies in _read_indicator_file_bytes_uncached,
+# naming the file. A valid hash, an empty hash included, stands
+# field for field.
+# Input: raw status bytes, or undef when the file is missing.
+# Output: indicator hash reference, or undef read as missing.
+sub _decode_indicator_status {
+    my ( $self, $raw ) = @_;
+    my $item = json_decode_stored_state($raw);
+    return ref($item) eq 'HASH' ? $item : undef;
 }
 
 # _read_indicator_file_bytes_uncached($file)
@@ -1488,8 +1606,10 @@ record as a hash reference.
 
 Takes an indicator name and returns the first record found under that
 name, searching the indicator roots in lookup order, or C<undef> when no
-root holds one. Only absence is quiet: a status file that exists but
-cannot be read, or does not decode as JSON, dies.
+root holds one. A status file that is empty, malformed, or valid JSON
+that is not a hash reads exactly as missing, so an inherited record
+beneath it stands and the next write heals the file in place; only a
+real read or close failure dies, naming the file.
 
   my $item = $store->get_indicator('builds');   # undef when never written
 
@@ -1501,8 +1621,9 @@ are discovered. It reads current records from the ordered runtime roots
 and returns them, as a list, in priority/collector/name order, one record
 per name with the first root holding it winning. A root that is not a
 directory, or cannot be opened, is skipped, and a name whose record
-cannot be read or decoded is left out rather than killing the list,
-unlike C<get_indicator>. When at least 32 records are present, its
+cannot be read is left out rather than killing the list; a malformed
+or non-hash status file reads as missing on every road. When at
+least 32 records are present, its
 private sorter decorates each item with those comparison fields once,
 then sorts the compact tuples to avoid repeated method calls and hash
 lookups in the comparator. The small-list path continues to use the
@@ -1527,6 +1648,11 @@ C<collectors_need_sync> notes.
 Otherwise a job that is not a hash, declares no indicator hash, has no
 name, or is disabled takes no part, and each remaining job, in order, has
 its indicator written only when the plan says it needs writing. A
+present deepest status file that decodes to no hash, malformed or
+valid non-hash, always needs writing and heals in place, even when
+an inherited record beneath it already matches; a missing deepest
+file is not created for a matching inherited record, and a valid
+matching one is not rewritten. A
 collector-managed indicator on disk whose C<collector_name> no active job
 claims, a disabled job's included, is then deleted and reported in
 C<written> as a copy of the record with C<deleted> set. The plain return
@@ -1646,7 +1772,7 @@ whose C<prompt_visible> key exists and is false is left out, and under
 the C<macos> platform so is a true-C<macmenu> collector that has moved to
 the system menu, unless it stands user-stopped; every other platform
 value, and none, renders it. Each item is a hash of C<prog>, the
-indicator name, C<alias>, and C<status>. The name is never displayed:
+indicator name, C<alias>, C<status>, and C<state>, the record's real state in words (a known table state lower case, empty for empty or unknown, never guessed). The name is never displayed:
 C<alias> falls back from alias to icon to a real label, a label equal to
 the name counting as no label, and to the empty string after that. And
 C<status> is not the status word: it is the resolved page icon, an
