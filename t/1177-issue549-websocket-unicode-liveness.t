@@ -150,11 +150,25 @@ SKIP: {
     # A refusal naming a non-ASCII collector keeps its identity.
     Local::WebSocketProbe::ws_send_text( $sock,
         encode_utf8("ws:collector:no-\x{4E2D}") );
-    my @raw_ref = Local::WebSocketProbe::ws_collect_text( $sock, 4 );
+    my ( @raw_ref, @other_ref );
+    my $ref_deadline = Time::HiRes::time() + 4;
+    while ( Time::HiRes::time() < $ref_deadline ) {
+        my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame(
+            $sock, $ref_deadline - Time::HiRes::time() );
+        last if !defined $opcode;
+        if ( $opcode == 1 ) {
+            push @raw_ref, $payload;
+        }
+        else {
+            push @other_ref, $opcode . ':' . unpack( 'H*', $payload // '' );
+        }
+        last if $opcode == 8;
+    }
     my @ref = _payloads(@raw_ref);
     ok( ( grep { ( $_->{identity} // '' ) eq "ws:collector:no-\x{4E2D}" } @ref ),
         'a non-ASCII refusal answers under its own identity' )
       or diag 'refusal frames: ' . join( ' | ', @raw_ref )
+        . '; control frames: ' . join( ' | ', @other_ref )
         . '; identities: '
         . join( ' | ', map { encode_utf8( $_->{identity} // '?' ) } @ref );
     close $sock;
@@ -1121,16 +1135,16 @@ SKIP: {
         for my $i ( 0 .. $#cases ) {
             my ( $label, $message ) = @{ $cases[$i] };
             my ( $sock, $peer ) = @{ $pairs[$i] };
+            my $client = $record->( $sock, 'open' );
+            $client->{in} = $masked->( 1, 1, $message );
+            my $state = { clients => { $client->{fd} => $client },
+                producers => {}, cfg => { liveness_seconds => 6 } };
             if ( !$fill->($sock) ) {
                 skip 'platform no longer blocks a one-byte write when the hostile frame is judged', 1;
                 close $peer;
                 close $sock;
                 next;
             }
-            my $client = $record->( $sock, 'open' );
-            $client->{in} = $masked->( 1, 1, $message );
-            my $state = { clients => { $client->{fd} => $client },
-                producers => {}, cfg => { liveness_seconds => 6 } };
             Developer::Dashboard::WebSocket::_consume_frames(
                 {}, $state, $client, $collectors, undef, undef );
             my $standing = $state->{clients}{ $client->{fd} } ? 1 : 0;
@@ -1147,12 +1161,12 @@ SKIP: {
         }
         my ( $sock, $peer ) = @{ $pairs[5] };
         SKIP: {
-            skip 'platform no longer blocks a one-byte write when the refusal control is judged', 1
-              if !$fill->($sock);
             my $client = $record->( $sock, 'open' );
             $client->{in} = $masked->( 1, 1, 'unsubscribe ws:collector:fix549.short' );
             my $state = { clients => { $client->{fd} => $client },
                 producers => {}, cfg => { liveness_seconds => 6 } };
+            skip 'platform no longer blocks a one-byte write when the refusal control is judged', 1
+              if !$fill->($sock);
             Developer::Dashboard::WebSocket::_consume_frames(
                 {}, $state, $client, $collectors, undef, undef );
             my $rest = $client->{out};
@@ -1185,11 +1199,11 @@ SKIP: {
           if grep { !$_->[0] } @close_pairs;
 
         my ( $bad_sock, $bad_peer ) = @{ $close_pairs[0] };
-        $fill->($bad_sock);
         my $bad_client = $record->( $bad_sock, 'open' );
         $bad_client->{in} = $masked->( 1, 1, "ws:collector:\xFF" );
         my $bad_state = { clients => { $bad_client->{fd} => $bad_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
+        $fill->($bad_sock);
         Developer::Dashboard::WebSocket::_consume_frames(
             {}, $bad_state, $bad_client, $collectors, undef, undef );
         my $bad_close = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
@@ -1204,12 +1218,12 @@ SKIP: {
         close $bad_sock;
 
         my ( $echo_sock, $echo_peer ) = @{ $close_pairs[1] };
-        $fill->($echo_sock);
         my $echo_client = $record->( $echo_sock, 'open' );
         my $close_payload = pack( 'n', 1000 ) . 'client says bye';
         $echo_client->{in} = $masked->( 1, 8, $close_payload );
         my $echo_state = { clients => { $echo_client->{fd} => $echo_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
+        $fill->($echo_sock);
         Developer::Dashboard::WebSocket::_consume_frames(
             {}, $echo_state, $echo_client, $collectors, undef, undef );
         my $echo_frame = Developer::Dashboard::WebSocket::_frame_bytes( 8, $close_payload );
@@ -1224,11 +1238,11 @@ SKIP: {
         close $echo_sock;
 
         my ( $short_sock, $short_peer ) = @{ $close_pairs[2] };
-        $fill->($short_sock);
         my $short_client = $record->( $short_sock, 'open' );
         $short_client->{in} = $masked->( 1, 8, "\x03" );
         my $short_state = { clients => { $short_client->{fd} => $short_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
+        $fill->($short_sock);
         Developer::Dashboard::WebSocket::_consume_frames(
             {}, $short_state, $short_client, $collectors, undef, undef );
         my $protocol_error = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1002 ) );
@@ -1243,11 +1257,11 @@ SKIP: {
         close $short_sock;
 
         my ( $status_sock, $status_peer ) = @{ $close_pairs[3] };
-        $fill->($status_sock);
         my $status_client = $record->( $status_sock, 'open' );
         $status_client->{in} = $masked->( 1, 8, pack( 'n', 1005 ) );
         my $status_state = { clients => { $status_client->{fd} => $status_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
+        $fill->($status_sock);
         Developer::Dashboard::WebSocket::_consume_frames(
             {}, $status_state, $status_client, $collectors, undef, undef );
         ok( $status_client->{phase} eq 'draining'
@@ -1257,11 +1271,11 @@ SKIP: {
         close $status_sock;
 
         my ( $reason_sock, $reason_peer ) = @{ $close_pairs[4] };
-        $fill->($reason_sock);
         my $reason_client = $record->( $reason_sock, 'open' );
         $reason_client->{in} = $masked->( 1, 8, pack( 'n', 1000 ) . "\xFF" );
         my $reason_state = { clients => { $reason_client->{fd} => $reason_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
+        $fill->($reason_sock);
         Developer::Dashboard::WebSocket::_consume_frames(
             {}, $reason_state, $reason_client, $collectors, undef, undef );
         my $invalid_reason = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
@@ -1272,11 +1286,11 @@ SKIP: {
         close $reason_sock;
 
         my ( $overflow_sock, $overflow_peer ) = @{ $close_pairs[5] };
-        $fill->($overflow_sock);
         my $overflow_client = $record->( $overflow_sock, 'open', overflow => 1 );
         $overflow_client->{in} = $masked->( 1, 8, pack( 'n', 1000 ) . 'normal close' );
         my $overflow_state = { clients => { $overflow_client->{fd} => $overflow_client },
             producers => {}, cfg => { liveness_seconds => 6 } };
+        $fill->($overflow_sock);
         Developer::Dashboard::WebSocket::_consume_frames(
             {}, $overflow_state, $overflow_client, $collectors, undef, undef );
         my $overflow_close = Developer::Dashboard::WebSocket::_frame_bytes(

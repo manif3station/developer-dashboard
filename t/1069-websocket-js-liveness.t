@@ -211,6 +211,8 @@ SKIP: {
         'redeclaring an already-standing short form from a stale listener is replayed exactly once (issue 549)' );
     is( $pd->{staleListenerOldSocketSendCount} // 0, 0,
         'stale listener declaration is not sent on the retiring socket (issue 549)' );
+    ok( !$pd->{staleListenerInputAccepted} && !$pd->{staleListenerInputOldSocketCount},
+        'input for a declaration deferred by stale recovery is not accepted or sent to the retiring run (issue 549)' );
     is( $pd->{staleResubscribeOldSocketSendCount} // 0, 1,
         'stale listener resubscribe adds no declaration on the retiring socket (issue 549)' );
     is( $pd->{staleExistingOldSocketSendCount} // 0, 1,

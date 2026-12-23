@@ -297,6 +297,8 @@ function loadLibrary(transport) {
   let staleResubscribeSendCount = 0;
   let staleExistingSubscribeSendCount = 0;
   let staleListenerOldSocketSendCount = 0;
+  let staleListenerInputAccepted = false;
+  let staleListenerInputOldSocketCount = 0;
   let staleResubscribeOldSocketSendCount = 0;
   let staleExistingOldSocketSendCount = 0;
   let explicitReconnectReplayCount = 0;
@@ -314,7 +316,10 @@ function loadLibrary(transport) {
   const staleD1 = FakeWS.last;
   staleD1.openNow();
   libD.onstate((state) => {
-    if (state === 'stale') libD.subscribe('ws:cmd@stale-listener549', () => {});
+    if (state === 'stale') {
+      libD.subscribe('ws:cmd@stale-listener549', () => {});
+      staleListenerInputAccepted = libD.send('ws:cmd@stale-listener549', 'early input');
+    }
   });
   fakeNow += 46000;
   if (staleTick) staleTick();
@@ -323,6 +328,7 @@ function loadLibrary(transport) {
   const staleD2 = FakeWS.last;
   if (staleD2 && staleD2 !== staleD1) staleD2.openNow();
   staleListenerOldSocketSendCount = staleD1.sent.filter((item) => item === 'ws:cmd@stale-listener549').length;
+  staleListenerInputOldSocketCount = staleD1.sent.filter((item) => item === 'send ws:cmd@stale-listener549 early input').length;
   staleListenerSendCount = staleD2
     ? staleD2.sent.filter((item) => item === 'ws:cmd@stale-listener549').length : 0;
   libD.close();
@@ -470,6 +476,7 @@ function loadLibrary(transport) {
   libH.close();
   obs('phaseD', { staleListenerSendCount, reconnectListenerSendCount, staleResubscribeSendCount,
     staleExistingSubscribeSendCount, staleListenerOldSocketSendCount, staleResubscribeOldSocketSendCount,
+    staleListenerInputAccepted, staleListenerInputOldSocketCount,
     staleExistingOldSocketSendCount, explicitReconnectReplayCount, staleNamedResubscribePreservesIntent,
     staleNamedOldIdentityCount, staleNamedAttachCount, staleNamedOldUnsubscribeCount,
     staleNamedOldSent, staleNamedSuccessorSent,

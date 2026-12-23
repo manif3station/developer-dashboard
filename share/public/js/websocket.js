@@ -1947,6 +1947,12 @@
       if (socket && socket.readyState === 1) {
         var target = canonicalIdentity(identity);
         var sub = subscriptions[target];
+        // A declaration made by a stale listener is held for
+        // the successor socket, so this transport cannot yet
+        // own input for that command. Returning false lets the
+        // caller retry after reconnect instead of sending input
+        // to the retiring run (issue 549).
+        if (socket._d2StaleClose && sub && !sub.transmitted) return false;
         // Where the run stands under another spelling -
         // a replacement observed on the wire, or the run
         // an attach rejoined under another actor's
