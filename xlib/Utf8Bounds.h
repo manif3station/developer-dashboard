@@ -3,6 +3,7 @@
 #define DD_UTF8_BOUNDS_H
 
 #include <stddef.h>
+#include <string.h>
 
 /* Return the validated byte length of the first UTF-8 scalar in s.
  * Input: s points to a NUL-terminated byte string with a non-NUL first byte.
@@ -58,6 +59,19 @@ static size_t utf8_count(const char *s) {
 static size_t utf8_first_char_len(const char *s) {
     if (!s || !*s) return 0;
     return utf8_char_len((const unsigned char *)s);
+}
+
+/* Copy the first scalar without reading or writing beyond supplied storage.
+ * Input: s is a possibly NULL, NUL-terminated UTF-8 string; out has capacity bytes.
+ * Output: copied byte count, or zero for empty input or insufficient capacity;
+ *         a successful copy is NUL-terminated.
+ */
+static size_t utf8_first_char_copy(const char *s, char *out, size_t capacity) {
+    size_t length = utf8_first_char_len(s);
+    if (!length || !out || capacity <= length) return 0;
+    memcpy(out, s, length);
+    out[length] = '\0';
+    return length;
 }
 
 #endif

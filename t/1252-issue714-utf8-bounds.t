@@ -101,12 +101,17 @@ int main(int argc, char **argv) {
         bytes[input_length + 4] = 0;
         size_t first_length = utf8_char_len(bytes);
         size_t count = utf8_count((const char *)bytes);
+        unsigned char compact[5] = { 0 };
+        size_t compact_length = utf8_first_char_copy((const char *)bytes,
+            (char *)compact, sizeof compact);
         Buf first;
         buf_init(&first);
         if (utf8_first_char_len((const char *)bytes))
             buf_putn(&first, (const char *)bytes, utf8_first_char_len((const char *)bytes));
-        printf("%zu %zu %zu", first_length, count, first.len);
+        printf("%zu %zu %zu %zu", first_length, count, first.len, compact_length);
         for (size_t i = 0; i < first.len; i++) printf(" %02X", (unsigned char)first.data[i]);
+        printf(" |");
+        for (size_t i = 0; i < compact_length; i++) printf(" %02X", compact[i]);
         putchar('\n');
         buf_free(&first);
         return 0;
@@ -127,12 +132,26 @@ int main(int argc, char **argv) {
         unsigned char bytes[] = { 0xF0, 0, 'X', 'Y', 0 };
         Buf first;
         buf_init(&first);
-        if (utf8_first_char_len((const char *)bytes))
-            buf_putn(&first, (const char *)bytes, utf8_first_char_len((const char *)bytes));
+#ifndef _WIN32
+        utf8_first_char((const char *)bytes, &first);
+#else
+        char compact[5] = { 0 };
+        size_t compact_length = utf8_first_char_copy((const char *)bytes, compact, sizeof compact);
+        if (compact_length) buf_putn(&first, compact, compact_length);
+#endif
         printf("%zu", first.len);
         for (size_t i = 0; i < first.len; i++) printf(" %02X", (unsigned char)first.data[i]);
         putchar('\n');
         buf_free(&first);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "copy-bounds") == 0) {
+        char out[2] = { 'X', 'X' };
+        size_t too_small = utf8_first_char_copy("A", out, 1);
+        size_t empty = utf8_first_char_copy("", out, sizeof out);
+        size_t copied = utf8_first_char_copy("A", out, sizeof out);
+        printf("%zu %zu %zu %02X %02X\n", too_small, empty, copied,
+            (unsigned char)out[0], (unsigned char)out[1]);
         return 0;
     }
     return 2;
@@ -228,13 +247,21 @@ for my $case (
     is( $got->[0], $length, "$label: first scalar length is bounded and valid" );
     is( $got->[1], $count, "$label: invalid bytes each count once" );
     is( $got->[2], $first_length, "$label: first-character copy stops at the terminator" );
-    is( join( ' ', @{$got}[ 3 .. $#{$got} ] ), $first_hex,
+    is( $got->[3], $first_length, "$label: shared compact copy reports its byte count" );
+    my $separator = 4;
+    $separator++ while $separator <= $#{$got} && $got->[$separator] ne '|';
+    is( join( ' ', @{$got}[ 4 .. $separator - 1 ] ), $first_hex,
         "$label: first-character bytes match the complete first scalar" );
+    is( join( ' ', @{$got}[ $separator + 1 .. $#{$got} ] ), $first_hex,
+        "$label: compact production helper copies the same first scalar" );
 }
 
 my $nul = _run_probe('first-nul');
 is_deeply( $nul, [ 1, 'F0' ],
     'compact first-character copying never includes bytes after an embedded NUL' );
+my $copy_bounds = _run_probe('copy-bounds');
+is_deeply( $copy_bounds, [ 0, 0, 1, '41', '00' ],
+    'portable compact copy rejects insufficient capacity and empty input, then NUL-terminates a successful copy' );
 
 # _engine_source_paths($xlib)
 # Enumerate maintained C and header sources for the UTF-8 census.
@@ -332,8 +359,8 @@ my $length_body = $bounds_source =~ /\bstatic\s+size_t\s+utf8_char_len\s*\([^)]*
   ? $1
   : '';
 ok( $length_body ne '', 'source census finds the central UTF-8 length helper body' );
-like( $header_source, qr/utf8_first_char_len\(s\)/,
-    'Ps1Engine first-character copying uses the portable bounded length helper' );
+like( $header_source, qr/utf8_first_char_copy\(s,\s*first,\s*sizeof first\)/,
+    'Ps1Engine first-character copying uses the tested portable bounded copy helper' );
 my @lead_masks = $engine_source =~ /(?:\*\s*)?[A-Za-z_]\w*\s*&\s*0x(?:C0|E0|F0|F8)\b/gi;
 my @body_lead_masks = $length_body =~ /(?:\*\s*)?[A-Za-z_]\w*\s*&\s*0x(?:C0|E0|F0|F8)\b/gi;
 is( scalar @lead_masks, scalar @body_lead_masks,

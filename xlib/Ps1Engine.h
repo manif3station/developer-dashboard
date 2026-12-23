@@ -441,8 +441,9 @@ static int val_str_eq(Val *a, Val *b) {
 
 /* First code point's bytes (Perl substr($s, 0, 1)). */
 static void utf8_first_char(const char *s, Buf *out) {
-    size_t length = utf8_first_char_len(s);
-    if (length) buf_putn(out, s, length);
+    char first[5];
+    size_t length = utf8_first_char_copy(s, first, sizeof first);
+    if (length) buf_putn(out, first, length);
 }
 
 /* ASCII case fold, matching lc/uc on the ASCII status vocabulary. */
