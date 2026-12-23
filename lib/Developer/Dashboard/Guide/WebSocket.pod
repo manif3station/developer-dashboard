@@ -462,6 +462,10 @@ C<payload> carries the line or the JSON value, and every
 frame answering a subscription also carries a C<kind> field
 saying what the frame is:
 
+Producer frames also carry C<run_id>, a server-generated identifier
+for the producer run. It lets the browser distinguish a delayed frame
+from an earlier run when the same named identity is declared again.
+
 =over 4
 
 =item * C<output> - the producer's own output: a command's or a collector's line, a collector's recent lines, and the collectors and status snapshots and updates.

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A reconnect attach refusal could restart a finished command, target a stale
+  withdrawn spelling, or leave a restored subscription without cross-spelling
+  output. Attach attempts now record their recipient and fallback authority;
+  only replacement-withdrawal recovery may declare after an attach refusal.
+  Producer run ids also prevent delayed output from confirming a later
+  declaration of the same spelling.
+
 - The real-server liveness proof could pass while protocol pings were still
   working even if browser-visible application heartbeats stopped. Phase A now
   validates a sequenced `ws:liveness` application envelope from the server

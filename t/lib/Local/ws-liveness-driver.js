@@ -253,9 +253,10 @@ function loadLibrary(transport) {
          && Date.now() - realReconnectStartedAt < 15000) { await sleep(50); }
   const differentSpellingStayedLive = holderWakeupAccepted
     && holderOutput.some((line) => line.indexOf('echo: holder-wakeup') >= 0);
+  const restoredHandlerReceivedEcho = realOutput.some((line) => line.indexOf('echo: holder-wakeup') >= 0);
   obs('phaseE', { differentSpellingWasStanding, realAttached,
     realReplacementDeclarationCount,
-    differentSpellingStayedLive });
+    differentSpellingStayedLive, restoredHandlerReceivedEcho });
   libReal.close();
   holderLib.close();
   await sleep(300);
@@ -863,6 +864,214 @@ function loadLibrary(transport) {
     && openReplacementSocket.sent.lastIndexOf(openReplacementOld) > openReplacementAttachAt;
   libW.close();
 
+  // An ordinary reconnect attach refusal is not permission to
+  // start the command again. It must reach the subscriber and
+  // end that local subscription without declaring its spelling.
+  timers = [];
+  const libOrdinaryAttach = loadLibrary(FakeWS);
+  const ordinaryAttachIdentity = 'ws:cmd:ordinary-attach549:wsfixture.echoargs?alpha';
+  const ordinaryAttachRefusals = [];
+  libOrdinaryAttach.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const ordinaryAttachFirst = FakeWS.last;
+  ordinaryAttachFirst.openNow();
+  libOrdinaryAttach.subscribe(ordinaryAttachIdentity, (frame) => {
+    ordinaryAttachRefusals.push(String(frame.raw || ''));
+  });
+  ordinaryAttachFirst.deliver(JSON.stringify({
+    identity: ordinaryAttachIdentity, payload: 'old run started', kind: 'output'
+  }));
+  ordinaryAttachFirst.close();
+  const ordinaryAttachRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (ordinaryAttachRetry) ordinaryAttachRetry.fn();
+  const ordinaryAttachSuccessor = FakeWS.last;
+  if (ordinaryAttachSuccessor && ordinaryAttachSuccessor !== ordinaryAttachFirst) ordinaryAttachSuccessor.openNow();
+  const ordinaryAttachForm = 'ws:attach:ordinary-attach549:wsfixture.echoargs';
+  ordinaryAttachSuccessor.deliver(JSON.stringify({
+    identity: ordinaryAttachForm,
+    payload: "Subscription refused: the attach for 'ordinary-attach549' found no standing run",
+    kind: 'refusal'
+  }));
+  const ordinaryAttachRefusalPreservesEndedState = !!ordinaryAttachSuccessor
+    && ordinaryAttachSuccessor.sent.includes(ordinaryAttachForm)
+    && !ordinaryAttachSuccessor.sent.includes(ordinaryAttachIdentity)
+    && ordinaryAttachRefusals.some((line) => line.indexOf('found no standing run') >= 0);
+  libOrdinaryAttach.close();
+
+  // A delayed frame from A's earlier run cannot confirm A's new
+  // declaration. Withdrawing that uncertain declaration must keep
+  // B alive for reconnect replay.
+  timers = [];
+  const libOldRunConfirmation = loadLibrary(FakeWS);
+  const oldRunA = 'ws:cmd:old-run-confirm549:wsfixture.echoargs?alpha';
+  const oldRunB = 'ws:cmd:old-run-confirm549:wsfixture.echoargs?beta';
+  libOldRunConfirmation.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const oldRunSocket1 = FakeWS.last;
+  oldRunSocket1.openNow();
+  libOldRunConfirmation.subscribe(oldRunA, () => {});
+  oldRunSocket1.deliver(JSON.stringify({ identity: oldRunA, payload: 'A old run', kind: 'output', run_id: 'a-old' }));
+  libOldRunConfirmation.subscribe(oldRunB, () => {});
+  oldRunSocket1.deliver(JSON.stringify({ identity: oldRunB, payload: 'B current run', kind: 'output', run_id: 'b-current' }));
+  libOldRunConfirmation.resubscribe(oldRunA);
+  oldRunSocket1.deliver(JSON.stringify({ identity: oldRunA, payload: 'delayed A old run', kind: 'output', run_id: 'a-old' }));
+  libOldRunConfirmation.unsubscribe(oldRunA);
+  oldRunSocket1.close();
+  const oldRunRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (oldRunRetry) oldRunRetry.fn();
+  const oldRunSocket2 = FakeWS.last;
+  if (oldRunSocket2 && oldRunSocket2 !== oldRunSocket1) oldRunSocket2.openNow();
+  const oldRunBRemainsAfterAWithdrawal = !!oldRunSocket2
+    && (oldRunSocket2.sent.includes(oldRunB)
+      || oldRunSocket2.sent.includes('ws:attach:old-run-confirm549:wsfixture.echoargs'));
+  libOldRunConfirmation.close();
+
+  // When two spellings share an id, an attach refusal must resolve
+  // to the restored live entry recorded for that attach, not the
+  // withdrawn entry that happens to appear first in the table.
+  timers = [];
+  const libRestoreTarget = loadLibrary(FakeWS);
+  const restoreTargetA = 'ws:cmd:restore-target549:wsfixture.echoargs?alpha';
+  const restoreTargetB = 'ws:cmd:restore-target549:wsfixture.echoargs?beta';
+  const restoreTargetAFrames = [];
+  const restoreTargetBFrames = [];
+  libRestoreTarget.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const restoreTargetSocket1 = FakeWS.last;
+  restoreTargetSocket1.openNow();
+  libRestoreTarget.subscribe(restoreTargetA, (frame) => restoreTargetAFrames.push(String(frame.raw || '')));
+  restoreTargetSocket1.deliver(JSON.stringify({ identity: restoreTargetA, payload: 'A standing', kind: 'output' }));
+  libRestoreTarget.subscribe(restoreTargetB, (frame) => restoreTargetBFrames.push(String(frame.raw || '')));
+  restoreTargetSocket1.deliver(JSON.stringify({ identity: restoreTargetB, payload: 'B standing', kind: 'output' }));
+  restoreTargetSocket1.close();
+  libRestoreTarget.unsubscribe(restoreTargetA);
+  const restoreTargetRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (restoreTargetRetry) restoreTargetRetry.fn();
+  const restoreTargetSocket2 = FakeWS.last;
+  if (restoreTargetSocket2 && restoreTargetSocket2 !== restoreTargetSocket1) restoreTargetSocket2.openNow();
+  const restoreTargetAttach = 'ws:attach:restore-target549:wsfixture.echoargs';
+  restoreTargetSocket2.deliver(JSON.stringify({
+    identity: restoreTargetAttach,
+    payload: "Subscription refused: the attach for 'restore-target549' found no standing run",
+    kind: 'refusal'
+  }));
+  const restoreRefusalTargetsLiveEntry = !!restoreTargetSocket2
+    && restoreTargetBFrames.some((line) => line.indexOf('found no standing run') >= 0)
+    && !restoreTargetAFrames.some((line) => line.indexOf('found no standing run') >= 0);
+  const restoreRefusalTargetDebug = JSON.stringify({ sent: restoreTargetSocket2 && restoreTargetSocket2.sent,
+    a: restoreTargetAFrames, b: restoreTargetBFrames });
+  libRestoreTarget.close();
+
+  // An open-socket restoration attach stays a recipient even after
+  // its old close snapshot is cleared. Cross-spelling output and
+  // closing frames must still reach the restored handler.
+  timers = [];
+  const libRestoreFanout = loadLibrary(FakeWS);
+  const restoreFanoutA = 'ws:cmd:restore-fanout549:wsfixture.echoargs?alpha';
+  const restoreFanoutB = 'ws:cmd:restore-fanout549:wsfixture.echoargs?beta';
+  const restoreFanoutFrames = [];
+  libRestoreFanout.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const restoreFanoutSocket = FakeWS.last;
+  restoreFanoutSocket.openNow();
+  libRestoreFanout.subscribe(restoreFanoutA, (frame) => restoreFanoutFrames.push(String(frame.raw || '') + '|' + String(frame.kind || '')));
+  restoreFanoutSocket.deliver(JSON.stringify({ identity: restoreFanoutA, payload: 'A standing', kind: 'output' }));
+  libRestoreFanout.subscribe(restoreFanoutB, () => {});
+  libRestoreFanout.unsubscribe(restoreFanoutB);
+  restoreFanoutSocket.deliver(JSON.stringify({
+    identity: 'ws:cmd:restore-fanout549:wsfixture.echoargs?gamma', payload: 'restored output', kind: 'output'
+  }));
+  restoreFanoutSocket.deliver(JSON.stringify({
+    identity: 'ws:cmd:restore-fanout549:wsfixture.echoargs?gamma', payload: 'done', kind: 'closing'
+  }));
+  const restoredAttachReceivesOutputAndClose = restoreFanoutFrames.some((line) => line.indexOf('restored output|output') >= 0)
+    && restoreFanoutFrames.some((line) => line.indexOf('done|closing') >= 0);
+  const restoredAttachFanoutDebug = JSON.stringify({ sent: restoreFanoutSocket.sent, frames: restoreFanoutFrames });
+  libRestoreFanout.close();
+
+  // A frame can use a spelling that is itself still live while
+  // the same run also has entries restored by an attach. The
+  // direct spelling and the attached recipients must all see it.
+  timers = [];
+  const libLiveSpellingFanout = loadLibrary(FakeWS);
+  const liveFanoutA = 'ws:cmd:live-fanout549:wsfixture.echoargs?alpha';
+  const liveFanoutB = 'ws:cmd:live-fanout549:wsfixture.echoargs?beta';
+  const liveFanoutAFrames = [];
+  const liveFanoutBFrames = [];
+  libLiveSpellingFanout.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const liveFanoutSocket1 = FakeWS.last;
+  liveFanoutSocket1.openNow();
+  libLiveSpellingFanout.subscribe(liveFanoutA, (frame) => liveFanoutAFrames.push(String(frame.raw || '')));
+  libLiveSpellingFanout.subscribe(liveFanoutB, (frame) => liveFanoutBFrames.push(String(frame.raw || '')));
+  liveFanoutSocket1.close();
+  const liveFanoutRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (liveFanoutRetry) liveFanoutRetry.fn();
+  const liveFanoutSocket2 = FakeWS.last;
+  if (liveFanoutSocket2 && liveFanoutSocket2 !== liveFanoutSocket1) liveFanoutSocket2.openNow();
+  liveFanoutSocket2.deliver(JSON.stringify({
+    identity: liveFanoutB, payload: 'live spelling output', kind: 'output'
+  }));
+  const attachedFanoutIncludesLiveSpelling = !!liveFanoutSocket2
+    && liveFanoutSocket2.sent.includes('ws:attach:live-fanout549:wsfixture.echoargs')
+    && liveFanoutAFrames.some((line) => line.indexOf('live spelling output') >= 0)
+    && liveFanoutBFrames.some((line) => line.indexOf('live spelling output') >= 0);
+  const attachedFanoutDebug = JSON.stringify({ sent: liveFanoutSocket2 && liveFanoutSocket2.sent,
+    a: liveFanoutAFrames, b: liveFanoutBFrames });
+  libLiveSpellingFanout.close();
+
+  // A successful ordinary attach has no acknowledgement. A later
+  // restoration attach to the same id must own its refusal record.
+  timers = [];
+  const libAttachAttemptReplacement = loadLibrary(FakeWS);
+  const attemptPrevious = 'ws:cmd:attempt-record549:wsfixture.echoargs?alpha';
+  const attemptReplacement = 'ws:cmd:attempt-record549:wsfixture.echoargs?beta';
+  libAttachAttemptReplacement.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const attemptSocket1 = FakeWS.last;
+  attemptSocket1.openNow();
+  libAttachAttemptReplacement.subscribe(attemptPrevious, () => {});
+  attemptSocket1.deliver(JSON.stringify({ identity: attemptPrevious, payload: 'old run', kind: 'output' }));
+  attemptSocket1.close();
+  const attemptRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (attemptRetry) attemptRetry.fn();
+  const attemptSocket2 = FakeWS.last;
+  if (attemptSocket2 && attemptSocket2 !== attemptSocket1) attemptSocket2.openNow();
+  libAttachAttemptReplacement.subscribe(attemptReplacement, () => {});
+  libAttachAttemptReplacement.unsubscribe(attemptReplacement);
+  const attemptAttach = 'ws:attach:attempt-record549:wsfixture.echoargs';
+  attemptSocket2.deliver(JSON.stringify({ identity: attemptAttach,
+    payload: "Subscription refused: the attach for 'attempt-record549' found no standing run",
+    kind: 'refusal' }));
+  const laterAttachOwnsRefusal = !!attemptSocket2
+    && attemptSocket2.sent.filter((item) => item === attemptAttach).length === 2
+    && attemptSocket2.sent.filter((item) => item === attemptPrevious).length === 1;
+  const laterAttachDebug = JSON.stringify({ sent: attemptSocket2 && attemptSocket2.sent });
+  libAttachAttemptReplacement.close();
+
+  // Once the fallback target is withdrawn and declared afresh,
+  // a delayed refusal for its old restoration attach cannot grant
+  // that new declaration fallback authority.
+  timers = [];
+  const libWithdrawnAttachTarget = loadLibrary(FakeWS);
+  const withdrawnAttachTarget = 'ws:cmd:withdrawn-attach549:wsfixture.echoargs?alpha';
+  const withdrawnAttachReplacement = 'ws:cmd:withdrawn-attach549:wsfixture.echoargs?beta';
+  libWithdrawnAttachTarget.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const withdrawnAttachSocket = FakeWS.last;
+  withdrawnAttachSocket.openNow();
+  libWithdrawnAttachTarget.subscribe(withdrawnAttachTarget, () => {});
+  withdrawnAttachSocket.deliver(JSON.stringify({ identity: withdrawnAttachTarget, payload: 'old run', kind: 'output' }));
+  libWithdrawnAttachTarget.subscribe(withdrawnAttachReplacement, () => {});
+  libWithdrawnAttachTarget.unsubscribe(withdrawnAttachReplacement);
+  const withdrawnAttachIdentity = 'ws:attach:withdrawn-attach549:wsfixture.echoargs';
+  libWithdrawnAttachTarget.unsubscribe(withdrawnAttachTarget);
+  libWithdrawnAttachTarget.subscribe(withdrawnAttachTarget, () => {});
+  const withdrawnTargetDeclarationsBeforeRefusal = withdrawnAttachSocket.sent
+    .filter((item) => item === withdrawnAttachTarget).length;
+  withdrawnAttachSocket.deliver(JSON.stringify({ identity: withdrawnAttachIdentity,
+    payload: "Subscription refused: the attach for 'withdrawn-attach549' found no standing run",
+    kind: 'refusal' }));
+  const withdrawnTargetDeclarationsAfterRefusal = withdrawnAttachSocket.sent
+    .filter((item) => item === withdrawnAttachTarget).length;
+  const withdrawnTargetLosesOldFallbackAuthority = withdrawnTargetDeclarationsAfterRefusal
+    === withdrawnTargetDeclarationsBeforeRefusal;
+  const withdrawnTargetDebug = JSON.stringify({ sent: withdrawnAttachSocket.sent });
+  libWithdrawnAttachTarget.close();
+
   // An attach refusal can arrive after a newer spelling has
   // already been sent on the successor. It must not use the
   // older attached spelling to replace that newer request.
@@ -960,6 +1169,18 @@ function loadLibrary(transport) {
     synchronousOpenCloseOldDeclarationCount, synchronousOpenCloseSuccessorDeclarationCount,
     withdrawnReplacementUncertainRestoresPrevious,
     openReplacementWithdrawalRestoresPrevious: openReplacementRestoresPrevious,
+    ordinaryAttachRefusalPreservesEndedState,
+    oldRunBRemainsAfterAWithdrawal,
+    restoreRefusalTargetsLiveEntry,
+    restoreRefusalTargetDebug,
+    restoredAttachReceivesOutputAndClose,
+    restoredAttachFanoutDebug,
+    attachedFanoutIncludesLiveSpelling,
+    attachedFanoutDebug,
+    laterAttachOwnsRefusal,
+    laterAttachDebug,
+    withdrawnTargetLosesOldFallbackAuthority,
+    withdrawnTargetDebug,
     attachRefusalDoesNotRestoreOlderOverNewer,
     withdrawnReplacementConfirmedPreservesRetirement,
     staleNamedRecoveryUsesDeclarationOrder,
@@ -975,4 +1196,7 @@ function loadLibrary(transport) {
   globalThis.setTimeout = realSetTimeout;
   globalThis.clearTimeout = realClearTimeout;
   process.exit(0);
-})().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });
+})().catch((err) => {
+  process.stderr.write('driver error: ' + String(err && err.stack || err) + '\n');
+  process.exitCode = 1;
+});

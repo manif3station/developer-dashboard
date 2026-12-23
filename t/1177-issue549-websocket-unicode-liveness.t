@@ -388,11 +388,14 @@ SKIP: {
     Local::WebSocketProbe::ws_collect_text( $cmd, 3 );
     Local::WebSocketProbe::ws_send_text( $cmd,
         encode_utf8("send ws:cmd\@wsfixture549.echo caf\x{00E9} \x{4E2D}") );
-    my @echoed = map { $_->{payload} // '' }
-      _payloads( Local::WebSocketProbe::ws_collect_text( $cmd, 5 ) );
+    my @echo_envs = _payloads( Local::WebSocketProbe::ws_collect_text( $cmd, 5 ) );
+    my @echoed = map { $_->{payload} // '' } @echo_envs;
     ok( ( grep { $_ eq "echo: caf\x{00E9} \x{4E2D}" } @echoed ),
         'Unicode stdin reaches the command byte-exact and echoes itself' )
       or diag 'echoed: ' . join( ' | ', map { encode_utf8($_) } @echoed );
+    ok( ( grep { ( $_->{identity} // '' ) eq 'ws:cmd@wsfixture549.echo'
+          && defined $_->{run_id} && $_->{run_id} ne '' } @echo_envs ),
+        'command producer envelopes carry a non-empty run id for declaration correlation' );
     close $cmd;
     # A busy client, traffic every second, is never dropped.
     my ($busy) = Local::WebSocketProbe::ws_handshake($port);

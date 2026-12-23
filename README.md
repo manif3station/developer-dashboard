@@ -133,6 +133,8 @@ gets a bounded 1002 protocol-error close. Reserved close statuses are rejected
 with 1002, and invalid UTF-8 close reasons with 1007. Explicit reconnects
 replay retained subscriptions on the successor socket; stale-listener
 declarations are deferred to that socket to prevent duplicate command runs.
+Producer envelopes carry a run identifier so delayed output from an earlier
+command run cannot confirm a later replacement declaration.
 At the drain cap, ordinary peer closes cannot displace pending server eviction
 or overflow closes, and an output-loss close keeps its 4002 classification.
 Invalid UTF-8 after an overflow latch also keeps 4002; invalid text without a

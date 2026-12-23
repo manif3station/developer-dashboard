@@ -47,6 +47,7 @@ use constant SELECT_SET_BOUND => 60;
 use constant MAX_OUT_BUFFER    => 1_048_576;
 
 my $NEXT_SERVER_ID = 0;
+my $NEXT_PRODUCER_RUN_ID = 0;
 
 # _monotonic_now()
 # Reads the monotonic clock used for WebSocket elapsed-time bounds.
@@ -1870,8 +1871,10 @@ sub _queue_text {
 # refusal_kind of "subscription" or "send") for a refusal, and
 # "closing" for the frame that ends a run - so a client tells
 # protocol signals from output by the field, never by the
-# payload text. Extra fields arrive as key/value pairs and are
-# merged into the envelope.
+# payload text. Producer frames carry a server run_id so a
+# delayed frame from an earlier run cannot confirm a later
+# declaration of the same spelling. Extra fields arrive as
+# key/value pairs and are merged into the envelope.
 # Input: subscription string form, the payload value, and any
 #        extra envelope fields.
 # Output: the envelope as JSON text.
@@ -2449,6 +2452,7 @@ sub _route_subscription {
             }
             $producer = $created;
         }
+        $producer->{run_id} = join '-', $$, ++$NEXT_PRODUCER_RUN_ID;
         $producer->{started_at} = time();
         $producer->{owner}      = _owner_label($client);
         $state->{producers}{$identity} = $producer;
@@ -2472,7 +2476,8 @@ sub _route_subscription {
     delete $client->{ended_subs}{$identity};
     if ( $producer->{kind} eq 'collector' && $producer->{fresh} ) {
         $producer->{fresh} = 0;
-        _queue_envelope( $client, _envelope_form($producer), $_, kind => 'output' )
+        _queue_envelope( $client, _envelope_form($producer), $_,
+            kind => 'output', run_id => $producer->{run_id} )
           for @{ $producer->{recent} };
         _flush_client( $state, $client );
     }
@@ -2481,7 +2486,8 @@ sub _route_subscription {
         if ($payload) {
             $producer->{last_rows} = _payload_rows($payload);
             _stamp_output( $producer, json_encode($payload) );
-            _queue_envelope( $client, _envelope_form($producer), $payload, kind => 'output' );
+            _queue_envelope( $client, _envelope_form($producer), $payload,
+                kind => 'output', run_id => $producer->{run_id} );
             _flush_client( $state, $client );
         }
     }
@@ -2489,7 +2495,8 @@ sub _route_subscription {
         my $values = _status_snapshot_values( $cfg, $state );
         _stamp_output( $producer,
             join( "\n", map { json_encode_with_options($_) } @$values ) );
-        _queue_envelope( $client, _envelope_form($producer), $_, kind => 'output' )
+        _queue_envelope( $client, _envelope_form($producer), $_,
+            kind => 'output', run_id => $producer->{run_id} )
           for @$values;
         _flush_client( $state, $client );
     }
@@ -3383,7 +3390,7 @@ sub _broadcast {
     _stamp_output( $producer, ref $payload ? json_encode($payload) : $payload )
       if $own_output;
     my $wire = _envelope( _envelope_form($producer), $payload,
-        kind => ( $kind // 'output' ) );
+        kind => ( $kind // 'output' ), run_id => $producer->{run_id} );
     for my $client ( values %{ $producer->{subscribers} } ) {
         _queue_text( $client, $wire );
         _flush_client( $state, $client );

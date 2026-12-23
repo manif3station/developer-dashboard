@@ -28,7 +28,9 @@ declaration. The driver pins that the retired socket sends nothing and the
 successor sends the declaration once.
 
 Replacement transmission history is separate from the mark for the current
-socket. An output frame confirms that the replacement stood on the server; a
+socket. Producer envelopes carry a server run identifier. A frame from an
+earlier run of the same spelling cannot confirm a later declaration. An output
+frame from a different run confirms that the replacement stood on the server; a
 refusal rejects it. If the socket closes without either response and the page
 withdraws it while offline, the previous live spelling is reattached on the
 successor and declared only if the attach is refused because no run stands. An

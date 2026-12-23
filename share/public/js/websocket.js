@@ -236,6 +236,68 @@
     return 'ws:attach:' + bareForm(identity).slice('ws:cmd:'.length);
   }
 
+  // An attach attempt owns the refusal it can receive and the
+  // entries it may carry. Keep these records separate from the
+  // previous-close snapshot: an open-socket restoration is still
+  // attached after that snapshot is cleared.
+  var attachAttempts = Object.create(null);
+  var attachedRecipients = Object.create(null);
+  function rememberAttach(identity, target, recipients, fallbackAllowed) {
+    var attachIdentity = attachForm(identity);
+    var queue = attachAttempts[attachIdentity] || (attachAttempts[attachIdentity] = []);
+    var record = { socket: socket, target: target, recipients: recipients.slice(), fallbackAllowed: !!fallbackAllowed };
+    // Attach has no success acknowledgement. Keep only the most
+    // recent outstanding attempt for this socket and id, so a
+    // later refusal cannot consume an older attempt's authority.
+    queue = queue.filter(function (attempt) { return attempt.socket !== socket; });
+    attachAttempts[attachIdentity] = queue;
+    queue.push(record);
+    record.recipients.forEach(function (key) { attachedRecipients[key] = socket; });
+    return record;
+  }
+  // forgetAttachTarget(identity)
+  // Removes one subscription from attach fallback and recipient state.
+  // Input: the exact canonical subscription identity being withdrawn or
+  //        freshly declared.
+  // Output: nothing; a shared refusal record is retained for its remaining
+  //         live recipients, without fallback authority for the old target.
+  function forgetAttachTarget(identity) {
+    delete attachedRecipients[identity];
+    Object.keys(attachAttempts).forEach(function (attachIdentity) {
+      var remaining = attachAttempts[attachIdentity].filter(function (attempt) {
+        if (attempt.target === identity) {
+          attempt.target = null;
+          attempt.fallbackAllowed = false;
+        }
+        attempt.recipients = attempt.recipients.filter(function (recipient) {
+          return recipient !== identity;
+        });
+        if (!attempt.target && attempt.recipients.length) {
+          attempt.target = attempt.recipients[0];
+        }
+        return !!attempt.target && attempt.recipients.length > 0;
+      });
+      if (remaining.length) attachAttempts[attachIdentity] = remaining;
+      else delete attachAttempts[attachIdentity];
+    });
+  }
+  function takeAttach(identity, source) {
+    var queue = attachAttempts[identity];
+    if (!queue || !queue.length) return null;
+    for (var i = 0; i < queue.length; i += 1) {
+      if (queue[i].socket === source) {
+        var record = queue.splice(i, 1)[0];
+        if (!queue.length) delete attachAttempts[identity];
+        return record;
+      }
+    }
+    return null;
+  }
+  function clearAttachState() {
+    attachAttempts = Object.create(null);
+    attachedRecipients = Object.create(null);
+  }
+
   function isColonCmd(identity) {
     return identity.indexOf('ws:cmd:') === 0;
   }
@@ -273,7 +335,7 @@
       if (cands.length === 1) return cands[0];
       if (cands.length > 1) {
         var stood = cands.filter(function (key) {
-          return subscriptions[key].stoodAtClose;
+          return subscriptions[key].live && subscriptions[key].stoodAtClose;
         });
         if (stood.length) return stood[0];
         var latest = latestByGroup[target.split(':')[2] + '\n'
@@ -382,11 +444,18 @@
         notifyShieldHolders(identity, 'silent', false);
       }
     }
+    var runId = frame.json && frame.json.run_id;
+    var frameNamesIdentity = !frame.json || !frame.json.identity
+      || frame.json.identity === identity;
     if (identity.indexOf('ws:cmd:') === 0
+      && frameNamesIdentity
       && frame.kind !== 'refusal'
       && (frame.kind !== undefined
-        || !/^(Subscription|Send) refused:/.test(frame.raw))) {
+        || !/^(Subscription|Send) refused:/.test(frame.raw))
+      && (typeof runId !== 'string' || !declaredRunIds[identity]
+        || declaredRunIds[identity] !== runId)) {
       confirmedDeclarations[identity] = true;
+      if (typeof runId === 'string' && runId !== '') knownRunIds[identity] = runId;
     }
     sub.handlers.slice().forEach(function (fn) {
       try { fn(frame); } catch (err) {
@@ -484,7 +553,7 @@
     }
   }
 
-  function deliverRefusal(identity, frame) {
+  function deliverRefusal(identity, frame, attachRecord) {
     var shielded = subscriptions[identity];
     if (shielded && shielded.staleLeaveRefusals) {
       var shield = shielded.staleLeaveRefusals;
@@ -546,7 +615,8 @@
       && latestIdentityForAttach !== identity
       && subscriptions[latestIdentityForAttach]
       && subscriptions[latestIdentityForAttach].live;
-    if (attachFoundNoRun && sub && sub.live
+    if (attachFoundNoRun && attachRecord && attachRecord.fallbackAllowed
+        && sub && sub.live
         && socket && socket.readyState === 1 && !newerLiveDeclaration) {
       // Attach is deliberately non-replacing. If its refusal
       // proves no run stands under the id, retry the retained
@@ -598,8 +668,19 @@
     // ordinary path below, refusal handling included.
     if (env.identity === LIVENESS_IDENTITY && typeof env.payload !== 'string') return;
     frameSeq += 1;
-    var identity = resolveKey(canonicalIdentity(env.identity));
     var payload = env.payload;
+    var isRefusal = env.kind === 'refusal'
+      || (typeof payload === 'string' && env.kind === undefined
+          && /^(Subscription|Send) refused:/.test(payload));
+    var attachRecord = isRefusal && env.identity.indexOf('ws:attach:') === 0
+      ? takeAttach(env.identity, source) : null;
+    if (attachRecord) {
+      attachRecord.recipients.forEach(function (key) {
+        if (attachedRecipients[key] === source) delete attachedRecipients[key];
+      });
+    }
+    var identity = attachRecord && subscriptions[attachRecord.target]
+      ? attachRecord.target : resolveKey(canonicalIdentity(env.identity));
     // The last spelling seen on the wire for this subscription:
     // it names the run actually standing under the identity,
     // with that run's arguments, as of the frame that carried
@@ -614,32 +695,22 @@
     // raced a replacement); it is delivered as before but
     // never moves the recorded spelling.
     var routedSub = subscriptions[identity];
-    var isRefusal = env.kind === 'refusal'
-      || (typeof payload === 'string' && env.kind === undefined
-          && /^(Subscription|Send) refused:/.test(payload));
     if (routedSub && !isRefusal) routedSub.wireSpelling = env.identity;
-    // The attached run's frames (issue 437): where the
-    // frame's spelling is held by no entry - the run the
-    // attach rejoined stands under another actor's
-    // spelling - and the id has entries the attach
-    // covered (they stood at the drop and this socket's
-    // replay rejoined them), the frame is delivered to
-    // every covered entry: the attach joined each of
-    // them to the run, so each is a recipient, and
-    // delivering to only one would silently drop the
-    // other's stream. The recording above applies to
-    // each covered entry on the same terms. Identities
-    // the page does not hold at all stay discarded, and
-    // a refusal is never fanned out: it answers an
-    // attempt, and the attach's own refusal resolves to
-    // a covered entry through the attach branch above.
+    // The attached run's frames (issue 437): every live entry
+    // replayed through this socket's attach is a recipient, even
+    // when the server uses another still-live spelling for the
+    // same run. Deliver to all recorded recipients so a direct
+    // match cannot hide an attached sibling's stream. Identities
+    // the page does not hold stay discarded, and refusals are not
+    // fanned out: they answer one attempt and resolve through its
+    // recorded target above.
     var fanout = null;
-    if (!routedSub && !isRefusal
+    if (!isRefusal
         && env.identity.indexOf('ws:cmd:') === 0) {
       var fbare = bareForm(env.identity);
       var covered = Object.keys(subscriptions).filter(function (key) {
         var sub = subscriptions[key];
-        return sub.live && sub.stoodAtClose && bareForm(key) === fbare;
+        return sub.live && attachedRecipients[key] === source && bareForm(key) === fbare;
       });
       if (covered.length) {
         fanout = covered;
@@ -658,7 +729,7 @@
       // field. Output is delivered untouched, whatever its text.
       if (env.kind === 'refusal') {
         if (env.refusal_kind === 'send') deliver(identity, { raw: payload, json: env, kind: env.kind });
-        else deliverRefusal(identity, { raw: payload, json: env, kind: env.kind });
+        else deliverRefusal(identity, { raw: payload, json: env, kind: env.kind }, attachRecord);
         return;
       }
       if (env.kind === 'closing') {
@@ -920,6 +991,12 @@
   // still be refused, and its rollback restores the
   // pointer to the watched identity.
   var confirmedDeclarations = Object.create(null);
+  // The last server run id observed under each spelling. A delayed
+  // frame from that run cannot confirm a later declaration of the
+  // same spelling; server run ids are carried by every producer
+  // envelope and survive a reconnect long enough to judge recovery.
+  var knownRunIds = Object.create(null);
+  var declaredRunIds = Object.create(null);
   // The frame sequence declarations are stamped with:
   // route counts the frames it delivers, and a declaration
   // made during a frame's own delivery carries that
@@ -930,6 +1007,8 @@
   var declarationFrame = Object.create(null);
 
   function declareReplacement(identity) {
+    forgetAttachTarget(identity);
+    if (subscriptions[identity]) subscriptions[identity].attachFallbackAllowed = false;
     var name = identity.split(':')[2];
     var base = identityBaseCommand(identity);
     var key = name + '\n' + base;
@@ -951,6 +1030,7 @@
     order.push(identity);
     latestByGroup[key] = identity;
     declarationFrame[identity] = frameSeq;
+    declaredRunIds[identity] = knownRunIds[identity] || '';
     // A fresh declaration of this spelling starts
     // unconfirmed: a frame the spelling's earlier run
     // produced says nothing about this declaration,
@@ -1352,6 +1432,13 @@
           }
           rejoinedIds[bare] = true;
           sub.transmitted = true;
+          var attachRecipients = Object.keys(subscriptions).filter(function (key) {
+            return subscriptions[key].live && subscriptions[key].stoodAtClose
+              && bareForm(key) === bare;
+          });
+          if (attachRecipients.indexOf(identity) < 0) attachRecipients.push(identity);
+          rememberAttach(identity, identity, attachRecipients, !!sub.attachFallbackAllowed);
+          sub.attachFallbackAllowed = false;
           ws.send(attachForm(identity));
           return;
         }
@@ -1494,6 +1581,7 @@
         subscriptions[identity].transmitted = false;
         subscriptions[identity].rejoined = false;
       });
+      clearAttachState();
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (closedByUser) return;
       fireState('close');
@@ -1534,6 +1622,7 @@
         subscriptions[identity].transmitted = false;
         subscriptions[identity].rejoined = false;
       });
+      clearAttachState();
     };
     // The close event's whole recovery, run by the event
     // itself or, at the five second bound, by the watchdog
@@ -1728,6 +1817,8 @@
       identity = canonicalIdentity(identity);
       var sub = subscriptions[identity];
       if (!sub) return;
+      forgetAttachTarget(identity);
+      sub.attachFallbackAllowed = false;
       var heldByCurrentSocket = !!(sub.transmitted || sub.rejoined);
       // An ended entry owes no verb, but the leave still
       // ends the page's interest (issue 549): a helper
@@ -1833,9 +1924,17 @@
                 // uncertain replacement. Rejoin without claiming
                 // arguments first; an attach refusal proves that
                 // no run stands and permits a fresh declaration.
-                sendRaw(isColonCmd(previousIdentity)
-                  ? attachForm(previousIdentity) : previousIdentity);
+                if (isColonCmd(previousIdentity)) {
+                  rememberAttach(previousIdentity, previousIdentity,
+                    [previousIdentity], true);
+                  sendRaw(attachForm(previousIdentity));
+                } else {
+                  sendRaw(previousIdentity);
+                }
                 previousSub.transmitted = true;
+                previousSub.stoodAtClose = false;
+              } else {
+                previousSub.attachFallbackAllowed = isColonCmd(previousIdentity);
               }
             }
           }

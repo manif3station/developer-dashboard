@@ -154,12 +154,12 @@ ok( $served && $rbody =~ /socketSession !== watchdogSession/,
     'setup: the served client fences close recovery by socket session (issue 549)' );
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 51 if !$served;
+    skip 'the library was not served, so the driver cannot run', 52 if !$served;
     BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
-    skip 'node is not available on this machine', 51 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 51
+    skip 'node is not available on this machine', 52 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 52
       if $^O ne 'MSWin32' && !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 51 if !$Config::Config{useithreads};
+    skip 'this perl is built without interpreter threads', 52 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -268,6 +268,25 @@ SKIP: {
         'withdrawing an unconfirmed replacement offline attaches the previous subscription and declares only after attach refusal (issue 549)' );
     ok( $pd->{openReplacementWithdrawalRestoresPrevious},
         'withdrawing an unconfirmed replacement on an open socket attaches the previous spelling, then declares after refusal (issue 549)' );
+    ok( $pd->{ordinaryAttachRefusalPreservesEndedState},
+        'an ordinary reconnect attach refusal reaches its handler without restarting the ended command (issue 549)' );
+    ok( $pd->{oldRunBRemainsAfterAWithdrawal},
+        'delayed output from an earlier spelling does not confirm its redeclaration or retire the current spelling (issue 549)' );
+    ok( $pd->{restoreRefusalTargetsLiveEntry},
+        'a restoration attach refusal is delivered to the live entry that sent that attach (issue 549)' )
+      or diag 'restore refusal routing=' . ( $pd->{restoreRefusalTargetDebug} // '?' );
+    ok( $pd->{restoredAttachReceivesOutputAndClose},
+        'a restored attach recipient receives cross-spelling output and closing frames on an open socket (issue 549)' )
+      or diag 'restore fanout=' . ( $pd->{restoredAttachFanoutDebug} // '?' );
+    ok( $pd->{attachedFanoutIncludesLiveSpelling},
+        'attached recipients also receive frames whose spelling resolves to another live entry (issue 549)' )
+      or diag 'attached fanout=' . ( $pd->{attachedFanoutDebug} // '?' );
+    ok( $pd->{laterAttachOwnsRefusal},
+        'a later restoration attach owns its refusal when an earlier attach had no acknowledgement (issue 549)' )
+      or diag 'attach attempt records=' . ( $pd->{laterAttachDebug} // '?' );
+    ok( $pd->{withdrawnTargetLosesOldFallbackAuthority},
+        'a fresh declaration cannot inherit fallback authority from a withdrawn attach target (issue 549)' )
+      or diag 'withdrawn attach target=' . ( $pd->{withdrawnTargetDebug} // '?' );
     ok( $pd->{attachRefusalDoesNotRestoreOlderOverNewer},
         'an older attach refusal cannot redeclare over a newer spelling sent while the attach was pending (issue 549)' );
     ok( $pd->{withdrawnReplacementConfirmedPreservesRetirement},
@@ -299,6 +318,8 @@ SKIP: {
         'real server: reconnect does not redeclare the previous spelling over the standing run (issue 549)' );
     ok( $pe->{differentSpellingStayedLive},
         'real server: the differently spelled standing run stays usable after the reconnect attach (issue 549)' );
+    ok( $pe->{restoredHandlerReceivedEcho},
+        'real server: the restored handler receives output from the attached spelling after reconnect (issue 549)' );
 }
 
 done_testing();
@@ -389,6 +410,18 @@ fails, and a close-state callback that closes and reconnects
 into a constructor failure cannot inherit the old retry.
 A synchronous close and reconnect from the open callback also stops replay on
 the retired socket and leaves the successor to send the declaration.
+An ordinary reconnect attach refusal reaches the handler and does not start a
+finished command again. A delayed output frame carrying the prior run id cannot
+confirm a redeclared spelling. Refusal routing follows the entry recorded for
+the attach, and a restored entry receives both cross-spelling output and its
+closing frame after the old close snapshot has been cleared. If the wire frame
+uses another still-live spelling, the attached sibling receives it too. Since
+attach has no success acknowledgement, only the latest attach attempt for a
+socket and id owns a refusal. Withdrawing or freshly declaring the fallback
+target invalidates the earlier attach's fallback authority. The real-server
+phase sends input from a separate holder after reconnect and checks that both
+the holder and the restored handler receive the echo. Driver exceptions print
+their stack to stderr and exit unsuccessfully.
 
 =head1 EXPECTED STATE
 
