@@ -156,7 +156,7 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && strcmp(argv[1], "decode-bounds") == 0) {
         char accepted[8183];
-        char rejected[8191];
+        char rejected[8185];
         unsigned char bytes[4096] = { 0 };
         memset(accepted, '4', sizeof accepted - 1);
         accepted[sizeof accepted - 1] = '\0';
