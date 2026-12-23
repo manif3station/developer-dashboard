@@ -120,5 +120,20 @@ jobs:
           gmake -j 10
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run Issue 549 liveness tests
+      - name: Run Issue 549 liveness tests on Unix
+        if: runner.os != 'Windows'
         run: prove -j 10 -blv t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
+
+      - name: Run Issue 549 liveness tests on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $perlRoot = Split-Path $perlBin -Parent
+          $siteLib = Join-Path $perlRoot 'site\lib'
+          $env:PERL5LIB = $siteLib + ';' + $env:PERL5LIB
+          $env:PERL5OPT = "-I$siteLib" + ' ' + $env:PERL5OPT
+          perl -MSocket -e 'print "$Socket::VERSION $INC{q{Socket.pm}}\n"; exit($Socket::VERSION < 2.041 ? 1 : 0)'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows focused tests require the installed Strawberry Socket 2.041 or newer' }
+          prove -j 10 -blv t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
+          if ($LASTEXITCODE -ne 0) { throw 'Issue 549 focused tests failed on native Windows' }
