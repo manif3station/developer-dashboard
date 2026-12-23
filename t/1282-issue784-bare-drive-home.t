@@ -121,7 +121,7 @@ is_deeply( $posix_config->_expand_path_aliases( { fixture => '$HOME/a\\b' } ),
         'EnvLoader preserves a literal backslash in a POSIX home-relative component' );
     is( Developer::Dashboard::EnvLoader->_expand_env_value(
             value => '$HOME/bin/tool --url=https://example.test', file => 'fixture', line_no => 1 ),
-        File::Spec->catfile( $sandbox, 'bin', 'tool' ) . ' --url=https://example.test',
+        File::Spec->catdir( $sandbox, 'bin' ) . '/tool --url=https://example.test',
         'EnvLoader keeps text after a leading home marker literal' );
     $ENV{HOME} = File::Spec->catdir( $sandbox, '$cash' );
     is( Developer::Dashboard::EnvLoader->_expand_env_value(
