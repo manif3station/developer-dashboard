@@ -1703,10 +1703,18 @@ sub _consume_frames {
             next if defined $kind && $kind == 2;
             my $text = eval { Encode::decode( 'UTF-8', $message, Encode::FB_CROAK() ) };
             if ( !defined $text ) {
+                # Once output overflow is latched, queued output
+                # has already been refused and its loss is the
+                # terminal condition. Do not let a later invalid
+                # text frame in this read downgrade that signal to
+                # 1007; retain 1007 when no output was lost.
+                my $overflow = $client->{overflow} ? 1 : 0;
                 _begin_draining_close(
-                    $state, $client, 1007, '',
+                    $state, $client,
+                    $overflow ? 4002 : 1007,
+                    $overflow ? 'd2-overflow' : '',
                     ( $state->{cfg} || {} )->{liveness_seconds},
-                    _monotonic_now() );
+                    _monotonic_now(), $overflow );
                 _flush_client( $state, $client );
                 return;
             }

@@ -12,7 +12,9 @@
   close arriving after output overflow could hide the 4002 signal; both paths
   now preserve the server close classification. A mixed drain cap now selects
   an ordinary drain before a priority drain, and client-supplied 4001 or 4002
-  status codes cannot claim server priority.
+  status codes cannot claim server priority. Invalid UTF-8 received after an
+  output-overflow latch also keeps its 4002 loss classification; invalid text
+  without a prior loss still closes with 1007.
 - WebSocket wall-clock changes could distort receive-silence eviction, wider
   embedding bounds could let the browser mark an otherwise healthy connection
   stale, and synchronous stale/reconnected listeners could lose or duplicate

@@ -1435,6 +1435,43 @@ SKIP: {
         close $overflow_sock;
     }
 
+    SKIP: {
+        my ( $mixed_sock, $mixed_peer ) = $full_pair->();
+        skip 'platform will not stage the mixed overflow and invalid-text peer', 2
+          if !$mixed_sock;
+        my $mixed_client = $record->( $mixed_sock, 'open' );
+        my $near_cap_payload = 'Q' x ( $MAX_OUT - 74 );
+        Developer::Dashboard::WebSocket::_queue_frame(
+            $mixed_client, 1, $near_cap_payload );
+        ok( !$mixed_client->{overflow}
+              && length( $mixed_client->{out} ) == $MAX_OUT - 64,
+            'collision premise: a standing whole-frame queue remains just below MAX_OUT_BUFFER' );
+        my $ping_payload = 'P' x 125;
+        $mixed_client->{in} = $masked->( 1, 9, $ping_payload )
+          . $masked->( 1, 1, "ws:collector:\xFF" );
+        my $mixed_state = { clients => { $mixed_client->{fd} => $mixed_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        my ( $mixed_full, $mixed_flush_ran ) = $consume_full->(
+            $mixed_state, $mixed_client, $collectors );
+        $judge_full->( $mixed_full, $mixed_flush_ran,
+            'platform no longer blocks a one-byte write when overflow and invalid text share a read',
+            sub {
+                my $mixed_output = $observed_output->( $mixed_peer,
+                    $mixed_client->{fixture_filler_bytes}, $mixed_client );
+                my $overflow_close = Developer::Dashboard::WebSocket::_frame_bytes(
+                    8, pack( 'n', 4002 ) . 'd2-overflow' );
+                ok( !$mixed_client->{overflow}
+                      && $mixed_client->{phase} eq 'draining'
+                      && $mixed_client->{drain_loud}
+                      && substr( $mixed_output, -length($overflow_close) ) eq $overflow_close,
+                    'overflow latched by pong precedes invalid text in the same read and closes with 4002' )
+                  or diag 'phase ' . $mixed_client->{phase}
+                    . ' output tail ' . unpack( 'H*', substr( $mixed_output, -16 ) );
+            } );
+        close $mixed_peer;
+        close $mixed_sock;
+    }
+
     {
         my $cap = Developer::Dashboard::WebSocket::MAX_CLIENTS();
         my $state = { clients => {}, producers => {}, cfg => { liveness_seconds => 6 } };
@@ -2617,7 +2654,10 @@ status and reason, and a one-byte close payload stages a bounded
 1002 response. Hostile refusal and close tests fill the output
 socket immediately before flush and inspect the complete response
 across peer bytes and the application queue; a platform skip is
-limited to its single unsupported backpressure assertion. A mixed
+limited to its single unsupported backpressure assertion. When a
+ping's pong latches output overflow before invalid text in the same
+read, the terminal close remains 4002; invalid text without that
+latch remains 1007. A mixed
 drain-cap test makes an ordinary close choose the oldest ordinary
 drain before a priority close, and a peer-supplied 4001 cannot claim
 server priority. Expected at

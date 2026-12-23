@@ -11,7 +11,9 @@ Unreleased
     mixed drain cap, the oldest ordinary drain is selected first, and only
     server-owned eviction or overflow closes can claim priority; peer-supplied
     4001 or 4002 statuses remain ordinary. A pending output-overflow latch
-    keeps its 4002 close classification.
+    keeps its 4002 close classification when a peer close or invalid text
+    arrives next. Invalid text without a prior output-loss latch still closes
+    with 1007.
   - WebSocket liveness uses monotonic elapsed time, caps both heartbeat frames
     at 15 seconds for the browser stale window, and preserves declarations
     made by stale and reconnected state listeners without duplicate replay.

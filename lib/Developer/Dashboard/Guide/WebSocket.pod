@@ -602,8 +602,9 @@ bounded closes under L<Connection Liveness>, 4001 for liveness eviction
 and 4002 for output overflow. Files, logs and command lines are decoded once at the
 boundary; ordinary peer closes cannot displace pending 4001 or 4002 drains,
 and a pending output-overflow latch keeps its 4002 classification even when a
-peer close arrives next. At a mixed drain cap, the oldest ordinary drain is
-selected before a priority drain. Only server-detected liveness eviction and
+peer close or invalid text frame arrives next. Invalid text without a prior
+output-loss latch still closes with 1007. At a mixed drain cap, the oldest
+ordinary drain is selected before a priority drain. Only server-detected liveness eviction and
 output overflow can claim drain priority; an echoed peer status of 4001 or
 4002 remains an ordinary close. Invalid sequences become U+FFFD with valid text around them
 intact, and a character split across a tail read is held as bytes until it
