@@ -1252,11 +1252,12 @@ SKIP: {
             $client->{in} = $masked->( 1, 1, 'unsubscribe ws:collector:fix549.short' );
             my $state = { clients => { $client->{fd} => $client },
                 producers => {}, cfg => { liveness_seconds => 6 } };
+            my ( $blocked, $filler_bytes ) = $fill->($sock);
             skip 'platform no longer blocks a one-byte write when the refusal control is judged', 1
-              if !$fill->($sock);
+              if !$blocked;
             Developer::Dashboard::WebSocket::_consume_frames(
                 {}, $state, $client, $collectors, undef, undef );
-            my $rest = $client->{out};
+            my $rest = $observed_output->( $peer, $filler_bytes, $client );
             my $payload = '';
             if ( length($rest) >= 2 ) {
                 my $len  = unpack( 'C', substr( $rest, 1, 1 ) ) & 0x7F;
