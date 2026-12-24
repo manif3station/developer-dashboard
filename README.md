@@ -546,6 +546,23 @@ testing it against multiple layers. Each root remains freshly canonicalised
 and compared at a path-component boundary, preserving symlink-aware security
 checks while avoiding repeated candidate resolution.
 
+The native prompt engine uses the same component-wise identity walk for
+Windows directory junctions as the Perl path registry. A junctioned home or
+ancestor therefore resolves to one state-root identity in both engines; the
+walk preserves the supplied spelling where the Windows target cannot be
+resolved instead of inventing a different root.
+An unresolved Perl walk is not passed to `abs_path`: on Windows,
+`abs_path(undef)` can return the current directory and silently key an
+unrelated state root.
+Answerable drive-relative homes are resolved before appending the runtime
+layer name, so `C:` keeps the drive's current directory instead of becoming
+a path under the drive root.
+Windows reparse targets that cannot round-trip through the active code page
+are rejected. When the active code page is UTF-8, conversion uses strict
+UTF-8 validation and omits the default-character pointer required to be null
+for that code page. This keeps the C path walk aligned with Perl without
+allowing a replacement character to redirect the runtime state identity.
+
 The aggregate `d2 paths` inventory shares its runtime-layer candidate
 list only for the duration of that one inventory call. This avoids repeating
 the same ancestor scan across its permission checks without retaining a stale
@@ -710,7 +727,10 @@ time dashboard code resolves them.
 
 Its `runtime.json` metadata is rewritten
 only when missing, stale, or not owner-only; an unchanged owner-owned regular
-file is left untouched, and a metadata symlink is refused.
+file is left untouched, and a metadata symlink is refused. On Windows the
+metadata stores the same resolved path identity used for its state key, keeping
+Perl and native prompt writes identical through a junction; other platforms
+retain the supplied runtime-root spelling.
 
 For each path-registry instance, the account name used in the state-root path
 is reused while the relevant environment values stay unchanged; changes to

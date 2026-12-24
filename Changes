@@ -100,6 +100,14 @@ Unreleased
   - Make the CPAN audit disposition guards scan executable source rather than
     POD, post-data text, comments, or JavaScript; retain the required activation
     forms and fail explicitly if source scanning cannot run.
+  - Drive-relative runtime-layer lookup now uses the same drive current
+    directory as the explicit base for absolute resolution, preserving a
+    junction alias without building a nested runtime layer.
+  - Windows reparse targets that cannot round-trip through the active code
+    page are rejected instead of being best-fit into another path. UTF-8 ACP
+    uses the required strict conversion flags and null default-character
+    pointer. Perl and C store the same resolved Windows runtime identity in
+    runtime.json.
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in
@@ -141,7 +149,24 @@ Unreleased
   - Corrections in the test suite: the
     benchmark package, the SIGPIPE probe writes,
     the reap-stall deadline and the watcher
-    delivery waits.
+    delivery waits. The junction-state prompt
+    test also clears inherited tmux status values
+    so its ordinary indicator checks stay
+    deterministic inside tmux.
+  - The C prompt engine now frees unvisited
+    runtime-layer candidates after finding a
+    matching root, avoiding a small leak on each
+    matching permission check.
+  - An unanswerable Windows drive-relative path
+    could fall through `abs_path(undef)` to the
+    current directory and key the wrong state tree.
+    The Perl identity now keeps that path unresolved
+    and falls back to its supplied spelling.
+  - Windows runtime-layer paths now resolve
+    answerable drive-relative home paths before
+    appending `.developer-dashboard`, preserving
+    the drive's current directory instead of the
+    drive root.
   - Housekeeping in the distribution: SECURITY.md
     is excluded from the tarball beside
     SECURITY_CHECKS.md.

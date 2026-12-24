@@ -57,6 +57,7 @@ extern char **environ;
  * this header's own loop calls only; every system and Perl header
  * is already included above them. */
 #include <windows.h>
+#include <direct.h>
 struct ps1_dirent {
     char d_name[260];
 };
@@ -122,9 +123,11 @@ static void ps1_localtime(time_t when, struct tm *out) {
 }
 
 /* ps1_realpath(path, resolved, size): realpath where it exists.
- * The Windows CRT has no realpath; its _fullpath resolves the
- * same way except that it does not require the path to exist, so
- * the existence check realpath implies is made explicitly. */
+ * The Windows CRT has no realpath; its _fullpath is lexical - it
+ * resolves no reparse point (issue 722: path_identity walks the
+ * links itself before it gets here) and does not require the
+ * path to exist, so the existence check realpath implies is
+ * made explicitly. */
 static char *ps1_realpath(const char *path, char *resolved, size_t size) {
 #ifdef _WIN32
     Stat_t st;
@@ -1111,18 +1114,309 @@ static char *spec_abs2rel(const char *path, const char *base) {
     return b.data;
 }
 
-/* PathIdentity::_path_identity with empty_fallback => 1: the resolved
- * path when it resolves, else the canonpath spelling. */
+#ifdef _WIN32
+/* Issue 722: PathIdentity::_resolve_symlinks, mirrored component
+ * by component. Perl walks the path root down with -l/readlink,
+ * which on Win32 covers directory junctions and symlinks, while
+ * _fullpath is lexical and kept the link spelling - one home,
+ * two md5 state trees. The target is read from the reparse data
+ * itself (FSCTL_GET_REPARSE_POINT), never the final path: a
+ * final-path answer spells on-disk case, expands 8.3 names and
+ * rewrites UNC, all spellings Perl's identity preserves, so it
+ * would trade the junction split for case, 8.3 and UNC splits.
+ * Only symlink and mount-point tags are links, as Perl's -l has
+ * it; other reparse data (cloud placeholders and the like) is
+ * left as spelled. A target is taken whole and never re-walked,
+ * hops through one component are bounded at forty with a seen
+ * set, and a loop or unreadable link answers NULL, exactly the
+ * Perl walk's undef, so the caller falls back to the supplied
+ * spelling instead of hanging or minting a silent tree. */
+#ifndef FSCTL_GET_REPARSE_POINT
+#define FSCTL_GET_REPARSE_POINT 0x000900A8
+#endif
+#ifndef IO_REPARSE_TAG_MOUNT_POINT
+#define IO_REPARSE_TAG_MOUNT_POINT 0xA0000003UL
+#endif
+#ifndef IO_REPARSE_TAG_SYMLINK
+#define IO_REPARSE_TAG_SYMLINK 0xA000000CUL
+#endif
+
+/* The reparse target of one component, spelled as Perl's
+ * readlink spells it: the substitute name with its NT prefix
+ * taken off (\??\C:\x is C:\x, \??\UNC\s\sh is \\s\sh), a
+ * relative symlink target left relative. NULL with *is_link
+ * clear means not a link; NULL with it set means a link whose
+ * target cannot be read. Wide target text converts through the
+ * ANSI code page, the same road every other path byte in this
+ * engine travelled, so a non-ASCII name round-trips whole. */
+static char *ps1_readlink(const char *path, int *is_link) {
+    *is_link = 0;
+    DWORD attrs = GetFileAttributesA(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES) return NULL;
+    if (!(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return NULL;
+    HANDLE h = CreateFileA(path, 0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) { *is_link = 1; return NULL; }
+    char buf[16384];
+    DWORD got = 0;
+    BOOL ok = DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0,
+                              buf, sizeof buf, &got, NULL);
+    CloseHandle(h);
+    if (!ok || got < 16) { *is_link = 1; return NULL; }
+    /* The reparse tag is a 32-bit field on the wire; spelling it
+       uint32_t says so without leaning on the width of long. */
+    uint32_t tag;
+    unsigned short sub_off, sub_len;
+    memcpy(&tag, buf, 4);
+    if (tag != IO_REPARSE_TAG_MOUNT_POINT && tag != IO_REPARSE_TAG_SYMLINK)
+        return NULL;
+    *is_link = 1;
+    /* Substitute offset and length stand at the same seat in both
+       buffers; the path text starts four bytes later in the
+       symlink buffer, which carries flags the mount point does
+       not. */
+    memcpy(&sub_off, buf + 8, 2);
+    memcpy(&sub_len, buf + 10, 2);
+    size_t base = tag == IO_REPARSE_TAG_SYMLINK ? 20 : 16;
+    if (!sub_len || base + sub_off + sub_len > got) return NULL;
+    /* The substitute name is the target used by reparse resolution;
+       the print name is only an informative display spelling. */
+    const WCHAR *wide = (const WCHAR *)(buf + base + sub_off);
+    int wlen = sub_len / (int)sizeof(WCHAR);
+    UINT code_page = GetACP();
+    DWORD flags = code_page == CP_UTF8
+        ? WC_ERR_INVALID_CHARS : WC_NO_BEST_FIT_CHARS;
+    BOOL used_default = FALSE;
+    BOOL *used_default_ptr = code_page == CP_UTF8 ? NULL : &used_default;
+    int need = WideCharToMultiByte(code_page, flags,
+                                   wide, wlen, NULL, 0, NULL, used_default_ptr);
+    if (need <= 0 || (used_default_ptr && used_default)) return NULL;
+    char *target = (char *)malloc((size_t)need + 3);
+    used_default = FALSE;
+    int converted = WideCharToMultiByte(code_page, flags,
+                                        wide, wlen, target, need, NULL, used_default_ptr);
+    if (converted != need || (used_default_ptr && used_default)) {
+        free(target);
+        return NULL;
+    }
+    target[need] = '\0';
+    if (starts_with(target, "\\??\\UNC\\") || starts_with(target, "\\\\?\\UNC\\")) {
+        memmove(target + 2, target + 8, strlen(target + 8) + 1);
+        target[0] = '\\'; target[1] = '\\';
+    } else if (starts_with(target, "\\??\\") || starts_with(target, "\\\\?\\")) {
+        memmove(target, target + 4, strlen(target + 4) + 1);
+    }
+    return target;
+}
+
+
+/* Issue 722: File::Spec::Win32 _canon_cat, whole, for the one
+ * seat Perl applies it in before this walk - rel2abs on a
+ * non-absolute path. Perl collapses a ".." TEXTUALLY against
+ * the component spelled before it, junction or not, so
+ * link\..\real keys the lexical real and the link is never
+ * walked; walking it physically keyed the directory beside
+ * its target, a second tree. Matching the cell alone would
+ * not be parity, so every bound of the Perl road stands here:
+ * redundant separators and "." parts dropped, repeated
+ * dot-dots collapse one spelled component each (never a
+ * dot-dot itself), a leading dot-dot climbs the base it was
+ * joined to (the drive current directory on the root 2 road),
+ * and dot-dots left standing against a volume that ends in a
+ * separator are clamped at that root, drive or UNC share
+ * alike. A UNC volume alone keeps no trailing separator, a
+ * drive letter is uppercased as _canon_cat uppercases it, and
+ * nothing left with no volume is ".". Absolute and rooted
+ * spellings never come here: Perl sends neither through
+ * rel2abs, so their links are still walked below. Identity
+ * only - no HOME or other spelling is canonicalised at
+ * registry intake, and physical IO through a supplied
+ * spelling stays the operating system's. */
+static char *ps1_canon_cat(const char *path) {
+    Buf vol; buf_init(&vol);
+    size_t i = 0;
+    int unc = 0;
+    if (isalpha((unsigned char)path[0]) && path[1] == ':') {
+        buf_putc(&vol, (char)toupper((unsigned char)path[0]));
+        buf_putc(&vol, ':');
+        i = 2;
+        if (ps1_is_sep(path[i])) { buf_putc(&vol, '\\'); i++; }
+    } else if (ps1_is_sep(path[0]) && ps1_is_sep(path[1]) && path[2] && !ps1_is_sep(path[2])) {
+        unc = 1;
+        buf_puts(&vol, "\\\\");
+        i = 2;
+        for (int part = 0; part < 2; part++) {
+            if (part) {
+                if (!ps1_is_sep(path[i]) || !path[i + 1] || ps1_is_sep(path[i + 1])) break;
+                buf_putc(&vol, '\\');
+                i++;
+            }
+            while (path[i] && !ps1_is_sep(path[i])) buf_putc(&vol, path[i++]);
+        }
+        buf_putc(&vol, '\\');
+        if (ps1_is_sep(path[i])) i++;
+    } else if (ps1_is_sep(path[0])) {
+        buf_putc(&vol, '\\');
+        i = 1;
+    }
+    int ncomp = 0;
+    char **comps = split_components(path + i, &ncomp);
+    char **kept = (char **)malloc(sizeof(char *) * (size_t)(ncomp ? ncomp : 1));
+    int n = 0;
+    for (int j = 0; j < ncomp; j++) {
+        if (strcmp(comps[j], ".") == 0) continue;
+        if (strcmp(comps[j], "..") == 0 && n && strcmp(kept[n - 1], "..") != 0) { n--; continue; }
+        kept[n++] = comps[j];
+    }
+    int first = 0;
+    if (vol.len && vol.data[vol.len - 1] == '\\')
+        while (first < n && strcmp(kept[first], "..") == 0) first++;
+    Buf b; buf_init(&b);
+    if (unc && first == n) vol.data[--vol.len] = '\0';
+    if (vol.len) buf_puts(&b, vol.data);
+    for (int j = first; j < n; j++) {
+        if (j > first) buf_putc(&b, '\\');
+        buf_puts(&b, kept[j]);
+    }
+    free(kept);
+    free_components(comps, ncomp);
+    free(vol.data);
+    if (b.len == 0) { free(b.data); return xstrdup("."); }
+    return b.data;
+}
+
+/* rel2abs for a non-absolute spelling against its base: joined
+ * as spelled, then _canon_cat whole, exactly the Perl order. */
+static char *ps1_rel2abs_canon(const char *base, const char *rest) {
+    Buf b; buf_init(&b);
+    buf_puts(&b, base);
+    if (rest && *rest) { buf_putc(&b, '\\'); buf_puts(&b, rest); }
+    char *canon = ps1_canon_cat(b.data);
+    free(b.data);
+    return canon;
+}
+
+static char *ps1_resolve_symlinks(const char *path) {
+    char *abs;
+    if (spec_is_absolute(path)) {
+        abs = xstrdup(path);
+    } else if (ps1_root_len(path) == 2) {
+        /* Drive-relative ("C:leaf", bare "C:", a different drive
+           from the process cwd): File::Spec::Win32 rel2abs bases
+           it on THAT drive's current directory through
+           Cwd::getdcwd, and _getdcwd is the CRT road underneath
+           that answer, per-drive environment and all. Catting
+           the process cwd in front of the whole "C:leaf"
+           component, stripping the drive, or resolving against
+           the process cwd would each name the wrong directory
+           whole. The remainder then goes through _canon_cat
+           whole, as rel2abs has it, so a junction standing
+           before a ".." collapses textually and is never
+           walked; an empty remainder is that drive's current
+           directory itself, never the drive root. A drive the
+           CRT cannot answer for is NULL, so the caller falls
+           back to the path as supplied, never to another drive. */
+        char drive_cwd[4096];
+        int drive = toupper((unsigned char)path[0]) - 'A' + 1;
+        if (!_getdcwd(drive, drive_cwd, sizeof drive_cwd)) return NULL;
+        abs = ps1_rel2abs_canon(drive_cwd, path + 2);
+    } else {
+        /* Ordinary relative takes the same rel2abs road in
+           Perl, _canon_cat and all - spec_rel2abs_base keeps
+           ".." standing, which walked a junction before one
+           physically here too. */
+        char *cwd = process_cwd();
+        if (!cwd) return NULL;
+        abs = ps1_rel2abs_canon(cwd, path);
+        free(cwd);
+    }
+    size_t root = ps1_root_len(abs);
+    if (!root) {
+        /* Defensive only: every road above hands this walk an
+           absolute spelling or one based on a current directory,
+           so a rootless result should never stand here. If one
+           ever did, inventing a root would name a directory the
+           caller never supplied; NULL keeps the caller's fallback
+           to the path as supplied instead. */
+        free(abs);
+        return NULL;
+    }
+    char *current = xstrndup(abs, root);
+    int ncomp = 0;
+    char **comps = split_components(abs + root, &ncomp);
+    free(abs);
+    for (int i = 0; i < ncomp; i++) {
+        char *next = catdir2(current, comps[i]);
+        free(current);
+        current = next;
+        char **seen = NULL;
+        int n_seen = 0, hops = 0, failed = 0;
+        for (;;) {
+            int is_link = 0;
+            char *target = ps1_readlink(current, &is_link);
+            if (!is_link) { free(target); break; }
+            if (++hops > 40 || !target) { free(target); failed = 1; break; }
+            if (spec_is_absolute(target)) {
+                free(current);
+                current = target;
+            } else {
+                char *parent = spec_dirname(current);
+                char *joined = catdir2(parent, target);
+                free(parent); free(target); free(current);
+                current = joined;
+            }
+            int again = 0;
+            for (int j = 0; j < n_seen; j++)
+                if (strcmp(seen[j], current) == 0) again = 1;
+            if (again) { failed = 1; break; }
+            seen = (char **)realloc(seen, (n_seen + 1) * sizeof(char *));
+            seen[n_seen++] = xstrdup(current);
+        }
+        for (int j = 0; j < n_seen; j++) free(seen[j]);
+        free(seen);
+        if (failed) {
+            free(current);
+            free_components(comps, ncomp);
+            return NULL;
+        }
+    }
+    free_components(comps, ncomp);
+    return current;
+}
+#endif
+
+/* PathIdentity::_path_identity with empty_fallback => 1: links
+ * resolved component-wise first on Windows (issue 722, POSIX
+ * realpath already does it), then the resolved path when it
+ * resolves, else the canonpath spelling of the path as supplied. */
 static char *path_identity(const char *path) {
     if (!path || !*path) return xstrdup("");
 #ifdef _WIN32
-    /* Issue 723: an extended-length (or device) spelling is
-       spelling-faithful, never silently folded to plain by the
-       CRT resolver, so its identity is its canonpath as supplied. */
-    if (ps1_is_sep(path[0]) && ps1_is_sep(path[1]) && (path[2] == '?' || path[2] == '.') && ps1_is_sep(path[3]))
-        return spec_canonpath(path);
-#endif
+    char *unlinked = ps1_resolve_symlinks(path);
+    if (!unlinked) return spec_canonpath(path);
+    /* Issues 722 and 723 composed: links are walked first, as
+       Perl walks them, then the extended-length (or device)
+       guard judges the WALKED result before the CRT resolver.
+       Still extended means spelling-faithful, never silently
+       folded to plain by _fullpath, so its identity is its
+       canonpath as walked; a link target that made it plain
+       takes the ordinary road below. Whether C and Perl agree
+       under an extended spelling is judged by the combined
+       Windows cells, never prescribed here. A path that does
+       not resolve still falls back to the canonpath of the
+       path as supplied, at the end of this function. */
+    if (ps1_is_sep(unlinked[0]) && ps1_is_sep(unlinked[1]) && (unlinked[2] == '?' || unlinked[2] == '.') && ps1_is_sep(unlinked[3])) {
+        char *canon = spec_canonpath(unlinked);
+        free(unlinked);
+        return canon;
+    }
+    char *resolved = spec_abs_path(unlinked);
+    free(unlinked);
+#else
     char *resolved = spec_abs_path(path);
+#endif
     if (resolved) {
         char *canon = spec_canonpath(resolved);
         free(resolved);
@@ -1442,12 +1736,29 @@ static char *resolved_home_from_env(void) {
     return NULL;
 }
 
+/* Resolve an answerable Windows drive-relative parent to an absolute
+   spelling before appending a runtime-layer name. Keep its junction spelling;
+   the identity walk resolves that spelling after the layer name is added. */
+static char *resolved_layer_parent(const char *parent) {
+#ifdef _WIN32
+    if (ps1_root_len(parent) == 2) {
+        char drive_cwd[4096];
+        int drive = toupper((unsigned char)parent[0]) - 'A' + 1;
+        if (_getdcwd(drive, drive_cwd, sizeof drive_cwd))
+            return ps1_rel2abs_canon(drive_cwd, parent + 2);
+    }
+#endif
+    return xstrdup(parent);
+}
+
 /* _layer_dir_for: .developer-dashboard, else .d2 when only it exists. */
 static char *layer_dir_for(Paths *p, const char *parent) {
     (void)p;
-    char *primary = catdir2(parent, ".developer-dashboard");
-    if (fs_is_dir(primary)) return primary;
-    char *alias = catdir2(parent, ".d2");
+    char *resolved_parent = resolved_layer_parent(parent);
+    char *primary = catdir2(resolved_parent, ".developer-dashboard");
+    if (fs_is_dir(primary)) { free(resolved_parent); return primary; }
+    char *alias = catdir2(resolved_parent, ".d2");
+    free(resolved_parent);
     if (fs_is_dir(alias)) { free(primary); return alias; }
     free(alias);
     return primary;
@@ -1458,8 +1769,10 @@ static char **existing_layer_dirs_for(Paths *p, const char *parent, int *n_out) 
     (void)p;
     char **out = NULL;
     int n = 0;
-    char *primary = catdir2(parent, ".developer-dashboard");
-    char *alias = catdir2(parent, ".d2");
+    char *resolved_parent = resolved_layer_parent(parent);
+    char *primary = catdir2(resolved_parent, ".developer-dashboard");
+    char *alias = catdir2(resolved_parent, ".d2");
+    free(resolved_parent);
     if (fs_is_dir(primary)) str_list_push(&out, &n, primary); else free(primary);
     if (fs_is_dir(alias)) str_list_push(&out, &n, alias); else free(alias);
     *n_out = n;
@@ -1679,11 +1992,20 @@ static char *state_root_for_layer(Paths *p, const char *runtime_root_value) {
     char *identity = path_identity(runtime_root_value);
     char key[33];
     md5_hex(identity, key);
-    free(identity);
     char *base = state_base_root(p);
     char *dir = catdir2(base, key);
     free(base);
+#ifdef _WIN32
+    /* Issue 722 AC2: the metadata names the identity the tree is
+       hashed by, so a render through a junction neither rewrites
+       Perl's runtime.json with the link spelling nor leaves a
+       root that disagrees with its own key. POSIX spelling is
+       pre-existing behaviour, requirement 5, and stands. */
+    write_state_metadata(p, dir, identity);
+#else
     write_state_metadata(p, dir, runtime_root_value);
+#endif
+    free(identity);
     return dir;
 }
 

@@ -80,7 +80,27 @@ sub _same_directory_identity {
 sub _resolve_symlinks {
     my ($path) = @_;
     return $path if !defined $path || $path eq '';
-    $path = File::Spec->rel2abs($path) if !File::Spec->file_name_is_absolute($path);
+    if ( !File::Spec->file_name_is_absolute($path) ) {
+
+        # Issue 722: a drive-relative spelling whose drive the CRT
+        # cannot answer for is unanswerable, whole. rel2abs would
+        # fall back to the process cwd and strip the volume, so
+        # HOME=Q:leaf with no Q: silently adopted whatever leaf
+        # stood under the cwd; the C walk keeps the supplied
+        # spelling there, and safe parity is supplied standing in
+        # both engines. Undef is this walk's standing answer for a
+        # path it cannot resolve, so identity falls back to the
+        # supplied spelling and containment callers refuse, never
+        # a cwd tree adopted and never a tree minted for it. A
+        # stale per-drive cwd the CRT answers identically to both
+        # engines is not this guard: the walk misses and both fall
+        # back supplied.
+        if ( $^O eq 'MSWin32' && $path =~ /\A([A-Za-z]:)(?![\\\/])/ ) {
+            my $drive_cwd = defined &Cwd::getdcwd ? eval { Cwd::getdcwd($1) } : undef;
+            return if !defined $drive_cwd || $drive_cwd eq '';
+        }
+        $path = File::Spec->rel2abs($path);
+    }
 
     my ( $volume, $directories, $file ) = File::Spec->splitpath($path);
     my @parts = grep { $_ ne '' } File::Spec->splitdir($directories);
@@ -124,7 +144,13 @@ sub _path_identity {
     die "_path_identity requires an explicit empty_fallback => 1|0 parameter\n"
         if !defined $empty_fallback;
 
-    my $resolved = eval { abs_path( _resolve_symlinks($path) ) };
+    # Keep an unresolved walk distinct from the current directory. On
+    # Windows, abs_path(undef) can return cwd(), which would turn an
+    # unanswerable drive-relative spelling into an unrelated state root.
+    my $walked = eval { _resolve_symlinks($path) };
+    my $resolved = defined $walked && $walked ne ''
+      ? eval { abs_path($walked) }
+      : undef;
     if ($empty_fallback) {
         # abs_path returns forward slashes on Windows while File::Spec spells
         # paths with backslashes, so hand the resolved path through canonpath:
@@ -280,7 +306,10 @@ a relative path is made absolute first. It then walks the components from the
 root, following each symlink it meets, a relative target against the link's
 own parent. It returns undef only where that walk itself detects the
 problem: more than forty hops through one component, a target spelling
-already seen for that component, or an unreadable link. Components that do
+already seen for that component, an unreadable link, or a
+Windows drive-relative spelling whose drive the CRT cannot answer
+for - never the volume stripped onto the process current
+directory, so identity keeps the supplied spelling (issue 722). Components that do
 not exist are kept as spelled. Its limit: a link target is taken as a whole
 and never walked component by component, so a symlinked directory inside
 that target stays as spelled, and a loop reached only through such an

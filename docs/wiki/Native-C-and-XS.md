@@ -92,7 +92,19 @@ small self-contained runtime:
 - **Path and layer resolution** - the full runtime layer chain,
   canonical path identity, state roots, permission securing
   (`0600` files, `0700` executables), `flock` around the sync
-  writes.
+  writes. On Windows, the prompt engine resolves junctions
+  component by component, matching the Perl path registry before it
+  derives a hashed state-root key. An unresolved Perl walk remains
+  unresolved: passing its undefined result to `abs_path` could return
+  the current directory and key an unrelated state root on Windows.
+  Answerable drive-relative homes are resolved before the runtime-layer
+  name is appended, keeping `C:` at that drive's current directory rather
+  than the drive root. Reparse targets that cannot round-trip through the
+  active Windows code page are rejected as unresolved; best-fit substitution
+  must not redirect identity to a similarly named path. UTF-8 ACP uses the
+  required strict conversion flags and a null default-character pointer.
+  Windows `runtime.json` stores the same resolved identity as the state key,
+  matching Perl and C.
 - **A git metadata reader** - `HEAD`, loose refs and `packed-refs`
   read straight off disk, detached HEAD resolved to the matching
   origin ref or short id. The prompt never forks `git`.

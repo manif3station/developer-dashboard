@@ -8,6 +8,7 @@ our $VERSION = '6.59';
 use Digest::MD5 qw(md5_hex);
 use Encode qw(encode);
 use Errno qw(ENOENT);
+use Cwd ();
 use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
 use File::Spec;
@@ -164,12 +165,36 @@ sub home_runtime_root {
     return $self->_ensure_dir( $self->home_runtime_path );
 }
 
+# _resolved_layer_parent($parent)
+# Converts an answerable Windows drive-relative parent to an absolute
+# spelling against that drive's own current directory before a runtime-layer
+# name is appended, preserving junction aliases and preventing a bare drive
+# from becoming its root.
+# Input: required parent path string.
+# Output: absolute path for an answerable drive-relative spelling, or the
+# supplied spelling for other or unanswerable paths.
+sub _resolved_layer_parent {
+    my ($parent) = @_;
+    return $parent if $^O ne 'MSWin32';
+    my ($drive) = $parent =~ /\A([A-Za-z]:)(?![\\\/])/;
+    return $parent if !defined $drive;
+
+    my $drive_cwd = Cwd::getdcwd($drive);
+    return $parent if !defined $drive_cwd || $drive_cwd eq '';
+
+    my $resolved = File::Spec->rel2abs( $parent, $drive_cwd );
+    return File::Spec->file_name_is_absolute($resolved) ? $resolved : $parent;
+}
+
 # _layer_dir_for($parent)
 # Resolves which directory name a runtime layer under $parent actually uses:
 # .developer-dashboard if it exists, .d2 as a fallback when only .d2 exists
 # (DD-809), or .developer-dashboard's path when NEITHER exists yet - a fresh
 # layer is always created under the long name, never the alias, so this is
 # the write-target name too, not only a read-time lookup.
+# On Windows, resolve an answerable drive-relative parent before appending the
+# layer name. Bare C: otherwise changes meaning to the drive root, and a
+# relative junction spelling must keep its alias while becoming absolute.
 # Within a runtime-layer operation scope, reuse the first name choice for a
 # parent so all lookups in that operation see one consistent filesystem view.
 # Input: required non-empty parent directory path string.
@@ -178,6 +203,8 @@ sub _layer_dir_for {
     my ( $self, $parent ) = @_;
     die "Runtime layer parent path is required\n"
       if !defined $parent || ref($parent) || $parent eq '';
+
+    $parent = _resolved_layer_parent($parent);
 
     my $scope = $self->{_runtime_layer_candidate_scope};
     my $cache;
@@ -208,6 +235,7 @@ sub _existing_layer_dirs_for {
     my ( $self, $parent ) = @_;
     die "Runtime layer parent path is required\n"
       if !defined $parent || ref($parent) || $parent eq '';
+    $parent = _resolved_layer_parent($parent);
     my $scope = $self->{_runtime_layer_candidate_scope};
     if ( ref($scope) eq 'HASH' ) {
         my $key = 'S' . $parent;
@@ -1143,14 +1171,19 @@ sub _stored_path_bytes {
 # Records the runtime identity for one hashed temp-state root, recreating the
 # hashed directory first if temp cleanup removed it. It skips unchanged metadata
 # only after verifying file type, owner, mode, and content; missing or stale
-# files are repaired and symlinks are rejected. The encoded JSON scalar is
-# reused for the most recent exact runtime-root/application-name pair.
+# files are repaired and symlinks are rejected. On Windows the stored root is
+# the same link-resolved identity used for the state key and by the C writer;
+# other platforms retain the supplied runtime-root spelling. The encoded JSON
+# scalar is reused for the most recent exact stored-root/application-name pair.
 # Input: state root directory path and originating runtime root path.
 # Output: metadata file path string.
 sub _write_state_metadata {
     my ( $self, $dir, $runtime_root ) = @_;
     return '' if !defined $dir || $dir eq '';
     return '' if !defined $runtime_root || $runtime_root eq '';
+    my $stored_runtime_root = _native_windows_paths()
+      ? $self->_path_identity($runtime_root)
+      : $runtime_root;
     $self->_ensure_state_dir($dir);
     my $file = File::Spec->catfile( $dir, 'runtime.json' );
     my $app_name = $self->app_name;
@@ -1160,7 +1193,7 @@ sub _write_state_metadata {
         ref($content_cache) eq 'HASH'
         && defined $content_cache->{runtime_root}
         && defined $content_cache->{content}
-        && _stored_path_bytes( $content_cache->{runtime_root} ) eq _stored_path_bytes($runtime_root)
+        && _stored_path_bytes( $content_cache->{runtime_root} ) eq _stored_path_bytes($stored_runtime_root)
         && (
             !defined $app_name
             ? !defined $content_cache->{app_name}
@@ -1172,12 +1205,12 @@ sub _write_state_metadata {
     else {
         $content = json_encode_stored(
             {
-                runtime_root => $runtime_root,
+                runtime_root => $stored_runtime_root,
                 app_name     => $app_name,
             }
         );
         $self->{_state_metadata_json_cache} = {
-            runtime_root => $runtime_root,
+            runtime_root => $stored_runtime_root,
             app_name     => $app_name,
             content      => $content,
         };
@@ -2659,7 +2692,9 @@ C<DEVELOPER_DASHBOARD_STATE_ROOT> when set and otherwise a per-user directory
 under the system temporary directory; it creates and hardens that directory
 owner-only. C<state_root> joins the two, creates and hardens the directory and
 writes its runtime metadata before returning it, so asking for it is never a
-read-only act.
+read-only act. On Windows the metadata stores the same resolved path identity
+used for the key, so Perl and the native prompt writer retain matching bytes
+through a junction; other platforms keep the supplied runtime-root spelling.
 
   my $key   = $paths->state_root_key;
   my $base  = $paths->state_base_root;
