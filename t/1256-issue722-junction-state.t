@@ -149,6 +149,9 @@ ok( $ps1_source =~
       qr/if\s*\(\s*strict_links\s*&&\s*link_error\s*\).*?Unable to resolve Windows reparse target for runtime state root/s,
     'C state-root resolution exposes a named failure for unreadable reparse targets' );
 ok( $ps1_source =~
+      qr/char\s+\*hrr\s*=\s*home_runtime_path\(p\).*?char\s+\*hrr_identity\s*=\s*path_identity\(hrr,\s*1\).*?ensure_dir\(p,\s*hrr\)/s,
+    'C validates the home runtime link before creating its directory' );
+ok( $ps1_source =~
       qr/if\s*\(\s*strict_links\s*&&\s*GetFileAttributesA\(current\)\s*==\s*INVALID_FILE_ATTRIBUTES\).*?link_error/s,
     'C state-root resolution rejects a missing target at the reparse component' );
 ok( $ps1_source =~ qr/size_t\s+data_end\s*=\s*8\s*\+\s*\(size_t\)data_len.*?data_end\s*>\s*got/s,

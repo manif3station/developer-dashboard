@@ -2243,6 +2243,16 @@ static char **runtime_layers(Paths *p, int *n_out) {
     /* reverse the home layers */
     for (int i = 0; i < nh / 2; i++) { char *t = home_layers[i]; home_layers[i] = home_layers[nh - 1 - i]; home_layers[nh - 1 - i] = t; }
     char *hrr = home_runtime_path(p);
+#ifdef _WIN32
+    /* State-root identity is strict, but runtime_layers runs first and
+       would otherwise create the home layer before that later check. Walk
+       the complete candidate now so an unreadable or unconvertible reparse
+       target fails before any directory can be created through its spelling.
+       The returned identity is only a validation result; the state-root
+       caller still captures its own identity for the key and metadata. */
+    char *hrr_identity = path_identity(hrr, 1);
+    free(hrr_identity);
+#endif
     ensure_dir(p, hrr);
     int na = 0;
     char **ancestors = ancestor_runtime_layers_for_scope(p, &na);
