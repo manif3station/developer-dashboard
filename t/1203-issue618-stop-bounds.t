@@ -176,6 +176,11 @@ else {
 echo "PID=$$ $@" >> "$FAKE618_LOG"
 case "$FAKE618_MODE" in
   hang) exec sleep 20 ;;
+  groupterm)
+    (trap '' TERM; exec sleep 20) & child=$!
+    echo "PID=$child ignored-term-child" >> "$FAKE618_LOG"
+    trap 'exit 0' TERM
+    wait "$child" ;;
   nethang) for q in /bin/sleep /usr/bin/sleep; do
       if [ -x "$q" ]; then exec "$q" 20; fi; done; exit 127 ;;
   netempty) case "${0##*/}" in
@@ -462,7 +467,7 @@ BEGIN {
         };
     }
 }
-use Time::HiRes qw(time);
+use Time::HiRes qw(time sleep);
 # Poll witness (Ruth re-check, item 1): the seam each wait
 # loop judges records every look with its clock, so a
 # check-once, sleep-the-whole-window, refuse fix is seen
@@ -627,6 +632,7 @@ my $cr = bless {}, 'Developer::Dashboard::CollectorRunner';
 _mark618('stubs');
 { package Fake618Store;
   sub mark_stopped { $_[0]->{marked} = 1; 1 }
+  sub record_stopped { $_[0]->{marked} = 1; 1 }
   sub append_log_entry { 1 }
   sub state_root { '/root618' }
   sub home { '/home618' }
@@ -962,7 +968,9 @@ my $result = eval {
         *Developer::Dashboard::RuntimeManager::_reap_child_process = sub { 1 };
         *Developer::Dashboard::RuntimeManager::_generation_state = sub { 'standing' };
         *Developer::Dashboard::RuntimeManager::_cleanup_collector_supervisor_files = sub { 1 };
-        my $v = $rt->_stop_collector_supervisor; defined $v ? 1 : 0 }
+        my $v = $rt->_stop_collector_supervisor;
+        ref($v) eq 'HASH' && ( $v->{status} // '' ) eq 'left standing'
+          ? 0 : defined $v ? 1 : 0 }
     elsif ( $cell eq 'ensurecollector' ) {
         *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 1 };
         *Developer::Dashboard::RuntimeManager::_collector_pid_proven = sub { 1 };
@@ -1142,6 +1150,121 @@ my $result = eval {
     elsif ( $cell eq 'bounded' ) {
         Developer::Dashboard::ProcessSupervision::_bounded_system($fake);
         $? >> 8 }
+    elsif ( $cell eq 'helperedges' ) {
+        {
+            package BuiltinSleep618;
+            sub sleep { CORE::sleep( $_[0] ) }
+            sub run { Developer::Dashboard::ProcessSupervision::_charged_sleep(0.03) }
+        }
+        my $t0 = Time::HiRes::time();
+        BuiltinSleep618::run();
+        my $elapsed = Time::HiRes::time() - $t0;
+        local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE =
+          Time::HiRes::time() + 2;
+        my $fallthrough = eval {
+            Developer::Dashboard::ProcessSupervision::_refuse_unknown_stop_scan(
+                127, 'resolver test', qq{Can't exec "scan": absent\n}, '' );
+            1;
+        } ? 1 : 0;
+        sprintf '%.3f/%d', $elapsed, $fallthrough }
+    elsif ( $cell eq 'recordlock' ) {
+        require Fcntl;
+        my $record = "$ENV{FAKE618_OUT}.record";
+        my $lock = "$record.lock";
+        my $record_dir = "${record}.dir";
+        my ( $read_locked, $rename_locked ) = ( 0, 0 );
+        $rt->{paths} = bless { dir => $record_dir }, 'Fake618Store';
+        mkdir $record_dir or die $!;
+        *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub {
+            open my $probe, '>>', $lock or die $!;
+            $read_locked = !flock( $probe, Fcntl::LOCK_EX() | Fcntl::LOCK_NB() );
+            flock( $probe, Fcntl::LOCK_UN() ) if !$read_locked;
+            close $probe;
+            return ();
+        };
+        *Developer::Dashboard::RuntimeManager::_rename_path = sub {
+            open my $probe, '>>', $lock or die $!;
+            $rename_locked = !flock( $probe, Fcntl::LOCK_EX() | Fcntl::LOCK_NB() );
+            flock( $probe, Fcntl::LOCK_UN() ) if !$rename_locked;
+            close $probe;
+            return CORE::rename( $_[1], $_[2] );
+        };
+        my $written = $rt->_write_ajax_spawn_record({
+            pid => 618001, pgid => 618001, starttime => '123456',
+            file => $record, stored_pairs => [], census_unjudged => 1,
+        });
+        sprintf '%d/%d/%d', $written ? 1 : 0, $read_locked, $rename_locked }
+    elsif ( $cell eq 'wsdeadline' ) {
+        require IO::Socket::INET;
+        require Developer::Dashboard::WebSocket;
+        my $listener = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0,
+            Listen => 5, ReuseAddr => 0,
+        ) or die "listener setup failed: $!";
+        my $port = $listener->sockport;
+        *Developer::Dashboard::WebSocket::context = sub { 1 };
+        *Developer::Dashboard::WebSocket::waitgroup = sub { 1 };
+        my $ws = bless {
+            running => 1, ctx_run => 'ws618', wg => 'wg618',
+            chan_stop => undef, listener => $listener,
+            producer_map => { retained => { pid => 618001 } },
+        }, 'Developer::Dashboard::WebSocket';
+        my $died = eval { $ws->stop; 0 };
+        $died = $@ ? 1 : $died;
+        my $closed = !defined $ws->{listener};
+        my $retained = exists $ws->{producer_map}{retained};
+        my $rebound = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => $port,
+            Listen => 5, ReuseAddr => 0,
+        );
+        close $rebound if $rebound;
+        sprintf '%d/%d/%d/%d', $died, $closed, $retained, $rebound ? 1 : 0 }
+    elsif ( $cell eq 'restartstanding' ) {
+        my ( @start_names, $start_calls );
+        *Developer::Dashboard::RuntimeManager::stop_web = sub { undef };
+        *Developer::Dashboard::RuntimeManager::stop_collectors = sub {
+            my ( $self, %args ) = @_;
+            return (
+                { name => 'alpha618', pid => 618001, status => 'left standing' },
+                { name => 'beta618', pid => undef, status => 'stopped' },
+            ) if $args{structured};
+            return ('beta618');
+        };
+        *Developer::Dashboard::RuntimeManager::start_collectors = sub {
+            my ( $self, %args ) = @_;
+            $start_calls++;
+            @start_names = @{ $args{names} || [] };
+            return map { { name => $_, pid => 618002 } } @start_names;
+        };
+        *Developer::Dashboard::RuntimeManager::_restart_web_with_retry = sub { 618003 };
+        my $result = $rt->restart_all;
+        my $standing = $result->{standing_collectors} || [];
+        my ($alpha) = grep { ($_->{name} || '') eq 'alpha618' } @$standing;
+        sprintf '%d/%s/%d/%d/%s', $start_calls || 0,
+          join(',', @start_names), scalar(@$standing),
+          $alpha && ($alpha->{status} || '') eq 'left standing' ? 1 : 0,
+          $result->{web_status} || '' }
+    elsif ( $cell eq 'supervisorstanding' ) {
+        *Developer::Dashboard::RuntimeManager::stop_web = sub { undef };
+        *Developer::Dashboard::RuntimeManager::_progress_emit = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_collector_stop_targets = sub {
+            return ({ name => 'beta618', pid => undef });
+        };
+        *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { 618900 };
+        *Developer::Dashboard::RuntimeManager::_stop_collector_supervisor = sub {
+            return { pid => 618900, status => 'left standing',
+                details => 'forced failed supervisor stop' };
+        };
+        *Developer::Dashboard::CollectorRunner::stop_loop = sub { undef };
+        $rt->{runner} = $cr;
+        $rt->{collectors} = bless { marked => 0 }, 'Fake618Store';
+        my $result = $rt->stop_all;
+        my $items = $result->{collector_results} || [];
+        my ($supervisor) = grep { ($_->{name} || '') eq 'collector-supervisor' } @$items;
+        my ($beta) = grep { ($_->{name} || '') eq 'beta618' } @$items;
+        sprintf '%d/%d/%d/%s', scalar(@{ $result->{collectors} || [] }),
+          scalar(@$items), $supervisor && ($supervisor->{status} || '') eq 'left standing' ? 1 : 0,
+          $beta ? ($beta->{status} || '') : 'missing' }
     elsif ( $cell eq 'coltree' ) {
         # The real Windows worker tree road, identity gate
         # and all: only the surroundings are staged. The
@@ -5099,6 +5222,54 @@ SKIP: {
     ok( $n->{finished} && ( $n->{result} || '' ) =~ /\A(?:die|0)\/1\/0\/1\/1\/\d\/1\/1\z/,
         'ajax latch successor: old latched record refuses loud and kept, new worker dealt with and its record consumed, not poisoned' )
       or diag "result=$n->{result} text=$n->{text}";
+}
+
+# Review pins: import-independent fractional sleep, explicit resolver
+# fall-through, record-lock serialization, group cleanup after root reap,
+# all-scope restart survivor reporting, supervisor survival, and listener
+# close on a WebSocket deadline failure.
+{
+    my $r = _run('helperedges', FAKE618_MODE => 'ok');
+    my ($elapsed, $fallthrough) = split m{/}, $r->{result} || '';
+    ok(defined $elapsed && $elapsed >= 0.02,
+        '_charged_sleep keeps fractional precision when caller has built-in sleep')
+      or diag _evidence($r);
+    is($fallthrough, 1,
+        '_refuse_unknown_stop_scan treats an explicit alternate-road argument as present')
+      or diag _evidence($r);
+}
+{
+    my $r = _run('recordlock', FAKE618_MODE => 'ok');
+    is($r->{result}, '1/1/1',
+        'Ajax record latch lock is held before merge read and through replacement')
+      or diag _evidence($r);
+}
+SKIP: {
+    skip 'POSIX process-group descendant ignores TERM; Windows uses taskkill tree', 3 if $win;
+    my $r = _run('bounded', FAKE618_MODE => 'groupterm', FAKE618_PERCOMMAND => 0.35);
+    is($r->{result}, 124, 'bounded command with TERM-exiting root reports timeout');
+    _no_logged_pid_live($r, 'bounded command group after root reaped');
+    ok($r->{finished} && $r->{err} eq '',
+        'bounded process-group cleanup returns without a fatal exception')
+      or diag _evidence($r);
+}
+{
+    my $r = _run('restartstanding', FAKE618_MODE => 'ok');
+    is($r->{result}, '1/beta618/1/1/restarted',
+        'restart_all starts only stopped collectors and returns standing entry unchanged')
+      or diag _evidence($r);
+}
+{
+    my $r = _run('supervisorstanding', FAKE618_MODE => 'ok');
+    is($r->{result}, '1/2/1/stopped',
+        'stop_all preserves a standing supervisor result and still attempts collectors')
+      or diag _evidence($r);
+}
+{
+    my $r = _run('wsdeadline', FAKE618_MODE => 'ok', FAKE618_DEADLINE => -1);
+    is($r->{result}, '1/1/1/1',
+        'WebSocket deadline failure closes listener but retains running state and producers')
+      or diag _evidence($r);
 }
 
 done_testing();

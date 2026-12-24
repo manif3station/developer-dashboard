@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
+use Fcntl qw(:flock);
 use File::Spec;
 use IO::Socket::INET;
 use POSIX qw(close setsid);
@@ -4944,6 +4945,13 @@ sub _read_ajax_spawn_records {
 sub _write_ajax_spawn_record {
     my ( $self, $rec ) = @_;
     my $path = $rec->{file} or return 0;
+    # A stable sibling lock survives the record's atomic rename.
+    # Every writer holds it across read, merge and replacement;
+    # locking the record inode itself would leave a race because
+    # rename installs a new inode at the same path.
+    my $lock_path = "$path.lock";
+    open my $lock_fh, '>>', $lock_path or return 0;
+    flock( $lock_fh, LOCK_EX ) or return 0;
     # Merge before replacing (fifth CodeRabbit round,
     # finding 4912894330): the rename is atomic against
     # partial reads, but it publishes the writer's whole
@@ -5016,7 +5024,7 @@ sub _write_ajax_spawn_record {
     # record before its buffered pairs are written. A close
     # that fails leaves the previous record standing.
     CORE::close($fh) or do { unlink $tmp; return 0; };
-    rename $tmp, $path or do { unlink $tmp; return 0; };
+    $self->_rename_path( $tmp, $path ) or do { unlink $tmp; return 0; };
     return 1;
 }
 
@@ -6651,11 +6659,15 @@ sub _stop_collectors_work {
     my %wanted = map { $_ => 1 } @{ $args{names} || [] };
     my @targets = $self->_collector_stop_targets( \%wanted, $args{structured} ? 1 : 0 );
     my @names = map { $_->{name} } @targets;
+    my $supervisor_pid;
     if (%wanted) {
         $self->_remove_collector_supervisor_targets( \@names );
     }
     else {
-        $self->_stop_collector_supervisor;
+        my $supervisor_result = $self->_stop_collector_supervisor;
+        $supervisor_pid = $supervisor_result->{pid}
+          if ref($supervisor_result) eq 'HASH'
+          && ( $supervisor_result->{status} // '' ) eq 'left standing';
     }
     my @stopped;
     for my $loop (@targets) {
@@ -6815,6 +6827,14 @@ sub _stop_collectors_work {
             name   => $name,
             pid    => $pid,
             status => $status,
+        };
+    }
+    if ( defined $supervisor_pid ) {
+        push @stopped, {
+            name    => 'collector-supervisor',
+            pid     => $supervisor_pid,
+            status  => 'left standing',
+            details => 'collector supervisor remained live after its bounded stop attempt',
         };
     }
     return @stopped if $args{structured};
@@ -7140,13 +7160,19 @@ sub stop_all {
     # inheriting it exact through their own entries.
     return $self->_under_stop_ceiling(
         sub {
-            my @collectors = $self->stop_collectors(
-                progress => $args{progress},
-                ( $args{structured} ? ( structured => 1 ) : () ),
-            );
+            my $web_pid = $self->stop_web( progress => $args{progress} );
+            my @collector_results = $self->stop_collectors(
+                progress => $args{progress}, structured => 1 );
+            my @collectors = map { $_->{name} }
+              grep { ( $_->{status} // '' ) eq 'stopped' }
+              @collector_results;
+            my @collector_output = $args{structured}
+              ? @collector_results
+              : @collectors;
             return {
-                web_pid => $self->stop_web( progress => $args{progress} ),
-                collectors => \@collectors,
+                web_pid          => $web_pid,
+                collectors       => \@collector_output,
+                collector_results => \@collector_results,
             };
         }
     );
@@ -7173,7 +7199,16 @@ sub restart_all {
     my $ssl = $args{ssl} ? 1 : 0;
     my %progress_args = defined $args{progress} ? ( progress => $args{progress} ) : ();
     my $stopped = $self->stop_all(%progress_args);
-    my @collectors = $self->start_collectors(%progress_args);
+    my @collector_results = @{ $stopped->{collector_results} || [] };
+    my @standing_collectors =
+      grep { ( $_->{status} // '' ) ne 'stopped' } @collector_results;
+    my @restart_names = map { $_->{name} }
+      grep { ( $_->{status} // '' ) eq 'stopped' } @collector_results;
+    my $supervisor_standing =
+      grep { ( $_->{name} // '' ) eq 'collector-supervisor' } @standing_collectors;
+    my @collectors = !$supervisor_standing && @restart_names
+      ? $self->start_collectors( names => \@restart_names, %progress_args )
+      : ();
 
     # Issue 479 hostile nine A2: stop_web 0 is a generation
     # left standing, its record retained - never undef (down
@@ -7197,6 +7232,7 @@ sub restart_all {
         return {
             stopped    => $stopped,
             collectors => \@collectors,
+            standing_collectors => \@standing_collectors,
             web_pid    => undef,
             web_status => 'left standing',
         };
@@ -7211,6 +7247,7 @@ sub restart_all {
     return {
         stopped    => $stopped,
         collectors => \@collectors,
+        standing_collectors => \@standing_collectors,
         web_pid    => $web_pid,
         web_status => 'restarted',
     };
@@ -7284,13 +7321,11 @@ sub stop_target {
         details => 'dashboard web service',
     };
     $result{collectors} = [
-        map {
-            ref($_) eq 'HASH' ? $_ : {
-                name   => $_,
-                status => 'stopped',
-            }
-        } @{ $stopped->{collectors} || [] }
-      ];
+        @{ $stopped->{collector_results} || [
+            map { { name => $_, status => 'stopped' } }
+              @{ $stopped->{collectors} || [] }
+        ] }
+    ];
     return \%result;
 }
 
@@ -8963,7 +8998,8 @@ sub _shutdown_collector_supervisor {
 # _stop_collector_supervisor()
 # Stops the background collector watchdog process when it is running.
 # Input: none.
-# Output: stopped supervisor pid integer or undef.
+# Output: stopped supervisor pid integer, undef when no supervisor was
+# running, or a left-standing result hash when it remains live.
 sub _stop_collector_supervisor {
     my ($self) = @_;
     my $pid = $self->_collector_supervisor_running;
@@ -9001,7 +9037,10 @@ sub _stop_collector_supervisor {
         {
             warn "d2 stop: collector supervisor pid $pid still standing "
               . "after TERM and KILL; record retained, not cleaned away\n";
-            return;
+            return {
+                pid => $pid, status => 'left standing',
+                details => 'collector supervisor remained live after TERM and KILL',
+            };
         }
     }
     $self->_cleanup_collector_supervisor_files;

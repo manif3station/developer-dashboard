@@ -307,10 +307,22 @@ sub stop {
       $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
     if ( defined $stop_deadline ) {
         while ( waitgroup( add => $self->{wg}, 0 ) > 0 ) {
-            die "websocket serving routine still standing at the "
-              . "shared stop deadline; companion retained, "
-              . "not proven stopped\n"
-              if Time::HiRes::time() >= $stop_deadline;
+            if ( Time::HiRes::time() >= $stop_deadline ) {
+                # Context cancellation is cooperative; a routine
+                # blocked before its own cleanup may still hold the
+                # listener. Release the public port before refusing
+                # the stop, while retaining running state and producer
+                # records so a later stop can judge the same work.
+                if ( $self->{listener} ) {
+                    shutdown( $self->{listener}, 2 );
+                    if ( close $self->{listener} ) {
+                        $self->{listener} = undef;
+                    }
+                }
+                die "websocket serving routine still standing at the "
+                  . "shared stop deadline; companion retained, "
+                  . "not proven stopped\n";
+            }
             my $pump = Developer::Dashboard::GoRoutine->can('pump');
             if ($pump) { $pump->(0.005) }
             else       { Time::HiRes::sleep(0.005) }

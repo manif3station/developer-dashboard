@@ -564,12 +564,11 @@ sub _charged_sleep {
         return 0 if $left <= 0;
         $seconds = $left if $left < $seconds;
     }
-    # Through the caller's own sleep, exactly once: each
-    # consuming module imports its own, and a road that
-    # slept behind its caller's back would change what
-    # that module's waits are.
-    my $sleep = ( caller() )[0]->can('sleep');
-    return $sleep ? $sleep->($seconds) : sleep $seconds;
+    # Always use the high-resolution implementation from this
+    # module. A caller may have CORE::sleep in its package
+    # stash; dispatching through caller()->can('sleep') would
+    # then silently truncate every fractional grace interval.
+    return Time::HiRes::sleep($seconds);
 }
 
 # _refuse_unknown_stop_scan($exit_code, $what, $nomatch_stderr, $absent_falls_through, $per_pid_stdout)
@@ -627,7 +626,7 @@ sub _refuse_unknown_stop_scan {
           . "the stop clean\n";
     }
     return 0
-      if $absent_falls_through
+      if defined $absent_falls_through
       && $exit_code == 127
       && defined $nomatch_stderr
       && $nomatch_stderr =~ /Can't exec/;
@@ -829,11 +828,23 @@ sub _bounded_system_run {
     my $reaped = 0;
     my $grace  = time() + 0.25;
     while ( time() < $grace ) {
-        if ( $down->() ) { $reaped = 1; last }
+        my $wait_result = waitpid( $pid, $nohang );
+        my $root_down = $wait_result == $pid || $wait_result < 0;
+        $reaped = 1 if $root_down;
+        my $group_down = $Config{osname} eq 'MSWin32'
+          || $wait_result < 0 ? $root_down
+          : !kill( 0, -$pid );
+        last if $root_down && $group_down;
         sleep 0.005;
     }
+    if ( $Config{osname} ne 'MSWin32' && kill( 0, -$pid ) ) {
+        # The root can exit on TERM while one of its command
+        # children ignores it. The group remains ours until
+        # every member has ended, so KILL the surviving group
+        # even when waitpid already reaped the root.
+        kill 'KILL', -$pid;
+    }
     if ( !$reaped ) {
-        if ( $Config{osname} ne 'MSWin32' ) { kill 'KILL', -$pid }
         my $reap_bound = time() + 2;
         while ( time() < $reap_bound ) {
             last if $down->();
