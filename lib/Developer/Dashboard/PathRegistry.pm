@@ -167,8 +167,9 @@ sub home_runtime_root {
 
 # _resolved_layer_parent($parent)
 # Converts an answerable Windows drive-relative parent to an absolute
-# spelling before a runtime-layer name is appended, preserving junction
-# aliases and preventing a bare drive from becoming its root.
+# spelling against that drive's own current directory before a runtime-layer
+# name is appended, preserving junction aliases and preventing a bare drive
+# from becoming its root.
 # Input: required parent path string.
 # Output: absolute path for an answerable drive-relative spelling, or the
 # supplied spelling for other or unanswerable paths.
@@ -181,7 +182,7 @@ sub _resolved_layer_parent {
     my $drive_cwd = Cwd::getdcwd($drive);
     return $parent if !defined $drive_cwd || $drive_cwd eq '';
 
-    my $resolved = File::Spec->rel2abs($parent);
+    my $resolved = File::Spec->rel2abs( $parent, $drive_cwd );
     return File::Spec->file_name_is_absolute($resolved) ? $resolved : $parent;
 }
 

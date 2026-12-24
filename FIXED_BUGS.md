@@ -14,8 +14,10 @@
   paths now resolve answerable drive-relative homes first, preserving the
   drive's current directory.
 - The different-drive junction check could terminate while deriving the
-  state-root key because `getdcwd` received Perl's dynamic match variable.
-  The captured drive is now stored explicitly before the call.
+  state-root key because Perl's dynamic match variable did not provide a
+  stable drive argument, and `rel2abs` could then resolve against a different
+  per-drive current directory. The drive is captured explicitly and its
+  current directory is passed as the absolute-resolution base.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
