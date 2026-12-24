@@ -1,5 +1,9 @@
 Unreleased
 
+  - Keep bounded POSIX command cleanup scoped to the original process group
+    until its final KILL has been sent, and return collectors left standing by
+    an all-scope restart instead of omitting them from the result.
+
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot

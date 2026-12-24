@@ -821,30 +821,37 @@ sub _bounded_system_run {
     # accepting only the pid itself paid the whole grace
     # plus reap wait on every hung command. The verdict
     # stays 124 either way.
-    my $down = sub { my $w = waitpid( $pid, $nohang ); return $w == $pid || $w < 0 };
     my $reaped = 0;
     my $grace  = time() + 0.25;
-    while ( time() < $grace ) {
-        my $wait_result = waitpid( $pid, $nohang );
-        my $root_down = $wait_result == $pid || $wait_result < 0;
-        $reaped = 1 if $root_down;
-        my $group_down = $Config{osname} eq 'MSWin32'
-          || $wait_result < 0 ? $root_down
-          : !kill( 0, -$pid );
-        last if $root_down && $group_down;
-        sleep 0.005;
+    if ( $Config{osname} eq 'MSWin32' ) {
+        while ( time() < $grace ) {
+            my $wait_result = waitpid( $pid, $nohang );
+            my $root_down = $wait_result == $pid || $wait_result < 0;
+            $reaped = 1 if $root_down;
+            last if $root_down;
+            sleep 0.005;
+        }
     }
-    if ( $Config{osname} ne 'MSWin32' && kill( 0, -$pid ) ) {
-        # The root can exit on TERM while one of its command
-        # children ignores it. The group remains ours until
-        # every member has ended, so KILL the surviving group
-        # even when waitpid already reaped the root.
-        kill 'KILL', -$pid;
+    else {
+        # Do not reap the group leader before the final group
+        # signal: while its PID is reserved, the PGID cannot
+        # be reused by an unrelated process group. TERM may
+        # end the root and leave a descendant standing, so
+        # wait the bounded grace without waitpid, then KILL
+        # the still-owned group before reaping the root.
+        while ( time() < $grace && kill( 0, -$pid ) ) {
+            sleep 0.005;
+        }
+        kill 'KILL', -$pid if kill( 0, -$pid );
     }
     if ( !$reaped ) {
         my $reap_bound = time() + 2;
         while ( time() < $reap_bound ) {
-            last if $down->();
+            my $wait_result = waitpid( $pid, $nohang );
+            if ( $wait_result == $pid || $wait_result < 0 ) {
+                $reaped = 1;
+                last;
+            }
             sleep 0.005;
         }
     }
@@ -1284,6 +1291,9 @@ of those imposes a single behaviour on both and no existing test will object.
     return if !$self->_pid_is_running($pid);
 
 Import only what the module uses. Nothing is exported by default.
+Bounded POSIX commands keep the group leader unreaped until the final signal
+is sent to surviving group members, so the process-group id remains reserved
+through cleanup.
 
 =head1 WHAT USES IT
 

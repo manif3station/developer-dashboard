@@ -1244,6 +1244,25 @@ my $result = eval {
           join(',', @start_names), scalar(@$standing),
           $alpha && ($alpha->{status} || '') eq 'left standing' ? 1 : 0,
           $result->{web_status} || '' }
+    elsif ( $cell eq 'restarttargetstanding' ) {
+        *Developer::Dashboard::RuntimeManager::restart_all = sub {
+            return {
+                stopped => { collectors => ['beta618'] },
+                collectors => [ { name => 'beta618', pid => 618002 } ],
+                standing_collectors => [
+                    {
+                        name => 'alpha618', pid => 618001,
+                        status => 'left standing', details => 'alpha still live',
+                    },
+                ],
+                web_pid => 618003,
+                web_status => 'restarted',
+            };
+        };
+        my $result = $rt->restart_target( scope => 'all' );
+        join ',', map { $_->{name} . ':' . ( $_->{status} =~ s/ /_/gr ) }
+          @{ $result->{collectors} || [] };
+    }
     elsif ( $cell eq 'supervisorstanding' ) {
         *Developer::Dashboard::RuntimeManager::stop_web = sub { undef };
         *Developer::Dashboard::RuntimeManager::_progress_emit = sub { 1 };
@@ -5248,7 +5267,7 @@ SKIP: {
     skip 'POSIX process-group descendant ignores TERM; Windows uses taskkill tree', 3 if $win;
     my $r = _run('bounded', FAKE618_MODE => 'groupterm', FAKE618_PERCOMMAND => 0.35);
     is($r->{result}, 124, 'bounded command with TERM-exiting root reports timeout');
-    _no_logged_pid_live($r, 'bounded command group after root reaped');
+    _no_logged_pid_live($r, 'bounded command group after root TERM exit');
     ok($r->{finished} && $r->{err} eq '',
         'bounded process-group cleanup returns without a fatal exception')
       or diag _evidence($r);
@@ -5257,6 +5276,12 @@ SKIP: {
     my $r = _run('restartstanding', FAKE618_MODE => 'ok');
     is($r->{result}, '1/beta618/1/1/restarted',
         'restart_all starts only stopped collectors and returns standing entry unchanged')
+      or diag _evidence($r);
+}
+{
+    my $r = _run('restarttargetstanding', FAKE618_MODE => 'ok');
+    is($r->{result}, 'beta618:restarted,alpha618:left_standing',
+        'restart_target all returns each standing collector unchanged')
       or diag _evidence($r);
 }
 {

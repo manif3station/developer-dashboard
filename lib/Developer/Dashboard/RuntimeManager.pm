@@ -7474,7 +7474,7 @@ sub restart_target {
     my %stopped_collectors =
       map { $_ => 1 } @{ $restarted->{stopped}{collectors} || [] };
     $result{collectors} = [
-        map {
+        ( map {
             {
                 name    => $_->{name},
                 pid     => $_->{pid},
@@ -7483,7 +7483,16 @@ sub restart_target {
                 ? 'stopped then started'
                 : 'started',
             }
-        } @{ $restarted->{collectors} || [] }
+        } @{ $restarted->{collectors} || [] } ),
+        ( map {
+            {
+                name    => $_->{name},
+                pid     => $_->{pid},
+                status  => 'left standing',
+                details => $_->{details}
+                  || 'stop left the collector standing; no second loop started',
+            }
+        } @{ $restarted->{standing_collectors} || [] } ),
       ];
     return \%result;
 }
@@ -12814,7 +12823,10 @@ stopped.
 The restart form of C<stop_target>, taking the same scope, name and progress
 callback plus the web C<host>, C<port>, C<workers> and C<ssl> values a restarted
 service binds with, defaulting to loopback, port 7890, one worker and no SSL.
-Returns a hash reference describing the restarted entities.
+Returns a hash reference describing the restarted entities. For an all-scope
+restart, collectors left live by the stop phase remain in the C<collectors>
+array with C<status> set to C<left standing> and their stop details; they are
+not omitted or reported as restarted.
 
 =head2 stop_progress_tasks
 

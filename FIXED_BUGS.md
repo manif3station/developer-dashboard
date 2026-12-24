@@ -121,6 +121,10 @@
   census. Stop commands and scans now share one 180-second
   deadline, and an unjudged live saved-Ajax census remains
   latched when later listings become available.
+- Bounded POSIX command cleanup could reap its process-group leader before
+  signalling surviving descendants, allowing the numeric group id to be
+  reused. The leader now remains unreaped through the final group signal.
+  All-scope restart results also retain collectors that were left standing.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
