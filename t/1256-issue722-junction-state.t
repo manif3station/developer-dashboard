@@ -87,8 +87,6 @@ delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
 # and intentionally hide the indicator assertions below.
 delete @ENV{qw(TMUX TMUX_PANE TICKET_REF WORKSPACE_REF)};
 my $STAMP = qr/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/;
-ok( File::Spec->file_name_is_absolute($TEST_FILE) && -f $TEST_FILE,
-    'fixture child launch path is absolute before directory changes' );
 
 require Developer::Dashboard::PathRegistry;
 require Developer::Dashboard::Config;
@@ -106,6 +104,9 @@ if ( delete $ENV{DASHBOARD_ISSUE722_FIXTURE_CHILD} ) {
     print STDOUT $key;
     exit 0;
 }
+
+ok( File::Spec->file_name_is_absolute($TEST_FILE) && -f $TEST_FILE,
+    'fixture child launch path is absolute before directory changes' );
 
 # C must reject a best-fit conversion when a reparse target cannot
 # round-trip through the active code page. A substitute name that
