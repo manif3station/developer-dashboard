@@ -802,7 +802,7 @@
       if (env.kind === undefined && /^(Subscription|Send) refused:/.test(payload)) {
         // An envelope from before the kind field existed: the
         // text test is kept for that shape only.
-        deliverRefusal(identity, { raw: payload, json: env, kind: 'refusal' });
+        deliverRefusal(identity, { raw: payload, json: env, kind: 'refusal' }, attachRecord);
         return;
       }
       var json = null;

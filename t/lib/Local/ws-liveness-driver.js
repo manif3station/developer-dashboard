@@ -864,6 +864,30 @@ function loadLibrary(transport) {
     && openReplacementSocket.sent.lastIndexOf(openReplacementOld) > openReplacementAttachAt;
   libW.close();
 
+  timers = [];
+  const libLegacyRefusal = loadLibrary(FakeWS);
+  const legacyRefusalOld = 'ws:cmd:legacy-refusal549:wsfixture.echoargs?alpha';
+  const legacyRefusalNew = 'ws:cmd:legacy-refusal549:wsfixture.echoargs?beta';
+  libLegacyRefusal.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const legacyRefusalSocket = FakeWS.last;
+  legacyRefusalSocket.openNow();
+  libLegacyRefusal.subscribe(legacyRefusalOld, () => {});
+  legacyRefusalSocket.deliver(JSON.stringify({
+    identity: legacyRefusalOld, payload: 'old run started', kind: 'output'
+  }));
+  libLegacyRefusal.subscribe(legacyRefusalNew, () => {});
+  libLegacyRefusal.unsubscribe(legacyRefusalNew);
+  const legacyRefusalAttach = legacyRefusalSocket.sent
+    .find((item) => item.indexOf('ws:attach:legacy-refusal549:wsfixture.echoargs') === 0);
+  legacyRefusalSocket.deliver(JSON.stringify({
+    identity: legacyRefusalAttach,
+    payload: "Subscription refused: the attach for 'legacy-refusal549' found no standing run"
+  }));
+  const legacyRefusalRestoresPrevious = !!legacyRefusalAttach
+    && legacyRefusalSocket.sent.lastIndexOf(legacyRefusalOld)
+      > legacyRefusalSocket.sent.indexOf(legacyRefusalAttach);
+  libLegacyRefusal.close();
+
   // An ordinary reconnect attach refusal is not permission to
   // start the command again. It must reach the subscriber and
   // end that local subscription without declaring its spelling.
@@ -1185,6 +1209,7 @@ function loadLibrary(transport) {
     synchronousOpenCloseOldDeclarationCount, synchronousOpenCloseSuccessorDeclarationCount,
     withdrawnReplacementUncertainRestoresPrevious,
     openReplacementWithdrawalRestoresPrevious: openReplacementRestoresPrevious,
+    legacyRefusalRestoresPrevious,
     ordinaryAttachRefusalPreservesEndedState,
     oldRunDelayedDidNotConfirm,
     oldRunBRemainsAfterAWithdrawal,
