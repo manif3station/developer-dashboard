@@ -55,7 +55,7 @@
     The Perl identity now keeps that path unresolved
     and falls back to its supplied spelling.
   - Windows runtime-layer paths now resolve
-    answerable drive-relative home paths before
+    bare answerable drive-relative home paths before
     appending `.developer-dashboard`, preserving
     the drive's current directory instead of the
     drive root.

@@ -1057,10 +1057,13 @@ elsif ( $mode eq 'key' ) {
 }
 elsif ( $mode eq 'home-runtime-path' ) {
     require Developer::Dashboard::PathRegistry;
-    print Developer::Dashboard::PathRegistry->new(
+    require Developer::Dashboard::PathIdentity;
+    my $paths = Developer::Dashboard::PathRegistry->new(
         home => $a[0], cwd => $a[1],
         workspace_roots => [ $a[1] ], project_roots => [ $a[1] ]
-    )->home_runtime_path;
+    );
+    print Developer::Dashboard::PathIdentity::_path_identity(
+        $paths->home_runtime_path, empty_fallback => 1 );
 }
 else { die "unknown probe mode $mode" }
 PROBE722
@@ -1523,7 +1526,7 @@ extended-length junction home, an extended 8.3 spelling with
 the Perl answer derived in-cell, and a drive-relative junction
 home same-drive, bare and on a different drive, which worked
 before the walk and must not regress. Runtime-layer names are
-appended after resolving answerable drive-relative homes. The
+appended after resolving bare drive-relative homes. The
 test also covers a junction before a dot-dot in a non-absolute
 spelling judged by Perl lexical
 collapse, and a drive the CRT cannot answer for, where the

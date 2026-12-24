@@ -170,9 +170,9 @@ sub home_runtime_root {
 # (DD-809), or .developer-dashboard's path when NEITHER exists yet - a fresh
 # layer is always created under the long name, never the alias, so this is
 # the write-target name too, not only a read-time lookup.
-# On Windows, resolve an answerable drive-relative parent before appending the
-# layer name. Appending to C: first changes its meaning to the drive root, and
-# can split the layer from the current directory that C: identifies.
+# On Windows, resolve a bare drive-relative parent before appending the layer
+# name. Appending to C: first changes its meaning to the drive root, and can
+# split the layer from the current directory that C: identifies.
 # Within a runtime-layer operation scope, reuse the first name choice for a
 # parent so all lookups in that operation see one consistent filesystem view.
 # Input: required non-empty parent directory path string.
@@ -182,7 +182,7 @@ sub _layer_dir_for {
     die "Runtime layer parent path is required\n"
       if !defined $parent || ref($parent) || $parent eq '';
 
-    if ( $^O eq 'MSWin32' && $parent =~ /\A[A-Za-z]:(?![\\\/])/ ) {
+    if ( $^O eq 'MSWin32' && $parent =~ /\A[A-Za-z]:\z/ ) {
         my $resolved = Developer::Dashboard::PathIdentity::_path_identity(
             $parent, empty_fallback => 1 );
         $parent = $resolved if File::Spec->file_name_is_absolute($resolved);

@@ -461,7 +461,7 @@ resolved instead of inventing a different root.
 An unresolved Perl walk is not passed to `abs_path`: on Windows,
 `abs_path(undef)` can return the current directory and silently key an
 unrelated state root.
-Answerable drive-relative homes are resolved before appending the runtime
+Bare answerable drive-relative homes are resolved before appending the runtime
 layer name, so `C:` keeps the drive's current directory instead of becoming
 a path under the drive root.
 
