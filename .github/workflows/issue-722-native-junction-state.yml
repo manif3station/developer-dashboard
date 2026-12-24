@@ -90,11 +90,11 @@ jobs:
           PERL_MM_USE_DEFAULT: '1'
         run: |
           if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) {
-            cpan App::cpanminus
+            cpan -T App::cpanminus
             if ($LASTEXITCODE -ne 0) { throw 'Unable to install cpanm with runner Perl' }
           }
-          cpanm --verbose --installdeps --notest .
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to install declared test dependencies' }
+          cpanm --verbose --notest JSON::XS
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to install the Issue 722 test dependency JSON::XS' }
 
       - name: Install declared dependencies
         shell: bash
@@ -103,9 +103,11 @@ jobs:
           PERL_MM_USE_DEFAULT: '1'
         run: |
           if ! command -v cpanm >/dev/null 2>&1; then
-            cpan App::cpanminus
+            cpan -T App::cpanminus
+            export PATH="$HOME/perl5/bin:$PATH"
           fi
-          cpanm --verbose --installdeps --notest .
+          export PATH="$HOME/perl5/bin:$PATH"
+          cpanm --verbose --notest JSON::XS
 
       - name: Build native XS extension
         shell: pwsh
