@@ -3603,6 +3603,7 @@ sub _stop_web_work {
         # inside the web process gets its bound first.
         my $shutdown_deadline = $self->_runtime_monotonic_now + 10;
         while ( $self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids, !$port_from_record, $host ) ) {
+            last if _stop_deadline_spent();
             my $remaining = $shutdown_deadline - $self->_runtime_monotonic_now;
             last if $remaining <= 0;
             my $interval = $self->_runtime_poll_interval;
@@ -4689,6 +4690,7 @@ sub _wait_for_web_teardown_bound {
     return 1 if !@pids;
     my $deadline = $self->_runtime_monotonic_now + 10;
     while ( grep { $self->_pid_is_running($_) } @pids ) {
+        last if _stop_deadline_spent();
         my $remaining = $deadline - $self->_runtime_monotonic_now;
         last if $remaining <= 0;
         my $interval = $self->_runtime_poll_interval;
