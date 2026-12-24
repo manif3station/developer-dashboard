@@ -8,7 +8,10 @@
   claims. A persisted claim never authorises a signal; a current census token
   replaces an older token for that pid, and tokenless claims remain explicitly
   unproven. Failed claim persistence names the write failure and keeps the
-  previous state file intact.
+  previous state file intact. A failed pid-liveness probe aborts record
+  publication rather than preserving a tokenless pid. Stop-time naming reports
+  census, directory, record-file and liveness errors instead of silently
+  completing an incomplete scan.
 
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling

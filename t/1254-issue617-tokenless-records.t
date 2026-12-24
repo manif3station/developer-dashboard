@@ -923,6 +923,79 @@ sub _tokenless_pid_standing {
       or diag "ajax record: $body";
 }
 
+# Issue 617 hostile follow-up: an unreadable liveness check
+# cannot turn a live-looking pid into a tokenless record, and
+# record-census failures must not be reported as a clean scan.
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, $p, $f ) = _manager($h);
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
+        die "i617 liveness probe unavailable\n";
+    };
+    my $written = eval {
+        $m->_write_web_state( { pid => $$, status => 'running', port => 1 } );
+        1;
+    };
+    my $error = $@;
+    my $record = _read617( sub { $m->web_state } );
+    ok( !$written && $error =~ /i617 liveness probe unavailable/ && !exists $record->{pid},
+        '617 hostile: a failed liveness probe cannot publish a tokenless web pid' )
+      or diag "written=" . ( $written ? 1 : 0 ) . " error=$error record_pid=" . ( $record->{pid} // 'none' );
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    local *Developer::Dashboard::RuntimeManager::_identity_records = sub {
+        die "i617 identity census unavailable\n";
+    };
+    my ( $ok, $error ) = _captured617( sub { $m->_name_unproven_identity_records } );
+    ok( !$ok && $error =~ /i617 identity census unavailable/,
+        '617 hostile: an identity-record census error is surfaced, never a clean empty census' )
+      or diag "ok=" . ( $ok ? 1 : 0 ) . " error=$error";
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, $f ) = _manager($h);
+    local *Developer::Dashboard::FileRegistry::ajax_spawn_records_dir = sub {
+        die "i617 ajax record directory unavailable\n";
+    };
+    my ( $ok, $error ) = _captured617( sub { $m->_name_unproven_identity_records } );
+    ok( !$ok && $error =~ /i617 ajax record directory unavailable/,
+        '617 hostile: an ajax-record directory lookup error is surfaced' )
+      or diag "ok=" . ( $ok ? 1 : 0 ) . " error=$error";
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    local *Developer::Dashboard::RuntimeManager::_identity_records = sub {
+        return ( { kind => 'serve', pid => 424242 } );
+    };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
+        die "i617 record liveness unavailable\n";
+    };
+    my ( $ok, $error ) = _captured617( sub { $m->_name_unproven_identity_records } );
+    ok( !$ok && $error =~ /i617 record liveness unavailable/,
+        '617 hostile: a record-liveness error is surfaced rather than silently leaving it unnamed' )
+      or diag "ok=" . ( $ok ? 1 : 0 ) . " error=$error";
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, $p, $f ) = _manager($h);
+    my $dir = $f->ajax_spawn_records_dir;
+    make_path( $p->state_root ) if !-d $p->state_root;
+    open my $fh, '>', $dir or die "i617 fixture: cannot stage wrong-kind record directory: $!";
+    print {$fh} "not a directory\n";
+    CORE::close $fh or die "i617 fixture: cannot close wrong-kind record directory: $!";
+    my ( $ok, $error ) = _captured617( sub { $m->_name_unproven_identity_records } );
+    ok( !$ok && $error =~ /ajax spawn record path is not a directory/i,
+        '617 hostile: a non-directory ajax record path is surfaced, not treated as an empty census' )
+      or diag "ok=" . ( $ok ? 1 : 0 ) . " error=$error";
+}
+
 # Ruth attack: the web final writers themselves, not only
 # _write_web_state handed a pid. The real _run_web_child
 # road with a fake daemon; the standing record is removed

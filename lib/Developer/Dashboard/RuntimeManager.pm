@@ -791,7 +791,9 @@ sub _terminate_spawned_web_child {
 # never publishes it tokenless (a tokenless record blocks
 # its own instance while no stop may signal it). A pid not
 # running is bookkeeping no gate can prove either way and
-# is left as the caller wrote it.
+# is left as the caller wrote it. A liveness probe error is
+# surfaced to the writer, which must not persist an
+# unverified pid.
 # Input: record hash reference and kind. Output: record.
 sub _complete_record_or_no_pid {
     my ( $self, $data, $kind ) = @_;
@@ -807,7 +809,10 @@ sub _complete_record_or_no_pid {
     return $data
       if ( defined $data->{startticks} && $data->{startticks} ne '' )
       || ( defined $data->{starttime} && $data->{starttime} ne '' );
-    return $data if !eval { $self->_pid_is_running($pid) };
+    my $running = eval { $self->_pid_is_running($pid) };
+    die "Unable to verify process $pid liveness before publishing its identity record: $@"
+      if $@;
+    return $data if !$running;
     delete @{$data}{qw(startticks starttime)};
     if ( $pid != $$ ) { delete $data->{pid}; return $data }
     my %fields = eval { $self->_record_identity_fields( $pid, $kind ) };
@@ -832,25 +837,49 @@ sub _complete_record_or_no_pid {
 # that is about to start or stop over it. Ajax records the
 # reader skips for an empty token are read raw here, or a
 # stop could never see one to name.
-# Input: none. Output: true.
+# Input: none. Output: true when the record census completes.
+# Dies when a record directory, record file, or process
+# liveness probe cannot be read, so a failed census is not
+# reported as a clean naming pass.
 sub _name_unproven_identity_records {
     my ($self) = @_;
     return 1 if !ref $self || !$self->{paths};
-    my @records = eval { $self->_identity_records };
+    my @records = $self->_identity_records;
     if ( $self->{files} ) {
-        my $dir = eval { $self->{files}->ajax_spawn_records_dir };
-        if ( defined $dir && -d $dir && opendir( my $dh, $dir ) ) {
-            for my $name ( sort grep { /\A\d+(?:-\d+)?\.record\z/ } readdir $dh ) {
+        my $dir = $self->{files}->ajax_spawn_records_dir;
+        die "Unable to resolve ajax spawn record directory\n" if !defined $dir || $dir eq '';
+        if ( -e $dir || -l $dir ) {
+            die "Ajax spawn record path is not a directory: $dir\n" if !-d $dir;
+        }
+        if ( -d $dir ) {
+            opendir my $dh, $dir or die "Unable to read ajax spawn record directory $dir: $!\n";
+            my @names;
+            while (1) {
+                $! = 0;
+                my $name = readdir $dh;
+                if ( !defined $name ) {
+                    die "Unable to finish reading ajax spawn record directory $dir: $!\n" if $!;
+                    last;
+                }
+                push @names, $name;
+            }
+            for my $name ( sort grep { /\A\d+(?:-\d+)?\.record\z/ } @names ) {
                 my $path = File::Spec->catfile( $dir, $name );
                 next if !-f $path;
-                open my $fh, '<', $path or next;
+                open my $fh, '<', $path or die "Unable to read ajax spawn record $path: $!\n";
                 my %rec = ( kind => 'ajax' );
-                while ( my $line = <$fh> ) {
+                while (1) {
+                    $! = 0;
+                    my $line = <$fh>;
+                    if ( !defined $line ) {
+                        die "Unable to finish reading ajax spawn record $path: $!\n" if $!;
+                        last;
+                    }
                     chomp $line;
                     $rec{$1} = $2
                       if $line =~ /\A(pid|starttime|startticks|runtime|home)=(.*)\z/;
                 }
-                CORE::close $fh;
+                CORE::close $fh or die "Unable to close ajax spawn record $path: $!\n";
                 next if !defined $rec{pid} || $rec{pid} !~ /^\d+$/;
                 delete $rec{starttime}
                   if defined $rec{starttime} && $rec{starttime} !~ /^\d+$/;
@@ -858,14 +887,14 @@ sub _name_unproven_identity_records {
                   if !grep { ( $_->{kind} // '' ) eq 'ajax'
                     && ( $_->{pid} // 0 ) == $rec{pid} } @records;
             }
-            closedir $dh;
+            closedir $dh or die "Unable to close ajax spawn record directory $dir: $!\n";
         }
     }
     for my $rec (@records) {
         my $pid  = $rec->{pid};
         my $kind = $rec->{kind} || 'serve';
         next if !defined $pid || $pid !~ /^\d+$/ || $pid < 1 || $pid == $$;
-        next if !eval { $self->_pid_is_running($pid) };
+        next if !$self->_pid_is_running($pid);
         my $key = join ':', $kind, $pid,
           ( $rec->{startticks} // '' ), ( $rec->{starttime} // '' );
         next if $self->{_617_named}{$key}++;

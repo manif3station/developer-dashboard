@@ -920,6 +920,10 @@ the live generation. A tokenless claim is naming-only and never authorises a
 signal. A fresh census token replaces an older saved token for that same pid.
 If the live holder cannot be proven, the stop remains pending and reports it;
 the retained claim never authorises a signal, including after pid reuse.
+If a writer cannot establish whether a pid is live, record publication fails
+instead of leaving that pid tokenless. If the stop-time record census or ajax
+record directory, file or liveness check fails, the naming pass reports the
+error rather than claiming that the scan completed cleanly.
 
 Restart the local app and configured collector loops:
 

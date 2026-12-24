@@ -17,6 +17,10 @@ warns and proceeds to helper launch without publishing a record or pidfile.
 - State-file publication checks write and close errors before replacing the
   prior record. If a later pid-file write fails after a complete state record
   was published, that complete record remains the authority for the process.
+- If a writer cannot establish whether a pid is live, it fails visibly and
+  does not publish a tokenless record. The stop-time naming census reports
+  record, ajax-directory, file and liveness errors; it never reports a clean
+  scan after one of those reads fails.
 - A failed web spawn publication tears down only the spawned generation using
   its captured identity anchor. It never tears down a separately discovered
   listener.

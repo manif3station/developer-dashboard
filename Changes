@@ -7,7 +7,10 @@ Unreleased
     family members across parent teardown as naming-only claims, uses tokens
     from the latest census, and never signals from a persisted unproven
     claim. Publication errors remain visible and leave the previous complete
-    record intact.
+    record intact. Failed liveness probes abort record publication instead of
+    leaving a live-looking tokenless pid; stop-time record naming reports
+    directory, file, census and liveness errors instead of claiming a clean
+    empty scan.
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot
