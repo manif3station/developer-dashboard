@@ -200,7 +200,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 26 if !$started;
+    skip 'server did not start', 27 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -425,6 +425,23 @@ SKIP: {
       or diag 'evict close: ' . ( defined $evict_close
         ? unpack( 'H*', $evict_close ) : 'none' );
     close $raw;
+    my ($declaration) = Local::WebSocketProbe::ws_handshake(
+        $port, cookie => $COOKIE );
+    Local::WebSocketProbe::ws_send_text( $declaration,
+        'd2-declare 731 ws:cmd@wsfixture549.echo' );
+    my @declaration_envs = _payloads(
+        Local::WebSocketProbe::ws_collect_text( $declaration, 3 ) );
+    my ($declaration_ack) = grep {
+        ( $_->{kind} // '' ) eq 'declaration'
+          && ( $_->{identity} // '' ) =~ /\Aws:cmd(?::wsfixture549\.echo:wsfixture549\.echo|\@wsfixture549\.echo)\z/
+          && ( $_->{declaration_id} // '' ) eq '731'
+          && ( $_->{run_id} // '' ) ne ''
+      } @declaration_envs;
+    ok( $declaration_ack,
+        'a correlated redeclaration receives its exact producer run id before output (issue 549)' )
+      or diag 'correlated declaration frames: '
+        . join( ' | ', map { $JSON->canonical->encode($_) } @declaration_envs );
+    close $declaration;
     # Stdin: Unicode sent to a command reaches it as the same
     # UTF-8 bytes and echoes back as itself.
     my ($cmd) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );

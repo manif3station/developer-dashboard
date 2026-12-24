@@ -55,6 +55,8 @@ Unreleased
     preserving the exact command identity through reconnect. A frame delivered
     to multiple page subscriptions through attach fanout is collected once by
     each pending runCommand call.
+    Redeclarations wait for a server acknowledgement tied to the exact request
+    and producer run before queued output can confirm them.
     A cancelled attach refusal cannot disable a fresh target, and fanout also
     preserves direct delivery to a live spelling that was not attached.
     Bounded close drains release incomplete

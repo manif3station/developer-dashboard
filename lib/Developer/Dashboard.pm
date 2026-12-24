@@ -280,7 +280,10 @@ the command name stays intact. Only the latest refusal record per attach
 identity is retained; earlier replies cannot answer a later attempt. A source
 frame delivered through shared attach fan-out still reaches each page
 subscription, while one pending C<runCommand> call collects that frame only
-once. Producer C<run_id> values include the server generation
+once. A redeclared command waits for an acknowledgement carrying the exact
+producer C<run_id> before output can confirm it, so queued frames from an
+earlier run cannot confirm a fresh declaration. Producer C<run_id> values
+include the server generation
 and producer sequence; the bridge reads them from the envelope, not from the
 application payload, when judging delayed output. Within one server generation,
 the bridge also tracks the newest producer sequence for each named command

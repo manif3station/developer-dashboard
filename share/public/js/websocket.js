@@ -490,8 +490,11 @@
       || (identity.indexOf('ws:cmd:') === 0
         && envelopeIdentity.indexOf('ws:cmd:') === 0
         && bareForm(envelopeIdentity) === bareForm(identity));
+    var correlatedRunId = correlatedDeclarationRunIds[identity];
     if (identity.indexOf('ws:cmd:') === 0
       && frameNamesIdentity
+      && !pendingDeclarationIds[identity]
+      && (!correlatedRunId || correlatedRunId === runId)
       && frame.kind !== 'refusal'
       && (frame.kind !== undefined
         || !/^(Subscription|Send) refused:/.test(frame.raw))
@@ -675,7 +678,7 @@
       sub.declarationOrder = ++declarationOrderSeq;
       markSpelling(identity, 'rebased');
       declareReplacement(identity);
-      sendRaw(identity);
+      sendRaw(subscriptionWireForm(identity));
       sub.transmitted = true;
       if (isColonCmd(identity)) sub.replacementTransmitted = true;
       return;
@@ -703,6 +706,21 @@
       // answers to no identity, so it is delivered nowhere; it
       // still proved the standing socket alive, when it
       // arrived on that socket (noteFrame above).
+      return;
+    }
+    if (env.kind === 'declaration') {
+      var declarationIdentity = canonicalIdentity(env.identity);
+      var declarationSub = subscriptions[declarationIdentity];
+      var declarationId = pendingDeclarationIds[declarationIdentity];
+      if (source === socket && declarationSub && declarationSub.live
+          && declarationId && declarationId === String(env.declaration_id)
+          && typeof env.run_id === 'string' && env.run_id !== '') {
+        delete pendingDeclarationIds[declarationIdentity];
+        correlatedDeclarationRunIds[declarationIdentity] = env.run_id;
+        declaredRunIds[declarationIdentity] = env.run_id;
+        knownRunIds[declarationIdentity] = env.run_id;
+        confirmedDeclarations[declarationIdentity] = true;
+      }
       return;
     }
     // The liveness identity carries two payload shapes: the
@@ -1053,6 +1071,11 @@
   // envelope and survive a reconnect long enough to judge recovery.
   var knownRunIds = Object.create(null);
   var declaredRunIds = Object.create(null);
+  // A redeclared spelling waits for an acknowledgement tied to that
+  // declaration before producer output can confirm it.
+  var pendingDeclarationIds = Object.create(null);
+  var correlatedDeclarationRunIds = Object.create(null);
+  var declarationAttemptSeq = 0;
   // The server run counter is monotonic within one server
   // generation and producer process. Remember the latest run
   // seen for each id/command group so a never-before-seen old
@@ -1070,7 +1093,15 @@
 
   function declareReplacement(identity) {
     forgetAttachTarget(identity);
-    if (subscriptions[identity]) subscriptions[identity].attachFallbackAllowed = false;
+    var declarationSub = subscriptions[identity];
+    if (declarationSub) {
+      declarationSub.attachFallbackAllowed = false;
+      if (declarationSub.declarationCount) {
+        pendingDeclarationIds[identity] = String(++declarationAttemptSeq);
+        delete correlatedDeclarationRunIds[identity];
+      }
+      declarationSub.declarationCount = (declarationSub.declarationCount || 0) + 1;
+    }
     var name = identity.split(':')[2];
     var base = identityBaseCommand(identity);
     var key = name + '\n' + base;
@@ -1137,8 +1168,17 @@
   // The re-send of a subscription verb for an entry
   // already live, the socket-open replay's own step.
   function sendSubscriptionVerb(identity) {
-    if (socket && socket.readyState === 1) socket.send(identity);
+    if (socket && socket.readyState === 1) socket.send(subscriptionWireForm(identity));
     else openSocket();
+  }
+
+  // subscriptionWireForm(identity)
+  // Adds the pending correlation token to a redeclaration.
+  // Input: canonical subscription identity.
+  // Output: wire text for a normal subscription or correlated declaration.
+  function subscriptionWireForm(identity) {
+    var token = pendingDeclarationIds[identity];
+    return token ? 'd2-declare ' + token + ' ' + identity : identity;
   }
 
   // A revival's run displaces the group's pending calls
@@ -1198,6 +1238,8 @@
   // group's rollback count moves, and a call declares
   // with the count as it stands then (declareReplacement).
   function noteDeclarationRefused(identity) {
+    delete pendingDeclarationIds[identity];
+    delete correlatedDeclarationRunIds[identity];
     // A refusal invalidates the saved replacement evidence as
     // well as this group's current standing declaration.
     if (subscriptions[identity]) {
@@ -1858,21 +1900,21 @@
         // starts a new declaration, so that old mark must
         // not make the successor attach to the old run.
         sub.rejoined = false;
+        if (identity.indexOf('ws:cmd:') === 0) {
+          markSpelling(identity, 'rebased');
+          declareReplacement(identity);
+        }
         if (socket && socket.readyState === 1) {
           // A stale socket is waiting for close recovery. Keep a
           // fresh declaration for that successor instead of
           // executing it once here and again during replay.
           if (!socket._d2StaleClose && !socket._d2OpeningReplay) {
-            socket.send(identity);
+            socket.send(subscriptionWireForm(identity));
             sub.transmitted = true;
             if (isColonCmd(identity)) sub.replacementTransmitted = true;
           }
         }
         else openSocket();
-        if (identity.indexOf('ws:cmd:') === 0) {
-          markSpelling(identity, 'rebased');
-          declareReplacement(identity);
-        }
       }
     },
     unsubscribe: function (identity) {
@@ -1892,6 +1934,7 @@
         return;
       }
       sub.live = false;
+      delete pendingDeclarationIds[identity];
       // The leave ends the page's interest in the entry as
       // it ends the subscription: a later one-shot call
       // reviving the identity must not read a stale page
@@ -2130,6 +2173,10 @@
         // is a new declaration and starts with the
         // entry's own spelling, never an attach.
         sub.rejoined = false;
+        if (identity.indexOf('ws:cmd:') === 0) {
+          markSpelling(identity, 'rebased');
+          declareReplacement(identity);
+        }
       }
       var staleLeaveSent = displaced
         && !!(socket && socket.readyState === 1);
@@ -2182,7 +2229,7 @@
       sub.live = true;
       if (socket && socket.readyState === 1 && !socket._d2StaleClose
           && !socket._d2OpeningReplay) {
-        socket.send(identity);
+        socket.send(subscriptionWireForm(identity));
         sub.transmitted = true;
         if (isColonCmd(identity)) sub.replacementTransmitted = true;
         // The emission above re-declares the entry's own
@@ -2226,12 +2273,6 @@
           sub.wireSpelling = null;
         }
         openSocket();
-      }
-      // Reviving a lapsed subscription is a declaration;
-      // re-sending a standing one is not.
-      if (!wasLive && identity.indexOf('ws:cmd:') === 0) {
-        markSpelling(identity, 'rebased');
-        declareReplacement(identity);
       }
     },
     send: function (identity, text) {

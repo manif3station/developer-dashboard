@@ -2267,6 +2267,13 @@ sub _leave_subscriptions {
 # Output: nothing.
 sub _route_subscription {
     my ( $cfg, $state, $client, $raw, $collectors, $sessions, $dispatcher ) = @_;
+    my $declaration_id;
+    # The bridge marks only a redeclaration whose producer identity
+    # must be correlated with its acceptance. Strip this control prefix
+    # before parsing the unchanged subscription identity and arguments.
+    if ( defined $raw && $raw =~ s/\Ad2-declare ([0-9]{1,20}) // ) {
+        $declaration_id = $1;
+    }
     # The send verb (item 85): a text frame "send " plus the
     # identity, a space and the payload delivers the payload to
     # that subscription's running command. It is recognised here,
@@ -2508,6 +2515,11 @@ sub _route_subscription {
     $producer->{last_empty_at} = undef;
     $client->{subs}{$identity} = 1;
     delete $client->{ended_subs}{$identity};
+    if ( defined $declaration_id && $parsed->{kind} eq 'cmd' ) {
+        _queue_envelope( $client, $parsed->{identity}, '',
+            kind => 'declaration', declaration_id => $declaration_id,
+            run_id => $producer->{run_id} );
+    }
     if ( $producer->{kind} eq 'collector' && $producer->{fresh} ) {
         $producer->{fresh} = 0;
         _queue_envelope( $client, _envelope_form($producer), $_,

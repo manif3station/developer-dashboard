@@ -56,6 +56,11 @@ the bridge carries its attempt id as `?attach_attempt_id=<decimal-id>` instead
 of using the legacy `#<attempt-id>` suffix. Attach fan-out still delivers each
 source frame to every live page subscription, while a pending `runCommand`
 collector processes that frame once.
+When a command spelling is redeclared, the bridge sends a correlation token
+and waits for the server to acknowledge the producer run id for that exact
+request. Delayed output from an earlier run cannot confirm the new declaration
+before the acknowledgement, and acknowledgements for withdrawn attempts are
+ignored.
 Subscriptions declared by reconnected-state callbacks join that same ordered
 replay, so a newer callback declaration cannot go out before an older pending
 one. A named command explicitly resubscribed by a reconnected-state callback

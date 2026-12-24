@@ -16,7 +16,9 @@
   its original subscription and a replacement watch. Repeated no-ack attach
   attempts retain only the latest refusal record per base identity, and
   command names containing a literal hash use separate attempt metadata so
-  reconnect does not change the command name.
+  reconnect does not change the command name. A redeclaration waits for its
+  exact server acknowledgement and producer run id before old queued output
+  can confirm it.
 
 - The real-server liveness proof could pass while protocol pings were still
   working even if browser-visible application heartbeats stopped. Phase A now

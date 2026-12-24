@@ -235,6 +235,13 @@ later restoration attempt. Raw clients may omit the id for command names
 without C<#>. This is the spelling the page bridge resumes a named command
 with after a reconnect, and a raw client may send it directly.
 
+When the page bridge redeclares a named command, it tags that request with
+a private declaration correlation id. The server acknowledges the accepted
+producer run id with that same correlation id before streaming new output.
+Output queued by an earlier run cannot confirm the redeclaration while that
+acknowledgement is outstanding, and a late acknowledgement for an older
+declaration is ignored.
+
 =head2 Sending input to a command
 
   send <identity> <payload>

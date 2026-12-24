@@ -146,6 +146,7 @@ class FakeWS {
     FakeWS.last = this;
     this.readyState = 0;
     this.sent = [];
+    this.wireSent = [];
     this._listeners = {};
   }
   addEventListener(type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); }
@@ -159,10 +160,36 @@ class FakeWS {
     if (typeof prop === 'function') { try { prop.call(this, event); } catch (err) {} }
     for (const fn of this._listeners[type] || []) { try { fn.call(this, event); } catch (err) {} }
   }
-  send(data) { this.sent.push(String(data)); }
+  send(data) {
+    const wire = String(data);
+    this.wireSent.push(wire);
+    const declaration = /^d2-declare ([0-9]{1,20}) (ws:cmd[^\n]*)$/.exec(wire);
+    this.sent.push(declaration ? declaration[2] : wire);
+    if (FakeWS.autoAckDeclarations) {
+      if (declaration) {
+        this.deliver(JSON.stringify({ identity: declaration[2], payload: '', kind: 'declaration',
+          declaration_id: declaration[1], run_id: 'fake-declaration-' + declaration[1] }));
+      }
+    }
+  }
   close() { this.readyState = 3; this._fire('close', {}); }
   openNow() { this.readyState = 1; this._fire('open', {}); }
   deliver(data) { this._fire('message', { data }); }
+}
+FakeWS.autoAckDeclarations = true;
+
+function sentDeclarationCount(sent, identity) {
+  return sent.filter((item) => item === identity
+    || (/^d2-declare [0-9]{1,20} /.test(item)
+      && item.replace(/^d2-declare [0-9]{1,20} /, '') === identity)).length;
+}
+
+function sentDeclarationIndex(sent, identity) {
+  for (let i = sent.length - 1; i >= 0; i--) {
+    if (sent[i] === identity || (/^d2-declare [0-9]{1,20} /.test(sent[i])
+        && sent[i].replace(/^d2-declare [0-9]{1,20} /, '') === identity)) return i;
+  }
+  return -1;
 }
 
 const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1', href: 'http://127.0.0.1/' };
@@ -783,7 +810,7 @@ function loadLibrary(transport, captureNullMaps) {
   libS.unsubscribe(sharedB);
   libS.subscribe(sharedA, () => {});
   sharedHoldWithdrawalRevivesSibling = sharedS2.sent.includes('ws:attach:shared-withdraw549:wsfixture.echoargs')
-    && sharedS2.sent.filter((item) => item === sharedA).length === 1;
+    && sentDeclarationCount(sharedS2.sent, sharedA) === 1;
   libS.close();
 
   // An explicit named resubscribe from the reconnected callback
@@ -849,7 +876,7 @@ function loadLibrary(transport, captureNullMaps) {
   }));
   const withdrawnReplacementUncertainRestoresPrevious = !!replacementSuccessor
     && replacementSuccessor.sent.filter((item) => item === replacementAttach).length === 1
-    && replacementSuccessor.sent.filter((item) => item === replacementOld).length === 1
+    && sentDeclarationCount(replacementSuccessor.sent, replacementOld) === 1
     && replacementSuccessor.sent.filter((item) => item === replacementNew).length === 0;
   libP.close();
 
@@ -876,7 +903,7 @@ function loadLibrary(transport, captureNullMaps) {
   }));
   const openReplacementRestoresPrevious = openReplacementLeaveAt >= 0
     && openReplacementAttachAt > openReplacementLeaveAt
-    && openReplacementSocket.sent.lastIndexOf(openReplacementOld) > openReplacementAttachAt;
+    && sentDeclarationIndex(openReplacementSocket.sent, openReplacementOld) > openReplacementAttachAt;
   libW.close();
 
   timers = [];
@@ -899,7 +926,7 @@ function loadLibrary(transport, captureNullMaps) {
     payload: "Subscription refused: the attach for 'legacy-refusal549' found no standing run"
   }));
   const legacyRefusalRestoresPrevious = !!legacyRefusalAttach
-    && legacyRefusalSocket.sent.lastIndexOf(legacyRefusalOld)
+    && sentDeclarationIndex(legacyRefusalSocket.sent, legacyRefusalOld)
       > legacyRefusalSocket.sent.indexOf(legacyRefusalAttach);
   libLegacyRefusal.close();
 
@@ -940,6 +967,7 @@ function loadLibrary(transport, captureNullMaps) {
   // declaration. Withdrawing that uncertain declaration must keep
   // B alive for reconnect replay.
   timers = [];
+  FakeWS.autoAckDeclarations = false;
   const libOldRunConfirmation = loadLibrary(FakeWS);
   const oldRunA = 'ws:cmd:old-run-confirm549:wsfixture.echoargs?alpha';
   const oldRunB = 'ws:cmd:old-run-confirm549:wsfixture.echoargs?beta';
@@ -953,7 +981,7 @@ function loadLibrary(transport, captureNullMaps) {
   oldRunSocket1.deliver(JSON.stringify({ identity: oldRunB, payload: 'B current run', kind: 'output', run_id: 'b-current' }));
   libOldRunConfirmation.unsubscribe(oldRunA);
   libOldRunConfirmation.subscribe(oldRunA, (frame) => oldRunAFrames.push(String(frame.raw || '')));
-  const oldRunFreshDeclarationCount = oldRunSocket1.sent.filter((item) => item === oldRunA).length;
+  const oldRunFreshDeclarationCount = sentDeclarationCount(oldRunSocket1.sent, oldRunA);
   oldRunSocket1.deliver(JSON.stringify({ identity: oldRunA, payload: 'delayed A old run', kind: 'output', run_id: 'a-old' }));
   const oldRunDelayedDidNotConfirm = oldRunFreshDeclarationCount === 2
     && oldRunAFrames.some((line) => line.indexOf('delayed A old run') >= 0);
@@ -967,12 +995,13 @@ function loadLibrary(transport, captureNullMaps) {
     && (oldRunSocket2.sent.includes(oldRunB)
       || oldRunSocket2.sent.includes('ws:attach:old-run-confirm549:wsfixture.echoargs'));
   libOldRunConfirmation.close();
+  FakeWS.autoAckDeclarations = true;
 
-  // A run id the client has never observed cannot be distinguished
-  // from the first output of a fresh declaration by the current
-  // client protocol. Keep B standing if that delayed A output arrives
-  // after A is redeclared and the page then withdraws A.
+  // A delayed A frame may be the first run frame seen for the group.
+  // It must not confirm a fresh A declaration before the server has
+  // acknowledged which producer the new declaration joined or created.
   timers = [];
+  FakeWS.autoAckDeclarations = false;
   const libUnseenOldRun = loadLibrary(FakeWS);
   const unseenOldRunA = 'ws:cmd:unseen-old-run549:wsfixture.echoargs?alpha';
   const unseenOldRunB = 'ws:cmd:unseen-old-run549:wsfixture.echoargs?beta';
@@ -981,24 +1010,31 @@ function loadLibrary(transport, captureNullMaps) {
   unseenOldRunSocket1.openNow();
   libUnseenOldRun.subscribe(unseenOldRunA, () => {});
   libUnseenOldRun.subscribe(unseenOldRunB, () => {});
-  unseenOldRunSocket1.deliver(JSON.stringify({
-    identity: unseenOldRunB, payload: 'B current run', kind: 'output', run_id: 'unseen-series-123-2'
-  }));
   libUnseenOldRun.unsubscribe(unseenOldRunA);
   libUnseenOldRun.subscribe(unseenOldRunA, () => {});
+  const unseenOldRunDeclaration = unseenOldRunSocket1.wireSent.find((item) =>
+    item.indexOf('d2-declare ') === 0 && item.indexOf(unseenOldRunA) >= 0);
   unseenOldRunSocket1.deliver(JSON.stringify({
     identity: unseenOldRunA, payload: 'delayed A unseen old run', kind: 'output', run_id: 'unseen-series-123-1'
   }));
   libUnseenOldRun.unsubscribe(unseenOldRunA);
+  if (unseenOldRunDeclaration) {
+    const declarationId = unseenOldRunDeclaration.split(' ')[1];
+    unseenOldRunSocket1.deliver(JSON.stringify({
+      identity: unseenOldRunA, payload: '', kind: 'declaration',
+      declaration_id: declarationId, run_id: 'unseen-series-123-3'
+    }));
+  }
   unseenOldRunSocket1.close();
   const unseenOldRunRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
   if (unseenOldRunRetry) unseenOldRunRetry.fn();
   const unseenOldRunSocket2 = FakeWS.last;
   if (unseenOldRunSocket2 && unseenOldRunSocket2 !== unseenOldRunSocket1) unseenOldRunSocket2.openNow();
-  const unseenOldRunKeepsB = !!unseenOldRunSocket2
+  const unseenOldRunKeepsB = !!unseenOldRunDeclaration && !!unseenOldRunSocket2
     && (unseenOldRunSocket2.sent.includes(unseenOldRunB)
       || unseenOldRunSocket2.sent.includes('ws:attach:unseen-old-run549:wsfixture.echoargs'));
   libUnseenOldRun.close();
+  FakeWS.autoAckDeclarations = true;
 
   // When two spellings share an id, an attach refusal must resolve
   // to the restored live entry recorded for that attach, not the
@@ -1220,7 +1256,7 @@ function loadLibrary(transport, captureNullMaps) {
     kind: 'refusal' }));
   const laterAttachOwnsRefusal = !!attemptSocket2
     && attemptForms.length === 2 && attemptForms[0] !== attemptForms[1]
-    && attemptSocket2.sent.filter((item) => item === attemptPrevious).length === 1;
+    && sentDeclarationCount(attemptSocket2.sent, attemptPrevious) === 1;
   const laterAttachDebug = JSON.stringify({ sent: attemptSocket2 && attemptSocket2.sent });
   libAttachAttemptReplacement.close();
 
