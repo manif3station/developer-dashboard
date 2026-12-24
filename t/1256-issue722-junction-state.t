@@ -80,8 +80,6 @@ my $TEST_FILE = File::Spec->rel2abs($0);
 my $HELPER   = File::Spec->catfile( $REPO, 'share', 'private-cli', 'ps1' );
 my $PATH_SEP = $Config::Config{path_sep};
 my $WIN      = $^O eq 'MSWin32';
-my $base     = '' . File::Temp->newdir( CLEANUP => 0 );
-my $seq      = 0;
 delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
 # The test renders the ordinary prompt, independent of the shell
 # running the test. A contributor may run prove inside tmux; its
@@ -112,6 +110,9 @@ if ( delete $ENV{DASHBOARD_ISSUE722_UNC_IDENTITY_CHILD} ) {
     print 'UNC_ABS_PATH:' . ( Cwd::abs_path($home) // '' ) . "\n";
     exit 0;
 }
+
+my $base = '' . File::Temp->newdir( CLEANUP => 0 );
+my $seq  = 0;
 
 ok( File::Spec->file_name_is_absolute($TEST_FILE) && -f $TEST_FILE,
     'fixture child launch path is absolute before directory changes' );
