@@ -80,6 +80,8 @@ my $TEST_FILE = File::Spec->rel2abs($0);
 my $HELPER   = File::Spec->catfile( $REPO, 'share', 'private-cli', 'ps1' );
 my $PATH_SEP = $Config::Config{path_sep};
 my $WIN      = $^O eq 'MSWin32';
+my $base     = '' . File::Temp->newdir( CLEANUP => 0 );
+my $seq      = 0;
 delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
 # The test renders the ordinary prompt, independent of the shell
 # running the test. A contributor may run prove inside tmux; its
@@ -244,7 +246,7 @@ ok( $ps1_source =~ qr/\*is_link\s*=\s*0;\s*return NULL;\s*\}/,
 
 # A recognized link whose target read fails must stop before a lexical state
 # key or metadata directory is created.
-{
+SKIP: {
     my $base = File::Temp::tempdir( CLEANUP => 1 );
     my $target = File::Spec->catdir( $base, 'target722' );
     my $link = File::Spec->catdir( $base, 'link722' );
@@ -267,7 +269,7 @@ ok( $ps1_source =~ qr/\*is_link\s*=\s*0;\s*return NULL;\s*\}/,
 
 # A readable link target can still be dangling. Strict state-root identity
 # must reject that target before its lexical link spelling can key a tree.
-{
+SKIP: {
     my $base = File::Temp::tempdir( CLEANUP => 1 );
     my $link = File::Spec->catdir( $base, 'dangling-link722' );
     my $missing = File::Spec->catdir( $base, 'missing-target722' );
@@ -287,7 +289,7 @@ ok( $ps1_source =~ qr/\*is_link\s*=\s*0;\s*return NULL;\s*\}/,
 
 # A missing runtime-layer suffix beneath a valid symlink target is allowed:
 # the layer itself is intentionally created only in the hashed state area.
-{
+SKIP: {
     my $base = File::Temp::tempdir( CLEANUP => 1 );
     my $target = File::Spec->catdir( $base, 'linked-parent-target722' );
     my $link = File::Spec->catdir( $base, 'linked-parent722' );
@@ -794,8 +796,6 @@ sub _perl_key {
         workspace_roots => [$c], project_roots => [$c] )->state_root_key;
 }
 
-my $base = '' . File::Temp->newdir( CLEANUP => 0 );
-my $seq  = 0;
 # Set only where cell 12 really staged a short name in this run.
 # Every cell base is a subdirectory of $base, so that is the
 # same volume proved short-name enabled, mechanically - never
