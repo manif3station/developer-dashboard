@@ -16,3 +16,14 @@ column, the page blocks first ("ICON, BOOKMARK and NOTE are in the
 section list.", "Most pages can leave it empty.", "as explained
 under How Tab works."), the section list below them. Username and
 date-time are volatile.
+
+Replaced on 24 Dec 2026 in the weekly documentation drift sweep,
+from the fresh-home blank editor body at master 0c9b9fc65 (status
+200, 108,512 bytes in this capture, volatile by username and host
+length): the standing picture still showed the 18 Dec body of
+39,004 bytes, which predates the merged editor wording it carries
+- the "Start a new page" welcome, the longer ICON and HEAD purpose
+lines, "The visible page content." for HTML, CODE2 then CODE3
+upward under How Tab works, the How saving works panel, and the
+issue 807 BOOKMARK line "The name this page is saved under.".
+Rendered in a headless Chromium at 430 x 1200, as before.

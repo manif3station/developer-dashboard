@@ -10,3 +10,13 @@ capture, requested from a non-loopback address:
 
 Rendered in a headless Chromium at 900 x 520. No credential stands
 in the picture or this note.
+
+Replaced on 24 Dec 2026 in the weekly documentation drift sweep,
+from a fresh home with one helper user at master 0c9b9fc65, the
+same request as above: status 401, page body 1,604 bytes. The
+standing picture predated issue 739 (20 Dec 2026), which gave the
+helper login page the approved dashboard design - dark header,
+card, labels, inputs, focus outline and button - so it showed a
+login page the product no longer serves. Rendered in a headless
+Chromium at 900 x 520, as before. No credential stands in the
+picture or this note.
