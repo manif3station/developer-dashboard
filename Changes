@@ -100,6 +100,10 @@ Unreleased
   - Make the CPAN audit disposition guards scan executable source rather than
     POD, post-data text, comments, or JavaScript; retain the required activation
     forms and fail explicitly if source scanning cannot run.
+  - Stop commands and process scans share one 180-second
+    deadline. A live saved-Ajax worker whose process-tree
+    census is unreadable keeps an unjudged record, even
+    after a later listing becomes available.
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in

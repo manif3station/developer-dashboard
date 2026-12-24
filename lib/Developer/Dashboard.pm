@@ -927,6 +927,13 @@ processes with C<taskkill>. So a name-rejecting Perl
 is supported on the central path and not promised a clean stop on every
 path; that gap is a defect, not a property.
 
+Stop commands and process scans share one 180-second wall-clock deadline.
+A timeout or unreadable scan cannot be reported as a clean stop. On POSIX,
+if a saved-Ajax worker is live while its process-tree census cannot be read,
+the worker record is marked unjudged. A later successful listing does not
+clear that mark because a child may have left the visible tree during the
+unreadable interval; the record is kept and the stop reports the uncertainty.
+
 Create a helper login user:
 
   d2 auth add-user <username> <password>

@@ -2863,6 +2863,9 @@ sub _escalate_proven_pids {
         my $captured = $self->_identity_snapshot(@fresh);
         $snapshot->{$_} = $captured->{$_} for @fresh;
         $self->_gated_signal( 'TERM', $proven, @fresh );
+        # The bound's return is advisory; the fresh identity
+        # census below decides which proven survivors may be
+        # escalated and contributes the final stop verdict.
         $self->_wait_for_web_teardown_bound(@fresh);
     }
     my @standing = grep { $self->_pid_is_running($_) } @own;
@@ -3884,6 +3887,9 @@ sub _stop_web_work {
         _charged_sleep $self->_runtime_poll_interval;
     }
 
+    # The bound's return is advisory here: this path takes a
+    # fresh identity census below, escalates only unchanged
+    # proven survivors, and reports the final standing set.
     $self->_wait_for_web_teardown_bound( $pid, @titled_web_pids );
     # Issue 479: identity rechecked before KILL - the same
     # generation the TERM went to, ticks exact where they
@@ -4974,13 +4980,14 @@ sub _write_ajax_spawn_record {
         }
         $rec->{stored_pairs} = \@merged;
 
-        # Issue 618: the census latch merges the same way. A
-        # writer from an older read never drops a latch a
-        # newer census published; only a census that listed
-        # the live validated worker whole clears it, and it
-        # says so in memory before writing.
+        # Issue 618: the census latch is sticky and merges
+        # from the current record on every write. A writer
+        # working from an older read must never drop a latch
+        # published by a newer unreadable census; a later
+        # listing cannot prove that no child left the tree
+        # during the unreadable window.
         $rec->{census_unjudged} = 1
-          if $current->{census_unjudged} && !$rec->{_census_cleared};
+          if $current->{census_unjudged};
     }
     my $tmp = "$path.tmp-$$";
     open my $fh, '>', $tmp or return 0;
@@ -5502,6 +5509,8 @@ sub _census_recorded_ajax_trees {
     return 1 if is_windows();
     my @records = $self->_read_ajax_spawn_records;
     return 1 if !@records;
+    $_->{census_unjudged} = 1
+      for grep { $self->{_ajax_census_unjudged}{ $_->{file} } } @records;
     my $rows = $self->_proc_tree_rows;
     if ( !defined $rows ) {
 
@@ -5515,8 +5524,10 @@ sub _census_recorded_ajax_trees {
         # consume the record clean over a child no census
         # ever named. The latch lives in the record (and in
         # this process, where the write fails), so a later
-        # cash-out in any process judges it; only a census
-        # listing the live validated worker whole clears it.
+        # cash-out in any process judges it. A later listing
+        # cannot clear the latch: a child may have left the
+        # tree while the listing was unavailable and no
+        # later walk can prove that it was never there.
         # A worker already dead here latches nothing: a dead
         # record carrying nothing retained must still stop
         # clean on a host with no listing ever.
@@ -5529,9 +5540,7 @@ sub _census_recorded_ajax_trees {
         $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
         $rec->{roots}   = $self->_ajax_record_roots( $rows, $rec );
         if ( $state eq 'live' ) {
-            delete $rec->{census_unjudged};
             $rec->{_census_cleared} = 1;
-            delete $self->{_ajax_census_unjudged}{ $rec->{file} };
         }
         next
           if !%{ $rec->{roots} } && !@{ $rec->{targets} }
@@ -5588,9 +5597,7 @@ sub _admit_ajax_records_published_since {
         $rec->{census_unjudged} = 1
           if $self->{_ajax_census_unjudged}{ $rec->{file} };
         if ( $self->_ajax_record_state( $rows, $rec ) eq 'live' ) {
-            delete $rec->{census_unjudged};
             $rec->{_census_cleared} = 1;
-            delete $self->{_ajax_census_unjudged}{ $rec->{file} };
         }
         $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
         $rec->{roots}   = $self->_ajax_record_roots( $rows, $rec );
@@ -5913,14 +5920,12 @@ sub _terminate_recorded_ajax_trees {
         # and the retained pairs are signalled on their own
         # tokens. Unlinking at first sight of the recycling
         # would discard the pairs with the record.
-        # Issue 618: this listing censuses a live validated
-        # worker whole, so its latch clears here; a latched
-        # worker gone or recycled was never censused, and
-        # no walk now reaches a child out of every group.
+        # Issue 618: a later listing proves only the worker's
+        # current identity. It cannot account for a child
+        # that may have left the tree during an earlier
+        # unreadable census, so an existing latch stays set.
         if ( $self->_ajax_record_state( $rows, $rec ) eq 'live' ) {
-            delete $rec->{census_unjudged};
             $rec->{_census_cleared} = 1;
-            delete $self->{_ajax_census_unjudged}{ $rec->{file} };
         }
         $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
         $rec->{roots}   = $self->_ajax_record_roots( $rows, $rec );

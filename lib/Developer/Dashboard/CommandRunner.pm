@@ -438,6 +438,10 @@ sub _teardown_proven_session {
         sleep 0.05;
     }
     my @left = _session_pids($pid);
+    # _session_pids returns (undef) when its census is unknown.
+    # That is a non-empty list, so this conservative verdict
+    # stays unclean rather than treating an unreadable scan as
+    # an empty session.
     return @left ? 0 : 1;
 }
 

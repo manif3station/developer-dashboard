@@ -116,6 +116,11 @@
 - CPAN audit guards treated POD prose, comments, and JavaScript as Perl
   activation. The gate now filters those regions before scanning and retains
   real Dancer2, XSendfile, and File::Temp activation forms.
+- Stop commands could exceed their shared deadline or
+  report a clean result after an unreadable process-tree
+  census. Stop commands and scans now share one 180-second
+  deadline, and an unjudged live saved-Ajax census remains
+  latched when later listings become available.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
