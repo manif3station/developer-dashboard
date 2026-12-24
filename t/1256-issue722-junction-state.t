@@ -1055,6 +1055,20 @@ elsif ( $mode eq 'key' ) {
         workspace_roots => [ $a[2] ], project_roots => [ $a[2] ]
     )->state_root_key;
 }
+elsif ( $mode eq 'runtime-details' ) {
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::PathIdentity;
+    $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $a[0];
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => $a[1], cwd => $a[2],
+        workspace_roots => [ $a[2] ], project_roots => [ $a[2] ]
+    );
+    my $root = $paths->runtime_root;
+    print "home=$a[1]\nruntime_root=$root\nidentity="
+      . Developer::Dashboard::PathIdentity::_path_identity(
+          $root, empty_fallback => 1 )
+      . "\nkey=" . $paths->state_root_key;
+}
 elsif ( $mode eq 'home-runtime-path' ) {
     require Developer::Dashboard::PathRegistry;
     require Developer::Dashboard::PathIdentity;
@@ -1105,6 +1119,8 @@ PROBE722
         'premise different drive: the Perl key differs from the process-cwd decoy, so strip-drive keys the wrong tree and reds' );
     my $fx = _fixture( label => 'different drive', home => $home, cwd => $cwd,
                        state => $state );
+    diag 'different drive registry details: '
+      . $child_perl->( 'runtime-details', $state, $spelling, $cwd );
     is( $child_perl->( 'key', $state, $spelling, $cwd ), $fx->{key},
         'premise different drive: the Perl-derived key is the plain real key' );
     _judge( $fx, 'different-drive junction home', $spelling, $cwd );
