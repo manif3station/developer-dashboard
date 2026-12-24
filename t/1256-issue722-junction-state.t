@@ -382,7 +382,7 @@ SKIP: {
     make_path($target);
     ok( -d $target, 'premise non-ACP: Unicode target directory exists' );
     ok( mkdir($link), 'premise non-ACP: reparse link directory created' );
-    _install_blank_print_junction( $link, $target );
+    _install_blank_print_junction( $link, $target, unicode_target => 1 );
     pass('premise non-ACP: substitute target installed in reparse data');
 
     local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = File::Spec->catdir( $base, 'state' );
@@ -711,14 +711,17 @@ sub _link {
 # Input: an empty link directory and an existing absolute target directory.
 # Output: verified FSCTL_GET_REPARSE_POINT byte buffer.
 sub _install_blank_print_junction {
-    my ( $link, $target ) = @_;
+    my ( $link, $target, %options ) = @_;
+    require Encode;
     require Win32API::File;
-    rmdir($link) or die "cannot remove empty blank-print fixture directory: $^E\n";
-    my ( $mklink_rc, $mklink_sig, $mklink_out, $mklink_err )
-      = _run( 'cmd', '/c', 'mklink', '/J', $link, $target );
-    die "cannot create native blank-print fixture junction: rc=$mklink_rc sig=$mklink_sig "
-      . "stdout=[$mklink_out] stderr=[$mklink_err]\n"
-      if $mklink_rc != 0 || $mklink_sig != 0;
+    if ( !$options{unicode_target} ) {
+        rmdir($link) or die "cannot remove empty blank-print fixture directory: $^E\n";
+        my ( $mklink_rc, $mklink_sig, $mklink_out, $mklink_err )
+          = _run( 'cmd', '/c', 'mklink', '/J', $link, $target );
+        die "cannot create native blank-print fixture junction: rc=$mklink_rc sig=$mklink_sig "
+          . "stdout=[$mklink_out] stderr=[$mklink_err]\n"
+          if $mklink_rc != 0 || $mklink_sig != 0;
+    }
     my $constant = \&Win32API::File::fileConstant;
     my $flags = $constant->('FILE_FLAG_OPEN_REPARSE_POINT')
       | $constant->('FILE_FLAG_BACKUP_SEMANTICS');
@@ -728,22 +731,30 @@ sub _install_blank_print_junction {
           | $constant->('FILE_SHARE_DELETE'), [], $constant->('OPEN_EXISTING'), $flags, [] );
     die "cannot open blank-print junction for reparse write: $^E\n" if !$handle;
 
-    my ( $buffer, $bytes ) = ( '', 0 );
-    my $get_ok = Win32API::File::DeviceIoControl(
-        $handle, 0x000900A8, [], 0, $buffer, 16384, $bytes, [] );
-    if (!$get_ok || !defined $bytes || $bytes < 16) {
-        my $error = "$^E";
-        Win32API::File::CloseHandle($handle);
-        die "cannot read native junction reparse data: $error\n";
+    my ( $buffer, $bytes, $substitute ) = ( '', 0, undef );
+    if ( $options{unicode_target} ) {
+        my $nt_target = $target;
+        $nt_target =~ tr{/}{\\};
+        $nt_target = '\\??\\' . $nt_target;
+        $substitute = Encode::encode( 'UTF-16LE', $nt_target );
     }
-    my $tag = unpack( 'V', substr( $buffer, 0, 4 ) );
-    my ( $substitute_offset, $substitute_length ) = unpack( 'v2', substr( $buffer, 8, 4 ) );
-    if ( $tag != 0xA0000003 || !$substitute_length
-        || 16 + $substitute_offset + $substitute_length > $bytes ) {
-        Win32API::File::CloseHandle($handle);
-        die "native junction has invalid substitute-name data\n";
+    else {
+        my $get_ok = Win32API::File::DeviceIoControl(
+            $handle, 0x000900A8, [], 0, $buffer, 16384, $bytes, [] );
+        if (!$get_ok || !defined $bytes || $bytes < 16) {
+            my $error = "$^E";
+            Win32API::File::CloseHandle($handle);
+            die "cannot read native junction reparse data: $error\n";
+        }
+        my $tag = unpack( 'V', substr( $buffer, 0, 4 ) );
+        my ( $substitute_offset, $substitute_length ) = unpack( 'v2', substr( $buffer, 8, 4 ) );
+        if ( $tag != 0xA0000003 || !$substitute_length
+            || 16 + $substitute_offset + $substitute_length > $bytes ) {
+            Win32API::File::CloseHandle($handle);
+            die "native junction has invalid substitute-name data\n";
+        }
+        $substitute = substr( $buffer, 16 + $substitute_offset, $substitute_length );
     }
-    my $substitute = substr( $buffer, 16 + $substitute_offset, $substitute_length );
     my $path_buffer = $substitute . "\0\0\0\0";
     my $record = pack( 'V v v v v v v', 0xA0000003, 8 + length($path_buffer),
         0, 0, length($substitute), length($substitute) + 2, 0 ) . $path_buffer;
@@ -757,7 +768,7 @@ sub _install_blank_print_junction {
     }
 
     ( $buffer, $bytes ) = ( '', 0 );
-    $get_ok = Win32API::File::DeviceIoControl(
+    my $get_ok = Win32API::File::DeviceIoControl(
         $handle, 0x000900A8, [], 0, $buffer, 16384, $bytes, [] );
     my $error = $get_ok ? '' : "$^E";
     my $close_ok = Win32API::File::CloseHandle($handle);
