@@ -2743,6 +2743,14 @@ sub page_edit_post_response {
               )
               if $mode eq 'edit';
             $self->_decorate_skill_page_routes($page);
+            if ( $mode eq 'render' ) {
+                # Play renders the user's typed, unsaved skill
+                # content in memory. Its source door must keep
+                # the prior editor route: /source reads disk
+                # and would show different content.
+                $page->{meta}{in_memory_skill_render} = 1;
+                $page->{meta}{source_route} = $page->{meta}{edit_route};
+            }
         }
         my $revision;
         if ( $source_kind ne 'skill' ) {
@@ -3017,7 +3025,7 @@ sub _load_skill_named_page {
 }
 
 # _decorate_skill_page_routes($page)
-# Stamps the canonical smart-routed browser URLs onto one loaded skill page so render and edit stay on /app/<skill>.
+# Stamps canonical smart-routed render, source, and edit URLs onto one loaded skill page under /app/<skill>.
 # Input: skill page document object.
 # Output: the same page document object with browser route metadata attached.
 sub _decorate_skill_page_routes {
@@ -3030,13 +3038,13 @@ sub _decorate_skill_page_routes {
     my $page_url = $self->_saved_page_href($page_id);
     $page->{meta}{render_route} = $page_url;
     $page->{meta}{edit_route}   = $page_url . '/edit';
-    $page->{meta}{source_route} = $page_url . '/edit';
+    $page->{meta}{source_route} = $page_url . '/source';
     $page->{meta}{form_action}  = $page_url . '/edit';
     return $page;
 }
 
 # _page_route_urls($page)
-# Resolves the browser edit/render/source URLs for one page, including explicit smart-routed skill aliases.
+# Resolves the canonical render, plain-text source, and editor URLs for one page, including smart-routed skill aliases.
 # Input: page document object.
 # Output: hash reference with page_url, form_action, edit, render, and source URL strings.
 sub _page_route_urls {
@@ -3071,7 +3079,7 @@ sub _page_route_urls {
         form_action => $is_saved ? $page_url . '/edit' : '/',
         edit        => $is_saved ? $page_url . '/edit' : ( $is_transient ? $self->{pages}->editable_url($page) : '' ),
         render      => $is_saved ? $page_url : ( $is_transient ? $self->{pages}->render_url($page) : '' ),
-        source      => $is_saved ? $page_url . '/edit' : ( $is_transient ? $self->{pages}->editable_url($page) : '' ),
+        source      => $is_saved ? $page_url . '/source' : ( $is_transient ? $self->{pages}->editable_url($page) : '' ),
     };
 }
 
@@ -8054,7 +8062,9 @@ sub _saved_render_redirect_response {
 }
 
 # _top_chrome_html($page, $urls, $options)
-# Builds the shared top-of-page chrome for edit and render views.
+# Builds shared top-of-page chrome. Saved render views link Share to render,
+# View Source to plain text, and Edit to the editor; editor and transient
+# chrome retain their established doors.
 # Input: page document object, hash reference of edit/render/source
 # URLs, and an optional options hash reference. Under
 # identity_in_caller the caller already shows the user and
@@ -8069,14 +8079,20 @@ sub _top_chrome_html {
     $options ||= {};
     my $identity_in_caller = $options->{identity_in_caller} ? 1 : 0;
     my $readonly = $self->_editor_disabled;
-    my $share = $readonly ? '' : ( $urls->{edit}   || '' );
+    my $mode  = $page->mode || 'edit';
+    my $source_kind = $page->{meta}{source_kind} || '';
+    my $saved_render = $mode eq 'render'
+      && ( $source_kind eq 'saved' || $source_kind eq 'skill' )
+      && !$page->{meta}{in_memory_skill_render};
+    my $share = $readonly ? '' : ( $saved_render ? ( $urls->{render} || '' ) : ( $urls->{edit} || '' ) );
     my $play  = $readonly ? '' : ( $urls->{render} || '' );
     my $src   = $readonly ? '' : ( $urls->{source} || '' );
-    my $mode  = $page->mode || 'edit';
     my $ctx   = $page->{meta}{request_context} || {};
     my @links;
     push @links, qq{<button type="button" class="chrome-button" id="play-button" data-play-url="} . _escape_html_attr($play) . qq{" title="Open the rendered page" aria-label="Open the rendered page">Play</button>} if $mode ne 'render' && $play ne '';
     push @links, qq{<a href="} . _escape_html_attr($src) . qq{" id="view-source-url">View Source</a>} if $mode ne 'edit' && $src ne '';
+    push @links, qq{<a href="} . _escape_html_attr( $urls->{edit} || '' ) . qq{" id="edit-url">Edit this page</a>}
+      if $saved_render && !$readonly && ( $urls->{edit} || '' ) ne '';
     push @links, q{<a href="/logout" id="logout-url">Logout</a>}
       if !$identity_in_caller && ( $ctx->{tier} || '' ) eq 'helper';
     my $nav = join ' ', @links;

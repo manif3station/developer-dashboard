@@ -1,0 +1,469 @@
+# Issue 697 pins: the rendered page tells the truth with its
+# links. Share is the rendered page, View Source is the real
+# plain-text source, Edit is the editor, three distinct exact
+# hrefs once each. Michael, 19 Dec 2026: "3A: Fix it - Share
+# shares the page, View Source opens source, add Edit".
+#
+# Mapped live at master 611d39d1d (658 merged, PR719 paper;
+# dispatch base 40018c5ef plus paper only, no chrome move).
+# Not done: _page_route_urls and _decorate_skill_page_routes
+# both spell source as /edit, and _top_chrome_html spells
+# share as urls edit and emits no Edit link at all. Probed:
+# saved, nested, encoded and skill renders all carry
+# share-url and view-source-url both at /app/<id>/edit.
+# Already true and pinned as controls, never to be traded
+# for the fix: the source route exists plain-text and inert
+# (658), the named editor has no chrome share or View Source
+# and its Play is the render, a root save editor keeps the
+# deliberate editor share, transient token doors are the
+# token editor for both Share and View Source with no Edit
+# (requirement 3: unchanged, any transient change needs its
+# own ruling), no-editor hides Share and View Source whole
+# (t/03, t/05, t/38 stand) and refuses edit and source 403,
+# a helper keeps Logout and an admin has none, and a skill
+# autosave still 409s with the disk unchanged, so an Edit
+# link widens no privilege.
+#
+# Non-ASCII ids cannot be staged at this master: save_page
+# refuses one "Invalid page id" (probed), that ground being
+# issue 661 in flight. Requirement 5 is therefore pinned on
+# the encoded nested id that does stand (space, percent and
+# hash, escaping exactly once, doors followed back through a
+# once-decoded path as production PATH_INFO hands it), and
+# the non-ASCII cell is owed at 661 composition, named here
+# and in the record, never faked with a mock id.
+#
+# Ada requirement 8: comment 7879665832 carries desktop
+# before and after pictures only (1280 wide). The phone
+# after mock is owed from Ada; no eyeball is claimed here,
+# and these href pins do not depend on layout.
+#
+# Neighbouring pins quoting the old hrefs, to move in the
+# same change where true (requirement 7): t/03 lines 1680,
+# 1718 and 2135 (view-source at /edit), t/20 lines 79, 120
+# and 376 (skill view-source at /edit; line 120 is a skill
+# Play POST of typed text, whose source door is Ryan's call
+# since the disk is not the typed page - not pinned here).
+# t/1138 and t/131 quote the root editor share at /edit,
+# which stands. This file changes no neighbour: the tester
+# pins the contract, the implementation round moves them
+# with reason or Ryan rules.
+#
+# Test number 1245, Ryan's renumber 20 Dec 2026 (1242-1244
+# are 595), global re-check across master and open PRs before
+# the move. Ruth's pin attack on 60e768cb looped back two
+# mutant-proven faults, closed here: the transient door
+# token is decoded and judged canonically to be the fixture
+# page whole (render preparation adds an empty STASH) (gzip timestamps make byte equality the wrong judge;
+# a wrong or other-page token reds), and the skill index
+# face /app/<skill> (dashboards/index, single-segment id)
+# carries its own doors and follows, so a slash-only source
+# mutant reds.
+#
+# Every door cell judges exact href and count by id and
+# label, never label presence, and the doors are followed:
+# source and edit must answer their own shape with the
+# counter +0 (CODE and template PERL both, 658), share must
+# render +1, so a pretty href to a refusing or executing
+# door reds. A query carrying a probe and a token word rides
+# the saved render, and no door may carry a query at all.
+
+use strict;
+use warnings;
+
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use Test::More tests => 171;
+use URI::Escape qw(uri_escape uri_unescape);
+
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+use lib File::Spec->catdir( $Bin, 'lib' );
+
+BEGIN {
+    delete @ENV{ grep { /\A(?:DEVELOPER_DASHBOARD_|DD_TEST_)/ } keys %ENV };
+    $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+}
+
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Codec qw(decode_payload);
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+my $sep  = ':' . ( '-' x 80 ) . ':';
+my $home = tempdir( CLEANUP => 1 );
+$ENV{HOME}        = $home;
+$ENV{USERPROFILE} = $home;
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files    = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $auth     = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $app      = Developer::Dashboard::Web::App->new(
+    auth => $auth, config => $config, pages => $store, sessions => $sessions );
+
+sub _counter { File::Spec->catfile( $home, "counter697-$_[0].txt" ) }
+
+sub _spelled {
+    my ($p) = @_;
+    $p =~ s{\\}{/}g;
+    $p =~ s/'/\\'/g;
+    return $p;
+}
+
+sub _instruction {
+    my ( $id, $tag ) = @_;
+    my $c = _spelled( _counter($tag) );
+    my @s = ("TITLE: Pin697 $tag");
+    push @s, "BOOKMARK: $id" if defined $id;
+    push @s,
+        "HTML: <p>body697-$tag</p>"
+      . "[% PERL %] open my \$t697, '>>', '$c'; print \$t697 'T'; close \$t697;"
+      . " print 'tt697-' . (7*8) . '-$tag'; [% END %]";
+    push @s,
+      "CODE1: open my \$a697, '>>', '$c'; print \$a697 'A'; close \$a697;"
+      . " print 'ran697-' . (6*7) . '-$tag';";
+    return join( "\n$sep\n", @s ) . "\n";
+}
+
+sub _counts {
+    my ($tag) = @_;
+    my $text = '';
+    if ( open my $fh, '<', _counter($tag) ) { local $/; $text = <$fh> // ''; close $fh; }
+    return { A => scalar( () = $text =~ /A/g ), T => scalar( () = $text =~ /T/g ) };
+}
+
+sub _drain {
+    my ($b) = @_;
+    return $b // '' if ref($b) ne 'HASH' || ref( $b->{stream} ) ne 'CODE';
+    my $out = '';
+    $b->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+    return $out;
+}
+
+sub _req {
+    my %args = @_;
+    my $headers = delete $args{headers} || { host => '127.0.0.1' };
+    my $remote  = delete $args{remote_addr} || '127.0.0.1';
+    my $r = $app->handle( remote_addr => $remote, headers => $headers, %args );
+    return [ $r->[0], $r->[1] // '', _drain( $r->[2] ), $r->[3] || {} ];
+}
+
+# Anchors as a browser reads them: entity-decoded href, id
+# where one stands, and the visible label whole.
+sub _anchors {
+    my ($body) = @_;
+    my @out;
+    while ( $body =~ m{<a\b([^>]*)>(.*?)</a>}gs ) {
+        my ( $attrs, $label ) = ( $1, $2 );
+        my ($href) = $attrs =~ /href="([^"]*)"/;
+        my ($id)   = $attrs =~ /id="([^"]*)"/;
+        next if !defined $href;
+        $label =~ s/<[^>]*>//g;
+        $href =~ s/&amp;/&/g;
+        $label =~ s/&amp;/&/g;
+        $label =~ s/\A\s+|\s+\z//g;
+        push @out, { href => $href, id => $id // '', label => $label };
+    }
+    return @out;
+}
+
+sub _by_id    { my ( $b, $id ) = @_; grep { $_->{id} eq $id } _anchors($b) }
+sub _by_label { my ( $b, $l )  = @_; grep { $_->{label} eq $l } _anchors($b) }
+sub _id_count { my ( $b, $id ) = @_; scalar( () = $b =~ /id="\Q$id\E"/g ) }
+
+is( scalar _by_label( '<a href="/app/pin697/edit"><span>Edit</span></a>', 'Edit' ), 1,
+    '697 anchor helper reads visible text from an inline child element' );
+
+# The whole rendered-door contract for one page: three
+# distinct exact hrefs once each, ids unique in the document,
+# no query or token on any door, no Play on a render, the
+# status strip standing once.
+sub _doors {
+    my ( $name, $r, $base, $tag ) = @_;
+    my $b = $r->[2];
+    is( $r->[0], 200, "697 $name: render answers 200" );
+    ok( index( $b, "ran697-42-$tag" ) >= 0 && index( $b, "tt697-56-$tag" ) >= 0,
+        "697 $name: the render really executed CODE and template, premise load-bearing" );
+    my @share  = _by_id( $b, 'share-url' );
+    my @source = _by_id( $b, 'view-source-url' );
+    my @edit   = _by_label( $b, 'Edit this page' );
+    is( scalar @share,  1, "697 $name: Share stands exactly once" );
+    is( scalar @source, 1, "697 $name: View Source stands exactly once" );
+    is( scalar @edit,   1, "697 $name: an Edit link stands exactly once" );
+    is( $share[0]  ? $share[0]{href}  : '(none)', $base,             "697 $name: Share href is the canonical rendered page" );
+    is( $source[0] ? $source[0]{href} : '(none)', $base . '/source', "697 $name: View Source href is the real source route" );
+    is( $edit[0]   ? $edit[0]{href}   : '(none)', $base . '/edit',   "697 $name: Edit href is the editor" );
+    is( $source[0] ? $source[0]{label} : '(none)', 'View Source', "697 $name: the source door keeps its label" );
+    my %hrefs = map { $_ => 1 } grep { defined }
+      ( $share[0] && $share[0]{href}, $source[0] && $source[0]{href}, $edit[0] && $edit[0]{href} );
+    is( scalar keys %hrefs, 3, "697 $name: the three hrefs are distinct" );
+    ok( !( grep { /\?|token=|secret697/ } keys %hrefs ),
+        "697 $name: no door carries a query, a token or the request probe" );
+    ok(
+        _id_count( $b, 'share-url' ) == 1
+          && _id_count( $b, 'view-source-url' ) == 1
+          && ( !$edit[0] || $edit[0]{id} eq '' || _id_count( $b, $edit[0]{id} ) == 1 ),
+        "697 $name: door ids are unique in the document"
+    );
+    is( _id_count( $b, 'play-button' ),   0, "697 $name: no Play button on a render, unchanged" );
+    is( _id_count( $b, 'status-on-top' ), 1, "697 $name: the status strip stands once, unchanged" );
+    return ( $share[0], $source[0], $edit[0] );
+}
+
+# Follow a door as production hands it over: the href decoded
+# exactly once into PATH_INFO. Source and edit inert +0 with
+# their own shape; share renders +1.
+sub _follow {
+    my ( $name, $tag, $share, $source, $edit ) = @_;
+    for my $case (
+        [ 'source', $source, 0, sub { $_[0][1] =~ m{text/plain} && index( $_[0][2], "CODE1:" ) >= 0 && index( $_[0][2], "ran697-42-$tag" ) < 0 } ],
+        [ 'edit',   $edit,   0, sub { index( $_[0][2], 'name="instruction"' ) >= 0 && index( $_[0][2], "ran697-42-$tag" ) < 0 } ],
+        [ 'share',  $share,  1, sub { index( $_[0][2], "ran697-42-$tag" ) >= 0 } ],
+      )
+    {
+        my ( $door, $link, $want, $shape ) = @{$case};
+        my $before = _counts($tag);
+        my $r = $link
+          ? _req( path => uri_unescape( $link->{href} ), method => 'GET' )
+          : [ 0, '', '' ];
+        my $after = _counts($tag);
+        my $followed = $r->[0] == 200 && $shape->($r);
+        ok( $followed,
+            "697 $name: following $door answers its own shape at 200" );
+        is_deeply(
+            $followed
+              ? { A => $after->{A} - $before->{A}, T => $after->{T} - $before->{T} }
+              : { A => 'door shape failed', T => 'door shape failed' },
+            { A => $want, T => $want },
+            "697 $name: following $door moves CODE and template counters by $want"
+        );
+    }
+}
+
+sub _save {
+    my ( $id, $tag ) = @_;
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction( _instruction( $id, $tag ) ) );
+}
+
+_save( 'pin697',                    'saved' );
+_save( 'team697/page',              'nested' );
+_save( 'team kpis697/50% done #2',  'enc' );
+
+my $skill_text = _instruction( 'skill697/page697', 'skill' );
+my $skill_dir  = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'skill697', 'dashboards' );
+make_path($skill_dir);
+my $skill_file = File::Spec->catfile( $skill_dir, 'page697' );
+open my $sfh, '>', $skill_file or die "write $skill_file: $!";
+print {$sfh} $skill_text;
+close $sfh or die "close $skill_file: $!";
+my $skill_index_text = _instruction( 'index', 'skillindex' );
+my $skill_index_file = File::Spec->catfile( $skill_dir, 'index' );
+open my $ifh, '>', $skill_index_file or die "write $skill_index_file: $!";
+print {$ifh} $skill_index_text;
+close $ifh or die "close $skill_index_file: $!";
+
+# Saved, with a probe and a token word riding the query.
+{
+    my $r = _req( path => '/app/pin697', method => 'GET', query => 'probe697=secret697&token=secret697' );
+    my @d = _doors( 'saved', $r, '/app/pin697', 'saved' );
+    is( _id_count( $r->[2], 'logout-url' ), 0, '697 saved: an admin render has no Logout, unchanged' );
+    _follow( 'saved', 'saved', @d );
+}
+{
+    my $r = _req( path => '/app/team697/page', method => 'GET' );
+    my @d = _doors( 'nested', $r, '/app/team697/page', 'nested' );
+    _follow( 'nested', 'nested', @d );
+}
+{
+    my $r = _req( path => '/app/team kpis697/50% done #2', method => 'GET' );
+    my @d = _doors( 'encoded', $r, '/app/team%20kpis697/50%25%20done%20%232', 'enc' );
+    ok( !( grep { /%2520|%2525|%2523/ } map { $_ ? $_->{href} : '' } @d ),
+        '697 encoded: escaping stands exactly once, never double-encoded' );
+    _follow( 'encoded', 'enc', @d );
+}
+
+# Skill through both entry points: canonical /app doors, no
+# privilege change behind the Edit link.
+{
+    my $r = _req( path => '/app/skill697/page697', method => 'GET' );
+    my @d = _doors( 'skill /app', $r, '/app/skill697/page697', 'skill' );
+    _follow( 'skill /app', 'skill', @d );
+    my $r2 = _req( path => '/skill/skill697/page697', method => 'GET' );
+    _doors( 'skill /skill', $r2, '/app/skill697/page697', 'skill' );
+    my $before = _counts('skill');
+    my $auto = _req(
+        path => '/app/skill697/page697/edit', method => 'POST',
+        headers => { host => '127.0.0.1', 'content-type' => 'application/x-www-form-urlencoded' },
+        body => 'dd_autosave=1&instruction=' . uri_escape($skill_text) );
+    is( $auto->[0], 409, '697 skill: autosave still read-only 409, the Edit link widens nothing' );
+    open my $fh, '<', $skill_file or die $!;
+    local $/;
+    is( <$fh>, $skill_text, '697 skill: the skill file is byte for byte unchanged' );
+    close $fh or die "close $skill_file: $!";
+    is_deeply( _counts('skill'), $before, '697 skill: the refused autosave executed nothing' );
+}
+
+# Skill index: the canonical single-segment entry,
+# dashboards/index at /app/<skill>, true doors of its own.
+{
+    my $r = _req( path => '/app/skill697', method => 'GET' );
+    my @d = _doors( 'skill index', $r, '/app/skill697', 'skillindex' );
+    _follow( 'skill index', 'skillindex', @d );
+}
+
+# Editor and root, unchanged.
+{
+    my $r = _req( path => '/app/pin697/edit', method => 'GET' );
+    is( $r->[0], 200, '697 editor: the named editor answers 200' );
+    my ($play) = $r->[2] =~ /data-play-url="([^"]*)"/;
+    is( $play, '/app/pin697', '697 editor: Play is still the canonical render' );
+    is( _id_count( $r->[2], 'share-url' ) + _id_count( $r->[2], 'view-source-url' ), 0,
+        '697 editor: the named workspace still carries no chrome Share or View Source' );
+    is( scalar _by_label( $r->[2], 'Edit' ), 0, '697 editor: no Edit link inside the editor' );
+    ok( $r->[2] =~ m{<form[^>]*action="/app/pin697/edit"}, '697 editor: the form still posts to the editor route' );
+
+    my $root = _req(
+        path => '/', method => 'POST',
+        headers => { host => '127.0.0.1', 'content-type' => 'application/x-www-form-urlencoded' },
+        body => 'mode=edit&instruction=' . uri_escape( _instruction( 'root697', 'root' ) ) );
+    is( $root->[0], 200, '697 root: a root save editor answers 200' );
+    my @share = _by_id( $root->[2], 'share-url' );
+    is( scalar @share, 1, '697 root: the deliberate editor share stands once' );
+    is( $share[0] ? $share[0]{href} : '(none)', '/app/root697/edit',
+        '697 root: inside the editor, Share is still the editor, 686 scope untouched' );
+    is( _id_count( $root->[2], 'view-source-url' ) + scalar _by_label( $root->[2], 'Edit' ), 0,
+        '697 root: no View Source and no Edit link in the editor chrome' );
+}
+
+# Transient, unchanged whole: token doors as today, no Edit,
+# no token minted wider than the page itself.
+{
+    my $fixture = _instruction( undef, 'token' );
+    my $page = Developer::Dashboard::PageDocument->from_instruction($fixture);
+    my ($token) = $store->editable_url($page) =~ /token=(.+)\z/;
+    ok( defined $token && length $token, '697 transient: premise, the store mints the fixture token' );
+    my $r = _req( path => '/', method => 'GET', query => "mode=render&token=$token" );
+    is( $r->[0], 200, '697 transient: render answers 200' );
+    ok( index( $r->[2], 'ran697-42-token' ) >= 0, '697 transient: the render really executed' );
+    my @share  = _by_id( $r->[2], 'share-url' );
+    my @source = _by_id( $r->[2], 'view-source-url' );
+    is( scalar @share,  1, '697 transient: Share once' );
+    is( scalar @source, 1, '697 transient: View Source once' );
+    ok( $share[0] && $share[0]{href} =~ m{\A/\?token=}, '697 transient: Share is still the token editor' );
+    is( $source[0] ? $source[0]{href} : '(none)', $share[0] ? $share[0]{href} : '(other)',
+        '697 transient: View Source is unchanged beside Share, its own ruling owed before any move' );
+    my ($door_token) = $share[0] ? $share[0]{href} =~ m{\A/\?token=(.+)\z} : ();
+    my $decoded = defined $door_token ? decode_payload( uri_unescape($door_token) ) : undef;
+    my $door_page = defined $decoded && length $decoded
+      ? eval { Developer::Dashboard::PageDocument->from_instruction($decoded) } : undef;
+    is( $door_page ? $door_page->canonical_instruction : '(none)',
+        $page->canonical_instruction,
+        '697 transient: the door token decodes to this fixture page whole and no wider' );
+    is( scalar _by_label( $r->[2], 'Edit' ), 0, '697 transient: no Edit link is invented for a token page' );
+}
+
+# Helper: true doors and Logout; permissions unchanged.
+{
+    $auth->add_user( username => 'helper697', password => 'helper-pass-697' );
+    my $session = $sessions->create( username => 'helper697', role => 'helper', remote_addr => '10.0.0.2' );
+    my $r = _req(
+        path => '/app/pin697', method => 'GET', remote_addr => '10.0.0.2',
+        headers => { host => '10.0.0.3:7890', cookie => 'dashboard_session=' . $session->{session_id} } );
+    _doors( 'helper', $r, '/app/pin697', 'saved' );
+    my @logout = _by_id( $r->[2], 'logout-url' );
+    is( scalar @logout, 1, '697 helper: Logout stands exactly once' );
+    is( $logout[0] ? $logout[0]{href} : '(none)', '/logout', '697 helper: Logout href unchanged' );
+}
+
+# No-editor: no door the guards forbid, and the guards stand.
+{
+    $config->save_global_web_settings( no_editor => 1 );
+    for my $case ( [ 'saved', '/app/pin697', 'saved' ], [ 'skill', '/app/skill697/page697', 'skill' ] ) {
+        my ( $name, $path, $tag ) = @{$case};
+        my $r = _req( path => $path, method => 'GET' );
+        is( $r->[0], 200, "697 no-editor $name: render still answers 200" );
+        ok( index( $r->[2], "ran697-42-$tag" ) >= 0, "697 no-editor $name: the render really executed" );
+        is( _id_count( $r->[2], 'share-url' ) + _id_count( $r->[2], 'view-source-url' )
+              + scalar _by_label( $r->[2], 'Edit' ),
+            0, "697 no-editor $name: no Share, no View Source, no Edit door is offered" );
+        is( _id_count( $r->[2], 'status-on-top' ), 1, "697 no-editor $name: the status strip stands once" );
+        for my $door (qw(edit source)) {
+            my $before = _counts($tag);
+            my $d = _req( path => "$path/$door", method => 'GET' );
+            is( $d->[0], 403, "697 no-editor $name: the $door route itself still refuses 403" );
+            is_deeply( _counts($tag), $before, "697 no-editor $name: the refused $door executed nothing" );
+        }
+    }
+    $config->save_global_web_settings( no_editor => 0 );
+    my $r = _req( path => '/app/pin697', method => 'GET' );
+    is( $r->[0], 200, '697 final: the saved page renders again after no-editor is lifted' );
+}
+
+__END__
+
+=head1 NAME
+
+t/1245-issue697-rendered-doors.t - rendered Share, View Source and Edit are three distinct true hrefs
+
+=head1 PURPOSE
+
+Pin issue 697: on a rendered saved or smart-routed skill
+page, Share is the canonical rendered page, View Source is
+the real plain-text source route, and a visible Edit link
+is the editor, each exactly once with unique ids and no
+query or token. The doors are followed, source and edit
+inert under issue 658 and share rendering once. Editor,
+root, transient, no-editor, helper and read-only skill
+controls stand unchanged, and an encoded nested id keeps
+its escaping exactly once.
+
+=head1 WHY IT EXISTS
+
+Both rendered links pointed at the editor and no link was
+labelled Edit, so sharing sent the next person to an editor
+and View Source never showed source. Michael ruled 3A on
+19 Dec 2026. Label-presence tests could never have caught
+it, so every cell here judges the exact href and the count,
+and follows the door to its shape and counter delta.
+
+=head1 HOW TO USE
+
+One fresh home, the real application in process, counter
+fixtures whose CODE and template PERL both append a letter,
+so inert and executed are numbers rather than impressions.
+Anchors are read as a browser reads them, entity-decoded,
+and followed through a once-decoded path as production
+PATH_INFO hands it over.
+
+=head1 WHEN TO USE
+
+On every change to rendered chrome, page route URLs, skill
+routing, editor guards or transient tokens, and at the 697
+composition with 661 for the non-ASCII cell still owed.
+
+=head1 WHAT USES IT
+
+The branch test suite and the release proofs. The original
+tester hostile read and the cross-pair pin attack judge it
+as an artefact before implementation.
+
+=head1 EXAMPLES
+
+A saved page at /app/pin697 carries Share /app/pin697, View
+Source /app/pin697/source and Edit this page /app/pin697/edit, once
+each. A skill index at /app/skill697 carries the same three
+true doors under its single-segment id.
+
+=cut

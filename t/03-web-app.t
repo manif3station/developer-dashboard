@@ -1677,7 +1677,7 @@ my ($code1d_tt_render, undef, $body1d_tt_render) = @{ $app->handle(
 is($code1d_tt_render, 200, 'TT bookmark play route ok');
 like($body1d_tt_render, qr{<h1>\s*Sample Dashboard\s*</h1>\s*1}s, 'TT render receives TITLE and STASH values');
 my ($tt_view_source_url) = $body1d_tt_render =~ m{<a href="([^"]+)" id="view-source-url">View Source</a>};
-is($tt_view_source_url, '/app/index/edit', 'TT render exposes a saved bookmark view source link');
+is($tt_view_source_url, '/app/index/source', 'TT render exposes a saved bookmark plain-text source link');
 my $broken_tt_instruction = <<'PAGE';
 TITLE: Broken TT Bookmark
 :--------------------------------------------------------------------------------:
@@ -1715,7 +1715,7 @@ my $prefixed_page = Developer::Dashboard::PageDocument->new(
     },
 );
 my $prefixed_render = $app->_render_page_html( $prefixed_page, 'render' );
-like( $prefixed_render, qr{href="/app/index/edit" id="view-source-url"}, 'saved route rendering normalizes bookmark ids that already include /app/ when building the view-source link' );
+like( $prefixed_render, qr{href="/app/index/source" id="view-source-url"}, 'saved route rendering normalizes bookmark ids that already include /app/ when building the view-source link' );
 unlike( $prefixed_render, qr{/app//app/index/edit}, 'saved route rendering does not duplicate the /app prefix in edit links' );
 
 my $highlight_source = join "\n",
@@ -2132,7 +2132,7 @@ ok($nav_pos > -1 && $nav_pos < $body_pos, 'shared nav section renders before the
 ok($alpha_pos > -1 && $beta_pos > $alpha_pos, 'shared nav tt bookmarks render in sorted filename order');
 unlike($body2b, qr/display:flex;flex-direction:column/, 'shared nav markup no longer hardcodes a vertical inline flex layout');
 unlike($body2, qr/id="play-button"/, 'render mode does not render play button');
-like($body2, qr{href="/app/welcome/edit"[^>]+id="view-source-url"}, 'render mode view source points to edit route');
+like($body2, qr{href="/app/welcome/source"[^>]+id="view-source-url"}, 'render mode view source points to the plain-text source route');
 
 my $token = $saved_token;
 my ($code3, $type3, $body3) = @{ $app->handle(path => '/', query => "mode=source&token=$token", remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' }) };
