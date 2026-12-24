@@ -50,6 +50,11 @@ Unreleased
     confirm a later declaration after a newer run has been observed. Repeated
     attach requests use distinct correlation ids,
     so an earlier refusal cannot take a later restoration's fallback authority.
+    The bridge retains only the latest refusal record per attach identity.
+    Command names containing a literal hash carry attempt metadata separately,
+    preserving the exact command identity through reconnect. A frame delivered
+    to multiple page subscriptions through attach fanout is collected once by
+    each pending runCommand call.
     A cancelled attach refusal cannot disable a fresh target, and fanout also
     preserves direct delivery to a live spelling that was not attached.
     Bounded close drains release incomplete

@@ -48,6 +48,14 @@ confirmed replacement still retires the earlier
 declaration it displaced. When stale
 recovery revives more than one named spelling, replay follows the page's latest
 declaration order so the server's last-writer order matches the page's choice.
+
+Repeated no-ack attach attempts keep only the latest refusal record for each
+base command identity. Earlier refusal replies are ignored after a newer
+attempt is sent. A literal hash in a command name is preserved through attach:
+the bridge carries its attempt id as `?attach_attempt_id=<decimal-id>` instead
+of using the legacy `#<attempt-id>` suffix. Attach fan-out still delivers each
+source frame to every live page subscription, while a pending `runCommand`
+collector processes that frame once.
 Subscriptions declared by reconnected-state callbacks join that same ordered
 replay, so a newer callback declaration cannot go out before an older pending
 one. A named command explicitly resubscribed by a reconnected-state callback

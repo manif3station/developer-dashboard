@@ -287,6 +287,15 @@ SKIP: {
     ok( $pd->{attachedFanoutIncludesLiveSpelling},
         'attached recipients also receive frames whose spelling resolves to another live entry (issue 549)' )
       or diag 'attached fanout=' . ( $pd->{attachedFanoutDebug} // '?' );
+    ok( $pd->{runCommandFanoutDeduplicatesCollection},
+        'runCommand collects an attached fan-out frame once while both subscription handlers receive it (issue 549)' )
+      or diag 'runCommand fan-out=' . ( $pd->{runCommandFanoutDebug} // '?' );
+    ok( $pd->{literalHashAttachPreserved},
+        'reconnect attach preserves a literal hash in the command name and carries separate attempt metadata (issue 549)' )
+      or diag 'literal hash attach=' . ( $pd->{literalHashAttachDebug} // '?' );
+    ok( $pd->{attachAttemptRecordsBounded},
+        'repeated no-ack restores retain one refusal record per attach identity (issue 549)' )
+      or diag 'attach attempt record retention=' . ( $pd->{attachAttemptRecordsBoundedDebug} // '?' );
     ok( $pd->{laterAttachOwnsRefusal},
         'a later restoration attach owns its refusal when an earlier attach had no acknowledgement (issue 549)' )
       or diag 'attach attempt records=' . ( $pd->{laterAttachDebug} // '?' );

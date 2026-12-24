@@ -167,13 +167,28 @@ class FakeWS {
 
 const HTTP_PAGE = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1', href: 'http://127.0.0.1/' };
 
-function loadLibrary(transport) {
+function loadLibrary(transport, captureNullMaps) {
   globalThis.window = globalThis;
   globalThis.location = HTTP_PAGE;
   globalThis.WebSocket = transport;
   delete globalThis.D2WS;
-  (0, eval)(source);
-  return globalThis.D2WS;
+  const originalCreate = Object.create;
+  const nullMaps = [];
+  if (captureNullMaps) {
+    Object.create = function (prototype) {
+      const created = originalCreate.call(Object, prototype);
+      if (prototype === null) nullMaps.push(created);
+      return created;
+    };
+  }
+  try { (0, eval)(source); }
+  catch (err) { Object.create = originalCreate; throw err; }
+  if (!captureNullMaps) Object.create = originalCreate;
+  return captureNullMaps ? {
+    library: globalThis.D2WS,
+    nullMaps,
+    restoreCreate: () => { Object.create = originalCreate; }
+  } : globalThis.D2WS;
 }
 
 (async () => {
@@ -1076,6 +1091,106 @@ function loadLibrary(transport) {
     a: liveFanoutAFrames, b: liveFanoutBFrames });
   libLiveSpellingFanout.close();
 
+  // Fan-out must preserve both page handlers without feeding the
+  // same source frame twice into one runCommand collector. The
+  // pending call starts on A after replay and watches the group's
+  // latest B spelling; one attached frame reaches both entries.
+  timers = [];
+  const libRunCommandFanout = loadLibrary(FakeWS);
+  const runFanoutA = 'ws:cmd:run-fanout549:wsfixture.echoargs?alpha';
+  const runFanoutB = 'ws:cmd:run-fanout549:wsfixture.echoargs?beta';
+  const runFanoutAFrames = [];
+  const runFanoutBFrames = [];
+  libRunCommandFanout.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const runFanoutSocket1 = FakeWS.last;
+  runFanoutSocket1.openNow();
+  libRunCommandFanout.subscribe(runFanoutA, (frame) => runFanoutAFrames.push(String(frame.raw || '')));
+  libRunCommandFanout.subscribe(runFanoutB, (frame) => runFanoutBFrames.push(String(frame.raw || '')));
+  runFanoutSocket1.close();
+  const runFanoutRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (runFanoutRetry) runFanoutRetry.fn();
+  const runFanoutSocket2 = FakeWS.last;
+  if (runFanoutSocket2 && runFanoutSocket2 !== runFanoutSocket1) runFanoutSocket2.openNow();
+  const runFanoutResult = libRunCommandFanout.runCommand('wsfixture.echoargs alpha', { identity: 'run-fanout549' });
+  runFanoutSocket2.deliver(JSON.stringify({
+    identity: runFanoutB, payload: 'one source frame', kind: 'output', run_id: 'run-fanout549-2'
+  }));
+  runFanoutSocket2.deliver(JSON.stringify({
+    identity: runFanoutB, payload: "Command 'wsfixture.echoargs' finished - stream ended",
+    kind: 'closing', run_id: 'run-fanout549-2'
+  }));
+  const runFanoutCollected = await runFanoutResult;
+  const runCommandFanoutDeduplicatesCollection = !!runFanoutSocket2
+    && runFanoutSocket2.sent.includes('ws:attach:run-fanout549:wsfixture.echoargs')
+    && runFanoutCollected === 'one source frame'
+    && runFanoutAFrames.filter((line) => line === 'one source frame').length === 1
+    && runFanoutBFrames.filter((line) => line === 'one source frame').length === 1;
+  const runCommandFanoutDebug = JSON.stringify({ sent: runFanoutSocket2 && runFanoutSocket2.sent,
+    collected: runFanoutCollected, a: runFanoutAFrames, b: runFanoutBFrames });
+  libRunCommandFanout.close();
+
+  // A literal hash in a valid command name must survive the attach
+  // used on reconnect. Attempt correlation moves to query metadata
+  // for this spelling so the server does not mistake #42 for an id.
+  timers = [];
+  const libLiteralHashAttach = loadLibrary(FakeWS);
+  const literalHashIdentity = 'ws:cmd:literal-hash549:wsfixture.echoargs#42?alpha';
+  libLiteralHashAttach.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const literalHashSocket1 = FakeWS.last;
+  literalHashSocket1.openNow();
+  libLiteralHashAttach.subscribe(literalHashIdentity, () => {});
+  literalHashSocket1.deliver(JSON.stringify({
+    identity: literalHashIdentity, payload: 'literal hash run', kind: 'output', run_id: 'literal-hash549-1'
+  }));
+  literalHashSocket1.close();
+  const literalHashRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (literalHashRetry) literalHashRetry.fn();
+  const literalHashSocket2 = FakeWS.last;
+  if (literalHashSocket2 && literalHashSocket2 !== literalHashSocket1) literalHashSocket2.openNow();
+  const literalHashAttachForms = literalHashSocket2
+    ? literalHashSocket2.sent.filter((item) => item.indexOf('ws:attach:literal-hash549:wsfixture.echoargs#42') === 0)
+    : [];
+  const literalHashAttachPreserved = literalHashAttachForms.length === 1
+    && /^ws:attach:literal-hash549:wsfixture\.echoargs#42\?attach_attempt_id=[0-9]+$/.test(literalHashAttachForms[0]);
+  const literalHashAttachDebug = JSON.stringify({ sent: literalHashSocket2 && literalHashSocket2.sent });
+  libLiteralHashAttach.close();
+
+  // Successful attaches have no acknowledgement, so repeated
+  // restorations on one socket must replace their per-identity
+  // refusal record instead of retaining every wire attempt.
+  timers = [];
+  const boundedAttachLoad = loadLibrary(FakeWS, true);
+  const libBoundedAttachAttempts = boundedAttachLoad.library;
+  const boundedAttachIdentity = 'ws:cmd:bounded-attempts549:wsfixture.echoargs?alpha';
+  libBoundedAttachAttempts.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const boundedAttachSocket1 = FakeWS.last;
+  boundedAttachSocket1.openNow();
+  libBoundedAttachAttempts.subscribe(boundedAttachIdentity, () => {});
+  boundedAttachSocket1.deliver(JSON.stringify({
+    identity: boundedAttachIdentity, payload: 'standing run', kind: 'output', run_id: 'bounded-attempts549-1'
+  }));
+  boundedAttachSocket1.close();
+  const boundedAttachRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (boundedAttachRetry) boundedAttachRetry.fn();
+  const boundedAttachSocket2 = FakeWS.last;
+  if (boundedAttachSocket2 && boundedAttachSocket2 !== boundedAttachSocket1) boundedAttachSocket2.openNow();
+  for (let i = 0; i < 24; i++) {
+    const replacement = 'ws:cmd:bounded-attempts549:wsfixture.echoargs?replacement' + i;
+    libBoundedAttachAttempts.subscribe(replacement, () => {});
+    libBoundedAttachAttempts.unsubscribe(replacement);
+  }
+  const boundedAttemptMap = boundedAttachLoad.nullMaps.find((candidate) =>
+    Object.keys(candidate).some((key) => key.indexOf('ws:attach:bounded-attempts549:wsfixture.echoargs') === 0));
+  const boundedAttachRecordCount = boundedAttemptMap ? Object.keys(boundedAttemptMap).length : -1;
+  const attachAttemptRecordsBounded = !!boundedAttachSocket2 && boundedAttachRecordCount === 1;
+  const attachAttemptRecordsBoundedDebug = JSON.stringify({
+    count: boundedAttachRecordCount,
+    sent: boundedAttachSocket2 && boundedAttachSocket2.sent.filter((item) =>
+      item.indexOf('ws:attach:bounded-attempts549:wsfixture.echoargs') === 0)
+  });
+  libBoundedAttachAttempts.close();
+  boundedAttachLoad.restoreCreate();
+
   // A successful ordinary attach has no acknowledgement. A later
   // restoration attach to the same id must own its refusal record.
   timers = [];
@@ -1252,6 +1367,12 @@ function loadLibrary(transport) {
     restoredAttachFanoutDebug,
     attachedFanoutIncludesLiveSpelling,
     attachedFanoutDebug,
+    runCommandFanoutDeduplicatesCollection,
+    runCommandFanoutDebug,
+    literalHashAttachPreserved,
+    literalHashAttachDebug,
+    attachAttemptRecordsBounded,
+    attachAttemptRecordsBoundedDebug,
     laterAttachOwnsRefusal,
     laterAttachDebug,
     withdrawnTargetLosesOldFallbackAuthority,

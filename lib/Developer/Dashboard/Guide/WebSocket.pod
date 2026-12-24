@@ -225,10 +225,14 @@ run standing under that name and command and can never replace it or start
 one. An attach carrying an arguments part is refused, as is one with no
 command, and an attach finding no standing run is refused by name with no
 run created for it. A repeated bridge attach can carry a decimal attempt id
-after C<#>; the id is correlation metadata, not command input. Its refusal
-echoes the exact attach identity and carries C<attach_attempt_id>, so a
-delayed refusal cannot answer a later restoration attempt. Raw clients may
-omit the id. This is the spelling the page bridge resumes a named command
+after C<#>; when the command name contains a literal C<#>, it uses
+C<?attach_attempt_id=E<lt>decimal idE<gt>> instead. In either form, the id
+is correlation metadata, not command input. A refusal echoes the exact
+attach identity. The C<attach_attempt_id> field is optional; some refusal
+paths do not include it. Raw clients correlate through the echoed attach
+identity when the field is absent, so a delayed refusal cannot answer a
+later restoration attempt. Raw clients may omit the id for command names
+without C<#>. This is the spelling the page bridge resumes a named command
 with after a reconnect, and a raw client may send it directly.
 
 =head2 Sending input to a command

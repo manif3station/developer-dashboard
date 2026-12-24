@@ -54,6 +54,25 @@ SKIP: {
         'macOS proof uses the current native ARM64 runner label' );
 }
 
+my $guide_path = File::Spec->catfile(
+    $Bin, '..', 'lib', 'Developer', 'Dashboard', 'Guide', 'WebSocket.pod' );
+SKIP: {
+    skip 'WebSocket guide is unavailable in a source distribution', 3
+      if !-f $guide_path;
+    open my $guide_fh, '<', $guide_path or die "Cannot read $guide_path: $!";
+    local $/;
+    my $guide = <$guide_fh>;
+    close $guide_fh or die "Cannot close $guide_path: $!";
+    like( $guide,
+        qr/The C<attach_attempt_id> field is optional;/,
+        'WebSocket guide marks attach refusal metadata as optional' );
+    like( $guide, qr/some refusal\s+paths do not include it\./,
+        'WebSocket guide describes refusal paths without attach metadata' );
+    like( $guide,
+        qr/Raw clients correlate through the echoed attach\s+identity when the field is absent/,
+        'WebSocket guide gives raw clients the identity correlation fallback' );
+}
+
 # Issue 549, ruled 17 Dec 2026: decode once at the boundary with
 # invalid sequences replaced by U+FFFD; a server ping rides the
 # liveness beat, any received frame stamps last-received, and 45
@@ -63,6 +82,19 @@ SKIP: {
 # of it, as idle_seconds already does for the idle window.
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
+SKIP: {
+    skip 'server not loaded', 3 if !$LOADED;
+    my ( $parsed_attach, $attach_error ) =
+      Developer::Dashboard::WebSocket::_parse_subscription(
+        'ws:attach:literal-hash549:wsfixture549.echo#42?attach_attempt_id=731' );
+    is( $attach_error, undef,
+        'attach attempt metadata is not confused with a literal hash in a command name (issue 549)' );
+    is( $parsed_attach ? $parsed_attach->{identity} : '',
+        'ws:cmd:literal-hash549:wsfixture549.echo#42',
+        'the attach parser preserves the exact hash-bearing command identity (issue 549)' );
+    is( $parsed_attach ? $parsed_attach->{attempt_id} : '', '731',
+        'the attach parser returns query metadata as the attempt id (issue 549)' );
+}
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);

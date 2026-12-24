@@ -11,7 +11,12 @@
   generation and are read from the envelope, so delayed output cannot confirm
   a later declaration of the same spelling or a later named spelling after its
   producer sequence has been observed. Fanout delivers to every attached
-  recipient and preserves direct delivery to other live spellings.
+  recipient and preserves direct delivery to other live spellings. A pending
+  one-shot run collects each source frame once even when fanout reaches both
+  its original subscription and a replacement watch. Repeated no-ack attach
+  attempts retain only the latest refusal record per base identity, and
+  command names containing a literal hash use separate attempt metadata so
+  reconnect does not change the command name.
 
 - The real-server liveness proof could pass while protocol pings were still
   working even if browser-visible application heartbeats stopped. Phase A now

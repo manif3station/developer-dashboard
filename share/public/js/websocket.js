@@ -232,31 +232,42 @@
   // of replacing it. Only the colon form has an attach
   // form; the short form's runs are keyed by their full
   // spelling and stand outside the id rule.
+  // Input: canonical command identity and optional attempt number.
+  // Output: attach identity, using query metadata when its name has '#'.
   function attachForm(identity, attemptId) {
-    return 'ws:attach:' + bareForm(identity).slice('ws:cmd:'.length)
-      + (attemptId === undefined || attemptId === null ? '' : '#' + attemptId);
+    var form = 'ws:attach:' + bareForm(identity).slice('ws:cmd:'.length);
+    if (attemptId === undefined || attemptId === null) return form;
+    return form.indexOf('#') >= 0
+      ? form + '?attach_attempt_id=' + attemptId
+      : form + '#' + attemptId;
   }
 
   // An attach attempt owns the refusal it can receive and the
   // entries it may carry. Keep these records separate from the
   // previous-close snapshot: an open-socket restoration is still
-  // attached after that snapshot is cleared.
+  // attached after that snapshot is cleared. Retain at most the latest
+  // refusal record for each base identity; the wire identity distinguishes
+  // late replies from an earlier attempt.
   var attachAttempts = Object.create(null);
   var attachedRecipients = Object.create(null);
   var attachAttemptSeq = 0;
+  // rememberAttach(identity, target, recipients, fallbackAllowed)
+  // Registers one attach refusal record for a base command identity.
+  // Input: canonical identity, fallback target, recipient identities, and
+  //        whether a no-run refusal may redeclare the target.
+  // Output: the latest socket-scoped record for that base identity.
   function rememberAttach(identity, target, recipients, fallbackAllowed) {
     var baseIdentity = attachForm(identity);
-    var hasOutstanding = Object.keys(attachAttempts).some(function (wireIdentity) {
-      var attempt = attachAttempts[wireIdentity];
-      return attempt.socket === socket && attempt.baseIdentity === baseIdentity;
-    });
+    var priorAttempt = attachAttempts[baseIdentity];
+    var hasOutstanding = !!(priorAttempt && priorAttempt.socket === socket);
     var attemptNumber = ++attachAttemptSeq;
-    var wireIdentity = hasOutstanding
+    var needsLiteralHashMetadata = identity.indexOf('#') >= 0;
+    var wireIdentity = hasOutstanding || needsLiteralHashMetadata
       ? attachForm(identity, attemptNumber) : baseIdentity;
     var record = { socket: socket, target: target, recipients: recipients.slice(),
       fallbackAllowed: !!fallbackAllowed, baseIdentity: baseIdentity,
       wireIdentity: wireIdentity, sequence: attemptNumber, cancelled: false };
-    attachAttempts[wireIdentity] = record;
+    attachAttempts[baseIdentity] = record;
     record.recipients.forEach(function (key) { attachedRecipients[key] = socket; });
     return record;
   }
@@ -287,10 +298,21 @@
       }
     });
   }
+  // takeAttach(identity, source)
+  // Claims the latest refusal record that matches the exact wire attempt.
+  // Input: echoed attach identity and the socket that received its refusal.
+  // Output: current record, stale marker, or null when no bridge record exists.
   function takeAttach(identity, source) {
-    var record = attachAttempts[identity];
-    if (!record || record.socket !== source) return null;
-    delete attachAttempts[identity];
+    var metadataMatch = /^(.*)\?attach_attempt_id=([0-9]{1,20})$/.exec(identity);
+    var suffixMatch = metadataMatch ? null : /^(.*)#([0-9]{1,20})$/.exec(identity);
+    var baseIdentity = metadataMatch ? metadataMatch[1]
+      : (suffixMatch ? suffixMatch[1] : identity);
+    var record = attachAttempts[baseIdentity];
+    if (!record) return null;
+    if (record.socket !== source || record.wireIdentity !== identity || record.consumed) {
+      return { stale: true };
+    }
+    record.consumed = true;
     return record;
   }
   function clearAttachState() {
@@ -408,7 +430,7 @@
     stateHandlers.slice().forEach(function (fn) { deliverState(fn, state); });
   }
 
-  function deliver(identity, frame, envelope) {
+  function deliver(identity, frame, envelope, sourceToken) {
     var sub = subscriptions[identity];
     if (!sub || !sub.live) return;
     // The stale-leave counts are retired only by a
@@ -480,7 +502,7 @@
       if (typeof runId === 'string' && runId !== '') knownRunIds[identity] = runId;
     }
     sub.handlers.slice().forEach(function (fn) {
-      try { fn(frame); } catch (err) {
+      try { fn(frame, sourceToken); } catch (err) {
         if (global.console && typeof global.console.error === 'function') {
           global.console.error('D2WS: a subscription handler threw for', identity, err);
         }
@@ -575,7 +597,7 @@
     }
   }
 
-  function deliverRefusal(identity, frame, attachRecord) {
+  function deliverRefusal(identity, frame, attachRecord, sourceToken) {
     var shielded = subscriptions[identity];
     if (shielded && shielded.staleLeaveRefusals) {
       var shield = shielded.staleLeaveRefusals;
@@ -622,7 +644,7 @@
       // stands and the new subscription stays live. Deliver
       // the refusal and leave the new subscription live.
       sub.staleUnsubRefusal = false;
-      deliver(identity, frame);
+      deliver(identity, frame, null, sourceToken);
       return;
     }
     var attachFoundNoRun = frame && frame.json
@@ -666,7 +688,7 @@
     // for it and the refused declaration would go on
     // standing as the group's latest.
     noteDeclarationRefused(identity);
-    deliver(identity, frame);
+    deliver(identity, frame, null, sourceToken);
     if (sub) { sub.live = false; sub.serverEnded = false; }
   }
 
@@ -690,12 +712,14 @@
     // ordinary path below, refusal handling included.
     if (env.identity === LIVENESS_IDENTITY && typeof env.payload !== 'string') return;
     frameSeq += 1;
+    var sourceToken = { seenRunCommandRecords: [] };
     var payload = env.payload;
     var isRefusal = env.kind === 'refusal'
       || (typeof payload === 'string' && env.kind === undefined
           && /^(Subscription|Send) refused:/.test(payload));
     var attachRecord = isRefusal && env.identity.indexOf('ws:attach:') === 0
       ? takeAttach(env.identity, source) : null;
+    if (attachRecord && attachRecord.stale) return;
     if (attachRecord) {
       var newerAttachPending = Object.keys(attachAttempts).some(function (wireIdentity) {
         var attempt = attachAttempts[wireIdentity];
@@ -760,8 +784,8 @@
       // delivered the same way, so a consumer settles on the
       // field. Output is delivered untouched, whatever its text.
       if (env.kind === 'refusal') {
-        if (env.refusal_kind === 'send') deliver(identity, { raw: payload, json: env, kind: env.kind }, env);
-        else deliverRefusal(identity, { raw: payload, json: env, kind: env.kind }, attachRecord);
+        if (env.refusal_kind === 'send') deliver(identity, { raw: payload, json: env, kind: env.kind }, env, sourceToken);
+        else deliverRefusal(identity, { raw: payload, json: env, kind: env.kind }, attachRecord, sourceToken);
         return;
       }
       if (env.kind === 'closing') {
@@ -799,14 +823,14 @@
                 && key.indexOf('ws:collector:') !== 0) {
               sub.serverEnded = true;
             }
-            deliver(key, { raw: payload, json: env, kind: env.kind }, env);
+            deliver(key, { raw: payload, json: env, kind: env.kind }, env, sourceToken);
             if (key.indexOf('ws:cmd:') === 0) {
               noteDeclarationCompleted(key);
             }
           });
           return;
         }
-        deliver(identity, { raw: payload, json: env, kind: env.kind }, env);
+        deliver(identity, { raw: payload, json: env, kind: env.kind }, env, sourceToken);
         // A command's closing line completes its declaration,
         // the same completion the untyped path below records
         // on the closing texts: the typed frame is identified
@@ -820,7 +844,7 @@
       if (env.kind === undefined && /^(Subscription|Send) refused:/.test(payload)) {
         // An envelope from before the kind field existed: the
         // text test is kept for that shape only.
-        deliverRefusal(identity, { raw: payload, json: env, kind: 'refusal' }, attachRecord);
+        deliverRefusal(identity, { raw: payload, json: env, kind: 'refusal' }, attachRecord, sourceToken);
         return;
       }
       var json = null;
@@ -834,7 +858,7 @@
             raw: payload,
             json: json && typeof json === 'object' ? json : null,
             kind: env.kind
-          }, env);
+          }, env, sourceToken);
           if (env.kind === undefined && key.indexOf('ws:cmd:') === 0) {
             var ftexts = closingTexts(key);
             if (payload === ftexts.end || payload === ftexts.error) {
@@ -848,7 +872,7 @@
         raw: payload,
         json: json && typeof json === 'object' ? json : null,
         kind: env.kind
-      }, env);
+      }, env, sourceToken);
       // The declaration completion on the closing texts is
       // the pre-kind shape's trigger only: a typed frame's
       // completion is recorded in the closing branch above
@@ -864,11 +888,11 @@
     }
     if (fanout) {
       fanout.forEach(function (key) {
-        deliver(key, { raw: JSON.stringify(payload), json: payload, kind: env.kind }, env);
+        deliver(key, { raw: JSON.stringify(payload), json: payload, kind: env.kind }, env, sourceToken);
       });
       return;
     }
-    deliver(identity, { raw: JSON.stringify(payload), json: payload, kind: env.kind }, env);
+    deliver(identity, { raw: JSON.stringify(payload), json: payload, kind: env.kind }, env, sourceToken);
   }
 
   function sendRaw(text) {
@@ -2409,7 +2433,7 @@
             if (record.watches[w].identity === newIdentity) return;
           }
           var watch = { identity: newIdentity, handler: null };
-          watch.handler = function (frame) {
+          watch.handler = function (frame, sourceToken) {
             if (settled || !frame || typeof frame.raw !== 'string') return;
             // A watch already spent or dropped is inert,
             // even when a handler snapshot taken before its
@@ -2466,7 +2490,7 @@
                   // to collect while the outcome is open.
                   // The watch stands; only the promotion
                   // waits.
-                  handler(frame);
+                  handler(frame, sourceToken);
                   return;
                 }
                 if (superseder) {
@@ -2492,7 +2516,7 @@
             if (wEntry && wEntry.handlers.indexOf(handler) < 0) {
               wEntry.handlers.push(handler);
             }
-            handler(frame);
+            handler(frame, sourceToken);
           };
           record.watches.push(watch);
           var entry = subscriptions[newIdentity];
@@ -2730,8 +2754,12 @@
           cleanup(serverEnded);
           fn(value);
         }
-        function handler(frame) {
+        function handler(frame, sourceToken) {
           if (settled || !frame || typeof frame.raw !== 'string') return;
+          if (sourceToken && sourceToken.seenRunCommandRecords) {
+            if (sourceToken.seenRunCommandRecords.indexOf(record) >= 0) return;
+            sourceToken.seenRunCommandRecords.push(record);
+          }
           if (record.inheritedShield) {
             var shieldEntry = subscriptions[record.identity];
             if (shieldEntry && shieldEntry.staleLeaveRefusals) {

@@ -679,13 +679,21 @@ sub _parse_subscription {
         my ( $name, $rest ) = split /:/, $1, 2;
         return ( undef, 'Subscription refused: malformed subscription (an attach needs a name and a command)' )
           if !defined $rest;
-        my ( $command, $args ) = split /\?/, $rest, 2;
-        return ( undef, 'Subscription refused: an attach takes no arguments - it names the id and claims none' )
-          if defined $args;
+        my ( $command, $metadata ) = split /\?/, $rest, 2;
         my $attempt_id;
-        $attempt_id = $1 if $command =~ s/#([0-9]{1,20})\z//;
-        return ( undef, 'Subscription refused: malformed subscription (invalid attach attempt id)' )
-          if index( $command, '#' ) >= 0;
+        if ( defined $metadata ) {
+            return ( undef, 'Subscription refused: an attach takes no arguments - it names the id and claims none' )
+              if $metadata !~ /\Aattach_attempt_id=([0-9]{1,20})\z/;
+            $attempt_id = $1;
+        }
+        else {
+            # Keep the original suffix form for raw clients. A bridge
+            # attaching a command whose name contains a hash uses the
+            # metadata form above so a terminal #digits stays literal.
+            $attempt_id = $1 if $command =~ s/#([0-9]{1,20})\z//;
+            return ( undef, 'Subscription refused: malformed subscription (invalid attach attempt id)' )
+              if index( $command, '#' ) >= 0;
+        }
         return ( undef, 'Subscription refused: malformed subscription (an attach needs a command)' )
           if $command eq '';
         return (

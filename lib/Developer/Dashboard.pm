@@ -271,8 +271,16 @@ has been sent before that refusal arrives, the older spelling is not declared
 over it. A send alone cannot retire a run the server may not have replaced.
 Withdrawing a confirmed replacement still retires the older spelling it
 displaced. Repeated attach attempts carry a decimal C<#attempt-id> suffix and
-the server echoes that id on a refusal, so a delayed refusal cannot be assigned
-to a later restoration. Producer C<run_id> values include the server generation
+the no-standing-run refusal echoes that id. Other refusal paths may omit it,
+so raw clients use the echoed attach identity when the field is absent; a
+delayed refusal cannot answer a later restoration. For a command name
+containing a literal C<#>, the
+bridge carries the attempt id as C<?attach_attempt_id=E<lt>decimal-idE<gt>> so
+the command name stays intact. Only the latest refusal record per attach
+identity is retained; earlier replies cannot answer a later attempt. A source
+frame delivered through shared attach fan-out still reaches each page
+subscription, while one pending C<runCommand> call collects that frame only
+once. Producer C<run_id> values include the server generation
 and producer sequence; the bridge reads them from the envelope, not from the
 application payload, when judging delayed output. Within one server generation,
 the bridge also tracks the newest producer sequence for each named command
