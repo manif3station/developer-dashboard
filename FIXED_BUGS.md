@@ -161,6 +161,13 @@
 - The built Editor Workspace still carried the
   proposal commentary strip. It no longer
   appears.
+- Rendered saved pages sent Share and View Source
+  to the editor and had no Edit link. Share now
+  opens the canonical render, View Source opens
+  plain-text source, and Edit this page opens the
+  editor. Disk-backed skill pages follow the same
+  routes; typed skill Play renders keep their
+  existing in-memory source door.
 
 
 ## 6.57

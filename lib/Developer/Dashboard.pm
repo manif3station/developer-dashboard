@@ -885,6 +885,18 @@ Start the local app:
 
   d2 serve
 
+Open a saved page at its rendered route, C</app/E<lt>idE<gt>>. On a saved
+page render, Share or Bookmark This Page links to that canonical render,
+View Source opens the plain-text C</app/E<lt>idE<gt>/source> route, and
+Edit this page opens C</app/E<lt>idE<gt>/edit>. Nested page ids keep their
+path segments, and encoded characters are escaped once. These rendered-page
+links do not change the root editor's existing Share link. A skill Play POST
+renders typed content in memory, so its existing View Source door stays on
+the editor route; the source route reads the stored skill file instead.
+
+With C<d2 serve --no-editor>, these rendered Share, View Source, and Edit
+links are hidden and the direct editor and source routes remain guarded.
+
 Open the root path with no bookmark path to get the free-form bookmark editor directly. The browser now splits bookmark sections into separate editor blocks instead of making you manage one long source textarea by hand, but it still saves the same on-disk bookmark file format behind the scenes.
 
 An existing bookmark that the editor cannot read is shown as uneditable. Save, Play, and autosave are refused without changing it, including when the bookmark shares a direct route with a skill page. Invalid write targets, including non-directory ancestors in the active layer, retain PageStore's 400 response. The recovery link opens a blank editor even when the saved index page is the ordinary root destination.

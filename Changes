@@ -148,6 +148,12 @@ Unreleased
   - The compiled prompt engine now bounds UTF-8 label counting at the NUL
     terminator. Malformed and truncated bytes count once each; valid prompt
     output remains unchanged.
+  - Rendered saved pages now share the canonical
+    page route, open plain-text source separately,
+    and expose an Edit this page link. Disk-backed
+    skill renders follow the same doors while
+    typed skill Play renders retain their in-memory
+    source behavior.
 
 6.58  2026-12-12
 
