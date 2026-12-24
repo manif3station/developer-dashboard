@@ -117,6 +117,8 @@ my $probe_driver = <<'JS';
         el.addEventListener(type, ev => out.probe634.events.push(
           { type, target: idOf(ev.target), related: idOf(ev.relatedTarget),
             active: idOf(document.activeElement) }));
+    form.appendChild(editor);
+    form.appendChild(save);
     for (const type of ['blur', 'focusout', 'focus', 'focusin'])
       form.addEventListener(type, () => out.probe634.formEvents.push(type));
     const mark = label => { out.probe634.marks[label] =
@@ -194,11 +196,18 @@ my $run         = sub {
         close $fh or die "close $_[0]: $!";
         return $text;
     };
-    my $facts = JSON::XS->new->decode( $slurp->($out_path) );
-    die "driver JSON must be an object" if ref($facts) ne 'HASH';
-    $facts->{_stderr}    = $slurp->($err_path);
-    $facts->{_timed_out} = $timed_out;
+    my $stderr = $slurp->($err_path);
     die "child exit status was not captured" if !defined $exit;
+    my $stdout = $slurp->($out_path);
+    my ( $facts, $decode_error );
+    eval { $facts = JSON::XS->new->decode($stdout); 1 }
+      or $decode_error = $@ || 'unknown JSON decode failure';
+    die "driver JSON decode failed (timed_out=$timed_out exit_status=$exit): $decode_error; stderr: $stderr"
+      if defined $decode_error;
+    die "driver JSON must be an object (timed_out=$timed_out exit_status=$exit); stderr: $stderr"
+      if ref($facts) ne 'HASH';
+    $facts->{_stderr}    = $stderr;
+    $facts->{_timed_out} = $timed_out;
     $facts->{_exit}      = $timed_out ? 124 : $exit >> 8;
     return $facts;
 };
@@ -372,9 +381,10 @@ SKIP: {
 # a green cell does not prove. Completeness against the driver is
 # the hostile read's judgement; a deleted item or a limit named
 # without its qualification reds here.
+my @limits_heads = $source =~ /^=head1 HARNESS LIMITS$/mg;
 my ($limits) = $source =~ /^=head1 HARNESS LIMITS\n(.*?)^=head1 /ms;
-ok( defined $limits && length($limits) > 1000,
-    '634 POD: one HARNESS LIMITS head stands in t/1191, a real section and not the four lines RESIDUALS carried' );
+ok( @limits_heads == 1 && defined $limits && length($limits) > 1000,
+    '634 POD: exactly one HARNESS LIMITS head stands in t/1191, a real section and not the four lines RESIDUALS carried' );
 $limits //= '';
 my @items = ( split /^=item\s+/m, $limits )[ 1 .. 999 ];
 @items = grep { defined && /\S/ } @items;
