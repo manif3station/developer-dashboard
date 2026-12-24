@@ -8,6 +8,7 @@ our $VERSION = '6.59';
 use Digest::MD5 qw(md5_hex);
 use Encode qw(encode);
 use Errno qw(ENOENT);
+use Cwd ();
 use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
 use File::Spec;
@@ -164,15 +165,34 @@ sub home_runtime_root {
     return $self->_ensure_dir( $self->home_runtime_path );
 }
 
+# _resolved_layer_parent($parent)
+# Converts an answerable Windows drive-relative parent to an absolute
+# spelling before a runtime-layer name is appended, preserving junction
+# aliases and preventing a bare drive from becoming its root.
+# Input: required parent path string.
+# Output: absolute path for an answerable drive-relative spelling, or the
+# supplied spelling for other or unanswerable paths.
+sub _resolved_layer_parent {
+    my ($parent) = @_;
+    return $parent if $^O ne 'MSWin32';
+    return $parent if $parent !~ /\A([A-Za-z]:)(?![\\\/])/;
+
+    my $drive_cwd = Cwd::getdcwd($1);
+    return $parent if !defined $drive_cwd || $drive_cwd eq '';
+
+    my $resolved = File::Spec->rel2abs($parent);
+    return File::Spec->file_name_is_absolute($resolved) ? $resolved : $parent;
+}
+
 # _layer_dir_for($parent)
 # Resolves which directory name a runtime layer under $parent actually uses:
 # .developer-dashboard if it exists, .d2 as a fallback when only .d2 exists
 # (DD-809), or .developer-dashboard's path when NEITHER exists yet - a fresh
 # layer is always created under the long name, never the alias, so this is
 # the write-target name too, not only a read-time lookup.
-# On Windows, resolve a bare drive-relative parent before appending the layer
-# name. Appending to C: first changes its meaning to the drive root, and can
-# split the layer from the current directory that C: identifies.
+# On Windows, resolve an answerable drive-relative parent before appending the
+# layer name. Bare C: otherwise changes meaning to the drive root, and a
+# relative junction spelling must keep its alias while becoming absolute.
 # Within a runtime-layer operation scope, reuse the first name choice for a
 # parent so all lookups in that operation see one consistent filesystem view.
 # Input: required non-empty parent directory path string.
@@ -182,11 +202,7 @@ sub _layer_dir_for {
     die "Runtime layer parent path is required\n"
       if !defined $parent || ref($parent) || $parent eq '';
 
-    if ( $^O eq 'MSWin32' && $parent =~ /\A[A-Za-z]:\z/ ) {
-        my $resolved = Developer::Dashboard::PathIdentity::_path_identity(
-            $parent, empty_fallback => 1 );
-        $parent = $resolved if File::Spec->file_name_is_absolute($resolved);
-    }
+    $parent = _resolved_layer_parent($parent);
 
     my $scope = $self->{_runtime_layer_candidate_scope};
     my $cache;
@@ -217,6 +233,7 @@ sub _existing_layer_dirs_for {
     my ( $self, $parent ) = @_;
     die "Runtime layer parent path is required\n"
       if !defined $parent || ref($parent) || $parent eq '';
+    $parent = _resolved_layer_parent($parent);
     my $scope = $self->{_runtime_layer_candidate_scope};
     if ( ref($scope) eq 'HASH' ) {
         my $key = 'S' . $parent;

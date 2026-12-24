@@ -1738,12 +1738,29 @@ static char *resolved_home_from_env(void) {
     return NULL;
 }
 
+/* Resolve an answerable Windows drive-relative parent to an absolute
+   spelling before appending a runtime-layer name. Keep its junction spelling;
+   the identity walk resolves that spelling after the layer name is added. */
+static char *resolved_layer_parent(const char *parent) {
+#ifdef _WIN32
+    if (ps1_root_len(parent) == 2) {
+        char drive_cwd[4096];
+        int drive = toupper((unsigned char)parent[0]) - 'A' + 1;
+        if (_getdcwd(drive, drive_cwd, sizeof drive_cwd))
+            return ps1_rel2abs_canon(drive_cwd, parent + 2);
+    }
+#endif
+    return xstrdup(parent);
+}
+
 /* _layer_dir_for: .developer-dashboard, else .d2 when only it exists. */
 static char *layer_dir_for(Paths *p, const char *parent) {
     (void)p;
-    char *primary = catdir2(parent, ".developer-dashboard");
-    if (fs_is_dir(primary)) return primary;
-    char *alias = catdir2(parent, ".d2");
+    char *resolved_parent = resolved_layer_parent(parent);
+    char *primary = catdir2(resolved_parent, ".developer-dashboard");
+    if (fs_is_dir(primary)) { free(resolved_parent); return primary; }
+    char *alias = catdir2(resolved_parent, ".d2");
+    free(resolved_parent);
     if (fs_is_dir(alias)) { free(primary); return alias; }
     free(alias);
     return primary;
@@ -1754,8 +1771,10 @@ static char **existing_layer_dirs_for(Paths *p, const char *parent, int *n_out) 
     (void)p;
     char **out = NULL;
     int n = 0;
-    char *primary = catdir2(parent, ".developer-dashboard");
-    char *alias = catdir2(parent, ".d2");
+    char *resolved_parent = resolved_layer_parent(parent);
+    char *primary = catdir2(resolved_parent, ".developer-dashboard");
+    char *alias = catdir2(resolved_parent, ".d2");
+    free(resolved_parent);
     if (fs_is_dir(primary)) str_list_push(&out, &n, primary); else free(primary);
     if (fs_is_dir(alias)) str_list_push(&out, &n, alias); else free(alias);
     *n_out = n;
