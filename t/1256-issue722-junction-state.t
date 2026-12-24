@@ -1064,7 +1064,14 @@ elsif ( $mode eq 'runtime-details' ) {
         workspace_roots => [ $a[2] ], project_roots => [ $a[2] ]
     );
     my $root = $paths->runtime_root;
-    print "home=$a[1]\nruntime_root=$root\nidentity="
+    my @layers = $paths->runtime_layers;
+    my $home_layer = $paths->home_runtime_path;
+    print "home=$a[1]\ncwd=$a[2]\nhome_identity="
+      . Developer::Dashboard::PathIdentity::_path_identity(
+          $a[1], empty_fallback => 1 )
+      . "\nhome_layer=$home_layer\nruntime_layers="
+      . join( "\n", @layers )
+      . "\nruntime_root=$root\nidentity="
       . Developer::Dashboard::PathIdentity::_path_identity(
           $root, empty_fallback => 1 )
       . "\nkey=" . $paths->state_root_key;
