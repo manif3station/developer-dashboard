@@ -1,5 +1,9 @@
 6.59  2026-12-14
 
+  - Drive-relative runtime-layer lookup now keeps the captured drive
+    explicit when asking Cwd for its current directory, so the Windows
+    junction-state test can continue through state-root verification.
+
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in

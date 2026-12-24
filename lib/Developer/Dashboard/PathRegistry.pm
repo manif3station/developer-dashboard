@@ -175,9 +175,10 @@ sub home_runtime_root {
 sub _resolved_layer_parent {
     my ($parent) = @_;
     return $parent if $^O ne 'MSWin32';
-    return $parent if $parent !~ /\A([A-Za-z]:)(?![\\\/])/;
+    my ($drive) = $parent =~ /\A([A-Za-z]:)(?![\\\/])/;
+    return $parent if !defined $drive;
 
-    my $drive_cwd = Cwd::getdcwd($1);
+    my $drive_cwd = Cwd::getdcwd($drive);
     return $parent if !defined $drive_cwd || $drive_cwd eq '';
 
     my $resolved = File::Spec->rel2abs($parent);

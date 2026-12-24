@@ -13,6 +13,9 @@
   `.developer-dashboard` was appended before path resolution. Runtime-layer
   paths now resolve answerable drive-relative homes first, preserving the
   drive's current directory.
+- The different-drive junction check could terminate while deriving the
+  state-root key because `getdcwd` received Perl's dynamic match variable.
+  The captured drive is now stored explicitly before the call.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
