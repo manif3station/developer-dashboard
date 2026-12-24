@@ -167,7 +167,10 @@
   plain-text source, and Edit this page opens the
   editor. Disk-backed skill pages follow the same
   routes; typed skill Play renders keep their
-  existing in-memory source door.
+  existing in-memory source door. Share adds
+  dd_render=1 when a page id ends in /source or
+  /edit, preventing the route suffix from opening
+  the source or editor route instead of the render.
 
 
 ## 6.57

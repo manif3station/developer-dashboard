@@ -8085,6 +8085,10 @@ sub _top_chrome_html {
       && ( $source_kind eq 'saved' || $source_kind eq 'skill' )
       && !$page->{meta}{in_memory_skill_render};
     my $share = $readonly ? '' : ( $saved_render ? ( $urls->{render} || '' ) : ( $urls->{edit} || '' ) );
+    # A rendered page id ending in /source or /edit collides with
+    # the source and editor routes. Keep the render marker on its
+    # Share href so following the link dispatches the page itself.
+    $share .= '?dd_render=1' if $saved_render && $share =~ m{/(?:source|edit)\z};
     my $play  = $readonly ? '' : ( $urls->{render} || '' );
     my $src   = $readonly ? '' : ( $urls->{source} || '' );
     my $ctx   = $page->{meta}{request_context} || {};

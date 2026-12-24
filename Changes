@@ -153,7 +153,10 @@ Unreleased
     and expose an Edit this page link. Disk-backed
     skill renders follow the same doors while
     typed skill Play renders retain their in-memory
-    source behavior.
+    source behavior. Share adds dd_render=1 for
+    page ids ending in /source or /edit so those
+    links keep the render route; ordinary Share
+    URLs remain unchanged.
 
 6.58  2026-12-12
 

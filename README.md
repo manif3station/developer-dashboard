@@ -784,8 +784,11 @@ Open a saved page at its rendered route, `/app/<id>`. On a saved
 page render, Share or Bookmark This Page links to that canonical render,
 View Source opens the plain-text `/app/<id>/source` route, and
 Edit this page opens `/app/<id>/edit`. Nested page ids keep their
-path segments, and encoded characters are escaped once. These rendered-page
-links do not change the root editor's existing Share link. A skill Play POST
+path segments, and encoded characters are escaped once. If an id ends in
+`/source` or `/edit`, its Share link adds `?dd_render=1` so the dispatcher
+opens the rendered page instead of the colliding source or editor route;
+ordinary Share URLs remain unchanged. These rendered-page links do not change
+the root editor's existing Share link. A skill Play POST
 renders typed content in memory, so its existing View Source door stays on
 the editor route; the source route reads the stored skill file instead.
 
