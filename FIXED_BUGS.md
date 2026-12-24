@@ -9,6 +9,10 @@
   walk to `abs_path`, which can return the current directory and key the wrong
   state tree. The Perl identity now keeps the walk unresolved and preserves
   the supplied spelling.
+- A Windows drive-relative home could change meaning when
+  `.developer-dashboard` was appended before path resolution. Runtime-layer
+  paths now resolve answerable drive-relative homes first, preserving the
+  drive's current directory.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

@@ -110,11 +110,12 @@ jobs:
         env:
           PERL_MM_USE_DEFAULT: '1'
         run: |
+          perl_site_bin=$(perl -MConfig -e 'print $Config{installsitebin}')
+          export PATH="$perl_site_bin:$HOME/perl5/bin:$PATH"
           if ! command -v cpanm >/dev/null 2>&1; then
             cpan -T App::cpanminus
-            export PATH="$HOME/perl5/bin:$PATH"
+            export PATH="$perl_site_bin:$HOME/perl5/bin:$PATH"
           fi
-          export PATH="$HOME/perl5/bin:$PATH"
           perl_arch=$(perl -MConfig -e 'print $Config{archname}')
           export PERL5LIB="$HOME/perl5/lib/perl5/$perl_arch:$HOME/perl5/lib/perl5${PERL5LIB:+:$PERL5LIB}"
           echo "PERL5LIB=$PERL5LIB" >> "$GITHUB_ENV"

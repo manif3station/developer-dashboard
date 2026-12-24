@@ -912,9 +912,9 @@ END { system 'subst', "$subst_cleanup:", '/d' if $subst_cleanup }
 #     wherever cell 16 stages; the only skips are cell 16's own
 #     named arms.
 SKIP: {
-    skip 'bare drive is a Windows class, unrun on this leg', 15 if !$WIN;
+    skip 'bare drive is a Windows class, unrun on this leg', 16 if !$WIN;
     my $b = _cell_base();
-    skip 'bare drive unstageable: the cell base is not on a drive letter, named unrun', 15
+    skip 'bare drive unstageable: the cell base is not on a drive letter, named unrun', 16
       if $b !~ /\A([A-Za-z]):\\/;
     my $spelling = $1 . ':';
     my $cwd = File::Spec->catdir( $b, 'work' );
@@ -922,6 +922,12 @@ SKIP: {
                         state => File::Spec->catdir( $b, 'state' ) );
     my $restore = Cwd::getcwd();
     chdir $b or die "chdir $b: $!";
+    my $bare_paths = Developer::Dashboard::PathRegistry->new(
+        home => $spelling, cwd => $cwd,
+        workspace_roots => [$cwd], project_roots => [$cwd] );
+    is( $bare_paths->home_runtime_path,
+        File::Spec->catdir( $b, '.developer-dashboard' ),
+        'bare drive home: the runtime layer is joined to the drive current directory' );
     diag 'premise bare drive: spelling=' . $spelling
       . ' process cwd=' . Cwd::getcwd() . ' identity=' . _identity($spelling);
     ok( -d $spelling, 'premise bare drive: the bare spelling is a directory from this cwd' );
@@ -963,9 +969,9 @@ SKIP: {
 #     drive-relative resolves per-drive by the CRT or a proven
 #     equivalent, outcome bound here.
 SKIP: {
-    skip 'different drive is a Windows class, unrun on this leg', 25 if !$WIN;
+    skip 'different drive is a Windows class, unrun on this leg', 26 if !$WIN;
     my $b = _cell_base();
-    skip 'different drive unstageable: the cell base is not on a drive letter, named unrun', 25
+    skip 'different drive unstageable: the cell base is not on a drive letter, named unrun', 26
       if $b !~ /\A([A-Za-z]):\\/;
     my $base_drive = uc $1;
     my ( $letter, $xbase, $gone, $subst, $unique );
@@ -1000,7 +1006,7 @@ SKIP: {
         }
     }
     diag 'premise different drive staging: ' . ( length $evidence ? $evidence : '<none>' );
-    skip 'different drive unstageable on this leg: no subst letter and no writable second drive, evidence above, named unrun', 25
+    skip 'different drive unstageable on this leg: no subst letter and no writable second drive, evidence above, named unrun', 26
       if !$letter;
     ok( $letter ne $base_drive,
         "premise different drive: drive $letter staged, not the process drive $base_drive" );
@@ -1049,6 +1055,13 @@ elsif ( $mode eq 'key' ) {
         workspace_roots => [ $a[2] ], project_roots => [ $a[2] ]
     )->state_root_key;
 }
+elsif ( $mode eq 'home-runtime-path' ) {
+    require Developer::Dashboard::PathRegistry;
+    print Developer::Dashboard::PathRegistry->new(
+        home => $a[0], cwd => $a[1],
+        workspace_roots => [ $a[1] ], project_roots => [ $a[1] ]
+    )->home_runtime_path;
+}
 else { die "unknown probe mode $mode" }
 PROBE722
     close $pfh or die "$probe: $!";
@@ -1081,6 +1094,9 @@ PROBE722
     diag "premise different drive: spelling=$spelling identity=$home decoy=$decoy";
     isnt( $home, File::Spec->canonpath($spelling),
         'premise different drive: real identity and supplied spelling differ, so a supplied fallback reds' );
+    is( _norm( $child_perl->( 'home-runtime-path', $spelling, $cwd ) ),
+        _norm( File::Spec->catdir( $home, '.developer-dashboard' ) ),
+        'different-drive junction home: the runtime layer is joined after resolving the drive-relative home' );
     isnt( $child_perl->( 'key', $state, $spelling, $cwd ),
           $child_perl->( 'key', $state, $decoy, $cwd ),
         'premise different drive: the Perl key differs from the process-cwd decoy, so strip-drive keys the wrong tree and reds' );
@@ -1506,8 +1522,10 @@ and UNC controls, plus the 722 and 723 composition: an
 extended-length junction home, an extended 8.3 spelling with
 the Perl answer derived in-cell, and a drive-relative junction
 home same-drive, bare and on a different drive, which worked
-before the walk and must not regress, a junction before a
-dot-dot in a non-absolute spelling judged by Perl lexical
+before the walk and must not regress. Runtime-layer names are
+appended after resolving answerable drive-relative homes. The
+test also covers a junction before a dot-dot in a non-absolute
+spelling judged by Perl lexical
 collapse, and a drive the CRT cannot answer for, where the
 supplied spelling stands in both engines and a cwd coincidence
 tree is never adopted (a stale per-drive cwd the CRT answers

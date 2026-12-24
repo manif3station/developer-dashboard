@@ -97,6 +97,9 @@ small self-contained runtime:
   derives a hashed state-root key. An unresolved Perl walk remains
   unresolved: passing its undefined result to `abs_path` could return
   the current directory and key an unrelated state root on Windows.
+  Answerable drive-relative homes are resolved before the runtime-layer
+  name is appended, keeping `C:` at that drive's current directory rather
+  than the drive root.
 - **A git metadata reader** - `HEAD`, loose refs and `packed-refs`
   read straight off disk, detached HEAD resolved to the matching
   origin ref or short id. The prompt never forks `git`.
