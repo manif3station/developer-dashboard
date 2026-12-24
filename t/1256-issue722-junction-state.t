@@ -91,6 +91,20 @@ require Developer::Dashboard::IndicatorStore;
 require Developer::Dashboard::PathIdentity;
 require Cwd;
 
+# An undefined symlink walk means this spelling cannot be answered.
+# abs_path(undef) can resolve to cwd, so keep the supplied spelling.
+{
+    no warnings qw(once redefine);
+    local *Developer::Dashboard::PathIdentity::_resolve_symlinks = sub { return; };
+    is(
+        Developer::Dashboard::PathIdentity::_path_identity(
+            'Z:leaf722', empty_fallback => 1
+        ),
+        File::Spec->canonpath('Z:leaf722'),
+        'an unresolved Perl walk preserves the supplied drive-relative spelling'
+    );
+}
+
 # Bounded poll and kill on every leg, the CommandRunner
 # await_windows_command shape: Windows dispatches Perl alarm
 # emulation only at operation boundaries (t/122), so an alarm
@@ -1497,8 +1511,9 @@ dot-dot in a non-absolute spelling judged by Perl lexical
 collapse, and a drive the CRT cannot answer for, where the
 supplied spelling stands in both engines and a cwd coincidence
 tree is never adopted (a stale per-drive cwd the CRT answers
-identically to both engines is named bound, not run). AC2
-runtime.json bytes are
+identically to both engines is named bound, not run). The
+undefined-walk guard also proves that C<abs_path(undef)> cannot
+select the current directory. AC2 runtime.json bytes are
 strict on Windows in every linked cell. Unstageable classes -
 device and extended UNC spellings, unreadable reparse
 data, drive-root home, UNC where the bounded share probe times out or

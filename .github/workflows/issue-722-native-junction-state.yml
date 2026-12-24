@@ -117,6 +117,7 @@ jobs:
           export PATH="$HOME/perl5/bin:$PATH"
           perl_arch=$(perl -MConfig -e 'print $Config{archname}')
           export PERL5LIB="$HOME/perl5/lib/perl5/$perl_arch:$HOME/perl5/lib/perl5${PERL5LIB:+:$PERL5LIB}"
+          echo "PERL5LIB=$PERL5LIB" >> "$GITHUB_ENV"
           cpanm --verbose --notest JSON::XS File::ShareDir::Install
 
       - name: Build native XS extension

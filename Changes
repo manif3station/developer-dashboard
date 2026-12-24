@@ -49,6 +49,11 @@
     runtime-layer candidates after finding a
     matching root, avoiding a small leak on each
     matching permission check.
+  - An unanswerable Windows drive-relative path
+    could fall through `abs_path(undef)` to the
+    current directory and key the wrong state tree.
+    The Perl identity now keeps that path unresolved
+    and falls back to its supplied spelling.
   - Housekeeping in the distribution: SECURITY.md
     is excluded from the tarball beside
     SECURITY_CHECKS.md.

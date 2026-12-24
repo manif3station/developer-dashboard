@@ -5,6 +5,10 @@
 - The C prompt engine retained unvisited runtime-layer candidate strings
   after finding a matching root. It now frees the remaining strings before
   returning the match.
+- An unanswerable Windows drive-relative path could pass an undefined symlink
+  walk to `abs_path`, which can return the current directory and key the wrong
+  state tree. The Perl identity now keeps the walk unresolved and preserves
+  the supplied spelling.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

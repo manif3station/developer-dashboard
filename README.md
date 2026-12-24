@@ -458,6 +458,9 @@ Windows directory junctions as the Perl path registry. A junctioned home or
 ancestor therefore resolves to one state-root identity in both engines; the
 walk preserves the supplied spelling where the Windows target cannot be
 resolved instead of inventing a different root.
+An unresolved Perl walk is not passed to `abs_path`: on Windows,
+`abs_path(undef)` can return the current directory and silently key an
+unrelated state root.
 
 The aggregate `d2 paths` inventory shares its runtime-layer candidate
 list only for the duration of that one inventory call. This avoids repeating

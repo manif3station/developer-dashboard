@@ -144,7 +144,13 @@ sub _path_identity {
     die "_path_identity requires an explicit empty_fallback => 1|0 parameter\n"
         if !defined $empty_fallback;
 
-    my $resolved = eval { abs_path( _resolve_symlinks($path) ) };
+    # Keep an unresolved walk distinct from the current directory. On
+    # Windows, abs_path(undef) can return cwd(), which would turn an
+    # unanswerable drive-relative spelling into an unrelated state root.
+    my $walked = eval { _resolve_symlinks($path) };
+    my $resolved = defined $walked && $walked ne ''
+      ? eval { abs_path($walked) }
+      : undef;
     if ($empty_fallback) {
         # abs_path returns forward slashes on Windows while File::Spec spells
         # paths with backslashes, so hand the resolved path through canonpath:
