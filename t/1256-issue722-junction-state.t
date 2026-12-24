@@ -1133,6 +1133,13 @@ PROBE722
         'premise different drive: the Perl key differs from the process-cwd decoy, so strip-drive keys the wrong tree and reds' );
     my $fx = _fixture( label => 'different drive', home => $home, cwd => $cwd,
                        state => $state );
+    # Fixture construction uses absolute paths on the substituted
+    # drive and can update this process's per-drive directory. Restore
+    # the staged shell state before launching the application probe so
+    # the child receives the same drive context as the premise above.
+    $ENV{"=$letter:"} = $xbase;
+    is( _norm( $child_perl->( 'dcwd', "$letter:" ) ), _norm($xbase),
+        'premise different drive: child receives the reset staged drive directory' );
     diag 'different drive registry details: '
       . $child_perl->( 'runtime-details', $state, $spelling, $cwd );
     is( $child_perl->( 'key', $state, $spelling, $cwd ), $fx->{key},
