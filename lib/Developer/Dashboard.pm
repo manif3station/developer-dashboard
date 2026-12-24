@@ -219,6 +219,94 @@ appear in the browser and shell prompt.
 
 =item *
 
+B<WebSocket close handling> preserves a received close status and reason.
+Invalid UTF-8 text is never routed and closes with code 1007. These close
+frames drain behind buffered output within the existing bounded deadline, so
+one partial write does not discard the close; a malformed one-byte close
+gets a bounded 1002 protocol-error close. Reserved close statuses are rejected
+with 1002, and invalid UTF-8 close reasons with 1007. Explicit reconnects
+replay retained subscriptions on the successor socket; stale-listener
+declarations are deferred to that socket to prevent duplicate command runs.
+Producer envelopes carry a run identifier so delayed output from an earlier
+command run cannot confirm a later replacement declaration.
+At the drain cap, ordinary peer closes cannot displace pending server eviction
+or overflow closes, and an output-loss close keeps its 4002 classification.
+Invalid UTF-8 after an overflow latch also keeps 4002; invalid text without a
+prior output loss still closes with 1007.
+At a mixed drain cap, the oldest ordinary drain is selected first; only
+server-owned eviction and overflow closes can claim priority, never a peer
+close that echoes those status codes. Input for a command remains locally
+refused after reconnect until the successor socket transmits its declaration
+or its shared attach. A deduplicated command entry becomes sendable once that
+attach is transmitted. A live named command explicitly
+resubscribed by a stale-state listener replays its requested spelling rather
+than an attach. If a close-state listener closes and reconnects while the old
+close is being published, that old completion cannot arm a retry in the new
+session. Reviving an unsubscribed sibling after a shared attach clears its old
+rejoin mark, and a stale named resubscribe clears the earlier close snapshot
+before retirement so the successor sends the requested declaration.
+If an open-state callback closes and immediately reconnects, the retired
+handler stops before replay so only the successor sends declarations.
+Named declarations revived during stale recovery replay in the page's latest
+declaration order, so the final replacement remains the run selected by the
+page. Declarations made by reconnected-state callbacks join that ordered replay,
+preserving page order when older declarations are pending. A named command
+explicitly resubscribed by a reconnected-state callback is staged as a fresh
+declaration with its requested spelling, rather than replaying an attach for
+the previous run. Unsubscribe and resubscribe send a leading leave only when
+the current socket has transmitted or rejoined that entry; this avoids a
+server refusal for a declaration the successor has not sent yet, while stale
+recovery retains the old socket's captured hold state. A displaced entry is
+the exception: its resubscribe sends a leave on an open successor to retire
+the server-side hold, tracking any refusal separately. A replacement's
+historical acceptance remains separate from current-socket transmission: withdrawing a
+deduplicated sibling after an attach clears the shared hold, allowing the
+remaining spelling to declare a fresh run. An output frame confirms that the
+server stood the new run; a refusal rejects it. If the socket closes without
+either response, an offline withdrawal reattaches the previous live spelling
+on the successor, declaring it only if the attach is refused because no run
+stands. Withdrawing an unconfirmed replacement on an open socket also attaches
+first and declares the previous spelling only after refusal. If a newer spelling
+has been sent before that refusal arrives, the older spelling is not declared
+over it. A send alone cannot retire a run the server may not have replaced.
+Withdrawing a confirmed replacement still retires the older spelling it
+displaced. Repeated attach attempts carry a decimal C<#attempt-id> suffix and
+the no-standing-run refusal echoes that id. Other refusal paths may omit it,
+so raw clients use the echoed attach identity when the field is absent; a
+delayed refusal cannot answer a later restoration. For a command name
+containing a literal C<#>, the
+bridge carries the attempt id as C<?attach_attempt_id=E<lt>decimal-idE<gt>> so
+the command name stays intact. Only the latest refusal record per attach
+identity is retained; earlier replies cannot answer a later attempt. Refusal
+correlation preserves command names that contain line breaks. A source
+frame delivered through shared attach fan-out still reaches each page
+subscription, while one pending C<runCommand> call collects that frame only
+once. A redeclared command waits for an acknowledgement carrying the exact
+producer C<run_id> before output can confirm it, so queued frames from an
+earlier run cannot confirm a fresh declaration. Producer C<run_id> values
+include the server generation
+and producer sequence; the bridge reads them from the envelope, not from the
+application payload, when judging delayed output. Within one server generation,
+the bridge also tracks the newest producer sequence for each named command
+group, so an earlier spelling's delayed frame cannot confirm a later declaration
+after a newer spelling's run has been observed. A fresh restoration attach
+keeps its restored spelling live as the withdrawn shared hold is retired.
+Entering the bounded close
+drain also releases any incomplete fragmented input payload.
+Elapsed-time checks use a monotonic clock. The protocol ping and application
+heartbeat use min(liveness_seconds / 3, 15 seconds), keeping the browser-visible
+heartbeat within its 45-second stale window even when an embedding caller widens
+the server bound.
+The real-server browser proof checks both protocol pings and application
+heartbeat envelopes with the production default bound, so protocol traffic
+alone cannot hide a missing browser-visible heartbeat.
+Stale listeners can declare a fresh short-form command for replay, while
+subscriptions declared during reconnect are sent only once. Delayed close
+events from a socket retired by an explicit close cannot arm recovery in a
+later connection session.
+
+=item *
+
 B<Project configuration> for path aliases, command extensions, API settings,
 and Docker Compose overlays, with project settings layered over shared settings.
 

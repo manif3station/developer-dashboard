@@ -1,3 +1,87 @@
+Unreleased
+
+  - WebSocket close frames now preserve the received status and reason and
+    drain under backpressure. Invalid UTF-8 text still closes with 1007, and
+    its close frame now uses the same bounded drain instead of a one-shot
+    flush followed by an immediate drop. A malformed one-byte close payload
+    now receives a bounded 1002 protocol-error close. Reserved status codes
+    receive 1002, invalid UTF-8 close reasons receive 1007, and valid close
+    payloads are echoed unchanged.
+    Ordinary peer closes cannot displace pending 4001 or 4002 drains. At a
+    mixed drain cap, the oldest ordinary drain is selected first, and only
+    server-owned eviction or overflow closes can claim priority; peer-supplied
+    4001 or 4002 statuses remain ordinary. A pending output-overflow latch
+    keeps its 4002 close classification when a peer close or invalid text
+    arrives next. Invalid text without a prior output-loss latch still closes
+    with 1007.
+  - WebSocket liveness uses monotonic elapsed time, caps both heartbeat frames
+    at 15 seconds for the browser stale window, and preserves declarations
+    made by stale and reconnected state listeners without duplicate replay.
+    Stale-listener declarations wait for the successor socket, and explicit
+    reconnects replay retained subscriptions on their new socket. A live
+    named command explicitly resubscribed from a stale listener replays its
+    requested spelling instead of an attach. A close-state callback that
+    closes and reconnects cannot let the old close completion arm a retry in
+    the new session. Input remains refused locally after reconnect until the
+    successor sends its declaration or shared attach. A deduplicated command
+    entry becomes sendable after its shared attach is transmitted. Reviving an
+    unsubscribed shared-attach sibling clears its old rejoin mark, and a stale
+    named resubscribe clears the old close snapshot before retirement so the
+    successor sends the requested declaration. Liveness documentation now
+    states the capped beat and monotonic elapsed-time behaviour accurately.
+    An open-state callback that closes and reconnects cannot let the retired
+    handler send or mark subscriptions before successor replay. The native
+    proof also watches both liveness drivers in its path filter. Stale recovery
+    now sends revived named declarations in page declaration order. Offline
+    withdrawal now attaches the previous spelling after an unconfirmed
+    replacement, and declares it only if the attach is refused because no run
+    stands. An open-socket withdrawal also attaches first and declares only
+    after refusal. A delayed attach refusal cannot declare an older spelling
+    over a newer live spelling already sent on that socket. Confirmed
+    replacements still retire the spelling they displaced.
+    Attach refusals now resolve through the socket's recorded attach target;
+    only replacement-withdrawal recovery may declare after a no-run refusal.
+    Restored attach recipients remain eligible for cross-spelling output and
+    closing frames. Producer envelopes carry a run id so delayed output from a
+    previous run cannot confirm a later declaration of the same spelling; the
+    id includes the server generation and is read from envelope metadata, not
+    application payload. The bridge tracks the newest producer sequence across
+    spellings in each named command group, so an unseen earlier run cannot
+    confirm a later declaration after a newer run has been observed. Repeated
+    attach requests use distinct correlation ids,
+    so an earlier refusal cannot take a later restoration's fallback authority.
+    The bridge retains only the latest refusal record per attach identity.
+    Command names containing a literal hash carry attempt metadata separately,
+    preserving the exact command identity through reconnect; attempt parsing
+    also accepts line breaks in command names. Shared-hold cleanup preserves
+    the entry restored by a new attach. A frame delivered
+    to multiple page subscriptions through attach fanout is collected once by
+    each pending runCommand call.
+    Redeclarations wait for a server acknowledgement tied to the exact request
+    and producer run before queued output can confirm them.
+    A cancelled attach refusal cannot disable a fresh target, and fanout also
+    preserves direct delivery to a live spelling that was not attached.
+    Bounded close drains release incomplete
+    fragmented input. Declarations from reconnected-state callbacks join the
+    ordered replay, preserving page order when older declarations are pending.
+    A named resubscribe from a reconnected-state callback now clears stale
+    standing and spelling evidence and joins replay as a fresh declaration.
+    Leave verbs are sent only for entries held by the current socket, with
+    stale recovery retaining evidence for a leave on its retiring socket;
+    displaced-entry recovery keeps its separate leave and refusal tracking.
+    Withdrawing a
+    deduplicated sibling after a shared attach now uses current-socket evidence
+    to clear the remaining sibling's local liveness. Windows native proof now
+    requires Node so skipped client
+    assertions cannot count as a pass. The macOS ARM64 proof now uses GitHub's
+    current macOS 26 native runner after the macOS 15 job remained unassigned
+    and was cancelled without running tests. The malformed-close backpressure
+    check accepts either a still-draining client or a client already dropped
+    after its exact 1002 frame was fully sent; it still rejects any other wire
+    output. The real-server liveness test now requires a valid browser-visible
+    application heartbeat envelope as well as a protocol ping under the
+    production default bound, so a ping-only regression cannot pass Phase A.
+
 6.59  2026-12-14
 
   - The editor no longer offers an uneditable standing bookmark

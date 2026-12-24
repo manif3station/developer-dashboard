@@ -1,5 +1,96 @@
 # Fixed Bugs
 
+## Unreleased
+
+- A reconnect attach refusal could restart a finished command, target a stale
+  withdrawn spelling, or leave a restored subscription without cross-spelling
+  output. Attach attempts now record their recipient and fallback authority;
+  only replacement-withdrawal recovery may declare after an attach refusal.
+  Correlation ids distinguish repeated attach attempts, and cancelled refusals
+  cannot affect a fresh declaration. Producer run ids include the server
+  generation and are read from the envelope, so delayed output cannot confirm
+  a later declaration of the same spelling or a later named spelling after its
+  producer sequence has been observed. Fanout delivers to every attached
+  recipient and preserves direct delivery to other live spellings. A pending
+  one-shot run collects each source frame once even when fanout reaches both
+  its original subscription and a replacement watch. Repeated no-ack attach
+  attempts retain only the latest refusal record per base identity, and
+  command names containing a literal hash use separate attempt metadata so
+  reconnect does not change the command name. A redeclaration waits for its
+  exact server acknowledgement and producer run id before old queued output
+  can confirm it. Attach refusal correlation accepts command names containing
+  line breaks, and shared-hold cleanup keeps a previous spelling live after a
+  fresh restoration attach.
+
+- The real-server liveness proof could pass while protocol pings were still
+  working even if browser-visible application heartbeats stopped. Phase A now
+  validates a sequenced `ws:liveness` application envelope from the server
+  under the production default bound.
+
+- WebSocket close handling could discard the 1007 invalid-text close or
+  replace a client close payload with an empty frame when the peer applied
+  backpressure. Both paths now preserve the required close payload and use
+  the bounded drain. A one-byte close payload is rejected with a bounded
+  1002 protocol-error close. Reserved status codes and invalid UTF-8 close
+  reasons are rejected with bounded 1002 and 1007 responses respectively.
+  Ordinary client closes could displace pending server eviction drains, and a
+  close arriving after output overflow could hide the 4002 signal; both paths
+  now preserve the server close classification. A mixed drain cap now selects
+  an ordinary drain before a priority drain, and client-supplied 4001 or 4002
+  status codes cannot claim server priority. Invalid UTF-8 received after an
+  output-overflow latch also keeps its 4002 loss classification; invalid text
+  without a prior loss still closes with 1007.
+- WebSocket wall-clock changes could distort receive-silence eviction, wider
+  embedding bounds could let the browser mark an otherwise healthy connection
+  stale, and synchronous stale/reconnected listeners could lose or duplicate
+  short-form subscription declarations. Monotonic timing, a capped shared
+  liveness beat, and lifecycle-aware replay now cover those cases.
+- Explicitly resubscribing a live named command from a stale listener could
+  replay an attach instead of the requested spelling. The successor now
+  declares that requested run, and a re-entrant close-state callback cannot
+  arm an old retry in a newly connected session. Input is refused locally
+  after reconnect until the successor sends its declaration or shared attach,
+  so it cannot reach the retiring run or an unready successor. A deduplicated
+  command entry becomes sendable after its shared attach is transmitted.
+  Reviving an unsubscribed shared-attach sibling now clears its old rejoin
+  mark, and a stale named resubscribe clears the old close snapshot before
+  retirement so the successor sends the requested declaration. Liveness
+  documentation now describes the capped beat and monotonic elapsed time.
+  An open-state callback that closes and reconnects cannot let the retired
+  handler send or mark subscriptions before successor replay. The native
+  proof path filter covers both ticket liveness drivers. A replacement sent
+  before a socket drop could retire the previous spelling even when the server
+  never processed it. Offline withdrawal now attaches the prior spelling and
+  declares it only if the attach is refused because no run stands; an
+  open-socket withdrawal also attaches first and declares only after refusal.
+  A delayed attach refusal cannot declare an older spelling over a newer live
+  spelling already sent on that socket.
+  Confirmed replacements still retire the spelling they displaced. Stale recovery sends revived named
+  spellings in the page's declaration order.
+  Declarations made by reconnected-state callbacks now join that order instead
+  of overtaking older pending declarations. A deduplicated sibling's historical
+  replacement acceptance no longer hides that it was not transmitted on the
+  current socket, so withdrawing it after a shared attach clears the remaining
+  sibling's local liveness and permits a fresh declaration.
+  A named resubscribe made during the reconnected callback now clears the old
+  close snapshot and wire spelling and joins ordered replay as a fresh
+  declaration. Leave verbs are sent only when the current socket holds the
+  entry, while stale recovery retains the retiring socket's captured hold
+  state. Displaced-entry recovery keeps its separate leave and refusal
+  tracking. Native drain observation waits longer only while filler remains
+  unread, preventing pending filler from counting as a completed close frame.
+  Bounded close drains clear unfinished fragment payloads, and the Windows
+  proof fails when Node is missing instead of counting skipped client
+  assertions as a pass. The macOS proof now uses GitHub's current native
+  macOS 26 ARM64 runner after the macOS 15 job was cancelled without a runner
+  or test steps.
+- The malformed-close backpressure test required the socket to remain
+  registered even after the complete 1002 response had been sent. The server
+  correctly drops a fully drained connection, so the native macOS test could
+  fail despite receiving the exact protocol-error frame. The test now checks
+  the complete wire response and permits either a pending drain or a completed
+  drop.
+
 ## 6.59
 
 - A truncated or malformed UTF-8 collector label could make the compiled

@@ -2,9 +2,11 @@ use strict;
 use warnings;
 
 use Encode qw(encode_utf8 decode_utf8);
+use Errno ();
 use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
+use IO::Select;
 use Test::More;
 use Config ();
 plan skip_all => 'this perl is built without interpreter threads, so the WebSocket server cannot start here'
@@ -19,6 +21,58 @@ use JSON::PP ();
 
 my $JSON = JSON::PP->new->utf8->allow_nonref;
 
+my $workflow_path = File::Spec->catfile(
+    $Bin, '..', '.github', 'workflows', 'issue-549-native-websocket.yml' );
+SKIP: {
+    skip 'repository workflow metadata is unavailable in a source distribution', 11
+      if !-f $workflow_path;
+    open my $workflow_fh, '<', $workflow_path or die "Cannot read $workflow_path: $!";
+    local $/;
+    my $workflow = <$workflow_fh>;
+    close $workflow_fh or die "Cannot close $workflow_path: $!";
+    my ($tools_step) = $workflow =~ /(^      - name: Require Unix liveness driver tools\n.*?)(?=^      - name:|\z)/ms;
+    ok( defined $tools_step, 'Unix proof has an explicit liveness driver tools check' );
+    like( $tools_step // '', qr/command -v node/,
+        'Unix proof fails clearly if Node is unavailable' );
+    like( $tools_step // '', qr/command -v timeout/,
+        'Unix proof fails clearly if timeout is unavailable' );
+    my ($windows_step) = $workflow =~ /(^      - name: Run Issue 549 liveness tests on Windows\n.*?)(?=^      - name:|\z)/ms;
+    ok( defined $windows_step, 'Windows proof has a dedicated liveness test step' );
+    like( $windows_step // '', qr/\$env:DD_REQUIRE_NODE = '1'/,
+        'Windows proof fails instead of passing when Node is unavailable' );
+    my ($macos_step) = $workflow =~ /(^      - name: Install GNU timeout on macOS\n.*?)(?=^      - name:|\z)/ms;
+    ok( defined $macos_step, 'macOS proof installs GNU timeout before its preflight' );
+    like( $macos_step // '', qr/brew install coreutils/,
+        'macOS proof installs coreutils when the runner lacks timeout' );
+    like( $macos_step // '', qr{libexec/gnubin.*GITHUB_PATH}s,
+        'macOS proof adds the GNU coreutils commands to PATH' );
+    like( $workflow, qr/^  pull_request:\n/m,
+        'native proof runs for the pull request' );
+    unlike( $workflow, qr/^  push:\n/m,
+        'native proof avoids duplicate push and pull request runs' );
+    like( $workflow, qr/runner: macos-26\n/,
+        'macOS proof uses the current native ARM64 runner label' );
+}
+
+my $guide_path = File::Spec->catfile(
+    $Bin, '..', 'lib', 'Developer', 'Dashboard', 'Guide', 'WebSocket.pod' );
+SKIP: {
+    skip 'WebSocket guide is unavailable in a source distribution', 3
+      if !-f $guide_path;
+    open my $guide_fh, '<', $guide_path or die "Cannot read $guide_path: $!";
+    local $/;
+    my $guide = <$guide_fh>;
+    close $guide_fh or die "Cannot close $guide_path: $!";
+    like( $guide,
+        qr/The C<attach_attempt_id> field is optional;/,
+        'WebSocket guide marks attach refusal metadata as optional' );
+    like( $guide, qr/some refusal\s+paths do not include it\./,
+        'WebSocket guide describes refusal paths without attach metadata' );
+    like( $guide,
+        qr/Raw clients correlate through the echoed attach\s+identity when the field is absent/,
+        'WebSocket guide gives raw clients the identity correlation fallback' );
+}
+
 # Issue 549, ruled 17 Dec 2026: decode once at the boundary with
 # invalid sequences replaced by U+FFFD; a server ping rides the
 # liveness beat, any received frame stamps last-received, and 45
@@ -28,6 +82,19 @@ my $JSON = JSON::PP->new->utf8->allow_nonref;
 # of it, as idle_seconds already does for the idle window.
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
+SKIP: {
+    skip 'server not loaded', 3 if !$LOADED;
+    my ( $parsed_attach, $attach_error ) =
+      Developer::Dashboard::WebSocket::_parse_subscription(
+        'ws:attach:literal-hash549:wsfixture549.echo#42?attach_attempt_id=731' );
+    is( $attach_error, undef,
+        'attach attempt metadata is not confused with a literal hash in a command name (issue 549)' );
+    is( $parsed_attach ? $parsed_attach->{identity} : '',
+        'ws:cmd:literal-hash549:wsfixture549.echo#42',
+        'the attach parser preserves the exact hash-bearing command identity (issue 549)' );
+    is( $parsed_attach ? $parsed_attach->{attempt_id} : '', '731',
+        'the attach parser returns query metadata as the attempt id (issue 549)' );
+}
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
@@ -93,6 +160,18 @@ my $server = $LOADED
   ? Developer::Dashboard::WebSocket->new(
     paths => $paths, idle_seconds => 2, liveness_seconds => 6 )
   : undef;
+my $producer_run_id_builder = Developer::Dashboard::WebSocket->can('_producer_run_id');
+ok( $producer_run_id_builder,
+    'producer run ids are built from a helper that accepts the server generation' );
+SKIP: {
+    skip 'producer run id helper is unavailable', 1 if !$producer_run_id_builder;
+    my $first_generation = $producer_run_id_builder->(
+        { server_id => 'ws-test', server_generation => 1 } );
+    my $next_generation = $producer_run_id_builder->(
+        { server_id => 'ws-test', server_generation => 2 } );
+    isnt( $first_generation, $next_generation,
+        'producer run ids differ across server generations even when worker counters restart' );
+}
 my $started = $server && eval { $server->start; 1 };
 ok( $started, 'server starts' ) or diag $@;
 {
@@ -121,7 +200,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 26 if !$started;
+    skip 'server did not start', 27 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -147,11 +226,31 @@ SKIP: {
     ok( ( grep { $_ eq "live \x{00A3}\x{4E2D}" } @live ),
         'a live Unicode line roundtrips too' );
     # A refusal naming a non-ASCII collector keeps its identity.
-    Local::WebSocketProbe::ws_send_text( $sock,
+    my ($refusal_sock) = Local::WebSocketProbe::ws_handshake($port);
+    Local::WebSocketProbe::ws_send_text( $refusal_sock,
         encode_utf8("ws:collector:no-\x{4E2D}") );
-    my @ref = _payloads( Local::WebSocketProbe::ws_collect_text( $sock, 4 ) );
+    my ( @raw_ref, @other_ref );
+    my $ref_deadline = Time::HiRes::time() + 4;
+    while ( Time::HiRes::time() < $ref_deadline ) {
+        my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame(
+            $refusal_sock, $ref_deadline - Time::HiRes::time() );
+        last if !defined $opcode;
+        if ( $opcode == 1 ) {
+            push @raw_ref, $payload;
+        }
+        else {
+            push @other_ref, $opcode . ':' . unpack( 'H*', $payload // '' );
+        }
+        last if $opcode == 8;
+    }
+    my @ref = _payloads(@raw_ref);
     ok( ( grep { ( $_->{identity} // '' ) eq "ws:collector:no-\x{4E2D}" } @ref ),
-        'a non-ASCII refusal answers under its own identity' );
+        'a non-ASCII refusal answers under its own identity' )
+      or diag 'refusal frames: ' . join( ' | ', @raw_ref )
+        . '; control frames: ' . join( ' | ', @other_ref )
+        . '; identities: '
+        . join( ' | ', map { encode_utf8( $_->{identity} // '?' ) } @ref );
+    close $refusal_sock;
     close $sock;
 
     my ($named) = Local::WebSocketProbe::ws_handshake($port);
@@ -185,7 +284,6 @@ SKIP: {
     ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:ws.unicode' } @dead_envs )
           && $server->producer_count('ws:collector:ws.unicode') == 1,
         'half-open premise: the subscription answered and its producer stands' );
-    my $silence_at = Time::HiRes::time();
     Time::HiRes::sleep(9);
     ok( Local::WebSocketProbe::ws_socket_closed( $dead, 5 ),
         'a half-open socket is dropped inside the liveness bound' );
@@ -327,6 +425,23 @@ SKIP: {
       or diag 'evict close: ' . ( defined $evict_close
         ? unpack( 'H*', $evict_close ) : 'none' );
     close $raw;
+    my ($declaration) = Local::WebSocketProbe::ws_handshake(
+        $port, cookie => $COOKIE );
+    Local::WebSocketProbe::ws_send_text( $declaration,
+        'd2-declare 731 ws:cmd@wsfixture549.echo' );
+    my @declaration_envs = _payloads(
+        Local::WebSocketProbe::ws_collect_text( $declaration, 3 ) );
+    my ($declaration_ack) = grep {
+        ( $_->{kind} // '' ) eq 'declaration'
+          && ( $_->{identity} // '' ) =~ /\Aws:cmd(?::wsfixture549\.echo:wsfixture549\.echo|\@wsfixture549\.echo)\z/
+          && ( $_->{declaration_id} // '' ) eq '731'
+          && ( $_->{run_id} // '' ) ne ''
+      } @declaration_envs;
+    ok( $declaration_ack,
+        'a correlated redeclaration receives its exact producer run id before output (issue 549)' )
+      or diag 'correlated declaration frames: '
+        . join( ' | ', map { $JSON->canonical->encode($_) } @declaration_envs );
+    close $declaration;
     # Stdin: Unicode sent to a command reaches it as the same
     # UTF-8 bytes and echoes back as itself.
     my ($cmd) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );
@@ -334,12 +449,26 @@ SKIP: {
     Local::WebSocketProbe::ws_collect_text( $cmd, 3 );
     Local::WebSocketProbe::ws_send_text( $cmd,
         encode_utf8("send ws:cmd\@wsfixture549.echo caf\x{00E9} \x{4E2D}") );
-    my @echoed = map { $_->{payload} // '' }
-      _payloads( Local::WebSocketProbe::ws_collect_text( $cmd, 5 ) );
+    my @echo_envs = _payloads( Local::WebSocketProbe::ws_collect_text( $cmd, 5 ) );
+    my @echoed = map { $_->{payload} // '' } @echo_envs;
     ok( ( grep { $_ eq "echo: caf\x{00E9} \x{4E2D}" } @echoed ),
         'Unicode stdin reaches the command byte-exact and echoes itself' )
       or diag 'echoed: ' . join( ' | ', map { encode_utf8($_) } @echoed );
+    ok( ( grep { ( $_->{identity} // '' ) eq 'ws:cmd@wsfixture549.echo'
+          && defined $_->{run_id} && $_->{run_id} ne '' } @echo_envs ),
+        'command producer envelopes carry a non-empty run id for declaration correlation' );
     close $cmd;
+    my ($attach) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );
+    my $attach_attempt = 'ws:attach:missing549:wsfixture549.echo#731';
+    Local::WebSocketProbe::ws_send_text( $attach, $attach_attempt );
+    my @attach_refusals = _payloads( Local::WebSocketProbe::ws_collect_text( $attach, 2 ) );
+    my ($attach_refusal) = grep {
+        ( $_->{identity} // '' ) eq $attach_attempt
+          && ( $_->{kind} // '' ) eq 'refusal'
+      } @attach_refusals;
+    is( $attach_refusal ? ( $attach_refusal->{attach_attempt_id} // '' ) : '', '731',
+        'attach refusal echoes the request correlation id (issue 549)' );
+    close $attach;
     # A busy client, traffic every second, is never dropped.
     my ($busy) = Local::WebSocketProbe::ws_handshake($port);
     for ( 1 .. 9 ) {
@@ -395,6 +524,79 @@ SKIP: {
 }
 
 {
+    # Receive-silence bounds must use a monotonic clock. A wall
+    # clock step cannot evict an otherwise healthy connection.
+    my $mono = 100;
+    my $wall = 200000;
+    local *Developer::Dashboard::WebSocket::_monotonic_now = sub { $mono };
+    local *Time::HiRes::time = sub { $wall };
+    my $path = File::Spec->catfile( $home, "monotonic549-$$" );
+    open my $sock, '>', $path or die $!;
+    binmode $sock;
+    my $client = { fd => 549, phase => 'open', sock => $sock,
+        subs => {}, out => '', liveness_seq => 0,
+        last_received_at => $mono, last_sent_at => $mono + 3600 };
+    my $state = { clients => { 549 => $client }, producers => {} };
+    my $tick = Developer::Dashboard::WebSocket->can('_tick_liveness');
+    $tick->( { liveness_seconds => 6 }, $state );
+    ok( $state->{clients}{549},
+        'wall-clock jump does not count as received silence (issue 549)' );
+    close $sock;
+}
+
+{
+    # The server bound may be widened by an embedding caller,
+    # but the browser's application clock still expires at 45s.
+    # Keep the server heartbeat safely below that client bound.
+    my $now = 1000;
+    local *Developer::Dashboard::WebSocket::_monotonic_now = sub { $now };
+    my $tick = Developer::Dashboard::WebSocket->can('_tick_liveness');
+    my $path = File::Spec->catfile( $home, "wide-heartbeat549-$$" );
+    open my $sock, '>', $path or die $!;
+    binmode $sock;
+    my $client = { fd => 549, phase => 'open', sock => $sock,
+        subs => {}, out => '', liveness_seq => 0,
+        last_received_at => $now - 20, last_sent_at => $now - 20 };
+    my $state = { clients => { 549 => $client }, producers => {} };
+    $tick->( { liveness_seconds => 600 }, $state );
+    close $sock;
+    open my $fh, '<', $path or die $!;
+    binmode $fh;
+    local $/;
+    my $wire = <$fh> // '';
+    close $fh;
+    ok( $wire =~ /ws:liveness/,
+        'wide liveness bound still sends an application heartbeat before browser stale' );
+    ok( index( $wire, pack( 'CC', 0x89, 0 ) ) >= 0,
+        'wide liveness bound sends the protocol ping on the same capped beat' );
+}
+
+{
+    # An overflow discovered while flushing a protocol ping
+    # enters draining. The liveness tick must not fall through
+    # to the application heartbeat and flush that same client a
+    # second time in the same slice.
+    my $tick = Developer::Dashboard::WebSocket->can('_tick_liveness');
+    my $client = { fd => 549, phase => 'open', sock => undef,
+        subs => {}, out => '', overflow => 0, liveness_seq => 0,
+        last_received_at => 7, last_sent_at => 0 };
+    my $state = { clients => { 549 => $client }, producers => {} };
+    my $flushes = 0;
+    local *Time::HiRes::time = sub { 10 };
+    local *Developer::Dashboard::WebSocket::_monotonic_now = sub { 10 };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub {
+        my ( $flush_state, $flush_client ) = @_;
+        $flushes++;
+        $flush_client->{phase} = 'draining';
+        $flush_client->{drain_deadline} = 16;
+        return;
+    };
+    $tick->( { liveness_seconds => 6 }, $state );
+    is( $flushes, 1, 'ping overflow enters draining without a second flush this slice' );
+    is( $client->{phase}, 'draining', 'ping overflow remains in its bounded draining phase' );
+}
+
+{
     # Controlled boundary: just under the bound the tick
     # pings and the client stands; at the bound the same
     # tick drops it. No wire clock, no scheduling window:
@@ -402,8 +604,8 @@ SKIP: {
     # block, so a pause between building the fixture and
     # ticking it can never walk the under-bound client
     # over the bound on a loaded leg.
-    my $frozen = Time::HiRes::time();
-    local *Time::HiRes::time = sub { $frozen };
+    my $frozen = Developer::Dashboard::WebSocket::_monotonic_now();
+    local *Developer::Dashboard::WebSocket::_monotonic_now = sub { $frozen };
     my $tick = Developer::Dashboard::WebSocket->can('_tick_liveness');
     my $made = sub {
         my ($silence) = @_;
@@ -411,7 +613,7 @@ SKIP: {
         my $client = { fd => 549, phase => 'open', sock => $sock,
             subs => {}, out => '', liveness_seq => 0,
             last_received_at => $frozen - $silence,
-            last_sent_at => time() };
+            last_sent_at => $frozen };
         return ( { clients => { 549 => $client }, producers => {} }, $client );
     };
     my ( $under, $under_client ) = $made->(5.5);
@@ -442,7 +644,7 @@ SKIP: {
         my $client = { fd => 549, phase => 'open', sock => $sock,
             subs => {}, out => '', liveness_seq => 0,
             last_received_at => $frozen - $silence,
-            last_sent_at => time() + 3600 };
+            last_sent_at => $frozen + 3600 };
         return ( { clients => { 549 => $client }, producers => {} },
             $client, $path );
     };
@@ -501,8 +703,8 @@ SKIP: {
     # longer than the liveness bound itself.
     require IO::Socket::INET;
     require Socket;
-    my $clock = Time::HiRes::time();
-    local *Time::HiRes::time = sub { $clock };
+    my $clock = Developer::Dashboard::WebSocket::_monotonic_now();
+    local *Developer::Dashboard::WebSocket::_monotonic_now = sub { $clock };
     my $pair = sub {
         my $listen = IO::Socket::INET->new(
             LocalAddr => '127.0.0.1', LocalPort => 0,
@@ -530,7 +732,7 @@ SKIP: {
         my $client = { fd => $fd, phase => 'open', sock => $s,
             subs => { 'ws:cmd@fix549.drain' => 1 },
             out => 'PENDING549' . ( 'P' x 4000 ), liveness_seq => 0,
-            last_received_at => $clock - 6, last_sent_at => time() };
+            last_received_at => $clock - 6, last_sent_at => $clock };
         my $state = { clients => { $fd => $client },
             producers => { 'ws:cmd@fix549.drain' =>
                 { subscribers => { $fd => $client } } } };
@@ -623,9 +825,9 @@ SKIP: {
     # delivering after a pause.
     require IO::Socket::INET;
     require Socket;
-    my $real  = \&Time::HiRes::time;
+    my $real  = \&Developer::Dashboard::WebSocket::_monotonic_now;
     my $clock = $real->();
-    local *Time::HiRes::time = sub { $clock };
+    local *Developer::Dashboard::WebSocket::_monotonic_now = sub { $clock };
     my $pair = sub {
         my $listen = IO::Socket::INET->new(
             LocalAddr => '127.0.0.1', LocalPort => 0,
@@ -666,7 +868,7 @@ SKIP: {
         my $client = { fd => $fd, phase => 'open', sock => $s,
             subs => { 'ws:cmd@fix549.overflow' => 1 },
             out => $pending, liveness_seq => 0,
-            last_received_at => $clock, last_sent_at => time() };
+            last_received_at => $clock, last_sent_at => $clock };
         my $state = { clients => { $fd => $client },
             cfg => { liveness_seconds => 6 },
             producers => { 'ws:cmd@fix549.overflow' =>
@@ -886,9 +1088,26 @@ SKIP: {
     my $fill = sub {
         my ($sock) = @_;
         setsockopt( $sock, Socket::SOL_SOCKET(), Socket::SO_SNDBUF(), 4096 );
-        for ( 1 .. 400 ) {
-            my $w = syswrite( $sock, 'K' x 8192 );
-            return 1 if !defined $w;
+        # A large write can block while the platform still has
+        # room for a short close or refusal frame. Fill in smaller
+        # steps until even one byte is refused, or reject this pair
+        # as an unproven backpressure fixture.
+        my $filled = 0;
+        for my $size ( 8192, 4096, 2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1 ) {
+            my $attempts = $size == 1 ? 16_384 : 400;
+            for ( 1 .. $attempts ) {
+                my $written = syswrite( $sock, 'K' x $size );
+                if ( defined $written && $written > 0 ) {
+                    $filled += $written;
+                    next;
+                }
+                return 0 if defined $written;
+                my $errno = $! + 0;
+                return 0
+                  if $errno != Errno::EAGAIN() && $errno != Errno::EWOULDBLOCK();
+                return ( 1, $filled ) if $size == 1;
+                last;
+            }
         }
         return 0;
     };
@@ -899,7 +1118,73 @@ SKIP: {
         close $listen;
         binmode $sock;
         $sock->blocking(0);
-        return $fill->($sock) ? ( $sock, $peer ) : ();
+        return ( $sock, $peer );
+    };
+    my $consume_full = sub {
+        my ( $state, $client, $collectors ) = @_;
+        my $full;
+        my $flush_ran = 0;
+        my $flush = \&Developer::Dashboard::WebSocket::_flush_client;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::WebSocket::_flush_client = sub {
+                my ( $flush_state, $flush_client ) = @_;
+                if ( $flush_client == $client ) {
+                    $flush_ran = 1;
+                    my ( $blocked, $filled ) = $fill->( $flush_client->{sock} );
+                    $full = $blocked;
+                    $client->{fixture_filler_bytes} = $filled;
+                }
+                return $flush->(@_);
+            };
+            Developer::Dashboard::WebSocket::_consume_frames(
+                {}, $state, $client, $collectors, undef, undef );
+        }
+        return ( $full, $flush_ran );
+    };
+    my $observed_output = sub {
+        my ( $peer, $filler_bytes, $client ) = @_;
+        my $wire = '';
+        my $quiet = 0;
+        my $deadline = Time::HiRes::time() + 1;
+        my $hard_deadline = $deadline + 9;
+        my $select = IO::Select->new($peer);
+        while ( Time::HiRes::time() < $deadline
+            || ( ( $filler_bytes // 0 ) > length($wire)
+                && Time::HiRes::time() < $hard_deadline ) ) {
+            if ( $select->can_read(0.025) ) {
+                my $chunk = '';
+                my $read = sysread( $peer, $chunk, 65536 );
+                last if !defined $read || !$read;
+                $wire .= $chunk;
+                $quiet = 0;
+                next;
+            }
+            if ( length($wire) >= ( $filler_bytes // 0 ) ) {
+                $quiet += 0.025;
+                last if $quiet >= 0.1;
+            }
+        }
+        if ( length($wire) >= ( $filler_bytes // 0 ) ) {
+            substr( $wire, 0, $filler_bytes, '' );
+        }
+        return $wire . ( $client->{out} // '' );
+    };
+    # _judge_full($full, $flush_ran, $reason, $check)
+    # Runs one backpressure assertion, or skips only that assertion
+    # when this platform cannot prove the socket-full premise.
+    # Input: socket-fill premise, flush observation, skip reason,
+    # and assertion callback.
+    # Output: nothing.
+    my $judge_full = sub {
+        my ( $full, $flush_ran, $reason, $check ) = @_;
+        SKIP: {
+            skip $reason, 1 if defined $full && !$full;
+            ok( defined $full && $flush_ran,
+                'backpressure path reached output flush after proving the socket full' ) or last;
+            $check->();
+        }
+        return;
     };
 
     {
@@ -1002,8 +1287,9 @@ SKIP: {
     SKIP: {
         # Hostile refusal identities. Every road is driven
         # through the frame boundary with the kernel buffer
-        # full, so a flush can never drain the evidence away
-        # and a bound at any layer - frame, router, refusal
+        # filled immediately before the output flush, so a
+        # flush can never drain the evidence away and a bound
+        # at any layer - frame, router, refusal
         # or queue - is met where it stands. The whole answer
         # to one hostile frame, queued from an empty queue,
         # fits MAX_HANDSHAKE_BYTES, the bound the server
@@ -1023,7 +1309,7 @@ SKIP: {
             [ 'bare protocol token',              $controls ],
         );
         my @pairs = map { [ $full_pair->() ] } 1 .. 6;
-        skip 'platform will not stage six full kernel buffers', 7
+        skip 'platform will not stage six backpressure peers', 7
           if grep { !$_->[0] } @pairs;
         ok( ( !grep { length( $_->[1] ) < 500_000 } @cases )
               && $MAX_HEAD < 500_000 && $MAX_HEAD < $MAX_OUT,
@@ -1035,44 +1321,326 @@ SKIP: {
             $client->{in} = $masked->( 1, 1, $message );
             my $state = { clients => { $client->{fd} => $client },
                 producers => {}, cfg => { liveness_seconds => 6 } };
-            Developer::Dashboard::WebSocket::_consume_frames(
-                {}, $state, $client, $collectors, undef, undef );
-            my $standing = $state->{clients}{ $client->{fd} } ? 1 : 0;
-            my $named = $client->{out} =~ /refused|Protocol error/ ? 1 : 0;
-            ok( length( $client->{out} ) <= $MAX_HEAD
-                  && ( $named || !$standing || $client->{phase} ne 'open' ),
-                "hostile refusal bounded: $label draws a named refusal inside MAX_HANDSHAKE_BYTES or the end of the connection" )
-              or diag 'message ' . length($message)
-                . ' retained ' . length( $client->{out} )
-                . ' bound ' . $MAX_HEAD . ' named ' . $named
-                . ' standing ' . $standing . ' phase ' . $client->{phase};
+            my ( $full, $flush_ran ) = $consume_full->( $state, $client, $collectors );
+            $judge_full->( $full, $flush_ran,
+                'platform no longer blocks a one-byte write when the hostile frame is judged',
+                sub {
+                    my $response = $observed_output->( $peer,
+                        $client->{fixture_filler_bytes}, $client );
+                    my $standing = $state->{clients}{ $client->{fd} } ? 1 : 0;
+                    my $named = $response =~ /refused|Protocol error/ ? 1 : 0;
+                    ok( length($response) <= $MAX_HEAD
+                          && ( $named || !$standing || $client->{phase} ne 'open' ),
+                        "hostile refusal bounded: $label draws a named refusal inside MAX_HANDSHAKE_BYTES or the end of the connection" )
+                      or diag 'message ' . length($message)
+                        . ' response ' . length($response)
+                        . ' bound ' . $MAX_HEAD . ' named ' . $named
+                        . ' standing ' . $standing . ' phase ' . $client->{phase};
+                } );
             close $peer;
             close $sock;
         }
         my ( $sock, $peer ) = @{ $pairs[5] };
-        my $client = $record->( $sock, 'open' );
-        $client->{in} = $masked->( 1, 1, 'unsubscribe ws:collector:fix549.short' );
-        my $state = { clients => { $client->{fd} => $client },
-            producers => {}, cfg => { liveness_seconds => 6 } };
-        Developer::Dashboard::WebSocket::_consume_frames(
-            {}, $state, $client, $collectors, undef, undef );
-        my $rest = $client->{out};
-        my $payload = '';
-        if ( length($rest) >= 2 ) {
-            my $len  = unpack( 'C', substr( $rest, 1, 1 ) ) & 0x7F;
-            my $head = 2;
-            if ( $len == 126 ) { $len = unpack( 'n', substr( $rest, 2, 2 ) ); $head = 4 }
-            $payload = substr( $rest, $head, $len );
+        SKIP: {
+            my $client = $record->( $sock, 'open' );
+            $client->{in} = $masked->( 1, 1, 'unsubscribe ws:collector:fix549.short' );
+            my $state = { clients => { $client->{fd} => $client },
+                producers => {}, cfg => { liveness_seconds => 6 } };
+            my $filled = $fill->($sock);
+            skip 'platform no longer blocks a one-byte write when the refusal control is judged', 1
+              if !$filled;
+            my $flush = \&Developer::Dashboard::WebSocket::_flush_client;
+            {
+                no warnings 'redefine';
+                local *Developer::Dashboard::WebSocket::_flush_client = sub {
+                    my ( $flush_state, $flush_client ) = @_;
+                    return 0 if $flush_client == $client;
+                    return $flush->(@_);
+                };
+                Developer::Dashboard::WebSocket::_consume_frames(
+                    {}, $state, $client, $collectors, undef, undef );
+            }
+            my $rest = $client->{out} // '';
+            my $payload = '';
+            if ( length($rest) >= 2 ) {
+                my $len  = unpack( 'C', substr( $rest, 1, 1 ) ) & 0x7F;
+                my $head = 2;
+                if ( $len == 126 ) { $len = unpack( 'n', substr( $rest, 2, 2 ) ); $head = 4 }
+                $payload = substr( $rest, $head, $len );
+            }
+            my $env = eval { $JSON->decode($payload) };
+            ok( $state->{clients}{ $client->{fd} } && $client->{phase} eq 'open'
+                  && $env && ( $env->{identity} // '' ) eq 'ws:collector:fix549.short'
+                  && index( $env->{payload} // '', 'ws:collector:fix549.short' ) >= 0,
+                'refusal control: a short unheld identity is still refused by its exact name and the connection stands' )
+              or diag 'out ' . length( $client->{out} ) . ' phase ' . $client->{phase}
+                . ' payload ' . $payload;
         }
-        my $env = eval { $JSON->decode($payload) };
-        ok( $state->{clients}{ $client->{fd} } && $client->{phase} eq 'open'
-              && $env && ( $env->{identity} // '' ) eq 'ws:collector:fix549.short'
-              && index( $env->{payload} // '', 'ws:collector:fix549.short' ) >= 0,
-            'refusal control: a short unheld identity is still refused by its exact name and the connection stands' )
-          or diag 'out ' . length( $client->{out} ) . ' phase ' . $client->{phase}
-            . ' payload ' . $payload;
         close $peer;
         close $sock;
+    }
+
+    SKIP: {
+        # Close frames must survive a peer that cannot currently
+        # accept output. Invalid text is answered with 1007, and a
+        # client close is echoed with its original payload; neither
+        # close may be lost by one partial flush followed by a drop.
+        my @close_pairs = map { [ $full_pair->() ] } 1 .. 6;
+        skip 'platform will not stage six backpressure peers', 6
+          if grep { !$_->[0] } @close_pairs;
+
+        my ( $bad_sock, $bad_peer ) = @{ $close_pairs[0] };
+        my $bad_client = $record->( $bad_sock, 'open' );
+        $bad_client->{in} = $masked->( 1, 1, "ws:collector:\xFF" );
+        my $bad_state = { clients => { $bad_client->{fd} => $bad_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        my ( $bad_full, $bad_flush_ran ) = $consume_full->( $bad_state, $bad_client, $collectors );
+        $judge_full->( $bad_full, $bad_flush_ran,
+            'platform no longer blocks a one-byte write when invalid text is judged',
+            sub {
+                my $bad_output = $observed_output->( $bad_peer,
+                    $bad_client->{fixture_filler_bytes}, $bad_client );
+                my $bad_close = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
+                ok( $bad_state->{clients}{ $bad_client->{fd} }
+                      && $bad_client->{phase} eq 'draining'
+                      && $bad_output eq $bad_close,
+                    'invalid UTF-8 retains its 1007 close while the peer applies backpressure' )
+                  or diag 'standing ' . ( $bad_state->{clients}{ $bad_client->{fd} } ? 1 : 0 )
+                    . ' phase ' . $bad_client->{phase}
+                    . ' close queued ' . ( index( $bad_client->{out}, $bad_close ) >= 0 ? 1 : 0 );
+            } );
+        close $bad_peer;
+        close $bad_sock;
+
+        my ( $echo_sock, $echo_peer ) = @{ $close_pairs[1] };
+        my $echo_client = $record->( $echo_sock, 'open' );
+        my $close_payload = pack( 'n', 1000 ) . 'client says bye';
+        $echo_client->{in} = $masked->( 1, 8, $close_payload );
+        my $echo_state = { clients => { $echo_client->{fd} => $echo_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        my ( $echo_full, $echo_flush_ran ) = $consume_full->( $echo_state, $echo_client, $collectors );
+        $judge_full->( $echo_full, $echo_flush_ran,
+            'platform no longer blocks a one-byte write when a close is judged',
+            sub {
+                my $echo_output = $observed_output->( $echo_peer,
+                    $echo_client->{fixture_filler_bytes}, $echo_client );
+                my $echo_frame = Developer::Dashboard::WebSocket::_frame_bytes( 8, $close_payload );
+                ok( $echo_state->{clients}{ $echo_client->{fd} }
+                      && $echo_client->{phase} eq 'draining'
+                      && $echo_output eq $echo_frame,
+                    'a close received under backpressure is echoed byte-for-byte and drained' )
+                  or diag 'standing ' . ( $echo_state->{clients}{ $echo_client->{fd} } ? 1 : 0 )
+                    . ' phase ' . $echo_client->{phase}
+                    . ' echo queued ' . ( index( $echo_client->{out}, $echo_frame ) >= 0 ? 1 : 0 );
+            } );
+        close $echo_peer;
+        close $echo_sock;
+
+        my ( $short_sock, $short_peer ) = @{ $close_pairs[2] };
+        my $short_client = $record->( $short_sock, 'open' );
+        $short_client->{in} = $masked->( 1, 8, "\x03" );
+        my $short_state = { clients => { $short_client->{fd} => $short_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        my ( $short_full, $short_flush_ran ) = $consume_full->( $short_state, $short_client, $collectors );
+        $judge_full->( $short_full, $short_flush_ran,
+            'platform no longer blocks a one-byte write when a malformed close is judged',
+            sub {
+                my $short_output = $observed_output->( $short_peer,
+                    $short_client->{fixture_filler_bytes}, $short_client );
+                my $protocol_error = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1002 ) );
+                my $short_standing = $short_state->{clients}{ $short_client->{fd} } ? 1 : 0;
+                ok( $short_output eq $protocol_error
+                      && ( !$short_standing || $short_client->{phase} eq 'draining' )
+                      && ( $short_standing || !length( $short_client->{out} // '' ) ),
+                    'a one-byte close payload is rejected with bounded 1002, not echoed as a malformed close' )
+                  or diag 'standing ' . $short_standing
+                    . ' phase ' . $short_client->{phase}
+                    . ' protocol error queued ' . ( index( $short_client->{out}, $protocol_error ) >= 0 ? 1 : 0 )
+                    . ' output bytes ' . length($short_output)
+                    . ' output hex ' . unpack( 'H*', $short_output );
+            } );
+        close $short_peer;
+        close $short_sock;
+
+        my ( $status_sock, $status_peer ) = @{ $close_pairs[3] };
+        my $status_client = $record->( $status_sock, 'open' );
+        $status_client->{in} = $masked->( 1, 8, pack( 'n', 1005 ) );
+        my $status_state = { clients => { $status_client->{fd} => $status_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        my ( $status_full, $status_flush_ran ) = $consume_full->( $status_state, $status_client, $collectors );
+        $judge_full->( $status_full, $status_flush_ran,
+            'platform no longer blocks a one-byte write when a reserved close is judged',
+            sub {
+                my $status_output = $observed_output->( $status_peer,
+                    $status_client->{fixture_filler_bytes}, $status_client );
+                my $status_error = Developer::Dashboard::WebSocket::_frame_bytes(
+                    8, pack( 'n', 1002 ) );
+                ok( $status_client->{phase} eq 'draining'
+                      && $status_output eq $status_error,
+                    'a reserved close status is rejected with bounded 1002' );
+            } );
+        close $status_peer;
+        close $status_sock;
+
+        my ( $reason_sock, $reason_peer ) = @{ $close_pairs[4] };
+        my $reason_client = $record->( $reason_sock, 'open' );
+        $reason_client->{in} = $masked->( 1, 8, pack( 'n', 1000 ) . "\xFF" );
+        my $reason_state = { clients => { $reason_client->{fd} => $reason_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        my ( $reason_full, $reason_flush_ran ) = $consume_full->( $reason_state, $reason_client, $collectors );
+        $judge_full->( $reason_full, $reason_flush_ran,
+            'platform no longer blocks a one-byte write when an invalid reason is judged',
+            sub {
+                my $reason_output = $observed_output->( $reason_peer,
+                    $reason_client->{fixture_filler_bytes}, $reason_client );
+                my $invalid_reason = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
+                ok( $reason_client->{phase} eq 'draining'
+                      && $reason_output eq $invalid_reason,
+                    'an invalid UTF-8 close reason is rejected with bounded 1007' );
+            } );
+        close $reason_peer;
+        close $reason_sock;
+
+        my ( $overflow_sock, $overflow_peer ) = @{ $close_pairs[5] };
+        my $overflow_client = $record->( $overflow_sock, 'open', overflow => 1 );
+        $overflow_client->{in} = $masked->( 1, 8, pack( 'n', 1000 ) . 'normal close' );
+        my $overflow_state = { clients => { $overflow_client->{fd} => $overflow_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        my ( $overflow_full, $overflow_flush_ran ) = $consume_full->( $overflow_state, $overflow_client, $collectors );
+        $judge_full->( $overflow_full, $overflow_flush_ran,
+            'platform no longer blocks a one-byte write when overflow close is judged',
+            sub {
+                my $overflow_output = $observed_output->( $overflow_peer,
+                    $overflow_client->{fixture_filler_bytes}, $overflow_client );
+                my $overflow_close = Developer::Dashboard::WebSocket::_frame_bytes(
+                    8, pack( 'n', 4002 ) . 'd2-overflow' );
+                ok( $overflow_client->{phase} eq 'draining'
+                      && $overflow_output eq $overflow_close,
+                    'an already-latched output loss keeps its 4002 classification when a close arrives' );
+            } );
+        close $overflow_peer;
+        close $overflow_sock;
+    }
+
+    SKIP: {
+        my ( $mixed_sock, $mixed_peer ) = $full_pair->();
+        skip 'platform will not stage the mixed overflow and invalid-text peer', 2
+          if !$mixed_sock;
+        my $mixed_client = $record->( $mixed_sock, 'open' );
+        my $near_cap_payload = 'Q' x ( $MAX_OUT - 74 );
+        Developer::Dashboard::WebSocket::_queue_frame(
+            $mixed_client, 1, $near_cap_payload );
+        ok( !$mixed_client->{overflow}
+              && length( $mixed_client->{out} ) == $MAX_OUT - 64,
+            'collision premise: a standing whole-frame queue remains just below MAX_OUT_BUFFER' );
+        my $ping_payload = 'P' x 125;
+        $mixed_client->{in} = $masked->( 1, 9, $ping_payload )
+          . $masked->( 1, 1, "ws:collector:\xFF" );
+        my $mixed_state = { clients => { $mixed_client->{fd} => $mixed_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        my ( $mixed_full, $mixed_flush_ran ) = $consume_full->(
+            $mixed_state, $mixed_client, $collectors );
+        $judge_full->( $mixed_full, $mixed_flush_ran,
+            'platform no longer blocks a one-byte write when overflow and invalid text share a read',
+            sub {
+                my $mixed_output = $observed_output->( $mixed_peer,
+                    $mixed_client->{fixture_filler_bytes}, $mixed_client );
+                my $overflow_close = Developer::Dashboard::WebSocket::_frame_bytes(
+                    8, pack( 'n', 4002 ) . 'd2-overflow' );
+                ok( !$mixed_client->{overflow}
+                      && $mixed_client->{phase} eq 'draining'
+                      && $mixed_client->{drain_loud}
+                      && substr( $mixed_output, -length($overflow_close) ) eq $overflow_close,
+                    'overflow latched by pong precedes invalid text in the same read and closes with 4002' )
+                  or diag 'phase ' . $mixed_client->{phase}
+                    . ' output tail ' . unpack( 'H*', substr( $mixed_output, -16 ) );
+            } );
+        close $mixed_peer;
+        close $mixed_sock;
+    }
+
+    {
+        my $fragment_client = $record->( $devnull->(), 'open',
+            in => 'raw-fragment-buffer', frag_opcode => 1,
+            frag_data => 'F' x Developer::Dashboard::WebSocket::MAX_FRAME_PAYLOAD() );
+        my $fragment_state = { clients => { $fragment_client->{fd} => $fragment_client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        Developer::Dashboard::WebSocket::_begin_draining_close(
+            $fragment_state, $fragment_client, 1000, '', 6, 1 );
+        is( length( $fragment_client->{frag_data} // '' ), 0,
+            'entering bounded close drain releases incomplete fragmented input payload' );
+        ok( !defined $fragment_client->{frag_opcode},
+            'entering bounded close drain clears incomplete fragment opcode state' );
+        close $fragment_client->{sock};
+    }
+
+    {
+        my $cap = Developer::Dashboard::WebSocket::MAX_CLIENTS();
+        my $state = { clients => {}, producers => {}, cfg => { liveness_seconds => 6 } };
+        my @loud;
+        for my $i ( 1 .. $cap ) {
+            my $client = $record->( $devnull->(), 'draining', out => 'D',
+                drain_deadline => 100 + $i, drain_loud => 1 );
+            $state->{clients}{ $client->{fd} } = $client;
+            push @loud, $client;
+        }
+        my $normal = $record->( $devnull->(), 'open' );
+        $state->{clients}{ $normal->{fd} } = $normal;
+        Developer::Dashboard::WebSocket::_begin_draining_close(
+            $state, $normal, 1000, '', 6, 1 );
+        ok( !$state->{clients}{ $normal->{fd} }
+              && $state->{clients}{ $loud[0]{fd} }
+              && ( scalar grep { ( $_->{phase} // '' ) eq 'draining' } values %{ $state->{clients} } ) == $cap,
+            'an ordinary peer close cannot displace a pending server eviction close at the drain cap' );
+        close $_->{sock} for values %{ $state->{clients} };
+    }
+
+    {
+        my $cap = Developer::Dashboard::WebSocket::MAX_CLIENTS();
+        my $state = { clients => {}, producers => {}, cfg => { liveness_seconds => 6 } };
+        my @loud;
+        for my $i ( 1 .. $cap - 1 ) {
+            my $client = $record->( $devnull->(), 'draining', out => 'D',
+                drain_deadline => 100 + $i, drain_loud => 1 );
+            $state->{clients}{ $client->{fd} } = $client;
+            push @loud, $client;
+        }
+        my $older_loud = $loud[0];
+        my $ordinary = $record->( $devnull->(), 'draining', out => 'D',
+            drain_deadline => 1000, drain_loud => 0 );
+        $state->{clients}{ $ordinary->{fd} } = $ordinary;
+        my $normal = $record->( $devnull->(), 'open' );
+        $state->{clients}{ $normal->{fd} } = $normal;
+        Developer::Dashboard::WebSocket::_begin_draining_close(
+            $state, $normal, 1000, '', 6, 1 );
+        ok( $state->{clients}{ $older_loud->{fd} }
+              && !$state->{clients}{ $ordinary->{fd} }
+              && $state->{clients}{ $normal->{fd} }
+              && ( scalar grep { ( $_->{phase} // '' ) eq 'draining' } values %{ $state->{clients} } ) == $cap,
+            'a mixed drain cap evicts an ordinary drain before the oldest priority drain' );
+        close $_->{sock} for values %{ $state->{clients} };
+    }
+
+    {
+        my $cap = Developer::Dashboard::WebSocket::MAX_CLIENTS();
+        my $state = { clients => {}, producers => {}, cfg => { liveness_seconds => 6 } };
+        my @loud;
+        for my $i ( 1 .. $cap ) {
+            my $client = $record->( $devnull->(), 'draining', out => 'D',
+                drain_deadline => 100 + $i, drain_loud => 1 );
+            $state->{clients}{ $client->{fd} } = $client;
+            push @loud, $client;
+        }
+        my $peer = $record->( $devnull->(), 'open' );
+        $peer->{in} = $masked->( 1, 8, pack( 'n', 4001 ) . 'd2-liveness' );
+        $state->{clients}{ $peer->{fd} } = $peer;
+        Developer::Dashboard::WebSocket::_consume_frames(
+            {}, $state, $peer, $collectors, undef, undef );
+        ok( !$state->{clients}{ $peer->{fd} }
+              && $state->{clients}{ $loud[0]{fd} }
+              && ( scalar grep { ( $_->{phase} // '' ) eq 'draining' } values %{ $state->{clients} } ) == $cap,
+            'a peer-supplied 4001 close cannot claim priority or displace a server close' );
+        close $_->{sock} for values %{ $state->{clients} };
     }
 
     SKIP: {
@@ -1098,7 +1666,7 @@ SKIP: {
             auth => $auth, sans => [], cfg => { liveness_seconds => 6 } };
         for my $i ( 1 .. $MAX_CLIENTS ) {
             my $client = $record->( $devnull->(), 'handshake',
-                accepted_at => time() - $i );
+                accepted_at => Developer::Dashboard::WebSocket::_monotonic_now() - $i );
             $state->{clients}{ $client->{fd} } = $client;
         }
         ok( $count->( $state, 'handshake' ) == $MAX_CLIENTS && $readable,
@@ -1127,8 +1695,8 @@ SKIP: {
         # The total across phases is deliberately not pinned
         # to MAX_CLIENTS: the slot-reclaim contract lets a
         # fresh page in while a close drains.
-        my $clock = Time::HiRes::time();
-        local *Time::HiRes::time = sub { $clock };
+        my $clock = Developer::Dashboard::WebSocket::_monotonic_now();
+        local *Developer::Dashboard::WebSocket::_monotonic_now = sub { $clock };
         my ( $listen, $peer, $readable ) = $pending->();
         skip 'platform will not stage a pending connection', 2
           if !$listen || !$readable;
@@ -1136,7 +1704,7 @@ SKIP: {
             auth => $auth, sans => [], cfg => { liveness_seconds => 6 } };
         for my $i ( 1 .. $MAX_CLIENTS ) {
             my $client = $record->( $devnull->(), 'draining',
-                out => 'D' x 4000, accepted_at => time() - $i,
+                out => 'D' x 4000, accepted_at => Developer::Dashboard::WebSocket::_monotonic_now() - $i,
                 drain_deadline => $clock + 1000 + $i );
             $state->{clients}{ $client->{fd} } = $client;
         }
@@ -1207,7 +1775,7 @@ SKIP: {
             auth => $auth, sans => [], cfg => { liveness_seconds => 6 } };
         for my $i ( 1 .. $MAX_CLIENTS - 1 ) {
             my $client = $record->( $devnull->(), 'handshake',
-                accepted_at => time() - $i );
+                accepted_at => Developer::Dashboard::WebSocket::_monotonic_now() - $i );
             $state->{clients}{ $client->{fd} } = $client;
         }
         ok( $count->( $state, 'handshake' ) == $MAX_CLIENTS - 1
@@ -1243,8 +1811,8 @@ SKIP: {
             auth => $auth, sans => [], cfg => { liveness_seconds => 6 } };
         for my $i ( 1 .. $MAX_CLIENTS ) {
             my $client = $record->( $devnull->(), 'draining',
-                out => 'D' x 4000, accepted_at => time() - $i,
-                drain_deadline => Time::HiRes::time() + 1000 + $i );
+                out => 'D' x 4000, accepted_at => Developer::Dashboard::WebSocket::_monotonic_now() - $i,
+                drain_deadline => Developer::Dashboard::WebSocket::_monotonic_now() + 1000 + $i );
             $state->{clients}{ $client->{fd} } = $client;
         }
         ok( $count->( $state, 'draining' ) == $MAX_CLIENTS
@@ -1781,7 +2349,12 @@ SKIP: {
     # cached from the first home this process stood in, so
     # this cell once judged the ASCII home above and passed
     # on nothing. The premise below holds the staging.
-    my $upaths  = Developer::Dashboard::PathRegistry->new( home => $uhome );
+    # Hold the cwd inside this UTF-8 home so the worktree from
+    # which prove ran cannot contribute a deeper project layer.
+    my $upaths  = Developer::Dashboard::PathRegistry->new(
+        home => $uhome,
+        cwd  => $uhome,
+    );
     my $uconfig = Developer::Dashboard::Config->for_paths($upaths);
     my $ufiles = Developer::Dashboard::FileRegistry->new( paths => $upaths );
     my $uauth = Developer::Dashboard::Auth->new( paths => $upaths, files => $ufiles );
@@ -2152,7 +2725,16 @@ t/1177-issue549-websocket-unicode-liveness.t - Unicode and liveness pins
 
 Pins issue 549: byte-exact Unicode in data and names, invalid
 UTF-8 replaced by U+FFFD, half-open sockets reclaimed inside the
-liveness bound, ponging idle sockets kept.
+liveness bound, ponging idle sockets kept, and valid, invalid,
+and backpressured close-frame handling. In a repository checkout it
+also pins that the Unix workflow requires Node and timeout rather
+than accepting skipped driver assertions as a green proof, and that
+the native proof runs on the pull request without a duplicate push run. The
+malformed-close backpressure check requires the exact 1002 response and
+accepts a completed drain that has already removed its client record.
+The peer observation waits up to ten seconds only while known filler bytes
+remain unread, and a removed client counts as a completed drain only when its
+output queue is empty.
 
 =head1 WHY IT EXISTS
 
@@ -2174,7 +2756,20 @@ The issue 549 TDD cycle and its branch proof.
 =head1 EXAMPLES
 
 A collector line with a pound sign and CJK arrives as itself.
-Expected at master: mojibake, unrouted name, half-open held.
+Invalid text stages 1007, a valid peer close echoes its exact
+status and reason, and a one-byte close payload stages a bounded
+1002 response. Hostile refusal and close tests fill the output
+socket immediately before flush and inspect the complete response
+across peer bytes and the application queue; a platform skip is
+limited to its single unsupported backpressure assertion. When a
+ping's pong latches output overflow before invalid text in the same
+read, the terminal close remains 4002; invalid text without that
+latch remains 1007. A mixed
+drain-cap test makes an ordinary close choose the oldest ordinary
+drain before a priority close, and a peer-supplied 4001 cannot claim
+server priority. Expected at
+master: mojibake, unrouted name, half-open held, malformed close
+echoed unchanged, and both priority-drain assertions failing.
 
 =head1 EXPECTED STATE
 
