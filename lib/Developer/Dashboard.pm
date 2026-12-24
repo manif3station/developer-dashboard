@@ -653,9 +653,16 @@ checks while avoiding repeated candidate resolution.
 
 The native prompt engine uses the same component-wise identity walk for
 Windows directory junctions as the Perl path registry. A junctioned home or
-ancestor therefore resolves to one state-root identity in both engines; the
-walk preserves the supplied spelling where the Windows target cannot be
-resolved instead of inventing a different root.
+ancestor therefore resolves to one state-root identity in both engines. Each
+state-root operation resolves that identity once and uses it for both the
+hashed directory name and F<runtime.json>. If a recognised link target cannot
+be read or converted, state-root creation reports a named error before it can
+create a second tree from the supplied spelling.
+On Windows, Perl reads the substitute name from supported mount-point and
+symbolic-link reparse records. An empty junction print name therefore keeps
+the same identity as its physical target. A dangling target fails, while a
+not-yet-created runtime-layer suffix beneath an existing link target remains
+valid and is represented only in the hashed state root.
 An unresolved Perl walk is not passed to C<abs_path>: on Windows,
 C<abs_path(undef)> can return the current directory and silently key an
 unrelated state root.

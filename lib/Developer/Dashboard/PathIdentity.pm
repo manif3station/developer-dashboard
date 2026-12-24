@@ -74,11 +74,13 @@ sub _same_directory_identity {
 # symlinked skill lib escape its root unnoticed and a symlinked home stop
 # being an ancestor. On Unix abs_path already resolves links, so the walk
 # is idempotent there. Returns the resolved path, or undef when a link loop
-# is detected (more than forty hops through one component).
-# Input: path string.
-# Output: resolved path string or undef.
+# is detected (more than forty hops through one component). With
+# strict_links => 1, unreadable targets and link loops throw named errors.
+# Input: path string and optional strict_links boolean.
+# Output: resolved path string or undef; strict link failures throw.
 sub _resolve_symlinks {
-    my ($path) = @_;
+    my ( $path, %options ) = @_;
+    my $strict_links = $options{strict_links} ? 1 : 0;
     return $path if !defined $path || $path eq '';
     if ( !File::Spec->file_name_is_absolute($path) ) {
 
@@ -109,13 +111,17 @@ sub _resolve_symlinks {
 
     for my $part (@parts) {
         $current = File::Spec->catdir( $current, $part );
-        next if !-l $current;
+        my ( $is_link, $target ) = _read_link_component($current);
+        next if !$is_link;
         my %seen;
         my $hops = 0;
-        while ( -l $current ) {
-            return if ++$hops > 40;
-            my $target = readlink $current;
-            return if !defined $target;
+        while ($is_link) {
+            die "Runtime path contains a symbolic-link loop: $current\n"
+              if ++$hops > 40 && $strict_links;
+            return if $hops > 40;
+            die "Unable to read symbolic-link target in runtime path: $current\n"
+              if ( !defined $target || $target eq '' ) && $strict_links;
+            return if !defined $target || $target eq '';
             if ( File::Spec->file_name_is_absolute($target) ) {
                 $current = $target;
             }
@@ -124,18 +130,119 @@ sub _resolve_symlinks {
                 $current = File::Spec->catdir(
                     File::Spec->catpath( $parent_volume, $parent_dirs, '' ), $target );
             }
-            return if $seen{$current}++;
+            die "Unable to resolve symbolic-link target in runtime path: $current\n"
+              if $strict_links && !-e $current;
+            if ( $seen{$current}++ ) {
+                die "Runtime path contains a symbolic-link loop: $current\n" if $strict_links;
+                return;
+            }
+            ( $is_link, $target ) = _read_link_component($current);
         }
     }
     return $current;
+}
+
+# _read_link_target($path)
+# Reads the stored target for one link component; kept as a small named seam so
+# callers can exercise a link disappearing between -l and readlink.
+# Input: path string for an existing symbolic link.
+# Output: target path string, or undef when the target cannot be read.
+sub _read_link_target {
+    return readlink $_[0];
+}
+
+# _read_link_component($path)
+# Reads one recognised link component. Windows Perl tests -l against the
+# junction print name, which can be empty even when the substitute target is
+# valid, so read mount-point and symlink targets directly from reparse data.
+# Input: one absolute path component.
+# Output: recognised-link boolean and target bytes in the active Windows code
+# page; unreadable recognised links return (1, undef), unsupported reparse
+# tags and ordinary paths return (0, undef).
+sub _read_link_component {
+    my ($path) = @_;
+    if ( $^O ne 'MSWin32' ) {
+        return ( 0, undef ) if !-l $path;
+        return ( 1, _read_link_target($path) );
+    }
+
+    require Win32API::File;
+    my $attributes = Win32API::File::GetFileAttributes($path);
+    my $attributes_valid = defined $attributes && $attributes != 0xFFFFFFFF;
+    my $reparse_hint = $attributes_valid && ( $attributes & 0x400 );
+    return ( 0, undef ) if $attributes_valid && !$reparse_hint;
+
+    my $open_reparse = Win32API::File::fileConstant('FILE_FLAG_OPEN_REPARSE_POINT');
+    my $backup_semantics = Win32API::File::fileConstant('FILE_FLAG_BACKUP_SEMANTICS');
+    my $open_existing = Win32API::File::fileConstant('OPEN_EXISTING');
+    my $share_read = Win32API::File::fileConstant('FILE_SHARE_READ');
+    my $share_write = Win32API::File::fileConstant('FILE_SHARE_WRITE');
+    my $share_delete = Win32API::File::fileConstant('FILE_SHARE_DELETE');
+    die "Windows reparse constants are unavailable for runtime path: $path\n"
+      if !defined $open_reparse || !defined $backup_semantics || !defined $open_existing
+      || !defined $share_read || !defined $share_write || !defined $share_delete;
+    my $handle = Win32API::File::CreateFile(
+        $path, 0, $share_read | $share_write | $share_delete, [], $open_existing,
+        $open_reparse | $backup_semantics, [] );
+    return ( $reparse_hint ? ( 1, undef ) : ( 0, undef ) ) if !$handle;
+
+    my ( $ok, $buffer, $bytes, $close_ok );
+    {
+        local $@;
+        $ok = eval {
+            $bytes = 0;
+            $buffer = '';
+            Win32API::File::DeviceIoControl(
+                $handle, 0x000900A8, [], 0, $buffer, 16384, $bytes, [] );
+        };
+    }
+    $close_ok = Win32API::File::CloseHandle($handle);
+    die "Unable to close Windows reparse handle for runtime path: $path ($^E)\n"
+      if !$close_ok;
+    return ( 1, undef ) if !$ok;
+    return ( 1, undef ) if !defined $bytes || $bytes < 16;
+    $buffer = substr( $buffer, 0, $bytes );
+
+    my $tag = unpack( 'V', substr( $buffer, 0, 4 ) );
+    return ( 0, undef ) if $tag != 0xA0000003 && $tag != 0xA000000C;
+    my $base = $tag == 0xA000000C ? 20 : 16;
+    return ( 1, undef ) if $bytes < $base;
+    my ( $substitute_offset, $substitute_length ) = unpack( 'v2', substr( $buffer, 8, 4 ) );
+    return ( 1, undef ) if !$substitute_length || $substitute_length % 2;
+    return ( 1, undef ) if $base + $substitute_offset + $substitute_length > $bytes;
+
+    require Encode;
+    my $wide_target = eval {
+        Encode::decode( 'UTF-16LE', substr( $buffer, $base + $substitute_offset, $substitute_length ),
+            Encode::FB_CROAK() | Encode::LEAVE_SRC() );
+    };
+    return ( 1, undef ) if !defined $wide_target || $@;
+    if ( $wide_target =~ /\A\\\?\?\\UNC\\/i ) {
+        $wide_target = '\\\\' . substr( $wide_target, 8 );
+    }
+    elsif ( $wide_target =~ /\A(?:\\\?\?\\|\\\\\?\\)/ ) {
+        $wide_target = substr( $wide_target, 4 );
+    }
+
+    require Win32::API;
+    my $get_acp = Win32::API->new( 'kernel32', 'GetACP', '', 'I' )
+      or die "Unable to load GetACP for Windows runtime path identity: $path\n";
+    my $code_page = $get_acp->Call();
+    my $encoding = $code_page == 65001 ? 'UTF-8' : 'cp' . $code_page;
+    my $target = eval {
+        Encode::encode( $encoding, $wide_target, Encode::FB_CROAK() | Encode::LEAVE_SRC() );
+    };
+    return ( 1, undef ) if !defined $target || $@;
+    return ( 1, $target );
 }
 
 # _path_identity($path, empty_fallback => 1|0)
 # Normalizes a path for identity and ancestry comparisons without requiring
 # the caller to care about symlink aliases such as /var versus /private/var
 # on macOS.
-# Input: path string, empty_fallback => boolean (required, no default).
-# Output: canonical existing path, a stable canonpath string, or ''.
+# Input: path string, required empty_fallback boolean, and optional strict_links.
+# Output: canonical existing path, a stable canonpath string, or ''; strict
+# recognized-link failures throw before state-root creation can use a fallback.
 sub _path_identity {
     my ( $path, %args ) = @_;
     return '' if !defined $path || $path eq '';
@@ -147,7 +254,9 @@ sub _path_identity {
     # Keep an unresolved walk distinct from the current directory. On
     # Windows, abs_path(undef) can return cwd(), which would turn an
     # unanswerable drive-relative spelling into an unrelated state root.
-    my $walked = eval { _resolve_symlinks($path) };
+    my $walked = $args{strict_links}
+      ? _resolve_symlinks( $path, strict_links => 1 )
+      : eval { _resolve_symlinks($path) };
     my $resolved = defined $walked && $walked ne ''
       ? eval { abs_path($walked) }
       : undef;
@@ -286,6 +395,7 @@ Developer::Dashboard::PathIdentity - shared canonical path identity helper
   );
 
   my $id = _path_identity( $path, empty_fallback => 1 );
+  my $state_id = _path_identity( $path, empty_fallback => 1, strict_links => 1 );
   my $is_descendant = _same_or_descendant_path( $path, $root, empty_fallback => 1 );
   my $cwd = current_working_directory();
 
@@ -304,18 +414,31 @@ C<_resolve_symlinks($path)> is also exported on request, internal and
 unstable like the pair above. Undefined and empty input is returned as given;
 a relative path is made absolute first. It then walks the components from the
 root, following each symlink it meets, a relative target against the link's
-own parent. It returns undef only where that walk itself detects the
-problem: more than forty hops through one component, a target spelling
-already seen for that component, an unreadable link, or a
-Windows drive-relative spelling whose drive the CRT cannot answer
-for - never the volume stripped onto the process current
-directory, so identity keeps the supplied spelling (issue 722). Components that do
-not exist are kept as spelled. Its limit: a link target is taken as a whole
+own parent. On Windows it reads the substitute name of mount-point and
+symbolic-link reparse records directly, so a valid target is resolved even
+when the optional print name is empty. By default it returns undef where the
+walk detects a loop or unreadable link. With C<strict_links =E<gt> 1>,
+unreadable links, dangling targets, and loops throw named errors. A missing
+runtime-layer suffix below an existing link target remains a valid supplied
+spelling; only the link target itself must exist. A Windows drive-relative
+spelling whose drive the CRT
+cannot answer for still returns undef - never the volume stripped onto the
+process current directory, so ordinary identity keeps the supplied spelling
+(issue 722). Components that do not exist are kept as spelled. Its limit: a
+link target is taken as a whole
 and never walked component by component, so a symlinked directory inside
 that target stays as spelled, and a loop reached only through such an
 intermediate link is not detected - with C<a> pointing at C<b/x> and C<b>
 pointing back at C<a>, the defined path through C<b/x> is returned, not
 undef.
+
+C<_path_identity($path, empty_fallback =E<gt> 1, strict_links =E<gt> 1)>
+normalises the same path and throws instead of falling back when a recognised
+link target cannot be read, does not exist, or forms a link loop. State-root
+creation uses this mode so a failed junction target cannot produce a second
+directory keyed by the junction spelling. A missing runtime-layer suffix
+after an existing target remains valid. Ordinary unresolved drive-relative
+paths retain their supplied-spelling behaviour.
 
 C<_ancestor_walk_at_bound($dir)> and C<_ancestor_walk_examinable($dir)> are the
 shared ancestor-walk bound (issue 782): on Windows an ordinary UNC walk

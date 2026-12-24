@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A Windows junction could send the Perl and C prompt engines to separate
+  collector state trees. Both now hash one resolved runtime identity and
+  record that same identity in `runtime.json`. Perl reads the substitute name
+  from mount-point and symbolic-link reparse data, including when a junction's
+  print name is empty. An unreadable, dangling, or unconvertible target fails
+  before a lexical state tree can be created, while a missing runtime-layer
+  suffix beneath an existing target remains supported.
+- Resolving a runtime path twice could let a junction change between the state
+  directory key and its `runtime.json` value. State-root creation now resolves
+  once and uses that identity for both.
+
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling
   output. Attach attempts now record their recipient and fallback authority;
@@ -116,23 +127,6 @@
 - CPAN audit guards treated POD prose, comments, and JavaScript as Perl
   activation. The gate now filters those regions before scanning and retains
   real Dancer2, XSendfile, and File::Temp activation forms.
-- An unanswerable Windows drive-relative path could pass an undefined symlink
-  walk to `abs_path`, which can return the current directory and key the wrong
-  state tree. The Perl identity now keeps the walk unresolved and preserves
-  the supplied spelling.
-- A Windows drive-relative home could change meaning when
-  `.developer-dashboard` was appended before path resolution. Runtime-layer
-  paths now resolve answerable drive-relative homes first, preserving the
-  drive's current directory.
-- The different-drive junction check could terminate while deriving the
-  state-root key because Perl's dynamic match variable did not provide a
-  stable drive argument, and `rel2abs` could then resolve against a different
-  per-drive current directory. The drive is captured explicitly and its
-  current directory is passed as the absolute-resolution base.
-- Windows reparse targets could be best-fit substituted while converting from
-  UTF-16 to the active code page, allowing the C walk to adopt a similarly
-  named path. Lossy conversions are now rejected. Perl and C also store the
-  same link-resolved identity in Windows runtime metadata.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

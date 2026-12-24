@@ -47,8 +47,9 @@ use utf8;
 # order. Ordinary extended stays t/1258 section 7.
 #
 # Named unrun, never passes: device and extended UNC spellings,
-# unreadable reparse data (cannot be
-# staged without corrupting NTFS), UNC
+# malformed native reparse data (cannot be staged without
+# corrupting NTFS; failed target reads are covered by a mocked
+# link-resolution test), UNC
 # where the leg offers no share, 8.3 where the volume makes no
 # short name, a true unresolvable junction loop where mklink
 # refuses to build one, and a Windows relative symlink target
@@ -70,10 +71,9 @@ use IPC::Open3 ();
 use Test::More;
 
 use FindBin qw($Bin);
-use lib "$Bin/lib";
-use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
+use lib "$Bin/../lib";
 
 my $REPO     = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
 my $TEST_FILE = File::Spec->rel2abs($0);
@@ -102,6 +102,12 @@ if ( delete $ENV{DASHBOARD_ISSUE722_FIXTURE_CHILD} ) {
     my ( $home, $cwd, $state ) = @ARGV;
     my $key = _build_fixture( $home, $cwd, $state );
     print STDOUT $key;
+    exit 0;
+}
+if ( delete $ENV{DASHBOARD_ISSUE722_UNC_IDENTITY_CHILD} ) {
+    my ($home) = @ARGV;
+    print 'UNC_IDENTITY:' . _identity($home) . "\n";
+    print 'UNC_ABS_PATH:' . ( Cwd::abs_path($home) // '' ) . "\n";
     exit 0;
 }
 
@@ -135,6 +141,22 @@ ok( $ps1_source =~
 ok( $ps1_source =~
       qr/if\s*\(\s*converted\s*!=\s*need\s*\|\|\s*\(\s*used_default_ptr\s*&&\s*used_default\s*\)\s*\)/s,
     'C link target conversion rejects default-character substitution' );
+ok( $ps1_source =~
+      qr/memcpy\(&sub_off,\s*buf\s*\+\s*8,\s*2\).*?memcpy\(&sub_len,\s*buf\s*\+\s*10,\s*2\).*?size_t\s+base\s*=\s*tag/s
+      && $ps1_source !~ /\bprint_(?:off|len)\b/,
+    'C junction resolution reads substitute-name fields and does not depend on print-name fields' );
+ok( $ps1_source =~
+      qr/if\s*\(\s*strict_links\s*&&\s*link_error\s*\).*?Unable to resolve Windows reparse target for runtime state root/s,
+    'C state-root resolution exposes a named failure for unreadable reparse targets' );
+ok( $ps1_source =~
+      qr/if\s*\(\s*strict_links\s*&&\s*GetFileAttributesA\(current\)\s*==\s*INVALID_FILE_ATTRIBUTES\).*?link_error/s,
+    'C state-root resolution rejects a missing target at the reparse component' );
+ok( $ps1_source =~ qr/size_t\s+data_end\s*=\s*8\s*\+\s*\(size_t\)data_len.*?data_end\s*>\s*got/s,
+    'C reparse parser validates the declared record length' );
+ok( $ps1_source =~ qr/sub_off\s*%\s*sizeof\(WCHAR\).*?sub_len\s*%\s*sizeof\(WCHAR\)/s,
+    'C reparse parser rejects unaligned substitute-name fields' );
+ok( $ps1_source =~ qr/\*is_link\s*=\s*0;\s*return NULL;\s*\}/,
+    'C reparse parser leaves unsupported tags spelled as ordinary paths' );
 
 # An undefined symlink walk means this spelling cannot be answered.
 # abs_path(undef) can resolve to cwd, so keep the supplied spelling.
@@ -148,6 +170,238 @@ ok( $ps1_source =~
         File::Spec->canonpath('Z:leaf722'),
         'an unresolved Perl walk preserves the supplied drive-relative spelling'
     );
+}
+
+# A state key and its metadata must use one path-identity resolution. A
+# junction can change between independent resolutions, so a mocked second
+# identity makes that race deterministic on every platform.
+{
+    my $base = File::Temp::tempdir( CLEANUP => 1 );
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = File::Spec->catdir( $base, 'state' );
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => File::Spec->catdir( $base, 'home' ), cwd => $base,
+        workspace_roots => [$base], project_roots => [$base] );
+    my @identities = qw(identity-A identity-B);
+    my $calls = 0;
+    my $original_identity = \&Developer::Dashboard::PathRegistry::_path_identity;
+    no warnings qw(once redefine);
+    local *Developer::Dashboard::PathRegistry::_native_windows_paths = sub { 1 };
+    local *Developer::Dashboard::PathRegistry::_path_identity = sub {
+        my ( $self, $path ) = @_;
+        if ( $path eq 'junction-home722' ) {
+            ++$calls;
+            return shift @identities;
+        }
+        return $original_identity->(@_);
+    };
+    my $root = $paths->_state_root_for_layer('junction-home722');
+    is( $calls, 1, 'state root resolves the runtime identity exactly once' );
+    is( File::Spec->catdir( $base, 'state', Digest::MD5::md5_hex('identity-A') ), $root,
+        'state directory key uses the one resolved runtime identity' );
+    require Developer::Dashboard::JSON;
+    my $meta = Developer::Dashboard::JSON::json_decode(
+        _slurp( File::Spec->catfile( $root, 'runtime.json' ) ) );
+    is( $meta->{runtime_root}, 'identity-A',
+        'runtime metadata records the identity used for the state directory key' );
+}
+
+{
+    my $base = File::Temp::tempdir( CLEANUP => 1 );
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = File::Spec->catdir( $base, 'state' );
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => File::Spec->catdir( $base, 'home' ), cwd => $base,
+        workspace_roots => [$base], project_roots => [$base] );
+    my $runtime_root = File::Spec->catdir( $base, 'runtime-root722' );
+    local $paths->{_runtime_layer_candidate_scope} = {
+        runtime_layers => [$runtime_root], runtime_root => $runtime_root,
+    };
+    my @identities = qw(state-identity-A state-identity-B);
+    my $calls = 0;
+    my $original_identity = \&Developer::Dashboard::PathRegistry::_path_identity;
+    no warnings qw(once redefine);
+    local *Developer::Dashboard::PathRegistry::_native_windows_paths = sub { 1 };
+    local *Developer::Dashboard::PathRegistry::_path_identity = sub {
+        my ( $self, $path ) = @_;
+        if ( defined $path && $path eq $runtime_root ) {
+            ++$calls;
+            return shift @identities;
+        }
+        return $original_identity->(@_);
+    };
+    my $root = $paths->state_root;
+    is( $calls, 1, 'state_root resolves the runtime identity exactly once' );
+    is( $root, File::Spec->catdir( $base, 'state', Digest::MD5::md5_hex('state-identity-A') ),
+        'state_root directory key uses its resolved identity' );
+    require Developer::Dashboard::JSON;
+    my $meta = Developer::Dashboard::JSON::json_decode(
+        _slurp( File::Spec->catfile( $root, 'runtime.json' ) ) );
+    is( $meta->{runtime_root}, 'state-identity-A',
+        'state_root metadata records the identity used for its directory key' );
+}
+
+# A recognized link whose target read fails must stop before a lexical state
+# key or metadata directory is created.
+{
+    my $base = File::Temp::tempdir( CLEANUP => 1 );
+    my $target = File::Spec->catdir( $base, 'target722' );
+    my $link = File::Spec->catdir( $base, 'link722' );
+    make_path($target);
+    if ( !symlink( $target, $link ) ) {
+        skip 'symbolic-link target failure fixture unavailable on this platform', 2;
+    }
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = File::Spec->catdir( $base, 'state' );
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => $link, cwd => $base, workspace_roots => [$base], project_roots => [$base] );
+    no warnings qw(once redefine);
+    local *Developer::Dashboard::PathIdentity::_read_link_target = sub { return; };
+    my $error;
+    eval { $paths->_state_root_for_layer($link); 1 } or $error = $@;
+    like( $error || '', qr/Unable to read symbolic-link target in runtime path/,
+        'unreadable recognized link target produces a named error' );
+    ok( !-d File::Spec->catdir( $base, 'state' ),
+        'unreadable recognized link target creates no state root' );
+}
+
+# A readable link target can still be dangling. Strict state-root identity
+# must reject that target before its lexical link spelling can key a tree.
+{
+    my $base = File::Temp::tempdir( CLEANUP => 1 );
+    my $link = File::Spec->catdir( $base, 'dangling-link722' );
+    my $missing = File::Spec->catdir( $base, 'missing-target722' );
+    if ( !symlink( $missing, $link ) ) {
+        skip 'dangling symbolic-link fixture unavailable on this platform', 2;
+    }
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = File::Spec->catdir( $base, 'state' );
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => $link, cwd => $base, workspace_roots => [$base], project_roots => [$base] );
+    my $error;
+    eval { $paths->_state_root_for_layer($link); 1 } or $error = $@;
+    like( $error || '', qr/Unable to resolve symbolic-link target (?:in runtime path|for runtime state path)/,
+        'dangling recognized link target produces a named error' );
+    ok( !-d File::Spec->catdir( $base, 'state' ),
+        'dangling recognized link target creates no lexical state root' );
+}
+
+# A missing runtime-layer suffix beneath a valid symlink target is allowed:
+# the layer itself is intentionally created only in the hashed state area.
+{
+    my $base = File::Temp::tempdir( CLEANUP => 1 );
+    my $target = File::Spec->catdir( $base, 'linked-parent-target722' );
+    my $link = File::Spec->catdir( $base, 'linked-parent722' );
+    make_path($target);
+    if ( !symlink( $target, $link ) ) {
+        skip 'linked-parent runtime-layer fixture unavailable on this platform', 2;
+    }
+    my $runtime_root = File::Spec->catdir( $link, 'missing-runtime-layer722' );
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = File::Spec->catdir( $base, 'state' );
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => $link, cwd => $base, workspace_roots => [$base], project_roots => [$base] );
+    my $state_root = eval { $paths->_state_root_for_layer($runtime_root) };
+    ok( defined $state_root && -d $state_root,
+        'missing runtime-layer suffix beneath a valid link gets a hashed state root' );
+    ok( !-e $runtime_root,
+        'missing runtime-layer suffix is not created in the linked filesystem tree' );
+}
+
+# Native Windows Perl reads a junction's print name, which can be empty.
+# Build that exact mount-point buffer and pin Perl/C identity parity.
+SKIP: {
+    skip 'blank-print-name mount-point reparse data is a Windows class, unrun on this leg', 19 if !$WIN;
+    my $base = _cell_base();
+    my $home = File::Spec->catdir( $base, 'blank-print-home722' );
+    my $cwd = File::Spec->catdir( $home, 'work' );
+    my $link = File::Spec->catdir( $base, 'blank-print-link722' );
+    make_path($cwd);
+    ok( mkdir($link), 'premise blank print: empty junction directory created' );
+    my $buffer = _install_blank_print_junction( $link, $home );
+    pass('premise blank print: substitute target installed and queried back');
+    my $tag = unpack( 'V', substr( $buffer, 0, 4 ) );
+    my ( $substitute_offset, $substitute_length, $print_offset, $print_length )
+      = unpack( 'v4', substr( $buffer, 8, 8 ) );
+    is( $tag, 0xA0000003, 'premise blank print: queried tag is mount-point' );
+    ok( $substitute_length > 0 && $substitute_offset == 0,
+        'premise blank print: substitute target is present at offset zero' );
+    is( $print_length, 0, 'premise blank print: queried print name is empty' );
+    ok( -d $link, 'premise blank print: Windows follows the junction directory' );
+    ok( !-l $link, 'premise blank print: Perl -l does not recognise an empty print name' );
+    my $native_readlink = readlink $link;
+    ok( !defined $native_readlink, 'premise blank print: Perl readlink has no print-name target' );
+    is( _identity($link), _identity($home),
+        'Perl path identity uses the substitute target when the print name is empty' );
+    my $fx = _fixture( label => 'blank-print', home => $home, cwd => $cwd,
+                       state => File::Spec->catdir( $base, 'state' ) );
+    _judge( $fx, 'blank-print-name junction', $link, $cwd );
+}
+
+# A dangling mount-point target remains recognisable from its reparse buffer
+# even when normal attribute lookup cannot follow it.
+SKIP: {
+    skip 'dangling mount-point target is a Windows class, unrun on this leg', 6 if !$WIN;
+    my $base = _cell_base();
+    my $target = File::Spec->catdir( $base, 'dangling-target722' );
+    my $link = File::Spec->catdir( $base, 'dangling-mount722' );
+    make_path($target);
+    ok( -d $target, 'premise dangling mount-point: target directory exists' );
+    ok( mkdir($link), 'premise dangling mount-point: link directory created' );
+    _install_blank_print_junction( $link, $target );
+    pass('premise dangling mount-point: reparse target installed');
+    remove_tree($target);
+    ok( !-e $target, 'premise dangling mount-point: target removed after reparse install' );
+
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = File::Spec->catdir( $base, 'state' );
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => $link, cwd => $base, workspace_roots => [$base], project_roots => [$base] );
+    my $error;
+    eval { $paths->_state_root_for_layer($link); 1 } or $error = $@;
+    like( $error || '', qr/Unable to resolve symbolic-link target in runtime path/,
+        'dangling mount-point target produces a named identity error' );
+    ok( !-d File::Spec->catdir( $base, 'state' ),
+        'dangling mount-point target creates no lexical state root' );
+}
+
+# A substitute target that cannot round-trip through the active Windows code
+# page must fail before a lexical state root is created.
+SKIP: {
+    skip 'non-ACP reparse target is a Windows class, unrun on this leg', 9 if !$WIN;
+    require Encode;
+    require Win32::API;
+    my $get_acp = Win32::API->new( 'kernel32', 'GetACP', '', 'I' )
+      or die "cannot load GetACP for non-ACP junction case\n";
+    my $code_page = $get_acp->Call();
+    my $encoding = $code_page == 65001 ? 'UTF-8' : 'cp' . $code_page;
+    my $non_acp_character = "\x{1F4A9}";
+    my $representable = eval {
+        Encode::encode( $encoding, $non_acp_character, Encode::FB_CROAK() | Encode::LEAVE_SRC() );
+        1;
+    };
+    skip "active code page $code_page represents the chosen target character", 5 if $representable;
+
+    my $base = _cell_base();
+    my $target = File::Spec->catdir( $base, "non-acp-target-$non_acp_character" );
+    my $link = File::Spec->catdir( $base, 'non-acp-link722' );
+    make_path($target);
+    ok( -d $target, 'premise non-ACP: Unicode target directory exists' );
+    ok( mkdir($link), 'premise non-ACP: reparse link directory created' );
+    _install_blank_print_junction( $link, $target );
+    pass('premise non-ACP: substitute target installed in reparse data');
+
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = File::Spec->catdir( $base, 'state' );
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => $link, cwd => $base, workspace_roots => [$base], project_roots => [$base] );
+    my $error;
+    eval { $paths->_state_root_for_layer($link); 1 } or $error = $@;
+    like( $error || '', qr/Unable to read symbolic-link target in runtime path/,
+        'non-ACP substitute target produces a named identity error' );
+    ok( !-d File::Spec->catdir( $base, 'state' ),
+        'non-ACP substitute target creates no lexical state root' );
+    my ( $rc, $sig, $out, $err ) = _run_ps1(
+        File::Spec->catdir( $base, 'state' ), $link, $base );
+    isnt( $rc, 0, 'C non-ACP substitute target fails state-root setup' );
+    is( $sig, 0, 'C non-ACP substitute target exits without a signal' );
+    like( $err, qr/Unable to resolve Windows reparse target for runtime state root/,
+        'C non-ACP substitute target reports a named identity error' );
+    ok( !-d File::Spec->catdir( $base, 'state' ),
+        'C non-ACP substitute target creates no lexical state root' );
 }
 
 # Bounded poll and kill on every leg, the CommandRunner
@@ -448,6 +702,53 @@ sub _link {
       . " link=$link target=$target";
     ok( $is_l, "premise $label: -l sees the link, as PathIdentity walks it" );
     return $link;
+}
+
+# _install_blank_print_junction($link, $target)
+# Writes a valid NTFS mount-point reparse record whose substitute name is the
+# target and whose print name length is zero, then returns the record queried
+# back from the link. Any unsupported Win32 operation is a test failure.
+# Input: existing link directory and existing absolute target directory.
+# Output: verified FSCTL_GET_REPARSE_POINT byte buffer.
+sub _install_blank_print_junction {
+    my ( $link, $target ) = @_;
+    require Encode;
+    require Win32API::File;
+    my $constant = \&Win32API::File::fileConstant;
+    my $flags = $constant->('FILE_FLAG_OPEN_REPARSE_POINT')
+      | $constant->('FILE_FLAG_BACKUP_SEMANTICS');
+    my $handle = Win32API::File::CreateFile(
+        $link, $constant->('GENERIC_WRITE'),
+        $constant->('FILE_SHARE_READ') | $constant->('FILE_SHARE_WRITE')
+          | $constant->('FILE_SHARE_DELETE'), [], $constant->('OPEN_EXISTING'), $flags, [] );
+    die "cannot open blank-print junction for reparse write: $^E\n" if !$handle;
+
+    my $nt_target = $target;
+    $nt_target =~ tr{/}{\\};
+    $nt_target = '\\??\\' . $nt_target;
+    my $substitute = Encode::encode( 'UTF-16LE', $nt_target );
+    my $path_buffer = $substitute . "\0\0\0\0";
+    my $record = pack( 'V v v v v v v', 0xA0000003, 8 + length($path_buffer),
+        0, 0, length($substitute), length($substitute) + 2, 0 ) . $path_buffer;
+    my $written = 0;
+    my $set_ok = Win32API::File::DeviceIoControl(
+        $handle, 0x000900A4, $record, length($record), [], 0, $written, [] );
+    if (!$set_ok) {
+        my $error = "$^E";
+        Win32API::File::CloseHandle($handle);
+        die "cannot install blank-print junction reparse data: $error\n";
+    }
+
+    my ( $buffer, $bytes ) = ( '', 0 );
+    my $get_ok = Win32API::File::DeviceIoControl(
+        $handle, 0x000900A8, [], 0, $buffer, 16384, $bytes, [] );
+    my $error = $get_ok ? '' : "$^E";
+    my $close_ok = Win32API::File::CloseHandle($handle);
+    die "cannot query blank-print junction reparse data: $error\n" if !$get_ok;
+    die "cannot close blank-print junction reparse handle: $^E\n" if !$close_ok;
+    die "blank-print junction returned a truncated reparse buffer\n"
+      if !defined $bytes || $bytes < 16;
+    return substr( $buffer, 0, $bytes );
 }
 
 sub _perl_key {
@@ -1539,7 +1840,7 @@ SKIP: {
     $subst_cleanup = undef if $crc == 0 && !$csig;
 }
 SKIP: {
-    skip 'unreadable reparse data unstageable without corrupting NTFS, named unrun', 1;
+    skip 'malformed native reparse data unstageable without corrupting NTFS, named unrun', 1;
 }
 
 # 13. UNC where the leg offers one, LAST by ruling (see the note
@@ -1556,7 +1857,7 @@ SKIP: {
 #     bare server included, dirname climb mirrored), make_path,
 #     write, rename-over, read and delete in a scratch tree, and
 #     one icacls read plus one owner-only set. Timeout or
-#     non-zero is a named skip of the exact 10 with the evidence
+#     non-zero is a named skip of the exact 11 with the evidence
 #     diagged - UNC unavailable or stalling on this leg, never a
 #     pass and never a hang. The judged Windows arm prints 11
 #     under done_testing (premise, fixture two, judge eight),
@@ -1566,7 +1867,9 @@ SKIP: {
 #     the cell then runs whole and any later stall stays a hard
 #     FAIL-SAFE failure, never a skip that would mask a product
 #     hang; diags before _fixture and _judge name the seat. The
-#     icacls deadline and the bare-server stat in product are
+#     A second child bounds Perl identity and abs_path after the
+#     staging probe; timeout there is a failure, not an unrun skip.
+#     The icacls deadline and the bare-server stat in product are
 #     separate follow-up candidates, not 722.
 SKIP: {
     skip 'UNC is a Windows class, unrun on this leg', 11 if !$WIN;
@@ -1650,32 +1953,42 @@ PROBE
     diag "UNC probe stderr: $perr" if $perr ne '';
     skip 'UNC unstageable: the bounded share probe timed out or failed on this leg, evidence above, named unrun', 11
       if $perr =~ /TIMED OUT/ || $prc != 0 || $psig != 0 || $pout !~ /UNC probe whole/;
-    my $id = _identity($home);
-    my $drive_home = File::Spec->catdir( $b, 'unchome722' );
-    diag "premise UNC: abs_path=" . ( Cwd::abs_path($home) // '<undef>' )
-      . " identity=$id drive=$drive_home direction="
-      . ( _norm($id) eq _norm($home) ? 'UNC preserved'
-        : _norm($id) eq _norm($drive_home) ? 'drive spelling' : 'OTHER' );
-    ok( _norm($id) eq _norm($home) || _norm($id) eq _norm($drive_home),
-        'premise UNC: Perl identity is the UNC or the drive spelling, direction diagged above' );
-    diag 'UNC: probe green, entering deadline-bounded isolated fixture';
-    my ( $key, $fixture_err ) = _fixture_child_key(
-        home => $home, cwd => $cwd, state => File::Spec->catdir( $b, 'state' ),
-        timeout => 30 );
-    if ( defined $fixture_err ) {
-        fail("UNC fixture child failed under its 30-second deadline: $fixture_err");
-        fail('UNC fixture runtime metadata was created by the completed child');
-        skip 'UNC render not run after fixture child failure', 8;
+UNC_CHECK: {
+        local $ENV{DASHBOARD_ISSUE722_UNC_IDENTITY_CHILD} = 1;
+        my ( $irc, $isig, $iout, $ierr ) = _run_limit( 30, $^X, $TEST_FILE, $home );
+        if ( $ierr =~ /TIMED OUT/ || $irc != 0 || $isig != 0
+            || $iout !~ /\AUNC_IDENTITY:([^\r\n]*)\r?\nUNC_ABS_PATH:([^\r\n]*)\r?\n\z/ ) {
+            fail("UNC identity and abs_path checks failed under their 30-second deadline: rc=$irc sig=$isig stdout=[$iout] stderr=[$ierr]");
+            skip 'UNC fixture not run after bounded identity check failed', 10;
+            last UNC_CHECK;
+        }
+        my ( $id, $abs ) = ( $1, $2 );
+        my $drive_home = File::Spec->catdir( $b, 'unchome722' );
+        diag "premise UNC: abs_path=$abs identity=$id drive=$drive_home direction="
+          . ( _norm($id) eq _norm($home) ? 'UNC preserved'
+            : _norm($id) eq _norm($drive_home) ? 'drive spelling' : 'OTHER' );
+        ok( _norm($id) eq _norm($home) || _norm($id) eq _norm($drive_home),
+            'premise UNC: Perl identity is the UNC or the drive spelling, direction diagged above' );
+        diag 'UNC: probe green, entering deadline-bounded isolated fixture';
+        my ( $key, $fixture_err ) = _fixture_child_key(
+            home => $home, cwd => $cwd, state => File::Spec->catdir( $b, 'state' ),
+            timeout => 30 );
+        if ( defined $fixture_err ) {
+            fail("UNC fixture child failed under its 30-second deadline: $fixture_err");
+            fail('UNC fixture runtime metadata was created by the completed child');
+            skip 'UNC render not run after fixture child failure', 8;
+            last UNC_CHECK;
+        }
+        my $fx = { home => $home, cwd => $cwd,
+                   state => File::Spec->catdir( $b, 'state' ), key => $key,
+                   meta_file => File::Spec->catfile(
+                       File::Spec->catdir( $b, 'state' ), $key, 'runtime.json' ) };
+        is_deeply( _roots($fx), [$key], 'premise UNC: Perl built exactly one hashed root' );
+        $fx->{meta} = _slurp( $fx->{meta_file} );
+        ok( length $fx->{meta}, 'premise UNC: runtime metadata stands' );
+        diag 'UNC: isolated fixture whole, entering _judge';
+        _judge( $fx, 'UNC same spelling', $home, $cwd, meta_strict => 1 );
     }
-    my $fx = { home => $home, cwd => $cwd,
-               state => File::Spec->catdir( $b, 'state' ), key => $key,
-               meta_file => File::Spec->catfile(
-                   File::Spec->catdir( $b, 'state' ), $key, 'runtime.json' ) };
-    is_deeply( _roots($fx), [$key], 'premise UNC: Perl built exactly its one hashed root' );
-    $fx->{meta} = _slurp( $fx->{meta_file} );
-    ok( length $fx->{meta}, 'premise UNC: runtime metadata stands' );
-    diag 'UNC: isolated fixture whole, entering _judge';
-    _judge( $fx, 'UNC same spelling', $home, $cwd, meta_strict => 1 );
 }
 
 done_testing();
@@ -1710,9 +2023,11 @@ tree is never adopted (a stale per-drive cwd the CRT answers
 identically to both engines is named bound, not run). The
 undefined-walk guard also proves that C<abs_path(undef)> cannot
 select the current directory. AC2 runtime.json bytes are
-strict on Windows in every linked cell. Unstageable classes -
-device and extended UNC spellings, unreadable reparse
-data, UNC where the bounded share probe times out or
+strict on Windows in every linked cell. Each state-root call uses one identity
+for its key and metadata, and failed recognised-link reads stop before state
+creation. Unstageable classes - device and extended UNC spellings,
+malformed native reparse data,
+UNC where the bounded share or identity probe times out or
 fails (the UNC cell runs last, build 1542), 8.3 without a short
 name, a true junction loop mklink refuses, a Windows relative
 symlink target, a different drive where the leg offers neither

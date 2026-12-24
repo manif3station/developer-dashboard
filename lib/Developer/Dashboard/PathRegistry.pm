@@ -338,10 +338,12 @@ sub runtime_layers {
 # Output: directory path string.
 sub state_root {
     my ($self) = @_;
-    my $dir = File::Spec->catdir( $self->state_base_root, $self->_state_root_key( $self->runtime_root ) );
+    my $runtime_root = $self->runtime_root;
+    my $identity = $self->_path_identity( $runtime_root, strict_links => 1 );
+    my $dir = File::Spec->catdir( $self->state_base_root, $self->_state_root_key( $runtime_root, $identity ) );
     # _write_state_metadata creates and hardens this directory before touching
     # its metadata file; do not repeat that same permission check here.
-    $self->_write_state_metadata( $dir, $self->runtime_root );
+    $self->_write_state_metadata( $dir, $runtime_root, $identity );
     return $dir;
 }
 
@@ -1072,13 +1074,14 @@ sub sessions_roots {
     } $self->runtime_roots;
 }
 
-# _state_root_key($runtime_root)
+# _state_root_key($runtime_root, $identity?)
 # Returns the key for a runtime layer-specific state directory.
-# Input: runtime layer path string.
+# Input: runtime layer path string and optional identity already resolved for
+# the same state-root operation.
 # Output: directory name string.
 sub _state_root_key {
-    my ( $self, $runtime_root ) = @_;
-    my $identity = $self->_path_identity($runtime_root);
+    my ( $self, $runtime_root, $identity ) = @_;
+    $identity = $self->_path_identity( $runtime_root, strict_links => 1 ) if !defined $identity;
     return md5_hex($identity);
 }
 
@@ -1150,9 +1153,10 @@ sub _passwd_entry {
 # Output: directory path string.
 sub _state_root_for_layer {
     my ( $self, $runtime_root ) = @_;
-    my $dir = File::Spec->catdir( $self->state_base_root, $self->_state_root_key($runtime_root) );
+    my $identity = $self->_path_identity( $runtime_root, strict_links => 1 );
+    my $dir = File::Spec->catdir( $self->state_base_root, $self->_state_root_key( $runtime_root, $identity ) );
     # _write_state_metadata owns creation and hardening for this directory.
-    $self->_write_state_metadata( $dir, $runtime_root );
+    $self->_write_state_metadata( $dir, $runtime_root, $identity );
     return $dir;
 }
 
@@ -1167,7 +1171,7 @@ sub _stored_path_bytes {
     return utf8::is_utf8( $_[0] ) ? encode( 'UTF-8', $_[0] ) : $_[0];
 }
 
-# _write_state_metadata($dir, $runtime_root)
+# _write_state_metadata($dir, $runtime_root, $identity?)
 # Records the runtime identity for one hashed temp-state root, recreating the
 # hashed directory first if temp cleanup removed it. It skips unchanged metadata
 # only after verifying file type, owner, mode, and content; missing or stale
@@ -1175,14 +1179,15 @@ sub _stored_path_bytes {
 # the same link-resolved identity used for the state key and by the C writer;
 # other platforms retain the supplied runtime-root spelling. The encoded JSON
 # scalar is reused for the most recent exact stored-root/application-name pair.
-# Input: state root directory path and originating runtime root path.
+# Input: state root directory path, originating runtime root path, and optional
+# identity already used to derive the state-root key.
 # Output: metadata file path string.
 sub _write_state_metadata {
-    my ( $self, $dir, $runtime_root ) = @_;
+    my ( $self, $dir, $runtime_root, $identity ) = @_;
     return '' if !defined $dir || $dir eq '';
     return '' if !defined $runtime_root || $runtime_root eq '';
     my $stored_runtime_root = _native_windows_paths()
-      ? $self->_path_identity($runtime_root)
+      ? ( defined $identity ? $identity : $self->_path_identity( $runtime_root, strict_links => 1 ) )
       : $runtime_root;
     $self->_ensure_state_dir($dir);
     my $file = File::Spec->catfile( $dir, 'runtime.json' );
@@ -2342,19 +2347,21 @@ sub _ancestor_runtime_layers_for_scope {
 # Delegates to Developer::Dashboard::PathIdentity (DD-903) with
 # empty_fallback => 1, preserving this class's historical behavior of falling
 # back to File::Spec->canonpath when abs_path() returns an empty string.
-# Input: path string.
+# strict_links => 1 bypasses the per-operation cache and makes an unreadable
+# recognised link or loop fail before state-root creation.
+# Input: path string and optional strict_links boolean.
 # Output: canonical existing path or a stable canonpath string.
 sub _path_identity {
-    my ( $self, $path ) = @_;
+    my ( $self, $path, %options ) = @_;
     my $scope = $self->{_path_identity_scope};
-    if ( ref($scope) eq 'HASH' ) {
+    if ( ref($scope) eq 'HASH' && !$options{strict_links} ) {
         my $key = defined $path ? 'S' . $path : 'U';
         return $scope->{$key} if exists $scope->{$key};
         return $scope->{$key} = Developer::Dashboard::PathIdentity::_path_identity(
-            $path, empty_fallback => 1,
+            $path, empty_fallback => 1, %options,
         );
     }
-    return Developer::Dashboard::PathIdentity::_path_identity( $path, empty_fallback => 1 );
+    return Developer::Dashboard::PathIdentity::_path_identity( $path, empty_fallback => 1, %options );
 }
 
 # _prefer_reference_style($path, $reference)

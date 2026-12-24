@@ -1128,9 +1128,10 @@ static char *spec_abs2rel(const char *path, const char *base) {
  * it; other reparse data (cloud placeholders and the like) is
  * left as spelled. A target is taken whole and never re-walked,
  * hops through one component are bounded at forty with a seen
- * set, and a loop or unreadable link answers NULL, exactly the
- * Perl walk's undef, so the caller falls back to the supplied
- * spelling instead of hanging or minting a silent tree. */
+ * set, and a loop or unreadable link answers NULL with a separate
+ * error flag. Ordinary identity callers retain their existing
+ * spelling fallback; state-root creation turns a recognised-link
+ * failure into a named error before it can mint another tree. */
 #ifndef FSCTL_GET_REPARSE_POINT
 #define FSCTL_GET_REPARSE_POINT 0x000900A8
 #endif
@@ -1152,27 +1153,47 @@ static char *spec_abs2rel(const char *path, const char *base) {
 static char *ps1_readlink(const char *path, int *is_link) {
     *is_link = 0;
     DWORD attrs = GetFileAttributesA(path);
-    if (attrs == INVALID_FILE_ATTRIBUTES) return NULL;
-    if (!(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return NULL;
+    int reparse_hint = attrs != INVALID_FILE_ATTRIBUTES
+        && (attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+    if (attrs != INVALID_FILE_ATTRIBUTES && !reparse_hint) return NULL;
     HANDLE h = CreateFileA(path, 0,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         NULL, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (h == INVALID_HANDLE_VALUE) { *is_link = 1; return NULL; }
+    if (h == INVALID_HANDLE_VALUE) {
+        if (reparse_hint) *is_link = 1;
+        return NULL;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileInformationByHandle(h, &info)) {
+        if (!(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            CloseHandle(h);
+            return NULL;
+        }
+    } else if (!reparse_hint) {
+        CloseHandle(h);
+        return NULL;
+    }
     char buf[16384];
+    *is_link = 1;
     DWORD got = 0;
     BOOL ok = DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0,
                               buf, sizeof buf, &got, NULL);
     CloseHandle(h);
-    if (!ok || got < 16) { *is_link = 1; return NULL; }
+    if (!ok || got < 8) return NULL;
     /* The reparse tag is a 32-bit field on the wire; spelling it
        uint32_t says so without leaning on the width of long. */
     uint32_t tag;
-    unsigned short sub_off, sub_len;
+    unsigned short data_len, sub_off, sub_len;
     memcpy(&tag, buf, 4);
-    if (tag != IO_REPARSE_TAG_MOUNT_POINT && tag != IO_REPARSE_TAG_SYMLINK)
+    memcpy(&data_len, buf + 4, 2);
+    size_t data_end = 8 + (size_t)data_len;
+    if (data_end > got) return NULL;
+    if (tag != IO_REPARSE_TAG_MOUNT_POINT && tag != IO_REPARSE_TAG_SYMLINK) {
+        *is_link = 0;
         return NULL;
-    *is_link = 1;
+    }
+    if (got < 16 || data_end < 16) return NULL;
     /* Substitute offset and length stand at the same seat in both
        buffers; the path text starts four bytes later in the
        symlink buffer, which carries flags the mount point does
@@ -1180,7 +1201,8 @@ static char *ps1_readlink(const char *path, int *is_link) {
     memcpy(&sub_off, buf + 8, 2);
     memcpy(&sub_len, buf + 10, 2);
     size_t base = tag == IO_REPARSE_TAG_SYMLINK ? 20 : 16;
-    if (!sub_len || base + sub_off + sub_len > got) return NULL;
+    if ((sub_off % sizeof(WCHAR)) || (sub_len % sizeof(WCHAR))
+        || !sub_len || base + sub_off + sub_len > data_end) return NULL;
     /* The substitute name is the target used by reparse resolution;
        the print name is only an informative display spelling. */
     const WCHAR *wide = (const WCHAR *)(buf + base + sub_off);
@@ -1298,7 +1320,8 @@ static char *ps1_rel2abs_canon(const char *base, const char *rest) {
     return canon;
 }
 
-static char *ps1_resolve_symlinks(const char *path) {
+static char *ps1_resolve_symlinks(const char *path, int strict_links, int *link_error) {
+    if (link_error) *link_error = 0;
     char *abs;
     if (spec_is_absolute(path)) {
         abs = xstrdup(path);
@@ -1357,7 +1380,10 @@ static char *ps1_resolve_symlinks(const char *path) {
             int is_link = 0;
             char *target = ps1_readlink(current, &is_link);
             if (!is_link) { free(target); break; }
-            if (++hops > 40 || !target) { free(target); failed = 1; break; }
+            if (++hops > 40 || !target) {
+                if (link_error) *link_error = 1;
+                free(target); failed = 1; break;
+            }
             if (spec_is_absolute(target)) {
                 free(current);
                 current = target;
@@ -1367,10 +1393,15 @@ static char *ps1_resolve_symlinks(const char *path) {
                 free(parent); free(target); free(current);
                 current = joined;
             }
+            if (strict_links && GetFileAttributesA(current) == INVALID_FILE_ATTRIBUTES) {
+                if (link_error) *link_error = 1;
+                failed = 1;
+                break;
+            }
             int again = 0;
             for (int j = 0; j < n_seen; j++)
                 if (strcmp(seen[j], current) == 0) again = 1;
-            if (again) { failed = 1; break; }
+            if (again) { if (link_error) *link_error = 1; failed = 1; break; }
             seen = (char **)realloc(seen, (n_seen + 1) * sizeof(char *));
             seen[n_seen++] = xstrdup(current);
         }
@@ -1390,12 +1421,19 @@ static char *ps1_resolve_symlinks(const char *path) {
 /* PathIdentity::_path_identity with empty_fallback => 1: links
  * resolved component-wise first on Windows (issue 722, POSIX
  * realpath already does it), then the resolved path when it
- * resolves, else the canonpath spelling of the path as supplied. */
-static char *path_identity(const char *path) {
+ * resolves, else the canonpath spelling of the path as supplied.
+ * Strict state-root callers distinguish an unreadable recognised
+ * link from an ordinary unresolved path and stop with a named error. */
+static char *path_identity(const char *path, int strict_links) {
     if (!path || !*path) return xstrdup("");
 #ifdef _WIN32
-    char *unlinked = ps1_resolve_symlinks(path);
-    if (!unlinked) return spec_canonpath(path);
+    int link_error = 0;
+    char *unlinked = ps1_resolve_symlinks(path, strict_links, &link_error);
+    if (!unlinked) {
+        if (strict_links && link_error)
+            ps1_die("Unable to resolve Windows reparse target for runtime state root: %s", path);
+        return spec_canonpath(path);
+    }
     /* Issues 722 and 723 composed: links are walked first, as
        Perl walks them, then the extended-length (or device)
        guard judges the WALKED result before the CRT resolver.
@@ -1577,8 +1615,8 @@ static int same_or_descendant_identity(const char *path_id, const char *root_id)
 static int same_or_descendant_path(const char *path, const char *root) {
     if (!path || !*path || !root || !*root) return 0;
     if (strcmp(path, root) == 0) return 1;
-    char *pid = path_identity(path);
-    char *rid = path_identity(root);
+    char *pid = path_identity(path, 0);
+    char *rid = path_identity(root, 0);
     int ok = same_or_descendant_identity(pid, rid);
     free(pid); free(rid);
     return ok;
@@ -1647,8 +1685,8 @@ static char *path_identity_cwd(void) {
                 free(physical);
                 return c;
             }
-            char *lid = path_identity(logical);
-            char *cid = path_identity(".");
+            char *lid = path_identity(logical, 0);
+            char *cid = path_identity(".", 0);
             int same = lid && cid && *lid && identity_equal(lid, cid);
             free(lid); free(cid);
             if (same) {
@@ -1989,7 +2027,7 @@ static void write_state_metadata(Paths *p, const char *dir, const char *runtime_
 }
 
 static char *state_root_for_layer(Paths *p, const char *runtime_root_value) {
-    char *identity = path_identity(runtime_root_value);
+    char *identity = path_identity(runtime_root_value, 1);
     char key[33];
     md5_hex(identity, key);
     char *base = state_base_root(p);
@@ -2026,8 +2064,8 @@ static char *display_path(Paths *p, const char *path) {
         Buf cand; buf_init(&cand);
         buf_puts(&cand, short_prefix);
         buf_puts(&cand, path + strlen(prefixes[i]));
-        char *a = path_identity(cand.data);
-        char *b = path_identity(path);
+        char *a = path_identity(cand.data, 0);
+        char *b = path_identity(path, 0);
         int same = identity_equal(a, b);
         free(a); free(b);
         if (same) return cand.data;
@@ -2039,8 +2077,8 @@ static char *display_path(Paths *p, const char *path) {
 static char *prefer_reference_style(Paths *p, const char *path, const char *reference) {
     (void)p;
     if (!path || !*path || !reference || !*reference) return xstrdup(path ? path : "");
-    char *path_id = path_identity(path);
-    char *ref_id = path_identity(reference);
+    char *path_id = path_identity(path, 0);
+    char *ref_id = path_identity(reference, 0);
     Buf prefix; buf_init(&prefix);
     buf_puts(&prefix, ref_id);
     if (prefix.len == 0 || !ps1_is_sep(prefix.data[prefix.len - 1])) buf_putc(&prefix, PS1_SEP);
@@ -2078,13 +2116,13 @@ static char **ancestor_runtime_layers(Paths *p, int *n_out) {
     int n_home_ids = 0;
     {
         char *hrp = home_runtime_path(p);
-        char *id = path_identity(hrp);
+        char *id = path_identity(hrp, 0);
         str_list_push(&home_ids, &n_home_ids, id);
         free(hrp);
         int nh = 0;
         char **hl = existing_layer_dirs_for(p, p->home, &nh);
         for (int i = 0; i < nh; i++) {
-            char *lid = path_identity(hl[i]);
+            char *lid = path_identity(hl[i], 0);
             int seen = 0;
             for (int j = 0; j < n_home_ids; j++) if (identity_equal(home_ids[j], lid)) seen = 1;
             if (!seen) str_list_push(&home_ids, &n_home_ids, lid); else free(lid);
@@ -2124,7 +2162,7 @@ static char **ancestor_runtime_layers(Paths *p, int *n_out) {
         int nc = 0;
         char **cands = existing_layer_dirs_for(p, dir, &nc);
         for (int i = 0; i < nc; i++) {
-            char *cid = path_identity(cands[i]);
+            char *cid = path_identity(cands[i], 0);
             int excluded = 0;
             for (int j = 0; j < n_home_ids; j++) if (identity_equal(home_ids[j], cid)) excluded = 1;
             free(cid);
@@ -2140,8 +2178,8 @@ static char **ancestor_runtime_layers(Paths *p, int *n_out) {
         }
         free(cands);
         if (strcmp(dir, stop_dir) == 0) break;
-        if (!stop_identity) stop_identity = path_identity(stop_dir);
-        char *did = path_identity(dir);
+        if (!stop_identity) stop_identity = path_identity(stop_dir, 0);
+        char *did = path_identity(dir, 0);
         int at_stop = identity_equal(did, stop_identity);
         free(did);
         if (at_stop) break;
@@ -2232,7 +2270,7 @@ static char **runtime_layers(Paths *p, int *n_out) {
        identity yields. */
     char **cand_ids = (char **)malloc((ncand > 0 ? ncand : 1) * sizeof(char *));
     for (int i = 0; i < ncand; i++)
-        cand_ids[i] = candidates[i] && *candidates[i] ? path_identity(candidates[i]) : NULL;
+        cand_ids[i] = candidates[i] && *candidates[i] ? path_identity(candidates[i], 0) : NULL;
     char **seen_ids = NULL;
     int n_seen = 0;
     for (int i = 0; i < ncand; i++) {
@@ -2302,8 +2340,8 @@ static char *runtime_layer_root_for(Paths *p, const char *path) {
         char *root = candidates[i];
         if (!root || !*root) { free(root); continue; }
         if (strcmp(path, root) == 0) { free(result); result = root; i++; break; }
-        if (!path_id) path_id = path_identity(path);
-        char *root_id = path_identity(root);
+        if (!path_id) path_id = path_identity(path, 0);
+        char *root_id = path_identity(root, 0);
         int inside = same_or_descendant_identity(path_id, root_id);
         free(root_id);
         if (inside) { free(result); result = root; i++; break; }

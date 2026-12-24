@@ -1,5 +1,11 @@
 Unreleased
 
+  - Windows junction state roots now derive their directory key and runtime
+    metadata from one resolved identity. A recognized link whose target cannot
+    be read or converted fails with a named error instead of creating a second
+    tree from its supplied spelling. Perl reads substitute names from Windows
+    reparse records, including junctions with an empty print name; missing
+    runtime-layer suffixes below valid targets remain supported.
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot
@@ -100,14 +106,6 @@ Unreleased
   - Make the CPAN audit disposition guards scan executable source rather than
     POD, post-data text, comments, or JavaScript; retain the required activation
     forms and fail explicitly if source scanning cannot run.
-  - Drive-relative runtime-layer lookup now uses the same drive current
-    directory as the explicit base for absolute resolution, preserving a
-    junction alias without building a nested runtime layer.
-  - Windows reparse targets that cannot round-trip through the active code
-    page are rejected instead of being best-fit into another path. UTF-8 ACP
-    uses the required strict conversion flags and null default-character
-    pointer. Perl and C store the same resolved Windows runtime identity in
-    runtime.json.
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in

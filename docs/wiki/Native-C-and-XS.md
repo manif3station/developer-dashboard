@@ -103,8 +103,13 @@ small self-contained runtime:
   active Windows code page are rejected as unresolved; best-fit substitution
   must not redirect identity to a similarly named path. UTF-8 ACP uses the
   required strict conversion flags and a null default-character pointer.
-  Windows `runtime.json` stores the same resolved identity as the state key,
-  matching Perl and C.
+  Each Windows state-root operation resolves its identity once and uses that
+  value for both the state key and `runtime.json`. A recognised reparse point
+  whose target cannot be read or converted produces a named error before a
+  second state tree can be created from its lexical spelling. Perl reads the
+  substitute name directly, so an empty junction print name does not split its
+  identity from C. A missing runtime-layer suffix beneath an existing link
+  target remains supported.
 - **A git metadata reader** - `HEAD`, loose refs and `packed-refs`
   read straight off disk, detached HEAD resolved to the matching
   origin ref or short id. The prompt never forks `git`.
