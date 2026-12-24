@@ -29,10 +29,12 @@ successor sends the declaration once.
 
 Replacement transmission history is separate from the mark for the current
 socket. Producer envelopes carry a server run identifier containing the server
-generation and producer sequence. A frame from an earlier run of the same
-spelling cannot confirm a later declaration. The bridge reads this identifier
-from the envelope, not application payload data. An output frame from a
-different run confirms that the replacement stood on the server; a refusal
+generation and producer sequence. The bridge reads this identifier from the
+envelope, not application payload data. It remembers the newest producer
+sequence for each named command group, so a delayed frame from an earlier
+spelling cannot confirm a later declaration after a newer spelling's run has
+been observed, even when the earlier run was never seen before. An output frame
+from a new run confirms that the replacement stood on the server; a refusal
 rejects it. Repeated attach attempts carry a decimal correlation suffix echoed
 on refusal, so a delayed refusal cannot inherit a later restoration attempt's
 fallback authority. If the socket closes without either response and the page

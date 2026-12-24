@@ -953,6 +953,38 @@ function loadLibrary(transport) {
       || oldRunSocket2.sent.includes('ws:attach:old-run-confirm549:wsfixture.echoargs'));
   libOldRunConfirmation.close();
 
+  // A run id the client has never observed cannot be distinguished
+  // from the first output of a fresh declaration by the current
+  // client protocol. Keep B standing if that delayed A output arrives
+  // after A is redeclared and the page then withdraws A.
+  timers = [];
+  const libUnseenOldRun = loadLibrary(FakeWS);
+  const unseenOldRunA = 'ws:cmd:unseen-old-run549:wsfixture.echoargs?alpha';
+  const unseenOldRunB = 'ws:cmd:unseen-old-run549:wsfixture.echoargs?beta';
+  libUnseenOldRun.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const unseenOldRunSocket1 = FakeWS.last;
+  unseenOldRunSocket1.openNow();
+  libUnseenOldRun.subscribe(unseenOldRunA, () => {});
+  libUnseenOldRun.subscribe(unseenOldRunB, () => {});
+  unseenOldRunSocket1.deliver(JSON.stringify({
+    identity: unseenOldRunB, payload: 'B current run', kind: 'output', run_id: 'unseen-series-123-2'
+  }));
+  libUnseenOldRun.unsubscribe(unseenOldRunA);
+  libUnseenOldRun.subscribe(unseenOldRunA, () => {});
+  unseenOldRunSocket1.deliver(JSON.stringify({
+    identity: unseenOldRunA, payload: 'delayed A unseen old run', kind: 'output', run_id: 'unseen-series-123-1'
+  }));
+  libUnseenOldRun.unsubscribe(unseenOldRunA);
+  unseenOldRunSocket1.close();
+  const unseenOldRunRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (unseenOldRunRetry) unseenOldRunRetry.fn();
+  const unseenOldRunSocket2 = FakeWS.last;
+  if (unseenOldRunSocket2 && unseenOldRunSocket2 !== unseenOldRunSocket1) unseenOldRunSocket2.openNow();
+  const unseenOldRunKeepsB = !!unseenOldRunSocket2
+    && (unseenOldRunSocket2.sent.includes(unseenOldRunB)
+      || unseenOldRunSocket2.sent.includes('ws:attach:unseen-old-run549:wsfixture.echoargs'));
+  libUnseenOldRun.close();
+
   // When two spellings share an id, an attach refusal must resolve
   // to the restored live entry recorded for that attach, not the
   // withdrawn entry that happens to appear first in the table.
@@ -1213,6 +1245,7 @@ function loadLibrary(transport) {
     ordinaryAttachRefusalPreservesEndedState,
     oldRunDelayedDidNotConfirm,
     oldRunBRemainsAfterAWithdrawal,
+    unseenOldRunKeepsB,
     restoreRefusalTargetsLiveEntry,
     restoreRefusalTargetDebug,
     restoredAttachReceivesOutputAndClose,

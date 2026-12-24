@@ -467,10 +467,12 @@ frame answering a subscription also carries a C<kind> field
 saying what the frame is:
 
 Producer frames also carry C<run_id>, a server-generated identifier
-containing the server generation and producer sequence. It lets the browser
-distinguish a delayed frame from an earlier run when the same named identity
-is declared again. The browser reads C<run_id> and C<identity> from the wire
-envelope, not from the application payload.
+containing the server generation and producer sequence. The browser reads
+C<run_id> and C<identity> from the wire envelope, not from application payload.
+Within one server generation, it tracks the newest producer sequence for each
+named command group, so an earlier spelling's delayed frame cannot confirm a
+later declaration after a newer spelling's run has been observed, even if the
+earlier spelling's run was not previously seen.
 
 =over 4
 

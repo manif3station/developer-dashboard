@@ -180,7 +180,10 @@ displaced. Repeated attach attempts carry a decimal `#attempt-id` suffix and
 the server echoes that id on a refusal, so a delayed refusal cannot be assigned
 to a later restoration. Producer `run_id` values include the server generation
 and producer sequence; the bridge reads them from the envelope, not from the
-application payload, when judging delayed output. Entering the bounded close
+application payload, when judging delayed output. Within one server generation,
+the bridge also tracks the newest producer sequence for each named command
+group, so an earlier spelling's delayed frame cannot confirm a later declaration
+after a newer spelling's run has been observed. Entering the bounded close
 drain also releases any incomplete fragmented input payload.
 Elapsed-time checks use a monotonic clock. The protocol ping and application
 heartbeat use min(liveness\_seconds / 3, 15 seconds), keeping the browser-visible

@@ -446,6 +446,24 @@
     }
     var runId = envelope && envelope.run_id;
     var envelopeIdentity = envelope && envelope.identity;
+    var groupRunIsOlder = false;
+    if (typeof runId === 'string' && runId !== ''
+      && identity.indexOf('ws:cmd:') === 0) {
+      var runSequenceMatch = /^(.*)-([0-9]+)$/.exec(runId);
+      if (runSequenceMatch) {
+        var runGroup = identity.split(':')[2] + '\n' + identityBaseCommand(identity);
+        var runSeries = runSequenceMatch[1];
+        var runSequence = Number(runSequenceMatch[2]);
+        var latestGroupRun = latestGroupRuns[runGroup];
+        if (latestGroupRun && latestGroupRun.series === runSeries
+          && runSequence < latestGroupRun.sequence) {
+          groupRunIsOlder = true;
+        } else if (!latestGroupRun || latestGroupRun.series !== runSeries
+          || runSequence > latestGroupRun.sequence) {
+          latestGroupRuns[runGroup] = { series: runSeries, sequence: runSequence };
+        }
+      }
+    }
     var frameNamesIdentity = !envelopeIdentity || envelopeIdentity === identity
       || (identity.indexOf('ws:cmd:') === 0
         && envelopeIdentity.indexOf('ws:cmd:') === 0
@@ -456,7 +474,7 @@
       && (frame.kind !== undefined
         || !/^(Subscription|Send) refused:/.test(frame.raw))
       && (typeof runId === 'string' && runId !== ''
-        ? (!declaredRunIds[identity] || declaredRunIds[identity] !== runId)
+        ? (!groupRunIsOlder && (!declaredRunIds[identity] || declaredRunIds[identity] !== runId))
         : !knownRunIds[identity])) {
       confirmedDeclarations[identity] = true;
       if (typeof runId === 'string' && runId !== '') knownRunIds[identity] = runId;
@@ -1011,6 +1029,12 @@
   // envelope and survive a reconnect long enough to judge recovery.
   var knownRunIds = Object.create(null);
   var declaredRunIds = Object.create(null);
+  // The server run counter is monotonic within one server
+  // generation and producer process. Remember the latest run
+  // seen for each id/command group so a never-before-seen old
+  // spelling cannot confirm a later spelling after the newer
+  // run has already been observed.
+  var latestGroupRuns = Object.create(null);
   // The frame sequence declarations are stamped with:
   // route counts the frames it delivers, and a declaration
   // made during a frame's own delivery carries that
