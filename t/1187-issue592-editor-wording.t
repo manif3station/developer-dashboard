@@ -39,8 +39,8 @@ ok( index( $html, 'ICON, HEAD, BOOKMARK, NOTE, HTML and CODE1 are not created ye
     'fresh summary names the computed missing sections' );
 ok( index( $html, 'ICON, BOOKMARK and NOTE are in the section list.' ) >= 0, 'intro without direction' );
 ok( index( $html, 'add HEAD from the section list.' ) >= 0, 'HEAD alert without direction' );
-ok( index( $html, 'carries a purpose line in the section list; long runs of code blocks share one.' ) >= 0,
-    'purpose line without direction' );
+ok( index( $html, 'Every section named in the section list that is not on this page yet carries a purpose line there.' ) >= 0,
+    'fresh view limits the purpose-line claim to named sections' );
 for my $old ( 'on the left', 'on the right', 'first pages', 'the rest are not created' ) {
     ok( index( $html, $old ) < 0, "fresh view carries no '$old'" );
 }
@@ -55,6 +55,8 @@ for my $old ( 'on the left', 'on the right' ) {
     ok( index( $intro . $guide, $old ) < 0, "existing view carries no '$old'" );
 }
 ok( index( $guide, 'ICON and HEAD are not created yet.' ) >= 0, 'existing plural names unchanged' );
+ok( index( $guide, 'Every section named in the section list that is not on this page yet carries a purpose line there.' ) >= 0,
+    'existing view limits the purpose-line claim to named sections' );
 
 my %one = map { $_ => 'present' } qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML);
 $one{CODE1} = 'missing';
