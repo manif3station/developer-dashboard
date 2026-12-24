@@ -76,6 +76,7 @@ use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 
 my $REPO     = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+my $TEST_FILE = File::Spec->rel2abs($0);
 my $HELPER   = File::Spec->catfile( $REPO, 'share', 'private-cli', 'ps1' );
 my $PATH_SEP = $Config::Config{path_sep};
 my $WIN      = $^O eq 'MSWin32';
@@ -86,6 +87,8 @@ delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
 # and intentionally hide the indicator assertions below.
 delete @ENV{qw(TMUX TMUX_PANE TICKET_REF WORKSPACE_REF)};
 my $STAMP = qr/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/;
+ok( File::Spec->file_name_is_absolute($TEST_FILE) && -f $TEST_FILE,
+    'fixture child launch path is absolute before directory changes' );
 
 require Developer::Dashboard::PathRegistry;
 require Developer::Dashboard::Config;
@@ -335,7 +338,7 @@ sub _fixture_child_key {
     local $ENV{DASHBOARD_ISSUE722_FIXTURE_CHILD} = 1;
     my ( $rc, $sig, $key, $err ) = _run_limit(
         $a{timeout} || 60,
-        $^X, File::Spec->rel2abs($0), @a{qw(home cwd state)} );
+        $^X, $TEST_FILE, @a{qw(home cwd state)} );
     return ( undef,
         "fixture child rc=$rc sig=$sig err=$err"
       ) if $rc != 0 || $sig != 0 || $err ne '' || !defined $key || $key !~ /\A[0-9a-f]{32}\z/;
