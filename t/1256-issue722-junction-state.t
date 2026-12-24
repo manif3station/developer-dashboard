@@ -1042,6 +1042,47 @@ use Cwd ();
 my ( $mode, @a ) = @ARGV;
 if ( $mode eq 'dcwd' ) { print Cwd::getdcwd( $a[0] ); }
 elsif ( $mode eq 'link' ) { print( -l $a[0] ? 1 : 0 ); }
+elsif ( $mode eq 'fixture' ) {
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::Config;
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::IndicatorStore;
+    require Developer::Dashboard::JSON;
+    my ( $home, $cwd, $state ) = @a;
+    $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state;
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => $home, cwd => $cwd,
+        workspace_roots => [$cwd], project_roots => [$cwd] );
+    my $config = Developer::Dashboard::Config->for_path_config($paths);
+    my $global = $config->load_global;
+    $global->{collectors} = [
+        map { +{ name => $_->[0], command => 'true', cwd => 'home', interval => 60,
+                 indicator => { name => $_->[0], icon => $_->[1], priority => 1 } } }
+        [ 'okprobe722', 'K' ], [ 'stopprobe722', 'X' ] ];
+    $config->save_global($global);
+    my $collector = Developer::Dashboard::Collector->new( paths => $paths );
+    for my $n (qw(okprobe722 stopprobe722)) {
+        $collector->mark_run_started( $n, { last_started_at => '2026-01-01T00:00:00' } );
+        $collector->mark_run_finished( $n, exit_code => 0 );
+    }
+    $collector->record_stopped('stopprobe722');
+    my $rec_file = File::Spec->catfile( $paths->collector_dir('stopprobe722'), 'status.json' );
+    my $rec = Developer::Dashboard::JSON::json_decode( do {
+        open my $rfh, '<:raw', $rec_file or die "$rec_file: $!";
+        local $/; <$rfh>;
+    } );
+    $rec->{$_} = '2026-01-01T00:00:01' for qw(last_completed_at last_run last_success_at);
+    open my $wfh, '>', $rec_file or die "$rec_file: $!";
+    print {$wfh} Developer::Dashboard::JSON::json_encode($rec);
+    close $wfh or die "$rec_file: $!";
+    my $store = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $store->sync_collectors( $config->collectors );
+    for my $n (qw(okprobe722 stopprobe722)) {
+        my $r = $store->get_indicator($n);
+        $store->set_indicator( $n, %{ $r || {} }, status => 'ok' );
+    }
+    print $paths->state_root_key;
+}
 elsif ( $mode eq 'identity' ) {
     require Developer::Dashboard::PathIdentity;
     print Developer::Dashboard::PathIdentity::_path_identity(
@@ -1131,15 +1172,27 @@ PROBE722
     isnt( $child_perl->( 'key', $state, $spelling, $cwd ),
           $child_perl->( 'key', $state, $decoy, $cwd ),
         'premise different drive: the Perl key differs from the process-cwd decoy, so strip-drive keys the wrong tree and reds' );
-    my $fx = _fixture( label => 'different drive', home => $home, cwd => $cwd,
-                       state => $state );
-    # Fixture construction uses absolute paths on the substituted
-    # drive and can update this process's per-drive directory. Restore
-    # the staged shell state before launching the application probe so
-    # the child receives the same drive context as the premise above.
-    $ENV{"=$letter:"} = $xbase;
+    # Build the fixture in its own child: make_path and File::Path
+    # can change the CRT drive directory, and that state is inherited
+    # by the next child even after a Perl %ENV assignment in this
+    # already-running process.
+    my ( $fixture_rc, $fixture_sig, $key, $fixture_err ) = _run(
+        $^X,
+        '-I' . File::Spec->catdir( $REPO, 'blib', 'lib' ),
+        '-I' . File::Spec->catdir( $REPO, 'blib', 'arch' ),
+        '-I' . File::Spec->catdir( $REPO, 'lib' ),
+        $probe, 'fixture', $home, $cwd, $state );
+    die "different drive fixture rc=$fixture_rc sig=$fixture_sig err=$fixture_err"
+      if $fixture_rc != 0 || $fixture_sig != 0;
+    my $fx = { home => $home, cwd => $cwd, state => $state, key => $key,
+               meta_file => File::Spec->catfile( $state, $key, 'runtime.json' ) };
+    is_deeply( _roots($fx), [$key],
+        'premise different drive: Perl fixture built exactly its one hashed root' );
+    $fx->{meta} = _slurp( $fx->{meta_file} );
+    ok( length $fx->{meta},
+        'premise different drive: isolated Perl fixture metadata stands' );
     is( _norm( $child_perl->( 'dcwd', "$letter:" ) ), _norm($xbase),
-        'premise different drive: child receives the reset staged drive directory' );
+        'premise different drive: isolated fixture preserves the staged child drive directory' );
     diag 'different drive registry details: '
       . $child_perl->( 'runtime-details', $state, $spelling, $cwd );
     is( $child_perl->( 'key', $state, $spelling, $cwd ), $fx->{key},
@@ -1613,6 +1666,9 @@ Run it under prove from the repository root, in a built tree:
 
 The test clears inherited tmux status variables before spawning the prompt
 helper, so ordinary indicator checks behave the same inside and outside tmux.
+The different-drive fixture is built in a separate child process so its
+filesystem setup cannot alter the staged per-drive startup context; a fresh
+child probe verifies that the original drive directory is still inherited.
 
 =head1 WHAT USES IT
 
