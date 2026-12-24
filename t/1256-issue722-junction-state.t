@@ -1083,6 +1083,21 @@ elsif ( $mode eq 'fixture' ) {
     }
     print $paths->state_root_key;
 }
+elsif ( $mode eq 'perl-state' ) {
+    require Developer::Dashboard::PathRegistry;
+    my ( $state, $home, $cwd ) = @a;
+    $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state;
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => $home, cwd => $cwd,
+        workspace_roots => [$cwd], project_roots => [$cwd] );
+    my $root = $paths->state_root;
+    my $file = File::Spec->catfile( $root, 'runtime.json' );
+    open my $rfh, '<:raw', $file or die "$file: $!";
+    local $/;
+    my $bytes = <$rfh>;
+    close $rfh or die "$file: $!";
+    print STDOUT $bytes;
+}
 elsif ( $mode eq 'identity' ) {
     require Developer::Dashboard::PathIdentity;
     print Developer::Dashboard::PathIdentity::_path_identity(
@@ -1193,6 +1208,8 @@ PROBE722
         'premise different drive: isolated Perl fixture metadata stands' );
     is( _norm( $child_perl->( 'dcwd', "$letter:" ) ), _norm($xbase),
         'premise different drive: isolated fixture preserves the staged child drive directory' );
+    is( $child_perl->( 'perl-state', $state, $spelling, $cwd ), $fx->{meta},
+        'different-drive junction home: Perl state writer preserves the shared runtime.json bytes' );
     diag 'different drive registry details: '
       . $child_perl->( 'runtime-details', $state, $spelling, $cwd );
     is( $child_perl->( 'key', $state, $spelling, $cwd ), $fx->{key},
@@ -1669,6 +1686,8 @@ helper, so ordinary indicator checks behave the same inside and outside tmux.
 The different-drive fixture is built in a separate child process so its
 filesystem setup cannot alter the staged per-drive startup context; a fresh
 child probe verifies that the original drive directory is still inherited.
+A second child runs the Perl state writer through the junction spelling and
+checks that it preserves the fixture's runtime metadata bytes.
 
 =head1 WHAT USES IT
 
