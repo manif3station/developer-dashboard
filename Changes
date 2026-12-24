@@ -1,5 +1,13 @@
 Unreleased
 
+  - Web process starts retain a readable starter identity until a complete
+    helper identity is published; an unreadable starter token warns and
+    continues without publishing a record, as ruled. Collector supervisor
+    and loop records reject tokenless live pids. Stop preserves refused
+    family members across parent teardown as naming-only claims, uses tokens
+    from the latest census, and never signals from a persisted unproven
+    claim. Publication errors remain visible and leave the previous complete
+    record intact.
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot

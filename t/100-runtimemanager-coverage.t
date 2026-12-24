@@ -22,6 +22,7 @@ use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::RuntimeManager;
 use Developer::Dashboard::GoRoutine ();
+use Developer::Dashboard::JSON qw(json_encode);
 
 # Keep runtime readiness polling instant and hermetic under coverage.
 $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS}    = 1;
@@ -160,6 +161,135 @@ sub build_manager {
 }
 
 my $manager = build_manager();
+
+# Issue 617: a spawn whose start token cannot be read
+# fails closed, and a live pid is published only with its
+# token, so a spawn mock handing over a bare number no
+# process stands behind stages a holder the product
+# rightly refuses. The spawn cells below therefore stand
+# a real live child: a bounded sleeper holding no harness
+# pipe, registered with the start token captured at
+# spawn, ended only by that proven generation and reaped,
+# never a bare number (t/46's discipline). On Windows no
+# table token stands; the spawn layer holds a handle per
+# child until it is collected, so an own child not yet
+# exited cannot have had its pid reissued, and that is
+# the only tokenless signal here. The real spawn is
+# captured before any cell stubs it, so a spawn stub can
+# launch the child it hands the product.
+my $i617_real_spawn = \&Developer::Dashboard::GoRoutine::spawn;
+my %i617_child_token;
+
+# _i617_sleeper()
+# Starts one real bounded sleeper, streams on the null
+# device, and registers its captured start token.
+# Input: none. Output: the child's real pid.
+sub _i617_sleeper {
+    my $null = File::Spec->devnull;
+    my $pid  = $i617_real_spawn->(
+        [ $^X, '-e', q{for ( 1 .. 1200 ) { select undef, undef, undef, 0.1 }} ],
+        { stdin => $null, stdout => $null, stderr => $null },
+    );
+    die "i617 sleeper spawn returned no pid\n" if !$pid;
+    my $token;
+    for ( 1 .. 40 ) {
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        $token = $row->{start_token} if ref $row eq 'HASH';
+        last if defined $token && $token ne '';
+        last if $^O eq 'MSWin32';
+        select undef, undef, undef, 0.05;
+    }
+    die "i617 sleeper $pid start token never read; no unproven child is staged\n"
+      if $^O ne 'MSWin32' && ( !defined $token || $token eq '' );
+    $i617_child_token{$pid} = $token;
+    return $pid;
+}
+
+# _i617_end_child($pid)
+# Ends one registered sleeper by its captured generation
+# exact and reaps it, bounded.
+# Input: registered pid. Output: true value.
+sub _i617_end_child {
+    my ($pid) = @_;
+    return 1 if !$pid || !exists $i617_child_token{$pid};
+    my $token = delete $i617_child_token{$pid};
+    if ( !Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+        if ( defined $token && $token ne '' ) {
+            eval { Developer::Dashboard::GoRoutine::validate_and_signal( $pid, $token, 9 ) };
+        }
+        elsif ( $^O eq 'MSWin32' ) {
+            Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
+        }
+    }
+    for ( 1 .. 100 ) {
+        last if Developer::Dashboard::GoRoutine::process_exited($pid);
+        select undef, undef, undef, 0.05;
+    }
+    die "i617 sleeper $pid still standing after its proven KILL\n"
+      if !Developer::Dashboard::GoRoutine::process_exited($pid);
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    return 1;
+}
+
+END { _i617_end_child($_) for keys %i617_child_token }
+
+# _i617_record_exact($record, $pid, \%live_fields)
+# Whether a record names the live child and carries every
+# start token field the live holder reads, exact, and at
+# least one token field at all.
+# Input: record, live pid, live identity fields.
+# Output: boolean.
+sub _i617_record_exact {
+    my ( $record, $pid, $live ) = @_;
+    return 0 if ref $record ne 'HASH' || ( $record->{pid} // 0 ) != $pid;
+    my @fields = grep { defined $live->{$_} } qw(startticks starttime);
+    return 0 if !@fields;
+    return 0 if grep { !defined $record->{$_} || "$record->{$_}" ne "$live->{$_}" } @fields;
+    return 1;
+}
+
+# _i617_shaped_is_windows($want)
+# The is_windows answer a shaped spawn cell may stage
+# (t/46's rule): since 617 the identity listing must
+# read the real child or the spawn rightly dies, so a
+# Windows shape stands only where procfs is read first
+# or the host is Windows, and a Unix shape never cuts a
+# real Windows leg off from its own listing.
+# Input: wanted boolean. Output: boolean to stage.
+sub _i617_shaped_is_windows {
+    my ($want) = @_;
+    return 1 if $^O eq 'MSWin32';
+    return 0 if !$want;
+    return $manager->_procfs_available ? 1 : 0;
+}
+
+# _i617_raw_web_state(\%record)
+# A pre-617 legacy web record written straight to disk.
+# Through the state writer a live tokenless pid is now
+# dropped, and this process's own pid is completed with
+# its self-read token, so a tokenless legacy cell staged
+# through the writer judges a pid-less or token-exact
+# record, never the legacy one it names.
+# Input: record hash reference. Output: true value.
+sub _i617_raw_web_state {
+    my ($record) = @_;
+    open my $fh, '>', $manager->{files}->web_state or die $!;
+    print {$fh} json_encode($record);
+    close $fh or die $!;
+    return 1;
+}
+
+# _i617_tokenless_premise($pid)
+# Whether the standing web record names the live pid with
+# no start token at all, so a tokenless cell cannot pass
+# vacuously over a pid-less or completed record.
+# Input: pid. Output: boolean.
+sub _i617_tokenless_premise {
+    my ($pid) = @_;
+    my $state = $manager->web_state;
+    return ref $state eq 'HASH' && ( $state->{pid} // 0 ) == $pid
+      && !defined $state->{startticks} && !defined $state->{starttime} ? 1 : 0;
+}
 
 # --- new(): collectors arg present (left side of the || short-circuit) ------
 {
@@ -1647,8 +1777,10 @@ is( $manager->_descriptor_is_inherited_pipe(999999), 0, '_descriptor_is_inherite
     print {$sfh} "payload2";
     close $sfh;
     local *Developer::Dashboard::RuntimeManager::_unlink_path = sub { return 0 };
-    my ( $ok ) = $manager->_overwrite_state_file_in_place( $src, $tgt );
-    is( $ok, 1, '_overwrite_state_file_in_place still succeeds when the source unlink fails' );
+    my ( $ok, $err ) = $manager->_overwrite_state_file_in_place( $src, $tgt );
+    is( $ok, 0, '_overwrite_state_file_in_place reports failure when the source unlink fails' );
+    like( $err, qr/Unable to remove replaced state source/, 'the source cleanup failure is explicit' );
+    ok( -e $src, 'the pending source remains visible after the simulated unlink failure' );
     unlink $src;
 }
 
@@ -1715,7 +1847,12 @@ is( $manager->_descriptor_is_inherited_pipe(999999), 0, '_descriptor_is_inherite
         local *Developer::Dashboard::RuntimeManager::_rename_path = sub { return 0 };
         local *Developer::Dashboard::RuntimeManager::_unlink_path  = sub { return 0 };
         my $err = eval { $manager->_replace_state_file( $src, $tgt ); 1 } ? '' : $@;
-        like( $err, qr/Unable to remove .* before Windows replace retry/, '_replace_state_file dies when it cannot remove an existing target' );
+        like( $err, qr/Unable to rename .* in-place overwrite fallback failed: Unable to remove replaced state source/s,
+            '_replace_state_file reports a failed source cleanup without deleting the published target' );
+        open my $check_fh, '<', $tgt or die $!;
+        is( do { local $/; <$check_fh> }, 'e', '_replace_state_file preserves the published target when replacement fails' );
+        close $check_fh or die $!;
+        unlink $src;
     }
 }
 
@@ -2006,7 +2143,9 @@ is( $manager->_is_managed_web(999999), 0, '_is_managed_web rejects a dead pid' )
     my $title_calls = 0;
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { $title_calls++; return undef };
     my %scope = ( runtime => $paths->state_root, home => $paths->home, kind => 'serve' );
-    $manager->_write_web_state( { status => 'running', pid => $$, port => 7890, %scope } );
+    _i617_raw_web_state( { status => 'running', pid => $$, port => 7890, %scope } );
+    ok( _i617_tokenless_premise($$),
+        'issue 617 premise: the standing record names the live pid tokenless, never completed by the writer' );
     is( $manager->_is_managed_web($$), 0,
         'issue 479: a tokenless running record plus the socket table prove nobody' );
     $manager->_write_web_state( { status => 'running', pid => $$, port => 7890, startticks => '4999', %scope } );
@@ -2104,7 +2243,9 @@ is_deeply( [ $manager->_listener_pids_from_state( { port => '' } ) ], [], '_list
     $manager->_cleanup_web_files;
     $manager->_cleanup_collector_supervisor_files;
     $files->write( 'web_pid', "$$\n" );
-    $manager->_write_web_state( { status => 'running', host => 'h', port => 1, pid => $$, %scope } );
+    _i617_raw_web_state( { status => 'running', host => 'h', port => 1, pid => $$, %scope } );
+    ok( _i617_tokenless_premise($$),
+        'issue 617 premise: the discovery record names the live pid tokenless, never completed by the writer' );
     {
         local *Developer::Dashboard::RuntimeManager::_pid_is_running    = sub { return 1 };
         local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
@@ -2210,7 +2351,9 @@ $manager->_cleanup_web_files;
     }
     {
         $manager->_cleanup_web_files;    # no identity continuity to inherit
-        $manager->_write_web_state( { pid => $$, port => 7890, status => 'running', %scope } );
+        _i617_raw_web_state( { pid => $$, port => 7890, status => 'running', %scope } );
+        ok( _i617_tokenless_premise($$),
+            'issue 617 premise: the stop record names the live pid tokenless, never completed by the writer' );
         local *Developer::Dashboard::RuntimeManager::running_web = sub { return undef };
         local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 1 };
         @sig = ();
@@ -2938,7 +3081,7 @@ is( $manager->_looks_like_collector_supervisor_process( {} ),  0, '_looks_like_c
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_start_web_background = sub {
         my ( undef, %args ) = @_;
-        is_deeply( \%args, { host => '0.0.0.0', port => 7890, workers => 1, ssl => 0 }, 'start_web forwards normalized listener arguments' );
+        is_deeply( \%args, { host => '0.0.0.0', port => 7890, workers => 1, ssl => 0, starter_pid => undef }, 'start_web forwards normalized listener arguments' );
         return 4242;
     };
     my $pid = $manager->start_web( host => '0.0.0.0', port => 7890 );
@@ -3148,17 +3291,18 @@ $manager->_cleanup_web_files;
 # _start_collector_supervisor: native spawn result is persisted by the parent.
 {
     no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
+    my $shaped = _i617_shaped_is_windows(0);
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return $shaped };
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return undef };
     require Developer::Dashboard::GoRoutine;
-    my ( $spawned_command, $spawned_options );
+    my ( $spawned_command, $spawned_options, $child );
     local *Developer::Dashboard::GoRoutine::spawn = sub {
         ( $spawned_command, $spawned_options ) = @_;
-        return 9876;
+        return $child = _i617_sleeper();
     };
     $manager->_write_collector_supervisor_state( { watched_names => ['a'] } );
     my $pid = $manager->_start_collector_supervisor;
-    is( $pid, 9876, '_start_collector_supervisor returns the native spawned watchdog pid' );
+    is( $pid, $child, '_start_collector_supervisor returns the native spawned watchdog pid' );
     is_deeply(
         $spawned_command,
         [ $manager->_current_perl_command, $manager->_perl_library_args, $manager->_dashboard_core_helper_path('collector-supervisor-foreground'), 'collector-supervisor-foreground' ],
@@ -3167,32 +3311,41 @@ $manager->_cleanup_web_files;
     is( $spawned_options->{stdin}, File::Spec->devnull(), '_start_collector_supervisor closes child stdin' );
     is( $spawned_options->{stdout}, $files->collector_log, '_start_collector_supervisor redirects child stdout to collector log' );
     is( $spawned_options->{stderr}, $files->collector_log . '.stderr', '_start_collector_supervisor redirects child stderr to collector error log' );
-    is( $manager->_collector_supervisor_state->{pid}, 9876, '_start_collector_supervisor persists the native pid in state' );
+    is( $manager->_collector_supervisor_state->{pid}, $child, '_start_collector_supervisor persists the native pid in state' );
+    ok( _i617_record_exact( $manager->_collector_supervisor_state, $child,
+            { $manager->_record_identity_fields( $child, 'collector-supervisor' ) } ),
+        'issue 617: the supervisor record carries the live child start token exact, never a bare pid' );
     $manager->_cleanup_collector_supervisor_files;
+    _i617_end_child($child);
 }
 
 # _start_collector_supervisor: Windows detached start writes the pid file (line 1468)
 {
     no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 1 };
+    my $shaped = _i617_shaped_is_windows(1);
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return $shaped };
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_current_perl_command = sub { return 'perl.exe' };
     local *Developer::Dashboard::RuntimeManager::_dashboard_core_helper_path = sub { return "C:/dd/$_[1]" };
     require Developer::Dashboard::GoRoutine;
-    my ( $spawned_command, $spawned_options );
+    my ( $spawned_command, $spawned_options, $child );
     local *Developer::Dashboard::GoRoutine::spawn = sub {
         ( $spawned_command, $spawned_options ) = @_;
-        return 5566;
+        return $child = _i617_sleeper();
     };
     $manager->_write_collector_supervisor_state( { watched_names => ['a'] } );
-    is( $manager->_start_collector_supervisor, 5566, '_start_collector_supervisor starts a detached Windows watchdog' );
+    is( $manager->_start_collector_supervisor, $child, '_start_collector_supervisor starts a detached Windows watchdog' );
     is_deeply(
         $spawned_command,
         [ 'perl.exe', $manager->_perl_library_args, 'C:/dd/collector-supervisor-foreground', 'collector-supervisor-foreground' ],
         '_start_collector_supervisor starts the Windows helper with literal arguments',
     );
     is( $spawned_options->{stdin}, File::Spec->devnull(), '_start_collector_supervisor closes Windows child stdin' );
+    ok( _i617_record_exact( $manager->_collector_supervisor_state, $child,
+            { $manager->_record_identity_fields( $child, 'collector-supervisor' ) } ),
+        'issue 617: the Windows-shaped supervisor record carries the live child start token exact' );
     $manager->_cleanup_collector_supervisor_files;
+    _i617_end_child($child);
 }
 
 # _shutdown_collector_supervisor: final state persistence (lines 1583/1586)
@@ -3435,7 +3588,9 @@ ok( $manager->_looks_like_collector_supervisor_process( { args => 'd2 collector 
         return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
     };
     my %scope = ( runtime => $paths->state_root, home => $paths->home, kind => 'serve' );
-    $manager->_write_web_state( { pid => $$, port => 7890, status => 'running', %scope } );
+    _i617_raw_web_state( { pid => $$, port => 7890, status => 'running', %scope } );
+    ok( _i617_tokenless_premise($$),
+        'issue 617 premise: the Starman record names the live pid tokenless, never completed by the writer' );
     is( $manager->_is_managed_web($$), 0,
         'issue 479: a tokenless saved Starman pid owning the saved port proves nobody' );
     $manager->_write_web_state( { pid => $$, port => 7890, status => 'running', startticks => '5000', %scope } );
@@ -3848,7 +4003,8 @@ is( $manager->_collector_runtime_ready( undef, 1 ), 0, '_collector_runtime_ready
     local *Developer::Dashboard::RuntimeManager::_rename_path = sub { return 0 };
     my $err = eval { $manager->_replace_state_file( $src, $tgt ); 1 } ? '' : $@;
     like( $err, qr/Unable to rename/, '_replace_state_file dies on a non-Windows rename failure' );
-    ok( !-e $src, '_replace_state_file removes the source pending file before dying' );
+    ok( -e $src, '_replace_state_file keeps the pending source available after rename failure' );
+    unlink $src;
 }
 
 # _replace_state_file: Windows unlink then a failed rename retry falls through (line 2191)

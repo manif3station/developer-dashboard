@@ -9,7 +9,7 @@ use Capture::Tiny qw(capture);
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
 use File::Spec;
 use File::Temp qw(tempfile);
-use POSIX qw(close setsid strftime);
+use POSIX qw(setsid strftime);
 use Template;
 use Time::HiRes qw(sleep time);
 
@@ -606,6 +606,16 @@ sub _adopt_existing_loop_if_running {
         # create a DUPLICATE loop when it races the fresh loop before that loop
         # has set its process title.
         if ( $self->_is_managed_loop( $pid, $name ) || $self->_state_confirms_managed_loop( $name, $pid ) ) {
+            my %identity = $self->_loop_identity_fields($pid);
+            my $token = $identity{startticks} // $identity{starttime};
+            if ( !defined $token || $token eq '' ) {
+                warn "Collector loop $pid for '$name' has no readable start token; no record will be published, proceeding without a record\n";
+                return $pid;
+            }
+            if ( !$self->_is_managed_loop( $pid, $name )
+                && !$self->_state_confirms_managed_loop( $name, $pid ) ) {
+                return undef;
+            }
             $self->_write_loop_state(
                 $name,
                 {
@@ -616,6 +626,7 @@ sub _adopt_existing_loop_if_running {
                     schedule     => $schedule_mode,
                     status       => 'running',
                     heartbeat_at => _now_iso8601( tz => "local" ),
+                    %identity,
                 }
             );
 
@@ -627,18 +638,10 @@ sub _adopt_existing_loop_if_running {
             # collector invisible to stop and to status, which both key off that
             # file - one missing record causing two more symptoms.
             #
-            # CORE::close, not the plain close: this file imports POSIX::close,
-            # which shadows the built-in with the raw close(2) - it closes the
-            # descriptor WITHOUT flushing the stdio buffer, so the pid written
-            # above stayed buffered and the pidfile on disk was empty until
-            # this handle went out of scope (the same hazard left loop.json
-            # empty and killed t/07 test 577). The close stays unchecked, as
-            # before: a failed close must not kill start_loop outright.
+            # Route this repair through FileRegistry so buffered write and
+            # close failures are reported and the prior pidfile remains intact.
             if ( !-f $pidfile ) {
-                open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
-                print {$fh} $pid;
-                CORE::close $fh;
-                $self->{paths}->secure_file_permissions($pidfile);
+                $self->{files}->write( $pidfile, $pid );
             }
             return $pid;
         }
@@ -716,9 +719,29 @@ sub _start_windows_loop_process {
     }
     die "Unable to launch collector '$name' on Windows\n" if !$pid;
 
-    $self->_write_loop_state(
-        $name,
-        {
+    my %identity = $self->_loop_identity_fields($pid);
+    my $token = $identity{startticks} // $identity{starttime};
+    if ( !defined $token || $token eq '' ) {
+        warn "Collector loop $pid for '$name' has no readable start token; no record will be published, proceeding without a record\n";
+        return $pid;
+    }
+    my %verified_identity = $self->_loop_identity_fields($pid);
+    my $verified_token = $verified_identity{startticks} // $verified_identity{starttime};
+    if ( !defined $verified_token || $verified_token eq '' ) {
+        warn "Collector loop $pid for '$name' lost its readable start token; no record will be published, proceeding without a record\n";
+        return $pid;
+    }
+    for my $key (qw(startticks starttime runtime home kind)) {
+        next if !defined $identity{$key} && !defined $verified_identity{$key};
+        die "Collector loop $pid identity changed before publication; refusing to claim a replacement generation\n"
+          if !defined $identity{$key} || !defined $verified_identity{$key}
+          || "$identity{$key}" ne "$verified_identity{$key}";
+    }
+
+    my $state_written = eval {
+        $self->_write_loop_state(
+            $name,
+            {
             pid          => $pid,
             name         => $name,
             process_name => $title,
@@ -736,15 +759,52 @@ sub _start_windows_loop_process {
             # token never rides the merge into this one.
             startticks => undef,
             starttime  => undef,
-            $self->_loop_identity_fields($pid),
-        }
-    );
-    open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
-    print {$fh} $pid;
-    # CORE::close: plain close is POSIX::close in this file (raw, no flush).
-    CORE::close $fh;
-    $self->{paths}->secure_file_permissions($pidfile);
+                %identity,
+            }
+        );
+        1;
+    };
+    if ( !$state_written ) {
+        my $publish_error = $@ || 'unknown collector loop state publication failure';
+        chomp $publish_error;
+        my $cleanup = $self->_terminate_spawned_loop_process( $pid, \%identity );
+        die "Unable to publish collector loop state for spawned process $pid: $publish_error"
+          . ( $cleanup
+              ? '; spawned process teardown completed'
+              : '; spawned process teardown could not be proven complete' ) . "\n";
+    }
+    $self->{files}->write( $pidfile, $pid );
     return $pid;
+}
+
+# _terminate_spawned_loop_process($pid, $identity)
+# Ends a newly spawned loop only while its captured start token still names
+# the live holder. It is used when the state record cannot be published, so a
+# loop is never left alive without a record. A changed or unreadable token
+# refuses every signal.
+# Input: spawned pid integer and its captured identity hash reference.
+# Output: true when the exact spawned generation exited; false otherwise.
+sub _terminate_spawned_loop_process {
+    my ( $self, $pid, $identity ) = @_;
+    return 0 if ref($identity) ne 'HASH';
+    my %token;
+    $token{ticks} = $identity->{startticks} if defined $identity->{startticks};
+    $token{started} = $identity->{starttime} if defined $identity->{starttime};
+    return 0 if !%token;
+    my $proof = { kind => 'collector-spawn', pid => $pid, token => \%token };
+    return 0 if !$self->_signal_proven( 'TERM', $pid, $proof );
+    my $deadline = time() + 1;
+    while ( time() < $deadline ) {
+        return 1 if $self->_reap_child_process($pid);
+        sleep 0.05;
+    }
+    $self->_signal_proven( 'KILL', $pid, $proof );
+    $deadline = time() + 1;
+    while ( time() < $deadline ) {
+        return 1 if $self->_reap_child_process($pid);
+        sleep 0.05;
+    }
+    return $self->_reap_child_process($pid) ? 1 : 0;
 }
 
 # _run_loop_child(%args)
@@ -1470,6 +1530,11 @@ sub _signal_proof_holds {
         return 0
           if !$self->_is_managed_loop( $pid, $proof->{name} )
           && !$self->_state_confirms_managed_loop( $proof->{name}, $pid );
+        return _tokens_exact( $proof->{token},
+            $self->_loop_start_token($pid) ) ? 1 : 0;
+    }
+    if ( $kind eq 'collector-spawn' ) {
+        return 0 if ( $proof->{pid} // 0 ) != $pid;
         return _tokens_exact( $proof->{token},
             $self->_loop_start_token($pid) ) ? 1 : 0;
     }
@@ -3537,6 +3602,15 @@ sub _write_loop_state {
         name => $name,
     );
 
+    # A malformed or empty token is not identity proof. Drop
+    # each malformed field before self-knowledge is applied;
+    # a live stranger without a valid token must not be
+    # published as this runtime's process.
+    delete $state{startticks}
+      if defined $state{startticks} && $state{startticks} !~ /\A[1-9]\d*\z/;
+    delete $state{starttime}
+      if defined $state{starttime} && $state{starttime} !~ /\A[1-9]\d*\z/;
+
     # Issue 479: a token belongs to one generation. A write
     # naming a different pid than the record held, carrying
     # no token of its own, drops the old generation's token
@@ -3555,6 +3629,17 @@ sub _write_loop_state {
     {
         %state = ( %state, $self->_loop_identity_fields($$) );
     }
+    # Issue 617: a live pid is published only with its
+    # token. Self was stamped above from self-knowledge;
+    # another live pid with none is dropped, never minted
+    # proven own from a stranger's token, and a failed self
+    # read drops the pid too - never tokenless.
+    if ( defined $state{pid} && $state{pid} =~ /^\d+$/ && $state{pid} > 0
+        && !defined $state{startticks} && !defined $state{starttime}
+        && kill( 0, $state{pid} ) )
+    {
+        delete $state{pid};
+    }
     if (   defined $started_at_fallback
         && !defined $existing->{started_at}
         && defined $state{started_at} )
@@ -3563,13 +3648,9 @@ sub _write_loop_state {
     }
     my $tmp = $self->_pending_loop_state_file($file);
     open my $fh, '>', $tmp or die "Unable to write $tmp: $!";
-    print {$fh} json_encode_stored( \%state );
-    # CORE::close, not the plain close: this file imports POSIX::close, which
-    # shadows the built-in with the raw close(2) - it closes the descriptor
-    # WITHOUT flushing the stdio buffer, so the state JSON stayed buffered and
-    # the staging file on disk was empty (and held open) when _replace_state_file
-    # read it, leaving loop.json empty and killing t/07 test 577.
-    CORE::close $fh;
+    print {$fh} json_encode_stored( \%state )
+      or die "Unable to write $tmp: $!";
+    close $fh or die "Unable to close $tmp: $!";
     if ( is_windows() ) {
         sleep 0.05;
     }

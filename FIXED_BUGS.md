@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A web stop could lose an unproven descendant when its parent exited before
+  the final family census, and a later stop could silently forget the survivor.
+  The pre-stop census now carries refused members into cleanup as naming-only
+  claims. A persisted claim never authorises a signal; a current census token
+  replaces an older token for that pid, and tokenless claims remain explicitly
+  unproven. Failed claim persistence names the write failure and keeps the
+  previous state file intact.
+
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling
   output. Attach attempts now record their recipient and fallback authority;

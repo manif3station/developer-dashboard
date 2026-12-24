@@ -908,6 +908,19 @@ An already-gone family returns without waiting. If a member or collector
 survivor cannot be confirmed, C<d2 stop> names it and exits non-zero; it does
 not signal another runtime's process.
 
+When the workers starter can read its start token, managed web starts publish
+a complete process identity before a helper can replace the starter record.
+If the starter token is unreadable, it warns and continues to helper launch
+without a record or pidfile, as ruled on 19 Dec 2026. The identity includes the
+process start token and runtime scope. A stop signals only a generation that
+passes the matching identity checks. A refused family member is named and
+retained as unproven;
+the captured token, when available, is saved for a later stop to compare with
+the live generation. A tokenless claim is naming-only and never authorises a
+signal. A fresh census token replaces an older saved token for that same pid.
+If the live holder cannot be proven, the stop remains pending and reports it;
+the retained claim never authorises a signal, including after pid reuse.
+
 Restart the local app and configured collector loops:
 
   d2 restart

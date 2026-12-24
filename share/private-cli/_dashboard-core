@@ -1360,10 +1360,13 @@ elsif ( $cmd eq 'serve' ) {
         my $pid;
         my $collectors = [];
         if ( !$running ) {
+            my $starter_pid = $runtime->prepare_serve_workers_start(
+                host => $host, port => $port, workers => $saved->{workers} );
             my $served = $runtime->serve_all(
                 host    => $host,
                 port    => $port,
                 workers => $saved->{workers},
+                starter_pid => $starter_pid,
             );
             $pid = $served->{pid};
             $collectors = $served->{collectors} || [];
@@ -1426,12 +1429,14 @@ elsif ( $cmd eq 'web-foreground' ) {
     my $port = $settings->{port};
     my $workers = $settings->{workers};
     my $ssl = $settings->{ssl};
+    my $starter_pid;
     GetOptionsFromArray(
         \@ARGV,
         'host=s'    => \$host,
         'port=i'    => \$port,
         'workers=i' => \$workers,
         'ssl!'      => \$ssl,
+        'starter-pid=i' => \$starter_pid,
     );
     die "Usage: d2 web-foreground [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl]\n" if @ARGV;
     require Developer::Dashboard::SystemMenu::Runner;
@@ -1451,6 +1456,7 @@ elsif ( $cmd eq 'web-foreground' ) {
             port       => $port,
             workers    => $workers,
             ssl        => $ssl,
+            starter_pid => $starter_pid,
         );
     } );
     exit 0;

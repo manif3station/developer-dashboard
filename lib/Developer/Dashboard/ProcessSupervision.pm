@@ -12,11 +12,9 @@ use Cwd qw(getcwd);
 use File::Spec;
 use Time::HiRes qw(sleep);
 
-# POSIX WITHOUT IMPORTING, deliberately. Both source modules do
-# `use POSIX qw(close setsid strftime)`, and importing `close` SHADOWS the
-# built-in - which is why their code says CORE::close($fh) when it means the
-# ordinary one. Nothing here needs that hazard: the only POSIX call is
-# fully qualified, so the empty import list keeps the built-in intact.
+# POSIX WITHOUT IMPORTING, deliberately. This module only uses fully
+# qualified POSIX calls, so filehandle close remains Perl's built-in and
+# reports buffered write failures.
 use POSIX ();
 
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
@@ -221,13 +219,6 @@ sub _replace_state_file {
             }
         }
         for my $attempt ( 1 .. 10 ) {
-            if ( -e $target ) {
-                $self->_unlink_path($target)
-                  or die "Unable to remove $target before Windows replace retry: $!";
-                return 1 if $self->_rename_path( $source, $target );
-                $rename_error = $!;
-            }
-
             my ( $fallback_ok, $fallback_error ) = $self->_replace_path_via_powershell( $source, $target );
             return 1 if $fallback_ok;
             if ( defined $fallback_error && $fallback_error ne '' ) {
@@ -247,7 +238,6 @@ sub _replace_state_file {
         }
     }
 
-    $self->_unlink_path($source) if -e $source;
     die "Unable to rename $source to $target: $rename_error";
 }
 
@@ -299,15 +289,67 @@ sub _source_is_movable {
 sub _overwrite_state_file_in_place {
     my ( $self, $source, $target ) = @_;
     return ( 0, '' ) if !$self->is_windows;
-    open my $source_fh, '<', $source or return ( 0, "Unable to read $source for in-place overwrite: $!" );
+    return ( 0, "Refusing non-regular state source $source" ) if -l $source || !-f $source;
+    open my $source_fh, '<:raw', $source or return ( 0, "Unable to read $source for in-place overwrite: $!" );
     local $/;
+    local $! = 0;
     my $content = <$source_fh>;
-    close $source_fh;
-    open my $target_fh, '>', $target or return ( 0, "Unable to open $target for in-place overwrite: $!" );
-    print {$target_fh} $content
-      or return ( 0, "Unable to write $target during in-place overwrite: $!" );
-    close $target_fh;
-    $self->_unlink_path($source);
+    my $source_read_error = $!;
+    return ( 0, "Unable to read $source for in-place overwrite: $source_read_error" )
+      if $source_read_error;
+    if ( !close $source_fh ) {
+        return ( 0, "Unable to close $source after in-place overwrite read: $!" );
+    }
+    my $target_exists = -e $target || -l $target;
+    return ( 0, "Refusing non-regular state target $target" )
+      if -l $target || ( $target_exists && !-f $target );
+    my $prior;
+    if ($target_exists) {
+        open my $prior_fh, '<:raw', $target
+          or return ( 0, "Unable to read prior $target before in-place overwrite: $!" );
+        local $! = 0;
+        $prior = <$prior_fh>;
+        my $prior_read_error = $!;
+        if ($prior_read_error) {
+            my $read_error = $prior_read_error;
+            close $prior_fh;
+            return ( 0, "Unable to read prior $target before in-place overwrite: $read_error" );
+        }
+        if ( !close $prior_fh ) {
+            return ( 0, "Unable to close prior $target before in-place overwrite: $!" );
+        }
+    }
+    open my $target_fh, '>:raw', $target
+      or return ( 0, "Unable to open $target for in-place overwrite: $!" );
+    my $write_ok = print {$target_fh} ( defined $content ? $content : '' );
+    my $write_error = $!;
+    my $close_ok = close $target_fh;
+    my $close_error = $!;
+    if ( !$write_ok || !$close_ok ) {
+        my $reason = !$write_ok
+          ? "Unable to write $target during in-place overwrite: $write_error"
+          : "Unable to close $target during in-place overwrite: $close_error";
+        if ($target_exists) {
+            my $restore_fh;
+            if ( !open $restore_fh, '>:raw', $target ) {
+                return ( 0, "$reason; unable to reopen prior $target for restoration: $!" );
+            }
+            my $restore_write = print {$restore_fh} ( defined $prior ? $prior : '' );
+            my $restore_write_error = $!;
+            my $restore_close = close $restore_fh;
+            my $restore_close_error = $!;
+            return ( 0, "$reason; prior $target could not be restored: "
+                  . ( !$restore_write ? $restore_write_error : $restore_close_error ) )
+              if !$restore_write || !$restore_close;
+        }
+        else {
+            $self->_unlink_path($target)
+              or return ( 0, "$reason; unable to remove incomplete $target: $!" );
+        }
+        return ( 0, $reason );
+    }
+    $self->_unlink_path($source)
+      or return ( 0, "Unable to remove replaced state source $source: $!" );
     return ( 1, '' );
 }
 
