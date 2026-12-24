@@ -1,0 +1,136 @@
+name: Issue 722 native junction state proof
+
+on:
+  push:
+    branches: [test/issue722-junction-state]
+    paths:
+      - '.github/workflows/issue-722-native-junction-state.yml'
+      - 'lib/Developer/Dashboard/PathIdentity.pm'
+      - 'lib/Developer/Dashboard/PathRegistry.pm'
+      - 't/1256-issue722-junction-state.t'
+      - 'xlib/Ps1Engine.h'
+  pull_request:
+    branches: [revolution]
+    paths:
+      - '.github/workflows/issue-722-native-junction-state.yml'
+      - 'lib/Developer/Dashboard/PathIdentity.pm'
+      - 'lib/Developer/Dashboard/PathRegistry.pm'
+      - 't/1256-issue722-junction-state.t'
+      - 'xlib/Ps1Engine.h'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  issue-722-ticket-test:
+    name: Issue 722 ticket test (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            runner: ubuntu-24.04
+            os: Linux
+            arch: X64
+          - name: macOS ARM64
+            runner: macos-15
+            os: macOS
+            arch: ARM64
+          - name: Windows AMD64
+            runner: windows-2025
+            os: Windows
+            arch: X64
+          - name: Windows ARM64
+            runner: windows-11-arm
+            os: Windows
+            arch: ARM64
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify native runner and Perl
+        shell: pwsh
+        if: runner.os == 'Windows'
+        run: |
+          if ($env:RUNNER_OS -ne '${{ matrix.os }}') { throw "Expected ${{ matrix.os }}, got $env:RUNNER_OS" }
+          if ($env:RUNNER_ARCH -ne '${{ matrix.arch }}') { throw "Expected native ${{ matrix.arch }}, got $env:RUNNER_ARCH" }
+          $perlArch = perl -MConfig -e 'print $Config{archname}'
+          if ($LASTEXITCODE -ne 0) { throw 'Perl is unavailable' }
+          Write-Output "Perl arch=$perlArch"
+          if ('${{ matrix.arch }}' -eq 'ARM64' -and $perlArch -notmatch 'arm64|aarch64') {
+            throw "Expected native ARM64 Perl, got $perlArch"
+          }
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) { throw 'Native GCC is unavailable' }
+          $gccTarget = gcc -dumpmachine
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to identify GCC target' }
+          Write-Output "GCC target=$gccTarget"
+          if ('${{ matrix.arch }}' -eq 'ARM64' -and $gccTarget -notmatch 'aarch64|arm64') {
+            throw "Expected native ARM64 GCC, got $gccTarget"
+          }
+          if ('${{ matrix.arch }}' -eq 'X64' -and $gccTarget -notmatch 'x86_64|x64') {
+            throw "Expected native AMD64 GCC, got $gccTarget"
+          }
+          if (-not (Get-Command gmake -ErrorAction SilentlyContinue)) { throw 'Native gmake is unavailable' }
+
+      - name: Verify native runner and Perl
+        shell: bash
+        if: runner.os != 'Windows'
+        run: |
+          test "${RUNNER_OS}" = '${{ matrix.os }}'
+          test "${RUNNER_ARCH}" = '${{ matrix.arch }}'
+          perl -MConfig -e 'print "Perl arch=$Config{archname}\n"'
+
+      - name: Install declared dependencies
+        shell: pwsh
+        if: runner.os == 'Windows'
+        env:
+          PERL_MM_USE_DEFAULT: '1'
+        run: |
+          if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) {
+            cpan App::cpanminus
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to install cpanm with runner Perl' }
+          }
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to install declared test dependencies' }
+
+      - name: Install declared dependencies
+        shell: bash
+        if: runner.os != 'Windows'
+        env:
+          PERL_MM_USE_DEFAULT: '1'
+        run: |
+          if ! command -v cpanm >/dev/null 2>&1; then
+            cpan App::cpanminus
+          fi
+          cpanm --verbose --installdeps --notest .
+
+      - name: Build native XS extension
+        shell: pwsh
+        if: runner.os == 'Windows'
+        run: |
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { throw 'Makefile.PL failed on native Windows' }
+          gmake -j10
+          if ($LASTEXITCODE -ne 0) { throw 'Native Windows XS build failed' }
+
+      - name: Build native XS extension
+        shell: bash
+        if: runner.os != 'Windows'
+        run: |
+          perl Makefile.PL
+          make -j10
+
+      - name: Run only the Issue 722 ticket test
+        shell: pwsh
+        if: runner.os == 'Windows'
+        run: |
+          prove -j 10 -b -lv t/1256-issue722-junction-state.t
+          if ($LASTEXITCODE -ne 0) { throw 'Issue 722 ticket test failed' }
+
+      - name: Run only the Issue 722 ticket test
+        shell: bash
+        if: runner.os != 'Windows'
+        run: prove -j 10 -b -lv t/1256-issue722-junction-state.t
