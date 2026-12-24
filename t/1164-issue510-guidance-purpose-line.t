@@ -102,7 +102,7 @@ sub _rail {
     return @entries;
 }
 
-# The How Tab works closing paragraph: the last paragraph of
+# Issue 836: the How Tab works closing paragraph: the last paragraph of
 # that section, whole, so the sentence is judged where the
 # design stands it and not merely somewhere on the page.
 # Issue 672 repin: How saving works stands after How Tab
@@ -121,12 +121,11 @@ sub _guide_close {
 }
 
 my $new_sentence =
-    'Each section that is not on this page yet carries a '
-  . 'purpose line in the section list; long runs of code blocks '
-  . 'share one.';
+    'Every section named in the section list that is not on this '
+  . 'page yet carries a purpose line there.';
 my $old_sentence =
-    'Every section in the list on the left carries its own purpose '
-  . 'line, so you can see what each one is for before you add it.';
+    'Each section that is not on this page yet carries a purpose '
+  . 'line in the section list; long runs of code blocks share one.';
 
 # Fixture: the saved page at the pass 15 state - seven blocks
 # present, ICON and HEAD not created yet - beside the fresh
@@ -231,19 +230,18 @@ __END__
 
 =head1 NAME
 
-t/1164-issue510-guidance-purpose-line.t - pins the guidance panel purpose line claim in both editor views (issue 510)
+t/1164-issue510-guidance-purpose-line.t - pins the guidance panel purpose line claim in both editor views (issue 510, updated under issue 836)
 
 =head1 PURPOSE
 
 Pin that the Editor Workspace guidance panel claims a purpose
-line only for the sections that carry one. In the fresh view
-and on an existing page the panel closes "How Tab works" with
-the design autopilot pass 15 after sentence - "Each section
-that is not on this page yet carries its own purpose line in
-the list on the left, so you can see what it is for before you
-add it." - the earlier "Every section" overclaim stands
-nowhere on either page or in the shipped guide, and the claim
-is held true against the rail itself in both directions.
+line only for sections the section list names. In the fresh
+view and on an existing page the panel closes "How Tab works"
+with "Every section named in the section list that is not on
+this page yet carries a purpose line there." The prior sentence
+about all missing sections and shared code-block lines stands
+nowhere on either page, and the claim is held true against the
+rail itself in both directions.
 
 =head1 WHY IT EXISTS
 
