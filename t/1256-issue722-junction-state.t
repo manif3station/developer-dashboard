@@ -1098,8 +1098,8 @@ PROBE722
     isnt( $home, File::Spec->canonpath($spelling),
         'premise different drive: real identity and supplied spelling differ, so a supplied fallback reds' );
     is( _norm( $child_perl->( 'home-runtime-path', $spelling, $cwd ) ),
-        _norm( File::Spec->catdir( $home, '.developer-dashboard' ) ),
-        'different-drive junction home: the runtime layer is joined after resolving the drive-relative home' );
+        _norm( File::Spec->catdir( $xbase, 'linkhome722', '.developer-dashboard' ) ),
+        'different-drive junction home: the layer name is joined to an absolute junction spelling' );
     isnt( $child_perl->( 'key', $state, $spelling, $cwd ),
           $child_perl->( 'key', $state, $decoy, $cwd ),
         'premise different drive: the Perl key differs from the process-cwd decoy, so strip-drive keys the wrong tree and reds' );
