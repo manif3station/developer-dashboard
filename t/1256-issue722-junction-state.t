@@ -1063,13 +1063,19 @@ elsif ( $mode eq 'runtime-details' ) {
         home => $a[1], cwd => $a[2],
         workspace_roots => [ $a[2] ], project_roots => [ $a[2] ]
     );
+    my $home_before = $paths->home;
+    my $dcwd_before = Cwd::getdcwd( substr( $a[1], 0, 2 ) );
     my $root = $paths->runtime_root;
+    my $dcwd_after_root = Cwd::getdcwd( substr( $a[1], 0, 2 ) );
     my @layers = $paths->runtime_layers;
+    my $dcwd_after_layers = Cwd::getdcwd( substr( $a[1], 0, 2 ) );
     my $home_layer = $paths->home_runtime_path;
     print "home=$a[1]\ncwd=$a[2]\nhome_identity="
       . Developer::Dashboard::PathIdentity::_path_identity(
           $a[1], empty_fallback => 1 )
-      . "\nhome_layer=$home_layer\nruntime_layers="
+      . "\nhome_snapshot=$home_before\ndcwd_before=$dcwd_before\n"
+      . "dcwd_after_root=$dcwd_after_root\n"
+      . "dcwd_after_layers=$dcwd_after_layers\nhome_layer=$home_layer\nruntime_layers="
       . join( "\n", @layers )
       . "\nruntime_root=$root\nidentity="
       . Developer::Dashboard::PathIdentity::_path_identity(
