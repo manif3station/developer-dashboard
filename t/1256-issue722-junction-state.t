@@ -714,14 +714,18 @@ sub _install_blank_print_junction {
     my ( $link, $target, %options ) = @_;
     require Encode;
     require Win32API::File;
-    if ( !$options{unicode_target} ) {
-        rmdir($link) or die "cannot remove empty blank-print fixture directory: $^E\n";
-        my ( $mklink_rc, $mklink_sig, $mklink_out, $mklink_err )
-          = _run( 'cmd', '/c', 'mklink', '/J', $link, $target );
-        die "cannot create native blank-print fixture junction: rc=$mklink_rc sig=$mklink_sig "
-          . "stdout=[$mklink_out] stderr=[$mklink_err]\n"
-          if $mklink_rc != 0 || $mklink_sig != 0;
+    my $junction_target = $target;
+    if ( $options{unicode_target} ) {
+        my ( $volume, $directories ) = File::Spec->splitpath($target);
+        $junction_target = File::Spec->catpath( $volume, $directories, 'non-acp-seed722' );
+        make_path($junction_target);
     }
+    rmdir($link) or die "cannot remove empty blank-print fixture directory: $^E\n";
+    my ( $mklink_rc, $mklink_sig, $mklink_out, $mklink_err )
+      = _run( 'cmd', '/c', 'mklink', '/J', $link, $junction_target );
+    die "cannot create native blank-print fixture junction: rc=$mklink_rc sig=$mklink_sig "
+      . "stdout=[$mklink_out] stderr=[$mklink_err]\n"
+      if $mklink_rc != 0 || $mklink_sig != 0;
     my $constant = \&Win32API::File::fileConstant;
     my $flags = $constant->('FILE_FLAG_OPEN_REPARSE_POINT')
       | $constant->('FILE_FLAG_BACKUP_SEMANTICS');
