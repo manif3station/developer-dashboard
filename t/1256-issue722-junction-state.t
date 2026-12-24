@@ -744,7 +744,7 @@ sub _install_blank_print_junction {
         die "native junction has invalid substitute-name data\n";
     }
     my $substitute = substr( $buffer, 16 + $substitute_offset, $substitute_length );
-    my $path_buffer = $substitute . "\0\0";
+    my $path_buffer = $substitute . "\0\0\0\0";
     my $record = pack( 'V v v v v v v', 0xA0000003, 8 + length($path_buffer),
         0, 0, length($substitute), length($substitute) + 2, 0 ) . $path_buffer;
     my $written = 0;
