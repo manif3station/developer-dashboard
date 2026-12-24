@@ -78,6 +78,7 @@ jobs:
             throw "Expected native AMD64 GCC, got $gccTarget"
           }
           if (-not (Get-Command gmake -ErrorAction SilentlyContinue)) { throw 'Native gmake is unavailable' }
+          Add-Content -Path $env:GITHUB_PATH -Value $strawberryBin
           if (-not ((Get-Command gcc).Source.StartsWith($strawberryBin, [StringComparison]::OrdinalIgnoreCase))) {
             throw "GCC is outside the Perl compiler toolchain: $((Get-Command gcc).Source)"
           }
@@ -114,6 +115,8 @@ jobs:
             export PATH="$HOME/perl5/bin:$PATH"
           fi
           export PATH="$HOME/perl5/bin:$PATH"
+          perl_arch=$(perl -MConfig -e 'print $Config{archname}')
+          export PERL5LIB="$HOME/perl5/lib/perl5/$perl_arch:$HOME/perl5/lib/perl5${PERL5LIB:+:$PERL5LIB}"
           cpanm --verbose --notest JSON::XS File::ShareDir::Install
 
       - name: Build native XS extension
