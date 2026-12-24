@@ -303,8 +303,8 @@
   // Input: echoed attach identity and the socket that received its refusal.
   // Output: current record, stale marker, or null when no bridge record exists.
   function takeAttach(identity, source) {
-    var metadataMatch = /^(.*)\?attach_attempt_id=([0-9]{1,20})$/.exec(identity);
-    var suffixMatch = metadataMatch ? null : /^(.*)#([0-9]{1,20})$/.exec(identity);
+    var metadataMatch = /^([\s\S]*)\?attach_attempt_id=([0-9]{1,20})$/.exec(identity);
+    var suffixMatch = metadataMatch ? null : /^([\s\S]*)#([0-9]{1,20})$/.exec(identity);
     var baseIdentity = metadataMatch ? metadataMatch[1]
       : (suffixMatch ? suffixMatch[1] : identity);
     var record = attachAttempts[baseIdentity];
@@ -2002,6 +2002,7 @@
         var replacementConfirmed = !!confirmedDeclarations[identity];
         var transmittedOnCurrentSocket = !!sub.transmitted;
         var currentSocketOpen = !!(socket && socket.readyState === 1);
+        var restoredIdentity = null;
         withdrawDeclaration(identity);
         // A run frame confirms that the server stood the new
         // spelling. A send without such a frame is uncertain even
@@ -2023,6 +2024,7 @@
               previousSub.wireSpelling = previousIdentity;
               delete confirmedDeclarations[previousIdentity];
               if (currentSocketOpen) {
+                restoredIdentity = previousIdentity;
                 previousSub.stoodAtClose = false;
                 previousSub.declarationOrder = ++declarationOrderSeq;
                 // The id may still name a run started by the
@@ -2060,9 +2062,12 @@
         // 317 displacement, untouched by this.
         if (!transmittedOnCurrentSocket && sub.rejoined
             && socket && socket.readyState === 1) {
+          // A's replacement attach above starts a fresh shared
+          // hold; keep that restored entry live when retiring the
+          // withdrawn hold shared with B.
           var bare = bareForm(identity);
           Object.keys(subscriptions).forEach(function (other) {
-            if (other !== identity && bareForm(other) === bare) {
+            if (other !== identity && other !== restoredIdentity && bareForm(other) === bare) {
               subscriptions[other].live = false;
             }
           });

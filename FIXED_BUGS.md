@@ -18,7 +18,9 @@
   command names containing a literal hash use separate attempt metadata so
   reconnect does not change the command name. A redeclaration waits for its
   exact server acknowledgement and producer run id before old queued output
-  can confirm it.
+  can confirm it. Attach refusal correlation accepts command names containing
+  line breaks, and shared-hold cleanup keeps a previous spelling live after a
+  fresh restoration attach.
 
 - The real-server liveness proof could pass while protocol pings were still
   working even if browser-visible application heartbeats stopped. Phase A now

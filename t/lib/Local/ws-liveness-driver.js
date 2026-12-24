@@ -291,7 +291,8 @@ function loadLibrary(transport, captureNullMaps) {
   const realReplacementDeclarationCount = realSuccessor
     ? realSuccessor.sent.filter((item) => item === realPrevious).length : 0;
   const holderWakeupAccepted = realAttached && holderLib.send(realUnconfirmed, 'holder-wakeup');
-  while (!holderOutput.some((line) => line.indexOf('echo: holder-wakeup') >= 0)
+  while ((!holderOutput.some((line) => line.indexOf('echo: holder-wakeup') >= 0)
+          || !realOutput.some((line) => line.indexOf('echo: holder-wakeup') >= 0))
          && Date.now() - realReconnectStartedAt < 15000) { await sleep(50); }
   const differentSpellingStayedLive = holderWakeupAccepted
     && holderOutput.some((line) => line.indexOf('echo: holder-wakeup') >= 0);
@@ -787,10 +788,8 @@ function loadLibrary(transport, captureNullMaps) {
     && openNewerAt > openOlderAt;
   libR.close();
 
-  // A historical replacement marker must not be mistaken for a
-  // replacement transmitted on this socket. After a new socket
-  // rejoins A's id, withdrawing deduplicated B must retire B locally
-  // and allow A to declare again on its next subscribe.
+  // Withdrawing an unconfirmed replacement after a shared attach
+  // must leave the newly restored previous spelling live for output.
   timers = [];
   const libS = loadLibrary(FakeWS);
   const sharedA = 'ws:cmd:shared-withdraw549:wsfixture.echoargs?alpha';
@@ -798,19 +797,19 @@ function loadLibrary(transport, captureNullMaps) {
   libS.connect({ url: 'ws://127.0.0.1:9/ws' });
   const sharedS1 = FakeWS.last;
   sharedS1.openNow();
-  libS.subscribe(sharedA, () => {});
+  const sharedAFrames = [];
+  libS.subscribe(sharedA, (frame) => sharedAFrames.push(String(frame.raw || '')));
   libS.subscribe(sharedB, () => {});
-  libS.unsubscribe(sharedA);
-  libS.subscribe(sharedA, () => {});
   sharedS1.close();
   const sharedRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
   if (sharedRetry) sharedRetry.fn();
   const sharedS2 = FakeWS.last;
   sharedS2.openNow();
   libS.unsubscribe(sharedB);
-  libS.subscribe(sharedA, () => {});
+  sharedS2.deliver(JSON.stringify({ identity: sharedA, payload: 'restored A output',
+    kind: 'output', run_id: 'shared-withdraw549-2' }));
   sharedHoldWithdrawalRevivesSibling = sharedS2.sent.includes('ws:attach:shared-withdraw549:wsfixture.echoargs')
-    && sentDeclarationCount(sharedS2.sent, sharedA) === 1;
+    && sharedAFrames.some((line) => line.indexOf('restored A output') >= 0);
   libS.close();
 
   // An explicit named resubscribe from the reconnected callback
@@ -1191,6 +1190,33 @@ function loadLibrary(transport, captureNullMaps) {
   const literalHashAttachDebug = JSON.stringify({ sent: literalHashSocket2 && literalHashSocket2.sent });
   libLiteralHashAttach.close();
 
+  // Attempt parsing must preserve names containing line breaks too.
+  timers = [];
+  const libMultilineAttach = loadLibrary(FakeWS);
+  const multilineIdentity = 'ws:cmd:multiline549:wsfixture.echoargs#literal\ncontinued?alpha';
+  const multilineFrames = [];
+  libMultilineAttach.connect({ url: 'ws://127.0.0.1:9/ws' });
+  const multilineSocket1 = FakeWS.last;
+  multilineSocket1.openNow();
+  libMultilineAttach.subscribe(multilineIdentity,
+    (frame) => multilineFrames.push(String(frame.raw || '')));
+  multilineSocket1.deliver(JSON.stringify({ identity: multilineIdentity,
+    payload: 'multiline standing', kind: 'output', run_id: 'multiline-1' }));
+  multilineSocket1.close();
+  const multilineRetry = timers.find((timer) => !timer.cleared && timer.delay === 1000);
+  if (multilineRetry) multilineRetry.fn();
+  const multilineSocket2 = FakeWS.last;
+  if (multilineSocket2 && multilineSocket2 !== multilineSocket1) multilineSocket2.openNow();
+  const multilineAttach = multilineSocket2 && multilineSocket2.sent.find((item) =>
+    item.indexOf('ws:attach:multiline549:wsfixture.echoargs#literal\ncontinued?attach_attempt_id=') === 0);
+  if (multilineAttach) multilineSocket2.deliver(JSON.stringify({ identity: multilineAttach,
+    payload: 'Subscription refused: denied', kind: 'refusal' }));
+  const multilineAttachRefusalRouted = !!multilineAttach
+    && multilineFrames.some((line) => line.indexOf('Subscription refused: denied') >= 0);
+  const multilineAttachDebug = JSON.stringify({ sent: multilineSocket2 && multilineSocket2.sent,
+    frames: multilineFrames });
+  libMultilineAttach.close();
+
   // Successful attaches have no acknowledgement, so repeated
   // restorations on one socket must replace their per-identity
   // refusal record instead of retaining every wire attempt.
@@ -1407,6 +1433,8 @@ function loadLibrary(transport, captureNullMaps) {
     runCommandFanoutDebug,
     literalHashAttachPreserved,
     literalHashAttachDebug,
+    multilineAttachRefusalRouted,
+    multilineAttachDebug,
     attachAttemptRecordsBounded,
     attachAttemptRecordsBoundedDebug,
     laterAttachOwnsRefusal,

@@ -52,7 +52,9 @@ Unreleased
     so an earlier refusal cannot take a later restoration's fallback authority.
     The bridge retains only the latest refusal record per attach identity.
     Command names containing a literal hash carry attempt metadata separately,
-    preserving the exact command identity through reconnect. A frame delivered
+    preserving the exact command identity through reconnect; attempt parsing
+    also accepts line breaks in command names. Shared-hold cleanup preserves
+    the entry restored by a new attach. A frame delivered
     to multiple page subscriptions through attach fanout is collected once by
     each pending runCommand call.
     Redeclarations wait for a server acknowledgement tied to the exact request

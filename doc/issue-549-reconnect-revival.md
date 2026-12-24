@@ -61,6 +61,8 @@ and waits for the server to acknowledge the producer run id for that exact
 request. Delayed output from an earlier run cannot confirm the new declaration
 before the acknowledgement, and acknowledgements for withdrawn attempts are
 ignored.
+Attach correlation preserves command names with line breaks, and retiring a
+withdrawn shared attach hold leaves any entry restored by a newer attach live.
 Subscriptions declared by reconnected-state callbacks join that same ordered
 replay, so a newer callback declaration cannot go out before an older pending
 one. A named command explicitly resubscribed by a reconnected-state callback

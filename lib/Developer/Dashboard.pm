@@ -277,7 +277,8 @@ delayed refusal cannot answer a later restoration. For a command name
 containing a literal C<#>, the
 bridge carries the attempt id as C<?attach_attempt_id=E<lt>decimal-idE<gt>> so
 the command name stays intact. Only the latest refusal record per attach
-identity is retained; earlier replies cannot answer a later attempt. A source
+identity is retained; earlier replies cannot answer a later attempt. Refusal
+correlation preserves command names that contain line breaks. A source
 frame delivered through shared attach fan-out still reaches each page
 subscription, while one pending C<runCommand> call collects that frame only
 once. A redeclared command waits for an acknowledgement carrying the exact
@@ -288,7 +289,9 @@ and producer sequence; the bridge reads them from the envelope, not from the
 application payload, when judging delayed output. Within one server generation,
 the bridge also tracks the newest producer sequence for each named command
 group, so an earlier spelling's delayed frame cannot confirm a later declaration
-after a newer spelling's run has been observed. Entering the bounded close
+after a newer spelling's run has been observed. A fresh restoration attach
+keeps its restored spelling live as the withdrawn shared hold is retired.
+Entering the bounded close
 drain also releases any incomplete fragmented input payload.
 Elapsed-time checks use a monotonic clock. The protocol ping and application
 heartbeat use min(liveness_seconds / 3, 15 seconds), keeping the browser-visible

@@ -154,12 +154,12 @@ ok( $served && $rbody =~ /socketSession !== watchdogSession/,
     'setup: the served client fences close recovery by socket session (issue 549)' );
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 56 if !$served;
+    skip 'the library was not served, so the driver cannot run', 57 if !$served;
     BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
-    skip 'node is not available on this machine', 56 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 56
+    skip 'node is not available on this machine', 57 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 57
       if $^O ne 'MSWin32' && !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 56 if !$Config::Config{useithreads};
+    skip 'this perl is built without interpreter threads', 57 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -247,8 +247,8 @@ SKIP: {
         'input for a deduplicated entry is accepted after its shared attach reaches the successor (issue 549)' );
     is( $pd->{deduplicatedRevivalDeclarationCount} // 0, 1,
         'a revived shared-attach sibling is declared on the successor, not reattached (issue 549)' );
-    is( $pd->{deduplicatedRevivalAttachCount} // 0, 0,
-        'a revived shared-attach sibling does not reuse its stale rejoined mark (issue 549)' );
+    is( $pd->{deduplicatedRevivalAttachCount} // 0, 1,
+        'a revived sibling declares while its restored previous spelling reattaches (issue 549)' );
     ok( $pd->{staleNamedResubscribePreservesIntent},
         'resubscribe of a named command from a stale listener replays its explicit spelling, not an attach (issue 549)' )
       or diag 'named resubscribe old identity=' . ( $pd->{staleNamedOldIdentityCount} // '?' )
@@ -293,6 +293,9 @@ SKIP: {
     ok( $pd->{literalHashAttachPreserved},
         'reconnect attach preserves a literal hash in the command name and carries separate attempt metadata (issue 549)' )
       or diag 'literal hash attach=' . ( $pd->{literalHashAttachDebug} // '?' );
+    ok( $pd->{multilineAttachRefusalRouted},
+        'attach correlation parses command names containing line breaks (issue 549)' )
+      or diag 'multiline attach=' . ( $pd->{multilineAttachDebug} // '?' );
     ok( $pd->{attachAttemptRecordsBounded},
         'repeated no-ack restores retain one refusal record per attach identity (issue 549)' )
       or diag 'attach attempt record retention=' . ( $pd->{attachAttemptRecordsBoundedDebug} // '?' );
