@@ -4500,7 +4500,7 @@ SKIP: {
         [ '/PID 618001', '/PID 618001 /F' ],
         'real gate control argv: TERM unforced, then /PID 618001 /F alone' )
       or diag _evidence($c);
-    ok( ( () = $c->{invoked} =~ /-Filter/g ) >= 2,
+    ok( ( () = $c->{invoked} =~ /Get-CimInstance Win32_Process/g ) >= 2,
         'real gate control premise: the holder was re-read, not judged once at entry' )
       or diag _evidence($c);
 
@@ -4515,7 +4515,7 @@ SKIP: {
     is_deeply( $nonread_argv->($r), ['/PID 618001'],
         'real gate recycled: the stranger unsignalled, no KILL call at all' )
       or diag _evidence($r);
-    ok( ( () = $r->{invoked} =~ /-Filter/g ) >= 2,
+    ok( ( () = $r->{invoked} =~ /Get-CimInstance Win32_Process/g ) >= 2,
         'real gate recycled premise: identity re-read after the grace' )
       or diag _evidence($r);
 

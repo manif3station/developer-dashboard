@@ -5831,6 +5831,11 @@ sub _terminate_recorded_ajax_trees {
                   . "its recorded generation during the grace; left standing\n";
             }
         }
+        for ( 1 .. 20 ) {
+            last if !grep { $self->_pid_is_running( $_->{pid} ) } @live;
+            last if time() >= $_SIGNAL_DEADLINE;
+            _charged_sleep 0.1;
+        }
         return $finish->();
     }
     my @records = $self->_read_ajax_spawn_records;
@@ -10777,7 +10782,7 @@ sub _listener_pids_for_port {
         _bounded_system 'ss', '-ltnp', "( sport = :$port )";
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'ss listener' );
+    _refuse_unknown_stop_scan( $exit_code, 'ss listener', $stderr, 1 );
     my @pids;
     my $has_stdout = defined $stdout && $stdout ne '';
     if ( $exit_code == 0 && $has_stdout ) {
@@ -11152,8 +11157,8 @@ sub _powershell_listener_table {
       && time() - $held->{at} < 5;
     my $powershell = _powershell_command;
     return [] if !length $powershell;
-    my ( $stdout, undef, $exit_code ) = capture {
-        system(
+    my ( $stdout, $stderr, $exit_code ) = capture {
+        _bounded_system(
             $powershell,
             '-NoLogo',
             '-NoProfile',
@@ -11162,6 +11167,7 @@ sub _powershell_listener_table {
         );
         return $? >> 8;
     };
+    _refuse_unknown_stop_scan( $exit_code, 'PowerShell listener', $stderr );
     my @rows;
     if ( $exit_code == 0 && defined $stdout && $stdout =~ /\S/ ) {
         my $decoded = eval { json_decode($stdout) };
@@ -11389,7 +11395,7 @@ sub _listener_pids_for_port_via_lsof {
         _bounded_system 'lsof', '-nP', "-iTCP:$port", '-sTCP:LISTEN', '-Fp';
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'lsof listener', $stderr, 1 );
+    _refuse_unknown_stop_scan( $exit_code, 'lsof listener', $stderr, 1, undef, 1 );
 
     # Issue 618: whether this road answered at all. Exit 0,
     # and exit 1 silent (no match, or a holder printed all
@@ -11434,7 +11440,7 @@ sub _listener_pids_for_port_via_netstat {
     # look, never a refusal over a road that could have.
     my $netstat = _netstat_command();
     return () if !length $netstat;
-    my ( $stdout, undef, $exit_code ) = capture {
+    my ( $stdout, $stderr, $exit_code ) = capture {
         # Issue 579: no -p. -p tcp is IPv4 only, so any
         # IPv4 listener hid an IPv6 one at the same port
         # whole; the unfiltered table carries both
@@ -11443,7 +11449,7 @@ sub _listener_pids_for_port_via_netstat {
         _bounded_system $netstat, '-ano';
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'netstat listener' );
+    _refuse_unknown_stop_scan( $exit_code, 'netstat listener', $stderr, 1, undef, 1 );
     return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
     my %seen;
     my @pids;

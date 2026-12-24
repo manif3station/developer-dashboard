@@ -602,21 +602,19 @@ sub _charged_sleep {
 # missing identity read has no second road to answer it.
 # The fifth argument stands only on a per-pid ps read, and
 # carries that read's stdout. There the gone shape is the
-# shape, not a vendor sentence: macOS ps writes stderr for
-# a dead or out-of-range pid (Jenkins 1281, saved pid
-# 444444 killed an ordinary stop), so exit 1 with empty
-# stdout has answered that nobody stands under that
-# number, whatever line stderr carries. The one exception
-# is a ps that could not look - denied, not permitted, a
-# permission or privilege failure - which refuses by name,
-# because reading it as gone would clean a stop over a
-# holder nobody was allowed to see. A holder on stdout,
-# any other exit, the bound and a signal death keep the
+# shape, not every nonzero line: macOS ps writes stderr for
+# a dead or out-of-range pid (Jenkins 1281, saved pid 444444
+# killed an ordinary stop), so only a named missing-pid
+# response with empty stdout answers nobody. A generic table
+# failure, permission error, or holder on stdout refuses,
+# because reading an unreadable process table as gone would
+# clean a stop over a holder nobody was allowed to see. Any
+# other exit, the bound and a signal death keep the
 # judgements above; whole-table and listener scans never
 # pass it, so their nonzero shapes are untouched.
 sub _refuse_unknown_stop_scan {
     my ( $exit_code, $what, $nomatch_stderr, $absent_falls_through,
-        $per_pid_stdout )
+        $per_pid_stdout, $allow_silent_no_match )
       = @_;
     return 0 if !defined $STOP_DEADLINE;
     return 0 if !defined $exit_code || $exit_code == 0;
@@ -634,11 +632,10 @@ sub _refuse_unknown_stop_scan {
       if @_ > 4
       && $exit_code == 1
       && !( defined $per_pid_stdout && $per_pid_stdout =~ /\S/ )
-      && !( defined $nomatch_stderr
-        && $nomatch_stderr
-        =~ /denied|not permitted|permission|privilege|EPERM|EACCES/i );
+      && defined $nomatch_stderr
+      && $nomatch_stderr =~ /(?:no such process|pid too large|process .* not found)/i;
     return 0
-      if @_ > 2
+      if defined $allow_silent_no_match && $allow_silent_no_match
       && $exit_code == 1
       && !( defined $nomatch_stderr && $nomatch_stderr =~ /\S/ );
     die "d2 stop: $what scan failed with exit code $exit_code; "
