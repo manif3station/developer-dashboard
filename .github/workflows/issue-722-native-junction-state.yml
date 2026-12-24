@@ -63,6 +63,10 @@ jobs:
           if ('${{ matrix.arch }}' -eq 'ARM64' -and $perlArch -notmatch 'arm64|aarch64') {
             throw "Expected native ARM64 Perl, got $perlArch"
           }
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryBin = Join-Path $strawberryRoot 'c\bin'
+          $env:PATH = $strawberryBin + ';' + $env:PATH
           if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) { throw 'Native GCC is unavailable' }
           $gccTarget = gcc -dumpmachine
           if ($LASTEXITCODE -ne 0) { throw 'Unable to identify GCC target' }
@@ -74,6 +78,9 @@ jobs:
             throw "Expected native AMD64 GCC, got $gccTarget"
           }
           if (-not (Get-Command gmake -ErrorAction SilentlyContinue)) { throw 'Native gmake is unavailable' }
+          if (-not ((Get-Command gcc).Source.StartsWith($strawberryBin, [StringComparison]::OrdinalIgnoreCase))) {
+            throw "GCC is outside the Perl compiler toolchain: $((Get-Command gcc).Source)"
+          }
 
       - name: Verify native runner and Perl
         shell: bash
@@ -93,8 +100,8 @@ jobs:
             cpan -T App::cpanminus
             if ($LASTEXITCODE -ne 0) { throw 'Unable to install cpanm with runner Perl' }
           }
-          cpanm --verbose --notest JSON::XS
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to install the Issue 722 test dependency JSON::XS' }
+          cpanm --verbose --notest JSON::XS File::ShareDir::Install
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to install the Issue 722 build and test dependencies' }
 
       - name: Install declared dependencies
         shell: bash
@@ -107,7 +114,7 @@ jobs:
             export PATH="$HOME/perl5/bin:$PATH"
           fi
           export PATH="$HOME/perl5/bin:$PATH"
-          cpanm --verbose --notest JSON::XS
+          cpanm --verbose --notest JSON::XS File::ShareDir::Install
 
       - name: Build native XS extension
         shell: pwsh
