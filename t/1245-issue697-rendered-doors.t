@@ -24,14 +24,12 @@
 # autosave still 409s with the disk unchanged, so an Edit
 # link widens no privilege.
 #
-# Non-ASCII ids cannot be staged at this master: save_page
-# refuses one "Invalid page id" (probed), that ground being
-# issue 661 in flight. Requirement 5 is therefore pinned on
-# the encoded nested id that does stand (space, percent and
-# hash, escaping exactly once, doors followed back through a
-# once-decoded path as production PATH_INFO hands it), and
-# the non-ASCII cell is owed at 661 composition, named here
-# and in the record, never faked with a mock id.
+# Requirement 5 pins both encoded nested ids and an actual
+# non-ASCII saved id. The page id is saved and rendered through
+# the real store; all three percent-encoded doors are followed
+# after one UTF-8 path decode, and reserved characters escape
+# exactly once. This keeps the composition proof inside this
+# ticket instead of relying on a separate route claim.
 #
 # Ada requirement 8: comment 7879665832 carries desktop
 # before and after pictures only (1280 wide). The phone
@@ -72,13 +70,15 @@
 
 use strict;
 use warnings;
+use utf8;
 
+use Encode qw(decode);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 251;
-use URI::Escape qw(uri_escape uri_unescape);
+use Test::More tests => 272;
+use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
@@ -244,7 +244,7 @@ sub _follow {
         my $r = [ 0, '', '' ];
         if ($link) {
             my ( $raw_path, $query ) = split /\?/, $link->{href}, 2;
-            my $path = uri_unescape($raw_path);
+            my $path = decode( 'UTF-8', uri_unescape($raw_path) );
             $r = _req( path => $path, ( defined $query ? ( query => $query ) : () ), method => 'GET' );
         }
         my $after = _counts($tag);
@@ -271,6 +271,7 @@ _save( 'team697/page',              'nested' );
 _save( 'team kpis697/50% done #2',  'enc' );
 _save( 'team697/source',            'saved-source-suffix' );
 _save( 'team697/edit',              'saved-edit-suffix' );
+_save( 'team697/café #1',           'nonascii' );
 
 my $skill_text = _instruction( 'skill697/page697', 'skill' );
 my $skill_dir  = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'skill697', 'dashboards' );
@@ -318,6 +319,15 @@ for my $suffix (qw(source edit)) {
     ok( !( grep { /%2520|%2525|%2523/ } map { $_ ? $_->{href} : '' } @d ),
         '697 encoded: escaping stands exactly once, never double-encoded' );
     _follow( 'encoded', 'enc', @d );
+}
+{
+    my $id = '/app/team697/café #1';
+    my $expected = '/app/team697/' . uri_escape_utf8('café') . '%20%231';
+    my $r = _req( path => $id, method => 'GET' );
+    my @d = _doors( 'non-ASCII', $r, $expected, 'nonascii' );
+    ok( !( grep { /%25(?:C3|A9)|%2520|%2523/i } map { $_ ? $_->{href} : '' } @d ),
+        '697 non-ASCII: UTF-8 path bytes and reserved characters are escaped once' );
+    _follow( 'non-ASCII', 'nonascii', @d );
 }
 
 # Skill through both entry points: canonical /app doors, no
@@ -485,8 +495,8 @@ PATH_INFO hands it over.
 =head1 WHEN TO USE
 
 On every change to rendered chrome, page route URLs, skill
-routing, editor guards or transient tokens, and at the 697
-composition with 661 for the non-ASCII cell still owed.
+routing, editor guards or transient tokens, including saved
+non-ASCII ids and one-time UTF-8 path escaping.
 
 =head1 WHAT USES IT
 
@@ -502,6 +512,8 @@ each. Saved and disk-backed skill ids ending in /source or
 /edit carry dd_render=1 on Share and the copied href is
 followed back to the rendered page. A skill index at
 /app/skill697 carries the same three true doors under its
-single-segment id.
+single-segment id. A saved id containing café and a hash
+keeps its encoded spelling once on all three hrefs, and each
+href resolves to its render, plain-text source, or editor.
 
 =cut

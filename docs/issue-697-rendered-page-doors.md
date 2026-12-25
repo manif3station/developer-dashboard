@@ -19,4 +19,5 @@ hrefs and counts, follows each saved and skill door, verifies that source and
 edit do not execute page content, and checks encoded, nested, transient, editor,
 read-only, helper, and admin cases. It also follows saved and disk-backed skill
 ids ending in `/source` and `/edit`, and keeps ordinary Share URLs unchanged.
-Non-ASCII route composition remains part of the separate #661 work.
+The proof also saves a non-ASCII id, checks one-time UTF-8 escaping, and follows
+its Share, View Source, and Edit links back through the corresponding routes.
