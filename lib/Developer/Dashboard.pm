@@ -890,14 +890,17 @@ page render, Share or Bookmark This Page links to that canonical render,
 View Source opens the plain-text C</app/E<lt>idE<gt>/source> route, and
 Edit this page opens C</app/E<lt>idE<gt>/edit>. Nested page ids keep their
 path segments, and encoded characters are escaped once. If an id ends in
-C</source> or C</edit>, its Share link adds C<?dd_render=1> so the dispatcher
-opens the rendered page instead of the colliding source or editor route;
-ordinary Share URLs remain unchanged. These rendered-page links do not change
-the root editor's existing Share link. When a structured or raw URL saved
-bookmark shadows the /app alias of an explicitly opened /skill route, Share and
-View Source stay on that skill route, including for nested skill dashboard
-paths; Edit is omitted because its /app editor route would open or redirect to
-the saved bookmark. The ordinary /app route keeps saved-bookmark precedence. A skill Play
+C</source> or C</edit> after a preceding path segment, its Share link adds
+C<?dd_render=1> so the dispatcher opens the rendered page instead of the
+colliding source or editor route; bare IDs C<source> and C<edit> keep ordinary
+Share URLs. These rendered-page links do not change the root editor's existing
+Share link. When a structured or raw URL saved bookmark shadows the /app alias
+of an explicitly opened /skill route, Share and View Source stay on that skill
+route, including for nested skill identities. Dispatch resolves the longest
+installed skill prefix. Edit is omitted: the /app editor route opens a
+structured saved bookmark or returns 409 for a raw URL entry, which is not
+editable. The ordinary /app route keeps saved-bookmark precedence, including
+redirects for raw URL entries. A skill Play
 POST renders typed content in memory, so its existing View Source door stays
 on the editor route; the source route reads the stored skill file instead.
 

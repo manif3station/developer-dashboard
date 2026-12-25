@@ -243,13 +243,14 @@ Unreleased
     skill renders follow the same doors while
     typed skill Play renders retain their in-memory
     source behavior. Share adds dd_render=1 for
-    page ids ending in /source or /edit so those
-    links keep the render route; ordinary Share
-    URLs remain unchanged.
+    nested page ids ending in /source or /edit so
+    those links keep the render route; ordinary
+    and bare source/edit Share URLs remain unchanged.
     An explicit /skill render keeps Share and View Source
     on the skill when a structured or raw URL saved bookmark
-    shadows its /app alias, including nested skill dashboard paths;
-    the Edit link is omitted when its route would open the bookmark.
+    shadows its /app alias, including nested skill identities.
+    Edit is omitted when its route opens a saved bookmark or
+    returns 409 for an uneditable raw URL entry.
 
 6.58  2026-12-12
 

@@ -277,12 +277,13 @@
   editor. Disk-backed skill pages follow the same
   routes; typed skill Play renders keep their
   existing in-memory source door. Share adds
-  dd_render=1 when a page id ends in /source or
-  /edit, preventing the route suffix from opening
-  the source or editor route instead of the render. An explicit /skill page
+  dd_render=1 when a nested page id ends in /source or /edit, preventing the
+  route suffix from opening the source or editor route instead of the render.
+  Bare IDs source and edit keep ordinary Share URLs. An explicit /skill page
   also keeps its render and source links on the skill when a structured or raw
-  URL bookmark shadows its /app alias, including nested skill dashboard paths;
-  it omits Edit when that route would open the saved document or redirect.
+  URL bookmark shadows its /app alias, including nested skill identities; it
+  omits Edit when that route opens a saved document or returns 409 for an
+  uneditable raw URL entry.
 
 
 ## 6.57

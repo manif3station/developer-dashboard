@@ -1217,8 +1217,19 @@ sub dispatch_request {
     if ( $path =~ m{^/app/(.+)$} ) {
         return $self->legacy_app_response( id => $1, %args );
     }
-    if ( $path =~ m{^/skill/([^/]+)/(.+)$} ) {
-        return $self->skill_route_response( skill_name => $1, route => $2, %args );
+    if ( $path =~ m{^/skill/(.+)$} ) {
+        my @segments = grep { $_ ne '' } split m{/+}, $1;
+        my $spec = $self->_resolve_skill_route_spec(@segments);
+        if ( $spec && @{ $spec->{route_segments} || [] } ) {
+            return $self->skill_route_response(
+                skill_name => $spec->{skill_name},
+                route      => join( '/', @{ $spec->{route_segments} } ),
+                %args,
+            );
+        }
+        if ( $path =~ m{^/skill/([^/]+)/(.+)$} ) {
+            return $self->skill_route_response( skill_name => $1, route => $2, %args );
+        }
     }
     return $self->transient_action_response(%args) if $path eq '/action' && $method eq 'POST';
     if ( my $custom_route = $self->_custom_skill_route_response( %args, route_path => $path ) ) {
@@ -2962,9 +2973,16 @@ sub _saved_bookmark_entry_exists {
     return 0 if !defined $id || $id eq '';
     my $pages = $self->{pages};
     return 0 if !$pages || !$pages->can('read_saved_entry');
-    my ( $entry, $read_ok );
-    $read_ok = eval { $entry = $pages->read_saved_entry($id); 1 };
-    return $read_ok && defined $entry ? 1 : 0;
+    my $entry;
+    my $read_ok = eval { $entry = $pages->read_saved_entry($id); 1 };
+    if ( !$read_ok ) {
+        my $error = $@;
+        return 0 if defined $error
+          && $error =~ /\APage '\Q$id\E' not found(?: at .+ line \d+\.?)?\n?\z/;
+        die $error if defined $error && $error ne '';
+        die "Could not read saved bookmark entry '$id'\n";
+    }
+    return defined $entry ? 1 : 0;
 }
 
 # _named_page_exists($id)
@@ -3069,16 +3087,19 @@ sub _decorate_skill_page_routes {
 }
 
 # _skill_route_href($skill_name, $route_path)
-# Builds a browser-facing explicit skill route with each route segment escaped once.
+# Builds a browser-facing explicit skill route, including all nested skill-name
+# segments, with each segment escaped once.
 # Input: skill name string and decoded skill route path string.
 # Output: canonical /skill/<name>/<route> href, or an empty string for invalid input.
 sub _skill_route_href {
     my ( $self, $skill_name, $route_path ) = @_;
     return '' if !defined $skill_name || $skill_name eq '';
     return '' if !defined $route_path || $route_path eq '';
+    my @skill_segments = grep { $_ ne '' } split m{/+}, $skill_name;
     my @route_segments = grep { $_ ne '' } split m{/+}, $route_path;
-    return '' if !@route_segments;
-    return '/skill/' . join '/', map { uri_escape( _utf8_bytes($_) ) } ( $skill_name, @route_segments );
+    return '' if !@skill_segments || !@route_segments;
+    return '' if grep { $_ eq '.' || $_ eq '..' } ( @skill_segments, @route_segments );
+    return '/skill/' . join '/', map { uri_escape( _utf8_bytes($_) ) } ( @skill_segments, @route_segments );
 }
 
 # _page_route_urls($page)
@@ -8126,7 +8147,10 @@ sub _top_chrome_html {
     # A rendered page id ending in /source or /edit collides with
     # the source and editor routes. Keep the render marker on its
     # Share href so following the link dispatches the page itself.
-    $share .= '?dd_render=1' if $saved_render && $share =~ m{/(?:source|edit)\z};
+    my $page_id = $page->id // '';
+    $share .= '?dd_render=1'
+      if $saved_render && $share =~ m{\A/app/}
+      && $page_id =~ m{.+/(?:source|edit)\z};
     my $play  = $readonly ? '' : ( $urls->{render} || '' );
     my $src   = $readonly ? '' : ( $urls->{source} || '' );
     my $ctx   = $page->{meta}{request_context} || {};

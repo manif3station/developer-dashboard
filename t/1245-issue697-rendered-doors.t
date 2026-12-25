@@ -79,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 296;
+use Test::More tests => 308;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -281,6 +281,16 @@ _save( 'team kpis697/50% done #2',  'enc' );
 _save( 'team697/source',            'saved-source-suffix' );
 _save( 'team697/edit',              'saved-edit-suffix' );
 _save( 'team697/café #1',           'nonascii' );
+_save( 'source',                    'saved-bare-source' );
+_save( 'edit',                      'saved-bare-edit' );
+
+for my $bare_id (qw(source edit)) {
+    my $render = _req( path => "/app/$bare_id", method => 'GET' );
+    my @share = _by_id( $render->[2], 'share-url' );
+    is( $render->[0], 200, "697 bare id $bare_id: render answers 200" );
+    is( $share[0] ? $share[0]{href} : '(none)', "/app/$bare_id",
+        "697 bare id $bare_id: Share has no unnecessary dd_render marker" );
+}
 
 my $skill_text = _instruction( 'skill697/page697', 'skill' );
 my $skill_dir  = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'skill697', 'dashboards' );
@@ -454,6 +464,50 @@ for my $suffix (qw(source edit)) {
         '697 raw-shadowed skill: the saved bookmark keeps its own /app redirect' );
     is( $saved_response->[3]{Location}, 'https://example.invalid/raw-shadow697',
         '697 raw-shadowed skill: explicit skill routing does not change saved precedence' );
+    my $raw_editor = _req( path => "/app/$raw_id/edit", method => 'GET' );
+    is( $raw_editor->[0], 409,
+        '697 raw-shadowed skill: the saved raw URL editor route stays unavailable with 409' );
+}
+
+# Nested installed skill identities keep their complete prefix in rendered
+# action links even when the exact /app alias is occupied by a raw URL entry.
+{
+    my $nested_skill = 'parent697/child697';
+    my $nested_id = "$nested_skill/page697";
+    my $parent_dashboards = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'parent697', 'dashboards' );
+    my $child_dashboards = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'parent697', 'skills', 'child697', 'dashboards' );
+    make_path( $parent_dashboards, $child_dashboards );
+    my $nested_text = _instruction( $nested_id, 'nested-skill-name' );
+    my $nested_file = File::Spec->catfile( $child_dashboards, 'page697' );
+    open my $nested_fh, '>', $nested_file or die "write $nested_file: $!";
+    print {$nested_fh} $nested_text;
+    close $nested_fh or die "close $nested_file: $!";
+
+    my $nested_bookmark_dir = File::Spec->catdir( $paths->dashboards_root, 'parent697', 'child697' );
+    make_path($nested_bookmark_dir);
+    my $nested_bookmark = File::Spec->catfile( $nested_bookmark_dir, 'page697' );
+    open my $nested_bookmark_fh, '>', $nested_bookmark or die "write $nested_bookmark: $!";
+    print {$nested_bookmark_fh} "https://example.invalid/nested-shadow697\n";
+    close $nested_bookmark_fh or die "close $nested_bookmark: $!";
+
+    my $render = _req( path => '/app/parent697/child697/bookmarks/page697', method => 'GET' );
+    is( $render->[0], 200, '697 nested skill shadow: smart route renders 200' );
+    ok( index( $render->[2], 'ran697-42-nested-skill-name' ) >= 0,
+        '697 nested skill shadow: the child skill document rendered' );
+    my @share = _by_id( $render->[2], 'share-url' );
+    my @source = _by_id( $render->[2], 'view-source-url' );
+    is( $share[0] ? $share[0]{href} : '(none)', '/skill/parent697/child697/bookmarks/page697',
+        '697 nested skill shadow: Share preserves the full child skill route' );
+    is( $source[0] ? $source[0]{href} : '(none)', '/skill/parent697/child697/bookmarks/page697?mode=source',
+        '697 nested skill shadow: View Source preserves the full child skill route' );
+    is( scalar _by_label( $render->[2], 'Edit this page' ), 0,
+        '697 nested skill shadow: no Edit door points at the raw URL bookmark' );
+    my $shared = _req( path => $share[0]{href}, method => 'GET' );
+    ok( $shared->[0] == 200 && index( $shared->[2], 'ran697-42-nested-skill-name' ) >= 0,
+        '697 nested skill shadow: following Share dispatches to the child skill' );
+    my $source_response = _req( path => '/skill/parent697/child697/bookmarks/page697', query => 'mode=source', method => 'GET' );
+    ok( $source_response->[0] == 200 && index( $source_response->[2], 'TITLE: Pin697 nested-skill-name' ) >= 0,
+        '697 nested skill shadow: following View Source reads the child skill file' );
 }
 
 # Skill index: the canonical single-segment entry,
