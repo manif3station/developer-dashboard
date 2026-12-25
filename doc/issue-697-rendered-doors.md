@@ -15,6 +15,9 @@ route. The same applies when a child skill owns the longer `/app` prefix of an
 explicit parent dashboard route. Nested skill names retain every segment, and
 dispatch resolves the longest installed skill prefix. View Source uses
 `mode=source`, which reads the selected skill document without executing it.
+If legacy `/app` `bookmarks` handling would select another dashboard, the
+explicit skill route remains the Share and View Source target and Edit is
+omitted.
 Edit is omitted when its alias is invalid or resolves to another document. A
 structured saved bookmark keeps its editor route; a raw URL bookmark's editor
 route answers 409 because the entry is not editable. The ordinary `/app` route

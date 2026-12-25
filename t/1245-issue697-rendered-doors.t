@@ -79,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 321;
+use Test::More tests => 328;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -512,7 +512,10 @@ for my $suffix (qw(source edit)) {
 
 # A skill page name that the saved-page store rejects remains usable through
 # the explicit skill route; its invalid /app alias must not be emitted.
-{
+SKIP: {
+    skip 'Windows reserves AUX as a device name, so this real file fixture cannot be created there', 6
+      if $^O eq 'MSWin32';
+
     my $reserved_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'reports697', 'dashboards' );
     make_path($reserved_dir);
     my $reserved_text = _instruction( 'reports697/aux', 'reserved-skill' );
@@ -578,6 +581,43 @@ for my $suffix (qw(source edit)) {
     my $source_response = _req( path => $route, query => 'mode=source', method => 'GET' );
     ok( $source_response->[0] == 200 && index( $source_response->[2], 'TITLE: Pin697 parent-route' ) >= 0,
         '697 parent skill shadow: following View Source reads the parent dashboard' );
+}
+
+# The legacy bookmarks prefix is consumed by the /app alias too. A dashboard
+# whose own path starts with bookmarks must keep its explicit route when that
+# prefix would select a different file from the ordinary alias.
+{
+    my $skill = 'reports697';
+    my $dashboard_dir = File::Spec->catdir(
+        $home, '.developer-dashboard', 'skills', $skill, 'dashboards', 'bookmarks'
+    );
+    make_path($dashboard_dir);
+    my $page_id = "$skill/bookmarks/monthly697";
+    my $text = _instruction( $page_id, 'bookmarks-prefix' );
+    my $file = File::Spec->catfile( $dashboard_dir, 'monthly697' );
+    open my $fh, '>', $file or die "write $file: $!";
+    print {$fh} $text;
+    close $fh or die "close $file: $!";
+
+    my $route = '/skill/reports697/bookmarks/bookmarks/monthly697';
+    my $render = _req( path => $route, method => 'GET' );
+    is( $render->[0], 200, '697 bookmarks-prefix skill: explicit render answers 200' );
+    ok( index( $render->[2], 'ran697-42-bookmarks-prefix' ) >= 0,
+        '697 bookmarks-prefix skill: requested dashboard rendered' );
+    my @share = _by_id( $render->[2], 'share-url' );
+    my @source = _by_id( $render->[2], 'view-source-url' );
+    is( $share[0] ? $share[0]{href} : '(none)', $route,
+        '697 bookmarks-prefix skill: Share keeps the explicit route' );
+    is( $source[0] ? $source[0]{href} : '(none)', "$route?mode=source",
+        '697 bookmarks-prefix skill: View Source keeps the explicit route' );
+    is( scalar _by_label( $render->[2], 'Edit this page' ), 0,
+        '697 bookmarks-prefix skill: no Edit door opens a different dashboard' );
+    my $shared = _req( path => $share[0]{href}, method => 'GET' );
+    ok( $shared->[0] == 200 && index( $shared->[2], 'ran697-42-bookmarks-prefix' ) >= 0,
+        '697 bookmarks-prefix skill: following Share stays on the requested dashboard' );
+    my $source_response = _req( path => $route, query => 'mode=source', method => 'GET' );
+    ok( $source_response->[0] == 200 && index( $source_response->[2], 'TITLE: Pin697 bookmarks-prefix' ) >= 0,
+        '697 bookmarks-prefix skill: following View Source reads the requested dashboard' );
 }
 
 # Skill index: the canonical single-segment entry,
@@ -714,6 +754,10 @@ View Source on the full nested skill route. A skill component
 rejected by the saved-page validator still renders explicitly,
 and a parent dashboard remains reachable when a child skill
 owns its ordinary /app alias.
+It also covers a dashboard under the legacy bookmarks prefix
+when the /app alias would select another dashboard. Six AUX
+file assertions skip on Windows because AUX is a reserved
+device name there.
 
 =head1 WHY IT EXISTS
 

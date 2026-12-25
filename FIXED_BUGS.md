@@ -284,7 +284,10 @@
   bookmark occupies or invalidates its /app alias, or a child skill owns the
   longer smart route. Nested skill identities dispatch by longest installed
   prefix. It omits Edit when its alias is invalid or resolves to another
-  document; raw URL editor routes retain their 409 response.
+  document. Legacy `/app` `bookmarks` handling is included in alias resolution,
+  so a skill dashboard whose alias would consume that prefix keeps Share and
+  View Source on its explicit route. Raw URL editor routes retain their 409
+  response.
 
 
 ## 6.57

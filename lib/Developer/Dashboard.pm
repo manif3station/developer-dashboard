@@ -897,8 +897,11 @@ Share URLs. These rendered-page links do not change the root editor's existing
 Share link. When a saved bookmark occupies or invalidates the /app alias of an
 explicitly opened /skill route, Share and View Source stay on that skill route.
 The same applies when a child skill owns the longer smart route for a parent
-dashboard. Nested skill identities dispatch by longest installed prefix. Edit
-is omitted when its alias is invalid or resolves to another document; a raw
+dashboard. Legacy C</app> C<bookmarks> handling is also included in that alias
+check: if consuming the prefix would select a different dashboard, Share and
+View Source stay on the explicit skill route and Edit is omitted. Nested skill
+identities dispatch by longest installed prefix. Edit is omitted when its alias
+is invalid or resolves to another document; a raw
 URL bookmark's editor route keeps its 409 response because the entry is not
 editable. The ordinary /app route keeps saved-bookmark precedence, including
 redirects for raw URL entries. A skill Play

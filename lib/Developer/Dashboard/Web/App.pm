@@ -3059,7 +3059,7 @@ sub _load_skill_named_page {
 }
 
 # _decorate_skill_page_routes($page, %args)
-# Stamps canonical smart-routed URLs onto one skill page and preserves an explicit skill route when its /app alias is shadowed.
+# Stamps canonical URLs onto a skill page and preserves its explicit route when the /app alias selects another document.
 # Input: skill page document object and optional explicit skill_name and route_path strings.
 # Output: the same page document object with browser route metadata attached.
 sub _decorate_skill_page_routes {
@@ -3075,7 +3075,21 @@ sub _decorate_skill_page_routes {
         my $alias_spec = $self->_resolve_skill_route_spec(@page_segments);
         my $alias_owned_by_other_skill = $alias_spec
           && ( $alias_spec->{skill_name} // '' ) ne $args{skill_name};
-        if ( $self->_saved_page_alias_unavailable($page_id) || $alias_owned_by_other_skill ) {
+        my $alias_selects_another_page = 0;
+        if ( $alias_spec && !$alias_owned_by_other_skill ) {
+            my @alias_route = @{ $alias_spec->{route_segments} || [] };
+            if ( @alias_route && $alias_route[0] eq 'bookmarks' ) {
+                shift @alias_route;
+                $alias_selects_another_page = 1 if !@alias_route;
+            }
+            if (@alias_route) {
+                my $alias_page_id = join '/', $alias_spec->{skill_name}, @alias_route;
+                $alias_selects_another_page = 1 if $alias_page_id ne $page_id;
+            }
+        }
+        if ( $self->_saved_page_alias_unavailable($page_id)
+            || $alias_owned_by_other_skill || $alias_selects_another_page )
+        {
             my $skill_url = $self->_skill_route_href( $args{skill_name}, $args{route_path} );
             if ( $skill_url ne '' ) {
                 $page->{meta}{render_route} = $skill_url;
