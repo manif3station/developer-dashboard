@@ -513,13 +513,17 @@ my $test_source_path = File::Spec->catfile( $Bin, '1224-issue634-harness-limits.
 open my $t124_fh, '<', $test_source_path or die "read $test_source_path: $!";
 my $t124_source = do { local $/; <$t124_fh> };
 close $t124_fh or die "close $test_source_path: $!";
+my ($t124_purpose) = $t124_source =~ /^=head1 PURPOSE\n(.*?)(?=^=head1 |\z)/ms;
 my ($t1191_record) = $limits =~ /^Issue 634 baseline run record: (t\/1191 at f312f20f45608a0737c61a48882d44f76e99ce71 \(merged #612\): prove -b t\/1191-issue612-play-after-typing\.t; \d+ tests, \d+ failed, \d+ skipped; \d+ TODO unexpectedly passed \([\d, ]+\)\.)$/m;
 my ($t124_record) = $t124_source =~ /^Issue 634 focused run record: (t\/1224 only; Linux working tree based on [0-9a-f]{40}; command: prove -j 10 -b -lv t\/1224-issue634-harness-limits\.t\.)$/m;
 ok( !@run_lines && !@count_lines
       && defined $t1191_record
       && defined $t124_record
-      && $t124_record !~ /\b\d+ tests?, \d+ passed, \d+ skipped\b/,
-    '634 POD: t/1191 TAP totals are tied to the merged #612 revision, and the separate t/1224 record does not pin counts' );
+      && $t124_record !~ /\b\d+ tests?, \d+ passed, \d+ skipped\b/
+      && defined $t124_purpose
+      && $t124_purpose =~ /run record without a fixed count/i
+      && $t124_purpose !~ /run-stamped count record/i,
+    '634 POD: t/1191 TAP totals are revision-pinned, while t/1224 PURPOSE and run record avoid fixed counts' );
 my ($residuals) = $source =~ /^=head1 RESIDUALS\n(.*?)(?=^=head1 |\z)/ms;
 ok( defined $residuals
       && $residuals !~ /\b(?:file stands at|standing counts?)[^\n]*\b\d+ cells\b/i
@@ -543,7 +547,7 @@ post-action activeElement, exact no-op event arrays, and child
 timeouts and signal failures before JSON decoding. Separate
 POD cells pin the named model limits, one item per limit, what a
 green cell does not prove, the bridged-live half, reasons for
-ruled-out fixes and one run-stamped count record.
+ruled-out fixes, and a run record without a fixed count.
 
 =head1 WHY IT EXISTS
 
