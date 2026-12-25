@@ -40,16 +40,18 @@ leading zero. It splits shorthand tokens outside CSS functions so RGB colour
 channels cannot masquerade as zero widths, and it does not exempt focus rules
 outside the exact replacement rings. Nested media conditions stay attached to
 their rules. Forced-colours fallback checks inspect media queries separately
-from supports and layer conditions, recognise viewport ranges in either
-operand order, preserve width equality, and accept an unrestricted
-forced-colour-capable media-list alternative. Print-only alternatives and
-negated forced-colours queries do not prove screen coverage, and a compound
-query is not exempted just because one condition mentions forced-colours
-none. The checks compare supported selector specificity and declaration order
-so earlier higher-specificity suppressions, later winning suppressions, and
-suppressing longhands inside the fallback are rejected. Existing findings do
-not stop the cascade scan before later overrides are checked. The system
-colour check is case-insensitive.
+from supports and layer conditions, preserve width equality, and accept an
+unrestricted media-list alternative only when it guarantees coverage across
+forced-colour screen widths. Print-only alternatives and negated active
+queries do not prove coverage. A compound query is not exempted just because
+one condition mentions forced-colours none, and a possible match limited to a
+colour scheme does not count as guaranteed coverage. Screen-capable negated
+media types remain eligible when their other conditions can match, so they
+cannot hide a narrow-width override. The checks compare supported selector
+specificity and declaration order so earlier higher-specificity suppressions,
+later winning suppressions, and suppressing longhands inside the fallback are
+rejected. Existing findings do not stop the cascade scan before later
+overrides are checked. The system colour check is case-insensitive.
 
 ## Acceptance evidence
 

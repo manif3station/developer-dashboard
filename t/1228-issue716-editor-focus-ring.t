@@ -456,13 +456,27 @@ sub _media_query_groups {
 sub _media_query_can_match_forced_colors {
     my ($query) = @_;
     my $normal = lc _trim( $query // '' );
-    return 0 if $normal =~ /\Anot\s+(?:all|screen)\b/
-      || $normal =~ /\Anot\s*\(\s*forced-colors\s*:\s*active\s*\)/;
     return 0 if $normal =~ /\A(?:only\s+)?print\b/;
+    return 0 if $normal =~ /\Anot\s+(?:all|screen)\b/
+      && $normal =~ /\(\s*forced-colors\s*:\s*active\s*\)/;
+    return 0 if $normal =~ /\Anot\s*\(\s*forced-colors\s*:\s*active\s*\)/;
     return 0 if $normal =~ /\(\s*forced-colors\s*:\s*none\s*\)/
       && $normal !~ /\bor\b/
       && $normal !~ /\(\s*forced-colors\s*:\s*active\s*\)/;
     return 1;
+}
+
+# _media_query_guarantees_forced_color_coverage($query)
+# Report whether one media alternative covers every forced-colour screen width.
+# Input: one media query string. Output: boolean.
+sub _media_query_guarantees_forced_color_coverage {
+    my ($query) = @_;
+    my $normal = lc _trim( $query // '' );
+    return 0 if !_media_query_can_match_forced_colors($normal);
+    return 1 if $normal =~ /\A(?:all|screen|only\s+screen|not\s+print)\z/;
+    return 1 if $normal =~ /\A(?:all|screen|only\s+screen|not\s+print)\s+and\s+\(\s*forced-colors\s*:\s*active\s*\)\z/;
+    return 1 if $normal =~ /\A\(\s*forced-colors\s*:\s*active\s*\)\z/;
+    return 0;
 }
 
 # _condition_may_match_forced_colors($condition)
@@ -488,26 +502,15 @@ sub _condition_has_forced_colors_active {
       map { @{$_} } @{ _media_query_groups($condition) };
 }
 
-# _media_query_viewport_restricted($query)
-# Find a viewport width constraint in one @media query alternative.
-# Input: one media query string. Output: boolean.
-sub _media_query_viewport_restricted {
-    my ($query) = @_;
-    return $query =~
-        /\b(?:min|max)-(?:device-)?width\b/i
-          || $query =~ /\b(?:device-)?width\b\s*(?:[:=]|[<>]=?)/i
-          || $query =~ /(?:<=|>=|=|<|>)\s*\b(?:device-)?width\b/i;
-}
-
 # _condition_viewport_restricted($condition)
-# Check that each @media level has no unrestricted forced-colour-capable alternative.
+# Check that each @media level has no alternative proven to cover forced-colour screens.
 # Input: combined at-rule condition. Output: boolean.
 sub _condition_viewport_restricted {
     my ($condition) = @_;
     for my $group ( @{ _media_query_groups($condition) } ) {
         my @possible = grep { _media_query_can_match_forced_colors($_) } @{$group};
         next if !@possible;
-        return 1 if !grep { !_media_query_viewport_restricted($_) } @possible;
+        return 1 if !grep { _media_query_guarantees_forced_color_coverage($_) } @possible;
     }
     return 0;
 }
@@ -911,6 +914,31 @@ like(
     join( '\\n', _forced_color_outline_findings( $mixed_none_suppression_rules, '.editor-stack:focus-within' ) ),
     qr/overridden by a later suppression/,
     'a mixed condition mentioning forced-colours none is not wholly exempted'
+);
+
+my ( $negated_screen_suppression_rules, $negated_screen_suppression_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-stack:focus-within {'
+      . 'outline: 2px solid CanvasText; }}'
+      . '@media not screen and (min-width: 900px) {'
+      . '.editor-stack:focus-within { outline: none; }}', undef,
+);
+is_deeply( $negated_screen_suppression_unjudged, [], 'CSS parser judges a negated-screen width suppression' );
+like(
+    join( '\\n', _forced_color_outline_findings( $negated_screen_suppression_rules, '.editor-stack:focus-within' ) ),
+    qr/overridden by a later suppression/,
+    'a negated screen query can suppress the fallback at narrower widths'
+);
+
+my ( $possible_not_coverage_rules, $possible_not_coverage_unjudged ) = _rules(
+    '@media ((forced-colors: none) or (prefers-color-scheme: dark)), '
+      . '(forced-colors: active) and (min-width: 900px) {'
+      . '.editor-stack:focus-within { outline: 2px solid CanvasText; }}', undef,
+);
+is_deeply( $possible_not_coverage_unjudged, [], 'CSS parser judges possible forced-colour alternatives' );
+like(
+    join( '\\n', _forced_color_outline_findings( $possible_not_coverage_rules, '.editor-stack:focus-within' ) ),
+    qr/viewport-restricted/,
+    'a possible dark-scheme match does not prove viewport-wide forced-colour coverage'
 );
 
 my ( $later_override_rules, $later_override_unjudged ) = _rules(
@@ -1328,11 +1356,13 @@ including hidden and decimal zero widths, without mistaking zeroes
 inside colour functions for outline widths. Nested media conditions
 are retained, and forced-colours fallback rules must cover every
 viewport and remain the winning outline. Every served script block is
-checked independently. The media checks preserve width equality, exclude
-negated forced-colours queries and print-only alternatives, and do not exempt
-a mixed media query merely because it mentions forced-colours none. Cascade
-checking continues after an earlier finding so later winning suppressions are
-still reported.
+checked independently. The media checks preserve width equality, distinguish
+possible matches from guaranteed viewport-wide forced-colour coverage, exclude
+print-only alternatives and negated active queries, and do not exempt a mixed
+media query merely because it mentions forced-colours none. Screen-capable
+negated media conditions remain in the suppression scan. Cascade checking
+continues after an earlier finding so later winning suppressions are still
+reported.
 
 =head1 WHY IT EXISTS
 
@@ -1368,7 +1398,8 @@ rule each red by name. `hidden`, uppercase `NONE`, `0.0px`, and
 An unsupported selector in the forced-colours list, a fallback
 limited to one viewport, or a later outline suppression reds too.
 Width equality constraints, negated active queries, print alternatives,
-mixed forced-colours conditions, and later overrides after an earlier
+mixed forced-colours conditions, scheme-limited possible matches, screen
+capable negated suppression queries, and later overrides after an earlier
 finding have dedicated regression cases.
 Escaped semicolons remain in their CSS
 declaration, dangling escapes are rejected, and multiple script

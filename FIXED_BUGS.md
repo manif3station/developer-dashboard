@@ -16,7 +16,10 @@
   constraints, reject negated and print-only
   alternatives, evaluate compound forced-colour
   conditions, and continue looking for overrides
-  after an earlier finding.
+  after an earlier finding. Screen-capable negated
+  suppression conditions remain visible, and a
+  scheme-limited possible match cannot prove full
+  forced-colour viewport coverage.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
