@@ -784,6 +784,8 @@ Open the root path with no bookmark path to get the free-form bookmark editor di
 
 An existing bookmark that the editor cannot read is shown as uneditable. Save, Play, and autosave are refused without changing it, including when the bookmark shares a direct route with a skill page. Invalid write targets, including non-directory ancestors in the active layer, retain PageStore's 400 response. The recovery link opens a blank editor even when the saved index page is the ordinary root destination.
 
+On Windows, wide page-reparse checks and directory-watch registration interpret the exact filesystem path bytes through the active Windows ANSI code page (ACP). ACP 65001 uses Encode's `UTF-8` name directly. This keeps nested page saves and watches aligned with the name that the byte filesystem road placed on disk, including non-ASCII ancestor bytes. This path does not add support for names outside the active ACP; Linux and macOS paths are unchanged.
+
 If you start the web service with `d2 serve --no-editor` or `d2 serve --no-endit`, the browser stays read-only instead and direct editor/source routes are blocked.
 
 If you start it with `d2 serve --no-indicators` or `d2 serve --no-indicator`, the right-top browser chrome is cleared while normal page rendering still works.

@@ -1,5 +1,11 @@
 Unreleased
 
+  - Windows wide page-reparse checks and directory-watch registration now
+    convert filesystem path bytes through the active ANSI code page. Non-ASCII
+    ancestor path bytes remain aligned across repeated saves and watch setup;
+    the UTF-8 code page uses Encode's UTF-8 name directly, and paths outside
+    the active code page are still unsupported.
+
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot

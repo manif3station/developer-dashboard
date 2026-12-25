@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Windows wide page-reparse checks and directory-watch registration could
+  interpret the same filesystem path bytes as UTF-8 or Latin-1, so a
+  non-ASCII ancestor could be refused on a later page save and its
+  directory watch could fail to arm. Both wide-call paths now use the active
+  Windows ACP conversion. The focused test pins CP1252 and CP932 conversions,
+  maps ACP 65001 to Encode's UTF-8 name, rejects a real reparse attribute, and
+  exercises the real Windows directory and watcher APIs on the ticket's Windows
+  workflow leg. Names outside the active ACP remain outside this change.
+
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling
   output. Attach attempts now record their recipient and fallback authority;
