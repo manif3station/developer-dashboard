@@ -1,5 +1,10 @@
 Unreleased
 
+  - Rendered pages now use print-only rules to hide the product dashboard
+    chrome, set the product page background to white, and remove the product
+    card shadow. User-authored header, navigation, and other content are not
+    targeted, and editor and screen styling remain unchanged.
+
   - Collector loop children now wait for their committed identity before the
     first worker tick. Stale loop cleanup serialises with successor
     publication and retains state while active workers may remain. Stale

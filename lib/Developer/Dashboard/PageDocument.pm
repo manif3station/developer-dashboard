@@ -380,7 +380,7 @@ sub _render_runtime_error_chunks {
 }
 
 # _html_document_style()
-# Returns the static <style> block shared by every rendered page document.
+# Returns the static screen and print styles for rendered page documents.
 # Input: none.
 # Output: HTML string containing the <style>...</style> element.
 sub _html_document_style {
@@ -475,6 +475,7 @@ sub _html_document_style {
     .dashboard-nav-items a:hover {
       color: var(--accent, var(--text, var(--ink)));
     }
+    @media print{body{background:#fff!important;}.dd-top-chrome{display:none!important;}body>main{box-shadow:none!important;}}
   </style>
 STYLE
 }
