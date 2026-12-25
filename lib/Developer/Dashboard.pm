@@ -946,6 +946,10 @@ Security-sensitive changes require an OWASP ASVS review and a cross-check agains
 
 The CPAN audit gate checks Perl source in C<app.psgi>, C<bin>, C<lib> and C<share>. Its disposition guards ignore POD, text after C<__END__> or C<__DATA__>, comments and JavaScript, while retaining the executable Dancer2, XSendfile and File::Temp activation forms. Source symlinks and scan errors stop the gate explicitly rather than being followed or ignored.
 
+=head1 TESTING BOUNDARIES
+
+The editor-script tests that use Node run extracted scripts in a VM with DOM stubs and a virtual clock. The driver can stage scenario-specific confirmation answers and models target-local focus and blur events, including their order, related target, and active element checkpoints. It does not model layout, painting, general event bubbling or capture, browser default actions, real navigation, back-forward cache timing, or live fetch and beacon delivery. Form submissions are replayed by the test rather than bridged to a running application. A passing VM test proves only the behavior its probes drive; it is not evidence for browser behavior the model does not implement. Run C<prove -j 10 -b -lv t/1224-issue634-harness-limits.t> for the focused harness-limit pins.
+
 =head1 SEE ALSO
 
 The deep topics live in their own guides:

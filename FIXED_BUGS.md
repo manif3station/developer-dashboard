@@ -116,6 +116,13 @@
 - CPAN audit guards treated POD prose, comments, and JavaScript as Perl
   activation. The gate now filters those regions before scanning and retains
   real Dancer2, XSendfile, and File::Temp activation forms.
+
+- The editor-script VM harness always accepted
+  confirmation and left blur() empty, while its
+  documented limits were incomplete. It now
+  models scenario-scoped answers and target-local
+  focus and blur transitions, and names what its
+  green cells do not prove.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
