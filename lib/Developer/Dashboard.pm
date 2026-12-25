@@ -901,8 +901,10 @@ dashboard. A custom route remains the Share and View Source destination when
 its /app alias selects a child skill; decoded custom path segments are
 percent-encoded once. Legacy C</app> C<bookmarks> handling is
 also included in that alias check: if consuming the prefix would select a
-different dashboard, Share and View Source stay on the explicit skill route
-and Edit is omitted. Nested skill identities dispatch by longest installed
+different dashboard, Share and View Source stay on the explicit skill route.
+Edit remains available when only the render alias consumes the prefix and
+C</app/E<lt>idE<gt>/edit> still resolves to the requested dashboard; it is omitted
+when the editor alias resolves elsewhere. Nested skill identities dispatch by longest installed
 prefix. A C</skill> URL ending at a nested child skill serves that child's
 index instead of a same-named parent route; a bare top-level
 C</skill/E<lt>nameE<gt>> route remains unavailable. When a saved bookmark or

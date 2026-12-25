@@ -3120,7 +3120,7 @@ sub _decorate_skill_page_routes {
         if ( $app_alias_unavailable || $alias_owned_by_other_skill || $alias_selects_another_page )
         {
             my $edit_alias_unavailable =
-              $saved_entry_blocks_edit || $alias_owned_by_other_skill || $alias_selects_another_page;
+              $saved_entry_blocks_edit || $alias_owned_by_other_skill;
             my $skill_url;
             if ( defined $args{custom_route_path} ) {
                 $skill_url = $self->_custom_route_href( $args{custom_route_path} );

@@ -27,7 +27,9 @@ segments are percent-encoded once in these links. Saved-alias validator
 failures and other saved-entry read errors remain visible as warnings while
 the explicit skill render and source remain available. When legacy `/app` `bookmarks` handling would
 select a different dashboard, Share and View Source also stay on the explicit
-skill route and Edit is omitted. A raw URL bookmark keeps its `/app` redirect and
+skill route. Edit remains available when only the render alias consumes the
+prefix and `/app/<id>/edit` still resolves to the requested dashboard; it is
+omitted when the editor alias resolves elsewhere. A raw URL bookmark keeps its `/app` redirect and
 its editor route returns 409 because it is not editable. The root editor's
 Share link is unchanged. A skill Play POST renders the user's typed content in
 memory; its existing View Source door stays on the editor route because the

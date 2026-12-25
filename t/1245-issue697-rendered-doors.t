@@ -79,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 383;
+use Test::More tests => 385;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -805,14 +805,21 @@ SKIP: {
         '697 bookmarks-prefix skill: Share keeps the explicit route' );
     is( $source[0] ? $source[0]{href} : '(none)', "$route?mode=source",
         '697 bookmarks-prefix skill: View Source keeps the explicit route' );
-    is( scalar _by_label( $render->[2], 'Edit this page' ), 0,
-        '697 bookmarks-prefix skill: no Edit door opens a different dashboard' );
+    my @edit = _by_id( $render->[2], 'edit-url' );
+    is( $edit[0] ? $edit[0]{href} : '(none)', "/app/$page_id/edit",
+        '697 bookmarks-prefix skill: Edit remains when its route selects the same dashboard' );
     my $shared = _req( path => $share[0]{href}, method => 'GET' );
     ok( $shared->[0] == 200 && index( $shared->[2], 'ran697-42-bookmarks-prefix' ) >= 0,
         '697 bookmarks-prefix skill: following Share stays on the requested dashboard' );
     my $source_response = _req( path => $route, query => 'mode=source', method => 'GET' );
     ok( $source_response->[0] == 200 && index( $source_response->[2], 'TITLE: Pin697 bookmarks-prefix' ) >= 0,
         '697 bookmarks-prefix skill: following View Source reads the requested dashboard' );
+    my $edit_response = _req( path => $edit[0]{href}, method => 'GET' );
+    ok( $edit_response->[0] == 200
+          && index( $edit_response->[2], 'name="instruction"' ) >= 0
+          && index( $edit_response->[2], 'TITLE: Pin697 bookmarks-prefix' ) >= 0
+          && index( $edit_response->[2], 'ran697-42-bookmarks-prefix' ) < 0,
+        '697 bookmarks-prefix skill: following Edit opens the inert editor for the requested dashboard' );
 }
 
 # Skill index: the canonical single-segment entry,
@@ -897,10 +904,14 @@ SKIP: {
     my @provider_edit = _by_id( $provider_render->[2], 'edit-url' );
     is( $provider_edit[0] ? $provider_edit[0]{href} : '(none)', "/app/$provider_id/edit",
         '697 custom provider-only shadow: Edit remains when its route resolves to the same skill page' );
+    my $provider_before = _counts('custom-provider-only');
     my $provider_edit_response = _req( path => $provider_edit[0]{href}, method => 'GET' );
     ok( $provider_edit_response->[0] == 200
+          && index( $provider_edit_response->[2], 'name="instruction"' ) >= 0
           && index( $provider_edit_response->[2], 'TITLE: Pin697 custom-provider-only' ) >= 0,
-        '697 custom provider-only shadow: Edit opens the same custom skill page' );
+        '697 custom provider-only shadow: Edit opens the editor form for the same custom skill page' );
+    is_deeply( _counts('custom-provider-only'), $provider_before,
+        '697 custom provider-only shadow: opening Edit executes neither CODE nor template' );
 
     for my $case (
         [ '/reports697/custom#route697', '/reports697/custom%23route697', 'hash', 'custom-hash-route' ],
