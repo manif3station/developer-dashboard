@@ -708,6 +708,54 @@ sub _start_windows_loop_process {
     my ( $self, %args ) = @_;
     my $job                 = $args{job}                 || die 'Missing collector job';
     my $name                = $args{name}                || die 'Missing collector name';
+    return $self->_with_loop_publication_lock( $name, sub {
+        my ( $marker_fh, $marker_path ) = tempfile(
+            'loop-publication-XXXXXXXX',
+            DIR    => $self->{paths}->collector_dir($name),
+            UNLINK => 0,
+        );
+        close $marker_fh or do {
+            my $error = "$!";
+            unlink $marker_path if -e $marker_path;
+            die "Unable to close collector publication marker $marker_path: $error\n";
+        };
+        my $pid;
+        my $ok = eval {
+            $pid = $self->_start_windows_loop_process_locked(
+                %args, publication_marker => $marker_path );
+            1;
+        };
+        my $error = $@;
+        if ( !$ok ) {
+            my $remove_error;
+            if ( -e $marker_path && !unlink $marker_path ) {
+                $remove_error = "$!";
+            }
+            chomp $error;
+            die "Unable to start collector '$name': $error"
+              . ( defined $remove_error
+                  ? "; unable to remove publication marker $marker_path: $remove_error"
+                  : '' ) . "\n";
+        }
+        my $decision = -f $marker_path ? slurp_file($marker_path) : undef;
+        if ( !defined $decision || $decision ne "tokenless\n" ) {
+            if ( -e $marker_path && !unlink $marker_path ) {
+                warn "Unable to remove collector publication marker $marker_path: $!\n";
+            }
+        }
+        return $pid;
+    } );
+}
+
+# _start_windows_loop_process_locked(%args)
+# Starts a detached loop while the per-collector publication lock is held.
+# Input: collector job, name, title, intervals, schedule mode and marker path.
+# Output: detached loop pid integer.
+sub _start_windows_loop_process_locked {
+    my ( $self, %args ) = @_;
+    my $job                 = $args{job}                 || die 'Missing collector job';
+    my $name                = $args{name}                || die 'Missing collector name';
+    my $publication_marker  = $args{publication_marker} || die 'Missing collector publication marker';
     my $title               = $args{title};
     $title = $self->_process_title($name) if !$title;
     my $interval            = defined $args{interval} ? $args{interval} : 30;
@@ -762,7 +810,8 @@ sub _start_windows_loop_process {
         local $ENV{DEVELOPER_DASHBOARD_LOOP_RUNTIME} = $runtime_key;
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $self->{paths}->state_root;
         local $ENV{DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION} = 1;
-        $pid = $self->_spawn_windows_background_command( @command, { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runtime_key, DEVELOPER_DASHBOARD_RUNTIME_ROOT => $self->{paths}->state_root, DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION => 1 } } );
+        local $ENV{DEVELOPER_DASHBOARD_LOOP_PUBLICATION_MARKER} = $publication_marker;
+        $pid = $self->_spawn_windows_background_command( @command, { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runtime_key, DEVELOPER_DASHBOARD_RUNTIME_ROOT => $self->{paths}->state_root, DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION => 1, DEVELOPER_DASHBOARD_LOOP_PUBLICATION_MARKER => $publication_marker } } );
     }
     die "Unable to launch collector '$name' on Windows\n" if !$pid;
 
@@ -770,12 +819,14 @@ sub _start_windows_loop_process {
     my $token = $identity{startticks} // $identity{starttime};
     if ( !defined $token || $token eq '' ) {
         warn "Collector loop $pid for '$name' has no readable start token; no record will be published, proceeding without a record\n";
+        $self->{files}->write( $publication_marker, "tokenless\n" );
         return $pid;
     }
     my %verified_identity = $self->_loop_identity_fields($pid);
     my $verified_token = $verified_identity{startticks} // $verified_identity{starttime};
     if ( !defined $verified_token || $verified_token eq '' ) {
         warn "Collector loop $pid for '$name' lost its readable start token; no record will be published, proceeding without a record\n";
+        $self->{files}->write( $publication_marker, "tokenless\n" );
         return $pid;
     }
     my $generation_matches = _tokens_exact(
@@ -886,7 +937,8 @@ sub _run_loop_child {
     my $single_tick   = $args{single_tick} ? 1 : 0;
 
     my $wait_for_publication = delete $ENV{DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION};
-    $self->_await_loop_publication($name)
+    my $publication_marker = delete $ENV{DEVELOPER_DASHBOARD_LOOP_PUBLICATION_MARKER};
+    $self->_await_loop_publication( $name, $publication_marker )
       if defined $wait_for_publication && $wait_for_publication eq '1';
 
     $self->_scrub_coverage_environment;
@@ -3101,14 +3153,22 @@ sub running_loops {
     return @sorted;
 }
 
-# _await_loop_publication($name)
-# Wait for the starter's per-collector publication lock and verify this child
-# has a committed state record before it may run a tick or launch workers.
-# Input: collector name string. Output: true when this process is proven by its record.
+# _await_loop_publication($name, $marker)
+# Wait for the starter's publication decision before this child may run a tick.
+# Input: collector name and unique publication marker path. Output: true when
+# a committed record proves this process or the starter explicitly allowed
+# the deliberate tokenless path.
 sub _await_loop_publication {
-    my ( $self, $name ) = @_;
+    my ( $self, $name, $marker ) = @_;
     my $published = $self->_with_loop_publication_lock( $name, sub {
-        return $self->_state_confirms_managed_loop( $name, $$ );
+        return 1 if $self->_state_confirms_managed_loop( $name, $$ );
+        return 0 if !defined $marker || $marker eq '' || !-f $marker;
+        my $decision = slurp_file($marker);
+        return 0 if !defined $decision || $decision ne "tokenless\n";
+        if ( !unlink $marker ) {
+            warn "Unable to remove consumed collector publication marker $marker: $!\n";
+        }
+        return 1;
     } );
     die "Collector loop '$name' publication was not confirmed for process $$; refusing to run a tick\n"
       if !$published;
@@ -3978,11 +4038,15 @@ sub _cleanup_loop_files {
             $current = eval { $self->loop_state($name) };
             return 0 if ref($current) ne 'HASH';
             return 0 if ref($expected) ne 'HASH' || $expected->{state_absent};
-            for my $key (qw(pid startticks runtime home kind)) {
+            for my $key (qw(pid runtime home kind)) {
                 next if !defined $expected->{$key} && !defined $current->{$key};
                 return 0 if !defined $expected->{$key} || !defined $current->{$key}
                   || "$expected->{$key}" ne "$current->{$key}";
             }
+            return 0 if !_tokens_exact(
+                { ticks => $expected->{startticks}, started => $expected->{starttime} },
+                { ticks => $current->{startticks}, started => $current->{starttime} },
+            );
             my $workers = $current->{active_worker_pids};
             return 0 if !$workers_stopped && ref($workers) eq 'ARRAY' && @{$workers};
         }

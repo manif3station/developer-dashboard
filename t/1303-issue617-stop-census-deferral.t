@@ -163,15 +163,39 @@ $sticky_confirmation_failure = 0;
         die "web state cleanup lock unavailable\n";
     };
     my @warnings;
+    my @progress_status;
     local $SIG{__WARN__} = sub { push @warnings, @_ };
-    my $cleanup_result = eval { $manager->stop_web };
-    is( $cleanup_result, 0,
-        'cleanup lock failure leaves the public stop verdict unconfirmed' );
+    local *Developer::Dashboard::RuntimeManager::_progress_emit = sub {
+        my ( $self, $progress, $event ) = @_;
+        push @progress_status, $event->{status};
+        return 1;
+    };
+    my $cleanup_result = eval { $manager->stop_web( progress => 1 ) };
+    is( $cleanup_result, 'cleanup_failed',
+        'cleanup lock failure has a distinct public stop verdict' );
     is( $@, '',
         'cleanup lock failure does not turn completed teardown into an exception' );
     like( join( '', @warnings ), qr/web state cleanup lock unavailable/,
         'cleanup lock failure remains visible as a warning' );
+    is_deeply( \@progress_status, [ 'running', 'failed' ],
+        'cleanup failure emits a failed stop progress result instead of done' );
 }
+
+{
+    local *Developer::Dashboard::RuntimeManager::stop_web = sub { return 'cleanup_failed' };
+    local *Developer::Dashboard::RuntimeManager::_restart_web_with_retry = sub {
+        die 'web restart must not run after cleanup failure';
+    };
+    my $result = $manager->restart_target( scope => 'web' );
+    is( $result->{web}{status}, 'cleanup unconfirmed',
+        'restart reports cleanup uncertainty without claiming a process survived' );
+    ok( !defined $result->{web_pid},
+        'restart does not report a cleanup status as a web pid' );
+}
+
+is( Developer::Dashboard::RuntimeManager::_stop_web_status('cleanup_failed'),
+    'cleanup unconfirmed',
+    'the structured web stop status distinguishes cleanup failure from a survivor' );
 
 done_testing();
 
@@ -186,8 +210,9 @@ t/1303-issue617-stop-census-deferral.t - defer stop census errors until web tear
 This test proves that malformed collector-supervisor and collector-loop state
 remain fatal to a strict startup identity census, while a supervisor census
 error cannot short-circuit the independent web teardown performed by
-C<stop_web>. It also verifies that failed web-state cleanup leaves the public
-stop result unconfirmed.
+C<stop_web>. It also verifies that web-state cleanup failure has a distinct
+unconfirmed result, emits failed progress, and prevents restart from claiming
+that a process survived after teardown completed.
 
 =head1 WHY IT EXISTS
 
@@ -224,6 +249,8 @@ must reach cleanup before the stored census error escapes. A second run makes
 kill confirmation fail and requires the stop to return its standing result
 while the census error stays deferred. A Windows-specific third run pins the
 same rule on the Windows branch. A final cleanup-lock failure remains visible
-as a warning and returns zero to show that the stop result is unconfirmed.
+as a warning, returns the distinct cleanup-failed verdict, and emits a failed
+progress status. Restart maps that verdict to cleanup uncertainty and does
+not report a process as standing or start a replacement web process.
 
 =cut

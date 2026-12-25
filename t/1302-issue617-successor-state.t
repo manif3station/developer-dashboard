@@ -72,12 +72,29 @@ local *Developer::Dashboard::RuntimeManager::_complete_record_or_no_pid = sub {
 }
 
 {
-    my ( $local_gate, $spawn_gate );
+    my ( $local_gate, $spawn_gate, $local_marker, $spawn_marker );
+    my ( $lock_name, $spawn_locked, $state_locked );
+    my $inside_lock = 0;
+    local *Developer::Dashboard::CollectorRunner::_with_loop_publication_lock = sub {
+        my ( $self, $name, $callback ) = @_;
+        $lock_name = $name;
+        my $prior = $inside_lock;
+        $inside_lock = 1;
+        my ( $ok, $result, $error );
+        $ok = eval { $result = $callback->(); 1 };
+        $error = $@;
+        $inside_lock = $prior;
+        die $error if !$ok;
+        return $result;
+    };
     local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command = sub {
         my ( $self, @command ) = @_;
         $local_gate = $ENV{DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION};
+        $local_marker = $ENV{DEVELOPER_DASHBOARD_LOOP_PUBLICATION_MARKER};
         my $options = pop @command;
         $spawn_gate = $options->{env}{DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION};
+        $spawn_marker = $options->{env}{DEVELOPER_DASHBOARD_LOOP_PUBLICATION_MARKER};
+        $spawn_locked = $inside_lock;
         return 61787;
     };
     local *Developer::Dashboard::CollectorRunner::_loop_identity_fields = sub {
@@ -88,7 +105,10 @@ local *Developer::Dashboard::RuntimeManager::_complete_record_or_no_pid = sub {
             kind       => 'collector',
         );
     };
-    local *Developer::Dashboard::CollectorRunner::_write_loop_state = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_write_loop_state = sub {
+        $state_locked = $inside_lock;
+        return 1;
+    };
     my $pid = $runner->_start_windows_loop_process(
         job => { name => 'issue617-publication-gate-options', command => 'true' },
         name => 'issue617-publication-gate-options',
@@ -98,8 +118,28 @@ local *Developer::Dashboard::RuntimeManager::_complete_record_or_no_pid = sub {
         schedule_mode => 'interval',
     );
     is( $pid, 61787, 'the loop starter still returns the spawned pid after publication' );
+    is( $lock_name, 'issue617-publication-gate-options',
+        'the Windows starter takes the collector publication lock' );
+    is( $spawn_locked, 1, 'the Windows child is spawned while publication is locked' );
+    is( $state_locked, 1, 'the Windows identity record is published before releasing the lock' );
     is( $local_gate, 1, 'the loop starter marks the child to wait for publication' );
     is( $spawn_gate, 1, 'the wait marker is passed through the Windows spawn environment' );
+    ok( defined $local_marker && $local_marker ne '',
+        'the child receives a unique publication-decision marker path' );
+    is( $spawn_marker, $local_marker,
+        'the marker path is carried in the Windows spawn environment' );
+}
+
+{
+    my $loop_name = 'issue617-tokenless-startup-publication-authorisation';
+    my $marker = "$home/issue617-tokenless-publication-marker";
+    $files->write( $marker, "tokenless\n" );
+    local $ENV{DEVELOPER_DASHBOARD_LOOP_PUBLICATION_MARKER} = $marker;
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub { return 0 };
+    my $continued = eval { $runner->_await_loop_publication( $loop_name, $marker ); 1 };
+    ok( $continued,
+        'the explicit tokenless-start decision lets the loop continue without an identity record' );
+    ok( !-e $marker, 'the child consumes its one-start tokenless authorisation marker' );
 }
 
 my $predecessor = {
@@ -379,6 +419,54 @@ is( $after_read_error->{pid}, 61702,
         'running_loops does not report a reaped state-only collector as running' );
     is_deeply( \@cleaned, [$loop_name],
         'running_loops cleans up a reaped state-only collector record' );
+}
+
+{
+    my $loop_name = 'issue617-epoch-only-successor-reuses-predecessor-pid';
+    $paths->collector_dir($loop_name);
+    my $predecessor = {
+        pid => 61788, starttime => 1700000000, runtime => $paths->state_root,
+        home => $paths->home, kind => 'collector',
+    };
+    my $successor = {
+        pid => 61788, starttime => 1700000001, runtime => $paths->state_root,
+        home => $paths->home, kind => 'collector', status => 'running',
+    };
+    $runner->_write_loop_state( $loop_name, $successor );
+    $files->write( $runner->_pidfile($loop_name), $successor->{pid} );
+    ok( !$runner->_cleanup_loop_files( $loop_name, $predecessor ),
+        'cleanup rejects an epoch-only successor that reuses the predecessor pid' );
+    is( $runner->loop_state($loop_name)->{starttime}, 1700000001,
+        'epoch-only successor state remains after predecessor cleanup' );
+    is( $files->read( $runner->_pidfile($loop_name) ), '61788',
+        'epoch-only successor pidfile remains after predecessor cleanup' );
+}
+
+{
+    my $current = {
+        pid => 61789, startticks => 989, runtime => $paths->state_root,
+        home => $paths->home, kind => 'serve', status => 'running', port => 8689,
+    };
+    $files->write( 'web_state', encode_json($current) );
+    local *Developer::Dashboard::RuntimeManager::web_state = sub { return $current };
+    my $real_remove = \&Developer::Dashboard::FileRegistry::remove;
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    local *Developer::Dashboard::FileRegistry::remove = sub {
+        my ( $self, $name ) = @_;
+        if ( $name eq 'web_state' ) {
+            $self->{last_remove_error} = 'permission denied';
+            return undef;
+        }
+        return $real_remove->(@_);
+    };
+    my $cleaned = $manager->_cleanup_web_files($current);
+    is( $cleaned, 'cleanup_failed',
+        'web state removal failure has a distinct cleanup-failed result' );
+    ok( -f $files->web_state,
+        'web state remains when its file removal fails' );
+    like( join( '', @warnings ), qr/permission denied/,
+        'web state removal failure remains explicit in the warning' );
 }
 
 {
@@ -899,6 +987,8 @@ is( $after_read_error->{pid}, 61702,
         return $real_cleanup->( $self, $name, $expected, $workers_stopped );
     };
     my @running = $runner->running_loops;
+    is( $injected_successor, 1,
+        'stale discovery invoked cleanup so the successor race was exercised' );
     ok( !grep( { $_->{name} eq $loop_name } @running ),
         'running_loops does not report the reaped predecessor as a live loop' );
     is( $runner->loop_state($loop_name)->{pid}, 61786,
@@ -1120,7 +1210,10 @@ Collector stop also selects a proven committed successor when a stale
 predecessor PID has been reused by an unrelated live process.
 An unpublished loop child must wait for its committed identity record before
 its first tick, and stale state-only cleanup is tested against a successor
-published after discovery but before unlink.
+published after discovery but before unlink. A direct Windows starter call
+must hold the publication lock through spawn and record publication. The
+deliberate tokenless startup exception is carried by a one-start marker, while
+cleanup must retain an epoch-only successor that reuses the predecessor PID.
 
 =head1 WHY IT EXISTS
 
@@ -1141,6 +1234,11 @@ It also verifies that failed loop-state staging is cleaned up and that a
 refused web starting-state publication prevents the starter pidfile from being
 written. Stale recovery, stop, and shutdown cells verify that unreadable loop
 state is reported and retained without unsafe cleanup.
+The Windows helper can also be called directly, so it must enforce the same
+lock boundary as its normal start path. The pre-existing tokenless exception
+must remain usable without allowing every missing record through the child
+gate. Cleanup must compare the whole process generation when a same-PID
+successor has only its epoch token.
 
 =head1 WHEN TO USE
 
@@ -1182,7 +1280,11 @@ select a committed successor when a stale predecessor PID has been reused,
 and accept an already-cleaned state and pidfile from the signal handler. A
 publication-gate cell refuses the first worker tick without a committed loop
 identity, and a missing-pidfile cell publishes a successor between stale loop
-discovery and cleanup to prove the successor files survive.
+discovery and cleanup to prove the successor files survive. The direct Windows
+starter cell asserts that spawn and state publication happen under the lock;
+the tokenless marker cell proves the child consumes only an explicit
+one-start authorisation; and an epoch-only same-PID successor cell proves stale
+cleanup preserves both successor files.
 Other cells make malformed-state recovery warn without aborting its caller,
 make stop refuse action after an unreadable cleanup snapshot, and make the
 shutdown handler report a final read error while exiting with files retained.

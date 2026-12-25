@@ -5201,3 +5201,9 @@ Fixes found by the hourly automated bug-hunt and shipped together, each with a r
 - Issue 617: strict identity census now rejects an existing collector loop
   record that decodes to a non-object, so malformed state cannot disappear
   from startup's teardown accounting.
+- Issue 617: detached collector loops now use a one-start marker for the
+  deliberate tokenless startup path, while actual failed publication remains
+  gated. Stale cleanup compares both generation tokens and preserves an
+  epoch-only same-PID successor. Web stop now propagates state-file removal
+  failure into its verdict and progress, and restart reports cleanup
+  uncertainty without claiming that a process survived.

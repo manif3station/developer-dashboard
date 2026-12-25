@@ -3518,7 +3518,7 @@ sub _complete_serve_family {
 # stop_web()
 # Stops the managed web service, including older compatible process shapes.
 # Input: none.
-# Output, three verdicts no caller has to guess between
+# Output, four verdicts no caller has to guess between
 # (issue 479, Ryan ruling): the stopped pid, where a named
 # serve stopped clean; undef, where the stop ended clean
 # with no named pid to report - down already, or only
@@ -3526,6 +3526,8 @@ sub _complete_serve_family {
 # was left standing - proven through TERM and KILL, an
 # unproven holder of the recorded port, or a pid dropped
 # standing - warned by name above, its record retained.
+# The literal C<cleanup_failed> means teardown completed but
+# a state file could not be removed; it is not a surviving pid.
 # 0 and undef are both falsy, so every established caller
 # that asks only "a stopped pid or not" reads exactly what
 # it read before; a caller that asks which not, tests
@@ -3828,13 +3830,14 @@ sub stop_web {
           if @standing || @holders || @dropped || @family_standing || @moved
           || $family_incomplete || $companion_error
           || $ajax_trees_standing;
-        my $cleanup_ok = eval { $self->_cleanup_web_files($saved_state); 1 };
-        if ( !$cleanup_ok ) {
-            my $error = $@ || 'unknown web-state cleanup error';
+        my $cleanup_result;
+        my $cleanup_ok = eval { $cleanup_result = $self->_cleanup_web_files($saved_state); 1 };
+        if ( !$cleanup_ok || ( defined $cleanup_result && $cleanup_result eq 'cleanup_failed' ) ) {
+            my $error = $@ || 'one or more web-state files could not be removed';
             chomp $error;
             warn "d2 stop: web teardown completed but state-file cleanup failed "
               . "($error); state-file cleanup may be needed later\n";
-            return 0;
+            return 'cleanup_failed';
         }
         return 1;
     };
@@ -4158,14 +4161,6 @@ sub stop_web {
             $win_snapshot, $pid, @listener_pids, @ajax_worker_pids,
             @legacy_web_pids, @late_escalated_win, @captured_family,
             @{$win_family} );
-        $self->_progress_emit(
-            $progress,
-            {
-                task_id => 'stop_web',
-                status  => 'done',
-                label   => 'Stop dashboard web service',
-            }
-        );
         # Issue 479 hostile eight: the cleanup judgement is
         # the stop's verdict, not bookkeeping beside it. A
         # generation standing through TERM and KILL, an
@@ -4176,9 +4171,21 @@ sub stop_web {
         # above (stop_target, restart) believed it. Left
         # standing is 0, never the undef a clean down-already
         # stop returns (the contract above stop_web).
-        my $win_confirmed = $win_clean && !$kill_confirmation_failed
+        my $win_cleanup_failed = defined $win_clean
+          && !ref($win_clean) && $win_clean eq 'cleanup_failed';
+        my $win_confirmed = $win_clean && !$win_cleanup_failed && !$kill_confirmation_failed
           && !$self->{_stop_kill_confirmation_failed};
-        my $win_result = $self->_web_stop_result( $pid, $win_confirmed );
+        my $win_result = $win_cleanup_failed
+          ? 'cleanup_failed'
+          : $self->_web_stop_result( $pid, $win_confirmed );
+        $self->_progress_emit(
+            $progress,
+            {
+                task_id => 'stop_web',
+                status  => $win_confirmed && !$identity_census_error ? 'done' : 'failed',
+                label   => 'Stop dashboard web service',
+            }
+        );
         return $finish_stop->( $win_confirmed, $win_result );
     }
 
@@ -4492,21 +4499,24 @@ sub stop_web {
         $pid, @listener_pids, @titled_web_pids, @ajax_worker_pids,
         @legacy_web_pids, @late_escalated, keys %{$watch_generations},
         @{$family_cleanup_members} );
-    $self->_progress_emit(
-        $progress,
-        {
-            task_id => 'stop_web',
-            status  => 'done',
-            label   => 'Stop dashboard web service',
-        }
-    );
     # Issue 479 hostile eight: as the Windows branch - a
     # stop that left a generation standing returns no
     # stopped pid, whatever it signalled, and says which
     # not: 0 left standing, undef clean with no named pid.
-    my $cleanup_confirmed = $clean && !$kill_confirmation_failed
+    my $cleanup_failed = defined $clean && !ref($clean) && $clean eq 'cleanup_failed';
+    my $cleanup_confirmed = $clean && !$cleanup_failed && !$kill_confirmation_failed
       && !$self->{_stop_kill_confirmation_failed};
-    my $stop_result = $self->_web_stop_result( $pid, $cleanup_confirmed );
+    my $stop_result = $cleanup_failed
+      ? 'cleanup_failed'
+      : $self->_web_stop_result( $pid, $cleanup_confirmed );
+    $self->_progress_emit(
+        $progress,
+        {
+            task_id => 'stop_web',
+            status  => $cleanup_confirmed && !$identity_census_error ? 'done' : 'failed',
+            label   => 'Stop dashboard web service',
+        }
+    );
     return $finish_stop->( $cleanup_confirmed, $stop_result );
 }
 
@@ -7508,7 +7518,9 @@ sub restart_all {
     # back above; the web is reported left standing with no
     # restarted pid, so no caller can write restarted over a
     # serve nobody stopped.
-    if ( defined $stopped->{web_pid} && !$stopped->{web_pid} ) {
+    if ( defined $stopped->{web_pid}
+        && ( !$stopped->{web_pid}
+          || ( !ref( $stopped->{web_pid} ) && $stopped->{web_pid} eq 'cleanup_failed' ) ) ) {
         $self->_progress_emit(
             $args{progress},
             {
@@ -7521,7 +7533,7 @@ sub restart_all {
             stopped    => $stopped,
             collectors => \@collectors,
             web_pid    => undef,
-            web_status => 'left standing',
+            web_status => _stop_web_status( $stopped->{web_pid} ),
         };
     }
     my $web_pid = $self->_restart_web_with_retry(
@@ -7540,11 +7552,14 @@ sub restart_all {
 }
 
 # _stop_web_status($stopped)
-# stop_web's three verdicts in words: a pid stopped, 0 left
-# standing with its record retained, undef not running.
+# stop_web's verdicts in words: a pid stopped, 0 left
+# standing with its record retained, undef not running, and
+# C<cleanup_failed> when teardown ended but state remains.
 # Input: a stop_web return. Output: status string.
 sub _stop_web_status {
     my ($stopped) = @_;
+    return 'cleanup unconfirmed'
+      if defined $stopped && !ref($stopped) && $stopped eq 'cleanup_failed';
     return 'stopped'       if $stopped;
     return 'left standing' if defined $stopped;
     return 'not running';
@@ -7572,7 +7587,7 @@ sub stop_target {
         # a generation left standing, record retained and
         # named in the warning; undef is not running.
         $result{web} = {
-            pid     => $pid ? $pid : undef,
+            pid     => _numeric_pid($pid),
             status  => _stop_web_status($pid),
             details => 'dashboard web service',
         };
@@ -7602,7 +7617,7 @@ sub stop_target {
     my $stopped = $self->stop_all( progress => $args{progress}, structured => 1 );
     $result{web_pid} = $stopped->{web_pid};
     $result{web} = {
-        pid     => $stopped->{web_pid} ? $stopped->{web_pid} : undef,
+        pid     => _numeric_pid( $stopped->{web_pid} ),
         status  => _stop_web_status( $stopped->{web_pid} ),
         details => 'dashboard web service',
     };
@@ -7644,7 +7659,8 @@ sub restart_target {
         # runs over it and the survivor is never reported
         # restarted. Undef (down already) and a stopped pid
         # both start below, 0 and undef read apart.
-        if ( defined $pid && !$pid ) {
+        if ( defined $pid
+            && ( !$pid || ( !ref($pid) && $pid eq 'cleanup_failed' ) ) ) {
             $self->_progress_emit(
                 $args{progress},
                 {
@@ -7657,8 +7673,10 @@ sub restart_target {
             $result{web_pid}         = undef;
             $result{web}             = {
                 pid     => undef,
-                status  => 'left standing',
-                details => 'stop left a generation standing; record retained, no second serve started',
+                status  => _stop_web_status($pid),
+                details => $pid eq 'cleanup_failed'
+                  ? 'web teardown completed but state-file cleanup failed; no second serve started'
+                  : 'stop left a generation standing; record retained, no second serve started',
             };
             return \%result;
         }
@@ -10473,24 +10491,29 @@ sub _cleanup_web_files {
     my @claims = ref $state eq 'HASH' && ref $state->{unproven_family} eq 'ARRAY'
       ? grep { ref $_ eq 'HASH' } @{ $state->{unproven_family} } : ();
     if (@claims) {
+        my $remove_failed = 0;
         if ( !defined $self->{files}->remove('web_pid') ) {
             my $file = $self->{files}->resolve_file('web_pid');
             my $reason = $self->{files}->last_remove_error || 'unknown error';
             warn "Unable to remove $file while retaining process-family claims: $reason\n";
+            $remove_failed = 1;
         }
         $self->_write_web_state( { unproven_family => [ map { +{%$_} } @claims ] },
             { lock_handle => $lock_fh } );
         warn "d2: retained unresolved process-family claims in web state during cleanup\n";
-        return 1;
+        return $remove_failed ? 'cleanup_failed' : 1;
     }
+    my $remove_failed = 0;
     for my $name (qw(web_pid web_state)) {
-        next if defined $self->{files}->remove($name);
         my $file   = $self->{files}->resolve_file($name);
+        my $removed = $self->{files}->remove($name);
+        next if defined $removed && !-e $file && !-l $file;
         my $reason = $self->{files}->last_remove_error;
-        $reason = 'unknown error' if !defined $reason || $reason eq '';
+        $reason = 'path remains after removal attempt' if !defined $reason || $reason eq '';
         warn "Unable to remove $file: $reason\n";
+        $remove_failed = 1;
     }
-    return 1;
+    return $remove_failed ? 'cleanup_failed' : 1;
 }
 
 
