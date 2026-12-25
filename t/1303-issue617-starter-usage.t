@@ -12,6 +12,8 @@ my $source = do { local $/; <$fh> };
 close $fh or die "Unable to close $path: $!";
 
 my ($usage) = $source =~ /^(.*Usage: d2 web-foreground.*)$/m;
+BAIL_OUT('Expected web-foreground usage line was not found')
+  if !defined $usage;
 like( $usage,
     qr/die "Usage: d2 web-foreground[^\"]*--starter-pid PID[^\"]*"/,
     'web-foreground usage documents the starter-pid option' );

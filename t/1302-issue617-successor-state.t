@@ -182,6 +182,41 @@ is( $after_read_error->{pid}, 61702,
 }
 
 {
+    my $starting = {
+        pid => 61723, startticks => 923, runtime => '/runtime/starting',
+        home => '/home/starting', kind => 'serve', status => 'starting',
+        port => 8623,
+    };
+    my $listener = 61724;
+    $files->write( 'web_pid', "$listener\n" );
+    local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub {
+        return ( $starting, 0 );
+    };
+    local *Developer::Dashboard::RuntimeManager::_write_web_state = sub {
+        die "web state lock unavailable\n";
+    };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
+        return $_[1] == $starting->{pid} || $_[1] == $listener;
+    };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_proven_own_pid = sub {
+        return $_[1] == $listener;
+    };
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    my $discovered = eval { $manager->running_web };
+    ok( !$@, 'a stale starting snapshot with refresh lock failure does not abort listener discovery' )
+      or diag $@;
+    is( ref $discovered, 'HASH',
+        'a stale starting snapshot does not hide a proven listener after refresh lock failure' );
+    is( $discovered->{pid} // 0, $listener,
+        'listener discovery returns the proven pid after refresh lock failure' )
+      if ref $discovered eq 'HASH';
+    like( join( '', @warnings ), qr/web state lock unavailable/,
+        'the stale starting refresh lock failure is reported' );
+}
+
+{
     my $current = {
         pid => 61724, startticks => 924, runtime => '/runtime/available',
         home => '/home/available', kind => 'serve', status => 'running', port => 8624,
@@ -219,13 +254,12 @@ is( $after_read_error->{pid}, 61702,
         return 1;
     };
     local *POSIX::_exit = sub { die "test reached process exit\n" };
-    $manager->{_web_state_lock_handle} = $held_lock;
+    local $manager->{_web_state_lock_handle} = $held_lock;
     my $finished = eval { $manager->_shutdown_web('stopped'); 1 };
     ok( !$finished && $@ =~ /test reached process exit/,
         'web shutdown reaches its exit after publishing final state' );
     is( $written_options->{lock_handle}, $held_lock,
         'web shutdown reuses the lock held by the interrupted state operation' );
-    delete $manager->{_web_state_lock_handle};
 }
 
 {

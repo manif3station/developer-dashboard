@@ -1771,13 +1771,6 @@ sub running_web {
 
     my ( $settled, $unresolved ) = $self->_read_settled_web_state;
     my $state = $settled || {};
-    if ( ( $state->{status} // '' ) eq 'starting'
-        && defined $state->{pid} && $state->{pid} =~ /\A\d+\z/ && $state->{pid} > 0
-        && $self->_pid_is_running( $state->{pid} )
-        && $self->_same_pid_namespace( $state->{pid} ) )
-    {
-        return;
-    }
     my $pruned_state;
     my $prune_ok = eval {
         $pruned_state = $self->_write_web_state( $state, { prune_unproven_family => 1 } );
@@ -1792,7 +1785,11 @@ sub running_web {
         warn "d2: unable to refresh web state during discovery: $reason\n";
     }
     $state = {} if ref $state ne 'HASH';
-    if ( ( $state->{status} // '' ) eq 'starting'
+    # Only a successfully refreshed starting record may hide a listener
+    # discovered through its independently proven pidfile. On refresh failure,
+    # this snapshot may be stale and cannot veto that read-only discovery.
+    if ( $prune_ok
+        && ( $state->{status} // '' ) eq 'starting'
         && defined $state->{pid} && $state->{pid} =~ /\A\d+\z/ && $state->{pid} > 0
         && $self->_pid_is_running( $state->{pid} )
         && $self->_same_pid_namespace( $state->{pid} ) )
