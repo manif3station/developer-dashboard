@@ -40,7 +40,6 @@ ok( !$strict_ok && $@ =~ /Malformed existing collector supervisor state/,
 
 my $cleanup_calls = 0;
 my $kill_confirmation = 1;
-my $completion_calls = 0;
 no warnings qw(redefine once);
 local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { return 1 };
 local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return; };
@@ -90,6 +89,27 @@ ok( $incomplete_ok,
 is( $cleanup_calls, 2,
     'the incomplete teardown path still reaches its cleanup judgement' );
 
+{
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return; };
+    local *Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown = sub {
+        return 0;
+    };
+    local *Developer::Dashboard::RuntimeManager::_runtime_monotonic_now = sub {
+        return 100;
+    };
+    my $windows_ok = eval {
+        my $result = $manager->stop_web;
+        is( $result, 0,
+            'Windows keeps the standing result when KILL confirmation fails' );
+        1;
+    };
+    ok( $windows_ok,
+        'Windows census error remains deferred when KILL confirmation fails' );
+}
+is( $cleanup_calls, 3,
+    'Windows reaches cleanup before preserving the failed-confirmation result' );
+
 done_testing();
 
 __END__
@@ -136,7 +156,8 @@ The malformed supervisor file causes C<_identity_records(strict =E<gt> 1)> to
 fail, confirming startup remains fail-closed. With the same file present,
 C<stop_web> runs once with independent teardown steps stubbed as complete and
 must reach cleanup before the stored census error escapes. A second run makes
-cleanup unconfirmed and requires the stop to return its standing result while
-the census error stays deferred.
+kill confirmation fail and requires the stop to return its standing result
+while the census error stays deferred. A Windows-specific third run pins the
+same rule on the Windows branch.
 
 =cut

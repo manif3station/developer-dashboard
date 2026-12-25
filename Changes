@@ -46,6 +46,10 @@ Unreleased
     Serve-worker startup now stops before pidfile publication when its starting
     state is refused. Collector loop-state print and close failures remove the
     incomplete staging path, using CORE::close to verify the final flush.
+    Stale-start recovery now retains unreadable loop records, stop refuses to
+    act on an unreadable cleanup snapshot, and shutdown exits visibly while
+    retaining files when its final state cannot be read. Windows web teardown
+    keeps a failed kill-confirmation result even when file cleanup succeeds.
     Failed refreshes exclude a stale starting pid while allowing a separate
     proven listener, and never retry the lock through cleanup. Tokened family
     claims replace tokenless claims for the same pid, empty state cleanup

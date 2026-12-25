@@ -684,7 +684,14 @@ sub _adopt_existing_loop_if_running {
             }
             return $pid;
         }
-        $self->_cleanup_loop_files( $name, scalar $self->loop_state($name) );
+        my $cleanup_state = eval { $self->loop_state($name) };
+        if ($@) {
+            my $error = $@ || 'unknown loop-state read error';
+            chomp $error;
+            warn "d2: cannot read collector '$name' loop state during stale-start cleanup; preserving its files: $error\n";
+            return undef;
+        }
+        $self->_cleanup_loop_files( $name, $cleanup_state );
     }
 
     return undef;
@@ -2836,9 +2843,21 @@ sub stop_loop {
         }
     }
     my $state_file = $self->_statefile($name);
-    my $cleanup_snapshot = -f $state_file
-      ? $self->loop_state($name)
-      : { state_absent => 1, pidfile_pid => $recorded_pid };
+    my $cleanup_snapshot;
+    if ( -f $state_file ) {
+        my $snapshot_read = eval {
+            $cleanup_snapshot = $self->loop_state($name);
+            1;
+        };
+        if ( !$snapshot_read ) {
+            my $error = $@ || 'unknown loop-state read error';
+            chomp $error;
+            die "Collector '$name' cleanup snapshot cannot be read; no stop action was taken and records were retained: $error\n";
+        }
+    }
+    else {
+        $cleanup_snapshot = { state_absent => 1, pidfile_pid => $recorded_pid };
+    }
     my @state_worker_pids = $self->_state_active_worker_pids($name);
     my $workers_stopped = 1;
     my $already_reaped = $pid ? $self->_reap_child_process($pid) : 0;
@@ -4191,7 +4210,14 @@ sub _shutdown_loop {
             stopped_at   => _now_iso8601( tz => "local" ),
         }
     );
-    $self->_cleanup_loop_files( $name, scalar $self->loop_state($name) );
+    my $final_state = eval { $self->loop_state($name) };
+    if ( $@ || ref $final_state ne 'HASH' ) {
+        my $error = $@ || 'final loop state is absent or not a hash';
+        chomp $error;
+        warn "d2: collector '$name' shutdown state cannot be read; preserving loop files: $error\n";
+        exit 0;
+    }
+    $self->_cleanup_loop_files( $name, $final_state );
     exit 0;
 }
 

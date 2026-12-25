@@ -368,6 +368,100 @@ is( $after_read_error->{pid}, 61702,
 }
 
 {
+    my $loop_name = 'issue617-adopt-malformed-state';
+    my $pidfile = $runner->_pidfile($loop_name);
+    $files->write( $pidfile, "61728\n" );
+    local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_find_running_loop = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::loop_state = sub {
+        die "malformed loop state fixture\n";
+    };
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    my $adopted = eval {
+        $runner->_adopt_existing_loop_if_running(
+            pidfile => $pidfile, name => $loop_name,
+            title => 'issue617-adopt-malformed-state', interval => 1,
+            schedule_mode => 'interval',
+        );
+        1;
+    };
+    ok( $adopted, 'adoption handles a malformed loop state without aborting the caller' )
+      or diag $@;
+    like( join( '', @warnings ), qr/malformed loop state fixture/,
+        'adoption reports the unreadable state before declining cleanup' );
+    ok( -f $pidfile,
+        'adoption preserves the stale pidfile when its loop state is unreadable' );
+}
+
+{
+    my $loop_name = 'issue617-stop-snapshot-read-failure';
+    $paths->collector_dir($loop_name);
+    my $state_file = $runner->_statefile($loop_name);
+    open my $state_fh, '>:raw', $state_file or die "Unable to create $state_file: $!";
+    print {$state_fh} '{"pid":61729}';
+    close $state_fh or die "Unable to close $state_file: $!";
+    my $reads = 0;
+    my ( $marked, $cleaned ) = ( 0, 0 );
+    local *Developer::Dashboard::CollectorRunner::loop_state = sub {
+        $reads++;
+        die "cleanup snapshot state read failed\n" if $reads == 3;
+        return { active_worker_pids => [] };
+    };
+    local *Developer::Dashboard::CollectorRunner::_find_running_loop = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_cleanup_loop_files = sub { $cleaned++; return 1 };
+    local *Developer::Dashboard::Collector::mark_stopped = sub { $marked++; return 1 };
+    my $stopped = eval { $runner->stop_loop($loop_name); 1 };
+    ok( !$stopped && $@ =~ /cleanup snapshot state read failed/,
+        'stop reports a cleanup-snapshot read failure before acting on the loop' );
+    is( $marked, 0, 'stop does not mark the collector stopped after snapshot failure' );
+    is( $cleaned, 0, 'stop preserves loop files after snapshot failure' );
+}
+
+{
+    my $loop_name = 'issue617-shutdown-final-state-read-failure';
+    my $marker = $paths->temp_root . '/issue617-shutdown-cleanup.marker';
+    my $warning_file = $paths->temp_root . '/issue617-shutdown-warning.log';
+    unlink $marker if -e $marker;
+    unlink $warning_file if -e $warning_file;
+    local *Developer::Dashboard::CollectorRunner::_write_loop_state = sub { return { status => 'stopped' } };
+    local *Developer::Dashboard::CollectorRunner::loop_state = sub {
+        die "final loop state read failed\n";
+    };
+    local *Developer::Dashboard::CollectorRunner::_cleanup_loop_files = sub {
+        open my $fh, '>', $marker or die "Unable to write $marker: $!";
+        CORE::close $fh or die "Unable to close $marker: $!";
+        return 1;
+    };
+    my $child = fork();
+    SKIP: {
+        skip 'fork is unavailable for the exit-path regression', 3 if !defined $child;
+        if ( $child == 0 ) {
+            local $SIG{__WARN__} = sub {
+                open my $fh, '>', $warning_file or POSIX::_exit(91);
+                print {$fh} @_;
+                CORE::close $fh or POSIX::_exit(92);
+            };
+            $runner->_shutdown_loop($loop_name);
+            POSIX::_exit(93);
+        }
+        waitpid( $child, 0 );
+        is( $? >> 8, 0,
+            'shutdown exits normally after a final state read failure' );
+        my $warning = -f $warning_file ? do {
+            open my $fh, '<', $warning_file or die "Unable to read $warning_file: $!";
+            local $/;
+            scalar <$fh>;
+        } : '';
+        like( $warning, qr/final loop state read failed/,
+            'shutdown reports the final state read failure' );
+        ok( !-e $marker,
+            'shutdown does not clean loop files without a readable cleanup snapshot' );
+    }
+}
+
+{
     my $launches = 0;
     local *Developer::Dashboard::RuntimeManager::_name_unproven_identity_records = sub {
         die "identity census is unreadable\n";
@@ -852,7 +946,8 @@ incomplete census results. A committed collector state is authoritative when
 its matching live process stands but pidfile publication failed.
 It also verifies that failed loop-state staging is cleaned up and that a
 refused web starting-state publication prevents the starter pidfile from being
-written.
+written. Stale recovery, stop, and shutdown cells verify that unreadable loop
+state is reported and retained without unsafe cleanup.
 
 =head1 WHEN TO USE
 
@@ -890,5 +985,8 @@ Additional collector cells require stop_loop to target a live successor behind
 a dead predecessor pidfile, preserve active worker records while their loop is
 reaped, refuse predecessor cleanup after a successor generation is written,
 and accept an already-cleaned state and pidfile from the signal handler.
+Other cells make malformed-state recovery warn without aborting its caller,
+make stop refuse action after an unreadable cleanup snapshot, and make the
+shutdown handler report a final read error while exiting with files retained.
 
 =cut

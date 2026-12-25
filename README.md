@@ -838,7 +838,11 @@ publication.
 Serve-worker startup aborts before writing `web_pid` if the starting-state
 record is refused. Collector loop-state writes use `CORE::close` to detect a
 failed final flush and remove the incomplete staging file while preserving the
-previous committed state.
+previous committed state. Stale collector recovery warns and retains files if
+the loop record cannot be read; stop refuses to act when its cleanup snapshot
+cannot be read, and shutdown exits with a visible warning while retaining the
+files. Windows web teardown keeps a failed kill-confirmation result even when
+later cleanup succeeds.
 
 An active `starting` record is not reported as an already-running service to
 a concurrent start. Unresolved family claims remain in web state through

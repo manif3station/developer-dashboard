@@ -4167,8 +4167,9 @@ sub stop_web {
         # above (stop_target, restart) believed it. Left
         # standing is 0, never the undef a clean down-already
         # stop returns (the contract above stop_web).
-        my $win_result = $self->_web_stop_result( $pid, $win_clean );
-        return $finish_stop->( $win_clean, $win_result );
+        my $win_confirmed = $win_clean && !$kill_confirmation_failed;
+        my $win_result = $self->_web_stop_result( $pid, $win_confirmed );
+        return $finish_stop->( $win_confirmed, $win_result );
     }
 
     # Issue 384, sixth CodeRabbit round, finding

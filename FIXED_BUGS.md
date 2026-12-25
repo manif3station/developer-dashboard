@@ -7,6 +7,11 @@
   aborts visibly before writing the pidfile. Collector loop-state print or
   close failures now close the handle with `CORE::close`, remove the
   incomplete staging path, and preserve the previous committed record.
+- Stale collector recovery could abort on a malformed state reread, and stop
+  or shutdown could act without a readable cleanup generation. Recovery now
+  warns and retains state, stop aborts before acting when its snapshot cannot
+  be read, and shutdown exits visibly without cleanup. Windows web teardown
+  also preserves an unconfirmed kill result when later cleanup succeeds.
 - A strict start-time identity census could treat existing malformed or empty
   web and supervisor records as though the files did not exist. It now fails
   visibly for those records. Web discovery also retried a failed state lock

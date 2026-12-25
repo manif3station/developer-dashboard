@@ -15,6 +15,11 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   starter pidfile is published. Collector loop-state writes use `CORE::close`
   to detect final flush failures; print or close failures remove the incomplete
   staging path and leave the prior committed record in place.
+- Stale collector recovery warns and keeps files when loop state is unreadable.
+  Stop aborts before signalling or marking the collector stopped if its cleanup
+  snapshot cannot be read; the shutdown handler warns and exits without file
+  cleanup if its final record is unreadable. Windows web teardown does not
+  report confirmed cleanup when kill confirmation failed.
 - Web, supervisor and collector-loop spawn records include the start token and
   runtime scope. A live pid without a readable token is not published as
   proven identity.
