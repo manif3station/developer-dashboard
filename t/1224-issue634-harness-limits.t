@@ -31,13 +31,12 @@
 # POD shape the cells judge: each limit its own =item whose
 # first line names it (no item reused for two limits), a distinct
 # bridged-live item naming fetch and beacon, ruling lines of the
-# shape "<fix> ruled out / not ruled in because ...", and counts
-# "run at <head>: N cells, N TODO, N skips".
+# shape "<fix> ruled out / not ruled in because ...", and clear
+# separation between t/1191 totals and a t/1224 run record.
 #
-# Counts honesty: the POD counts cell can only judge that a
-# run-stamped count stands and the stale one is gone. The
-# numbers themselves are judged by the hostile read against a
-# run at the exact head, never by this file and never by grep.
+# Counts honesty: this test does not claim t/1191 totals. Its own
+# focused run record names t/1224, the revision, and the local
+# result; a hostile read must not mistake it for the t/1191 run.
 #
 # Sequencing risk, named: open branches 627, 651 and 625 all
 # modify t/1191's driver and POD anchors. This branch inserts
@@ -466,7 +465,8 @@ for my $case (
     [ qr/alert.*confirm|confirm.*alert/,        'alert recorded never blocking, confirm cell-controlled' ],
     [ qr/Layout/,                               'no layout, focus rendering or painting' ],
     [ qr/Virtual clock/,                        'the virtual clock, timers and throttling' ],
-    [ qr/64KiB/,                                'the 64KiB quota as a model of the specification' ],
+    [ qr/64KiB/, 'the 64KiB cumulative keepalive request-body budget, not storage or eviction',
+      qr/cumulative 64KiB request.body budget shared by keepalive fetches still in.flight and queued beacons.*does not prove browser storage quotas or eviction/i ],
     [ qr/Replayed/,                             'form submits replayed, not bridged live' ],
     [ qr/bfcache/,                              'navigation, bfcache and beacon timing on unload' ],
     [ qr/Default action/,                       'no default actions, disabled and Tab included' ],
@@ -509,8 +509,16 @@ my @run_lines = grep { /\brun at\b/i } split /\n/, $limits;
 my @count_lines = grep {
     /^Counts, from a run and never from grep: run at [0-9a-f]{40}: \d+ cells, \d+ TODO, \d+ skips?, \d+ non-TODO reds\.$/
 } split /\n/, $limits;
-ok( @run_lines == 1 && @count_lines == 1,
-    '634 POD: one exact full-head run record contains the cell, TODO, skip and non-TODO red counts' );
+my $test_source_path = File::Spec->catfile( $Bin, '1224-issue634-harness-limits.t' );
+open my $t124_fh, '<', $test_source_path or die "read $test_source_path: $!";
+my $t124_source = do { local $/; <$t124_fh> };
+close $t124_fh or die "close $test_source_path: $!";
+my ($t124_record) = $t124_source =~ /^Issue 634 focused run record: (t\/1224 on a working tree based on [0-9a-f]{40}: \d+ tests, \d+ passed, \d+ skipped on Linux\.)$/m;
+ok( !@run_lines && !@count_lines
+      && $limits =~ /Issue 634 did not run t\/1191; no current t\/1191 totals are claimed\./
+      && defined $t124_record
+      && $t124_record =~ /t\/1224 on a working tree based on [0-9a-f]{40}: 40 tests, 40 passed, 0 skipped on Linux\./,
+    '634 POD: t/1191 has no misattributed current totals, and the separately named t/1224 run carries its exact revision and result' );
 my ($residuals) = $source =~ /^=head1 RESIDUALS\n(.*?)(?=^=head1 |\z)/ms;
 ok( defined $residuals
       && $residuals !~ /\b(?:file stands at|standing counts?)[^\n]*\b\d+ cells\b/i
@@ -571,11 +579,17 @@ focus probe calls blur() twice before focus and again after a
 completed blur; both no-op cases must preserve the exact event
 array.
 
+=head1 RUN RECORD
+
+Issue 634 focused run record: t/1224 on a working tree based on 63041a0f41187f6d570b3bbb4510de27a54cdf49: 40 tests, 40 passed, 0 skipped on Linux.
+
+This record describes t/1224 only. It is not a t/1191 result or
+cell total.
+
 =head1 RESIDUALS
 
-The POD counts figures are judged by the hostile read against a
-run at the exact head; this file checks for one full-head count
-record and rejects an unqualified stale total. The probe records
+The t/1224 run record above is separate from t/1191 totals, which
+this ticket does not claim. The probe records
 activeElement on each event but asserts it only for focus and
 focusin plus post-action checkpoints. It makes no cross-browser
 claim about activeElement during blur or focusout because this

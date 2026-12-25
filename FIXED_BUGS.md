@@ -125,7 +125,10 @@
   green cells do not prove. Child timeout and signal
   status are checked before JSON decoding, so empty
   output cannot mask a child failure or be reported as
-  a misleading malformed-JSON error.
+  a misleading malformed-JSON error. The 64 KiB model
+  is the cumulative keepalive fetch and beacon
+  request-body budget, not browser storage or eviction;
+  the t/1224 run is labelled separately from t/1191.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

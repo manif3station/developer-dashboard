@@ -17632,11 +17632,12 @@ Timers and C<Date> use the driver's virtual clock and explicit
 settling steps. A green cell does not prove real scheduling,
 background-tab throttling, or wall-clock ordering.
 
-=item 64KiB quota
+=item 64KiB cumulative keepalive request-body budget
 
-Storage limits are a local model of the driver's quota. A green
-cell does not prove every browser's quota policy or eviction
-behaviour.
+The driver models the specification's cumulative 64KiB request-body
+budget shared by keepalive fetches still in flight and queued
+beacons. A green cell does not prove browser storage quotas or
+eviction, or every browser's keepalive policy.
 
 =item Replayed form submits
 
@@ -17678,15 +17679,17 @@ browser behaviour rather than app behaviour would broaden that
 boundary. Add such a rig only if Michael rules it in as a separate
 scope.
 
-Counts, from a run and never from grep: run at 9a560ca6f9b92077c84aa7b2de3d555d6fd563e1: 38 cells, 0 TODO, 0 skips, 0 non-TODO reds.
+Issue 634 did not run t/1191; no current t/1191 totals are claimed.
+The focused t/1224 run is recorded separately in its own POD.
 
 =head1 RESIDUALS
 
 The tidy list, pointers rather than a second copy of the rounds
 above; test numbers in the older rounds are the numbers of their
-day. Current cell and skip counts are recorded only in the
-run-stamped line under L</HARNESS LIMITS>; older counts below are
-historical snapshots, not current totals. The older rounds in their numbers: the headline
+day. Counts below are historical snapshots, not current totals.
+Issue 634 did not run t/1191; no current t/1191 totals are claimed.
+The focused t/1224 run is recorded separately in its own POD. The
+older rounds in their numbers: the headline
 250-255, the stopped navigation 385-392, security 396-425, the
 gate on the session and ack fix 426-432. 226 of that 432 round
 were node cells and about 262 skipped on Windows with the POSIX
