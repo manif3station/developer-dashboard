@@ -4,6 +4,12 @@
     instruction editor, multiline title editor
     and single-line title field. The rings use
     shadows so focus does not change layout.
+    The regression pin now splits CSS selector
+    lists only at top-level commas, rejects
+    malformed selectors, checks every
+    editor-affecting focus rule for layout
+    changes, and does not exempt other outline
+    suppressions from its census.
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in

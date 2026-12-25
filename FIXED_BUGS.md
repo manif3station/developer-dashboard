@@ -6,7 +6,12 @@
   indicator. Instruction and multiline title
   editors now show a blue ring around their
   shared stack, and the single-line title field
-  shows the same ring when focused.
+  shows the same ring when focused. The
+  regression pin now rejects malformed selector
+  lists, checks layout changes across all focus
+  selectors that can reach editor controls, and
+  flags outline suppression outside the exact
+  replacement rings.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

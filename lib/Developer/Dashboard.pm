@@ -793,6 +793,8 @@ Open the root path with no bookmark path to get the free-form bookmark editor di
 
 Keyboard or pointer focus on an instruction block or multiline title editor shows a 2px blue C<#2273c2> ring around its dark editor stack. The single-line title field shows the same ring around the field. These focus indicators use shadows, so gaining or losing focus does not change editor dimensions.
 
+The editor focus regression test parses selector lists only at top-level commas, rejects malformed selectors, checks layout declarations across all focus selectors that can affect editor controls, and requires coverage for outline suppression outside the exact replacement rings.
+
 If you start the web service with C<d2 serve --no-editor> or C<d2 serve --no-endit>, the browser stays read-only instead and direct editor/source routes are blocked.
 
 If you start it with C<d2 serve --no-indicators> or C<d2 serve --no-indicator>, the right-top browser chrome is cleared while normal page rendering still works.

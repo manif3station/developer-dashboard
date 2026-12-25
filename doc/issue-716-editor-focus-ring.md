@@ -26,7 +26,10 @@ prove -b -lv t/1228-issue716-editor-focus-ring.t
 
 The test checks the generated editor CSS and its selectors, verifies the
 focus-ring color and thickness, and protects against changes that would make
-the editor layout grow when focus changes.
+the editor layout grow when focus changes. Its parser splits selector lists
+only at top-level commas and rejects malformed selectors. The layout census
+checks all focus selectors that can affect editor controls, and the outline
+census does not exempt focus rules outside the exact replacement rings.
 
 ## Acceptance evidence
 
