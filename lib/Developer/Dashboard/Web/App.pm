@@ -2964,11 +2964,12 @@ sub _saved_page_exists {
     return eval { $self->{pages}->load_saved_page($id); 1 } ? 1 : 0;
 }
 
-# _saved_bookmark_entry_exists($id)
-# Checks whether a raw saved bookmark entry occupies one app route alias.
+# _saved_page_alias_unavailable($id)
+# Checks whether the app alias is occupied by a saved entry or rejected by the
+# saved-page ID validator, so it cannot safely link to this skill document.
 # Input: saved page id string.
-# Output: true when the saved entry can be read, including raw URL entries.
-sub _saved_bookmark_entry_exists {
+# Output: true when the alias cannot resolve safely to this skill document.
+sub _saved_page_alias_unavailable {
     my ( $self, $id ) = @_;
     return 0 if !defined $id || $id eq '';
     my $pages = $self->{pages};
@@ -2977,6 +2978,7 @@ sub _saved_bookmark_entry_exists {
     my $read_ok = eval { $entry = $pages->read_saved_entry($id); 1 };
     if ( !$read_ok ) {
         my $error = $@;
+        return 1 if defined $error && $error =~ /\AInvalid page id\b/;
         return 0 if defined $error
           && $error =~ /\APage '\Q$id\E' not found(?: at .+ line \d+\.?)?\n?\z/;
         die $error if defined $error && $error ne '';
@@ -3068,15 +3070,20 @@ sub _decorate_skill_page_routes {
     return $page if $page_id eq '';
 
     my $page_url = $self->_saved_page_href($page_id);
-    if ( defined $args{skill_name} && defined $args{route_path}
-        && $self->_saved_bookmark_entry_exists($page_id) ) {
-        my $skill_url = $self->_skill_route_href( $args{skill_name}, $args{route_path} );
-        if ( $skill_url ne '' ) {
-            $page->{meta}{render_route} = $skill_url;
-            $page->{meta}{edit_route}   = '';
-            $page->{meta}{source_route} = $skill_url . '?mode=source';
-            $page->{meta}{form_action}  = '';
-            return $page;
+    if ( defined $args{skill_name} && defined $args{route_path} ) {
+        my @page_segments = grep { $_ ne '' } split m{/+}, $page_id;
+        my $alias_spec = $self->_resolve_skill_route_spec(@page_segments);
+        my $alias_owned_by_other_skill = $alias_spec
+          && ( $alias_spec->{skill_name} // '' ) ne $args{skill_name};
+        if ( $self->_saved_page_alias_unavailable($page_id) || $alias_owned_by_other_skill ) {
+            my $skill_url = $self->_skill_route_href( $args{skill_name}, $args{route_path} );
+            if ( $skill_url ne '' ) {
+                $page->{meta}{render_route} = $skill_url;
+                $page->{meta}{edit_route}   = '';
+                $page->{meta}{source_route} = $skill_url . '?mode=source';
+                $page->{meta}{form_action}  = '';
+                return $page;
+            }
         }
     }
     $page->{meta}{render_route} = $page_url;

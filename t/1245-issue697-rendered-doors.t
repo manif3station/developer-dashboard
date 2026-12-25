@@ -79,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 308;
+use Test::More tests => 321;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -510,6 +510,76 @@ for my $suffix (qw(source edit)) {
         '697 nested skill shadow: following View Source reads the child skill file' );
 }
 
+# A skill page name that the saved-page store rejects remains usable through
+# the explicit skill route; its invalid /app alias must not be emitted.
+{
+    my $reserved_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'reports697', 'dashboards' );
+    make_path($reserved_dir);
+    my $reserved_text = _instruction( 'reports697/aux', 'reserved-skill' );
+    my $reserved_file = File::Spec->catfile( $reserved_dir, 'aux' );
+    open my $reserved_fh, '>', $reserved_file or die "write $reserved_file: $!";
+    print {$reserved_fh} $reserved_text;
+    close $reserved_fh or die "close $reserved_file: $!";
+
+    my $route = '/skill/reports697/aux';
+    my $render = _req( path => $route, method => 'GET' );
+    is( $render->[0], 200, '697 invalid saved alias: explicit skill render answers 200' );
+    ok( index( $render->[2], 'ran697-42-reserved-skill' ) >= 0,
+        '697 invalid saved alias: reserved skill dashboard rendered' );
+    my @share = _by_id( $render->[2], 'share-url' );
+    my @source = _by_id( $render->[2], 'view-source-url' );
+    is( $share[0] ? $share[0]{href} : '(none)', $route,
+        '697 invalid saved alias: Share uses the explicit skill route' );
+    is( $source[0] ? $source[0]{href} : '(none)', "$route?mode=source",
+        '697 invalid saved alias: View Source uses the explicit skill route' );
+    is( scalar _by_label( $render->[2], 'Edit this page' ), 0,
+        '697 invalid saved alias: no Edit door targets an invalid /app route' );
+    my $source_response = _req( path => $route, query => 'mode=source', method => 'GET' );
+    ok( $source_response->[0] == 200 && index( $source_response->[2], 'TITLE: Pin697 reserved-skill' ) >= 0,
+        '697 invalid saved alias: source remains readable through the skill route' );
+}
+
+# A parent skill's explicit bookmarks route remains unambiguous when an
+# installed child skill owns the parent's ordinary /app alias.
+{
+    my $parent_skill = 'parentroute697';
+    my $child_skill = "$parent_skill/childroute697";
+    my $page_id = "$child_skill/page697";
+    my $parent_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills', $parent_skill, 'dashboards', 'childroute697' );
+    my $child_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills', $parent_skill, 'skills', 'childroute697', 'dashboards' );
+    make_path( $parent_dir, $child_dir );
+    my $parent_text = _instruction( $page_id, 'parent-route' );
+    my $parent_file = File::Spec->catfile( $parent_dir, 'page697' );
+    open my $parent_fh, '>', $parent_file or die "write $parent_file: $!";
+    print {$parent_fh} $parent_text;
+    close $parent_fh or die "close $parent_file: $!";
+    my $child_text = _instruction( $page_id, 'child-route' );
+    my $child_file = File::Spec->catfile( $child_dir, 'page697' );
+    open my $child_fh, '>', $child_file or die "write $child_file: $!";
+    print {$child_fh} $child_text;
+    close $child_fh or die "close $child_file: $!";
+
+    my $route = '/skill/parentroute697/bookmarks/childroute697/page697';
+    my $render = _req( path => $route, method => 'GET' );
+    is( $render->[0], 200, '697 parent skill shadow: explicit parent render answers 200' );
+    ok( index( $render->[2], 'ran697-42-parent-route' ) >= 0,
+        '697 parent skill shadow: the explicit parent dashboard rendered' );
+    my @share = _by_id( $render->[2], 'share-url' );
+    my @source = _by_id( $render->[2], 'view-source-url' );
+    is( $share[0] ? $share[0]{href} : '(none)', $route,
+        '697 parent skill shadow: Share keeps the explicit parent route' );
+    is( $source[0] ? $source[0]{href} : '(none)', "$route?mode=source",
+        '697 parent skill shadow: View Source keeps the explicit parent route' );
+    is( scalar _by_label( $render->[2], 'Edit this page' ), 0,
+        '697 parent skill shadow: no Edit door opens the child dashboard' );
+    my $shared = _req( path => $share[0]{href}, method => 'GET' );
+    ok( $shared->[0] == 200 && index( $shared->[2], 'ran697-42-parent-route' ) >= 0,
+        '697 parent skill shadow: following Share stays on the parent dashboard' );
+    my $source_response = _req( path => $route, query => 'mode=source', method => 'GET' );
+    ok( $source_response->[0] == 200 && index( $source_response->[2], 'TITLE: Pin697 parent-route' ) >= 0,
+        '697 parent skill shadow: following View Source reads the parent dashboard' );
+}
+
 # Skill index: the canonical single-segment entry,
 # dashboards/index at /app/<skill>, true doors of its own.
 {
@@ -640,7 +710,10 @@ root, transient, no-editor, helper and read-only skill
 controls stand unchanged, and an encoded nested id keeps
 its escaping exactly once. Raw URL bookmark collisions retain
 their /app redirects while explicit skills keep Share and
-View Source on the full nested skill route.
+View Source on the full nested skill route. A skill component
+rejected by the saved-page validator still renders explicitly,
+and a parent dashboard remains reachable when a child skill
+owns its ordinary /app alias.
 
 =head1 WHY IT EXISTS
 
@@ -688,9 +761,13 @@ as their Share hrefs. When an explicit /skill route shares its
 /app alias with a structured or raw URL bookmark, Share stays
 on the skill route and View Source uses that route's source mode.
 For a nested skill parent/child, dispatch resolves the complete
-installed skill prefix. Edit is omitted: the structured bookmark
-editor opens that saved page, while a raw URL editor answers 409.
-The ordinary /app route retains saved-bookmark precedence,
-including redirects for raw URL bookmarks.
+installed skill prefix. A reserved ID such as reports/aux still
+uses explicit Share and View Source links when saved-page validation
+rejects the /app alias. A parent's /skill/parent/bookmarks/child/page
+route remains distinct from the installed parent/child skill's own
+smart route. Edit is omitted when an alias is invalid or resolves to
+another page. A structured bookmark editor opens that saved page,
+while a raw URL editor answers 409. The ordinary /app route retains
+saved-bookmark precedence, including redirects for raw URL bookmarks.
 
 =cut

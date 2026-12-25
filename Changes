@@ -247,10 +247,11 @@ Unreleased
     those links keep the render route; ordinary
     and bare source/edit Share URLs remain unchanged.
     An explicit /skill render keeps Share and View Source
-    on the skill when a structured or raw URL saved bookmark
-    shadows its /app alias, including nested skill identities.
-    Edit is omitted when its route opens a saved bookmark or
-    returns 409 for an uneditable raw URL entry.
+    on the intended skill when a saved bookmark occupies or
+    invalidates its /app alias, or a child skill owns the longer
+    smart route. Nested skill identities dispatch by longest
+    installed prefix. Edit is omitted when its alias is invalid
+    or resolves to another document; raw URL editors retain 409.
 
 6.58  2026-12-12
 

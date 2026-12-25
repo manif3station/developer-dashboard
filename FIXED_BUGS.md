@@ -280,10 +280,11 @@
   dd_render=1 when a nested page id ends in /source or /edit, preventing the
   route suffix from opening the source or editor route instead of the render.
   Bare IDs source and edit keep ordinary Share URLs. An explicit /skill page
-  also keeps its render and source links on the skill when a structured or raw
-  URL bookmark shadows its /app alias, including nested skill identities; it
-  omits Edit when that route opens a saved document or returns 409 for an
-  uneditable raw URL entry.
+  also keeps its render and source links on the intended skill when a saved
+  bookmark occupies or invalidates its /app alias, or a child skill owns the
+  longer smart route. Nested skill identities dispatch by longest installed
+  prefix. It omits Edit when its alias is invalid or resolves to another
+  document; raw URL editor routes retain their 409 response.
 
 
 ## 6.57

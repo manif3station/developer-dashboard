@@ -2,12 +2,18 @@
 
 Saved rendered pages expose three separate actions:
 
-- Share or Bookmark This Page opens the canonical rendered route, `/app/<id>`. If the final id segment is `source` or `edit`, the link adds `?dd_render=1` so the dispatcher opens the render instead of the colliding source or editor route; ordinary ids keep their bare URL.
+- Share or Bookmark This Page opens the canonical rendered route, `/app/<id>`. If the final id segment is `source` or `edit` and a preceding path segment exists, the link adds `?dd_render=1` so the dispatcher opens the render instead of the colliding source or editor route. Bare ids `source` and `edit` keep their ordinary URLs.
 - View Source opens the plain-text route, `/app/<id>/source`.
 - Edit this page opens the editor route, `/app/<id>/edit`.
 
 Disk-backed smart-routed skill pages use the same routes. Nested ids retain
-their path segments, and encoded characters are escaped once. The root editor's
+their path segments, and encoded characters are escaped once. Nested skill
+names keep all name segments and explicit routes dispatch to the longest
+installed skill prefix. If a saved bookmark shadows an explicit skill route's
+`/app` alias, or a child skill owns a parent dashboard's longer alias, Share
+and View Source stay on the explicit skill route; Edit is omitted when its
+alias opens another document. A raw URL bookmark keeps its `/app` redirect and
+its editor route returns 409 because it is not editable. The root editor's
 Share link is unchanged. A skill Play POST renders the user's typed content in
 memory; its existing View Source door stays on the editor route because the
 plain-text source route reads the stored skill file. With `--no-editor`, the
@@ -21,3 +27,6 @@ read-only, helper, and admin cases. It also follows saved and disk-backed skill
 ids ending in `/source` and `/edit`, and keeps ordinary Share URLs unchanged.
 The proof also saves a non-ASCII id, checks one-time UTF-8 escaping, and follows
 its Share, View Source, and Edit links back through the corresponding routes.
+It checks bare `source` and `edit` IDs, a reserved saved-page component, raw URL
+aliases, nested child skill routes, and a parent dashboard route that would
+otherwise resolve to a child skill.

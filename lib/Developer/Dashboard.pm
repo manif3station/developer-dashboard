@@ -894,11 +894,12 @@ C</source> or C</edit> after a preceding path segment, its Share link adds
 C<?dd_render=1> so the dispatcher opens the rendered page instead of the
 colliding source or editor route; bare IDs C<source> and C<edit> keep ordinary
 Share URLs. These rendered-page links do not change the root editor's existing
-Share link. When a structured or raw URL saved bookmark shadows the /app alias
-of an explicitly opened /skill route, Share and View Source stay on that skill
-route, including for nested skill identities. Dispatch resolves the longest
-installed skill prefix. Edit is omitted: the /app editor route opens a
-structured saved bookmark or returns 409 for a raw URL entry, which is not
+Share link. When a saved bookmark occupies or invalidates the /app alias of an
+explicitly opened /skill route, Share and View Source stay on that skill route.
+The same applies when a child skill owns the longer smart route for a parent
+dashboard. Nested skill identities dispatch by longest installed prefix. Edit
+is omitted when its alias is invalid or resolves to another document; a raw
+URL bookmark's editor route keeps its 409 response because the entry is not
 editable. The ordinary /app route keeps saved-bookmark precedence, including
 redirects for raw URL entries. A skill Play
 POST renders typed content in memory, so its existing View Source door stays
