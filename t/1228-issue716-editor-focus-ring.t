@@ -34,7 +34,7 @@ use warnings;
 # unlike :focus-visible, and a :focus-visible-only rule reds
 # here because the exact selectors are required.
 #
-# Census guard (AC5), doable and done: every outline: none/0
+# Census guard (AC5), doable and done: every suppressed outline
 # selector in the served editor CSS must be a known seat whose
 # covering focus rule stands (its own :focus, or the stack
 # :focus-within for the two textareas the script puts in a
@@ -379,12 +379,9 @@ sub _outline_none_findings {
     my $seats = 0;
     my @uncovered;
     for my $rule ( @{$rules} ) {
-        my $outline = $rule->{decl}{outline} // '';
-        my @outline_tokens = split /\s+/, $outline;
-        my $outline_suppressed = grep { $_ eq 'none' || /\A0(?:\.0+)?(?:[a-z]+|%)?\z/ } @outline_tokens;
-        next unless $outline_suppressed
-          || ( $rule->{decl}{'outline-style'} // '' ) eq 'none'
-          || ( $rule->{decl}{'outline-width'} // '' ) =~ /\A0(?:px)?\z/;
+        my $suppressed = grep { _outline_value_suppresses( $_->[0], $_->[1] ) }
+          @{ $rule->{decls} || [ map { [ $_, $rule->{decl}{$_} ] } keys %{ $rule->{decl} || {} } ] };
+        next unless $suppressed;
         for my $selector ( @{ $rule->{selectors} } ) {
             next if $exact_ring->{$selector};
             $seats++;
@@ -401,6 +398,53 @@ sub _outline_none_findings {
         }
     }
     return ( $seats, \@uncovered );
+}
+
+# _outline_value_suppresses($property, $value)
+# Reports whether an outline declaration removes a visible focus outline.
+# Input: CSS property and value strings. Output: true for a suppression, false otherwise.
+sub _outline_value_suppresses {
+    my ( $property, $value ) = @_;
+    my $zero = qr/\A0(?:\.0+)?(?:[a-z]+|%)?\z/;
+    my $normal_property = lc( $property // '' );
+    my $normal_value = lc( $value // '' );
+    if ( $normal_property eq 'outline' ) {
+        return scalar grep { $_ eq 'none' || $_ eq 'hidden' || $_ =~ $zero }
+          _outline_top_level_tokens($normal_value);
+    }
+    return $normal_value =~ /\A(?:none|hidden)\z/
+      if $normal_property eq 'outline-style';
+    return $normal_value =~ $zero if $normal_property eq 'outline-width';
+    return 0;
+}
+
+# _outline_top_level_tokens($value)
+# Splits an outline shorthand at whitespace outside CSS functions and strings.
+# Input: outline declaration value string. Output: lower-case top-level tokens.
+sub _outline_top_level_tokens {
+    my ($value) = @_;
+    my @tokens;
+    my ( $start, $depth, $quote, $escaped ) = ( 0, 0, '', 0 );
+    for ( my $index = 0 ; $index < length($value); $index++ ) {
+        my $char = substr $value, $index, 1;
+        if ($escaped) { $escaped = 0; next }
+        if ( $char eq '\\' ) { $escaped = 1; next }
+        if ($quote) {
+            $quote = '' if $char eq $quote;
+            next;
+        }
+        if ( $char eq '"' || $char eq "'" ) { $quote = $char; next }
+        if ( $char eq '(' ) { $depth++; next }
+        if ( $char eq ')' ) { $depth-- if $depth; next }
+        if ( $char =~ /\s/ && !$depth ) {
+            my $token = substr $value, $start, $index - $start;
+            push @tokens, lc $token if length $token;
+            $start = $index + 1;
+        }
+    }
+    my $token = substr $value, $start;
+    push @tokens, lc $token if length $token;
+    return @tokens;
 }
 
 my ( $probe_rules, $probe_unjudged ) = _rules(
@@ -541,6 +585,27 @@ is_deeply(
         '.future-link:focus (unknown outline-none seat)',
     ],
     'outline census rejects other controls that suppress their focus outline'
+);
+my ( $normalised_outline_seats, $normalised_outline_uncovered ) = _outline_none_findings(
+    [
+        { selectors => ['.hidden-outline:focus'], decl => { outline => 'hidden' } },
+        { selectors => ['.upper-none:focus'], decl => { outline => 'NONE' } },
+        { selectors => ['.decimal-zero:focus'], decl => { 'outline-width' => '0.0px' } },
+        { selectors => ['.rgb-outline:focus'], decl => { outline => '1px solid rgb(0 0 0)' } },
+    ],
+    {},
+    {},
+);
+is( $normalised_outline_seats, 3,
+    'outline census recognises hidden, uppercase none, and decimal zero widths only' );
+is_deeply(
+    $normalised_outline_uncovered,
+    [
+        '.hidden-outline:focus (unknown outline-none seat)',
+        '.upper-none:focus (unknown outline-none seat)',
+        '.decimal-zero:focus (unknown outline-none seat)',
+    ],
+    'outline census does not treat RGB colour channels as zero widths'
 );
 
 # CSS escapes decoded, so .\65 ditor-stack and .editor\-stack
@@ -730,7 +795,7 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
               && grep { $_ eq $required } @{ $_->{selectors} }
         } @$rules;
         is( scalar @forced, 1, "$name forced colors: $required has one high-contrast fallback" );
-        is( @forced ? ( $forced[0]{decl}{outline} // '' ) : '', '2px solid canvastext',
+        is( lc( @forced ? ( $forced[0]{decl}{outline} // '' ) : '' ), '2px solid canvastext',
             "$name forced colors: $required keeps a system-colour outline" );
         is( @forced ? ( $forced[0]{decl}{'outline-offset'} // '' ) : '', '2px',
             "$name forced colors: $required outline is separated from the control" );
@@ -769,9 +834,9 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
                 next if $motion && $v eq 'none';
                 next if $r->{cond} =~ /forced-colors:\s*active/
                   && $exact_ring{$s}
-                  && ( ( $prop eq 'outline' && $v eq '2px solid canvastext' )
+                  && ( ( $prop eq 'outline' && lc($v) eq '2px solid canvastext' )
                     || ( $prop eq 'outline-offset' && $v eq '2px' ) );
-                next if $prop =~ /outline/ && $v =~ /\A(?:none|0(?:px)?|hidden)\z/;
+                next if $prop =~ /outline/ && _outline_value_suppresses( $prop, $v );
                 next if $prop eq 'box-shadow' && $v eq $RING && $exact_ring{$s};
                 push @cascade, "$s [$r->{cond}] $prop: $v (not proven disjoint from a seat)"
                   unless _disjoint($s);
@@ -854,8 +919,10 @@ top-level commas, refuses malformed selectors, and checks layout
 declarations across all editor-affecting focus rules, including
 the enclosing instruction form and page elements. A shared ring selector list is
 accepted only when every member is an exact supported selector.
-The outline census recognises suppression tokens in any order,
-and every served script block is checked independently.
+The outline census recognises case-insensitive suppression tokens,
+including hidden and decimal zero widths, without mistaking zeroes
+inside colour functions for outline widths. Every served script block
+is checked independently.
 
 =head1 WHY IT EXISTS
 
@@ -886,7 +953,9 @@ different shadow in a phone media block, adding margin to an
 editor form or page focus rule, joining a valid ring with an unsupported
 selector, omitting a forced-colours outline, painting the ring at
 rest, or adding a new outline-suppression seat without a focus
-rule each red by name. Escaped semicolons remain in their CSS
+rule each red by name. `hidden`, uppercase `NONE`, and `0.0px`
+are recognized, while RGB colour channels do not count as widths.
+Escaped semicolons remain in their CSS
 declaration, dangling escapes are rejected, and multiple script
 blocks remain inspected independently.
 

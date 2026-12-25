@@ -34,10 +34,12 @@ checks all focus selectors that can affect editor controls, including the
 enclosing instruction form and page elements. A selector list proves a ring
 only when every member is one of the supported editor selectors. The
 declaration parser handles escaped delimiters and rejects a trailing escape.
-The outline census
-recognises suppression shorthand regardless of token order and does not exempt
-focus rules outside the exact replacement rings. The test also checks both
-forced-colours fallback outlines.
+The outline census recognises case-insensitive suppression shorthand regardless
+of token order, including `hidden` and decimal zero widths. It splits shorthand
+tokens outside CSS functions so RGB colour channels cannot masquerade as zero
+widths, and it does not exempt focus rules outside the exact replacement rings.
+The test also checks both forced-colours fallback outlines without depending on
+the case used for system colour names.
 
 ## Acceptance evidence
 
