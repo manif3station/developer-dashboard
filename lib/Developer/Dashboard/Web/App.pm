@@ -1222,10 +1222,11 @@ sub dispatch_request {
         my $spec = $self->_resolve_skill_route_spec(@segments);
         my @route_segments = $spec ? @{ $spec->{route_segments} || [] } : ();
         if ( $spec && ( @route_segments || $spec->{skill_name} =~ m{/} ) ) {
-            my $route_path = @route_segments ? join( '/', @route_segments ) : 'index';
+            my $route_path = @route_segments ? join( '/', @route_segments ) : '';
+            my $route_id   = $route_path ne '' ? $route_path : 'index';
             return $self->skill_route_response(
                 skill_name => $spec->{skill_name},
-                route      => $route_path,
+                route      => $route_id,
                 route_path => $route_path,
                 %args,
             );
@@ -2974,12 +2975,13 @@ sub _saved_page_exists {
 # or rejected by the saved-page ID validator, so it cannot safely link to this
 # skill document.
 # Input: saved page id string.
-# Output: true when the alias cannot resolve safely to this skill document.
+# Output: scalar true when the alias is unavailable; list context also returns
+#         whether a saved entry, rather than only a page provider, blocks Edit.
 sub _saved_page_alias_unavailable {
     my ( $self, $id ) = @_;
-    return 0 if !defined $id || $id eq '';
+    return wantarray ? ( 0, 0 ) : 0 if !defined $id || $id eq '';
     my $pages = $self->{pages};
-    return 0 if !$pages || !$pages->can('read_saved_entry');
+    return wantarray ? ( 0, 0 ) : 0 if !$pages || !$pages->can('read_saved_entry');
     my $entry;
     my $read_ok = eval { $entry = $pages->read_saved_entry($id); 1 };
     if ( !$read_ok ) {
@@ -2987,7 +2989,7 @@ sub _saved_page_alias_unavailable {
         if ( defined $error && $error =~ /\AInvalid page (?:id|path)\b/ ) {
             $error =~ s/\s+\z//;
             warn "Saved page alias '$id' is unavailable; keeping the explicit skill route: $error\n";
-            return 1;
+            return wantarray ? ( 1, 1 ) : 1;
         }
         if ( !defined $error
             || $error !~ /\APage '\Q$id\E' not found(?: at .+ line \d+\.?)?\n?\z/ )
@@ -2995,21 +2997,22 @@ sub _saved_page_alias_unavailable {
             $error = "Could not read saved bookmark entry '$id'" if !defined $error || $error eq '';
             $error =~ s/\s+\z//;
             warn "Unable to inspect saved page alias '$id'; keeping the explicit skill route: $error\n";
-            return 1;
+            return wantarray ? ( 1, 1 ) : 1;
         }
     }
     my $resolver = $self->{resolver};
     if ( blessed($resolver) && $resolver->can('providers') ) {
         my $providers = $resolver->providers;
+        my $saved_entry_blocks_edit = defined $entry ? 1 : 0;
         if ( ref($providers) ne 'ARRAY' ) {
             warn "Page resolver providers must return an array reference; keeping the explicit skill route\n";
-            return 1;
+            return wantarray ? ( 1, $saved_entry_blocks_edit ) : 1;
         }
-        return 1 if grep {
-            ref($_) eq 'HASH' && defined $_->{id} && $_->{id} eq $id
-        } @{$providers};
+        if ( grep { ref($_) eq 'HASH' && defined $_->{id} && $_->{id} eq $id } @{$providers} ) {
+            return wantarray ? ( 1, $saved_entry_blocks_edit ) : 1;
+        }
     }
-    return defined $entry ? 1 : 0;
+    return wantarray ? ( defined $entry ? 1 : 0, defined $entry ? 1 : 0 ) : defined $entry ? 1 : 0;
 }
 
 # _named_page_exists($id)
@@ -3096,6 +3099,8 @@ sub _decorate_skill_page_routes {
 
     my $page_url = $self->_saved_page_href($page_id);
     if ( defined $args{skill_name} && defined $args{route_path} ) {
+        my ( $app_alias_unavailable, $saved_entry_blocks_edit ) =
+          $self->_saved_page_alias_unavailable($page_id);
         my @page_segments = grep { $_ ne '' } split m{/+}, $page_id;
         my $alias_spec = $self->_resolve_skill_route_spec(@page_segments);
         my $alias_owned_by_other_skill = $alias_spec
@@ -3112,9 +3117,11 @@ sub _decorate_skill_page_routes {
                 $alias_selects_another_page = 1 if $alias_page_id ne $page_id;
             }
         }
-        if ( $self->_saved_page_alias_unavailable($page_id)
-            || $alias_owned_by_other_skill || $alias_selects_another_page )
+        if ( $app_alias_unavailable || $alias_owned_by_other_skill || $alias_selects_another_page )
         {
+            my $edit_alias_unavailable =
+              $saved_entry_blocks_edit || $alias_owned_by_other_skill || $alias_selects_another_page
+              || defined $args{custom_route_path};
             my $skill_url;
             if ( defined $args{custom_route_path} ) {
                 $skill_url = $self->_custom_route_href( $args{custom_route_path} );
@@ -3124,9 +3131,9 @@ sub _decorate_skill_page_routes {
             }
             if ( $skill_url ne '' ) {
                 $page->{meta}{render_route} = $skill_url;
-                $page->{meta}{edit_route}   = '';
+                $page->{meta}{edit_route}   = $edit_alias_unavailable ? '' : $page_url . '/edit';
                 $page->{meta}{source_route} = $skill_url . '?mode=source';
-                $page->{meta}{form_action}  = '';
+                $page->{meta}{form_action}  = $edit_alias_unavailable ? '' : $page_url . '/edit';
                 return $page;
             }
             if ( defined $args{custom_route_path} ) {
@@ -3165,10 +3172,11 @@ sub _custom_route_href {
 sub _skill_route_href {
     my ( $self, $skill_name, $route_path ) = @_;
     return '' if !defined $skill_name || $skill_name eq '';
-    return '' if !defined $route_path || $route_path eq '';
+    return '' if !defined $route_path;
     my @skill_segments = grep { $_ ne '' } split m{/+}, $skill_name;
     my @route_segments = grep { $_ ne '' } split m{/+}, $route_path;
-    return '' if !@skill_segments || !@route_segments;
+    return '' if !@skill_segments;
+    return '' if !@route_segments && $skill_name !~ m{/};
     return '' if grep { $_ eq '.' || $_ eq '..' } ( @skill_segments, @route_segments );
     return '/skill/' . join '/', map { uri_escape( _utf8_bytes($_) ) } ( @skill_segments, @route_segments );
 }

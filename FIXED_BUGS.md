@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A provider-owned rendered-page alias hid Edit from a skill page even though
+  the editor route still resolved to that same skill. The alias check now
+  distinguishes a provider collision from a saved bookmark. Nested skill
+  index routes also retain the empty route tail in Share and View Source, so
+  a child skill named `index` cannot take over the links.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card

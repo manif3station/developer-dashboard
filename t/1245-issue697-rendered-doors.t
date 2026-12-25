@@ -79,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 370;
+use Test::More tests => 381;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -537,6 +537,51 @@ for my $suffix (qw(source edit)) {
         '697 nested skill index: empty route tail dispatches to the child index' );
     ok( index( $nested_index->[2], 'ran697-42-nested-parent-child-route' ) < 0,
         '697 nested skill index: empty route tail does not dispatch to the parent child route' );
+
+    my $tail_parent = 'parenttail697';
+    my $tail_child  = "$tail_parent/childtail697";
+    my $tail_child_root = File::Spec->catdir(
+        $home, '.developer-dashboard', 'skills', $tail_parent, 'skills', 'childtail697'
+    );
+    my $tail_named_index_root = File::Spec->catdir( $tail_child_root, 'skills', 'index', 'dashboards' );
+    make_path( File::Spec->catdir( $tail_child_root, 'dashboards' ), $tail_named_index_root );
+    my $tail_child_index = File::Spec->catfile( $tail_child_root, 'dashboards', 'index' );
+    open my $tail_child_fh, '>', $tail_child_index or die "write $tail_child_index: $!";
+    print {$tail_child_fh} _instruction( $tail_child, 'nested-empty-tail-index' );
+    close $tail_child_fh or die "close $tail_child_index: $!";
+    my $tail_named_index = File::Spec->catfile( $tail_named_index_root, 'index' );
+    open my $tail_named_fh, '>', $tail_named_index or die "write $tail_named_index: $!";
+    print {$tail_named_fh} _instruction( "$tail_child/index", 'nested-named-index-skill' );
+    close $tail_named_fh or die "close $tail_named_index: $!";
+
+    my $tail_bookmark_dir = File::Spec->catdir( $paths->dashboards_root, $tail_parent );
+    make_path($tail_bookmark_dir);
+    my $tail_bookmark = File::Spec->catfile( $tail_bookmark_dir, 'childtail697' );
+    open my $tail_bookmark_fh, '>', $tail_bookmark or die "write $tail_bookmark: $!";
+    print {$tail_bookmark_fh} "https://example.invalid/nested-empty-tail697\n";
+    close $tail_bookmark_fh or die "close $tail_bookmark: $!";
+
+    my $tail_url = "/skill/$tail_child";
+    my $tail_render = _req( path => $tail_url, method => 'GET' );
+    is( $tail_render->[0], 200, '697 nested empty tail: explicit skill index answers 200' );
+    ok( index( $tail_render->[2], 'ran697-42-nested-empty-tail-index' ) >= 0,
+        '697 nested empty tail: the nested skill index rendered' );
+    my @tail_share = _by_id( $tail_render->[2], 'share-url' );
+    my @tail_source = _by_id( $tail_render->[2], 'view-source-url' );
+    is( $tail_share[0] ? $tail_share[0]{href} : '(none)', $tail_url,
+        '697 nested empty tail: Share keeps the bare nested skill route' );
+    is( $tail_source[0] ? $tail_source[0]{href} : '(none)', "$tail_url?mode=source",
+        '697 nested empty tail: View Source keeps the bare nested skill route' );
+    my $tail_shared = _req( path => $tail_share[0]{href}, method => 'GET' );
+    ok( $tail_shared->[0] == 200 && index( $tail_shared->[2], 'ran697-42-nested-empty-tail-index' ) >= 0,
+        '697 nested empty tail: following Share opens the same nested skill index' );
+    my $tail_source_response = _req( path => $tail_url, query => 'mode=source', method => 'GET' );
+    ok( $tail_source_response->[0] == 200
+          && index( $tail_source_response->[2], 'TITLE: Pin697 nested-empty-tail-index' ) >= 0,
+        '697 nested empty tail: following View Source reads the same nested skill index' );
+    ok( index( $tail_shared->[2], 'ran697-42-nested-named-index-skill' ) < 0,
+        '697 nested empty tail: Share does not select a child skill named index' );
+
     my $parent_index = _req( path => '/skill/parent697', method => 'GET' );
     is( $parent_index->[0], 404, '697 nested skill index: bare parent route remains unavailable' );
 }
@@ -561,6 +606,24 @@ for my $suffix (qw(source edit)) {
     my $shared = _req( path => $share[0]{href}, method => 'GET' );
     ok( $shared->[0] == 200 && index( $shared->[2], 'ran697-42-provider-shadow-skill' ) >= 0,
         '697 provider shadow: following Share opens the skill rather than System Status' );
+    my @edit = _by_id( $render->[2], 'edit-url' );
+    is( $edit[0] ? $edit[0]{href} : '(none)', '/app/system-status/edit',
+        '697 provider shadow: Edit remains available when only the render alias belongs to a provider' );
+    my $edited = _req( path => $edit[0]{href}, method => 'GET' );
+    ok( $edited->[0] == 200 && index( $edited->[2], 'provider-shadow-skill' ) >= 0,
+        '697 provider shadow: Edit opens the same skill document' );
+
+    my $provider_bookmark = File::Spec->catfile( $paths->dashboards_root, 'system-status' );
+    open my $provider_bookmark_fh, '>', $provider_bookmark
+      or die "write $provider_bookmark: $!";
+    print {$provider_bookmark_fh} "https://example.invalid/provider-shadow697\n";
+    close $provider_bookmark_fh or die "close $provider_bookmark: $!";
+    my $saved_provider_shadow = _req( path => '/skill/system-status/index', method => 'GET' );
+    my @saved_provider_share = _by_id( $saved_provider_shadow->[2], 'share-url' );
+    is( $saved_provider_share[0] ? $saved_provider_share[0]{href} : '(none)', '/skill/system-status/index',
+        '697 provider plus bookmark shadow: Share stays on the explicit skill route' );
+    is( scalar _by_label( $saved_provider_shadow->[2], 'Edit this page' ), 0,
+        '697 provider plus bookmark shadow: saved-entry collision still hides Edit' );
 
     my ( $malformed_render, $malformed_ok );
     my @provider_warnings;
@@ -1031,6 +1094,13 @@ Bare saved IDs source and edit keep /app/source and /app/edit
 as their Share hrefs. When an explicit /skill route shares its
 /app alias with a structured or raw URL bookmark, Share stays
 on the skill route and View Source uses that route's source mode.
+When only a provider owns the /app render alias, Edit remains
+available and opens the same skill document. For a nested child
+skill with an empty route tail and a deeper child named index,
+Share and View Source retain the bare nested skill URL and follow
+back to that same index.
+When that provider alias also has a saved URL bookmark, Share stays
+on the explicit skill route and Edit stays hidden.
 For a nested skill parent/child, dispatch resolves the complete
 installed skill prefix; a URL ending at the child opens its index and does not
 fall back to a same-named parent route, while a bare top-level route stays 404.

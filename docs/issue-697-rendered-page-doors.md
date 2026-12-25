@@ -11,12 +11,16 @@ their path segments, and encoded characters are escaped once. Nested skill
 names keep all name segments and explicit routes dispatch to the longest
 installed skill prefix. A `/skill` URL ending at a nested child skill serves
 that child's index instead of a same-named parent route; a bare top-level
-`/skill/<name>` route remains unavailable. If a saved bookmark or page provider
+`/skill/<name>` route remains unavailable. The action links for a nested skill
+whose route tail is empty keep the bare nested skill URL, so a deeper installed
+skill named `index` cannot take over Share or View Source. If a saved bookmark or page provider
 shadows an explicit skill route's
 `/app` alias, or a child skill owns a parent dashboard's longer alias, Share
-and View Source stay on the explicit skill route; Edit is omitted when its
-alias opens another document. Malformed provider inventories warn and keep the
-explicit skill route. A custom route remains the Share and View Source
+and View Source stay on the explicit skill route. Edit is omitted when a
+saved bookmark or another skill makes its editor alias resolve elsewhere. If
+only a provider owns the rendered alias, Edit remains because the editor route
+still resolves to the skill document. Malformed provider inventories warn and
+keep the explicit skill route. A custom route remains the Share and View Source
 destination when its `/app` alias selects a child skill. Decoded custom path
 segments are percent-encoded once in these links. Saved-alias validator
 failures and other saved-entry read errors remain visible as warnings while
@@ -39,7 +43,9 @@ The proof also saves a non-ASCII id, checks one-time UTF-8 escaping, and follows
 its Share, View Source, and Edit links back through the corresponding routes.
 It checks bare `source` and `edit` IDs, a reserved saved-page component, raw URL
 aliases, nested child skill routes, and a parent dashboard route that would
-otherwise resolve to a child skill.
+otherwise resolve to a child skill. It also checks that a provider-only
+render-alias collision keeps the matching Edit route, and that Share and View
+Source for a nested skill index with a child named `index` keep the bare route.
 The proof also covers a dashboard under the legacy `bookmarks` prefix when
 the ordinary `/app` alias would select a different dashboard. It also checks
 that custom route segments containing `#` or a literal percent escape are

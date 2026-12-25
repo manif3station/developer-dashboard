@@ -800,13 +800,16 @@ different dashboard, Share and View Source stay on the explicit skill route
 and Edit is omitted. Nested skill identities dispatch by longest installed
 prefix. A `/skill` URL ending at a nested child skill serves that child's
 index instead of a same-named parent route; a bare top-level `/skill/<name>`
-route remains unavailable. Registered page providers also reserve their `/app`
-aliases, so explicit skill Share links do not open a provider page. Malformed
-provider inventories warn and keep the explicit skill route. Invalid saved
-aliases and other saved-entry read failures stay visible as warnings
-while the explicit skill route remains
-available. Edit is omitted
-when its alias is invalid or resolves to another document; a raw
+route remains unavailable. A nested skill whose route tail is empty keeps its
+bare `/skill` URL for Share and View Source, so a deeper installed skill named
+`index` cannot take over those links. Registered page providers also reserve
+their `/app` aliases, so explicit skill Share links do not open a provider
+page. If only a provider owns the rendered alias and no saved bookmark does,
+Edit remains because its editor route still resolves to the skill document.
+Malformed provider inventories warn and keep the explicit skill route. Invalid
+saved aliases and other saved-entry read failures stay visible as warnings
+while the explicit skill route remains available. Edit is omitted when a saved
+bookmark or another skill makes its alias resolve to a different document; a raw
 URL bookmark's editor route keeps its 409 response because the entry is not
 editable. The ordinary /app route keeps saved-bookmark precedence, including
 redirects for raw URL entries. A skill Play

@@ -1174,7 +1174,7 @@ sub command_hook_paths {
 
 # route_response(%args)
 # Serves isolated skill browser routes and the older /skill bookmark namespace.
-# Input: skill name, route path, optional custom route path, and web app for rendering.
+# Input: skill name, dashboard lookup route, optional original route path, custom route path, and web app.
 # Output: array reference HTTP response.
 sub route_response {
     my ( $self, %args ) = @_;
@@ -1200,7 +1200,7 @@ sub route_response {
             %args,
             skill_name => $skill_name,
             route_id   => $legacy_id,
-            route_path => $route,
+            route_path => defined $args{route_path} ? $args{route_path} : $route,
         );
     }
 
@@ -1209,7 +1209,7 @@ sub route_response {
         %args,
         skill_name => $skill_name,
         route_id   => $route_id,
-        route_path => $route,
+        route_path => defined $args{route_path} ? $args{route_path} : $route,
     );
 }
 
@@ -3288,7 +3288,10 @@ directory, answer 404 plain text naming the case. The bookmarks route alone
 answers the skill's bookmark entries as JSON, 404 when it has none; a deeper
 bookmarks route is that legacy page. Any other route is a page id, the empty
 route meaning index, and the remaining arguments travel to the page response
-untouched.
+untouched. When the caller supplies C<route_path>, it preserves the original
+browser route tail separately from the dashboard lookup route. This keeps an
+empty tail empty in generated action links while the lookup still selects the
+skill's C<index> page.
 
 =head2 skill_static_roots
 

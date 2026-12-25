@@ -7,8 +7,11 @@ Unreleased
     Invalid aliases remain visible as warnings while the explicit skill page
     stays available. Provider-owned /app aliases also keep the explicit skill
     route; malformed provider inventories warn while retaining that route.
-    Nested child skill URLs now
-    select the child's index without changing bare top-level skill routes.
+    When only a provider owns the rendered alias, the editor link remains
+    because the editor route still resolves to the skill document. Nested
+    child skill URLs now keep their bare path when selecting the child's
+    index, so a deeper skill named index cannot steal Share or View Source.
+    Bare top-level skill routes remain unchanged.
     The Issue 697 regression covers these cases; its reserved AUX fixture
     skips seven assertions on Windows, where AUX is a device name.
   - Rendered pages now use print-only rules to hide the product dashboard
