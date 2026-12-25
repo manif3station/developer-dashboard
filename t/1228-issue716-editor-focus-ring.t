@@ -502,6 +502,7 @@ sub _media_query_can_match_forced_colors {
     return 0 if $normal =~ /\Anot\s*\(\s*forced-colors\s*:\s*active\s*\)/;
     return 0 if $normal =~ /\(\s*forced-colors\s*:\s*none\s*\)/
       && $normal !~ /\Anot\b/
+      && $normal !~ /\bnot\s*\(\s*(?:\(\s*)*forced-colors\s*:\s*none\b/
       && $normal !~ /\bor\b/
       && $normal !~ /\(\s*forced-colors\s*:\s*active\s*\)/;
     return 1;
@@ -942,6 +943,20 @@ is_deeply(
     [ _forced_color_outline_findings( $none_suppression_rules, '.editor-stack:focus-within' ) ],
     [],
     'forced-colour census ignores a suppression that cannot apply in forced colours'
+);
+
+my ( $nested_negated_none_suppression_rules, $nested_negated_none_suppression_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-stack:focus-within {'
+      . 'outline: 2px solid CanvasText; }}'
+      . '@media screen and (not (forced-colors: none)) {'
+      . '.editor-stack:focus-within { outline: none; }}', undef,
+);
+is_deeply( $nested_negated_none_suppression_unjudged, [],
+    'CSS parser judges a nested negated forced-colours-none suppression' );
+like(
+    join( '\n', _forced_color_outline_findings( $nested_negated_none_suppression_rules, '.editor-stack:focus-within' ) ),
+    qr/overridden by a later suppression/,
+    'a nested negated none condition keeps its suppression in the forced-colour census'
 );
 
 my ( $negated_none_suppression_rules, $negated_none_suppression_unjudged ) = _rules(
@@ -1432,9 +1447,9 @@ exempt a mixed media query merely because it mentions forced-colours none.
 Compound negated media-type conditions stay in the suppression scan whenever
 one of their terms is not guaranteed true across forced-colour viewports.
 The outer negation is considered before excluding a forced-colours-none term;
-an ordinary unnegated none-only suppression is still excluded. Cascade
-checking continues after an earlier finding so later winning suppressions are
-still reported.
+an ordinary unnegated none-only suppression is still excluded, and a nested
+not of a none term stays in the suppression scan. Cascade checking continues
+after an earlier finding so later winning suppressions are still reported.
 
 =head1 WHY IT EXISTS
 
