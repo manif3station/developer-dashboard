@@ -233,7 +233,8 @@ sub _doors {
     ok(
         _id_count( $b, 'share-url' ) == 1
           && _id_count( $b, 'view-source-url' ) == 1
-          && ( !$edit[0] || $edit[0]{id} eq '' || _id_count( $b, $edit[0]{id} ) == 1 ),
+          && $edit[0] && $edit[0]{id} eq 'edit-url'
+          && _id_count( $b, 'edit-url' ) == 1,
         "697 $name: door ids are unique in the document"
     );
     is( _id_count( $b, 'play-button' ),   0, "697 $name: no Play button on a render, unchanged" );
@@ -247,8 +248,8 @@ sub _doors {
 sub _follow {
     my ( $name, $tag, $share, $source, $edit ) = @_;
     for my $case (
-        [ 'source', $source, 0, sub { $_[0][1] =~ m{text/plain} && index( $_[0][2], "CODE1:" ) >= 0 && index( $_[0][2], "ran697-42-$tag" ) < 0 } ],
-        [ 'edit',   $edit,   0, sub { index( $_[0][2], 'name="instruction"' ) >= 0 && index( $_[0][2], "ran697-42-$tag" ) < 0 } ],
+        [ 'source', $source, 0, sub { $_[0][1] =~ m{text/plain} && index( $_[0][2], "CODE1:" ) >= 0 && index( $_[0][2], "TITLE: Pin697 $tag" ) >= 0 && index( $_[0][2], "ran697-42-$tag" ) < 0 } ],
+        [ 'edit',   $edit,   0, sub { index( $_[0][2], 'name="instruction"' ) >= 0 && index( $_[0][2], "TITLE: Pin697 $tag" ) >= 0 && index( $_[0][2], "ran697-42-$tag" ) < 0 } ],
         [ 'share',  $share,  1, sub { index( $_[0][2], "ran697-42-$tag" ) >= 0 } ],
       )
     {

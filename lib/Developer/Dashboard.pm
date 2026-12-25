@@ -894,7 +894,7 @@ C</source> or C</edit> after a preceding path segment, its Share link adds
 C<?dd_render=1> so the dispatcher opens the rendered page instead of the
 colliding source or editor route; bare IDs C<source> and C<edit> keep ordinary
 Share URLs. These rendered-page links do not change the root editor's existing
-Share link. When a saved bookmark occupies or invalidates the /app alias of an
+Share link. When a saved bookmark occupies or invalidates the C</app> alias of an
 explicitly opened /skill route, Share and View Source stay on that skill route.
 The same applies when a child skill owns the longer smart route for a parent
 dashboard. A custom route remains the Share and View Source destination when
