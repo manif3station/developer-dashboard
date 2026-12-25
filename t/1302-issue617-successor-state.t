@@ -701,6 +701,53 @@ is( $after_read_error->{pid}, 61702,
 }
 
 {
+    my $loop_name = 'issue617-stop-reused-predecessor-pid-preserves-successor';
+    $paths->collector_dir($loop_name);
+    my $successor = {
+        pid => 61754, kind => 'collector',
+        process_name => $runner->_process_title($loop_name),
+        runtime => $paths->state_root, home => $paths->home,
+        startticks => 954, status => 'running', active_worker_pids => [],
+    };
+    $runner->_write_loop_state( $loop_name, $successor );
+    my $pidfile = $runner->_pidfile($loop_name);
+    open my $pid_fh, '>:raw', $pidfile or die "Unable to write $pidfile: $!";
+    print {$pid_fh} "61752\n";
+    close $pid_fh or die "Unable to close $pidfile: $!";
+    my @signals;
+    my %alive = ( 61752 => 1, 61754 => 1 );
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub {
+        my ( undef, $name, $pid ) = @_;
+        return $name eq $loop_name && $pid == 61754;
+    };
+    local *Developer::Dashboard::CollectorRunner::_pid_is_running = sub {
+        return $alive{ $_[1] } ? 1 : 0;
+    };
+    local *Developer::Dashboard::CollectorRunner::_loop_start_token = sub {
+        return { ticks => $_[1] == 61754 ? '954' : '952' };
+    };
+    local *Developer::Dashboard::CollectorRunner::_census_group_members = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_signal_proven = sub {
+        my ( undef, $signal, $pid ) = @_;
+        push @signals, [ $signal, $pid ];
+        $alive{$pid} = 0 if $signal eq 'TERM';
+        return 1;
+    };
+    local *Developer::Dashboard::CollectorRunner::_generation_at_kill = sub { return 'same' };
+    local *Developer::Dashboard::CollectorRunner::_terminate_loop_workers = sub { return 1 };
+    my $stopped = $runner->stop_loop($loop_name);
+    is( $stopped, 61754,
+        'stop_loop selects the committed successor when the stale predecessor PID has been reused' );
+    is_deeply( \@signals, [ [ 'TERM', 61754 ] ],
+        'stop_loop does not signal the unrelated process that reused the predecessor PID' );
+    ok( !-e $runner->_statefile($loop_name) && !-e $pidfile,
+        'stop_loop removes successor records only after stopping the committed successor' );
+}
+
+{
     my $loop_name = 'issue617-predecessor-cleanup-preserves-successor-generation';
     $paths->collector_dir($loop_name);
     my $predecessor = {
@@ -933,6 +980,8 @@ empty-state cleanup, read-only discovery during state-lock failure, stale
 starter exclusion, signal shutdown lock reuse, sticky incomplete family
 censuses, early descendant retention, and collector discovery and startup
 recovery when loop state committed but a pidfile was missing or stale.
+Collector stop also selects a proven committed successor when a stale
+predecessor PID has been reused by an unrelated live process.
 
 =head1 WHY IT EXISTS
 
@@ -943,7 +992,10 @@ identity while retaining the surviving claim. The surrounding lifecycle must
 also continue to expose a proven listener when state refresh cannot acquire
 its lock, avoid adopting a concurrent live starting record, and retain
 incomplete census results. A committed collector state is authoritative when
-its matching live process stands but pidfile publication failed.
+its matching live process stands but pidfile publication failed, and when a
+stale pidfile's numeric PID has been reused by an unrelated process. In the
+latter case, cleanup must stop only the state-confirmed successor and must not
+erase its records through the reused PID.
 It also verifies that failed loop-state staging is cleaned up and that a
 refused web starting-state publication prevents the starter pidfile from being
 written. Stale recovery, stop, and shutdown cells verify that unreadable loop
@@ -964,7 +1016,8 @@ From the CODE checkout, run:
 =head1 WHAT USES IT
 
 The Issue 617 TDD cycle and Perl test harness use this test to ensure a
-predecessor stop cannot erase a successor's published web identity.
+predecessor stop cannot erase a successor's published web identity and a
+reused stale collector PID cannot erase the successor's committed state.
 
 =head1 EXAMPLES
 
@@ -984,6 +1037,7 @@ reaped, and startup adoption with pidfile repair.
 Additional collector cells require stop_loop to target a live successor behind
 a dead predecessor pidfile, preserve active worker records while their loop is
 reaped, refuse predecessor cleanup after a successor generation is written,
+select a committed successor when a stale predecessor PID has been reused,
 and accept an already-cleaned state and pidfile from the signal handler.
 Other cells make malformed-state recovery warn without aborting its caller,
 make stop refuse action after an unreadable cleanup snapshot, and make the

@@ -67,9 +67,12 @@ warns and proceeds to helper launch without publishing a record or pidfile.
 - An incomplete process-family census stays incomplete after a later complete
   census. Collector-loop discovery also considers a regular committed
   `loop.json` when pidfile publication failed or a stale pidfile names a
-  reaped predecessor. It returns the loop only after the live process matches
-  its identity and runtime scope, and does not remove the committed state
-  before that fallback check. A state record naming a reaped child and no
+  reaped predecessor. Stop also prefers a distinct live PID from committed
+  state when the stale predecessor's number has been reused by an unrelated
+  process, so the reused PID is neither signalled nor used to delete the
+  successor's records. Discovery returns the loop only after the live process
+  matches its identity and runtime scope, and does not remove the committed
+  state before that fallback check. A state record naming a reaped child and no
   active workers can be removed with its stale pidfile; unreadable or
   unproven state remains for diagnosis. Collector startup also retries process
   and state discovery after rejecting a pidfile PID, then adopts a proven

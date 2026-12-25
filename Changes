@@ -39,8 +39,11 @@ Unreleased
     proven committed loop state when pidfile publication failed or a stale
     pidfile names its reaped predecessor; it checks that state before cleanup,
     then removes a stale pidfile only if no committed state remains. Collector
-    startup retries discovery after rejecting a stale pidfile PID, adopts a
-    proven successor and repairs the pidfile.
+    stop also prefers a distinct live, state-confirmed successor when a stale
+    predecessor PID has been reused, avoiding signals to the unrelated holder
+    and cleanup of the successor's records. Startup retries discovery after
+    rejecting a stale pidfile PID, adopts a proven successor and repairs the
+    pidfile.
     Strict identity census rejects existing malformed web and supervisor
     records.
     Serve-worker startup now stops before pidfile publication when its starting

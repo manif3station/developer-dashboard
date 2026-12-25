@@ -875,8 +875,11 @@ later census.
 An incomplete process-family census remains incomplete even if the final
 census succeeds. Collector-loop discovery also checks a regular committed
 `loop.json` when pidfile publication failed or a stale pidfile names a reaped
-predecessor. It returns that loop only when the live process matches the
-record's identity and runtime scope, and checks the state before removing it.
+predecessor. Stop prefers a distinct live PID from committed state when the
+stale predecessor's number has been reused by an unrelated process, so the
+reused PID is neither signalled nor used to delete the successor's records.
+Discovery returns that loop only when the live process matches the record's
+identity and runtime scope, and checks the state before removing it.
 When committed state names a reaped child, discovery can remove that state and
 its stale pidfile together after confirming no active worker records remain;
 unreadable or unproven state stays in place for diagnosis. A stale pidfile

@@ -2827,10 +2827,12 @@ sub stop_loop {
         # and a truly absent collector - no pid, no workers,
         # no files - still returns undef through it.
     }
-    elsif ( $self->_reap_child_process($pid) || !$self->_pid_is_running($pid) ) {
-        # A stale positive pidfile can name a dead predecessor after a
-        # successor has already committed its state. Stop the proven live
-        # successor instead of treating the predecessor's death as success.
+    if ( defined $pid ) {
+        # A pidfile can name a predecessor after its numeric PID has been
+        # reused by an unrelated process. The committed loop state is the
+        # generation authority: select its distinct, proven live PID even
+        # while the stale number still answers kill(0), and never signal or
+        # clean the successor's records through the reused predecessor PID.
         my $state = eval { $self->loop_state($name) };
         my $state_pid = ref($state) eq 'HASH' ? $state->{pid} : undef;
         if ( defined $state_pid && "$state_pid" =~ /\A[1-9][0-9]*\z/

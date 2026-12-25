@@ -35,6 +35,12 @@
   pidfile PID. It adopts a proven successor and repairs the stale pidfile when
   the successor's start token is readable. If that token is unreadable, it
   warns and returns the PID without publishing or repairing a record.
+- Collector stop could trust a stale pidfile whose predecessor PID had been
+  reused by an unrelated live process, then remove a distinct successor's
+  committed records without stopping that successor. Stop now selects the
+  distinct live generation only when committed state confirms its exact
+  identity, so it neither signals the reused PID nor cleans the successor's
+  records through the stale predecessor entry.
 - A web stop could lose an unproven descendant when its parent exited before
   the final family census, and a later stop could silently forget the survivor.
   The pre-stop census now carries refused members into cleanup as naming-only
