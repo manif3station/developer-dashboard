@@ -23,7 +23,7 @@ when the platform suppresses box shadows.
 Run the Issue 716 test from the repository root:
 
 ```sh
-prove -b -lv t/1228-issue716-editor-focus-ring.t
+prove -b -j 10 -lv t/1228-issue716-editor-focus-ring.t
 ```
 
 The test checks the generated editor CSS and its selectors, verifies the
@@ -35,12 +35,17 @@ enclosing instruction form and page elements. A selector list proves a ring
 only when every member is one of the supported editor selectors. The
 declaration parser handles escaped delimiters and rejects a trailing escape.
 The outline census recognises case-insensitive suppression shorthand regardless
-of token order, including `hidden` and decimal zero widths. It splits shorthand
-tokens outside CSS functions so RGB colour channels cannot masquerade as zero
-widths, and it does not exempt focus rules outside the exact replacement rings.
-Nested media conditions stay attached to their rules. Forced-colours fallbacks
-must use supported selector lists, apply at every viewport width, and remain the
-winning outline. The system colour check is case-insensitive.
+of token order, including `hidden` and decimal zero widths with or without a
+leading zero. It splits shorthand tokens outside CSS functions so RGB colour
+channels cannot masquerade as zero widths, and it does not exempt focus rules
+outside the exact replacement rings. Nested media conditions stay attached to
+their rules. Forced-colours fallback checks inspect media queries separately
+from supports and layer conditions, recognise viewport ranges in either
+operand order, and accept an unrestricted media-list alternative. They also
+compare the supported selector specificities and declaration order so earlier
+higher-specificity suppressions, later winning suppressions, and suppressing
+longhands inside the fallback are rejected. The system colour check is
+case-insensitive.
 
 ## Acceptance evidence
 

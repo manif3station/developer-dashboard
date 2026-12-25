@@ -407,7 +407,7 @@ sub _outline_none_findings {
 # Input: CSS property and value strings. Output: true for a suppression, false otherwise.
 sub _outline_value_suppresses {
     my ( $property, $value ) = @_;
-    my $zero = qr/\A0(?:\.0+)?(?:[a-z]+|%)?\z/;
+    my $zero = qr/\A(?:0(?:\.0+)?|\.0+)(?:[a-z]+|%)?\z/;
     my $normal_property = lc( $property // '' );
     my $normal_value = lc( $value // '' );
     if ( $normal_property eq 'outline' ) {
@@ -420,17 +420,121 @@ sub _outline_value_suppresses {
     return 0;
 }
 
+# _media_query_groups($condition)
+# Extract @media query lists from a combined nested at-rule condition.
+# Input: condition string retained by _rules. Output: arrayref of query-list arrayrefs.
+sub _media_query_groups {
+    my ($condition) = @_;
+    my @groups;
+    while ( $condition =~ /(?:\A|\s)(\@media\b.*?)(?=\s\@(?:media|supports|layer)\b|\z)/gsi ) {
+        my $prelude = $1;
+        $prelude =~ s/\A\@media\b\s*//i;
+        my ( @queries, @stack );
+        my ( $start, $quote, $escaped ) = ( 0, '', 0 );
+        for my $index ( 0 .. length($prelude) - 1 ) {
+            my $char = substr $prelude, $index, 1;
+            if ($escaped) { $escaped = 0; next }
+            if ( $char eq '\\' ) { $escaped = 1; next }
+            if ($quote) { $quote = '' if $char eq $quote; next }
+            if ( $char eq '"' || $char eq "'" ) { $quote = $char; next }
+            if ( $char eq '(' || $char eq '[' ) { push @stack, $char; next }
+            if ( $char eq ')' || $char eq ']' ) { pop @stack if @stack; next }
+            if ( $char eq ',' && !@stack ) {
+                push @queries, _trim( substr $prelude, $start, $index - $start );
+                $start = $index + 1;
+            }
+        }
+        push @queries, _trim( substr $prelude, $start );
+        push @groups, \@queries;
+    }
+    return \@groups;
+}
+
+# _condition_may_match_forced_colors($condition)
+# Report whether every @media level has an alternative that can apply in forced colours.
+# Input: combined at-rule condition. Output: boolean.
+sub _condition_may_match_forced_colors {
+    my ($condition) = @_;
+    for my $group ( @{ _media_query_groups($condition) } ) {
+        return 0 if !grep { $_ !~ /\(\s*forced-colors\s*:\s*none\s*\)/i } @{$group};
+    }
+    return 1;
+}
+
+# _condition_has_forced_colors_active($condition)
+# Report whether an @media alternative explicitly enables forced colours.
+# Input: combined at-rule condition. Output: boolean.
+sub _condition_has_forced_colors_active {
+    my ($condition) = @_;
+    return scalar grep { /\(\s*forced-colors\s*:\s*active\s*\)/i }
+      map { @{$_} } @{ _media_query_groups($condition) };
+}
+
+# _media_query_viewport_restricted($query)
+# Find a viewport width constraint in one @media query alternative.
+# Input: one media query string. Output: boolean.
+sub _media_query_viewport_restricted {
+    my ($query) = @_;
+    return $query =~
+        /\b(?:min|max)-(?:device-)?width\b/i
+          || $query =~ /\b(?:device-)?width\b\s*(?:[:<>]=?)/i
+          || $query =~ /(?:<=|>=|<|>)\s*\b(?:device-)?width\b/i;
+}
+
+# _condition_viewport_restricted($condition)
+# Check that each @media level has no unrestricted forced-colour-capable alternative.
+# Input: combined at-rule condition. Output: boolean.
+sub _condition_viewport_restricted {
+    my ($condition) = @_;
+    for my $group ( @{ _media_query_groups($condition) } ) {
+        my @possible = grep { $_ !~ /\(\s*forced-colors\s*:\s*none\s*\)/i } @{$group};
+        return 1 if !grep { !_media_query_viewport_restricted($_) } @possible;
+    }
+    return 0;
+}
+
+# _focus_selector_specificity($selector, $required)
+# Return the known specificity for an exact focus selector or its editor-block wrapper.
+# Inputs: selector and required bare focus selector. Output: 0 if unrelated, otherwise class specificity.
+sub _focus_selector_specificity {
+    my ( $selector, $required ) = @_;
+    return 3 if $selector eq ".editor-block $required";
+    return 2 if $selector eq $required;
+    return 0;
+}
+
+# _outline_suppression_follows_fallback($rule)
+# Find a suppressing outline declaration after the valid CanvasText shorthand in one rule.
+# Input: parsed CSS rule. Output: boolean.
+sub _outline_suppression_follows_fallback {
+    my ($rule) = @_;
+    my @declarations = @{ $rule->{decls} || [] };
+    for my $index ( 0 .. $#declarations ) {
+        my ( $property, $value ) = @{ $declarations[$index] };
+        next if $property ne 'outline' || $value ne '2px solid canvastext';
+        for my $later ( $index + 1 .. $#declarations ) {
+            return 1 if _outline_value_suppresses( @{ $declarations[$later] } );
+        }
+    }
+    return 0;
+}
+
 # _forced_color_outline_findings($rules, $required_selector)
-# Finds invalid, viewport-limited, or overridden forced-colour outlines.
-# Input: parsed CSS rules and one exact editor focus selector. Output: findings.
+# Find invalid, viewport-limited, specificity-overridden, or internally suppressed forced-colour outlines.
+# Input: parsed CSS rules and one exact editor focus selector. Output: finding strings.
 sub _forced_color_outline_findings {
     my ( $rules, $required ) = @_;
     my @findings;
     my @candidates;
     for my $index ( 0 .. $#{$rules} ) {
         my $rule = $rules->[$index];
-        next if ( $rule->{cond} // '' ) !~ /forced-colors:\s*active/i;
-        next if !grep { $_ eq $required } @{ $rule->{selectors} || [] };
+        my $condition = $rule->{cond} // '';
+        next if !_condition_has_forced_colors_active($condition);
+        next if !_condition_may_match_forced_colors($condition);
+        next if !grep { _focus_selector_specificity( $_, $required ) }
+          @{ $rule->{selectors} || [] };
+        next if !grep { $_->[0] eq 'outline' && $_->[1] eq '2px solid canvastext' }
+          @{ $rule->{decls} || [] };
         push @candidates, $index;
     }
     if ( @candidates != 1 ) {
@@ -441,23 +545,39 @@ sub _forced_color_outline_findings {
     if ( !_ring_rule_selectors_supported( $fallback, \%EXACT_RING ) ) {
         push @findings, "$required forced-colour selector list contains an unsupported member";
     }
-    if ( ( $fallback->{cond} // '' ) =~ /\b(?:min|max)-(?:device-)?width\b|\b(?:device-)?width\s*[<>=:]/i ) {
+    if ( _condition_viewport_restricted( $fallback->{cond} // '' ) ) {
         push @findings, "$required forced-colour fallback is viewport-restricted";
     }
-    for my $index ( $fallback_index + 1 .. $#{$rules} ) {
+    if ( _outline_suppression_follows_fallback($fallback) ) {
+        push @findings, "$required forced-colour outline is suppressed inside the fallback";
+    }
+    my $fallback_specificity = 0;
+    for my $selector ( @{ $fallback->{selectors} || [] } ) {
+        my $specificity = _focus_selector_specificity( $selector, $required );
+        $fallback_specificity = $specificity if $specificity > $fallback_specificity;
+    }
+    for my $index ( 0 .. $#{$rules} ) {
+        next if $index == $fallback_index;
         my $rule = $rules->[$index];
-        my $condition = lc( $rule->{cond} // '' );
-        next if $condition =~ /forced-colors:\s*none/;
-        next if !grep { !_disjoint($_) } @{ $rule->{selectors} || [] };
-        my @declarations = @{ $rule->{decls} || [
-            map { [ $_, $rule->{decl}{$_} ] } keys %{ $rule->{decl} || {} }
-        ] };
-        if ( grep { $_->[0] =~ /outline/ && _outline_value_suppresses( $_->[0], $_->[1] ) }
-            @declarations )
-        {
-            push @findings, "$required forced-colour outline is overridden by a later suppression";
+        next if !_condition_may_match_forced_colors( $rule->{cond} // '' );
+        my $is_later = $index > $fallback_index;
+        my @declarations = @{ $rule->{decls} || [] };
+        my $suppresses = grep {
+            $_->[0] =~ /\A(?:outline|outline-style|outline-width)\z/
+              && _outline_value_suppresses( $_->[0], $_->[1] )
+        } @declarations;
+        next if !$suppresses;
+        for my $selector ( @{ $rule->{selectors} || [] } ) {
+            my $specificity = _focus_selector_specificity( $selector, $required );
+            next if !$specificity;
+            next if $is_later ? $specificity < $fallback_specificity
+              : $specificity <= $fallback_specificity;
+            push @findings, $is_later
+              ? "$required forced-colour outline is overridden by a later suppression"
+              : "$required forced-colour outline is overridden by an earlier higher-specificity suppression";
             last;
         }
+        last if @findings;
     }
     return @findings;
 }
@@ -616,6 +736,106 @@ like(
     'forced-colour census rejects a fallback rule with an unsupported selector member'
 );
 
+my ( $right_width_rules, $right_width_unjudged ) = _rules(
+    '@media (forced-colors: active) and (900px <= width) {'
+      . '.editor-stack:focus-within { outline: 2px solid CanvasText; }}', undef,
+);
+is_deeply( $right_width_unjudged, [], 'CSS parser judges a right-hand viewport range condition' );
+like(
+    join( '\\n', _forced_color_outline_findings( $right_width_rules, '.editor-stack:focus-within' ) ),
+    qr/viewport-restricted/,
+    'forced-colour census rejects a width range with width on the right'
+);
+
+my ( $broad_media_alternative_rules, $broad_media_alternative_unjudged ) = _rules(
+    '@media (max-width: 900px), (forced-colors: active) {'
+      . '.editor-stack:focus-within { outline: 2px solid CanvasText; }}', undef,
+);
+is_deeply( $broad_media_alternative_unjudged, [],
+    'CSS parser judges a forced-colour media list with an unrestricted alternative' );
+is_deeply(
+    [ _forced_color_outline_findings( $broad_media_alternative_rules, '.editor-stack:focus-within' ) ],
+    [],
+    'forced-colour census accepts a fallback with a viewport-wide media alternative'
+);
+
+my ( $supports_width_rules, $supports_width_unjudged ) = _rules(
+    '@supports (width: 1px) {@media (forced-colors: active) {'
+      . '.editor-stack:focus-within { outline: 2px solid CanvasText; }}}', undef,
+);
+is_deeply( $supports_width_unjudged, [], 'CSS parser judges a width feature inside @supports' );
+is_deeply(
+    [ _forced_color_outline_findings( $supports_width_rules, '.editor-stack:focus-within' ) ],
+    [],
+    'forced-colour census does not mistake @supports width for a viewport restriction'
+);
+
+my ( $earlier_specific_suppression_rules, $earlier_specific_suppression_unjudged ) = _rules(
+    '.editor-block .editor-title-input:focus { outline: none; }'
+      . '@media (forced-colors: active) {.editor-title-input:focus {'
+      . 'outline: 2px solid CanvasText; outline-offset: 2px; }}', undef,
+);
+is_deeply( $earlier_specific_suppression_unjudged, [],
+    'CSS parser judges an earlier more-specific outline suppression' );
+like(
+    join( '\\n', _forced_color_outline_findings( $earlier_specific_suppression_rules, '.editor-title-input:focus' ) ),
+    qr/outline is overridden/,
+    'forced-colour census rejects an earlier suppression with higher specificity'
+);
+
+my ( $lower_specific_later_rules, $lower_specific_later_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-stack:focus-within, '
+      . '.editor-block .editor-stack:focus-within {'
+      . 'outline: 2px solid CanvasText; outline-offset: 2px; }}'
+      . '.editor-stack:focus-within { outline: none; }', undef,
+);
+is_deeply( $lower_specific_later_unjudged, [],
+    'CSS parser judges a later lower-specificity outline suppression' );
+is_deeply(
+    [ _forced_color_outline_findings( $lower_specific_later_rules, '.editor-stack:focus-within' ) ],
+    [],
+    'forced-colour census does not treat a lower-specificity later rule as an override'
+);
+
+my ( $fallback_longhand_rules, $fallback_longhand_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-stack:focus-within {'
+      . 'outline: 2px solid CanvasText; outline-width: 0; }}', undef,
+);
+is_deeply( $fallback_longhand_unjudged, [],
+    'CSS parser judges an outline longhand following the forced-colour shorthand' );
+like(
+    join( '\\n', _forced_color_outline_findings( $fallback_longhand_rules, '.editor-stack:focus-within' ) ),
+    qr/outline is suppressed inside the fallback/,
+    'forced-colour census rejects a suppressing longhand inside the fallback rule'
+);
+
+my ( $media_list_suppression_rules, $media_list_suppression_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-stack:focus-within {'
+      . 'outline: 2px solid CanvasText; }}'
+      . '@media (forced-colors: active), (forced-colors: none) {'
+      . '.editor-stack:focus-within { outline: none; }}', undef,
+);
+is_deeply( $media_list_suppression_unjudged, [],
+    'CSS parser judges a forced-colour media list suppression' );
+like(
+    join( '\\n', _forced_color_outline_findings( $media_list_suppression_rules, '.editor-stack:focus-within' ) ),
+    qr/outline is overridden/,
+    'forced-colour census does not exempt a media list that also applies in forced colours'
+);
+
+my ( $none_suppression_rules, $none_suppression_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-stack:focus-within {'
+      . 'outline: 2px solid CanvasText; }}'
+      . '@media (forced-colors: none) {.editor-stack:focus-within { outline: none; }}', undef,
+);
+is_deeply( $none_suppression_unjudged, [],
+    'CSS parser judges a suppression limited to forced-colours none' );
+is_deeply(
+    [ _forced_color_outline_findings( $none_suppression_rules, '.editor-stack:focus-within' ) ],
+    [],
+    'forced-colour census ignores a suppression that cannot apply in forced colours'
+);
+
 my @layout_findings = _focus_layout_findings(
     [
         { selectors => ['input.editor-title-input:focus'], decls => [ [ padding => '24px' ] ], cond => '' },
@@ -676,19 +896,21 @@ my ( $normalised_outline_seats, $normalised_outline_uncovered ) = _outline_none_
         { selectors => ['.hidden-outline:focus'], decl => { outline => 'hidden' } },
         { selectors => ['.upper-none:focus'], decl => { outline => 'NONE' } },
         { selectors => ['.decimal-zero:focus'], decl => { 'outline-width' => '0.0px' } },
+        { selectors => ['.leading-zero-less:focus'], decl => { 'outline-width' => '.0px' } },
         { selectors => ['.rgb-outline:focus'], decl => { outline => '1px solid rgb(0 0 0)' } },
     ],
     {},
     {},
 );
-is( $normalised_outline_seats, 3,
-    'outline census recognises hidden, uppercase none, and decimal zero widths only' );
+is( $normalised_outline_seats, 4,
+    'outline census recognises hidden, uppercase none, and both decimal zero width forms only' );
 is_deeply(
     $normalised_outline_uncovered,
     [
         '.hidden-outline:focus (unknown outline-none seat)',
         '.upper-none:focus (unknown outline-none seat)',
         '.decimal-zero:focus (unknown outline-none seat)',
+        '.leading-zero-less:focus (unknown outline-none seat)',
     ],
     'outline census does not treat RGB colour channels as zero widths'
 );
@@ -1044,8 +1266,8 @@ different shadow in a phone media block, adding margin to an
 editor form or page focus rule, joining a valid ring with an unsupported
 selector, omitting a forced-colours outline, painting the ring at
 rest, or adding a new outline-suppression seat without a focus
-rule each red by name. `hidden`, uppercase `NONE`, and `0.0px`
-are recognised, while RGB colour channels do not count as widths.
+rule each red by name. `hidden`, uppercase `NONE`, `0.0px`, and
+`.0px` are recognised, while RGB colour channels do not count as widths.
 An unsupported selector in the forced-colours list, a fallback
 limited to one viewport, or a later outline suppression reds too.
 Escaped semicolons remain in their CSS
