@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A hung stop command could consume the entire shared deadline and then spend
+  extra time terminating and reaping its child. Commands now reserve that
+  cleanup window inside the shared ceiling and refuse to start when it cannot
+  be preserved.
+
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling
   output. Attach attempts now record their recipient and fallback authority;

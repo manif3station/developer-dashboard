@@ -2484,9 +2484,10 @@ sub _no_logged_pid_live {
     return;
 }
 sub _bounded {
-    my ( $r, $name ) = @_;
-    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 4,
-        "$name: returns inside the shared deadline plus grace" )
+    my ( $r, $name, $ceiling ) = @_;
+    $ceiling = 4 if !defined $ceiling;
+    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < $ceiling,
+        "$name: returns inside the shared deadline" )
       or diag _evidence($r);
 }
 
@@ -2581,16 +2582,16 @@ for my $cell (qw(send collector command)) {
 
 # Hung taskkill at every leaf.
 for my $cell (qw(send collector command)) {
-    my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
-    _bounded( $r, "$cell hung taskkill" );
+    my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
+    _bounded( $r, "$cell hung taskkill", 4 );
     is( $r->{result}, 0, "$cell hung taskkill: truthful failure, never success" );
     ok( $r->{finished} && $r->{err} eq '', "$cell hung taskkill: reported, not fatal" );
     like( $r->{invoked}, qr/618001/, "$cell hung taskkill: premise, it really ran" );
     _no_logged_pid_live( $r, "$cell hung taskkill" );
 }
 {
-    my $r = _run( 'exact', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
-    _bounded( $r, 'exact hung taskkill, eight pids' );
+    my $r = _run( 'exact', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
+    _bounded( $r, 'exact hung taskkill, eight pids', 4 );
     is( $r->{result}, 0,
         'exact: one shared deadline, a hang per pid never multiplies' );
     like( $r->{invoked}, qr/PID=/,
@@ -2601,8 +2602,8 @@ for my $cell (qw(send collector command)) {
 
 # Scans charged to the same deadline.
 for my $cell (qw(tree ps)) {
-    my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
-    _bounded( $r, "$cell hung table read" );
+    my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
+    _bounded( $r, "$cell hung table read", 4 );
     # err '' beside undef: a die also encodes RESULT=undef,
     # so undef alone greened any death at all.
     ok( $r->{finished}
@@ -2665,8 +2666,8 @@ for my $cell (qw(collector command)) {
 
 # Census roads beyond the first five, hung at capture level.
 for my $cell (qw(netstat lsof cmdcensus colcensus posixps title)) {
-    my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
-    _bounded( $r, "$cell hung external command" );
+    my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
+    _bounded( $r, "$cell hung external command", 4 );
     like( $r->{invoked}, qr/PID=/, "$cell premise: fake really ran" );
     # err '' beside undef: a die also encodes RESULT=undef,
     # so only the named refusal may die here.
@@ -2747,8 +2748,8 @@ for my $case ( [ diecol => 2 ], [ dieweb => 3 ], [ dieall => 5 ] ) {
 }
 for my $cell (qw(ss pslistener foreignps identityps rtstate
                  colidentity coltitlewin colcreation coltitleposix colstate)) {
-    my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
-    _bounded( $r, "$cell hung external command" );
+    my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
+    _bounded( $r, "$cell hung external command", 4 );
     like( $r->{invoked}, qr/PID=/, "$cell premise: fake really ran" );
     # err '' beside undef: a die also encodes RESULT=undef,
     # so only the named refusal may die here.
@@ -2819,7 +2820,7 @@ for my $case (
     _bounded( $r, "unknown refuses: $name" );
 }
 {
-    my $r = _run( 'portscan', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
+    my $r = _run( 'portscan', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
     _refuses( $r, 'unknown refuses: ss hung to the shared deadline itself' );
     my $a = _run( 'portscanwinall', FAKE618_MODE => 'hang',
         FAKE618_DEADLINE => 30, FAKE618_PERCOMMAND => 1 );
@@ -4297,42 +4298,40 @@ for my $case (
 
 # One cumulative slow-success cell, the central acceptance:
 # eight exact-pid taskkills, each a slow SUCCESS of about 1.5
-# seconds, under one 4 second deadline. Success is the point -
+# seconds, under one 6.5 second deadline with cleanup reserved. Success is the point -
 # a hung command was already judged, and a fix that resets or
 # extends the clock whenever work succeeds, or checks it only
 # at each command's entry, greens every hung and spent cell
 # above. Charged whole: about three commands start, the one
-# standing at the deadline is cut, no more start, and the
+# standing at the cleanup-reserve boundary is cut, no more start, and the
 # ended count is honestly short of eight. A reset-on-success
 # fix runs all eight (invoked 8, ended 8, about 12 seconds);
 # an entry-only fix lets the third success finish past the
 # deadline (ended 3). Counts carry spawn slack, the ended
-# ceiling does not: two 1.5 second successes fit a 4 second
-# budget, a third never does. Inside under 6.5, not tighter,
-# because the known Windows reap burn can add its 2 seconds
-# to the cut command - that fault is named on its own cells
-# above, and this cell judges charging, which the counts
-# decide either way.
+# ceiling does not: two 1.5 second successes fit before the
+# 2.5 second cleanup reserve in a 6.5 second budget; a third
+# is cut before that reserve. The count and timing together
+# judge that later commands do not reset the deadline.
 # Windows is judged on the bounds spawn cannot falsify
 # (Ruth re-check, item 2), never skipped and never by
 # widening POSIX: this is a spawn cell, the fake is cmd
 # plus a perl, and the file's own record is 12 seconds of
 # cold startup on that leg, so the floors above - two
-# starts, a success ended, 3.2 seconds inside, 6.5 over a
-# 4 second deadline plus its 2 second reap burn - red an
+# starts, a success ended, and time inside the full 6.5
+# second budget - red an
 # innocent product for its spawns alone. The ceilings no
 # spawn can move: three 1.5 second sleeps never fit a 4
 # second budget however fast the spawn, so ended at most 2
 # stands exact, the tail never starts, and under 10 seconds
 # still reds a reset-on-success fix whole (eight sleeps
-# alone are 12, before any spawn) while leaving the reap
-# burn and scheduling 4 seconds of slack. What slow spawn
+# alone are 12, before any spawn) while leaving cleanup
+# reserve and scheduling slack. What slow spawn
 # costs there is named, not hidden: entry-only charging
 # may end only two on that leg and pass, so POSIX, where
 # spawn is hundredths, decides entry-only; Windows decides
 # reset, tail and ended ceiling for real.
 {
-    my $r = _run( 'exact', FAKE618_MODE => 'slow15', FAKE618_DEADLINE => 4 );
+    my $r = _run( 'exact', FAKE618_MODE => 'slow15', FAKE618_DEADLINE => 6.5 );
     my $invoked = () = $r->{invoked} =~ /^PID=/mg;
     ok( $invoked >= ( $win ? 1 : 2 ) && $invoked <= 4,
         "cumulative slow success: only the commands the one budget holds ever start (invoked $invoked of 8)" )
@@ -4342,9 +4341,9 @@ for my $case (
         'cumulative slow success: ended count honest and short, no success past the deadline, clock never reset' )
       or diag _evidence($r);
     ok( $r->{finished} && defined $r->{inside}
-          && ( $win || $r->{inside} >= 3.2 )
-          && $r->{inside} < ( $win ? 10 : 6.5 ),
-        'cumulative slow success: the whole sequence answers at the one deadline plus reap, never eight private budgets' )
+          && ( $win || $r->{inside} >= 4 )
+          && $r->{inside} < 6.5,
+        'cumulative slow success: the whole sequence answers inside one deadline, with cleanup time reserved' )
       or diag _evidence($r);
     unlike( $r->{invoked}, qr/61800[678]/,
         'cumulative slow success: the tail of the list never starts' );
@@ -4640,7 +4639,7 @@ SKIP: {
     # fake hangs 20 seconds, so an abandoned child is still
     # live to be caught; a short settle covers the reap only.
     for my $cell (qw(send tree collector)) {
-        my $h = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
+        my $h = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
         my @pids = $h->{invoked} =~ /^PID=(\d+)/gm;
         ok( @pids >= 1, "hung $cell premise: fake really ran, pids logged" )
           or diag _evidence($h);
@@ -4852,14 +4851,14 @@ SKIP: {
 
 # Hostile read f0f12dea5, item 3: hung identity read at the
 # descendant send gate. Bounded and truthful means the send
-# answers 0 inside the shared deadline plus grace, the
+# answers 0 inside the shared deadline, the
 # identity fake really ran and is dead, and taskkill was
 # never invoked over an identity nobody read. The answered
 # control beside it proves the same gate still sends when
 # the stamp reads exact, so refusing everything reds.
 {
-    my $r = _run( 'stampwin', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
-    _bounded( $r, 'stampwin hung CIM identity read' );
+    my $r = _run( 'stampwin', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
+    _bounded( $r, 'stampwin hung CIM identity read', 4 );
     like( $r->{invoked}, qr/PID=/, 'stampwin premise: identity fake really ran' );
     unlike( $r->{invoked}, qr{/PID 618001},
         'stampwin hung: taskkill never invoked over an unread identity' );
@@ -4881,8 +4880,8 @@ SKIP: {
 SKIP: {
     skip 'stamp ps road: procfs stands or Windows, the Mac leg decides', 6
       if $win || -d '/proc';
-    my $r = _run( 'stampps', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
-    _bounded( $r, 'stampps hung ps identity read' );
+    my $r = _run( 'stampps', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
+    _bounded( $r, 'stampps hung ps identity read', 4 );
     like( $r->{invoked}, qr/PID=/, 'stampps premise: ps fake really ran' );
     unlike( $r->{invoked}, qr{/PID 618001},
         'stampps hung: taskkill never invoked over an unread identity' );
@@ -4909,7 +4908,7 @@ SKIP: {
 # every wait as down or refusing the road reds.
 {
     my $g = _run( 'reap618', FAKE618_MODE => 'hang',
-        FAKE618_DEADLINE => 2, FAKE618_WAITPID618 => 'grace' );
+        FAKE618_DEADLINE => 4, FAKE618_WAITPID618 => 'grace' );
     my ( $code, $minus, $seen ) = split m{/}, $g->{result} || '';
     ok( ( $minus || 0 ) >= 1 && ( $seen || 0 ) >= 1,
         'reap -1 grace premise: the ending signal was sent and waitpid really answered -1' )
@@ -4919,8 +4918,8 @@ SKIP: {
     ok( defined $minus && $minus <= 3,
         'reap -1 grace: -1 is down at once, the windows are not polled out' )
       or diag _evidence($g);
-    ok( $g->{finished} && defined $g->{inside} && $g->{inside} < 2.8,
-        'reap -1 grace: answers inside the bound plus grace allowance, not bound plus 2.25' )
+    ok( $g->{finished} && defined $g->{inside} && $g->{inside} < 4,
+        'reap -1 grace: answers inside the shared stop deadline' )
       or diag _evidence($g);
     # Iris: Windows tree ender stubbed to kill 9 cmd root;
     # perl fake child may hang logged, leak would red a
@@ -4935,7 +4934,7 @@ SKIP: {
     skip 'reap -1 reap shape: Windows sends one tree end, no TERM then KILL pair to stage it', 5
       if $win;
     my $r = _run( 'reap618', FAKE618_MODE => 'hang',
-        FAKE618_DEADLINE => 2, FAKE618_WAITPID618 => 'reap' );
+        FAKE618_DEADLINE => 4, FAKE618_WAITPID618 => 'reap' );
     my ( $code, $minus, $seen ) = split m{/}, $r->{result} || '';
     ok( ( $minus || 0 ) >= 1 && ( $seen || 0 ) >= 1,
         'reap -1 reap premise: KILL was sent and waitpid really answered -1' )
@@ -4945,13 +4944,13 @@ SKIP: {
     ok( defined $minus && $minus <= 3,
         'reap -1 reap: -1 ends the reap wait at once, not after its 2 seconds' )
       or diag _evidence($r);
-    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 3.0,
-        'reap -1 reap: bound plus the 0.25 grace alone, never plus the reap window' )
+    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 4,
+        'reap -1 reap: answers inside the shared stop deadline' )
       or diag _evidence($r);
     _no_logged_pid_live( $r, 'reap -1 reap' );
 }
 {
-    my $c = _run( 'reap618', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
+    my $c = _run( 'reap618', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
     my ($code) = split m{/}, $c->{result} || '';
     is( $code, 124,
         'reap control: a hung command reaped for real still answers 124' )
@@ -5343,8 +5342,9 @@ reissued to. A skip is not a pass.
 
 =head1 EXAMPLES
 
-A fake taskkill hanging 20 seconds under a 2 second deadline
-must answer truthful failure inside the deadline plus grace,
-in a child driver so a product hang reds a cell, never a leg.
+A fake taskkill hanging 20 seconds under a 4 second deadline
+must answer truthful failure inside the shared deadline,
+including its reserved child termination and reap window. The
+child driver makes a product hang red a cell, never a leg.
 
 =cut

@@ -933,6 +933,9 @@ if a saved-Ajax worker is live while its process-tree census cannot be read,
 the worker record is marked unjudged. A later successful listing does not
 clear that mark because a child may have left the visible tree during the
 unreadable interval; the record is kept and the stop reports the uncertainty.
+Bounded external commands leave up to 2.5 seconds inside that deadline for
+termination and reaping; a command is not started when that cleanup window
+cannot be preserved.
 Bounded POSIX command cleanup keeps the process-group leader unreaped until
 the final signal is sent to any surviving group members, preventing a reused
 group id from receiving that signal. An all-scope restart reports collectors

@@ -1,5 +1,9 @@
 Unreleased
 
+  - Bounded stop commands now reserve time for termination and reaping within
+    the shared deadline, so a hung command cannot extend the stop past its
+    wall-clock ceiling.
+
   - Keep bounded POSIX command cleanup scoped to the original process group
     until its final KILL has been sent, and return collectors left standing by
     an all-scope restart instead of omitting them from the result.

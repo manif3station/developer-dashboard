@@ -713,8 +713,16 @@ sub _bounded_system_run {
     $per = 15 if !defined $per || $per !~ /\A\d+(?:\.\d+)?\z/ || $per <= 0;
     my $now   = time();
     my $bound = $now + $per;
-    $bound = $STOP_DEADLINE
-      if defined $STOP_DEADLINE && $STOP_DEADLINE < $bound;
+    if ( defined $STOP_DEADLINE ) {
+        # A timed-out child needs a short TERM grace and a
+        # bounded reap window after KILL. Reserve both inside
+        # the shared stop ceiling: allowing the command to
+        # run all the way to STOP_DEADLINE would make cleanup
+        # extend the stop past its stated wall-clock limit.
+        my $cleanup_margin = 2.5;
+        my $command_deadline = $STOP_DEADLINE - $cleanup_margin;
+        $bound = $command_deadline if $command_deadline < $bound;
+    }
     if ( !@argv || !defined $argv[0] || $argv[0] eq '' || $bound <= $now ) {
         $? = 124 << 8;
         return $?;
