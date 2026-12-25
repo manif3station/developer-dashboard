@@ -11,12 +11,10 @@ use warnings;
 # mints an .editor-title-input directly in the block wrapper,
 # outside any .editor-stack, with no outline removal and so
 # only the browser default. A multi-line TITLE is the
-# .editor-title-area textarea inside a stack. AC2, the title
-# shows the same ring, therefore needs two rules, not one:
-# .editor-stack:focus-within (instruction blocks and the
-# multi-line title area both live in a stack) and
-# .editor-title-input:focus. A stack-only fix would leave the
-# common single-line title without the design ring.
+# .editor-title-area textarea inside a stack. The authoritative
+# after mock outlines the entire .editor-block, including its
+# label and editor surface. One .editor-block:focus-within rule
+# covers the title input and every textarea without a second ring.
 #
 # What this file proves and what it does not. It parses the CSS
 # actually served in both editor views (comments stripped,
@@ -36,9 +34,9 @@ use warnings;
 #
 # Census guard (AC5), doable and done: every suppressed outline
 # selector in the served editor CSS must be a known seat whose
-# covering focus rule stands (its own :focus, or the stack
-# :focus-within for the two textareas the script puts in a
-# stack, premises asserted). A future outline-none seat, or
+# covering focus rule stands (the shared .editor-block
+# :focus-within wrapper around every seat, premises asserted).
+# A future outline-none seat, or
 # deleting a covering rule, reds by name. Bounded: the census
 # judges the served editor stylesheet, not inline styles the
 # script might mint tomorrow; the script is separately refused
@@ -53,9 +51,9 @@ use warnings;
 # ties the focus rule at 0,2,0 and wins), no resting visible
 # outline, and no !important box-shadow or outline anywhere in
 # the stylesheet, since proving a selector cannot match a seat
-# needs a selector engine this harness does not fake. Both
-# focus rules clear the browser outline, so the title input
-# cannot double-ring. The census also catches outline-style:
+# needs a selector engine this harness does not fake. The title
+# input clears its browser outline so it cannot double-ring.
+# The census also catches outline-style:
 # none and outline-width: 0, not the shorthand alone.
 #
 # Re-attack round, structural fix at the detection seam. The
@@ -154,7 +152,8 @@ use Developer::Dashboard::Web::App;
 
 my $RING = '0 0 0 2px #2273c2';
 my %EXACT_RING = map { $_ => 1 }
-  ( '.editor-stack:focus-within', '.editor-block .editor-stack:focus-within',
+  ( '.editor-block:focus-within',
+    '.editor-stack:focus-within', '.editor-block .editor-stack:focus-within',
     '.editor-title-input:focus',  '.editor-block .editor-title-input:focus' );
 
 sub _trim { my $s = shift // ''; $s =~ s/\A\s+//; $s =~ s/\s+\z//; $s =~ s/\s+/ /g; $s }
@@ -619,6 +618,7 @@ sub _focus_suppression_specificity {
     my %seat_tag = (
         '.editor-title-input:focus'   => 'input',
         '.editor-stack:focus-within'  => 'div',
+        '.editor-block:focus-within'  => 'div',
     );
     my $seat_tag = $seat_tag{$required};
     my ($element) = $target =~ /\A([a-zA-Z][\w-]*)/;
@@ -1392,7 +1392,7 @@ sub _target {
     return substr $s, $cut;
 }
 
-# Proven disjoint from a div.editor-stack and an
+# Proven disjoint from a div.editor-block, div.editor-stack and
 # input.editor-title-input, sole classes, no ids. Anything not
 # proven here may match a seat.
 sub _disjoint {
@@ -1402,7 +1402,7 @@ sub _disjoint {
     $outside =~ s/\[[^\]]*\]//g;    # attributes prove nothing here
     return 1 if $outside =~ /::/;    # a pseudo-element, outside attrs/parens, is not the seat
     return 1 if $outside =~ /#[\w-]/;
-    return 1 if grep { $_ ne 'editor-stack' && $_ ne 'editor-title-input' }
+    return 1 if grep { $_ ne 'editor-block' && $_ ne 'editor-stack' && $_ ne 'editor-title-input' }
       $outside =~ /\.([\w-]+)/g;
     my ($element) = $outside =~ /\A([a-zA-Z][\w-]*)/;
     return 1 if $element && lc $element ne 'div' && lc $element ne 'input';
@@ -1499,67 +1499,64 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
         my ($want) = @_;
         # Bare, or the one proven ancestor. Any other ancestor
         # may match nothing in the editor and counts for nothing.
+        # A ring rule must carry the accent shadow; an
+        # outline-suppression-only title rule is not a ring.
         return grep {
             my $r = $_;
             _ring_rule_selectors_supported( $r, \%EXACT_RING )
-              && grep { _focus_selector_matches( $_, $want ) } @{ $r->{selectors} }
+              && ( grep { $_->[0] eq 'box-shadow' && $_->[1] eq $RING } @{ $r->{decls} || [] } )
+              && ( grep { _focus_selector_matches( $_, $want ) } @{ $r->{selectors} } )
         } @$rules;
     };
+    my @block_focus = $find->('.editor-block:focus-within');
     my @stack_focus = $find->('.editor-stack:focus-within');
     my @title_focus = $find->('.editor-title-input:focus');
 
     my %ring_focus_seen = map { $_ => 1 } map {
         my $rule = $_;
         _ring_rule_selectors_supported( $rule, \%EXACT_RING )
+          && ( grep { $_->[0] eq 'box-shadow' && $_->[1] eq $RING } @{ $rule->{decls} || [] } )
           ? grep { $EXACT_RING{$_} && _selector_may_affect_editor_focus($_) }
             @{ $rule->{selectors} }
           : ()
     } @$rules;
-    cmp_ok( scalar keys %ring_focus_seen, '>=', 2,
-        "$name focus census premise: both editor ring selectors are recognized" );
+    is( scalar keys %ring_focus_seen, 1,
+        "$name focus census premise: one shared editor-block ring selector is recognized" );
+    ok( $ring_focus_seen{'.editor-block:focus-within'},
+        "$name focus census premise: the shared ring covers the whole editor block" );
 
-    # AC1 and AC2: the two rules, exact ring, unconditional
-    # (a media-only ring is not the ring).
-    for my $seat ( [ 'AC1 stack focus-within', \@stack_focus ],
-                   [ 'AC2 title input focus',  \@title_focus ] ) {
-        my ( $label, $found ) = @$seat;
-        my @plain = grep { !$_->{cond} } @$found;
-        is( scalar @plain, 1, "$name $label: exactly one unconditional rule" );
-        is( @plain ? ( $plain[0]{decl}{'box-shadow'} // '(none)' ) : '(no rule)', $RING,
-            "$name $label: 2px #2273c2 ring, exact" );
-        is( @plain ? ( $plain[0]{decl}{outline} // '(none declared)' ) : '(no rule)', 'none',
-            "$name $label: browser outline cleared, no double ring" );
-        # AC3, CSS half: paint only. Any layout-affecting
-        # declaration in a focus rule reds by name.
-        my %paint = map { $_ => 1 } qw(box-shadow outline outline-color outline-offset outline-style outline-width border-color);
-        my @bad = map { grep { !$paint{$_} } @{ $_->{props} } } @$found;
-        is_deeply( \@bad, [], "$name $label: no layout-affecting declaration" )
-          or diag "layout props: @bad";
-        ok( @plain && !@bad, "$name $label: ring stands and cannot shift layout" );
-    }
-
-    # AC2 multi-line arm: the title area's only cover is its
-    # stack, so that cover must stand (premise above puts it there).
-    ok( ( grep { !$_->{cond} && ( $_->{decl}{'box-shadow'} // '' ) eq $RING } @stack_focus ),
-        "$name AC2: multi-line title area covered by the stack ring" );
+    # AC1 and AC2: one wrapper ring covers every editor control,
+    # including the title input and both textarea seats.
+    my @plain_block = grep { !$_->{cond} } @block_focus;
+    is( scalar @plain_block, 1, "$name AC1/AC2: exactly one unconditional whole-block rule" );
+    is( @plain_block ? ( $plain_block[0]{decl}{'box-shadow'} // '(none)' ) : '(no rule)', $RING,
+        "$name AC1/AC2: whole block has the exact 2px #2273c2 ring" );
+    is( @plain_block ? ( $plain_block[0]{decl}{outline} // '(none declared)' ) : '(no rule)', 'none',
+        "$name AC1/AC2: wrapper outline is cleared" );
+    is( scalar @stack_focus, 0, "$name AC1: inner stack does not get a second ring" );
+    is( scalar @title_focus, 0, "$name AC2: title input does not get a second ring" );
+    my %paint = map { $_ => 1 } qw(box-shadow outline outline-color outline-offset outline-style outline-width border-color);
+    my @bad = map { grep { !$paint{$_} } @{ $_->{props} } } @block_focus;
+    is_deeply( \@bad, [], "$name AC3: whole-block focus rule has no layout-affecting declaration" )
+      or diag "layout props: @bad";
+    ok( @plain_block && !@bad, "$name AC3: block ring stands and cannot shift layout" );
 
     my @focus_layout = _focus_layout_findings($rules);
     is_deeply( \@focus_layout, [],
         "$name focus census: no focus selector that can affect editor controls changes layout" )
       or diag join "\n", @focus_layout;
 
-    for my $required ( '.editor-stack:focus-within', '.editor-title-input:focus' ) {
-        my @forced = grep { _is_forced_color_fallback( $_, $required ) } @$rules;
-        is( scalar @forced, 1, "$name forced colors: $required has one high-contrast fallback" );
-        is( lc( @forced ? ( $forced[0]{decl}{outline} // '' ) : '' ), '2px solid canvastext',
-            "$name forced colors: $required keeps a system-colour outline" );
-        is( @forced ? ( $forced[0]{decl}{'outline-offset'} // '' ) : '', '2px',
-            "$name forced colors: $required outline is separated from the control" );
-        my @forced_findings = _forced_color_outline_findings( $rules, $required );
-        is_deeply( \@forced_findings, [],
-            "$name forced colors: $required outline is valid, viewport-wide, and not overridden" )
-          or diag join "\n", @forced_findings;
-    }
+    my $required = '.editor-block:focus-within';
+    my @forced = grep { _is_forced_color_fallback( $_, $required ) } @$rules;
+    is( scalar @forced, 1, "$name forced colors: whole editor block has one high-contrast fallback" );
+    is( lc( @forced ? ( $forced[0]{decl}{outline} // '' ) : '' ), '2px solid canvastext',
+        "$name forced colors: whole editor block keeps a system-colour outline" );
+    is( @forced ? ( $forced[0]{decl}{'outline-offset'} // '' ) : '', '2px',
+        "$name forced colors: whole-block outline is separated from its border" );
+    my @forced_findings = _forced_color_outline_findings( $rules, $required );
+    is_deeply( \@forced_findings, [],
+        "$name forced colors: whole-block outline is valid, viewport-wide, and not overridden" )
+      or diag join "\n", @forced_findings;
 
     # AC4: unfocused, no ring anywhere. No rule without a focus
     # pseudo-class may carry the ring shadow on these seats.
@@ -1568,7 +1565,7 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
         next unless grep { /2273c2/ } _vals( $r, 'box-shadow' );
         for my $s ( @{ $r->{selectors} } ) {
             push @resting, $s
-              if $s =~ /editor-stack|editor-title|instruction-block-editor/
+              if $s =~ /editor-block|editor-stack|editor-title|instruction-block-editor/
               && $s !~ /:focus/;
         }
     }
@@ -1578,8 +1575,9 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     # in the stylesheet is the exact ring on an exact focus
     # selector, or proven disjoint from both seats, or it reds.
     my %exact_ring = map { $_ => 1 }
-      ( '.editor-stack:focus-within', '.editor-block .editor-stack:focus-within',
-        '.editor-title-input:focus',  '.editor-block .editor-title-input:focus' );
+      ( '.editor-block:focus-within', '.editor-stack:focus-within',
+        '.editor-block .editor-stack:focus-within', '.editor-title-input:focus',
+        '.editor-block .editor-title-input:focus' );
     my @cascade;
     for my $r (@$rules) {
         for my $s ( @{ $r->{selectors} } ) {
@@ -1637,9 +1635,9 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
 
     # AC5 census: every outline-none seat covered, unknown reds.
     my %cover = (
-        '.instruction-block-editor' => \@stack_focus,
-        '.editor-title-area'        => \@stack_focus,
-        '.editor-title-input'       => \@title_focus,
+        '.instruction-block-editor' => \@block_focus,
+        '.editor-title-area'        => \@block_focus,
+        '.editor-title-input'       => \@block_focus,
     );
     my ( $seats, $uncovered ) = _outline_none_findings( $rules, \%cover, \%exact_ring );
     ok( $seats >= 2, "$name census premise: outline-none seats actually found ($seats)" );
@@ -1665,13 +1663,12 @@ t/1228-issue716-editor-focus-ring.t - the focused editor block shows a 2px accen
 
 =head1 PURPOSE
 
-Pin issue 716: .editor-stack:focus-within and
-.editor-title-input:focus each carry exactly
+Pin issue 716: .editor-block:focus-within carries exactly
 box-shadow: 0 0 0 2px #2273c2 in the served editor CSS of both
 views, paint-only, no ring at rest, no drifted or
 focus-visible-only override in any media block, a census over
 every outline-none seat, and no JavaScript focus presentation.
-In forced-colours mode, each ring selector must receive a
+In forced-colours mode, the whole-block selector must receive a
 CanvasText outline with a 2px offset. The fail-closed CSS parser
 retains quoted, parenthesized and escaped semicolon values,
 rejects a dangling escape, splits selector lists only at
