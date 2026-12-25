@@ -69,6 +69,11 @@ Unreleased
     claims replace tokenless claims for the same pid, empty state cleanup
     avoids a false stale-generation warning, and proven descendants from the
     early census remain in the final stop verdict after reparenting.
+  - Windows wide page-reparse checks and directory-watch registration now
+    convert filesystem path bytes through the active ANSI code page. Non-ASCII
+    ancestor path bytes remain aligned across repeated saves and watch setup;
+    the UTF-8 code page uses Encode's UTF-8 name directly, and paths outside
+    the active code page are still unsupported.
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot
@@ -169,6 +174,20 @@ Unreleased
   - Make the CPAN audit disposition guards scan executable source rather than
     POD, post-data text, comments, or JavaScript; retain the required activation
     forms and fail explicitly if source scanning cannot run.
+
+  - The editor-script VM harness now models
+    scenario-scoped confirmation answers and
+    target-local focus and blur transitions.
+    Its event, DOM, clock and navigation limits
+    are named so a green cell is not read as
+    browser-level proof, and a signalled Node
+    driver is reported as a failure. Child timeout
+    and signal status are checked before JSON decode,
+    so empty output cannot hide the process failure.
+    The 64 KiB limit is identified as cumulative
+    keepalive fetch and beacon request-body budget,
+    not browser storage or eviction. t/1224 run
+    results are labelled separately from t/1191.
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in

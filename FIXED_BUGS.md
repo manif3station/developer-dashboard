@@ -89,6 +89,14 @@
   incomplete result. Collector discovery also missed a live loop after its
   state committed but pidfile publication failed; it now recognises that loop
   only from matching live state identity and scope.
+- Windows wide page-reparse checks and directory-watch registration could
+  interpret the same filesystem path bytes as UTF-8 or Latin-1, so a
+  non-ASCII ancestor could be refused on a later page save and its
+  directory watch could fail to arm. Both wide-call paths now use the active
+  Windows ACP conversion. The focused test pins CP1252 and CP932 conversions,
+  maps ACP 65001 to Encode's UTF-8 name, rejects a real reparse attribute, and
+  exercises the real Windows directory and watcher APIs on the ticket's Windows
+  workflow leg. Names outside the active ACP remain outside this change.
 
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling
@@ -204,6 +212,19 @@
 - CPAN audit guards treated POD prose, comments, and JavaScript as Perl
   activation. The gate now filters those regions before scanning and retains
   real Dancer2, XSendfile, and File::Temp activation forms.
+
+- The editor-script VM harness always accepted
+  confirmation and left blur() empty, while its
+  documented limits were incomplete. It now
+  models scenario-scoped answers and target-local
+  focus and blur transitions, and names what its
+  green cells do not prove. Child timeout and signal
+  status are checked before JSON decoding, so empty
+  output cannot mask a child failure or be reported as
+  a misleading malformed-JSON error. The 64 KiB model
+  is the cumulative keepalive fetch and beacon
+  request-body budget, not browser storage or eviction;
+  the t/1224 run is labelled separately from t/1191.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
