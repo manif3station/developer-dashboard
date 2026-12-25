@@ -743,6 +743,29 @@ sub _forced_color_outline_findings {
     return @findings;
 }
 
+# _inner_forced_indicator_findings($rules)
+# Find visible forced-colours indicators left on inner editor seats after the
+# whole-block ring is enabled. Input: parsed CSS rules. Output: finding strings.
+sub _inner_forced_indicator_findings {
+    my ($rules) = @_;
+    my @findings;
+    for my $rule ( @{$rules} ) {
+        next if !_condition_has_forced_colors_active( $rule->{cond} // '' );
+        for my $selector ( @{ $rule->{selectors} || [] } ) {
+            next if $selector !~ /(?:\.editor-stack:focus-within|\.editor-title-input:focus)\z/;
+            for my $declaration ( @{ $rule->{decls} || [] } ) {
+                my ( $property, $value ) = @{$declaration};
+                my $visible_shadow = $property eq 'box-shadow' && $value ne 'none';
+                my $visible_outline = $property =~ /\Aoutline(?:-[\w-]+)?\z/
+                  && !_outline_value_suppresses( $property, $value );
+                push @findings, "$selector $property: $value"
+                  if $visible_shadow || $visible_outline;
+            }
+        }
+    }
+    return @findings;
+}
+
 # _outline_top_level_tokens($value)
 # Splits an outline shorthand at whitespace outside CSS functions and strings.
 # Input: outline declaration value string. Output: lower-case top-level tokens.
@@ -1269,6 +1292,26 @@ is_deeply(
     ],
     'an existing fallback finding does not hide a later higher-specificity override'
 );
+my @inner_forced_indicator_fixture = (
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-stack:focus-within'],
+        decls     => [ [ outline => '2px solid CanvasText' ] ],
+    },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-block .editor-title-input:focus'],
+        decls     => [ [ 'box-shadow' => $RING ] ],
+    },
+);
+is_deeply(
+    [ _inner_forced_indicator_findings( \@inner_forced_indicator_fixture ) ],
+    [
+        '.editor-stack:focus-within outline: 2px solid CanvasText',
+        '.editor-block .editor-title-input:focus box-shadow: 0 0 0 2px #2273c2',
+    ],
+    'forced-colours census identifies inner indicators that would double-ring the whole block'
+);
 
 my @layout_findings = _focus_layout_findings(
     [
@@ -1535,6 +1578,19 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
         "$name AC1/AC2: wrapper outline is cleared" );
     is( scalar @stack_focus, 0, "$name AC1: inner stack does not get a second ring" );
     is( scalar @title_focus, 0, "$name AC2: title input does not get a second ring" );
+    my @title_native_outline_clear;
+    for my $rule ( @{$rules} ) {
+        next if $rule->{cond};
+        my $title_selector = grep { $_ eq '.editor-title-input' }
+          @{ $rule->{selectors} || [] };
+        my $native_outline_none = grep {
+            $_->[0] eq 'outline' && lc( $_->[1] // '' ) eq 'none'
+        } @{ $rule->{decls} || [] };
+        push @title_native_outline_clear, $rule
+          if $title_selector && $native_outline_none;
+    }
+    is( scalar @title_native_outline_clear, 1,
+        "$name AC2: title input clears its native outline under the shared block ring" );
     my %paint = map { $_ => 1 } qw(box-shadow outline outline-color outline-offset outline-style outline-width border-color);
     my @bad = map { grep { !$paint{$_} } @{ $_->{props} } } @block_focus;
     is_deeply( \@bad, [], "$name AC3: whole-block focus rule has no layout-affecting declaration" )
@@ -1557,6 +1613,10 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     is_deeply( \@forced_findings, [],
         "$name forced colors: whole-block outline is valid, viewport-wide, and not overridden" )
       or diag join "\n", @forced_findings;
+    my @inner_forced_indicators = _inner_forced_indicator_findings($rules);
+    is_deeply( \@inner_forced_indicators, [],
+        "$name forced colors: no second inner focus indicator is allowed" )
+      or diag join "\n", @inner_forced_indicators;
 
     # AC4: unfocused, no ring anywhere. No rule without a focus
     # pseudo-class may carry the ring shadow on these seats.
@@ -1574,10 +1634,7 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     # Cascade, structural: every box-shadow or visible outline
     # in the stylesheet is the exact ring on an exact focus
     # selector, or proven disjoint from both seats, or it reds.
-    my %exact_ring = map { $_ => 1 }
-      ( '.editor-block:focus-within', '.editor-stack:focus-within',
-        '.editor-block .editor-stack:focus-within', '.editor-title-input:focus',
-        '.editor-block .editor-title-input:focus' );
+    my %exact_ring = ( '.editor-block:focus-within' => 1 );
     my @cascade;
     for my $r (@$rules) {
         for my $s ( @{ $r->{selectors} } ) {
