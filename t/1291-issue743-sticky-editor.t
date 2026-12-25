@@ -47,6 +47,17 @@ ok( defined $html && !ref $html, 'the editor response body is available' );
 
 my ($css) = $html =~ m{<style>(.*?)</style>}s;
 ok( defined $css, 'the served editor stylesheet is available' );
+my $nested_css = '@media (max-width: 900px) { :root { --height: 90px; } .editor-rail { position: static; } }';
+is(
+    css_media_block( $nested_css, qr/\@media\s*\(max-width:\s*900px\)/ ),
+    $nested_css,
+    'media-block extraction includes nested CSS rules through its matching brace',
+);
+is(
+    css_media_block( '@media print { .editor-rail { position: static; }', qr/\@media\s+print/ ),
+    undef,
+    'media-block extraction rejects an incomplete CSS block',
+);
 like( $css // '', qr/\.editor-topbar\s*\{[^}]*position:\s*sticky\s*;[^}]*top:\s*0\s*;[^}]*z-index:\s*20\s*;/s,
     'the unchanged editor top bar sticks at the top above editor content' );
 like( $css // '', qr/\.instruction-block-editor\s*\{[^}]*scroll-margin-top:\s*calc\(var\(--editor-topbar-height\)\s*\+\s*8px\)\s*;/s,
@@ -61,14 +72,43 @@ like( $css // '', qr/--editor-topbar-height:\s*90px\s*;/,
     'phone focus offset uses the measured phone top-bar height' );
 like( $css // '', qr/\@media\s*\(min-width:\s*901px\)\s*\{[^}]*\.editor-rail\s*\{[^}]*position:\s*sticky\s*;[^}]*top:\s*var\(--editor-topbar-height\)\s*;[^}]*max-height:\s*calc\(100vh\s*-\s*var\(--editor-topbar-height\)\)\s*;[^}]*overflow-y:\s*auto\s*;/s,
     'desktop rail sticks below the bar and scrolls within the remaining viewport' );
-unlike( $css // '', qr/\@media\s*\(max-width:\s*900px\)[^{]*\{[^}]*\.editor-rail[^}]*position:\s*sticky/s,
+my $phone_css = css_media_block( $css // '', qr/\@media\s*\(max-width:\s*900px\)/ );
+ok( defined $phone_css, 'the complete phone media block is available' );
+unlike( $phone_css // '', qr/\.editor-rail\s*\{[^}]*position:\s*sticky/s,
     'phone rail keeps its existing non-sticky layout' );
-like( $css // '', qr/\@media\s+print\s*\{[^}]*\.editor-topbar\s*\{[^}]*position:\s*static\s*;/s,
+my $print_css = css_media_block( $css // '', qr/\@media\s+print/ );
+ok( defined $print_css, 'the complete print media block is available' );
+like( $print_css // '', qr/\.editor-topbar\s*\{[^}]*position:\s*static\s*;/s,
     'printing keeps the top bar in normal document flow' );
-like( $css // '', qr/\.editor-rail\s*\{[^}]*position:\s*static\s*;[^}]*max-height:\s*none\s*;[^}]*overflow:\s*visible\s*;/s,
+like( $print_css // '', qr/\.editor-rail\s*\{[^}]*position:\s*static\s*;[^}]*max-height:\s*none\s*;[^}]*overflow:\s*visible\s*;/s,
     'printing keeps the rail in normal flow without its viewport scroll box' );
 
 done_testing();
+
+# Extract one complete CSS media block from a stylesheet.
+# Input: stylesheet text and a regular expression matching the media header.
+# Output: the balanced media block, or undef when it is absent or incomplete.
+sub css_media_block {
+    my ( $stylesheet, $header_pattern ) = @_;
+    return undef unless defined $stylesheet && defined $header_pattern;
+
+    if ( $stylesheet =~ /($header_pattern\s*\{)/s ) {
+        my $block_start = $-[0];
+        my $opening_brace = $+[0] - 1;
+        my $depth = 0;
+        for my $position ( $opening_brace .. length($stylesheet) - 1 ) {
+            my $character = substr( $stylesheet, $position, 1 );
+            $depth++ if $character eq '{';
+            if ( $character eq '}' ) {
+                $depth--;
+                return substr( $stylesheet, $block_start, $position - $block_start + 1 )
+                    if $depth == 0;
+            }
+        }
+    }
+    return undef;
+}
+
 
 __END__
 
