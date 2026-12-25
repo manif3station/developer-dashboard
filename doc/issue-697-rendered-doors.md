@@ -21,9 +21,9 @@ dispatch resolves the longest installed skill prefix. View Source uses
 When a `/skill` URL ends at a nested child skill, it opens that child's index
 instead of treating the child name as a route on its parent. A bare top-level
 `/skill/<name>` route remains unavailable.
-The action links for a nested skill whose route tail is empty keep the bare
-nested skill URL, so a deeper installed skill named `index` cannot take over
-Share or View Source.
+When a saved bookmark or provider shadows the `/app` alias, action links for a
+nested skill whose route tail is empty keep the bare nested skill URL, so a
+deeper installed skill named `index` cannot take over Share or View Source.
 If legacy `/app` `bookmarks` handling would select another dashboard, the
 explicit skill route remains the Share and View Source target and Edit is
 omitted.

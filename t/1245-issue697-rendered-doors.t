@@ -1096,8 +1096,9 @@ as their Share hrefs. When an explicit /skill route shares its
 /app alias with a structured or raw URL bookmark, Share stays
 on the skill route and View Source uses that route's source mode.
 When only a provider owns the /app render alias, Edit remains
-available and opens the same skill document. For a nested child
-skill with an empty route tail and a deeper child named index,
+available and opens the same skill document. When the app alias
+is shadowed, a nested child skill with an empty route tail and a
+deeper child named index
 Share and View Source retain the bare nested skill URL and follow
 back to that same index.
 When that provider alias also has a saved URL bookmark, Share stays

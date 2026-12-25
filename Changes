@@ -9,7 +9,7 @@ Unreleased
     route; malformed provider inventories warn while retaining that route.
     When only a provider owns the rendered alias, the editor link remains
     because the editor route still resolves to the skill document. Nested
-    child skill URLs now keep their bare path when selecting the child's
+    child skill URLs with a shadowed /app alias now keep their bare path when selecting the child's
     index, so a deeper skill named index cannot steal Share or View Source.
     Bare top-level skill routes remain unchanged.
     The Issue 697 regression covers these cases; its reserved AUX fixture

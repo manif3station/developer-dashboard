@@ -800,10 +800,11 @@ different dashboard, Share and View Source stay on the explicit skill route
 and Edit is omitted. Nested skill identities dispatch by longest installed
 prefix. A `/skill` URL ending at a nested child skill serves that child's
 index instead of a same-named parent route; a bare top-level
-`/skill/<name>` route remains unavailable. A nested skill whose route
-tail is empty keeps its bare `/skill` URL for Share and View Source, so a
-deeper installed skill named `index` cannot take over those links. Registered
-page providers also reserve their `/app` aliases, so explicit skill Share
+`/skill/<name>` route remains unavailable. When a saved bookmark or
+provider shadows its `/app` alias, a nested skill whose route tail is empty
+keeps its bare `/skill` URL for Share and View Source, so a deeper installed
+skill named `index` cannot take over those links. Registered page providers
+also reserve their `/app` aliases, so explicit skill Share
 links do not open a provider page. If only a provider owns the rendered alias
 and no saved bookmark does, Edit remains because its editor route still
 resolves to the skill document. Malformed provider inventories warn and keep
