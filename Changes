@@ -247,7 +247,8 @@ Unreleased
     links keep the render route; ordinary Share
     URLs remain unchanged.
     An explicit /skill render keeps Share and View Source
-    on the skill when a saved bookmark shadows its /app alias;
+    on the skill when a structured or raw URL saved bookmark
+    shadows its /app alias, including nested skill dashboard paths;
     the Edit link is omitted when its route would open the bookmark.
 
 6.58  2026-12-12

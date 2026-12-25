@@ -2953,6 +2953,20 @@ sub _saved_page_exists {
     return eval { $self->{pages}->load_saved_page($id); 1 } ? 1 : 0;
 }
 
+# _saved_bookmark_entry_exists($id)
+# Checks whether a raw saved bookmark entry occupies one app route alias.
+# Input: saved page id string.
+# Output: true when the saved entry can be read, including raw URL entries.
+sub _saved_bookmark_entry_exists {
+    my ( $self, $id ) = @_;
+    return 0 if !defined $id || $id eq '';
+    my $pages = $self->{pages};
+    return 0 if !$pages || !$pages->can('read_saved_entry');
+    my ( $entry, $read_ok );
+    $read_ok = eval { $entry = $pages->read_saved_entry($id); 1 };
+    return $read_ok && defined $entry ? 1 : 0;
+}
+
 # _named_page_exists($id)
 # Issue 612: a page standing under an /app id, saved bookmark or
 # smart-routed skill page alike - the same resolution the editor
@@ -3037,7 +3051,7 @@ sub _decorate_skill_page_routes {
 
     my $page_url = $self->_saved_page_href($page_id);
     if ( defined $args{skill_name} && defined $args{route_path}
-        && $self->_saved_page_exists($page_id) ) {
+        && $self->_saved_bookmark_entry_exists($page_id) ) {
         my $skill_url = $self->_skill_route_href( $args{skill_name}, $args{route_path} );
         if ( $skill_url ne '' ) {
             $page->{meta}{render_route} = $skill_url;

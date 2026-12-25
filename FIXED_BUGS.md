@@ -280,9 +280,9 @@
   dd_render=1 when a page id ends in /source or
   /edit, preventing the route suffix from opening
   the source or editor route instead of the render. An explicit /skill page
-  also keeps its render and source links on the skill when a saved bookmark
-  shadows its /app alias; it omits Edit when that route would open the saved
-  document.
+  also keeps its render and source links on the skill when a structured or raw
+  URL bookmark shadows its /app alias, including nested skill dashboard paths;
+  it omits Edit when that route would open the saved document or redirect.
 
 
 ## 6.57

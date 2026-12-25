@@ -79,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 287;
+use Test::More tests => 296;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -409,6 +409,51 @@ for my $suffix (qw(source edit)) {
     my $saved_render = _req( path => "/app/$collision_id", method => 'GET' );
     ok( index( $saved_render->[2], 'ran697-42-saved-shadow' ) >= 0,
         '697 shadowed skill: saved-bookmark precedence remains unchanged on /app' );
+}
+
+# A raw URL bookmark can occupy the same alias without loading as a page
+# document. Its /app route redirects, but an explicit /skill render and its
+# source door must remain attached to the skill.
+{
+    my $raw_id = 'skillrawshadow697/nested697/page697';
+    my $raw_text = _instruction( $raw_id, 'skill-raw-shadow' );
+    my $raw_skill_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'skillrawshadow697', 'dashboards', 'nested697' );
+    make_path($raw_skill_dir);
+    my $raw_skill_file = File::Spec->catfile( $raw_skill_dir, 'page697' );
+    open my $raw_skill_fh, '>', $raw_skill_file or die "write $raw_skill_file: $!";
+    print {$raw_skill_fh} $raw_text;
+    close $raw_skill_fh or die "close $raw_skill_file: $!";
+
+    my $raw_bookmark_dir = File::Spec->catdir( $paths->dashboards_root, 'skillrawshadow697', 'nested697' );
+    make_path($raw_bookmark_dir);
+    my $raw_bookmark = File::Spec->catfile( $raw_bookmark_dir, 'page697' );
+    open my $raw_bookmark_fh, '>', $raw_bookmark or die "write $raw_bookmark: $!";
+    print {$raw_bookmark_fh} "https://example.invalid/raw-shadow697\n";
+    close $raw_bookmark_fh or die "close $raw_bookmark: $!";
+
+    my $skill_route = "/skill/$raw_id";
+    my $render = _req( path => $skill_route, method => 'GET' );
+    is( $render->[0], 200, '697 raw-shadowed skill: explicit render answers 200' );
+    ok( index( $render->[2], 'ran697-42-skill-raw-shadow' ) >= 0,
+        '697 raw-shadowed skill: explicit route renders the skill document' );
+    my @share = _by_id( $render->[2], 'share-url' );
+    my @source = _by_id( $render->[2], 'view-source-url' );
+    is( $share[0] ? $share[0]{href} : '(none)', $skill_route,
+        '697 raw-shadowed skill: Share stays on the explicit skill render' );
+    is( $source[0] ? $source[0]{href} : '(none)', "$skill_route?mode=source",
+        '697 raw-shadowed skill: View Source stays on the skill document' );
+    is( scalar _by_label( $render->[2], 'Edit this page' ), 0,
+        '697 raw-shadowed skill: no Edit door points at the raw URL bookmark' );
+    my $source_response = _req( path => $skill_route, query => 'mode=source', method => 'GET' );
+    is( $source_response->[0], 200,
+        '697 raw-shadowed skill: following View Source answers 200' );
+    ok( index( $source_response->[2], 'TITLE: Pin697 skill-raw-shadow' ) >= 0,
+        '697 raw-shadowed skill: source contains the skill, not a redirect target' );
+    my $saved_response = _req( path => "/app/$raw_id", method => 'GET' );
+    is( $saved_response->[0], 302,
+        '697 raw-shadowed skill: the saved bookmark keeps its own /app redirect' );
+    is( $saved_response->[3]{Location}, 'https://example.invalid/raw-shadow697',
+        '697 raw-shadowed skill: explicit skill routing does not change saved precedence' );
 }
 
 # Skill index: the canonical single-segment entry,
