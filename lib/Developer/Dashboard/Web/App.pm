@@ -3266,6 +3266,7 @@ sub _edit_html {
     }
     .editor-title-input {
       width: 100%;
+      scroll-margin-top: calc(var(--editor-topbar-height) + 8px);
       border: 0;
       padding: 12px 14px;
       font-family: Arial, Helvetica, sans-serif;
