@@ -11,6 +11,10 @@ Unreleased
     select the child's index without changing bare top-level skill routes.
     The Issue 697 regression covers these cases; its reserved AUX fixture
     skips seven assertions on Windows, where AUX is a device name.
+  - Rendered pages now use print-only rules to hide the product dashboard
+    chrome, set the product page background to white, and remove the product
+    card shadow. User-authored header, navigation, and other content are not
+    targeted, and editor and screen styling remain unchanged.
 
   - Collector loop children now wait for their committed identity before the
     first worker tick. Stale loop cleanup serialises with successor
