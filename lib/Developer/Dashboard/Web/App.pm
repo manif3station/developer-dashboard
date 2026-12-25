@@ -9264,11 +9264,12 @@ It exists because the dashboard browser surface is large and security-sensitive.
 Use this file when changing browser routes, helper login behavior, page render/source/edit flows, saved Ajax endpoints, or the runtime JSON and HTML responses for dashboard workspaces.
 
 The free-form bookmark editor's focus indicators are emitted with the editor
-page styles here. Preserve the ordinary 2px blue shadow ring on the editor
-stack and single-line title field. In forced-colours mode, retain the
-system-colour outline fallback because browsers may suppress box shadows.
-The focused regression test checks both editor views, the CSS selector and
-declaration parsing, editor-affecting layout changes, and outline suppression.
+page styles here. Preserve the ordinary 2px blue shadow ring on the whole
+C<.editor-block>, including its label and editor surface. In forced-colours
+mode, retain the system-colour outline fallback on that wrapper because
+browsers may suppress box shadows. The focused regression test checks both
+editor views, the CSS selector and declaration parsing, editor-affecting
+layout changes, and duplicate outline suppression on the title input.
 
 =head1 HOW TO USE
 

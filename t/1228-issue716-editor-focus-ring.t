@@ -752,14 +752,42 @@ sub _inner_forced_indicator_findings {
     for my $rule ( @{$rules} ) {
         next if !_condition_has_forced_colors_active( $rule->{cond} // '' );
         for my $selector ( @{ $rule->{selectors} || [] } ) {
-            next if $selector !~ /(?:\.editor-stack:focus-within|\.editor-title-input:focus)\z/;
+            next if $selector !~ /(?:\.editor-stack|\.editor-title-input|\.editor-title-area|\.instruction-block-editor)[^,]*:focus(?:-within|-visible)?/i;
             for my $declaration ( @{ $rule->{decls} || [] } ) {
                 my ( $property, $value ) = @{$declaration};
-                my $visible_shadow = $property eq 'box-shadow' && $value ne 'none';
-                my $visible_outline = $property =~ /\Aoutline(?:-[\w-]+)?\z/
-                  && !_outline_value_suppresses( $property, $value );
+                my $normal_property = lc( $property // '' );
+                my $normal_value = lc( $value // '' );
+                $normal_value =~ s/\s*!\s*important\s*\z//;
+                $normal_value =~ s/\A\s+|\s+\z//g;
+                my $visible_shadow = $normal_property eq 'box-shadow' && $normal_value ne 'none';
+                my $visible_outline = $normal_property =~ /\Aoutline(?:-[\w-]+)?\z/
+                  && !_outline_value_suppresses( $normal_property, $normal_value );
                 push @findings, "$selector $property: $value"
                   if $visible_shadow || $visible_outline;
+            }
+        }
+    }
+    return @findings;
+}
+
+# _title_input_visible_outline_findings($rules)
+# Find visible outlines that can target the editor title input and duplicate
+# its enclosing block ring. Input: parsed CSS rules. Output: finding strings.
+sub _title_input_visible_outline_findings {
+    my ($rules) = @_;
+    my @findings;
+    for my $rule ( @{$rules} ) {
+        for my $selector ( @{ $rule->{selectors} || [] } ) {
+            next if $selector !~ /(?:\.editor-title-input|\binput\b|\*)/i;
+            for my $declaration ( @{ $rule->{decls} || [] } ) {
+                my ( $property, $value ) = @{$declaration};
+                my $normal_property = lc( $property // '' );
+                next if $normal_property !~ /\Aoutline(?:-[\w-]+)?\z/;
+                my $normal_value = lc( $value // '' );
+                $normal_value =~ s/\s*!\s*important\s*\z//;
+                $normal_value =~ s/\A\s+|\s+\z//g;
+                next if _outline_value_suppresses( $normal_property, $normal_value );
+                push @findings, "$selector $property: $value";
             }
         }
     }
@@ -1303,14 +1331,74 @@ my @inner_forced_indicator_fixture = (
         selectors => ['.editor-block .editor-title-input:focus'],
         decls     => [ [ 'box-shadow' => $RING ] ],
     },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['div.editor-stack:focus-within > textarea'],
+        decls     => [ [ 'Box-Shadow' => $RING ] ],
+    },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-title-area:focus-within'],
+        decls     => [ [ outline => '2px solid CanvasText' ] ],
+    },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.instruction-block-editor:focus-visible'],
+        decls     => [ [ outline => '1px solid CanvasText' ] ],
+    },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-stack:focus-within'],
+        decls     => [ [ 'Box-Shadow' => 'NONE !important' ] ],
+    },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-title-input:focus'],
+        decls     => [ [ 'OUTLINE' => 'none !important' ] ],
+    },
+    {
+        cond      => '@media (forced-colors: none)',
+        selectors => ['.editor-stack:focus-within'],
+        decls     => [ [ outline => '2px solid CanvasText' ] ],
+    },
+    {
+        cond      => '',
+        selectors => ['.editor-title-area:focus-within'],
+        decls     => [ [ 'box-shadow' => $RING ] ],
+    },
 );
 is_deeply(
     [ _inner_forced_indicator_findings( \@inner_forced_indicator_fixture ) ],
     [
         '.editor-stack:focus-within outline: 2px solid CanvasText',
         '.editor-block .editor-title-input:focus box-shadow: 0 0 0 2px #2273c2',
+        'div.editor-stack:focus-within > textarea Box-Shadow: 0 0 0 2px #2273c2',
+        '.editor-title-area:focus-within outline: 2px solid CanvasText',
+        '.instruction-block-editor:focus-visible outline: 1px solid CanvasText',
     ],
-    'forced-colours census identifies inner indicators that would double-ring the whole block'
+    'forced-colours census finds broad inner selectors and ignores hidden and inapplicable indicators'
+);
+my @title_outline_fixture = (
+    {
+        cond      => '',
+        selectors => ['.editor-title-input'],
+        decls     => [ [ outline => 'none' ] ],
+    },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-block:focus-within'],
+        decls     => [ [ outline => '2px solid CanvasText' ] ],
+    },
+    {
+        cond      => '',
+        selectors => ['.editor-block .editor-title-input:focus'],
+        decls     => [ [ outline => 'auto' ] ],
+    },
+);
+is_deeply(
+    [ _title_input_visible_outline_findings( \@title_outline_fixture ) ],
+    ['.editor-block .editor-title-input:focus outline: auto'],
+    'title native-outline census catches visible input overrides and ignores the wrapper ring'
 );
 
 my @layout_findings = _focus_layout_findings(
@@ -1589,8 +1677,12 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
         push @title_native_outline_clear, $rule
           if $title_selector && $native_outline_none;
     }
-    is( scalar @title_native_outline_clear, 1,
+    cmp_ok( scalar @title_native_outline_clear, '>=', 1,
         "$name AC2: title input clears its native outline under the shared block ring" );
+    my @title_outline_overrides = _title_input_visible_outline_findings($rules);
+    is_deeply( \@title_outline_overrides, [],
+        "$name AC2: no later or conditional rule paints a second native title outline" )
+      or diag join "\n", @title_outline_overrides;
     my %paint = map { $_ => 1 } qw(box-shadow outline outline-color outline-offset outline-style outline-width border-color);
     my @bad = map { grep { !$paint{$_} } @{ $_->{props} } } @block_focus;
     is_deeply( \@bad, [], "$name AC3: whole-block focus rule has no layout-affecting declaration" )
