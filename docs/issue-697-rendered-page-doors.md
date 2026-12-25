@@ -9,7 +9,10 @@ Saved rendered pages expose three separate actions:
 Disk-backed smart-routed skill pages use the same routes. Nested ids retain
 their path segments, and encoded characters are escaped once. Nested skill
 names keep all name segments and explicit routes dispatch to the longest
-installed skill prefix. If a saved bookmark shadows an explicit skill route's
+installed skill prefix. A `/skill` URL ending at a nested child skill serves
+that child's index instead of a same-named parent route; a bare top-level
+`/skill/<name>` route remains unavailable. If a saved bookmark shadows an
+explicit skill route's
 `/app` alias, or a child skill owns a parent dashboard's longer alias, Share
 and View Source stay on the explicit skill route; Edit is omitted when its
 alias opens another document. A custom route remains the Share and View Source

@@ -15,6 +15,9 @@ route. The same applies when a child skill owns the longer `/app` prefix of an
 explicit parent dashboard route. Nested skill names retain every segment, and
 dispatch resolves the longest installed skill prefix. View Source uses
 `mode=source`, which reads the selected skill document without executing it.
+When a `/skill` URL ends at a nested child skill, it opens that child's index
+instead of treating the child name as a route on its parent. A bare top-level
+`/skill/<name>` route remains unavailable.
 If legacy `/app` `bookmarks` handling would select another dashboard, the
 explicit skill route remains the Share and View Source target and Edit is
 omitted.

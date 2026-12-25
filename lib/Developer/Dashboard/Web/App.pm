@@ -1220,10 +1220,11 @@ sub dispatch_request {
     if ( $path =~ m{^/skill/(.+)$} ) {
         my @segments = grep { $_ ne '' } split m{/+}, $1;
         my $spec = $self->_resolve_skill_route_spec(@segments);
-        if ( $spec && @{ $spec->{route_segments} || [] } ) {
+        my @route_segments = $spec ? @{ $spec->{route_segments} || [] } : ();
+        if ( $spec && ( @route_segments || $spec->{skill_name} =~ m{/} ) ) {
             return $self->skill_route_response(
                 skill_name => $spec->{skill_name},
-                route      => join( '/', @{ $spec->{route_segments} } ),
+                route      => @route_segments ? join( '/', @route_segments ) : 'index',
                 %args,
             );
         }

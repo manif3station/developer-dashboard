@@ -283,9 +283,11 @@
   also keeps its render and source links on the intended skill when a saved
   bookmark occupies or invalidates its /app alias, or a child skill owns the
   longer smart route. Nested skill identities dispatch by longest installed
-  prefix. It omits Edit when its alias is invalid or resolves to another
-  document. Legacy `/app` `bookmarks` handling is included in alias resolution,
-  so a skill dashboard whose alias would consume that prefix keeps Share and
+  prefix. A route ending at a nested child now serves that child's index
+  instead of a same-named parent route; a bare top-level skill route remains
+  unavailable. It omits Edit when its alias is invalid or resolves to another
+  document. Legacy `/app` `bookmarks` handling is included in alias
+  resolution, so a skill dashboard whose alias would consume that prefix keeps Share and
   View Source on its explicit route. Raw URL editor routes retain their 409
   response. Custom routes keep their Share and View Source target when the
   /app alias selects a child skill, with decoded path segments encoded once.

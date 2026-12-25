@@ -79,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 355;
+use Test::More tests => 362;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -408,6 +408,7 @@ for my $suffix (qw(source edit)) {
     is( $after_render->{A}, $before->{A} + 1,
         '697 shadowed skill: the explicit route executed the skill once' );
 
+    my $saved_before_source = _counts('saved-shadow');
     my $source_response = _req( path => $skill_route, query => 'mode=source', method => 'GET' );
     is( $source_response->[0], 200,
         '697 shadowed skill: its direct source route answers 200' );
@@ -415,6 +416,8 @@ for my $suffix (qw(source edit)) {
         '697 shadowed skill: source contains the skill document, not the saved bookmark' );
     is_deeply( _counts('skill-shadow'), $after_render,
         '697 shadowed skill: reading source executes neither document' );
+    is_deeply( _counts('saved-shadow'), $saved_before_source,
+        '697 shadowed skill: reading source leaves the saved bookmark unexecuted' );
 
     my $saved_render = _req( path => "/app/$collision_id", method => 'GET' );
     ok( index( $saved_render->[2], 'ran697-42-saved-shadow' ) >= 0,
@@ -483,6 +486,19 @@ for my $suffix (qw(source edit)) {
     print {$nested_fh} $nested_text;
     close $nested_fh or die "close $nested_file: $!";
 
+    my $parent_child_file = File::Spec->catfile( $parent_dashboards, 'child697' );
+    open my $parent_child_fh, '>', $parent_child_file or die "write $parent_child_file: $!";
+    print {$parent_child_fh} _instruction( $nested_skill, 'nested-parent-child-route' );
+    close $parent_child_fh or die "close $parent_child_file: $!";
+    my $parent_index_file = File::Spec->catfile( $parent_dashboards, 'index' );
+    open my $parent_index_fh, '>', $parent_index_file or die "write $parent_index_file: $!";
+    print {$parent_index_fh} _instruction( 'parent697', 'nested-parent-index' );
+    close $parent_index_fh or die "close $parent_index_file: $!";
+    my $nested_index_file = File::Spec->catfile( $child_dashboards, 'index' );
+    open my $nested_index_fh, '>', $nested_index_file or die "write $nested_index_file: $!";
+    print {$nested_index_fh} _instruction( $nested_skill, 'nested-child-index' );
+    close $nested_index_fh or die "close $nested_index_file: $!";
+
     my $nested_bookmark_dir = File::Spec->catdir( $paths->dashboards_root, 'parent697', 'child697' );
     make_path($nested_bookmark_dir);
     my $nested_bookmark = File::Spec->catfile( $nested_bookmark_dir, 'page697' );
@@ -508,6 +524,15 @@ for my $suffix (qw(source edit)) {
     my $source_response = _req( path => '/skill/parent697/child697/bookmarks/page697', query => 'mode=source', method => 'GET' );
     ok( $source_response->[0] == 200 && index( $source_response->[2], 'TITLE: Pin697 nested-skill-name' ) >= 0,
         '697 nested skill shadow: following View Source reads the child skill file' );
+
+    my $nested_index = _req( path => '/skill/parent697/child697', method => 'GET' );
+    is( $nested_index->[0], 200, '697 nested skill index: explicit route answers 200' );
+    ok( index( $nested_index->[2], 'ran697-42-nested-child-index' ) >= 0,
+        '697 nested skill index: empty route tail dispatches to the child index' );
+    ok( index( $nested_index->[2], 'ran697-42-nested-parent-child-route' ) < 0,
+        '697 nested skill index: empty route tail does not dispatch to the parent child route' );
+    my $parent_index = _req( path => '/skill/parent697', method => 'GET' );
+    is( $parent_index->[0], 404, '697 nested skill index: bare parent route remains unavailable' );
 }
 
 # A skill page name that the saved-page store rejects remains usable through
@@ -569,7 +594,7 @@ SKIP: {
         no warnings 'redefine';
         local *Developer::Dashboard::PageStore::read_saved_entry = sub {
             my ( $pages, $id ) = @_;
-            die "Invalid page path\n" if defined $id && $id eq $page_id;
+            die "permission denied reading saved entry\n" if defined $id && $id eq $page_id;
             return $original_read->(@_);
         };
         local $SIG{__WARN__} = sub { push @warnings, @_ };
@@ -596,8 +621,8 @@ SKIP: {
     ok( $source_ok && $source_response->[0] == 200
           && index( $source_response->[2], 'TITLE: Pin697 unreadable-alias' ) >= 0,
         '697 unreadable saved alias: explicit source route remains readable' );
-    like( join( '', @warnings ), qr/Invalid page path/,
-        '697 unreadable saved alias: the saved-entry read failure remains visible' );
+    like( join( '', @warnings ), qr/Unable to inspect saved page alias.*permission denied/,
+        '697 unreadable saved alias: the generic saved-entry read failure remains visible' );
 }
 
 # A parent skill's explicit bookmarks route remains unambiguous when an
@@ -700,8 +725,18 @@ SKIP: {
     close $parent_fh or die "close $parent_file: $!";
     my $child_file = File::Spec->catfile( $child_dir, 'page697' );
     open my $child_fh, '>', $child_file or die "write $child_file: $!";
-    print {$child_fh} _instruction( "$skill/$child/page697", 'custom-child-route' );
+    print {$child_fh} _instruction( "$skill/$child/child-page697", 'custom-child-route' );
     close $child_fh or die "close $child_file: $!";
+    my $child_alias_dir = File::Spec->catdir( $paths->dashboards_root, $child );
+    make_path($child_alias_dir);
+    my $child_alias_file = File::Spec->catfile( $child_alias_dir, 'page697' );
+    open my $child_alias_fh, '>', $child_alias_file or die "write $child_alias_file: $!";
+    print {$child_alias_fh} _instruction( "$child/page697", 'custom-child-alias' );
+    close $child_alias_fh or die "close $child_alias_file: $!";
+    my $child_render = _req( path => "/app/$child/page697", method => 'GET' );
+    is( $child_render->[0], 200, '697 custom child control: distinct child alias answers 200' );
+    ok( index( $child_render->[2], 'ran697-42-custom-child-alias' ) >= 0,
+        '697 custom child control: /app/$child/page697 opens the distinct alias target' );
     for my $extra ( [ 'hash-route697', 'custom-hash-route' ], [ 'percent-route697', 'custom-percent-route' ] ) {
         my $file = File::Spec->catfile( $parent_dir, $extra->[0] );
         open my $fh, '>', $file or die "write $file: $!";
@@ -720,8 +755,11 @@ SKIP: {
         '697 custom parent route: Share preserves the custom route' );
     is( $source[0] ? $source[0]{href} : '(none)', "$route?mode=source",
         '697 custom parent route: View Source preserves the custom route' );
-    is( scalar _by_label( $render->[2], 'Edit this page' ), 0,
-        '697 custom parent route: Edit does not target the child dashboard' );
+    my $child_edit_href = "/app/$child/page697/edit";
+    my @child_edit_links = grep { ( $_->{href} || '' ) eq $child_edit_href }
+      _by_label( $render->[2], 'Edit this page' );
+    ok( !@child_edit_links,
+        '697 custom parent route: Edit does not target the distinct child dashboard' );
     my $shared = _req( path => $share[0]{href}, method => 'GET' );
     ok( $shared->[0] == 200 && index( $shared->[2], 'ran697-42-custom-parent-route' ) >= 0,
         '697 custom parent route: following Share stays on the parent dashboard' );
@@ -945,7 +983,9 @@ as their Share hrefs. When an explicit /skill route shares its
 /app alias with a structured or raw URL bookmark, Share stays
 on the skill route and View Source uses that route's source mode.
 For a nested skill parent/child, dispatch resolves the complete
-installed skill prefix. A reserved ID such as reports/aux still
+installed skill prefix; a URL ending at the child opens its index and does not
+fall back to a same-named parent route, while a bare top-level route stays 404.
+A reserved ID such as reports/aux still
 uses explicit Share and View Source links when saved-page validation
 rejects the /app alias. A parent's /skill/parent/bookmarks/child/page
 route remains distinct from the installed parent/child skill's own
