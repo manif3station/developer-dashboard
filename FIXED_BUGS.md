@@ -211,7 +211,9 @@
   longer escape the suppression census. The check
   also rejects support-conditional or layered
   fallbacks and catches non-focus selectors that
-  can reset a winning outline.
+  can reset a winning outline, including element
+  specificity. Layered suppressions cannot outrank
+  the unlayered fallback; :where() has zero weight.
 
 - A truncated or malformed UTF-8 collector label could make the compiled
   prompt engine read past the string terminator while deciding tmux status

@@ -184,9 +184,12 @@ Unreleased
     suppressions from its census. The forced-colour
     proof rejects support-conditional or layered
     fallback rules and checks non-focus selectors
-    that could reset the winning outline. The
-    layout census recognises element-qualified
-    editor containers.
+    that could reset the winning outline, including
+    element-type specificity. The layout census
+    recognises element-qualified editor containers
+    and container IDs. Layered suppressions cannot
+    outrank the unlayered fallback, and :where()
+    contributes zero specificity.
 
   - The editor no longer offers an uneditable standing bookmark
     as a blank page: save, play and autosave leave it unchanged.
