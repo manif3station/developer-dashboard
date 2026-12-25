@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A hung stop command could consume the entire shared deadline and then spend
+  extra time terminating and reaping its child. Commands now reserve that
+  cleanup window inside the shared ceiling and refuse to start when it cannot
+  be preserved.
+
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling
   output. Attach attempts now record their recipient and fallback authority;
@@ -116,6 +121,15 @@
 - CPAN audit guards treated POD prose, comments, and JavaScript as Perl
   activation. The gate now filters those regions before scanning and retains
   real Dancer2, XSendfile, and File::Temp activation forms.
+- Stop commands could exceed their shared deadline or
+  report a clean result after an unreadable process-tree
+  census. Stop commands and scans now share one 180-second
+  deadline, and an unjudged live saved-Ajax census remains
+  latched when later listings become available.
+- Bounded POSIX command cleanup could reap its process-group leader before
+  signalling surviving descendants, allowing the numeric group id to be
+  reused. The leader now remains unreaped through the final group signal.
+  All-scope restart results also retain collectors that were left standing.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

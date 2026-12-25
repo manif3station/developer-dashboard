@@ -5137,8 +5137,11 @@ package main;
     # dies out of the send, so the caller's own liveness
     # check and KILL escalation never run; on POSIX the
     # TERM send cannot die that way. The planted taskkill
-    # refuses every send; the TERM send must return, and
-    # the KILL send must keep its failure behaviour.
+    # refuses every send; the TERM send must return. Issue
+    # 618 restated the KILL half: it must return too, with
+    # a truthful zero and one warning naming the survivor,
+    # never a die that ends the whole stop over one
+    # survivor before the caller's own false verdict.
     my $rfdir = File::Temp::tempdir( CLEANUP => 1 );
     my $rflog = File::Spec->catfile( $rfdir, 'taskkill.args' );
     my $rfbin = File::Spec->catfile( $rfdir, 'taskkill' );
@@ -5154,22 +5157,36 @@ package main;
         [ $PERL, '-e', 'sleep 600;' ], { process_group => 1 } );
     my $rpair = _pair( $rpid, 'winrefuse:target' );
     my $rrm = bless {}, 'Developer::Dashboard::RuntimeManager';
-    my ( $term_returned, $kill_died );
+    my ( $term_ret, $kill_ret, $term_error, $kill_error, @warnings );
     {
         local $ENV{PATH} = "$rfdir:$ENV{PATH}";
         local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
-        $term_returned = eval { $rrm->_send_signal( 'TERM', $rpid ); 1 } ? 1 : 0;
-        my $kill_returned = eval { $rrm->_send_signal( 'KILL', $rpid ); 1 } ? 1 : 0;
-        $kill_died = ( !$kill_returned && $@ =~ /Failed to stop Windows process ids/ )
-          ? 1 : 0;
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        my $term_ok = eval { $term_ret = $rrm->_send_signal( 'TERM', $rpid ); 1 };
+        $term_error = $term_ok ? '' : $@;
+        my $kill_ok = eval { $kill_ret = $rrm->_send_signal( 'KILL', $rpid ); 1 };
+        $kill_error = $kill_ok ? '' : $@;
     }
     my @rflines = split /\n/, ( _slurp($rflog) || q{} );
-    ok( @rflines == 2 && ( $rflines[0] || q{} ) !~ /\/F/,
-        'windows refusal: both sends reached the refusing taskkill, the TERM graceful (premise)' );
-    ok( $term_returned,
+    ok( @rflines == 2 && ( $rflines[0] || q{} ) !~ /\/F/
+          && ( $rflines[1] || q{} ) =~ /\/F/,
+        'windows refusal: both sends reached the refusing taskkill, the TERM graceful, the KILL forced (premise)' );
+    is( $term_error, '',
         'windows refusal: a TERM the target refuses returns, so the caller can escalate' );
-    ok( $kill_died,
-        'windows refusal: a KILL the target refuses still dies (control)' );
+    is( $term_ret, 0,
+        'windows refusal: a refused TERM stops nothing on paper' );
+    is( $kill_error, '',
+        'windows refusal: a KILL the target refuses does not die (issue 618) - the caller verdict still runs' );
+    is( $kill_ret, 0,
+        'windows refusal: a refused KILL returns zero, never a false success' );
+    my @named = grep { /Failed to stop Windows process ids/ } @warnings;
+    is( scalar @named, 1,
+        'windows refusal: the two refused sends warn exactly once, at the KILL step' );
+    like( $named[0] || '',
+        qr/\AFailed to stop Windows process ids $rpid: ERROR: the process refused the request/,
+        'windows refusal: the warning names the surviving pid and taskkill refusal' );
+    is( $rrm->_pid_is_running($rpid), 1,
+        'windows refusal: the target really is still standing, so the zero is the truth (premise)' );
     _kill_pairs( [$rpair] );
 }
 

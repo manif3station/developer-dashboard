@@ -1,5 +1,13 @@
 Unreleased
 
+  - Bounded stop commands now reserve time for termination and reaping within
+    the shared deadline, so a hung command cannot extend the stop past its
+    wall-clock ceiling.
+
+  - Keep bounded POSIX command cleanup scoped to the original process group
+    until its final KILL has been sent, and return collectors left standing by
+    an all-scope restart instead of omitting them from the result.
+
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot
@@ -100,6 +108,10 @@ Unreleased
   - Make the CPAN audit disposition guards scan executable source rather than
     POD, post-data text, comments, or JavaScript; retain the required activation
     forms and fail explicitly if source scanning cannot run.
+  - Stop commands and process scans share one 180-second
+    deadline. A live saved-Ajax worker whose process-tree
+    census is unreadable keeps an unjudged record, even
+    after a later listing becomes available.
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in

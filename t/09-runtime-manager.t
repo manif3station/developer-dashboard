@@ -4866,20 +4866,37 @@ SCRIPT
         return ( '', 'taskkill hard failure', 5 );
     };
     # fb4897d5: _send_signal forgives a non-zero taskkill exit when every
-    # target is verifiably gone, so the die only fires when a target is
-    # still alive. Pin the target alive here, or the assertion depends on
-    # whether pid 4002 happens to exist on the test host.
+    # target is verifiably gone, so the failure only stands when a target
+    # is still alive. Pin the target alive here, or the assertion depends
+    # on whether pid 4002 happens to exist on the test host.
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
     # A refused graceful TERM is the caller's escalation
     # to make, not this send's failure: the TERM send
     # returns zero with the target standing (CodeRabbit
-    # review 6342170682, third Major), and the die below
-    # is the KILL step's alone.
+    # review 6342170682, third Major), and the named
+    # failure below is the KILL step's alone. Issue 618:
+    # that failure is a warning and a truthful zero, never
+    # a die - dying ended the whole stop over one survivor
+    # before the caller's own liveness verdict, so the
+    # send must return, stop nothing on paper, and name
+    # the survivor and taskkill's own words.
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
     is( $manager->_send_signal( 'TERM', 4002 ), 0,
         '_send_signal returns zero on a refused Windows TERM so the caller can escalate' );
-    my $send_ok = eval { $manager->_send_signal( 'KILL', 4002 ); 1 };
-    ok( !$send_ok, '_send_signal dies on unexpected Windows taskkill failures for the KILL step' );
-    like( $@, qr/Failed to stop Windows process ids 4002: taskkill hard failure/, '_send_signal surfaces unexpected Windows taskkill failures explicitly' );
+    is_deeply( \@warnings, [],
+        '_send_signal names no failure for a refused Windows TERM - that is the KILL step alone' );
+    my $kill_ret;
+    my $send_ok = eval { $kill_ret = $manager->_send_signal( 'KILL', 4002 ); 1 };
+    my $send_error = $send_ok ? '' : $@;
+    is( $send_error, '',
+        '_send_signal does not die on an unexpected Windows taskkill failure for the KILL step (issue 618)' );
+    is( $kill_ret, 0,
+        '_send_signal returns zero for a failed Windows KILL - nothing stopped, never a false success' );
+    is( scalar @warnings, 1,
+        '_send_signal warns exactly once for a failed Windows KILL' );
+    is( $warnings[0], "Failed to stop Windows process ids 4002: taskkill hard failure\n",
+        '_send_signal warning names the surviving pid and taskkill failure explicitly' );
 }
 
 {
@@ -6408,12 +6425,20 @@ SKIP: {
     # enumerated road TERMs, waits its bounded grace, then
     # KILLs the still-matching survivors one by one. Two
     # faults stand in that ladder. First, the KILL send
-    # itself can die: on Windows _send_signal dies when
-    # taskkill fails and the target still stands after its
-    # own wait, and that die ends the loop, so every later
-    # survivor is never KILLd and the caller takes an
-    # exception for a termination it asked to be carried
-    # through. One survivor refusing its KILL must not
+    # itself can die, and that die ends the loop, so every
+    # later survivor is never KILLd and the caller takes
+    # an exception for a termination it asked to be
+    # carried through. Issue 618 took the known case out
+    # of _send_signal - a failed Windows KILL now warns
+    # and returns zero, pinned in the _send_signal cells -
+    # but the send road can still raise for other reasons
+    # (the proof recheck, the gated send, the bounded
+    # capture), and _pkill_perl wraps every send in an
+    # eval for exactly that. The stub below therefore
+    # keeps injecting a die: this cell pins the caller's
+    # isolation, not _send_signal's own contract, and
+    # truing it to a warning would delete that cover.
+    # One survivor refusing its KILL must not
     # spare the rest. Second, the TERM burst has no floor
     # at all: a pattern matching init, this process itself
     # and a low system pid TERMs all three today, and the
@@ -6443,7 +6468,7 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
         my ( undef, $signal, @pids ) = @_;
         push @signals, [ $signal, @pids ];
-        die "Failed to stop Windows process ids $kill_dies_for: access is denied\n"
+        die "injected send failure for pid $kill_dies_for: access is denied\n"
           if $signal eq 'KILL' && defined $kill_dies_for
           && grep { $_ == $kill_dies_for } @pids;
         return scalar @pids;

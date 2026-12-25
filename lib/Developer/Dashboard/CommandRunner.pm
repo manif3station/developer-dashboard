@@ -14,6 +14,7 @@ use Developer::Dashboard::PerlEnv ();
 use File::Spec ();
 use Config qw(%Config);
 use Developer::Dashboard::Platform qw(command_in_path is_windows shell_command_argv);
+use Developer::Dashboard::ProcessSupervision qw(_bounded_system _powershell_command _taskkill_command);
 
 # Issue 479: sessions this process has proven its own, by
 # session id. An entry stands only between the moment of proof
@@ -319,7 +320,14 @@ sub _proven_session_from_pidfile {
 # id (proof 1037). The pid list comes from procfs where it stands
 # and ps elsewhere.
 # Input: session id integer.
-# Output: list of member pids, the caller never included.
+# Output: list of member pids, the caller never included, or
+# one undef where the census itself could not be read -
+# unknown, never an empty session. Issue 618: this answers
+# a command teardown, not only a stop, so the refusal is
+# unconditional, no stop deadline needed; a hung ps ended
+# at its bound, or a ps that failed outright, names nobody
+# and proves nobody gone. Every caller judges the undef an
+# unclean verdict, and no census loop retries a hung ps.
 sub _session_pids {
     my ($sid) = @_;
     local $?;    # the ps backticks must not leak a status
@@ -329,7 +337,16 @@ sub _session_pids {
         @pids = map { m{/proc/(\d+)\z} ? $1 : () } glob('/proc/[0-9]*');
     }
     else {
-        my $table = `ps -axo pid= 2>/dev/null`;
+        my ( $table, undef, $exit_code ) = capture {
+            _bounded_system 'ps', '-axo', 'pid=';
+            return $? >> 8;
+        };
+        if ( !defined $exit_code || $exit_code != 0 ) {
+            warn "d2 command: session census scan timed out or "
+              . "failed; who stands in session $sid is unknown, "
+              . "refusing to report the teardown clean\n";
+            return (undef);
+        }
         @pids = ( defined $table ? $table : '' ) =~ /(\d+)/g;
     }
     # Zombies are excluded: a killed member awaiting its
@@ -374,7 +391,8 @@ sub _teardown_command_session {
         # proved ours signal nobody; standing members are an
         # unproven teardown, an empty census is truly empty.
         delete $PROVEN_SESSION{$pid};
-        return _session_pids($pid) ? 0 : 1;
+        my @standing = _session_pids($pid);
+        return @standing ? 0 : 1;
     }
     my $verdict = _teardown_proven_session($pid);
     delete $PROVEN_SESSION{$pid};
@@ -393,6 +411,7 @@ sub _teardown_proven_session {
     # not outlive the snapshot that ended its parent.
     for ( 1 .. 5 ) {
         my @members = _session_pids($pid);
+        return 0 if grep { !defined } @members;
         return 1 if !@members;
         _signal_proven( 'TERM', $_, { kind => 'session', session => $pid } )
           for @members;
@@ -412,12 +431,18 @@ sub _teardown_proven_session {
     # while the session still holds anyone.
     for ( 1 .. 40 ) {
         my @standing = _session_pids($pid);
+        return 0 if grep { !defined } @standing;
         return 1 if !@standing;
         _signal_proven( 'KILL', $_, { kind => 'session', session => $pid } )
           for @standing;
         sleep 0.05;
     }
-    return _session_pids($pid) ? 0 : 1;
+    my @left = _session_pids($pid);
+    # _session_pids returns (undef) when its census is unknown.
+    # That is a non-empty list, so this conservative verdict
+    # stays unclean rather than treating an unreadable scan as
+    # an empty session.
+    return @left ? 0 : 1;
 }
 
 # capped_output($text)
@@ -931,7 +956,7 @@ sub _signal_proven {
     }
     if ( $signal eq 'TASKKILL' ) {
         my ( undef, undef, $status ) =
-          capture { system 'taskkill', '/PID', $pid, '/F' };
+          capture { _bounded_system _taskkill_command(), '/PID', $pid, '/F' };
         return defined $status && $status == 0 ? 1 : 0;
     }
     return kill( $signal, $pid ) ? 1 : 0;
@@ -990,8 +1015,15 @@ sub _live_start_stamp {
             q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { if ($null -ne $_.CreationDate) { [Console]::Out.WriteLine($_.CreationDate.ToUniversalTime().Ticks.ToString()) } }},
             $pid,
         );
+        # Issue 618: the identity read is bounded and
+        # resolved like every other stop leaf. A hung CIM,
+        # a spent deadline or no PowerShell at all is no
+        # stamp, so the send gate fails closed and signals
+        # nobody over an unread identity.
+        my $powershell = _powershell_command;
+        return if !$powershell;
         my ( $stdout, undef, $exit_code ) = capture {
-            system( 'powershell', '-NoLogo', '-NoProfile',
+            _bounded_system( $powershell, '-NoLogo', '-NoProfile',
                 '-NonInteractive', '-Command', $script );
             return $? >> 8;
         };
@@ -1010,7 +1042,7 @@ sub _live_start_stamp {
     }
     my ( $lstart, undef, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
-        system 'ps', '-o', 'lstart=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'lstart=', '-p', $pid;
         return $? >> 8;
     };
     return if ( defined $exit_code && $exit_code != 0 ) || !$lstart;
@@ -1270,9 +1302,15 @@ sub _command_descendants {
 sub _process_census_rows {
     local $?;
     if ( is_windows() ) {
+
+        # Issue 618: resolved, never the bare name. No
+        # PowerShell anywhere is unknown fast, undef,
+        # never a spawn of a decoy or a timeout nobody had.
+        my $powershell = _powershell_command;
+        return if !$powershell;
         my ( $stdout, undef, $exit_code ) = capture {
-            system(
-                'powershell',
+            _bounded_system(
+                $powershell,
                 '-NoLogo',
                 '-NoProfile',
                 '-NonInteractive',
@@ -1315,7 +1353,7 @@ sub _process_census_rows {
     }
     my ( $table, undef, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
-        system 'ps', '-eo', 'pid=,ppid=,pgid=,sess=,stat=,lstart=';
+        _bounded_system 'ps', '-eo', 'pid=,ppid=,pgid=,sess=,stat=,lstart=';
         return $? >> 8;
     };
     return undef if ( defined $exit_code && $exit_code != 0 ) || !$table;
