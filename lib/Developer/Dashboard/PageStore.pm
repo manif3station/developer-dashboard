@@ -188,8 +188,16 @@ sub _windows_reparse {
     my ($path) = @_;
     my $attrs = eval {
         require Win32::API;
+        my $acp_api = Win32::API->new( 'kernel32', 'GetACP', '', 'N' ) or die;
+        my $acp = $acp_api->Call();
+        die "Windows ANSI code page is unreadable\n"
+          if !defined $acp || $acp !~ /\A\d+\z/ || $acp < 1;
         my $api = Win32::API->new( 'kernel32', 'GetFileAttributesW', 'P', 'I' ) or die;
-        my $text = utf8::is_utf8($path) ? $path : ( eval { decode( 'UTF-8', $path, FB_CROAK | LEAVE_SRC ) } // $path );
+        my $encoding = "cp$acp";
+        my $path_bytes = utf8::is_utf8($path)
+          ? encode( $encoding, $path, FB_CROAK | LEAVE_SRC )
+          : $path;
+        my $text = decode( $encoding, $path_bytes, FB_CROAK | LEAVE_SRC );
         if ( length($text) >= 260 && $text !~ m{\A\\\\\?\\} ) {
             my $win = $text;
             $win =~ s{/}{\\}g;
