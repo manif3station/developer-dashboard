@@ -5,6 +5,7 @@ use warnings;
 
 use Test::More;
 use File::Temp qw(tempdir);
+use JSON::XS qw(encode_json);
 
 use lib 'lib';
 
@@ -350,7 +351,7 @@ is( $after_read_error->{pid}, 61702,
         'strict identity census rejects an existing malformed web state file' );
     like( $@, qr/(?:malformed|invalid|decode|JSON)/i,
         'strict malformed web state error identifies the invalid record' );
-    unlink $state_file or die "Unable to remove $state_file: $!";
+    unlink $state_file if -e $state_file;
 
     my $supervisor_file = $manager->_collector_supervisor_statefile;
     open my $supervisor_fh, '>:raw', $supervisor_file
@@ -358,9 +359,11 @@ is( $after_read_error->{pid}, 61702,
     print {$supervisor_fh} '';
     close $supervisor_fh or die "Unable to close $supervisor_file: $!";
     my $supervisor_ok = eval { $manager->_identity_records( strict => 1 ); 1 };
+    my $supervisor_error = $@;
+    unlink $supervisor_file or die "Unable to remove $supervisor_file: $!";
     ok( !$supervisor_ok,
         'strict identity census rejects an existing empty supervisor state file' );
-    like( $@, qr/(?:malformed|invalid|decode|JSON)/i,
+    like( $supervisor_error, qr/(?:malformed|invalid|decode|JSON)/i,
         'strict empty supervisor state error identifies the invalid record' );
 }
 
@@ -393,6 +396,28 @@ is( $after_read_error->{pid}, 61702,
         'cleanup with no current state succeeds when the expected snapshot is empty' );
     unlike( join( '', @warnings ), qr/snapshot no longer matches/,
         'empty-state cleanup does not warn about a stale generation' );
+}
+
+{
+    my $state_file = $files->web_state;
+    my $pidfile = $files->resolve_file('web_pid');
+    open my $state_fh, '>:raw', $state_file or die "Unable to write $state_file: $!";
+    print {$state_fh} '{unreadable web state';
+    close $state_fh or die "Unable to close $state_file: $!";
+    $files->write( 'web_pid', "61744\n" );
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    my $cleaned = $manager->_cleanup_web_files({});
+    ok( !$cleaned,
+        'empty-snapshot cleanup refuses to delete an existing undecodable web state' );
+    ok( -f $state_file,
+        'empty-snapshot cleanup preserves the undecodable web state file' );
+    ok( -f $pidfile,
+        'empty-snapshot cleanup preserves the pidfile when current state is unreadable' );
+    like( join( '', @warnings ), qr/snapshot no longer matches/,
+        'unreadable current state is reported as a nonmatching cleanup snapshot' );
+    unlink $state_file if -e $state_file;
+    unlink $pidfile or die "Unable to remove $pidfile: $!";
 }
 
 {
@@ -483,6 +508,100 @@ is( $after_read_error->{pid}, 61702,
         'a stale pidfile does not cause cleanup to remove the proven current loop state' );
 }
 
+{
+    my $loop_name = 'issue617-clean-stale-pidfile';
+    $paths->collector_dir($loop_name);
+    my $pidfile = $runner->_pidfile($loop_name);
+    open my $pid_fh, '>:raw', $pidfile or die "Unable to write $pidfile: $!";
+    print {$pid_fh} "61761\n";
+    close $pid_fh or die "Unable to close $pidfile: $!";
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub {
+        return defined $_[1] && $_[1] == 61761 ? 1 : 0;
+    };
+    local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub { return 0 };
+    my @running = $runner->running_loops;
+    ok( !grep( { $_->{name} eq $loop_name } @running ),
+        'running_loops does not report a stale pidfile without committed loop state' );
+    ok( !-e $pidfile,
+        'running_loops removes a reaped stale pidfile after committed-state discovery' );
+}
+
+{
+    my $loop_name = 'issue617-reaped-state-pidfile';
+    $paths->collector_dir($loop_name);
+    my $state = {
+        pid => 61764, kind => 'collector',
+        name => $loop_name,
+        process_name => $runner->_process_title($loop_name),
+        runtime => $paths->state_root, home => $paths->home,
+        startticks => 964, status => 'running',
+    };
+    my $state_file = $runner->_statefile($loop_name);
+    open my $state_fh, '>:raw', $state_file or die "Unable to write $state_file: $!";
+    print {$state_fh} encode_json($state);
+    close $state_fh or die "Unable to close $state_file: $!";
+    ok( -f $state_file, 'reaped-state fixture has a committed loop state file' );
+    my $pidfile = $runner->_pidfile($loop_name);
+    open my $pid_fh, '>:raw', $pidfile or die "Unable to write $pidfile: $!";
+    print {$pid_fh} '61764';
+    close $pid_fh or die "Unable to close $pidfile: $!";
+    my $reaped = 0;
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub {
+        return 0 if !defined $_[1] || $_[1] != 61764;
+        return $reaped++ ? 0 : 1;
+    };
+    local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub { return 0 };
+    my @running = $runner->running_loops;
+    ok( !grep( { $_->{name} eq $loop_name } @running ),
+        'running_loops does not report the reaped loop state as running' );
+    ok( !-e $runner->_statefile($loop_name) && !-e $pidfile,
+        'running_loops cleans state and pidfile after the matching pid was reaped in the first pass' )
+      or diag "state=" . ( -e $runner->_statefile($loop_name) ? 'exists' : 'absent' )
+        . " pidfile=" . ( -e $pidfile ? 'exists' : 'absent' ) . " reaped_calls=$reaped";
+}
+
+{
+    my $loop_name = 'issue617-adopt-successor-after-stale-pidfile';
+    $paths->collector_dir($loop_name);
+    my $state = {
+        pid => 61762, kind => 'collector',
+        process_name => $runner->_process_title($loop_name),
+        runtime => $paths->state_root, home => $paths->home,
+        startticks => 962, status => 'running',
+    };
+    $runner->_write_loop_state( $loop_name, $state );
+    my $pidfile = $runner->_pidfile($loop_name);
+    open my $pid_fh, '>:raw', $pidfile or die "Unable to write $pidfile: $!";
+    print {$pid_fh} "61763\n";
+    close $pid_fh or die "Unable to close $pidfile: $!";
+    local *Developer::Dashboard::CollectorRunner::_find_running_loop = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub {
+        my ( undef, $name, $pid ) = @_;
+        return $name eq $loop_name && $pid == 61762;
+    };
+    local *Developer::Dashboard::CollectorRunner::_loop_identity_fields = sub {
+        return ( startticks => 962 );
+    };
+    my $adopted = $runner->_adopt_existing_loop_if_running(
+        pidfile => $pidfile, name => $loop_name,
+        title => $state->{process_name}, interval => 1, schedule_mode => 'interval',
+    );
+    is( $adopted, 61762,
+        'collector startup adopts the proven successor instead of spawning over a stale pidfile' );
+    my $written_pid = do {
+        open my $read_fh, '<:raw', $pidfile or die "Unable to read $pidfile: $!";
+        local $/;
+        scalar <$read_fh>;
+    };
+    is( $written_pid, '61762',
+        'collector startup repairs the stale pidfile to the adopted successor' );
+}
+
 done_testing();
 
 __END__
@@ -498,8 +617,8 @@ claim after a successor has published a new web identity. It also pins strict
 identity-census rejection of malformed records, tokened claim supersession,
 empty-state cleanup, read-only discovery during state-lock failure, stale
 starter exclusion, signal shutdown lock reuse, sticky incomplete family
-censuses, early descendant retention, and collector discovery when a loop
-state committed but its pidfile was missing or stale.
+censuses, early descendant retention, and collector discovery and startup
+recovery when loop state committed but a pidfile was missing or stale.
 
 =head1 WHY IT EXISTS
 
@@ -541,7 +660,8 @@ listener, exclusion of the same stale starter pid, and the absence of a second
 lock attempt through cleanup. Other cells preserve early proven descendants
 in the final cleanup verdict, retain incomplete census results, verify signal
 shutdown lock reuse, and distinguish live committed collector state from a
-reaped state when no pidfile exists, and a committed successor state when a
-stale pidfile names its reaped predecessor.
+reaped state when no pidfile exists, committed successor state when a stale
+pidfile names its reaped predecessor, cleanup after the matching state pid is
+reaped, and startup adoption with pidfile repair.
 
 =cut

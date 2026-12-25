@@ -37,7 +37,10 @@ Unreleased
     already-held publication lock. An incomplete early family census stays
     incomplete after the final census. Collector discovery also recognises a
     proven committed loop state when pidfile publication failed or a stale
-    pidfile names its reaped predecessor; it checks that state before cleanup.
+    pidfile names its reaped predecessor; it checks that state before cleanup,
+    then removes a stale pidfile only if no committed state remains. Collector
+    startup retries discovery after rejecting a stale pidfile PID, adopts a
+    proven successor and repairs the pidfile.
     Strict identity census rejects existing malformed web and supervisor
     records.
     Failed refreshes exclude a stale starting pid while allowing a separate

@@ -7,7 +7,10 @@
   visibly for those records. Web discovery also retried a failed state lock
   through cleanup, could adopt the same stale starting pid as a listener, and
   could emit a stale-generation warning when both expected and current state
-  were absent. Discovery now stays read-only after lock failure, excludes the
+  were absent. Empty-state cleanup now bypasses its generation guard only
+  when the web-state path is truly absent; an existing unreadable or
+  undecodable file and its pidfile are retained. Discovery stays read-only
+  after lock failure, excludes the
   stale starter pid while permitting a distinct proven listener, and accepts
   empty cleanup when no state exists. Family-state merging now replaces a
   tokenless claim with a tokened claim for the same pid, and the final stop
@@ -15,8 +18,10 @@
 - `running_loops` could clean up a committed successor loop state when its
   pidfile still named a reaped predecessor, or skip state discovery entirely
   when an invalid pidfile remained. It now defers stale pidfile cleanup and
-  checks each loop directory's committed state even when a pidfile exists, so
-  a proven live successor remains visible to the watchdog.
+  checks each loop directory's committed state even when a pidfile exists. A
+  stale pidfile is cleaned only after no committed state remains. Collector
+  startup also retries process and state discovery after rejecting a pidfile
+  PID, adopts a proven successor, and repairs the stale pidfile.
 - A web stop could lose an unproven descendant when its parent exited before
   the final family census, and a later stop could silently forget the survivor.
   The pre-stop census now carries refused members into cleanup as naming-only

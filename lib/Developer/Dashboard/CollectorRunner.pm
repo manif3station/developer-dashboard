@@ -543,8 +543,8 @@ sub start_loop {
 
 # _adopt_existing_loop_if_running(%args)
 # Checks whether a collector loop is already running for this name and, if
-# so, adopts it - rewriting its recorded state (and repairing a missing
-# pidfile) rather than letting start_loop spawn a duplicate process. Runs before
+# so, adopts it - rewriting its recorded state (and repairing a missing or
+# stale pidfile) rather than letting start_loop spawn a duplicate process. Runs before
 # any child-process launch, so it carries none of start_loop's process-start timing risk.
 # Input: pidfile path, collector name, process title, effective interval,
 # and schedule mode.
@@ -561,11 +561,11 @@ sub _adopt_existing_loop_if_running {
     # cleanup, a /tmp sweep - every start launched another loop that nothing could
     # see, stop or count, and each one went on spawning work every interval.
     #
-    # So if the record is missing, ask the process table before spawning, then
-    # consult the parent's state record if process-title matching has not caught
-    # a newly started child process yet. An existing loop is adopted and its record
-    # rewritten, which is both the correct outcome and the repair of the missing
-    # file.
+    # So if the record is missing, empty, or names no proven managed loop, ask
+    # the process table before spawning, then consult the parent's state record
+    # if process-title matching has not caught a newly started child yet. An
+    # existing loop is adopted and its record rewritten, which also repairs a
+    # stale pidfile.
     my $existing = -f $pidfile ? do { my $recorded = slurp_file($pidfile); chomp $recorded; $recorded } : undef;
     if (!$existing) {
         $existing = $self->_find_running_loop($name);
@@ -586,6 +586,25 @@ sub _adopt_existing_loop_if_running {
               && "$state_pid" =~ /\A[1-9][0-9]*\z/
               && $self->_state_confirms_managed_loop( $name, $state_pid );
         }
+    }
+
+    # A positive pidfile value may be stale. Before removing either record,
+    # retry process-table and committed-state discovery so a proven successor
+    # can be adopted rather than duplicated.
+    if ( $existing
+        && !$self->_is_managed_loop( $existing, $name )
+        && !$self->_state_confirms_managed_loop( $name, $existing ) )
+    {
+        my $successor = $self->_find_running_loop($name);
+        if ( !$successor ) {
+            my $state = eval { $self->loop_state($name) };
+            my $state_pid = ref $state eq 'HASH' ? $state->{pid} : undef;
+            $successor = $state_pid
+              if defined $state_pid
+              && "$state_pid" =~ /\A[1-9][0-9]*\z/
+              && $self->_state_confirms_managed_loop( $name, $state_pid );
+        }
+        $existing = $successor if $successor;
     }
 
     # Truthy rather than merely defined, and that is the guarantee the line above
@@ -630,7 +649,7 @@ sub _adopt_existing_loop_if_running {
                 }
             );
 
-            # Repair the missing record, AFTER the state and never before:
+            # Repair a missing or stale record, AFTER the state and never before:
             # running_loops keys on the pidfile and identifies the pid from the
             # recorded state, so a pidfile existing without one is exactly the
             # window DD-488 closed. Adopting a loop found in the process table and
@@ -640,7 +659,12 @@ sub _adopt_existing_loop_if_running {
             #
             # Route this repair through FileRegistry so buffered write and
             # close failures are reported and the prior pidfile remains intact.
-            if ( !-f $pidfile ) {
+            my $pidfile_matches = -f $pidfile && eval {
+                my $recorded = slurp_file($pidfile);
+                chomp $recorded;
+                defined $recorded && $recorded =~ /\A\d+\z/ && $recorded == $pid;
+            };
+            if ( !$pidfile_matches ) {
                 $self->{files}->write( $pidfile, $pid );
             }
             return $pid;
@@ -2916,7 +2940,7 @@ sub stop_loop {
 
 # running_loops()
 # Lists managed collector loops that are still running, using committed loop
-# state when a process is proven but its pidfile was not published.
+# state when its pidfile is missing, unreadable, or stale.
 # Input: none.
 # Output: sorted list of loop hash references.
 sub running_loops {
@@ -2932,6 +2956,9 @@ sub running_loops {
     closedir $dh;
 
     my %running_names;
+    my %stale_pidfile_names;
+    my %reaped_pidfile_pids;
+    my %cleaned_names;
     for my $entry (@entries) {
         next if $entry eq '.' || $entry eq '..';
         next if $entry !~ /^(.*)\.pid$/;
@@ -2943,6 +2970,8 @@ sub running_loops {
             # A stale pidfile may name a reaped predecessor while the
             # committed loop state already names its live successor. Defer
             # cleanup until state-only discovery has had its chance.
+            $stale_pidfile_names{$name} = 1;
+            $reaped_pidfile_pids{$name}{$pid} = 1;
             next;
         }
         my $same_namespace = $pid ? $self->_same_pid_namespace($pid) : 0;
@@ -2952,6 +2981,7 @@ sub running_loops {
             next;
         }
         next if $pid && !$same_namespace;
+        $stale_pidfile_names{$name} = 1;
     }
 
     for my $name (@entries) {
@@ -2964,14 +2994,40 @@ sub running_loops {
         next if ref $state ne 'HASH';
         my $pid = $state->{pid};
         next if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 0;
+        if ( $reaped_pidfile_pids{$name}{$pid} ) {
+            if ( $self->_same_pid_namespace($pid)
+                && $self->_state_confirms_managed_loop( $name, $pid ) )
+            {
+                push @running, { name => $name, pid => $pid, state => $state };
+                $running_names{$name} = 1;
+            }
+            else {
+                $self->_cleanup_loop_files($name);
+                $cleaned_names{$name} = 1;
+            }
+            next;
+        }
         if ( $self->_reap_child_process($pid) ) {
             $self->_cleanup_loop_files($name);
+            $cleaned_names{$name} = 1;
             next;
         }
         next if !$self->_same_pid_namespace($pid);
         next if !$self->_state_confirms_managed_loop( $name, $pid );
         push @running, { name => $name, pid => $pid, state => $state };
         $running_names{$name} = 1;
+    }
+
+    # Stale same-namespace pidfiles are cleaned only after the committed-state
+    # pass. If a valid successor state was found it already marks the name as
+    # running; if state is unreadable or unprovable, preserve it for diagnosis.
+    for my $name ( keys %stale_pidfile_names ) {
+        next if $running_names{$name};
+        next if $cleaned_names{$name};
+        my $state_file = File::Spec->catfile(
+            File::Spec->catdir( $root, $name ), 'loop.json' );
+        next if -e $state_file || -l $state_file;
+        $self->_cleanup_loop_files($name);
     }
 
     my @sorted = @running;

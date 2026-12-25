@@ -10406,7 +10406,9 @@ sub _cleanup_web_files {
     local $self->{_web_state_lock_handle} = $lock_fh;
     my $state = $self->web_state;
     if ( ref $expected eq 'HASH'
-        && !( !defined $state && !defined $expected->{pid} )
+        && !( !defined $state && !defined $expected->{pid}
+              && !-e $self->{files}->web_state
+              && !-l $self->{files}->web_state )
         && !$self->_web_state_generation_matches( $state, $expected ) )
     {
         warn "d2: retained web state because cleanup snapshot no longer matches the current generation\n";

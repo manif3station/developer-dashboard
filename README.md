@@ -869,6 +869,9 @@ census succeeds. Collector-loop discovery also checks a regular committed
 `loop.json` when pidfile publication failed or a stale pidfile names a reaped
 predecessor. It returns that loop only when the live process matches the
 record's identity and runtime scope, and checks the state before removing it.
+If no committed state remains, a stale pidfile is then cleaned up. Collector
+startup also retries process and state discovery after rejecting a stale
+pidfile PID, adopts a proven successor, and repairs the pidfile before return.
 The all-scope stop performs its legacy-record census before collector teardown.
 If that census fails, it still attempts collector and web teardown and then
 reports the census failure. If the collector supervisor state cannot be read,

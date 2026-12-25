@@ -60,7 +60,10 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   `loop.json` when pidfile publication failed or a stale pidfile names a
   reaped predecessor. It returns the loop only after the live process matches
   its identity and runtime scope, and does not remove the committed state
-  before that fallback check.
+  before that fallback check. After fallback, it removes a stale pidfile only
+  when no committed state remains. Collector startup also retries process and
+  state discovery after rejecting a pidfile PID, then adopts a proven
+  successor and repairs the pidfile before returning.
 - The late-generation watch compares the normalized process token captured
   during admission with the normalized poll token, while still excluding
   zombies. This avoids dropping a same-generation process when procfs exposes
