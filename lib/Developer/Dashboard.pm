@@ -948,6 +948,13 @@ under the exclusive state-publication lock before saving the claim and
 preserves that generation's identity and endpoint. Claims from the current
 state and the stop verdict are merged without granting signal authority to
 any claim.
+Claim pruning also reads and updates the latest state under that lock, so a
+concurrent stop cannot erase a newly merged claim. Cleanup checks the captured
+generation against the latest state before removing files and refuses stale
+or tokenless snapshots. A cleanup without a snapshot preserves a live recorded
+process. The late-generation watch compares normalized process tokens while
+still excluding zombies, so raw procfs formatting differences do not drop a
+same-generation process.
 The all-scope stop performs its legacy-record census before collector teardown.
 If that census fails, it still attempts collector and web teardown and then
 reports the census failure. If the collector supervisor state cannot be read,

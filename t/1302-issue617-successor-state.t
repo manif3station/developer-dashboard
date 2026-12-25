@@ -95,6 +95,66 @@ is( $after_read_error->{pid}, 61702,
     'a current-state read failure does not publish stale web state' );
 
 {
+    my $with_claims = {
+        %$successor,
+        unproven_family => [
+            { pid => 61711, startticks => 911, unproven => 1 },
+            { pid => 61712, startticks => 912, unproven => 1 },
+            { pid => 61713, startticks => 913, unproven => 1 },
+        ],
+    };
+    $manager->_write_web_state($with_claims);
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
+        return $_[1] == 61712 || $_[1] == 61713;
+    };
+    local *Developer::Dashboard::RuntimeManager::_pack_identity_snapshot = sub {
+        my ( undef, $identity ) = @_;
+        return defined $identity->{ticks} ? "ticks=$identity->{ticks}" : undef;
+    };
+    local *Developer::Dashboard::RuntimeManager::_generation_state = sub { return 'same' };
+    my $pruned = $manager->_write_web_state( $predecessor,
+        { prune_unproven_family => 1 } );
+    is( $pruned->{pid}, 61702,
+        'claim pruning bases its update on the latest web generation, not the caller snapshot' );
+    is_deeply(
+        [ sort { $a <=> $b } map { $_->{pid} } @{ $pruned->{unproven_family} || [] } ],
+        [ 61712, 61713 ],
+        'claim pruning removes dead claims while preserving every live claim from the current state'
+    );
+}
+
+{
+    my $latest = {
+        pid => 61720, startticks => 920, runtime => '/runtime/new',
+        home => '/home/new', kind => 'serve', status => 'running', port => 8620,
+    };
+    $manager->_write_web_state($latest);
+    my $cleaned = $manager->_cleanup_web_files($predecessor);
+    ok( !$cleaned,
+        'cleanup refuses a stale predecessor snapshot after a successor state is published' );
+    my $after_cleanup = $manager->web_state;
+    is( $after_cleanup->{pid}, 61720,
+        'stale cleanup preserves the successor web identity' );
+}
+
+{
+    my $latest = {
+        pid => 61721, startticks => 921, runtime => '/runtime/live',
+        home => '/home/live', kind => 'serve', status => 'running', port => 8621,
+    };
+    $manager->_write_web_state($latest);
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
+        return $_[1] == 61721;
+    };
+    my $cleaned = $manager->_cleanup_web_files;
+    ok( !$cleaned,
+        'cleanup without a captured generation refuses to remove a live recorded process' );
+    my $after_cleanup = $manager->web_state;
+    is( $after_cleanup->{pid}, 61721,
+        'cleanup without a snapshot preserves the live web identity' );
+}
+
+{
     my $launches = 0;
     local *Developer::Dashboard::RuntimeManager::_name_unproven_identity_records = sub {
         die "identity census is unreadable\n";
@@ -154,7 +214,8 @@ predecessor stop cannot erase a successor's published web identity.
 
 The fixture presents a predecessor's saved state and a newer successor state,
 then verifies that persistence retains the successor identity and unions both
-generations' unresolved family claims. A separate cell pins the fail-closed
-startup ruling when the identity census itself cannot be completed.
+generations' unresolved family claims. Separate cells verify stale and
+snapshot-free cleanup refusal, and pin the fail-closed startup ruling when
+the identity census itself cannot be completed.
 
 =cut

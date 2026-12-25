@@ -37,6 +37,15 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   generation as its base while holding the exclusive publication lock and
   merges unresolved claims, preserving any successor identity and endpoint
   published after the stop snapshot.
+- Claim pruning also reads and updates the latest state under that lock, so a
+  concurrent stop cannot erase a newly merged claim. Cleanup checks the
+  captured generation against the latest state before removing files and
+  refuses stale or tokenless snapshots. A cleanup without a snapshot preserves
+  a live recorded process.
+- The late-generation watch compares the normalized process token captured
+  during admission with the normalized poll token, while still excluding
+  zombies. This avoids dropping a same-generation process when procfs exposes
+  a differently shaped raw tick value.
 
 ## Stop behaviour
 

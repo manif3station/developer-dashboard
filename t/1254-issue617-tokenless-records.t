@@ -1229,7 +1229,7 @@ sub _tokenless_pid_standing {
 {
     my $h = tempdir( CLEANUP => 1 );
     my ( $m, undef, undef ) = _manager($h);
-    my ( $listener_reads, @signals ) = ( 0 );
+    my ( $listener_reads, $snapshot_reads, @signals ) = ( 0, 0 );
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
         return $listener_reads++ == 0 ? ( 61702 ) : ();
     };
@@ -1237,8 +1237,9 @@ sub _tokenless_pid_standing {
     local *Developer::Dashboard::RuntimeManager::_web_start_processes_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub {
-        return { 61702 => 'started=200' };
+        return $snapshot_reads++ == 0 ? { 61702 => 'started=200' } : {};
     };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 0.001 };
     local *Developer::Dashboard::RuntimeManager::_gated_signal = sub {
         my ( $self, $signal, undef, @pids ) = @_;

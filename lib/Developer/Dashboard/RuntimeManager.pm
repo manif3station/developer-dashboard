@@ -122,7 +122,7 @@ sub _clear_own_web_starting_record {
     my ($self) = @_;
     eval {
         my $state = $self->web_state;
-        $self->_cleanup_web_files
+        $self->_cleanup_web_files($state)
           if $state && ( $state->{pid} // 0 ) == $$
           && ( $state->{status} // '' ) =~ /\A(?:starting|running)\z/;
         1;
@@ -197,7 +197,7 @@ sub start_web {
         $self->_stop_companion_before_web_end;
         eval {
             my $state = $self->web_state;
-            $self->_cleanup_web_files
+            $self->_cleanup_web_files($state)
               if $state && ( $state->{pid} // 0 ) == $$
               && ( $state->{status} // '' ) eq 'running';
             1;
@@ -1778,26 +1778,11 @@ sub running_web {
     {
         return;
     }
-    my @saved_claims = ref $state->{unproven_family} eq 'ARRAY'
+    my $pruned_state = $self->_write_web_state( $state, { prune_unproven_family => 1 } );
+    $state = $pruned_state if ref $pruned_state eq 'HASH';
+    $state = {} if ref $state ne 'HASH';
+    my @retained_claims = ref $state->{unproven_family} eq 'ARRAY'
       ? @{ $state->{unproven_family} } : ();
-    my @retained_claims;
-    for my $claim (@saved_claims) {
-        next if ref $claim ne 'HASH' || !defined $claim->{pid}
-          || $claim->{pid} !~ /\A\d+\z/ || $claim->{pid} < 1;
-        my $claim_pid = $claim->{pid} + 0;
-        next if !$self->_pid_is_running($claim_pid);
-        my $snapshot = $self->_pack_identity_snapshot(
-            { ticks => $claim->{startticks}, started => $claim->{starttime} } );
-        my $generation = defined $snapshot
-          ? $self->_generation_state( { $claim_pid => $snapshot }, $claim_pid )
-          : 'unknown';
-        next if $generation eq 'changed';
-        push @retained_claims, { %$claim };
-    }
-    if ( @retained_claims != @saved_claims ) {
-        $state = { %$state, unproven_family => \@retained_claims };
-        $self->_write_web_state($state);
-    }
     my $unproven_claim_held = @retained_claims ? 1 : 0;
     if ( my $pid = $self->{files}->read('web_pid') ) {
         chomp $pid;
@@ -1918,7 +1903,7 @@ sub running_web {
       if $unproven_claim_held && !$unresolved;
     return if $unresolved || $record_held;
 
-    $self->_cleanup_web_files;
+    $self->_cleanup_web_files($state);
     return;
 }
 
@@ -3783,7 +3768,7 @@ sub stop_web {
           if @standing || @holders || @dropped || @family_standing || @moved
           || $family_incomplete || $companion_error
           || $ajax_trees_standing;
-        $self->_cleanup_web_files;
+        $self->_cleanup_web_files($saved_state);
         return 1;
     };
     if ( !$pid && @listener_pids == 1 ) {
@@ -4947,7 +4932,7 @@ sub _stop_web_late_generations {
                     if ($rows) {
                         my $row = $row_of{$pid} or next;
                         next if ( $row->{state} // '' ) eq 'Z';
-                        next if !defined $row->{ticks} || $row->{ticks} ne $ticks;
+                        next if !defined $ticks_of{$pid} || $ticks_of{$pid} ne $ticks;
                     }
                     else {
                         next
@@ -10127,6 +10112,21 @@ sub _pending_web_state_file {
     return sprintf '%s.%s.%s.%s.pending', $file, $$, time, ++$_web_state_seq;
 }
 
+# _open_web_state_lock()
+# Opens the stable lock file and holds its exclusive lock for one complete
+# web-state read-modify-write or cleanup operation.
+# Input: none.
+# Output: an open filehandle holding the web-state lock.
+sub _open_web_state_lock {
+    my ($self) = @_;
+    my $file = $self->{files}->web_state;
+    my $lock = "$file.lock";
+    open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
+    $self->{paths}->secure_file_permissions($lock);
+    flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
+    return $lock_fh;
+}
+
 # _persist_unproven_family_state($saved_state, $claims)
 # Persists surviving process-family claims without replacing a newer web
 # generation that may have been published after this stop took its snapshot.
@@ -10150,10 +10150,8 @@ sub _persist_unproven_family_state {
 sub _write_web_state {
     my ( $self, $data, $options ) = @_;
     my $file = $self->{files}->web_state;
-    my $lock = "$file.lock";
-    open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
-    $self->{paths}->secure_file_permissions($lock);
-    flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
+    my $lock_fh = ref $options eq 'HASH' && $options->{lock_handle}
+      ? $options->{lock_handle} : $self->_open_web_state_lock;
 
     my $payload = {};
     if ($data) {
@@ -10162,32 +10160,52 @@ sub _write_web_state {
     my $existing;
     my $existing_read = 0;
     if ( ref $options eq 'HASH'
-        && ref $options->{merge_unproven_family} eq 'ARRAY' )
+        && ( ref $options->{merge_unproven_family} eq 'ARRAY'
+          || $options->{prune_unproven_family} ) )
     {
         $existing = $self->web_state;
         $existing_read = 1;
         my $base = ref $existing eq 'HASH' ? $existing
           : ref $data eq 'HASH' ? $data : {};
+        my @saved_claims = ref $base->{unproven_family} eq 'ARRAY'
+          ? @{ $base->{unproven_family} } : ();
         my @all_claims = (
             ref $base->{unproven_family} eq 'ARRAY'
               ? @{ $base->{unproven_family} } : (),
-            @{ $options->{merge_unproven_family} },
+            ref $options->{merge_unproven_family} eq 'ARRAY'
+              ? @{ $options->{merge_unproven_family} } : (),
         );
         my %seen;
-        my @merged = grep {
-            ref $_ eq 'HASH'
-              && defined $_->{pid}
-              && $_->{pid} =~ /\A\d+\z/
-              && $_->{pid} > 1
-              && ( !defined $_->{startticks} || $_->{startticks} =~ /\A\d+\z/ )
-              && ( !defined $_->{starttime} || $_->{starttime} =~ /\A\d+\z/ )
-              && !$seen{ join ':', $_->{pid},
-                  ( defined $_->{startticks} ? "ticks=$_->{startticks}"
-                      : defined $_->{starttime} ? "started=$_->{starttime}" : 'unknown' ) }++
-        } @all_claims;
+        my @merged;
+        for my $claim (@all_claims) {
+            next if ref $claim ne 'HASH' || !defined $claim->{pid}
+              || $claim->{pid} !~ /\A\d+\z/ || $claim->{pid} <= 1
+              || ( defined $claim->{startticks} && $claim->{startticks} !~ /\A\d+\z/ )
+              || ( defined $claim->{starttime} && $claim->{starttime} !~ /\A\d+\z/ );
+            my $claim_pid = $claim->{pid} + 0;
+            if ( $options->{prune_unproven_family} ) {
+                next if !$self->_pid_is_running($claim_pid);
+                my $snapshot = $self->_pack_identity_snapshot(
+                    { ticks => $claim->{startticks}, started => $claim->{starttime} } );
+                my $generation = defined $snapshot
+                  ? $self->_generation_state( { $claim_pid => $snapshot }, $claim_pid )
+                  : 'unknown';
+                next if $generation eq 'changed';
+            }
+            my $key = join ':', $claim_pid,
+              ( defined $claim->{startticks} ? "ticks=$claim->{startticks}"
+                  : defined $claim->{starttime} ? "started=$claim->{starttime}" : 'unknown' );
+            next if $seen{$key}++;
+            push @merged, { %$claim };
+        }
+        if ( $options->{prune_unproven_family}
+            && json_encode_stored(\@saved_claims) eq json_encode_stored(\@merged) )
+        {
+            return $base;
+        }
         $payload = {
             %{$base},
-            unproven_family => [ map { +{%$_} } @merged ],
+            unproven_family => \@merged,
         };
     }
     # Issue 479: identity continuity. A rewrite naming the
@@ -10265,9 +10283,34 @@ sub _replace_path_via_powershell {
 }
 
 
-# _cleanup_web_files()
+# _web_state_generation_matches($current, $expected)
+# Confirms that the state currently on disk still names the generation a
+# caller captured before cleanup. Missing or incomparable identity tokens do
+# not authorise deleting state.
+# Input: current and expected web-state hash references.
+# Output: boolean generation match.
+sub _web_state_generation_matches {
+    my ( $self, $current, $expected ) = @_;
+    return 0 if ref $current ne 'HASH' || ref $expected ne 'HASH';
+    return 0 if !defined $current->{pid} || !defined $expected->{pid}
+      || $current->{pid} !~ /\A\d+\z/ || $expected->{pid} !~ /\A\d+\z/
+      || $current->{pid} != $expected->{pid};
+    for my $key (qw(runtime home kind port)) {
+        my $current_value  = defined $current->{$key}  ? "$current->{$key}"  : '';
+        my $expected_value = defined $expected->{$key} ? "$expected->{$key}" : '';
+        return 0 if $current_value ne $expected_value;
+    }
+    my $current_token = $self->_pack_identity_snapshot(
+        { ticks => $current->{startticks}, started => $current->{starttime} } );
+    my $expected_token = $self->_pack_identity_snapshot(
+        { ticks => $expected->{startticks}, started => $expected->{starttime} } );
+    return 0 if !defined $current_token || !defined $expected_token;
+    return $self->_identity_snapshot_relation( $current_token, $expected_token ) eq 'same' ? 1 : 0;
+}
+
+# _cleanup_web_files($expected_state)
 # Removes persisted web pid and state files.
-# Input: none.
+# Input: optional web-state hash reference captured by the caller.
 # Output: true value. A file that cannot be removed is reported by a
 #         warning naming it and the OS error, and the cleanup carries on with the next
 #         file (item 44, Option B): a stale file left behind must never
@@ -10275,18 +10318,31 @@ sub _replace_path_via_powershell {
 #         start that called the cleanup. If unresolved family claims remain,
 #         their state is retained while the web pidfile is removed.
 sub _cleanup_web_files {
-    my ($self) = @_;
+    my ( $self, $expected ) = @_;
+    my $lock_fh = $self->_open_web_state_lock;
+    my $state = $self->web_state;
+    if ( ref $expected eq 'HASH'
+        && !$self->_web_state_generation_matches( $state, $expected ) )
+    {
+        warn "d2: retained web state because cleanup snapshot no longer matches the current generation\n";
+        return 0;
+    }
+    if ( ref $expected ne 'HASH' && ref $state eq 'HASH'
+        && defined $state->{pid} && $state->{pid} =~ /\A\d+\z/
+        && $self->_pid_is_running( $state->{pid} ) )
+    {
+        warn "d2: retained live web state because cleanup had no matching generation snapshot\n";
+        return 0;
+    }
     # A companion bind failure recorded by an earlier serve
     # must not outlive the serve: the staging poll reads the
     # record as the current start's own outcome. It is
-    # cleared first, so it goes even if a removal below
-    # fails.
+    # cleared only after the state generation is authorised.
     my $bind_failure = $self->_companion_bind_failure_file;
     if ( defined $bind_failure ) {
         unlink $bind_failure if -f $bind_failure;
         unlink "$bind_failure.fallback" if -f "$bind_failure.fallback";
     }
-    my $state = $self->web_state;
     my @claims = ref $state eq 'HASH' && ref $state->{unproven_family} eq 'ARRAY'
       ? grep { ref $_ eq 'HASH' } @{ $state->{unproven_family} } : ();
     if (@claims) {
@@ -10295,7 +10351,8 @@ sub _cleanup_web_files {
             my $reason = $self->{files}->last_remove_error || 'unknown error';
             warn "Unable to remove $file while retaining process-family claims: $reason\n";
         }
-        $self->_write_web_state( { unproven_family => [ map { +{%$_} } @claims ] } );
+        $self->_write_web_state( { unproven_family => [ map { +{%$_} } @claims ] },
+            { lock_handle => $lock_fh } );
         warn "d2: retained unresolved process-family claims in web state during cleanup\n";
         return 1;
     }

@@ -28,6 +28,13 @@
   snapshot after a successor had published its identity while the predecessor
   retained a family claim. Claim persistence now uses the latest state as its
   base and refuses to publish a stale snapshot after a state-read error.
+  Claim pruning could also prepare a stale replacement list before acquiring
+  the state lock and erase a claim merged by a concurrent stop. It now prunes
+  the latest claim set while holding the lock. Cleanup validates the captured
+  process generation against current state and will not delete a successor or
+  live record without a matching snapshot. Late-generation admission now
+  compares normalized tokens instead of raw procfs row ticks, while retaining
+  the zombie exclusion.
 
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling

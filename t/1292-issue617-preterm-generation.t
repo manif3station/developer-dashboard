@@ -11,18 +11,19 @@ use Developer::Dashboard::RuntimeManager;
 
 my $manager = bless {}, 'Developer::Dashboard::RuntimeManager';
 my $runtime_root = '/tmp/issue617-preterm-runtime';
+my $candidate_pid = $$ + 100;
 my ( $snapshot_reads, @signals ) = ( 0 );
 
 no warnings qw(redefine once);
 local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
-    return ( { pid => 61704, args => 'developer-dashboard web' } );
+    return ( { pid => $candidate_pid, args => 'developer-dashboard web' } );
 };
 local *Developer::Dashboard::RuntimeManager::_proc_owned_by_current_user = sub { return 1 };
 local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return $runtime_root };
 local *Developer::Dashboard::RuntimeManager::_marker_role = sub { return 'serve' };
 local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub {
     $snapshot_reads++;
-    return { 61704 => $snapshot_reads == 1 ? 'ticks=700;started=200' : 'ticks=700;started=201' };
+    return { $candidate_pid => $snapshot_reads == 1 ? 'ticks=700;started=200' : 'ticks=700;started=201' };
 };
 local *Developer::Dashboard::RuntimeManager::_identity_records = sub { return () };
 local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
@@ -82,7 +83,8 @@ the TERM boundary.
 
 =head1 EXAMPLES
 
-The test supplies the same start ticks with a changed epoch, proves the
+The test uses a PID distinct from its own process, supplies the same start ticks
+with a changed epoch, proves the
 pre-TERM generation check admits the process, and confirms TERM is sent.
 
 =cut

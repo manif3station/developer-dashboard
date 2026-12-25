@@ -26,7 +26,11 @@ Unreleased
     overwriting a successor's PID, token, scope or endpoint with its old
     snapshot. A failed current-state read is reported and does not publish the
     stale snapshot. Start-time identity census failures remain visible and do
-    not proceed as though the census were empty.
+    not proceed as though the census were empty. Claim pruning now updates
+    the latest web state under the publication lock. Cleanup refuses stale or
+    tokenless generation snapshots and preserves live records when no matching
+    snapshot is available. The late-generation watch compares normalized
+    process tokens while retaining zombie exclusion.
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot
