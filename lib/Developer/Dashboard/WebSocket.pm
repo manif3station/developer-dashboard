@@ -1698,6 +1698,23 @@ sub _consume_frames {
         }
         next if $opcode == 10;    # pong: the stamp above is its whole job
         if ( $opcode == 0 || $opcode == 1 || $opcode == 2 ) {
+            # Issue 752, RFC 6455 section 5.4: fragmentation state
+            # is judged before anything accumulates. A continuation
+            # with no message in progress, and a new data frame
+            # while a fragmented message is incomplete (control
+            # frames above may still interleave), are protocol
+            # errors whatever the FIN bit, payload or emptiness:
+            # 1002 close in the 1007 shape, flushed first, client
+            # dropped, nothing routed and no partial discarded
+            # silently.
+            if (   ( $opcode == 0 && !defined $client->{frag_opcode} )
+                || ( $opcode != 0 && defined $client->{frag_opcode} ) )
+            {
+                _queue_frame( $client, 8, pack( 'n', 1002 ) );
+                _flush_client( $state, $client );
+                _drop_client( $cfg, $state, $client );
+                return;
+            }
             if ( $opcode != 0 ) {
                 $client->{frag_opcode} = $opcode;
                 $client->{frag_data}   = '';
@@ -1773,9 +1790,14 @@ sub _parse_frame {
     return -1 if !$masked;
     my $length  = $b2 & 0x7F;
     my $offset  = 2;
+    # Issue 752: RFC 6455 requires the minimal length encoding,
+    # so a length a shorter form can hold is a frame error in
+    # this seat, like RSV or a missing mask - the connection is
+    # dropped, no close code invented.
     if ( $length == 126 ) {
         return if length $buffer < $offset + 2;
         $length = unpack 'n', substr( $buffer, $offset, 2 );
+        return -1 if $length < 126;
         $offset += 2;
     }
     elsif ( $length == 127 ) {
@@ -1783,6 +1805,7 @@ sub _parse_frame {
         my ( $hi, $lo ) = unpack 'NN', substr( $buffer, $offset, 8 );
         return -1 if $hi;
         $length = $lo;
+        return -1 if $length < 65_536;
         $offset += 8;
     }
     return -1 if $length > MAX_FRAME_PAYLOAD;
