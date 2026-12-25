@@ -501,6 +501,7 @@ sub _media_query_can_match_forced_colors {
     return 0 if _negated_media_type_is_always_false_in_forced_colors($normal);
     return 0 if $normal =~ /\Anot\s*\(\s*forced-colors\s*:\s*active\s*\)/;
     return 0 if $normal =~ /\(\s*forced-colors\s*:\s*none\s*\)/
+      && $normal !~ /\Anot\b/
       && $normal !~ /\bor\b/
       && $normal !~ /\(\s*forced-colors\s*:\s*active\s*\)/;
     return 1;
@@ -941,6 +942,20 @@ is_deeply(
     [ _forced_color_outline_findings( $none_suppression_rules, '.editor-stack:focus-within' ) ],
     [],
     'forced-colour census ignores a suppression that cannot apply in forced colours'
+);
+
+my ( $negated_none_suppression_rules, $negated_none_suppression_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-stack:focus-within {'
+      . 'outline: 2px solid CanvasText; }}'
+      . '@media not screen and (forced-colors: none) and (min-width: 900px) {'
+      . '.editor-stack:focus-within { outline: none; }}', undef,
+);
+is_deeply( $negated_none_suppression_unjudged, [],
+    'CSS parser judges a negated forced-colours-none suppression' );
+like(
+    join( '\n', _forced_color_outline_findings( $negated_none_suppression_rules, '.editor-stack:focus-within' ) ),
+    qr/overridden by a later suppression/,
+    'negating forced-colours none keeps a suppression in the forced-colour census'
 );
 
 my ( $mixed_none_suppression_rules, $mixed_none_suppression_unjudged ) = _rules(
@@ -1416,8 +1431,10 @@ print-only alternatives and impossible negated active queries, and do not
 exempt a mixed media query merely because it mentions forced-colours none.
 Compound negated media-type conditions stay in the suppression scan whenever
 one of their terms is not guaranteed true across forced-colour viewports.
-Cascade checking continues after an earlier finding so later winning
-suppressions are still reported.
+The outer negation is considered before excluding a forced-colours-none term;
+an ordinary unnegated none-only suppression is still excluded. Cascade
+checking continues after an earlier finding so later winning suppressions are
+still reported.
 
 =head1 WHY IT EXISTS
 
