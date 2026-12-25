@@ -215,6 +215,9 @@
   specificity. Layered suppressions cannot outrank
   the unlayered fallback; :where() has zero weight even
   when it wraps nested :not(), :is() or :has() selectors.
+  The served-page fallback count uses the same eligibility
+  rules as the cascade check, so the inapplicable no-grid
+  support branch is not counted as a second fallback.
 
 - A truncated or malformed UTF-8 collector label could make the compiled
   prompt engine read past the string terminator while deciding tmux status

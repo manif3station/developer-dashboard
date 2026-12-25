@@ -190,7 +190,9 @@ Unreleased
     and container IDs. Layered suppressions cannot
     outrank the unlayered fallback, and :where()
     contributes zero specificity, including nested selector
-    functions inside :where().
+    functions inside :where(). The served-page fallback
+    count uses the same eligibility rules, excluding the
+    inapplicable no-grid support branch.
 
   - The editor no longer offers an uneditable standing bookmark
     as a blank page: save, play and autosave leave it unchanged.

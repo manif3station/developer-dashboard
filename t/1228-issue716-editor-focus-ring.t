@@ -643,6 +643,22 @@ sub _condition_has_unproven_wrapper {
     return $condition =~ /\@(supports|layer)\b/i ? 1 : 0;
 }
 
+# _is_forced_color_fallback($rule, $required)
+# Decide whether a parsed rule is an eligible forced-colour fallback.
+# Input: one parsed rule and one exact editor focus selector. Output: boolean.
+sub _is_forced_color_fallback {
+    my ( $rule, $required ) = @_;
+    my $condition = $rule->{cond} // '';
+    return 0 if _condition_has_unproven_wrapper($condition);
+    return 0 if !_condition_has_forced_colors_active($condition);
+    return 0 if !_condition_may_match_forced_colors($condition);
+    return 0 if !grep { _focus_selector_specificity( $_, $required ) }
+      @{ $rule->{selectors} || [] };
+    return 0 if !grep { $_->[0] eq 'outline' && $_->[1] eq '2px solid canvastext' }
+      @{ $rule->{decls} || [] };
+    return 1;
+}
+
 # _condition_suppression_can_override($condition)
 # Report whether a suppression wrapper can beat an unlayered fallback.
 # Input: retained at-rule condition string. Output: boolean.
@@ -678,14 +694,7 @@ sub _forced_color_outline_findings {
     my @candidates;
     for my $index ( 0 .. $#{$rules} ) {
         my $rule = $rules->[$index];
-        my $condition = $rule->{cond} // '';
-        next if _condition_has_unproven_wrapper($condition);
-        next if !_condition_has_forced_colors_active($condition);
-        next if !_condition_may_match_forced_colors($condition);
-        next if !grep { _focus_selector_specificity( $_, $required ) }
-          @{ $rule->{selectors} || [] };
-        next if !grep { $_->[0] eq 'outline' && $_->[1] eq '2px solid canvastext' }
-          @{ $rule->{decls} || [] };
+        next if !_is_forced_color_fallback( $rule, $required );
         push @candidates, $index;
     }
     if ( @candidates != 1 ) {
@@ -1084,6 +1093,14 @@ my ( $nested_support_suppression_rules, $nested_support_suppression_unjudged ) =
 );
 is_deeply( $nested_support_suppression_unjudged, [],
     'CSS parser judges a nested unsupported-feature suppression' );
+is(
+    scalar(
+        grep { _is_forced_color_fallback( $_, '.editor-title-input:focus' ) }
+          @{$nested_support_suppression_rules}
+    ),
+    1,
+    'the served fallback count excludes an inapplicable no-grid support branch'
+);
 is_deeply(
     [ _forced_color_outline_findings( $nested_support_suppression_rules, '.editor-title-input:focus' ) ],
     [],
@@ -1532,10 +1549,7 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
       or diag join "\n", @focus_layout;
 
     for my $required ( '.editor-stack:focus-within', '.editor-title-input:focus' ) {
-        my @forced = grep {
-            $_->{cond} =~ /forced-colors:\s*active/
-              && grep { $_ eq $required } @{ $_->{selectors} }
-        } @$rules;
+        my @forced = grep { _is_forced_color_fallback( $_, $required ) } @$rules;
         is( scalar @forced, 1, "$name forced colors: $required has one high-contrast fallback" );
         is( lc( @forced ? ( $forced[0]{decl}{outline} // '' ) : '' ), '2px solid canvastext',
             "$name forced colors: $required keeps a system-colour outline" );
@@ -1685,8 +1699,9 @@ census. The winning outline check includes non-focus selectors that can match
 the focused seat and counts element-type specificity; C<:where()> contributes
 zero, including nested selector functions inside C<:where()>. It refuses
 forced-colour fallbacks gated by unproven C<@supports>
-conditions or cascade layers, while a layered suppression cannot outrank an
-unlayered fallback and the grid editor excludes the no-grid support branch.
+conditions or cascade layers. The served-page fallback count applies the same
+eligibility rules as the cascade check, excluding the no-grid support branch.
+A layered suppression cannot outrank an unlayered fallback.
 
 =head1 WHY IT EXISTS
 
