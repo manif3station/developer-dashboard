@@ -788,9 +788,12 @@ path segments, and encoded characters are escaped once. If an id ends in
 `/source` or `/edit`, its Share link adds `?dd_render=1` so the dispatcher
 opens the rendered page instead of the colliding source or editor route;
 ordinary Share URLs remain unchanged. These rendered-page links do not change
-the root editor's existing Share link. A skill Play POST
-renders typed content in memory, so its existing View Source door stays on
-the editor route; the source route reads the stored skill file instead.
+the root editor's existing Share link. When a saved bookmark shadows the /app
+alias of an explicitly opened /skill route, Share and View Source stay on that
+skill route; Edit is omitted because its /app editor route would open the saved
+bookmark. The ordinary /app route keeps saved-bookmark precedence. A skill Play
+POST renders typed content in memory, so its existing View Source door stays
+on the editor route; the source route reads the stored skill file instead.
 
 With `d2 serve --no-editor`, these rendered Share, View Source, and Edit
 links are hidden and the direct editor and source routes remain guarded.

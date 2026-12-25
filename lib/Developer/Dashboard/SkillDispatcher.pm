@@ -1200,6 +1200,7 @@ sub route_response {
             %args,
             skill_name => $skill_name,
             route_id   => $legacy_id,
+            route_path => $route,
         );
     }
 
@@ -1208,6 +1209,7 @@ sub route_response {
         %args,
         skill_name => $skill_name,
         route_id   => $route_id,
+        route_path => $route,
     );
 }
 
@@ -1612,7 +1614,11 @@ sub _skill_page_response {
     $mode ||= 'render';
 
     my $app = $args{app};
-    $page = $app->_decorate_skill_page_routes($page);
+    $page = $app->_decorate_skill_page_routes(
+        $page,
+        skill_name => $args{skill_name},
+        route_path => $args{route_path},
+    );
     my $page_path = $args{path};
     $page_path = '/app/' . $page->{id} if !$page_path;
     $page = $app->_page_with_runtime_state(

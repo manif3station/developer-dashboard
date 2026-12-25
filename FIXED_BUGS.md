@@ -279,7 +279,10 @@
   existing in-memory source door. Share adds
   dd_render=1 when a page id ends in /source or
   /edit, preventing the route suffix from opening
-  the source or editor route instead of the render.
+  the source or editor route instead of the render. An explicit /skill page
+  also keeps its render and source links on the skill when a saved bookmark
+  shadows its /app alias; it omits Edit when that route would open the saved
+  document.
 
 
 ## 6.57

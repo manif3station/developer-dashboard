@@ -65,9 +65,10 @@
 # counter +0 (CODE and template PERL both, 658), share must
 # render +1, so a pretty href to a refusing or executing
 # door reds. A query carrying a probe and a token word rides
-# the saved render. Only a Share link whose final id segment is
-# /source or /edit carries dd_render=1; all ordinary Share URLs
-# and every source/Edit door remain query-free.
+# the saved render. Only a Share link whose final id segment
+# after a slash is source or edit carries dd_render=1; bare IDs
+# source and edit and all other Share URLs stay ordinary. Every
+# source/Edit door remains query-free.
 
 use strict;
 use warnings;
@@ -78,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 272;
+use Test::More tests => 287;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -365,6 +366,51 @@ for my $suffix (qw(source edit)) {
     _follow( "disk skill id ending /$suffix", "skill-$suffix-suffix", @d );
 }
 
+# An explicit skill route remains the skill when an unrelated
+# saved bookmark has the same /app alias. Its doors must not
+# silently switch to the saved document.
+{
+    my $collision_id = 'skillshadow697/page697';
+    my $collision_text = _instruction( $collision_id, 'skill-shadow' );
+    my $collision_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'skillshadow697', 'dashboards' );
+    make_path($collision_dir);
+    my $collision_file = File::Spec->catfile( $collision_dir, 'page697' );
+    open my $collision_fh, '>', $collision_file or die "write $collision_file: $!";
+    print {$collision_fh} $collision_text;
+    close $collision_fh or die "close $collision_file: $!";
+    _save( $collision_id, 'saved-shadow' );
+
+    my $skill_route = "/skill/$collision_id";
+    my $before = _counts('skill-shadow');
+    my $render = _req( path => $skill_route, method => 'GET' );
+    is( $render->[0], 200, '697 shadowed skill: explicit skill render answers 200' );
+    ok( index( $render->[2], 'ran697-42-skill-shadow' ) >= 0,
+        '697 shadowed skill: the render is still the skill document' );
+    my @share = _by_id( $render->[2], 'share-url' );
+    my @source = _by_id( $render->[2], 'view-source-url' );
+    is( $share[0] ? $share[0]{href} : '(none)', $skill_route,
+        '697 shadowed skill: Share stays on the explicit skill render route' );
+    is( $source[0] ? $source[0]{href} : '(none)', "$skill_route?mode=source",
+        '697 shadowed skill: View Source stays on the explicit skill document' );
+    is( scalar _by_label( $render->[2], 'Edit this page' ), 0,
+        '697 shadowed skill: no Edit door points at the colliding saved bookmark' );
+    my $after_render = _counts('skill-shadow');
+    is( $after_render->{A}, $before->{A} + 1,
+        '697 shadowed skill: the explicit route executed the skill once' );
+
+    my $source_response = _req( path => $skill_route, query => 'mode=source', method => 'GET' );
+    is( $source_response->[0], 200,
+        '697 shadowed skill: its direct source route answers 200' );
+    ok( index( $source_response->[2], 'TITLE: Pin697 skill-shadow' ) >= 0,
+        '697 shadowed skill: source contains the skill document, not the saved bookmark' );
+    is_deeply( _counts('skill-shadow'), $after_render,
+        '697 shadowed skill: reading source executes neither document' );
+
+    my $saved_render = _req( path => "/app/$collision_id", method => 'GET' );
+    ok( index( $saved_render->[2], 'ran697-42-saved-shadow' ) >= 0,
+        '697 shadowed skill: saved-bookmark precedence remains unchanged on /app' );
+}
+
 # Skill index: the canonical single-segment entry,
 # dashboards/index at /app/<skill>, true doors of its own.
 {
@@ -456,6 +502,18 @@ for my $suffix (qw(source edit)) {
             is_deeply( _counts($tag), $before, "697 no-editor $name: the refused $door executed nothing" );
         }
     }
+    my $shadow_render = _req( path => '/skill/skillshadow697/page697', method => 'GET' );
+    is( $shadow_render->[0], 200, '697 no-editor shadowed skill: explicit render still answers 200' );
+    ok( index( $shadow_render->[2], 'ran697-42-skill-shadow' ) >= 0,
+        '697 no-editor shadowed skill: the explicit route still renders the skill document' );
+    is( _id_count( $shadow_render->[2], 'share-url' ) + _id_count( $shadow_render->[2], 'view-source-url' )
+          + scalar _by_label( $shadow_render->[2], 'Edit this page' ),
+        0, '697 no-editor shadowed skill: no forbidden action door is offered' );
+    my $shadow_after_render = _counts('skill-shadow');
+    my $shadow_source = _req( path => '/skill/skillshadow697/page697', query => 'mode=source', method => 'GET' );
+    is( $shadow_source->[0], 403, '697 no-editor shadowed skill: direct source route still refuses 403' );
+    is_deeply( _counts('skill-shadow'), $shadow_after_render,
+        '697 no-editor shadowed skill: refused source executes neither document' );
     $config->save_global_web_settings( no_editor => 0 );
     my $r = _req( path => '/app/pin697', method => 'GET' );
     is( $r->[0], 200, '697 final: the saved page renders again after no-editor is lifted' );
@@ -523,5 +581,9 @@ followed back to the rendered page. A skill index at
 single-segment id. A saved id containing café and a hash
 keeps its encoded spelling once on all three hrefs, and each
 href resolves to its render, plain-text source, or editor.
+When an explicit /skill route shares its /app alias with a saved bookmark,
+Share stays on the skill route, View Source uses that route's source mode, Edit
+is omitted because the editor route would open the saved bookmark, and /app
+keeps its saved-bookmark precedence.
 
 =cut

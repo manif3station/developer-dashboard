@@ -3024,23 +3024,47 @@ sub _load_skill_named_page {
     return $self->_decorate_skill_page_routes($page);
 }
 
-# _decorate_skill_page_routes($page)
-# Stamps canonical smart-routed render, source, and edit URLs onto one loaded skill page under /app/<skill>.
-# Input: skill page document object.
+# _decorate_skill_page_routes($page, %args)
+# Stamps canonical smart-routed URLs onto one skill page and preserves an explicit skill route when its /app alias is shadowed.
+# Input: skill page document object and optional explicit skill_name and route_path strings.
 # Output: the same page document object with browser route metadata attached.
 sub _decorate_skill_page_routes {
-    my ( $self, $page ) = @_;
+    my ( $self, $page, %args ) = @_;
     return $page if ref($page) ne 'Developer::Dashboard::PageDocument';
     return $page if ( $page->{meta}{source_kind} || '' ) ne 'skill';
     my $page_id = $page->id // '';
     return $page if $page_id eq '';
 
     my $page_url = $self->_saved_page_href($page_id);
+    if ( defined $args{skill_name} && defined $args{route_path}
+        && $self->_saved_page_exists($page_id) ) {
+        my $skill_url = $self->_skill_route_href( $args{skill_name}, $args{route_path} );
+        if ( $skill_url ne '' ) {
+            $page->{meta}{render_route} = $skill_url;
+            $page->{meta}{edit_route}   = '';
+            $page->{meta}{source_route} = $skill_url . '?mode=source';
+            $page->{meta}{form_action}  = '';
+            return $page;
+        }
+    }
     $page->{meta}{render_route} = $page_url;
     $page->{meta}{edit_route}   = $page_url . '/edit';
     $page->{meta}{source_route} = $page_url . '/source';
     $page->{meta}{form_action}  = $page_url . '/edit';
     return $page;
+}
+
+# _skill_route_href($skill_name, $route_path)
+# Builds a browser-facing explicit skill route with each route segment escaped once.
+# Input: skill name string and decoded skill route path string.
+# Output: canonical /skill/<name>/<route> href, or an empty string for invalid input.
+sub _skill_route_href {
+    my ( $self, $skill_name, $route_path ) = @_;
+    return '' if !defined $skill_name || $skill_name eq '';
+    return '' if !defined $route_path || $route_path eq '';
+    my @route_segments = grep { $_ ne '' } split m{/+}, $route_path;
+    return '' if !@route_segments;
+    return '/skill/' . join '/', map { uri_escape( _utf8_bytes($_) ) } ( $skill_name, @route_segments );
 }
 
 # _page_route_urls($page)

@@ -246,6 +246,9 @@ Unreleased
     page ids ending in /source or /edit so those
     links keep the render route; ordinary Share
     URLs remain unchanged.
+    An explicit /skill render keeps Share and View Source
+    on the skill when a saved bookmark shadows its /app alias;
+    the Edit link is omitted when its route would open the bookmark.
 
 6.58  2026-12-12
 
