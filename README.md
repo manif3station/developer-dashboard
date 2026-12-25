@@ -824,7 +824,8 @@ record directory, file or liveness check fails, the naming pass reports the
 error rather than claiming that the scan completed cleanly.
 If a start-time identity census cannot read its records, startup reports the
 census error before launching a web service; it does not treat an incomplete
-scan as an empty one.
+scan as an empty one. Existing malformed or empty web and supervisor state
+files also make that strict census fail visibly.
 
 When a complete web state record has been published but its pidfile write
 fails, the command reports the pidfile error and keeps the complete state
@@ -854,8 +855,15 @@ Web discovery warns if it cannot refresh state under the publication lock and
 continues read-only discovery from the last state it read, so a lock failure
 does not hide a proven listener from stop. It checks the refreshed state again
 before returning a running service, so a concurrently published live
-`starting` record is not adopted. Signal shutdown reuses a state lock already
-held by the interrupted operation instead of waiting on the same lock again.
+`starting` record is not adopted. If refresh fails on a stale `starting`
+snapshot, discovery excludes that same pid but may return a separate proven
+listener. It does not retry the lock through cleanup. Signal shutdown reuses a
+state lock already held by the interrupted operation instead of waiting on the
+same lock again. A tokened family claim replaces a tokenless claim for the same
+pid, and empty cleanup succeeds without a stale-generation warning when no
+current state exists. Proven descendants captured by the early family census
+remain in the final stop verdict even if teardown reparents them before the
+later census.
 An incomplete process-family census remains incomplete even if the final
 census succeeds. Collector-loop discovery also checks a regular committed
 `loop.json` when pidfile publication failed, and returns that loop only when

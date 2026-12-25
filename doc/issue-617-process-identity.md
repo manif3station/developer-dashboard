@@ -30,6 +30,8 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   scan after one of those reads fails.
 - A start-time identity census that cannot read its records fails visibly
   before web startup; an incomplete scan is never treated as an empty one.
+  Existing malformed or empty web and supervisor state files also fail that
+  strict census visibly instead of being mistaken for absent records.
 - A live `starting` record is not presented as a running service to a
   concurrent start. Unresolved process-family claims survive web discovery and
   state cleanup until the recorded generation is positively gone.
@@ -44,10 +46,15 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   a live recorded process.
 - If web discovery cannot acquire the state-publication lock to prune claims,
   it reports the failure and continues read-only listener discovery from the
-  last state it read. It checks the refreshed state again before returning a
-  running service, so a concurrently published live `starting` record is not
-  adopted. Signal shutdown reuses a publication lock already held by the
-  interrupted operation.
+  last state it read. It never retries the failed lock through cleanup. On a
+  stale `starting` snapshot it excludes that same pid from listener discovery,
+  while still allowing a separate proven listener to be returned. Signal
+  shutdown reuses a publication lock already held by the interrupted
+  operation.
+- When a tokened family claim arrives for a pid with an older tokenless claim,
+  the tokened claim replaces the tokenless one. Empty expected-state cleanup
+  succeeds when no state file currently exists and does not report a stale
+  generation.
 - An incomplete process-family census stays incomplete after a later complete
   census. Collector-loop discovery also considers a regular committed
   `loop.json` when pidfile publication failed, and returns it only after the
@@ -60,8 +67,10 @@ warns and proceeds to helper launch without publishing a record or pidfile.
 ## Stop behaviour
 
 Family discovery identifies candidates; only the identity gate authorises a
-signal. A refused descendant discovered before its parent is stopped remains
-in the cleanup verdict even if teardown reparents it before the later census.
+signal. A proven descendant discovered before its parent is stopped remains
+in the final cleanup verdict even if teardown reparents it before the later
+census. A refused descendant discovered before its parent is stopped also
+remains in the cleanup verdict.
 The claim is persisted with the token captured by that census when one exists.
 When no token was available, the persisted claim is marked unproven and is
 used only to name and retain the survivor. No saved claim can authorise TERM,

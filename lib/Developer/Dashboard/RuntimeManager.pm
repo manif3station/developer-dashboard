@@ -1785,6 +1785,13 @@ sub running_web {
         warn "d2: unable to refresh web state during discovery: $reason\n";
     }
     $state = {} if ref $state ne 'HASH';
+    my $stale_start_pid = !$prune_ok
+      && ( $state->{status} // '' ) eq 'starting'
+      && defined $state->{pid} && $state->{pid} =~ /\A\d+\z/
+      && $state->{pid} > 0 ? $state->{pid} : undef;
+    # A failed refresh cannot prove this starting snapshot is current, but it
+    # also cannot make that same pid a listener. Other independently proven
+    # listener pids remain eligible below.
     # Only a successfully refreshed starting record may hide a listener
     # discovered through its independently proven pidfile. On refresh failure,
     # this snapshot may be stale and cannot veto that read-only discovery.
@@ -1802,7 +1809,8 @@ sub running_web {
     if ( my $pid = $self->{files}->read('web_pid') ) {
         chomp $pid;
         $pid = $self->_normalized_process_id($pid);
-        if ( $pid && $self->_pid_is_running($pid) && $self->_same_pid_namespace($pid) ) {
+        if ( $pid && ( !defined $stale_start_pid || $pid != $stale_start_pid )
+            && $self->_pid_is_running($pid) && $self->_same_pid_namespace($pid) ) {
 
             # Issue 479: discovery is a gate road. A pidfile
             # number, a running status or a managed title
@@ -1817,6 +1825,7 @@ sub running_web {
     }
 
     for my $proc ( $self->_find_web_processes ) {
+        next if defined $stale_start_pid && $proc->{pid} == $stale_start_pid;
         if ( exists $args{own_port} ) {
 
             # Issue 479: the scanned generic answer below
@@ -1918,6 +1927,7 @@ sub running_web {
       if $unproven_claim_held && !$unresolved;
     return if $unresolved || $record_held;
 
+    return if !$prune_ok;
     $self->_cleanup_web_files($state);
     return;
 }
@@ -2197,8 +2207,16 @@ sub _identity_records {
         push @records, { %$rec, kind => $kind };
     };
     if ( $opts{strict} ) {
-        $admit->( scalar $self->web_state, 'serve' );
-        $admit->( scalar $self->_collector_supervisor_state, 'collector-supervisor' );
+        my $web_file = $self->{files} ? $self->{files}->web_state : undef;
+        my $web_state = $self->web_state;
+        die "Malformed existing web state record: $web_file\n"
+          if defined $web_file && -f $web_file && ref $web_state ne 'HASH';
+        my $supervisor_file = $self->_collector_supervisor_statefile;
+        my $supervisor_state = $self->_collector_supervisor_state;
+        die "Malformed existing collector supervisor state record: $supervisor_file\n"
+          if -f $supervisor_file && ref $supervisor_state ne 'HASH';
+        $admit->( $web_state, 'serve' );
+        $admit->( $supervisor_state, 'collector-supervisor' );
     }
     else {
         $admit->( scalar eval { $self->web_state }, 'serve' );
@@ -4431,10 +4449,12 @@ sub stop_web {
     # Issue 479: the late escalated generations stand in
     # the cleanup judgement too - a proven late listener
     # standing through TERM and KILL retains its record.
+    my $family_cleanup_members = $self->_merge_web_family_cleanup_members(
+        $early_family, \@family_members );
     my $clean = $cleanup_unless_standing->( \%term_ticks,
         $pid, @listener_pids, @titled_web_pids, @ajax_worker_pids,
         @legacy_web_pids, @late_escalated, keys %{$watch_generations},
-        @family_members );
+        @{$family_cleanup_members} );
     $self->_progress_emit(
         $progress,
         {
@@ -4448,6 +4468,21 @@ sub stop_web {
     # stopped pid, whatever it signalled, and says which
     # not: 0 left standing, undef clean with no named pid.
     return $self->_web_stop_result( $pid, $clean && !$kill_confirmation_failed );
+}
+
+# _merge_web_family_cleanup_members($early, $final)
+# Keeps proven descendants from the initial family census in the final stop
+# verdict, including descendants that were reparented before the later census.
+# Input: array references of pids proven by the early and final censuses.
+# Output: array reference of unique positive numeric pids in first-seen order.
+sub _merge_web_family_cleanup_members {
+    my ( $self, $early, $final ) = @_;
+    my %seen;
+    my @members = grep {
+        defined $_ && /^\d+$/ && $_ > 1 && !$seen{$_}++
+    } ( @{ ref $early eq 'ARRAY' ? $early : [] },
+        @{ ref $final eq 'ARRAY' ? $final : [] } );
+    return \@members;
 }
 
 # _retain_web_family_incomplete($prior, $census, $listing_lost)
@@ -10207,6 +10242,13 @@ sub _write_web_state {
             ref $options->{merge_unproven_family} eq 'ARRAY'
               ? @{ $options->{merge_unproven_family} } : (),
         );
+        my %tokened_pid = map {
+            ref $_ eq 'HASH' && defined $_->{pid}
+              && ( defined $_->{startticks} || defined $_->{starttime} )
+              ? ( $_->{pid} => 1 ) : ()
+        } @all_claims;
+        # A fresh token makes a same-pid tokenless claim redundant. Keep
+        # distinct tokened generations separate because pid reuse is real.
         my %seen;
         my @merged;
         for my $claim (@all_claims) {
@@ -10215,6 +10257,15 @@ sub _write_web_state {
               || ( defined $claim->{startticks} && $claim->{startticks} !~ /\A\d+\z/ )
               || ( defined $claim->{starttime} && $claim->{starttime} !~ /\A\d+\z/ );
             my $claim_pid = $claim->{pid} + 0;
+            my $has_token = defined $claim->{startticks} || defined $claim->{starttime};
+            next if !$has_token && $tokened_pid{$claim_pid};
+            if ( $has_token && $seen{"$claim_pid:unknown"} ) {
+                @merged = grep {
+                    !defined $_->{pid} || $_->{pid} != $claim_pid
+                      || defined $_->{startticks} || defined $_->{starttime}
+                } @merged;
+                delete $seen{"$claim_pid:unknown"};
+            }
             if ( $options->{prune_unproven_family} ) {
                 next if !$self->_pid_is_running($claim_pid);
                 my $snapshot = $self->_pack_identity_snapshot(
@@ -10355,6 +10406,7 @@ sub _cleanup_web_files {
     local $self->{_web_state_lock_handle} = $lock_fh;
     my $state = $self->web_state;
     if ( ref $expected eq 'HASH'
+        && !( !defined $state && !defined $expected->{pid} )
         && !$self->_web_state_generation_matches( $state, $expected ) )
     {
         warn "d2: retained web state because cleanup snapshot no longer matches the current generation\n";

@@ -36,7 +36,13 @@ Unreleased
     record before adopting it as a running service. Signal shutdown reuses an
     already-held publication lock. An incomplete early family census stays
     incomplete after the final census. Collector discovery also recognises a
-    proven committed loop state when pidfile publication failed.
+    proven committed loop state when pidfile publication failed. Strict
+    identity census rejects existing malformed web and supervisor records.
+    Failed refreshes exclude a stale starting pid while allowing a separate
+    proven listener, and never retry the lock through cleanup. Tokened family
+    claims replace tokenless claims for the same pid, empty state cleanup
+    avoids a false stale-generation warning, and proven descendants from the
+    early census remain in the final stop verdict after reparenting.
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A strict start-time identity census could treat existing malformed or empty
+  web and supervisor records as though the files did not exist. It now fails
+  visibly for those records. Web discovery also retried a failed state lock
+  through cleanup, could adopt the same stale starting pid as a listener, and
+  could emit a stale-generation warning when both expected and current state
+  were absent. Discovery now stays read-only after lock failure, excludes the
+  stale starter pid while permitting a distinct proven listener, and accepts
+  empty cleanup when no state exists. Family-state merging now replaces a
+  tokenless claim with a tokened claim for the same pid, and the final stop
+  verdict retains proven descendants captured before they were reparented.
 - A web stop could lose an unproven descendant when its parent exited before
   the final family census, and a later stop could silently forget the survivor.
   The pre-stop census now carries refused members into cleanup as naming-only

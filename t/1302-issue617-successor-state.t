@@ -340,6 +340,119 @@ is( $after_read_error->{pid}, 61702,
         'startup launches no web service or collectors after an incomplete identity census' );
 }
 
+{
+    my $state_file = $files->web_state;
+    open my $state_fh, '>:raw', $state_file or die "Unable to write $state_file: $!";
+    print {$state_fh} '{broken json';
+    close $state_fh or die "Unable to close $state_file: $!";
+    my $strict_ok = eval { $manager->_identity_records( strict => 1 ); 1 };
+    ok( !$strict_ok,
+        'strict identity census rejects an existing malformed web state file' );
+    like( $@, qr/(?:malformed|invalid|decode|JSON)/i,
+        'strict malformed web state error identifies the invalid record' );
+    unlink $state_file or die "Unable to remove $state_file: $!";
+
+    my $supervisor_file = $manager->_collector_supervisor_statefile;
+    open my $supervisor_fh, '>:raw', $supervisor_file
+      or die "Unable to write $supervisor_file: $!";
+    print {$supervisor_fh} '';
+    close $supervisor_fh or die "Unable to close $supervisor_file: $!";
+    my $supervisor_ok = eval { $manager->_identity_records( strict => 1 ); 1 };
+    ok( !$supervisor_ok,
+        'strict identity census rejects an existing empty supervisor state file' );
+    like( $@, qr/(?:malformed|invalid|decode|JSON)/i,
+        'strict empty supervisor state error identifies the invalid record' );
+}
+
+{
+    my $old = { pid => 61731, unproven => 1 };
+    my $successor = { pid => 61731, startticks => 931, unproven => 1 };
+    $manager->_write_web_state( {
+        pid => 61732, startticks => 932, status => 'running',
+        unproven_family => [$old],
+    } );
+    my $merged = $manager->_write_web_state( {
+        pid => 61733, startticks => 933, status => 'running',
+    }, { merge_unproven_family => [$successor] } );
+    my @claim = grep { ($_->{pid} // 0) == 61731 }
+      @{ $merged->{unproven_family} || [] };
+    is( scalar @claim, 1,
+        'a tokened family claim supersedes its tokenless claim for the same pid' );
+    is( $claim[0]{startticks}, 931,
+        'the surviving family claim carries the current generation token' )
+      if @claim;
+}
+
+{
+    my $empty_file = $files->web_state;
+    unlink $empty_file if -e $empty_file;
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    my $cleaned = $manager->_cleanup_web_files({});
+    ok( $cleaned,
+        'cleanup with no current state succeeds when the expected snapshot is empty' );
+    unlike( join( '', @warnings ), qr/snapshot no longer matches/,
+        'empty-state cleanup does not warn about a stale generation' );
+}
+
+{
+    my $starting = {
+        pid => 61723, startticks => 923, runtime => '/runtime/starting',
+        home => '/home/starting', kind => 'serve', status => 'starting',
+        port => 8623,
+    };
+    $files->write( 'web_pid', "$starting->{pid}\n" );
+    local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub {
+        return ( $starting, 0 );
+    };
+    local *Developer::Dashboard::RuntimeManager::_write_web_state = sub {
+        die "web state lock unavailable\n";
+    };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_proven_own_pid = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub {
+        die "cleanup retried web state lock\n";
+    };
+    my $discovered = eval { $manager->running_web };
+    ok( !$@, 'read-only discovery does not retry a failed state lock through cleanup' )
+      or diag $@;
+    ok( !defined $discovered,
+        'a failed refresh with no distinct listener returns without destructive cleanup' );
+}
+
+{
+    my $starting = {
+        pid => 61726, startticks => 926, runtime => '/runtime/starting',
+        home => '/home/starting', kind => 'serve', status => 'starting',
+        port => 8626,
+    };
+    $files->write( 'web_pid', "$starting->{pid}\n" );
+    local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub {
+        return ( $starting, 0 );
+    };
+    local *Developer::Dashboard::RuntimeManager::_write_web_state = sub {
+        die "web state lock unavailable\n";
+    };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_proven_own_pid = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
+    my $discovered = $manager->running_web;
+    ok( !defined $discovered,
+        'failed refresh does not adopt the same live starting pid as a running listener' );
+}
+
+{
+    is_deeply(
+        $manager->_merge_web_family_cleanup_members( [61741, 61742], [61742, 61743] ),
+        [61741, 61742, 61743],
+        'the final stop verdict includes proven descendants captured before they were reparented'
+    );
+}
+
 done_testing();
 
 __END__
@@ -351,10 +464,12 @@ t/1302-issue617-successor-state.t - preserve successor web identity during stop
 =head1 PURPOSE
 
 Pins the Issue 617 race where an older stop saves a surviving process-family
-claim after a successor has published a new web identity. It also pins web
-discovery during state-lock failure and concurrent startup, signal shutdown
-lock reuse, sticky incomplete family censuses, and collector discovery when a
-loop state committed but its pidfile did not.
+claim after a successor has published a new web identity. It also pins strict
+identity-census rejection of malformed records, tokened claim supersession,
+empty-state cleanup, read-only discovery during state-lock failure, stale
+starter exclusion, signal shutdown lock reuse, sticky incomplete family
+censuses, early descendant retention, and collector discovery when a loop
+state committed but its pidfile did not.
 
 =head1 WHY IT EXISTS
 
@@ -389,12 +504,13 @@ predecessor stop cannot erase a successor's published web identity.
 The fixture presents a predecessor's saved state and a newer successor state,
 then verifies that persistence retains the successor identity and unions both
 generations' unresolved family claims. Separate cells verify stale and
-snapshot-free cleanup refusal, and pin the fail-closed startup ruling when
-the identity census itself cannot be completed. Additional cells prove that
-web discovery reports a failed refresh while returning a proven listener,
-rejects a refreshed live starting record, and lets signal shutdown reuse an
-already-held state lock. Other cells preserve an incomplete census verdict
-and distinguish a live committed collector state from a reaped state when no
-pidfile exists.
+snapshot-free cleanup refusal, empty cleanup, and fail-closed census handling
+for malformed files. Claim tests prove a tokened generation replaces a
+tokenless claim. Web discovery tests cover failed refreshes, a separate proven
+listener, exclusion of the same stale starter pid, and the absence of a second
+lock attempt through cleanup. Other cells preserve early proven descendants
+in the final cleanup verdict, retain incomplete census results, verify signal
+shutdown lock reuse, and distinguish live committed collector state from a
+reaped state when no pidfile exists.
 
 =cut
