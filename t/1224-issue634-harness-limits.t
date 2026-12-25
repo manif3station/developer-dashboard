@@ -513,12 +513,12 @@ my $test_source_path = File::Spec->catfile( $Bin, '1224-issue634-harness-limits.
 open my $t124_fh, '<', $test_source_path or die "read $test_source_path: $!";
 my $t124_source = do { local $/; <$t124_fh> };
 close $t124_fh or die "close $test_source_path: $!";
-my ($t124_record) = $t124_source =~ /^Issue 634 focused run record: (t\/1224 on a working tree based on [0-9a-f]{40}: \d+ tests, \d+ passed, \d+ skipped on Linux\.)$/m;
+my ($t124_record) = $t124_source =~ /^Issue 634 focused run record: (t\/1224 only; Linux working tree based on [0-9a-f]{40}; command: prove -j 10 -b -lv t\/1224-issue634-harness-limits\.t\.)$/m;
 ok( !@run_lines && !@count_lines
       && $limits =~ /Issue 634 did not run t\/1191; no current t\/1191 totals are claimed\./
       && defined $t124_record
-      && $t124_record =~ /t\/1224 on a working tree based on [0-9a-f]{40}: 40 tests, 40 passed, 0 skipped on Linux\./,
-    '634 POD: t/1191 has no misattributed current totals, and the separately named t/1224 run carries its exact revision and result' );
+      && $t124_record !~ /\b\d+ tests?, \d+ passed, \d+ skipped\b/,
+    '634 POD: t/1191 has no misattributed current totals, and the t/1224 run record names scope and command without pinning counts' );
 my ($residuals) = $source =~ /^=head1 RESIDUALS\n(.*?)(?=^=head1 |\z)/ms;
 ok( defined $residuals
       && $residuals !~ /\b(?:file stands at|standing counts?)[^\n]*\b\d+ cells\b/i
@@ -581,10 +581,11 @@ array.
 
 =head1 RUN RECORD
 
-Issue 634 focused run record: t/1224 on a working tree based on 63041a0f41187f6d570b3bbb4510de27a54cdf49: 40 tests, 40 passed, 0 skipped on Linux.
+Issue 634 focused run record: t/1224 only; Linux working tree based on 413d467b936a88859c971eb147e49864e84435b0; command: prove -j 10 -b -lv t/1224-issue634-harness-limits.t.
 
-This record describes t/1224 only. It is not a t/1191 result or
-cell total.
+This record names the focused test and command only. It is not a
+t/1191 result or cell total, and does not assert a platform-specific
+test, pass, or skip count.
 
 =head1 RESIDUALS
 
