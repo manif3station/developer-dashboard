@@ -53,6 +53,8 @@ like( $css // '', qr/\.instruction-block-editor\s*\{[^}]*scroll-margin-top:\s*ca
     'focused instruction fields leave room below the measured sticky bar' );
 like( $css // '', qr/\.editor-title-area\s*\{[^}]*scroll-margin-top:\s*calc\(var\(--editor-topbar-height\)\s*\+\s*8px\)\s*;/s,
     'the focused title field leaves room below the measured sticky bar' );
+like( $css // '', qr/\.editor-title-input\s*\{[^}]*scroll-margin-top:\s*calc\(var\(--editor-topbar-height\)\s*\+\s*8px\)\s*;/s,
+    'the focused single-line title leaves room below the measured sticky bar' );
 like( $css // '', qr/--editor-topbar-height:\s*59px\s*;/,
     'desktop rail and focus offsets use the measured top-bar height' );
 like( $css // '', qr/--editor-topbar-height:\s*90px\s*;/,
