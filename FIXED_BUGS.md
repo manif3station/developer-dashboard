@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Serve-worker startup could publish `web_pid` after the starting-state writer
+  refused the record, leaving a pidfile with no committed state. Startup now
+  aborts visibly before writing the pidfile. Collector loop-state print or
+  close failures now close the handle with `CORE::close`, remove the
+  incomplete staging path, and preserve the previous committed record.
 - A strict start-time identity census could treat existing malformed or empty
   web and supervisor records as though the files did not exist. It now fails
   visibly for those records. Web discovery also retried a failed state lock
@@ -17,11 +22,14 @@
   verdict retains proven descendants captured before they were reparented.
 - `running_loops` could clean up a committed successor loop state when its
   pidfile still named a reaped predecessor, or skip state discovery entirely
-  when an invalid pidfile remained. It now defers stale pidfile cleanup and
-  checks each loop directory's committed state even when a pidfile exists. A
-  stale pidfile is cleaned only after no committed state remains. Collector
-  startup also retries process and state discovery after rejecting a pidfile
-  PID, adopts a proven successor, and repairs the stale pidfile.
+  when an invalid pidfile remained. It now checks each loop directory's
+  committed state even when a pidfile exists. If that state names a reaped
+  child and has no active worker records, discovery removes its state and
+  stale pidfile together; unreadable or unproven state remains for diagnosis.
+  Collector startup also retries process and state discovery after rejecting a
+  pidfile PID. It adopts a proven successor and repairs the stale pidfile when
+  the successor's start token is readable. If that token is unreadable, it
+  warns and returns the PID without publishing or repairing a record.
 - A web stop could lose an unproven descendant when its parent exited before
   the final family census, and a later stop could silently forget the survivor.
   The pre-stop census now carries refused members into cleanup as naming-only

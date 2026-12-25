@@ -935,7 +935,7 @@ sub prepare_serve_workers_start {
         warn "Dashboard serve workers starter pid $$ has no readable start token; no record will be published, proceeding to helper launch\n";
         return $$;
     }
-    $self->_write_web_state(
+    my $starting_state = $self->_write_web_state(
         {
             host => $args{host}, pid => $$ + 0, port => $args{port} + 0,
             process_name => $self->_web_process_title( $args{host}, $args{port} ),
@@ -944,6 +944,8 @@ sub prepare_serve_workers_start {
             %fields,
         }
     );
+    die "Unable to publish Dashboard web starting state; serve-worker startup aborted\n"
+      if ref $starting_state ne 'HASH';
     $self->{files}->write( 'web_pid', "$$\n" );
     my $hold = $ENV{DD_TEST_HOLD_SERVE_WORKERS};
     if ( defined $ENV{DD_TEST_MODE} && $ENV{DD_TEST_MODE} ne ''
@@ -3525,7 +3527,9 @@ sub _complete_serve_family {
 # 0 and undef are both falsy, so every established caller
 # that asks only "a stopped pid or not" reads exactly what
 # it read before; a caller that asks which not, tests
-# definedness. No pid is ever 0, and 0 is never a pid.
+# definedness. Census failures are held until the independent
+# web teardown has a verdict; startup census failures remain
+# fail-closed. No pid is ever 0, and 0 is never a pid.
 sub stop_web {
     my ( $self, %args ) = @_;
     $self->{_stop_kill_confirmation_failed} = 0;
@@ -3552,7 +3556,28 @@ sub stop_web {
         warn "d2 stop: websocket companion not proven stopped "
           . "($companion_error); record retained, web stop continues\n";
     }
-    $self->_name_unproven_identity_records unless $self->{_stop_all_identity_census_done};
+    my $identity_census_error;
+    if ( !$self->{_stop_all_identity_census_done} ) {
+        my $census_ok = eval {
+            $self->_name_unproven_identity_records;
+            1;
+        };
+        if ( !$census_ok ) {
+            $identity_census_error = $@ || 'unknown identity census failure';
+            chomp $identity_census_error;
+        }
+    }
+    my $finish_stop = sub {
+        my ( $confirmed, $result ) = @_;
+        if ($identity_census_error) {
+            die "d2 stop: identity census failed after independent web teardown "
+              . "completed ($identity_census_error)\n"
+              if $confirmed;
+            warn "d2 stop: identity census failed ($identity_census_error); "
+              . "web teardown remains unconfirmed\n";
+        }
+        return $result;
+    };
     my $saved_state = $self->web_state || {};
     # Issue 479: a stop ends its own serve only. The sweeps
     # below used to run box-wide - every titled web and
@@ -4142,7 +4167,8 @@ sub stop_web {
         # above (stop_target, restart) believed it. Left
         # standing is 0, never the undef a clean down-already
         # stop returns (the contract above stop_web).
-        return $self->_web_stop_result( $pid, $win_clean );
+        my $win_result = $self->_web_stop_result( $pid, $win_clean );
+        return $finish_stop->( $win_clean, $win_result );
     }
 
     # Issue 384, sixth CodeRabbit round, finding
@@ -4467,7 +4493,9 @@ sub stop_web {
     # stop that left a generation standing returns no
     # stopped pid, whatever it signalled, and says which
     # not: 0 left standing, undef clean with no named pid.
-    return $self->_web_stop_result( $pid, $clean && !$kill_confirmation_failed );
+    my $cleanup_confirmed = $clean && !$kill_confirmation_failed;
+    my $stop_result = $self->_web_stop_result( $pid, $cleanup_confirmed );
+    return $finish_stop->( $cleanup_confirmed, $stop_result );
 }
 
 # _merge_web_family_cleanup_members($early, $final)

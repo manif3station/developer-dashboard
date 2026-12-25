@@ -940,6 +940,10 @@ spawned process family identified by its captured identity anchor. A source
 file that cannot be unlinked after a complete state overwrite produces a
 visible cleanup warning; it does not turn the committed target into a failed
 publication.
+Serve-worker startup aborts before writing `web_pid` if the starting-state
+record is refused. Collector loop-state writes use `CORE::close` to detect a
+failed final flush and remove the incomplete staging file while preserving the
+previous committed state.
 
 An active C<starting> record is not reported as an already-running service to
 a concurrent start. Unresolved family claims remain in web state through

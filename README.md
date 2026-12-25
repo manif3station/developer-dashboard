@@ -835,6 +835,10 @@ spawned process family identified by its captured identity anchor. A source
 file that cannot be unlinked after a complete state overwrite produces a
 visible cleanup warning; it does not turn the committed target into a failed
 publication.
+Serve-worker startup aborts before writing `web_pid` if the starting-state
+record is refused. Collector loop-state writes use `CORE::close` to detect a
+failed final flush and remove the incomplete staging file while preserving the
+previous committed state.
 
 An active `starting` record is not reported as an already-running service to
 a concurrent start. Unresolved family claims remain in web state through
@@ -869,9 +873,14 @@ census succeeds. Collector-loop discovery also checks a regular committed
 `loop.json` when pidfile publication failed or a stale pidfile names a reaped
 predecessor. It returns that loop only when the live process matches the
 record's identity and runtime scope, and checks the state before removing it.
-If no committed state remains, a stale pidfile is then cleaned up. Collector
-startup also retries process and state discovery after rejecting a stale
-pidfile PID, adopts a proven successor, and repairs the pidfile before return.
+When committed state names a reaped child, discovery can remove that state and
+its stale pidfile together after confirming no active worker records remain;
+unreadable or unproven state stays in place for diagnosis. A stale pidfile
+without committed state is also cleaned up. Collector startup retries process
+and state discovery after rejecting a stale pidfile PID.
+It repairs the pidfile when it adopts a proven successor with a readable start
+token; if that token is unreadable, it warns and returns the PID without
+publishing or repairing a record.
 The all-scope stop performs its legacy-record census before collector teardown.
 If that census fails, it still attempts collector and web teardown and then
 reports the census failure. If the collector supervisor state cannot be read,

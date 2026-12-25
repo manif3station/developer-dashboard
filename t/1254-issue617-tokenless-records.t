@@ -1346,12 +1346,21 @@ sub _tokenless_pid_standing {
 # standing must equal the live process token exact.
 sub _token_exact {
     my ( $record, $expected ) = @_;
+    my $matched = 0;
     for my $key (qw(startticks starttime)) {
         next if !defined $record->{$key} || !defined $expected->{$key};
-        return "$record->{$key}" eq "$expected->{$key}" ? 1 : 0;
+        return 0 if "$record->{$key}" ne "$expected->{$key}";
+        $matched = 1;
     }
-    return 0;
+    return $matched;
 }
+ok(
+    !_token_exact(
+        { startticks => 700, starttime => 90 },
+        { startticks => 700, starttime => 91 },
+    ),
+    '617 reviewer regression: a mismatch in any shared identity token rejects the record'
+);
 sub _complete_record {
     my ( $record, $pid, $kind, $expected ) = @_;
     return 0 if ref $record ne 'HASH';

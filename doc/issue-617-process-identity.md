@@ -11,6 +11,10 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   helper launch and stays in place until a complete helper record replaces it.
   If the starter token is unreadable, it warns and proceeds without a record
   or pidfile under the recorded ruling.
+- A refused web starting-state write aborts serve-worker startup before the
+  starter pidfile is published. Collector loop-state writes use `CORE::close`
+  to detect final flush failures; print or close failures remove the incomplete
+  staging path and leave the prior committed record in place.
 - Web, supervisor and collector-loop spawn records include the start token and
   runtime scope. A live pid without a readable token is not published as
   proven identity.
@@ -60,10 +64,13 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   `loop.json` when pidfile publication failed or a stale pidfile names a
   reaped predecessor. It returns the loop only after the live process matches
   its identity and runtime scope, and does not remove the committed state
-  before that fallback check. After fallback, it removes a stale pidfile only
-  when no committed state remains. Collector startup also retries process and
-  state discovery after rejecting a pidfile PID, then adopts a proven
-  successor and repairs the pidfile before returning.
+  before that fallback check. A state record naming a reaped child and no
+  active workers can be removed with its stale pidfile; unreadable or
+  unproven state remains for diagnosis. Collector startup also retries process
+  and state discovery after rejecting a pidfile PID, then adopts a proven
+  successor and repairs the pidfile when its start token is readable. If the
+  token is unreadable, startup warns and returns the PID without publishing or
+  repairing a record.
 - The late-generation watch compares the normalized process token captured
   during admission with the normalized poll token, while still excluding
   zombies. This avoids dropping a same-generation process when procfs exposes

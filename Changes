@@ -43,6 +43,9 @@ Unreleased
     proven successor and repairs the pidfile.
     Strict identity census rejects existing malformed web and supervisor
     records.
+    Serve-worker startup now stops before pidfile publication when its starting
+    state is refused. Collector loop-state print and close failures remove the
+    incomplete staging path, using CORE::close to verify the final flush.
     Failed refreshes exclude a stale starting pid while allowing a separate
     proven listener, and never retry the lock through cleanup. Tokened family
     claims replace tokenless claims for the same pid, empty state cleanup

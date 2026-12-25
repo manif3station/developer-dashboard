@@ -237,6 +237,8 @@ is( $after_read_error->{pid}, 61702,
     my $discovered = eval { $manager->running_web };
     ok( !$@, 'a state refresh lock failure does not abort read-only web discovery' )
       or diag $@;
+    is( ref $discovered, 'HASH',
+        'web discovery returns a structured listener record after refresh lock failure' );
     is( $discovered->{pid}, 61724,
         'web discovery returns the proven listener so stop can proceed after refresh lock failure' )
       if ref $discovered eq 'HASH';
@@ -319,6 +321,50 @@ is( $after_read_error->{pid}, 61702,
         'running_loops does not report a reaped state-only collector as running' );
     is_deeply( \@cleaned, [$loop_name],
         'running_loops cleans up a reaped state-only collector record' );
+}
+
+{
+    my $loop_name = 'issue617-state-write-close-failure';
+    $paths->collector_dir($loop_name);
+    my $state_file = $runner->_statefile($loop_name);
+    my $staging_file = "$state_file.issue617-close-failure.pending";
+    unlink $staging_file if -e $staging_file || -l $staging_file;
+    SKIP: {
+        skip 'requires /dev/full to force a buffered close failure', 2
+          if !-e '/dev/full' || !symlink '/dev/full', $staging_file;
+        local *Developer::Dashboard::CollectorRunner::_pending_loop_state_file = sub {
+            return $staging_file;
+        };
+        my $written = eval {
+            $runner->_write_loop_state( $loop_name, {
+                pid => 61727, startticks => 927, status => 'running',
+            } );
+            1;
+        };
+        ok( !$written && $@ =~ /Unable to close/,
+            'a failed close reports that loop state was not committed' );
+        ok( !-e $staging_file && !-l $staging_file,
+            'a failed close removes the loop-state staging path' );
+    }
+}
+
+{
+    my $pidfile = $files->resolve_file('web_pid');
+    unlink $pidfile if -e $pidfile;
+    local *Developer::Dashboard::RuntimeManager::_refuse_start_over_standing_record = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_record_identity_fields = sub {
+        return ( startticks => 928, kind => 'serve' );
+    };
+    local *Developer::Dashboard::RuntimeManager::_web_process_title = sub { return 'issue617-serve' };
+    local *Developer::Dashboard::RuntimeManager::_write_web_state = sub { return undef };
+    my $started = eval {
+        $manager->prepare_serve_workers_start( host => '127.0.0.1', port => 8627, workers => 1 );
+        1;
+    };
+    ok( !$started && $@ =~ /starting state.*(?:publish|commit)|(?:publish|commit).*starting state/i,
+        'a refused starting-state write aborts serve-worker startup with a clear error' );
+    ok( !-e $pidfile,
+        'a refused starting-state write does not publish web_pid' );
 }
 
 {
@@ -509,6 +555,180 @@ is( $after_read_error->{pid}, 61702,
 }
 
 {
+    my $loop_name = 'issue617-stop-discovers-stale-pidfile-successor';
+    $paths->collector_dir($loop_name);
+    my $state = {
+        pid => 61753, kind => 'collector',
+        process_name => $runner->_process_title($loop_name),
+        runtime => $paths->state_root, home => $paths->home,
+        startticks => 953, status => 'running', active_worker_pids => [],
+    };
+    $runner->_write_loop_state( $loop_name, $state );
+    my $pidfile = $runner->_pidfile($loop_name);
+    open my $pid_fh, '>:raw', $pidfile or die "Unable to write $pidfile: $!";
+    print {$pid_fh} "61752\n";
+    close $pid_fh or die "Unable to close $pidfile: $!";
+    my @signals;
+    my $alive = 1;
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub {
+        return defined $_[1] && $_[1] == 61752 ? 1 : 0;
+    };
+    local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub {
+        my ( undef, $name, $pid ) = @_;
+        return $name eq $loop_name && $pid == 61753;
+    };
+    local *Developer::Dashboard::CollectorRunner::_pid_is_running = sub {
+        return $alive && defined $_[1] && $_[1] == 61753;
+    };
+    local *Developer::Dashboard::CollectorRunner::_loop_start_token = sub {
+        return { ticks => '953' };
+    };
+    local *Developer::Dashboard::CollectorRunner::_census_group_members = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_signal_proven = sub {
+        my ( undef, $signal, $pid ) = @_;
+        push @signals, [ $signal, $pid ];
+        $alive = 0 if $signal eq 'TERM' && $pid == 61753;
+        return 1;
+    };
+    local *Developer::Dashboard::CollectorRunner::_generation_at_kill = sub { return 'same' };
+    local *Developer::Dashboard::CollectorRunner::_terminate_loop_workers = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub {
+        return defined $_[1] && $_[1] == 61752 ? 1 : 0;
+    };
+    my $stopped = $runner->stop_loop($loop_name);
+    is( $stopped, 61753,
+        'stop_loop selects the live committed successor instead of its stale predecessor pidfile' );
+    is_deeply( \@signals, [ [ 'TERM', 61753 ] ],
+        'stop_loop applies its guarded shutdown to the live successor' );
+    ok( !-e $runner->_statefile($loop_name) && !-e $pidfile,
+        'stop_loop removes successor records only after stopping that successor' );
+}
+
+{
+    my $loop_name = 'issue617-predecessor-cleanup-preserves-successor-generation';
+    $paths->collector_dir($loop_name);
+    my $predecessor = {
+        pid => 61781, kind => 'collector', startticks => 981,
+        runtime => $paths->state_root, home => $paths->home,
+    };
+    my $successor = {
+        pid => 61782, kind => 'collector', startticks => 982,
+        runtime => $paths->state_root, home => $paths->home, status => 'running',
+    };
+    $runner->_write_loop_state( $loop_name, $successor );
+    open my $pid_fh, '>:raw', $runner->_pidfile($loop_name)
+      or die "Unable to write successor pidfile: $!";
+    print {$pid_fh} "61782\n";
+    close $pid_fh or die "Unable to close successor pidfile: $!";
+    ok( !$runner->_cleanup_loop_files( $loop_name, $predecessor ),
+        'stale predecessor cleanup refuses a different current loop generation' );
+    is( $runner->loop_state($loop_name)->{pid}, 61782,
+        'generation-checked cleanup preserves the successor state' );
+    is( $files->read( $runner->_pidfile($loop_name) ), "61782\n",
+        'generation-checked cleanup preserves the successor pidfile' );
+}
+
+{
+    my $loop_name = 'issue617-stop-preserves-successor-published-at-cleanup';
+    $paths->collector_dir($loop_name);
+    my $old_state = {
+        pid => 61791, kind => 'collector',
+        process_name => $runner->_process_title($loop_name),
+        runtime => $paths->state_root, home => $paths->home,
+        startticks => 991, status => 'running', active_worker_pids => [],
+    };
+    $runner->_write_loop_state( $loop_name, $old_state );
+    my $pidfile = $runner->_pidfile($loop_name);
+    open my $pid_fh, '>:raw', $pidfile or die "Unable to write $pidfile: $!";
+    print {$pid_fh} "61791\n";
+    close $pid_fh or die "Unable to close $pidfile: $!";
+    my $new_state = {
+        %{$old_state}, pid => 61792, startticks => 992, status => 'running',
+    };
+    my @signals;
+    my $alive = 1;
+    local *Developer::Dashboard::Collector::mark_stopped = sub {
+        $runner->_write_loop_state( $loop_name, $new_state );
+        open my $successor_pidfile, '>:raw', $pidfile
+          or die "Unable to write successor pidfile $pidfile: $!";
+        print {$successor_pidfile} "61792\n";
+        close $successor_pidfile
+          or die "Unable to close successor pidfile $pidfile: $!";
+        return 1;
+    };
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub {
+        my ( undef, $name, $pid ) = @_;
+        return $name eq $loop_name && $pid == 61791;
+    };
+    local *Developer::Dashboard::CollectorRunner::_pid_is_running = sub {
+        return $alive && defined $_[1] && $_[1] == 61791;
+    };
+    local *Developer::Dashboard::CollectorRunner::_loop_start_token = sub {
+        return { ticks => '991' };
+    };
+    local *Developer::Dashboard::CollectorRunner::_census_group_members = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_signal_proven = sub {
+        my ( undef, $signal, $pid ) = @_;
+        push @signals, [ $signal, $pid ];
+        $alive = 0 if $signal eq 'TERM' && $pid == 61791;
+        return 1;
+    };
+    local *Developer::Dashboard::CollectorRunner::_generation_at_kill = sub { return 'same' };
+    local *Developer::Dashboard::CollectorRunner::_terminate_loop_workers = sub { return 1 };
+    my $stopped = $runner->stop_loop($loop_name);
+    is( $stopped, 61791, 'stop_loop returns the generation it stopped' );
+    is_deeply( \@signals, [ [ 'TERM', 61791 ] ],
+        'stop_loop signals only the pre-stop generation' );
+    my $after_stop_state = eval { $runner->loop_state($loop_name) };
+    is( ref($after_stop_state) eq 'HASH' ? $after_stop_state->{pid} : undef, 61792,
+        'stop cleanup preserves a successor published after the pre-stop snapshot' );
+    is( $files->read($pidfile), "61792\n",
+        'stop cleanup preserves the successor pidfile published at the cleanup boundary' );
+}
+
+{
+    my $loop_name = 'issue617-stop-handler-already-cleaned';
+    $paths->collector_dir($loop_name);
+    my $stopped_generation = {
+        pid => 61793, kind => 'collector', startticks => 993,
+        runtime => $paths->state_root, home => $paths->home,
+    };
+    ok( $runner->_cleanup_loop_files( $loop_name, $stopped_generation, 1 ),
+        'cleanup accepts that the loop handler already removed both stopped-generation files' );
+}
+
+{
+    my $loop_name = 'issue617-reaped-state-retains-live-worker-records';
+    $paths->collector_dir($loop_name);
+    $runner->_write_loop_state( $loop_name, {
+        pid => 61771, kind => 'collector',
+        process_name => $runner->_process_title($loop_name),
+        runtime => $paths->state_root, home => $paths->home,
+        startticks => 971, status => 'running', active_worker_pids => [61772],
+    } );
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub {
+        return defined $_[1] && $_[1] == 61771 ? 1 : 0;
+    };
+    local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_pid_is_running = sub {
+        return defined $_[1] && $_[1] == 61772;
+    };
+    my @running = $runner->running_loops;
+    ok( !grep( { $_->{name} eq $loop_name } @running ),
+        'running_loops does not report a reaped loop as running when its worker remains' );
+    ok( -f $runner->_statefile($loop_name),
+        'running_loops retains the reaped loop state while an active worker may still run' );
+    is_deeply( [ $runner->_state_active_worker_pids($loop_name) ], [61772],
+        'retained state keeps the worker pid needed by a later stop sweep' );
+}
+
+{
     my $loop_name = 'issue617-clean-stale-pidfile';
     $paths->collector_dir($loop_name);
     my $pidfile = $runner->_pidfile($loop_name);
@@ -630,6 +850,9 @@ also continue to expose a proven listener when state refresh cannot acquire
 its lock, avoid adopting a concurrent live starting record, and retain
 incomplete census results. A committed collector state is authoritative when
 its matching live process stands but pidfile publication failed.
+It also verifies that failed loop-state staging is cleaned up and that a
+refused web starting-state publication prevents the starter pidfile from being
+written.
 
 =head1 WHEN TO USE
 
@@ -663,5 +886,9 @@ shutdown lock reuse, and distinguish live committed collector state from a
 reaped state when no pidfile exists, committed successor state when a stale
 pidfile names its reaped predecessor, cleanup after the matching state pid is
 reaped, and startup adoption with pidfile repair.
+Additional collector cells require stop_loop to target a live successor behind
+a dead predecessor pidfile, preserve active worker records while their loop is
+reaped, refuse predecessor cleanup after a successor generation is written,
+and accept an already-cleaned state and pidfile from the signal handler.
 
 =cut
