@@ -79,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 381;
+use Test::More tests => 383;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -827,7 +827,7 @@ SKIP: {
     make_path( $parent_dir, $child_dir, $config_dir );
     my $routes_file = File::Spec->catfile( $config_dir, 'routes.json' );
     open my $routes_fh, '>', $routes_file or die "write $routes_file: $!";
-    print {$routes_fh} qq|{\n  "/reports697/custom-route697": "/app/$child/page697",\n  "/reports697/custom#route697": "/app/$child/hash-route697",\n  "/reports697/custom%20route697": "/app/$child/percent-route697"\n}\n|;
+    print {$routes_fh} qq|{\n  "/reports697/custom-route697": "/app/$child/page697",\n  "/reports697/custom#route697": "/app/$child/hash-route697",\n  "/reports697/custom%20route697": "/app/$child/percent-route697",\n  "/reports697/provider-only697": "/app/provider-only697/page697"\n}\n|;
     close $routes_fh or die "close $routes_file: $!";
 
     my $parent_id = "$skill/$child/page697";
@@ -835,6 +835,13 @@ SKIP: {
     open my $parent_fh, '>', $parent_file or die "write $parent_file: $!";
     print {$parent_fh} _instruction( $parent_id, 'custom-parent-route' );
     close $parent_fh or die "close $parent_file: $!";
+    my $provider_only_dir = File::Spec->catdir( $base, 'dashboards', 'provider-only697' );
+    make_path($provider_only_dir);
+    my $provider_only_id = "$skill/provider-only697/page697";
+    my $provider_only_file = File::Spec->catfile( $provider_only_dir, 'page697' );
+    open my $provider_only_fh, '>', $provider_only_file or die "write $provider_only_file: $!";
+    print {$provider_only_fh} _instruction( $provider_only_id, 'custom-provider-only' );
+    close $provider_only_fh or die "close $provider_only_file: $!";
     my $child_file = File::Spec->catfile( $child_dir, 'page697' );
     open my $child_fh, '>', $child_file or die "write $child_file: $!";
     print {$child_fh} _instruction( "$skill/$child/child-page697", 'custom-child-route' );
@@ -876,6 +883,24 @@ SKIP: {
     ok( $source_response->[0] == 200
           && index( $source_response->[2], 'TITLE: Pin697 custom-parent-route' ) >= 0,
         '697 custom parent route: following View Source reads the parent dashboard' );
+
+    my $provider_route = '/reports697/provider-only697';
+    my $provider_id = "$skill/provider-only697/page697";
+    my $provider_render;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::PageResolver::providers = sub {
+            return [ { id => $provider_id, kind => 'test-provider' } ];
+        };
+        $provider_render = _req( path => $provider_route, method => 'GET' );
+    }
+    my @provider_edit = _by_id( $provider_render->[2], 'edit-url' );
+    is( $provider_edit[0] ? $provider_edit[0]{href} : '(none)', "/app/$provider_id/edit",
+        '697 custom provider-only shadow: Edit remains when its route resolves to the same skill page' );
+    my $provider_edit_response = _req( path => $provider_edit[0]{href}, method => 'GET' );
+    ok( $provider_edit_response->[0] == 200
+          && index( $provider_edit_response->[2], 'TITLE: Pin697 custom-provider-only' ) >= 0,
+        '697 custom provider-only shadow: Edit opens the same custom skill page' );
 
     for my $case (
         [ '/reports697/custom#route697', '/reports697/custom%23route697', 'hash', 'custom-hash-route' ],
