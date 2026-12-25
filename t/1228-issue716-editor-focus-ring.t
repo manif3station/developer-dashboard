@@ -752,7 +752,8 @@ sub _inner_forced_indicator_findings {
     for my $rule ( @{$rules} ) {
         next if !_condition_has_forced_colors_active( $rule->{cond} // '' );
         for my $selector ( @{ $rule->{selectors} || [] } ) {
-            next if $selector !~ /(?:\.editor-stack|\.editor-title-input|\.editor-title-area|\.instruction-block-editor)[^,]*:focus(?:-within|-visible)?/i;
+            next if $selector =~ /:not\([^)]*:focus(?:-within|-visible)?/i;
+            next if $selector !~ /(?:\.editor-stack|\.editor-title-input|\.editor-title-area|\.instruction-block-editor)(?![\w-])[^\s>+~]*:focus(?:-within|-visible)?(?![\w-])/i;
             for my $declaration ( @{ $rule->{decls} || [] } ) {
                 my ( $property, $value ) = @{$declaration};
                 my $normal_property = lc( $property // '' );
@@ -778,7 +779,7 @@ sub _title_input_visible_outline_findings {
     my @findings;
     for my $rule ( @{$rules} ) {
         for my $selector ( @{ $rule->{selectors} || [] } ) {
-            next if $selector !~ /(?:\.editor-title-input|\binput\b|\*)/i;
+            next if $selector !~ /\.editor-title-input(?![\w-])/i;
             for my $declaration ( @{ $rule->{decls} || [] } ) {
                 my ( $property, $value ) = @{$declaration};
                 my $normal_property = lc( $property // '' );
@@ -1366,6 +1367,21 @@ my @inner_forced_indicator_fixture = (
         selectors => ['.editor-title-area:focus-within'],
         decls     => [ [ 'box-shadow' => $RING ] ],
     },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-stack-foo:focus-within'],
+        decls     => [ [ outline => '2px solid CanvasText' ] ],
+    },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-stack .button:focus'],
+        decls     => [ [ outline => '2px solid CanvasText' ] ],
+    },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-title-area:hover:not(:focus-within)'],
+        decls     => [ [ outline => '2px solid CanvasText' ] ],
+    },
 );
 is_deeply(
     [ _inner_forced_indicator_findings( \@inner_forced_indicator_fixture ) ],
@@ -1393,6 +1409,16 @@ my @title_outline_fixture = (
         cond      => '',
         selectors => ['.editor-block .editor-title-input:focus'],
         decls     => [ [ outline => 'auto' ] ],
+    },
+    {
+        cond      => '',
+        selectors => ['input.other-control:focus'],
+        decls     => [ [ outline => '2px solid #2273c2' ] ],
+    },
+    {
+        cond      => '',
+        selectors => ['[class*="editor-title-input"]:focus'],
+        decls     => [ [ outline => '2px solid #2273c2' ] ],
     },
 );
 is_deeply(
@@ -1677,7 +1703,7 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
         push @title_native_outline_clear, $rule
           if $title_selector && $native_outline_none;
     }
-    cmp_ok( scalar @title_native_outline_clear, '>=', 1,
+    is( scalar @title_native_outline_clear, 1,
         "$name AC2: title input clears its native outline under the shared block ring" );
     my @title_outline_overrides = _title_input_visible_outline_findings($rules);
     is_deeply( \@title_outline_overrides, [],

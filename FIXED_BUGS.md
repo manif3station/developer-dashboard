@@ -192,8 +192,9 @@
 - Editor fields did not show a visible focus
   indicator. Instruction and multiline title
   editors now show a blue ring around their
-  shared stack, and the single-line title field
-  shows the same ring when focused. The
+  whole shared editor block, including its label,
+  and the single-line title field is covered by
+  the same ring when focused. The
   regression pin now rejects malformed selector
   lists, checks layout changes across all focus
   selectors that can reach editor controls, and
