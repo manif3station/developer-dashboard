@@ -4,7 +4,7 @@ The t/1191-issue612-play-after-typing.t test extracts the real editor script fro
 
 Issue #634 adds scenario-scoped confirm() answers and target-local focus() and blur() events. The focus model records focus, focusin, blur, and focusout order, relatedTarget, and selected activeElement checkpoints. It keeps each scenario's confirmation answers isolated and defaults to yes when no staged answer remains.
 
-The t/1224 child runner has a 60-second deadline and treats a signal or timeout as failure. It preserves the signal number and does not shift a signalled wait status into exit code zero. The t/1191 runner waits for its Node child to exit and captures the raw wait status, but has no timeout. The focused t/1224 test skips its synthetic POSIX signal-status cell on Win32, where wait statuses do not use POSIX signal encodings.
+The t/1224 child runner has a 60-second deadline and checks signal and timeout status before decoding stdout. Empty output from a failed child is therefore reported as a child failure, not as malformed JSON. It preserves the signal number and does not shift a signalled wait status into exit code zero. The t/1191 runner waits for its Node child to exit and captures the raw wait status, but has no timeout. The focused t/1224 test skips both POSIX signal-status checks on Win32, where wait statuses do not use POSIX signal encodings.
 
 The harness has explicit limits:
 

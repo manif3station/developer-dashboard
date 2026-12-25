@@ -67,7 +67,7 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use IPC::Open3 ();
 use JSON::XS ();
-use Test::More tests => 38;
+use Test::More tests => 40;
 
 use lib "$Bin/../lib";
 use Developer::Dashboard::Platform qw(command_in_path);
@@ -167,7 +167,8 @@ my $driver_path = $write->( 'driver.js', $driver // '' );
 my $script_path = $write->( 'page.js',   "// empty page: the harness is the subject\n" );
 my $spec_seq    = 0;
 my $run         = sub {
-    my ($spec) = @_;
+    my ( $spec, $timeout_seconds ) = @_;
+    $timeout_seconds = 60 if !defined $timeout_seconds;
     my $seq = ++$spec_seq;
     my $spec_path = $write->( 'spec' . $seq . '.json',
         JSON::XS->new->encode($spec) );
@@ -184,7 +185,7 @@ my $run         = sub {
         '>&' . fileno($err_fh), $node, $driver_path, $script_path, $spec_path );
     close $in or die "close child stdin: $!";
     my ( $exit, $timed_out ) = ( undef, 0 );
-    my $deadline = time + 60;
+    my $deadline = time + $timeout_seconds;
     while (1) {
         my $done = waitpid( $pid, POSIX::WNOHANG() );
         if ( $done == $pid ) { $exit = $?; last }
@@ -209,6 +210,9 @@ my $run         = sub {
     };
     my $stderr = $slurp->($err_path);
     die "child exit status was not captured" if !defined $exit;
+    my ( $child_exit, $signal ) = _issue634_wait_status( $exit, $timed_out );
+    die "driver child failed (timed_out=$timed_out exit_code=$child_exit signal=$signal exit_status=$exit); stderr: $stderr"
+      if $child_exit;
     my $stdout = $slurp->($out_path);
     my ( $facts, $decode_error );
     eval { $facts = JSON::XS->new->decode($stdout); 1 }
@@ -217,9 +221,6 @@ my $run         = sub {
       if defined $decode_error;
     die "driver JSON must be an object (timed_out=$timed_out exit_status=$exit); stderr: $stderr"
       if ref($facts) ne 'HASH';
-    my ( $child_exit, $signal ) = _issue634_wait_status( $exit, $timed_out );
-    die "driver child failed (timed_out=$timed_out exit_code=$child_exit signal=$signal exit_status=$exit); stderr: $stderr"
-      if $child_exit;
     $facts->{_stderr}    = $stderr;
     $facts->{_timed_out} = $timed_out;
     $facts->{_signal}    = $signal;
@@ -242,7 +243,7 @@ sub _issue634_wait_status {
 }
 
 SKIP: {
-    skip 'node is not available on this machine', 20 if !$node;
+    skip 'node is not available on this machine', 22 if !$node;
 
     my $confirm = sub {
         my ($answers) = @_;
@@ -403,6 +404,30 @@ SKIP: {
     ok( !@{ $focus->{errors} || [1] } && !@{ $focus->{fetches} || [1] },
         '634 focus control: the probe runs with no listener error and no carrier, the harness judged and nothing else' )
       or diag( JSON::XS->new->encode($focus) );
+    $write->( 'driver.js', "while (1) {}\n" );
+    my ( $timeout_result, $timeout_error );
+    eval { $timeout_result = $run->( {}, 0.2 ); 1 }
+      or $timeout_error = $@;
+    ok( !defined $timeout_result
+          && defined $timeout_error
+          && $timeout_error =~ /driver child failed \(timed_out=1 exit_code=124 signal=0/
+          && $timeout_error !~ /JSON decode failed/,
+        '634 runner: a timed-out child with empty stdout is reported as a timeout before JSON decoding' )
+      or diag( $timeout_error // 'timeout returned without an error' );
+
+    SKIP: {
+        skip 'Node signal status is not POSIX on Win32', 1 if $^O eq 'MSWin32';
+        $write->( 'driver.js', "process.kill(process.pid, 'SIGTERM');\n" );
+        my ( $signal_result, $signal_error );
+        eval { $signal_result = $run->({}); 1 }
+          or $signal_error = $@;
+        ok( !defined $signal_result
+              && defined $signal_error
+              && $signal_error =~ /driver child failed \(timed_out=0 exit_code=\d+ signal=\d+/
+              && $signal_error !~ /JSON decode failed/,
+            '634 runner: a signalled child with empty stdout is reported as a signal before JSON decoding' )
+          or diag( $signal_error // 'signal returned without an error' );
+    }
 }
 
 # POD, checkable as far as paper can be: one HARNESS LIMITS head,
@@ -506,7 +531,7 @@ child copy. Those branches call the driver's existing confirm,
 focus, blur, dispatch and vm context; t/1191 is not rewritten on
 disk. They pin confirm answers, event order, relatedTarget,
 post-action activeElement, exact no-op event arrays, and child
-signal failures. Separate
+timeouts and signal failures before JSON decoding. Separate
 POD cells pin the named model limits, one item per limit, what a
 green cell does not prove, the bridged-live half, reasons for
 ruled-out fixes and one run-stamped count record.
@@ -529,7 +554,7 @@ widens the harness.
     prove -lv t/1224-issue634-harness-limits.t
 
 Node cells skip where node is missing; a skip is not a pass, and
-DD_REQUIRE_NODE=1 bails out instead. The signal-status cell skips
+DD_REQUIRE_NODE=1 bails out instead. The two signal-status cells skip
 on Win32 because wait statuses there do not use POSIX signal
 encodings. The POD cells run anywhere.
 

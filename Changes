@@ -107,7 +107,9 @@ Unreleased
     Its event, DOM, clock and navigation limits
     are named so a green cell is not read as
     browser-level proof, and a signalled Node
-    driver is reported as a failure.
+    driver is reported as a failure. Child timeout
+    and signal status are checked before JSON decode,
+    so empty output cannot hide the process failure.
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in
