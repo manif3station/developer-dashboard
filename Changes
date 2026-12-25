@@ -1,5 +1,10 @@
 Unreleased
 
+  - Rendered pages now use print-only rules to hide the product dashboard
+    chrome, set the product page background to white, and remove the product
+    card shadow. User-authored header, navigation, and other content are not
+    targeted, and editor and screen styling remain unchanged.
+
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot

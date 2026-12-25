@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Printing a rendered page included the dashboard chrome, screen gradient,
+  and product card shadow. A print-only rule now hides the product chrome,
+  makes the product background white, and removes only the product main-card
+  shadow. Generic header, navigation, and universal selectors are not used, so
+  user content remains available in print. The editor and screen styles are
+  unchanged.
+
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling
   output. Attach attempts now record their recipient and fallback authority;

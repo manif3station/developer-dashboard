@@ -835,6 +835,10 @@ the helper session and that helper account. Helper page views also show the
 helper username in the top-right chrome instead of the local system account.
 Exact-loopback admin requests do not show a Logout link.
 
+# RENDERED PAGE PRINTING
+
+Printing a rendered page uses a print-only style: the product background becomes white, `.dd-top-chrome` is hidden, and the product wrapper shadow is removed through `body > main`. The rule does not target user-authored `header`, `nav`, nested `main`, or `*` elements, so their content and styling remain available in print. The editor does not receive this print rule, and screen styling is unchanged.
+
 # SECURITY
 
 Security-sensitive changes require an OWASP ASVS review and a cross-check against the OWASP Top 10, alongside repository security checks. The repository checklist still lists the fourteen ASVS 4.0 chapters; OWASP ASVS 5.0.0 has seventeen, and the remap of the checklist and its evidence to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
