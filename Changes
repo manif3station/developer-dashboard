@@ -164,6 +164,41 @@ Unreleased
 
 6.59  2026-12-14
 
+  - Added visible 2px blue focus rings to the
+    instruction editor, multiline title editor
+    and single-line title field. The rings use
+    shadows so focus does not change layout.
+    Added a forced-colours CanvasText outline so
+    keyboard focus stays visible when box shadows
+    are suppressed. Hardened the regression test
+    against escaped delimiters, invalid selector
+    lists, enclosing form and page layout changes,
+    and reordered outline suppression shorthand.
+    The forced-colours census also preserves width equality checks, rejects
+    negated and print-only alternatives, evaluates mixed forced-colour media
+    conditions, and keeps scanning cascade overrides after earlier findings.
+    It distinguishes a possible forced-colour match from an alternative that
+    proves coverage across every forced-colour screen width. Compound and
+    nested negations of forced-colours-none terms remain in the suppression
+    scan, while an ordinary unnegated none-only condition stays excluded.
+    The regression pin now splits CSS selector
+    lists only at top-level commas, rejects
+    malformed selectors, checks every
+    editor-affecting focus rule for layout
+    changes, and does not exempt other outline
+    suppressions from its census. The forced-colour
+    proof rejects support-conditional or layered
+    fallback rules and checks non-focus selectors
+    that could reset the winning outline, including
+    element-type specificity. The layout census
+    recognises element-qualified editor containers
+    and container IDs. Layered suppressions cannot
+    outrank the unlayered fallback, and :where()
+    contributes zero specificity, including nested selector
+    functions inside :where(). The served-page fallback
+    count uses the same eligibility rules, excluding the
+    inapplicable no-grid support branch.
+
   - The editor no longer offers an uneditable standing bookmark
     as a blank page: save, play and autosave leave it unchanged.
     Its recovery link opens a blank editor even when the saved

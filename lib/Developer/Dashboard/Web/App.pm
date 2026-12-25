@@ -3219,6 +3219,10 @@ sub _edit_html {
       background: #fff;
       border: 1px solid #d5dde5;
     }
+    .editor-block:focus-within {
+      box-shadow: 0 0 0 2px #2273c2;
+      outline: none;
+    }
     .editor-block .editor-stack {
       margin: 12px;
     }
@@ -3272,6 +3276,13 @@ sub _edit_html {
       background: transparent;
       box-sizing: border-box;
       display: block;
+      outline: none;
+    }
+    @media (forced-colors: active) {
+      .editor-block:focus-within {
+        outline: 2px solid CanvasText;
+        outline-offset: 2px;
+      }
     }
     .editor-title-area {
       display: block;
@@ -9251,6 +9262,14 @@ It exists because the dashboard browser surface is large and security-sensitive.
 =head1 WHEN TO USE
 
 Use this file when changing browser routes, helper login behavior, page render/source/edit flows, saved Ajax endpoints, or the runtime JSON and HTML responses for dashboard workspaces.
+
+The free-form bookmark editor's focus indicators are emitted with the editor
+page styles here. Preserve the ordinary 2px blue shadow ring on the whole
+C<.editor-block>, including its label and editor surface. In forced-colours
+mode, retain the system-colour outline fallback on that wrapper because
+browsers may suppress box shadows. The focused regression test checks both
+editor views, the CSS selector and declaration parsing, editor-affecting
+layout changes, and duplicate outline suppression on the title input.
 
 =head1 HOW TO USE
 
