@@ -13,6 +13,11 @@ Unreleased
     failed. Failed liveness probes abort record publication instead of leaving
     a live-looking tokenless pid; stop-time record naming reports directory,
     file, census and liveness errors instead of claiming a clean empty scan.
+    If collector supervisor state is unreadable, stop still ends independent
+    collector loops, and all-scope stop still attempts web teardown before
+    reporting the supervisor error. Late-generation watch seeds and poll keys
+    now use the same typed process-generation identity, preventing a second
+    TERM to a generation already signalled by the main stop.
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot

@@ -1154,6 +1154,109 @@ sub _tokenless_pid_standing {
 
 {
     my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    my ( $loop_stops, $state_reads ) = ( 0, 0 );
+    local *Developer::Dashboard::RuntimeManager::_collector_stop_targets = sub {
+        return ( { name => 'i617-independent', pid => undef, state => {} } );
+    };
+    local *Developer::Dashboard::RuntimeManager::_collector_supervisor_state = sub {
+        $state_reads++;
+        die "i617 supervisor state unreadable\n";
+    };
+    local *Developer::Dashboard::CollectorRunner::stop_loop = sub {
+        $loop_stops++;
+        return undef;
+    };
+    my ( $ok, $error ) = _captured617( sub { $m->stop_collectors } );
+    ok( !$ok && $error =~ /i617 supervisor state unreadable/
+          && $state_reads == 1 && $loop_stops == 1,
+        '617 regression: supervisor state read errors are reported after independent collector loops stop' )
+      or diag "ok=" . ( $ok ? 1 : 0 ) . " error=$error state_reads=$state_reads loop_stops=$loop_stops";
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    my @order;
+    local *Developer::Dashboard::RuntimeManager::_name_unproven_identity_records = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::stop_collectors = sub {
+        push @order, 'collectors';
+        die "i617 supervisor state unreadable\n";
+    };
+    local *Developer::Dashboard::RuntimeManager::stop_web = sub {
+        push @order, 'web';
+        return undef;
+    };
+    my ( $ok, $error ) = _captured617( sub { $m->stop_all } );
+    ok( !$ok && $error =~ /i617 supervisor state unreadable/
+          && join( ',', @order ) eq 'collectors,web',
+        '617 regression: stop-all reports supervisor discovery failure after attempting independent web teardown' )
+      or diag "ok=" . ( $ok ? 1 : 0 ) . " error=$error order=" . join( ',', @order );
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    my ( $listener_reads, @signals ) = ( 0 );
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
+        return $listener_reads++ == 0 ? ( 61701 ) : ();
+    };
+    local *Developer::Dashboard::RuntimeManager::_proven_serve_listeners = sub { return @{ $_[2] } };
+    local *Developer::Dashboard::RuntimeManager::_web_start_processes_for_port = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => 61701, ticks => '700', state => 'S', ppid => 1 } ]
+          if $listener_reads == 1;
+        return [];
+    };
+    local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 0.001 };
+    local *Developer::Dashboard::RuntimeManager::_gated_signal = sub {
+        my ( $self, $signal, undef, @pids ) = @_;
+        push @signals, [ $signal, @pids ];
+        return 1;
+    };
+    my $watch = $m->_stop_web_late_generations(
+        6170, [ [ 61701, 'ticks=700;started=200' ] ], 0, 1
+    );
+    is( scalar @signals, 0,
+        '617 regression: a packed teardown seed does not receive a second TERM in the late-generation watch' )
+      or diag "signals=" . join( ';', map { join( ',', @{$_} ) } @signals );
+    is( $watch->{61701}, 'ticks=700',
+        '617 regression: late-watch returns a packed identity snapshot for its admitted generation' );
+    is( $m->_identity_snapshot_relation( 'ticks=700;started=200', $watch->{61701} ), 'same',
+        '617 regression: the returned packed snapshot remains usable by the stop cleanup judgement' );
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    my ( $listener_reads, @signals ) = ( 0 );
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
+        return $listener_reads++ == 0 ? ( 61702 ) : ();
+    };
+    local *Developer::Dashboard::RuntimeManager::_proven_serve_listeners = sub { return @{ $_[2] } };
+    local *Developer::Dashboard::RuntimeManager::_web_start_processes_for_port = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub {
+        return { 61702 => 'started=200' };
+    };
+    local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 0.001 };
+    local *Developer::Dashboard::RuntimeManager::_gated_signal = sub {
+        my ( $self, $signal, undef, @pids ) = @_;
+        push @signals, [ $signal, @pids ];
+        return 1;
+    };
+    my $watch = $m->_stop_web_late_generations(
+        6170, [ [ 61702, 'started=200' ] ], 0, 0
+    );
+    is( scalar @signals, 0,
+        '617 regression: a tokenless-listing started-token seed matches the platform fallback key' )
+      or diag "signals=" . join( ';', map { join( ',', @{$_} ) } @signals );
+    is( $watch->{61702}, 'started=200',
+        '617 regression: the platform fallback returns a packed creation-time snapshot' );
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
     my ( $m, undef, $f ) = _manager($h);
     local *Developer::Dashboard::FileRegistry::ajax_spawn_records_dir = sub {
         die "i617 ajax record directory unavailable\n";
@@ -5845,6 +5948,11 @@ its parent reparents it before the final census. Its
 persisted claim is marked unproven and can never authorise
 a signal. A fresh census token replaces an older saved
 token; a tokenless claim stays naming-only.
+The regression pins also require supervisor-state read
+errors to be reported after independent collector and web
+teardown, and require late-watch TERM seeds to match the
+watch's typed generation keys on both procfs ticks and the
+platform creation-time fallback.
 
 =head1 WHY IT EXISTS
 
@@ -5896,6 +6004,11 @@ unsignalled through start and stop, and a second drive of
 the same home completes. A refused child discovered under
 the serve before TERM is still named after the serve exits,
 even if the child is reparented and no longer appears in
-the final descendant or process-group census.
+the final descendant or process-group census. An unreadable
+supervisor state must not prevent another collector loop or
+the web service from being stopped, and a packed TERM seed
+for ticks 700 or a creation-time fallback must not signal
+that same generation twice; the watch returns a packed
+snapshot for the cleanup judgement in either case.
 
 =cut

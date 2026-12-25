@@ -1136,10 +1136,18 @@ else {
         print {$sfh} 'payload';
         close $sfh;
         local *Developer::Dashboard::CollectorRunner::_unlink_path = sub { return 0 };
+        my @warnings;
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
         my ( $ok, $err ) = $runner->_overwrite_state_file_in_place( $src, $tgt );
-        is( $ok, 0, '_overwrite_state_file_in_place reports failure when the source unlink fails' );
+        is( $ok, 1, '_overwrite_state_file_in_place reports committed success when source cleanup fails' );
         like( $err, qr/Unable to remove replaced state source/, 'the source cleanup failure is explicit' );
+        like( join( '', @warnings ), qr/Unable to remove replaced state source/,
+            'the source cleanup failure is visible as a warning' );
         ok( -e $src, 'the pending source remains visible after the simulated unlink failure' );
+        open my $tfh, '<', $tgt or die $!;
+        local $/;
+        is( <$tfh>, 'payload', 'the committed target contains the replacement after source cleanup fails' );
+        close $tfh;
         unlink $src;
     }
 }
@@ -3173,7 +3181,9 @@ the collector signal handler's explicit and unknown-signal diagnostics and the
 compatibility wrapper that forwards a process signal to C<CommandRunner>.
 Problem 30 cases pin the config.json cron property, five-field parsing, names,
 lists, range steps, crontab day-of-month/day-of-week semantics, invalid-input
-startup errors, and per-minute execution deduplication.
+startup errors, and per-minute execution deduplication. The in-place state
+replacement cell also checks that a committed target remains successful and
+visible when source cleanup fails, while preserving the warning and source.
 
 =head1 WHY IT EXISTS
 

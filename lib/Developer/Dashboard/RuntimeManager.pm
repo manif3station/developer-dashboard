@@ -4805,14 +4805,29 @@ sub _stop_web_late_generations {
     my %termed_at;
     my %seed_term_at;
     my %seed_generation;
+    my $generation_token = sub {
+        my ($value) = @_;
+        return undef if !defined $value;
+        return $value if $value =~ /\A(?:ticks|started):\d+\z/;
+        return "ticks:$1" if $value =~ /\A(\d+)\z/;
+        return $self->_identity_snapshot_key($value);
+    };
+    my $generation_snapshot = sub {
+        my ($key) = @_;
+        return undef if !defined $key;
+        return "ticks=$1" if $key =~ /\Aticks:(\d+)\z/;
+        return "started=$1" if $key =~ /\Astarted:(\d+)\z/;
+        return undef;
+    };
     for my $old ( @{ $already_termed || [] } ) {
         next if !defined $old;
         if ( ref $old eq 'ARRAY' ) {
-            my ( $seed_pid, $seed_ticks ) = @$old;
+            my ( $seed_pid, $seed_identity ) = @$old;
             next if !defined $seed_pid || $seed_pid !~ /^\d+$/;
-            next if !defined $seed_ticks;
-            $seed_term_at{"$seed_pid:$seed_ticks"} = -20;
-            $seed_generation{$seed_pid} = $seed_ticks;
+            my $seed_key = $generation_token->($seed_identity);
+            next if !defined $seed_key;
+            $seed_term_at{"$seed_pid:$seed_key"} = -20;
+            $seed_generation{$seed_pid} = $seed_key;
         }
     }
     # The generation last read with its ticks for each pid
@@ -4874,7 +4889,7 @@ sub _stop_web_late_generations {
         }
         my %ticks_of;
         if ($rows) {
-            %ticks_of = map { $_->{pid} => $_->{ticks} } @{$rows};
+            %ticks_of = map { $_->{pid} => $generation_token->( $_->{ticks} ) } @{$rows};
         }
 
         # Issue 479: no listing (macOS) left every generation
@@ -4887,7 +4902,7 @@ sub _stop_web_late_generations {
             my $snapshot =
               $self->_identity_snapshot( @standing, @starters, @listeners,
                 keys %admitted, keys %seed_generation );
-            $ticks_of{$_} = $self->_identity_snapshot_key( $snapshot->{$_} )
+            $ticks_of{$_} = $generation_token->( $snapshot->{$_} )
               for grep { defined $snapshot->{$_} } keys %$snapshot;
         }
         my $genkey = sub {
@@ -5068,10 +5083,11 @@ sub _stop_web_late_generations {
     }
 
     # Issue 479: the generations this watch admitted, pid to
-    # the ticks it admitted them under (undef where no ticks
-    # could be read), so the stop's cleanup judgement can
-    # see a watch survivor instead of forgetting it.
-    return { map { $_ => $admitted{$_} } keys %watch_seen };
+    # a packed identity snapshot (undef where no token could
+    # be read), so the stop's cleanup judgement can consume a
+    # valid snapshot without confusing it with this watch's
+    # typed comparison key.
+    return { map { $_ => $generation_snapshot->( $admitted{$_} ) } keys %watch_seen };
 }
 
 # _wait_for_web_teardown_bound(@pids)
@@ -6911,11 +6927,14 @@ sub stop_collectors {
     my %wanted = map { $_ => 1 } @{ $args{names} || [] };
     my @targets = $self->_collector_stop_targets( \%wanted, $args{structured} ? 1 : 0 );
     my @names = map { $_->{name} } @targets;
+    my $supervisor_error;
     if (%wanted) {
         $self->_remove_collector_supervisor_targets( \@names );
     }
     else {
-        $self->_stop_collector_supervisor;
+        my $supervisor_ok = eval { $self->_stop_collector_supervisor; 1 };
+        $supervisor_error = $@ || 'unknown collector supervisor stop failure'
+          if !$supervisor_ok;
     }
     my @stopped;
     for my $loop (@targets) {
@@ -7020,6 +7039,10 @@ sub stop_collectors {
             pid    => $pid,
             status => $status,
         };
+    }
+    if ( defined $supervisor_error ) {
+        chomp $supervisor_error;
+        die "Failed to stop collector supervisor: $supervisor_error\n";
     }
     return @stopped if $args{structured};
     return @names;
@@ -7334,10 +7357,15 @@ sub stop_all {
     my ( $self, %args ) = @_;
     my $census_ok = eval { $self->_name_unproven_identity_records; 1 };
     my $census_error = $census_ok ? undef : ( $@ || 'unknown identity census failure' );
-    my @collectors = $self->stop_collectors(
-        progress => $args{progress},
-        ( $args{structured} ? ( structured => 1 ) : () ),
-    );
+    my ( @collectors, $collector_error );
+    my $collectors_ok = eval {
+        @collectors = $self->stop_collectors(
+            progress => $args{progress},
+            ( $args{structured} ? ( structured => 1 ) : () ),
+        );
+        1;
+    };
+    $collector_error = $@ || 'unknown collector stop failure' if !$collectors_ok;
     my ( $web_pid, $web_ok, $web_error );
     $web_ok = eval {
         local $self->{_stop_all_identity_census_done} = 1;
@@ -7345,11 +7373,13 @@ sub stop_all {
         1;
     };
     $web_error = $@ || 'unknown web stop failure' if !$web_ok;
-    if ( defined $census_error || defined $web_error ) {
+    if ( defined $census_error || defined $collector_error || defined $web_error ) {
         chomp $census_error if defined $census_error;
+        chomp $collector_error if defined $collector_error;
         chomp $web_error if defined $web_error;
         die join( '; ', grep { defined && $_ ne '' }
             ( defined $census_error ? "identity census failed: $census_error" : undef,
+              defined $collector_error ? "collector stop failed: $collector_error" : undef,
               defined $web_error ? "web stop failed: $web_error" : undef ) ) . "\n";
     }
     return {

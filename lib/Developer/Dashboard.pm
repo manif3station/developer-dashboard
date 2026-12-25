@@ -939,8 +939,10 @@ a concurrent start. Unresolved family claims remain in web state through
 discovery and cleanup until their generation is positively known to be gone.
 The all-scope stop performs its legacy-record census before collector teardown.
 If that census fails, it still attempts collector and web teardown and then
-reports the census failure. A collector-only stop does not depend on the web
-and ajax census.
+reports the census failure. If the collector supervisor state cannot be read,
+collector loops are still stopped before that error is reported; an all-scope
+stop also attempts web teardown and then reports the supervisor error. A
+collector-only stop does not depend on the web and ajax census.
 
 Restart the local app and configured collector loops:
 

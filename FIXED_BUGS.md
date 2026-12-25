@@ -15,6 +15,13 @@
   pidfile write fails, discovery keeps using the complete state record and the
   listener is not torn down. A source unlink failure after a complete in-place
   state write is reported as cleanup, while the new target remains committed.
+  If collector supervisor state was unreadable, its discovery error aborted
+  collector-loop teardown and prevented the independent web stop. The error is
+  now retained until collector loops are attempted, and all-scope stop carries
+  it through to reporting after attempting web teardown. A late-generation
+  watch also used packed snapshot keys for TERM seeds but raw procfs ticks for
+  current generations, causing a duplicate TERM; both now use the same typed
+  generation key.
 
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling
