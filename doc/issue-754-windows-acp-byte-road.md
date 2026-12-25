@@ -7,6 +7,10 @@ calls receive the exact byte path. The wide calls must interpret those bytes
 through the active Windows ANSI code page (ACP), so neither may guess UTF-8 or
 reinterpret unreadable UTF-8 bytes as Latin-1.
 
+When `GetACP()` returns 65001, the reparse conversion uses Encode's `UTF-8`
+name. It does not construct a `cp65001` alias, which is unavailable in the
+Windows Encode environment covered by this ticket.
+
 The page reparse guard reads the active code page, encodes flagged Perl text to
 that code page, and decodes path bytes through it before calling
 `GetFileAttributesW`. It continues to refuse a standing path when the wide

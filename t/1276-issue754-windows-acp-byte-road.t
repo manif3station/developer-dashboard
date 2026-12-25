@@ -27,12 +27,13 @@ BEGIN {
     # retaining the exact UTF-16 path passed by the Windows reparse check.
     # Input: Win32::API constructor arguments and a wide path for Call().
     # Output: mock API object, ACP integer, or ordinary directory attributes.
-    sub new {
+    no warnings 'redefine';
+    *new = sub {
         my ( $class, undef, $function ) = @_;
         return bless { function => $function }, $class;
-    }
+    };
 
-    sub Call {
+    *Call = sub {
         my ( $self, $wide_path ) = @_;
         if ( $self->{function} eq 'GetACP' ) {
             $GETACP_CALLS++;
@@ -43,7 +44,7 @@ BEGIN {
             return $ATTRIBUTES;
         }
         die "Unexpected Win32 API call: $self->{function}\n";
-    }
+    };
 }
 
 use lib 'lib';
@@ -97,6 +98,13 @@ _assert_acp_path(
     "C:\\pages\\\x{3042}\\child",
 );
 
+_assert_acp_path(
+    'CP65001 UTF-8 code page',
+    65001,
+    $root . encode( 'UTF-8', "\x{00e9}" ) . "\\child",
+    "C:\\pages\\\x{00e9}\\child",
+);
+
 {
     local $Win32::API::ACP = 1252;
     local $Win32::API::LAST_WIDE_PATH;
@@ -114,6 +122,7 @@ open my $native_xs_fh, '<:raw', $native_xs_path
 local $/;
 my $native_xs = <$native_xs_fh>;
 close $native_xs_fh or die "Unable to close $native_xs_path: $!";
+$native_xs =~ s/\r\n/\n/g;
 my ($watch_xs) = $native_xs =~ /(\nSV \*\n_xs_win32_find_first_change\(path\).*?\n# _xs_win32_wait\(handle\))/s;
 ok( defined $watch_xs, 'the Windows watcher XS body is present for the source contract checks' );
 like( $watch_xs, qr/SvPVbyte\(path,\s*path_length\)/,
@@ -122,6 +131,17 @@ like( $watch_xs, qr/MultiByteToWideChar\(CP_ACP,\s*MB_ERR_INVALID_CHARS/,
     'the Windows watcher converts ACP bytes to its wide API path' );
 unlike( $watch_xs, qr/SvPVutf8\(path,\s*path_length\)/,
     'the Windows watcher does not reinterpret disk bytes as UTF-8' );
+
+my $page_store_path = 'lib/Developer/Dashboard/PageStore.pm';
+open my $page_store_fh, '<:raw', $page_store_path
+  or die "Unable to read $page_store_path: $!";
+my $page_store_source = do { local $/; <$page_store_fh> };
+close $page_store_fh or die "Unable to close $page_store_path: $!";
+like(
+    $page_store_source,
+    qr/my \$encoding = \$acp == 65001 \? 'UTF-8' : "cp\$acp";/,
+    'the UTF-8 Windows code page uses Encode UTF-8 rather than a cp65001 alias'
+);
 
 SKIP: {
     skip 'real Windows API proof runs on the Windows workflow leg', 7 if $^O ne 'MSWin32';
@@ -136,8 +156,9 @@ SKIP: {
     my $acp = $get_acp->Call();
     die "Windows ANSI code page is unreadable\n" if !defined $acp || $acp !~ /\A\d+\z/ || $acp < 1;
     my $component;
+    my $encoding = $acp == 65001 ? 'UTF-8' : "cp$acp";
     for my $candidate ( "\x{00e9}", "\x{20ac}", "\x{3042}", "\x{4e2d}", "\x{ac00}" ) {
-        my $acp_encoded = eval { encode( "cp$acp", $candidate, FB_CROAK | LEAVE_SRC ) };
+        my $acp_encoded = eval { encode( $encoding, $candidate, FB_CROAK | LEAVE_SRC ) };
         next if !defined $acp_encoded || !length $acp_encoded || $acp_encoded !~ /[^\x00-\x7f]/;
         $component = encode( 'UTF-8', $candidate );
         last;
@@ -220,8 +241,9 @@ This ticket test pins how Developer::Dashboard::PageStore converts a Windows
 path from its active ANSI code page before calling the wide reparse API. A
 mock Win32::API boundary records the exact UTF-16 path and supplies an ordinary
 directory attribute result. The CP1252 and CP932 cases cover inside-ACP bytes,
-including CP1252 bytes that can also be read as valid UTF-8. The test prevents
-UTF-8 guessing and Latin-1 fallback from changing the directory being judged.
+including CP1252 bytes that can also be read as valid UTF-8; ACP 65001 uses
+Encode's UTF-8 name. The test prevents UTF-8 guessing and Latin-1 fallback from
+changing the directory being judged.
 
 =head1 WHY IT EXISTS
 
@@ -241,10 +263,10 @@ regressions runnable on Linux.
 
     prove -lv t/1276-issue754-windows-acp-byte-road.t
 
-The assertions select CP1252 and CP932 explicitly at the mocked Win32 API
-boundary. They verify the requested codepage is read and compare the wide API
-argument byte-for-byte with the expected UTF-16 path. They do not claim a
-Windows filesystem or watcher integration result.
+The assertions select CP1252, CP932, and ACP 65001 explicitly at the mocked
+Win32 API boundary. They verify the requested codepage is read and compare the
+wide API argument byte-for-byte with the expected UTF-16 path. They do not
+claim a Windows filesystem or watcher integration result.
 
 =head1 WHAT USES IT
 

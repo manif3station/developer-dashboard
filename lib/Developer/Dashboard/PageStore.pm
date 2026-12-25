@@ -193,7 +193,7 @@ sub _windows_reparse {
         die "Windows ANSI code page is unreadable\n"
           if !defined $acp || $acp !~ /\A\d+\z/ || $acp < 1;
         my $api = Win32::API->new( 'kernel32', 'GetFileAttributesW', 'P', 'I' ) or die;
-        my $encoding = "cp$acp";
+        my $encoding = $acp == 65001 ? 'UTF-8' : "cp$acp";
         my $path_bytes = utf8::is_utf8($path)
           ? encode( $encoding, $path, FB_CROAK | LEAVE_SRC )
           : $path;
