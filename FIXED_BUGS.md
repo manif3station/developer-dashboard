@@ -288,7 +288,8 @@
   so a skill dashboard whose alias would consume that prefix keeps Share and
   View Source on its explicit route. Raw URL editor routes retain their 409
   response. Custom routes keep their Share and View Source target when the
-  /app alias selects a child skill. Invalid aliases and other saved-entry read
+  /app alias selects a child skill, with decoded path segments encoded once.
+  Invalid aliases and other saved-entry read
   failures stay visible as warnings while the explicit skill route remains
   available.
 

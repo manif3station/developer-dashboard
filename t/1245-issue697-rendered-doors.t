@@ -79,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 343;
+use Test::More tests => 355;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -690,7 +690,7 @@ SKIP: {
     make_path( $parent_dir, $child_dir, $config_dir );
     my $routes_file = File::Spec->catfile( $config_dir, 'routes.json' );
     open my $routes_fh, '>', $routes_file or die "write $routes_file: $!";
-    print {$routes_fh} qq|{\n  "/reports697/custom-route697": "/app/$child/page697"\n}\n|;
+    print {$routes_fh} qq|{\n  "/reports697/custom-route697": "/app/$child/page697",\n  "/reports697/custom#route697": "/app/$child/hash-route697",\n  "/reports697/custom%20route697": "/app/$child/percent-route697"\n}\n|;
     close $routes_fh or die "close $routes_file: $!";
 
     my $parent_id = "$skill/$child/page697";
@@ -702,6 +702,12 @@ SKIP: {
     open my $child_fh, '>', $child_file or die "write $child_file: $!";
     print {$child_fh} _instruction( "$skill/$child/page697", 'custom-child-route' );
     close $child_fh or die "close $child_file: $!";
+    for my $extra ( [ 'hash-route697', 'custom-hash-route' ], [ 'percent-route697', 'custom-percent-route' ] ) {
+        my $file = File::Spec->catfile( $parent_dir, $extra->[0] );
+        open my $fh, '>', $file or die "write $file: $!";
+        print {$fh} _instruction( "$skill/$child/$extra->[0]", $extra->[1] );
+        close $fh or die "close $file: $!";
+    }
 
     my $route = '/reports697/custom-route697';
     my $render = _req( path => $route, method => 'GET' );
@@ -723,6 +729,32 @@ SKIP: {
     ok( $source_response->[0] == 200
           && index( $source_response->[2], 'TITLE: Pin697 custom-parent-route' ) >= 0,
         '697 custom parent route: following View Source reads the parent dashboard' );
+
+    for my $case (
+        [ '/reports697/custom#route697', '/reports697/custom%23route697', 'hash', 'custom-hash-route' ],
+        [ '/reports697/custom%20route697', '/reports697/custom%2520route697', 'percent', 'custom-percent-route' ],
+      )
+    {
+        my ( $decoded_route, $expected_href, $tag, $page_tag ) = @{$case};
+        my $encoded_render = _req( path => $decoded_route, method => 'GET' );
+        is( $encoded_render->[0], 200, "697 custom $tag route: render answers 200" );
+        ok( index( $encoded_render->[2], "ran697-42-$page_tag" ) >= 0,
+            "697 custom $tag route: the parent dashboard rendered" );
+        my @encoded_share = _by_id( $encoded_render->[2], 'share-url' );
+        my @encoded_source = _by_id( $encoded_render->[2], 'view-source-url' );
+        is( $encoded_share[0] ? $encoded_share[0]{href} : '(none)', $expected_href,
+            "697 custom $tag route: Share encodes the decoded path once" );
+        is( $encoded_source[0] ? $encoded_source[0]{href} : '(none)', "$expected_href?mode=source",
+            "697 custom $tag route: View Source encodes the decoded path once" );
+        my $share_path = uri_unescape($expected_href);
+        my $encoded_shared = _req( path => $share_path, method => 'GET' );
+        ok( $encoded_shared->[0] == 200 && index( $encoded_shared->[2], "ran697-42-$page_tag" ) >= 0,
+            "697 custom $tag route: following Share returns the parent dashboard" );
+        my $encoded_source_response = _req( path => $share_path, query => 'mode=source', method => 'GET' );
+        ok( $encoded_source_response->[0] == 200
+              && index( $encoded_source_response->[2], "TITLE: Pin697 $page_tag" ) >= 0,
+            "697 custom $tag route: following View Source reads the parent dashboard" );
+    }
 }
 
 # Skill index: the canonical single-segment entry,
@@ -859,9 +891,9 @@ rejected by the saved-page validator still renders explicitly,
 and a parent dashboard remains reachable when a child skill
 owns its ordinary /app alias. A custom route remains the Share
 and View Source destination when its /app alias selects a child
-skill. Invalid saved aliases and other saved-entry read failures
-stay visible as warnings while the explicit skill routes remain
-usable.
+skill, and decoded custom path segments are encoded once. Invalid
+saved aliases and other saved-entry read failures stay visible
+as warnings while the explicit skill routes remain usable.
 It also covers a dashboard under the legacy bookmarks prefix
 when the /app alias would select another dashboard. Seven AUX
 assertions skip on Windows because AUX is a reserved device
@@ -917,7 +949,9 @@ installed skill prefix. A reserved ID such as reports/aux still
 uses explicit Share and View Source links when saved-page validation
 rejects the /app alias. A parent's /skill/parent/bookmarks/child/page
 route remains distinct from the installed parent/child skill's own
-smart route. Edit is omitted when an alias is invalid or resolves to
+smart route. Custom route paths containing a hash or a literal
+percent escape keep the decoded characters encoded once in Share
+and View Source. Edit is omitted when an alias is invalid or resolves to
 another page. A structured bookmark editor opens that saved page,
 while a raw URL editor answers 409. The ordinary /app route retains
 saved-bookmark precedence, including redirects for raw URL bookmarks.

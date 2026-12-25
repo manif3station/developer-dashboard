@@ -3098,8 +3098,8 @@ sub _decorate_skill_page_routes {
             || $alias_owned_by_other_skill || $alias_selects_another_page )
         {
             my $skill_url;
-            if ( defined $args{custom_route_path} && $args{custom_route_path} =~ m{\A/(?!/)[^?#]+\z} ) {
-                $skill_url = $args{custom_route_path};
+            if ( defined $args{custom_route_path} ) {
+                $skill_url = $self->_custom_route_href( $args{custom_route_path} );
             }
             else {
                 $skill_url = $self->_skill_route_href( $args{skill_name}, $args{route_path} );
@@ -3111,6 +3111,10 @@ sub _decorate_skill_page_routes {
                 $page->{meta}{form_action}  = '';
                 return $page;
             }
+            if ( defined $args{custom_route_path} ) {
+                delete @{$page->{meta}}{qw(render_route edit_route source_route form_action)};
+                return $page;
+            }
         }
     }
     $page->{meta}{render_route} = $page_url;
@@ -3118,6 +3122,21 @@ sub _decorate_skill_page_routes {
     $page->{meta}{source_route} = $page_url . '/source';
     $page->{meta}{form_action}  = $page_url . '/edit';
     return $page;
+}
+
+# _custom_route_href($path)
+# Encodes one decoded custom route as a local browser path while preserving
+# path separators and rejecting unsafe absolute paths.
+# Input: decoded absolute custom route path string.
+# Output: percent-encoded local path, or an empty string for unsafe input.
+sub _custom_route_href {
+    my ( $self, $path ) = @_;
+    return '' if !defined $path || ref($path) || $path !~ m{\A/(?!/)(.*)\z}s;
+    my $tail = $1;
+    return '' if $tail eq '' || $tail =~ /[\x00-\x1f\x7f]/;
+    my @segments = split m{/}, $tail, -1;
+    return '' if grep { $_ eq '.' || $_ eq '..' } @segments;
+    return '/' . join '/', map { uri_escape( _utf8_bytes($_) ) } @segments;
 }
 
 # _skill_route_href($skill_name, $route_path)

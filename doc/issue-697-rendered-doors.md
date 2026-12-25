@@ -19,7 +19,8 @@ If legacy `/app` `bookmarks` handling would select another dashboard, the
 explicit skill route remains the Share and View Source target and Edit is
 omitted.
 Custom routes remain the Share and View Source destination when their /app
-alias selects a child skill. Invalid aliases and other saved-entry read
+alias selects a child skill. Their decoded path segments are percent-encoded
+once. Invalid aliases and other saved-entry read
 failures remain visible as warnings while the explicit skill page stays usable.
 Edit is omitted when its alias is invalid or resolves to another document. A
 structured saved bookmark keeps its editor route; a raw URL bookmark's editor
