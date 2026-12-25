@@ -843,7 +843,7 @@ The CPAN audit gate checks Perl source in `app.psgi`, `bin`, `lib` and `share`. 
 
 # TESTING BOUNDARIES
 
-The editor-script tests that use Node run extracted scripts in a VM with DOM stubs and a virtual clock. The driver can stage scenario-specific confirmation answers and models target-local focus and blur events, including their order, related target, and active element checkpoints. It does not model layout, painting, general event bubbling or capture, browser default actions, real navigation, back-forward cache timing, or live fetch and beacon delivery. Form submissions are replayed by the test rather than bridged to a running application. A passing VM test proves only the behavior its probes drive; it is not evidence for browser behavior the model does not implement. Run `prove -j 10 -b -lv t/1224-issue634-harness-limits.t` for the focused harness-limit pins.
+The editor-script tests that use Node run extracted scripts in a VM with DOM stubs and a virtual clock. The driver can stage scenario-specific confirmation answers and models target-local focus and blur events, including their order, related target, and active element checkpoints. It does not model layout, painting, general event bubbling or capture, browser default actions, real navigation, back-forward cache timing, or live fetch and beacon delivery. Form submissions are replayed by the test rather than bridged to a running application. A passing VM test proves only the behavior its probes drive; it is not evidence for browser behavior the model does not implement. The test runner preserves timeout and signal failures instead of treating a signalled Node process as exit zero. Run `prove -j 10 -b -lv t/1224-issue634-harness-limits.t` for the focused harness-limit pins.
 
 # SEE ALSO
 

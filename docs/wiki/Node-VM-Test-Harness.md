@@ -4,6 +4,8 @@ The editor-script tests extract the real page script from t/1191-issue612-play-a
 
 Issue #634 adds scenario-scoped confirm() answers and target-local focus() and blur() events. The focus model records focus, focusin, blur, and focusout order, relatedTarget, and selected activeElement checkpoints. It keeps each scenario's confirmation answers isolated and defaults to yes when no staged answer remains.
 
+The child runner treats a process signal or timeout as failure. It preserves the signal number and does not shift a signalled wait status into exit code zero. The focused test skips its synthetic POSIX signal-status cell on Win32, where wait statuses do not use POSIX signal encodings.
+
 The harness has explicit limits:
 
 - It dispatches events on the target; general bubbling, capture, and stopPropagation() are not modelled.

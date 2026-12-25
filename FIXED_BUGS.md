@@ -122,7 +122,9 @@
   documented limits were incomplete. It now
   models scenario-scoped answers and target-local
   focus and blur transitions, and names what its
-  green cells do not prove.
+  green cells do not prove. A child process
+  terminated by a signal can no longer be mistaken
+  for exit status zero.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

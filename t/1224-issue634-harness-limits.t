@@ -67,10 +67,21 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use IPC::Open3 ();
 use JSON::XS ();
-use Test::More tests => 37;
+use Test::More tests => 38;
 
 use lib "$Bin/../lib";
 use Developer::Dashboard::Platform qw(command_in_path);
+
+sub _issue634_wait_status;
+
+require POSIX;
+SKIP: {
+    skip 'Win32 wait statuses do not use POSIX signal encodings', 1
+      if $^O eq 'MSWin32';
+    my ( $code, $signal ) = _issue634_wait_status( 9, 0 );
+    ok( POSIX::WIFSIGNALED(9) && $code == 137 && $signal == 9,
+        '634 runner: a signalled Node child is a failure, never exit zero after shifting the wait status' );
+}
 
 my $node = command_in_path('node');
 BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the harness cells cannot run, and their skip is not a pass')
@@ -206,11 +217,29 @@ my $run         = sub {
       if defined $decode_error;
     die "driver JSON must be an object (timed_out=$timed_out exit_status=$exit); stderr: $stderr"
       if ref($facts) ne 'HASH';
+    my ( $child_exit, $signal ) = _issue634_wait_status( $exit, $timed_out );
+    die "driver child failed (timed_out=$timed_out exit_code=$child_exit signal=$signal exit_status=$exit); stderr: $stderr"
+      if $child_exit;
     $facts->{_stderr}    = $stderr;
     $facts->{_timed_out} = $timed_out;
-    $facts->{_exit}      = $timed_out ? 124 : $exit >> 8;
+    $facts->{_signal}    = $signal;
+    $facts->{_exit}      = $child_exit;
     return $facts;
 };
+
+# _issue634_wait_status()
+# Converts the child wait status into a command exit code and signal number.
+# Input: raw wait status integer and timeout boolean.
+# Output: (exit code, signal number); timeouts and signals always fail.
+sub _issue634_wait_status {
+    my ( $wait_status, $timed_out ) = @_;
+    return ( 124, 0 ) if $timed_out;
+    if ( POSIX::WIFSIGNALED($wait_status) ) {
+        my $signal = POSIX::WTERMSIG($wait_status);
+        return ( 128 + $signal, $signal );
+    }
+    return ( $wait_status >> 8, 0 );
+}
 
 SKIP: {
     skip 'node is not available on this machine', 20 if !$node;
@@ -476,7 +505,8 @@ t/1191 driver, then inserts two probe branches into the in-memory
 child copy. Those branches call the driver's existing confirm,
 focus, blur, dispatch and vm context; t/1191 is not rewritten on
 disk. They pin confirm answers, event order, relatedTarget,
-post-action activeElement and exact no-op event arrays. Separate
+post-action activeElement, exact no-op event arrays, and child
+signal failures. Separate
 POD cells pin the named model limits, one item per limit, what a
 green cell does not prove, the bridged-live half, reasons for
 ruled-out fixes and one run-stamped count record.
@@ -490,15 +520,18 @@ confidence.
 
 =head1 WHEN TO USE
 
-Run it when the t/1191 driver, its DOM stubs or its POD limits
-change, and before any ticket that widens the harness.
+Run it when the t/1191 driver, its DOM stubs, child process
+handling or its POD limits change, and before any ticket that
+widens the harness.
 
 =head1 HOW TO USE
 
     prove -lv t/1224-issue634-harness-limits.t
 
 Node cells skip where node is missing; a skip is not a pass, and
-DD_REQUIRE_NODE=1 bails out instead. The POD cells run anywhere.
+DD_REQUIRE_NODE=1 bails out instead. The signal-status cell skips
+on Win32 because wait statuses there do not use POSIX signal
+encodings. The POD cells run anywhere.
 
 =head1 WHAT USES IT
 
