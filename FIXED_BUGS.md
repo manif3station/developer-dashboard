@@ -93,6 +93,17 @@
 
 ## 6.59
 
+- A bare Windows home such as `D:` could be treated as the drive root by
+  runtime and feature-specific joins. PathRegistry now resolves bare drives
+  through their per-drive current directory and provides a shared child-path
+  join used by doctor, skills, configuration, helpers, static assets, source
+  listings, Java lookup, environment expansion and workspace discovery.
+- Environment home expansion could rewrite text such as URL arguments and
+  resolve a Windows parent component against a placeholder instead of the
+  real home. It now preserves the suffix and resolves leading parent levels
+  against the configured home. Static-file fallback also uses the registry's
+  HOMEDRIVE/HOMEPATH resolution when HOME and USERPROFILE are unset.
+
 - A truncated or malformed UTF-8 collector label could make the compiled
   prompt engine read past the string terminator while deciding tmux status
   width. The length helper now validates each byte before advancing, counts

@@ -458,10 +458,15 @@ sub _builtin_collectors {
             name     => 'housekeeper',
             code     => <<'PERL',
 my $housekeeper = Developer::Dashboard::Housekeeper->new(
-    paths => Developer::Dashboard::PathRegistry->new(
-        workspace_roots => [ grep { defined && -d } map { "$ENV{HOME}/$_" } qw(projects src work) ],
-        project_roots   => [ grep { defined && -d } map { "$ENV{HOME}/$_" } qw(projects src work) ],
-    ),
+    paths => do {
+        my $paths = Developer::Dashboard::PathRegistry->new;
+        my @roots = grep { -d } map { $paths->home_path($_) } qw(projects src work);
+        Developer::Dashboard::PathRegistry->new(
+            home            => $paths->home,
+            workspace_roots => \@roots,
+            project_roots   => \@roots,
+        );
+    },
 );
 print Developer::Dashboard::JSON::json_encode( $housekeeper->run );
 0;
@@ -1335,8 +1340,18 @@ sub _expand_config_path {
 
     my $home = $self->{paths}->home;
     return $home if defined $home && $path eq '$HOME';
-    return File::Spec->canonpath( $home . substr( $path, 5 ) ) if defined $home && $path =~ /^\$HOME(?=\/)/;
-    return File::Spec->canonpath( $home . substr( $path, 1 ) ) if defined $home && $path =~ /^~/;
+    my $separator_re = $^O eq 'MSWin32' ? qr{[\\/]+} : qr{/+};
+    if ( defined $home && $path =~ /^\$HOME(?=$separator_re)/ ) {
+        my $tail = substr( $path, 5 );
+        $tail =~ s/\A$separator_re//;
+        return $tail eq '' ? $home : $self->{paths}->home_path( grep { length } split $separator_re, $tail );
+    }
+    return $home if defined $home && $path eq '~';
+    if ( defined $home && $path =~ m{^~(?=$separator_re)} ) {
+        my $tail = substr( $path, 2 );
+        $tail =~ s/\A$separator_re//;
+        return $tail eq '' ? $home : $self->{paths}->home_path( grep { length } split $separator_re, $tail );
+    }
 
     return $path;
 }

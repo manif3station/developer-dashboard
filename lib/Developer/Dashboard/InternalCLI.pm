@@ -9,6 +9,7 @@ use Cwd qw(abs_path);
 use File::Basename qw(dirname);
 use File::Spec;
 use Time::HiRes qw(sleep);
+use Developer::Dashboard::PathRegistry ();
 
 our $MODULE_SOURCE_PATH = File::Spec->rel2abs(__FILE__);
 
@@ -806,9 +807,10 @@ sub _private_cli_root_has_dashboard_core {
 sub _home_private_cli_root_candidates {
     my $home = $ENV{HOME};
     return if !defined $home || $home eq '';
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
     return (
-        File::Spec->catdir( $home, '.developer-dashboard', 'cli', 'dd' ),
-        File::Spec->catdir( $home, '.developer-dashboard', 'cli' ),
+        $paths->home_path( '.developer-dashboard', 'cli', 'dd' ),
+        $paths->home_path( '.developer-dashboard', 'cli' ),
     );
 }
 

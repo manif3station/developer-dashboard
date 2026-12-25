@@ -22,18 +22,31 @@ use Developer::Dashboard::PathIdentity ();
 # Output: home directory path string or undef when no supported home variables exist.
 sub _resolved_home_from_env {
     my $home = $ENV{HOME};
-    return $home if defined $home && $home ne '';
+    return normalize_home($home) if defined $home && $home ne '';
 
     my $userprofile = $ENV{USERPROFILE};
-    return $userprofile if defined $userprofile && $userprofile ne '';
+    return normalize_home($userprofile) if defined $userprofile && $userprofile ne '';
 
     my $homedrive = $ENV{HOMEDRIVE};
     my $homepath  = $ENV{HOMEPATH};
     if ( defined $homedrive && $homedrive ne '' && defined $homepath && $homepath ne '' ) {
-        return File::Spec->catdir( $homedrive, $homepath );
+        return normalize_home( File::Spec->catdir( $homedrive, $homepath ) );
     }
 
     return undef;
+}
+
+# normalize_home($home)
+# Resolves a bare Windows drive to its current directory while preserving
+# rooted and drive-relative paths that already include a path component.
+# Input: optional home directory path string.
+# Output: normalized home path string, or the original undefined value.
+sub normalize_home {
+    my $home = @_ > 1 ? $_[1] : $_[0];
+    return $home if !defined $home || $home eq '';
+    return $home if $^O ne 'MSWin32';
+    return File::Spec->rel2abs($home) if $home =~ /\A[A-Za-z]:\z/;
+    return $home;
 }
 
 # new(%args)
@@ -43,7 +56,7 @@ sub _resolved_home_from_env {
 sub new {
     my ( $class, %args ) = @_;
 
-    my $home = $args{home} || _resolved_home_from_env() || die 'Missing home directory';
+    my $home = normalize_home( $args{home} ) || _resolved_home_from_env() || die 'Missing home directory';
 
     my $self = bless {
         home            => $home,
@@ -73,6 +86,75 @@ sub new_from_all_folders {
 # Input: none.
 # Output: home directory path string.
 sub home { $_[0]->{home} }
+
+# home_path(@parts | \%options)
+# Joins child components beneath the configured home without turning a bare
+# drive-relative home into a drive-rooted path. The options form supports
+# literal_suffix and parent_levels for environment-value expansion.
+# Input: registry object and child components, or one hash reference with
+# literal_suffix (text appended after the home) or parent_levels (leading
+# parent directories to resolve against home).
+# Output: joined home path string.
+sub home_path {
+    my ( $self, @parts ) = @_;
+    if ( @parts == 1 && ref( $parts[0] ) eq 'HASH'
+        && ( exists $parts[0]{literal_suffix} || exists $parts[0]{parent_levels} ) ) {
+        my $home = $self->home;
+        my $parent_levels = $parts[0]{parent_levels} || 0;
+        for ( 1 .. $parent_levels ) {
+            $home = _parent_home_path($home);
+        }
+        if ( exists $parts[0]{literal_suffix} && length $parts[0]{literal_suffix} ) {
+            my $separator = File::Spec->catdir( 'probe', 'child' ) =~ /\\/ ? '\\' : '/';
+            $home .= $separator if $home !~ /\Q$separator\E\z/;
+            $home .= $parts[0]{literal_suffix};
+        }
+        $home =~ s/\A([A-Za-z]:)\\/$1/ if $self->home =~ /\A[A-Za-z]:\z/;
+        return $home;
+    }
+    my $path = File::Spec->catdir( $self->home, @parts );
+    $path =~ s/\A([A-Za-z]:)\\/$1/ if $self->home =~ /\A[A-Za-z]:\z/;
+    return $path;
+}
+
+# _parent_home_path($home)
+# Resolves one parent component lexically without changing a drive-relative home
+# into a drive-rooted path. POSIX paths normalize the appended parent component
+# without following symlinks or losing unresolved parents on relative paths.
+# Input: home path string.
+# Output: lexical parent path string.
+sub _parent_home_path {
+    my ($home) = @_;
+    my $windows_paths = File::Spec->catdir( 'probe', 'child' ) =~ /\\/;
+    return _normalize_posix_path( $home . '/..' ) if !$windows_paths;
+    return $home . '..' if $home =~ /\A[A-Za-z]:\z/;
+    return File::Spec->canonpath( File::Spec->catdir( $home, '..' ) );
+}
+
+# _normalize_posix_path($path)
+# Resolves dot segments lexically while preserving whether the path is rooted.
+# Input: POSIX path string.
+# Output: normalized POSIX path string, retaining unresolved leading parents on relative paths.
+sub _normalize_posix_path {
+    my ($path) = @_;
+    my $rooted = $path =~ m{\A/};
+    my @segments;
+    for my $segment ( split m{/+}, $path ) {
+        next if $segment eq '' || $segment eq '.';
+        if ( $segment eq '..' ) {
+            if ( @segments && $segments[-1] ne '..' ) {
+                pop @segments;
+            }
+            elsif ( !$rooted ) {
+                push @segments, $segment;
+            }
+            next;
+        }
+        push @segments, $segment;
+    }
+    my $normalized = join '/', @segments;
+    return $rooted ? ( length($normalized) ? "/$normalized" : '/' ) : ( length($normalized) ? $normalized : '.' );
+}
 
 # app_name()
 # Returns the runtime application name.
@@ -186,10 +268,11 @@ sub _layer_dir_for {
         return $cache->{$parent} if exists $cache->{$parent};
     }
 
-    my $primary = File::Spec->catdir( $parent, '.developer-dashboard' );
+    my $join = $parent eq $self->home ? sub { $self->home_path(@_) } : sub { File::Spec->catdir( $parent, @_ ) };
+    my $primary = $join->('.developer-dashboard');
     my $selected = $primary;
     if ( !-d $primary ) {
-        my $alias = File::Spec->catdir( $parent, '.d2' );
+        my $alias = $join->('.d2');
         $selected = $alias if -d $alias;
     }
     $cache->{$parent} = $selected if $cache;
@@ -2440,7 +2523,47 @@ dashboard runtime, shell helpers, and background services.
 
 =head2 new
 
-Construct the path registry.
+Construct the path registry from C<home> and optional application, working
+directory, workspace, project, and named-path values. A bare Windows drive
+home is resolved once to that drive's current directory. Returns a
+C<Developer::Dashboard::PathRegistry> object. For example:
+
+  my $paths = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
+
+=head2 normalize_home
+
+Normalize a supplied home directory for the current execution platform. On
+Windows a bare drive such as C<C:> resolves to that drive's current directory;
+all other values, including drive-relative paths with a child and rooted
+paths, are preserved. On other platforms the input is returned unchanged.
+Accepts a home string (or a class and home string) and returns the normalized
+string, or the original undefined value. For example:
+
+  my $home = Developer::Dashboard::PathRegistry::normalize_home($ENV{HOME});
+
+=head2 home_path
+
+Join zero or more child components beneath the registry home. The join keeps a
+bare drive-relative home drive-relative under Windows semantics. Accepts a
+registry object and child path components, and returns the joined path string.
+For example:
+
+  my $config = $paths->home_path('.developer-dashboard', 'config');
+
+For environment expansion, the method also accepts one options hash reference.
+C<literal_suffix> appends text after the home without splitting or rewriting
+that text. C<parent_levels> resolves leading C<..> components against the
+configured home before the suffix is appended. These options keep an inserted
+home path separate from literal command arguments and URLs in a plain C<.env>
+value. For example:
+
+  my $target = $paths->home_path({ literal_suffix => 'bin/tool --url=https://example.test' });
+  my $parent = $paths->home_path({ parent_levels => 1 });
+
+=head2 home, app_name
+
+Return the configured home directory or application name. Each accepts only
+the registry object and returns the corresponding string.
 
 =head2 resolve_dir, resolve_any, locate_projects, locate_dirs_under, current_project_root, project_root_for
 

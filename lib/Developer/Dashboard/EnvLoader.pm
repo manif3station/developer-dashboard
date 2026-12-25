@@ -10,6 +10,7 @@ use File::Spec;
 
 use Developer::Dashboard::JSON qw(json_decode);
 use Developer::Dashboard::EnvAudit;
+use Developer::Dashboard::PathRegistry ();
 use Developer::Dashboard::PathIdentity ();
 use Developer::Dashboard::PerlEnv ();
 
@@ -361,7 +362,7 @@ sub _is_home_runtime_layer {
     my ( $class, $paths, $root ) = @_;
     my $root_id = $class->_path_identity($root);
     for my $name ( '.d2', '.developer-dashboard' ) {
-        my $home_layer = File::Spec->catdir( $paths->home, $name );
+        my $home_layer = $paths->home_path($name);
         return 1 if $root_id eq $class->_path_identity($home_layer);
     }
     return 0;
@@ -738,13 +739,43 @@ sub _strip_env_comments {
 sub _expand_env_value {
     my ( $class, %args ) = @_;
     my $value = defined $args{value} ? $args{value} : '';
-    # A leading tilde expands to the home directory, but on Windows the
-    # home uses backslashes while the remainder keeps its forward slash,
-    # producing a mixed-separator path that never equals the native form.
-    # Canonicalize the joined path so the expansion is separator-clean.
-    # With no home set the value is left untouched, as before.
-    if ( $value =~ /\A~(?=\/|\z)/ && defined $ENV{HOME} && $ENV{HOME} ne '' ) {
-        $value = File::Spec->canonpath( $ENV{HOME} . substr( $value, 1 ) );
+    # Expand only the leading home marker, retaining the inserted home as a
+    # literal value while ordinary variables in the original tail are expanded.
+    my ( $home_token, $literal_home );
+    if ( defined $ENV{HOME} && $ENV{HOME} ne '' ) {
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
+        my $home = $paths->home;
+        my $windows_paths = File::Spec->catdir( 'probe', 'child' ) =~ /\\/;
+        my $separator_re = $windows_paths
+          ? qr{[\\/]+}
+          : qr{/+};
+        my $marker;
+        if ( $value =~ /\A~(?=$separator_re|\z)/ ) {
+            $marker = '~';
+        }
+        elsif ( $value =~ /\A\$HOME(?=$separator_re|\z)/ ) {
+            $marker = '$HOME';
+        }
+        elsif ( $value =~ /\A\$\{HOME\}(?=$separator_re|\z)/ ) {
+            $marker = '${HOME}';
+        }
+        if ( defined $marker ) {
+            my $tail = substr( $value, length($marker) );
+            $tail =~ s/\A$separator_re//;
+            my $parent_levels = 0;
+            while ( $tail =~ s/\A(\.\.|\.)(?=$separator_re|\z)// ) {
+                $parent_levels++ if $1 eq '..';
+                $tail =~ s/\A$separator_re//;
+            }
+            $home_token = "\0DD_HOME_LITERAL\0";
+            $home_token .= 'X' while index( $value, $home_token ) >= 0 || index( $home, $home_token ) >= 0;
+            my $literal_paths = Developer::Dashboard::PathRegistry->new( home => $home_token );
+            $value = $literal_paths->home_path( { literal_suffix => $tail } );
+            $literal_home = $paths->home_path( { parent_levels => $parent_levels } );
+            if ( length($tail) && $literal_home =~ /$separator_re\z/ ) {
+                $value =~ s/\Q$home_token\E$separator_re/$home_token/;
+            }
+        }
     }
     $value =~ s/\$\{([^}]+)\}/$class->_expand_braced_env_expression(
         expression => $1,
@@ -752,6 +783,9 @@ sub _expand_env_value {
         line_no    => $args{line_no},
     )/ge;
     $value =~ s/\$([A-Za-z_][A-Za-z0-9_]*)/$class->_lookup_env_symbol($1)/ge;
+    $value =~ s/\Q$home_token\E/$literal_home/ if defined $home_token;
+    $value =~ s/\A([A-Za-z]:)\\/$1/
+      if defined $home_token && $literal_home =~ /\A[A-Za-z]:\z/ && File::Spec->catdir( 'probe', 'child' ) =~ /\\/;
     return $value;
 }
 
@@ -855,8 +889,12 @@ retain the distinct precedence described above. At every participating
 directory, plain C<.env> files load before C<.env.pl>.
 The plain-file parser accepts C<KEY=VALUE> lines, ignores blank lines, whole
 line C<#> comments, whole line C<//> comments, and C</* ... */> block comments
-that can span multiple lines. It expands a leading C<~> to C<$ENV{HOME}>, bare
-C<$NAME> references, C<${NAME:-default}> expressions, and
+that can span multiple lines. A leading C<~>, C<$HOME>, or C<${HOME}> uses the
+normalized home path. Only the separator immediately after the marker is
+normalized; remaining text is preserved, so command arguments and URLs are not
+rewritten. Leading C<.> and C<..> path components are resolved against the real
+home before it is inserted. It also expands bare C<$NAME> references,
+C<${NAME:-default}> expressions, and
 C<${Namespace::function():-default}> expressions where the function resolves to
 one static Perl subroutine. Missing functions, malformed keys, malformed
 lines, and unterminated block comments fail explicitly instead of being

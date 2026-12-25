@@ -8,6 +8,7 @@ our $VERSION = '6.59';
 use File::Find ();
 use File::Spec;
 use Getopt::Long qw(GetOptionsFromArray);
+use Developer::Dashboard::PathRegistry ();
 
 # run_source_command(%args)
 # Dispatches the lightweight `d2 source` helper command (DD-938).
@@ -32,7 +33,8 @@ sub run_source_command {
     die _usage() if !$files;
 
     my $home = $args{home} // $ENV{HOME} // die "HOME is not set\n";
-    my @roots = grep { -d $_ } map { File::Spec->catdir( $home, 'perl5', $_ ) } qw(lib bin);
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my @roots = grep { -d $_ } map { $paths->home_path( 'perl5', $_ ) } qw(lib bin);
 
     my @found;
     for my $root (@roots) {

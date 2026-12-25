@@ -575,6 +575,12 @@ at all, so a checkout-local tree built for another Perl cannot shadow the
 modules you named. If neither home variable is set, it uses only the
 project-local candidate and emits no undefined-variable warning.
 
+On Windows, a bare drive value such as C<D:> is resolved through that drive's
+current directory before it becomes the home path. Home-relative runtime,
+configuration, skill, source and workspace paths use C<PathRegistry> joins, so
+a drive-relative path such as C<D:Users\casey> stays drive-relative and a
+rooted path such as C<D:\Users\casey> stays rooted.
+
 =head2 First Run
 
 Initialise the runtime:
@@ -635,6 +641,16 @@ C<$HOME/...> instead of a hard-coded absolute home path so a shared fallback
 runtime remains portable across different developer accounts. Re-adding an
 existing alias updates it without error, and deleting a missing alias is also
 safe.
+
+On Windows, a bare drive supplied as C<HOME> or C<USERPROFILE> is resolved at
+intake to that drive's current directory. Child paths then use the shared home
+path registry, so drive-root paths are not selected by an individual feature.
+In plain C<.env> values, a leading C<~>, C<$HOME>, or C<${HOME}> uses this
+normalized home. Only the separator immediately after the marker is
+normalized; the remaining text is preserved, including command arguments and
+URLs. Leading C<.> and C<..> components are consumed in sequence and resolved
+lexically against the configured home spelling, including for rooted or
+symlinked homes. The remaining suffix is preserved literally.
 
 For C<d2 paths>, the global alias view and skill-qualified aliases
 share one installed-skill configuration inventory. Each participating skill's

@@ -84,6 +84,13 @@ Unreleased
 
 6.59  2026-12-14
 
+  - Resolve bare Windows drive homes through the drive's current directory,
+    and route runtime, configuration, skill, source, helper, static, and
+    workspace paths through the central home-path registry helpers.
+  - Preserve text after .env home markers, resolve leading parent components
+    against the real home, and use registry home resolution for static roots
+    when HOME and USERPROFILE are unset.
+
   - The editor no longer offers an uneditable standing bookmark
     as a blank page: save, play and autosave leave it unchanged.
     Its recovery link opens a blank editor even when the saved
