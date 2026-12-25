@@ -59,6 +59,8 @@ my $ok = eval {
 ok( $ok, 'persisting a predecessor survivor claim succeeds' )
   or diag $@;
 my $written = $manager->web_state;
+ok( ref $written eq 'HASH',
+    'web state survives predecessor claim persistence' );
 is( $written->{pid}, 61702,
     'a predecessor stop preserves the successor pid published after its snapshot' )
   if ref $written eq 'HASH';

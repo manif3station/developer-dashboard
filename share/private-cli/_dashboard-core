@@ -1438,7 +1438,7 @@ elsif ( $cmd eq 'web-foreground' ) {
         'ssl!'      => \$ssl,
         'starter-pid=i' => \$starter_pid,
     );
-    die "Usage: d2 web-foreground [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl]\n" if @ARGV;
+    die "Usage: d2 web-foreground [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl] [--starter-pid PID]\n" if @ARGV;
     require Developer::Dashboard::SystemMenu::Runner;
     my $menu_platform = $^O eq 'darwin' ? 'macos'
       : $^O eq 'MSWin32' ? 'windows'
