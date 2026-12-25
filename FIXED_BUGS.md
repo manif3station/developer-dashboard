@@ -24,7 +24,10 @@
   it through to reporting after attempting web teardown. A late-generation
   watch also used packed snapshot keys for TERM seeds but raw procfs ticks for
   current generations, causing a duplicate TERM; both now use the same typed
-  generation key.
+  generation key. A predecessor stop could also write its old web-state
+  snapshot after a successor had published its identity while the predecessor
+  retained a family claim. Claim persistence now uses the latest state as its
+  base and refuses to publish a stale snapshot after a state-read error.
 
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling

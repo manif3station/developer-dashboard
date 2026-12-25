@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
+use Fcntl qw(:flock);
 use File::Spec;
 use IO::Socket::INET;
 use POSIX qw(setsid);
@@ -3741,8 +3742,8 @@ sub stop_web {
         }
         if (@family_standing) {
             my $persisted = eval {
-                $self->_write_web_state(
-                    { %{$saved_state}, unproven_family => \@retained_family } );
+                $self->_persist_unproven_family_state(
+                    $saved_state, \@retained_family );
                 1;
             };
             if ( !$persisted ) {
@@ -10126,23 +10127,75 @@ sub _pending_web_state_file {
     return sprintf '%s.%s.%s.%s.pending', $file, $$, time, ++$_web_state_seq;
 }
 
-# _write_web_state($state)
-# Atomically persists the web service state snapshot and carries forward
-# unresolved process-family claims unless the new payload supplies them.
-# Input: state hash reference.
-# Output: true value.
+# _persist_unproven_family_state($saved_state, $claims)
+# Persists surviving process-family claims without replacing a newer web
+# generation that may have been published after this stop took its snapshot.
+# Input: the web-state snapshot captured at stop entry and an array reference
+#        of unresolved family claim hashes.
+# Output: the result of asking the state writer to merge supplied claims with
+#         the latest state while holding its exclusive publication lock.
+sub _persist_unproven_family_state {
+    my ( $self, $saved_state, $claims ) = @_;
+    return $self->_write_web_state( $saved_state,
+        { merge_unproven_family => ( ref $claims eq 'ARRAY' ? $claims : [] ) } );
+}
+
+# _write_web_state($state, $options)
+# Atomically persists the web service state snapshot under a stable exclusive
+# lock. Optional claim-merge settings preserve the latest generation and union
+# unresolved process-family claims while the lock is held.
+# Input: state hash reference and optional hash reference with a
+#        merge_unproven_family array reference.
+# Output: the complete written state hash reference.
 sub _write_web_state {
-    my ( $self, $data ) = @_;
+    my ( $self, $data, $options ) = @_;
+    my $file = $self->{files}->web_state;
+    my $lock = "$file.lock";
+    open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
+    $self->{paths}->secure_file_permissions($lock);
+    flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
+
     my $payload = {};
     if ($data) {
         $payload = $data;
+    }
+    my $existing;
+    my $existing_read = 0;
+    if ( ref $options eq 'HASH'
+        && ref $options->{merge_unproven_family} eq 'ARRAY' )
+    {
+        $existing = $self->web_state;
+        $existing_read = 1;
+        my $base = ref $existing eq 'HASH' ? $existing
+          : ref $data eq 'HASH' ? $data : {};
+        my @all_claims = (
+            ref $base->{unproven_family} eq 'ARRAY'
+              ? @{ $base->{unproven_family} } : (),
+            @{ $options->{merge_unproven_family} },
+        );
+        my %seen;
+        my @merged = grep {
+            ref $_ eq 'HASH'
+              && defined $_->{pid}
+              && $_->{pid} =~ /\A\d+\z/
+              && $_->{pid} > 1
+              && ( !defined $_->{startticks} || $_->{startticks} =~ /\A\d+\z/ )
+              && ( !defined $_->{starttime} || $_->{starttime} =~ /\A\d+\z/ )
+              && !$seen{ join ':', $_->{pid},
+                  ( defined $_->{startticks} ? "ticks=$_->{startticks}"
+                      : defined $_->{starttime} ? "started=$_->{starttime}" : 'unknown' ) }++
+        } @all_claims;
+        $payload = {
+            %{$base},
+            unproven_family => [ map { +{%$_} } @merged ],
+        };
     }
     # Issue 479: identity continuity. A rewrite naming the
     # same pid without identity fields keeps the token and
     # scope the spawner recorded; it never mints proof for
     # a pid no record named.
     if ( $payload->{pid} ) {
-        my $existing = eval { $self->web_state };
+        $existing = eval { $self->web_state } if !$existing_read;
         if ( ref $existing eq 'HASH'
             && !exists $payload->{unproven_family}
             && ref $existing->{unproven_family} eq 'ARRAY'
@@ -10164,7 +10217,6 @@ sub _write_web_state {
         }
     }
     $payload = $self->_complete_record_or_no_pid( $payload, 'serve' );
-    my $file = $self->{files}->web_state;
     my $tmp = $self->_pending_web_state_file($file);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
     print {$fh} json_encode_stored($payload)

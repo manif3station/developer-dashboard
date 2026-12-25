@@ -927,6 +927,9 @@ If a writer cannot establish whether a pid is live, record publication fails
 instead of leaving that pid tokenless. If the stop-time record census or ajax
 record directory, file or liveness check fails, the naming pass reports the
 error rather than claiming that the scan completed cleanly.
+If a start-time identity census cannot read its records, startup reports the
+census error before launching a web service; it does not treat an incomplete
+scan as an empty one.
 
 When a complete web state record has been published but its pidfile write
 fails, the command reports the pidfile error and keeps the complete state
@@ -940,6 +943,11 @@ publication.
 An active C<starting> record is not reported as an already-running service to
 a concurrent start. Unresolved family claims remain in web state through
 discovery and cleanup until their generation is positively known to be gone.
+When a stop retains a family claim, it reads the latest published web state
+under the exclusive state-publication lock before saving the claim and
+preserves that generation's identity and endpoint. Claims from the current
+state and the stop verdict are merged without granting signal authority to
+any claim.
 The all-scope stop performs its legacy-record census before collector teardown.
 If that census fails, it still attempts collector and web teardown and then
 reports the census failure. If the collector supervisor state cannot be read,

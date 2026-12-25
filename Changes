@@ -21,6 +21,12 @@ Unreleased
     reporting the supervisor error. Late-generation watch seeds and poll keys
     now use the same typed process-generation identity, preventing a second
     TERM to a generation already signalled by the main stop.
+    When a predecessor stop persists an unresolved family claim, it preserves
+    the latest published web identity and merges the current claims instead of
+    overwriting a successor's PID, token, scope or endpoint with its old
+    snapshot. A failed current-state read is reported and does not publish the
+    stale snapshot. Start-time identity census failures remain visible and do
+    not proceed as though the census were empty.
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot

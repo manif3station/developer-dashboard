@@ -28,9 +28,15 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   does not publish a tokenless record. The stop-time naming census reports
   record, ajax-directory, file and liveness errors; it never reports a clean
   scan after one of those reads fails.
+- A start-time identity census that cannot read its records fails visibly
+  before web startup; an incomplete scan is never treated as an empty one.
 - A live `starting` record is not presented as a running service to a
   concurrent start. Unresolved process-family claims survive web discovery and
   state cleanup until the recorded generation is positively gone.
+- When a stop persists a surviving family claim, it uses the latest web-state
+  generation as its base while holding the exclusive publication lock and
+  merges unresolved claims, preserving any successor identity and endpoint
+  published after the stop snapshot.
 
 ## Stop behaviour
 
