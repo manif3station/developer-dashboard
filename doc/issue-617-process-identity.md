@@ -13,8 +13,9 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   or pidfile under the recorded ruling.
 - A refused web starting-state write aborts serve-worker startup before the
   starter pidfile is published. Collector loop-state writes use `CORE::close`
-  to detect final flush failures; print or close failures remove the incomplete
-  staging path and leave the prior committed record in place.
+  to detect final flush failures; print or close failures attempt to remove the
+  incomplete staging path and leave the prior committed record in place. If
+  unlink fails, the writer warns and leaves the staging file for later cleanup.
 - Stale collector recovery warns and keeps files when loop state is unreadable.
   Stop aborts before signalling or marking the collector stopped if its cleanup
   snapshot cannot be read; the shutdown handler warns and exits without file
@@ -39,8 +40,9 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   scan after one of those reads fails.
 - A start-time identity census that cannot read its records fails visibly
   before web startup; an incomplete scan is never treated as an empty one.
-  Existing malformed or empty web and supervisor state files also fail that
-  strict census visibly instead of being mistaken for absent records.
+  Existing malformed or empty web and supervisor state files, and collector
+  loop state that decodes to a non-object, also fail that strict census visibly
+  instead of being mistaken for absent records.
 - A live `starting` record is not presented as a running service to a
   concurrent start. Unresolved process-family claims survive web discovery and
   state cleanup until the recorded generation is positively gone.

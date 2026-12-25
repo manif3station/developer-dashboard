@@ -13,6 +13,8 @@ Unreleased
     failed. Failed liveness probes abort record publication instead of leaving
     a live-looking tokenless pid; stop-time record naming reports directory,
     file, census and liveness errors instead of claiming a clean empty scan.
+    Strict identity census also rejects collector loop state that decodes to
+    a non-object instead of silently skipping it.
     The pre-TERM recheck compares packed snapshots by start ticks first, so
     epoch refinement does not withhold TERM from the same generation; a real
     start-tick mismatch still refuses the signal.

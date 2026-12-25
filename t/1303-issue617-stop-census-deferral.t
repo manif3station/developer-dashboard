@@ -5,6 +5,8 @@ use warnings;
 
 use Test::More;
 use File::Temp qw(tempdir);
+use File::Path qw(make_path);
+use File::Spec;
 
 use lib 'lib';
 
@@ -38,8 +40,27 @@ my $strict_ok = eval { $manager->_identity_records( strict => 1 ); 1 };
 ok( !$strict_ok && $@ =~ /Malformed existing collector supervisor state/,
     'strict startup census rejects malformed supervisor state' );
 
+unlink $supervisor_file or die "Unable to remove $supervisor_file: $!";
+my $loop_dir = File::Spec->catdir( $paths->collectors_root, 'invalid-record' );
+make_path($loop_dir);
+my $loop_file = File::Spec->catfile( $loop_dir, 'loop.json' );
+open my $loop_fh, '>:raw', $loop_file or die "Unable to write $loop_file: $!";
+print {$loop_fh} "[]\n" or die "Unable to write $loop_file: $!";
+close $loop_fh or die "Unable to close $loop_file: $!";
+my $strict_loop_ok = eval { $manager->_identity_records( strict => 1 ); 1 };
+ok( !$strict_loop_ok,
+    'strict startup census rejects a decoded collector record that is not an object' );
+like( $@, qr/Malformed existing collector loop state.*invalid-record/s,
+    'strict census reports the collector name for a non-object record' );
+unlink $loop_file or die "Unable to remove $loop_file: $!";
+rmdir $loop_dir or die "Unable to remove $loop_dir: $!";
+open $supervisor_fh, '>:raw', $supervisor_file
+  or die "Unable to write $supervisor_file: $!";
+close $supervisor_fh or die "Unable to close $supervisor_file: $!";
+
 my $cleanup_calls = 0;
 my $kill_confirmation = 1;
+my $sticky_confirmation_failure = 0;
 no warnings qw(redefine once);
 local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { return 1 };
 local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return; };
@@ -57,6 +78,8 @@ local *Developer::Dashboard::RuntimeManager::_find_legacy_web_processes = sub { 
 local *Developer::Dashboard::RuntimeManager::_wait_for_unix_web_shutdown = sub { return 0 };
 local *Developer::Dashboard::RuntimeManager::_wait_for_web_teardown_bound = sub { return 1 };
 local *Developer::Dashboard::RuntimeManager::_wait_for_web_kill_confirmation = sub {
+    $manager->{_stop_kill_confirmation_failed} = 1
+      if $sticky_confirmation_failure;
     return $kill_confirmation;
 };
 local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 1 };
@@ -110,6 +133,33 @@ is( $cleanup_calls, 2,
 is( $cleanup_calls, 3,
     'Windows reaches cleanup before preserving the failed-confirmation result' );
 
+$sticky_confirmation_failure = 1;
+my $sticky_ok = eval {
+    my $result = $manager->stop_web;
+    is( $result, 0,
+        'a sticky KILL-confirmation failure keeps the stop verdict unconfirmed' );
+    1;
+};
+ok( $sticky_ok,
+    'a sticky KILL-confirmation failure does not turn the deferred census error into a stop result' );
+$sticky_confirmation_failure = 0;
+
+{
+    local $manager->{_stop_all_identity_census_done} = 1;
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub {
+        die "web state cleanup lock unavailable\n";
+    };
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    my $cleanup_result = eval { $manager->stop_web };
+    is( $cleanup_result, 0,
+        'cleanup lock failure does not replace the confirmed no-pid stop result' );
+    is( $@, '',
+        'cleanup lock failure does not turn completed teardown into an exception' );
+    like( join( '', @warnings ), qr/web state cleanup lock unavailable/,
+        'cleanup lock failure remains visible as a warning' );
+}
+
 done_testing();
 
 __END__
@@ -120,9 +170,10 @@ t/1303-issue617-stop-census-deferral.t - defer stop census errors until web tear
 
 =head1 PURPOSE
 
-This test proves that malformed collector-supervisor state remains fatal to a
-strict startup identity census but cannot short-circuit the independent web
-teardown performed by C<stop_web>.
+This test proves that malformed collector-supervisor and collector-loop state
+remain fatal to a strict startup identity census, while a supervisor census
+error cannot short-circuit the independent web teardown performed by
+C<stop_web>.
 
 =head1 WHY IT EXISTS
 

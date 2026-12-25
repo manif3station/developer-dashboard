@@ -4219,7 +4219,7 @@ sub _shutdown_loop {
         warn "d2: collector '$name' shutdown state cannot be read; preserving loop files: $error\n";
         exit 0;
     }
-    $self->_cleanup_loop_files( $name, $final_state );
+    $self->_cleanup_loop_files( $name, $final_state, $workers_stopped );
     exit 0;
 }
 

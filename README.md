@@ -825,7 +825,8 @@ error rather than claiming that the scan completed cleanly.
 If a start-time identity census cannot read its records, startup reports the
 census error before launching a web service; it does not treat an incomplete
 scan as an empty one. Existing malformed or empty web and supervisor state
-files also make that strict census fail visibly.
+files, and collector loop state that decodes to a non-object, also make that
+strict census fail visibly.
 
 When a complete web state record has been published but its pidfile write
 fails, the command reports the pidfile error and keeps the complete state
@@ -835,10 +836,11 @@ spawned process family identified by its captured identity anchor. A source
 file that cannot be unlinked after a complete state overwrite produces a
 visible cleanup warning; it does not turn the committed target into a failed
 publication.
-Serve-worker startup aborts before writing `web_pid` if the starting-state
-record is refused. Collector loop-state writes use `CORE::close` to detect a
-failed final flush and remove the incomplete staging file while preserving the
-previous committed state. Stale collector recovery warns and retains files if
+Serve-worker startup aborts before writing \`web\_pid\` if the starting-state
+record is refused. Collector loop-state writes use \`CORE::close\` to detect a
+failed final flush and attempt to remove the incomplete staging file while
+preserving the previous committed state. If staging-file removal fails, the
+writer warns and leaves the file for later cleanup. Stale collector recovery warns and retains files if
 the loop record cannot be read; stop refuses to act when its cleanup snapshot
 cannot be read, and shutdown exits with a visible warning while retaining the
 files. Windows web teardown keeps a failed kill-confirmation result even when
@@ -880,14 +882,11 @@ stale predecessor's number has been reused by an unrelated process, so the
 reused PID is neither signalled nor used to delete the successor's records.
 Discovery returns that loop only when the live process matches the record's
 identity and runtime scope, and checks the state before removing it.
-When committed state names a reaped child, discovery can remove that state and
-its stale pidfile together after confirming no active worker records remain;
-unreadable or unproven state stays in place for diagnosis. A stale pidfile
-without committed state is also cleaned up. Collector startup retries process
-and state discovery after rejecting a stale pidfile PID.
-It repairs the pidfile when it adopts a proven successor with a readable start
-token; if that token is unreadable, it warns and returns the PID without
-publishing or repairing a record.
+If no committed state remains, a stale pidfile is then cleaned up. Collector
+startup also retries process and state discovery after rejecting a stale
+pidfile PID, adopts a proven successor, and repairs the pidfile before return.
+If the adopted successor's start token is unreadable, it warns and returns the
+PID without publishing or repairing a record.
 The all-scope stop performs its legacy-record census before collector teardown.
 If that census fails, it still attempts collector and web teardown and then
 reports the census failure. If the collector supervisor state cannot be read,

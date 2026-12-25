@@ -462,6 +462,45 @@ is( $after_read_error->{pid}, 61702,
 }
 
 {
+    my $loop_name = 'issue617-shutdown-worker-stop-confirmed';
+    my $marker = $paths->temp_root . '/issue617-shutdown-workers-confirmed';
+    unlink $marker if -e $marker;
+    local *Developer::Dashboard::CollectorRunner::_write_loop_state = sub {
+        return { status => 'stopped' };
+    };
+    local *Developer::Dashboard::CollectorRunner::loop_state = sub {
+        return { pid => $$, status => 'stopped', active_worker_pids => [] };
+    };
+    local *Developer::Dashboard::CollectorRunner::_cleanup_loop_files = sub {
+        my ( undef, undef, undef, $workers_stopped ) = @_;
+        open my $fh, '>', $marker or die "Unable to write $marker: $!";
+        print {$fh} defined $workers_stopped ? $workers_stopped : 'missing'
+          or die "Unable to write $marker: $!";
+        CORE::close $fh or die "Unable to close $marker: $!";
+        return 1;
+    };
+    my $child = fork();
+    SKIP: {
+        skip 'fork is unavailable for the shutdown cleanup regression', 2
+          if !defined $child;
+        if ( $child == 0 ) {
+            $runner->_shutdown_loop($loop_name);
+            POSIX::_exit(93);
+        }
+        waitpid( $child, 0 );
+        is( $? >> 8, 0,
+            'shutdown exits normally after confirmed worker termination' );
+        my $observed = -f $marker ? do {
+            open my $fh, '<', $marker or die "Unable to read $marker: $!";
+            local $/;
+            scalar <$fh>;
+        } : '';
+        is( $observed, '1',
+            'shutdown passes the confirmed worker-stop result to file cleanup' );
+    }
+}
+
+{
     my $launches = 0;
     local *Developer::Dashboard::RuntimeManager::_name_unproven_identity_records = sub {
         die "identity census is unreadable\n";

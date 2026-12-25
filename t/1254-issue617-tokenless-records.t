@@ -643,7 +643,7 @@ sub _own_record617 {
           && ( $r->{runtime} // '' ) eq $m->{paths}->state_root
           && ( $r->{home} // '' ) eq $m->{paths}->home ) {
             my %live = $m->_record_identity_fields( $r->{pid}, 'serve' );
-            return 1 if _token_exact( $r, \%live );
+            return 1 if _token_generation_same617( $r, \%live );
         }
         return 0 if time() >= $deadline;
         sleep 0.25;
@@ -1354,12 +1354,42 @@ sub _token_exact {
     }
     return $matched;
 }
+sub _token_generation_same617 {
+    my ( $record, $live ) = @_;
+    return 0 if ref $record ne 'HASH' || ref $live ne 'HASH';
+    for my $key (qw(startticks starttime)) {
+        next if !defined $record->{$key} || !defined $live->{$key};
+        return "$record->{$key}" eq "$live->{$key}" ? 1 : 0;
+    }
+    return 0;
+}
 ok(
     !_token_exact(
         { startticks => 700, starttime => 90 },
         { startticks => 700, starttime => 91 },
     ),
     '617 reviewer regression: a mismatch in any shared identity token rejects the record'
+);
+ok(
+    _token_generation_same617(
+        { startticks => 700, starttime => 90 },
+        { startticks => 700, starttime => 91 },
+    ),
+    '617 reviewer regression: equal ticks identify one live generation across an epoch shift'
+);
+ok(
+    !_token_generation_same617(
+        { startticks => 700, starttime => 90 },
+        { startticks => 701, starttime => 90 },
+    ),
+    '617 reviewer regression: changed ticks reject a live generation even when epochs match'
+);
+ok(
+    _token_generation_same617(
+        { starttime => 90 },
+        { startticks => 700, starttime => 90 },
+    ),
+    '617 reviewer regression: epoch is the live-generation fallback when ticks are unavailable'
 );
 sub _complete_record {
     my ( $record, $pid, $kind, $expected ) = @_;
@@ -1966,14 +1996,14 @@ SKIP: {
       . " loop=" . ( $loop_name // 'none' );
     my %sup_token = $sup && $sup->{pid}
       ? $m->_record_identity_fields( $sup->{pid}, 'collector-supervisor' ) : ();
-    ok( $sup && _token_exact( $sup, \%sup_token )
+    ok( $sup && _token_generation_same617( $sup, \%sup_token )
           && ( $sup->{kind} // '' ) eq 'collector-supervisor'
           && ( $sup->{runtime} // '' ) eq $pp->state_root
           && ( $sup->{home} // '' ) eq $pp->home,
         '617 real: the supervisor record a real serve mints is token-exact, kind and own scope' )
       or diag 'supervisor record: ' . json_encode( $sup || {} );
     my %loop_token = $loop ? $rr->_loop_identity_fields( $loop->{pid} ) : ();
-    ok( $loop && _token_exact( $loop, \%loop_token )
+    ok( $loop && _token_generation_same617( $loop, \%loop_token )
           && ( $loop->{kind} // '' ) eq 'collector'
           && ( $loop->{runtime} // '' ) eq $pp->state_root
           && ( $loop->{home} // '' ) eq $pp->home,

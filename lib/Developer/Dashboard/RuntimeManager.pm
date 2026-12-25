@@ -2302,6 +2302,8 @@ sub _identity_records {
                     my $payload = scalar <$fh>;
                     CORE::close $fh or die "Unable to close collector loop record $file: $!\n";
                     $rec = json_decode_stored($payload);
+                    die "Malformed existing collector loop state for '$name': decoded value is not a JSON object\n"
+                      if ref $rec ne 'HASH';
                 }
                 elsif ( !$opts{strict} ) {
                     $rec = eval {
@@ -3826,7 +3828,13 @@ sub stop_web {
           if @standing || @holders || @dropped || @family_standing || @moved
           || $family_incomplete || $companion_error
           || $ajax_trees_standing;
-        $self->_cleanup_web_files($saved_state);
+        my $cleanup_ok = eval { $self->_cleanup_web_files($saved_state); 1 };
+        if ( !$cleanup_ok ) {
+            my $error = $@ || 'unknown web-state cleanup error';
+            chomp $error;
+            warn "d2 stop: web teardown completed but state-file cleanup failed "
+              . "($error); state-file cleanup may be needed later\n";
+        }
         return 1;
     };
     if ( !$pid && @listener_pids == 1 ) {
@@ -4167,7 +4175,8 @@ sub stop_web {
         # above (stop_target, restart) believed it. Left
         # standing is 0, never the undef a clean down-already
         # stop returns (the contract above stop_web).
-        my $win_confirmed = $win_clean && !$kill_confirmation_failed;
+        my $win_confirmed = $win_clean && !$kill_confirmation_failed
+          && !$self->{_stop_kill_confirmation_failed};
         my $win_result = $self->_web_stop_result( $pid, $win_confirmed );
         return $finish_stop->( $win_confirmed, $win_result );
     }
@@ -4494,7 +4503,8 @@ sub stop_web {
     # stop that left a generation standing returns no
     # stopped pid, whatever it signalled, and says which
     # not: 0 left standing, undef clean with no named pid.
-    my $cleanup_confirmed = $clean && !$kill_confirmation_failed;
+    my $cleanup_confirmed = $clean && !$kill_confirmation_failed
+      && !$self->{_stop_kill_confirmation_failed};
     my $stop_result = $self->_web_stop_result( $pid, $cleanup_confirmed );
     return $finish_stop->( $cleanup_confirmed, $stop_result );
 }

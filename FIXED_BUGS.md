@@ -5192,3 +5192,6 @@ Fixes found by the hourly automated bug-hunt and shipped together, each with a r
   snapshot cache; exact response and cache payload tests pass. Docker's
   20-fragment helper benchmark measured 2.09x faster, but the full-route
   difference was within noise and is not represented as a route-level gain.
+- Issue 617: strict identity census now rejects an existing collector loop
+  record that decodes to a non-object, so malformed state cannot disappear
+  from startup's teardown accounting.
