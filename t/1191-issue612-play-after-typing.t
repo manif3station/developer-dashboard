@@ -17679,17 +17679,20 @@ browser behaviour rather than app behaviour would broaden that
 boundary. Add such a rig only if Michael rules it in as a separate
 scope.
 
-Issue 634 did not run t/1191; no current t/1191 totals are claimed.
-The focused t/1224 run is recorded separately in its own POD.
+Issue 634 baseline run record: t/1191 at f312f20f45608a0737c61a48882d44f76e99ce71 (merged #612): prove -b t/1191-issue612-play-after-typing.t; 534 tests, 0 failed, 0 skipped; 2 TODO unexpectedly passed (466, 492).
+
+This baseline record applies to the merged #612 revision only. The
+focused t/1224 run is recorded separately in its own POD.
 
 =head1 RESIDUALS
 
 The tidy list, pointers rather than a second copy of the rounds
 above; test numbers in the older rounds are the numbers of their
-day. Counts below are historical snapshots, not current totals.
-Issue 634 did not run t/1191; no current t/1191 totals are claimed.
-The focused t/1224 run is recorded separately in its own POD. The
-older rounds in their numbers: the headline
+day. Counts below are historical snapshots, not current totals. The
+run record in HARNESS LIMITS is pinned to the merged #612 revision;
+it is not a result for later #634 branch contents. The focused
+t/1224 run is recorded separately in its own POD. The older rounds
+in their numbers: the headline
 250-255, the stopped navigation 385-392, security 396-425, the
 gate on the session and ack fix 426-432. 226 of that 432 round
 were node cells and about 262 skipped on Windows with the POSIX

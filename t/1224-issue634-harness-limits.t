@@ -34,9 +34,9 @@
 # shape "<fix> ruled out / not ruled in because ...", and clear
 # separation between t/1191 totals and a t/1224 run record.
 #
-# Counts honesty: this test does not claim t/1191 totals. Its own
-# focused run record names t/1224, the revision, and the local
-# result; a hostile read must not mistake it for the t/1191 run.
+# Counts honesty: t/1191 totals must be pinned to the merged #612
+# revision. The separate t/1224 run record must not be read as a
+# t/1191 result or platform-independent count.
 #
 # Sequencing risk, named: open branches 627, 651 and 625 all
 # modify t/1191's driver and POD anchors. This branch inserts
@@ -513,12 +513,13 @@ my $test_source_path = File::Spec->catfile( $Bin, '1224-issue634-harness-limits.
 open my $t124_fh, '<', $test_source_path or die "read $test_source_path: $!";
 my $t124_source = do { local $/; <$t124_fh> };
 close $t124_fh or die "close $test_source_path: $!";
+my ($t1191_record) = $limits =~ /^Issue 634 baseline run record: (t\/1191 at f312f20f45608a0737c61a48882d44f76e99ce71 \(merged #612\): prove -b t\/1191-issue612-play-after-typing\.t; \d+ tests, \d+ failed, \d+ skipped; \d+ TODO unexpectedly passed \([\d, ]+\)\.)$/m;
 my ($t124_record) = $t124_source =~ /^Issue 634 focused run record: (t\/1224 only; Linux working tree based on [0-9a-f]{40}; command: prove -j 10 -b -lv t\/1224-issue634-harness-limits\.t\.)$/m;
 ok( !@run_lines && !@count_lines
-      && $limits =~ /Issue 634 did not run t\/1191; no current t\/1191 totals are claimed\./
+      && defined $t1191_record
       && defined $t124_record
       && $t124_record !~ /\b\d+ tests?, \d+ passed, \d+ skipped\b/,
-    '634 POD: t/1191 has no misattributed current totals, and the t/1224 run record names scope and command without pinning counts' );
+    '634 POD: t/1191 TAP totals are tied to the merged #612 revision, and the separate t/1224 record does not pin counts' );
 my ($residuals) = $source =~ /^=head1 RESIDUALS\n(.*?)(?=^=head1 |\z)/ms;
 ok( defined $residuals
       && $residuals !~ /\b(?:file stands at|standing counts?)[^\n]*\b\d+ cells\b/i
@@ -581,7 +582,7 @@ array.
 
 =head1 RUN RECORD
 
-Issue 634 focused run record: t/1224 only; Linux working tree based on 413d467b936a88859c971eb147e49864e84435b0; command: prove -j 10 -b -lv t/1224-issue634-harness-limits.t.
+Issue 634 focused run record: t/1224 only; Linux working tree based on 70c98c5834a7ad781a9f5d5a44cb59e86341bc0e; command: prove -j 10 -b -lv t/1224-issue634-harness-limits.t.
 
 This record names the focused test and command only. It is not a
 t/1191 result or cell total, and does not assert a platform-specific
@@ -589,8 +590,8 @@ test, pass, or skip count.
 
 =head1 RESIDUALS
 
-The t/1224 run record above is separate from t/1191 totals, which
-this ticket does not claim. The probe records
+The t/1224 run record above is separate from the t/1191 baseline
+record in HARNESS LIMITS. The probe records
 activeElement on each event but asserts it only for focus and
 focusin plus post-action checkpoints. It makes no cross-browser
 claim about activeElement during blur or focusout because this
