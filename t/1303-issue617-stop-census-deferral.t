@@ -61,6 +61,8 @@ close $supervisor_fh or die "Unable to close $supervisor_file: $!";
 my $cleanup_calls = 0;
 my $kill_confirmation = 1;
 my $sticky_confirmation_failure = 0;
+my $real_web_kill_confirmation =
+  \&Developer::Dashboard::RuntimeManager::_wait_for_web_kill_confirmation;
 no warnings qw(redefine once);
 local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { return 1 };
 local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return; };
@@ -78,8 +80,15 @@ local *Developer::Dashboard::RuntimeManager::_find_legacy_web_processes = sub { 
 local *Developer::Dashboard::RuntimeManager::_wait_for_unix_web_shutdown = sub { return 0 };
 local *Developer::Dashboard::RuntimeManager::_wait_for_web_teardown_bound = sub { return 1 };
 local *Developer::Dashboard::RuntimeManager::_wait_for_web_kill_confirmation = sub {
-    $manager->{_stop_kill_confirmation_failed} = 1
-      if $sticky_confirmation_failure;
+    if ($sticky_confirmation_failure) {
+        my @clock = ( 100, 106 );
+        local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_runtime_monotonic_now = sub {
+            return @clock ? shift @clock : 106;
+        };
+        local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 1 };
+        return $real_web_kill_confirmation->( $manager, {}, 61793 );
+    }
     return $kill_confirmation;
 };
 local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 1 };
@@ -133,11 +142,14 @@ is( $cleanup_calls, 2,
 is( $cleanup_calls, 3,
     'Windows reaches cleanup before preserving the failed-confirmation result' );
 
+$kill_confirmation = 1;
 $sticky_confirmation_failure = 1;
 my $sticky_ok = eval {
     my $result = $manager->stop_web;
     is( $result, 0,
         'a sticky KILL-confirmation failure keeps the stop verdict unconfirmed' );
+    is( $manager->{_stop_kill_confirmation_failed}, 1,
+        'the real KILL confirmation method records the sticky failure' );
     1;
 };
 ok( $sticky_ok,
@@ -146,13 +158,14 @@ $sticky_confirmation_failure = 0;
 
 {
     local $manager->{_stop_all_identity_census_done} = 1;
+    $kill_confirmation = 1;
     local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub {
         die "web state cleanup lock unavailable\n";
     };
     my @warnings;
     local $SIG{__WARN__} = sub { push @warnings, @_ };
     my $cleanup_result = eval { $manager->stop_web };
-    is( $cleanup_result, 0,
+    ok( !defined $cleanup_result,
         'cleanup lock failure does not replace the confirmed no-pid stop result' );
     is( $@, '',
         'cleanup lock failure does not turn completed teardown into an exception' );
