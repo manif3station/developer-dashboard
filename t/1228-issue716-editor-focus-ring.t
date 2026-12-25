@@ -450,6 +450,47 @@ sub _media_query_groups {
     return \@groups;
 }
 
+# _media_query_and_terms($query)
+# Split a media-query conjunction at top-level `and` operators.
+# Input: one media query condition string. Output: condition arrayref.
+sub _media_query_and_terms {
+    my ($query) = @_;
+    my @terms;
+    my ( $start, $depth, $quote, $escaped ) = ( 0, 0, '', 0 );
+    for ( my $index = 0 ; $index < length($query) ; $index++ ) {
+        my $char = substr $query, $index, 1;
+        if ($escaped) { $escaped = 0; next }
+        if ( $char eq '\\' ) { $escaped = 1; next }
+        if ($quote) { $quote = '' if $char eq $quote; next }
+        if ( $char eq '"' || $char eq "'" ) { $quote = $char; next }
+        if ( $char eq '(' || $char eq '[' ) { $depth++; next }
+        if ( $char eq ')' || $char eq ']' ) { $depth-- if $depth; next }
+        next if $depth || lc( substr $query, $index, 3 ) ne 'and';
+        my $before = $index ? substr( $query, $index - 1, 1 ) : ' ';
+        my $after  = substr $query, $index + 3, 1;
+        next if $before !~ /\s/ || $after !~ /\s/;
+        push @terms, _trim( substr $query, $start, $index - $start );
+        $start = $index + 3;
+        $index += 2;
+    }
+    push @terms, _trim( substr $query, $start );
+    return \@terms;
+}
+
+# _negated_media_type_is_always_false_in_forced_colors($query)
+# Decide whether a negated all/screen query negates only conditions
+# guaranteed true on forced-colour screens. Input: one media query.
+# Output: boolean.
+sub _negated_media_type_is_always_false_in_forced_colors {
+    my ($query) = @_;
+    my $conditions = lc _trim( $query // '' );
+    return 0 if $conditions !~ s/\Anot\s+(?:all|screen)\b\s*//;
+    return 0 if $conditions !~ s/\Aand\s+//;
+    my $terms = _media_query_and_terms($conditions);
+    return 0 if !@{$terms} || grep { $_ eq '' } @{$terms};
+    return !grep { $_ !~ /\A\(\s*forced-colors\s*:\s*active\s*\)\z/ } @{$terms};
+}
+
 # _media_query_can_match_forced_colors($query)
 # Report whether a media-list alternative can apply on a forced-colour screen.
 # Input: one media query string. Output: boolean.
@@ -457,8 +498,7 @@ sub _media_query_can_match_forced_colors {
     my ($query) = @_;
     my $normal = lc _trim( $query // '' );
     return 0 if $normal =~ /\A(?:only\s+)?print\b/;
-    return 0 if $normal =~ /\Anot\s+(?:all|screen)\b/
-      && $normal =~ /\(\s*forced-colors\s*:\s*active\s*\)/;
+    return 0 if _negated_media_type_is_always_false_in_forced_colors($normal);
     return 0 if $normal =~ /\Anot\s*\(\s*forced-colors\s*:\s*active\s*\)/;
     return 0 if $normal =~ /\(\s*forced-colors\s*:\s*none\s*\)/
       && $normal !~ /\bor\b/
@@ -929,6 +969,20 @@ like(
     'a negated screen query can suppress the fallback at narrower widths'
 );
 
+my ( $compound_negated_screen_suppression_rules, $compound_negated_screen_suppression_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-stack:focus-within {'
+      . 'outline: 2px solid CanvasText; }}'
+      . '@media not screen and (forced-colors: active) and (min-width: 900px) {'
+      . '.editor-stack:focus-within { outline: none; }}', undef,
+);
+is_deeply( $compound_negated_screen_suppression_unjudged, [],
+    'CSS parser judges a compound negated-screen forced-colour suppression' );
+like(
+    join( '\n', _forced_color_outline_findings( $compound_negated_screen_suppression_rules, '.editor-stack:focus-within' ) ),
+    qr/overridden by a later suppression/,
+    'a compound negated-screen query cannot hide a narrow forced-colour suppression'
+);
+
 my ( $possible_not_coverage_rules, $possible_not_coverage_unjudged ) = _rules(
     '@media ((forced-colors: none) or (prefers-color-scheme: dark)), '
       . '(forced-colors: active) and (min-width: 900px) {'
@@ -1358,11 +1412,12 @@ are retained, and forced-colours fallback rules must cover every
 viewport and remain the winning outline. Every served script block is
 checked independently. The media checks preserve width equality, distinguish
 possible matches from guaranteed viewport-wide forced-colour coverage, exclude
-print-only alternatives and negated active queries, and do not exempt a mixed
-media query merely because it mentions forced-colours none. Screen-capable
-negated media conditions remain in the suppression scan. Cascade checking
-continues after an earlier finding so later winning suppressions are still
-reported.
+print-only alternatives and impossible negated active queries, and do not
+exempt a mixed media query merely because it mentions forced-colours none.
+Compound negated media-type conditions stay in the suppression scan whenever
+one of their terms is not guaranteed true across forced-colour viewports.
+Cascade checking continues after an earlier finding so later winning
+suppressions are still reported.
 
 =head1 WHY IT EXISTS
 
