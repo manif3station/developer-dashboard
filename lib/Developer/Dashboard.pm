@@ -791,9 +791,9 @@ Start the local app:
 
 Open the root path with no bookmark path to get the free-form bookmark editor directly. The browser now splits bookmark sections into separate editor blocks instead of making you manage one long source textarea by hand, but it still saves the same on-disk bookmark file format behind the scenes.
 
-Keyboard or pointer focus on an instruction block or multiline title editor shows a 2px blue C<#2273c2> ring around its dark editor stack. The single-line title field shows the same ring around the field. These focus indicators use shadows, so gaining or losing focus does not change editor dimensions.
+Keyboard or pointer focus on an instruction block or multiline title editor shows a 2px blue C<#2273c2> ring around its dark editor stack. The single-line title field shows the same ring around the field. These focus indicators use shadows, so gaining or losing focus does not change editor dimensions. In forced-colours mode, a 2px C<CanvasText> outline replaces the shadow so the focus remains visible when the operating system suppresses box shadows.
 
-The editor focus regression test parses selector lists only at top-level commas, rejects malformed selectors, checks layout declarations across all focus selectors that can affect editor controls, and requires coverage for outline suppression outside the exact replacement rings.
+The editor focus regression test parses selector lists only at top-level commas, rejects malformed selectors, checks layout declarations across all focus selectors that can affect editor controls and their enclosing form and page elements, and requires coverage for outline suppression outside the exact replacement rings. It also verifies escaped declaration delimiters, rejects unsupported selector-list members as a whole, and checks the forced-colours fallback.
 
 If you start the web service with C<d2 serve --no-editor> or C<d2 serve --no-endit>, the browser stays read-only instead and direct editor/source routes are blocked.
 

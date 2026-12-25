@@ -5006,3 +5006,10 @@ Fixes found by the hourly automated bug-hunt and shipped together, each with a r
   snapshot cache; exact response and cache payload tests pass. Docker's
   20-fragment helper benchmark measured 2.09x faster, but the full-route
   difference was within noise and is not represented as a route-level gain.
+- Issue 716: The editor focus regression checks now reject a ring rule when
+  any member of its selector list is unsupported, recognise layout changes on
+  the enclosing instruction form and page elements, and catch outline
+  suppression shorthand in any token order. CSS declaration parsing handles
+  escapes outside strings and rejects a dangling escape. The editor restores
+  a system-colour outline in forced-colours mode, where box-shadow focus rings
+  may be hidden.

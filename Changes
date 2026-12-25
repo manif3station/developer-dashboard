@@ -4,6 +4,12 @@
     instruction editor, multiline title editor
     and single-line title field. The rings use
     shadows so focus does not change layout.
+    Added a forced-colours CanvasText outline so
+    keyboard focus stays visible when box shadows
+    are suppressed. Hardened the regression test
+    against escaped delimiters, invalid selector
+    lists, enclosing form and page layout changes,
+    and reordered outline suppression shorthand.
     The regression pin now splits CSS selector
     lists only at top-level commas, rejects
     malformed selectors, checks every

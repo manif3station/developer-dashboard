@@ -153,15 +153,18 @@ use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
 
 my $RING = '0 0 0 2px #2273c2';
+my %EXACT_RING = map { $_ => 1 }
+  ( '.editor-stack:focus-within', '.editor-block .editor-stack:focus-within',
+    '.editor-title-input:focus',  '.editor-block .editor-title-input:focus' );
 
 sub _trim { my $s = shift // ''; $s =~ s/\A\s+//; $s =~ s/\s+\z//; $s =~ s/\s+/ /g; $s }
 
 sub _declaration_parts {
     my ($body) = @_;
     my @parts;
-    my ( $start, $quote, $escaped, $bad ) = ( 0, '', 0, 0 );
+    my ( $start, $quote, $escaped, $bad, $trailing_escape ) = ( 0, '', 0, 0, 0 );
     my @close_for;
-    for my $i ( 0 .. length($body) - 1 ) {
+    for ( my $i = 0 ; $i < length($body) ; $i++ ) {
         my $ch = substr $body, $i, 1;
         if ($quote) {
             if ($escaped) { $escaped = 0 }
@@ -170,6 +173,11 @@ sub _declaration_parts {
             next;
         }
         if ( $ch eq '"' || $ch eq "'" ) { $quote = $ch; next }
+        if ( $ch eq '\\' ) {
+            if ( $i + 1 < length $body ) { $i++; next }
+            $trailing_escape = 1;
+            next;
+        }
         if ( $ch eq '(' ) { push @close_for, ')'; next }
         if ( $ch eq '[' ) { push @close_for, ']'; next }
         if (@close_for) {
@@ -185,7 +193,9 @@ sub _declaration_parts {
         }
     }
     push @parts, substr( $body, $start );
-    return ( \@parts, ( $quote || @close_for || $escaped || $bad ) ? 'unclosed or mismatched value delimiter' : '' );
+    my $error = ( $escaped || $trailing_escape ) ? 'trailing escape in value'
+      : ( $quote || @close_for || $bad ) ? 'unclosed or mismatched value delimiter' : '';
+    return ( \@parts, $error );
 }
 
 # Recursive rule parser, fail closed: style rules and
@@ -267,6 +277,17 @@ sub _focus_selector_matches {
     return $selector eq $required || $selector eq ".editor-block $required";
 }
 
+# _ring_rule_selectors_supported($rule, $exact_ring)
+# Accept a focus-ring rule only when every selector-list member is an
+# explicitly supported editor selector. Inputs: parsed rule and exact
+# selector hash. Output: boolean.
+sub _ring_rule_selectors_supported {
+    my ( $rule, $exact_ring ) = @_;
+    return 0 if !$rule || ref $rule ne 'HASH' || ref $rule->{selectors} ne 'ARRAY';
+    return 0 if !@{ $rule->{selectors} };
+    return !( grep { !$exact_ring->{$_} } @{ $rule->{selectors} } );
+}
+
 # _selector_list_parts($prelude)
 # Split a CSS selector list only at top-level commas and reject
 # unbalanced brackets, functions, quotes or escapes. Input: rule
@@ -317,6 +338,8 @@ sub _selector_may_affect_editor_focus {
     $state =~ s/\[[^\]]*\]//g;
     return 0 if $state !~ /:(?:focus-within|focus-visible|focus)(?![\w-])/;
     return 1 if $state =~ /(?:^|[^\w-])\.(?:editor-(?:workspace|blocks|block|stack|title-area|title-input)|instruction-block-editor)(?![\w-])/;
+    return 1 if $state =~ /(?:^|[^\w-])#(?:instruction-form|instruction-blocks)(?![\w-])/;
+    return 1 if $state =~ /(?:^|[\s>+~])(?:html|body|main|form)\b/i;
     return 1 if $state =~ /(?:^|[\s>+~])(?:input|textarea)\b/i;
     return !_disjoint($state);
 }
@@ -357,7 +380,9 @@ sub _outline_none_findings {
     my @uncovered;
     for my $rule ( @{$rules} ) {
         my $outline = $rule->{decl}{outline} // '';
-        next unless $outline =~ /\A(?:none|0(?:px)?)\b/
+        my @outline_tokens = split /\s+/, $outline;
+        my $outline_suppressed = grep { $_ eq 'none' || /\A0(?:\.0+)?(?:[a-z]+|%)?\z/ } @outline_tokens;
+        next unless $outline_suppressed
           || ( $rule->{decl}{'outline-style'} // '' ) eq 'none'
           || ( $rule->{decl}{'outline-width'} // '' ) =~ /\A0(?:px)?\z/;
         for my $selector ( @{ $rule->{selectors} } ) {
@@ -392,6 +417,14 @@ is_deeply(
     ],
     'CSS declaration parser retains all three complete declarations'
 );
+my ( $escaped_parts, $escaped_error ) = _declaration_parts(
+    'custom:escaped\\;semicolon;color:red'
+);
+is( $escaped_error, '', 'CSS declaration parser accepts an escaped semicolon outside quotes' );
+is_deeply( $escaped_parts, [ 'custom:escaped\\;semicolon', 'color:red' ],
+    'escaped semicolon stays inside its declaration' );
+my ( undef, $trailing_escape_error ) = _declaration_parts('custom:trailing\\');
+like( $trailing_escape_error, qr/escape/i, 'CSS declaration parser rejects a trailing backslash' );
 my @script_blocks = _script_blocks(
     '<script>first</script><p>ordinary markup</p><script data-role="editor">second</script>'
 );
@@ -423,6 +456,20 @@ my ( undef, $malformed_selector_error ) = _selector_list_parts(
 );
 like( $malformed_selector_error, qr/unbalanced/i,
     'selector-list parser reports unbalanced functional selector syntax' );
+ok(
+    !_ring_rule_selectors_supported(
+        { selectors => [ '.editor-stack:focus-within', '.editor-block > > .instruction-block-editor' ] },
+        \%EXACT_RING
+    ),
+    'one invalid member prevents the entire selector list from proving the focus ring'
+);
+ok(
+    _ring_rule_selectors_supported(
+        { selectors => [ '.editor-stack:focus-within', '.editor-block .editor-stack:focus-within' ] },
+        \%EXACT_RING
+    ),
+    'the two explicitly supported stack selectors can share a valid ring rule'
+);
 my ( $excluded_rules, $excluded_unjudged ) = _rules(
     '.editor-stack:not(.disabled, .editor-stack:focus-within, .readonly){box-shadow:0 0 0 2px #2273c2;outline:none}',
     undef
@@ -452,21 +499,46 @@ is_deeply(
     [ 'input.editor-title-input:focus padding: 24px', '.editor-stack textarea:focus [@media (min-width: 1px)] min-height: 24px' ],
     'layout census checks every focus selector that can affect editor controls, including media rules'
 );
+my @container_layout = _focus_layout_findings(
+    [ { selectors => ['#instruction-form:focus-within'], decls => [ [ padding => '24px' ] ], cond => '' } ]
+);
+is_deeply( \@container_layout, [ '#instruction-form:focus-within padding: 24px' ],
+    'layout census includes enclosing editor form focus selectors' );
+my @page_layout = _focus_layout_findings(
+    [
+        { selectors => ['html:focus-within'], decls => [ [ padding => '2px' ] ], cond => '' },
+        { selectors => ['body:focus-within'], decls => [ [ 'min-height' => '100vh' ] ], cond => '' },
+        { selectors => ['main:focus-within'], decls => [ [ margin => '2px' ] ], cond => '' },
+    ]
+);
+is_deeply(
+    \@page_layout,
+    [
+        'html:focus-within padding: 2px',
+        'body:focus-within min-height: 100vh',
+        'main:focus-within margin: 2px',
+    ],
+    'layout census includes enclosing page elements that can move the editor'
+);
 my ( $focus_outline_seats, $focus_outline_uncovered ) = _outline_none_findings(
     [
         { selectors => ['.chrome-button:focus'], decl => { outline => 'none' } },
         { selectors => ['.future-control:focus-visible'], decl => { outline => 'none' } },
+        { selectors => ['.future-button:focus'], decl => { outline => 'solid 0' } },
+        { selectors => ['.future-link:focus'], decl => { outline => '1px none' } },
     ],
     {},
     { '.editor-stack:focus-within' => 1 },
 );
-is( $focus_outline_seats, 2,
+is( $focus_outline_seats, 4,
     'outline census counts focus controls outside the exact ring selectors' );
 is_deeply(
     $focus_outline_uncovered,
     [
         '.chrome-button:focus (unknown outline-none seat)',
         '.future-control:focus-visible (unknown outline-none seat)',
+        '.future-button:focus (unknown outline-none seat)',
+        '.future-link:focus (unknown outline-none seat)',
     ],
     'outline census rejects other controls that suppress their focus outline'
 );
@@ -603,10 +675,24 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
         my ($want) = @_;
         # Bare, or the one proven ancestor. Any other ancestor
         # may match nothing in the editor and counts for nothing.
-        return grep { my $r = $_; grep { _focus_selector_matches( $_, $want ) } @{ $r->{selectors} } } @$rules;
+        return grep {
+            my $r = $_;
+            _ring_rule_selectors_supported( $r, \%EXACT_RING )
+              && grep { _focus_selector_matches( $_, $want ) } @{ $r->{selectors} }
+        } @$rules;
     };
     my @stack_focus = $find->('.editor-stack:focus-within');
     my @title_focus = $find->('.editor-title-input:focus');
+
+    my %ring_focus_seen = map { $_ => 1 } map {
+        my $rule = $_;
+        _ring_rule_selectors_supported( $rule, \%EXACT_RING )
+          ? grep { $EXACT_RING{$_} && _selector_may_affect_editor_focus($_) }
+            @{ $rule->{selectors} }
+          : ()
+    } @$rules;
+    cmp_ok( scalar keys %ring_focus_seen, '>=', 2,
+        "$name focus census premise: both editor ring selectors are recognized" );
 
     # AC1 and AC2: the two rules, exact ring, unconditional
     # (a media-only ring is not the ring).
@@ -637,6 +723,18 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     is_deeply( \@focus_layout, [],
         "$name focus census: no focus selector that can affect editor controls changes layout" )
       or diag join "\n", @focus_layout;
+
+    for my $required ( '.editor-stack:focus-within', '.editor-title-input:focus' ) {
+        my @forced = grep {
+            $_->{cond} =~ /forced-colors:\s*active/
+              && grep { $_ eq $required } @{ $_->{selectors} }
+        } @$rules;
+        is( scalar @forced, 1, "$name forced colors: $required has one high-contrast fallback" );
+        is( @forced ? ( $forced[0]{decl}{outline} // '' ) : '', '2px solid canvastext',
+            "$name forced colors: $required keeps a system-colour outline" );
+        is( @forced ? ( $forced[0]{decl}{'outline-offset'} // '' ) : '', '2px',
+            "$name forced colors: $required outline is separated from the control" );
+    }
 
     # AC4: unfocused, no ring anywhere. No rule without a focus
     # pseudo-class may carry the ring shadow on these seats.
@@ -669,6 +767,10 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
                 push @cascade, "$s $prop: $v (!important anywhere)"
                   if $ring && $v =~ /!\s*important/;
                 next if $motion && $v eq 'none';
+                next if $r->{cond} =~ /forced-colors:\s*active/
+                  && $exact_ring{$s}
+                  && ( ( $prop eq 'outline' && $v eq '2px solid canvastext' )
+                    || ( $prop eq 'outline-offset' && $v eq '2px' ) );
                 next if $prop =~ /outline/ && $v =~ /\A(?:none|0(?:px)?|hidden)\z/;
                 next if $prop eq 'box-shadow' && $v eq $RING && $exact_ring{$s};
                 push @cascade, "$s [$r->{cond}] $prop: $v (not proven disjoint from a seat)"
@@ -744,11 +846,16 @@ box-shadow: 0 0 0 2px #2273c2 in the served editor CSS of both
 views, paint-only, no ring at rest, no drifted or
 focus-visible-only override in any media block, a census over
 every outline-none seat, and no JavaScript focus presentation.
-It also proves that the fail-closed CSS parser retains quoted
-and parenthesized semicolon values, splits selector lists only
-at top-level commas, refuses malformed selectors, checks layout
-declarations across all editor-affecting focus rules, and
-checks every served script block independently.
+In forced-colours mode, each ring selector must receive a
+CanvasText outline with a 2px offset. The fail-closed CSS parser
+retains quoted, parenthesized and escaped semicolon values,
+rejects a dangling escape, splits selector lists only at
+top-level commas, refuses malformed selectors, and checks layout
+declarations across all editor-affecting focus rules, including
+the enclosing instruction form and page elements. A shared ring selector list is
+accepted only when every member is an exact supported selector.
+The outline census recognises suppression tokens in any order,
+and every served script block is checked independently.
 
 =head1 WHY IT EXISTS
 
@@ -775,11 +882,12 @@ cells; this harness has no layout engine and does not fake one.
 =head1 EXAMPLES
 
 Deleting either ring rule, changing 2px or #2273c2, hiding a
-different shadow in a phone media block, adding margin to a
-focus rule, painting the ring at rest, or adding a new
-outline: none seat without a focus rule each red by name. A
-quoted semicolon in a declaration and multiple script blocks
-remain fully parsed and inspected instead of being merged or
-silently discarded.
+different shadow in a phone media block, adding margin to an
+editor form or page focus rule, joining a valid ring with an unsupported
+selector, omitting a forced-colours outline, painting the ring at
+rest, or adding a new outline-suppression seat without a focus
+rule each red by name. Escaped semicolons remain in their CSS
+declaration, dangling escapes are rejected, and multiple script
+blocks remain inspected independently.
 
 =cut

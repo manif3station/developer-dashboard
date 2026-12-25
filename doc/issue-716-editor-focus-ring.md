@@ -14,7 +14,9 @@ When either field has focus, `.editor-stack:focus-within` paints a 2px
 same ring through `.editor-title-input:focus`. The rings are painted outside
 the existing dimensions, so focus does not move surrounding content or alter
 the editor's scroll geometry. The rules remove the native outline only while
-replacing it with the visible ring.
+replacing it with the visible ring. In forced-colours mode, a 2px `CanvasText`
+outline with a 2px offset replaces the shadow so the indicator remains visible
+when the platform suppresses box shadows.
 
 ## Verification
 
@@ -28,8 +30,14 @@ The test checks the generated editor CSS and its selectors, verifies the
 focus-ring color and thickness, and protects against changes that would make
 the editor layout grow when focus changes. Its parser splits selector lists
 only at top-level commas and rejects malformed selectors. The layout census
-checks all focus selectors that can affect editor controls, and the outline
-census does not exempt focus rules outside the exact replacement rings.
+checks all focus selectors that can affect editor controls, including the
+enclosing instruction form and page elements. A selector list proves a ring
+only when every member is one of the supported editor selectors. The
+declaration parser handles escaped delimiters and rejects a trailing escape.
+The outline census
+recognises suppression shorthand regardless of token order and does not exempt
+focus rules outside the exact replacement rings. The test also checks both
+forced-colours fallback outlines.
 
 ## Acceptance evidence
 
