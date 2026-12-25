@@ -850,6 +850,16 @@ or tokenless snapshots. A cleanup without a snapshot preserves a live recorded
 process. The late-generation watch compares normalized process tokens while
 still excluding zombies, so raw procfs formatting differences do not drop a
 same-generation process.
+Web discovery warns if it cannot refresh state under the publication lock and
+continues read-only discovery from the last state it read, so a lock failure
+does not hide a proven listener from stop. It checks the refreshed state again
+before returning a running service, so a concurrently published live
+`starting` record is not adopted. Signal shutdown reuses a state lock already
+held by the interrupted operation instead of waiting on the same lock again.
+An incomplete process-family census remains incomplete even if the final
+census succeeds. Collector-loop discovery also checks a regular committed
+`loop.json` when pidfile publication failed, and returns that loop only when
+the live process matches the record's identity and runtime scope.
 The all-scope stop performs its legacy-record census before collector teardown.
 If that census fails, it still attempts collector and web teardown and then
 reports the census failure. If the collector supervisor state cannot be read,

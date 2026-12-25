@@ -30,7 +30,13 @@ Unreleased
     the latest web state under the publication lock. Cleanup refuses stale or
     tokenless generation snapshots and preserves live records when no matching
     snapshot is available. The late-generation watch compares normalized
-    process tokens while retaining zombie exclusion.
+    process tokens while retaining zombie exclusion. Web discovery warns and
+    continues read-only listener discovery from the last state when claim
+    pruning cannot acquire the publication lock, and rechecks a refreshed
+    record before adopting it as a running service. Signal shutdown reuses an
+    already-held publication lock. An incomplete early family census stays
+    incomplete after the final census. Collector discovery also recognises a
+    proven committed loop state when pidfile publication failed.
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot

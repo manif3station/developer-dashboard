@@ -34,7 +34,16 @@
   process generation against current state and will not delete a successor or
   live record without a matching snapshot. Late-generation admission now
   compares normalized tokens instead of raw procfs row ticks, while retaining
-  the zombie exclusion.
+  the zombie exclusion. A refreshed live `starting` record could be adopted
+  by web discovery, and a failed claim-pruning lock prevented stop from
+  discovering its proven listener. Discovery now rechecks refreshed status
+  and reports a refresh failure while continuing read-only listener discovery.
+  Signal shutdown now reuses a state lock held by the interrupted operation,
+  avoiding a wait on its own lock. A complete final family census could clear
+  an earlier incomplete census, so the stop verdict now retains every
+  incomplete result. Collector discovery also missed a live loop after its
+  state committed but pidfile publication failed; it now recognises that loop
+  only from matching live state identity and scope.
 
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling

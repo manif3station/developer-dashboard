@@ -2915,7 +2915,8 @@ sub stop_loop {
 }
 
 # running_loops()
-# Lists managed collector loops that are still running.
+# Lists managed collector loops that are still running, using committed loop
+# state when a process is proven but its pidfile was not published.
 # Input: none.
 # Output: sorted list of loop hash references.
 sub running_loops {
@@ -2924,7 +2925,15 @@ sub running_loops {
     opendir my $dh, $root or return;
 
     my @running;
+    my @entries;
     while ( my $entry = readdir $dh ) {
+        push @entries, $entry;
+    }
+    closedir $dh;
+
+    my %pidfile_names = map { /^(.*)\.pid$/ ? ( $1 => 1 ) : () } @entries;
+    my %running_names;
+    for my $entry (@entries) {
         next if $entry eq '.' || $entry eq '..';
         next if $entry !~ /^(.*)\.pid$/;
         my $name = $1;
@@ -2938,12 +2947,32 @@ sub running_loops {
         my $same_namespace = $pid ? $self->_same_pid_namespace($pid) : 0;
         if ( $pid && $same_namespace && ( $self->_is_managed_loop( $pid, $name ) || $self->_state_confirms_managed_loop( $name, $pid ) ) ) {
             push @running, { name => $name, pid => $pid, state => scalar $self->loop_state($name) };
+            $running_names{$name} = 1;
             next;
         }
         next if $pid && !$same_namespace;
         $self->_cleanup_loop_files($name);
     }
-    closedir $dh;
+
+    for my $name (@entries) {
+        next if $name eq '.' || $name eq '..' || $pidfile_names{$name} || $running_names{$name};
+        my $directory = File::Spec->catdir( $root, $name );
+        next if -l $directory || !-d $directory;
+        my $state_file = File::Spec->catfile( $directory, 'loop.json' );
+        next if -l $state_file || !-f $state_file;
+        my $state = eval { $self->loop_state($name) };
+        next if ref $state ne 'HASH';
+        my $pid = $state->{pid};
+        next if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 0;
+        if ( $self->_reap_child_process($pid) ) {
+            $self->_cleanup_loop_files($name);
+            next;
+        }
+        next if !$self->_same_pid_namespace($pid);
+        next if !$self->_state_confirms_managed_loop( $name, $pid );
+        push @running, { name => $name, pid => $pid, state => $state };
+        $running_names{$name} = 1;
+    }
 
     my @sorted = @running;
     @sorted = sort _sort_loop_names @sorted;

@@ -155,6 +155,136 @@ is( $after_read_error->{pid}, 61702,
 }
 
 {
+    my $previous = {
+        pid => 61722, startticks => 922, runtime => '/runtime/previous',
+        home => '/home/previous', kind => 'serve', status => 'running', port => 8622,
+    };
+    my $starting = {
+        %$previous, pid => 61723, startticks => 923,
+        runtime => '/runtime/starting', home => '/home/starting',
+        status => 'starting', port => 8623,
+    };
+    $files->write( 'web_pid', "$starting->{pid}\n" );
+    local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub {
+        return ( $previous, 0 );
+    };
+    local *Developer::Dashboard::RuntimeManager::_write_web_state = sub {
+        return $starting;
+    };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_proven_own_pid = sub { return 1 };
+    my $discovered = $manager->running_web;
+    ok( !defined $discovered,
+        'a live starting record returned by the locked refresh is not adopted as a running service' );
+}
+
+{
+    my $current = {
+        pid => 61724, startticks => 924, runtime => '/runtime/available',
+        home => '/home/available', kind => 'serve', status => 'running', port => 8624,
+    };
+    $files->write( 'web_pid', "$current->{pid}\n" );
+    local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub {
+        return ( $current, 0 );
+    };
+    local *Developer::Dashboard::RuntimeManager::_write_web_state = sub {
+        die "web state lock unavailable\n";
+    };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_proven_own_pid = sub { return 1 };
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    my $discovered = eval { $manager->running_web };
+    ok( !$@, 'a state refresh lock failure does not abort read-only web discovery' )
+      or diag $@;
+    is( $discovered->{pid}, 61724,
+        'web discovery returns the proven listener so stop can proceed after refresh lock failure' )
+      if ref $discovered eq 'HASH';
+    like( join( '', @warnings ), qr/web state lock unavailable/,
+        'the web state refresh lock failure is reported explicitly' );
+}
+
+{
+    my $held_lock = {};
+    my $written_options;
+    local *Developer::Dashboard::RuntimeManager::_terminate_serve_children_before_exit = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::web_state = sub { return $successor };
+    local *Developer::Dashboard::RuntimeManager::_write_web_state = sub {
+        my ( undef, undef, $options ) = @_;
+        $written_options = $options;
+        return 1;
+    };
+    local *POSIX::_exit = sub { die "test reached process exit\n" };
+    $manager->{_web_state_lock_handle} = $held_lock;
+    my $finished = eval { $manager->_shutdown_web('stopped'); 1 };
+    ok( !$finished && $@ =~ /test reached process exit/,
+        'web shutdown reaches its exit after publishing final state' );
+    is( $written_options->{lock_handle}, $held_lock,
+        'web shutdown reuses the lock held by the interrupted state operation' );
+    delete $manager->{_web_state_lock_handle};
+}
+
+{
+    is( $manager->_retain_web_family_incomplete( 1, 0, 0 ), 1,
+        'a complete later census cannot clear an incomplete early family census' );
+    is( $manager->_retain_web_family_incomplete( 0, 1, 0 ), 1,
+        'an incomplete final family census remains incomplete' );
+    is( $manager->_retain_web_family_incomplete( 0, 0, 1 ), 1,
+        'a lost late-watch listing keeps the family verdict incomplete' );
+    is( $manager->_retain_web_family_incomplete( 0, 0, 0 ), 0,
+        'complete family censuses with no listing loss remain complete' );
+}
+
+{
+    my $loop_name = 'issue617-state-only-loop';
+    $paths->collector_dir($loop_name);
+    $runner->_write_loop_state( $loop_name, {
+        pid => 61725, kind => 'collector',
+        process_name => $runner->_process_title($loop_name),
+        runtime => $paths->state_root, home => $paths->home,
+        startticks => 925, status => 'running',
+    } );
+    local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub {
+        my ( undef, $name, $pid ) = @_;
+        return $name eq $loop_name && $pid == 61725;
+    };
+    my @running = $runner->running_loops;
+    is( scalar( grep { $_->{name} eq $loop_name && $_->{pid} == 61725 } @running ), 1,
+        'running_loops discovers a proven live collector from its committed state when pidfile publication failed' );
+}
+
+{
+    my $loop_name = 'issue617-state-only-reaped-loop';
+    $paths->collector_dir($loop_name);
+    $runner->_write_loop_state( $loop_name, {
+        pid => 61726, kind => 'collector',
+        process_name => $runner->_process_title($loop_name),
+        runtime => $paths->state_root, home => $paths->home,
+        startticks => 926, status => 'running',
+    } );
+    my @cleaned;
+    local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub {
+        return defined $_[1] && $_[1] == 61726 ? 1 : 0;
+    };
+    local *Developer::Dashboard::CollectorRunner::_cleanup_loop_files = sub {
+        push @cleaned, $_[1];
+        return 1;
+    };
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub { return 1 };
+    my @running = $runner->running_loops;
+    ok( !grep( { $_->{name} eq $loop_name } @running ),
+        'running_loops does not report a reaped state-only collector as running' );
+    is_deeply( \@cleaned, [$loop_name],
+        'running_loops cleans up a reaped state-only collector record' );
+}
+
+{
     my $launches = 0;
     local *Developer::Dashboard::RuntimeManager::_name_unproven_identity_records = sub {
         die "identity census is unreadable\n";
@@ -185,19 +315,27 @@ t/1302-issue617-successor-state.t - preserve successor web identity during stop
 =head1 PURPOSE
 
 Pins the Issue 617 race where an older stop saves a surviving process-family
-claim after a successor has published a new web identity.
+claim after a successor has published a new web identity. It also pins web
+discovery during state-lock failure and concurrent startup, signal shutdown
+lock reuse, sticky incomplete family censuses, and collector discovery when a
+loop state committed but its pidfile did not.
 
 =head1 WHY IT EXISTS
 
 A stop snapshots web state before teardown. If it later writes that stale
 snapshot to retain an unproven descendant, it can replace a successor's PID,
 generation token, and endpoint. The stop must preserve the latest published
-identity while retaining the surviving claim.
+identity while retaining the surviving claim. The surrounding lifecycle must
+also continue to expose a proven listener when state refresh cannot acquire
+its lock, avoid adopting a concurrent live starting record, and retain
+incomplete census results. A committed collector state is authoritative when
+its matching live process stands but pidfile publication failed.
 
 =head1 WHEN TO USE
 
 Run this test when changing web-state publication, process-family claim
-persistence, or concurrent start and stop handling.
+persistence, web discovery, collector-loop discovery, or concurrent start,
+stop, and signal handling.
 
 =head1 HOW TO USE
 
@@ -216,6 +354,11 @@ The fixture presents a predecessor's saved state and a newer successor state,
 then verifies that persistence retains the successor identity and unions both
 generations' unresolved family claims. Separate cells verify stale and
 snapshot-free cleanup refusal, and pin the fail-closed startup ruling when
-the identity census itself cannot be completed.
+the identity census itself cannot be completed. Additional cells prove that
+web discovery reports a failed refresh while returning a proven listener,
+rejects a refreshed live starting record, and lets signal shutdown reuse an
+already-held state lock. Other cells preserve an incomplete census verdict
+and distinguish a live committed collector state from a reaped state when no
+pidfile exists.
 
 =cut

@@ -1778,9 +1778,27 @@ sub running_web {
     {
         return;
     }
-    my $pruned_state = $self->_write_web_state( $state, { prune_unproven_family => 1 } );
-    $state = $pruned_state if ref $pruned_state eq 'HASH';
+    my $pruned_state;
+    my $prune_ok = eval {
+        $pruned_state = $self->_write_web_state( $state, { prune_unproven_family => 1 } );
+        1;
+    };
+    if ($prune_ok) {
+        $state = $pruned_state if ref $pruned_state eq 'HASH';
+    }
+    else {
+        my $reason = $@ || 'unknown web state refresh error';
+        chomp $reason;
+        warn "d2: unable to refresh web state during discovery: $reason\n";
+    }
     $state = {} if ref $state ne 'HASH';
+    if ( ( $state->{status} // '' ) eq 'starting'
+        && defined $state->{pid} && $state->{pid} =~ /\A\d+\z/ && $state->{pid} > 0
+        && $self->_pid_is_running( $state->{pid} )
+        && $self->_same_pid_namespace( $state->{pid} ) )
+    {
+        return;
+    }
     my @retained_claims = ref $state->{unproven_family} eq 'ARRAY'
       ? @{ $state->{unproven_family} } : ();
     my $unproven_claim_held = @retained_claims ? 1 : 0;
@@ -4399,8 +4417,8 @@ sub stop_web {
         \%unprovable_family_tokens );
     my @family_members = @{$family_members};
     push @unprovable_family, @{$family_unprovable};
-    $family_incomplete =
-      $census_incomplete || $self->{_late_watch_listing_lost} ? 1 : 0;
+    $family_incomplete = $self->_retain_web_family_incomplete(
+        $family_incomplete, $census_incomplete, $self->{_late_watch_listing_lost} );
     warn "d2 stop: process listing lost in the late-generation watch, "
       . "so a generation staging behind the teardown was never judged; "
       . "record retained\n"
@@ -4433,6 +4451,17 @@ sub stop_web {
     # stopped pid, whatever it signalled, and says which
     # not: 0 left standing, undef clean with no named pid.
     return $self->_web_stop_result( $pid, $clean && !$kill_confirmation_failed );
+}
+
+# _retain_web_family_incomplete($prior, $census, $listing_lost)
+# Preserves any earlier incomplete family census while adding the final census
+# and late-watch listing outcome to the stop verdict.
+# Input: prior incomplete flag, final census incomplete flag, and late-watch
+#        listing-lost flag.
+# Output: boolean incomplete flag.
+sub _retain_web_family_incomplete {
+    my ( $self, $prior, $census, $listing_lost ) = @_;
+    return ( $prior || $census || $listing_lost ) ? 1 : 0;
 }
 
 # _web_stop_result($pid, $cleanup_confirmed)
@@ -9731,13 +9760,16 @@ sub _shutdown_web {
     if ( defined $status && $status ne '' ) {
         $final_status = $status;
     }
+    my $write_options = $self->{_web_state_lock_handle}
+      ? { lock_handle => $self->{_web_state_lock_handle} } : undef;
     $self->_write_web_state(
         {
             %$state,
             pid        => $self->_normalized_process_id($$),
             status     => $final_status,
             updated_at => _now_iso8601( tz => "utc" ),
-        }
+        },
+        $write_options,
     );
     POSIX::_exit(0);
 }
@@ -10142,16 +10174,19 @@ sub _persist_unproven_family_state {
 
 # _write_web_state($state, $options)
 # Atomically persists the web service state snapshot under a stable exclusive
-# lock. Optional claim-merge settings preserve the latest generation and union
-# unresolved process-family claims while the lock is held.
+# lock. Optional claim settings preserve the latest generation and union or
+# prune unresolved process-family claims while the lock is held. A supplied
+# lock handle lets an interrupted state operation reuse its existing lock.
 # Input: state hash reference and optional hash reference with a
-#        merge_unproven_family array reference.
+#        merge_unproven_family array reference, prune_unproven_family boolean,
+#        or lock_handle filehandle.
 # Output: the complete written state hash reference.
 sub _write_web_state {
     my ( $self, $data, $options ) = @_;
     my $file = $self->{files}->web_state;
     my $lock_fh = ref $options eq 'HASH' && $options->{lock_handle}
       ? $options->{lock_handle} : $self->_open_web_state_lock;
+    local $self->{_web_state_lock_handle} = $lock_fh;
 
     my $payload = {};
     if ($data) {
@@ -10320,6 +10355,7 @@ sub _web_state_generation_matches {
 sub _cleanup_web_files {
     my ( $self, $expected ) = @_;
     my $lock_fh = $self->_open_web_state_lock;
+    local $self->{_web_state_lock_handle} = $lock_fh;
     my $state = $self->web_state;
     if ( ref $expected eq 'HASH'
         && !$self->_web_state_generation_matches( $state, $expected ) )

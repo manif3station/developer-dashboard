@@ -42,6 +42,16 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   captured generation against the latest state before removing files and
   refuses stale or tokenless snapshots. A cleanup without a snapshot preserves
   a live recorded process.
+- If web discovery cannot acquire the state-publication lock to prune claims,
+  it reports the failure and continues read-only listener discovery from the
+  last state it read. It checks the refreshed state again before returning a
+  running service, so a concurrently published live `starting` record is not
+  adopted. Signal shutdown reuses a publication lock already held by the
+  interrupted operation.
+- An incomplete process-family census stays incomplete after a later complete
+  census. Collector-loop discovery also considers a regular committed
+  `loop.json` when pidfile publication failed, and returns it only after the
+  live process matches its identity and runtime scope.
 - The late-generation watch compares the normalized process token captured
   during admission with the normalized poll token, while still excluding
   zombies. This avoids dropping a same-generation process when procfs exposes
