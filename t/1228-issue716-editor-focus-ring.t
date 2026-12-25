@@ -153,8 +153,70 @@ use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
 
 my $RING = '0 0 0 2px #2273c2';
+my %EXACT_RING = map { $_ => 1 }
+  ( '.editor-stack:focus-within', '.editor-block .editor-stack:focus-within',
+    '.editor-title-input:focus',  '.editor-block .editor-title-input:focus' );
 
 sub _trim { my $s = shift // ''; $s =~ s/\A\s+//; $s =~ s/\s+\z//; $s =~ s/\s+/ /g; $s }
+
+# _focus_selector_matches($selector, $target)
+# Whether a rule names the exact seat target, bare or under the
+# one editor-block wrapper the served script proves. Input: one
+# selector and the bare target. Output: boolean.
+sub _focus_selector_matches {
+    my ( $selector, $target ) = @_;
+    return $selector eq $target || $selector eq ".editor-block $target";
+}
+
+# _script_blocks($html)
+# Extract each complete inline script body from one served page.
+# Input: rendered HTML. Output: ordered script body strings.
+sub _script_blocks {
+    my ($html) = @_;
+    return $html =~ m{<script[^>]*>(.*?)</script>}gs;
+}
+
+# _declaration_parts($body)
+# Split one CSS declaration body on top-level semicolons while
+# retaining quoted and parenthesized values. Input: rule body.
+# Output: declaration fragments and a nonempty error on malformed
+# quote, escape, bracket or parenthesis delimiters.
+sub _declaration_parts {
+    my ($body) = @_;
+    my @parts;
+    my ( $start, $quote, $escaped, $bad ) = ( 0, '', 0, 0 );
+    my @close_for;
+    for ( my $i = 0; $i < length $body; $i++ ) {
+        my $ch = substr $body, $i, 1;
+        if ($quote) {
+            if ($escaped) { $escaped = 0 }
+            elsif ( $ch eq '\\' ) { $escaped = 1 }
+            elsif ( $ch eq $quote ) { $quote = '' }
+            next;
+        }
+        if ( $ch eq '"' || $ch eq "'" ) { $quote = $ch; next }
+        if ( $ch eq '\\' ) {
+            if ( $i + 1 < length $body ) { $i++; next }
+            $bad = 1;
+            next;
+        }
+        if ( $ch eq '(' ) { push @close_for, ')'; next }
+        if ( $ch eq '[' ) { push @close_for, ']'; next }
+        if (@close_for) {
+            my $expected = $close_for[-1];
+            if ( $ch eq $expected ) { pop @close_for }
+            elsif ( $ch eq ')' || $ch eq ']' ) { $bad = 1 }
+            next;
+        }
+        $bad = 1 if $ch eq ')' || $ch eq ']';
+        if ( $ch eq ';' ) {
+            push @parts, substr( $body, $start, $i - $start );
+            $start = $i + 1;
+        }
+    }
+    push @parts, substr( $body, $start );
+    return ( \@parts, ( $quote || @close_for || $escaped || $bad ) ? 'unclosed or mismatched value delimiter' : '' );
+}
 
 # Recursive rule parser, fail closed: style rules and
 # @media/@supports/@layer blocks are judged; anything else is
@@ -198,7 +260,9 @@ sub _rules {
         }
         else {
             my ( %decl, @decls, @order );
-            for my $d ( split /;/, $body ) {
+            my ( $parts, $parts_error ) = _declaration_parts($body);
+            push @$unjudged, "$prelude declarations: $parts_error" if $parts_error ne '';
+            for my $d (@$parts) {
                 next unless $d =~ /\S/;
                 if ( $d =~ /\A\s*(-{0,2}[a-zA-Z][\w-]*)\s*:\s*(.+?)\s*\z/s ) {
                     my ( $p, $v ) = ( lc $1, _trim( lc $2 ) );
@@ -280,6 +344,27 @@ sub _container_disjoint {
     return 0;
 }
 
+my $probe_css = '.probe{content:"left;right";background-image:url("data:image/svg+xml;a;b");custom:escaped\\;semicolon;box-shadow:0 0 0 2px #2273c2}';
+my ( $probe_rules, $probe_unjudged ) = _rules($probe_css);
+is_deeply( $probe_unjudged, [], 'CSS parser retains semicolons inside quoted and parenthesized values' );
+is_deeply( $probe_rules->[0]{decls},
+    [ [ 'content', '"left;right"' ], [ 'background-image', 'url("data:image/svg+xml;a;b")' ],
+      [ 'custom', 'escaped\\;semicolon' ], [ 'box-shadow', $RING ] ],
+    'CSS parser retains each full declaration around embedded and escaped semicolons' );
+
+my @script_probe = _script_blocks('<script>first()</script><p>outside script</p><script>second()</script>');
+is_deeply( \@script_probe, [ 'first()', 'second()' ], 'script extraction isolates every script block' );
+ok( _focus_selector_matches( '.editor-stack:focus-within', '.editor-stack:focus-within' ),
+    'bare focus selector matches exactly' );
+ok( _focus_selector_matches( '.editor-block .editor-stack:focus-within', '.editor-stack:focus-within' ),
+    'the proven editor-block ancestor focus selector matches exactly' );
+ok( !_focus_selector_matches( '.modal .editor-stack:focus-within', '.editor-stack:focus-within' ),
+    'an unrelated scoped ancestor does not satisfy the required focus selector' );
+ok( !_focus_selector_matches( '.editor-stack:focus-within.modifier', '.editor-stack:focus-within' ),
+    'a selector with an extra state does not satisfy the required focus selector' );
+ok( $EXACT_RING{'.editor-stack:focus-within'}, 'census recognizes the bare stack focus ring selector' );
+ok( !$EXACT_RING{'.editor-stack:focus'}, 'census does not exempt an arbitrary focus selector' );
+
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
@@ -324,6 +409,10 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     is_deeply( $unjudged, [], "$name: served CSS holds nothing the parser cannot judge" )
       or diag join "\n", @$unjudged;
     ok( @$rules > 40, "$name premise: the editor stylesheet parsed whole (" . scalar(@$rules) . ' rules)' );
+    my $declaration_count = 0;
+    $declaration_count += @{ $_->{decls} } for @$rules;
+    ok( $declaration_count >= 100,
+        "$name premise: parser retained at least 100 declarations ($declaration_count)" );
 
     # Premises: the script really mints every seat, and both
     # textareas go inside a stack while the title input does not.
@@ -343,7 +432,7 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
         my ($want) = @_;
         # Bare, or the one proven ancestor. Any other ancestor
         # may match nothing in the editor and counts for nothing.
-        return grep { my $r = $_; grep { $_ eq $want || $_ eq ".editor-block $want" } @{ $r->{selectors} } } @$rules;
+        return grep { my $r = $_; grep { _focus_selector_matches( $_, $want ) } @{ $r->{selectors} } } @$rules;
     };
     my @stack_focus = $find->('.editor-stack:focus-within');
     my @title_focus = $find->('.editor-title-input:focus');
@@ -389,9 +478,6 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
     # Cascade, structural: every box-shadow or visible outline
     # in the stylesheet is the exact ring on an exact focus
     # selector, or proven disjoint from both seats, or it reds.
-    my %exact_ring = map { $_ => 1 }
-      ( '.editor-stack:focus-within', '.editor-block .editor-stack:focus-within',
-        '.editor-title-input:focus',  '.editor-block .editor-title-input:focus' );
     my @cascade;
     for my $r (@$rules) {
         for my $s ( @{ $r->{selectors} } ) {
@@ -405,7 +491,7 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
                   if $ring && $v =~ /!\s*important/;
                 next if $motion && $v eq 'none';
                 next if $prop =~ /outline/ && $v =~ /\A(?:none|0(?:px)?|hidden)\z/;
-                next if $prop eq 'box-shadow' && $v eq $RING && $exact_ring{$s};
+                next if $prop eq 'box-shadow' && $v eq $RING && $EXACT_RING{$s};
                 push @cascade, "$s [$r->{cond}] $prop: $v (not proven disjoint from a seat)"
                   unless _disjoint($s);
             }
@@ -457,7 +543,7 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
           || ( $r->{decl}{'outline-style'} // '' ) eq 'none'
           || ( $r->{decl}{'outline-width'} // '' ) =~ /\A0(?:px)?\z/;
         for my $s ( @{ $r->{selectors} } ) {
-            next if $s =~ /:focus/;    # the focus rule itself may clear the default
+            next if $EXACT_RING{$s};    # only a known ring selector may clear its own outline
             $seats++;
             my ($class) = $s =~ /(\.[\w-]+)\z/;
             if ( !$class || !$cover{$class} ) { push @uncovered, "$s (unknown outline-none seat)" }
@@ -472,7 +558,7 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
 
     # AC7: no JavaScript focus presentation. The standing
     # focusin/focusout autosave listeners set no style.
-    my ($script) = $html =~ m{<script[^>]*>(.*)</script>}s;
+    my $script = join "\n", _script_blocks($html);
     ok( defined $script && length $script > 1000, "$name premise: editor script served" );
     unlike( $script // '', qr/boxShadow|box-shadow|outline|clip-path|2273c2|setProperty|removeProperty|cssText|setAttribute\s*\(\s*['"`]style['"`]|\.style\s*\[|\[\s*['"`]style['"`]\s*\]|\.style\s*=(?!=)/,
         "$name AC7: script paints no ring and touches no outline" );
@@ -495,6 +581,9 @@ box-shadow: 0 0 0 2px #2273c2 in the served editor CSS of both
 views, paint-only, no ring at rest, no drifted or
 focus-visible-only override in any media block, a census over
 every outline-none seat, and no JavaScript focus presentation.
+Quoted and parenthesized semicolons remain inside declarations;
+all script blocks are isolated; only exact known ring selectors
+clear their own outlines in the census.
 
 =head1 WHY IT EXISTS
 
@@ -523,6 +612,9 @@ cells; this harness has no layout engine and does not fake one.
 Deleting either ring rule, changing 2px or #2273c2, hiding a
 different shadow in a phone media block, adding margin to a
 focus rule, painting the ring at rest, or adding a new
-outline: none seat without a focus rule each red by name.
+outline: none seat without a focus rule each red by name. A
+quoted semicolon, a data URI semicolon, a second script block,
+an unrelated ancestor or an unknown focus selector is checked
+explicitly so none can bypass the parser or census.
 
 =cut
