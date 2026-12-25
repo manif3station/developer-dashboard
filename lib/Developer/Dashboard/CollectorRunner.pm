@@ -761,7 +761,8 @@ sub _start_windows_loop_process {
         local $ENV{DEVELOPER_DASHBOARD_LOOP_NAME}    = $name;
         local $ENV{DEVELOPER_DASHBOARD_LOOP_RUNTIME} = $runtime_key;
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $self->{paths}->state_root;
-        $pid = $self->_spawn_windows_background_command( @command, { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runtime_key, DEVELOPER_DASHBOARD_RUNTIME_ROOT => $self->{paths}->state_root } } );
+        local $ENV{DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION} = 1;
+        $pid = $self->_spawn_windows_background_command( @command, { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runtime_key, DEVELOPER_DASHBOARD_RUNTIME_ROOT => $self->{paths}->state_root, DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION => 1 } } );
     }
     die "Unable to launch collector '$name' on Windows\n" if !$pid;
 
@@ -883,6 +884,10 @@ sub _run_loop_child {
     my $schedule_mode = $args{schedule_mode} || 'interval';
     my $daemonize     = exists $args{daemonize} ? $args{daemonize} : 1;
     my $single_tick   = $args{single_tick} ? 1 : 0;
+
+    my $wait_for_publication = delete $ENV{DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION};
+    $self->_await_loop_publication($name)
+      if defined $wait_for_publication && $wait_for_publication eq '1';
 
     $self->_scrub_coverage_environment;
 
@@ -3094,6 +3099,20 @@ sub running_loops {
     my @sorted = @running;
     @sorted = sort _sort_loop_names @sorted;
     return @sorted;
+}
+
+# _await_loop_publication($name)
+# Wait for the starter's per-collector publication lock and verify this child
+# has a committed state record before it may run a tick or launch workers.
+# Input: collector name string. Output: true when this process is proven by its record.
+sub _await_loop_publication {
+    my ( $self, $name ) = @_;
+    my $published = $self->_with_loop_publication_lock( $name, sub {
+        return $self->_state_confirms_managed_loop( $name, $$ );
+    } );
+    die "Collector loop '$name' publication was not confirmed for process $$; refusing to run a tick\n"
+      if !$published;
+    return 1;
 }
 
 # _state_active_worker_pids($name)

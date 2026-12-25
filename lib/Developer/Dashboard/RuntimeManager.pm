@@ -3834,6 +3834,7 @@ sub stop_web {
             chomp $error;
             warn "d2 stop: web teardown completed but state-file cleanup failed "
               . "($error); state-file cleanup may be needed later\n";
+            return 0;
         }
         return 1;
     };

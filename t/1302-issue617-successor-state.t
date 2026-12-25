@@ -44,6 +44,64 @@ local *Developer::Dashboard::RuntimeManager::_complete_record_or_no_pid = sub {
     return $state;
 };
 
+{
+    my $worker_launches = 0;
+    local $ENV{DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION} = 1;
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_start_loop_worker = sub {
+        $worker_launches++;
+        return undef;
+    };
+    local *Developer::Dashboard::CollectorRunner::_write_loop_state = sub { return 1 };
+    my $started = eval {
+        $runner->_run_loop_child(
+            job => { name => 'issue617-unpublished-worker-gate', command => 'true', interval => 1 },
+            name => 'issue617-unpublished-worker-gate',
+            title => 'd2 collector loop: issue617-unpublished-worker-gate',
+            interval => 1,
+            schedule_mode => 'interval',
+            daemonize => 0,
+            single_tick => 1,
+        );
+        1;
+    };
+    ok( !$started && $@ =~ /publication was not confirmed/,
+        'a loop child refuses to tick before its starter publication is confirmed' );
+    is( $worker_launches, 0,
+        'an unpublished loop cannot launch a worker before the starter rollback' );
+}
+
+{
+    my ( $local_gate, $spawn_gate );
+    local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command = sub {
+        my ( $self, @command ) = @_;
+        $local_gate = $ENV{DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION};
+        my $options = pop @command;
+        $spawn_gate = $options->{env}{DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION};
+        return 61787;
+    };
+    local *Developer::Dashboard::CollectorRunner::_loop_identity_fields = sub {
+        return (
+            startticks => '987',
+            runtime    => $paths->state_root,
+            home       => $paths->home,
+            kind       => 'collector',
+        );
+    };
+    local *Developer::Dashboard::CollectorRunner::_write_loop_state = sub { return 1 };
+    my $pid = $runner->_start_windows_loop_process(
+        job => { name => 'issue617-publication-gate-options', command => 'true' },
+        name => 'issue617-publication-gate-options',
+        title => 'd2 collector loop: issue617-publication-gate-options',
+        interval => 30,
+        configured_interval => 30,
+        schedule_mode => 'interval',
+    );
+    is( $pid, 61787, 'the loop starter still returns the spawned pid after publication' );
+    is( $local_gate, 1, 'the loop starter marks the child to wait for publication' );
+    is( $spawn_gate, 1, 'the wait marker is passed through the Windows spawn environment' );
+}
+
 my $predecessor = {
     pid => 61701, startticks => 901, runtime => '/runtime/old',
     home => '/home/old', kind => 'serve', status => 'running', port => 8616,
@@ -811,6 +869,45 @@ is( $after_read_error->{pid}, 61702,
 }
 
 {
+    my $loop_name = 'issue617-running-loops-missing-pidfile-successor-race';
+    $paths->collector_dir($loop_name);
+    my $predecessor = {
+        pid => 61785, kind => 'collector', startticks => 985,
+        runtime => $paths->state_root, home => $paths->home,
+        active_worker_pids => [],
+    };
+    my $successor = {
+        pid => 61786, kind => 'collector', startticks => 986,
+        runtime => $paths->state_root, home => $paths->home,
+        process_name => $runner->_process_title($loop_name), status => 'running',
+        active_worker_pids => [],
+    };
+    $runner->_write_loop_state( $loop_name, $predecessor );
+    my $real_cleanup = \&Developer::Dashboard::CollectorRunner::_cleanup_loop_files;
+    my $injected_successor = 0;
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub {
+        return defined $_[1] && $_[1] == 61785 ? 1 : 0;
+    };
+    local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_cleanup_loop_files = sub {
+        my ( $self, $name, $expected, $workers_stopped ) = @_;
+        if ( !$injected_successor++ && $name eq $loop_name ) {
+            $self->_write_loop_state( $name, $successor );
+            $files->write( $self->_pidfile($name), $successor->{pid} );
+        }
+        return $real_cleanup->( $self, $name, $expected, $workers_stopped );
+    };
+    my @running = $runner->running_loops;
+    ok( !grep( { $_->{name} eq $loop_name } @running ),
+        'running_loops does not report the reaped predecessor as a live loop' );
+    is( $runner->loop_state($loop_name)->{pid}, 61786,
+        'a successor published between stale discovery and cleanup keeps its loop state' );
+    is( $files->read( $runner->_pidfile($loop_name) ), '61786',
+        'a successor published between stale discovery and cleanup keeps its pidfile' );
+}
+
+{
     my $loop_name = 'issue617-stop-preserves-successor-published-at-cleanup';
     $paths->collector_dir($loop_name);
     my $old_state = {
@@ -1021,6 +1118,9 @@ censuses, early descendant retention, and collector discovery and startup
 recovery when loop state committed but a pidfile was missing or stale.
 Collector stop also selects a proven committed successor when a stale
 predecessor PID has been reused by an unrelated live process.
+An unpublished loop child must wait for its committed identity record before
+its first tick, and stale state-only cleanup is tested against a successor
+published after discovery but before unlink.
 
 =head1 WHY IT EXISTS
 
@@ -1034,7 +1134,9 @@ incomplete census results. A committed collector state is authoritative when
 its matching live process stands but pidfile publication failed, and when a
 stale pidfile's numeric PID has been reused by an unrelated process. In the
 latter case, cleanup must stop only the state-confirmed successor and must not
-erase its records through the reused PID.
+erase its records through the reused PID. The loop child must also wait for
+the starter publication lock so a failed starter write cannot launch a worker
+whose identity was never committed.
 It also verifies that failed loop-state staging is cleaned up and that a
 refused web starting-state publication prevents the starter pidfile from being
 written. Stale recovery, stop, and shutdown cells verify that unreadable loop
@@ -1077,7 +1179,10 @@ Additional collector cells require stop_loop to target a live successor behind
 a dead predecessor pidfile, preserve active worker records while their loop is
 reaped, refuse predecessor cleanup after a successor generation is written,
 select a committed successor when a stale predecessor PID has been reused,
-and accept an already-cleaned state and pidfile from the signal handler.
+and accept an already-cleaned state and pidfile from the signal handler. A
+publication-gate cell refuses the first worker tick without a committed loop
+identity, and a missing-pidfile cell publishes a successor between stale loop
+discovery and cleanup to prove the successor files survive.
 Other cells make malformed-state recovery warn without aborting its caller,
 make stop refuse action after an unreadable cleanup snapshot, and make the
 shutdown handler report a final read error while exiting with files retained.

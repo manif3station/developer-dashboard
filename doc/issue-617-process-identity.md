@@ -11,6 +11,10 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   helper launch and stays in place until a complete helper record replaces it.
   If the starter token is unreadable, it warns and proceeds without a record
   or pidfile under the recorded ruling.
+- A detached loop child waits on the per-collector publication lock before its
+  first tick. It verifies that its own committed identity record exists before
+  it can launch a worker. If starter publication fails, the child exits without
+  starting work, including when rollback cannot stop it immediately.
 - A refused web starting-state write aborts serve-worker startup before the
   starter pidfile is published. Collector loop-state writes use `CORE::close`
   to detect final flush failures; print or close failures attempt to remove the
@@ -55,6 +59,11 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   captured generation against the latest state before removing files and
   refuses stale or tokenless snapshots. A cleanup without a snapshot preserves
   a live recorded process.
+- Collector-loop cleanup uses the same per-name publication lock as startup and
+  refuses to unlink a successor generation published after a stale discovery
+  snapshot. A reaped loop's state remains in place whenever active worker PIDs
+  have not been proven stopped. A web stop returns an unconfirmed result when
+  state-file cleanup fails, and emits the cleanup error as a warning.
 - If web discovery cannot acquire the state-publication lock to prune claims,
   it reports the failure and continues read-only listener discovery from the
   last state it read. It never retries the failed lock through cleanup. On a
@@ -115,13 +124,14 @@ not depend on the web or ajax identity census.
 
 ## Focused verification
 
-Run the ticket test from the `CODE` checkout:
+Run the ticket-specific tests from the `CODE` checkout:
 
 ```sh
-prove -j 10 -Ilib -Iblib/lib -Iblib/arch t/1254-issue617-tokenless-records.t
+prove -j 10 -Ilib -Iblib/lib -Iblib/arch t/1254-issue617-tokenless-records.t t/1302-issue617-successor-state.t t/1303-issue617-stop-census-deferral.t
 ```
 
-The ticket test covers starter publication, web and collector writer failures,
-tokenless legacy handling, unproven descendants, and token-bound persistence.
+These tests cover starter publication and pre-tick gating, web and collector
+writer failures, tokenless legacy handling, stale cleanup races, stop verdicts,
+unproven descendants, and token-bound persistence.
 Native Windows and macOS legs remain owed until run on those platforms; a skip
 does not count as a pass.

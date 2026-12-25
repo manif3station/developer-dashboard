@@ -887,6 +887,13 @@ startup also retries process and state discovery after rejecting a stale
 pidfile PID, adopts a proven successor, and repairs the pidfile before return.
 If the adopted successor's start token is unreadable, it warns and returns the
 PID without publishing or repairing a record.
+Every detached collector loop waits on its per-collector publication lock and
+confirms its committed identity record before its first tick can launch a
+worker. If starter publication fails, the loop exits without starting work.
+Stale loop cleanup uses the same lock, compares the observed generation with
+current state, and retains records while active worker PIDs remain. A web stop
+also returns an unconfirmed result if state-file cleanup fails, with the
+cleanup error visible in a warning.
 The all-scope stop performs its legacy-record census before collector teardown.
 If that census fails, it still attempts collector and web teardown and then
 reports the census failure. If the collector supervisor state cannot be read,

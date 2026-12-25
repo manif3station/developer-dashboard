@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A detached collector loop could launch a worker before its starter identity
+  was committed, and stale state-only cleanup could remove a successor's
+  records. The child now verifies publication before its first tick, cleanup
+  serialises with publication and checks the generation, and active worker
+  records remain until worker termination is proven. Web stop also reports an
+  unconfirmed result when state cleanup fails.
 - Serve-worker startup could publish `web_pid` after the starting-state writer
   refused the record, leaving a pidfile with no committed state. Startup now
   aborts visibly before writing the pidfile. Collector loop-state print or

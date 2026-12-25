@@ -165,8 +165,8 @@ $sticky_confirmation_failure = 0;
     my @warnings;
     local $SIG{__WARN__} = sub { push @warnings, @_ };
     my $cleanup_result = eval { $manager->stop_web };
-    ok( !defined $cleanup_result,
-        'cleanup lock failure does not replace the confirmed no-pid stop result' );
+    is( $cleanup_result, 0,
+        'cleanup lock failure leaves the public stop verdict unconfirmed' );
     is( $@, '',
         'cleanup lock failure does not turn completed teardown into an exception' );
     like( join( '', @warnings ), qr/web state cleanup lock unavailable/,
@@ -186,7 +186,8 @@ t/1303-issue617-stop-census-deferral.t - defer stop census errors until web tear
 This test proves that malformed collector-supervisor and collector-loop state
 remain fatal to a strict startup identity census, while a supervisor census
 error cannot short-circuit the independent web teardown performed by
-C<stop_web>.
+C<stop_web>. It also verifies that failed web-state cleanup leaves the public
+stop result unconfirmed.
 
 =head1 WHY IT EXISTS
 
@@ -203,8 +204,8 @@ or the entry and completion paths of C<stop_web>.
 
 =head1 HOW TO USE
 
-Run C<prove -b -lv t/1303-issue617-stop-census-deferral.t> from the repository
-root. The test creates an isolated runtime home with an empty malformed
+Run C<prove -b -j 10 -lv t/1303-issue617-stop-census-deferral.t> from the
+repository root. The test creates an isolated runtime home with an empty malformed
 collector-supervisor state file and stubs unrelated process operations so
 only census ordering and teardown completion are exercised.
 
@@ -222,6 +223,7 @@ C<stop_web> runs once with independent teardown steps stubbed as complete and
 must reach cleanup before the stored census error escapes. A second run makes
 kill confirmation fail and requires the stop to return its standing result
 while the census error stays deferred. A Windows-specific third run pins the
-same rule on the Windows branch.
+same rule on the Windows branch. A final cleanup-lock failure remains visible
+as a warning and returns zero to show that the stop result is unconfirmed.
 
 =cut

@@ -1,5 +1,9 @@
 Unreleased
 
+  - Collector loop children now wait for their committed identity before the
+    first worker tick. Stale loop cleanup serialises with successor
+    publication and retains state while active workers may remain. Web stop
+    reports an unconfirmed result when state cleanup fails.
   - Web process starts retain a readable starter identity until a complete
     helper identity is published; an unreadable starter token warns and
     continues without publishing a record, as ruled. Collector supervisor
