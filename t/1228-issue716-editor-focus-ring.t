@@ -501,8 +501,7 @@ sub _media_query_can_match_forced_colors {
     return 0 if _negated_media_type_is_always_false_in_forced_colors($normal);
     return 0 if $normal =~ /\Anot\s*\(\s*forced-colors\s*:\s*active\s*\)/;
     return 0 if $normal =~ /\(\s*forced-colors\s*:\s*none\s*\)/
-      && $normal !~ /\Anot\b/
-      && $normal !~ /\bnot\s*\(\s*(?:\(\s*)*forced-colors\s*:\s*none\b/
+      && $normal !~ /\bnot\b/
       && $normal !~ /\bor\b/
       && $normal !~ /\(\s*forced-colors\s*:\s*active\s*\)/;
     return 1;
@@ -957,6 +956,20 @@ like(
     join( '\n', _forced_color_outline_findings( $nested_negated_none_suppression_rules, '.editor-stack:focus-within' ) ),
     qr/overridden by a later suppression/,
     'a nested negated none condition keeps its suppression in the forced-colour census'
+);
+
+my ( $compound_negated_none_suppression_rules, $compound_negated_none_suppression_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-stack:focus-within {'
+      . 'outline: 2px solid CanvasText; }}'
+      . '@media screen and (not ((min-width: 600px) and (forced-colors: none))) {'
+      . '.editor-stack:focus-within { outline: none; }}', undef,
+);
+is_deeply( $compound_negated_none_suppression_unjudged, [],
+    'CSS parser judges a compound negated forced-colours-none suppression' );
+like(
+    join( '\n', _forced_color_outline_findings( $compound_negated_none_suppression_rules, '.editor-stack:focus-within' ) ),
+    qr/overridden by a later suppression/,
+    'a compound negated none term keeps its suppression in the forced-colour census'
 );
 
 my ( $negated_none_suppression_rules, $negated_none_suppression_unjudged ) = _rules(
