@@ -38,8 +38,9 @@ The outline census recognises case-insensitive suppression shorthand regardless
 of token order, including `hidden` and decimal zero widths. It splits shorthand
 tokens outside CSS functions so RGB colour channels cannot masquerade as zero
 widths, and it does not exempt focus rules outside the exact replacement rings.
-The test also checks both forced-colours fallback outlines without depending on
-the case used for system colour names.
+Nested media conditions stay attached to their rules. Forced-colours fallbacks
+must use supported selector lists, apply at every viewport width, and remain the
+winning outline. The system colour check is case-insensitive.
 
 ## Acceptance evidence
 

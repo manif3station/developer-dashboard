@@ -230,7 +230,9 @@ sub _rules {
         my $body = substr $rest, 0, $i;
         $css = substr $rest, $i + 1;
         if ( $prelude =~ /\A\@(?:media|supports|layer)\b/ ) {
-            _rules( $body, $prelude, $out, $unjudged );
+            my $nested_condition = defined $cond && $cond ne ''
+              ? "$cond $prelude" : $prelude;
+            _rules( $body, $nested_condition, $out, $unjudged );
         }
         elsif ( $prelude =~ /\A\@/ ) {
             push @$unjudged, "at-rule: $prelude";
@@ -418,6 +420,48 @@ sub _outline_value_suppresses {
     return 0;
 }
 
+# _forced_color_outline_findings($rules, $required_selector)
+# Finds invalid, viewport-limited, or overridden forced-colour outlines.
+# Input: parsed CSS rules and one exact editor focus selector. Output: findings.
+sub _forced_color_outline_findings {
+    my ( $rules, $required ) = @_;
+    my @findings;
+    my @candidates;
+    for my $index ( 0 .. $#{$rules} ) {
+        my $rule = $rules->[$index];
+        next if ( $rule->{cond} // '' ) !~ /forced-colors:\s*active/i;
+        next if !grep { $_ eq $required } @{ $rule->{selectors} || [] };
+        push @candidates, $index;
+    }
+    if ( @candidates != 1 ) {
+        return ( "$required forced-colour fallback count is " . scalar @candidates );
+    }
+    my $fallback_index = $candidates[0];
+    my $fallback = $rules->[$fallback_index];
+    if ( !_ring_rule_selectors_supported( $fallback, \%EXACT_RING ) ) {
+        push @findings, "$required forced-colour selector list contains an unsupported member";
+    }
+    if ( ( $fallback->{cond} // '' ) =~ /\b(?:min|max)-(?:device-)?width\b|\b(?:device-)?width\s*[<>=:]/i ) {
+        push @findings, "$required forced-colour fallback is viewport-restricted";
+    }
+    for my $index ( $fallback_index + 1 .. $#{$rules} ) {
+        my $rule = $rules->[$index];
+        my $condition = lc( $rule->{cond} // '' );
+        next if $condition =~ /forced-colors:\s*none/;
+        next if !grep { !_disjoint($_) } @{ $rule->{selectors} || [] };
+        my @declarations = @{ $rule->{decls} || [
+            map { [ $_, $rule->{decl}{$_} ] } keys %{ $rule->{decl} || {} }
+        ] };
+        if ( grep { $_->[0] =~ /outline/ && _outline_value_suppresses( $_->[0], $_->[1] ) }
+            @declarations )
+        {
+            push @findings, "$required forced-colour outline is overridden by a later suppression";
+            last;
+        }
+    }
+    return @findings;
+}
+
 # _outline_top_level_tokens($value)
 # Splits an outline shorthand at whitespace outside CSS functions and strings.
 # Input: outline declaration value string. Output: lower-case top-level tokens.
@@ -530,6 +574,47 @@ my ( $bad_selector_rules, $bad_selector_unjudged ) = _rules(
 is_deeply( $bad_selector_rules, [], 'CSS parser does not retain a rule with malformed selector syntax' );
 like( $bad_selector_unjudged->[0], qr/unbalanced selector syntax/,
     'CSS parser names the malformed selector syntax' );
+
+my ( $nested_forced_rules, $nested_forced_unjudged ) = _rules(
+    '@media (max-width: 900px) {@media (forced-colors: active) {'
+      . '.editor-stack:focus-within { outline: 2px solid CanvasText; outline-offset: 2px; }}}',
+    undef,
+);
+is_deeply( $nested_forced_unjudged, [],
+    'CSS parser judges nested viewport and forced-colour media rules' );
+is( $nested_forced_rules->[0]{cond},
+    '@media (max-width: 900px) @media (forced-colors: active)',
+    'CSS parser retains the parent viewport condition on nested forced-colour rules' );
+is_deeply(
+    [ _forced_color_outline_findings( $nested_forced_rules, '.editor-stack:focus-within' ) ],
+    ['.editor-stack:focus-within forced-colour fallback is viewport-restricted'],
+    'forced-colour census rejects a fallback limited to one viewport width'
+);
+my ( $overridden_forced_rules, $overridden_forced_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-stack:focus-within {'
+      . 'outline: 2px solid CanvasText; outline-offset: 2px; }}'
+      . '.editor-stack:focus-within { outline: none; }',
+    undef,
+);
+is_deeply( $overridden_forced_unjudged, [],
+    'CSS parser judges a later focus outline override' );
+is_deeply(
+    [ _forced_color_outline_findings( $overridden_forced_rules, '.editor-stack:focus-within' ) ],
+    ['.editor-stack:focus-within forced-colour outline is overridden by a later suppression'],
+    'forced-colour census rejects a later declaration that hides the fallback'
+);
+my ( $invalid_forced_rules, $invalid_forced_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-stack:focus-within, '
+      . '.editor-stack:focus-within.extra { outline: 2px solid CanvasText; }}',
+    undef,
+);
+is_deeply( $invalid_forced_unjudged, [],
+    'CSS parser judges a forced-colour selector list with a malformed companion' );
+like(
+    join( '\n', _forced_color_outline_findings( $invalid_forced_rules, '.editor-stack:focus-within' ) ),
+    qr/forced-colour selector list contains an unsupported member/,
+    'forced-colour census rejects a fallback rule with an unsupported selector member'
+);
 
 my @layout_findings = _focus_layout_findings(
     [
@@ -799,6 +884,10 @@ for my $view ( [ 'fresh editor', '/' ], [ 'existing editor', '/app/focuspage/edi
             "$name forced colors: $required keeps a system-colour outline" );
         is( @forced ? ( $forced[0]{decl}{'outline-offset'} // '' ) : '', '2px',
             "$name forced colors: $required outline is separated from the control" );
+        my @forced_findings = _forced_color_outline_findings( $rules, $required );
+        is_deeply( \@forced_findings, [],
+            "$name forced colors: $required outline is valid, viewport-wide, and not overridden" )
+          or diag join "\n", @forced_findings;
     }
 
     # AC4: unfocused, no ring anywhere. No rule without a focus
@@ -921,8 +1010,10 @@ the enclosing instruction form and page elements. A shared ring selector list is
 accepted only when every member is an exact supported selector.
 The outline census recognises case-insensitive suppression tokens,
 including hidden and decimal zero widths, without mistaking zeroes
-inside colour functions for outline widths. Every served script block
-is checked independently.
+inside colour functions for outline widths. Nested media conditions
+are retained, and forced-colours fallback rules must cover every
+viewport and remain the winning outline. Every served script block is
+checked independently.
 
 =head1 WHY IT EXISTS
 
@@ -954,7 +1045,9 @@ editor form or page focus rule, joining a valid ring with an unsupported
 selector, omitting a forced-colours outline, painting the ring at
 rest, or adding a new outline-suppression seat without a focus
 rule each red by name. `hidden`, uppercase `NONE`, and `0.0px`
-are recognized, while RGB colour channels do not count as widths.
+are recognised, while RGB colour channels do not count as widths.
+An unsupported selector in the forced-colours list, a fallback
+limited to one viewport, or a later outline suppression reds too.
 Escaped semicolons remain in their CSS
 declaration, dangling escapes are rejected, and multiple script
 blocks remain inspected independently.
