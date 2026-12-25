@@ -3137,6 +3137,7 @@ sub _edit_html {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>__TITLE__</title>
   <style>
+    :root { --editor-topbar-height: 59px; }
     body { margin: 0; font-family: Arial, Helvetica, sans-serif; background: #eef1f4; color: #1c2733; }
     main { max-width: 1440px; margin: 0 auto; background: transparent; border: 0; padding: 0; }
     .editor-stack {
@@ -3184,6 +3185,7 @@ sub _edit_html {
     .instruction-block-editor {
       position: relative;
       z-index: 1;
+      scroll-margin-top: calc(var(--editor-topbar-height) + 8px);
       min-height: 48px;
       color: transparent;
       border: 0;
@@ -3264,6 +3266,7 @@ sub _edit_html {
     }
     .editor-title-input {
       width: 100%;
+      scroll-margin-top: calc(var(--editor-topbar-height) + 8px);
       border: 0;
       padding: 12px 14px;
       font-family: Arial, Helvetica, sans-serif;
@@ -3276,6 +3279,7 @@ sub _edit_html {
     .editor-title-area {
       display: block;
       width: 100%;
+      scroll-margin-top: calc(var(--editor-topbar-height) + 8px);
       box-sizing: border-box;
       margin: 0;
       padding: 12px;
@@ -3317,6 +3321,9 @@ sub _edit_html {
     }
     main { display: flex; flex-direction: column; }
     .editor-topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
       background: #16212e;
       color: #fff;
       padding: 14px 20px;
@@ -3411,6 +3418,14 @@ sub _edit_html {
       color: #a9bccd;
       margin: 0 8px 12px;
     }
+    @media (min-width: 901px) {
+      .editor-rail {
+        position: sticky;
+        top: var(--editor-topbar-height);
+        max-height: calc(100vh - var(--editor-topbar-height));
+        overflow-y: auto;
+      }
+    }
     .editor-intro {
       background: #fff;
       border: 1px solid #d5dde5;
@@ -3481,10 +3496,15 @@ sub _edit_html {
       margin: 0;
     }
     @media (max-width: 900px) {
+      :root { --editor-topbar-height: 90px; }
       .editor-workspace { grid-template-columns: minmax(0, 1fr); }
       .editor-workspace { display: flex; flex-direction: column; }
       .editor-workspace form { order: -1; }
       .editor-workspace .editor-guide { order: 1; }
+    }
+    @media print {
+      .editor-topbar { position: static; }
+      .editor-rail { position: static; max-height: none; overflow: visible; }
     }
   </style>
 </head>

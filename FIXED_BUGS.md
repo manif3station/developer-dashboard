@@ -8,6 +8,11 @@
   shadow. Generic header, navigation, and universal selectors are not used, so
   user content remains available in print. The editor and screen styles are
   unchanged.
+- On long editor pages, the Play and Save bar and the page-sections rail could
+  scroll out of reach. The bar now stays at the viewport top, and on desktop
+  the rail sticks below it and scrolls in its own column. The measured bar
+  height keeps focused fields clear; phone rail layout and printed flow stay
+  unchanged.
 - A detached collector loop could launch a worker before its starter identity
   was committed, and stale state-only cleanup could remove a successor's
   records. The child now verifies publication before its first tick, cleanup

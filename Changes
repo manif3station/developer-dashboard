@@ -4,6 +4,10 @@ Unreleased
     chrome, set the product page background to white, and remove the product
     card shadow. User-authored header, navigation, and other content are not
     targeted, and editor and screen styling remain unchanged.
+  - The editor top bar stays visible while a long page scrolls. On desktop,
+    the section rail sticks below it and scrolls within its own column. The
+    measured bar height keeps the rail and focused fields clear at phone and
+    desktop widths, while print restores both elements to normal flow.
 
   - Collector loop children now wait for their committed identity before the
     first worker tick. Stale loop cleanup serialises with successor
