@@ -181,7 +181,12 @@ Unreleased
     malformed selectors, checks every
     editor-affecting focus rule for layout
     changes, and does not exempt other outline
-    suppressions from its census.
+    suppressions from its census. The forced-colour
+    proof rejects support-conditional or layered
+    fallback rules and checks non-focus selectors
+    that could reset the winning outline. The
+    layout census recognises element-qualified
+    editor containers.
 
   - The editor no longer offers an uneditable standing bookmark
     as a blank page: save, play and autosave leave it unchanged.

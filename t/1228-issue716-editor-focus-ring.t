@@ -339,7 +339,7 @@ sub _selector_may_affect_editor_focus {
     my $state = $selector;
     $state =~ s/\[[^\]]*\]//g;
     return 0 if $state !~ /:(?:focus-within|focus-visible|focus)(?![\w-])/;
-    return 1 if $state =~ /(?:^|[^\w-])\.(?:editor-(?:workspace|blocks|block|stack|title-area|title-input)|instruction-block-editor)(?![\w-])/;
+    return 1 if $state =~ /\.(?:editor-(?:workspace|blocks|block|stack|title-area|title-input)|instruction-block-editor)(?![\w-])/;
     return 1 if $state =~ /(?:^|[^\w-])#(?:instruction-form|instruction-blocks)(?![\w-])/;
     return 1 if $state =~ /(?:^|[\s>+~])(?:html|body|main|form)\b/i;
     return 1 if $state =~ /(?:^|[\s>+~])(?:input|textarea)\b/i;
@@ -566,6 +566,38 @@ sub _focus_selector_specificity {
     return 0;
 }
 
+# _focus_suppression_specificity($selector, $required)
+# Return a conservative specificity score when a selector can target the
+# required focused seat, including rules that omit a focus pseudo-class.
+# Inputs: selector and required seat focus selector. Output: score, or zero
+# for a proven-disjoint or lower-priority universal target.
+sub _focus_suppression_specificity {
+    my ( $selector, $required ) = @_;
+    my $known = _focus_selector_specificity( $selector, $required );
+    return $known if $known;
+    return 0 if _disjoint($selector);
+    my $target = _target( _unescape($selector) );
+    my $seat_tag = $required =~ /editor-title-input/ ? 'input' : 'div';
+    my ($element) = $target =~ /\A([a-zA-Z][\w-]*)/;
+    return 0 if $element && lc($element) ne $seat_tag;
+    return 1000 if $selector =~ /:(?:is|not|has|where|nth-[\w-]+)\s*\(/;
+    my $specificity = 0;
+    $specificity += 100 while $selector =~ /#[\w-]+/g;
+    $specificity++ while $selector =~ /\.[\w-]+/g;
+    $specificity++ while $selector =~ /\[[^\]]+\]/g;
+    $specificity++ while $selector =~ /:(?!:)[\w-]+/g;
+    return $specificity;
+}
+
+# _condition_has_unproven_wrapper($condition)
+# Detect feature-support and cascade-layer wrappers not modelled by the
+# forced-colour fallback proof. Input: retained at-rule condition string.
+# Output: boolean.
+sub _condition_has_unproven_wrapper {
+    my ($condition) = @_;
+    return $condition =~ /\@(supports|layer)\b/i ? 1 : 0;
+}
+
 # _outline_suppression_follows_fallback($rule)
 # Find a suppressing outline declaration after the valid CanvasText shorthand in one rule.
 # Input: parsed CSS rule. Output: boolean.
@@ -592,6 +624,7 @@ sub _forced_color_outline_findings {
     for my $index ( 0 .. $#{$rules} ) {
         my $rule = $rules->[$index];
         my $condition = $rule->{cond} // '';
+        next if _condition_has_unproven_wrapper($condition);
         next if !_condition_has_forced_colors_active($condition);
         next if !_condition_may_match_forced_colors($condition);
         next if !grep { _focus_selector_specificity( $_, $required ) }
@@ -632,7 +665,7 @@ sub _forced_color_outline_findings {
         next if !$suppresses;
         my $finding_count = @findings;
         for my $selector ( @{ $rule->{selectors} || [] } ) {
-            my $specificity = _focus_selector_specificity( $selector, $required );
+            my $specificity = _focus_suppression_specificity( $selector, $required );
             next if !$specificity;
             next if $is_later ? $specificity < $fallback_specificity
               : $specificity <= $fallback_specificity;
@@ -874,8 +907,30 @@ my ( $supports_width_rules, $supports_width_unjudged ) = _rules(
 is_deeply( $supports_width_unjudged, [], 'CSS parser judges a width feature inside @supports' );
 is_deeply(
     [ _forced_color_outline_findings( $supports_width_rules, '.editor-stack:focus-within' ) ],
-    [],
-    'forced-colour census does not mistake @supports width for a viewport restriction'
+    ['.editor-stack:focus-within forced-colour fallback count is 0'],
+    'forced-colour census refuses a fallback gated by an unproven @supports condition'
+);
+
+my ( $negative_supports_rules, $negative_supports_unjudged ) = _rules(
+    '@supports not (display: grid) {@media (forced-colors: active) {'
+      . '.editor-stack:focus-within { outline: 2px solid CanvasText; }}}', undef,
+);
+is_deeply( $negative_supports_unjudged, [], 'CSS parser judges a negative support condition' );
+is_deeply(
+    [ _forced_color_outline_findings( $negative_supports_rules, '.editor-stack:focus-within' ) ],
+    ['.editor-stack:focus-within forced-colour fallback count is 0'],
+    'forced-colour census refuses a fallback disabled by @supports'
+);
+
+my ( $layered_fallback_rules, $layered_fallback_unjudged ) = _rules(
+    '@layer accessibility {@media (forced-colors: active) {'
+      . '.editor-stack:focus-within { outline: 2px solid CanvasText; }}}', undef,
+);
+is_deeply( $layered_fallback_unjudged, [], 'CSS parser judges a layered forced-colour fallback' );
+is_deeply(
+    [ _forced_color_outline_findings( $layered_fallback_rules, '.editor-stack:focus-within' ) ],
+    ['.editor-stack:focus-within forced-colour fallback count is 0'],
+    'forced-colour census refuses a fallback whose layer may lose to unlayered rules'
 );
 
 my ( $earlier_specific_suppression_rules, $earlier_specific_suppression_unjudged ) = _rules(
@@ -889,6 +944,19 @@ like(
     join( '\\n', _forced_color_outline_findings( $earlier_specific_suppression_rules, '.editor-title-input:focus' ) ),
     qr/outline is overridden/,
     'forced-colour census rejects an earlier suppression with higher specificity'
+);
+
+my ( $nonfocus_title_suppression_rules, $nonfocus_title_suppression_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-title-input:focus {'
+      . 'outline: 2px solid CanvasText; outline-offset: 2px; }}'
+      . '.editor-block .editor-title-input { outline: none; }', undef,
+);
+is_deeply( $nonfocus_title_suppression_unjudged, [],
+    'CSS parser judges a non-focus title-input suppression' );
+like(
+    join( '\\n', _forced_color_outline_findings( $nonfocus_title_suppression_rules, '.editor-title-input:focus' ) ),
+    qr/overridden by a later suppression/,
+    'a later non-focus selector cannot suppress the title forced-colour outline'
 );
 
 my ( $lower_specific_later_rules, $lower_specific_later_unjudged ) = _rules(
@@ -1071,6 +1139,22 @@ my @container_layout = _focus_layout_findings(
 );
 is_deeply( \@container_layout, [ '#instruction-form:focus-within padding: 24px' ],
     'layout census includes enclosing editor form focus selectors' );
+my @editor_container_layout = _focus_layout_findings(
+    [
+        { selectors => ['div.editor-block:focus-within'], decls => [ [ padding => '24px' ] ], cond => '' },
+        { selectors => ['div.editor-blocks:focus-within'], decls => [ [ gap => '24px' ] ], cond => '' },
+        { selectors => ['div.editor-workspace:focus-within'], decls => [ [ margin => '24px' ] ], cond => '' },
+    ]
+);
+is_deeply(
+    \@editor_container_layout,
+    [
+        'div.editor-block:focus-within padding: 24px',
+        'div.editor-blocks:focus-within gap: 24px',
+        'div.editor-workspace:focus-within margin: 24px',
+    ],
+    'layout census recognises element-qualified editor containers'
+);
 my @page_layout = _focus_layout_findings(
     [
         { selectors => ['html:focus-within'], decls => [ [ padding => '2px' ] ], cond => '' },
@@ -1463,6 +1547,10 @@ The outer negation is considered before excluding a forced-colours-none term;
 an ordinary unnegated none-only suppression is still excluded, and a nested
 not of a none term stays in the suppression scan. Cascade checking continues
 after an earlier finding so later winning suppressions are still reported.
+Element-qualified editor containers stay in the layout census. The winning
+outline check includes non-focus selectors that can match the focused seat,
+and refuses forced-colour fallbacks gated by unproven C<@supports> conditions
+or cascade layers.
 
 =head1 WHY IT EXISTS
 

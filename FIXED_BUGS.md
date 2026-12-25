@@ -208,7 +208,10 @@
   scheme-limited possible match cannot prove full
   forced-colour viewport coverage. Compound and
   nested negations of forced-colours-none terms no
-  longer escape the suppression census.
+  longer escape the suppression census. The check
+  also rejects support-conditional or layered
+  fallbacks and catches non-focus selectors that
+  can reset a winning outline.
 
 - A truncated or malformed UTF-8 collector label could make the compiled
   prompt engine read past the string terminator while deciding tmux status
