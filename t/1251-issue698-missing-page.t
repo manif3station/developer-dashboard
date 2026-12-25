@@ -352,7 +352,7 @@ for my $case (
     is( count_of( $body, '<header class="editor-topbar">' ), 1,
         "698: $name one bar only, no separate phone bar to contradict it" );
 }
-like( $typo, qr{\@media \(max-width: 900px\)\s*\{\s*\.editor-workspace \{ grid-template-columns: minmax\(0, 1fr\); \}\s*\.editor-workspace \{ display: flex; flex-direction: column; \}\s*\.editor-workspace form \{ order: -1; \}\s*\.editor-workspace \.editor-guide \{ order: 1; \}\s*\}},
+like( $typo, qr{\@media \(max-width: 900px\)\s*\{\s*(?:\:root\s*\{\s*--editor-topbar-height:\s*90px\s*;\s*\}\s*)?\.editor-workspace \{ grid-template-columns: minmax\(0, 1fr\); \}\s*\.editor-workspace \{ display: flex; flex-direction: column; \}\s*\.editor-workspace form \{ order: -1; \}\s*\.editor-workspace \.editor-guide \{ order: 1; \}\s*\}},
     '698: phone-width layout unchanged, same topbar above the form' );
 
 # Query, token and filesystem path never shown.
