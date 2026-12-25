@@ -566,6 +566,45 @@ sub _focus_selector_specificity {
     return 0;
 }
 
+# _selector_without_where_functions($selector)
+# Remove complete :where() functions, including nested selector functions,
+# from specificity input. Input: one CSS selector. Output: selector text.
+sub _selector_without_where_functions {
+    my ($selector) = @_;
+    my $result = '';
+    my ( $quote, $escaped, $brackets ) = ( '', 0, 0 );
+    for ( my $index = 0 ; $index < length($selector) ; ) {
+        my $char = substr $selector, $index, 1;
+        if ($escaped) { $result .= $char; $escaped = 0; $index++; next }
+        if ( $char eq '\\' ) { $result .= $char; $escaped = 1; $index++; next }
+        if ($quote) { $result .= $char; $quote = '' if $char eq $quote; $index++; next }
+        if ( $char eq '"' || $char eq "'" ) { $result .= $char; $quote = $char; $index++; next }
+        if ( $char eq '[' ) { $result .= $char; $brackets++; $index++; next }
+        if ( $char eq ']' ) { $result .= $char; $brackets-- if $brackets; $index++; next }
+        if ( !$brackets && substr( $selector, $index ) =~ /\A:where\s*\(/i ) {
+            my $open = index( $selector, '(', $index );
+            my ( $depth, $inner_quote, $inner_escape, $inner_brackets ) = ( 0, '', 0, 0 );
+            my $end = -1;
+            for ( my $cursor = $open ; $cursor < length($selector) ; $cursor++ ) {
+                my $inner = substr $selector, $cursor, 1;
+                if ($inner_escape) { $inner_escape = 0; next }
+                if ( $inner eq '\\' ) { $inner_escape = 1; next }
+                if ($inner_quote) { $inner_quote = '' if $inner eq $inner_quote; next }
+                if ( $inner eq '"' || $inner eq "'" ) { $inner_quote = $inner; next }
+                if ( $inner eq '[' ) { $inner_brackets++; next }
+                if ( $inner eq ']' ) { $inner_brackets-- if $inner_brackets; next }
+                next if $inner_brackets;
+                if ( $inner eq '(' ) { $depth++; next }
+                if ( $inner eq ')' ) { $depth--; if ( !$depth ) { $end = $cursor; last } }
+            }
+            if ( $end >= 0 ) { $index = $end + 1; next }
+        }
+        $result .= $char;
+        $index++;
+    }
+    return $result;
+}
+
 # _focus_suppression_specificity($selector, $required)
 # Return a conservative specificity score when a selector can target the
 # required focused seat, including rules that omit a focus pseudo-class.
@@ -584,9 +623,8 @@ sub _focus_suppression_specificity {
     my $seat_tag = $seat_tag{$required};
     my ($element) = $target =~ /\A([a-zA-Z][\w-]*)/;
     return 0 if $seat_tag && $element && lc($element) ne $seat_tag;
-    return 1000000 if $selector =~ /:(?:is|not|has|nth-[\w-]+)\s*\(/;
-    my $specificity_selector = $selector;
-    1 while $specificity_selector =~ s/:where\([^()]*\)//g;
+    my $specificity_selector = _selector_without_where_functions($selector);
+    return 1000000 if $specificity_selector =~ /:(?:is|not|has|nth-[\w-]+)\s*\(/;
     my $specificity = 0;
     $specificity += 10000 while $specificity_selector =~ /#[\w-]+/g;
     $specificity += 100 while $specificity_selector =~ /\.[\w-]+/g;
@@ -1024,6 +1062,32 @@ is_deeply(
     [ _forced_color_outline_findings( $where_suppression_rules, '.editor-title-input:focus' ) ],
     [],
     ':where() adds no specificity and cannot override the focused title fallback'
+);
+
+my ( $nested_where_suppression_rules, $nested_where_suppression_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-title-input:focus {'
+      . 'outline: 2px solid CanvasText; outline-offset: 2px; }}'
+      . ':where(.editor-block:not([hidden])) .editor-title-input { outline: none; }', undef,
+);
+is_deeply( $nested_where_suppression_unjudged, [],
+    'CSS parser judges nested selector functions inside :where()' );
+is_deeply(
+    [ _forced_color_outline_findings( $nested_where_suppression_rules, '.editor-title-input:focus' ) ],
+    [],
+    'nested selector functions inside :where() add no override specificity'
+);
+
+my ( $nested_support_suppression_rules, $nested_support_suppression_unjudged ) = _rules(
+    '@media (forced-colors: active) {'
+      . '.editor-title-input:focus { outline: 2px solid CanvasText; outline-offset: 2px; }'
+      . '@supports not (display: grid) {.editor-title-input:focus { outline: none; }}}', undef,
+);
+is_deeply( $nested_support_suppression_unjudged, [],
+    'CSS parser judges a nested unsupported-feature suppression' );
+is_deeply(
+    [ _forced_color_outline_findings( $nested_support_suppression_rules, '.editor-title-input:focus' ) ],
+    [],
+    'a nested no-grid support branch cannot override the grid-based editor fallback'
 );
 
 my ( $lower_specific_later_rules, $lower_specific_later_unjudged ) = _rules(
@@ -1619,7 +1683,8 @@ after an earlier finding so later winning suppressions are still reported.
 Element-qualified editor containers and container IDs stay in the layout
 census. The winning outline check includes non-focus selectors that can match
 the focused seat and counts element-type specificity; C<:where()> contributes
-zero. It refuses forced-colour fallbacks gated by unproven C<@supports>
+zero, including nested selector functions inside C<:where()>. It refuses
+forced-colour fallbacks gated by unproven C<@supports>
 conditions or cascade layers, while a layered suppression cannot outrank an
 unlayered fallback and the grid editor excludes the no-grid support branch.
 

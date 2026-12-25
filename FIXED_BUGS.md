@@ -213,7 +213,8 @@
   fallbacks and catches non-focus selectors that
   can reset a winning outline, including element
   specificity. Layered suppressions cannot outrank
-  the unlayered fallback; :where() has zero weight.
+  the unlayered fallback; :where() has zero weight even
+  when it wraps nested :not(), :is() or :has() selectors.
 
 - A truncated or malformed UTF-8 collector label could make the compiled
   prompt engine read past the string terminator while deciding tmux status
