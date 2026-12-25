@@ -2,6 +2,11 @@
 
 ## 6.59
 
+- Editor fields did not show a visible focus
+  indicator. Instruction and multiline title
+  editors now show a blue ring around their
+  shared stack, and the single-line title field
+  shows the same ring when focused.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

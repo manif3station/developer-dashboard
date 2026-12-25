@@ -2442,6 +2442,10 @@ sub _edit_html {
       background: #1f2328;
       overflow: hidden;
     }
+    .editor-stack:focus-within {
+      box-shadow: 0 0 0 2px #2273c2;
+      outline: none;
+    }
     .editor-overlay,
     .instruction-block-editor {
       display: block;
@@ -2569,6 +2573,10 @@ sub _edit_html {
       background: transparent;
       box-sizing: border-box;
       display: block;
+    }
+    .editor-title-input:focus {
+      box-shadow: 0 0 0 2px #2273c2;
+      outline: none;
     }
     .editor-title-area {
       display: block;

@@ -1,5 +1,9 @@
 6.59  2026-12-14
 
+  - Added visible 2px blue focus rings to the
+    instruction editor, multiline title editor
+    and single-line title field. The rings use
+    shadows so focus does not change layout.
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in
