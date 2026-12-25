@@ -12,6 +12,11 @@
   selectors that can reach editor controls, and
   flags outline suppression outside the exact
   replacement rings.
+  Forced-colours checks preserve equality width
+  constraints, reject negated and print-only
+  alternatives, evaluate compound forced-colour
+  conditions, and continue looking for overrides
+  after an earlier finding.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

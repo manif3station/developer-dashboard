@@ -450,13 +450,28 @@ sub _media_query_groups {
     return \@groups;
 }
 
+# _media_query_can_match_forced_colors($query)
+# Report whether a media-list alternative can apply on a forced-colour screen.
+# Input: one media query string. Output: boolean.
+sub _media_query_can_match_forced_colors {
+    my ($query) = @_;
+    my $normal = lc _trim( $query // '' );
+    return 0 if $normal =~ /\Anot\s+(?:all|screen)\b/
+      || $normal =~ /\Anot\s*\(\s*forced-colors\s*:\s*active\s*\)/;
+    return 0 if $normal =~ /\A(?:only\s+)?print\b/;
+    return 0 if $normal =~ /\(\s*forced-colors\s*:\s*none\s*\)/
+      && $normal !~ /\bor\b/
+      && $normal !~ /\(\s*forced-colors\s*:\s*active\s*\)/;
+    return 1;
+}
+
 # _condition_may_match_forced_colors($condition)
 # Report whether every @media level has an alternative that can apply in forced colours.
 # Input: combined at-rule condition. Output: boolean.
 sub _condition_may_match_forced_colors {
     my ($condition) = @_;
     for my $group ( @{ _media_query_groups($condition) } ) {
-        return 0 if !grep { $_ !~ /\(\s*forced-colors\s*:\s*none\s*\)/i } @{$group};
+        return 0 if !grep { _media_query_can_match_forced_colors($_) } @{$group};
     }
     return 1;
 }
@@ -466,7 +481,10 @@ sub _condition_may_match_forced_colors {
 # Input: combined at-rule condition. Output: boolean.
 sub _condition_has_forced_colors_active {
     my ($condition) = @_;
-    return scalar grep { /\(\s*forced-colors\s*:\s*active\s*\)/i }
+    return scalar grep {
+        _media_query_can_match_forced_colors($_)
+          && /\(\s*forced-colors\s*:\s*active\s*\)/i
+    }
       map { @{$_} } @{ _media_query_groups($condition) };
 }
 
@@ -477,8 +495,8 @@ sub _media_query_viewport_restricted {
     my ($query) = @_;
     return $query =~
         /\b(?:min|max)-(?:device-)?width\b/i
-          || $query =~ /\b(?:device-)?width\b\s*(?:[:<>]=?)/i
-          || $query =~ /(?:<=|>=|<|>)\s*\b(?:device-)?width\b/i;
+          || $query =~ /\b(?:device-)?width\b\s*(?:[:=]|[<>]=?)/i
+          || $query =~ /(?:<=|>=|=|<|>)\s*\b(?:device-)?width\b/i;
 }
 
 # _condition_viewport_restricted($condition)
@@ -487,7 +505,8 @@ sub _media_query_viewport_restricted {
 sub _condition_viewport_restricted {
     my ($condition) = @_;
     for my $group ( @{ _media_query_groups($condition) } ) {
-        my @possible = grep { $_ !~ /\(\s*forced-colors\s*:\s*none\s*\)/i } @{$group};
+        my @possible = grep { _media_query_can_match_forced_colors($_) } @{$group};
+        next if !@possible;
         return 1 if !grep { !_media_query_viewport_restricted($_) } @possible;
     }
     return 0;
@@ -567,6 +586,7 @@ sub _forced_color_outline_findings {
               && _outline_value_suppresses( $_->[0], $_->[1] )
         } @declarations;
         next if !$suppresses;
+        my $finding_count = @findings;
         for my $selector ( @{ $rule->{selectors} || [] } ) {
             my $specificity = _focus_selector_specificity( $selector, $required );
             next if !$specificity;
@@ -577,7 +597,7 @@ sub _forced_color_outline_findings {
               : "$required forced-colour outline is overridden by an earlier higher-specificity suppression";
             last;
         }
-        last if @findings;
+        last if @findings > $finding_count;
     }
     return @findings;
 }
@@ -747,6 +767,17 @@ like(
     'forced-colour census rejects a width range with width on the right'
 );
 
+my ( $equal_width_rules, $equal_width_unjudged ) = _rules(
+    '@media (forced-colors: active) and (width = 900px) {'
+      . '.editor-stack:focus-within { outline: 2px solid CanvasText; }}', undef,
+);
+is_deeply( $equal_width_unjudged, [], 'CSS parser judges an equality viewport condition' );
+like(
+    join( '\\n', _forced_color_outline_findings( $equal_width_rules, '.editor-stack:focus-within' ) ),
+    qr/viewport-restricted/,
+    'forced-colour census rejects a fallback limited by width equality'
+);
+
 my ( $broad_media_alternative_rules, $broad_media_alternative_unjudged ) = _rules(
     '@media (max-width: 900px), (forced-colors: active) {'
       . '.editor-stack:focus-within { outline: 2px solid CanvasText; }}', undef,
@@ -757,6 +788,39 @@ is_deeply(
     [ _forced_color_outline_findings( $broad_media_alternative_rules, '.editor-stack:focus-within' ) ],
     [],
     'forced-colour census accepts a fallback with a viewport-wide media alternative'
+);
+
+my ( $print_media_alternative_rules, $print_media_alternative_unjudged ) = _rules(
+    '@media print, (forced-colors: active) and (min-width: 900px) {'
+      . '.editor-stack:focus-within { outline: 2px solid CanvasText; }}', undef,
+);
+is_deeply( $print_media_alternative_unjudged, [], 'CSS parser judges print and forced-colour alternatives' );
+like(
+    join( '\\n', _forced_color_outline_findings( $print_media_alternative_rules, '.editor-stack:focus-within' ) ),
+    qr/viewport-restricted/,
+    'print does not make a viewport-limited forced-colour fallback appear unrestricted'
+);
+
+my ( $negated_forced_rules, $negated_forced_unjudged ) = _rules(
+    '@media not all and (forced-colors: active) {'
+      . '.editor-stack:focus-within { outline: 2px solid CanvasText; }}', undef,
+);
+is_deeply( $negated_forced_unjudged, [], 'CSS parser judges a negated forced-colour query' );
+is_deeply(
+    [ _forced_color_outline_findings( $negated_forced_rules, '.editor-stack:focus-within' ) ],
+    ['.editor-stack:focus-within forced-colour fallback count is 0'],
+    'a negated active query is not accepted as the forced-colour fallback'
+);
+
+my ( $not_print_forced_rules, $not_print_forced_unjudged ) = _rules(
+    '@media not print and (forced-colors: active) {'
+      . '.editor-stack:focus-within { outline: 2px solid CanvasText; }}', undef,
+);
+is_deeply( $not_print_forced_unjudged, [], 'CSS parser judges a screen-capable not-print query' );
+is_deeply(
+    [ _forced_color_outline_findings( $not_print_forced_rules, '.editor-stack:focus-within' ) ],
+    [],
+    'not-print keeps a valid screen forced-colour fallback eligible'
 );
 
 my ( $supports_width_rules, $supports_width_unjudged ) = _rules(
@@ -834,6 +898,35 @@ is_deeply(
     [ _forced_color_outline_findings( $none_suppression_rules, '.editor-stack:focus-within' ) ],
     [],
     'forced-colour census ignores a suppression that cannot apply in forced colours'
+);
+
+my ( $mixed_none_suppression_rules, $mixed_none_suppression_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-stack:focus-within {'
+      . 'outline: 2px solid CanvasText; }}'
+      . '@media ((forced-colors: none) or (forced-colors: active)) {'
+      . '.editor-stack:focus-within { outline: none; }}', undef,
+);
+is_deeply( $mixed_none_suppression_unjudged, [], 'CSS parser judges a mixed forced-colour condition' );
+like(
+    join( '\\n', _forced_color_outline_findings( $mixed_none_suppression_rules, '.editor-stack:focus-within' ) ),
+    qr/overridden by a later suppression/,
+    'a mixed condition mentioning forced-colours none is not wholly exempted'
+);
+
+my ( $later_override_rules, $later_override_unjudged ) = _rules(
+    '@media (forced-colors: active) {.editor-block .editor-stack:focus-within {'
+      . 'outline: 2px solid CanvasText; outline-width: 0; }}'
+      . '@media (forced-colors: active) {.editor-stack:focus-within { outline: none; }}'
+      . '@media (forced-colors: active) {.editor-block .editor-stack:focus-within { outline: none; }}', undef,
+);
+is_deeply( $later_override_unjudged, [], 'CSS parser judges sequential suppressions after an internal fallback finding' );
+is_deeply(
+    [ _forced_color_outline_findings( $later_override_rules, '.editor-stack:focus-within' ) ],
+    [
+        '.editor-stack:focus-within forced-colour outline is suppressed inside the fallback',
+        '.editor-stack:focus-within forced-colour outline is overridden by a later suppression',
+    ],
+    'an existing fallback finding does not hide a later higher-specificity override'
 );
 
 my @layout_findings = _focus_layout_findings(
@@ -1235,7 +1328,11 @@ including hidden and decimal zero widths, without mistaking zeroes
 inside colour functions for outline widths. Nested media conditions
 are retained, and forced-colours fallback rules must cover every
 viewport and remain the winning outline. Every served script block is
-checked independently.
+checked independently. The media checks preserve width equality, exclude
+negated forced-colours queries and print-only alternatives, and do not exempt
+a mixed media query merely because it mentions forced-colours none. Cascade
+checking continues after an earlier finding so later winning suppressions are
+still reported.
 
 =head1 WHY IT EXISTS
 
@@ -1270,6 +1367,9 @@ rule each red by name. `hidden`, uppercase `NONE`, `0.0px`, and
 `.0px` are recognised, while RGB colour channels do not count as widths.
 An unsupported selector in the forced-colours list, a fallback
 limited to one viewport, or a later outline suppression reds too.
+Width equality constraints, negated active queries, print alternatives,
+mixed forced-colours conditions, and later overrides after an earlier
+finding have dedicated regression cases.
 Escaped semicolons remain in their CSS
 declaration, dangling escapes are rejected, and multiple script
 blocks remain inspected independently.

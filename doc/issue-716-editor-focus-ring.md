@@ -41,11 +41,15 @@ channels cannot masquerade as zero widths, and it does not exempt focus rules
 outside the exact replacement rings. Nested media conditions stay attached to
 their rules. Forced-colours fallback checks inspect media queries separately
 from supports and layer conditions, recognise viewport ranges in either
-operand order, and accept an unrestricted media-list alternative. They also
-compare the supported selector specificities and declaration order so earlier
-higher-specificity suppressions, later winning suppressions, and suppressing
-longhands inside the fallback are rejected. The system colour check is
-case-insensitive.
+operand order, preserve width equality, and accept an unrestricted
+forced-colour-capable media-list alternative. Print-only alternatives and
+negated forced-colours queries do not prove screen coverage, and a compound
+query is not exempted just because one condition mentions forced-colours
+none. The checks compare supported selector specificity and declaration order
+so earlier higher-specificity suppressions, later winning suppressions, and
+suppressing longhands inside the fallback are rejected. Existing findings do
+not stop the cascade scan before later overrides are checked. The system
+colour check is case-insensitive.
 
 ## Acceptance evidence
 

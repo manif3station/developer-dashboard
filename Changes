@@ -10,6 +10,9 @@
     against escaped delimiters, invalid selector
     lists, enclosing form and page layout changes,
     and reordered outline suppression shorthand.
+    The forced-colours census also preserves width equality checks, rejects
+    negated and print-only alternatives, evaluates mixed forced-colour media
+    conditions, and keeps scanning cascade overrides after earlier findings.
     The regression pin now splits CSS selector
     lists only at top-level commas, rejects
     malformed selectors, checks every
