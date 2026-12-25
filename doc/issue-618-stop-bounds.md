@@ -18,5 +18,5 @@ collector remains running.
 The focused regression test is `t/1203-issue618-stop-bounds.t`:
 
 ```sh
-d2 exec prove -j 10 -I lib -I Developer-Dashboard-6.59/blib/lib -I Developer-Dashboard-6.59/blib/arch -lv t/1203-issue618-stop-bounds.t
+d2 exec prove -b -lv t/1203-issue618-stop-bounds.t
 ```
