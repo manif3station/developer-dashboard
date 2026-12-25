@@ -79,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 366;
+use Test::More tests => 370;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -561,6 +561,26 @@ for my $suffix (qw(source edit)) {
     my $shared = _req( path => $share[0]{href}, method => 'GET' );
     ok( $shared->[0] == 200 && index( $shared->[2], 'ran697-42-provider-shadow-skill' ) >= 0,
         '697 provider shadow: following Share opens the skill rather than System Status' );
+
+    my ( $malformed_render, $malformed_ok );
+    my @provider_warnings;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::PageResolver::providers = sub { return; };
+        local $SIG{__WARN__} = sub { push @provider_warnings, @_ };
+        $malformed_ok = eval {
+            $malformed_render = _req( path => '/skill/system-status/index', method => 'GET' );
+            1;
+        };
+    }
+    $malformed_render ||= [ 500, 'text/plain', '' ];
+    ok( $malformed_ok, '697 provider shadow: malformed provider inventory does not abort skill rendering' );
+    is( $malformed_render->[0], 200, '697 provider shadow: malformed provider inventory keeps the skill available' );
+    my @malformed_share = _by_id( $malformed_render->[2], 'share-url' );
+    is( $malformed_share[0] ? $malformed_share[0]{href} : '(none)', '/skill/system-status/index',
+        '697 provider shadow: malformed provider inventory keeps Share on the explicit skill route' );
+    like( join( '', @provider_warnings ), qr/Page resolver providers must return an array reference/,
+        '697 provider shadow: malformed provider inventory remains visible as a warning' );
 }
 
 # A skill page name that the saved-page store rejects remains usable through
@@ -959,6 +979,8 @@ saved aliases and other saved-entry read failures stay visible
 as warnings while the explicit skill routes remain usable.
 Registered page providers also reserve their app aliases; a skill with the
 system-status id keeps Share on its explicit skill route.
+Malformed provider inventories leave the skill route available and emit a
+visible warning.
 It also covers a dashboard under the legacy bookmarks prefix
 when the /app alias would select another dashboard. Seven AUX
 assertions skip on Windows because AUX is a reserved device

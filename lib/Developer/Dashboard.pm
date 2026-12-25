@@ -907,7 +907,8 @@ prefix. A C</skill> URL ending at a nested child skill serves that child's
 index instead of a same-named parent route; a bare top-level
 C</skill/E<lt>nameE<gt>> route remains unavailable. Registered page providers
 also reserve their C</app> aliases, so explicit skill Share links do not open
-a provider page. Invalid saved aliases and other saved-entry read failures
+a provider page. Malformed provider inventories warn and keep the explicit
+skill route. Invalid saved aliases and other saved-entry read failures
 stay visible as warnings while the explicit skill route remains available.
 Edit is omitted
 when its alias is invalid or resolves to another document; a raw

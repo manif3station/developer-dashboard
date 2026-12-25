@@ -6,7 +6,8 @@ Unreleased
     selects a child skill; decoded custom paths are encoded once per segment.
     Invalid aliases remain visible as warnings while the explicit skill page
     stays available. Provider-owned /app aliases also keep the explicit skill
-    route. Nested child skill URLs now
+    route; malformed provider inventories warn while retaining that route.
+    Nested child skill URLs now
     select the child's index without changing bare top-level skill routes.
     The Issue 697 regression covers these cases; its reserved AUX fixture
     skips seven assertions on Windows, where AUX is a device name.
@@ -259,7 +260,8 @@ Unreleased
     and bare source/edit Share URLs remain unchanged.
     An explicit /skill render keeps Share and View Source
     on the intended skill when a saved bookmark or registered provider owns
-    its /app alias, or a child skill owns the longer smart route. Nested skill
+    its /app alias, or a child skill owns the longer smart route. Malformed
+    provider inventories warn and preserve the explicit route. Nested skill
     identities dispatch by longest
     installed prefix; an empty route tail selects the nested child's index,
     while a bare top-level skill URL remains unavailable. Edit is omitted when

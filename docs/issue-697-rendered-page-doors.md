@@ -15,7 +15,8 @@ that child's index instead of a same-named parent route; a bare top-level
 shadows an explicit skill route's
 `/app` alias, or a child skill owns a parent dashboard's longer alias, Share
 and View Source stay on the explicit skill route; Edit is omitted when its
-alias opens another document. A custom route remains the Share and View Source
+alias opens another document. Malformed provider inventories warn and keep the
+explicit skill route. A custom route remains the Share and View Source
 destination when its `/app` alias selects a child skill. Decoded custom path
 segments are percent-encoded once in these links. Saved-alias validator
 failures and other saved-entry read errors remain visible as warnings while

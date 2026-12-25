@@ -3001,8 +3001,10 @@ sub _saved_page_alias_unavailable {
     my $resolver = $self->{resolver};
     if ( blessed($resolver) && $resolver->can('providers') ) {
         my $providers = $resolver->providers;
-        die "Page resolver providers must return an array reference\n"
-          if ref($providers) ne 'ARRAY';
+        if ( ref($providers) ne 'ARRAY' ) {
+            warn "Page resolver providers must return an array reference; keeping the explicit skill route\n";
+            return 1;
+        }
         return 1 if grep {
             ref($_) eq 'HASH' && defined $_->{id} && $_->{id} eq $id
         } @{$providers};
