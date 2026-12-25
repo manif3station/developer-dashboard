@@ -15,6 +15,9 @@
   pidfile write fails, discovery keeps using the complete state record and the
   listener is not torn down. A source unlink failure after a complete in-place
   state write is reported as cleanup, while the new target remains committed.
+  The pre-TERM identity recheck compares packed snapshots by start ticks first,
+  so an epoch refinement does not withhold TERM from the same generation; an
+  actual start-tick mismatch still refuses the signal.
   If collector supervisor state was unreadable, its discovery error aborted
   collector-loop teardown and prevented the independent web stop. The error is
   now retained until collector loops are attempted, and all-scope stop carries

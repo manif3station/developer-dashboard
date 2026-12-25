@@ -808,7 +808,10 @@ a complete process identity before a helper can replace the starter record.
 If the starter token is unreadable, it warns and continues to helper launch
 without a record or pidfile, as ruled on 19 Dec 2026. The identity includes the
 process start token and runtime scope. A stop signals only a generation that
-passes the matching identity checks. A refused family member is named and
+passes the matching identity checks. The pre-TERM recheck compares packed
+snapshots by start ticks first, so an epoch refinement does not withhold TERM
+from the same generation; an actual start-tick mismatch still refuses the
+signal. A refused family member is named and
 retained as unproven;
 the captured token, when available, is saved for a later stop to compare with
 the live generation. A tokenless claim is naming-only and never authorises a

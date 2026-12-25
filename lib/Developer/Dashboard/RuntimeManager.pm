@@ -10594,7 +10594,7 @@ sub _pkill_perl {
                      || $now_marker ne $was->{marker} ) )
           && !( defined $was->{token}
                 && ( !defined $now_token
-                     || "$now_token" ne "$was->{token}" ) )
+                     || $self->_identity_snapshot_relation( $was->{token}, $now_token ) ne 'same' ) )
           && ( defined $was->{token}
                || ( defined $was->{marker} && $was->{marker} ne '' ) );
         if ( !$bound ) {
