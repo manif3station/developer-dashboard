@@ -5,6 +5,81 @@ Unreleased
     card shadow. User-authored header, navigation, and other content are not
     targeted, and editor and screen styling remain unchanged.
 
+  - Collector loop children now wait for their committed identity before the
+    first worker tick. Stale loop cleanup serialises with successor
+    publication and retains state while active workers may remain. Stale
+    cleanup compares ticks and epoch generation tokens, including same-PID
+    epoch-only successors. An explicit one-start marker preserves deliberate
+    tokenless loop startup without allowing a missing record alone to pass the
+    publication gate. Web stop reports an unconfirmed result and failed
+    progress when state cleanup fails, and restart distinguishes cleanup
+    uncertainty from a process confirmed to be standing. The pre-TERM
+    regression also asserts that the refined identity snapshot was read.
+  - Web process starts retain a readable starter identity until a complete
+    helper identity is published; an unreadable starter token warns and
+    continues without publishing a record, as ruled. Collector supervisor
+    and loop records reject tokenless live pids. Stop preserves refused
+    family members across parent teardown as naming-only claims, uses tokens
+    from the latest census, and never signals from a persisted unproven
+    claim. A state publication failure leaves the previous complete record
+    intact; a later pidfile failure leaves the newly committed state
+    discoverable without terminating its listener. Source cleanup failures
+    after a complete in-place write warn without misreporting publication as
+    failed. Failed liveness probes abort record publication instead of leaving
+    a live-looking tokenless pid; stop-time record naming reports directory,
+    file, census and liveness errors instead of claiming a clean empty scan.
+    Strict identity census also rejects collector loop state that decodes to
+    a non-object instead of silently skipping it.
+    The pre-TERM recheck compares packed snapshots by start ticks first, so
+    epoch refinement does not withhold TERM from the same generation; a real
+    start-tick mismatch still refuses the signal.
+    If collector supervisor state is unreadable, stop still ends independent
+    collector loops, and all-scope stop still attempts web teardown before
+    reporting the supervisor error. Late-generation watch seeds and poll keys
+    now use the same typed process-generation identity, preventing a second
+    TERM to a generation already signalled by the main stop.
+    When a predecessor stop persists an unresolved family claim, it preserves
+    the latest published web identity and merges the current claims instead of
+    overwriting a successor's PID, token, scope or endpoint with its old
+    snapshot. A failed current-state read is reported and does not publish the
+    stale snapshot. Start-time identity census failures remain visible and do
+    not proceed as though the census were empty. Claim pruning now updates
+    the latest web state under the publication lock. Cleanup refuses stale or
+    tokenless generation snapshots and preserves live records when no matching
+    snapshot is available. The late-generation watch compares normalized
+    process tokens while retaining zombie exclusion. Web discovery warns and
+    continues read-only listener discovery from the last state when claim
+    pruning cannot acquire the publication lock, and rechecks a refreshed
+    record before adopting it as a running service. Signal shutdown reuses an
+    already-held publication lock. An incomplete early family census stays
+    incomplete after the final census. Collector discovery also recognises a
+    proven committed loop state when pidfile publication failed or a stale
+    pidfile names its reaped predecessor; it checks that state before cleanup,
+    then removes a stale pidfile only if no committed state remains. Collector
+    stop also prefers a distinct live, state-confirmed successor when a stale
+    predecessor PID has been reused, avoiding signals to the unrelated holder
+    and cleanup of the successor's records. Startup retries discovery after
+    rejecting a stale pidfile PID, adopts a proven successor and repairs the
+    pidfile.
+    Strict identity census rejects existing malformed web and supervisor
+    records.
+    Serve-worker startup now stops before pidfile publication when its starting
+    state is refused. Collector loop-state print and close failures remove the
+    incomplete staging path, using CORE::close to verify the final flush.
+    Stale-start recovery now retains unreadable loop records, stop refuses to
+    act on an unreadable cleanup snapshot, and shutdown exits visibly while
+    retaining files when its final state cannot be read. Windows web teardown
+    keeps a failed kill-confirmation result even when file cleanup succeeds.
+    Failed refreshes exclude a stale starting pid while allowing a separate
+    proven listener, and never retry the lock through cleanup. Tokened family
+    claims replace tokenless claims for the same pid, empty state cleanup
+    avoids a false stale-generation warning, and proven descendants from the
+    early census remain in the final stop verdict after reparenting.
+  - Windows wide page-reparse checks and directory-watch registration now
+    convert filesystem path bytes through the active ANSI code page. Non-ASCII
+    ancestor path bytes remain aligned across repeated saves and watch setup;
+    the UTF-8 code page uses Encode's UTF-8 name directly, and paths outside
+    the active code page are still unsupported.
   - WebSocket close frames now preserve the received status and reason and
     drain under backpressure. Invalid UTF-8 text still closes with 1007, and
     its close frame now uses the same bounded drain instead of a one-shot
@@ -105,6 +180,20 @@ Unreleased
   - Make the CPAN audit disposition guards scan executable source rather than
     POD, post-data text, comments, or JavaScript; retain the required activation
     forms and fail explicitly if source scanning cannot run.
+
+  - The editor-script VM harness now models
+    scenario-scoped confirmation answers and
+    target-local focus and blur transitions.
+    Its event, DOM, clock and navigation limits
+    are named so a green cell is not read as
+    browser-level proof, and a signalled Node
+    driver is reported as a failure. Child timeout
+    and signal status are checked before JSON decode,
+    so empty output cannot hide the process failure.
+    The 64 KiB limit is identified as cumulative
+    keepalive fetch and beacon request-body budget,
+    not browser storage or eviction. t/1224 run
+    results are labelled separately from t/1191.
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in
