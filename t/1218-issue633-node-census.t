@@ -94,6 +94,7 @@ my %REGISTER = (
     '1196-issue624-editor-wording.t'           => 'node',
     '1221-issue631-client-robustness.t'         => 'node',
     '1223-issue672-editor-saving-alerts.t'      => 'node',
+    '1224-issue634-harness-limits.t'             => 'node',
     '1225-issue687-icon-rail-add.t'             => 'node',
     '1261-issue728-ws-proto-identity.t'         => 'node',
     '1268-issue741-collector-labels.t'          => 'node',

@@ -946,6 +946,10 @@ Security-sensitive changes require an OWASP ASVS review and a cross-check agains
 
 The CPAN audit gate checks Perl source in C<app.psgi>, C<bin>, C<lib> and C<share>. Its disposition guards ignore POD, text after C<__END__> or C<__DATA__>, comments and JavaScript, while retaining the executable Dancer2, XSendfile and File::Temp activation forms. Source symlinks and scan errors stop the gate explicitly rather than being followed or ignored.
 
+=head1 TESTING BOUNDARIES
+
+The C<t/1191-issue612-play-after-typing.t> test extracts the real editor script from the app response and runs it in Node's VM with DOM stubs and a virtual clock. The focused C<t/1224-issue634-harness-limits.t> test instead extracts the driver from C<t/1191>, supplies an empty page script, and probes the harness itself; it does not test the editor script. The driver can stage scenario-specific confirmation answers and models target-local focus and blur events, including their order, related target, and active element checkpoints. It does not model layout, painting, general event bubbling or capture, browser default actions, real navigation, back-forward cache timing, or live fetch and beacon delivery. Its 64 KiB item describes the cumulative keepalive request-body budget shared by keepalive fetches still in flight and queued beacons; it does not describe browser storage or eviction. Form submissions are replayed by the test rather than bridged to a running application. A passing VM test proves only the behavior its probes drive; it is not evidence for browser behavior the model does not implement. The C<t/1224> child runner checks timeout and signal status before JSON decoding, so empty output from a failed child is reported as a child failure; it also enforces a 60-second timeout. The C<t/1191> runner captures raw wait status and has no timeout. The two signal-status checks skip on Win32 because its wait statuses do not use POSIX signal encodings. Run C<prove -j 10 -b -lv t/1224-issue634-harness-limits.t> from a source checkout; this test and its driver are excluded from release archives.
+
 =head1 SEE ALSO
 
 The deep topics live in their own guides:

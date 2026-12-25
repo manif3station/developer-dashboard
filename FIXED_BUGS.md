@@ -116,6 +116,19 @@
 - CPAN audit guards treated POD prose, comments, and JavaScript as Perl
   activation. The gate now filters those regions before scanning and retains
   real Dancer2, XSendfile, and File::Temp activation forms.
+
+- The editor-script VM harness always accepted
+  confirmation and left blur() empty, while its
+  documented limits were incomplete. It now
+  models scenario-scoped answers and target-local
+  focus and blur transitions, and names what its
+  green cells do not prove. Child timeout and signal
+  status are checked before JSON decoding, so empty
+  output cannot mask a child failure or be reported as
+  a misleading malformed-JSON error. The 64 KiB model
+  is the cumulative keepalive fetch and beacon
+  request-body budget, not browser storage or eviction;
+  the t/1224 run is labelled separately from t/1191.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
