@@ -1217,8 +1217,23 @@ sub dispatch_request {
     if ( $path =~ m{^/app/(.+)$} ) {
         return $self->legacy_app_response( id => $1, %args );
     }
-    if ( $path =~ m{^/skill/([^/]+)/(.+)$} ) {
-        return $self->skill_route_response( skill_name => $1, route => $2, %args );
+    if ( $path =~ m{^/skill/(.+)$} ) {
+        my @segments = grep { $_ ne '' } split m{/+}, $1;
+        my $spec = $self->_resolve_skill_route_spec(@segments);
+        my @route_segments = $spec ? @{ $spec->{route_segments} || [] } : ();
+        if ( $spec && ( @route_segments || $spec->{skill_name} =~ m{/} ) ) {
+            my $route_path = @route_segments ? join( '/', @route_segments ) : '';
+            my $route_id   = $route_path ne '' ? $route_path : 'index';
+            return $self->skill_route_response(
+                skill_name => $spec->{skill_name},
+                route      => $route_id,
+                route_path => $route_path,
+                %args,
+            );
+        }
+        if ( $path =~ m{^/skill/([^/]+)/(.+)$} ) {
+            return $self->skill_route_response( skill_name => $1, route => $2, %args );
+        }
     }
     return $self->transient_action_response(%args) if $path eq '/action' && $method eq 'POST';
     if ( my $custom_route = $self->_custom_skill_route_response( %args, route_path => $path ) ) {
@@ -2130,7 +2145,7 @@ sub legacy_app_response {
 # skill_route_response(%args)
 # Executes routes provided by installed skills.
 # Routes are namespaced under /skill/<repo-name>/<route>
-# Input: skill_name, route, query params, headers, and remote address.
+# Input: skill_name and route, optional route_path and custom_route_path, query params, headers, and remote address.
 # Output: response array reference.
 sub skill_route_response {
     my ( $self, %args ) = @_;
@@ -2148,14 +2163,16 @@ sub skill_route_response {
     $query_params = { _parse_query( _strip_editor_markers( $args{query} ) ) }
       if defined $args{query} && $args{query} ne '';
     return $dispatcher->route_response(
-        app          => $self,
-        body_params  => $body_params,
-        headers      => $args{headers} || {},
-        path         => $args{path} || '',
-        query_params => $query_params,
-        remote_addr  => $args{remote_addr},
-        route        => $route,
-        skill_name   => $skill_name,
+        app               => $self,
+        body_params       => $body_params,
+        custom_route_path => $args{custom_route_path},
+        headers           => $args{headers} || {},
+        path              => $args{path} || '',
+        query_params      => $query_params,
+        remote_addr       => $args{remote_addr},
+        route             => $route,
+        route_path        => $args{route_path},
+        skill_name        => $skill_name,
     );
 }
 
@@ -2743,6 +2760,14 @@ sub page_edit_post_response {
               )
               if $mode eq 'edit';
             $self->_decorate_skill_page_routes($page);
+            if ( $mode eq 'render' ) {
+                # Play renders the user's typed, unsaved skill
+                # content in memory. Its source door must keep
+                # the prior editor route: /source reads disk
+                # and would show different content.
+                $page->{meta}{in_memory_skill_render} = 1;
+                $page->{meta}{source_route} = $page->{meta}{edit_route};
+            }
         }
         my $revision;
         if ( $source_kind ne 'skill' ) {
@@ -2945,6 +2970,51 @@ sub _saved_page_exists {
     return eval { $self->{pages}->load_saved_page($id); 1 } ? 1 : 0;
 }
 
+# _saved_page_alias_unavailable($id)
+# Checks whether the app alias is occupied by a saved entry or page provider,
+# or rejected by the saved-page ID validator, so it cannot safely link to this
+# skill document.
+# Input: saved page id string.
+# Output: scalar true when the alias is unavailable; list context also returns
+#         whether a saved entry, rather than only a page provider, blocks Edit.
+sub _saved_page_alias_unavailable {
+    my ( $self, $id ) = @_;
+    return wantarray ? ( 0, 0 ) : 0 if !defined $id || $id eq '';
+    my $pages = $self->{pages};
+    return wantarray ? ( 0, 0 ) : 0 if !$pages || !$pages->can('read_saved_entry');
+    my $entry;
+    my $read_ok = eval { $entry = $pages->read_saved_entry($id); 1 };
+    if ( !$read_ok ) {
+        my $error = $@;
+        if ( defined $error && $error =~ /\AInvalid page (?:id|path)\b/ ) {
+            $error =~ s/\s+\z//;
+            warn "Saved page alias '$id' is unavailable; keeping the explicit skill route: $error\n";
+            return wantarray ? ( 1, 1 ) : 1;
+        }
+        if ( !defined $error
+            || $error !~ /\APage '\Q$id\E' not found(?: at .+ line \d+\.?)?\n?\z/ )
+        {
+            $error = "Could not read saved bookmark entry '$id'" if !defined $error || $error eq '';
+            $error =~ s/\s+\z//;
+            warn "Unable to inspect saved page alias '$id'; keeping the explicit skill route: $error\n";
+            return wantarray ? ( 1, 1 ) : 1;
+        }
+    }
+    my $resolver = $self->{resolver};
+    if ( blessed($resolver) && $resolver->can('providers') ) {
+        my $providers = $resolver->providers;
+        my $saved_entry_blocks_edit = defined $entry ? 1 : 0;
+        if ( ref($providers) ne 'ARRAY' ) {
+            warn "Page resolver providers must return an array reference; keeping the explicit skill route\n";
+            return wantarray ? ( 1, $saved_entry_blocks_edit ) : 1;
+        }
+        if ( grep { ref($_) eq 'HASH' && defined $_->{id} && $_->{id} eq $id } @{$providers} ) {
+            return wantarray ? ( 1, $saved_entry_blocks_edit ) : 1;
+        }
+    }
+    return wantarray ? ( defined $entry ? 1 : 0, defined $entry ? 1 : 0 ) : defined $entry ? 1 : 0;
+}
+
 # _named_page_exists($id)
 # Issue 612: a page standing under an /app id, saved bookmark or
 # smart-routed skill page alike - the same resolution the editor
@@ -3016,27 +3086,102 @@ sub _load_skill_named_page {
     return $self->_decorate_skill_page_routes($page);
 }
 
-# _decorate_skill_page_routes($page)
-# Stamps the canonical smart-routed browser URLs onto one loaded skill page so render and edit stay on /app/<skill>.
-# Input: skill page document object.
+# _decorate_skill_page_routes($page, %args)
+# Stamps canonical URLs onto a skill page and preserves its explicit route when the /app alias selects another document.
+# Input: skill page document object and optional explicit skill_name, route_path, and custom_route_path strings.
 # Output: the same page document object with browser route metadata attached.
 sub _decorate_skill_page_routes {
-    my ( $self, $page ) = @_;
+    my ( $self, $page, %args ) = @_;
     return $page if ref($page) ne 'Developer::Dashboard::PageDocument';
     return $page if ( $page->{meta}{source_kind} || '' ) ne 'skill';
     my $page_id = $page->id // '';
     return $page if $page_id eq '';
 
     my $page_url = $self->_saved_page_href($page_id);
+    if ( defined $args{skill_name} && defined $args{route_path} ) {
+        my ( $app_alias_unavailable, $saved_entry_blocks_edit ) =
+          $self->_saved_page_alias_unavailable($page_id);
+        my @page_segments = grep { $_ ne '' } split m{/+}, $page_id;
+        my $alias_spec = $self->_resolve_skill_route_spec(@page_segments);
+        my $alias_owned_by_other_skill = $alias_spec
+          && ( $alias_spec->{skill_name} // '' ) ne $args{skill_name};
+        my $alias_selects_another_page = 0;
+        if ( $alias_spec && !$alias_owned_by_other_skill ) {
+            my @alias_route = @{ $alias_spec->{route_segments} || [] };
+            if ( @alias_route && $alias_route[0] eq 'bookmarks' ) {
+                shift @alias_route;
+                $alias_selects_another_page = 1 if !@alias_route;
+            }
+            if (@alias_route) {
+                my $alias_page_id = join '/', $alias_spec->{skill_name}, @alias_route;
+                $alias_selects_another_page = 1 if $alias_page_id ne $page_id;
+            }
+        }
+        if ( $app_alias_unavailable || $alias_owned_by_other_skill || $alias_selects_another_page )
+        {
+            my $edit_alias_unavailable =
+              $saved_entry_blocks_edit || $alias_owned_by_other_skill;
+            my $skill_url;
+            if ( defined $args{custom_route_path} ) {
+                $skill_url = $self->_custom_route_href( $args{custom_route_path} );
+            }
+            else {
+                $skill_url = $self->_skill_route_href( $args{skill_name}, $args{route_path} );
+            }
+            if ( $skill_url ne '' ) {
+                $page->{meta}{render_route} = $skill_url;
+                $page->{meta}{edit_route}   = $edit_alias_unavailable ? '' : $page_url . '/edit';
+                $page->{meta}{source_route} = $skill_url . '?mode=source';
+                $page->{meta}{form_action}  = $edit_alias_unavailable ? '' : $page_url . '/edit';
+                return $page;
+            }
+            if ( defined $args{custom_route_path} ) {
+                delete @{$page->{meta}}{qw(render_route edit_route source_route form_action)};
+                return $page;
+            }
+        }
+    }
     $page->{meta}{render_route} = $page_url;
     $page->{meta}{edit_route}   = $page_url . '/edit';
-    $page->{meta}{source_route} = $page_url . '/edit';
+    $page->{meta}{source_route} = $page_url . '/source';
     $page->{meta}{form_action}  = $page_url . '/edit';
     return $page;
 }
 
+# _custom_route_href($path)
+# Encodes one decoded custom route as a local browser path while preserving
+# path separators and rejecting unsafe absolute paths.
+# Input: decoded absolute custom route path string.
+# Output: percent-encoded local path, or an empty string for unsafe input.
+sub _custom_route_href {
+    my ( $self, $path ) = @_;
+    return '' if !defined $path || ref($path) || $path !~ m{\A/(?!/)(.*)\z}s;
+    my $tail = $1;
+    return '' if $tail eq '' || $tail =~ /[\x00-\x1f\x7f]/;
+    my @segments = split m{/}, $tail, -1;
+    return '' if grep { $_ eq '.' || $_ eq '..' } @segments;
+    return '/' . join '/', map { uri_escape( _utf8_bytes($_) ) } @segments;
+}
+
+# _skill_route_href($skill_name, $route_path)
+# Builds a browser-facing explicit skill route, including all nested skill-name
+# segments, with each segment escaped once.
+# Input: skill name string and decoded skill route path string.
+# Output: canonical /skill/<name>/<route> href, or an empty string for invalid input.
+sub _skill_route_href {
+    my ( $self, $skill_name, $route_path ) = @_;
+    return '' if !defined $skill_name || $skill_name eq '';
+    return '' if !defined $route_path;
+    my @skill_segments = grep { $_ ne '' } split m{/+}, $skill_name;
+    my @route_segments = grep { $_ ne '' } split m{/+}, $route_path;
+    return '' if !@skill_segments;
+    return '' if !@route_segments && $skill_name !~ m{/};
+    return '' if grep { $_ eq '.' || $_ eq '..' } ( @skill_segments, @route_segments );
+    return '/skill/' . join '/', map { uri_escape( _utf8_bytes($_) ) } ( @skill_segments, @route_segments );
+}
+
 # _page_route_urls($page)
-# Resolves the browser edit/render/source URLs for one page, including explicit smart-routed skill aliases.
+# Resolves the canonical render, plain-text source, and editor URLs for one page, including smart-routed skill aliases.
 # Input: page document object.
 # Output: hash reference with page_url, form_action, edit, render, and source URL strings.
 sub _page_route_urls {
@@ -3071,7 +3216,7 @@ sub _page_route_urls {
         form_action => $is_saved ? $page_url . '/edit' : '/',
         edit        => $is_saved ? $page_url . '/edit' : ( $is_transient ? $self->{pages}->editable_url($page) : '' ),
         render      => $is_saved ? $page_url : ( $is_transient ? $self->{pages}->render_url($page) : '' ),
-        source      => $is_saved ? $page_url . '/edit' : ( $is_transient ? $self->{pages}->editable_url($page) : '' ),
+        source      => $is_saved ? $page_url . '/source' : ( $is_transient ? $self->{pages}->editable_url($page) : '' ),
     };
 }
 
@@ -7269,9 +7414,10 @@ sub _custom_skill_route_response {
     if ( ( $spec->{kind} || '' ) eq 'app' ) {
         return $self->skill_route_response(
             %args,
-            path       => $route_path,
-            route      => $spec->{route_id},
-            skill_name => $spec->{skill_name},
+            path              => $route_path,
+            route             => $spec->{route_id},
+            skill_name        => $spec->{skill_name},
+            custom_route_path => $route_path,
         );
     }
     if ( ( $spec->{kind} || '' ) eq 'ajax' ) {
@@ -8054,7 +8200,9 @@ sub _saved_render_redirect_response {
 }
 
 # _top_chrome_html($page, $urls, $options)
-# Builds the shared top-of-page chrome for edit and render views.
+# Builds shared top-of-page chrome. Saved render views link Share to render,
+# View Source to plain text, and Edit to the editor; editor and transient
+# chrome retain their established doors.
 # Input: page document object, hash reference of edit/render/source
 # URLs, and an optional options hash reference. Under
 # identity_in_caller the caller already shows the user and
@@ -8069,14 +8217,27 @@ sub _top_chrome_html {
     $options ||= {};
     my $identity_in_caller = $options->{identity_in_caller} ? 1 : 0;
     my $readonly = $self->_editor_disabled;
-    my $share = $readonly ? '' : ( $urls->{edit}   || '' );
+    my $mode  = $page->mode || 'edit';
+    my $source_kind = $page->{meta}{source_kind} || '';
+    my $saved_render = $mode eq 'render'
+      && ( $source_kind eq 'saved' || $source_kind eq 'skill' )
+      && !$page->{meta}{in_memory_skill_render};
+    my $share = $readonly ? '' : ( $saved_render ? ( $urls->{render} || '' ) : ( $urls->{edit} || '' ) );
+    # A rendered page id ending in /source or /edit collides with
+    # the source and editor routes. Keep the render marker on its
+    # Share href so following the link dispatches the page itself.
+    my $page_id = $page->id // '';
+    $share .= '?dd_render=1'
+      if $saved_render && $share =~ m{\A/app/}
+      && $page_id =~ m{.+/(?:source|edit)\z};
     my $play  = $readonly ? '' : ( $urls->{render} || '' );
     my $src   = $readonly ? '' : ( $urls->{source} || '' );
-    my $mode  = $page->mode || 'edit';
     my $ctx   = $page->{meta}{request_context} || {};
     my @links;
     push @links, qq{<button type="button" class="chrome-button" id="play-button" data-play-url="} . _escape_html_attr($play) . qq{" title="Open the rendered page" aria-label="Open the rendered page">Play</button>} if $mode ne 'render' && $play ne '';
     push @links, qq{<a href="} . _escape_html_attr($src) . qq{" id="view-source-url">View Source</a>} if $mode ne 'edit' && $src ne '';
+    push @links, qq{<a href="} . _escape_html_attr( $urls->{edit} || '' ) . qq{" id="edit-url">Edit this page</a>}
+      if $saved_render && !$readonly && ( $urls->{edit} || '' ) ne '';
     push @links, q{<a href="/logout" id="logout-url">Logout</a>}
       if !$identity_in_caller && ( $ctx->{tier} || '' ) eq 'helper';
     my $nav = join ' ', @links;

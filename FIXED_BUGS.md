@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A provider-owned rendered-page alias hid Edit from a skill page even though
+  the editor route still resolved to that same skill. The alias check now
+  distinguishes a provider collision from a saved bookmark. Nested skill
+  index routes with a shadowed `/app` alias also retain the empty route tail
+  in Share and View Source, so a child skill named `index` cannot take over
+  the links.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card
@@ -276,6 +282,31 @@
 - The built Editor Workspace still carried the
   proposal commentary strip. It no longer
   appears.
+- Rendered saved pages sent Share and View Source
+  to the editor and had no Edit link. Share now
+  opens the canonical render, View Source opens
+  plain-text source, and Edit this page opens the
+  editor. Disk-backed skill pages follow the same
+  routes; typed skill Play renders keep their
+  existing in-memory source door. Share adds
+  dd_render=1 when a nested page id ends in /source or /edit, preventing the
+  route suffix from opening the source or editor route instead of the render.
+  Bare IDs source and edit keep ordinary Share URLs. An explicit /skill page
+  also keeps its render and source links on the intended skill when a saved
+  bookmark or registered provider owns its /app alias, or a child skill owns the
+  longer smart route. Malformed provider inventories warn and preserve the
+  explicit route. Nested skill identities dispatch by longest installed
+  prefix. A route ending at a nested child now serves that child's index
+  instead of a same-named parent route; a bare top-level skill route remains
+  unavailable. It omits Edit when its alias is invalid or resolves to another
+  document. Legacy `/app` `bookmarks` handling is included in alias
+  resolution, so a skill dashboard whose alias would consume that prefix keeps Share and
+  View Source on its explicit route. Raw URL editor routes retain their 409
+  response. Custom routes keep their Share and View Source target when the
+  /app alias selects a child skill, with decoded path segments encoded once.
+  Invalid aliases and other saved-entry read
+  failures stay visible as warnings while the explicit skill route remains
+  available.
 
 
 ## 6.57

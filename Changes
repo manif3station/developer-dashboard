@@ -1,5 +1,19 @@
 Unreleased
 
+  - Skill action links now preserve the explicit dashboard route when legacy
+    /app bookmarks handling would resolve the alias to a different dashboard.
+    Custom routes keep their own destination when a conflicting /app alias
+    selects a child skill; decoded custom paths are encoded once per segment.
+    Invalid aliases remain visible as warnings while the explicit skill page
+    stays available. Provider-owned /app aliases also keep the explicit skill
+    route; malformed provider inventories warn while retaining that route.
+    When only a provider owns the rendered alias, the editor link remains
+    because the editor route still resolves to the skill document. Nested
+    child skill URLs with a shadowed /app alias now keep their bare path when selecting the child's
+    index, so a deeper skill named index cannot steal Share or View Source.
+    Bare top-level skill routes remain unchanged.
+    The Issue 697 regression covers these cases; its reserved AUX fixture
+    skips seven assertions on Windows, where AUX is a device name.
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product
     card shadow. User-authored header, navigation, and other content are not
@@ -242,6 +256,24 @@ Unreleased
   - The compiled prompt engine now bounds UTF-8 label counting at the NUL
     terminator. Malformed and truncated bytes count once each; valid prompt
     output remains unchanged.
+  - Rendered saved pages now share the canonical
+    page route, open plain-text source separately,
+    and expose an Edit this page link. Disk-backed
+    skill renders follow the same doors while
+    typed skill Play renders retain their in-memory
+    source behavior. Share adds dd_render=1 for
+    nested page ids ending in /source or /edit so
+    those links keep the render route; ordinary
+    and bare source/edit Share URLs remain unchanged.
+    An explicit /skill render keeps Share and View Source
+    on the intended skill when a saved bookmark or registered provider owns
+    its /app alias, or a child skill owns the longer smart route. Malformed
+    provider inventories warn and preserve the explicit route. Nested skill
+    identities dispatch by longest
+    installed prefix; an empty route tail selects the nested child's index,
+    while a bare top-level skill URL remains unavailable. Edit is omitted when
+    its alias is invalid
+    or resolves to another document; raw URL editors retain 409.
 
 6.58  2026-12-12
 

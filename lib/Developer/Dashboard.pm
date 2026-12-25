@@ -885,6 +885,49 @@ Start the local app:
 
   d2 serve
 
+Open a saved page at its rendered route, C</app/E<lt>idE<gt>>. On a saved
+page render, Share or Bookmark This Page links to that canonical render,
+View Source opens the plain-text C</app/E<lt>idE<gt>/source> route, and
+Edit this page opens C</app/E<lt>idE<gt>/edit>. Nested page ids keep their
+path segments, and encoded characters are escaped once. If an id ends in
+C</source> or C</edit> after a preceding path segment, its Share link adds
+C<?dd_render=1> so the dispatcher opens the rendered page instead of the
+colliding source or editor route; bare IDs C<source> and C<edit> keep ordinary
+Share URLs. These rendered-page links do not change the root editor's existing
+Share link. When a saved bookmark occupies or invalidates the C</app> alias of an
+explicitly opened /skill route, Share and View Source stay on that skill route.
+The same applies when a child skill owns the longer smart route for a parent
+dashboard. A custom route remains the Share and View Source destination when
+its /app alias selects a child skill; decoded custom path segments are
+percent-encoded once. Legacy C</app> C<bookmarks> handling is
+also included in that alias check: if consuming the prefix would select a
+different dashboard, Share and View Source stay on the explicit skill route.
+Edit remains available when only the render alias consumes the prefix and
+C</app/E<lt>idE<gt>/edit> still resolves to the requested dashboard; it is omitted
+when the editor alias resolves elsewhere. Nested skill identities dispatch by longest installed
+prefix. A C</skill> URL ending at a nested child skill serves that child's
+index instead of a same-named parent route; a bare top-level
+C</skill/E<lt>nameE<gt>> route remains unavailable. When a saved bookmark or
+provider shadows its C</app> alias, a nested skill whose route tail is empty
+keeps its bare C</skill> URL for Share and View Source, so a deeper installed
+skill named C<index> cannot take over those links. Registered page providers
+also reserve their C</app> aliases, so explicit skill Share
+links do not open a provider page. If only a provider owns the rendered alias
+and no saved bookmark does, Edit remains because its editor route still
+resolves to the skill document. Malformed provider inventories warn and keep
+the explicit skill route. Invalid saved aliases and other saved-entry read
+failures stay visible as warnings while the explicit skill route remains
+available. Edit is omitted when a saved bookmark or another skill makes its
+alias resolve to a different document; a raw
+URL bookmark's editor route keeps its 409 response because the entry is not
+editable. The ordinary /app route keeps saved-bookmark precedence, including
+redirects for raw URL entries. A skill Play
+POST renders typed content in memory, so its existing View Source door stays
+on the editor route; the source route reads the stored skill file instead.
+
+With C<d2 serve --no-editor>, these rendered Share, View Source, and Edit
+links are hidden and the direct editor and source routes remain guarded.
+
 Open the root path with no bookmark path to get the free-form bookmark editor directly. The browser now splits bookmark sections into separate editor blocks instead of making you manage one long source textarea by hand, but it still saves the same on-disk bookmark file format behind the scenes.
 
 An existing bookmark that the editor cannot read is shown as uneditable. Save, Play, and autosave are refused without changing it, including when the bookmark shares a direct route with a skill page. Invalid write targets, including non-directory ancestors in the active layer, retain PageStore's 400 response. The recovery link opens a blank editor even when the saved index page is the ordinary root destination.
