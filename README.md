@@ -782,6 +782,8 @@ Start the local app:
 
 Open the root path with no bookmark path to get the free-form bookmark editor directly. The browser now splits bookmark sections into separate editor blocks instead of making you manage one long source textarea by hand, but it still saves the same on-disk bookmark file format behind the scenes.
 
+On long editor pages, the Play and Save page bar stays at the top of the viewport while the page scrolls. Above 900px, the page-sections rail sticks below the bar and scrolls within its own column when it is taller than the available viewport. At phone widths, the rail keeps its existing layout and the bar keeps the same buttons, rows, size, order, and wording. CSS uses the measured 59px desktop and 90px phone bar heights to keep the rail and focused fields offset. Printing returns the bar and rail to normal document flow.
+
 An existing bookmark that the editor cannot read is shown as uneditable. Save, Play, and autosave are refused without changing it, including when the bookmark shares a direct route with a skill page. Invalid write targets, including non-directory ancestors in the active layer, retain PageStore's 400 response. The recovery link opens a blank editor even when the saved index page is the ordinary root destination.
 
 On Windows, wide page-reparse checks and directory-watch registration interpret the exact filesystem path bytes through the active Windows ANSI code page (ACP). ACP 65001 uses Encode's `UTF-8` name directly. This keeps nested page saves and watches aligned with the name that the byte filesystem road placed on disk, including non-ASCII ancestor bytes. This path does not add support for names outside the active ACP; Linux and macOS paths are unchanged.
