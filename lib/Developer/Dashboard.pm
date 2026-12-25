@@ -904,6 +904,8 @@ Open the root path with no bookmark path to get the free-form bookmark editor di
 
 An existing bookmark that the editor cannot read is shown as uneditable. Save, Play, and autosave are refused without changing it, including when the bookmark shares a direct route with a skill page. Invalid write targets, including non-directory ancestors in the active layer, retain PageStore's 400 response. The recovery link opens a blank editor even when the saved index page is the ordinary root destination.
 
+On Windows, wide page-reparse checks and directory-watch registration interpret the exact filesystem path bytes through the active Windows ANSI code page (ACP). ACP 65001 uses Encode's C<UTF-8> name directly. This keeps nested page saves and watches aligned with the name that the byte filesystem road placed on disk, including non-ASCII ancestor bytes. This path does not add support for names outside the active ACP; Linux and macOS paths are unchanged.
+
 If you start the web service with C<d2 serve --no-editor> or C<d2 serve --no-endit>, the browser stays read-only instead and direct editor/source routes are blocked.
 
 If you start it with C<d2 serve --no-indicators> or C<d2 serve --no-indicator>, the right-top browser chrome is cleared while normal page rendering still works.
@@ -922,6 +924,112 @@ identity still matches, then confirms for up to 5 further elapsed seconds.
 An already-gone family returns without waiting. If a member or collector
 survivor cannot be confirmed, C<d2 stop> names it and exits non-zero; it does
 not signal another runtime's process.
+
+When the workers starter can read its start token, managed web starts publish
+a complete process identity before a helper can replace the starter record.
+If the starter token is unreadable, it warns and continues to helper launch
+without a record or pidfile, as ruled on 19 Dec 2026. The identity includes the
+process start token and runtime scope. A stop signals only a generation that
+passes the matching identity checks. The pre-TERM recheck compares packed
+snapshots by start ticks first, so an epoch refinement does not withhold TERM
+from the same generation; an actual start-tick mismatch still refuses the
+signal. A refused family member is named and
+retained as unproven;
+the captured token, when available, is saved for a later stop to compare with
+the live generation. A tokenless claim is naming-only and never authorises a
+signal. A fresh census token replaces an older saved token for that same pid.
+If the live holder cannot be proven, the stop remains pending and reports it;
+the retained claim never authorises a signal, including after pid reuse.
+If a writer cannot establish whether a pid is live, record publication fails
+instead of leaving that pid tokenless. If the stop-time record census or ajax
+record directory, file or liveness check fails, the naming pass reports the
+error rather than claiming that the scan completed cleanly.
+If a start-time identity census cannot read its records, startup reports the
+census error before launching a web service; it does not treat an incomplete
+scan as an empty one. Existing malformed or empty web and supervisor state
+files, and collector loop state that decodes to a non-object, also make that
+strict census fail visibly.
+
+When a complete web state record has been published but its pidfile write
+fails, the command reports the pidfile error and keeps the complete state
+record available for discovery. It does not terminate the recorded listener.
+If the state record itself fails to publish, teardown is limited to the
+spawned process family identified by its captured identity anchor. A source
+file that cannot be unlinked after a complete state overwrite produces a
+visible cleanup warning; it does not turn the committed target into a failed
+publication.
+Serve-worker startup aborts before writing `web_pid` if the starting-state
+record is refused. Collector loop-state writes use `CORE::close` to detect a
+failed final flush and attempt to remove the incomplete staging file while
+preserving the previous committed state. If staging-file removal fails, the
+writer warns and leaves the file for later cleanup. Stale collector recovery warns and retains files if
+the loop record cannot be read; stop refuses to act when its cleanup snapshot
+cannot be read, and shutdown exits with a visible warning while retaining the
+files. Windows web teardown keeps a failed kill-confirmation result even when
+later cleanup succeeds.
+
+An active C<starting> record is not reported as an already-running service to
+a concurrent start. Unresolved family claims remain in web state through
+discovery and cleanup until their generation is positively known to be gone.
+When a stop retains a family claim, it reads the latest published web state
+under the exclusive state-publication lock before saving the claim and
+preserves that generation's identity and endpoint. Claims from the current
+state and the stop verdict are merged without granting signal authority to
+any claim.
+Claim pruning also reads and updates the latest state under that lock, so a
+concurrent stop cannot erase a newly merged claim. Cleanup checks the captured
+generation against the latest state before removing files and refuses stale
+or tokenless snapshots. A cleanup without a snapshot preserves a live recorded
+process. The late-generation watch compares normalized process tokens while
+still excluding zombies, so raw procfs formatting differences do not drop a
+same-generation process.
+Web discovery warns if it cannot refresh state under the publication lock and
+continues read-only discovery from the last state it read, so a lock failure
+does not hide a proven listener from stop. It checks the refreshed state again
+before returning a running service, so a concurrently published live
+C<starting> record is not adopted. If refresh fails on a stale C<starting>
+snapshot, discovery excludes that same pid but may return a separate proven
+listener. It does not retry the lock through cleanup. Signal shutdown reuses a
+state lock already held by the interrupted operation instead of waiting on the
+same lock again. A tokened family claim replaces a tokenless claim for the same
+pid, and empty cleanup succeeds without a stale-generation warning when no
+current state exists. Proven descendants captured by the early family census
+remain in the final stop verdict even if teardown reparents them before the
+later census.
+An incomplete process-family census remains incomplete even if the final
+census succeeds. Collector-loop discovery also checks a regular committed
+C<loop.json> when pidfile publication failed or a stale pidfile names a reaped
+predecessor. Stop prefers a distinct live PID from committed state when the
+stale predecessor's number has been reused by an unrelated process, so the
+reused PID is neither signalled nor used to delete the successor's records.
+Discovery returns that loop only when the live process matches the record's
+identity and runtime scope, and checks the state before removing it.
+If no committed state remains, a stale pidfile is then cleaned up. Collector
+startup also retries process and state discovery after rejecting a stale
+pidfile PID, adopts a proven successor, and repairs the pidfile before return.
+If the adopted successor's start token is unreadable, it warns and returns the
+PID without publishing or repairing a record.
+Every detached collector loop waits on its per-collector publication lock and
+confirms its committed identity record before its first tick can launch a
+worker. A starter that deliberately proceeds without a readable process token
+passes a unique one-start authorisation marker so that this documented
+tokenless path can continue; a missing identity record alone never grants that
+permission. If other starter publication fails, the loop exits without
+starting work.
+Stale loop cleanup uses the same lock, compares the observed generation with
+current state including both ticks and epoch tokens, and retains records while
+active worker PIDs remain. A web stop also returns an unconfirmed result if
+state-file cleanup fails, emits a failed progress status, and keeps restart
+from claiming that a process survived when teardown completed but cleanup did
+not.
+The focused pre-TERM generation regression also asserts that it read the
+refined identity snapshot before accepting TERM after an epoch refinement.
+The all-scope stop performs its legacy-record census before collector teardown.
+If that census fails, it still attempts collector and web teardown and then
+reports the census failure. If the collector supervisor state cannot be read,
+collector loops are still stopped before that error is reported; an all-scope
+stop also attempts web teardown and then reports the supervisor error. A
+collector-only stop does not depend on the web and ajax census.
 
 Restart the local app and configured collector loops:
 
@@ -960,6 +1068,10 @@ Exact-loopback admin requests do not show a Logout link.
 Security-sensitive changes require an OWASP ASVS review and a cross-check against the OWASP Top 10, alongside repository security checks. The repository checklist still lists the fourteen ASVS 4.0 chapters; OWASP ASVS 5.0.0 has seventeen, and the remap of the checklist and its evidence to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
 
 The CPAN audit gate checks Perl source in C<app.psgi>, C<bin>, C<lib> and C<share>. Its disposition guards ignore POD, text after C<__END__> or C<__DATA__>, comments and JavaScript, while retaining the executable Dancer2, XSendfile and File::Temp activation forms. Source symlinks and scan errors stop the gate explicitly rather than being followed or ignored.
+
+=head1 TESTING BOUNDARIES
+
+The C<t/1191-issue612-play-after-typing.t> test extracts the real editor script from the app response and runs it in Node's VM with DOM stubs and a virtual clock. The focused C<t/1224-issue634-harness-limits.t> test instead extracts the driver from C<t/1191>, supplies an empty page script, and probes the harness itself; it does not test the editor script. The driver can stage scenario-specific confirmation answers and models target-local focus and blur events, including their order, related target, and active element checkpoints. It does not model layout, painting, general event bubbling or capture, browser default actions, real navigation, back-forward cache timing, or live fetch and beacon delivery. Its 64 KiB item describes the cumulative keepalive request-body budget shared by keepalive fetches still in flight and queued beacons; it does not describe browser storage or eviction. Form submissions are replayed by the test rather than bridged to a running application. A passing VM test proves only the behavior its probes drive; it is not evidence for browser behavior the model does not implement. The C<t/1224> child runner checks timeout and signal status before JSON decoding, so empty output from a failed child is reported as a child failure; it also enforces a 60-second timeout. The C<t/1191> runner captures raw wait status and has no timeout. The two signal-status checks skip on Win32 because its wait statuses do not use POSIX signal encodings. Run C<prove -j 10 -b -lv t/1224-issue634-harness-limits.t> from a source checkout; this test and its driver are excluded from release archives.
 
 =head1 SEE ALSO
 
