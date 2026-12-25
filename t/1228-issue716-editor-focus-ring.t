@@ -752,8 +752,9 @@ sub _inner_forced_indicator_findings {
     for my $rule ( @{$rules} ) {
         next if !_condition_has_forced_colors_active( $rule->{cond} // '' );
         for my $selector ( @{ $rule->{selectors} || [] } ) {
-            next if $selector =~ /:not\([^)]*:focus(?:-within|-visible)?/i;
-            next if $selector !~ /(?:\.editor-stack|\.editor-title-input|\.editor-title-area|\.instruction-block-editor)(?![\w-])[^\s>+~]*:focus(?:-within|-visible)?(?![\w-])/i;
+            my $positive_selector = $selector;
+            $positive_selector =~ s/:not\([^)]*\)//ig;
+            next if $positive_selector !~ /(?:\.editor-stack|\.editor-title-input|\.editor-title-area|\.instruction-block-editor)(?![\w-])[^\s>+~]*:focus(?:-within|-visible)?(?![\w-])/i;
             for my $declaration ( @{ $rule->{decls} || [] } ) {
                 my ( $property, $value ) = @{$declaration};
                 my $normal_property = lc( $property // '' );
@@ -1382,6 +1383,11 @@ my @inner_forced_indicator_fixture = (
         selectors => ['.editor-title-area:hover:not(:focus-within)'],
         decls     => [ [ outline => '2px solid CanvasText' ] ],
     },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-stack:focus-within:not(:focus-visible)'],
+        decls     => [ [ outline => '2px solid CanvasText' ] ],
+    },
 );
 is_deeply(
     [ _inner_forced_indicator_findings( \@inner_forced_indicator_fixture ) ],
@@ -1391,6 +1397,7 @@ is_deeply(
         'div.editor-stack:focus-within > textarea Box-Shadow: 0 0 0 2px #2273c2',
         '.editor-title-area:focus-within outline: 2px solid CanvasText',
         '.instruction-block-editor:focus-visible outline: 1px solid CanvasText',
+        '.editor-stack:focus-within:not(:focus-visible) outline: 2px solid CanvasText',
     ],
     'forced-colours census finds broad inner selectors and ignores hidden and inapplicable indicators'
 );
