@@ -79,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 362;
+use Test::More tests => 366;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -93,10 +93,12 @@ BEGIN {
 }
 
 use Developer::Dashboard::Auth;
+use Developer::Dashboard::ActionRunner;
 use Developer::Dashboard::Codec qw(decode_payload);
 use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageResolver;
 use Developer::Dashboard::PageStore;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::SessionStore;
@@ -114,8 +116,12 @@ my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
 my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
 my $auth     = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
 my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $actions  = Developer::Dashboard::ActionRunner->new( files => $files, paths => $paths );
+my $resolver = Developer::Dashboard::PageResolver->new(
+    config => $config, pages => $store, paths => $paths, actions => $actions
+);
 my $app      = Developer::Dashboard::Web::App->new(
-    auth => $auth, config => $config, pages => $store, sessions => $sessions );
+    auth => $auth, config => $config, pages => $store, resolver => $resolver, sessions => $sessions );
 
 sub _counter { File::Spec->catfile( $home, "counter697-$_[0].txt" ) }
 
@@ -535,6 +541,28 @@ for my $suffix (qw(source edit)) {
     is( $parent_index->[0], 404, '697 nested skill index: bare parent route remains unavailable' );
 }
 
+# Built-in page providers also own /app aliases. A skill whose
+# explicit index shares such an id must keep its own Share route.
+{
+    my $skill_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'system-status', 'dashboards' );
+    make_path($skill_dir);
+    my $file = File::Spec->catfile( $skill_dir, 'index' );
+    open my $fh, '>', $file or die "write $file: $!";
+    print {$fh} _instruction( 'system-status', 'provider-shadow-skill' );
+    close $fh or die "close $file: $!";
+
+    my $render = _req( path => '/skill/system-status/index', method => 'GET' );
+    is( $render->[0], 200, '697 provider shadow: explicit skill index answers 200' );
+    ok( index( $render->[2], 'ran697-42-provider-shadow-skill' ) >= 0,
+        '697 provider shadow: explicit route renders the skill index' );
+    my @share = _by_id( $render->[2], 'share-url' );
+    is( $share[0] ? $share[0]{href} : '(none)', '/skill/system-status/index',
+        '697 provider shadow: Share keeps the explicit skill route' );
+    my $shared = _req( path => $share[0]{href}, method => 'GET' );
+    ok( $shared->[0] == 200 && index( $shared->[2], 'ran697-42-provider-shadow-skill' ) >= 0,
+        '697 provider shadow: following Share opens the skill rather than System Status' );
+}
+
 # A skill page name that the saved-page store rejects remains usable through
 # the explicit skill route; its invalid /app alias must not be emitted.
 SKIP: {
@@ -755,11 +783,8 @@ SKIP: {
         '697 custom parent route: Share preserves the custom route' );
     is( $source[0] ? $source[0]{href} : '(none)', "$route?mode=source",
         '697 custom parent route: View Source preserves the custom route' );
-    my $child_edit_href = "/app/$child/page697/edit";
-    my @child_edit_links = grep { ( $_->{href} || '' ) eq $child_edit_href }
-      _by_label( $render->[2], 'Edit this page' );
-    ok( !@child_edit_links,
-        '697 custom parent route: Edit does not target the distinct child dashboard' );
+    is( scalar _by_label( $render->[2], 'Edit this page' ), 0,
+        '697 custom parent route: no Edit door points at any child-owned page' );
     my $shared = _req( path => $share[0]{href}, method => 'GET' );
     ok( $shared->[0] == 200 && index( $shared->[2], 'ran697-42-custom-parent-route' ) >= 0,
         '697 custom parent route: following Share stays on the parent dashboard' );
@@ -932,6 +957,8 @@ and View Source destination when its /app alias selects a child
 skill, and decoded custom path segments are encoded once. Invalid
 saved aliases and other saved-entry read failures stay visible
 as warnings while the explicit skill routes remain usable.
+Registered page providers also reserve their app aliases; a skill with the
+system-status id keeps Share on its explicit skill route.
 It also covers a dashboard under the legacy bookmarks prefix
 when the /app alias would select another dashboard. Seven AUX
 assertions skip on Windows because AUX is a reserved device

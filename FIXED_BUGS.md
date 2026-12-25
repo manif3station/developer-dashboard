@@ -281,7 +281,7 @@
   route suffix from opening the source or editor route instead of the render.
   Bare IDs source and edit keep ordinary Share URLs. An explicit /skill page
   also keeps its render and source links on the intended skill when a saved
-  bookmark occupies or invalidates its /app alias, or a child skill owns the
+  bookmark or registered provider owns its /app alias, or a child skill owns the
   longer smart route. Nested skill identities dispatch by longest installed
   prefix. A route ending at a nested child now serves that child's index
   instead of a same-named parent route; a bare top-level skill route remains

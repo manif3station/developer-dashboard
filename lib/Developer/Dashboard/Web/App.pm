@@ -1222,9 +1222,11 @@ sub dispatch_request {
         my $spec = $self->_resolve_skill_route_spec(@segments);
         my @route_segments = $spec ? @{ $spec->{route_segments} || [] } : ();
         if ( $spec && ( @route_segments || $spec->{skill_name} =~ m{/} ) ) {
+            my $route_path = @route_segments ? join( '/', @route_segments ) : 'index';
             return $self->skill_route_response(
                 skill_name => $spec->{skill_name},
-                route      => @route_segments ? join( '/', @route_segments ) : 'index',
+                route      => $route_path,
+                route_path => $route_path,
                 %args,
             );
         }
@@ -2142,7 +2144,7 @@ sub legacy_app_response {
 # skill_route_response(%args)
 # Executes routes provided by installed skills.
 # Routes are namespaced under /skill/<repo-name>/<route>
-# Input: skill_name, route, optional custom_route_path, query params, headers, and remote address.
+# Input: skill_name and route, optional route_path and custom_route_path, query params, headers, and remote address.
 # Output: response array reference.
 sub skill_route_response {
     my ( $self, %args ) = @_;
@@ -2168,6 +2170,7 @@ sub skill_route_response {
         query_params      => $query_params,
         remote_addr       => $args{remote_addr},
         route             => $route,
+        route_path        => $args{route_path},
         skill_name        => $skill_name,
     );
 }
@@ -2967,8 +2970,9 @@ sub _saved_page_exists {
 }
 
 # _saved_page_alias_unavailable($id)
-# Checks whether the app alias is occupied by a saved entry or rejected by the
-# saved-page ID validator, so it cannot safely link to this skill document.
+# Checks whether the app alias is occupied by a saved entry or page provider,
+# or rejected by the saved-page ID validator, so it cannot safely link to this
+# skill document.
 # Input: saved page id string.
 # Output: true when the alias cannot resolve safely to this skill document.
 sub _saved_page_alias_unavailable {
@@ -2985,12 +2989,23 @@ sub _saved_page_alias_unavailable {
             warn "Saved page alias '$id' is unavailable; keeping the explicit skill route: $error\n";
             return 1;
         }
-        return 0 if defined $error
-          && $error =~ /\APage '\Q$id\E' not found(?: at .+ line \d+\.?)?\n?\z/;
-        $error = "Could not read saved bookmark entry '$id'" if !defined $error || $error eq '';
-        $error =~ s/\s+\z//;
-        warn "Unable to inspect saved page alias '$id'; keeping the explicit skill route: $error\n";
-        return 1;
+        if ( !defined $error
+            || $error !~ /\APage '\Q$id\E' not found(?: at .+ line \d+\.?)?\n?\z/ )
+        {
+            $error = "Could not read saved bookmark entry '$id'" if !defined $error || $error eq '';
+            $error =~ s/\s+\z//;
+            warn "Unable to inspect saved page alias '$id'; keeping the explicit skill route: $error\n";
+            return 1;
+        }
+    }
+    my $resolver = $self->{resolver};
+    if ( blessed($resolver) && $resolver->can('providers') ) {
+        my $providers = $resolver->providers;
+        die "Page resolver providers must return an array reference\n"
+          if ref($providers) ne 'ARRAY';
+        return 1 if grep {
+            ref($_) eq 'HASH' && defined $_->{id} && $_->{id} eq $id
+        } @{$providers};
     }
     return defined $entry ? 1 : 0;
 }

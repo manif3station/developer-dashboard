@@ -9,8 +9,8 @@ For saved bookmark IDs with at least one segment before a final `/source` or
 `/edit`, the Share link adds `?dd_render=1` so it keeps opening the rendered
 bookmark. Bare IDs `source` and `edit` use their ordinary Share URLs.
 
-When the saved-page store rejects a skill ID, or a saved bookmark occupies the
-skill page's `/app` alias, Share and View Source stay on the explicit skill
+When the saved-page store rejects a skill ID, or a saved bookmark or provider
+occupies the skill page's `/app` alias, Share and View Source stay on the explicit skill
 route. The same applies when a child skill owns the longer `/app` prefix of an
 explicit parent dashboard route. Nested skill names retain every segment, and
 dispatch resolves the longest installed skill prefix. View Source uses
