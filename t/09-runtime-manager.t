@@ -9242,6 +9242,7 @@ SKIP: {
         }
         die "i617 cleanup: worker $worker still standing after its checked KILL\n"
           if !$gone;
+        Developer::Dashboard::GoRoutine::wait_process($worker);
     };
     my $identity = { name => 'hostile479g.collector', loop_pid => 613_199 };
 

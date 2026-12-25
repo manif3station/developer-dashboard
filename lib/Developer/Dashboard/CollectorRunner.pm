@@ -731,7 +731,13 @@ sub _start_windows_loop_process {
         warn "Collector loop $pid for '$name' lost its readable start token; no record will be published, proceeding without a record\n";
         return $pid;
     }
-    for my $key (qw(startticks starttime runtime home kind)) {
+    my $generation_matches = _tokens_exact(
+        { ticks => $identity{startticks}, started => $identity{starttime} },
+        { ticks => $verified_identity{startticks}, started => $verified_identity{starttime} },
+    );
+    die "Collector loop $pid identity changed before publication; refusing to claim a replacement generation\n"
+      if !$generation_matches;
+    for my $key (qw(runtime home kind)) {
         next if !defined $identity{$key} && !defined $verified_identity{$key};
         die "Collector loop $pid identity changed before publication; refusing to claim a replacement generation\n"
           if !defined $identity{$key} || !defined $verified_identity{$key}

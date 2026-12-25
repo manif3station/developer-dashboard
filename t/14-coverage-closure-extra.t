@@ -167,10 +167,10 @@ END { _i617_end_child($_) for keys %i617_child_token }
 sub _i617_record_exact {
     my ( $record, $pid, $live ) = @_;
     return 0 if ref $record ne 'HASH' || ( $record->{pid} // 0 ) != $pid;
-    my @fields = grep { defined $live->{$_} } qw(startticks starttime);
-    return 0 if !@fields;
-    return 0 if grep { !defined $record->{$_} || "$record->{$_}" ne "$live->{$_}" } @fields;
-    return 1;
+    return Developer::Dashboard::CollectorRunner::_tokens_exact(
+        { ticks => $record->{startticks}, started => $record->{starttime} },
+        { ticks => $live->{startticks},   started => $live->{starttime} },
+    );
 }
 
 # _i617_raw_loop_state($runner, $name, \%record)

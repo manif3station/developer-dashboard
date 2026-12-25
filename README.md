@@ -820,6 +820,23 @@ instead of leaving that pid tokenless. If the stop-time record census or ajax
 record directory, file or liveness check fails, the naming pass reports the
 error rather than claiming that the scan completed cleanly.
 
+When a complete web state record has been published but its pidfile write
+fails, the command reports the pidfile error and keeps the complete state
+record available for discovery. It does not terminate the recorded listener.
+If the state record itself fails to publish, teardown is limited to the
+spawned process family identified by its captured identity anchor. A source
+file that cannot be unlinked after a complete state overwrite produces a
+visible cleanup warning; it does not turn the committed target into a failed
+publication.
+
+An active `starting` record is not reported as an already-running service to
+a concurrent start. Unresolved family claims remain in web state through
+discovery and cleanup until their generation is positively known to be gone.
+The all-scope stop performs its legacy-record census before collector teardown.
+If that census fails, it still attempts collector and web teardown and then
+reports the census failure. A collector-only stop does not depend on the web
+and ajax census.
+
 Restart the local app and configured collector loops:
 
     d2 restart

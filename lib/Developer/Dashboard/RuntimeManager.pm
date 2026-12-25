@@ -844,7 +844,7 @@ sub _complete_record_or_no_pid {
 sub _name_unproven_identity_records {
     my ($self) = @_;
     return 1 if !ref $self || !$self->{paths};
-    my @records = $self->_identity_records;
+    my @records = $self->_identity_records( strict => 1 );
     if ( $self->{files} ) {
         my $dir = $self->{files}->ajax_spawn_records_dir;
         die "Unable to resolve ajax spawn record directory\n" if !defined $dir || $dir eq '';
@@ -1116,9 +1116,11 @@ sub _refuse_start_over_standing_record {
 
 
 # _publish_spawned_web_state($state, $spawn_pid, $anchor)
-# Writes one complete listener record and its pidfile. If either publication
-# fails, ends only the spawned family identified by its anchor and reports both
-# publication and cleanup errors.
+# Writes one complete listener record and its pidfile. If the state record
+# fails, ends only the spawned family identified by its anchor and reports
+# publication and teardown errors. If the state record commits but pidfile
+# publication fails, leaves that complete state discoverable and fails without
+# terminating the recorded listener.
 # Input: state hash, spawned root pid, and captured identity anchor.
 # Output: published listener pid or a qualified error.
 sub _publish_spawned_web_state {
@@ -1144,10 +1146,10 @@ sub _publish_spawned_web_state {
 
     my $publish_error = $@ || 'unknown web state publication failure';
     chomp $publish_error;
-    die "Unable to publish dashboard web identity for spawned process $spawn_pid: "
-      . "$publish_error; complete listener state remains published without a pidfile\n"
-      if $state_published;
-
+    if ($state_published) {
+        die "Unable to publish dashboard web identity for spawned process $spawn_pid: "
+          . "$publish_error; complete listener state remains published for discovery\n";
+    }
     my $cleanup_status;
     my $cleanup_ok = eval {
         $cleanup_status = $self->_terminate_spawned_web_child( $spawn_pid, $anchor );
@@ -1760,12 +1762,42 @@ sub _web_state_with_endpoint {
 # never as a filter over the answer, where it would discard a
 # recorded serve on an unconfigured port (t/09 test 366).
 # Unscoped callers keep the established discovery.
+# A live starting record is not reported as a running service, and unresolved
+# orphan-family claims remain persisted until their generation is known gone.
 # Output: web state hash reference or undef.
 sub running_web {
     my ( $self, %args ) = @_;
 
     my ( $settled, $unresolved ) = $self->_read_settled_web_state;
     my $state = $settled || {};
+    if ( ( $state->{status} // '' ) eq 'starting'
+        && defined $state->{pid} && $state->{pid} =~ /\A\d+\z/ && $state->{pid} > 0
+        && $self->_pid_is_running( $state->{pid} )
+        && $self->_same_pid_namespace( $state->{pid} ) )
+    {
+        return;
+    }
+    my @saved_claims = ref $state->{unproven_family} eq 'ARRAY'
+      ? @{ $state->{unproven_family} } : ();
+    my @retained_claims;
+    for my $claim (@saved_claims) {
+        next if ref $claim ne 'HASH' || !defined $claim->{pid}
+          || $claim->{pid} !~ /\A\d+\z/ || $claim->{pid} < 1;
+        my $claim_pid = $claim->{pid} + 0;
+        next if !$self->_pid_is_running($claim_pid);
+        my $snapshot = $self->_pack_identity_snapshot(
+            { ticks => $claim->{startticks}, started => $claim->{starttime} } );
+        my $generation = defined $snapshot
+          ? $self->_generation_state( { $claim_pid => $snapshot }, $claim_pid )
+          : 'unknown';
+        next if $generation eq 'changed';
+        push @retained_claims, { %$claim };
+    }
+    if ( @retained_claims != @saved_claims ) {
+        $state = { %$state, unproven_family => \@retained_claims };
+        $self->_write_web_state($state);
+    }
+    my $unproven_claim_held = @retained_claims ? 1 : 0;
     if ( my $pid = $self->{files}->read('web_pid') ) {
         chomp $pid;
         $pid = $self->_normalized_process_id($pid);
@@ -1826,7 +1858,7 @@ sub running_web {
         };
     }
 
-    my $record_held = 0;
+    my $record_held = $unproven_claim_held;
     if ( ( $state->{status} || '' ) eq 'running' ) {
         my @listener_pids = $self->_listener_pids_from_state($state);
 
@@ -1845,7 +1877,7 @@ sub running_web {
         # nothing for it, but deleting the record here threw
         # away the identity a stop is answerable for and
         # reported a clean slate over a held port.
-        $record_held = grep { !$proven->{$_} } @listener_pids;
+        $record_held ||= grep { !$proven->{$_} } @listener_pids;
         @listener_pids = grep { $proven->{$_} } @listener_pids;
         if (@listener_pids) {
             # The pid this synthesis hands back is the one a later stop
@@ -1881,6 +1913,8 @@ sub running_web {
     # A state file that exists but never yielded a usable payload is evidence of
     # nothing. Removing it here would destroy the persisted identity of a service
     # this probe merely failed to observe, so leave the files for the next read.
+    warn "d2: retaining unresolved process-family claim(s) after web discovery found no usable listener\n"
+      if $unproven_claim_held && !$unresolved;
     return if $unresolved || $record_held;
 
     $self->_cleanup_web_files;
@@ -2136,12 +2170,13 @@ sub _confirm_listener_generation {
     return $held;
 }
 
-# _identity_records()
+# _identity_records(%opts)
 # Every record this runtime wrote that can prove a pid:
 # the web state and the ajax spawn records.
-# Input: none. Output: list of record hash references.
+# Input: optional strict flag. Output: list of record hash references; strict
+# reads propagate state and directory errors for naming passes.
 sub _identity_records {
-    my ($self) = @_;
+    my ( $self, %opts ) = @_;
     return () if !ref $self;
     my @records;
 
@@ -2160,11 +2195,17 @@ sub _identity_records {
           && $rec->{kind} ne $kind;
         push @records, { %$rec, kind => $kind };
     };
-    $admit->( scalar eval { $self->web_state }, 'serve' );
-    $admit->( scalar eval { $self->_collector_supervisor_state },
-        'collector-supervisor' );
-    $admit->( $_, 'ajax' )
-      for $self->{files} ? eval { $self->_read_ajax_spawn_records } : ();
+    if ( $opts{strict} ) {
+        $admit->( scalar $self->web_state, 'serve' );
+        $admit->( scalar $self->_collector_supervisor_state, 'collector-supervisor' );
+    }
+    else {
+        $admit->( scalar eval { $self->web_state }, 'serve' );
+        $admit->( scalar eval { $self->_collector_supervisor_state },
+            'collector-supervisor' );
+        $admit->( $_, 'ajax' )
+          for $self->{files} ? eval { $self->_read_ajax_spawn_records } : ();
+    }
 
     # Issue 479 hostile eight: collector loop records stand
     # in the set too. They stood in none, so a token-exact
@@ -2179,10 +2220,39 @@ sub _identity_records {
     # loop record proves nobody and never fails the gate.
     if ( $self->{paths} ) {
         my %name;
-        $name{$_} = 1 for eval { $self->_configured_collector_names };
-        my $root = eval { $self->{paths}->collectors_root };
-        if ( defined $root && -d $root && opendir( my $dh, $root ) ) {
-            for my $entry ( readdir $dh ) {
+        if ( $opts{strict} ) {
+            $name{$_} = 1 for $self->_configured_collector_names;
+        }
+        else {
+            $name{$_} = 1 for eval { $self->_configured_collector_names };
+        }
+        my $root = $opts{strict} ? $self->{paths}->collectors_root
+                                 : eval { $self->{paths}->collectors_root };
+        die "Collector records path is not a directory: $root\n"
+          if $opts{strict} && defined $root && ( -e $root || -l $root ) && !-d $root;
+        my $dh;
+        if ( defined $root && -d $root ) {
+            if ( !opendir( $dh, $root ) ) {
+                die "Unable to read collector records directory $root: $!\n" if $opts{strict};
+            }
+        }
+        if ($dh) {
+            my @entries;
+            if ( $opts{strict} ) {
+                while (1) {
+                    $! = 0;
+                    my $entry = readdir $dh;
+                    if ( !defined $entry ) {
+                        die "Unable to finish reading collector records directory $root: $!\n" if $!;
+                        last;
+                    }
+                    push @entries, $entry;
+                }
+            }
+            else {
+                @entries = readdir $dh;
+            }
+            for my $entry (@entries) {
                 next if $entry =~ /\A\.\.?\z/;
                 my $entry_path = File::Spec->catfile( $root, $entry );
                 if ( -d $entry_path ) {
@@ -2191,22 +2261,36 @@ sub _identity_records {
                 }
                 if ( $entry =~ /\A(.+)\.pid\z/ ) { $name{$1} = 1; next; }
             }
-            closedir $dh;
+            closedir $dh or die "Unable to close collector records directory $root: $!\n"
+              if $opts{strict};
+            closedir $dh if !$opts{strict};
         }
         for my $name ( sort keys %name ) {
             my $rec;
-            if ( $self->{runner} && eval { $self->{runner}->can('loop_state') } ) {
-                $rec = eval { $self->{runner}->loop_state($name) };
+            if ( $self->{runner} && ( $opts{strict}
+                    ? $self->{runner}->can('loop_state')
+                    : eval { $self->{runner}->can('loop_state') } ) ) {
+                $rec = $opts{strict} ? $self->{runner}->loop_state($name)
+                                     : eval { $self->{runner}->loop_state($name) };
             }
             if ( ref $rec ne 'HASH' && defined $root ) {
                 my $file = File::Spec->catfile( $root, $name, 'loop.json' );
-                $rec = eval {
-                    open my $fh, '<', $file or die $!;
+                if ( $opts{strict} && -e $file ) {
+                    open my $fh, '<', $file or die "Unable to read collector loop record $file: $!\n";
                     local $/;
                     my $payload = scalar <$fh>;
-                    CORE::close $fh;
-                    json_decode_stored($payload);
-                };
+                    CORE::close $fh or die "Unable to close collector loop record $file: $!\n";
+                    $rec = json_decode_stored($payload);
+                }
+                elsif ( !$opts{strict} ) {
+                    $rec = eval {
+                        open my $fh, '<', $file or die $!;
+                        local $/;
+                        my $payload = scalar <$fh>;
+                        CORE::close $fh;
+                        json_decode_stored($payload);
+                    };
+                }
             }
             next if ref $rec ne 'HASH';
 
@@ -2786,9 +2870,40 @@ sub _identity_snapshot {
     for my $pid ( grep { defined $_ && /^\d+$/ } @pids ) {
         my $token = defined $rows ? $self->_identity_token( $pid, $rows )
                                    : $self->_identity_token($pid);
-        $snapshot{$pid} = $token ? ( $token->{ticks} // $token->{started} ) : undef;
+        $snapshot{$pid} = $self->_pack_identity_snapshot($token);
     }
     return \%snapshot;
+}
+
+# _pack_identity_snapshot($token)
+# Keeps both the raw start ticks and creation epoch, when
+# readable, in one private snapshot value for later
+# ticks-first comparison with an epoch fallback.
+# Input: token hash reference or undef. Output: packed
+# string, or undef when neither token is usable.
+sub _pack_identity_snapshot {
+    my ( $self, $token ) = @_;
+    return undef if ref $token ne 'HASH';
+    my @parts;
+    push @parts, "ticks=$token->{ticks}"
+      if defined $token->{ticks} && $token->{ticks} =~ /\A\d+\z/;
+    push @parts, "started=$token->{started}"
+      if defined $token->{started} && $token->{started} =~ /\A\d+\z/;
+    return @parts ? join( ';', @parts ) : undef;
+}
+
+# _identity_snapshot_key($packed)
+# Produces the stable generation key from a packed snapshot.
+# Raw ticks win; creation epoch is used only when ticks are
+# unavailable. Input: packed snapshot or undef. Output:
+# typed key, or undef.
+sub _identity_snapshot_key {
+    my ( $self, $packed ) = @_;
+    return undef if !defined $packed;
+    my %parts = map { split /=/, $_, 2 } grep { /=/ } split /;/, $packed;
+    return "ticks:$parts{ticks}" if defined $parts{ticks};
+    return "started:$parts{started}" if defined $parts{started};
+    return undef;
 }
 
 # _identity_unchanged($snapshot, @pids)
@@ -2802,9 +2917,29 @@ sub _identity_unchanged {
     my $now = $self->_identity_snapshot(@pids);
     return grep {
         defined $snapshot->{$_}
-          ? ( defined $now->{$_} && $now->{$_} eq $snapshot->{$_} )
+          ? ( $self->_identity_snapshot_relation( $snapshot->{$_}, $now->{$_} ) eq 'same' )
           : ( $opts->{kind} && $self->_proven_own_pid( $_, %$opts ) )
     } @pids;
+}
+
+# _identity_snapshot_relation($one, $other)
+# Compares two packed identity snapshots by the finest
+# stamp both carry. Raw ticks decide where both sides have
+# them; creation epoch is the fallback. Incomparable or
+# unreadable snapshots remain unknown, never a positive
+# generation change.
+# Input: two packed snapshots or undef. Output: same,
+# changed or unknown.
+sub _identity_snapshot_relation {
+    my ( $self, $one, $other ) = @_;
+    return 'unknown' if !defined $one || !defined $other;
+    my %one = map { split /=/, $_, 2 } grep { /=/ } split /;/, $one;
+    my %other = map { split /=/, $_, 2 } grep { /=/ } split /;/, $other;
+    for my $key (qw(ticks started)) {
+        next if !defined $one{$key} || !defined $other{$key};
+        return $one{$key} eq $other{$key} ? 'same' : 'changed';
+    }
+    return 'unknown';
 }
 
 # _generation_state($snapshot, $pid, %opts)
@@ -2821,8 +2956,7 @@ sub _generation_state {
     my ( $self, $snapshot, $pid, %opts ) = @_;
     if ( defined $snapshot->{$pid} ) {
         my $now = $self->_identity_snapshot($pid)->{$pid};
-        return 'unknown' if !defined $now;
-        return $now eq $snapshot->{$pid} ? 'same' : 'changed';
+        return $self->_identity_snapshot_relation( $snapshot->{$pid}, $now );
     }
     # No kind asked is no kindless proof: unknown, which a
     # standing judgement retains exactly as same.
@@ -3179,13 +3313,15 @@ sub _capture_proven_serve_family {
         my $token = $row ? ( $row->{ticks} // $row->{started} ) : undef;
         if ( $proven->{$candidate} ) {
             next if !defined $token;
-            $snapshot->{$candidate} = "$token";
+            $snapshot->{$candidate} = $self->_pack_identity_snapshot(
+                { ticks => $row->{ticks}, started => $row->{started} } );
             push @captured, $candidate;
             next;
         }
         push @$unproven, $candidate;
         if ( defined $token ) {
-            $snapshot->{$candidate} = "$token";
+            $snapshot->{$candidate} = $self->_pack_identity_snapshot(
+                { ticks => $row->{ticks}, started => $row->{started} } );
             $tokens->{$candidate} = defined $row->{ticks}
               ? { startticks => "$row->{ticks}" }
               : { starttime => "$row->{started}" };
@@ -3321,7 +3457,8 @@ sub _complete_serve_family {
             my $row = $by_pid{$candidate};
             my $token = $row ? ( $row->{ticks} // $row->{started} ) : undef;
             if ( defined $token ) {
-                $snapshot->{$candidate} = "$token";
+                $snapshot->{$candidate} = $self->_pack_identity_snapshot(
+                    { ticks => $row->{ticks}, started => $row->{started} } );
                 $tokens->{$candidate} = defined $row->{ticks}
                   ? { startticks => "$row->{ticks}" }
                   : { starttime => "$row->{started}" };
@@ -3396,7 +3533,7 @@ sub stop_web {
         warn "d2 stop: websocket companion not proven stopped "
           . "($companion_error); record retained, web stop continues\n";
     }
-    $self->_name_unproven_identity_records;
+    $self->_name_unproven_identity_records unless $self->{_stop_all_identity_census_done};
     my $saved_state = $self->web_state || {};
     # Issue 479: a stop ends its own serve only. The sweeps
     # below used to run box-wide - every titled web and
@@ -3527,8 +3664,8 @@ sub stop_web {
         for my $family_pid ( keys %unprovable_family_tokens ) {
             my $token = $unprovable_family_tokens{$family_pid};
             next if exists $snapshot->{$family_pid};
-            $snapshot->{$family_pid} = defined $token->{startticks}
-              ? $token->{startticks} : $token->{starttime};
+            $snapshot->{$family_pid} = $self->_pack_identity_snapshot(
+                { ticks => $token->{startticks}, started => $token->{starttime} } );
         }
         my %seen;
         # Unknown is standing: a token that stopped reading
@@ -4750,7 +4887,7 @@ sub _stop_web_late_generations {
             my $snapshot =
               $self->_identity_snapshot( @standing, @starters, @listeners,
                 keys %admitted, keys %seed_generation );
-            $ticks_of{$_} = $snapshot->{$_}
+            $ticks_of{$_} = $self->_identity_snapshot_key( $snapshot->{$_} )
               for grep { defined $snapshot->{$_} } keys %$snapshot;
         }
         my $genkey = sub {
@@ -7187,17 +7324,36 @@ sub _collector_stop_fallback_names {
 }
 
 # stop_all(%args)
-# Stops the web service and all managed collectors.
+# Names legacy identities before stopping managed collectors,
+# then stops collectors and the web service. An identity-census
+# failure is reported after both teardown attempts, so it cannot
+# block the independent collector cleanup.
 # Input: optional progress callback and structured flag for collector results.
 # Output: hash reference describing the web and collector stop results.
 sub stop_all {
     my ( $self, %args ) = @_;
+    my $census_ok = eval { $self->_name_unproven_identity_records; 1 };
+    my $census_error = $census_ok ? undef : ( $@ || 'unknown identity census failure' );
     my @collectors = $self->stop_collectors(
         progress => $args{progress},
         ( $args{structured} ? ( structured => 1 ) : () ),
     );
+    my ( $web_pid, $web_ok, $web_error );
+    $web_ok = eval {
+        local $self->{_stop_all_identity_census_done} = 1;
+        $web_pid = $self->stop_web( progress => $args{progress} );
+        1;
+    };
+    $web_error = $@ || 'unknown web stop failure' if !$web_ok;
+    if ( defined $census_error || defined $web_error ) {
+        chomp $census_error if defined $census_error;
+        chomp $web_error if defined $web_error;
+        die join( '; ', grep { defined && $_ ne '' }
+            ( defined $census_error ? "identity census failed: $census_error" : undef,
+              defined $web_error ? "web stop failed: $web_error" : undef ) ) . "\n";
+    }
     return {
-        web_pid    => $self->stop_web( progress => $args{progress} ),
+        web_pid    => $web_pid,
         collectors => \@collectors,
     };
 }
@@ -7291,7 +7447,6 @@ sub stop_target {
         collectors => [],
     );
 
-    $self->_name_unproven_identity_records;
     if ( $scope eq 'web' ) {
         my $pid = $self->stop_web( progress => $args{progress} );
         $result{web_pid} = $pid;
@@ -8026,7 +8181,13 @@ sub _start_collector_supervisor {
         warn "Collector supervisor $pid lost its readable start token; no record will be published, proceeding without a record\n";
         return $pid;
     }
-    for my $key (qw(startticks starttime runtime home kind)) {
+    my $generation_matches = Developer::Dashboard::CollectorRunner::_tokens_exact(
+        { ticks => $identity{startticks}, started => $identity{starttime} },
+        { ticks => $verified_identity{startticks}, started => $verified_identity{starttime} },
+    );
+    die "Collector supervisor $pid identity changed before publication; refusing to claim a replacement generation\n"
+      if !$generation_matches;
+    for my $key (qw(runtime home kind)) {
         next if !defined $identity{$key} && !defined $verified_identity{$key};
         die "Collector supervisor $pid identity changed before publication; refusing to claim a replacement generation\n"
           if !defined $identity{$key} || !defined $verified_identity{$key}
@@ -9083,6 +9244,14 @@ sub _stop_collector_supervisor {
 # Output: supervisor pid integer or undef.
 sub _collector_supervisor_running {
     my ($self) = @_;
+    my $state = $self->_collector_supervisor_state;
+    if ( ref $state eq 'HASH' && defined $state->{pid}
+        && $state->{pid} =~ /\A\d+\z/ && $state->{pid} > 0
+        && kill( 0, $state->{pid} ) && $self->_same_pid_namespace( $state->{pid} )
+        && $self->_is_collector_supervisor( $state->{pid} ) )
+    {
+        return $state->{pid} + 0;
+    }
     my $pidfile = $self->_collector_supervisor_pidfile;
     return if !-f $pidfile;
     open my $fh, '<', $pidfile or die "Unable to read $pidfile: $!";
@@ -9928,7 +10097,8 @@ sub _pending_web_state_file {
 }
 
 # _write_web_state($state)
-# Atomically persists the web service state snapshot.
+# Atomically persists the web service state snapshot and carries forward
+# unresolved process-family claims unless the new payload supplies them.
 # Input: state hash reference.
 # Output: true value.
 sub _write_web_state {
@@ -9941,12 +10111,20 @@ sub _write_web_state {
     # same pid without identity fields keeps the token and
     # scope the spawner recorded; it never mints proof for
     # a pid no record named.
-    if ( $payload->{pid} && !defined $payload->{startticks}
-        && !defined $payload->{starttime} )
-    {
+    if ( $payload->{pid} ) {
         my $existing = eval { $self->web_state };
         if ( ref $existing eq 'HASH'
-            && ( $existing->{pid} // 0 ) == $payload->{pid} )
+            && !exists $payload->{unproven_family}
+            && ref $existing->{unproven_family} eq 'ARRAY'
+            && @{ $existing->{unproven_family} } )
+        {
+            $payload = { %$payload };
+            $payload->{unproven_family} = [ map { +{%$_} }
+                grep { ref $_ eq 'HASH' } @{ $existing->{unproven_family} } ];
+        }
+        if ( ref $existing eq 'HASH'
+            && ( $existing->{pid} // 0 ) == $payload->{pid}
+            && !defined $payload->{startticks} && !defined $payload->{starttime} )
         {
             $payload = { %$payload };
             for my $key (qw(startticks starttime runtime home kind)) {
@@ -10012,7 +10190,8 @@ sub _replace_path_via_powershell {
 #         warning naming it and the OS error, and the cleanup carries on with the next
 #         file (item 44, Option B): a stale file left behind must never
 #         be silent, and a failed removal must never abort the stop or
-#         start that called the cleanup.
+#         start that called the cleanup. If unresolved family claims remain,
+#         their state is retained while the web pidfile is removed.
 sub _cleanup_web_files {
     my ($self) = @_;
     # A companion bind failure recorded by an earlier serve
@@ -10024,6 +10203,19 @@ sub _cleanup_web_files {
     if ( defined $bind_failure ) {
         unlink $bind_failure if -f $bind_failure;
         unlink "$bind_failure.fallback" if -f "$bind_failure.fallback";
+    }
+    my $state = $self->web_state;
+    my @claims = ref $state eq 'HASH' && ref $state->{unproven_family} eq 'ARRAY'
+      ? grep { ref $_ eq 'HASH' } @{ $state->{unproven_family} } : ();
+    if (@claims) {
+        if ( !defined $self->{files}->remove('web_pid') ) {
+            my $file = $self->{files}->resolve_file('web_pid');
+            my $reason = $self->{files}->last_remove_error || 'unknown error';
+            warn "Unable to remove $file while retaining process-family claims: $reason\n";
+        }
+        $self->_write_web_state( { unproven_family => [ map { +{%$_} } @claims ] } );
+        warn "d2: retained unresolved process-family claims in web state during cleanup\n";
+        return 1;
     }
     for my $name (qw(web_pid web_state)) {
         next if defined $self->{files}->remove($name);
@@ -10463,8 +10655,7 @@ sub _pkill_perl {
             next if $floor->($pid);
             my $was = $identity{$pid} || {};
             if ( defined $was->{token}
-                && ( !defined $now_tokens->{$pid}
-                    || "$now_tokens->{$pid}" ne "$was->{token}" ) )
+                && $self->_identity_snapshot_relation( $was->{token}, $now_tokens->{$pid} ) ne 'same' )
             {
                 warn "d2: pid $pid was recycled or unreadable during "
                   . "the grace; left standing\n";
@@ -12748,6 +12939,27 @@ instead of reusing the one already running.
 
 Construct and manage the dashboard runtime.
 
+=head2 prepare_serve_workers_start
+
+Prepare the current process as the starter for a web service launched with
+multiple workers. The method records the starter's PID, process start token,
+runtime and home scope, requested host and port, and C<starting> status before
+the helper starts. This lets the starter prove its own identity before the
+helper is available and prevents a neighbouring runtime from adopting it.
+
+The method accepts named C<host>, C<port> and C<workers> arguments and returns
+the starter PID. If neither process start token can be read, it warns and
+returns the PID without publishing a state record or pidfile, allowing the
+caller to continue to helper launch. In test mode, setting
+C<DD_TEST_HOLD_SERVE_WORKERS> creates a C<.held> file containing the PID and
+waits for the matching C<.release> file or the configured bounded timeout.
+
+Example:
+
+    my $starter_pid = $runtime->prepare_serve_workers_start(
+        host => '127.0.0.1', port => 7890, workers => 2,
+    );
+
 =for comment FULL-POD-DOC START
 
 =head2 start_named_collector
@@ -12767,6 +12979,16 @@ C<name> and an optional progress callback, and stops exactly that scope: the
 whole runtime, the web service, every collector, or the one named collector.
 Returns a hash reference naming the action, the scope, the target and what was
 stopped.
+
+=head2 stop_all
+
+Stops all managed collectors and the web service. It first performs the strict
+identity census that names legacy process records, then attempts collector
+teardown and web teardown even if that census fails. A census or web-stop error
+is reported after the teardown attempts; the method never returns a clean
+success after either error. It accepts an optional progress callback and a
+C<structured> flag for collector results, and returns a hash reference with
+C<web_pid> and the collector result list on success.
 
 =head2 restart_target
 

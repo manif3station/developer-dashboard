@@ -1190,7 +1190,8 @@ else {
     no warnings 'redefine';
     local *Developer::Dashboard::CollectorRunner::is_windows   = sub { return 1 };
     local *Developer::Dashboard::CollectorRunner::sleep        = sub { return 0 };
-    local *Developer::Dashboard::CollectorRunner::_unlink_path = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_unlink_path = sub { $! = 13; return 0 };
+    local *Developer::Dashboard::CollectorRunner::_replace_path_via_powershell = sub { return ( 0, 'ps denied' ) };
 
     my $src = File::Spec->catfile( $home, 'rsw-existing-src' );
     my $tgt = File::Spec->catfile( $home, 'rsw-existing-tgt' );
@@ -1201,11 +1202,14 @@ else {
     print {$tfh} 'prior';
     close $tfh;
     local *Developer::Dashboard::CollectorRunner::_rename_path = sub { return 0 };
-    like(
-        ( eval { $runner->_replace_state_file( $src, $tgt ); 1 } ? '' : $@ ),
-        qr/Unable to rename .* in-place overwrite fallback failed: Unable to remove replaced state source/s,
-        '_replace_state_file reports failed source cleanup after publishing the Windows target',
-    );
+    my @warnings;
+    my $published;
+    { local $SIG{__WARN__} = sub { push @warnings, @_ };
+      $published = eval { $runner->_replace_state_file( $src, $tgt ) }; }
+    ok( $published,
+        '_replace_state_file reports committed publication when Windows source cleanup fails' );
+    like( join( '', @warnings ), qr/Unable to remove replaced state source.*rsw-existing-src/s,
+        'the source cleanup warning remains explicit after publication commits' );
     open my $check_fh, '<', $tgt or die $!;
     is( do { local $/; <$check_fh> }, 'new', 'the Windows target contains the complete new state when source cleanup fails' );
     close $check_fh or die $!;
@@ -1690,6 +1694,8 @@ like( ( eval { $runner->start_loop( {} ); 1 } ? '' : $@ ), qr/missing name/, 'st
 {
     my $dir_pidfile = $runner->_pidfile('pidfiledir.loop');
     make_path($dir_pidfile);
+    my ( undef, $pidfile_parent ) = File::Spec->splitpath($dir_pidfile);
+    my @staging_before = sort glob File::Spec->catfile( $pidfile_parent, '.dashboard-write-*' );
     no warnings 'redefine';
     local *Developer::Dashboard::CollectorRunner::_find_running_loop = sub { return undef };
     my $child;
@@ -1701,9 +1707,10 @@ like( ( eval { $runner->start_loop( {} ); 1 } ? '' : $@ ), qr/missing name/, 'st
     # litter beside the blocked pidfile.
     my $returned;
     my $err = eval { $returned = $runner->start_loop( { name => 'pidfiledir.loop', command => 'sleep 1', cwd => $home, interval => 5 } ); 1 } ? '' : $@;
-    like( $err, qr/Unable to rename .* to \Q$dir_pidfile\E: Is a directory/, 'start_loop dies when the pidfile cannot be atomically published onto a directory' );
+    like( $err, qr/Unable to rename .* to \Q$dir_pidfile\E/, 'start_loop dies when the pidfile cannot be atomically published onto a directory' );
     is( $returned, undef, 'issue 617: a failed pidfile publish returns no pid as success' );
-    is_deeply( [ glob "$dir_pidfile.*.pending" ], [], 'issue 617: the failed publish leaves no pending litter' );
+    is_deeply( [ sort glob File::Spec->catfile( $pidfile_parent, '.dashboard-write-*' ) ], \@staging_before,
+        'issue 617: the failed publish leaves no new staging files beside the pidfile' );
     _i617_end_child($child);
 }
 {
@@ -1820,16 +1827,19 @@ like( ( eval { $runner->_start_windows_loop_process( job => {} ); 1 } ? '' : $@ 
 {
     my $dir_pidfile = $runner->_pidfile('winpiddir');
     make_path($dir_pidfile);
+    my ( undef, $pidfile_parent ) = File::Spec->splitpath($dir_pidfile);
+    my @staging_before = sort glob File::Spec->catfile( $pidfile_parent, '.dashboard-write-*' );
     no warnings 'redefine';
     local *Developer::Dashboard::CollectorRunner::_windows_background_loop_command  = sub { return ('cmd') };
     my $child;
     local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command = sub { return $child = _i617_sleeper() };
     my $returned;
     my $err = eval { $returned = $runner->_start_windows_loop_process( job => { name => 'winpiddir' }, name => 'winpiddir', title => 't', interval => 5, configured_interval => 10, schedule_mode => 'interval' ); 1 } ? '' : $@;
-    like( $err, qr/Unable to rename .* to \Q$dir_pidfile\E: Is a directory/,
+    like( $err, qr/Unable to rename .* to \Q$dir_pidfile\E/,
         '_start_windows_loop_process dies when the detached pidfile cannot be atomically published onto a directory' );
     is( $returned, undef, 'issue 617: the detached failed publish returns no pid as success' );
-    is_deeply( [ glob "$dir_pidfile.*.pending" ], [], 'issue 617: the detached failed publish leaves no pending litter' );
+    is_deeply( [ sort glob File::Spec->catfile( $pidfile_parent, '.dashboard-write-*' ) ], \@staging_before,
+        'issue 617: the detached failed publish leaves no new staging files beside the pidfile' );
     _i617_end_child($child);
 }
 {

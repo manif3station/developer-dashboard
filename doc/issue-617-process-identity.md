@@ -16,14 +16,21 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   proven identity.
 - State-file publication checks write and close errors before replacing the
   prior record. If a later pid-file write fails after a complete state record
-  was published, that complete record remains the authority for the process.
+  was published, that complete record remains discoverable and authoritative;
+  the failure is reported without terminating the recorded listener.
+- If the state record itself cannot be published, teardown is limited to the
+  spawned generation identified by its captured anchor. If the complete state
+  record already committed, cleanup does not signal that listener.
+- A source-file unlink failure after a complete in-place state write is a
+  cleanup warning, not a failed publication. The new target remains committed
+  and the pending source remains visible for later cleanup.
 - If a writer cannot establish whether a pid is live, it fails visibly and
   does not publish a tokenless record. The stop-time naming census reports
   record, ajax-directory, file and liveness errors; it never reports a clean
   scan after one of those reads fails.
-- A failed web spawn publication tears down only the spawned generation using
-  its captured identity anchor. It never tears down a separately discovered
-  listener.
+- A live `starting` record is not presented as a running service to a
+  concurrent start. Unresolved process-family claims survive web discovery and
+  state cleanup until the recorded generation is positively gone.
 
 ## Stop behaviour
 
@@ -40,6 +47,11 @@ replaces the older saved token. A positive generation mismatch releases the
 old claim; an unreadable identity remains unknown and therefore standing. A
 failure to persist claims emits a warning and preserves the prior complete
 state record.
+
+The all-scope stop names legacy records before stopping collectors. If that
+census fails, it still attempts collector and web teardown, then reports the
+census error instead of returning a clean result. A collector-only stop does
+not depend on the web or ajax identity census.
 
 ## Focused verification
 

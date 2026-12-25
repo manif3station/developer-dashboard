@@ -957,6 +957,203 @@ sub _tokenless_pid_standing {
 
 {
     my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    local *Developer::Dashboard::RuntimeManager::_name_unproven_identity_records = sub {
+        die "i617 web census unavailable\n";
+    };
+    local *Developer::Dashboard::RuntimeManager::stop_collectors = sub {
+        return ( { name => 'i617-independent', status => 'stopped' } );
+    };
+    my $result = $m->stop_target( scope => 'collector' );
+    ok( ref $result eq 'HASH' && @{$result->{collectors}} == 1
+          && $result->{collectors}[0]{name} eq 'i617-independent',
+        '617 hostile: an unavailable web census does not prevent independent collector stop dispatch' )
+      or diag 'stop_target did not return the independent collector result';
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    my @order;
+    local *Developer::Dashboard::RuntimeManager::_name_unproven_identity_records = sub {
+        push @order, 'census';
+        die "i617 stop-all census unavailable\n";
+    };
+    local *Developer::Dashboard::RuntimeManager::stop_collectors = sub {
+        push @order, 'collectors';
+        return ( { name => 'i617-independent', status => 'stopped' } );
+    };
+    local *Developer::Dashboard::RuntimeManager::stop_web = sub {
+        push @order, 'web';
+        return undef;
+    };
+    my ( $ok, $error ) = _captured617( sub { $m->stop_all } );
+    ok( !$ok && $error =~ /i617 stop-all census unavailable/
+          && join( ',', @order ) eq 'census,collectors,web',
+        '617 hostile: stop-all reports a census failure after attempting independent collector and web teardown' )
+      or diag "ok=" . ( $ok ? 1 : 0 ) . " error=$error order=" . join( ',', @order );
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    my ( $teardowns, $cleanups ) = ( 0, 0 );
+    my $real_file_write = \&Developer::Dashboard::FileRegistry::write;
+    local *Developer::Dashboard::RuntimeManager::_write_web_state = sub {
+        my ( $self, $state ) = @_;
+        $self->{files}->write( 'web_state', json_encode($state) );
+        return 1;
+    };
+    local *Developer::Dashboard::FileRegistry::write = sub {
+        die "i617 pidfile denied\n" if $_[1] eq 'web_pid';
+        return $real_file_write->(@_);
+    };
+    local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child = sub {
+        $teardowns++;
+        return 0;
+    };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { $cleanups++; return 1 };
+    my $state = {
+        pid => 424242, startticks => 700, runtime => $m->{paths}->state_root,
+        home => $m->{paths}->home, kind => 'serve', status => 'running', port => 7890,
+    };
+    my ( $ok, $error ) = _captured617( sub {
+        $m->_publish_spawned_web_state( $state, 424242, { pid => 424242, ticks => 700 } );
+    } );
+    ok( !$ok && $teardowns == 0 && $cleanups == 0
+          && $error =~ /complete listener state remains published for discovery/,
+        '617 hostile: a web pidfile failure preserves its complete state record for discovery and does not tear down a recorded listener' )
+      or diag "teardowns=$teardowns cleanups=$cleanups error=$error";
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub {
+        return defined $_[1]{pid} ? ( $_[1]{pid} ) : ();
+    };
+    local *Developer::Dashboard::RuntimeManager::_identity_gate = sub {
+        return { map { $_ => 1 } @{ $_[1] || [] } };
+    };
+    local *Developer::Dashboard::RuntimeManager::_listener_master_pid = sub { return ( $_[1], 1 ) };
+    local *Developer::Dashboard::RuntimeManager::_preferred_listener_pid = sub { return $_[1] };
+    my $discovered = $m->running_web;
+    is( $discovered->{pid}, 424242,
+        '617 hostile: the committed state record discovers the listener after pidfile publication fails' )
+      or diag 'complete web state was not usable for listener discovery';
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub {
+        return { 424242 => 'ticks=700;started=201' };
+    };
+    is( $m->_generation_state( { 424242 => 'ticks=700;started=200' }, 424242 ), 'same',
+        '617 hostile: unchanged start ticks keep the same generation when the boot-derived epoch changes' );
+    local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub {
+        return { 424242 => 'ticks=701;started=200' };
+    };
+    is( $m->_generation_state( { 424242 => 'ticks=700;started=200' }, 424242 ), 'changed',
+        '617 hostile: a positive start-ticks mismatch still proves a changed generation' );
+    local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub {
+        return { 424242 => 'started=200' };
+    };
+    is( $m->_generation_state( { 424242 => 'ticks=700' }, 424242 ), 'unknown',
+        '617 hostile: a start-ticks snapshot is not declared changed by an incomparable epoch-only read' );
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    _write_raw( $m->{files}->web_state,
+        { pid => 424242, status => 'running', unproven_family => [ { pid => 424243, startticks => 700 } ] } );
+    $m->_write_web_state(
+        { pid => $$, status => 'running', port => 1, startticks => 701, runtime => $m->{paths}->state_root,
+          home => $m->{paths}->home, kind => 'serve' } );
+    my $state = $m->web_state;
+    ok( ( $state->{unproven_family}[0]{pid} // 0 ) == 424243
+          && ( $state->{unproven_family}[0]{startticks} // 0 ) == 700,
+        '617 hostile: a new web generation carries forward the unresolved orphan claim and its token' )
+      or diag 'web startup replaced the saved unproven family claim';
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    my $cleaned = 0;
+    local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub {
+        return ( { pid => $$, status => 'starting', startticks => 700 }, 0 );
+    };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { $cleaned++; return 1 };
+    my $running = $m->running_web;
+    ok( !defined $running && !$cleaned,
+        '617 hostile: a concurrent workers start does not treat a live starting record as a running service or clean it away' )
+      or diag "running=" . ( $running ? $running->{pid} : 'none' ) . " cleanup_calls=$cleaned";
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    my $cleaned = 0;
+    local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub {
+        return ( { pid => 424242, status => 'running', unproven_family => [
+            { pid => 424243, startticks => 700 },
+        ] }, 0 );
+    };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub {
+        return { 424243 => 'ticks=700;started=200' };
+    };
+    local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { $cleaned++; return 1 };
+    my $running = $m->running_web;
+    ok( !defined $running && !$cleaned,
+        '617 hostile: web discovery retains state while an unproven orphan generation still stands' )
+      or diag "running=" . ( $running ? $running->{pid} : 'none' ) . " cleanup_calls=$cleaned";
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    local *Developer::Dashboard::RuntimeManager::_collector_supervisor_state = sub {
+        return { pid => $$, startticks => 700, kind => 'collector-supervisor' };
+    };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_is_collector_supervisor = sub { return $_[1] == $$ };
+    my $running = $m->_collector_supervisor_running;
+    is( $running, $$,
+        '617 hostile: a complete supervisor state remains discoverable when pidfile publication failed' );
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    local *Developer::Dashboard::RuntimeManager::web_state = sub {
+        die "i617 web state unreadable\n";
+    };
+    my ( $ok, $error ) = _captured617( sub { $m->_name_unproven_identity_records } );
+    ok( !$ok && $error =~ /i617 web state unreadable/,
+        '617 hostile: an unreadable web state cannot be omitted from a clean identity census' )
+      or diag "ok=" . ( $ok ? 1 : 0 ) . " error=$error";
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, undef ) = _manager($h);
+    local *Developer::Dashboard::RuntimeManager::_collector_supervisor_state = sub {
+        die "i617 supervisor state unreadable\n";
+    };
+    my ( $ok, $error ) = _captured617( sub { $m->_name_unproven_identity_records } );
+    ok( !$ok && $error =~ /i617 supervisor state unreadable/,
+        '617 hostile: an unreadable supervisor state cannot be omitted from a clean identity census' )
+      or diag "ok=" . ( $ok ? 1 : 0 ) . " error=$error";
+}
+
+{
+    my $h = tempdir( CLEANUP => 1 );
     my ( $m, undef, $f ) = _manager($h);
     local *Developer::Dashboard::FileRegistry::ajax_spawn_records_dir = sub {
         die "i617 ajax record directory unavailable\n";
@@ -2229,7 +2426,7 @@ sub _with_unproven_gate617 {
             '617 hostile: a refused pre-TERM descendant never becomes signal authority' );
         is_deeply( \@unproven, [$child],
             '617 hostile: a refused pre-TERM descendant is retained by pid' );
-        is( $snapshot{$child}, '202',
+        is( $snapshot{$child}, 'ticks=202',
             '617 hostile: retained pre-TERM descendant carries its census token' );
         is( $tokens{$child}{startticks}, '202',
             '617 hostile: retained pre-TERM token is typed from that same census' );
@@ -2269,7 +2466,7 @@ sub _with_unproven_gate617 {
         local *Developer::Dashboard::RuntimeManager::_identity_gate = sub { {} };
         my ( $members, $unproven ) = $m->_complete_serve_family(
             [$root], \%snapshot, [$root], 1, \%tokens );
-        is( $snapshot{$child}, '202',
+        is( $snapshot{$child}, 'ticks=202',
             '617 hostile: current census token replaces old snapshot token' );
         is( $tokens{$child}{startticks}, '202',
             '617 hostile: persistence token follows the generation judged now' );
@@ -5055,15 +5252,13 @@ I617R
     }
 }
 
-# 617 CRLF prior (June, 20 Dec 2026): the deciding leg is
-# Windows, so this block skips nothing. A prior carrying
-# CRLF and bare LF, wholly failed publish (rename and
-# PowerShell denied, every target close faulted after the
-# real close), must stand byte-exact: a text-mode read and
-# restore turns the bare LF into CRLF on Windows and the
-# proven record is not the record that stood. Raw slurp
-# here, never _slurp617 (text). Child is a script file
-# with its own output file, no /bin/sh, forward slashes.
+# 617 CRLF source-cleanup case: the deciding leg is
+# Windows, so this block skips nothing. A successful raw
+# overwrite must stay committed when source cleanup fails;
+# the call must not misclassify the committed target as a
+# failed publication and tear down its live writer. Raw
+# slurp here, never _slurp617 (text). Child is a script
+# file with its own output file, no /bin/sh, forward slashes.
 {
     my $child617w = <<'I617W';
         our ( $TGT617W, $WFD617W );
@@ -5087,7 +5282,7 @@ I617R
                 return $r;
             };
             *CORE::GLOBAL::close = sub (;*) {
-                if ( @_ && defined fileno( $_[0] ) && $WFD617W->{ fileno( $_[0] ) } ) {
+                if ( $ENV{I617W_CLOSEFAULT} && @_ && defined fileno( $_[0] ) && $WFD617W->{ fileno( $_[0] ) } ) {
                     delete $WFD617W->{ fileno( $_[0] ) };
                     CORE::close( $_[0] );
                     print "I617W CLOSEFAULT\n";
@@ -5115,12 +5310,15 @@ I617R
         *Developer::Dashboard::CollectorRunner::_unlink_path = sub {
             my ($p) = $_[1];
             print "I617W UNLINK $p\n";
-            return 0 if index( $p, "$h/" ) != 0;
+            if ( $p eq $src ) {
+                $! = 13;
+                return 0;
+            }
             return CORE::unlink($p);
         };
         if ( $ARGV[3] ) {
             my @r = eval { $runner->_overwrite_state_file_in_place( $src, $tgt ) };
-            print "I617W HELPER " . ( $r[0] ? 1 : 0 ) . " $@\n";
+            print "I617W HELPER " . ( $r[0] ? 1 : 0 ) . " " . ( $r[1] // '' ) . " $@\n";
         }
         else {
             my $ok = eval { $runner->_replace_state_file( $src, $tgt ); 1 };
@@ -5139,26 +5337,28 @@ I617W
         my $h = tempdir( CLEANUP => 1 );
         $h =~ s{\\}{/}g;
         my $prior = "{\"pid\":9,\"ticks\":111}\r\nbare\nend\r\n";
-        _write_raw( "$h/state.pending", '{"pid":617}' );
+        _write_raw( "$h/state.pending", '{"pid":617,"state":"new"}' );
         _write_raw( "$h/state.json",    $prior );
         _write_raw( "$h/child.pl",      $child617w );
         local $ENV{PERL5LIB} = _child_perl5lib();
         system $^X, "-I$repo/lib", "-I$repo/blib/lib", "-I$repo/blib/arch",
           "$h/child.pl", $h, "$h/state.pending", "$h/state.json", $direct, "$h/out";
-        return ( $prior, $raw617w->("$h/state.json"), $raw617w->("$h/out") // '' );
+        return ( $prior, $raw617w->("$h/state.json"), $raw617w->("$h/out") // '', -e "$h/state.pending" );
     };
     {
-        my ( $prior, $got, $words ) = $run617w->(0);
-        ok( $words =~ /I617W CLOSEFAULT/ && $words =~ /I617W DIED/
-              && defined $got && $got eq $prior,
-            '617 CRLF: a CRLF and bare-LF prior stands byte-exact after a wholly failed replace, raw read and restore, on the Windows leg too' )
+        my ( $prior, $got, $words, $source_stands ) = $run617w->(0);
+        ok( $words =~ /I617W RESULT 1/
+              && defined $got && $got eq '{"pid":617,"state":"new"}'
+              && $source_stands,
+            '617 CRLF: a complete new record remains committed when Windows source cleanup fails, and the failure is not misreported as failed publication' )
           or diag "words=$words got=" . unpack( 'H*', $got // '' );
     }
     {
-        my ( $prior, $got, $words ) = $run617w->(1);
-        ok( $words =~ /I617W CLOSEFAULT/ && $words =~ /I617W HELPER 0/
-              && defined $got && $got eq $prior,
-            '617 CRLF helper: the in-place helper restores a CRLF and bare-LF prior byte-exact on failure' )
+        my ( $prior, $got, $words, $source_stands ) = $run617w->(1);
+        ok( $words =~ /I617W HELPER 1/ && $words =~ /Unable to remove replaced state source/
+              && defined $got && $got eq '{"pid":617,"state":"new"}'
+              && $source_stands,
+            '617 CRLF helper: the in-place helper reports committed publication and names failed source cleanup' )
           or diag "words=$words got=" . unpack( 'H*', $got // '' );
     }
 }

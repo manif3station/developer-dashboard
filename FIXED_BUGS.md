@@ -11,7 +11,10 @@
   previous state file intact. A failed pid-liveness probe aborts record
   publication rather than preserving a tokenless pid. Stop-time naming reports
   census, directory, record-file and liveness errors instead of silently
-  completing an incomplete scan.
+  completing an incomplete scan. If a web state record commits before its
+  pidfile write fails, discovery keeps using the complete state record and the
+  listener is not torn down. A source unlink failure after a complete in-place
+  state write is reported as cleanup, while the new target remains committed.
 
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling

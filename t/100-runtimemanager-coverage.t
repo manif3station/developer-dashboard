@@ -1778,9 +1778,12 @@ is( $manager->_descriptor_is_inherited_pipe(999999), 0, '_descriptor_is_inherite
     close $sfh;
     local *Developer::Dashboard::RuntimeManager::_unlink_path = sub { return 0 };
     my ( $ok, $err ) = $manager->_overwrite_state_file_in_place( $src, $tgt );
-    is( $ok, 0, '_overwrite_state_file_in_place reports failure when the source unlink fails' );
+    is( $ok, 1, '_overwrite_state_file_in_place reports committed publication when source cleanup fails' );
     like( $err, qr/Unable to remove replaced state source/, 'the source cleanup failure is explicit' );
     ok( -e $src, 'the pending source remains visible after the simulated unlink failure' );
+    open my $published_fh, '<', $tgt or die $!;
+    is( do { local $/; <$published_fh> }, 'payload2', 'the committed target retains the complete new payload after cleanup failure' );
+    close $published_fh or die $!;
     unlink $src;
 }
 
@@ -1843,14 +1846,20 @@ is( $manager->_descriptor_is_inherited_pipe(999999), 0, '_descriptor_is_inherite
     {
         my $src = File::Spec->catfile( $home, 'rsf-src-e' );
         my $tgt = File::Spec->catfile( $home, 'rsf-tgt-e' );
-        for my $p ( $src, $tgt ) { open my $fh, '>', $p or die $!; print {$fh} "e"; close $fh; }
+        open my $sfh, '>', $src or die $!; print {$sfh} 'new-payload'; close $sfh;
+        open my $tfh, '>', $tgt or die $!; print {$tfh} 'prior-payload'; close $tfh;
         local *Developer::Dashboard::RuntimeManager::_rename_path = sub { return 0 };
-        local *Developer::Dashboard::RuntimeManager::_unlink_path  = sub { return 0 };
-        my $err = eval { $manager->_replace_state_file( $src, $tgt ); 1 } ? '' : $@;
-        like( $err, qr/Unable to rename .* in-place overwrite fallback failed: Unable to remove replaced state source/s,
-            '_replace_state_file reports a failed source cleanup without deleting the published target' );
+        local *Developer::Dashboard::RuntimeManager::_replace_path_via_powershell = sub { return ( 0, 'ps denied' ) };
+        local *Developer::Dashboard::RuntimeManager::_unlink_path = sub { $! = 13; return 0 };
+        my @warnings;
+        my $published;
+        { local $SIG{__WARN__} = sub { push @warnings, @_ };
+          $published = eval { $manager->_replace_state_file( $src, $tgt ) }; }
+        is( $published, 1, '_replace_state_file reports committed publication despite source cleanup failure' );
+        like( join( '', @warnings ), qr/Unable to remove replaced state source.*rsf-src-e/s,
+            'the source cleanup failure remains explicit after publication commits' );
         open my $check_fh, '<', $tgt or die $!;
-        is( do { local $/; <$check_fh> }, 'e', '_replace_state_file preserves the published target when replacement fails' );
+        is( do { local $/; <$check_fh> }, 'new-payload', '_replace_state_file retains the complete committed target payload' );
         close $check_fh or die $!;
         unlink $src;
     }

@@ -285,7 +285,9 @@ sub _source_is_movable {
 # payload when Windows denies delete-or-move replacement but still permits a
 # direct overwrite.
 # Input: temporary source path and final state-file path.
-# Output: boolean success flag and optional failure text string.
+# Output: boolean publication flag and optional failure or cleanup text. A
+#         source unlink failure after a complete target write returns success,
+#         warns, and leaves the source path visible for later cleanup.
 sub _overwrite_state_file_in_place {
     my ( $self, $source, $target ) = @_;
     return ( 0, '' ) if !$self->is_windows;
@@ -348,8 +350,12 @@ sub _overwrite_state_file_in_place {
         }
         return ( 0, $reason );
     }
-    $self->_unlink_path($source)
-      or return ( 0, "Unable to remove replaced state source $source: $!" );
+    if ( !$self->_unlink_path($source) ) {
+        my $cleanup_error = $! || 'unknown cleanup error';
+        my $message = "Unable to remove replaced state source $source after committing target $target: $cleanup_error";
+        warn "$message\n";
+        return ( 1, $message );
+    }
     return ( 1, '' );
 }
 
