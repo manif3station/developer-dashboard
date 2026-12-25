@@ -6,6 +6,8 @@ use warnings;
 our $VERSION = '6.59';
 
 use File::Spec;
+use File::Basename qw(dirname);
+use File::Temp qw(tempfile);
 use File::Find ();
 use File::Path ();
 use Developer::Dashboard::Config ();
@@ -247,10 +249,26 @@ sub read {
 sub write {
     my ( $self, $name, $content ) = @_;
     my $file = $self->resolve_file($name);
-    open my $fh, '>', $file or die "Unable to write $file: $!";
-    print {$fh} defined $content ? $content : '';
-    close $fh;
-    $self->paths->secure_file_permissions($file);
+    my ( $fh, $tmp ) = tempfile(
+        '.dashboard-write-XXXXXXXX',
+        DIR    => dirname($file),
+        UNLINK => 0,
+    );
+    close $fh or do {
+        my $error = $!;
+        unlink $tmp;
+        die "Unable to close staging file $tmp for $file: $error";
+    };
+    my $written = eval {
+        $self->paths->atomic_write_secure(
+            $tmp, $file, defined $content ? $content : '' );
+        1;
+    };
+    if (!$written) {
+        my $error = $@ || "Unable to write $file";
+        unlink $tmp if -e $tmp;
+        die $error;
+    }
     return $file;
 }
 
@@ -421,7 +439,11 @@ Construct a registry bound to a path registry.
 
 =head2 resolve_file, read, write, append, touch, remove
 
-Resolve and manage named files.
+Resolve and manage named files. C<write> stages content beside its destination,
+secures the staging file, and atomically renames it into place. A failed write
+or close therefore leaves the previous destination intact instead of exposing
+a truncated file. File aliases remain supported, and the write target is the
+resolved alias path.
 
 resolve_file() (DD-1005, Q-184 option A) additionally creates a registered
 file alias's PARENT directory (with its own parents) on first resolution
