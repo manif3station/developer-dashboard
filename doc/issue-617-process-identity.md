@@ -57,8 +57,10 @@ warns and proceeds to helper launch without publishing a record or pidfile.
   generation.
 - An incomplete process-family census stays incomplete after a later complete
   census. Collector-loop discovery also considers a regular committed
-  `loop.json` when pidfile publication failed, and returns it only after the
-  live process matches its identity and runtime scope.
+  `loop.json` when pidfile publication failed or a stale pidfile names a
+  reaped predecessor. It returns the loop only after the live process matches
+  its identity and runtime scope, and does not remove the committed state
+  before that fallback check.
 - The late-generation watch compares the normalized process token captured
   during admission with the normalized poll token, while still excluding
   zombies. This avoids dropping a same-generation process when procfs exposes

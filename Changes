@@ -36,8 +36,10 @@ Unreleased
     record before adopting it as a running service. Signal shutdown reuses an
     already-held publication lock. An incomplete early family census stays
     incomplete after the final census. Collector discovery also recognises a
-    proven committed loop state when pidfile publication failed. Strict
-    identity census rejects existing malformed web and supervisor records.
+    proven committed loop state when pidfile publication failed or a stale
+    pidfile names its reaped predecessor; it checks that state before cleanup.
+    Strict identity census rejects existing malformed web and supervisor
+    records.
     Failed refreshes exclude a stale starting pid while allowing a separate
     proven listener, and never retry the lock through cleanup. Tokened family
     claims replace tokenless claims for the same pid, empty state cleanup

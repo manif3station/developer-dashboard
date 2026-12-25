@@ -12,6 +12,11 @@
   empty cleanup when no state exists. Family-state merging now replaces a
   tokenless claim with a tokened claim for the same pid, and the final stop
   verdict retains proven descendants captured before they were reparented.
+- `running_loops` could clean up a committed successor loop state when its
+  pidfile still named a reaped predecessor, or skip state discovery entirely
+  when an invalid pidfile remained. It now defers stale pidfile cleanup and
+  checks each loop directory's committed state even when a pidfile exists, so
+  a proven live successor remains visible to the watchdog.
 - A web stop could lose an unproven descendant when its parent exited before
   the final family census, and a later stop could silently forget the survivor.
   The pre-stop census now carries refused members into cleanup as naming-only

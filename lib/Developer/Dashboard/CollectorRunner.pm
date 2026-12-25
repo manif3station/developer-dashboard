@@ -2931,7 +2931,6 @@ sub running_loops {
     }
     closedir $dh;
 
-    my %pidfile_names = map { /^(.*)\.pid$/ ? ( $1 => 1 ) : () } @entries;
     my %running_names;
     for my $entry (@entries) {
         next if $entry eq '.' || $entry eq '..';
@@ -2941,7 +2940,9 @@ sub running_loops {
         next if !$pid;
         chomp $pid;
         if ( $pid && $self->_reap_child_process($pid) ) {
-            $self->_cleanup_loop_files($name);
+            # A stale pidfile may name a reaped predecessor while the
+            # committed loop state already names its live successor. Defer
+            # cleanup until state-only discovery has had its chance.
             next;
         }
         my $same_namespace = $pid ? $self->_same_pid_namespace($pid) : 0;
@@ -2951,11 +2952,10 @@ sub running_loops {
             next;
         }
         next if $pid && !$same_namespace;
-        $self->_cleanup_loop_files($name);
     }
 
     for my $name (@entries) {
-        next if $name eq '.' || $name eq '..' || $pidfile_names{$name} || $running_names{$name};
+        next if $name eq '.' || $name eq '..' || $running_names{$name};
         my $directory = File::Spec->catdir( $root, $name );
         next if -l $directory || !-d $directory;
         my $state_file = File::Spec->catfile( $directory, 'loop.json' );

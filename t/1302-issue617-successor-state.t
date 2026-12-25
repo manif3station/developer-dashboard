@@ -453,6 +453,36 @@ is( $after_read_error->{pid}, 61702,
     );
 }
 
+{
+    my $loop_name = 'issue617-state-over-stale-pidfile';
+    $paths->collector_dir($loop_name);
+    my $state = {
+        pid => 61751, kind => 'collector',
+        process_name => $runner->_process_title($loop_name),
+        runtime => $paths->state_root, home => $paths->home,
+        startticks => 951, status => 'running',
+    };
+    $runner->_write_loop_state( $loop_name, $state );
+    my $pidfile = $runner->_pidfile($loop_name);
+    open my $pid_fh, '>:raw', $pidfile or die "Unable to write $pidfile: $!";
+    print {$pid_fh} "61752\n";
+    close $pid_fh or die "Unable to close $pidfile: $!";
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub {
+        return defined $_[1] && $_[1] == 61752 ? 1 : 0;
+    };
+    local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub {
+        my ( undef, $name, $pid ) = @_;
+        return $name eq $loop_name && $pid == 61751;
+    };
+    my @running = $runner->running_loops;
+    is( scalar( grep { $_->{name} eq $loop_name && $_->{pid} == 61751 } @running ), 1,
+        'running_loops trusts the proven committed state when a stale pidfile names a reaped predecessor' );
+    ok( -f $runner->_statefile($loop_name),
+        'a stale pidfile does not cause cleanup to remove the proven current loop state' );
+}
+
 done_testing();
 
 __END__
@@ -469,7 +499,7 @@ identity-census rejection of malformed records, tokened claim supersession,
 empty-state cleanup, read-only discovery during state-lock failure, stale
 starter exclusion, signal shutdown lock reuse, sticky incomplete family
 censuses, early descendant retention, and collector discovery when a loop
-state committed but its pidfile did not.
+state committed but its pidfile was missing or stale.
 
 =head1 WHY IT EXISTS
 
@@ -511,6 +541,7 @@ listener, exclusion of the same stale starter pid, and the absence of a second
 lock attempt through cleanup. Other cells preserve early proven descendants
 in the final cleanup verdict, retain incomplete census results, verify signal
 shutdown lock reuse, and distinguish live committed collector state from a
-reaped state when no pidfile exists.
+reaped state when no pidfile exists, and a committed successor state when a
+stale pidfile names its reaped predecessor.
 
 =cut
