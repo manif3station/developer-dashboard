@@ -234,7 +234,7 @@ my $run         = sub {
 sub _issue634_wait_status {
     my ( $wait_status, $timed_out ) = @_;
     return ( 124, 0 ) if $timed_out;
-    if ( POSIX::WIFSIGNALED($wait_status) ) {
+    if ( $^O ne 'MSWin32' && POSIX::WIFSIGNALED($wait_status) ) {
         my $signal = POSIX::WTERMSIG($wait_status);
         return ( 128 + $signal, $signal );
     }
@@ -514,6 +514,7 @@ open my $t124_fh, '<', $test_source_path or die "read $test_source_path: $!";
 my $t124_source = do { local $/; <$t124_fh> };
 close $t124_fh or die "close $test_source_path: $!";
 my ($t124_purpose) = $t124_source =~ /^=head1 PURPOSE\n(.*?)(?=^=head1 |\z)/ms;
+my ($wait_status_helper) = $t124_source =~ /^sub _issue634_wait_status \{\n(.*?)^\}/ms;
 my ($t1191_record) = $limits =~ /^Issue 634 baseline run record: (t\/1191 at f312f20f45608a0737c61a48882d44f76e99ce71 \(merged #612\): prove -b t\/1191-issue612-play-after-typing\.t; \d+ tests, \d+ failed, \d+ skipped; \d+ TODO unexpectedly passed \([\d, ]+\)\.)$/m;
 my ($t124_record) = $t124_source =~ /^Issue 634 focused run record: (t\/1224 only; Linux working tree based on [0-9a-f]{40}; command: prove -j 10 -b -lv t\/1224-issue634-harness-limits\.t\.)$/m;
 ok( !@run_lines && !@count_lines
@@ -521,9 +522,13 @@ ok( !@run_lines && !@count_lines
       && defined $t124_record
       && $t124_record !~ /\b\d+ tests?, \d+ passed, \d+ skipped\b/
       && defined $t124_purpose
+      && $t124_purpose =~ /POD\s+checks only require named items and qualifying text in t\/1191/i
+      && $t124_purpose =~ /do not prove completeness of the limits or alignment with the current\s+driver/i
       && $t124_purpose =~ /run record without a fixed count/i
-      && $t124_purpose !~ /run-stamped count record/i,
-    '634 POD: t/1191 TAP totals are revision-pinned, while t/1224 PURPOSE and run record avoid fixed counts' );
+      && $t124_purpose !~ /run-stamped count record/i
+      && defined $wait_status_helper
+      && $wait_status_helper =~ /\$\^O ne \x27MSWin32\x27\s*&&\s*POSIX::WIFSIGNALED/,
+    '634 POD and wait-status check: format/scope only, explicit documentation limits, and guarded POSIX signal decoding' );
 my ($residuals) = $source =~ /^=head1 RESIDUALS\n(.*?)(?=^=head1 |\z)/ms;
 ok( defined $residuals
       && $residuals !~ /\b(?:file stands at|standing counts?)[^\n]*\b\d+ cells\b/i
@@ -547,7 +552,10 @@ post-action activeElement, exact no-op event arrays, and child
 timeouts and signal failures before JSON decoding. Separate
 POD cells pin the named model limits, one item per limit, what a
 green cell does not prove, the bridged-live half, reasons for
-ruled-out fixes, and a run record without a fixed count.
+ruled-out fixes, and a run record without a fixed count. Those POD
+checks only require named items and qualifying text in t/1191; they
+do not prove completeness of the limits or alignment with the current
+driver.
 
 =head1 WHY IT EXISTS
 
