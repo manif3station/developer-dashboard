@@ -280,9 +280,62 @@ sub _make_executable {
 # stderr") are the expected noise of the localised-glob probes,
 # not failures. No test is faked for any of them.
 
-# _windows_current_user: the environment path (lines 202-203) and
-# the whoami fallback (lines 205-208), with the $SYSTEM_LAUNCHER
-# primitive stubbed so no real whoami runs.
+
+# Issue 781: the three ACL seats spawn through the bounded
+# $WINDOWS_ACL_COMMAND argv seam, not $SYSTEM_LAUNCHER, so their
+# fakes are real spawned argv fakes. The fake process testifies
+# its own invocation (seat argv, unit-separated, one line per
+# spawn) to a file before answering, so a fake that is never
+# invoked cannot green a cell; the seam closure also records
+# the seat argv in this process. The bound itself is t/1283's
+# to judge, so these blocks state a generous timeout: a loaded
+# leg's Perl spawn must not red a parse cell.
+# _m7_acl_fake($stdout, $exit): Input: bytes the fake prints and
+# its exit code. Output: (seam coderef, seen-argv arrayref,
+# testimony path).
+sub _m7_acl_fake {
+    my ( $stdout, $exit ) = @_;
+    my $dir       = tempdir( CLEANUP => 1 );
+    my $out_path  = File::Spec->catfile( $dir, 'out.txt' );
+    my $testimony = File::Spec->catfile( $dir, 'testimony.txt' );
+    my $script    = File::Spec->catfile( $dir, 'fake.pl' );
+    open my $ofh, '>:raw', $out_path or die "Unable to write $out_path: $!";
+    print $ofh $stdout or die "Unable to write $out_path: $!";
+    close $ofh or die "Unable to close $out_path: $!";
+    open my $sfh, '>', $script or die "Unable to write $script: $!";
+    # Paths and exit ride argv, never interpolated source: a
+    # tempdir under a name with a quote must still run.
+    print $sfh "use strict; use warnings;\n"
+      . "my ( \$testimony, \$out_path, \$exit ) = splice \@ARGV, 0, 3;\n"
+      . "open my \$t, '>>:raw', \$testimony or die \$!;\n"
+      . "print \$t join( chr(31), \@ARGV ), qq{\\n} or die \$!;\n"
+      . "close \$t or die \$!;\n"
+      . "open my \$o, '<:raw', \$out_path or die \$!;\n"
+      . "local \$/; my \$bytes = <\$o>; close \$o;\n"
+      . "binmode STDOUT; print \$bytes if defined \$bytes;\n"
+      . "exit \$exit;\n"
+      or die "Unable to write $script: $!";
+    close $sfh or die "Unable to close $script: $!";
+    my $seen = [];
+    my $seam = sub { push @$seen, [@_]; return ( $^X, $script, $testimony, $out_path, $exit, @_ ) };
+    return ( $seam, $seen, $testimony );
+}
+
+# _m7_acl_spawns($testimony): the seat argvs the fake process
+# itself testified, one arrayref per spawn, empty when the
+# fake never ran. Input: testimony path. Output: arrayref.
+sub _m7_acl_spawns {
+    my ($testimony) = @_;
+    open my $fh, '<:raw', $testimony or return [];
+    my @lines = <$fh>;
+    close $fh;
+    chomp @lines;
+    return [ map { [ split /\x1f/, $_, -1 ] } @lines ];
+}
+
+# _windows_current_user: the environment path and the whoami
+# fallback, with a real argv fake through the 781 seam so no
+# real whoami runs.
 {
     my $dir = tempdir( CLEANUP => 1 );
     {
@@ -307,60 +360,62 @@ sub _make_executable {
     {
         local $ENV{USERNAME} = '';
         local $ENV{USERDOMAIN} = 'ACME';
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            print "ACME\\jsmith\n";
-            $? = 0;
-            return 0;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( "ACME\\jsmith\n", 0 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), 'ACME\jsmith',
             'current user: whoami fallback when USERNAME is empty' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+            'current user: the whoami fake process itself testified (whoami fallback when USERNAME is empty)' );
     }
     {
         local $ENV{USERNAME};
         delete $ENV{USERNAME};
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            print "ACME\\jsmith\n";
-            $? = 0;
-            return 0;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( "ACME\\jsmith\n", 0 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), 'ACME\jsmith',
             'current user: whoami fallback when USERNAME is unset' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+            'current user: the whoami fake process itself testified (whoami fallback when USERNAME is unset)' );
     }
     {
         local $ENV{USERNAME};
         delete $ENV{USERNAME};
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            $? = 256;
-            return 1;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( '', 1 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), undef,
             'current user: undef when whoami fails' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+            'current user: the whoami fake process itself testified (undef when whoami fails)' );
     }
     {
         local $ENV{USERNAME};
         delete $ENV{USERNAME};
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            $? = 0;
-            return 0;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( '', 0 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), undef,
             'current user: undef when whoami prints nothing' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+            'current user: the whoami fake process itself testified (undef when whoami prints nothing)' );
     }
     {
         local $ENV{USERNAME};
         delete $ENV{USERNAME};
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            print "   \n";
-            $? = 0;
-            return 0;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( "   \n", 0 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), undef,
             'current user: undef when whoami prints only whitespace' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+            'current user: the whoami fake process itself testified (undef when whoami prints only whitespace)' );
     }
 }
 
 # _windows_icacls_aces: fake icacls output through the stubbed
-# launcher - a path-prefixed first line, a plain ACE line, an empty
+# 781 argv seam - a path-prefixed first line, a plain ACE line, an empty
 # line, a non-ACE trailer line, and an inherited ACE.
 {
     my $dir  = tempdir( CLEANUP => 1 );
@@ -373,11 +428,9 @@ sub _make_executable {
       . "\n"
       . "Successfully processed 1 files; Failed processing 0 files\n"
       . "BUILTIN\\Administrators:(I)(F)\n";
-    local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-        print $fake;
-        $? = 0;
-        return 0;
-    };
+    my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( $fake, 0 );
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
     my $aces = Developer::Dashboard::Platform::_windows_icacls_aces($path);
     is_deeply(
         $aces,
@@ -388,13 +441,16 @@ sub _make_executable {
         ],
         'icacls aces: parses the path-prefixed, plain and inherited lines, skips the rest'
     );
+    is_deeply( _m7_acl_spawns($acl_testimony), [ [ 'icacls', $path ] ],
+        'icacls aces: the icacls fake process itself testified its argv' );
     {
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            $? = 256;
-            return 1;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( '', 1 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_icacls_aces($path), undef,
             'icacls aces: undef when icacls fails' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ [ 'icacls', $path ] ],
+            'icacls aces: the failing fake process itself testified' );
     }
 }
 
@@ -424,32 +480,32 @@ sub _make_executable {
 }
 
 # windows_acl_set_owner_only: the guards and both grant shapes,
-# with icacls stubbed. The __ANON__ capture closure at line 289
+# with a real icacls argv fake. The __ANON__ capture closure at line 289
 # runs through _capture on every call below.
 {
     my $dir = tempdir( CLEANUP => 1 );
-    my @seen;
-    my $stub_ok = sub {
-        push @seen, [@_];
-        print "Successfully processed 1 files\n";
-        $? = 0;
-        return 0;
-    };
+    my ( $stub_ok, $seen, $set_testimony ) = _m7_acl_fake( "Successfully processed 1 files\n", 0 );
     {
         local $ENV{USERNAME}   = 'jsmith';
         local $ENV{USERDOMAIN} = 'ACME';
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = $stub_ok;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $stub_ok;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         my $file = File::Spec->catfile( $dir, 'file.txt' );
         open my $fh, '>', $file or die "Unable to write $file: $!";
         close $fh or die "Unable to write $file: $!";
         is( Developer::Dashboard::Platform::windows_acl_set_owner_only($file), $file,
             'acl set owner only: file returns its path' );
-        is( $seen[-1][4], 'ACME\jsmith:F', 'acl set owner only: file grant has no inherit flags' );
+        is( $seen->[-1][4], 'ACME\jsmith:F', 'acl set owner only: file grant has no inherit flags' );
         my $subdir = File::Spec->catdir( $dir, 'sub' );
         mkdir $subdir or die "Unable to mkdir $subdir: $!";
         is( Developer::Dashboard::Platform::windows_acl_set_owner_only($subdir), $subdir,
             'acl set owner only: directory returns its path' );
-        is( $seen[-1][4], 'ACME\jsmith:(OI)(CI)F', 'acl set owner only: directory grant carries OI and CI' );
+        is( $seen->[-1][4], 'ACME\jsmith:(OI)(CI)F', 'acl set owner only: directory grant carries OI and CI' );
+        is_deeply(
+            _m7_acl_spawns($set_testimony),
+            [ [ 'icacls', $file, '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ],
+              [ 'icacls', $subdir, '/inheritance:r', '/grant:r', 'ACME\jsmith:(OI)(CI)F' ] ],
+            'acl set owner only: the icacls fake process itself testified both exact argvs' );
     }
     my $died = eval { Developer::Dashboard::Platform::windows_acl_set_owner_only(undef); 1 };
     ok( !$died, 'acl set owner only: undef path dies' );
@@ -460,32 +516,51 @@ sub _make_executable {
     {
         local $ENV{USERNAME};
         delete $ENV{USERNAME};
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            $? = 256;
-            return 1;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( '', 1 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         $died = eval {
             Developer::Dashboard::Platform::windows_acl_set_owner_only( File::Spec->catfile( $dir, 'file.txt' ) );
             1;
         };
         ok( !$died, 'acl set owner only: unknown user dies' );
         like( $@, qr/Unable to determine the current Windows user/, 'acl set owner only: unknown user die message' );
+        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+            'acl set owner only: the failing whoami fake itself testified' );
     }
     {
         local $ENV{USERNAME}   = 'jsmith';
         local $ENV{USERDOMAIN} = 'ACME';
-        local $Developer::Dashboard::Platform::SYSTEM_LAUNCHER = sub {
-            print "Access is denied.\n";
-            $? = 256;
-            return 1;
-        };
+        my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( "Access is denied.\n", 1 );
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $acl_seam;
+        local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         $died = eval {
             Developer::Dashboard::Platform::windows_acl_set_owner_only( File::Spec->catfile( $dir, 'file.txt' ) );
             1;
         };
         ok( !$died, 'acl set owner only: failing icacls dies' );
         like( $@, qr/Unable to set owner-only ACL/, 'acl set owner only: failing icacls die message' );
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ 'icacls', File::Spec->catfile( $dir, 'file.txt' ), '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ] ],
+            'acl set owner only: the failing icacls fake itself testified its exact argv' );
     }
+}
+
+{
+    # A tempdir under a quoted name: fake paths ride argv.
+    my $quoted = File::Spec->catdir( tempdir( CLEANUP => 1 ), q{O'Brien} );
+    require File::Path; File::Path::make_path($quoted);
+    local $ENV{TMPDIR} = $quoted;
+    local $ENV{TMP} = $quoted;
+    local $ENV{TEMP} = $quoted;
+    delete local $ENV{USERNAME};
+    my ( $seam, $seen, $testimony ) = _m7_acl_fake( "ACME\\jsmith\n", 0 );
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $seam;
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
+    is( Developer::Dashboard::Platform::_windows_current_user(), 'ACME\jsmith',
+        'acl fake under a quoted tempdir still runs and answers' );
+    is_deeply( _m7_acl_spawns($testimony), [ ['whoami'] ],
+        'acl fake under a quoted tempdir itself testified' );
 }
 
 # windows_acl_can_set_owner_only and _acl_probe_result: the
@@ -497,6 +572,10 @@ sub _make_executable {
 # Windows side all need a real Windows runtime. On Unix the probe
 # answers capable through the mode-bits path.
 {
+    # 781 census: the env-2 and unset cells run the real icacls
+    # probe on Windows; capability is judged here, the bound in
+    # t/1283, so no 3000ms product default on a loaded leg.
+    local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
     {
         local $ENV{DD_TEST_WINDOWS_ACL} = '0';
         my ( $ok, $reason ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
@@ -5797,9 +5876,8 @@ sub _m7_windows_api_with_fail {
 # second, so the two fileno calls in the helper see different
 # answers). The stream tests localise $^O to MSWin32 and drive
 # the section-6i fake peek for the real byte counts, a lying
-# peek (Call reports zero available while the pipes hold data)
-# for the post-exit drain cells - the data must be invisible to
-# the readiness poll but present for the drain - and a dying
+# peek (Call reports zero on the readiness poll, then ready in
+# the drain) for the post-exit drain cells, and a dying
 # peek for the fatal path. The worker pid is a GoRoutine child
 # that has already exited, polled through process_exited without
 # reaping so the child-exited check sees it. The write ends of
@@ -5825,18 +5903,30 @@ my $M7_PR = Developer::Dashboard::PageRuntime->new( paths => $M7_PATHS );
     }
 }
 
-# M7::LyingPeek: a PeekNamedPipe that always reports zero bytes
-# available, while the real pipes hold data. The post-exit drain
-# then sees the data the readiness poll could not.
+# M7::LatePeek (issue 760): a PeekNamedPipe that reports zero
+# bytes on the FIRST call for each handle, then ready. Issue 656
+# made the post-exit drain ready-only through this same peek, so
+# the old permanently-lying peek staged a premise real
+# PeekNamedPipe cannot produce (data in a pipe means available
+# above zero; a closed pipe fails the call and is ready for
+# EOF) and the drain rightly never ran. Lying only for the
+# readiness poll keeps the staging honest: the bytes are
+# invisible to that poll, the exited worker sends the stream
+# into the post-exit drain, and there the peek answers ready,
+# as it would for bytes that landed (or EOF) after the poll.
+# The answers are recorded so each cell can assert its premise:
+# a drain that is dropped never asks again, and reds.
 {
-    package M7::LyingPeek;
+    package M7::LatePeek;
     sub new {
         my ($class) = @_;
-        return bless {}, $class;
+        return bless { seen => {}, answers => [] }, $class;
     }
     sub Call {
-        my ($self) = @_;
-        $_[5] = pack 'L', 0;
+        my ( $self, $handle ) = @_;
+        my $avail = $self->{seen}{$handle}++ ? 1 : 0;
+        push @{ $self->{answers} }, $avail;
+        $_[5] = pack 'L', $avail;
         return 1;
     }
 }
@@ -6024,16 +6114,21 @@ sub _m7_ajax_pipes_with_data {
 }
 
 # 8d: B 982 true/false, B 986 true/false - the post-exit drain,
-# reached through a lying peek so the data is invisible to the
-# readiness poll but present for the drain.
+# reached through a late peek (issue 760): invisible to the
+# readiness poll, ready in the drain. The quiet
+# descendant-held pipe is not restaged here: t/1216 already
+# judges it end to end on each leg's own road (silent and
+# stderr-dripping descendants, bounded answer, descendant
+# unsignalled), and a blocking drain reds there by elapsed.
 {
     my ( $m7_pr_out, $m7_pr_err, $m7_pr_pid ) = _m7_ajax_pipes_with_data( "M7 ajax out\n", "M7 ajax err\n" );
     my ( @m7_pr_out_chunks, @m7_pr_err_chunks );
     my $m7_pr_result;
+    my $m7_pr_peek = M7::LatePeek->new();
     {
         local $^O = 'MSWin32';
         no warnings qw(redefine prototype);
-        local *Win32::API::new = sub { return M7::LyingPeek->new(); };
+        local *Win32::API::new = sub { return $m7_pr_peek; };
         $m7_pr_result = $M7_PR->_stream_saved_ajax_windows(
             pid           => $m7_pr_pid,
             path          => 'm7.pl',
@@ -6043,6 +6138,10 @@ sub _m7_ajax_pipes_with_data {
             stderr_writer => sub { push @m7_pr_err_chunks, $_[0]; return 1; },
         );
     }
+    is( join( ',', @{ $m7_pr_peek->{answers} }[ 0, 1 ] ), '0,0',
+        'section 8: premise - both handles were invisible to the readiness poll' );
+    ok( scalar( grep { $_ > 0 } @{ $m7_pr_peek->{answers} } ) >= 2,
+        'section 8: premise - the post-exit drain asked the peek again and found both handles ready' );
     is( $m7_pr_result->{disconnected}, 0, 'section 8: a clean post-exit drain does not disconnect' );
     is( join( '', @m7_pr_out_chunks ), "M7 ajax out\n", 'section 8: the post-exit drain delivers the stdout bytes' );
     is( join( '', @m7_pr_err_chunks ), "M7 ajax err\n", 'section 8: the post-exit drain delivers the stderr bytes' );
@@ -6050,37 +6149,41 @@ sub _m7_ajax_pipes_with_data {
 {
     my ( $m7_pr_out, $m7_pr_err, $m7_pr_pid ) = _m7_ajax_pipes_with_data( "M7 ajax out\n", "M7 ajax err\n" );
     my $m7_pr_result;
+    my $m7_pr_refused = 0;
     {
         local $^O = 'MSWin32';
         no warnings qw(redefine prototype);
-        local *Win32::API::new = sub { return M7::LyingPeek->new(); };
+        local *Win32::API::new = sub { return M7::LatePeek->new(); };
         $m7_pr_result = $M7_PR->_stream_saved_ajax_windows(
             pid           => $m7_pr_pid,
             path          => 'm7.pl',
             stdout        => $m7_pr_out,
             stderr        => $m7_pr_err,
-            stdout_writer => sub { return 0; },
+            stdout_writer => sub { $m7_pr_refused++; return 0; },
             stderr_writer => sub { return 1; },
         );
     }
+    is( $m7_pr_refused, 1, 'section 8: premise - the refusing writer was really called with post-exit bytes' );
     is( $m7_pr_result->{disconnected}, 1, 'section 8: a writer that refuses disconnects the stream' );
 }
 {
     my ( $m7_pr_out, $m7_pr_err, $m7_pr_pid ) = _m7_ajax_pipes_with_data( "M7 ajax out\n", "M7 ajax err\n" );
     my $m7_pr_result;
+    my $m7_pr_writer_calls = 0;
     {
         local $^O = 'MSWin32';
         no warnings qw(redefine prototype);
-        local *Win32::API::new = sub { return M7::LyingPeek->new(); };
+        local *Win32::API::new = sub { return M7::LatePeek->new(); };
         $m7_pr_result = $M7_PR->_stream_saved_ajax_windows(
             pid           => $m7_pr_pid,
             path          => 'm7.pl',
             stdout        => $m7_pr_out,
             stderr        => $m7_pr_err,
-            stdout_writer => sub { die "M7 writer die\n"; },
+            stdout_writer => sub { $m7_pr_writer_calls++; die "M7 writer die\n"; },
             stderr_writer => sub { return 1; },
         );
     }
+    is( $m7_pr_writer_calls, 1, 'section 8: premise - the dying writer was really called with post-exit bytes' );
     is( $m7_pr_result->{disconnected}, 0, 'section 8: a dying writer ends the stream through its error, not a disconnect' );
     like( $m7_pr_result->{error}, qr/M7 writer die/, 'section 8: a dying writer reports its error' );
 }

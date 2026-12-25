@@ -12,6 +12,14 @@
  * flow the helper ran before: Developer::Dashboard::PathRegistry,
  * Config, IndicatorStore, Collector (read side), CronSchedule,
  * Prompt and PathIdentity, restricted to what the ps1 flow reaches.
+ *
+ * Issue 585: every stat buffer here is Perl's Stat_t, never plain
+ * struct stat. This header is included after perl.h and XSUB.h,
+ * which redefine stat and lstat to PerlLIO_stat, and that fills
+ * Stat_t - 64 bytes on Windows against the plain struct's 48, so
+ * the first stat call smashed the stack and the Windows prompt
+ * died with an access violation before printing. On POSIX the two
+ * types are one, which is why only Windows showed it.
  */
 #ifndef DD_PS1_ENGINE_H
 #define DD_PS1_ENGINE_H
@@ -26,6 +34,7 @@
 #include <time.h>
 #include <errno.h>
 #include <fcntl.h>
+#include "Utf8Bounds.h"
 #include <unistd.h>
 #include <dirent.h>
 #ifndef _WIN32
@@ -118,7 +127,7 @@ static void ps1_localtime(time_t when, struct tm *out) {
  * the existence check realpath implies is made explicitly. */
 static char *ps1_realpath(const char *path, char *resolved, size_t size) {
 #ifdef _WIN32
-    struct stat st;
+    Stat_t st;
     if (!_fullpath(resolved, path, size)) return NULL;
     if (stat(resolved, &st) != 0) return NULL;
     return resolved;
@@ -430,25 +439,11 @@ static int val_str_eq(Val *a, Val *b) {
 /* so substr and length work on code points.                           */
 /* ------------------------------------------------------------------ */
 
-static size_t utf8_char_len(const unsigned char *s) {
-    if (*s < 0x80) return 1;
-    if ((*s & 0xE0) == 0xC0) return 2;
-    if ((*s & 0xF0) == 0xE0) return 3;
-    if ((*s & 0xF8) == 0xF0) return 4;
-    return 1;
-}
-
-static size_t utf8_count(const char *s) {
-    size_t n = 0;
-    const unsigned char *p = (const unsigned char *)s;
-    while (*p) { p += utf8_char_len(p); n++; }
-    return n;
-}
-
 /* First code point's bytes (Perl substr($s, 0, 1)). */
 static void utf8_first_char(const char *s, Buf *out) {
-    if (!s || !*s) return;
-    buf_putn(out, s, utf8_char_len((const unsigned char *)s));
+    char first[5];
+    size_t length = utf8_first_char_copy(s, first, sizeof first);
+    if (length) buf_putn(out, first, length);
 }
 
 /* ASCII case fold, matching lc/uc on the ASCII status vocabulary. */
@@ -838,10 +833,10 @@ static const char *env_get(const char *name) {
     return v ? v : "";
 }
 
-static int fs_is_dir(const char *p)  { struct stat st; return p && stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
-static int fs_is_file(const char *p) { struct stat st; return p && stat(p, &st) == 0 && S_ISREG(st.st_mode); }
-static int fs_is_link(const char *p) { struct stat st; return p && lstat(p, &st) == 0 && S_ISLNK(st.st_mode); }
-static int fs_exists(const char *p)  { struct stat st; return p && stat(p, &st) == 0; }
+static int fs_is_dir(const char *p)  { Stat_t st; return p && stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+static int fs_is_file(const char *p) { Stat_t st; return p && stat(p, &st) == 0 && S_ISREG(st.st_mode); }
+static int fs_is_link(const char *p) { Stat_t st; return p && lstat(p, &st) == 0 && S_ISLNK(st.st_mode); }
+static int fs_exists(const char *p)  { Stat_t st; return p && stat(p, &st) == 0; }
 
 /* Read a whole file; NULL when it cannot be opened (missing). */
 static char *fs_read_all(const char *path, size_t *len_out) {
@@ -865,16 +860,72 @@ static int fs_write_all(const char *path, const char *data, size_t len) {
     return ok;
 }
 
+/* Issue 585, proof 1395: the shared path seam knew only '/', so on
+ * Windows a backslash path was one component and spec_dirname fell
+ * straight to "." -- the git walk then answered from the process
+ * checkout, ancestor layers were never found (the descendant
+ * identity required a '/' that a backslash _fullpath never
+ * carries), and a deep backslash ensure died against a missing
+ * parent. Under _WIN32 both spellings are separators here, in
+ * split, canonpath, cat, dirname and is_absolute alike, so every
+ * caller climbs the same tree; on POSIX a backslash stays a
+ * filename character, never a separator. A drive root and a UNC
+ * share root terminate as themselves, so no absolute walk ever
+ * falls to "." or to a bare drive-relative "C:". */
+/* Proof 1402: splitting both spellings is only half the contract.
+ * Rejoining with '/' made the C identity C:/Users/... where Perl
+ * File::Spec::Win32 canonpath spells C:\Users\..., so the md5
+ * state root split into a second tree and the persisted
+ * runtime.json spelling differed too. The seam therefore writes
+ * the native separator under _WIN32, in cat and canonpath alike,
+ * so hashed and persisted seats agree with Perl by construction,
+ * not by a hash-only flip. abs2rel stays forward: it is internal
+ * (split again by its path caller) and names git branches, whose
+ * references are forward on every platform; ~/work display
+ * normalises to forward at its own seat. */
+#ifdef _WIN32
+#define PS1_SEP '\\'
+#else
+#define PS1_SEP '/'
+#endif
+static int ps1_is_sep(char c) {
+#ifdef _WIN32
+    return c == '/' || c == '\\';
+#else
+    return c == '/';
+#endif
+}
+
+/* Length of the root a path stands on: "C:\" or "C:/" (3), a
+ * drive-relative "C:" (2), a UNC "\\server\share\" whole, a
+ * leading separator (1), else 0. POSIX knows the last two only. */
+static size_t ps1_root_len(const char *path) {
+#ifdef _WIN32
+    if (isalpha((unsigned char)path[0]) && path[1] == ':')
+        return ps1_is_sep(path[2]) ? 3 : 2;
+    if (ps1_is_sep(path[0]) && ps1_is_sep(path[1])) {
+        size_t i = 2;
+        for (int part = 0; part < 2; part++) {
+            while (ps1_is_sep(path[i])) i++;
+            if (!path[i]) return i;
+            while (path[i] && !ps1_is_sep(path[i])) i++;
+        }
+        return ps1_is_sep(path[i]) ? i + 1 : i;
+    }
+#endif
+    return ps1_is_sep(path[0]) ? 1 : 0;
+}
+
 /* Split a path into components (empty components dropped). */
 static char **split_components(const char *path, int *count_out) {
     char **parts = NULL;
     int n = 0, cap = 0;
     const char *p = path;
     while (*p) {
-        while (*p == '/') p++;
+        while (ps1_is_sep(*p)) p++;
         if (!*p) break;
         const char *start = p;
-        while (*p && *p != '/') p++;
+        while (*p && !ps1_is_sep(*p)) p++;
         if (n == cap) { cap = cap ? cap * 2 : 8; parts = (char **)realloc(parts, cap * sizeof(char *)); }
         parts[n++] = xstrndup(start, (size_t)(p - start));
     }
@@ -887,8 +938,8 @@ static void free_components(char **parts, int n) {
     free(parts);
 }
 
-/* File::Spec->catdir/catfile: join with single slashes, no trailing
- * slash (except the root itself), empty parts skipped. */
+/* File::Spec->catdir/catfile: join with single native separators,
+ * no trailing separator (except the root itself), empty parts skipped. */
 static char *spec_cat(int is_file, const char *first, ...) {
     Buf b; buf_init(&b);
     va_list ap;
@@ -899,9 +950,12 @@ static char *spec_cat(int is_file, const char *first, ...) {
         if (part[0] != '\0') {
             int ncomp = 0;
             char **comps = split_components(part, &ncomp);
-            if (!first_done && part[0] == '/' && b.len == 0) buf_putc(&b, '/');
+            if (!first_done && ps1_is_sep(part[0]) && b.len == 0) {
+                buf_putc(&b, PS1_SEP);
+                if (ps1_is_sep(part[1])) buf_putc(&b, PS1_SEP);
+            }
             for (int i = 0; i < ncomp; i++) {
-                if (b.len > 0 && b.data[b.len - 1] != '/') buf_putc(&b, '/');
+                if (b.len > 0 && !ps1_is_sep(b.data[b.len - 1])) buf_putc(&b, PS1_SEP);
                 buf_puts(&b, comps[i]);
             }
             free_components(comps, ncomp);
@@ -925,20 +979,42 @@ static char *spec_cat(int is_file, const char *first, ...) {
  * collapse them textually on Unix). */
 static char *spec_canonpath(const char *path) {
     if (!path || !*path) return xstrdup(".");
-    int absolute = path[0] == '/';
+    size_t root = ps1_root_len(path);
+    int absolute = ps1_is_sep(path[0]) || root == 3;
     int ncomp = 0;
     char **comps = split_components(path, &ncomp);
     Buf b; buf_init(&b);
-    if (absolute) buf_putc(&b, '/');
+    /* A drive keeps its own first component ("C:"), so only a
+       separator root is written here; a UNC share keeps both. */
+    if (ps1_is_sep(path[0])) {
+        buf_putc(&b, PS1_SEP);
+        if (ps1_is_sep(path[1])) buf_putc(&b, PS1_SEP);
+    }
     int written = 0;
     for (int i = 0; i < ncomp; i++) {
         if (strcmp(comps[i], ".") == 0) continue;
-        if (written) buf_putc(&b, '/');
+        if (written) buf_putc(&b, PS1_SEP);
         buf_puts(&b, comps[i]);
         written = 1;
     }
     free_components(comps, ncomp);
-    if (b.len == 0) return xstrdup(absolute ? "/" : ".");
+    if (b.len == 0) {
+        if (absolute) { char root_only[2] = { PS1_SEP, 0 }; return xstrdup(root_only); }
+        return xstrdup(".");
+    }
+    /* A bare drive root must not shrink to the drive-relative
+       "C:", which names that drive's current directory. */
+    if (absolute && b.len == 2 && b.data[1] == ':') buf_putc(&b, PS1_SEP);
+#ifdef _WIN32
+    /* Issue 723: File::Spec::Win32 canonpath uppercases a plain
+       ASCII drive letter on an absolute drive path, and nothing
+       else in the spelling changes. Without this a lowercase-drive
+       HOME hashed to a different state tree in C than in Perl.
+       Extended-length and UNC shapes start with a separator, so
+       they are never touched here; drive-relative (root 2) neither. */
+    if (root == 3 && b.len >= 2 && b.data[0] >= 'a' && b.data[0] <= 'z' && b.data[1] == ':')
+        b.data[0] = (char)(b.data[0] - 'a' + 'A');
+#endif
     return b.data;
 }
 
@@ -950,16 +1026,28 @@ static char *spec_abs_path(const char *path) {
     return xstrdup(resolved);
 }
 
-/* File::Basename dirname/basename over Unix spellings. */
+/* File::Basename dirname over the shared seam above: both
+ * Windows spellings climb, a root terminates as itself, and
+ * only a relative name with no separator answers ".". */
 static char *spec_dirname(const char *path) {
     if (!path || !*path) return xstrdup(".");
     char *copy = xstrdup(path);
     size_t len = strlen(copy);
-    while (len > 1 && copy[len - 1] == '/') copy[--len] = '\0';
-    char *slash = strrchr(copy, '/');
-    if (!slash) { free(copy); return xstrdup("."); }
-    if (slash == copy) { copy[1] = '\0'; return copy; }
-    *slash = '\0';
+    size_t root = ps1_root_len(copy);
+    while (len > root && ps1_is_sep(copy[len - 1])) copy[--len] = '\0';
+    if (len <= root) { copy[len] = '\0'; return copy; }
+    size_t i = len;
+    while (i > 0 && !ps1_is_sep(copy[i - 1])) i--;
+    if (i == 0) {
+        if (root > 0) { copy[root] = '\0'; return copy; }
+        free(copy); return xstrdup(".");
+    }
+    /* i - 1 is the last separator; a parent that is only the
+       root keeps the root whole, separator and all. */
+    if (i - 1 < root) { copy[root] = '\0'; return copy; }
+    len = i - 1;
+    while (len > root && ps1_is_sep(copy[len - 1])) len--;
+    copy[len] = '\0';
     return copy;
 }
 
@@ -972,7 +1060,10 @@ static char *spec_basename(const char *path) {
     return xstrndup(slash, (size_t)(end - slash));
 }
 
-static int spec_is_absolute(const char *path) { return path && path[0] == '/'; }
+static int spec_is_absolute(const char *path) {
+    if (!path || !*path) return 0;
+    return ps1_is_sep(path[0]) || ps1_root_len(path) == 3;
+}
 
 /* File::Spec->rel2abs against an explicit base (the process cwd). */
 static char *spec_rel2abs_base(const char *path, const char *base) {
@@ -1024,6 +1115,13 @@ static char *spec_abs2rel(const char *path, const char *base) {
  * path when it resolves, else the canonpath spelling. */
 static char *path_identity(const char *path) {
     if (!path || !*path) return xstrdup("");
+#ifdef _WIN32
+    /* Issue 723: an extended-length (or device) spelling is
+       spelling-faithful, never silently folded to plain by the
+       CRT resolver, so its identity is its canonpath as supplied. */
+    if (ps1_is_sep(path[0]) && ps1_is_sep(path[1]) && (path[2] == '?' || path[2] == '.') && ps1_is_sep(path[3]))
+        return spec_canonpath(path);
+#endif
     char *resolved = spec_abs_path(path);
     if (resolved) {
         char *canon = spec_canonpath(resolved);
@@ -1033,14 +1131,153 @@ static char *path_identity(const char *path) {
     return spec_canonpath(path);
 }
 
-/* PathIdentity::_same_or_descendant_identity on Unix spellings. */
-static int same_or_descendant_identity(const char *path_id, const char *root_id) {
+/* Issue 723: Windows path-identity comparisons. Perl folds ASCII
+ * case on a case-tolerant volume (byte-road lc is ASCII-only, so
+ * ASCII folding here is parity, not a shortfall; miscased
+ * non-ASCII pairs are not claimed). Requirement 3 is
+ * per-directory, not volume-only: a component whose governing
+ * parent directory reports case-sensitive is compared exactly.
+ * The identity spelling itself (and so every hash) is untouched;
+ * only comparisons fold. POSIX/macOS compare exactly as before. */
+#ifdef _WIN32
+static int ps1_ascii_fold_equal(const char *a, const char *b) {
+    while (*a && *b) {
+        char x = *a++, y = *b++;
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return 0;
+    }
+    return *a == *b;
+}
+
+static int ps1_dir_case_sensitive(const char *dir) {
+#ifdef _WIN32
+    /* CreateFileA on the same ANSI bytes and process codepage as
+       every other file road here (stat, fopen, _fullpath): no
+       CP_UTF8/CP_ACP conversion in this query alone, which would
+       diverge from the roads that read the files, and no wide
+       claim. A name outside the ACP is unreadable by the product
+       whole and is a separate ticket, not absorbed in 723. */
+    HANDLE h = CreateFileA(dir, 0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    /* FILE_CASE_SENSITIVE_INFORMATION; class 23 is
+       FileCaseSensitiveInfo, spelled numerically so an older SDK
+       header still builds. Flag 1 is
+       FILE_CS_FLAG_CASE_SENSITIVE_DIR. A failed query (old
+       Windows, vanished directory) answers tolerant, which is
+       Perl's volume answer and the pre-723 platform default. */
+    struct { ULONG Flags; } info;
+    info.Flags = 0;
+    int ok = GetFileInformationByHandleEx(h,
+        (FILE_INFO_BY_HANDLE_CLASS)23, &info, sizeof info) != 0;
+    CloseHandle(h);
+    return ok && (info.Flags & 1) != 0;
+#else
+    (void)dir;
+    return 0;
+#endif
+}
+#endif
+
+/* Leading-separator class: on Windows 2 UNC/extended, 1 rooted,
+ * 0 plain. Identities in different classes never compare equal,
+ * so an extended-length spelling is never folded onto the plain
+ * one. The split is Windows-only (issue 723 hostile fault 3):
+ * POSIX has one rooted class, because Perl canonpath collapses
+ * leading separators there ("//x" is "/x") and components are
+ * separator-blind, so //, /// and / spellings compare exactly as
+ * they did before 723 and a sibling prefix stays refused. */
+static int ps1_identity_root_class(const char *path) {
+    if (!ps1_is_sep(path[0])) return 0;
+#ifdef _WIN32
+    return ps1_is_sep(path[1]) ? 2 : 1;
+#else
+    return 1;
+#endif
+}
+
+/* One component pair at index i, governed by the root side's
+ * parent directory (root comps before i). */
+static int ps1_component_equal(const char *root_id, char **rcomps, int i,
+                               const char *a, const char *b) {
+    if (strcmp(a, b) == 0) return 1;
+#ifndef _WIN32
+    (void)root_id; (void)rcomps; (void)i;
+    return 0;
+#else
+    if (!ps1_ascii_fold_equal(a, b)) return 0;
+    int cls = ps1_identity_root_class(root_id);
+    if (i == 0) {
+        /* Issue 777: only a component with truly no governing
+           directory folds unqueried. Class 2 first is a UNC
+           server name (the extended/device "?" and "." markers
+           compare exactly above), and a bare plain drive letter
+           is the drive itself. Every ordinary first filename is
+           governed like later components: a rooted one by the
+           current drive root, a drive-relative one ("C:Foo", one
+           component as split) by that drive's current directory,
+           and a plain relative one by the real process directory,
+           so CaseHome and casehome stay distinct layers where
+           that directory reports case-sensitive and still dedup
+           where it is tolerant. A failed query answers tolerant,
+           as for every parent below. */
+        if (cls == 2) return 1;
+        if (cls == 1) return !ps1_dir_case_sensitive("\\");
+        if (((b[0] >= 'A' && b[0] <= 'Z') || (b[0] >= 'a' && b[0] <= 'z')) && b[1] == ':') {
+            if (b[2] == '\0') return 1;
+            char gov[3] = { b[0], ':', '\0' };
+            /* The drive letter itself never carries case, so a
+               sensitive directory judges the filename part only. */
+            return !ps1_dir_case_sensitive(gov) || strcmp(a + 2, b + 2) == 0;
+        }
+        return !ps1_dir_case_sensitive(".");
+    }
+    Buf parent; buf_init(&parent);
+    for (int k = 0; k < cls; k++) buf_putc(&parent, PS1_SEP);
+    for (int k = 0; k < i; k++) {
+        if (parent.len > 0 && !ps1_is_sep(parent.data[parent.len - 1])) buf_putc(&parent, PS1_SEP);
+        buf_puts(&parent, rcomps[k]);
+    }
+    /* A bare drive parent must name the drive root, not the
+       drive-relative current directory. */
+    if (parent.len == 2 && parent.data[1] == ':') buf_putc(&parent, PS1_SEP);
+    int sensitive = parent.data && ps1_dir_case_sensitive(parent.data);
+    buf_free(&parent);
+    return !sensitive;
+#endif
+}
+
+static int ps1_identity_compare(const char *path_id, const char *root_id, int exact) {
     if (!path_id || !*path_id || !root_id || !*root_id) return 0;
     if (strcmp(path_id, root_id) == 0) return 1;
-    size_t rl = strlen(root_id);
-    if (strncmp(path_id, root_id, rl) != 0) return 0;
-    if (root_id[rl - 1] == '/') return 1;
-    return path_id[rl] == '/';
+    if (ps1_identity_root_class(path_id) != ps1_identity_root_class(root_id)) return 0;
+    int np = 0, nr = 0;
+    char **pc = split_components(path_id, &np);
+    char **rc = split_components(root_id, &nr);
+    int ok = exact ? np == nr : np >= nr;
+    /* A bare separator root has no components and is an ancestor
+       of everything in its own class; a componentless plain
+       spelling ("." after canonpath never reaches here empty)
+       judges nothing. */
+    if (nr == 0) ok = ps1_identity_root_class(root_id) > 0 && (!exact || np == 0);
+    for (int i = 0; ok && i < nr; i++)
+        ok = ps1_component_equal(root_id, rc, i, pc[i], rc[i]);
+    free_components(pc, np);
+    free_components(rc, nr);
+    return ok;
+}
+
+static int identity_equal(const char *a, const char *b) {
+    return ps1_identity_compare(a, b, 1);
+}
+
+/* PathIdentity::_same_or_descendant_identity: component-boundary
+ * descendant, so a sibling sharing a name prefix is refused and a
+ * drive root is an ancestor of its own drive only. */
+static int same_or_descendant_identity(const char *path_id, const char *root_id) {
+    return ps1_identity_compare(path_id, root_id, 0);
 }
 
 static int same_or_descendant_path(const char *path, const char *root) {
@@ -1051,6 +1288,49 @@ static int same_or_descendant_path(const char *path, const char *root) {
     int ok = same_or_descendant_identity(pid, rid);
     free(pid); free(rid);
     return ok;
+}
+
+/* Issue 723 hostile fault 2: the securing seat's suffix. A layer
+ * matched by identity can stand in a different case spelling from
+ * the directory inside it, and the exact spec_abs2rel then yields
+ * ".." for a real descendant (Perl File::Spec::Win32 abs2rel
+ * answers the plain suffix there). So when every base component
+ * equals the path's under the same ps1_component_equal the
+ * identity match used - ASCII fold only, a case-sensitive
+ * governing parent still exact, a vanished parent tolerant as
+ * Perl's volume answer - the suffix is the path's remaining
+ * components in the path's own spelling. Anything else (another
+ * root class, a component that does not equal, a shorter path)
+ * falls back to the exact spec_abs2rel whole, so a divergence
+ * the identity match did not judge still dies in the caller as
+ * before. This seat only: spec_abs2rel itself stays exact, so
+ * the git branch caller keeps its case verbatim. POSIX
+ * components compare exactly, so nothing changes there. */
+static char *ps1_descendant_suffix(const char *path, const char *base) {
+    char *cwd = process_cwd();
+    char *apath = spec_rel2abs_base(path, cwd);
+    char *abase = spec_rel2abs_base(base, cwd);
+    free(cwd);
+    int na = 0, nb = 0;
+    char **ca = split_components(apath, &na);
+    char **cb = split_components(abase, &nb);
+    int ok = ps1_identity_root_class(apath) == ps1_identity_root_class(abase)
+        && na >= nb && (nb > 0 || ps1_identity_root_class(abase) > 0);
+    for (int i = 0; ok && i < nb; i++)
+        ok = ps1_component_equal(abase, cb, i, ca[i], cb[i]);
+    char *suffix = NULL;
+    if (ok) {
+        Buf b; buf_init(&b);
+        for (int i = nb; i < na; i++) {
+            if (b.len > 0) buf_putc(&b, '/');
+            buf_puts(&b, ca[i]);
+        }
+        suffix = b.data ? b.data : xstrdup("");
+    }
+    free_components(ca, na);
+    free_components(cb, nb);
+    free(apath); free(abase);
+    return suffix ? suffix : spec_abs2rel(path, base);
 }
 
 /* PathIdentity::current_working_directory: a verified logical PWD
@@ -1065,7 +1345,7 @@ static char *path_identity_cwd(void) {
             return c;
         }
         if (logical && *logical && spec_is_absolute(logical)) {
-            struct stat ls, cs;
+            Stat_t ls, cs;
             if (stat(logical, &ls) == 0 && stat(".", &cs) == 0
                 && !(ls.st_dev == 0 && ls.st_ino == 0)
                 && ls.st_dev == cs.st_dev && ls.st_ino == cs.st_ino) {
@@ -1075,7 +1355,7 @@ static char *path_identity_cwd(void) {
             }
             char *lid = path_identity(logical);
             char *cid = path_identity(".");
-            int same = lid && cid && *lid && strcmp(lid, cid) == 0;
+            int same = lid && cid && *lid && identity_equal(lid, cid);
             free(lid); free(cid);
             if (same) {
                 char *c = spec_canonpath(logical);
@@ -1108,7 +1388,7 @@ static void make_path_mode(const char *dir, int mode) {
 /* _apply_dir_mode / _apply_file_mode on Unix (the degrading wrappers
  * only degrade on real Windows, so POSIX failures die here). */
 static void apply_dir_mode(const char *path) {
-    struct stat st;
+    Stat_t st;
     if (stat(path, &st) != 0) ps1_die_errno("inspect runtime directory", path);
     if ((st.st_mode & 07777) != 0700) {
         if (chmod(path, 0700) != 0) ps1_die("Unable to chmod %s to 0700: %s", path, strerror(errno));
@@ -1206,9 +1486,32 @@ static char *expand_home(Paths *p, const char *path) {
 }
 
 static char *paths_tmpdir(void) {
+#ifdef _WIN32
+    /* Issue 585: File::Spec::Win32 tmpdir order, the first
+       existing writable directory of TMPDIR, TEMP, TMP,
+       SYS:/temp, C:\system\temp, C:/temp, /tmp, /. The engine read TMPDIR alone and fell
+       to /tmp, so its state root stood in a different tree
+       from the Perl side's TEMP root and every indicator
+       rendered missing. */
+    static const char *envs[3] = { "TMPDIR", "TEMP", "TMP" };
+    for (int i = 0; i < 3; i++) {
+        const char *t = getenv(envs[i]);
+        if (t && *t && fs_is_dir(t) && access(t, W_OK) == 0) return xstrdup(t);
+    }
+    static const char *fixed[5] = { "SYS:/temp", "C:\\system\\temp", "C:/temp", "/tmp", "/" };
+    for (int i = 0; i < 5; i++)
+        if (fs_is_dir(fixed[i]) && access(fixed[i], W_OK) == 0) return xstrdup(fixed[i]);
+    return xstrdup(".");
+#else
+    /* Issue 585: File::Spec::Unix takes TMPDIR only when it is
+       an existing writable directory, else /tmp. Taking any
+       TMPDIR put the engine state root under a missing or file
+       path the Perl side had already rejected. TEMP and TMP
+       are not POSIX tmpdir names. */
     const char *t = getenv("TMPDIR");
-    if (t && *t) return xstrdup(t);
+    if (t && *t && fs_is_dir(t) && access(t, W_OK) == 0) return xstrdup(t);
     return xstrdup("/tmp");
+#endif
 }
 
 static char *state_root_user(void) {
@@ -1277,7 +1580,7 @@ static void ensure_state_dir(Paths *p, const char *dir) {
         make_path_mode(dir, 0700);
         apply_dir_mode(dir);
     } else {
-        struct stat st;
+        Stat_t st;
         if (stat(dir, &st) != 0) ps1_die_errno("inspect state directory", dir);
         if ((st.st_mode & 07777) != 0700) apply_dir_mode(dir);
     }
@@ -1288,7 +1591,7 @@ static void secure_dir_permissions(Paths *p, const char *dir) {
     if (!layer_root || !*layer_root) { free(layer_root); return; }
     if (fs_is_dir(layer_root)) apply_dir_mode(layer_root);
     if (strcmp(dir, layer_root) == 0) { free(layer_root); return; }
-    char *suffix = spec_abs2rel(dir, layer_root);
+    char *suffix = ps1_descendant_suffix(dir, layer_root);
     if (spec_is_absolute(suffix)) ps1_die("Runtime directory is not a lexical descendant of its layer: %s", dir);
     int ncomp = 0;
     char **comps = split_components(suffix, &ncomp);
@@ -1346,7 +1649,7 @@ static void write_state_metadata(Paths *p, const char *dir, const char *runtime_
     json_encode_pretty(&content, meta);
     val_free(meta);
 
-    struct stat st;
+    Stat_t st;
     errno = 0;
     if (lstat(file, &st) != 0) {
         if (errno != ENOENT) ps1_die_errno("inspect runtime metadata", file);
@@ -1403,7 +1706,7 @@ static char *display_path(Paths *p, const char *path) {
         buf_puts(&cand, path + strlen(prefixes[i]));
         char *a = path_identity(cand.data);
         char *b = path_identity(path);
-        int same = strcmp(a, b) == 0;
+        int same = identity_equal(a, b);
         free(a); free(b);
         if (same) return cand.data;
         buf_free(&cand);
@@ -1418,7 +1721,7 @@ static char *prefer_reference_style(Paths *p, const char *path, const char *refe
     char *ref_id = path_identity(reference);
     Buf prefix; buf_init(&prefix);
     buf_puts(&prefix, ref_id);
-    if (prefix.len == 0 || prefix.data[prefix.len - 1] != '/') buf_putc(&prefix, '/');
+    if (prefix.len == 0 || !ps1_is_sep(prefix.data[prefix.len - 1])) buf_putc(&prefix, PS1_SEP);
     if (!starts_with(path_id, prefix.data)) {
         buf_free(&prefix); free(path_id); free(ref_id);
         return xstrdup(path);
@@ -1461,7 +1764,7 @@ static char **ancestor_runtime_layers(Paths *p, int *n_out) {
         for (int i = 0; i < nh; i++) {
             char *lid = path_identity(hl[i]);
             int seen = 0;
-            for (int j = 0; j < n_home_ids; j++) if (strcmp(home_ids[j], lid) == 0) seen = 1;
+            for (int j = 0; j < n_home_ids; j++) if (identity_equal(home_ids[j], lid)) seen = 1;
             if (!seen) str_list_push(&home_ids, &n_home_ids, lid); else free(lid);
             free(hl[i]);
         }
@@ -1501,7 +1804,7 @@ static char **ancestor_runtime_layers(Paths *p, int *n_out) {
         for (int i = 0; i < nc; i++) {
             char *cid = path_identity(cands[i]);
             int excluded = 0;
-            for (int j = 0; j < n_home_ids; j++) if (strcmp(home_ids[j], cid) == 0) excluded = 1;
+            for (int j = 0; j < n_home_ids; j++) if (identity_equal(home_ids[j], cid)) excluded = 1;
             free(cid);
             if (!excluded) {
                 char *visible = display_path(p, cands[i]);
@@ -1517,7 +1820,7 @@ static char **ancestor_runtime_layers(Paths *p, int *n_out) {
         if (strcmp(dir, stop_dir) == 0) break;
         if (!stop_identity) stop_identity = path_identity(stop_dir);
         char *did = path_identity(dir);
-        int at_stop = strcmp(did, stop_identity) == 0;
+        int at_stop = identity_equal(did, stop_identity);
         free(did);
         if (at_stop) break;
         char *parent = spec_dirname(dir);
@@ -1592,19 +1895,41 @@ static char **runtime_layers(Paths *p, int *n_out) {
     for (int i = 0; i < na; i++) str_list_push(&candidates, &ncand, ancestors[i]);
     free(env_layers); free(home_layers); free(ancestors);
 
+    /* Issue 723: a discovered layer (home, home runtime root,
+       ancestor) keeps its case-preserving spelling, the one
+       Perl writes collector status under. An env layer that is
+       the same directory in other case must never discard it
+       through the folded dedup below, so such an env candidate
+       drops out here and the discovered spelling stands at its
+       natural place. Env layers with no discovered twin keep
+       the folded env-env dedup (a vanished miscased pair is
+       still one layer), and identity_equal stays exact under
+       a case-sensitive directory, so a distinct sibling is
+       never folded away. An exactly spelled env twin keeps
+       its place, as in Perl: only a differently cased
+       identity yields. */
+    char **cand_ids = (char **)malloc((ncand > 0 ? ncand : 1) * sizeof(char *));
+    for (int i = 0; i < ncand; i++)
+        cand_ids[i] = candidates[i] && *candidates[i] ? path_identity(candidates[i]) : NULL;
     char **seen_ids = NULL;
     int n_seen = 0;
     for (int i = 0; i < ncand; i++) {
         char *root = candidates[i];
         if (!root || !*root) { free(root); continue; }
-        char *identity = path_identity(root);
+        char *identity = cand_ids[i];
+        cand_ids[i] = NULL;
         int seen = 0;
-        for (int j = 0; j < n_seen; j++) if (strcmp(seen_ids[j], identity) == 0) seen = 1;
+        if (i < ne)
+            for (int j = ne; j < ncand; j++)
+                if (cand_ids[j] && strcmp(cand_ids[j], identity) != 0 && identity_equal(cand_ids[j], identity)) seen = 1;
+        for (int j = 0; j < n_seen; j++) if (identity_equal(seen_ids[j], identity)) seen = 1;
         if (seen) { free(identity); free(root); continue; }
         str_list_push(&seen_ids, &n_seen, identity);
         str_list_push(&roots, &n, root);
     }
     free(candidates);
+    for (int i = 0; i < ncand; i++) free(cand_ids[i]);
+    free(cand_ids);
     for (int i = 0; i < n_seen; i++) free(seen_ids[i]);
     free(seen_ids);
     p->layers = roots;
@@ -1650,25 +1975,21 @@ static char *runtime_layer_root_for(Paths *p, const char *path) {
 
     char *path_id = NULL;
     char *result = xstrdup("");
-    for (int i = 0; i < ncand; i++) {
+    int i = 0;
+    for (; i < ncand; i++) {
         char *root = candidates[i];
         if (!root || !*root) { free(root); continue; }
-        if (strcmp(path, root) == 0) { free(result); result = root; break; }
+        if (strcmp(path, root) == 0) { free(result); result = root; i++; break; }
         if (!path_id) path_id = path_identity(path);
         char *root_id = path_identity(root);
         int inside = same_or_descendant_identity(path_id, root_id);
         free(root_id);
-        if (inside) { free(result); result = root; break; }
+        if (inside) { free(result); result = root; i++; break; }
         free(root);
     }
-    if (result && candidates) {
-        /* free any unprocessed candidates after a break */
-        /* (candidates after the match were not consumed; they were
-           all pushed, so free the tail by scanning for pointers we
-           still own is unsafe - instead, when we broke early the tail
-           entries leak for the process lifetime, which is bounded by
-           the layer count. */
-    }
+    /* Every candidate before i was consumed (freed, or handed over
+       as the result); the unprocessed tail is still ours. */
+    for (; i < ncand; i++) free(candidates[i]);
     free(candidates);
     free(path_id);
     return result;
@@ -1681,7 +2002,7 @@ static char *config_overlay_root(Paths *p) {
     char *expanded = expand_home(p, dir);
     if (fs_is_link(expanded)) ps1_die("Config overlay must not be a symbolic link: %s", expanded);
     ensure_state_dir(p, expanded);
-    struct stat st;
+    Stat_t st;
     if (stat(expanded, &st) != 0) ps1_die_errno("inspect config overlay directory", expanded);
     if (st.st_uid != geteuid()) ps1_die("Config overlay directory is not owned by the current user: %s", expanded);
     return expanded;
@@ -1874,7 +2195,6 @@ static SkillEntry *installed_skill_entries(Paths *p, int *n_out) {
                 entries[idx].skill_root = xstrdup(root);
                 entries[idx].layers = NULL;
                 entries[idx].n_layers = 0;
-                entries[idx].skill_root = xstrdup(root);
                 if (disabled) {
                     /* masked: first layer disabled masks the skill */
                     entries[idx].n_layers = -1;
@@ -3778,45 +4098,188 @@ static void prompt_render_tmux_status(Paths *p, Buf *out, int color, double max_
 /* tmux TICKET_REF priming                                             */
 /* ------------------------------------------------------------------ */
 
+#ifdef _WIN32
+/* Issue 585: resolve tmux from PATH entries alone, in order, and
+ * run the file found by its full path. A bare name handed to the
+ * command interpreter (or the usual system search) looks in the
+ * process directory first, so a tmux planted in a cloned
+ * repository would run at every prompt inside tmux; this road
+ * never looks there. Empty entries are skipped for the same
+ * reason. A batch shim runs through the system directory's own
+ * interpreter, quoted whole so a directory carrying a space,
+ * ampersand, unmatched percent or caret stays one literal path;
+ * a paired percent name in a directory is the interpreter's own
+ * expansion limit, the Perl list form alike. The probe's stderr
+ * and stdin are the null device, its stdout is drained whole
+ * (kept to a bound) so a chatty tmux cannot hang the prompt, and
+ * the exit code is returned for the caller to judge. */
+static int ps1_tmux_windows(Buf *out) {
+    const char *path = getenv("PATH");
+    if (!path || !*path) return -1;
+    static const char *exts[] = { ".com", ".exe", ".bat", ".cmd" };
+    char *found = NULL;
+    int batch = 0;
+    const char *entry = path;
+    while (!found) {
+        const char *semi = strchr(entry, ';');
+        size_t len = semi ? (size_t)(semi - entry) : strlen(entry);
+        if (len) {
+            size_t i;
+            for (i = 0; i < sizeof exts / sizeof exts[0] && !found; i++) {
+                Buf cand; buf_init(&cand);
+                buf_putn(&cand, entry, len);
+                if (!ps1_is_sep(cand.data[cand.len - 1])) buf_putc(&cand, '\\');
+                buf_puts(&cand, "tmux");
+                buf_puts(&cand, exts[i]);
+                DWORD attrs = GetFileAttributesA(cand.data);
+                if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                    found = cand.data;
+                    batch = i >= 2;
+                } else buf_free(&cand);
+            }
+        }
+        if (!semi) break;
+        entry = semi + 1;
+    }
+    if (!found) return -1;
+
+    Buf app; buf_init(&app);
+    Buf cmd; buf_init(&cmd);
+    if (batch) {
+        char sysdir[MAX_PATH];
+        UINT n = GetSystemDirectoryA(sysdir, sizeof sysdir);
+        if (!n || n >= sizeof sysdir) { free(found); buf_free(&app); buf_free(&cmd); return -1; }
+        buf_puts(&app, sysdir);
+        buf_puts(&app, "\\cmd.exe");
+        buf_putc(&cmd, '"'); buf_puts(&cmd, app.data);
+        buf_puts(&cmd, "\" /S /C \"\"");
+        buf_puts(&cmd, found);
+        buf_puts(&cmd, "\" show-environment TICKET_REF\"");
+    } else {
+        buf_puts(&app, found);
+        buf_putc(&cmd, '"'); buf_puts(&cmd, found);
+        buf_puts(&cmd, "\" show-environment TICKET_REF");
+    }
+    free(found);
+
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof sa);
+    sa.nLength = sizeof sa;
+    sa.bInheritHandle = TRUE;
+    HANDLE rd = NULL, wr = NULL;
+    HANDLE nul_in = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                &sa, OPEN_EXISTING, 0, NULL);
+    HANDLE nul_out = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &sa, OPEN_EXISTING, 0, NULL);
+    int result = -1;
+    if (nul_in != INVALID_HANDLE_VALUE && nul_out != INVALID_HANDLE_VALUE
+        && CreatePipe(&rd, &wr, &sa, 0)) {
+        SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        memset(&si, 0, sizeof si);
+        memset(&pi, 0, sizeof pi);
+        si.cb = sizeof si;
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = nul_in;
+        si.hStdOutput = wr;
+        si.hStdError = nul_out;
+        if (CreateProcessA(app.data, cmd.data, NULL, NULL, TRUE,
+                           CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+            CloseHandle(wr); wr = NULL;
+            char chunk[1024];
+            DWORD got;
+            while (ReadFile(rd, chunk, sizeof chunk, &got, NULL) && got) {
+                if (out->len < 65536) {
+                    size_t keep = got;
+                    if (keep > 65536 - out->len) keep = 65536 - out->len;
+                    buf_putn(out, chunk, keep);
+                }
+            }
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            DWORD code = 0;
+            if (GetExitCodeProcess(pi.hProcess, &code)) result = (int)code;
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+    if (rd) CloseHandle(rd);
+    if (wr) CloseHandle(wr);
+    if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+    if (nul_out != INVALID_HANDLE_VALUE) CloseHandle(nul_out);
+    buf_free(&app);
+    buf_free(&cmd);
+    return result;
+}
+#endif
+
 static void prime_ticket_ref_env(void) {
     const char *existing = getenv("TICKET_REF");
     if (existing && *existing) return;
     const char *tmux = getenv("TMUX");
     if (!tmux || !*tmux) return;
-#ifndef _WIN32
-    int pipefd[2];
-    if (pipe(pipefd) != 0) return;
-    pid_t pid = fork();
-    if (pid < 0) { close(pipefd[0]); close(pipefd[1]); return; }
-    if (pid == 0) {
-        dup2(pipefd[1], STDOUT_FILENO);
-        close(pipefd[0]);
-        close(pipefd[1]);
-        execlp("tmux", "tmux", "show-environment", "TICKET_REF", (char *)NULL);
-        _exit(127);
-    }
-    close(pipefd[1]);
     Buf out; buf_init(&out);
-    char chunk[1024];
-    ssize_t n;
-    while ((n = read(pipefd[0], chunk, sizeof chunk)) > 0) buf_putn(&out, chunk, (size_t)n);
-    close(pipefd[0]);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    int exit_code = -1;
+#ifdef _WIN32
+    exit_code = ps1_tmux_windows(&out);
+#endif
+#ifndef _WIN32
+    {
+        int pipefd[2];
+        if (pipe(pipefd) != 0) { buf_free(&out); return; }
+        pid_t pid = fork();
+        if (pid < 0) { close(pipefd[0]); close(pipefd[1]); buf_free(&out); return; }
+        if (pid == 0) {
+            /* The Perl engine drops the probe's stderr: a failing
+             * tmux says "unknown variable" in the ordinary
+             * no-ticket case, and that must not print into the
+             * prompt. */
+            int devnull = open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                dup2(devnull, STDIN_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > STDERR_FILENO) close(devnull);
+            }
+            dup2(pipefd[1], STDOUT_FILENO);
+            close(pipefd[0]);
+            close(pipefd[1]);
+            execlp("tmux", "tmux", "show-environment", "TICKET_REF", (char *)NULL);
+            _exit(127);
+        }
+        close(pipefd[1]);
+        char chunk[1024];
+        ssize_t n;
+        while ((n = read(pipefd[0], chunk, sizeof chunk)) > 0) {
+            if (out.len < 65536) {
+                size_t keep = (size_t)n;
+                if (keep > 65536 - out.len) keep = 65536 - out.len;
+                buf_putn(&out, chunk, keep);
+            }
+        }
+        close(pipefd[0]);
+        int status = 0;
+        waitpid(pid, &status, 0);
+        exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+#endif
     if (exit_code != 0 || !out.data) { buf_free(&out); return; }
-    /* scan lines for the first TICKET_REF= match */
-    char *copy = out.data;
-    char *save = NULL;
-    for (char *line = strtok_r(copy, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-        if (!*line || line[0] == '-') continue;
-        if (starts_with(line, "TICKET_REF=") && line[strlen("TICKET_REF=")]) {
-            setenv("TICKET_REF", line + strlen("TICKET_REF="), 1);
+    /* First TICKET_REF= line wins; a Windows batch shim answers
+     * with CRLF, so the carriage return never rides the ticket. */
+    char *line = out.data;
+    while (*line) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        size_t len = strlen(line);
+        while (len && line[len - 1] == '\r') line[--len] = '\0';
+        if (*line && line[0] != '-' && starts_with(line, "TICKET_REF=")
+            && line[strlen("TICKET_REF=")]) {
+            ps1_setenv("TICKET_REF", line + strlen("TICKET_REF="), 1);
             break;
         }
+        if (!nl) break;
+        line = nl + 1;
     }
     buf_free(&out);
-#endif
 }
 
 /* ------------------------------------------------------------------ */

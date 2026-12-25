@@ -12,6 +12,28 @@ use File::Temp qw(tempfile);
 use Socket qw(AF_INET6 inet_pton pack_sockaddr_in6);
 use Test::More;
 
+# Issue 794: a path interpolated unquoted into a collector command
+# string must survive the shell that receives it. On Windows with a
+# POSIX shell present the product writes the command byte-for-byte
+# to a .sh script, and sh eats unquoted backslashes
+# (C:\Strawberry\perl\bin\perl.exe becomes
+# C:Strawberryperlbinperl.exe, exit 127, diagnostic build 1559).
+# Forward slashes name the same file in that shell and in
+# PowerShell, the no-POSIX-shell route, where a quoted command
+# name would need the call operator instead. POSIX is identity.
+# Only a space in the $^X command name itself stays the named
+# dual-grammar bound; argument paths are quoted where they stand.
+# Further named bound (794): a dollar sign or double quote in a
+# temp path would still expand or break inside the double-quoted
+# arguments in either grammar; that can occur via TMPDIR or a
+# username and is not claimed impossible.
+sub _shell_path {
+    my ($path) = @_;
+    $path =~ s{\\}{/}g if $^O eq 'MSWin32';
+    return $path;
+}
+my $perl_shell = _shell_path($^X);
+
 sub tempdir {
     my $path = File::Temp::tempdir(@_);
     return abs_path($path) // $path;
@@ -4442,13 +4464,22 @@ close $stale_pid;
 
 ok( !defined $runner->stop_loop('missing-loop'), 'stop_loop returns undef when no pidfile exists' );
 
+# Issue 794 requirement 2: the start premise is load-bearing.
+# Perl writes and closes a marker file before sleeping, and the
+# timeout stands well above shell plus perl startup, so a
+# command-not-found or instant exit reds on the missing marker
+# even where a slow leg would otherwise return 124 for a shell
+# that merely lived past a short deadline.
+my $timeout_marker = File::Spec->catfile( $home, 'timeout-started-794' );
+unlink $timeout_marker;
 my $timeout_job = {
     name       => 'timeout.collector',
-    command    => "$^X -e 'sleep 2'",
+    command    => $perl_shell . q{ -e 'open my $f, q(>), $ARGV[0] or die $!; print $f q(started794); close $f or die $!; sleep 60' "} . _shell_path($timeout_marker) . '"',
     cwd        => 'home',
-    timeout_ms => 200,
+    timeout_ms => 5000,
 };
 my $timeout_result = $runner->run_once($timeout_job);
+ok( -f $timeout_marker, 'the timed out perl genuinely started (marker written before sleep)' );
 is( $timeout_result->{exit_code}, 124, 'collector runner enforces timeouts' );
 ok( $timeout_result->{timed_out}, 'collector runner marks timed out jobs' );
 

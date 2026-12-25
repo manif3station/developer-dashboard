@@ -12,6 +12,7 @@ use File::Spec;
 use File::Temp qw(tempdir tempfile);
 
 use Developer::Dashboard::Platform::TempSteward ();
+use Developer::Dashboard::PathIdentity qw(_ancestor_walk_at_bound _ancestor_walk_examinable);
 
 our @EXPORT_OK = qw(
   is_windows
@@ -37,6 +38,23 @@ our @EXPORT_OK = qw(
 our $OS_NAME = $^O;
 our $EXEC_LAUNCHER = sub { exec @_ };
 our $SYSTEM_LAUNCHER = sub { system @_ };
+
+# Issue 781: the one deadline the icacls read, the icacls set
+# and the whoami fallback share, in milliseconds. Short enough
+# that a serial ensure_dir chain on a dead share is a delay,
+# long enough for a healthy icacls. A package variable so a
+# test can state the timeout it judges; the diagnostic names
+# the value that fired.
+our $WINDOWS_ACL_TIMEOUT_MS = 3000;
+
+# Issue 781: the ACL argv seam, mapping a seat's argv to the
+# argv actually spawned, identity by default. It exists
+# because a PATH fake cannot shadow System32 icacls.exe under
+# CreateProcess search order, so without it no leg could stage
+# an unanswering icacls. A package variable, never an
+# environment road: no environment value may choose the ACL
+# executable.
+our $WINDOWS_ACL_COMMAND = sub { @_ };
 
 # The real operating system, captured at load time. $OS_NAME above is a
 # localizable package variable: tests set it to MSWin32 to simulate Windows
@@ -314,18 +332,172 @@ sub _slurp_raw_file {
     return defined $contents ? $contents : '';
 }
 
-# _windows_current_user()
+# _bounded_acl_capture(@argv)
+# Issue 781: runs one icacls or whoami spawn under
+# $WINDOWS_ACL_TIMEOUT_MS and captures its output through
+# _capture, so byte-exactness and handle restoration keep the
+# standing guarantees: the child inherits the redirected raw
+# fd 1 and 2, and restore and slurp happen after the reap or
+# the bounded termination. The spawn is the standing
+# GoRoutine road, lazily loaded as Platform::TempSteward
+# loads it, never a direct process creation of our own (the
+# t/246 migration guard). POSIX asks for its own process
+# group, Windows for a Job Object, so expiry ends the tree
+# we created and nobody else; a member that leaves the group
+# can still escape on POSIX, and that limit is named, not
+# hidden. The child is polled against the deadline: no alarm
+# guards anything here, because Windows alarm emulation
+# cannot interrupt a synchronous wait. A spawn that cannot
+# start at all - a missing executable above all - answers
+# the raw -1 a failed system() answered, with the reason in
+# the captured stderr, never a fabricated exit status.
+# POSIX collects the raw wait status itself, retrying an
+# interrupted wait rather than abandoning a live child;
+# Windows asks the native layer and shapes the exit code as
+# the raw status callers have always read. Taskkill and stop
+# bounds for the product's own workers stay with issue 618;
+# nothing of that seam is here.
+# Input: the seat's argv list.
+# Output: (stdout, stderr, raw wait status, timed_out,
+# timeout_ms). A timeout never fabricates a success status.
+sub _bounded_acl_capture {
+    my (@seat_argv) = @_;
+    # The status this sub sets for _capture to read is its own:
+    # the caller's $? is never left mutated (t/159).
+    local $?;
+    my @argv = $WINDOWS_ACL_COMMAND->(@seat_argv);
+    my $ms   = $WINDOWS_ACL_TIMEOUT_MS;
+    $ms = 3000 if !defined $ms || $ms !~ /\A\d+\z/ || $ms < 1;
+    $ms = 0 + $ms;
+    require Time::HiRes;
+    my $timed_out = 0;
+    my ( $out, $err, $rc ) = _capture(
+        sub {
+            my $pid = eval {
+                require Developer::Dashboard::GoRoutine;
+                Developer::Dashboard::GoRoutine::spawn(
+                    \@argv,
+                    { process_group => 1, job_object => 1 } );
+            };
+            if ( !defined $pid || $pid < 1 ) {
+                my $reason = $@;
+                $reason = 'spawn answered no process' if !defined $reason || $reason eq '';
+                $reason =~ s/\s+\z//;
+                print STDERR "$argv[0]: $reason\n";
+                $? = -1;
+                return;
+            }
+            my $deadline = Time::HiRes::time() + $ms / 1000;
+            while (1) {
+                my $status = _collect_acl_spawn($pid);
+                if ( defined $status ) { $? = $status; return; }
+                last if Time::HiRes::time() >= $deadline;
+                select undef, undef, undef, 0.02;
+            }
+            $timed_out = 1;
+            _terminate_acl_spawn($pid);
+            $? = 124 << 8;
+            return;
+        }
+    );
+    return ( $out, $err, $rc, $timed_out, $ms );
+}
+
+# _collect_acl_spawn($pid)
+# Collects one ACL spawn when it has ended and answers its
+# raw wait status explicitly, under its own local $? so the
+# caller's is never mutated and the status is never lost to
+# that guard restoring (t/159). POSIX waits without
+# blocking: an interrupted wait is no verdict at all, so
+# the child still stands and the caller polls again; a
+# child already collected elsewhere answers -1. Windows
+# asks the native exited question first, so the collecting
+# wait never blocks, and shapes the exit code as a raw
+# status.
+# Input: the spawned pid.
+# Output: raw wait status when collected (0 included),
+# undef while it still stands.
+sub _collect_acl_spawn {
+    my ($pid) = @_;
+    local $?;
+    if ($_REAL_OS_IS_WINDOWS) {
+        return undef if !Developer::Dashboard::GoRoutine::process_exited($pid);
+        my $code = Developer::Dashboard::GoRoutine::wait_process($pid);
+        return ( defined $code ? $code : 255 ) << 8;
+    }
+    my $reaped = waitpid( $pid, 1 );
+    return $? if $reaped > 0;
+    if ( $reaped < 0 ) {
+        return undef if $!{EINTR};
+        return -1;
+    }
+    return undef;
+}
+
+# _terminate_acl_spawn($pid)
+# Ends one ACL spawn this process created and still holds
+# uncollected, within a bound of its own. POSIX signals the
+# process group the spawn started (the direct pid alone when
+# the group is already gone), waits a bounded grace, forces
+# what stands, and reaps the direct child so no zombie of
+# ours stands. Windows terminates over the Job Object, the
+# whole tree, then collects within a bound; anything still
+# standing is released, which closes the job under its
+# kill-on-close backstop.
+# Input: the spawned pid.
+# Output: none.
+sub _terminate_acl_spawn {
+    my ($pid) = @_;
+    local $?;
+    if ($_REAL_OS_IS_WINDOWS) {
+        eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' ) };
+        my $until = Time::HiRes::time() + 1;
+        while ( Time::HiRes::time() < $until ) {
+            return if defined eval { _collect_acl_spawn($pid) };
+            select undef, undef, undef, 0.02;
+        }
+        eval { Developer::Dashboard::GoRoutine::release_child($pid) };
+        return;
+    }
+    kill 'TERM', -$pid or kill 'TERM', $pid;
+    my $until     = Time::HiRes::time() + 1;
+    my $collected = 0;
+    while ( Time::HiRes::time() < $until ) {
+        $collected = 1 if !$collected && defined _collect_acl_spawn($pid);
+        last if $collected && !kill( 0, -$pid );
+        select undef, undef, undef, 0.02;
+    }
+    kill 'KILL', -$pid;
+    kill 'KILL', $pid if !$collected;
+    return if $collected;
+    $until = Time::HiRes::time() + 1;
+    while ( Time::HiRes::time() < $until ) {
+        return if defined _collect_acl_spawn($pid);
+        select undef, undef, undef, 0.02;
+    }
+    return;
+}
+
+# _windows_current_user($path)
 # Resolves the current Windows account as the DOMAIN\user identity icacls
 # prints. The environment names come first (a logon always sets them); whoami
 # is the fallback for a service logon without them. whoami lower-cases the
 # spelling, so callers must compare identities case-insensitively.
-# Input: none.
+# The whoami spawn is bounded (issue 781): a timeout answers
+# no user and warns one line naming the path concerned,
+# whoami and the timeout, never an invented identity.
+# Input: the path concerned, when the caller has one.
 # Output: DOMAIN\user string, or undef when neither source can answer.
 sub _windows_current_user {
+    my ($path) = @_;
     if ( defined $ENV{USERNAME} && $ENV{USERNAME} ne '' ) {
         return defined $ENV{USERDOMAIN} && $ENV{USERDOMAIN} ne '' ? "$ENV{USERDOMAIN}\\$ENV{USERNAME}" : $ENV{USERNAME};
     }
-    my ( $out, undef, $rc ) = _capture( sub { $SYSTEM_LAUNCHER->('whoami') } );
+    my ( $out, undef, $rc, $timed_out, $ms ) = _bounded_acl_capture('whoami');
+    if ($timed_out) {
+        warn 'whoami timed out after ' . $ms . ' ms for ' . ( defined $path && $path ne '' ? $path : 'the current user' ) . "\n";
+        return;
+    }
     return if $rc != 0;
     $out =~ s/\s+\z//;
     return $out ne '' ? $out : undef;
@@ -344,7 +516,14 @@ sub _windows_current_user {
 # fails (including a missing path), meaning the ACL cannot be verified.
 sub _windows_icacls_aces {
     my ($path) = @_;
-    my ( $out, $err, $rc ) = _capture( sub { $SYSTEM_LAUNCHER->( 'icacls', $path ) } );
+    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture( 'icacls', $path );
+    if ($timed_out) {
+        # Issue 781: exactly an icacls failure, so no path is
+        # verified owner-only on a read that never answered,
+        # with the path named instead of a silent hang.
+        warn "icacls read timed out after $ms ms for $path\n";
+        return;
+    }
     return if $rc != 0;
     my @aces;
     for my $line ( split /\r?\n/, $out ) {
@@ -379,7 +558,7 @@ sub windows_acl_is_owner_only {
     my ($path) = @_;
     return if !defined $path || $path eq '' || !-e $path;
     return if !is_real_windows();
-    my $user = _windows_current_user();
+    my $user = _windows_current_user($path);
     return if !defined $user;
     my $aces = _windows_icacls_aces($path);
     return if !defined $aces;
@@ -420,10 +599,11 @@ sub windows_acl_set_owner_only {
     my ($path) = @_;
     die "Missing path for Windows owner-only ACL\n" if !defined $path || $path eq '';
     return $path if _in_test_mode();
-    my $user = _windows_current_user();
+    my $user = _windows_current_user($path);
     die "Unable to determine the current Windows user for owner-only ACL on $path\n" if !defined $user;
     my $grant = -d $path ? "$user:(OI)(CI)F" : "$user:F";
-    my ( $out, $err, $rc ) = _capture( sub { $SYSTEM_LAUNCHER->( 'icacls', $path, '/inheritance:r', '/grant:r', $grant ) } );
+    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture( 'icacls', $path, '/inheritance:r', '/grant:r', $grant );
+    die "Unable to set owner-only ACL on $path: icacls timed out after $ms ms\n" if $timed_out;
     die sprintf "Unable to set owner-only ACL on %s: icacls exited %d: %s%s\n", $path, $rc, $out, $err if $rc != 0;
     return $path;
 }
@@ -858,13 +1038,15 @@ sub _python_binary {
 sub _find_layer_venv_python {
     my ($path) = @_;
     my $dir = dirname($path);
+    return undef if !_ancestor_walk_examinable($dir);
     while (1) {
         my $python = is_windows()
           ? File::Spec->catfile( $dir, 'local', 'venv', 'Scripts', 'python.exe' )
           : File::Spec->catfile( $dir, 'local', 'venv', 'bin',     'python' );
         return $python if -f $python;
+        last if _ancestor_walk_at_bound($dir);
         my $parent = dirname($dir);
-        last if $parent eq $dir;    # reached filesystem root
+        last if $parent eq $dir;
         $dir = $parent;
     }
     return undef;
@@ -1023,11 +1205,13 @@ sub _exec_go_source {
 # Output: absolute go.mod path string, or undef when no layer has one.
 sub _find_layer_go_mod {
     my ($dir) = @_;
+    return undef if !_ancestor_walk_examinable($dir);
     while (1) {
         my $go_mod = File::Spec->catfile( $dir, 'go.mod' );
         return $go_mod if -f $go_mod;
+        last if _ancestor_walk_at_bound($dir);
         my $parent = dirname($dir);
-        last if $parent eq $dir;    # reached filesystem root
+        last if $parent eq $dir;
         $dir = $parent;
     }
     return undef;
@@ -1042,11 +1226,13 @@ sub _find_layer_go_mod {
 sub _find_layer_pom {
     my ($path) = @_;
     my $dir = dirname($path);
+    return undef if !_ancestor_walk_examinable($dir);
     while (1) {
         my $pom = File::Spec->catfile( $dir, 'config', 'pom.xml' );
         return $pom if -f $pom;
+        last if _ancestor_walk_at_bound($dir);
         my $parent = dirname($dir);
-        last if $parent eq $dir;    # reached filesystem root
+        last if $parent eq $dir;
         $dir = $parent;
     }
     return undef;

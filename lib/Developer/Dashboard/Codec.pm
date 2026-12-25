@@ -11,7 +11,7 @@ use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
 use MIME::Base64 qw(encode_base64 decode_base64);
 
-our @EXPORT_OK = qw(encode_payload decode_payload strip_editor_markers separate_editor_markers page_request_mode);
+our @EXPORT_OK = qw(encode_payload decode_payload strip_editor_markers separate_editor_markers strip_transient_params strip_transient_query page_request_mode);
 
 # encode_payload($text)
 # Compresses and base64-encodes a text payload.
@@ -69,14 +69,42 @@ sub strip_editor_markers { return _editor_marker_query( $_[0], 0 ); }
 # deletes the markers where they must not leave.
 sub separate_editor_markers { return _editor_marker_query( $_[0], 1 ); }
 
+# Issue 657: the one transient strip list, shared by CODE
+# params() on every face and by the external bookmark roads.
+# It is deliberately not strip_editor_markers widened: an
+# internal forward must still carry mode whole for the 658
+# destination judgement, and a login return its own token.
+my @TRANSIENT_PARAMS = qw(token atoken mode instruction
+  dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces dd_ordering);
+
+# strip_transient_params($params)
+# Input: parameter hash reference, possibly missing.
+# Output: a copy with every transient key gone.
+sub strip_transient_params {
+    my ($params) = @_;
+    return {} if ref($params) ne 'HASH';
+    my %kept = %{$params};
+    delete @kept{@TRANSIENT_PARAMS};
+    return \%kept;
+}
+
+# strip_transient_query($query)
+# The raw-string face of the same list, for a query leaving
+# the machine: ordinary spellings, order, duplicates and
+# semicolon values stand byte for byte, a transient key
+# joined by semicolon or percent-encoded is dropped alone.
+sub strip_transient_query { return _editor_marker_query( $_[0], 0, 1 ); }
+
 sub _editor_marker_query {
-    my ( $query, $keep_markers ) = @_;
+    my ( $query, $keep_markers, $transient ) = @_;
+    my %transient_key = $transient ? map { $_ => 1 } @TRANSIENT_PARAMS : ();
     return '' if !defined $query;
     my $is_marker = sub {
         my $name = ( split /=/, $_[0], 2 )[0] // '';
         $name =~ s/\+/ /g;
         $name =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
-        return $name =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token|dd_ack_nonces)\z/;
+        return $transient_key{$name}
+          || $name =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token|dd_ack_nonces|dd_ordering)\z/;
     };
     my @parts;
     my $stripped = 0;
@@ -201,6 +229,29 @@ pair beside it whole rather than folding one into the other's value.
 A query carrying no marker comes back byte for byte, and an undefined
 query returns an empty string. Downstream code deletes the markers
 where they must not leave.
+
+=head2 strip_transient_params
+
+Exported on request. Takes a parameter hash reference, possibly
+missing, and returns a copy with the one transient strip list gone:
+C<token>, C<atoken>, C<mode>, C<instruction> and the six C<dd_>
+editor markers. CODE C<params()> on every render and Ajax face is
+handed this copy, so no token or instruction stands beside the
+ordinary request pairs, and a missing hash returns an empty one.
+The caller's own hash is never changed, so routing and mode
+judgements that run before it keep the whole request.
+
+=head2 strip_transient_query
+
+Exported on request. The raw query string face of the same strip
+list, for a query leaving the machine in an external bookmark
+redirect. Ordinary pairs keep their spellings, order, duplicates
+and semicolon values byte for byte; a transient key joined by a
+semicolon or spelled percent-encoded is dropped alone, judged by
+the name it decodes to. A query carrying no transient key comes
+back byte for byte and an undefined query returns an empty string.
+Internal forwards do not use it: their mode must travel whole for
+the destination to judge.
 
 =head2 page_request_mode
 

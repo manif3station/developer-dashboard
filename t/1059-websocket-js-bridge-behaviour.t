@@ -152,6 +152,7 @@ my $dead_port = Local::WebSocketProbe::free_port();
 
 my %obs;
 SKIP: {
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
     skip 'node is not available on this machine', 20 if !command_in_path('node');
     skip 'timeout is not available on this machine', 20 if !command_in_path('timeout');
     skip 'library or server unavailable', 20 if $lib_status != 200 || !$started;

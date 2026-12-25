@@ -52,8 +52,8 @@ WriteMakefile(
     XS           => { 'xlib/HtmlEscape.xs' => 'xlib/HtmlEscape.c' },
     OBJECT       => 'xlib/HtmlEscape$(OBJ_EXT)',
     depend       => {
-        'xlib/HtmlEscape.c' => 'xlib/GoRoutine012.xs xlib/GoRoutineProcess.xs xlib/GoRoutineEvent.h xlib/GoRoutineEngine.h xlib/GoRoutineProcessNative.h xlib/Native.xs xlib/SystemMenu.xs xlib/SystemMenuNative.h xlib/Ps1.xs xlib/Ps1Engine.h',
-        'xlib/HtmlEscape$(OBJ_EXT)' => 'xlib/GoRoutineEvent.h xlib/GoRoutineEngine.h xlib/SystemMenuNative.h xlib/Ps1Engine.h',
+        'xlib/HtmlEscape.c' => 'xlib/GoRoutine012.xs xlib/GoRoutineProcess.xs xlib/GoRoutineEvent.h xlib/GoRoutineEngine.h xlib/GoRoutineProcessNative.h xlib/Native.xs xlib/SystemMenu.xs xlib/SystemMenuNative.h xlib/Ps1.xs xlib/Ps1Engine.h xlib/Utf8Bounds.h',
+        'xlib/HtmlEscape$(OBJ_EXT)' => 'xlib/GoRoutineEvent.h xlib/GoRoutineEngine.h xlib/SystemMenuNative.h xlib/Ps1Engine.h xlib/Utf8Bounds.h',
     },
     INC          => '-Ixlib',
     LIBS         => [ $^O eq 'linux' ? '-ldl' : q{} ],
@@ -111,6 +111,8 @@ WriteMakefile(
         'XML::Parser'           => '2.48',
         'Time::HiRes'           => 0,
         'POSIX'                 => 0,
+        # Issue 628: runtime on MSWin32 only (link count / reparse).
+        ( $^O eq 'MSWin32' ? ( 'Win32::API' => 0, 'Win32API::File' => 0 ) : () ),
     },
     LICENSE      => 'mit',
     CONFIGURE_REQUIRES => {

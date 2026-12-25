@@ -339,6 +339,27 @@ for my $case (@env_int_cases) {
     local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 4242 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port          = sub { return @listeners };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections      = sub { return 1 };
+    # Issue 734: the judged-host address read (620) was the
+    # one seam this block never staged, so the synthetic
+    # listeners drove a real netstat every poll and, never
+    # being named by it, repeated PowerShell
+    # Get-NetTCPConnection refreshes across the whole
+    # exhaustion - build 1435 lost cells 35-47 on Windows
+    # to the FAIL-SAFE. Both synthetic listeners stand
+    # named on the wildcard the start judges, so a wrong
+    # address here filters them and the cells below red;
+    # the poll count and every assertion stand whole. The
+    # real tables behind the seam are recorders, so this
+    # block reaching one again is a red, never a slow leg.
+    my @real_tables;
+    local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port = sub {
+        my ( $self, $port, @candidates ) = @_;
+        return { map { $_ => ['0.0.0.0'] } @candidates };
+    };
+    local *Developer::Dashboard::RuntimeManager::_listener_addrs_from_table       = sub { push @real_tables, 'addrs'; return {} };
+    local *Developer::Dashboard::RuntimeManager::_powershell_listener_table       = sub { push @real_tables, 'powershell'; return [] };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port_via_netstat = sub { push @real_tables, 'netstat'; return () };
+    local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows       = sub { push @real_tables, 'cim'; return undef };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker         = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_procfs_available                = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows                  = sub {
@@ -381,6 +402,7 @@ for my $case (@env_int_cases) {
     like( $err, qr/unproven listener\(s\) 4322/, 'issue 479: an unproven Windows listener is named, never minted as this serve' );
     is( $manager->web_state, undef, 'issue 479: no web state stands behind the unproven Windows listener' );
     is_deeply( \@terminated, [4242], 'issue 479: only the spawned child is torn down, the unproven listener takes no signal' );
+    is_deeply( \@real_tables, [], 'issue 734: the synthetic Windows starts reach no real netstat, PowerShell or CIM table' );
 }
 
 # ---------------------------------------------------------------------------

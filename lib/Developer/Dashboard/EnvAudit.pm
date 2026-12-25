@@ -5,7 +5,7 @@ use warnings;
 
 our $VERSION = '6.59';
 
-use Developer::Dashboard::JSON qw(json_decode json_encode);
+use Developer::Dashboard::JSON qw(json_decode_stored json_encode_stored);
 
 our %AUDIT;
 
@@ -108,7 +108,7 @@ sub _load_from_env {
     return 1 if %AUDIT;
     my $raw = $ENV{DEVELOPER_DASHBOARD_ENV_AUDIT} || '';
     return 1 if $raw eq '';
-    my $decoded = json_decode($raw);
+    my $decoded = json_decode_stored($raw);
     die "DEVELOPER_DASHBOARD_ENV_AUDIT must decode to a hash\n" if ref($decoded) ne 'HASH';
     %AUDIT = map {
         $_ => {
@@ -132,7 +132,7 @@ sub _load_from_env {
 sub _sync_to_env {
     my ($class) = @_;
     my %provenance_only = map { $_ => { envfile => $AUDIT{$_}{envfile} } } CORE::keys %AUDIT;
-    $ENV{DEVELOPER_DASHBOARD_ENV_AUDIT} = json_encode( \%provenance_only );
+    $ENV{DEVELOPER_DASHBOARD_ENV_AUDIT} = json_encode_stored( \%provenance_only );
     return 1;
 }
 

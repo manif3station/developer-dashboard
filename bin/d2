@@ -29,7 +29,7 @@ require Developer::Dashboard::PathIdentity;
 my $switchboard_cwd = eval { Developer::Dashboard::PathIdentity::current_working_directory() };
 my $switchboard_paths;
 
-my $cmd = shift @ARGV || '';
+my $cmd = shift @ARGV // '';
 
 _load_runtime_env();
 
@@ -134,7 +134,9 @@ if ( my ( $skill_name, $skill_command ) = _skill_dotted_command_parts($cmd) ) {
     _exec_switchboard_command( $helper_path, @helper_argv, '_exec', $skill_name, $skill_command, @ARGV );
 }
 
-if ( my $skill_name = _skill_bare_init_command_name($cmd) ) {
+my $bare_skill_name = _skill_bare_init_command_name($cmd);
+if ( defined $bare_skill_name && $bare_skill_name ne '' ) {
+    my $skill_name = $bare_skill_name;
     # Same Windows dashboard-core shape as the dotted branch above:
     # _builtin_helper_path('skills') returns '' on Windows because the
     # skills helper carries a non-empty argv, which made every bare
