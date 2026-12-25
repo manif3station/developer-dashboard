@@ -752,8 +752,7 @@ sub _inner_forced_indicator_findings {
     for my $rule ( @{$rules} ) {
         next if !_condition_has_forced_colors_active( $rule->{cond} // '' );
         for my $selector ( @{ $rule->{selectors} || [] } ) {
-            my $positive_selector = $selector;
-            $positive_selector =~ s/:not\([^)]*\)//ig;
+            my $positive_selector = _selector_without_not_pseudos($selector);
             next if $positive_selector !~ /(?:\.editor-stack|\.editor-title-input|\.editor-title-area|\.instruction-block-editor)(?![\w-])[^\s>+~]*:focus(?:-within|-visible)?(?![\w-])/i;
             for my $declaration ( @{ $rule->{decls} || [] } ) {
                 my ( $property, $value ) = @{$declaration};
@@ -770,6 +769,70 @@ sub _inner_forced_indicator_findings {
         }
     }
     return @findings;
+}
+
+# _selector_without_not_pseudos($selector)
+# Remove complete :not() clauses while retaining positive selector states.
+# Input: a CSS selector string. Output: selector text without balanced :not() functions.
+sub _selector_without_not_pseudos {
+    my ($selector) = @_;
+    my $positive = '';
+    my ( $index, $bracket_depth, $quote ) = ( 0, 0, '' );
+    while ( $index < length($selector) ) {
+        my $char = substr $selector, $index, 1;
+        if ( $char eq '\\' ) {
+            my $escaped = substr $selector, $index, 2;
+            $positive .= $escaped;
+            $index += length $escaped;
+            next;
+        }
+        if ($quote) {
+            $positive .= $char;
+            $index++;
+            $quote = '' if $char eq $quote;
+            next;
+        }
+        if ( $char eq '"' || $char eq "'" ) { $quote = $char; $positive .= $char; $index++; next }
+        if ( $char eq '[' ) { $bracket_depth++ }
+        elsif ( $char eq ']' && $bracket_depth ) { $bracket_depth-- }
+        if ( !$bracket_depth && substr( $selector, $index ) =~ /\A:not\s*\(/i ) {
+            my $open = index( $selector, '(', $index );
+            my $close = _selector_function_close( $selector, $open );
+            return $positive if !defined $close;
+            $index = $close + 1;
+            next;
+        }
+        $positive .= $char;
+        $index++;
+    }
+    return $positive;
+}
+
+# _selector_function_close($selector, $open)
+# Find the closing parenthesis for one CSS selector function.
+# Input: selector text and opening-parenthesis index. Output: closing index or undef.
+sub _selector_function_close {
+    my ( $selector, $open ) = @_;
+    my ( $depth, $bracket_depth, $quote, $escaped ) = ( 0, 0, '', 0 );
+    for ( my $index = $open ; $index < length($selector) ; $index++ ) {
+        my $char = substr $selector, $index, 1;
+        if ($escaped) { $escaped = 0; next }
+        if ( $char eq '\\' ) { $escaped = 1; next }
+        if ($quote) {
+            $quote = '' if $char eq $quote;
+            next;
+        }
+        if ( $char eq '"' || $char eq "'" ) { $quote = $char; next }
+        if ( $char eq '[' ) { $bracket_depth++; next }
+        if ( $char eq ']' && $bracket_depth ) { $bracket_depth--; next }
+        next if $bracket_depth;
+        if ( $char eq '(' ) { $depth++ }
+        elsif ( $char eq ')' ) {
+            $depth--;
+            return $index if !$depth;
+        }
+    }
+    return;
 }
 
 # _title_input_visible_outline_findings($rules)
@@ -1388,6 +1451,26 @@ my @inner_forced_indicator_fixture = (
         selectors => ['.editor-stack:focus-within:not(:focus-visible)'],
         decls     => [ [ outline => '2px solid CanvasText' ] ],
     },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-stack:not(:is(:focus-visible))'],
+        decls     => [ [ outline => '2px solid CanvasText' ] ],
+    },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-stack:focus-within:not(:is(:focus-visible))'],
+        decls     => [ [ outline => '2px solid CanvasText' ] ],
+    },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-stack:not(:is(.alternate):focus-visible)'],
+        decls     => [ [ outline => '2px solid CanvasText' ] ],
+    },
+    {
+        cond      => '@media (forced-colors: active)',
+        selectors => ['.editor-stack:focus-within:not(:is(.alternate):focus-visible)'],
+        decls     => [ [ outline => '2px solid CanvasText' ] ],
+    },
 );
 is_deeply(
     [ _inner_forced_indicator_findings( \@inner_forced_indicator_fixture ) ],
@@ -1398,6 +1481,8 @@ is_deeply(
         '.editor-title-area:focus-within outline: 2px solid CanvasText',
         '.instruction-block-editor:focus-visible outline: 1px solid CanvasText',
         '.editor-stack:focus-within:not(:focus-visible) outline: 2px solid CanvasText',
+        '.editor-stack:focus-within:not(:is(:focus-visible)) outline: 2px solid CanvasText',
+        '.editor-stack:focus-within:not(:is(.alternate):focus-visible) outline: 2px solid CanvasText',
     ],
     'forced-colours census finds broad inner selectors and ignores hidden and inapplicable indicators'
 );
