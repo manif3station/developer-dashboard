@@ -31,10 +31,11 @@
 # exactly once. This keeps the composition proof inside this
 # ticket instead of relying on a separate route claim.
 #
-# Ada requirement 8: comment 7879665832 carries desktop
-# before and after pictures only (1280 wide). The phone
-# after mock is owed from Ada; no eyeball is claimed here,
-# and these href pins do not depend on layout.
+# Ada requirement 8: comment 7879665832 carries the desktop
+# before and after mock (1280x1100); comment 7879989342 carries
+# the phone after mock (390x844). These are design references,
+# not a claim of a final-head eyeball comparison; the href pins
+# do not depend on layout.
 #
 # Neighbouring pins quoting the old hrefs, to move in the
 # same change where true (requirement 7): t/03 lines 1680,
@@ -72,7 +73,7 @@ use strict;
 use warnings;
 use utf8;
 
-use Encode qw(decode);
+use Encode qw(decode encode);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -156,6 +157,11 @@ sub _drain {
 
 sub _req {
     my %args = @_;
+    # Dancer supplies PATH_INFO as unflagged UTF-8 bytes. Tests
+    # may give this helper flagged Unicode text, so normalize that
+    # input to the same byte boundary before calling handle().
+    $args{path} = encode( 'UTF-8', $args{path} )
+      if defined $args{path} && utf8::is_utf8( $args{path} );
     my $headers = delete $args{headers} || { host => '127.0.0.1' };
     my $remote  = delete $args{remote_addr} || '127.0.0.1';
     my $r = $app->handle( remote_addr => $remote, headers => $headers, %args );
@@ -249,6 +255,8 @@ sub _follow {
         }
         my $after = _counts($tag);
         my $followed = $r->[0] == 200 && $shape->($r);
+        diag("697 $name $door follow returned $r->[0], body: " . substr( $r->[2] // '', 0, 180 ))
+          if !$followed;
         ok( $followed,
             "697 $name: following $door answers its own shape at 200" );
         is_deeply(
