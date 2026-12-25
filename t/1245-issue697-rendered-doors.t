@@ -79,7 +79,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 328;
+use Test::More tests => 343;
 use URI::Escape qw(uri_escape uri_escape_utf8 uri_unescape);
 
 use lib "$Bin/../lib";
@@ -513,7 +513,7 @@ for my $suffix (qw(source edit)) {
 # A skill page name that the saved-page store rejects remains usable through
 # the explicit skill route; its invalid /app alias must not be emitted.
 SKIP: {
-    skip 'Windows reserves AUX as a device name, so this real file fixture cannot be created there', 6
+    skip 'Windows reserves AUX as a device name, so this real file fixture cannot be created there', 7
       if $^O eq 'MSWin32';
 
     my $reserved_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'reports697', 'dashboards' );
@@ -525,7 +525,13 @@ SKIP: {
     close $reserved_fh or die "close $reserved_file: $!";
 
     my $route = '/skill/reports697/aux';
-    my $render = _req( path => $route, method => 'GET' );
+    my @warnings;
+    my ( $render, $source_response );
+    {
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        $render = _req( path => $route, method => 'GET' );
+        $source_response = _req( path => $route, query => 'mode=source', method => 'GET' );
+    }
     is( $render->[0], 200, '697 invalid saved alias: explicit skill render answers 200' );
     ok( index( $render->[2], 'ran697-42-reserved-skill' ) >= 0,
         '697 invalid saved alias: reserved skill dashboard rendered' );
@@ -537,9 +543,61 @@ SKIP: {
         '697 invalid saved alias: View Source uses the explicit skill route' );
     is( scalar _by_label( $render->[2], 'Edit this page' ), 0,
         '697 invalid saved alias: no Edit door targets an invalid /app route' );
-    my $source_response = _req( path => $route, query => 'mode=source', method => 'GET' );
     ok( $source_response->[0] == 200 && index( $source_response->[2], 'TITLE: Pin697 reserved-skill' ) >= 0,
         '697 invalid saved alias: source remains readable through the skill route' );
+    like( join( '', @warnings ), qr/Invalid page id/,
+        '697 invalid saved alias: validator rejection remains visible' );
+}
+
+# A readable skill dashboard remains reachable when its saved alias read fails
+# for a reason other than a validator rejection; the failure stays visible.
+{
+    my $page_id = 'reports697/unreadable697';
+    my $skill_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'reports697', 'dashboards' );
+    make_path($skill_dir);
+    my $file = File::Spec->catfile( $skill_dir, 'unreadable697' );
+    my $text = _instruction( $page_id, 'unreadable-alias' );
+    open my $fh, '>', $file or die "write $file: $!";
+    print {$fh} $text;
+    close $fh or die "close $file: $!";
+
+    my $original_read = \&Developer::Dashboard::PageStore::read_saved_entry;
+    my @warnings;
+    my ( $render, $source_response );
+    my ( $render_ok, $source_ok );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::PageStore::read_saved_entry = sub {
+            my ( $pages, $id ) = @_;
+            die "Invalid page path\n" if defined $id && $id eq $page_id;
+            return $original_read->(@_);
+        };
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        $render_ok = eval { $render = _req( path => '/skill/reports697/unreadable697', method => 'GET' ); 1 };
+        $source_ok = eval {
+            $source_response = _req(
+                path => '/skill/reports697/unreadable697', query => 'mode=source', method => 'GET'
+            );
+            1;
+        };
+    }
+    $render ||= [ 500, 'text/plain', '' ];
+    $source_response ||= [ 500, 'text/plain', '' ];
+    ok( $render_ok, '697 unreadable saved alias: explicit skill render does not die' );
+    is( $render->[0], 200, '697 unreadable saved alias: explicit skill render answers 200' );
+    my @share = _by_id( $render->[2], 'share-url' );
+    is( $share[0] ? $share[0]{href} : '(none)', '/skill/reports697/unreadable697',
+        '697 unreadable saved alias: Share stays on the explicit skill route' );
+    my @source = _by_id( $render->[2], 'view-source-url' );
+    is( $source[0] ? $source[0]{href} : '(none)', '/skill/reports697/unreadable697?mode=source',
+        '697 unreadable saved alias: View Source stays on the explicit skill route' );
+    is( scalar _by_label( $render->[2], 'Edit this page' ), 0,
+        '697 unreadable saved alias: no Edit link targets an unchecked alias' );
+    ok( $source_ok && $source_response->[0] == 200
+          && index( $source_response->[2], 'TITLE: Pin697 unreadable-alias' ) >= 0,
+        '697 unreadable saved alias: explicit source route remains readable' );
+    like( join( '', @warnings ), qr/Invalid page path/,
+        '697 unreadable saved alias: the saved-entry read failure remains visible' );
 }
 
 # A parent skill's explicit bookmarks route remains unambiguous when an
@@ -622,6 +680,52 @@ SKIP: {
 
 # Skill index: the canonical single-segment entry,
 # dashboards/index at /app/<skill>, true doors of its own.
+{
+    my $skill = 'customparent697';
+    my $child = 'childcustom697';
+    my $base = File::Spec->catdir( $home, '.developer-dashboard', 'skills', $skill );
+    my $parent_dir = File::Spec->catdir( $base, 'dashboards', $child );
+    my $child_dir = File::Spec->catdir( $base, 'skills', $child, 'dashboards' );
+    my $config_dir = File::Spec->catdir( $base, 'config' );
+    make_path( $parent_dir, $child_dir, $config_dir );
+    my $routes_file = File::Spec->catfile( $config_dir, 'routes.json' );
+    open my $routes_fh, '>', $routes_file or die "write $routes_file: $!";
+    print {$routes_fh} qq|{\n  "/reports697/custom-route697": "/app/$child/page697"\n}\n|;
+    close $routes_fh or die "close $routes_file: $!";
+
+    my $parent_id = "$skill/$child/page697";
+    my $parent_file = File::Spec->catfile( $parent_dir, 'page697' );
+    open my $parent_fh, '>', $parent_file or die "write $parent_file: $!";
+    print {$parent_fh} _instruction( $parent_id, 'custom-parent-route' );
+    close $parent_fh or die "close $parent_file: $!";
+    my $child_file = File::Spec->catfile( $child_dir, 'page697' );
+    open my $child_fh, '>', $child_file or die "write $child_file: $!";
+    print {$child_fh} _instruction( "$skill/$child/page697", 'custom-child-route' );
+    close $child_fh or die "close $child_file: $!";
+
+    my $route = '/reports697/custom-route697';
+    my $render = _req( path => $route, method => 'GET' );
+    is( $render->[0], 200, '697 custom parent route: render answers 200' );
+    ok( index( $render->[2], 'ran697-42-custom-parent-route' ) >= 0,
+        '697 custom parent route: the parent dashboard rendered' );
+    my @share = _by_id( $render->[2], 'share-url' );
+    my @source = _by_id( $render->[2], 'view-source-url' );
+    is( $share[0] ? $share[0]{href} : '(none)', $route,
+        '697 custom parent route: Share preserves the custom route' );
+    is( $source[0] ? $source[0]{href} : '(none)', "$route?mode=source",
+        '697 custom parent route: View Source preserves the custom route' );
+    is( scalar _by_label( $render->[2], 'Edit this page' ), 0,
+        '697 custom parent route: Edit does not target the child dashboard' );
+    my $shared = _req( path => $share[0]{href}, method => 'GET' );
+    ok( $shared->[0] == 200 && index( $shared->[2], 'ran697-42-custom-parent-route' ) >= 0,
+        '697 custom parent route: following Share stays on the parent dashboard' );
+    my $source_response = _req( path => $route, query => 'mode=source', method => 'GET' );
+    ok( $source_response->[0] == 200
+          && index( $source_response->[2], 'TITLE: Pin697 custom-parent-route' ) >= 0,
+        '697 custom parent route: following View Source reads the parent dashboard' );
+}
+
+# Skill index: the canonical single-segment entry,
 {
     my $r = _req( path => '/app/skill697', method => 'GET' );
     my @d = _doors( 'skill index', $r, '/app/skill697', 'skillindex' );
@@ -753,11 +857,15 @@ their /app redirects while explicit skills keep Share and
 View Source on the full nested skill route. A skill component
 rejected by the saved-page validator still renders explicitly,
 and a parent dashboard remains reachable when a child skill
-owns its ordinary /app alias.
+owns its ordinary /app alias. A custom route remains the Share
+and View Source destination when its /app alias selects a child
+skill. Invalid saved aliases and other saved-entry read failures
+stay visible as warnings while the explicit skill routes remain
+usable.
 It also covers a dashboard under the legacy bookmarks prefix
-when the /app alias would select another dashboard. Six AUX
-file assertions skip on Windows because AUX is a reserved
-device name there.
+when the /app alias would select another dashboard. Seven AUX
+assertions skip on Windows because AUX is a reserved device
+name there.
 
 =head1 WHY IT EXISTS
 

@@ -12,7 +12,10 @@ names keep all name segments and explicit routes dispatch to the longest
 installed skill prefix. If a saved bookmark shadows an explicit skill route's
 `/app` alias, or a child skill owns a parent dashboard's longer alias, Share
 and View Source stay on the explicit skill route; Edit is omitted when its
-alias opens another document. When legacy `/app` `bookmarks` handling would
+alias opens another document. A custom route remains the Share and View Source
+destination when its `/app` alias selects a child skill. Saved-alias validator
+failures and other saved-entry read errors remain visible as warnings while
+the explicit skill render and source remain available. When legacy `/app` `bookmarks` handling would
 select a different dashboard, Share and View Source also stay on the explicit
 skill route and Edit is omitted. A raw URL bookmark keeps its `/app` redirect and
 its editor route returns 409 because it is not editable. The root editor's
@@ -33,6 +36,6 @@ It checks bare `source` and `edit` IDs, a reserved saved-page component, raw URL
 aliases, nested child skill routes, and a parent dashboard route that would
 otherwise resolve to a child skill.
 The proof also covers a dashboard under the legacy `bookmarks` prefix when
-the ordinary `/app` alias would select a different dashboard. Six assertions
+the ordinary `/app` alias would select a different dashboard. Seven assertions
 for the real `AUX` file fixture are skipped on Windows because `AUX` is a
 reserved device name there.

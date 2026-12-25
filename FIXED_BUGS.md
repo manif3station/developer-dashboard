@@ -287,7 +287,10 @@
   document. Legacy `/app` `bookmarks` handling is included in alias resolution,
   so a skill dashboard whose alias would consume that prefix keeps Share and
   View Source on its explicit route. Raw URL editor routes retain their 409
-  response.
+  response. Custom routes keep their Share and View Source target when the
+  /app alias selects a child skill. Invalid aliases and other saved-entry read
+  failures stay visible as warnings while the explicit skill route remains
+  available.
 
 
 ## 6.57

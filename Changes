@@ -2,8 +2,11 @@ Unreleased
 
   - Skill action links now preserve the explicit dashboard route when legacy
     /app bookmarks handling would resolve the alias to a different dashboard.
-    The Issue 697 regression covers this collision; its reserved AUX fixture
-    skips six assertions on Windows, where AUX is a device name.
+    Custom routes keep their own destination when a conflicting /app alias
+    selects a child skill. Invalid aliases remain visible as warnings while
+    the explicit skill page stays available. The Issue 697 regression covers
+    these cases; its reserved AUX fixture skips seven assertions on Windows,
+    where AUX is a device name.
 
   - Collector loop children now wait for their committed identity before the
     first worker tick. Stale loop cleanup serialises with successor

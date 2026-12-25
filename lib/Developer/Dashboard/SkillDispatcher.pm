@@ -1174,7 +1174,7 @@ sub command_hook_paths {
 
 # route_response(%args)
 # Serves isolated skill browser routes and the older /skill bookmark namespace.
-# Input: skill name, route path, and optional web app for rendering.
+# Input: skill name, route path, optional custom route path, and web app for rendering.
 # Output: array reference HTTP response.
 sub route_response {
     my ( $self, %args ) = @_;
@@ -1565,7 +1565,7 @@ sub _cache_all_skill_nav_pages {
 
 # _skill_page_response(%args)
 # Loads one skill page and optionally hands it to the web app renderer.
-# Input: skill name, skill path, route id, and optional app plus request metadata.
+# Input: skill name, skill path, route id, optional custom route path, and app plus request metadata.
 # Output: response array reference.
 sub _skill_page_response {
     my ( $self, %args ) = @_;
@@ -1616,8 +1616,9 @@ sub _skill_page_response {
     my $app = $args{app};
     $page = $app->_decorate_skill_page_routes(
         $page,
-        skill_name => $args{skill_name},
-        route_path => $args{route_path},
+        skill_name        => $args{skill_name},
+        route_path        => $args{route_path},
+        custom_route_path => $args{custom_route_path},
     );
     my $page_path = $args{path};
     $page_path = '/app/' . $page->{id} if !$page_path;

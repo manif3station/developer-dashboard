@@ -2141,7 +2141,7 @@ sub legacy_app_response {
 # skill_route_response(%args)
 # Executes routes provided by installed skills.
 # Routes are namespaced under /skill/<repo-name>/<route>
-# Input: skill_name, route, query params, headers, and remote address.
+# Input: skill_name, route, optional custom_route_path, query params, headers, and remote address.
 # Output: response array reference.
 sub skill_route_response {
     my ( $self, %args ) = @_;
@@ -2159,14 +2159,15 @@ sub skill_route_response {
     $query_params = { _parse_query( _strip_editor_markers( $args{query} ) ) }
       if defined $args{query} && $args{query} ne '';
     return $dispatcher->route_response(
-        app          => $self,
-        body_params  => $body_params,
-        headers      => $args{headers} || {},
-        path         => $args{path} || '',
-        query_params => $query_params,
-        remote_addr  => $args{remote_addr},
-        route        => $route,
-        skill_name   => $skill_name,
+        app               => $self,
+        body_params       => $body_params,
+        custom_route_path => $args{custom_route_path},
+        headers           => $args{headers} || {},
+        path              => $args{path} || '',
+        query_params      => $query_params,
+        remote_addr       => $args{remote_addr},
+        route             => $route,
+        skill_name        => $skill_name,
     );
 }
 
@@ -2978,11 +2979,17 @@ sub _saved_page_alias_unavailable {
     my $read_ok = eval { $entry = $pages->read_saved_entry($id); 1 };
     if ( !$read_ok ) {
         my $error = $@;
-        return 1 if defined $error && $error =~ /\AInvalid page id\b/;
+        if ( defined $error && $error =~ /\AInvalid page (?:id|path)\b/ ) {
+            $error =~ s/\s+\z//;
+            warn "Saved page alias '$id' is unavailable; keeping the explicit skill route: $error\n";
+            return 1;
+        }
         return 0 if defined $error
           && $error =~ /\APage '\Q$id\E' not found(?: at .+ line \d+\.?)?\n?\z/;
-        die $error if defined $error && $error ne '';
-        die "Could not read saved bookmark entry '$id'\n";
+        $error = "Could not read saved bookmark entry '$id'" if !defined $error || $error eq '';
+        $error =~ s/\s+\z//;
+        warn "Unable to inspect saved page alias '$id'; keeping the explicit skill route: $error\n";
+        return 1;
     }
     return defined $entry ? 1 : 0;
 }
@@ -3060,7 +3067,7 @@ sub _load_skill_named_page {
 
 # _decorate_skill_page_routes($page, %args)
 # Stamps canonical URLs onto a skill page and preserves its explicit route when the /app alias selects another document.
-# Input: skill page document object and optional explicit skill_name and route_path strings.
+# Input: skill page document object and optional explicit skill_name, route_path, and custom_route_path strings.
 # Output: the same page document object with browser route metadata attached.
 sub _decorate_skill_page_routes {
     my ( $self, $page, %args ) = @_;
@@ -3090,7 +3097,13 @@ sub _decorate_skill_page_routes {
         if ( $self->_saved_page_alias_unavailable($page_id)
             || $alias_owned_by_other_skill || $alias_selects_another_page )
         {
-            my $skill_url = $self->_skill_route_href( $args{skill_name}, $args{route_path} );
+            my $skill_url;
+            if ( defined $args{custom_route_path} && $args{custom_route_path} =~ m{\A/(?!/)[^?#]+\z} ) {
+                $skill_url = $args{custom_route_path};
+            }
+            else {
+                $skill_url = $self->_skill_route_href( $args{skill_name}, $args{route_path} );
+            }
             if ( $skill_url ne '' ) {
                 $page->{meta}{render_route} = $skill_url;
                 $page->{meta}{edit_route}   = '';
@@ -7357,9 +7370,10 @@ sub _custom_skill_route_response {
     if ( ( $spec->{kind} || '' ) eq 'app' ) {
         return $self->skill_route_response(
             %args,
-            path       => $route_path,
-            route      => $spec->{route_id},
-            skill_name => $spec->{skill_name},
+            path              => $route_path,
+            route             => $spec->{route_id},
+            skill_name        => $spec->{skill_name},
+            custom_route_path => $route_path,
         );
     }
     if ( ( $spec->{kind} || '' ) eq 'ajax' ) {
