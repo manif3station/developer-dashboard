@@ -630,14 +630,17 @@ Pin issue 697: on a rendered saved or smart-routed skill
 page, Share is the canonical rendered page, View Source is
 the real plain-text source route, and a visible Edit link
 is the editor, each exactly once with unique ids. A Share
-link for a page id ending in /source or /edit carries only
-dd_render=1 to avoid its route collision; ordinary Share
-links remain query-free, and no door carries a token. The
+link for a nested page id ending in /source or /edit carries
+dd_render=1 to avoid its route collision; bare source and edit
+IDs and other ordinary Share links stay query-free, and no door
+carries a token. The
 doors are followed, source and edit
 inert under issue 658 and share rendering once. Editor,
 root, transient, no-editor, helper and read-only skill
 controls stand unchanged, and an encoded nested id keeps
-its escaping exactly once.
+its escaping exactly once. Raw URL bookmark collisions retain
+their /app redirects while explicit skills keep Share and
+View Source on the full nested skill route.
 
 =head1 WHY IT EXISTS
 
@@ -680,9 +683,14 @@ followed back to the rendered page. A skill index at
 single-segment id. A saved id containing café and a hash
 keeps its encoded spelling once on all three hrefs, and each
 href resolves to its render, plain-text source, or editor.
-When an explicit /skill route shares its /app alias with a saved bookmark,
-Share stays on the skill route, View Source uses that route's source mode, Edit
-is omitted because the editor route would open the saved bookmark, and /app
-keeps its saved-bookmark precedence.
+Bare saved IDs source and edit keep /app/source and /app/edit
+as their Share hrefs. When an explicit /skill route shares its
+/app alias with a structured or raw URL bookmark, Share stays
+on the skill route and View Source uses that route's source mode.
+For a nested skill parent/child, dispatch resolves the complete
+installed skill prefix. Edit is omitted: the structured bookmark
+editor opens that saved page, while a raw URL editor answers 409.
+The ordinary /app route retains saved-bookmark precedence,
+including redirects for raw URL bookmarks.
 
 =cut
