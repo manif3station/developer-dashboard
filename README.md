@@ -902,6 +902,8 @@ active worker PIDs remain. A web stop also returns an unconfirmed result if
 state-file cleanup fails, emits a failed progress status, and keeps restart
 from claiming that a process survived when teardown completed but cleanup did
 not.
+The focused pre-TERM generation regression also asserts that it read the
+refined identity snapshot before accepting TERM after an epoch refinement.
 The all-scope stop performs its legacy-record census before collector teardown.
 If that census fails, it still attempts collector and web teardown and then
 reports the census failure. If the collector supervisor state cannot be read,

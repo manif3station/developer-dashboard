@@ -5227,4 +5227,5 @@ Fixes found by the hourly automated bug-hunt and shipped together, each with a r
   gated. Stale cleanup compares both generation tokens and preserves an
   epoch-only same-PID successor. Web stop now propagates state-file removal
   failure into its verdict and progress, and restart reports cleanup
-  uncertainty without claiming that a process survived.
+  uncertainty without claiming that a process survived. The pre-TERM test
+  explicitly asserts that its refined identity snapshot was read.

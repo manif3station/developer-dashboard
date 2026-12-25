@@ -115,6 +115,9 @@ KILL or taskkill.
 The pre-TERM recheck compares packed identity snapshots by start ticks first.
 An epoch refinement with unchanged start ticks remains the same generation; a
 real start-tick mismatch still refuses the signal.
+The focused pre-TERM regression asserts that the refined identity snapshot was
+read, so removing the second generation check cannot pass through its TERM
+assertions alone.
 
 If a later census sees the same pid with a readable token, that census token
 replaces the older saved token. A positive generation mismatch releases the

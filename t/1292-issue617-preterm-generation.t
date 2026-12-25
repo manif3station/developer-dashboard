@@ -38,6 +38,8 @@ my $stopped = $manager->_pkill_perl(
     'web', undef, { runtime_root => $runtime_root, kind => 'serve' }
 );
 
+ok( $snapshot_reads >= 2,
+    'the pre-TERM recheck read the refined identity snapshot' );
 is( scalar @signals, 1,
     'unchanged start ticks pass the pre-TERM generation recheck after epoch refinement' );
 is( $signals[0][0], 'TERM', 'the proven web generation receives TERM' ) if @signals;
@@ -85,6 +87,7 @@ the TERM boundary.
 
 The test uses a PID distinct from its own process, supplies the same start ticks
 with a changed epoch, proves the
-pre-TERM generation check admits the process, and confirms TERM is sent.
+pre-TERM generation check admits the process, asserts that the second snapshot
+was read, and confirms TERM is sent.
 
 =cut
