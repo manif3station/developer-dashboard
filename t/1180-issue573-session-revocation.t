@@ -1115,7 +1115,7 @@ use Capture::Tiny qw(capture);
 use Config ();
 use Cwd ();
 use Digest::SHA qw(sha256_hex);
-use File::Basename qw(dirname);
+use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir tempfile);
@@ -2409,9 +2409,21 @@ sub run_d2_stdin {
         '(14) guard: the other inherited session still stands at home' );
 
     $proj_rt = $to_project->();
+    $proj_rt->{auth}->add_user(
+        username => 'vis_project_only', password => 'vis-project-only-123', role => 'helper' );
+    my ( $project_login, $project_cookie ) = login(
+        $proj_rt, 'vis_project_only', 'vis-project-only-123' );
+    @user_roots = $proj_rt->{paths}->users_roots;
+    ok( $project_login == 302
+          && -f File::Spec->catfile( $user_roots[0], 'vis_project_only.json' )
+          && !-e File::Spec->catfile( $user_roots[-1], 'vis_project_only.json' )
+          && ordinary( $proj_rt, $project_cookie ) == 200,
+        'premise: the project-only helper and session stand in the project root, with no home account copy' );
     my ( $all_out, $all_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
     ok( $all_exit == 0, 'premise: the project --all revoke succeeded' )
       or diag("exit $all_exit: $all_out");
+    is( ordinary( $proj_rt, $project_cookie ), 401,
+        '(14) project-context --all cuts the project-only session too' );
     $home_rt = build_runtime($home);
     is( ordinary( $home_rt, $all_cookie ), 401,
         '(14) a project-context --all cuts the inherited session at home too' );
@@ -2419,6 +2431,47 @@ sub run_d2_stdin {
     ok( $fresh == 302 && ordinary( $home_rt, $fresh_cookie ) == 200,
         '(14) guard: the account and password stand at home, a fresh login works' );
     chdir_to( $REPO );
+}
+{
+    # CodeRabbit, PR 581: revocation must rewrite every visible account
+    # copy, not only the first one selected by lookup order. Keep one
+    # session issued by each layer so either skipped copy is observable.
+    my $home = tempdir( CLEANUP => 1 );
+    my $home_paths = Developer::Dashboard::PathRegistry->new( home => $home, cwd => $home );
+    my $home_rt = build_runtime( $home, $home_paths );
+    $home_rt->{auth}->add_user(
+        username => 'layer_revoke', password => 'layer-revoke-pass-123', role => 'helper' );
+    my $project = File::Spec->catdir( $home, 'layer-revoke-project' );
+    make_path( File::Spec->catdir( $project, '.developer-dashboard' ) );
+    $ENV{HOME} = $home;
+    chdir_to($project);
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home, cwd => $project );
+    my $project_rt = build_runtime( $home, $paths );
+    chdir_to($project);
+    my @roots = $paths->users_roots;
+    make_path( $roots[0] );
+    my $project_record = File::Spec->catfile( $roots[0], 'layer_revoke.json' );
+    wfile( $project_record, $JSON->encode( $home_rt->{auth}->get_user('layer_revoke') ) );
+    my ( $home_login, $home_cookie ) = login(
+        $home_rt, 'layer_revoke', 'layer-revoke-pass-123' );
+    my ( $project_login, $project_cookie ) = login(
+        $project_rt, 'layer_revoke', 'layer-revoke-pass-123' );
+    ok( @roots == 2 && $home_login == 302 && $project_login == 302
+          && ordinary( $home_rt, $home_cookie ) == 200
+          && ordinary( $project_rt, $project_cookie ) == 200,
+        'premise: project and home account copies each issue a live session' );
+    my ( $out, $exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'layer_revoke' );
+    ok( $exit == 0, 'layered revoke completes for both standing account copies' )
+      or diag("exit $exit, output: $out");
+    is( ordinary( $home_rt, $home_cookie ), 401,
+        '(14) project revoke cuts the session issued by the home account copy' );
+    is( ordinary( $project_rt, $project_cookie ), 401,
+        '(14) project revoke cuts the session issued by the project account copy' );
+    my $project_epoch = $project_rt->{auth}->get_user('layer_revoke')->{session_epoch};
+    my $home_epoch = $home_rt->{auth}->get_user('layer_revoke')->{session_epoch};
+    ok( $project_epoch && $home_epoch && $project_epoch ne $home_epoch,
+        '(14) both account copies stand with independent post-revoke epochs' );
+    chdir_to($REPO);
 }
 {
     # --- (15) Logout over an unreadable record ------------------
@@ -7404,7 +7457,7 @@ WITNESS
 # =====================================================================
 
 my $GATE_REFUSAL = 'Subscription refused: the helper login is required before this subscription is accepted';
-my $WS_CELLS     = 39;
+my $WS_CELLS     = 43;
 my $REVOKED_TEXT = 'Session revoked: the helper login is no longer valid - this connection is closed';
 
 # payloads_of($identity, @frames)
@@ -7593,6 +7646,154 @@ sub lan_ip {
               or diag("load error: $load_error");
             skip 'the WebSocket module did not load - see the red above', $WS_CELLS - 1;
         }
+        # A revoked connection can be full at the exact moment its
+        # refusal is queued. The close must wait for the non-blocking
+        # socket to accept the whole refusal, rather than dropping it
+        # after one EAGAIN or partial write.
+        require Errno;
+        require Socket;
+        my $blocked_pair = sub {
+            my $listen = IO::Socket::INET->new(
+                LocalAddr => '127.0.0.1', LocalPort => 0,
+                Listen => 1, ReuseAddr => 1 ) or return;
+            my $peer = IO::Socket::INET->new(
+                PeerAddr => '127.0.0.1', PeerPort => $listen->sockport ) or return;
+            my $sock = $listen->accept or return;
+            close $listen;
+            for my $handle ( $sock, $peer ) {
+                binmode $handle;
+                $handle->blocking(0);
+            }
+            setsockopt( $sock, Socket::SOL_SOCKET(), Socket::SO_SNDBUF(), 4096 );
+            setsockopt( $peer, Socket::SOL_SOCKET(), Socket::SO_RCVBUF(), 4096 );
+            my ( $bytes, $blocked ) = ( 0, 0 );
+            for ( 1 .. 400 ) {
+                my $written = syswrite( $sock, 'K' x 8192 );
+                if ( !defined $written ) {
+                    my $error = 0 + $!;
+                    $blocked = $error == Errno::EAGAIN() || $error == Errno::EWOULDBLOCK();
+                    last;
+                }
+                $bytes += $written;
+            }
+            return ( $sock, $peer, $bytes ) if $blocked && $bytes > 0;
+            close $sock;
+            close $peer;
+            return;
+        };
+        my ( $blocked_sock, $blocked_peer, $filler_bytes ) = $blocked_pair->();
+        SKIP: {
+            skip 'platform will not stage a full non-blocking socket buffer', 4
+              if !$blocked_sock;
+            my $fd = fileno $blocked_sock;
+            my $identity = 'ws:cmd@wsfixture.echo?revoked-drain573';
+            my $client = {
+                fd => $fd, phase => 'open', sock => $blocked_sock,
+                subs => { $identity => 1 }, out => '', overflow => 0,
+                session_bound => 1, session_bound_identity => $identity,
+            };
+            my $state = {
+                cfg => { liveness_seconds => 6 },
+                clients => { $fd => $client },
+                producers => { $identity => {
+                    kind => 'cmd', name => 'wsfixture.echo', command => 'wsfixture.echo',
+                    args => 'revoked-drain573', identity => $identity,
+                    subscribers => { $fd => $client },
+                } },
+            };
+            ok( $filler_bytes > 0 && $state->{clients}{$fd},
+                'premise: the socket send buffer is full and the revoked client still stands' );
+            Developer::Dashboard::WebSocket::_drop_revoked_client( {}, $state, $client );
+            ok( $state->{clients}{$fd}
+                  && $client->{phase} eq 'draining'
+                  && length( $client->{out} ) > 0
+                  && !keys %{ $client->{subs} }
+                  && !keys %{ $state->{producers}{$identity}{subscribers} },
+                'a blocked revocation refusal remains queued while the slot and producer subscription are reclaimed' );
+
+            $blocked_peer->blocking(1);
+            my $wire = '';
+            while ( length($wire) < $filler_bytes ) {
+                my $remaining = $filler_bytes - length($wire);
+                my $read = sysread( $blocked_peer, my $chunk, $remaining );
+                die 'the socket closed before the staged filler was drained' if !defined $read || !$read;
+                $wire .= $chunk;
+            }
+            Developer::Dashboard::WebSocket::_flush_pending($state);
+            while (1) {
+                my $read = sysread( $blocked_peer, my $chunk, 65536 );
+                last if defined $read && !$read;
+                die "Unable to read the drained refusal: $!" if !defined $read;
+                $wire .= $chunk;
+            }
+            substr( $wire, 0, $filler_bytes, '' );
+            ok( $wire =~ /session_revoked/ && $wire =~ /helper login is no longer valid/,
+                'the resumed writer delivers the session_revoked refusal before closing' )
+              or diag( 'drained WebSocket bytes: ' . unpack( 'H*', $wire ) );
+            ok( !$state->{clients}{$fd},
+                'the client is dropped after the refusal has drained' );
+            close $blocked_peer;
+
+            my $partial_listen = IO::Socket::INET->new(
+                LocalAddr => '127.0.0.1', LocalPort => 0,
+                Listen => 1, ReuseAddr => 1 );
+            my $partial_peer = $partial_listen && IO::Socket::INET->new(
+                PeerAddr => '127.0.0.1', PeerPort => $partial_listen->sockport );
+            my $partial_sock = $partial_peer && $partial_listen->accept;
+            SKIP: {
+                skip 'unable to stage a second local socket for a partial-write pin', 3
+                  if !$partial_sock;
+                close $partial_listen;
+                binmode $partial_sock;
+                binmode $partial_peer;
+                $partial_sock->blocking(0);
+                $partial_peer->blocking(0);
+                setsockopt( $partial_sock, Socket::SOL_SOCKET(), Socket::SO_SNDBUF(), 4096 );
+                my $partial_fd = fileno $partial_sock;
+                my $partial_identity = 'ws:cmd@wsfixture.echo?partial-revoked573';
+                my $partial_client = {
+                    fd => $partial_fd, phase => 'open', sock => $partial_sock,
+                    subs => { $partial_identity => 1 }, out => 'P' x ( 256 * 1024 ),
+                    overflow => 0, session_bound => 1,
+                    session_bound_identity => $partial_identity,
+                };
+                my $partial_state = {
+                    cfg => { liveness_seconds => 6 },
+                    clients => { $partial_fd => $partial_client },
+                    producers => { $partial_identity => {
+                        kind => 'cmd', name => 'wsfixture.echo', command => 'wsfixture.echo',
+                        args => 'partial-revoked573', identity => $partial_identity,
+                        subscribers => { $partial_fd => $partial_client },
+                    } },
+                };
+                my $queued_length = length $partial_client->{out};
+                Developer::Dashboard::WebSocket::_drop_revoked_client(
+                    {}, $partial_state, $partial_client );
+                ok( $partial_state->{clients}{$partial_fd}
+                      && $partial_client->{phase} eq 'draining'
+                      && length( $partial_client->{out} ) > 0
+                      && length( $partial_client->{out} ) < $queued_length
+                      && $partial_client->{out} =~ /session_revoked/,
+                    'a positive partial write leaves the refusal queued behind the remaining bytes' );
+                my $partial_wire = '';
+                for ( 1 .. 2000 ) {
+                    while (1) {
+                        my $read = sysread( $partial_peer, my $chunk, 65536 );
+                        last if !defined $read || !$read;
+                        $partial_wire .= $chunk;
+                    }
+                    last if !$partial_state->{clients}{$partial_fd};
+                    Developer::Dashboard::WebSocket::_flush_pending($partial_state);
+                    select( undef, undef, undef, 0.001 );
+                }
+                ok( $partial_wire =~ /session_revoked/,
+                    'the refusal follows the partially written backlog onto the wire' )
+                  or diag( 'partial-write bytes: ' . unpack( 'H*', $partial_wire ) );
+                ok( !$partial_state->{clients}{$partial_fd},
+                    'the partial-write client closes only after the refusal drains' );
+                close $partial_peer;
+            }
+        }
         # Ruth's pin check: no interface used to skip all 39 here,
         # the server-start cell included, though the server needs
         # no LAN to start. The skip now stands after that cell.
@@ -7614,7 +7815,8 @@ sub lan_ip {
         # would pass an output-only check and fails this one.
         # Every word below is unique to its case, so one marker
         # serves them all.
-        my $echo_input = File::Spec->catfile( $home, 'echo-input-573.txt' );
+        my $echo_input = File::Spec->catfile( $home, "echo-input-573-'quoted.txt" );
+        local $ENV{DD573_ECHO_INPUT} = $echo_input;
 
         # input_reached($word) - true when the echo command
         # recorded that exact line in its marker.
@@ -7636,11 +7838,10 @@ sub lan_ip {
                 . "for my \$i ( 1 .. 900 ) { print \"tick \$i\\n\"; select( undef, undef, undef, 0.2 ); }\n" );
             chmod 0755, $lines;
             my $echo = File::Spec->catfile( $cli_dir, 'echo' );
-            ( my $input_path = $echo_input ) =~ s{\\}{/}g;
             wfile( $echo,
                   "#!$^X\nuse strict; use warnings;\n\$| = 1;\n"
                 . "while (my \$line = <STDIN>) { chomp \$line; \$line =~ s/\\r\\z//; "
-                . "open my \$m, '>>', '$input_path' or die \$!; print \$m \"\$line\\n\"; close \$m; "
+                . "open my \$m, '>>', \$ENV{DD573_ECHO_INPUT} or die \$!; print \$m \"\$line\\n\"; close \$m; "
                 . "print \"echo: \$line\\n\"; }\n" );
             chmod 0755, $echo;
         }
@@ -8513,10 +8714,12 @@ SEAM
         my ( $second_code, $second_cookie ) = login( $rt, 'lock_race', 'lock-race-second-3' );
         my ($first_code) = login( $rt, 'lock_race', 'lock-race-first-2' );
         ok( $first_answer[1] == 0 && $second_answer[1] == 0
-              && $JSON->encode( $final[0] ) eq $JSON->encode( $final[1] )
+              && $final[0]{password_hash} eq $final[1]{password_hash}
+              && $final[0]{salt} eq $final[1]{salt}
+              && $final[0]{session_epoch} ne $final[1]{session_epoch}
               && $second_code == 302 && ordinary( $rt, $second_cookie ) == 200
               && $first_code == 401 && ordinary( $rt, $cookie ) == 401,
-            '(71) both rotations exit 0 over one uniform record in both layers, the second password alone standing and the old session cut - never a split account' )
+            '(71) both rotations exit 0 with one final password and separate per-layer epochs, the second password alone standing and the old session cut - never a split account' )
           or diag( "exits $first_answer[1] and $second_answer[1], second login $second_code, first login $first_code, "
               . "outputs: $first_answer[0] | $second_answer[0]" );
         chdir_to($REPO);
@@ -8750,7 +8953,7 @@ SEAM
     # accounts are cut beside an unjudgeable marker is the fix's
     # honest choice and is not pinned here.
   SKIP: {
-        skip 'no symlink loop can be staged here, so no cannot-tell path - the inner marker cells', 5
+        skip 'no symlink loop can be staged here, so no cannot-tell path - the inner marker cells', 11
           if !$lock_loops_work;
         my $home  = tempdir( CLEANUP => 1 );
         my $outer = tempdir( CLEANUP => 1 );
@@ -8806,6 +9009,56 @@ SEAM
         my $restored_rt = $to_dir->($outer);
         is( ordinary( $restored_rt, $outer_cookie ), 200,
             '(74) guard: restored, the outer session is live in its own project - the account really stood at risk and was not cut' );
+        chdir_to($REPO);
+
+        # Discovery must be fresh for the bulk-revoke fallback. A path
+        # registry that saw the outer project before the inner marker
+        # existed must not reuse that answer after the new inner .git
+        # becomes unjudgeable and thereby mutate the outer project.
+        my $cache_home = tempdir( CLEANUP => 1 );
+        my $cache_outer = tempdir( CLEANUP => 1 );
+        my $cache_inner = File::Spec->catdir( $cache_outer, 'cached-inner573' );
+        make_path( File::Spec->catdir( $cache_outer, '.git' ) );
+        make_path( File::Spec->catdir( $cache_outer, '.developer-dashboard' ) );
+        make_path( File::Spec->catdir( $cache_inner, '.developer-dashboard' ) );
+        my $cache_outer_rt = $to_dir->($cache_outer);
+        $cache_outer_rt->{auth}->add_user(
+            username => 'cached_outer', password => 'cached-outer-123456', role => 'helper' );
+        my ( undef, $cache_outer_cookie ) = login(
+            $cache_outer_rt, 'cached_outer', 'cached-outer-123456' );
+        my $cached_outer_users = $cache_outer_rt->{paths}->users_root;
+        my $cached_outer_record = File::Spec->catfile( $cached_outer_users, 'cached_outer.json' );
+        my $cached_outer_before = $lock_slurp->($cached_outer_record);
+        $ENV{HOME} = $cache_home;
+        chdir_to($cache_inner);
+        my $cache_paths = Developer::Dashboard::PathRegistry->new( home => $cache_home );
+        my $cached_root = $cache_paths->current_project_root;
+        my $cache_inner_rt = build_runtime( $cache_home, $cache_paths );
+        chdir_to($cache_inner);
+        ok( defined $cached_root && $cached_root eq $cache_outer
+              && ordinary( $cache_outer_rt, $cache_outer_cookie ) == 200,
+            'premise: the retained path registry cached the healthy outer project and its account session stands' );
+        my $cached_git = File::Spec->catdir( $cache_inner, '.git' );
+        $lock_make_loop->($cached_git) or die "Unable to stage the cached inner .git loop: $!";
+        ok( $lock_indeterminate->($cached_git),
+            'premise: after the cache was populated, the new inner .git became unjudgeable' );
+        my ( $cached_roots, $cached_discovery_failure ) = $cache_paths->users_roots_best_effort;
+        ok( defined $cached_discovery_failure
+              && !grep { $_ eq $cached_outer_users } @{$cached_roots},
+            '(74) the fresh best-effort root list reports the marker and excludes the cached outer users root' )
+          or diag( 'cached roots: ' . join( ' | ', @{$cached_roots} )
+              . '; failure: ' . ( $cached_discovery_failure || '(none)' )
+              . '; outer users: ' . $cached_outer_users );
+        my @cached_failures = $cache_inner_rt->{auth}->revoke_all_sessions;
+        ok( @cached_failures,
+            '(74) bulk fallback reports the unjudgeable marker after reusing the retained path registry' )
+          or diag( 'bulk discovery failures: ' . join( ' | ', @cached_failures ) );
+        is( $lock_slurp->($cached_outer_record), $cached_outer_before,
+            '(74) bulk fallback leaves the cached outer project account byte-for-byte untouched' );
+        CORE::unlink($cached_git);
+        chdir_to($cache_outer);
+        is( ordinary( $cache_outer_rt, $cache_outer_cookie ), 200,
+            '(74) guard: after restoring a healthy context, the outer project session remains live' );
         chdir_to($REPO);
     }
 
@@ -9249,6 +9502,8 @@ SEAM
     my $help = Developer::Dashboard::CLI::Help::help_text( 'auth', 'revoke-sessions' );
     ok( $help =~ /^Options:\n  --all$/m,
         '(83) the action help lists --all under Options, not only in the usage line' );
+    ok( $help =~ /\[--\].*literal username.*--all/is,
+        '(89) the action help explains -- before a literal --all username' );
     my @actions = Developer::Dashboard::CLI::Help::actions_for('auth');
     ok( !( grep { $_ eq 'revoke' } @actions ),
         '(83) guard: revoke stays command-seat only, never a catalogue action' )
@@ -9910,6 +10165,375 @@ SEAM
     ok( $rt->{auth}->trust_tier(remote_addr=>'::ffff:192.168.1.5',host=>'127.0.0.1') eq 'helper'
           && $rt->{auth}->trust_tier(remote_addr=>'::ffff:127.0.0.1',host=>'evil.example') eq 'helper',
         '(87) mapped LAN with loopback Host elevates nothing, mapped loopback with foreign Host stays helper - rebinding held' );
+    chdir_to($REPO);
+}
+
+{
+    # A home login issued after joint rotation must not be accepted by a
+    # project context whose separate account copy happened to share the
+    # same epoch. The account layers each need an independent revocation
+    # generation.
+    my $home = tempdir( CLEANUP => 1 );
+    my $home_rt = build_runtime($home);
+    $home_rt->{auth}->add_user(
+        username => 'copy_epoch', password => 'copy-epoch-old-123', role => 'helper' );
+
+    my $project = File::Spec->catdir( $home, 'copy-epoch-project' );
+    make_path( File::Spec->catdir( $project, '.developer-dashboard' ) );
+    $ENV{HOME} = $home;
+    chdir_to($project);
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home, cwd => $project );
+    my $project_rt = build_runtime( $home, $paths );
+    chdir_to($project);
+    my @user_roots = $paths->users_roots;
+    my $home_record = $home_rt->{auth}->get_user('copy_epoch');
+    my $project_file = File::Spec->catfile( $user_roots[0], 'copy_epoch.json' );
+    wfile( $project_file, $JSON->encode($home_record) );
+    ok( @user_roots == 2 && -f $project_file,
+        'premise: the same helper stands in both project and home account layers' );
+
+    my $rotated_record = $project_rt->{auth}->add_user(
+        username => 'copy_epoch', password => 'copy-epoch-new-456', role => 'helper' );
+    my $project_epoch = $project_rt->{auth}->get_user('copy_epoch')->{session_epoch};
+    chdir_to($home);
+    my $home_epoch = $home_rt->{auth}->get_user('copy_epoch')->{session_epoch};
+    isnt( $project_epoch, $home_epoch,
+        '(82) a rotation gives each standing account copy an independent session epoch' );
+    is( $rotated_record->{session_epoch}, $project_epoch,
+        '(82) rotation returns the effective project copy record and its persisted epoch' );
+
+    my ( $login_code, $home_cookie ) = login( $home_rt, 'copy_epoch', 'copy-epoch-new-456' );
+    is( $login_code, 302, 'premise: the rotated home account accepts the new password' );
+    is( ordinary( $home_rt, $home_cookie ), 200,
+        'premise: the home-issued session stands against its own account copy' );
+    is( $home_rt->{auth}->revoke_sessions('copy_epoch'), 1,
+        'premise: the home account copy accepts its own home-only revoke' );
+    is( ordinary( $home_rt, $home_cookie ), 401,
+        '(82) the home-only revoke cuts its home-issued session' );
+    chdir_to($project);
+    is( ordinary( $project_rt, $home_cookie ), 401,
+        '(82) the home-revoked session cannot cross-authorize against the project copy' );
+    chdir_to($REPO);
+}
+
+{
+    # Revocation and removal must reject a username that only becomes a
+    # different account after filename sanitisation.
+    my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+    $rt->{auth}->add_user(
+        username => 'alex_example', password => 'alex-example-pass-123', role => 'helper' );
+    my ( undef, $cookie, $session_id ) = login( $rt, 'alex_example', 'alex-example-pass-123' );
+
+    my ( $revoke_out, $revoke_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'alex@example' );
+    ok( $revoke_exit != 0 && $revoke_out =~ /unsupported|invalid|username/i
+          && ordinary( $rt, $cookie ) == 200,
+        '(88) an invalid revoke target is rejected before it can alias another helper name' )
+      or diag("exit $revoke_exit, output: $revoke_out");
+
+    my ( $remove_out, $remove_exit ) = run_d2_cmd( 'auth', 'remove-user', 'alex@example' );
+    ok( $remove_exit != 0 && $remove_out =~ /unsupported|invalid|username/i
+          && ordinary( $rt, $cookie ) == 200,
+        '(88) an invalid removal target is rejected before it can alias another helper name' )
+      or diag("exit $remove_exit, output: $remove_out");
+
+    $rt->{auth}->add_user(
+        username => '--all', password => 'all-literal-pass-123', role => 'helper' );
+    $rt->{auth}->add_user(
+        username => 'all_guard', password => 'all-guard-pass-123', role => 'helper' );
+    my ( undef, $all_cookie ) = login( $rt, '--all', 'all-literal-pass-123' );
+    my ( undef, $guard_cookie ) = login( $rt, 'all_guard', 'all-guard-pass-123' );
+    my ( $literal_out, $literal_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--', '--all' );
+    ok( $literal_exit == 0 && $literal_out =~ /"revoked_sessions"\s*:\s*"--all"/
+          && ordinary( $rt, $all_cookie ) == 401 && ordinary( $rt, $guard_cookie ) == 200
+          && index( $literal_out, $session_id ) < 0,
+        '(89) the literal --all account can be revoked alone with -- and no bearer id is printed' )
+      or diag("exit $literal_exit, output: $literal_out");
+    chdir_to($REPO);
+}
+
+{
+    # A session listing must fail loudly when an account needed to judge a
+    # readable session cannot be decoded, rather than silently omitting it.
+    my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+    $rt->{auth}->add_user(
+        username => 'ls_corrupt', password => 'ls-corrupt-pass-123', role => 'helper' );
+    my ( undef, $cookie, $session_id ) = login( $rt, 'ls_corrupt', 'ls-corrupt-pass-123' );
+    my $account_file = File::Spec->catfile( $rt->{paths}->users_root, 'ls_corrupt.json' );
+    open my $account_fh, '<:raw', $account_file or die "Unable to read $account_file: $!";
+    my $account_text = do { local $/; scalar <$account_fh> };
+    close $account_fh or die "Unable to close $account_file: $!";
+    wfile( $account_file, '{ corrupt account record' );
+    my ( $out, $exit ) = run_d2_cmd( 'auth', 'list-sessions' );
+    ok( $exit != 0 && $out =~ /ls_corrupt/ && index( $out, $session_id ) < 0,
+        '(90) list-sessions reports an unreadable governing account without printing a bearer id' )
+      or diag("exit $exit, output: $out");
+    wfile( $account_file, $account_text );
+    is( ordinary( $rt, $cookie ), 200,
+        'guard: restoring the account makes the original session stand again' );
+    chdir_to($REPO);
+}
+
+{
+    # A malformed, oversized login name is absent just like every other
+    # unsupported name; it must not turn an ordinary refusal into a storage
+    # error from a too-long filename component.
+    my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+    my $user;
+    my $completed = eval {
+        $user = $rt->{auth}->verify_user(
+            username => ( 'x' x 300 ),
+            password => 'unknown-user-pass-123',
+        );
+        1;
+    };
+    ok( $completed && !defined $user,
+        '(91) an oversized login name follows the absent-user refusal path without a filesystem error' )
+      or diag( 'verification completed: ' . ( $completed ? 1 : 0 ) . ', error: ' . ( $@ || '' ) );
+    chdir_to($REPO);
+}
+
+{
+    # A session ID that disappears from the nearer root before it is
+    # judged must not mask the deeper copy that becomes effective.
+    my $home = tempdir( CLEANUP => 1 );
+    my $home_rt = build_runtime($home);
+    $home_rt->{auth}->add_user(
+        username => 'list_race', password => 'list-race-pass-123', role => 'helper' );
+    my ( undef, undef, $session_id ) = login( $home_rt, 'list_race', 'list-race-pass-123' );
+    my $project = File::Spec->catdir( $home, 'proj573-list-race' );
+    make_path( File::Spec->catdir( $project, '.developer-dashboard' ) );
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home, cwd => $project );
+    my $rt = build_runtime( $home, $paths );
+    chdir_to($project);
+    my @roots = $paths->sessions_roots;
+    ok( @roots == 2,
+        'premise: the project and home session roots both stand for the listing race' )
+      or diag( 'session roots: ' . join q{, }, @roots );
+    if ( @roots == 2 ) {
+        my ($source_root) = grep { -f File::Spec->catfile( $_, "$session_id.json" ) } @roots;
+        die "Unable to find the home session record for the listing race\n" if !defined $source_root;
+        my $source = File::Spec->catfile( $source_root, "$session_id.json" );
+        my $near = File::Spec->catfile( $roots[0], "$session_id.json" );
+        my $far = File::Spec->catfile( $roots[1], "$session_id.json" );
+        open my $source_fh, '<:raw', $source or die "Unable to read $source: $!";
+        my $record = do { local $/; scalar <$source_fh> };
+        close $source_fh or die "Unable to close $source: $!";
+        wfile( $near, $record );
+        wfile( $far, $record );
+        my $original = \&Developer::Dashboard::SessionStore::_path_judgement;
+        my $removed = 0;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::SessionStore::_path_judgement = sub {
+                my ($path) = @_;
+                if ( !$removed && $path eq $near ) {
+                    $removed = 1;
+                    CORE::unlink($near) or die "Unable to stage the listing race: $!";
+                }
+                return $original->(@_);
+            };
+            my @listed = $rt->{sessions}->list_records;
+            ok( $removed && scalar(grep { ($_->{session_id} // '') eq $session_id } @listed) == 1,
+                '(92) a disappearing nearer session does not mask the deeper copy that stands at listing time' )
+              or diag( 'nearer entry removed: ' . ( $removed ? 1 : 0 )
+                  . ', listed session IDs: ' . join q{, }, map { $_->{session_id} // '' } @listed );
+        }
+        CORE::unlink($far);
+    }
+    chdir_to($REPO);
+}
+
+{
+    # A config overlay reached through a symlinked parent can be a second
+    # spelling of the home config root. Account candidates must collapse
+    # that alias while keeping the distinct project account entry.
+    my $home = tempdir( CLEANUP => 1 );
+    my $home_rt = build_runtime($home);
+    $home_rt->{auth}->add_user(
+        username => 'alias_copy', password => 'alias-copy-pass-123', role => 'helper' );
+    my $project = File::Spec->catdir( $home, 'proj573-alias-copy' );
+    make_path( File::Spec->catdir( $project, '.developer-dashboard' ) );
+    my $alias = File::Spec->catdir( dirname($home), basename($home) . '-alias' );
+    my $linked = eval { symlink $home, $alias } ? 1 : 0;
+  SKIP: {
+        skip 'directory symlinks are unavailable', 1 if !$linked;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} =
+          File::Spec->catdir( $alias, '.developer-dashboard', 'config' );
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $home, cwd => $project );
+        my $rt = build_runtime( $home, $paths );
+        chdir_to($project);
+        my @roots = $paths->users_roots;
+        my @candidates = $rt->{auth}->_user_file_candidates('alias_copy');
+        my ($project_root) = grep { index( $_, 'proj573-alias-copy' ) >= 0 } @roots;
+        if ( defined $project_root ) {
+            my $record = $home_rt->{auth}->get_user('alias_copy');
+            wfile( File::Spec->catfile( $project_root, 'alias_copy.json' ), $JSON->encode($record) );
+            @candidates = $rt->{auth}->_user_file_candidates('alias_copy');
+        }
+        ok( @roots == 3 && defined $project_root && @candidates == 2,
+            '(95) directory-entry identity removes the config-overlay alias but preserves project and home account copies' )
+          or diag( 'root count: ' . scalar(@roots) . ', candidate count: ' . scalar(@candidates) );
+
+        # A project-issued session can be refused while the aliased home
+        # account governs lookup, then become live again if that governing
+        # account is removed before a project unlink refusal. The first
+        # spelling of the aliased home entry must remain in lookup order so
+        # deepest-first removal attempts the distinct project entry first.
+        my $project_file = File::Spec->catfile( $project_root, 'alias_copy.json' );
+        my $project_record = $home_rt->{auth}->get_user('alias_copy');
+        $project_record->{session_epoch} = 'a' x 64;
+        wfile( $project_file, $JSON->encode($project_record) );
+        my $project_epoch_cookie;
+        {
+            local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+            my $project_paths = Developer::Dashboard::PathRegistry->new( home => $home, cwd => $project );
+            my $project_rt = build_runtime( $home, $project_paths );
+            chdir_to($project);
+            my ( $project_login, $project_cookie ) = login(
+                $project_rt, 'alias_copy', 'alias-copy-pass-123' );
+            $project_epoch_cookie = $project_cookie;
+            ok( $project_login == 302 && ordinary( $project_rt, $project_epoch_cookie ) == 200,
+                'premise: the project-epoch session stands before the home overlay takes precedence' );
+        }
+        chdir_to($project);
+        my $effective_before = $rt->{auth}->get_user('alias_copy')->{session_epoch};
+        ok( $effective_before ne $project_record->{session_epoch}
+              && ordinary( $rt, $project_epoch_cookie ) == 401,
+            'premise: the aliased home copy governs lookup and refuses the project-epoch session' );
+        local $FAIL_UNLINK_573{$project_file} = 1;
+        my $remove_ok = eval { $rt->{auth}->remove_user('alias_copy'); 1 };
+        my $remove_error = $@ || '';
+        ok( !$remove_ok && $remove_error =~ /alias_copy|Unable/i
+              && -f $project_file
+              && $rt->{auth}->get_user('alias_copy')->{session_epoch} eq $effective_before
+              && ordinary( $rt, $project_epoch_cookie ) == 401,
+            '(95) a refused project unlink preserves the aliased effective account and cannot restore its older session' )
+          or diag( 'remove completed: ' . ( $remove_ok ? 1 : 0 ) . ', error: ' . $remove_error
+              . ', project file stands: ' . ( -f $project_file ? 1 : 0 ) );
+        chdir_to($REPO);
+    }
+    chdir_to($REPO);
+}
+
+{
+    # The absent-user path is also used by a session listing. A sweep fault
+    # must never print a full session ID, even with no deeper copy present.
+  SKIP: {
+        skip 'no fifo can be staged on Windows', 1 if $^O eq 'MSWin32';
+        my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+        $rt->{auth}->add_user(
+            username => 'sweep_redact', password => 'sweep-redact-pass-123', role => 'helper' );
+        my ( undef, undef, $session_id ) = login( $rt, 'sweep_redact', 'sweep-redact-pass-123' );
+        my $file = File::Spec->catfile( $rt->{paths}->sessions_root, "$session_id.json" );
+        open my $session_fh, '<:raw', $file or die "Unable to read $file: $!";
+        my $session_record = do { local $/; scalar <$session_fh> };
+        close $session_fh or die "Unable to close $file: $!";
+        CORE::unlink($file) or die "Unable to stage a fifo over the session: $!";
+        POSIX::mkfifo( $file, 0600 ) or die "Unable to stage a fifo over the session: $!";
+        my @faults;
+        my $swept = eval { $rt->{sessions}->sweep_expired( faults => \@faults ); 1 };
+        ok( $swept && @faults && !( grep { /\Q$session_id\E/ } @faults ),
+            '(93) a session sweep never exposes the complete bearer ID in an unjudgeable-record fault' )
+          or diag( 'sweep completed: ' . ( $swept ? 1 : 0 )
+              . ', fault count: ' . scalar(@faults) );
+        CORE::unlink($file) or die "Unable to remove the staged fifo: $!";
+        wfile( $file, $session_record );
+    }
+    chdir_to($REPO);
+}
+
+{
+    # Collector timeout sentinels belong to CollectorRunner. Housekeeper
+    # must propagate one rather than certify it as an ordinary stage fault.
+    require Developer::Dashboard::Housekeeper;
+    my $home = tempdir( CLEANUP => 1 );
+    my $rt = build_runtime($home);
+    my $housekeeper = Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} );
+    my $completed;
+    my $error;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Housekeeper::_cleanup_state_roots = sub {
+            die "__COLLECTOR_TIMEOUT__\n";
+        };
+        $completed = eval { $housekeeper->run; 1 };
+        $error = $@;
+    }
+    ok( !$completed && $error =~ /\A__COLLECTOR_TIMEOUT__\s*\z/,
+        '(94) Housekeeper propagates the collector timeout sentinel to its runner' )
+      or diag( 'completed: ' . ( $completed ? 1 : 0 ) . ', error: ' . ( $error || '' ) );
+    chdir_to($REPO);
+}
+
+{
+    # The built-in housekeeper collector must preserve Housekeeper's failure
+    # result as a nonzero collector exit so CollectorRunner records failure.
+    require Developer::Dashboard::Config;
+    require Developer::Dashboard::Housekeeper;
+    my $jobs = Developer::Dashboard::Config::_builtin_collectors();
+    my $result;
+    my $error;
+    my ( $stdout, $stderr ) = capture {
+        no warnings qw(redefine once);
+        local *Developer::Dashboard::Housekeeper::run = sub {
+            return { ok => 0, faults => [ { kind => 'collector-logs', fault => 'invalid rotation' } ] };
+        };
+        $result = eval $jobs->[0]{code};
+        $error = $@;
+    };
+    ok( !$error && defined $result && $result != 0 && $stdout =~ /"ok"\s*:\s*(?:0|false)/i,
+        '(96) the built-in housekeeper collector returns nonzero when its report is not ok' )
+      or diag( 'result: ' . ( defined $result ? $result : 'undef' ) . ', error: ' . ( $error || '' )
+          . ', stderr: ' . ( $stderr || '' ) );
+    chdir_to($REPO);
+}
+
+{
+    # Reserved action words remain valid usernames when the operator marks
+    # the next argument literal with --.
+    my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+    $rt->{auth}->add_user( username => 'help', password => 'help-literal-pass-123', role => 'helper' );
+    $rt->{auth}->add_user( username => 'help_guard', password => 'help-guard-pass-123', role => 'helper' );
+    my ( undef, $help_cookie ) = login( $rt, 'help', 'help-literal-pass-123' );
+    my ( undef, $guard_cookie ) = login( $rt, 'help_guard', 'help-guard-pass-123' );
+    my ( $out, $exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--', 'help' );
+    ok( $exit == 0 && $out =~ /"revoked_sessions"\s*:\s*"help"/
+          && ordinary( $rt, $help_cookie ) == 401 && ordinary( $rt, $guard_cookie ) == 200,
+        '(97) the literal help account can be revoked through the -- target form without help interception' )
+      or diag("exit $exit, output: $out");
+    chdir_to($REPO);
+}
+
+{
+    # The Issue 573 branch added a job to the existing Issue 725 workflow.
+    # Its condition must preserve all original push/manual triggers and both
+    # existing branch spellings for pull requests.
+    my $workflow_path = File::Spec->catfile( $REPO, '.github', 'workflows', 'issue-725-platform-proof.yml' );
+    open my $workflow_fh, '<:raw', $workflow_path or die "Unable to read $workflow_path: $!";
+    my $workflow = do { local $/; scalar <$workflow_fh> };
+    close $workflow_fh or die "Unable to close $workflow_path: $!";
+    my ($job) = $workflow =~ /^  issue-725:\n(.*?)(?=^  issue-573-nonloopback:)/ms;
+    ok( defined $job
+          && $job =~ /github\.event_name\s*==\s*'workflow_dispatch'/
+          && $job =~ /github\.event_name\s*==\s*'push'/
+          && $job =~ /github\.ref_name/
+          && $job =~ /test\/issue725-corrupt-bookmark/
+          && $job =~ /codex\/issue-725/
+          && $job =~ /github\.event_name\s*==\s*'pull_request'/
+          && $job =~ /github\.head_ref/
+          && $job =~ /issue-725/,
+        '(98) the Issue 725 matrix retains manual, configured push, and both pull-request branch triggers' )
+      or diag( 'Issue 725 job condition does not preserve its configured branch and event triggers' );
+    my ($proof_job) = $workflow =~ /^  issue-573-nonloopback:\n(.*)\z/ms;
+    ok( defined $proof_job
+          && $proof_job =~ /perl Makefile\.PL/
+          && $proof_job =~ /make -j 10/,
+        '(99) the non-loopback workflow builds the native XS bundle before starting the ticket proof' )
+      or diag( 'Issue 573 workflow does not build its native XS bundle before the proof' );
+    ok( defined $proof_job
+          && $proof_job =~ /prove -b -j 10 -lv t\/1180-issue573-session-revocation\.t/,
+        '(99) the ticket workflow runs t/1180 through the built blib tree' )
+      or diag( 'Issue 573 workflow does not run t/1180 from the built blib tree' );
     chdir_to($REPO);
 }
 

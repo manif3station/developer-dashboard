@@ -74,6 +74,7 @@ sub run {
     my $jobs = eval { $self->_config->collectors || [] };
     if ( !defined $jobs ) {
         my $fault = $@ || "the merged config could not be loaded, without a reason\n";
+        _rethrow_collector_timeout($fault);
         $fault =~ s/\s+\z//;
         push @faults, { kind => 'config', fault => "the merged config could not be loaded, so no collector log was rotated: $fault" };
     }
@@ -104,6 +105,7 @@ sub run {
             my $judged = eval { $self->_collector_store->_normalize_rotation( $name, $rotation ); 1 };
             if ($judged) { push @honourable, $job; next; }
             my $fault = $@ || "the collector rotation for $name could not be judged, without a reason\n";
+            _rethrow_collector_timeout($fault);
             $fault =~ s/\s+\z//;
             push @faults, { kind => 'collector-logs', fault => "$fault, so no log was rotated for $name" };
         }
@@ -124,6 +126,7 @@ sub run {
         my $done = eval { $stage->[1]->(); 1 };
         next if $done;
         my $fault = $@ || "the $stage->[0] stage failed without a reason\n";
+        _rethrow_collector_timeout($fault);
         $fault =~ s/\s+\z//;
         push @faults, { kind => $stage->[0], fault => $fault };
     }
@@ -151,6 +154,7 @@ sub run {
     }
     else {
         my $fault = $@ || "the expired-session sweep failed without a reason\n";
+        _rethrow_collector_timeout($fault);
         $fault =~ s/\s+\z//;
         push @faults, {
             kind  => 'expired-sessions',
@@ -169,6 +173,16 @@ sub run {
         ( @{$held} ? ( held => $held ) : () ),
         ( @faults ? ( faults => \@faults ) : () ),
     };
+}
+
+# _rethrow_collector_timeout($fault)
+# Lets the CollectorRunner timeout sentinel escape local report-building evals.
+# Input: captured exception text.
+# Output: no value; rethrows the timeout sentinel and returns for other faults.
+sub _rethrow_collector_timeout {
+    my ($fault) = @_;
+    die $fault if defined $fault && $fault =~ /\A__COLLECTOR_TIMEOUT__\s*\z/;
+    return;
 }
 
 # _sweep_expired_sessions(%args)

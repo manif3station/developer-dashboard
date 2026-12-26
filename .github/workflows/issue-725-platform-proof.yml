@@ -29,7 +29,12 @@ permissions:
 
 jobs:
   issue-725:
-    if: github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue725')
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+      (github.ref_name == 'test/issue725-corrupt-bookmark' || github.ref_name == 'codex/issue-725')) ||
+      (github.event_name == 'pull_request' &&
+      (contains(github.head_ref, 'issue725') || contains(github.head_ref, 'issue-725')))
     name: Issue 725 on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -107,5 +112,10 @@ jobs:
       - name: Install project prerequisites
         run: cpanm --installdeps --notest .
 
+      - name: Build native XS bundle for Issue 573 proof
+        run: |
+          perl Makefile.PL
+          make -j 10
+
       - name: Prove session revocation with a real non-loopback peer
-        run: prove -lv t/1180-issue573-session-revocation.t
+        run: prove -b -j 10 -lv t/1180-issue573-session-revocation.t

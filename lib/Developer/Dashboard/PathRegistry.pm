@@ -426,14 +426,16 @@ sub alias_cache_key {
 # current working directory, including both sibling names when both exist.
 # Reuses a result only when the caller has established an operation-local
 # _runtime_layer_candidate_scope; unscoped calls rescan so a retained registry
-# sees runtime-layer creation/removal between requests.
-# Input: none; reads the current environment and runtime-layer filesystem.
+# sees runtime-layer creation/removal between requests. Fresh discovery bypasses
+# that scope and the memoized project boundary for incident recovery.
+# Input: optional strict and fresh discovery flags; reads the current
+#        environment and runtime-layer filesystem.
 # Output: ordered list of runtime root directory path strings from home to deepest layer.
 sub runtime_layers {
     my ( $self, %args ) = @_;
     # Issue 573: strict (the auth roots) reuses no tolerant snapshot and
     # leaves none, for the reason _existing_layer_dirs_for names.
-    my $scope = $args{strict} ? undef : $self->{_runtime_layer_candidate_scope};
+    my $scope = ( $args{strict} || $args{fresh} ) ? undef : $self->{_runtime_layer_candidate_scope};
     return @{ $scope->{runtime_layers} }
       if ref($scope) eq 'HASH' && exists $scope->{runtime_layers};
 
@@ -457,7 +459,8 @@ sub runtime_layers {
     # auth fails closed over exactly the home encode walks past.
     my $home_layer = $args{read_only} || ( !$args{strict} && $self->home_runtime_unstageable )
       ? $self->home_runtime_path : $self->home_runtime_root;
-    for my $root ( $self->_runtime_layers_from_env, @home_layers, $home_layer, $self->_ancestor_runtime_layers_for_scope( strict => $args{strict} ) ) {
+    for my $root ( $self->_runtime_layers_from_env, @home_layers, $home_layer,
+        $self->_ancestor_runtime_layers_for_scope( strict => $args{strict}, fresh => $args{fresh} ) ) {
         next if $root eq '';
         my $identity = $self->_path_identity($root);
         next if $seen{$identity}++;
@@ -1490,7 +1493,7 @@ sub _config_roots_without_overlay {
     else {
         my @runtime_roots = ref( $args{runtime_roots} ) eq 'ARRAY'
           ? @{ $args{runtime_roots} }
-          : $self->runtime_roots( read_only => $args{read_only}, strict => $args{strict} );
+          : $self->runtime_roots( read_only => $args{read_only}, strict => $args{strict}, fresh => $args{fresh} );
         @roots = map { File::Spec->catdir( $_, 'config' ) } @runtime_roots;
     }
     return @roots;
@@ -1608,7 +1611,8 @@ sub users_roots {
 # loud and non-zero naming the overlay. A healthy overlay stands in
 # front, exactly as in config_roots. No other seat uses this - login,
 # the session check and a named revoke stay strict and fail closed.
-# Input: none.
+# Input: none; after strict failure, its fallback scan resolves the project
+#        boundary afresh so a stale cached root cannot cross an unjudgeable marker.
 # Output: array reference of users roots, and the strict failure string
 #         or undef where strict discovery stood whole.
 sub users_roots_best_effort {
@@ -1617,7 +1621,7 @@ sub users_roots_best_effort {
     return ( \@roots, undef ) if !$@;
     my $failure = $@ || 'unknown discovery failure';
     chomp $failure;
-    my @config_roots = $self->_config_roots_without_overlay( read_only => 1 );
+    my @config_roots = $self->_config_roots_without_overlay( read_only => 1, fresh => 1 );
     my $overlay      = eval { $self->_config_overlay_root( read_only => 1 ) };
     if ( my $overlay_failure = $@ ) {
         chomp $overlay_failure;
@@ -2506,7 +2510,8 @@ sub _identity_comparison_key {
 # between the current working directory and the configured home directory,
 # excluding both home-level runtime roots. Exact duplicate home-root spellings
 # are removed before canonical identity checks to avoid resolving one path twice.
-# Input: none.
+# Input: optional strict and fresh discovery flags; fresh ignores a memoized
+#        project root and operation-local runtime-layer candidate snapshot.
 # Output: ordered list of runtime root paths from home toward the deepest
 # current layer; .d2 precedes .developer-dashboard at the same depth.
 sub _ancestor_runtime_layers {
@@ -2542,7 +2547,9 @@ sub _ancestor_runtime_layers {
         }
     }
     else {
-        my $project_root = eval { $self->current_project_root } || '';
+        my $project_root = $args{fresh}
+          ? ( eval { $self->project_root_for($cwd) } || '' )
+          : ( eval { $self->current_project_root } || '' );
         if ( $self->_same_or_descendant_path( $cwd, $home ) ) {
             $stop_dir = $home;
         }
@@ -2602,14 +2609,16 @@ sub _ancestor_runtime_layers {
 # symlink-spelled home re-expands it (t/07 test 820: a /private/var home must
 # still present its layers as /var). Restyle first, display last is the order
 # the walk itself used before the funnel existed.
-# Input: none; reads the existing operation-local candidate scope when present.
+# Input: optional strict and fresh discovery flags; reads the existing
+#        operation-local candidate scope only for ordinary tolerant discovery.
 # Output: ordered list of ancestor runtime-layer directory paths.
 sub _ancestor_runtime_layers_for_scope {
     my ( $self, %args ) = @_;
-    my $scope = $args{strict} ? undef : $self->{_runtime_layer_candidate_scope};
+    my $scope = ( $args{strict} || $args{fresh} ) ? undef : $self->{_runtime_layer_candidate_scope};
     return @{ $scope->{ancestor_runtime_layers} }
       if ref($scope) eq 'HASH' && exists $scope->{ancestor_runtime_layers};
-    my @layers = map { $self->_display_path( $self->_prefer_reference_style( $_, $self->home ) ) } $self->_ancestor_runtime_layers( strict => $args{strict} );
+    my @layers = map { $self->_display_path( $self->_prefer_reference_style( $_, $self->home ) ) }
+      $self->_ancestor_runtime_layers( strict => $args{strict}, fresh => $args{fresh} );
     $scope->{ancestor_runtime_layers} = \@layers if ref($scope) eq 'HASH';
     return @layers;
 }

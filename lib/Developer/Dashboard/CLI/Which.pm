@@ -336,11 +336,13 @@ built-in command, layered custom command, or dotted skill command without
 loading the full runtime. When users pass C<--edit>, it re-enters the public
 C<d2 open-file> command with the resolved command file path instead of
 printing the inspection output. For a custom or skill command that
-file is the file that runs. For a canonical built-in it is the staged
-helper path, judged no further: where that name is unmarked or
-non-regular, or the home unstageable, dispatch runs the shipped code
-through the interpreter or dies loud, while C<which> still names the
-staged path, so its line is not proof that file runs.
+file is the file that runs. For a canonical built-in, C<which> prints
+the staged helper path when the home layer can stage it, judged no
+further: where that name is unmarked or non-regular, command dispatch
+runs the shipped code through the interpreter or dies loud, while the
+printed path is not proof that file runs. If the home is unstageable,
+C<which> fails loudly without printing a path; ordinary command dispatch
+may still run the shipped helper through its interpreter.
 
 =head1 FUNCTIONS
 

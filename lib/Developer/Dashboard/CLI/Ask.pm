@@ -1596,7 +1596,7 @@ against the account as it stands now on every access, so rotation,
 removal, username reuse and C<d2 auth revoke-sessions> (one user or
 C<--all>, password unchanged) cut issued sessions on their next request,
 a refused Ajax session falling through to a valid API key and a live
-WebSocket connection ended, named by a best-effort
+session-bound WebSocket connection ended, named by a best-effort
 C<session_revoked> envelope where the socket can carry it, the
 close itself certain. Revocation, password rotation and removal act
 over every copy in the visible chain only; another chain this process

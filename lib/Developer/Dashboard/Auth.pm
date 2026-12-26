@@ -16,6 +16,7 @@ use Socket qw(AF_INET AF_INET6 SOCK_STREAM getaddrinfo inet_ntoa inet_ntop unpac
 use String::Compare::ConstantTime ();
 
 use Developer::Dashboard::JSON qw(json_encode json_decode);
+use Developer::Dashboard::PathIdentity qw(_path_identity);
 use Developer::Dashboard::Crypto::PBKDF2;
 use Developer::Dashboard::TimeUtils qw(_now_iso8601);
 
@@ -160,12 +161,19 @@ sub add_user {
         $self->{paths}->atomic_write_secure( $tmp, $file, json_encode($record) );
         return $record;
     }
+    my %copy_epochs;
+    my $effective_record;
     for my $copy (@standing) {
-        my $ok = eval { $self->_store_user_record( $record, $copy ); 1 };
+        my %copy_record = %{$record};
+        do {
+            $copy_record{session_epoch} = _mint_session_epoch();
+        } while $copy_epochs{ $copy_record{session_epoch} }++;
+        $effective_record = \%copy_record if !defined $effective_record;
+        my $ok = eval { $self->_store_user_record( \%copy_record, $copy ); 1 };
         if ( !$ok ) { my $e = $@ || 'unknown error'; chomp $e; push @failures, $e; }
     }
     die "Unable to rotate every copy of $username: " . join( '; ', @failures ) . "\n" if @failures;
-    return $record;
+    return $effective_record;
 }
 
 # _pending_user_file($file)
@@ -410,7 +418,8 @@ sub _account_write_locks {
     my ( $self, $candidates, %args ) = @_;
     my ( @copies, %seen_copy );
     for my $copy ( @{$candidates} ) {
-        next if $seen_copy{ File::Spec->canonpath($copy) }++;
+        my $identity = _account_path_identity($copy);
+        next if $seen_copy{$identity}++;
         push @copies, $copy;
     }
     return ( [], \@copies, [], undef ) if !@{$candidates};
@@ -419,6 +428,7 @@ sub _account_write_locks {
     # layer itself deduplicates the home copy to the front, and
     # the lock must still stand where it always stood.
     my $home_root = dirname( $candidates->[-1] );
+    my $home_root_identity = _account_path_identity($home_root);
     my $home_lock = $self->_try_account_lock($home_root);
     if ( ref $home_lock ne 'HASH' ) {
         return ( [ defined $home_lock ? $home_lock : () ], \@copies,
@@ -432,21 +442,26 @@ sub _account_write_locks {
       grep { $judgements[$_][0] eq 'present' } 0 .. $#copies;
     die $home_lock->{message}
       if grep {
-        File::Spec->canonpath( dirname($_) ) eq File::Spec->canonpath($home_root)
+        _account_path_identity( dirname($_) ) eq $home_root_identity
       } @standing;
     my $new_file;
     my @lock_roots;
     if (@standing) {
         my %seen_root;
-        @lock_roots = sort { File::Spec->canonpath($a) cmp File::Spec->canonpath($b) }
-          grep { !$seen_root{ File::Spec->canonpath($_) }++ }
-          map { dirname($_) } @standing;
+        my @unique_roots;
+        for my $root ( map { dirname($_) } @standing ) {
+            my $identity = _account_path_identity($root);
+            next if $seen_root{$identity}++;
+            push @unique_roots, $root;
+        }
+        @lock_roots = sort {
+            _account_path_identity($a) cmp _account_path_identity($b)
+        } @unique_roots;
     }
     elsif ( $args{new_file} ) {
         $new_file = $args{new_file}->();
         die $home_lock->{message}
-          if File::Spec->canonpath( dirname($new_file) )
-          eq File::Spec->canonpath($home_root);
+          if _account_path_identity( dirname($new_file) ) eq $home_root_identity;
         @lock_roots = ( dirname($new_file) );
     }
     else {
@@ -461,6 +476,26 @@ sub _account_write_locks {
     warn "Auth: the home-end account lock in " . dirname($home_root) . " could not be taken ($reason); "
       . "writing under the standing layers' own .accounts.lock instead\n";
     return ( \@locks, \@copies, \@inside, $new_file );
+}
+
+# _account_path_identity($path)
+# Resolves an account path through its deepest existing ancestor so lexical
+# aliases through symlinked parents identify the same account entry and lock.
+# Input: absolute or relative filesystem path.
+# Output: canonical identity string with missing path components appended.
+sub _account_path_identity {
+    my ($path) = @_;
+    my @tail;
+    my $ancestor = $path;
+    while ( !-e $ancestor && !-l $ancestor ) {
+        my $part = basename($ancestor);
+        unshift @tail, $part;
+        my $parent = dirname($ancestor);
+        last if $parent eq $ancestor;
+        $ancestor = $parent;
+    }
+    my $identity = _path_identity( $ancestor, empty_fallback => 1 );
+    return @tail ? File::Spec->canonpath( File::Spec->catfile( $identity, @tail ) ) : $identity;
 }
 
 # _record_named_by_file($record, $file)
@@ -807,6 +842,8 @@ sub _list_users {
 # Output: true value; dies in words when a standing copy will not unlink.
 sub remove_user {
     my ( $self, $username ) = @_;
+    die 'Username contains unsupported characters'
+      if !defined $username || ref $username || $username !~ /\A[A-Za-z0-9_.-]{1,64}\z/;
     # The full candidate set is resolved before anything is unlinked
     # (issue 573): a copy storage cannot judge stops the removal loud,
     # with every record standing, rather than being dropped by a file
@@ -981,6 +1018,8 @@ sub session_stands {
 # copy that could not be cut - never silent success.
 sub revoke_sessions {
     my ( $self, $username, %args ) = @_;
+    die 'Username contains unsupported characters'
+      if !defined $username || ref $username || $username !~ /\A[A-Za-z0-9_.-]{1,64}\z/;
     my @files;
     my @failures;
     # Issue 573: the bulk seat may hand in the reachable roots it
@@ -1229,7 +1268,13 @@ sub _user_file_candidates {
     my $safe = $username;
     $safe =~ s/[^A-Za-z0-9_.-]+/_/g;
     my @roots = ref($roots) eq 'ARRAY' ? @{$roots} : $self->{paths}->users_roots( read_only => 1 );
-    return map { File::Spec->catfile( $_, "$safe.json" ) } @roots;
+    my ( @candidates, %seen );
+    for my $root (@roots) {
+        my $candidate = File::Spec->catfile( $root, "$safe.json" );
+        next if $seen{ _account_path_identity($candidate) }++;
+        push @candidates, $candidate;
+    }
+    return @candidates;
 }
 
 # _canonical_host($host)

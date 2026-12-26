@@ -1873,7 +1873,7 @@ sub _queue_bounded_refusal {
     return;
 }
 
-# _begin_draining_close($state, $client, $code, $reason, $bound, $now)
+# _begin_draining_close($state, $client, $code, $reason, $bound, $now, $omit_close_frame)
 # The one loud bounded close (issue 549), shared by the liveness
 # eviction (4001) and the output overflow (4002) so the two can
 # never drift apart. A plain socket close reads to the page as an
@@ -1894,10 +1894,11 @@ sub _queue_bounded_refusal {
 # seconds: disabling liveness must not silence the overflow
 # close, and the drain stays bounded either way.
 # Input: serving state, client record, close code and reason,
-#        drain bound in seconds, and the current HiRes time.
+#        drain bound in seconds, current HiRes time, and optional flag
+#        to drain queued bytes without appending a protocol close frame.
 # Output: nothing.
 sub _begin_draining_close {
-    my ( $state, $client, $code, $reason, $bound, $now ) = @_;
+    my ( $state, $client, $code, $reason, $bound, $now, $omit_close_frame ) = @_;
     $bound = 45 if !defined $bound || $bound <= 0;
     # The draining phase is bounded by MAX_CLIENTS (issue 549
     # security scan), here at the one transition both loud
@@ -1917,7 +1918,7 @@ sub _begin_draining_close {
         _drop_client( $state->{cfg} || {}, $state, $oldest );
         @draining = grep { $_ != $oldest } @draining;
     }
-    $client->{out} .= _frame_bytes( 8, pack( 'n', $code ) . $reason );
+    $client->{out} .= _frame_bytes( 8, pack( 'n', $code ) . $reason ) if !$omit_close_frame;
     $client->{overflow}       = 0;
     $client->{phase}          = 'draining';
     $client->{drain_deadline} = $now + $bound;
@@ -2092,12 +2093,11 @@ sub _client_session_stands {
 # Ends one session-bound connection whose login no longer stands, named in
 # the vocabulary the wire already has (issue 573): one refusal envelope with
 # refusal_kind "session_revoked" under an identity the connection held.
-# The envelope is best effort and the drop is not: one non-blocking flush
-# behind any backlog, so on overflow it may never queue or write and the
-# client may see only the close. Where it arrives the bridge, which has no
-# session_revoked branch, takes the ordinary subscription-refusal road.
-# Then the standing drop, which removes it from every producer - no command
-# output is queued after the envelope in the stream.
+# It removes the client from every producer immediately, then drains the
+# refusal through the bounded transport path. EAGAIN and partial writes keep
+# remaining bytes for later slices; the deadline drops a peer that never
+# reads. Where delivered, the bridge takes the ordinary subscription-refusal
+# road. No command output is queued after the refusal.
 # Input: configuration, serving state, client record.
 # Output: nothing.
 sub _drop_revoked_client {
@@ -2111,9 +2111,10 @@ sub _drop_revoked_client {
         _queue_envelope( $client, $identity,
             'Session revoked: the helper login is no longer valid - this connection is closed',
             kind => 'refusal', refusal_kind => 'session_revoked' );
-        _flush_client( $state, $client );
     }
-    _drop_client( $cfg, $state, $client );
+    _begin_draining_close( $state, $client, undef, '',
+        ( $state->{cfg} || {} )->{liveness_seconds}, Time::HiRes::time(), 1 );
+    _flush_client( $state, $client );
     return;
 }
 

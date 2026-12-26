@@ -44,7 +44,7 @@ my %COMMANDS = (
             'list-users'  => [ 'd2 auth list-users', 'List configured helper users by username and role only, no arguments; a corrupt governing account or a standing users root it cannot open is a loud failure, never a clean incomplete list, a mismatched or missing username inside a record not that corruption - the record name governs; so is a governing copy storage cannot judge - the governing copy only, deeper shadowed copies not judged for the list.' ],
             'remove-user' => [ 'd2 auth remove-user <username>', 'Remove a helper login, exactly one username, every layered copy deepest first so a refusal resurrects nothing; an unknown user is an error, and its sessions are refused from the next request. An unjudgeable copy or layer stops it loud with nothing removed.' ],
             'list-sessions' => [ 'd2 auth list-sessions', 'List standing helper sessions, no arguments, by username, expiry and an 8-character session id prefix, never a whole session id; a corrupt record or a standing sessions root it cannot open or read is a loud failure, never a clean empty list.' ],
-            'revoke-sessions' => [ 'd2 auth revoke-sessions <username>|--all', 'Revoke every session of one helper, or of everyone with --all, exactly one target, no extra arguments, password unchanged; revoke is accepted at the command seat alone, no help action or completion candidate. An unknown user is an error, and --all alone is best effort, discovery included: a faulty config overlay is excluded, never followed, and named in the loud non-zero failure while the healthy base accounts are still cut, and an unjudgeable .git outside the home ends the tolerant climb - no project, the home layer alone, never an outer project, the dropped accounts unnamed: reachable copies are then attempted, an untakeable home-end account lock a collected loud failure beside which each reachable copy is attempted under its own layer lock, a skipped copy named, never a false cut, nothing in the failures certified cut, accounts behind an unjudgeable layer uncut until storage recovers and it runs again; a named revoke, login and the session check stay strict. One .accounts.lock at the home-end visible root normally serialises add, rotation, removal, named revoke and the login writes in the same chain, readers never taking it, so a mid-rotation check can see the effective copy new and a deeper one old transiently; where that lock open is refused, or the home auth directory never stood and cannot be made - a read-only home - and every copy can be judged with none standing in the refused layer, add, rotation and removal degrade to the own lock of each standing layer, held together, a layered or unjudgeable account still failing loud whole and a named revoke and the login writes strict as always, degraded writers serialised against each other and the bulk fallback but not against a holder of the home lock itself; chains whose last root differs are not serialised, and the bulk per-copy fallback is not serialised against a standing home lock elsewhere. Revocation, password rotation and removal act over every copy in the visible chain only; another chain this process cannot see keeps its old password and its old sessions standing until the command is run in that chain itself.' ],
+            'revoke-sessions' => [ 'd2 auth revoke-sessions [--] <username>|--all', 'Revoke every session of one helper, or of everyone with --all, exactly one target, no extra arguments, password unchanged; use -- before a literal username, including reserved words such as help or --all. Revoke is accepted at the command seat alone, no help action or completion candidate. An unknown user is an error, and --all alone is best effort, discovery included: a faulty config overlay is excluded, never followed, and named in the loud non-zero failure while the healthy base accounts are still cut, and an unjudgeable .git outside the home ends the tolerant climb - no project, the home layer alone, never an outer project, the dropped accounts unnamed: reachable copies are then attempted, an untakeable home-end account lock a collected loud failure beside which each reachable copy is attempted under its own layer lock, a skipped copy named, never a false cut, nothing in the failures certified cut, accounts behind an unjudgeable layer uncut until storage recovers and it runs again; a named revoke, login and the session check stay strict. One .accounts.lock at the home-end visible root normally serialises add, rotation, removal, named revoke and the login writes in the same chain, readers never taking it, so a mid-rotation check can see the effective copy new and a deeper one old transiently; where that lock open is refused, or the home auth directory never stood and cannot be made - a read-only home - and every copy can be judged with none standing in the refused layer, add, rotation and removal degrade to the own lock of each standing layer, held together, a layered or unjudgeable account still failing loud whole and a named revoke and the login writes strict as always, degraded writers serialised against each other and the bulk fallback but not against a holder of the home lock itself; chains whose last root differs are not serialised, and the bulk per-copy fallback is not serialised against a standing home lock elsewhere. Revocation, password rotation and removal act over every copy in the visible chain only; another chain this process cannot see keeps its old password and its old sessions standing until the command is run in that chain itself.' ],
         },
     },
     collector => {
@@ -400,6 +400,15 @@ sub help_request {
     return () if !defined $command || $command eq '';
 
     my @args = @{$argv};
+    # A separator makes every following word literal to the command. Do not
+    # turn a valid target named help, -h or --help into a help request.
+    my $literal_index;
+    for my $index ( 0 .. $#args ) {
+        if ( defined $args[$index] && $args[$index] eq '--' ) {
+            $literal_index = $index;
+            last;
+        }
+    }
     # Dotted skill commands re-enter this helper as "skills _exec <skill>
     # <command> ...". From _exec onward, arguments belong to the skill CLI,
     # including its own native help flags.
@@ -408,7 +417,8 @@ sub help_request {
       && ( $args[0] // '' ) eq '_exec';
 
     my $help_index;
-    for my $index ( 0 .. $#args ) {
+    my $last_help_index = defined $literal_index ? $literal_index - 1 : $#args;
+    for my $index ( 0 .. $last_help_index ) {
         if ( defined $args[$index] && ( $args[$index] eq '--help' || $args[$index] eq '-h' ) ) {
             $help_index = $index;
             last;
@@ -420,6 +430,7 @@ sub help_request {
         my @path = _leading_action_path(\@before);
         return _help_path( _canonical_command($command), \@path );
     }
+    return () if defined $literal_index;
     return () if !@args;
     if ( $args[0] eq 'help' ) {
         my @after_help = @args[ 1 .. $#args ];

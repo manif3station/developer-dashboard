@@ -289,10 +289,14 @@ sub list_records {
                   if $!;
                 last;
             }
-            next if $entry !~ /\A.+\.json\z/ || $seen{$entry}++;
+            next if $entry !~ /\A.+\.json\z/;
             my $file = File::Spec->catfile( $root, $entry );
             my ( $state, $error ) = _path_judgement($file);
             next if $state eq 'absent';
+            # Claim this name only after its current layer still stands.
+            # If it vanished between readdir and judgement, a deeper copy
+            # may now be the effective record and must remain visible.
+            next if $seen{$entry}++;
             # The record is not named: its filename is the whole session id.
             die "Unable to judge a session record in $root ($error): the session listing would be incomplete\n"
               if $state eq 'indeterminate';
@@ -532,11 +536,9 @@ sub sweep_expired {
             # stands, or cannot be judged, in any deeper root either;
             # otherwise the fault is unnamed, ok false all the same.
             my $deeper_stands = grep { ( _path_judgement( File::Spec->catfile( $_, $entry ) ) )[0] ne 'absent' } @deeper;
-            push @unjudgeable,
-              ( !$deeper_stands
-                  && ( $error eq 'not a regular file' || $error eq 'the name stands but its target does not' ) )
-              ? "the session record $entry in $root cannot be judged as a record ($error) and was left standing"
-              : "a session record in $root cannot be judged ($error) and was left standing";
+            my $safe_name = $entry =~ /\A[0-9a-f]{64}\.json\z/ ? undef : $entry;
+            my $label = defined $safe_name ? "session record $safe_name" : 'a session record';
+            push @unjudgeable, "$label in $root cannot be judged ($error) and was left standing";
             next;
         }
         # Issue 573: a corrupt or unreadable regular record is
