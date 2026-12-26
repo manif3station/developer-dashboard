@@ -3676,6 +3676,10 @@ sub _tick_collector {
 sub _collect_ended_producer {
     my ($producer) = @_;
     my $pid = $producer->{pid} or return 0;
+    # Native process-state checks can update Perl's caller status
+    # on Windows as well as waitpid on POSIX. Collection must not
+    # decide the serving process's exit result on either platform.
+    local $?;
     if ( is_windows() ) {
         # A pid the registry no longer holds has nothing left
         # to collect: its entry is released only by a
@@ -3687,10 +3691,8 @@ sub _collect_ended_producer {
         $producer->{pid} = undef;
         return 1;
     }
-    # The waitpid reads the child's status into $?, which is
-    # the caller's own exit-status word: localise it so the
-    # collection never decides the serving process's $?.
-    local $?;
+    # The waitpid reads the child's status into $?, protected by
+    # the function-wide localisation above.
     my $waited = waitpid( $pid, POSIX::WNOHANG() );
     if ( $waited == $pid ) {
         $producer->{pid} = undef;

@@ -342,15 +342,18 @@ baseline, or the builder yielded no snapshot at all, the next
 truthful tick sends everyone the whole snapshot once, whatever
 the diff says, so a row that moved and moved back inside one
 tick second strands no tab on the transient row. A lone
-subscriber has no other tab to strand, so its snapshot is the
-baseline itself. A status builder returning empty while collectors stand
-configured wipes nothing: the tick sends nothing and leaves
-the baseline standing, and a tab subscribing inside that
-empty window is sent the last truthful snapshot, so it holds
-the real set even when the builder recovers with the rows
-unchanged. One collector deleted, and all deleted, are real
-set changes and converge like any other, all-deleted truly
-empty.
+subscriber has no other tab to strand, so its truthful
+snapshot is the baseline itself. An unavailable builder result
+sends no snapshot and leaves the shared baseline standing; a
+subscriber arriving during that window waits for a truthful
+tick before it receives a snapshot. The next truthful tick
+broadcasts the whole snapshot, including when its rows match
+the standing baseline. A successful empty projection is
+different: it is a real empty set, even when collectors remain
+configured but visibility rules hide their rows, and it clears
+the baseline for existing tabs. Removing one collector, or all
+collectors, is likewise a real set change; removing all yields
+a truly empty set.
 
 =head2 The stream server's own status
 
@@ -713,10 +716,11 @@ refuses by name a subscription this connection does not hold, a stream
 that takes no input (a collector, the collectors stream and an internal
 producer), an ended command and a full queue; the bridge's C<send> boolean says
 only that the socket was open locally, true even where the server refuses.
-C<runCommand> success resolves the output string with no kind and a nonzero
-exit is not distinguished; invalid, cancelled, connection, refused, error
-and timeout are rejection kinds only, timeout only where C<timeoutMs> was
-supplied, and an C<AbortSignal> is honoured.
+C<runCommand> success resolves the output string with no kind. A nonzero exit
+rejects as C<failed> with its numeric C<exitCode>; signal death rejects as
+C<failed> with its numeric C<signal>. Invalid, cancelled, connection,
+refused, error and timeout are also rejection kinds. Timeout applies only
+where C<timeoutMs> was supplied, and an C<AbortSignal> is honoured.
 
 =head1 Connection Liveness
 

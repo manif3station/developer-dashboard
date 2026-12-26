@@ -231,17 +231,8 @@ my $collector_tick_sequence = 0;
     };
     *Developer::Dashboard::WebSocket::_tick_collectors = sub {
         my ( $cfg, $state, $producer ) = @_;
-        my $now = time();
-        my $will_tick = !defined $producer->{last_check}
-          || $producer->{last_check} != $now;
-        my $tick_id;
-        if ($will_tick) {
-            $tick_id = ++$collector_tick_sequence;
-            open my $fh, '>>', $collector_tick_starts
-              or die "cannot mark issue548 collectors tick start: $!";
-            printf {$fh} "%d %.6f\n", $tick_id, Time::HiRes::time();
-            close $fh or die "cannot close issue548 tick start marker: $!";
-        }
+        my $previous_last_check = $producer->{last_check};
+        my $tick_started_at = Time::HiRes::time();
         my ( $result, $tick_error );
         {
             local $@;
@@ -250,14 +241,27 @@ my $collector_tick_sequence = 0;
                 1;
             } or $tick_error = $@ || 'unknown collector tick failure';
         }
-        if ( $will_tick && defined $tick_error ) {
-            open my $fh, '>>', $collector_tick_failures
-              or die "cannot mark issue548 collectors tick failure: $!";
-            printf {$fh} "%d %.6f\n", $tick_id, Time::HiRes::time();
-            close $fh or die "cannot close issue548 tick failure marker: $!";
+        my $tick_ran = defined $producer->{last_check}
+          && ( !defined $previous_last_check
+            || $producer->{last_check} != $previous_last_check );
+        my $tick_id;
+        if ($tick_ran) {
+            $tick_id = ++$collector_tick_sequence;
+            open my $fh, '>>', $collector_tick_starts
+              or die "cannot mark issue548 collectors tick start: $!";
+            printf {$fh} "%d %.6f\n", $tick_id, $tick_started_at;
+            close $fh or die "cannot close issue548 tick start marker: $!";
+        }
+        if ( defined $tick_error ) {
+            if ($tick_ran) {
+                open my $fh, '>>', $collector_tick_failures
+                  or die "cannot mark issue548 collectors tick failure: $!";
+                printf {$fh} "%d %.6f\n", $tick_id, Time::HiRes::time();
+                close $fh or die "cannot close issue548 tick failure marker: $!";
+            }
             die $tick_error;
         }
-        if ($will_tick) {
+        if ($tick_ran) {
             open my $fh, '>>', $collector_tick_completions
               or die "cannot mark issue548 collectors tick completion: $!";
             printf {$fh} "%d %.6f\n", $tick_id, Time::HiRes::time();
@@ -469,8 +473,12 @@ sub post_revert_tick_completed {
     my $starts_before = scalar @starts;
     my $completions_before = scalar @completions;
     my $failures_before = scalar @failures;
-    my $saved_tick = $real_tick_collectors;
-    $real_tick_collectors = sub { die "issue548 deliberate tick failure\n" };
+    my $saved_failed_tick = $real_tick_collectors;
+    $real_tick_collectors = sub {
+        my ( $cfg, $state, $producer ) = @_;
+        $producer->{last_check} = time();
+        die "issue548 deliberate tick failure\n";
+    };
     my $failure = eval {
         Developer::Dashboard::WebSocket::_tick_collectors(
             {}, {}, { last_check => undef }
@@ -478,16 +486,47 @@ sub post_revert_tick_completed {
         1;
     };
     my $failure_text = $@;
-    $real_tick_collectors = $saved_tick;
+    $real_tick_collectors = $saved_failed_tick;
     ok( !$failure && $failure_text =~ /issue548 deliberate tick failure/,
         'a failed real collector tick remains visible to the test harness' );
-    is( scalar( collector_tick_starts() ), $starts_before + 1,
+    my @starts_after_failure = collector_tick_starts();
+    is( scalar @starts_after_failure, $starts_before + 1,
         'a failed collector tick records its start' );
     my @completions_after = collector_tick_completions();
     is( scalar @completions_after, $completions_before,
         'a failed collector tick is not marked complete' );
-    is( scalar( collector_tick_failures() ), $failures_before + 1,
+    my @failures_after_failure = collector_tick_failures();
+    is( scalar @failures_after_failure, $failures_before + 1,
         'a failed collector tick records its failure for the transient barrier' );
+
+    my @starts_before_boundary = collector_tick_starts();
+    my @failures_before_boundary = collector_tick_failures();
+    my @completions_before_boundary = collector_tick_completions();
+    my $saved_boundary_tick = $real_tick_collectors;
+    $real_tick_collectors = sub {
+        my ( $cfg, $state, $producer ) = @_;
+        $producer->{last_check}++;
+        die "issue548 boundary tick failure\n";
+    };
+    my $boundary_result = eval {
+        Developer::Dashboard::WebSocket::_tick_collectors(
+            {}, {}, { last_check => time() }
+        );
+        1;
+    };
+    my $boundary_text = $@;
+    $real_tick_collectors = $saved_boundary_tick;
+    ok( !$boundary_result && $boundary_text =~ /issue548 boundary tick failure/,
+        'a tick that advances the second marker rethrows its failure' );
+    my @starts_after_boundary = collector_tick_starts();
+    is( scalar @starts_after_boundary, scalar(@starts_before_boundary) + 1,
+        'a tick that advances the second marker records its actual start' );
+    my @failures_after_boundary = collector_tick_failures();
+    is( scalar @failures_after_boundary, scalar(@failures_before_boundary) + 1,
+        'a tick that advances the second marker records its failure' );
+    my @completions_after_boundary = collector_tick_completions();
+    is( scalar @completions_after_boundary, scalar(@completions_before_boundary),
+        'a failed boundary tick is not marked complete' );
 }
 sub all_call_count {
     return 0 if !-e $all_calls;
@@ -560,13 +599,14 @@ SKIP: {
         my $flip_at = Time::HiRes::time();
         flip_alpha($target);
         my @pre = recv_frames( $a, 0.02 );
+        $a_alpha = alpha_status_in(@pre) // $a_alpha;
         $a_clean = !carries_alpha( $ICON{$target}, @pre );
         my $frac = Time::HiRes::time() - int( Time::HiRes::time() );
         if ( !$not_target || !$a_clean || $frac > 0.70
             || int( Time::HiRes::time() ) != int($flip_at) )
         {
             close $b;
-            $a_alpha = alpha_status_in( recv_frames( $a, 1.2 ) ) // $a_alpha;
+            $a_alpha = alpha_status_in( @pre, recv_frames( $a, 1.2 ) ) // $a_alpha;
             next;
         }
         my $subscribed_at = Time::HiRes::time();
@@ -576,6 +616,7 @@ SKIP: {
         my $snapshot_at = Time::HiRes::time();
         $b_snapshot_new = carries_alpha( $ICON{$target}, @b_frames );
         my @a_after = recv_frames( $a, 0.03 );
+        $a_alpha = alpha_status_in(@a_after) // $a_alpha;
         $clean_at_snapshot = !carries_alpha( $ICON{$target}, @a_after );
         $same_second = int($flip_at) == int($subscribed_at)
           && int($flip_at) == int($snapshot_at)
@@ -587,7 +628,7 @@ SKIP: {
           $clean_at_snapshot ? 1 : 0, $b_snapshot_new ? 1 : 0;
         if ( !$b_snapshot_new || !$clean_at_snapshot || !$same_second ) {
             close $b;
-            $a_alpha = alpha_status_in( recv_frames( $a, 1.2 ) ) // $a_alpha;
+            $a_alpha = alpha_status_in( @a_after, recv_frames( $a, 1.2 ) ) // $a_alpha;
             next;
         }
         $staged = $b;
@@ -1401,6 +1442,30 @@ my $sync_attempts = 0;
         'Windows exit-status capture leaves the caller process status unchanged' );
 }
 
+{
+    my $caller_status;
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::WebSocket::is_windows = sub { 1 };
+    local *Developer::Dashboard::GoRoutine::is_spawn_child = sub { 1 };
+    local *Developer::Dashboard::GoRoutine::process_exited = sub {
+        $? = 5 << 8;
+        return 1;
+    };
+    local *Developer::Dashboard::GoRoutine::release_child = sub {
+        $? = 5 << 8;
+        return 1;
+    };
+    {
+        local $? = 0;
+        Developer::Dashboard::WebSocket::_collect_ended_producer(
+            { pid => 424245 }
+        );
+        $caller_status = $?;
+    }
+    is( $caller_status, 0,
+        'Windows terminal collection leaves the caller process status unchanged' );
+}
+
 done_testing();
 
 __END__
@@ -1423,7 +1488,10 @@ even when the builder recovers with the rows unchanged. A command closing envelo
 numeric-or-null exit_code and signal fields, the closing text
 names a non-zero code or a signal, exit 0 stands word for word,
 and D2WS.runCommand resolves only exit_code 0, rejecting kind
-failed with exitCode or signal and the output preserved.
+failed with exitCode or signal and the output preserved. Tick
+failure pins also prove that marker accounting follows the
+producer's second change, and Windows terminal collection must
+leave the serving process exit status untouched.
 
 =head1 WHY IT EXISTS
 
