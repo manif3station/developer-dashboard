@@ -25,6 +25,61 @@ separate service to run. A connection that has not completed
 its handshake within 30 seconds of being accepted is dropped,
 so a stuck client cannot hold the listener open.
 
+=head1 TLS: The wss Bridge
+
+Under an SSL serve the stream server terminates TLS on its own
+port, so an C<https:> page's C<wss:> bridge connects to the
+same server a plain page's C<ws:> bridge does, with the same
+handshake, framing, subscriptions and login gate inside it.
+There is no separate setting: the companion follows the web's
+SSL standing, on a background start as on a foreground one -
+the background child runs the foreground road, and the
+companion starts inside it under the same standing. Without
+SSL the plain listener is unchanged.
+
+The certificate is the dashboard pair, the web's own
+self-signed pair. The pair is proven before the listener
+binds: the certificate must parse, stand inside its validity
+window, and load with its key as one server context. An
+expired, not yet valid, unusable or mismatched certificate is
+a failed start naming it, and under an SSL serve that death
+is the serve's own - the web does not stand believing the
+bridge is up while every C<wss:> client is refused, and
+nothing ever serves plain behind an SSL construction. The web's
+own certificate preparation holds the same line in front of
+it: an existing pair outside its validity window fails the
+start by name and is never regenerated in silence, so an
+expired dashboard certificate cannot be replaced behind the
+operator's back before the companion proves anything;
+first-time generation, and legacy regeneration of a pair
+inside its window, stand. A
+browser still judges the certificate for itself: a self-signed
+pair the browser has not been told to trust is refused by the
+browser before any page code sees a reason, which is what the
+disconnected surface below is for.
+
+The pair is proven at start and proven again, its digest
+included, when serving is set up; the one TLS context built
+there is reused by every connection, so no connection reads
+the certificate or key from disk. A pair deleted or rotated
+after the start changes
+nothing for the connections the listener serves; the new pair
+is a restart's, proven at that start as this one was. Each
+TLS handshake is driven a non-blocking slice at a time under
+the same 30 second handshake bound as the websocket upgrade,
+so a plain client held open, or one that stalls mid-handshake,
+wedges no other connection. If the serving loop exits, automatic recovery re-proves the
+files and rejects a changed digest; after three failed
+attempts the worker retires, and the next start is a restart
+proving the pair then standing. In TLS mode, connections still
+in a TLS or WebSocket handshake are capped at 64, apart from the 64 open
+clients. Plain admission is unchanged. A TLS connection past the cap is
+closed at accept, and it and every failed TLS upgrade or handshake are counted. The
+server logs the first event and each 64th event with its running count, so
+repeated failures remain visible without producing one log line per
+connection. Nothing is closed in silence. The refused client's own
+backed-off retry is its road back.
+
 =head1 Configuring It
 
 The port is a web setting, C<websocket_port>, in F<config.json>,
@@ -416,11 +471,33 @@ It defines one global, C<D2WS>, and offers a page this:
 
 =item * C<D2WS.close()> - closes the page's socket on purpose. Every pending C<runCommand> call settles as a C<connection> failure through its own cleanup, no reconnect is armed, the remembered state is cleared so a hook registered afterwards hears nothing until the next state fires, and a later C<D2WS.connect()> starts again. It stops no run on the server: a run with no listener left ends under the Idle Rule below.
 
-=item * C<D2WS.runCommand(command, options)> - the one-shot form of a command subscription, for a command the page wants once, whole. It subscribes to the command under a stream name - C<options.identity> when given, a generated unique name otherwise, so the call has a run of its own unless the name is shared on purpose. The command is written as a command line: its first word is the dotted command and the rest, when any, is the argument text, carried in the subscription as the command's arguments. It collects the output lines, and returns a promise that settles when the stream's closing frame arrives, known by its C<kind> field as L<Frames and Routing> describes, never by output text resembling a closing line: it resolves with the complete output as one string, the closing frame's own line excluded and a final line without a newline included like any other. It rejects with an error whose C<kind> names the outcome - C<refused> when a refusal reaches the call - the subscription's own refusal, a send refusal on the call's identity, or the ended case's earlier-unsubscribe refusal delivered to all handlers, none of which the call tells apart by C<refusal_kind>, subject to the stale-leave consumption and buffering under L<Frames and Routing>, which can keep a refusal from it - C<connection> when the connection ends while the call is pending (including the close the bridge itself makes when 45 seconds of silence marks the connection stale - the stale state itself settles nothing, the close it asks for in the same tick does, so a call still pending at the stale mark rejects this way with the output collected before the silence; a close event withheld on a half-open socket does not leave it standing, because a five second watchdog then runs the close event's own path itself, once, and a call timeout expiring inside that window does not replace this outcome - and a transport that delivers an error and never a close still settles every pending call that way, exactly once, the error running the same close path the close event would have run, that path running once per socket however the two events arrive; the error alone arms only that watchdog, and the reconnect that follows a delivered or watchdog-completed close is the standing fixed one second reconnect, with no lengthening backoff and no disconnected surface in this state set), C<timeout> when C<options.timeoutMs> elapses (no timeout is set when it is absent), C<cancelled> when C<options.signal>, an C<AbortSignal>, aborts (an already-aborted signal rejects before anything is subscribed), C<error> when the closing frame carries the output-could-not-be-read line, and C<invalid> when the call itself is malformed - no command string - and nothing was subscribed - and every rejection carries the output collected before the outcome on the error's C<output> property. A call under a supplied name follows the replacement run a later subscription under that name declares for the same command with different arguments, receiving the replacement's output in full once the replacement stands; a refused replacement leaves the call on its own run, untouched. On every outcome the call removes its own handler and its state handler and leaves the identity, and the subscription entry it created is deleted once nothing remains registered on it; a handler of the page's own on a shared identity is left registered and untouched. An explicit C<D2WS.close()> settles every pending call as C<connection>. The cleanup detaches the subscription only, as an unsubscribe does: it does not stop the run, which continues for any remaining listener and, with none, ends under the Idle Rule below. C<runCommand> is for commands whose run ends in a closing frame - the call settles on that frame's C<kind> field, so a command that prints its own closing line as output does not settle it early. C<d2.ws.status> has none: it is subscribe-only, its snapshots arriving on the standing subscription, and it is not called as a one-shot.
+=item * C<D2WS.runCommand(command, options)> - the one-shot form of a command subscription, for a command the page wants once, whole. It subscribes to the command under a stream name - C<options.identity> when given, a generated unique name otherwise, so the call has a run of its own unless the name is shared on purpose. The command is written as a command line: its first word is the dotted command and the rest, when any, is the argument text, carried in the subscription as the command's arguments. It collects the output lines, and returns a promise that settles when the stream's closing frame arrives, known by its C<kind> field as L<Frames and Routing> describes, never by output text resembling a closing line: it resolves with the complete output as one string, the closing frame's own line excluded and a final line without a newline included like any other. It rejects with an error whose C<kind> names the outcome - C<refused> when a refusal reaches the call - the subscription's own refusal, a send refusal on the call's identity, or the ended case's earlier-unsubscribe refusal delivered to all handlers, none of which the call tells apart by C<refusal_kind>, subject to the stale-leave consumption and buffering under L<Frames and Routing>, which can keep a refusal from it - C<connection> when the connection ends while the call is pending (including the close the bridge itself makes when 45 seconds of silence marks the connection stale - the stale state itself settles nothing, the close it asks for in the same tick does, so a call still pending at the stale mark rejects this way with the output collected before the silence; a close event withheld on a half-open socket does not leave it standing, because a five second watchdog then runs the close event's own path itself, once, and a call timeout expiring inside that window does not replace this outcome - and a transport that delivers an error and never a close still settles every pending call that way, exactly once, the error running the same close path the close event would have run, that path running once per socket however the two events arrive; the error alone arms only that watchdog, and the reconnect that follows a delivered or watchdog-completed close is the standing reconnect with a doubling backoff capped at 30 seconds, and this state set includes disconnected), C<timeout> when C<options.timeoutMs> elapses (no timeout is set when it is absent), C<cancelled> when C<options.signal>, an C<AbortSignal>, aborts (an already-aborted signal rejects before anything is subscribed), C<error> when the closing frame carries the output-could-not-be-read line, and C<invalid> when the call itself is malformed - no command string - and nothing was subscribed - and every rejection carries the output collected before the outcome on the error's C<output> property. A call under a supplied name follows the replacement run a later subscription under that name declares for the same command with different arguments, receiving the replacement's output in full once the replacement stands; a refused replacement leaves the call on its own run, untouched. On every outcome the call removes its own handler and its state handler and leaves the identity, and the subscription entry it created is deleted once nothing remains registered on it; a handler of the page's own on a shared identity is left registered and untouched. An explicit C<D2WS.close()> settles every pending call as C<connection>. The cleanup detaches the subscription only, as an unsubscribe does: it does not stop the run, which continues for any remaining listener and, with none, ends under the Idle Rule below. C<runCommand> is for commands whose run ends in a closing frame - the call settles on that frame's C<kind> field, so a command that prints its own closing line as output does not settle it early. C<d2.ws.status> has none: it is subscribe-only, its snapshots arriving on the standing subscription, and it is not called as a one-shot.
 
 =item * Automatic reconnect - when the socket drops, the bridge reconnects on its own and resumes every live subscription; the page does nothing. A command subscription under a name that stood when the socket dropped resumes by attaching: the resumption names the name and the command, claims no arguments, and rejoins the run standing under that name and command as it stands at the reconnect - even a run another subscription replaced the original with while the connection was down - and it never replaces a run. Where no run stands under that name and command, the attach is refused by name, no run is created for it, and the subscription it answers is not live, as a refused subscription is. Where entries share the one id, one attach goes out for them all, and a refusal answers one entry of the id: an entry it does not answer is not marked not live by it. A subscription declared while the connection was down - a new subscription, or a replacement issued inside the window - resumes as its own explicit subscription under its spelling, after any rejoin for its id: it can start a run, and it replaces a standing run whose arguments differ, as an explicit subscription does. A lapsed named command subscription revived by C<D2WS.resubscribe(identity)> while the connection is down is such a declaration, never an attach: any replacement spelling recorded on the wire before it lapsed is spent at the revival, so the replay declares the entry's own spelling, with its own arguments, not the replacement's spelling or the replacement's arguments. The built-in status command stands outside the attach under a name: its run is keyed by its short form, so an attach naming C<d2.ws.status> under a name is refused as finding no standing run even while the status stream stands; a page recovers the stream by subscribing with the short form, C<ws:cmd@d2.ws.status>, not under a name, since the snapshots travel under the short form and reach no named handler. The short form has no attach in either spelling - the spelling with the name equal to the command is the same form spelled long and is held as the short form - so it resumes by its spelling rather than by attaching, and a resumed spelling is an ordinary subscription, which starts a run where none stands: its runs are keyed by their full spelling and stand outside this account.
 
 =back
+
+A dropped bridge is shown, and its retry is bounded. When the
+socket closes, the bridge fires the named C<disconnected> state
+beside the standing C<reconnecting> one, and arms one retry:
+1 second after the first failure, doubling with each failure
+after it - 2, 4, 8, 16 seconds - and capped at 30 seconds,
+however long the bridge stays down. One failure takes one step,
+an error followed by its close included, and a successful open
+resets the delay to the first step, so a bridge that comes back
+and drops again retries promptly, not from the cap. There is no
+fixed one-second loop, and no silent one either: the shared
+page header carries a C<bridge-disconnected> surface, hidden
+while the bridge stands, shown with its text while it is
+disconnected - live updates disconnected, reconnecting, the
+page may be showing stale data - and cleared on a successful
+open. A browser refuses an expired or untrusted C<wss:>
+certificate before JavaScript sees a reason, so the surface
+says disconnected, never why. C<disconnected> is a standing
+condition, not only a transition: a state hook registered
+late, while the bridge is down, is told C<disconnected> first
+and the standing state after it, never C<reconnecting> alone,
+and an open clears the condition.
 
 A page callback that throws does not fail silently. When a
 subscription handler throws, the bridge reports it on the
@@ -724,10 +801,10 @@ frame and reports it stale through the state hooks after 45 seconds of
 silence, then closes an
 open socket in the same tick rather than leaving it permanent; a later
 frame does not clear that close. A close event withheld by the transport
-is completed locally once per socket at five seconds. The standing close
-path reconnects on its fixed 1 second timer; the states run stale, close,
-reconnecting, reconnected. There is no lengthening backoff and no
-disconnected display in this shape. A short-form command entry standing at
+is completed locally once per socket at five seconds. A close reports the
+disconnected state and shows the shared page header warning, then retries
+with a doubling delay after each failure, capped at 30 seconds. The
+states run stale, disconnected, reconnecting, reconnected. A short-form command entry standing at
 a stale close, a 4001 eviction or a 4002 overflow ends there, its handlers
 kept, so no side-effect command repeats unasked; the exact read-only
 C<ws:cmd@d2.ws.status> alone replays, named attach and collector entries

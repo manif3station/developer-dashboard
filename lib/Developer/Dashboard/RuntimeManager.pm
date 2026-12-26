@@ -191,7 +191,18 @@ sub start_web {
         # a later stop proves it instead of guessing from a
         # title. Best effort beside the serve itself.
         eval { $self->{files}->write( 'web_pid', "$$\n" ); 1; };
-        $self->_start_websocket_companion;
+        my $companion_started = eval { $self->_start_websocket_companion; 1 };
+        if ( !$companion_started ) {
+            my $companion_error = $@ || 'the websocket companion did not start';
+            $self->_clear_own_web_starting_record;
+            eval {
+                my $state = $self->web_state;
+                $self->_cleanup_web_files($state)
+                  if $state && ( $state->{pid} // 0 ) == $$;
+                1;
+            };
+            die $companion_error;
+        }
         my $result    = eval { $server->run };
         my $run_error = $@;
         $self->_stop_companion_before_web_end;
@@ -211,6 +222,62 @@ sub start_web {
     return $running->{pid}
       if $running
       && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl );
+
+    # Refuse over a standing service before SSL preparation can
+    # rewrite the certificate files that service is using.
+    $self->_refuse_start_over_standing_record(
+        port => $port,
+        ( defined $args{starter_pid} ? ( prepared_starter_pid => $args{starter_pid} ) : () ),
+    );
+
+    # Issue 547 criterion 3: a background SSL start prepares
+    # the dashboard pair in this parent, before any child
+    # spawns. Legacy pairs inside their validity window are
+    # regenerated; expired or not-yet-valid pairs still die
+    # at the generation guard. A profile-passing pair with a
+    # mismatched key is not regenerated and fails the proof.
+    # Nothing spawns, binds or records behind a failed pair.
+    if ($ssl) {
+        require Developer::Dashboard::Web::Server;
+        my @pair = eval {
+            Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+        };
+        if ( @pair == 2 ) {
+            require Developer::Dashboard::Config;
+            my $settings = Developer::Dashboard::Config->for_paths( $self->{paths} )->web_settings;
+            my @certificate_hosts = @{ $settings->{ssl_subject_alt_names} || [] };
+            push @certificate_hosts, $settings->{host}
+              if defined $settings->{host}
+              && !grep { $_ eq $settings->{host} } @certificate_hosts;
+            my $prepared = eval {
+                Developer::Dashboard::Web::Server::generate_self_signed_cert(
+                    host          => $host,
+                    hosts         => \@certificate_hosts,
+                    validity_days => $settings->{ssl_validity_days},
+                );
+                1;
+            };
+            if ( !$prepared ) {
+                my $error = $@ || 'the dashboard certificate pair could not be prepared';
+                chomp $error;
+                die "Dashboard SSL start refused: $error\n";
+            }
+            require Developer::Dashboard::WebSocket;
+            my $proved = eval {
+                Developer::Dashboard::WebSocket::_prove_ssl_pair(@pair);
+                1;
+            };
+            if ( !$proved ) {
+                my $error = $@ || 'the dashboard certificate pair is unusable';
+                my $sentinel =
+                  Developer::Dashboard::WebSocket::CERTIFICATE_DEATH();
+                $error = substr( $error, length $sentinel )
+                  if index( $error, $sentinel ) == 0;
+                chomp $error;
+                die "Dashboard SSL start refused: $error\n";
+            }
+        }
+    }
 
     if (is_windows()) {
         return $self->_start_web_windows_background(
@@ -236,39 +303,49 @@ sub start_web {
 # alongside the foreground web service, so the websocket lifecycle
 # follows the web: it starts with the web, on the web settings'
 # websocket port, and its listener is released when the web stops.
-# A companion that cannot start is reported as a warning and never
-# fails the web start itself.
+# A companion that cannot start is reported as a warning for a
+# plain web serve. Under an SSL serve, every companion start
+# failure is fatal: the web must not be recorded as running when
+# its required wss endpoint is unavailable. A retained companion
+# is asked to start again so its own lifecycle check can detect a
+# retired serving loop and restart that generation.
 # Input: none.
 # Output: true when the companion is running, false when it is not.
 sub _start_websocket_companion {
     my ($self) = @_;
-    return 1 if $self->{websocket_server};
+    my $ssl = $ENV{DEVELOPER_DASHBOARD_WEB_SSL} ? 1 : 0;
     my $started = eval {
-        require Developer::Dashboard::WebSocket;
-        my $server = Developer::Dashboard::WebSocket->new( paths => $self->{paths} );
-        # Issue 343, arm one: register this process's
-        # companion teardown as the web server's close hook,
-        # so a signal-driven close of the serve - whose
-        # handler exits the process from inside the close -
-        # runs the teardown before the exit, the same stop
-        # the process's other endings run through
-        # _stop_companion_before_web_end. The registration
-        # stands before the companion's start, not after it
-        # (CodeRabbit finding 4903465768, adjudicated
-        # accepted): a companion whose start throws - its
-        # port already held, say - leaves the web process
-        # serving with no companion, and the hook is the
-        # only signal-path entry to the web-end teardown;
-        # registered here, the close still runs it, and the
-        # helper it names covers the companion-never-started
-        # case by design. Registered after the start, a
-        # failed start left the close with no hook at all
-        # and the recorded trees standing.
-        require Developer::Dashboard::Web::StarmanServer;
-        Developer::Dashboard::Web::StarmanServer->set_close_hook(
-            sub { $self->_stop_companion_before_web_end } );
+        my $server = $self->{websocket_server};
+        if ( !$server ) {
+            require Developer::Dashboard::WebSocket;
+            $server = Developer::Dashboard::WebSocket->new(
+                paths => $self->{paths},
+                ssl   => $ssl,
+            );
+            # Issue 343, arm one: register this process's
+            # companion teardown as the web server's close hook,
+            # so a signal-driven close of the serve - whose
+            # handler exits the process from inside the close -
+            # runs the teardown before the exit, the same stop
+            # the process's other endings run through
+            # _stop_companion_before_web_end. The registration
+            # stands before the companion's start, not after it
+            # (CodeRabbit finding 4903465768, adjudicated
+            # accepted): a companion whose start throws - its
+            # port already held, say - leaves the web process
+            # serving with no companion, and the hook is the
+            # only signal-path entry to the web-end teardown;
+            # registered here, the close still runs it, and the
+            # helper it names covers the companion-never-started
+            # case by design. Registered after the start, a
+            # failed start left the close with no hook at all
+            # and the recorded trees standing.
+            require Developer::Dashboard::Web::StarmanServer;
+            Developer::Dashboard::Web::StarmanServer->set_close_hook(
+                sub { $self->_stop_companion_before_web_end } );
+        }
         $server->start;
-        $self->{websocket_server} = $server;
+        $self->{websocket_server} = $server if !$self->{websocket_server};
         1;
     };
     if ( !$started ) {
@@ -294,6 +371,18 @@ sub _start_websocket_companion {
                 warn "Unable to record websocket bind failure for port $ws_port at "
                   . ( $record_file // 'unavailable' ) . " or $fallback\n";
             }
+        }
+        # Issue 547: no SSL serve is recorded as running unless
+        # its required wss listener is ready. Every start failure
+        # is fatal for SSL, while a plain serve keeps its warning
+        # path.
+        my $sentinel = Developer::Dashboard::WebSocket->can('CERTIFICATE_DEATH')
+          ? Developer::Dashboard::WebSocket::CERTIFICATE_DEATH()
+          : undef;
+        if ($ssl) {
+            $error = substr( $error, length $sentinel )
+              if defined $sentinel && index( $error, $sentinel ) == 0;
+            die "Dashboard websocket companion did not start: $error\n";
         }
         warn "Dashboard websocket companion did not start: $error\n";
         return 0;

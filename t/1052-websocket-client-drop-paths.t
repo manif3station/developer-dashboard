@@ -32,8 +32,22 @@ use Developer::Dashboard::IndicatorStore;
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 
-use JSON::PP ();
-my $JSON = JSON::PP->new->allow_nonref;
+use JSON::XS ();
+my $JSON = JSON::XS->new->allow_nonref;
+
+{
+    my $probe_source = do {
+        my $path = File::Spec->catfile( $Bin, 'lib', 'Local', 'WebSocketProbe.pm' );
+        open my $fh, '<', $path or die "cannot read WebSocketProbe.pm: $!";
+        local $/;
+        <$fh>;
+    };
+    my ($frame_reader) = $probe_source =~ /sub ws_recv_frame \{(.*?)\n\}/s;
+    like( $frame_reader // '', qr/my \$end\s*=\s*Time::HiRes::time\(\)\s*\+\s*\$timeout/,
+        'fixture: one frame read starts one high-resolution absolute deadline' );
+    like( $frame_reader // '', qr/_read_exact_until\(\s*\$sock,\s*\$len,\s*\$end\s*\)/,
+        'fixture: the payload uses the same absolute frame deadline' );
+}
 
 # Item 87 re-pin helper: the payloads of the envelopes for one
 # identity, in arrival order. A frame that is not an envelope for
@@ -218,6 +232,11 @@ SKIP: {
         return $n ? $buf : undef;
     };
     my $demo_before = $demo_head->();
+    my ($demo_before_tick) = defined $demo_before
+      ? $demo_before =~ /\Atick (\d+)\n\z/
+      : ();
+    ok( defined $demo_before_tick,
+        'premise: the combined file carries the tick value before the pause' );
     Time::HiRes::sleep(3);
     my $demo_moved = 0;
     for ( 1 .. 60 ) {
@@ -234,10 +253,13 @@ SKIP: {
             Local::WebSocketProbe::ws_collect_text( $slow, 1 ) );
         last if grep { /^tick \d+$/ } @later;
     }
-    ok( ( grep { /^tick \d+$/ } @later ),
+    ok( $demo_moved && defined $demo_before_tick
+          && ( grep { /\Atick (\d+)\z/ && $1 > $demo_before_tick } @later ),
         'finding 1: a live but slow client is untouched - still subscribed after a pause' )
       or diag "slow client: combined moved=$demo_moved frames="
-      . scalar(@later) . ' payloads=' . join( ' | ', @later );
+      . scalar(@later) . " before_tick="
+      . ( defined $demo_before_tick ? $demo_before_tick : 'missing' )
+      . ' payloads=' . join( ' | ', @later );
     is( $server->producer_count('ws:collector:ws.demo'), 1,
         'finding 1: the slow client producer is still registered' );
     close $slow;
