@@ -143,13 +143,13 @@ ok( defined $tab_list && $tab_list !~ /HEAD/,
 
 # The Tab paragraph rewrite, in the after mock's words: its
 # guidance kept, its comparison gone (judged above).
-ok( $text =~ /\QEach section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.\E/,
-    'the Tab paragraph keeps its guidance in user voice, in the after design words' );
-# Issue 510: the pass 12 sentence claimed a purpose line for
+ok( $text =~ /\QEvery section named in the section list that is not on this page yet carries a purpose line there.\E/,
+    'the Tab paragraph limits its purpose-line claim to named sections' );
+# Issue 836: the pass 12 sentence claimed a purpose line for
 # every section, present sections included, and present
 # sections say only "Already on this page". The pass 15
-# sentence above claims the line only for the sections not
-# on the page yet; t/1164 judges both views and the rail.
+# sentence also reached beyond the sections the list names;
+# t/1164 judges the new bound in both views and against the rail.
 ok( $text !~ /\QEvery section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.\E/,
     'the purpose line overclaim stands nowhere in the page text' );
 

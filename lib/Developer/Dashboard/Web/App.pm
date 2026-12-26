@@ -1654,6 +1654,23 @@ sub root_response {
                     body_params => $body_params,
                 );
             }
+            if ( !$outcome[0] && defined $outcome[2] ) {
+                # Issue 725: autosave is told in its own JSON, a
+                # form save keeps the typed text standing in the
+                # refused editor at 409, nothing executed.
+                return $self->_autosave_ack_response( 409, undef, $outcome[2] )
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                return $self->_refused_save_editor_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    status      => 409,
+                    words       => $outcome[2],
+                    path        => $path,
+                    remote_addr => $args{remote_addr},
+                    headers     => $headers,
+                    body_params => $body_params,
+                );
+            }
             if ( !$outcome[0] ) {
                 return $self->_ordering_conflict_response(1)
                   if ( $body_params->{dd_autosave} // '' ) eq '1';
@@ -1749,6 +1766,12 @@ sub root_response {
           if $mode eq 'render';
         return $self->_page_response( $page, $mode );
     }
+
+    # The recovery link from an uneditable entry must reach the
+    # blank editor even when the normal root redirects to a saved
+    # index page. Other root requests keep their usual redirect.
+    return $self->_blank_editor_response
+      if defined $params->{new_page} && $params->{new_page} eq '1';
 
     if ( $self->_saved_page_exists('index') ) {
         return [
@@ -2311,16 +2334,230 @@ sub _form_ordering_conflict_response {
     );
 }
 
+# Issue 725: an entry the editor never loaded is never saved
+# over. The destination is judged on the disk at save time, by
+# the validated BOOKMARK target alone, at the one funnel both
+# editor callers save through - route, mode, carrier and typed
+# text never decide it, so the root door, a rename onto the
+# entry, inert autosave, Play and a carrier carrying the
+# standing revision all meet the same judgement. Standing is
+# a leaf on the disk, never a successful load and never a
+# regular file alone: raw, corrupt, empty, binary and
+# unreadable entries all stand, a FIFO, socket or device leaf
+# stands exactly as they do, and a corrupt skill file stands
+# where every loader fails. A non-regular leaf is judged by
+# lstat alone, never opened - opening a FIFO would block - and
+# never renamed over. A saved page that loads is editable and
+# saves whole, skill behind it or none; a skill file standing
+# with no saved page over it is never shadowed, direct or
+# through its bookmarks/ alias. meta.codes, meta.head and
+# meta.icon are bookmark data, never written by the editor by
+# name, whatever they hold or whether they stand, in any case
+# spelling, so a case-insensitive disk is never a way in.
+# A symlink or directory leaf keeps the write road's own exact
+# 400 (698: no page stands under a directory), and an
+# id validation refuses keeps its own refusal: this judgement
+# answers only where the disk itself is the cause. No backup,
+# history or staging copy is made - nothing is written at all.
+# The pre-check stands outside the per-page ordering lock, so a
+# carrier save is base-caught there and a legacy save racing a
+# file landing in the same instant is the named limit.
+my $UNEDITABLE_ENTRY_WORDS =
+  'An entry already stands at this bookmark address that the editor cannot edit, '
+  . 'so nothing was saved or changed. Your edit stands below - choose another '
+  . 'BOOKMARK, or change or remove the entry on disk first.';
+my $SKILL_ENTRY_WORDS =
+  'A skill page already stands at this bookmark address and the editor cannot edit '
+  . 'it here, so nothing was saved or changed. Your edit stands below - choose '
+  . 'another BOOKMARK.';
+my $META_ENTRY_WORDS =
+  'This bookmark name is reserved for dashboard data the editor cannot edit: an '
+  . 'entry standing under it, or none, is never written by the editor, and '
+  . 'nothing was saved or changed. Your edit stands below - choose another BOOKMARK.';
+
+# _skill_file_standing($id)
+# Whether a skill dashboard file stands for one id, direct or
+# through its bookmarks/ alias in its place only, judged by the
+# dispatcher's own location face so corrupt content stands
+# exactly as valid content does. Route lookup errors propagate so
+# a broken dispatcher cannot turn a standing skill file into a
+# saveable missing destination.
+# Input: canonical page id. Output: boolean.
+sub _skill_file_standing {
+    my ( $self, $id ) = @_;
+    my @ids = ($id);
+    my @segments = grep { $_ ne '' } split m{/+}, $id;
+    my $spec = $self->_resolve_skill_route_spec(@segments);
+    my @route = $spec ? @{ $spec->{route_segments} || [] } : ();
+    if ( $spec && @route > 1 && $route[0] eq 'bookmarks' ) {
+        push @ids, join '/', $spec->{skill_name}, @route[ 1 .. $#route ];
+    }
+    for my $candidate (@ids) {
+        my @parts = grep { $_ ne '' } split m{/+}, $candidate;
+        next if !@parts;
+        my $route_spec = $self->_resolve_skill_route_spec(@parts);
+        next if !$route_spec || !@{ $route_spec->{skill_layers} || [] };
+        my @route_segments = @{ $route_spec->{route_segments} || [] };
+        my $route_id = @route_segments ? join( '/', @route_segments ) : 'index';
+        my ($file) =
+            $self->_skill_dispatcher->_page_location( $route_spec->{skill_name}, $route_id );
+        return 1 if defined $file;
+    }
+    return 0;
+}
+
+# _uneditable_destination_words($id)
+# The 725 disk judgement for one destination, or undef where
+# the editor may write: a genuinely missing address, a saved
+# page that loads, a symlink leaf or an invalid id, the last
+# two keeping the refusals the write road already earns them.
+# Input: destination id, any spelling. Output: words or undef.
+sub _uneditable_destination_words {
+    my ( $self, $id ) = @_;
+    return if !defined $id || $id eq '' || !$self->{pages};
+    my $canonical = $self->{pages}->can('canonical_page_id')
+      ? eval { $self->{pages}->canonical_page_id($id) }
+      : undef;
+    return if !defined $canonical || $canonical eq '';
+    my ($basename) = $canonical =~ m{([^/]+)\z};
+    return $META_ENTRY_WORDS
+      if defined $basename && lc($basename) =~ /\Ameta\.(?:codes|head|icon)\z/;
+    # The candidates in lookup order, judged leaf by leaf: the
+    # first regular file is the saved page _existing_page_file
+    # would answer, and nothing behind it is judged, so a page
+    # that loads saves whole whatever a later layer holds. A
+    # leaf standing before it, or with no regular file at all,
+    # that is neither symlink nor directory - a FIFO, a socket,
+    # a device - is an entry the editor never loaded, refused
+    # in the same words on lstat alone: it is never opened, so
+    # a FIFO cannot block the judgement, and never renamed
+    # over. Symlink and directory leaves are passed over here;
+    # edit reads still identify an uneditable fallback, while the
+    # save path leaves an invalid first write target to PageStore
+    # for its exact 400.
+    my @candidates = $self->{pages}->can('_page_file_candidates')
+      ? eval { $self->{pages}->_page_file_candidates($canonical) }
+      : ();
+    my $file;
+    if (@candidates) {
+        for my $candidate (@candidates) {
+            my $leaf = $candidate->{file};
+            next if !defined $leaf;
+            if ( -f $leaf ) { $file = $leaf; last; }
+            my @leaf_stat = lstat $leaf;
+            next if !@leaf_stat;
+            my $type = $leaf_stat[2] & 0170000;
+            next if -l $leaf || $type == 0120000 || $type == 0040000;
+            return $UNEDITABLE_ENTRY_WORDS;
+        }
+    }
+    else {
+        $file = $self->{pages}->can('_existing_page_file')
+          ? eval { $self->{pages}->_existing_page_file($canonical) }
+          : undef;
+    }
+    if ( defined $file ) {
+        return if -l $file;
+        return if eval { $self->{pages}->load_saved_page($canonical); 1 };
+        return $UNEDITABLE_ENTRY_WORDS;
+    }
+    return $SKILL_ENTRY_WORDS if $self->_skill_file_standing($canonical);
+    return;
+}
+
+# _uneditable_entry_response($id, $words)
+# Issue 725 on the edit road: the truth, standing and
+# uneditable, with no instruction form, no blank template and
+# no carrier minted over the standing bytes - a saveable blank
+# here was the key to the destruction. The address named is
+# the canonical browser href alone, never a filesystem path.
+# Input: requested id and the judgement words.
+# Output: 409 HTML response.
+sub _uneditable_entry_response {
+    my ( $self, $id, $words ) = @_;
+    my $href = $self->_saved_page_href($id);
+    my $address = $href ne '' ? '<p><code>' . _escape_html($href) . '</code></p>' : '';
+    my $body = '<!DOCTYPE html>' . "\n"
+      . '<html lang="en"><head><meta charset="utf-8">'
+      . '<meta name="viewport" content="width=device-width, initial-scale=1">'
+      . '<title>Developer Dashboard</title><style>'
+      . 'body { margin: 0; font-family: Arial, Helvetica, sans-serif; background: #eef1f4; color: #1c2733; }'
+      . 'main { max-width: 720px; margin: 48px auto; padding: 24px; background: #ffffff;'
+      . ' border: 1px solid #c9d2dc; border-radius: 8px; box-sizing: border-box; }'
+      . 'h1 { font-size: 20px; margin: 0 0 12px; } p { line-height: 1.5; }'
+      . '</style></head><body><main>'
+      . '<h1>This entry cannot be edited here</h1>'
+      . $address
+      . '<p>' . _escape_html($words) . '</p>'
+      . '<p>No editor is offered for this address, so nothing typed here can '
+      . 'replace what stands on disk. <a href="/?new_page=1">Start a new page</a> instead.</p>'
+      . '</main></body></html>' . "\n";
+    return [ 409, 'text/html; charset=utf-8', $body ];
+}
+
+# _invalid_write_target($id)
+# Whether the first page candidate, the actual write target, or
+# an existing ancestor makes PageStore refuse the path with 400.
+# Perl on Windows can report a symlink through -l while lstat's
+# mode bits do not carry the POSIX S_IFLNK value, so both signals
+# are checked before deciding to preserve PageStore's 400. A
+# store without candidate lookup supplies the target through its
+# public page_file method.
+# Input: requested page id. Output: true for an invalid write target.
+sub _invalid_write_target {
+    my ( $self, $id ) = @_;
+    return 0 if !defined $id || $id eq '' || !$self->{pages};
+    my $canonical = $self->{pages}->can('canonical_page_id')
+      ? eval { $self->{pages}->canonical_page_id($id) }
+      : undef;
+    return 0 if !defined $canonical || $canonical eq '';
+    my $target;
+    if ( $self->{pages}->can('_page_file_candidates') ) {
+        my @candidates = $self->{pages}->_page_file_candidates($canonical);
+        return 0 if !@candidates || !defined $candidates[0]{file};
+        my $root = $candidates[0]{root};
+        if ( defined $root && $root ne '' ) {
+            my $ancestor = $root;
+            my @components = File::Spec->splitdir(
+                File::Spec->abs2rel( $candidates[0]{file}, $root ) );
+            pop @components;
+            for my $component (@components) {
+                $ancestor = File::Spec->catdir( $ancestor, $component );
+                return 1 if ( -e $ancestor || -l $ancestor )
+                  && ( -l $ancestor || !-d $ancestor );
+            }
+        }
+        $target = $candidates[0]{file};
+    }
+    elsif ( $self->{pages}->can('page_file') ) {
+        $target = $self->{pages}->page_file($canonical);
+    }
+    return 0 if !defined $target;
+    my @target_stat = lstat $target;
+    return 0 if !@target_stat;
+    my $target_type = $target_stat[2] & 0170000;
+    return -l $target
+      || $target_type == 0120000
+      || $target_type == 0040000 ? 1 : 0;
+}
+
 # _save_editor_page($page, $body_params)
 # One save through the ordered road where the store carries it,
 # the standing save where a store does not. Dies as the standing
 # save dies, so each door keeps its own error answer whole.
 # Input: page document, body parameter hash.
-# Output: (1, revision or undef) saved, (0, undef) conflict.
+# Output: (1, revision or undef) saved, (0, undef) conflict,
+# (0, undef, words) an uneditable destination (issue 725).
 # The revision rides back only where the carrier carried
 # ordering, so the legacy acknowledgement stands byte for byte.
 sub _save_editor_page {
     my ( $self, $page, $body_params ) = @_;
+    # Issue 725: the disk is judged before ordering, because a
+    # carrier carrying the standing revision itself passes
+    # ordering clean and only this judgement refuses it.
+    my $uneditable = $self->_uneditable_destination_words( $page->id );
+    return ( 0, undef, $uneditable )
+      if defined $uneditable && !$self->_invalid_write_target( $page->id );
     my $ordering = $self->_editor_ordering($body_params);
     return ( 0, undef ) if defined $ordering && !ref($ordering);
     if ( $self->{pages}->can('save_page_with_ordering') ) {
@@ -2449,6 +2686,30 @@ sub page_edit_post_response {
         $page->{id} = $args{id} if !defined $page->{id} || $page->{id} eq '';
         my $source_kind = 'saved';
         if ( $existing_page && ( $existing_page->{meta}{source_kind} || '' ) eq 'skill' ) {
+            # A non-regular saved leaf cannot load as a bookmark,
+            # so a skill page may stand behind it. Judge the disk
+            # before the skill Save/Play branch renders the fallback.
+            my $standing = $self->_uneditable_destination_words( $args{id} );
+            if ( defined $standing && $standing eq $UNEDITABLE_ENTRY_WORDS
+                && !$self->_invalid_write_target( $args{id} ) )
+            {
+                return $self->_autosave_ack_response( 409, undef, $standing )
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                return $self->_refused_save_editor_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    status      => 409,
+                    source_kind => 'skill',
+                    words       => $standing,
+                    route_id    => $args{id},
+                    path        => $args{path},
+                    remote_addr => $args{remote_addr},
+                    headers     => $args{headers},
+                    body_params => $body_params,
+                );
+            }
+        }
+        if ( $existing_page && ( $existing_page->{meta}{source_kind} || '' ) eq 'skill' ) {
             $source_kind = 'skill';
             $page->{id} = $args{id};
             $page->{meta}{source_kind} = 'skill';
@@ -2495,6 +2756,21 @@ sub page_edit_post_response {
                     page        => $page,
                     instruction => $instruction,
                     words       => _invalid_page_id_words(),
+                    route_id    => $args{id},
+                    path        => $args{path},
+                    remote_addr => $args{remote_addr},
+                    headers     => $args{headers},
+                    body_params => $body_params,
+                );
+            }
+            if ( !$outcome[0] && defined $outcome[2] ) {
+                return $self->_autosave_ack_response( 409, undef, $outcome[2] )
+                  if ( $body_params->{dd_autosave} // '' ) eq '1';
+                return $self->_refused_save_editor_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    status      => 409,
+                    words       => $outcome[2],
                     route_id    => $args{id},
                     path        => $args{path},
                     remote_addr => $args{remote_addr},
@@ -2573,8 +2849,23 @@ sub page_edit_response {
     my ( $self, %args ) = @_;
     return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
+    # Issue 725: reserved meta names are truthful whatever they
+    # hold, parseable included, so they are judged before the
+    # loaders; every other loaded page opens as it always has,
+    # and only where nothing loaded does standing on disk - a
+    # saved entry or a skill file, alias included - answer the
+    # truth instead of a saveable blank.
+    # An unreadable saved entry wins before a direct skill fallback
+    # can be loaded for this address.
+    my $judged = $self->_uneditable_destination_words( $args{id} );
+    return $self->_uneditable_entry_response( $args{id}, $judged )
+      if defined $judged
+      && ( $judged eq $META_ENTRY_WORDS || $judged eq $UNEDITABLE_ENTRY_WORDS );
     my $page = $self->_load_editable_named_page( $args{id} );
-    return $self->_missing_named_page_response( $args{id} ) if !$page;
+    if ( !$page ) {
+        return $self->_uneditable_entry_response( $args{id}, $judged ) if defined $judged;
+        return $self->_missing_named_page_response( $args{id} );
+    }
     $page->{meta}{raw_instruction} = _page_raw_instruction($page);
     $page = $self->_page_with_runtime_state(
         $page,
@@ -5675,7 +5966,7 @@ sub _editor_guide_html {
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
       . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2, then CODE3 upward</li></ol>'
-      . '<p>Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.</p>'
+      . '<p>Every section named in the section list that is not on this page yet carries a purpose line there.</p>'
       . '<h3>How saving works</h3>'
       . '<p>' . $saving . '</p>'
       . '</aside>';
@@ -7880,7 +8171,13 @@ sub _top_chrome_html {
   }
   function applyStatusRow(row) {
     if (!row || !row.prog) return;
-    for (var i = 0; i < topRows.length; i++) {
+    // This loop is spelled !==, not a less-than: a text parser
+    // reading the page took that one for a tag and lost the
+    // editor words that follow the chrome (issue 725). Other
+    // less-thans stand in this script (the h.length one above)
+    // and are not claimed away; the length cannot move inside this
+    // loop, so the two spellings run identically.
+    for (var i = 0; i !== topRows.length; i++) {
       if (topRows[i].prog === row.prog) { topRows[i] = row; paintTopStatus(); return; }
     }
     topRows.push(row);
@@ -8818,7 +9115,9 @@ loopback-admin tier on a 404. Its arguments are unused; the target is fixed.
 
 C<root_response> is the C</> route: a saved index redirect, the blank editor, a
 transient instruction, or a page saved from the root, with the editor-disabled
-and transient-token refusals applied where they belong.
+and transient-token refusals applied where they belong. A root request with
+C<new_page=1> explicitly opens the blank editor even when a saved C<index> page
+exists; an ordinary root request still redirects to that saved page.
 C<apps_redirect_response> is the C</apps> compatibility redirect to
 C</app/index>. C<status_response> is C</system/status>, the collector and page
 status payload as JSON, reusing the cached body when the payload is unchanged.

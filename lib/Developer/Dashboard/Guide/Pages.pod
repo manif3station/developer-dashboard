@@ -75,6 +75,12 @@ Posting a bookmark document with C<BOOKMARK: some-id> back through the root
 editor now saves it to the bookmark store so C</app/some-id> resolves it
 immediately.
 
+Uneditable bookmark files are reported as conflicts and are not overwritten.
+The recovery link opens a blank editor directly, including when the bookmark
+store already contains an C<index> page. Invalid directory or symlink write
+targets keep their bad-request response and do not overwrite a lower-priority
+bookmark file.
+
 The browser editor now loads one visible block per bookmark section while it
 keeps the canonical separator-based bookmark source in a hidden form field for
 saves and play requests. Each visible block still uses the syntax-highlighted
@@ -226,9 +232,9 @@ seeds the next section in the sequence TITLE, BOOKMARK,
 NOTE, STASH, HTML, CODE1, CODE2, then CODE3 upward, and Tab
 never creates a HEAD block. The panel calls HEAD out as easy
 to miss: if the page needs a browser title or meta tags, it says, add
-HEAD from the section list. And it notes that each section
-that is not on this page yet carries a purpose line in the
-section list; long runs of code blocks share one.
+HEAD from the section list. And it notes that every section
+named in the section list that is not on this page yet carries
+a purpose line there.
 
 The guide ends with "How saving works", one paragraph judged
 the way saving itself judges the page, never by block presence
