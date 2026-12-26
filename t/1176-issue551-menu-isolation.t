@@ -365,6 +365,8 @@ SKIP: {
 sub _spawned_service {
     my ( $mode, $worker_mode ) = @_;
     my $dir = tempdir( CLEANUP => 1 );
+    my $watch_tmp = tempdir( DIR => $dir, CLEANUP => 1 );
+    local $ENV{TMPDIR} = $watch_tmp;
     my $lock = File::Spec->catfile( $dir, 'menu.lock' );
     local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
     my ( $command, $entries ) = _worker_command( $dir, $worker_mode );
@@ -379,7 +381,7 @@ use warnings;
 }
 require Developer::Dashboard::SystemMenu::Runner;
 require Developer::Dashboard::GoRoutine;
-my ( $mode, $entries, $pids, @command ) = @ARGV;
+my ( $mode, $entries, $pids, $watch_tmp, @command ) = @ARGV;
 my $runner = Developer::Dashboard::SystemMenu::Runner->new(
     config => { collectors => [
         { name => 'build', indicator => { macmenu => 1, icon => 'B' } },
@@ -403,6 +405,10 @@ $runner->run_with( sub {
     open my $out, '>', $pids or die $!;
     print {$out} join( ' ', $worker || 0, $watcher || 0, $monitor || 0 ), "\n";
     close $out;
+    my ($watch_dir) = glob "$watch_tmp/d2-menu-watch-*";
+    open my $shutdown, '>', "$watch_dir/shutdown" or die $!;
+    print {$shutdown} "0\n";
+    close $shutdown or die $!;
     if ( $mode eq 'both-dead' ) {
         kill 'KILL', $monitor if $monitor;
         kill 'KILL', $watcher if $watcher && $watcher != $$;
@@ -420,7 +426,7 @@ $runner->run_with( sub {
 SERVICE
     my $service = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, "-I$Bin/../blib/arch", "-I$Bin/../blib/lib",
-          "-I$Bin/../lib", $script, $mode, $entries, $pids, @{$command} ],
+          "-I$Bin/../lib", $script, $mode, $entries, $pids, $watch_tmp, @{$command} ],
         { stdout => File::Spec->catfile( $dir, 'service.out' ),
           stderr => File::Spec->catfile( $dir, 'service.err' ) },
     );
@@ -1179,7 +1185,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'runner lifecycle cells stage POSIX processes', 67
+    skip 'runner lifecycle cells stage POSIX processes', 68
       if $^O eq 'MSWin32';
 
     # Spawned, the service's own child, and $? the caller's.
@@ -1296,27 +1302,34 @@ SKIP: {
         my ( $command, $entries ) = _worker_command( $dir, 'standing' );
         my $tmp = tempdir( CLEANUP => 1 );
         local $ENV{TMPDIR} = $tmp;
-        my ( $killed_at, $backoff_entered ) = ( undef, 0 );
+        my ( $killed_at, $backoff_deadline, $backoff_entered ) = ( undef, undef, 0 );
         eval {
             _runner($command)->run_with( sub {
                 _wait_entries( $entries, 1, 20 );
                 my ($first) = _entries($entries);
                 kill 'KILL', $first if $first;
-                # Enter the backoff for real: the watcher
-                # clears its worker note when it has noticed
-                # the death and is about to wait. Returning
-                # before that could stop a watcher that never
-                # reached the wait this cell names.
+                # Wait for a published deadline and ensure a
+                # substantial part of the backoff remains when
+                # the service callback returns. If scheduling
+                # delayed the first observation, kill the next
+                # worker and use its longer backoff interval.
+                my $deaths = 1;
                 my $until = Time::HiRes::time() + 20;
                 while ( Time::HiRes::time() < $until ) {
                     my $backoff = _watch_file( $tmp, 'verdict' );
-                    if ( $backoff && _slurp($backoff) =~ /\Abackoff-active\n\z/ ) {
-                        $backoff_entered = 1;
-                        # Hold the callback briefly after the marker so
-                        # shutdown cannot pass by arriving at the end of
-                        # the one-second backoff by chance.
-                        select undef, undef, undef, 0.2;
-                        last;
+                    if ( $backoff
+                        && _slurp($backoff) =~ /\Abackoff-active\t([0-9]+(?:\.[0-9]+)?)\n\z/ ) {
+                        my $remaining = $1 - Time::HiRes::time();
+                        if ( $remaining > 0.7 ) {
+                            $backoff_deadline = $1;
+                            $backoff_entered = 1;
+                            last;
+                        }
+                    }
+                    my @seen = _entries($entries);
+                    if ( @seen > $deaths ) {
+                        $deaths = scalar @seen;
+                        kill 'KILL', $seen[-1] if $seen[-1];
                     }
                     select undef, undef, undef, 0.02;
                 }
@@ -1325,7 +1338,11 @@ SKIP: {
             } );
         };
         ok( $backoff_entered,
-            'stop in backoff premise: the watcher completed a sleep quantum inside its backoff' );
+            'stop in backoff premise: the published deadline leaves more than 0.7s at shutdown' )
+          or diag 'deadline remaining='
+            . ( defined $backoff_deadline ? $backoff_deadline - Time::HiRes::time() : 'unknown' );
+        cmp_ok( ( $backoff_deadline // 0 ) - ( $killed_at // 0 ), '>', 0.7,
+            'stop in backoff premise: more than 0.7s remains when shutdown starts' );
         my $stop_seconds = Time::HiRes::time() - $killed_at;
         my $rows_at_return = scalar( _entries($entries) );
         cmp_ok( $stop_seconds, '<', 0.7,
@@ -1800,6 +1817,8 @@ SERVICE
     }
     {
         my $dir = tempdir( CLEANUP => 1 );
+        my $watch_tmp = tempdir( DIR => $dir, CLEANUP => 1 );
+        local $ENV{TMPDIR} = $watch_tmp;
         my $lock = File::Spec->catfile( $dir, 'menu.lock' );
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
         my ( $command, $entries ) = _worker_command( $dir, 'standing' );
@@ -1814,7 +1833,7 @@ use warnings;
 }
 require Developer::Dashboard::SystemMenu::Runner;
 require Developer::Dashboard::GoRoutine;
-my ( $entries, $pids, @command ) = @ARGV;
+my ( $entries, $pids, $watch_tmp, @command ) = @ARGV;
 my $runner = Developer::Dashboard::SystemMenu::Runner->new(
     config => { collectors => [
         { name => 'build', indicator => { macmenu => 1, icon => 'B' } },
@@ -1838,6 +1857,10 @@ $runner->run_with( sub {
     open my $out, '>', $pids or die $!;
     print {$out} join( ' ', $worker || 0, $watcher || 0, $monitor || 0 ), "\n";
     close $out;
+    my ($watch_dir) = glob "$watch_tmp/d2-menu-watch-*";
+    open my $shutdown, '>', "$watch_dir/shutdown" or die $!;
+    print {$shutdown} "0\n";
+    close $shutdown or die $!;
     kill 'STOP', $monitor if $monitor;
     kill 'KILL', $watcher if $watcher && $watcher != $$;
     return 'served';
@@ -1845,7 +1868,7 @@ $runner->run_with( sub {
 SERVICE
         my $service = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, "-I$Bin/../blib/arch", "-I$Bin/../blib/lib",
-              "-I$Bin/../lib", $script, $entries, $pids, @{$command} ],
+              "-I$Bin/../lib", $script, $entries, $pids, $watch_tmp, @{$command} ],
             { stdout => File::Spec->catfile( $dir, 'service.out' ),
               stderr => File::Spec->catfile( $dir, 'service.err' ) },
         );
@@ -1990,6 +2013,7 @@ SKIP: {
                     # restoration and a second worker first; only
                     # then is the state removed under a monitor
                     # that holds it in memory.
+                    _write( _watch_file( $tmp, 'shutdown' ), "0\n" );
                     kill 'KILL', $watcher if $watcher && $watcher != $$;
                     my $proved = _wait_entries( $entries, 2, 180 );
                     my $state = _watch_file( $tmp, 'state.json' );
@@ -2010,6 +2034,7 @@ SKIP: {
                           while @restored_at < $seen - $base;
                         select undef, undef, undef, 0.05;
                     }
+                    _write( _watch_file( $tmp, 'shutdown' ), "0\n" );
                     return 'served';
                 } );
             };
@@ -2303,6 +2328,7 @@ SKIP: {
                   @{ $table->{rows} || [] };
                 kill 'KILL', $monitor if $monitor;
                 my $dead = $monitor && _gone_inside( 10, $monitor );
+                _write( _watch_file( $tmp, 'shutdown' ), "0\n" );
                 kill 'STOP', $watcher if $watcher && $watcher != $$;
                 my $note = _watch_file( $tmp, 'watcher' );
                 if ( $watcher && $note && open my $fh, '>', $note ) {
@@ -2442,6 +2468,7 @@ SKIP: {
                   grep { $_->{ppid} == $$ && $_->{pid} != $watcher }
                   @{ $table->{rows} || [] };
                 kill 'KILL', $monitor if $monitor;
+                _write( _watch_file( $tmp, 'shutdown' ), "0\n" );
                 kill 'KILL', $watcher if $watcher && $watcher != $$;
                 my $note = _watch_file( $tmp, 'worker' );
                 $staged = $worker && $note
@@ -2780,6 +2807,7 @@ WORKER
                       if $first_helper && $first_helper != $$;
                     $stood &&= $wait_family->( $tmp, $first_helper );
                     my ($watcher) = _entry_parents($entries);
+                    _write( _watch_file( $tmp, 'shutdown' ), "0\n" );
                     kill 'STOP', $watcher if $watcher && $watcher != $$;
                     my ($worker) = _entries($entries);
                     kill 'KILL', $worker if $worker && $worker != $$;
@@ -3116,9 +3144,11 @@ SKIP: {
     like( $stderr, qr/identity note could not be written/i,
         'watcher note failure: the loss is named loudly' )
       or diag "stderr: $stderr";
-    ok( $dirs_in_callback && !@{$dirs_in_callback} && !_entries($entries),
-        'watcher note failure: no untracked watcher or worker remains' )
-      or diag 'watch dirs: ' . join ' ', _watch_dirs($tmp);
+    my @left = _watch_dirs($tmp);
+    ok( $dirs_in_callback && @{$dirs_in_callback} && @left
+          && -e File::Spec->catfile( $left[0], 'state.json' ) && !_entries($entries),
+        'watcher note failure: unconfirmed shutdown keeps diagnostic state and leaves no worker' )
+      or diag 'watch dirs: ' . join ' ', @left;
 }
 
 # CodeRabbit 9 minors at d753ee586, judged at d0710f7c, plus
@@ -3343,6 +3373,7 @@ SKIP: {
           @{ $table->{rows} || [] };
         kill 'KILL', $monitor if $monitor && $monitor != $$;
         $dead = $monitor && _gone_inside( 10, $monitor );
+        _write( _watch_file( $tmp, 'shutdown' ), "0\n" );
         kill 'KILL', $parents[1] if $parents[1] && $parents[1] != $$;
         $dead &&= _gone_inside( 10, $parents[1] );
         return 'served';
@@ -3434,6 +3465,7 @@ SKIP: {
             $stopped = $watcher
               && ( ( eval { Developer::Dashboard::GoRoutine::process_row($watcher) } || {} )->{state} || '' ) =~ /\AT/ ? 1 : 0;
         }
+        _write( _watch_file( $tmp, 'shutdown' ), "0\n" );
         if ( $watcher && $note && open my $fh, '>', $note ) {
             print {$fh} "$watcher \n"; close $fh; $staged = $dead && $stopped ? 1 : 0;
         }
@@ -3584,7 +3616,7 @@ SKIP: {
 # change (every lookup derives the same name, consumer
 # respawns; standing membership derives identically).
 SKIP: {
-    skip 'watcher cells need POSIX', 7 if $^O eq 'MSWin32';
+    skip 'watcher cells need POSIX', 16 if $^O eq 'MSWin32';
     my $sleeper = sub {
         my ($code) = @_;
         open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" >/dev/null 2>&1 & echo $!',
@@ -3670,6 +3702,43 @@ SKIP: {
             'shutdown failure: a 2 is never replaced with success on exit' );
         ok( -e $w->{shutdown} && -e $items,
             'shutdown failure: verdict and items remain for diagnosis or retry' );
+        kill 'KILL', $pid;
+    }
+    # A watcher that is gone without a valid zero shutdown verdict
+    # must not let stop delete worker-owned items or clear its record.
+    # Exercise nonzero, malformed and missing verdicts through the
+    # same dead-watcher path.
+    for my $verdict_case ( [ nonzero => "2\n" ], [ malformed => "bad\n" ], [ missing => undef ] ) {
+        my ( $label, $final_verdict ) = @$verdict_case;
+        my $dir = tempdir( CLEANUP => 1 );
+        my $pid = $sleeper->('$SIG{TERM}="IGNORE"; sleep 300');
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        my $w = $watch_of->($dir);
+        $put->( $w->{watcher}, "$pid $row->{start_token}\n" );
+        $put->( $w->{worker}, "987654321 worker-token\n" );
+        $put->( $w->{worker} . '.items', "worker-owned items\n" );
+        $put->( $w->{shutdown}, $final_verdict ) if defined $final_verdict;
+        my $runner = _runner( [ $^X, '-e', '1' ] );
+        my $record_removals = 0;
+        no warnings qw(redefine once);
+        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { 0 };
+        local *Developer::Dashboard::SystemMenu::Runner::_end_own_orphan = sub { 1 };
+        local *Developer::Dashboard::SystemMenu::Runner::_take_arbiter_bounded = sub {
+            open my $fh, '>', File::Spec->devnull or die $!;
+            return $fh;
+        };
+        local *Developer::Dashboard::SystemMenu::Runner::_instance_lock_path = sub { "$dir/instance" };
+        local *Developer::Dashboard::SystemMenu::Runner::_read_instance_record = sub {
+            return ( 987654321, 'worker-token', 0 );
+        };
+        local *Developer::Dashboard::SystemMenu::Runner::_remove_instance_record = sub {
+            $record_removals++;
+            return 1;
+        };
+        my $stopped = eval { $runner->_stop_watcher($w) };
+        is( $stopped, 0, "$label shutdown verdict is not reported as success" );
+        ok( -e $w->{worker} . '.items', "$label shutdown retains worker-owned items" );
+        is( $record_removals, 0, "$label shutdown leaves the instance record for retry" );
         kill 'KILL', $pid;
     }
 }
@@ -6069,6 +6138,7 @@ RACE
         map { $_ => $state{$_} } qw(state verdict worker watcher shutdown stopping_file),
     };
     my $runner = _runner( [ $^X, '-e', '1' ] );
+    _write( $state{shutdown}, "0\n" );
     my $stopped = eval { $runner->_stop_watcher($watch) };
     my $stop_error = $@;
     ok( !$stop_error && $stopped,

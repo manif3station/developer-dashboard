@@ -2727,7 +2727,7 @@ sub watcher_main {
         while ( !$ending->() && Time::HiRes::time() < $until ) {
             Time::HiRes::sleep(0.05);
             if ( !$announced && $seconds >= 1 ) {
-                _watch_state_write( $state->{verdict}, "backoff-active\n" );
+                _watch_state_write( $state->{verdict}, "backoff-active\t$until\n" );
                 $announced = 1;
             }
         }
@@ -2929,22 +2929,34 @@ sub _stop_watcher {
             if ( !process_running($pid) || _process_zombie($pid) ) {
                 # A watcher dead at the stop never leaves its
                 # worker an orphan behind a success verdict.
+                my $final = _watch_state_read( $watch->{shutdown} );
+                if ( !defined $final || $final !~ /\A([0-9]+)\n?\z/ || $1 != 0 ) {
+                    $verdict = 2;
+                    last;
+                }
                 my $note2 = _watch_state_read( $watch->{worker} );
                 $orphan_refused = !( $self->_end_own_orphan( $watch->{worker} ) // 1 );
                 if ( !$orphan_refused && defined $note2 && $note2 =~ /\A([0-9]+)/ ) {
                     $clear_record->($note2);
                 }
-                my $final = _watch_state_read( $watch->{shutdown} );
-                $verdict = $orphan_refused ? 2 : ( defined $final && $final =~ /\A([0-9]+)/ ) ? $1 + 0 : 0; last;
+                $verdict = $orphan_refused ? 2 : 0;
+                last;
             }
             Time::HiRes::sleep(0.05);
         }
         if ( !defined $verdict ) {
             kill 'KILL', $pid if $identity_still->();
-            my $note3 = _watch_state_read( $watch->{worker} );
-            $orphan_refused = !( $self->_end_own_orphan( $watch->{worker} ) // 1 );
-            if ( !$orphan_refused && defined $note3 && $note3 =~ /\A([0-9]+)/ ) {
-                $clear_record->($note3);
+            my $final = _watch_state_read( $watch->{shutdown} );
+            if ( !defined $final || $final !~ /\A([0-9]+)\n?\z/ || $1 != 0 ) {
+                $verdict = 2;
+            }
+            else {
+                my $note3 = _watch_state_read( $watch->{worker} );
+                $orphan_refused = !( $self->_end_own_orphan( $watch->{worker} ) // 1 );
+                if ( !$orphan_refused && defined $note3 && $note3 =~ /\A([0-9]+)/ ) {
+                    $clear_record->($note3);
+                }
+                $verdict = $orphan_refused ? 2 : 0;
             }
         }
         $self->_bounded_reap($pid);
