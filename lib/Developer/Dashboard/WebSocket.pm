@@ -3723,6 +3723,9 @@ sub _collect_ended_producer {
 #         undef each, also stored on the record.
 sub _capture_command_status {
     my ($producer) = @_;
+    # This is an observation for the producer, not a change to the
+    # serving process's own status. Native status reads may touch $?.
+    local $?;
     return $producer->{exit_status} if $producer->{exit_status};
     my $status = { exit_code => undef, signal => undef };
     my $pid = $producer->{pid};
@@ -3732,7 +3735,6 @@ sub _capture_command_status {
               = Developer::Dashboard::GoRoutine::child_exit_code($pid);
         }
         else {
-            local $?;
             my $waited = waitpid( $pid, POSIX::WNOHANG() );
             if ( $waited == $pid ) {
                 my $word = $?;

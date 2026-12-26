@@ -1367,6 +1367,40 @@ my $sync_attempts = 0;
         'the closing envelope uses the status captured by a later retry' );
 }
 
+{
+    my $caller_status;
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::WebSocket::is_windows = sub { 1 };
+    local *Developer::Dashboard::GoRoutine::child_exit_code = sub {
+        $? = 5 << 8;
+        return 5;
+    };
+    local *Developer::Dashboard::WebSocket::process_exited = sub { 1 };
+    local *Developer::Dashboard::WebSocket::_poll_tail = sub { return () };
+    local *Developer::Dashboard::WebSocket::_broadcast = sub { return };
+    local *Developer::Dashboard::WebSocket::_collect_ended_producer = sub { return };
+    local *Developer::Dashboard::WebSocket::_detach_all = sub { return };
+    local *Developer::Dashboard::WebSocket::_close_producer_files = sub { return };
+    local *Developer::Dashboard::WebSocket::_forget_producer = sub { return };
+    {
+        local $? = 0;
+        my $producer = {
+            pid         => 424244,
+            identity    => 'ws:cmd@test.caller-status',
+            command     => 'test.caller-status',
+            offset      => 0,
+            partial     => '',
+            subscribers => {},
+        };
+        Developer::Dashboard::WebSocket::_tick_command(
+            { idle_seconds => 1 }, {}, $producer
+        );
+        $caller_status = $?;
+    }
+    is( $caller_status, 0,
+        'Windows exit-status capture leaves the caller process status unchanged' );
+}
+
 done_testing();
 
 __END__
