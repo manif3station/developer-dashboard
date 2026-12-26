@@ -212,24 +212,33 @@ sub start_web {
       if $running
       && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl );
 
-    # Issue 547 criterion 3: a background SSL start judges
-    # the standing dashboard pair in this parent, before any
-    # child spawns. The child died pre-bind naming the
-    # certificate, but the poll only ever saw exhaustion, so
-    # the caller was returned pid, status and log paths alone
-    # (and on Windows only after the whole 33 second window).
-    # The one proof WebSocket runs decides it here: an expired
-    # or not-yet-valid or unusable pair is a named death to
-    # the caller, in its own wording, and nothing spawns,
-    # binds or records behind it. A pair that does not stand
-    # yet is not judged: the child's server build generates a
-    # fresh one, exactly as before.
+    # Issue 547 criterion 3: a background SSL start prepares
+    # the dashboard pair in this parent, before any child
+    # spawns. Legacy pairs inside their validity window are
+    # regenerated; expired or not-yet-valid pairs still die
+    # at the generation guard. A profile-passing pair with a
+    # mismatched key is not regenerated and fails the proof.
+    # Nothing spawns, binds or records behind a failed pair.
     if ($ssl) {
         require Developer::Dashboard::Web::Server;
         my @pair = eval {
             Developer::Dashboard::Web::Server::get_ssl_cert_paths();
         };
         if ( @pair == 2 ) {
+            require Developer::Dashboard::Config;
+            my $settings = Developer::Dashboard::Config->for_paths( $self->{paths} )->web_settings;
+            my $prepared = eval {
+                Developer::Dashboard::Web::Server::generate_self_signed_cert(
+                    host  => $host,
+                    hosts => $settings->{ssl_subject_alt_names} || [],
+                );
+                1;
+            };
+            if ( !$prepared ) {
+                my $error = $@ || 'the dashboard certificate pair could not be prepared';
+                chomp $error;
+                die "Dashboard SSL start refused: $error\n";
+            }
             require Developer::Dashboard::WebSocket;
             my $proved = eval {
                 Developer::Dashboard::WebSocket::_prove_ssl_pair(@pair);

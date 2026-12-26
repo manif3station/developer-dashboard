@@ -57,23 +57,52 @@ use warnings;
 # and a Linux green here is not that evidence.
 
 use Config ();
+use Cwd qw(abs_path);
 use Digest::SHA qw(sha1);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use IO::Select;
 use IO::Socket::INET;
-use JSON::PP ();
+use JSON::XS ();
 use MIME::Base64 qw(encode_base64);
+use Scalar::Util qw(refaddr weaken);
 use Test::More;
 use Time::HiRes ();
 
 use lib File::Spec->catdir( $Bin, 'lib' );
+# One call, lib first (the t/1184 shape): this file named no
+# product path of its own, so a prove -b run judged blib/lib
+# alone and a stale blib copy could stand in for the branch.
+# Stacked use lib lines each unshift, so they would reverse
+# this order; the XS still resolves from blib/arch later.
+use lib "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch";
+use Developer::Dashboard::PerlEnv ();
 use Local::WebSocketProbe;
 
 use Developer::Dashboard::Platform qw(command_in_path);
 
-my $JSON = JSON::PP->new->allow_nonref;
+my $JSON = JSON::XS->new->allow_nonref;
+
+# _fixture_child_perl5lib()
+# Builds the ordered Perl library path passed to dashboard child processes.
+# Input: none; reads this test's @INC and checkout location.
+# Output: PERL5LIB string with Perl core ahead of checkout-local libraries.
+sub _fixture_child_perl5lib {
+    my $repo_root = abs_path( File::Spec->catdir( $Bin, '..' ) );
+    my $dashboard_lib = File::Spec->catdir( $repo_root, 'lib' );
+    my @existing = map { File::Spec->rel2abs($_) }
+      grep { defined && !ref && length } @INC;
+    my $switchboard_local = File::Spec->catdir(
+        $repo_root, 'bin', '..', 'local', 'lib', 'perl5'
+    );
+    push @existing, $switchboard_local,
+      File::Spec->catdir( $switchboard_local, $Config::Config{archname} || '' );
+    return Developer::Dashboard::PerlEnv->perl5lib_env(
+        dashboard_lib => $dashboard_lib,
+        existing      => \@existing,
+    );
+}
 
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
@@ -101,6 +130,9 @@ ok( 1, 'prerequisite: IO::Socket::SSL, a product dependency, loads' );
 require Developer::Dashboard::WebSocket;
 require Developer::Dashboard::Web::Server;
 
+# d2 init is a child process too. Keep its startup environment on the same
+# normalised search path used by the SSL fixture children below.
+local $ENV{PERL5LIB} = _fixture_child_perl5lib();
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
@@ -225,11 +257,125 @@ sub _tls_handshake {
     return ( $sock, $status, \%headers, $key );
 }
 
-my %frame_buffer;
+# A plain upgrade with a caller-named deadline, for the 65th
+# plain client alone. The shared probe fixes five seconds on
+# integer time() and takes no timeout, so a slow leg could red
+# a client the loop was still working towards; the harness is
+# not this file's to edit, so the long read stands here. The
+# request is the probe's own shape. A client starved for good
+# still reds, at the deadline; only slowness is forgiven.
+# The raw bytes and whether the peer closed ride back too
+# (20 Dec 2026): a refused client and a starved one both
+# carry no status, and only the close tells the cap's
+# refusal from a loop that never answered. A reset counts
+# as the close it is - the cap closes a socket whose upgrade
+# bytes nobody read.
+sub _plain_handshake {
+    my ( $port, $timeout ) = @_;
+    my $sock = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $port,
+        Proto => 'tcp', Timeout => $timeout,
+    );
+    return ( undef, undef, '', 0 ) if !$sock;
+    my $key = encode_base64( '0123456789abcdef', '' );
+    print {$sock} join( "\r\n",
+        'GET / HTTP/1.1',
+        "Host: 127.0.0.1:$port",
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        "Sec-WebSocket-Key: $key",
+        'Sec-WebSocket-Version: 13',
+        '', '' );
+    my $raw      = '';
+    my $closed   = 0;
+    my $deadline = Time::HiRes::time() + $timeout;
+    while ( index( $raw, "\r\n\r\n" ) < 0
+        && Time::HiRes::time() < $deadline )
+    {
+        my $left = $deadline - Time::HiRes::time();
+        my $slice = $left < 0.2 ? $left : 0.2;
+        next if !IO::Select->new($sock)->can_read($slice);
+        my $buffer = '';
+        my $n = sysread( $sock, $buffer, 4096 );
+        if ( !defined $n || $n == 0 ) { $closed = 1; last }
+        $raw .= $buffer;
+    }
+    my ($status) = split /\r\n/, $raw, 2;
+    return ( $sock, $status, $raw, $closed );
+}
+
+# A node driver under a caller-side deadline, the t/1124
+# bounded spawn shape: the resolved executable path (never a
+# bare name re-searched by a shell), output and error to
+# files, a child that outlives the bound terminated and
+# collected. A hung driver answers with that fact by name,
+# so the premise cell reds on it instead of the file hanging
+# to the harness kill with no cell named.
+sub _run_node {
+    my ( $node, @args ) = @_;
+    require Developer::Dashboard::GoRoutine;
+    my $dir      = tempdir( CLEANUP => 1 );
+    my $out_file = File::Spec->catfile( $dir, 'driver.out' );
+    my $err_file = File::Spec->catfile( $dir, 'driver.err' );
+    my $pid      = eval {
+        Developer::Dashboard::GoRoutine::spawn(
+            [ $node, @args ],
+            { stdout => $out_file, stderr => $err_file, process_group => 1 } );
+    };
+    return 'the node driver could not be launched: ' . ( $@ || 'no process' )
+      if !$pid;
+    my $bound    = 60;
+    my $deadline = Time::HiRes::time() + $bound;
+    while ( !Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+        if ( Time::HiRes::time() >= $deadline ) {
+            Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' );
+            my $grace = Time::HiRes::time() + 2;
+            Time::HiRes::sleep(0.05)
+              while !Developer::Dashboard::GoRoutine::process_exited($pid)
+              && Time::HiRes::time() < $grace;
+            Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' )
+              if !Developer::Dashboard::GoRoutine::process_exited($pid);
+            Developer::Dashboard::GoRoutine::wait_process($pid);
+            return "the node driver exceeded its $bound second caller deadline and was terminated";
+        }
+        Time::HiRes::sleep(0.05);
+    }
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $slurp = sub {
+        my ($file) = @_;
+        open my $fh, '<', $file or return '';
+        local $/;
+        my $bytes = <$fh>;
+        close $fh;
+        return $bytes // '';
+    };
+    my $err = $slurp->($err_file);
+    return $slurp->($out_file) . ( length $err ? "\n$err" : '' );
+}
+
+# _tls_recv_frame stores any trailing bytes against the live socket object,
+# not just its stringified display value, which Perl may recycle.
+my ( %frame_buffer, %frame_socket );
 sub _tls_recv_frame {
-    my ($sock) = @_;
-    my $buffer   = $frame_buffer{"$sock"} // '';
-    my $deadline = Time::HiRes::time() + 8;
+    my ( $sock, $seconds ) = @_;
+    my $key      = "$sock";
+    my $identity = refaddr($sock);
+    for my $old_key ( keys %frame_buffer ) {
+        next if defined $frame_socket{$old_key};
+        delete $frame_buffer{$old_key};
+        delete $frame_socket{$old_key};
+    }
+    if ( exists $frame_buffer{$key}
+        && ( !defined $frame_socket{$key}
+            || refaddr( $frame_socket{$key} ) != $identity ) )
+    {
+        delete $frame_buffer{$key};
+        delete $frame_socket{$key};
+    }
+    $frame_socket{$key} = $sock;
+    weaken( $frame_socket{$key} );
+    my $buffer   = $frame_buffer{$key} // '';
+    my $deadline = Time::HiRes::time() + ( $seconds // 8 );
     my $need = sub {
         my ($n) = @_;
         while ( length $buffer < $n ) {
@@ -255,8 +401,45 @@ sub _tls_recv_frame {
         $at  = 10;
     }
     return () if !$need->( $at + $len );
-    $frame_buffer{"$sock"} = substr( $buffer, $at + $len );
+    my $remaining = substr( $buffer, $at + $len );
+    if ( length $remaining ) {
+        $frame_buffer{$key} = $remaining;
+    }
+    else {
+        delete $frame_buffer{$key};
+        delete $frame_socket{$key};
+    }
     return ( $b1 & 0x0F, substr( $buffer, $at, $len ) );
+}
+
+{
+    package Local::Issue547::FrameSocket;
+    use overload '""' => sub { 'issue547-socket-buffer-slot' }, fallback => 1;
+}
+
+package main;
+{
+    my $wire_frame = sub {
+        my ($payload) = @_;
+        return pack( 'CC', 0x81, length $payload ) . $payload;
+    };
+    my $retired = bless {
+        bytes => $wire_frame->('retired-first') . $wire_frame->('retired-stale'),
+    }, 'Local::Issue547::FrameSocket';
+    my $replacement = bless {
+        bytes => $wire_frame->('replacement-fresh'),
+    }, 'Local::Issue547::FrameSocket';
+    local *main::_read_some = sub {
+        my ($sock) = @_;
+        return delete $sock->{bytes};
+    };
+
+    my ( undef, $first ) = _tls_recv_frame($retired);
+    is( $first, 'retired-first',
+        'premise: the TLS probe reads one frame and retains same-connection bytes' );
+    my ( undef, $fresh ) = _tls_recv_frame($replacement);
+    is( $fresh, 'replacement-fresh',
+        'issue 547: a replacement socket with a reused display key never reads retired frame bytes' );
 }
 
 sub _cert_fingerprint {
@@ -1210,6 +1393,586 @@ SKIP: {
         'issue 547: after a user close a late handler hears nothing until the next state' );
     ok( ( $obs->{constructions} // 0 ) >= 9,
         'guard: the bridge keeps trying inside the cap, it does not give up' );
+}
+
+# Criterion 3, the real background roads (Ryan, 20 Dec
+# 2026: in 547, no weakening, no new ticket, pinned red
+# first). An expired certificate in background: the start
+# fails NAMING IT, nothing plain, no state record claiming
+# running. Today the child dies naming the certificate into
+# its own stderr log and the parent's exhaustion death names
+# the child pid and status (Windows) or those and the log
+# paths (POSIX), never the certificate - so the naming cell
+# on each road is designed red until the product fix, and
+# every other cell here is the guard that stops a fix buying
+# the name with a plain serve or a lying record. No seam: a
+# staged spawn writing the log itself could red a correct
+# fix that detects the real child's death and green one that
+# only reads a log no child wrote, so the start staged is
+# RuntimeManager's own background start_web, whole, at its
+# own budgets - no poll override, because a shortened budget
+# could red a correct fix on a leg whose child had not died
+# yet. That makes the expired arm as slow as the product's
+# refusal is (the 300 polls on POSIX, the 33 second wall on
+# Windows); the slowness is the product's fact, not staging
+# to trim. Each road is judged only on its own platform and
+# skips by name on the other, never a pass: the Windows road
+# stands unrun until a Windows leg runs it. The valid control
+# runs on the same ports behind the expired arm, so a start
+# that could never stage in this fixture reds the control
+# instead of passing the refusal vacuously; on Windows it
+# also carries the slow SSL child inside the 33 seconds, the
+# criterion 2 fact named at the head of this file, judged
+# here as a control and never loosened into a hope.
+#
+# The naming judge, structural. The death must carry the
+# certificate path itself (either separator form, since the
+# child and the parent may spell it differently on Windows),
+# and that path must stand in the very clause that judges it,
+# with expired as the predicate of that certificate - never
+# words merely sharing the output (Ryan, 20 Dec 2026, on
+# Sana's pin attacks, rounds 1 to 3). The pair staged is
+# expired, so that is the only reason class, in the shapes a
+# relayed death can honestly take: certificate [at] CERTPATH
+# [has/is] expired, expired certificate [at] CERTPATH,
+# certificate expired: CERTPATH, and expiry passed bound the
+# same way. So unusable, invalid, unreadable, could not be
+# checked, not yet valid, a bare expiry noun (a future date,
+# tomorrow, not reached, a hypothetical passes), an expiry
+# belonging to another subject across a comma, semicolon,
+# sentence, line, colon, dash, parenthesis, and or slash, a
+# path standing in a different clause from the expiry, and a
+# file called expired-certificate all red: every other path
+# token, a bare slash included, becomes a clause boundary
+# rather than vanishing and joining its neighbours. A kept
+# refusal guard covers what adjacency alone cannot, and its
+# context side is a whitelist, never a synonym list (Ryan,
+# 20 Dec 2026, loop-back 5: a blacklist finds the next word
+# every round, likely and suspected being the most plausible
+# lazy fix of all). After a recognised failure wrapper (could
+# not start, child died, unable to start and their kin) is
+# stripped phrase only, the clause context before the noun
+# phrase may carry only an article, the product's own nouns
+# and status (Dashboard, SSL, TLS, websocket, web, server,
+# service, companion, child, exited, status, a pid, a
+# host:port), because, and an error or fatal label, the
+# websocket death sentinel and an OpenSSL verify error
+# included; anything else reds, so no, not, if, whether,
+# possible, check, previous, likely, suspected, probably,
+# hint, tip, example, a common cause, reasons include and
+# every word nobody has thought of yet all red by not being
+# on the list, and a separator never resets that context.
+# Uncertainty behind the shape (probably, suspected and kin)
+# and a denial hard behind it or in the following segment
+# (expired? no, actually no, but not really, which is false, a
+# correction that it has not) red too. The clause-separated
+# list form, clause-identical to lawful, takes one finite
+# whole-output guard for its own markers only: common or
+# possible causes, reasons include, troubleshooting, cause
+# unknown or unknown cause in any clause reds the cell, and
+# several reasons joins that finite marker class. A clause
+# separator never resets the frame either (loop-back 6):
+# if, whether, when, unless, either, or, previous or stale
+# anywhere in the shape's sentence before it reds, a frame
+# word behind it in its own clause or opening the next clause
+# of the same sentence reds (expired or the port is busy,
+# expired; or bad config, expired, for example), and a shape
+# clause that is only a bullet or a list number reds. Or is
+# not judged clauses later in the sentence, on evidence: the
+# product's own death ends its remedy with remove the pair,
+# or replace them with a valid pair, so an or anywhere behind
+# would red the verbatim relay a correct fix must green. The
+# path's right boundary is end, space, quote, paren, clause
+# punctuation or a sentence dot only, so CERTPATH.bak, -old,
+# ~, +old, @2026, #old and %20old name a different file and
+# red, while a sentence final CERTPATH. still greens. Two
+# contrived shapes stand bounded out in writing, not chased:
+# a denial two segments on, and stale in the following
+# segment; the hostile read verifies real certificate
+# detection in code, which is the gate that matters. The product's own strings - the web child's
+# certificate CERTPATH has expired, the websocket sentinel
+# relay, and the doctor's certificate at CERTPATH expired N
+# day(s) ago - all green, and a wrapper naming the failure
+# first (unable to start, because, a colon) greens with them.
+# Pid, status and log paths alone red. Only the output
+# returned to the caller is judged, never a log file the
+# caller was pointed at.
+sub _ac3_failure_names_certificate {
+    my ( $output, $cert_file ) = @_;
+    return 0 if !defined $output || $output eq '' || !defined $cert_file;
+    my %forms;
+    $forms{$cert_file} = 1;
+    ( my $forward = $cert_file ) =~ s{\\}{/}g;
+    ( my $back    = $cert_file ) =~ s{/}{\\}g;
+    $forms{$forward} = 1;
+    $forms{$back}    = 1;
+    return 0 if !grep { index( $output, $_ ) >= 0 } keys %forms;
+    my $text = $output;
+    $text =~ s/\Q$_\E/CERTPATH/g for keys %forms;
+    return 0
+      if $text
+      =~ /\b(?:common|possible)\s+causes?\b|\breasons\s+include\b|\btroubleshooting\b|\bcause\s+unknown\b|\bunknown\s+cause\b|\bseveral\s+reasons\b/i;
+    $text =~ s{\S*[/\\]\S*}{ ; }g;
+    my $path = qr/\(?["']?CERTPATH(?=\z|\s|["'](?=\z|[\s.,;:!?\)\]])|[\)\]](?=\z|[\s.,;:!?])|[,;]|\.(?=\s|\z)|[:!?](?=\s|\z))["']?\)?/;
+    my $atpath = qr/(?:at\s+)?$path/;
+    my $aux    = qr/(?:(?:has\s+been|had\s+been|has|is|was|had)\s+)?(?:(?:now|already)\s+)?/;
+    my $join   = qr/(?:\s+|\s*:\s*)/;
+    my @shapes = (
+        qr/(?<![-\w])certificate(?:\s+file)?$join$atpath\s*(?:[:\-]\s*)?${aux}expired\b/i,
+        qr/(?<![-\w])expired\s+(?:(?:ssl|tls|dashboard|websocket)\s+)*certificate$join$atpath(?!\w)/i,
+        qr/(?<![-\w])certificate\s+${aux}expired\s*[:\-]?\s*$atpath(?!\w)/i,
+        qr/(?<![-\w])certificate$join$atpath\s*(?:[:\-]\s*)?expiry\s+(?:date\s+)?(?:(?:has|is|was)\s+)?passed\b/i,
+        qr/(?<![-\w])expiry\s+(?:date\s+)?of\s+(?:the\s+)?certificate$join$atpath\s+(?:(?:has|is|was)\s+)?passed\b/i,
+        qr/(?<![-\w])certificate\s+expiry\s+(?:date\s+)?(?:has\s+)?passed\s*[:\-]?\s*$atpath(?!\w)/i,
+        qr/(?<![-\w])expiry\s+(?:has\s+)?passed\s+for\s+(?:the\s+)?certificate$join$atpath(?!\w)/i,
+        qr/$path\s*(?:[:\-]\s*)?certificate\s+${aux}expired\b/i,
+    );
+    my $spans = sub {
+        my ($delimiter) = @_;
+        my @spans;
+        my $start = 0;
+        while ( $text =~ /$delimiter/g ) {
+            push @spans, [ $start, $-[0] ];
+            $start = $+[0];
+        }
+        push @spans, [ $start, length $text ];
+        return @spans;
+    };
+    my @clause_spans   = $spans->(qr/[;,\n]|\.(?=\s|\z)/);
+    my @sentence_spans = $spans->(qr/[\n]|\.(?=\s|\z)/);
+    my @clauses =
+      map { substr( $text, $_->[0], $_->[1] - $_->[0] ) } @clause_spans;
+    for my $index ( 0 .. $#clauses ) {
+        my $clause    = $clauses[$index];
+        my $following = $index < $#clauses ? $clauses[ $index + 1 ] : '';
+        for my $shape (@shapes) {
+            while ( $clause =~ /$shape/g ) {
+                my $context = substr( $clause, 0, $-[0] );
+                my $behind  = substr( $clause, $+[0] );
+                my $at      = $clause_spans[$index][0] + $-[0];
+                my ($sentence) =
+                  grep { $_->[0] <= $at && $at <= $_->[1] } @sentence_spans;
+                next
+                  if $sentence
+                  && substr( $text, $sentence->[0], $at - $sentence->[0] )
+                  =~ /\b(?:if|whether|when|unless|either|or|previous|stale)\b/i;
+                next
+                  if $behind
+                  =~ /\b(?:if|whether|when|unless|either|or)\b/i
+                  || $behind =~ /^\s+(?:is|was)\s+(?:one|among)\b/i
+                  || $behind =~ /\bfor\s+example\b/i;
+                next
+                  if $sentence
+                  && $index < $#clauses
+                  && $clause_spans[ $index + 1 ][0] <= $sentence->[1]
+                  && $following
+                  =~ /^\s*(?:or|either|if|whether|when|unless|for\s+example)\b/i;
+                next
+                  if substr( $text, 0, $at )
+                  =~ /(?:\A|[;,\n])\s*(?:[-*]|\d{1,2}\s*[.)]?)\s+(?:(?:the|a|an)\s+)?\z/;
+                $context
+                  =~ s/\b(?:could\s+not|couldn't|cannot|can't|did\s+not|does\s+not|has\s+not|unable|failed|refused|refusing)(?:\s+to)?\s+(?:start|started|launch|spawn|run|be\s+started)\b/ /gi;
+                $context =~ s/\bchild\s+(?:died|exited|failed)\b/ /gi;
+                next
+                  if $context
+                  =~ /\b(?:no|not|never|without|hardly|barely|scarcely|if|whether|when|once|unless|should|would|could|may|might|perhaps|maybe|possibly|possible|possibility|hypothetical|unknown|unproven|allegedly|supposedly|previous|stale|earlier)\b/i
+                  || $context =~ /n't\b/i
+                  || $context =~ /\bcheck\s*(?::|\z)/i
+                  || $context =~ /\bcheck\s+(?:whether|if)\b/i;
+                my $rest = $context;
+                $rest =~ s/\bDD-WS-CERTIFICATE-DEATH\b/ /gi;
+                $rest =~ s/\bverify\s+error\s*:\s*num\s*=\s*\d+\b/ /gi;
+                $rest =~ s/\b(?:\d+(?:\.\d+)*|localhost)(?::\d+)?\b/ /gi;
+                $rest =~ s/'s\b/ /gi;
+                $rest
+                  =~ s/\b(?:the|a|an|on|at|with|because|dashboard|ssl|tls|websocket|ws|web|server|service|companion|child|process|doctor|backend|listener|windows|staging|exited|died|failed|failure|error|fatal|death|status|code|pid|exit|start|started|starting|startup|spawn|launch|refusing|refused|stderr|reason|log|tail)\b/ /gi;
+                next if $rest =~ /[^\s:\-\(\)\[\]=\?'"]/;
+                next
+                  if $behind
+                  =~ /\b(?:likely|probably|suspected|suspect|possibly|perhaps|maybe|might|uncertain|unproven|seems|appears|presumably|apparently|guess|hypothetical)\b/i;
+                next
+                  if $behind =~ /^\s*\?/
+                  || $behind =~ /^\s*(?:[:\-]\s*)?(?:actually\s+)?(?:no(?!\s+longer\b)|never|false|untrue)\b/i
+                  || $behind =~ /^\s+but\s+not\s+(?:really|expired|true|at\s+all)\b/i
+                  || $behind =~ /^\s*(?:[:\-]\s*)?not\s+(?:expired|true|at\s+all|the\s+case)\b/i
+                  || $behind =~ /^\s*\(\s*(?:no|not|never|false)\b/i
+                  || $behind =~ /^\s+(?:is|was|has|had)\s+(?:never|no\b|not\s+(?:expired|true|found|standing|present|the\b|a\b|an\b))/i
+                  || $behind =~ /^\s+(?:check|checks)\s+(?:passed|ok|green)\b/i;
+                next
+                  if $following
+                  =~ /^\s*(?:which\s+is\s+|that\s+is\s+|this\s+is\s+)?(?:false|untrue|not\s+true|wrong|allegedly|supposedly)\b/i
+                  || $following =~ /^\s*(?:correction|actually|retraction)\b.*\b(?:no|not|false|never)\b/i
+                  || $following
+                  =~ /^\s*(?:likely|probably|suspected|possibly|perhaps|maybe|presumably|apparently)\b/i
+                  || $following =~ /^\s*it\s+(?:has|is|was)\s+not\b/i
+                  || $following =~ /^\s*(?:but\s+)?not\s+really\b/i;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+{
+    require Developer::Dashboard::RuntimeManager;
+    require Developer::Dashboard::FileRegistry;
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $slurp = sub {
+        my ($file) = @_;
+        open my $fh, '<', $file or return undef;
+        binmode $fh;
+        local $/;
+        my $bytes = <$fh>;
+        close $fh;
+        return $bytes;
+    };
+    my $lay = sub {
+        my ( $file, $bytes ) = @_;
+        open my $fh, '>', $file or die $!;
+        binmode $fh;
+        print {$fh} $bytes;
+        close $fh;
+    };
+    # The window read back from the file standing in the
+    # dashboard's place, never from what the staging meant.
+    my $not_after = sub {
+        my ($file) = @_;
+        require IO::Socket::SSL::Utils;
+        my $cert = IO::Socket::SSL::Utils::PEM_file2cert($file) or return undef;
+        my $hash = eval { IO::Socket::SSL::Utils::CERT_asHash($cert) };
+        return $hash ? $hash->{not_after} : undef;
+    };
+    my $not_before = sub {
+        my ($file) = @_;
+        require IO::Socket::SSL::Utils;
+        my $cert = IO::Socket::SSL::Utils::PEM_file2cert($file) or return undef;
+        my $hash = eval { IO::Socket::SSL::Utils::CERT_asHash($cert) };
+        return $hash ? $hash->{not_before} : undef;
+    };
+    my $listening = sub {
+        my ($port) = @_;
+        my $sock = IO::Socket::INET->new(
+            PeerAddr => '127.0.0.1', PeerPort => $port,
+            Proto => 'tcp', Timeout => 2,
+        );
+        my $up = $sock ? 1 : 0;
+        close $sock if $sock;
+        return $up;
+    };
+
+    my $road = sub {
+        my ($label) = @_;
+        # The children must find the library this process is
+        # judging. An installed product and a prove -b run
+        # carry it in the environment; a direct perl run of
+        # this file may not, and the SSL backend spawn passes
+        # no -I of its own. Put repository core paths ahead of
+        # checkout-local libraries so stale local XS copies do
+        # not mask the active Perl's core modules.
+        local $ENV{PERL5LIB} = _fixture_child_perl5lib();
+        my ( $cert_file, $key_file ) =
+          Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+        my %valid = map { $_ => $slurp->($_) } ( $cert_file, $key_file );
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $old_cert, $old_key ) = _make_pair( $dir, 'identity',
+            not_before => time() - 10 * 86400, not_after => time() - 86400 );
+        $lay->( $cert_file, $slurp->($old_cert) );
+        $lay->( $key_file,  $slurp->($old_key) );
+        my $web_port = Local::WebSocketProbe::free_port();
+        my $ws_port  = Local::WebSocketProbe::free_port();
+        $ws_port = Local::WebSocketProbe::free_port() while $ws_port == $web_port;
+        Local::WebSocketProbe::set_web_config( $config,
+            { websocket_port => $ws_port } );
+        my $manager = Developer::Dashboard::RuntimeManager->new(
+            config => $config,
+            files  => $files,
+            paths  => $paths,
+            runner => $collector_runner,
+            app_builder =>
+              sub { die "no web server is built in the background parent\n" },
+        );
+        my $expired_at = $not_after->($cert_file);
+        ok( defined $expired_at && $expired_at < time(),
+            "premise: $label, the dashboard pair standing is truly expired, read back from its own file" )
+          or diag 'not_after ' . ( $expired_at // 'unread' ) . ', now ' . time();
+        ok( !$listening->($web_port) && !$listening->($ws_port),
+            "premise: $label, both ports stand free before the expired start" );
+        my $pid = eval {
+            $manager->start_web(
+                host => '127.0.0.1', port => $web_port,
+                workers => 1, ssl => 1 );
+        };
+        my $death = $@ // '';
+        ok( !$pid && $death ne '',
+            "issue 547 criterion 3: $label, an expired certificate fails the background start" )
+          or diag "pid " . ( $pid // 'none' ) . ", death [$death]";
+        ok( _ac3_failure_names_certificate( $death, $cert_file ),
+            "issue 547 criterion 3: $label, the failure returned to the caller names the certificate and its expiry, not pid, status or log paths alone" )
+          or diag "death [$death]";
+        ok( !$listening->($web_port),
+            "issue 547 criterion 3: $label, nothing serves plain on the web port behind the failure" );
+        ok( !$listening->($ws_port),
+            "issue 547 criterion 3: $label, nothing serves plain on the websocket port behind the failure" );
+        my $state = eval { $manager->web_state };
+        ok( !$state || ( $state->{status} // '' ) ne 'running',
+            "issue 547 criterion 3: $label, no state record claims a running serve" )
+          or diag $JSON->encode( $state // {} );
+        # A start that somehow stood is stopped before the
+        # control, so one red never wedges the rest of the file.
+        eval { $manager->stop_web } if $pid;
+
+
+        # The negative control, loop-back 7 (Sana, Ryan
+        # ruling 20 Dec 2026): English enumeration ends here.
+        # Any fix that detects nothing and appends an expiry
+        # claim to the exhaustion death -- X, Y, or Z two
+        # clauses later, a heading list, a lettered list, a
+        # hint, three bare assertions, in any wording nobody
+        # has thought of -- appends it on this failure too,
+        # because the road, the budgets and the caller death
+        # are the same and only the window fact differs. So
+        # the pair is judged together: the expired arm above
+        # must name the certificate expired, and this
+        # not-yet-valid arm must not say expired anywhere in
+        # what the caller is returned. A detecting fix (the
+        # parent judges the window itself) and a relaying fix
+        # (the child's own death carried up) both green: the
+        # product not-yet-valid string carries no expired.
+        # The window premise is therefore disjunctive and
+        # load-bearing, never mechanism-dictating: either
+        # the caller death itself names not yet valid, or
+        # the child's stderr, written during this start
+        # alone, carries that same window death behind a
+        # caller exhaustion death. A start that failed for
+        # some other reason entirely reds that cell instead
+        # of passing the control vacuously. Bounded out in
+        # writing, not chased: plain heading grammar, a
+        # denial two segments on, stale following, quoted
+        # or question shapes, new synonyms, a slashless
+        # if.log. The hostile read still verifies real
+        # detection in code.
+        diag "issue 547: $label not-yet-valid negative control, the same background road at its own budgets";
+        my ( $early_cert, $early_key ) = _make_pair( $dir, 'identity-early',
+            not_before => time() + 86400, not_after => time() + 10 * 86400 );
+        $lay->( $cert_file, $slurp->($early_cert) );
+        $lay->( $key_file,  $slurp->($early_key) );
+        my $early_from = $not_before->($cert_file);
+        ok( defined $early_from && $early_from > time(),
+            "premise: $label, the dashboard pair standing is truly not yet valid, read back from its own file" )
+          or diag 'not_before ' . ( $early_from // 'unread' ) . ', now ' . time();
+        ok( !$listening->($web_port) && !$listening->($ws_port),
+            "premise: $label, both ports stand free before the not-yet-valid start" );
+        my $child_log = $files->dashboard_log . '.stderr';
+
+        # Snapshot the bytes, never the size (loop-back 8,
+        # Sana): POSIX spawn appends to this log, the Windows
+        # spawn overwrites it (PowerShell -RedirectStandardError),
+        # and size alone cannot tell append from
+        # truncate-and-regrow -- the early death is longer than
+        # the expired one by construction, so a size delta on
+        # Windows is its last few bytes and the window premise
+        # reds under a lawful expired-only preflight.
+        my $log_before = $slurp->($child_log) // '';
+        my $early_pid = eval {
+            $manager->start_web(
+                host => '127.0.0.1', port => $web_port,
+                workers => 1, ssl => 1 );
+        };
+        my $early_death = $@ // '';
+        ok( !$early_pid && $early_death ne '',
+            "issue 547 criterion 3 control: $label, a not-yet-valid certificate fails the same background start" )
+          or diag "pid " . ( $early_pid // 'none' ) . ", death [$early_death]";
+        my $log_bytes = $slurp->($child_log) // '';
+
+        # Standing bytes that start with the snapshot were
+        # appended to: the delta is the suffix alone, so the
+        # expired arm's line cannot enter it. Anything else
+        # was truncated or rotated under us: the delta is the
+        # whole standing file, which on the overwriting road
+        # is this start's own log and nothing older.
+        my $log_delta =
+          substr( $log_bytes, 0, length $log_before ) eq $log_before
+          ? substr( $log_bytes, length $log_before )
+          : $log_bytes;
+        ok( $early_death =~ /not yet valid/i
+              || ( $log_delta =~ /certificate \Q$cert_file\E is not yet valid/i
+                && $early_death =~ /Unable to start dashboard web service/ ),
+            "premise: $label, the same window death was truly reached - named to the caller, or the child's own not-yet-valid death behind caller exhaustion" )
+          or diag "death [$early_death], child stderr delta [$log_delta]";
+        # Loop-back 11 (CodeRabbit, PR 557): the known staged
+        # paths come out first, exact and longest first - a
+        # temp root or home carrying the word expired in its
+        # own name rode into the death inside those paths and
+        # red this control for its address, not its claim. No
+        # generic path stripping: only the four paths this
+        # staging knows, so an expiry claim anywhere else in
+        # the death, a path nobody staged included, still reds.
+        my $early_claim = $early_death;
+        for my $staged ( sort { length $b <=> length $a }
+            grep { defined && length }
+            ( $child_log, $files->dashboard_log, $cert_file, $key_file ) )
+        {
+            $early_claim =~ s/\Q$staged\E/ /g;
+        }
+        unlike( $early_claim, qr/expired/i,
+            "issue 547 criterion 3 control: $label, the failure returned to the caller says expired nowhere outside the staged paths - an expiry claim appended without detection reds here in any wording" )
+          or diag "death [$early_death]";
+        ok( !$listening->($web_port) && !$listening->($ws_port),
+            "issue 547 criterion 3 control: $label, nothing serves plain on either port behind the failure" );
+        my $early_state = eval { $manager->web_state };
+        ok( !$early_state || ( $early_state->{status} // '' ) ne 'running',
+            "issue 547 criterion 3 control: $label, no state record claims a running serve" )
+          or diag $JSON->encode( $early_state // {} );
+        eval { $manager->stop_web } if $early_pid;
+        diag "issue 547: $label valid control behind both window arms";
+
+        $lay->( $_, $valid{$_} ) for ( $cert_file, $key_file );
+        my $valid_until = $not_after->($cert_file);
+        ok( defined $valid_until && $valid_until > time(),
+            "premise: $label, the valid dashboard pair stands restored, read back from its own file" )
+          or diag 'not_after ' . ( $valid_until // 'unread' ) . ', now ' . time();
+        my $good_pid = eval {
+            $manager->start_web(
+                host => '127.0.0.1', port => $web_port,
+                workers => 1, ssl => 1 );
+        };
+        my $good_death = $@ // '';
+        ok( $good_pid,
+            "control: $label, the same background start on the valid pair and the same ports succeeds" )
+          or diag "death [$good_death]";
+        my ( $ws_sock, $ws_status ) =
+          $good_pid ? _tls_handshake( $ws_port, 10 ) : ();
+        like( $ws_status // '', qr{^HTTP/1\.1 101},
+            "control: $label, and its companion serves wss, judged on the wire" );
+        close $ws_sock if $ws_sock;
+        my $web_tls = $good_pid ? IO::Socket::SSL->new(
+            PeerAddr => '127.0.0.1', PeerPort => $web_port,
+            Proto => 'tcp', Timeout => 10,
+            SSL_verify_mode => 0, SSL_hostname => '127.0.0.1',
+        ) : undef;
+        ok( $web_tls,
+            "control: $label, and the web port itself completes TLS, never plain" )
+          or diag do { no warnings 'once'; $IO::Socket::SSL::SSL_ERROR // '' };
+        close $web_tls if $web_tls;
+        my $running = eval { $manager->web_state };
+        ok( $running && ( $running->{status} // '' ) eq 'running'
+              && ( $running->{port} // 0 ) == $web_port,
+            "control: $label, and the record claims running only now, on this port" )
+          or diag $JSON->encode( $running // {} );
+        my $stopped = $good_pid ? eval { $manager->stop_web; 1 } : 0;
+        my $stop_death = $@ // '';
+        my $deadline = Time::HiRes::time() + 30;
+        Time::HiRes::sleep(0.2)
+          while ( $listening->($web_port) || $listening->($ws_port) )
+          && Time::HiRes::time() < $deadline;
+        ok( $stopped && !$listening->($web_port) && !$listening->($ws_port),
+            "control: $label, and the serve stops clean, both ports released" )
+          or diag "stop death [$stop_death]";
+
+        # Loop-back 11 (CodeRabbit, PR 557): a legacy pair the
+        # foreground regenerates, refused in background. An
+        # in-window certificate failing the expected profile
+        # (no SANs, the legacy shape) with a key that is not
+        # its own: the child's own server build would judge
+        # the profile, find a legacy pair and regenerate it
+        # whole, exactly as the foreground does - but the
+        # background parent proves the standing pair first,
+        # the mismatched key dies there, and the child that
+        # would have replaced both files never spawns. The
+        # parent may defer only what the child truly replaces:
+        # a profile-failing pair inside its window. The guard
+        # behind it stops defer-everything - a profile-passing
+        # certificate with a mismatched key is replaced by
+        # nobody, so the background start still fails naming
+        # the certificate. The expired and not-yet-valid arms
+        # above stand unweakened: outside the window, no
+        # profile reading may defer a thing.
+        diag "issue 547: $label legacy profile-failing pair with a mismatched key";
+        my ( $legacy_cert, undef ) = _make_pair( $dir, 'identity-legacy' );
+        my ( undef, $other_key ) = _make_pair( $dir, 'identity-other' );
+        $lay->( $cert_file, $slurp->($legacy_cert) );
+        $lay->( $key_file,  $slurp->($other_key) );
+        my $legacy_from  = $not_before->($cert_file);
+        my $legacy_until = $not_after->($cert_file);
+        ok( defined $legacy_from && defined $legacy_until
+              && $legacy_from <= time() && time() < $legacy_until,
+            "premise: $label, the legacy certificate stands inside its window, read back from its own file" )
+          or diag 'window ' . ( $legacy_from // 'unread' ) . ' to '
+          . ( $legacy_until // 'unread' ) . ', now ' . time();
+        ok( !Developer::Dashboard::Web::Server::_ssl_cert_has_expected_profile($cert_file),
+            "premise: $label, and it fails the expected profile - the SAN-lacking legacy shape the child regenerates" );
+        my $legacy_proved = eval {
+            Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert_file, $key_file );
+            1;
+        };
+        my $legacy_proof_death = $@ // '';
+        ok( !$legacy_proved && $legacy_proof_death =~ /\Q$cert_file\E/,
+            "premise: $label, and the standing pair truly does not prove - the key is not the certificate's" )
+          or diag "proof death [$legacy_proof_death]";
+        my $legacy_bytes = $slurp->($cert_file);
+        my $legacy_pid = eval {
+            $manager->start_web(
+                host => '127.0.0.1', port => $web_port,
+                workers => 1, ssl => 1 );
+        };
+        my $legacy_death = $@ // '';
+        ok( $legacy_pid,
+            "issue 547: $label, the background start over the legacy mismatched pair succeeds, as the foreground does" )
+          or diag "death [$legacy_death]";
+        my $regenerated_proved = eval {
+            Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert_file, $key_file );
+            1;
+        };
+        ok( $slurp->($cert_file) ne $legacy_bytes && $regenerated_proved,
+            "issue 547: $label, and the pair standing is a regenerated one that proves whole" )
+          or diag 'proof death [' . ( $@ // '' ) . ']';
+        ok( $legacy_pid && $listening->($web_port) && $listening->($ws_port),
+            "issue 547: $label, with both ports listening behind it" );
+        my $legacy_stopped = $legacy_pid ? eval { $manager->stop_web; 1 } : 0;
+        my $legacy_stop_death = $legacy_pid ? ($@ // '') : 'no serve stood to stop';
+        $deadline = Time::HiRes::time() + 30;
+        Time::HiRes::sleep(0.2)
+          while ( $listening->($web_port) || $listening->($ws_port) )
+          && Time::HiRes::time() < $deadline;
+        ok( $legacy_stopped && !$listening->($web_port) && !$listening->($ws_port),
+            "issue 547: $label, and that serve stops clean, both ports released" )
+          or diag "stop death [$legacy_stop_death]";
+        diag "issue 547: $label profile-passing guard behind the legacy arm";
+
+        $lay->( $cert_file, $valid{$cert_file} );
+        $lay->( $key_file,  $slurp->($other_key) );
+        my $guard_proved = eval {
+            Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert_file, $key_file );
+            1;
+        };
+        ok( Developer::Dashboard::Web::Server::_ssl_cert_has_expected_profile($cert_file)
+              && !$guard_proved,
+            "premise: $label, the product-generated certificate passes the profile and its mismatched key does not prove" );
+        my $guard_pid = eval {
+            $manager->start_web(
+                host => '127.0.0.1', port => $web_port,
+                workers => 1, ssl => 1 );
+        };
+        my $guard_death = $@ // '';
+        ok( !$guard_pid && $guard_death =~ /\Q$cert_file\E/,
+            "issue 547 guard: $label, a profile-passing pair nobody regenerates still fails the background start naming the certificate - deferral is the legacy shape alone" )
+          or diag "pid " . ( $guard_pid // 'none' ) . ", death [$guard_death]";
+        ok( !$listening->($web_port) && !$listening->($ws_port),
+            "issue 547 guard: $label, and nothing serves on either port behind it" );
+        eval { $manager->stop_web } if $guard_pid;
+        $lay->( $_, $valid{$_} ) for ( $cert_file, $key_file );
+    };
+
+    SKIP: {
+        skip 'the POSIX background road is judged on a POSIX leg, never a pass on Windows', 30
+          if $^O eq 'MSWin32';
+        $road->('POSIX background');
+    }
+    SKIP: {
+        skip 'the Windows background road is judged on the Windows leg, unrun here, never a pass', 30
+          if $^O ne 'MSWin32';
+        $road->('Windows background');
+    }
 }
 
 # Teardown inline, unswallowed, before the plan closes: the

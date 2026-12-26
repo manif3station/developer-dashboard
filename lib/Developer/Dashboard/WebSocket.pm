@@ -145,7 +145,7 @@ sub new {
     return $self;
 }
 
-# _ssl_pair_or_die()
+# _ssl_pair_or_die($host, $hosts)
 # Issue 547: resolves and proves the certificate pair an ssl
 # construction will serve, before anything binds. The explicit
 # pair when the constructor named one, the dashboard pair
@@ -156,11 +156,11 @@ sub new {
 # mismatched or unusable key fails the same way. Every failure
 # names the certificate, and because this runs before the
 # bind, nothing ever serves plain behind it.
-# Input: none.
+# Input: bind host and an optional list of configured host names.
 # Output: (certificate file, key file); dies naming the
 #         certificate on any unusable pair.
 sub _ssl_pair_or_die {
-    my ($self) = @_;
+    my ( $self, $host, $hosts ) = @_;
     require IO::Socket::SSL;
     require IO::Socket::SSL::Utils;
     my ( $cert_file, $key_file ) =
@@ -170,6 +170,21 @@ sub _ssl_pair_or_die {
       if defined $cert_file xor defined $key_file;
     if ( !defined $cert_file ) {
         require Developer::Dashboard::Web::Server;
+
+        # Background start must prepare the same dashboard pair
+        # as the foreground server. Legacy pairs inside their
+        # validity window are regenerated; expired or not-yet-
+        # valid pairs still die at the generation guard.
+        my $prepared = eval {
+            Developer::Dashboard::Web::Server::generate_self_signed_cert(
+                host  => $host,
+                hosts => ref($hosts) eq 'ARRAY' ? $hosts : [],
+            );
+            1;
+        };
+        die CERTIFICATE_DEATH . 'websocket certificate pair is unusable: '
+          . ( $@ || 'the dashboard pair could not be prepared' ) . "\n"
+          if !$prepared;
 
         # A missing dashboard pair is a certificate death like
         # any other (CodeRabbit, PR 557): the lookup throws
@@ -345,14 +360,10 @@ sub start {
             { default => 1 },
         ) : -1;
         return 1 if $which < 0;
-        waitgroup( wait => $self->{wg} );
-        $self->{running} = 0;
-        if ( $self->{listener} ) {
-            eval { shutdown( $self->{listener}, 2 ) };
-            close $self->{listener};
-            $self->{listener} = undef;
-        }
-        $self->{producer_map} = {};
+        # A retired loop may carry an unconfirmed teardown verdict even
+        # though its waitgroup is complete. Let stop() judge that generation
+        # before a new start clears its verdict channel or stop error.
+        $self->stop();
     }
     # A start attempt never carries a previous port: if the
     # pre-bind proof dies, port() is undef, as documented.
@@ -364,8 +375,10 @@ sub start {
     # Issue 547: the pair is proven before the bind, so an
     # unusable certificate is a failed start with no port held
     # and nothing serving plain under an ssl construction.
-    my ( $ssl_cert_file, $ssl_key_file ) =
-      $self->{ssl} ? $self->_ssl_pair_or_die : ( undef, undef );
+    my ( $ssl_cert_file, $ssl_key_file, $ssl_cert_digest ) =
+      $self->{ssl}
+      ? $self->_ssl_pair_or_die( $host, $settings->{ssl_subject_alt_names} )
+      : ( undef, undef, undef );
     my $listener = IO::Socket::INET->new(
         LocalAddr => $host,
         LocalPort => $port,
