@@ -76,8 +76,7 @@ my $_XS_CLOSE_JOB       = \&close_job;
 # _keep_spawn_handle($pid)
 # Records one spawned child and, on Windows, opens a process handle for it
 # so its process object (and exit code) survives until wait_process collects
-# it. Input: child process id integer. Output: true when a process handle was
-# retained, false when only the unknown-status fallback is available.
+# it. Input: child process id integer. Output: nothing.
 sub _keep_spawn_handle {
     my ($pid) = @_;
     return if !defined $pid || $pid < 1;
@@ -108,7 +107,7 @@ sub _keep_spawn_handle {
     };
     $handle = $opened if $opened && !$@;
     $_SPAWN_CHILDREN{$pid} = $handle;
-    return ref($handle) ? 1 : 0;
+    return;
 }
 
 # _spawn_wrapper($argv, $options)
@@ -128,7 +127,7 @@ sub _spawn_wrapper ($$) {
         $copy{_dd_after_create} = sub {
             $after_create_callback_ran = 1;
             _keep_spawn_handle( $_[0] );
-            return ref( $_SPAWN_CHILDREN{ $_[0] } ) ? 1 : 0;
+            return;
         };
         $spawn_options = \%copy;
     }
