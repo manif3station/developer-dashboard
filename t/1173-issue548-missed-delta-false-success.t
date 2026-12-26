@@ -194,6 +194,7 @@ my $throw_flag = File::Spec->catfile( $home, 'issue548-throw-payload' );
 my $throw_calls = File::Spec->catfile( $home, 'issue548-throw-calls' );
 my $all_calls = File::Spec->catfile( $home, 'issue548-all-builder-calls' );
 my $collector_subscriptions = File::Spec->catfile( $home, 'issue548-collector-subscriptions' );
+my $collector_subscription_throw_calls = File::Spec->catfile( $home, 'issue548-subscription-throw-calls' );
 my $collector_tick_starts = File::Spec->catfile( $home, 'issue548-collector-tick-starts' );
 my $collector_tick_completions = File::Spec->catfile( $home, 'issue548-collector-tick-completions' );
 my $collector_tick_failures = File::Spec->catfile( $home, 'issue548-collector-tick-failures' );
@@ -217,7 +218,9 @@ my $collector_tick_sequence = 0;
     };
     *Developer::Dashboard::WebSocket::_route_subscription = sub {
         my ( $cfg, $state, $client, $raw, @rest ) = @_;
+        my $throw_calls_before_route = marker_count($throw_calls);
         my $result = $real_route_subscription->(@_);
+        my $throw_calls_after_route = marker_count($throw_calls);
         if ( defined $raw && $raw eq 'ws:collectors'
             && ref( $client->{subs} ) eq 'HASH'
             && $client->{subs}{'ws:collectors'} )
@@ -226,6 +229,13 @@ my $collector_tick_sequence = 0;
               or die "cannot mark issue548 collectors subscription: $!";
             print {$fh} "x\n";
             close $fh or die "cannot close issue548 subscription marker: $!";
+            if ( $throw_calls_after_route > $throw_calls_before_route ) {
+                open my $tfh, '>>', $collector_subscription_throw_calls
+                  or die "cannot mark issue548 subscription throw call: $!";
+                print {$tfh} "x\n";
+                close $tfh
+                  or die "cannot close issue548 subscription throw marker: $!";
+            }
         }
         return $result;
     };
@@ -434,6 +444,9 @@ sub marker_count {
 }
 sub collector_subscription_count {
     return marker_count($collector_subscriptions);
+}
+sub collector_subscription_throw_count {
+    return marker_count($collector_subscription_throw_calls);
 }
 sub event_records {
     my ($file) = @_;
@@ -889,12 +902,12 @@ SKIP: {
     my $throw_calls_aligned = throw_call_count();
     my $throw_at_subscribe  = -e $throw_flag;
     my $throw_subscriptions_before = collector_subscription_count();
+    my $throw_route_calls_before = collector_subscription_throw_count();
     Local::WebSocketProbe::ws_send_text( $thrown_tab, 'ws:collectors' );
 
     # Wait for the subscription-specific marker, written after
     # the route records this client's collector subscription.
     # A builder call by itself could be an unrelated later tick.
-    my $subscribe_threw = 0;
     my $poll_until      = int( Time::HiRes::time() ) + 0.90;
     while ( collector_subscription_count() <= $throw_subscriptions_before
         && Time::HiRes::time() < $poll_until )
@@ -903,17 +916,16 @@ SKIP: {
     }
     my $throw_subscription_seen
       = collector_subscription_count() > $throw_subscriptions_before;
-    $subscribe_threw = $throw_subscription_seen
-      && throw_call_count() > $throw_calls_aligned;
+    my $subscribe_threw = collector_subscription_throw_count() > $throw_route_calls_before;
     my @thrown_window = recv_frames( $thrown_tab, 1.4 );
     push @a_throw_window, recv_frames( $a, 0.2 );
     ok( $throw_subscription_seen,
         'premise: the new collector subscription reached its route' );
     ok( $throw_at_subscribe && -e $throw_flag && $subscribe_threw,
-        'premise: the subscription itself met the throwing builder, inside one tick second' )
-      or diag sprintf 'aligned calls %d, calls now %d, frac %.3f',
-      $throw_calls_aligned, throw_call_count(),
-      Time::HiRes::time() - int( Time::HiRes::time() );
+        'premise: the route itself called the throwing builder while the flag stood' )
+      or diag sprintf 'route calls %d, marker calls %d, aligned calls %d, total calls %d',
+      collector_subscription_throw_count() - $throw_route_calls_before,
+      collector_subscription_throw_count(), $throw_calls_aligned, throw_call_count();
     unlink $throw_flag;
     my $thrown_converged = sub {
         my $rows = picture_rows( @thrown_window, @_ );
