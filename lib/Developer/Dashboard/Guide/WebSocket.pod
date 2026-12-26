@@ -74,10 +74,11 @@ attempts the worker retires, and the next start is a restart
 proving the pair then standing. In TLS mode connections still
 in a handshake are capped at 64, apart from the 64 open
 clients; plain admission is unchanged: a connection past the cap is closed at
-accept, and it and every failed TLS upgrade or handshake are
-counted and logged with their running count, never closed in
-silence. The refused client's own backed-off retry is its road
-back.
+accept, and it and every failed TLS upgrade or handshake are counted. The
+server logs the first event and each 64th event with its running count, so
+repeated failures remain visible without producing one log line per
+connection. Nothing is closed in silence. The refused client's own
+backed-off retry is its road back.
 
 =head1 Configuring It
 

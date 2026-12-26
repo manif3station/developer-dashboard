@@ -145,7 +145,7 @@ sub new {
     return $self;
 }
 
-# _ssl_pair_or_die($host, $hosts)
+# _ssl_pair_or_die($host, $hosts, $validity_days)
 # Issue 547: resolves and proves the certificate pair an ssl
 # construction will serve, before anything binds. The explicit
 # pair when the constructor named one, the dashboard pair
@@ -157,11 +157,12 @@ sub new {
 # validity failures name the certificate; other generation
 # failures keep their original error. Because this runs before
 # the bind, nothing ever serves plain behind it.
-# Input: bind host and an optional list of configured host names.
+# Input: bind host, optional configured host names and certificate lifetime
+#        in days.
 # Output: (certificate file, key file); dies with a certificate
 #         sentinel for invalid pairs or the original generation error.
 sub _ssl_pair_or_die {
-    my ( $self, $host, $hosts ) = @_;
+    my ( $self, $host, $hosts, $validity_days ) = @_;
     require IO::Socket::SSL;
     require IO::Socket::SSL::Utils;
     my ( $cert_file, $key_file ) =
@@ -178,8 +179,9 @@ sub _ssl_pair_or_die {
         # valid pairs still die at the generation guard.
         my $prepared = eval {
             Developer::Dashboard::Web::Server::generate_self_signed_cert(
-                host  => $host,
-                hosts => ref($hosts) eq 'ARRAY' ? $hosts : [],
+                host          => $host,
+                hosts         => ref($hosts) eq 'ARRAY' ? $hosts : [],
+                validity_days => $validity_days,
             );
             1;
         };
@@ -390,7 +392,8 @@ sub start {
     # and nothing serving plain under an ssl construction.
     my ( $ssl_cert_file, $ssl_key_file, $ssl_cert_digest ) =
       $self->{ssl}
-      ? $self->_ssl_pair_or_die( $host, $settings->{ssl_subject_alt_names} )
+      ? $self->_ssl_pair_or_die( $host, $settings->{ssl_subject_alt_names},
+            $settings->{ssl_validity_days} )
       : ( undef, undef, undef );
     my $listener = IO::Socket::INET->new(
         LocalAddr => $host,
@@ -5210,9 +5213,11 @@ automatic recovery rejects a changed digest and, after three
 failed attempts, the worker retires; the next start is a
 restart proving the pair then standing. In TLS mode
 connections in a handshake are capped at 64 apart from the
-open clients; plain admission is unchanged; a connection past the cap, and a failed
-TLS upgrade or handshake, is counted and logged with its
-running count, never closed in silence.
+open clients; plain admission is unchanged; a connection past the cap is
+counted, as is every failed TLS upgrade or handshake. The server logs the
+first event and each 64th event with its running count, so repeated failures
+remain visible without producing one log line per connection. Nothing is
+closed in silence.
 Without ssl the plain listener is unchanged.
 
 The handshake is the RFC 6455 opening handshake: the accept value

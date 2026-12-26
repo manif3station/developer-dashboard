@@ -229,8 +229,9 @@ sub start_web {
             my $settings = Developer::Dashboard::Config->for_paths( $self->{paths} )->web_settings;
             my $prepared = eval {
                 Developer::Dashboard::Web::Server::generate_self_signed_cert(
-                    host  => $host,
-                    hosts => $settings->{ssl_subject_alt_names} || [],
+                    host          => $host,
+                    hosts         => $settings->{ssl_subject_alt_names} || [],
+                    validity_days => $settings->{ssl_validity_days},
                 );
                 1;
             };

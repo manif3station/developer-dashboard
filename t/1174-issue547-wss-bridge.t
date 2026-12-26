@@ -138,10 +138,52 @@ local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 
 {
+    Local::WebSocketProbe::set_web_config( $config,
+        { ssl_validity_days => 37, ssl_subject_alt_names => ['alias.example'] } );
     my $server = Developer::Dashboard::WebSocket->new(
         paths => $paths, ssl => 1,
     );
     my $sentinel = Developer::Dashboard::WebSocket::CERTIFICATE_DEATH();
+    my @start_args;
+    {
+        no warnings qw(redefine prototype once);
+        local *Developer::Dashboard::WebSocket::_ssl_pair_or_die = sub {
+            @start_args = @_;
+            die "issue547 start argument capture\n";
+        };
+        my $started = eval { $server->start; 1 };
+        ok( !$started, 'issue 547: the SSL start reaches certificate preparation before binding' );
+    }
+    is( $start_args[1], '127.0.0.1',
+        'issue 547: certificate preparation keeps the configured web host' );
+    is_deeply( $start_args[2], ['alias.example'],
+        'issue 547: certificate preparation keeps configured SAN aliases' );
+    is( $start_args[3], 37,
+        'issue 547: certificate preparation receives configured certificate lifetime' );
+
+    my %prepared_args;
+    {
+        no warnings qw(redefine prototype once);
+        local *Developer::Dashboard::Web::Server::generate_self_signed_cert = sub {
+            %prepared_args = @_;
+            return '/tmp/issue547-prepared.crt';
+        };
+        local *Developer::Dashboard::Web::Server::get_ssl_cert_paths = sub {
+            return ( '/tmp/issue547-prepared.crt', '/tmp/issue547-prepared.key' );
+        };
+        local *Developer::Dashboard::WebSocket::_prove_ssl_pair = sub {
+            return ( undef, 'issue547-digest' );
+        };
+        $server->_ssl_pair_or_die( '203.0.113.9', [ 'alias.example' ], 37 );
+    }
+    is_deeply( \%prepared_args,
+        {
+            host          => '203.0.113.9',
+            hosts         => ['alias.example'],
+            validity_days => 37,
+        },
+        'issue 547: direct WebSocket certificate preparation forwards host, SANs and lifetime' );
+
     my $generation_failure = sub {
         my ($message) = @_;
         no warnings qw(redefine prototype once);
@@ -498,6 +540,93 @@ sub _make_pair {
     IO::Socket::SSL::Utils::PEM_cert2file( $cert, $cert_file );
     IO::Socket::SSL::Utils::PEM_key2file( $key, $key_file );
     return ( $cert_file, $key_file );
+}
+
+# The paper tells the bridge truth (loop-back 11, CodeRabbit,
+# PR 557), node-free: the Guide and the bridge library's own
+# comments still carried the pre-547 account beside the true
+# one - a fixed one second reconnect, no lengthening backoff,
+# no disconnected surface, states running stale, close,
+# reconnecting - so a reader could believe either. Judged by
+# named false-claim shapes over whitespace-normalised text
+# (comment leaders stripped, so a claim wrapped across //
+# lines is one claim), never by whole-file wording: the true
+# "no fixed one-second loop" greens, because loop is not a
+# timer, reconnect or retry standing fixed. Synthetic false
+# and true strings prove the checker faults and forgives
+# before either real file is judged, and the positive half is
+# scoped to Connection Liveness alone, so the true account
+# elsewhere in the Guide cannot stand in for the section a
+# liveness reader lands on.
+{
+    my @false_shapes = (
+        [ 'a fixed one second timer, reconnect or retry',
+          qr/\bfixed (?:1|one)[ -]seconds? (?:timer|reconnect|retry)\b/i ],
+        [ 'a standing one second timer, reconnect or retry',
+          qr/\bstanding (?:1|one)[ -]seconds? (?:timer|reconnect|retry)\b/i ],
+        [ 'no lengthening backoff', qr/\bno lengthening backoff\b/i ],
+        [ 'no disconnected display, surface or state',
+          qr/\bno disconnected (?:display|surface|state)\b/i ],
+        [ 'states running stale, close, reconnecting with no disconnected',
+          qr/\bstale, close, reconnecting\b/i ],
+    );
+    my $normalise = sub {
+        my ($text) = @_;
+        $text //= '';
+        $text =~ s{^\s*//}{}gm;
+        $text =~ s/\s+/ /g;
+        return $text;
+    };
+    my $faults = sub {
+        my $text = $normalise->( $_[0] );
+        return map { $_->[0] } grep { $text =~ $_->[1] } @false_shapes;
+    };
+    is( scalar $faults->(
+            "the standing fixed 1 second timer;\n// the standing one second reconnect is armed. "
+              . 'There is no lengthening backoff and no disconnected display; '
+              . 'the states run stale, close, reconnecting, reconnected.' ),
+        scalar @false_shapes,
+        'premise: the checker faults every named false shape, wrapped comments included' );
+    is( scalar $faults->(
+            'There is no fixed one-second loop, and no silent one either: '
+              . 'the disconnected surface shows while the bridge is down, '
+              . 'the retry doubling with each failure and capped at 30 seconds; '
+              . 'the states run stale, disconnected, reconnecting, reconnected.' ),
+        0,
+        'premise: and forgives the true account whole, no fixed one-second loop included' );
+    my $root = Local::WebSocketProbe::repo_root();
+    my $read = sub {
+        my ($file) = @_;
+        open my $fh, '<', $file or return '';
+        local $/;
+        my $text = <$fh>;
+        close $fh;
+        return $text // '';
+    };
+    my $pod = $read->( File::Spec->catfile( $root, 'lib', 'Developer',
+        'Dashboard', 'Guide', 'WebSocket.pod' ) );
+    my $js = $read->( File::Spec->catfile( $root, 'share', 'public',
+        'js', 'websocket.js' ) );
+    ok( length $pod && !$faults->($pod),
+        'issue 547 paper: the Guide carries no pre-547 reconnect claim anywhere' )
+      or diag 'faults: ' . join( '; ', $faults->($pod) );
+    ok( length $js && !$faults->($js),
+        'issue 547 paper: and the bridge library comments carry none either' )
+      or diag 'faults: ' . join( '; ', $faults->($js) );
+    my ($liveness) =
+      $pod =~ /^=head1 Connection Liveness\s*$(.*?)(?:^=head1 |\z)/ms;
+    $liveness = $normalise->($liveness);
+    ok( length $liveness
+          && $liveness =~ /\b45 seconds\b/
+          && $liveness =~ /\bdisconnected\b/i
+          && $liveness =~ /\b(?:backoff|doubling)\b/i
+          && $liveness =~ /(?:\bcap\w*[^.]{0,60}\b(?:30|thirty)\b|\b(?:30|thirty)\b[^.]{0,60}\bcap)/i,
+        'issue 547 paper: Connection Liveness itself carries the true account - 45 seconds, disconnected, the doubling backoff and its 30 second cap' )
+      or diag 'section bytes ' . length $liveness;
+    like( $pod, qr/every failed TLS upgrade or handshake are counted/i,
+        'issue 547 paper: every failed TLS upgrade and handshake is counted' );
+    like( $pod, qr/logs the first event and each 64th event/i,
+        'issue 547 paper: logs sample the first and every 64th failure' );
 }
 
 # A real collector, ticking, whose run carries one large
@@ -1721,7 +1850,7 @@ sub _ac3_failure_names_certificate {
         my $ws_port  = Local::WebSocketProbe::free_port();
         $ws_port = Local::WebSocketProbe::free_port() while $ws_port == $web_port;
         Local::WebSocketProbe::set_web_config( $config,
-            { websocket_port => $ws_port } );
+            { websocket_port => $ws_port, ssl_validity_days => 37 } );
         my $manager = Developer::Dashboard::RuntimeManager->new(
             config => $config,
             files  => $files,
@@ -1962,9 +2091,14 @@ sub _ac3_failure_names_certificate {
             Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert_file, $key_file );
             1;
         };
+        my $regenerated_until = $not_after->($cert_file);
         ok( $slurp->($cert_file) ne $legacy_bytes && $regenerated_proved,
             "issue 547: $label, and the pair standing is a regenerated one that proves whole" )
           or diag 'proof death [' . ( $@ // '' ) . ']';
+        ok( defined $regenerated_until
+              && abs( $regenerated_until - ( time() + 37 * 86400 ) ) < 180,
+            "issue 547: $label, background regeneration honours the configured 37-day certificate lifetime" )
+          or diag 'not_after ' . ( $regenerated_until // 'unread' ) . ', expected near ' . ( time() + 37 * 86400 );
         ok( $legacy_pid && $listening->($web_port) && $listening->($ws_port),
             "issue 547: $label, with both ports listening behind it" );
         my $legacy_stopped = $legacy_pid ? eval { $manager->stop_web; 1 } : 0;
