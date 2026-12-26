@@ -279,6 +279,66 @@ my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
     is( $runtime_start_args{host}, '127.0.0.3',
         'issue 547: background web staging receives the same requested host' );
 
+    # A conflicting standing service is refused before SSL
+    # preparation can replace the certificate it is serving.
+    my ( $refusal_generation, $refusal_error ) = ( 0, '' );
+    {
+        no warnings qw(redefine prototype once);
+        local *Developer::Dashboard::RuntimeManager::running_web = sub { return undef };
+        local *Developer::Dashboard::RuntimeManager::_refuse_start_over_standing_record = sub {
+            die "standing dashboard service must be preserved\n";
+        };
+        local *Developer::Dashboard::Web::Server::get_ssl_cert_paths = sub {
+            return ( '/tmp/issue547-standing.crt', '/tmp/issue547-standing.key' );
+        };
+        local *Developer::Dashboard::Web::Server::generate_self_signed_cert = sub {
+            $refusal_generation++;
+            return '/tmp/issue547-standing.crt';
+        };
+        local *Developer::Dashboard::WebSocket::_prove_ssl_pair = sub {
+            return ( undef, 'issue547-standing-digest' );
+        };
+        local *Developer::Dashboard::RuntimeManager::_start_web_background = sub {
+            my ( $self, %args ) = @_;
+            $self->_refuse_start_over_standing_record( port => $args{port} );
+            return 4322;
+        };
+        eval { $runtime->start_web( host => '127.0.0.9', ssl => 1 ); 1 };
+        $refusal_error = $@ // '';
+    }
+    like( $refusal_error, qr/standing dashboard service must be preserved/,
+        'issue 547: a conflicting background start is refused' );
+    is( $refusal_generation, 0,
+        'issue 547: refusal happens before certificate preparation can replace the standing pair' );
+
+    # A fatal SSL companion must withdraw the foreground
+    # running record before the error leaves start_web.
+    my $cleared_failed_foreground = 0;
+    my $foreground_companion_error = '';
+    {
+        no warnings qw(redefine prototype once);
+        local $runtime->{app_builder} = sub { return bless {}, 'Local::Issue547::ForegroundProbe' };
+        local *Developer::Dashboard::RuntimeManager::_refuse_start_over_standing_record = sub { 1 };
+        local *Developer::Dashboard::RuntimeManager::_write_web_starting_record = sub { 1 };
+        local *Developer::Dashboard::RuntimeManager::_clear_own_web_starting_record = sub {
+            $cleared_failed_foreground++;
+            return 1;
+        };
+        local *Developer::Dashboard::RuntimeManager::_start_websocket_companion = sub {
+            die "required wss companion failed\n";
+        };
+        my $ran = eval {
+            local $ENV{DEVELOPER_DASHBOARD_WEB_SSL} = 1;
+            $runtime->start_web( foreground => 1, ssl => 1 );
+            1;
+        };
+        $foreground_companion_error = $@ // '' if !$ran;
+    }
+    like( $foreground_companion_error, qr/required wss companion failed/,
+        'issue 547: a fatal foreground companion failure remains visible' );
+    is( $cleared_failed_foreground, 1,
+        'issue 547: a fatal foreground companion failure clears its running record' );
+
     my $existing_companion = bless { start_calls => 0 },
       'Local::Issue547::CompanionProbe';
     $runtime->{websocket_server} = $existing_companion;
@@ -1049,6 +1109,34 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
     ok( !@$got, 'issue 547: a missing pair fails the re-proof' );
     like( $error, qr/^\Q$sentinel\E/,
         'issue 547: and the missing pair dies with the certificate sentinel, never a bare throw' );
+
+    # The serving setup must carry and enforce the digest from
+    # start(), including when the supervisor enters recovery.
+    my $setup_digest_seen;
+    {
+        no warnings qw(redefine prototype once);
+        local *IO::Socket::INET::new_from_fd = sub {
+            return bless {}, 'Local::Issue547::SetupSocket';
+        };
+        local *Local::Issue547::SetupSocket::blocking = sub { return 1 };
+        local *Developer::Dashboard::GoRoutine::context = sub { return '' };
+        local *Developer::Dashboard::WebSocket::_prove_ssl_pair = sub {
+            my ( $cert_path, $key_path, $expected_digest ) = @_;
+            $setup_digest_seen = $expected_digest;
+            return ( bless( {}, 'Local::Issue547::SSLContext' ), 'setup-digest' );
+        };
+        local *IO::Socket::SSL::SSL_Context::new = sub { return bless {}, 'Local::Issue547::SSLContext' };
+        my $setup_cfg = {
+            paths => $paths, listener_fd => 1, ctx_run => 'issue547-setup-test',
+            ssl => 1, ssl_cert_file => $cert, ssl_key_file => $key,
+            ssl_cert_digest => $digest, handshake_seconds => 1,
+        };
+        my $setup_state = Developer::Dashboard::WebSocket::_serve_setup($setup_cfg);
+        ok( $setup_state && $setup_state->{ssl_context},
+            'issue 547: TLS serving setup builds its context through certificate proof' );
+    }
+    is( $setup_digest_seen, $digest,
+        'issue 547: TLS serving setup re-proves the certificate digest established at start' );
 }
 
 # Certificate readings are freed on every road. A parsed
@@ -2015,7 +2103,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         # shim is no executable, and a bare name would be
         # searched again by whoever launched it.
         my $node = command_in_path_direct('node');
-        skip 'node and the jsdom staging (DD_JSDOM_NODE_MODULES, the t/1124 pattern), named prerequisites for the DOM cells, are not available on this leg', 5
+        skip 'node and the jsdom staging (DD_JSDOM_NODE_MODULES, the t/1124 pattern), named prerequisites for the DOM cells, are not available on this leg', 6
           if !$node || !$modules;
         my $dir       = tempdir( CLEANUP => 1 );
         my $page_file = File::Spec->catfile( $dir, 'page.html' );
@@ -2046,13 +2134,17 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
               && !$obs->{visibleAfterOpen},
             'issue 547: a successful open clears it again' )
           or diag $JSON->encode( $obs->{afterOpen} // {} );
+        ok( $obs->{afterClosed} && $obs->{afterClosed}{exists}
+              && !$obs->{visibleAfterClosed},
+            'issue 547: an explicit close clears the reconnect notice' )
+          or diag $JSON->encode( $obs->{afterClosed} // {} );
     }
 }
 
 # The bridge backoff, as behaviour over captured timers.
 SKIP: {
     my $node = command_in_path_direct('node');
-    skip 'node, named prerequisite for the bridge behaviour cells, is not available on this leg', 17 if !$node;
+    skip 'node, named prerequisite for the bridge behaviour cells, is not available on this leg', 18 if !$node;
     my $root   = Local::WebSocketProbe::repo_root();
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-backoff-driver.js' );
     my $lib    = File::Spec->catfile( $root, 'share', 'public', 'js', 'websocket.js' );
@@ -2109,8 +2201,38 @@ SKIP: {
     ok( ( $obs->{repeatTimers} // -1 ) == 0
           && !@{ $obs->{repeatLate} // ['unreported'] },
         'issue 547: and no retry stands, a late handler hears nothing' );
+    is( $obs->{postCloseCommandOutcome} // 'missing', 'connection',
+        'issue 547: a repeated close settles a command queued after the first close' );
     ok( ( $obs->{constructions} // 0 ) >= 9,
         'guard: the bridge keeps trying inside the cap, it does not give up' );
+}
+
+# A TLS handshake that consumes its entire budget is still a
+# failed TLS handshake and must appear in the same counter as
+# a terminal TLS error, before its socket is dropped.
+{
+    my $client = {
+        fd => 4811, phase => 'tls', accepted_at => 10,
+        subs => {}, sock => undef,
+    };
+    my $state = {
+        clients => { 4811 => $client },
+        producers => {}, tls_failures => 0,
+    };
+    my $warning = '';
+    {
+        no warnings qw(redefine prototype once);
+        local *Developer::Dashboard::WebSocket::_monotonic_now = sub { return 20 };
+        local $SIG{__WARN__} = sub { $warning .= join '', @_ };
+        Developer::Dashboard::WebSocket::_reap_handshakes(
+            { handshake_seconds => 5 }, $state );
+    }
+    is( $state->{tls_failures}, 1,
+        'issue 547: an expired TLS handshake increments TLS failure accounting' );
+    ok( !exists $state->{clients}{4811},
+        'issue 547: the timed-out TLS handshake is removed from the client table' );
+    like( $warning, qr/a TLS handshake timed out and the connection was dropped \(count 1\)/,
+        'issue 547: the timed-out TLS handshake is logged as a failure' );
 }
 
 # Criterion 3, the real background roads (Ryan, 20 Dec

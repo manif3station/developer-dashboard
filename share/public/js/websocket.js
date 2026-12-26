@@ -3005,8 +3005,15 @@
       Object.keys(subscriptions).forEach(function (identity) { D2WS.unsubscribe(identity); });
     },
     close: function () {
-      // A close called again from a closed handler changes no session.
-      if (closedByUser) return;
+      // A repeated close changes no session, but it still
+      // settles one-shot calls registered since the first close.
+      if (closedByUser) {
+        var repeatedPending = pendingRunCalls.slice();
+        for (var repeatedIndex = 0; repeatedIndex < repeatedPending.length; repeatedIndex++) {
+          repeatedPending[repeatedIndex].settleConnection();
+        }
+        return;
+      }
       // An explicit close settles every pending one-shot call
       // as a connection failure through the call's own
       // cleanup; the state handlers see nothing of it, so the

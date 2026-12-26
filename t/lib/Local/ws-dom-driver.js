@@ -124,6 +124,15 @@ setTimeout(() => {
   }
   obs.afterOpen = surface();
   obs.visibleAfterOpen = visible(obs.afterOpen);
+  const closing = sockets[sockets.length - 1];
+  if (closing) {
+    closing.readyState = 3;
+    if (closing.onerror) closing.onerror(new Error('scripted second failure'));
+    if (closing.onclose) closing.onclose();
+  }
+  window.D2WS.close();
+  obs.afterClosed = surface();
+  obs.visibleAfterClosed = visible(obs.afterClosed);
   process.stdout.write('OBS ' + JSON.stringify(obs) + '\n');
   window.close();
 }, 300);

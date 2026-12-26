@@ -184,6 +184,16 @@ const repeatTimers = timers.size;
 const repeatLate = [];
 lib.onstate((s) => repeatLate.push(String(s)));
 
+// A call can be registered after the first close. Repeating
+// close must still settle it locally instead of leaving it
+// pending behind the closedByUser guard.
+let postCloseCommandOutcome = 'pending';
+lib.runCommand('probe.after-close')
+  .then(() => { postCloseCommandOutcome = 'resolved'; })
+  .catch((err) => { postCloseCommandOutcome = String(err && err.kind || 'rejected'); });
+lib.close();
+
+Promise.resolve().then(() => Promise.resolve()).then(() => {
 process.stdout.write('OBS ' + JSON.stringify({
   endpoint: sockets.length ? sockets[0].url : null,
   constructions: sockets.length,
@@ -204,4 +214,6 @@ process.stdout.write('OBS ' + JSON.stringify({
   repeatB,
   repeatTimers,
   repeatLate,
+  postCloseCommandOutcome,
 }) + '\n');
+});

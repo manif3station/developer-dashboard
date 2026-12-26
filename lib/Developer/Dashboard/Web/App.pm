@@ -8192,7 +8192,7 @@ sub _top_chrome_html {
     var node = document.getElementById('bridge-disconnected');
     if (!node) return;
     if (state === 'disconnected') node.hidden = false;
-    else if (state === 'open' || state === 'reconnected') node.hidden = true;
+    else if (state === 'open' || state === 'reconnected' || state === 'closed') node.hidden = true;
   });
   D2WS.connect({ port: __WS_PORT__ });
   D2WS.subscribe('ws:collectors', function(frame) {

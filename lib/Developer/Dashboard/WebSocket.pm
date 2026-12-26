@@ -456,6 +456,7 @@ sub start {
             ssl          => $self->{ssl},
             ssl_cert_file => $ssl_cert_file,
             ssl_key_file  => $ssl_key_file,
+            ssl_cert_digest => $ssl_cert_digest,
             listener_fd  => fileno($listener),
             chan_registry => $self->{chan_registry},
             chan_setup    => $chan_setup,
@@ -1404,17 +1405,8 @@ sub _serve_setup {
     # every client in silence.
     my $ssl_context;
     if ( $cfg->{ssl} ) {
-        require IO::Socket::SSL;
-        $ssl_context = eval {
-            IO::Socket::SSL::SSL_Context->new(
-                SSL_server    => 1,
-                SSL_cert_file => $cfg->{ssl_cert_file},
-                SSL_key_file  => $cfg->{ssl_key_file},
-            );
-        };
-        die CERTIFICATE_DEATH . "websocket certificate $cfg->{ssl_cert_file} and its key are unusable together: "
-          . ( $@ || IO::Socket::SSL::errstr() || 'the pair does not load' ) . "\n"
-          if !$ssl_context;
+        ( $ssl_context ) = _prove_ssl_pair(
+            $cfg->{ssl_cert_file}, $cfg->{ssl_key_file}, $cfg->{ssl_cert_digest} );
     }
 
     return {
@@ -4228,7 +4220,12 @@ sub _reap_handshakes {
         next if $now - $client->{accepted_at} < $bound;
         push @stalled, $client;
     }
-    _drop_client( $cfg, $state, $_ ) for @stalled;
+    for my $client (@stalled) {
+        _note_counted( $state, 'tls_failures',
+            'a TLS handshake timed out and the connection was dropped' )
+          if ( $client->{phase} // '' ) eq 'tls';
+        _drop_client( $cfg, $state, $client );
+    }
     return;
 }
 

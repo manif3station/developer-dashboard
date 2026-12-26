@@ -191,7 +191,12 @@ sub start_web {
         # a later stop proves it instead of guessing from a
         # title. Best effort beside the serve itself.
         eval { $self->{files}->write( 'web_pid', "$$\n" ); 1; };
-        $self->_start_websocket_companion;
+        my $companion_started = eval { $self->_start_websocket_companion; 1 };
+        if ( !$companion_started ) {
+            my $companion_error = $@ || 'the websocket companion did not start';
+            $self->_clear_own_web_starting_record;
+            die $companion_error;
+        }
         my $result    = eval { $server->run };
         my $run_error = $@;
         $self->_stop_companion_before_web_end;
@@ -211,6 +216,13 @@ sub start_web {
     return $running->{pid}
       if $running
       && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl );
+
+    # Refuse over a standing service before SSL preparation can
+    # rewrite the certificate files that service is using.
+    $self->_refuse_start_over_standing_record(
+        port => $port,
+        ( defined $args{starter_pid} ? ( prepared_starter_pid => $args{starter_pid} ) : () ),
+    );
 
     # Issue 547 criterion 3: a background SSL start prepares
     # the dashboard pair in this parent, before any child
