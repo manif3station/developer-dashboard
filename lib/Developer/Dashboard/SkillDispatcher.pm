@@ -19,7 +19,7 @@ use JSON::XS qw(decode_json);
 use Developer::Dashboard::JSON qw(json_encode_with_options);
 use Capture::Tiny qw(capture);
 use File::Basename qw(dirname basename);
-use Scalar::Util qw(refaddr);
+use Scalar::Util qw(blessed refaddr);
 use Time::HiRes ();
 use Symbol qw(gensym);
 use bytes ();
@@ -1563,6 +1563,8 @@ sub _cache_all_skill_nav_pages {
 
 # _skill_page_response(%args)
 # Loads one skill page and optionally hands it to the web app renderer.
+# Safe reads remain available in no-editor mode; a code-bearing skill page is
+# refused before rendering can execute it.
 # Input: skill name, skill path, route id, and optional app plus request metadata.
 # Output: response array reference.
 sub _skill_page_response {
@@ -1575,6 +1577,23 @@ sub _skill_page_response {
     };
     return [ 404, 'text/plain; charset=utf-8', "Skill bookmark '$args{route_id}' not found\n" ] if !$page;
     if ( $args{app} && ($page->{meta}{source_format} || '') eq 'raw-url' ) {
+        # Issue 546: a raw-URL skill route removes caller parameters while
+        # redirecting. Refuse a supplied token first so CODE cannot be
+        # stripped before the destination's gate sees it.
+        my $has_caller_token = 0;
+        for my $params ( $args{query_params} || {}, $args{body_params} || {} ) {
+            my $caller_token = $params->{token};
+            next if !defined $caller_token;
+            if ( ref($caller_token) eq 'ARRAY' ) {
+                $has_caller_token = 1 if grep { defined $_ && $_ ne '' } @{$caller_token};
+            }
+            elsif ( !ref($caller_token) && $caller_token ne '' ) {
+                $has_caller_token = 1;
+            }
+            last if $has_caller_token;
+        }
+        return Developer::Dashboard::Web::App::_transient_code_token_response()
+          if $has_caller_token;
         my $target = _merge_saved_url_query(
             $page->{meta}{raw_url},
             { %{ $args{query_params} || {} }, %{ $args{body_params} || {} } },
@@ -1612,6 +1631,12 @@ sub _skill_page_response {
     $mode ||= 'render';
 
     my $app = $args{app};
+    return $app->_no_editor_shell_or_standing
+      if blessed($app)
+      && $app->can('_editor_disabled')
+      && $app->_editor_disabled
+      && ref( $page->{meta}{codes} ) eq 'ARRAY'
+      && @{ $page->{meta}{codes} };
     $page = $app->_decorate_skill_page_routes($page);
     my $page_path = $args{path};
     $page_path = '/app/' . $page->{id} if !$page_path;

@@ -555,6 +555,12 @@ sub _handle_send {
         return;
     }
     my $producer = $resolved;
+    my $settings = Developer::Dashboard::Config->for_paths( $cfg->{paths} )->web_settings;
+    if ( $settings->{no_editor} ) {
+        _send_refusal( $state, $client, $form,
+            'Send refused: read-only no-editor mode blocks command input' );
+        return;
+    }
     if ( $producer->{kind} ne 'cmd' || $producer->{internal_status} ) {
         _send_refusal( $state, $client, $form, "Send refused: '$form' takes no input" );
         return;
@@ -2382,6 +2388,16 @@ sub _route_subscription {
         }
         _flush_client( $state, $client );
         return;
+    }
+    if ( ( $parsed->{kind} eq 'cmd' && $parsed->{command} ne 'd2.ws.status' )
+        || $parsed->{kind} eq 'attach' ) {
+        my $settings = Developer::Dashboard::Config->for_paths( $cfg->{paths} )->web_settings;
+        if ( $settings->{no_editor} ) {
+            _queue_subscription_refusal( $client, $raw,
+                'Subscription refused: read-only no-editor mode blocks command subscriptions' );
+            _flush_client( $state, $client );
+            return;
+        }
     }
     # The built-in status command's identity is canonicalised in
     # _cmd_identity, so the parse here already carries it.
