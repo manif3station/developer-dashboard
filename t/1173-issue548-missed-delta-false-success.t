@@ -54,7 +54,7 @@ use Developer::Dashboard::Web::App;
 # (exactly 3 skips on Windows, where exit cells red until a
 # native exit-code read exists); the JS cells judge wherever
 # node stands, bounded by the driver's own watchdog rather than
-# a GNU timeout binary (exactly 16 skips without node, named in
+# a GNU timeout binary (exactly 17 skips without node, named in
 # the skip line). A leg that skips a cell has not judged it.
 #
 # Missed delta: one shared collectors producer, and a new
@@ -1281,12 +1281,74 @@ SKIP: {
     }
 }
 
+# A native exit-status read that throws must stay an unknown status all the
+# way through the command tick and the closing envelope. The exact envelope
+# is passed to the JavaScript driver below so the client judges this server
+# output, not a separately assembled example.
+my $native_failure_wire;
+{
+    my $pid = 987654320;
+    my $reads = 0;
+    my $warning = '';
+    my $client = {};
+    my $producer = {
+        kind            => 'cmd',
+        command         => 'ws548.native-read-failure',
+        name            => 'ws548.native-read-failure',
+        identity        => 'native-read-failure',
+        run_id          => 'issue548-native-read-failure',
+        subscribers     => { test => $client },
+        pid             => $pid,
+        offset          => 0,
+        exit_seen_at    => Time::HiRes::time() - 3,
+        output_moved_at => Time::HiRes::time() - 3,
+        partial         => '',
+    };
+    no warnings qw(redefine once);
+    local $^O = 'MSWin32';
+    local *Developer::Dashboard::WebSocket::is_windows = sub { 1 };
+    local *Developer::Dashboard::WebSocket::process_exited = sub { 1 };
+    local *Developer::Dashboard::WebSocket::_poll_tail = sub { return; };
+    local *Developer::Dashboard::WebSocket::_queue_text = sub {
+        $native_failure_wire = $_[1];
+        return;
+    };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return; };
+    local *Developer::Dashboard::WebSocket::_collect_ended_producer = sub { return 0; };
+    local *Developer::Dashboard::WebSocket::_detach_all = sub { return; };
+    local *Developer::Dashboard::WebSocket::_close_producer_files = sub { return; };
+    local *Developer::Dashboard::WebSocket::_forget_producer = sub { return; };
+    local *Developer::Dashboard::GoRoutine::process_exit_code = sub {
+        $reads++;
+        die "synthetic native exit-status read failure\n";
+    };
+    local $SIG{__WARN__} = sub { $warning .= join '', @_ };
+
+    Developer::Dashboard::GoRoutine::_keep_spawn_handle($pid);
+    Developer::Dashboard::WebSocket::_tick_command( {}, {}, $producer );
+
+    my $closing = eval { $JSON->decode($native_failure_wire) };
+    ok( $reads == 1 && $warning =~ /synthetic native exit-status read failure/,
+        'native exit-status exception is logged during the command tick' );
+    ok( $closing && ( $closing->{kind} // '' ) eq 'closing'
+          && ( $closing->{payload} // '' ) eq
+            "Command 'ws548.native-read-failure' finished - exit status could not be read, stream ended"
+          && exists $closing->{exit_code} && !defined $closing->{exit_code}
+          && exists $closing->{signal} && !defined $closing->{signal},
+        'native exit-status exception produces a closing envelope with both fields null' )
+      or diag( defined $native_failure_wire ? $native_failure_wire : 'no closing envelope captured' );
+    is( Developer::Dashboard::GoRoutine::release_child($pid), 1,
+        'the synthetic native child registry entry is released after the pin' );
+}
+
 # D. The JS half, fake transport, fields alone deciding.
 SKIP: {
-    skip 'node is not available on this leg: JS cells NOT judged here', 16 if !command_in_path('node');
+    skip 'node is not available on this leg: JS cells NOT judged here', 17 if !command_in_path('node');
     my $driver  = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-run-command-exit-driver.js' );
     my $libfile = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
-    my ( $out, $err ) = capture { system( 'node', $driver, $libfile ) };
+    my ( $out, $err ) = capture {
+        system( 'node', $driver, $libfile, $native_failure_wire // '' );
+    };
     my %obs;
     for my $line ( split /\n/, $out // '' ) {
         next if $line !~ /^OBS (\S+) (\{.*\})$/;
@@ -1337,6 +1399,15 @@ SKIP: {
     ok( ( $r->{kind} // '' ) eq 'error'
           && ( $r->{message} // '' ) =~ /exit status could not be read/,
         'JS: the real unknown-status closing rejects error naming the unread status' )
+      or diag $JSON->encode($c);
+    $c = $obs{nativeReadFailureWire} || {};
+    $r = $c->{rejected} || {};
+    ok( $c->{settles} == 1 && !defined $c->{resolved}
+          && ( $r->{kind} // '' ) eq 'error'
+          && ( $r->{message} // '' ) =~ /exit status could not be read/
+          && !$r->{hasExitCode} && !$r->{hasSignal}
+          && ( $r->{output} // '' ) eq "alpha one\nalpha two",
+        'JS: the native-read exception closing rejects error without inventing status fields' )
       or diag $JSON->encode($c);
     $c = $obs{fieldless} || {};
     ok( $c->{settles} == 1 && ( $c->{resolved} // '' ) eq $output && !$c->{rejected},
@@ -1453,6 +1524,8 @@ SKIP: {
     ok( !defined $code && $reads == 1 && !$exception
           && $warning =~ /synthetic native exit-status read failure/,
         'native exit-status failure is logged and returned as unknown, not thrown' );
+    is( Developer::Dashboard::GoRoutine::release_child($pid), 1,
+        'the direct native-read pin releases its synthetic child registry entry' );
 }
 
 # Malformed collector configuration keeps the last valid managed projection,
@@ -1573,7 +1646,10 @@ names a non-zero code or a signal, exit 0 stands word for word,
 and D2WS.runCommand resolves only exit_code 0, rejecting kind
 failed with exitCode or signal and the output preserved. The Windows-only
 fast-child pin checks that native spawn retains its process handle before
-resume, while the malformed-config status pin keeps canonical priority order.
+resume. A throwing native exit-status read is driven through the command tick;
+its exact closing envelope is passed to the JavaScript driver, which must
+reject it as an unread-status error without inventing a code or signal. The
+malformed-config status pin keeps canonical priority order.
 
 =head1 WHY IT EXISTS
 
@@ -1589,7 +1665,9 @@ the JS driver lets the fields alone decide. Hidden collector
 visibility is tested as a legitimate empty projection, distinct
 from a temporarily unavailable builder. A malformed collector
 entry keeps the empty-payload guard conservative because the
-server cannot prove that the projection is empty.
+server cannot prove that the projection is empty. The native API exception
+pin joins the wrapper, command tick, wire envelope and JavaScript settlement
+in one assertion chain, so a local undef cannot stand in for protocol proof.
 
 =head1 WHEN TO USE
 
