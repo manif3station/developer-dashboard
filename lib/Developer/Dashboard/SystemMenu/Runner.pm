@@ -2237,14 +2237,19 @@ sub _noted_pid {
     return $pid;
 }
 
-# _end_own_orphan($self, $worker_file)
+# _end_own_orphan($self, $worker_file, $retain_items)
 # Ends the worker a dead watcher left, read from the run's own
 # worker file. A watcher killed inside its start, after the
 # worker entered and before it could note the pid, leaves the
 # file saying starting: the instance record then names that
 # worker, and it is ours exactly because our watcher was the
 # one starting - a yielded watcher notes none, never starting
-# standing.
+# standing. When shutdown is unconfirmed, the optional flag
+# keeps its items file even after the worker has been ended.
+# Input: runner object, worker-state path, and optional true
+#        flag to retain the items file after confirmed cleanup.
+# Output: true when the named worker and family have ended,
+#         false when ownership or cleanup remains unconfirmed.
 # _note_unreadable($file): a live noted pid whose token is
 # absent or whose row cannot be read. Such identity is
 # unproven: defer restoration, never signal it or duplicate it.
@@ -2260,15 +2265,25 @@ sub _note_unreadable {
     return ( !$row || !defined $row->{start_token} ) ? 1 : 0;
 }
 sub _end_own_orphan {
-    my ( $self, $file ) = @_;
+    my ( $self, $file, $retain_items ) = @_;
     my $items = _watch_state_read( $file . '.items' ); chomp $items;
     require Time::HiRes;
     my $pid = _noted_pid($file);
-    if ( !$pid && _watch_state_read($file) =~ /\A([0-9]+) ([^\s]+)/ ) {
+    if ( !$pid && _watch_state_read($file) =~ /\A([0-9]+)(?: ([^\s]*))?/ ) {
         my ( $noted, $token ) = ( $1 + 0, $2 );
         if ( $noted != $$ && process_running($noted) ) {
-            my $row = eval { Developer::Dashboard::GoRoutine::process_row($noted) };
-            return 0 if !$row || !defined $row->{start_token};
+            return 0 if !defined $token || $token eq '';
+            my $row;
+            my $read_ok = eval {
+                $row = Developer::Dashboard::GoRoutine::process_row($noted);
+                1;
+            };
+            if ( !$read_ok || !$row || !defined $row->{start_token} ) {
+                my $error = $@ || "process row was unavailable\n";
+                warn "system menu worker identity could not be confirmed: $error";
+                return 0;
+            }
+            return 0 if $row->{start_token} ne $token;
         }
     }
     # Recheck between note and any signal (551): identity that
@@ -2293,7 +2308,7 @@ sub _end_own_orphan {
     if ( !$pid || $pid == $$ || !process_running($pid) ) {
         my $killed = $kill_stands->(@saved);
         return 0 if @{$killed} && !$self->_family_gone_within( $killed, 5 );
-        unlink $items if $items;
+        unlink $items if $items && !$retain_items;
         return 1;
     }
     # 551: the family verdict is never discarded. An unclosed
@@ -2320,7 +2335,7 @@ sub _end_own_orphan {
       && ( _noted_pid($file) || 0 ) == $pid;
     if ( ( _noted_pid($file) || 0 ) != $pid ) {
         return 0 if !$finish_named_family->( @{$family}, @saved );
-        unlink $items if $items;
+        unlink $items if $items && !$retain_items;
         return 1;
     }
     if ( !$self->_signal_worker( $pid, 'TERM' ) ) {
@@ -2330,7 +2345,7 @@ sub _end_own_orphan {
         # before TERM. Its captured family remains our cleanup
         # responsibility even though the worker itself is gone.
         return 0 if !$finish_named_family->( @{$family}, @saved );
-        unlink $items if $items;
+        unlink $items if $items && !$retain_items;
         return 1;
     }
     my $until = Time::HiRes::time() + 3;
@@ -2348,7 +2363,7 @@ sub _end_own_orphan {
     Time::HiRes::sleep(0.05)
       while process_running($pid) && Time::HiRes::time() < $gone;
     return 0 if !$self->_member_gone($pid);
-    unlink $items if $items;
+    unlink $items if $items && !$retain_items;
     return 1;
 }
 
@@ -2412,12 +2427,22 @@ sub _start_watched {
         return ( undef, undef, 1 );
     }
     if ( $items && !@{$items} ) { rmdir $dir; return ( undef, undef, 1 ) }
+    my $service_row = Developer::Dashboard::GoRoutine::process_row($$);
+    if ( $self->_token_mode ne 'none'
+        && ( !$service_row || !defined $service_row->{start_token}
+          || $service_row->{start_token} eq '' ) )
+    {
+        print STDERR "system menu could not start: service identity could not be confirmed\n";
+        rmdir $dir;
+        return ( undef, undef, 1 );
+    }
     my $snapshot = {
         config         => $self->{config},
         platform       => $self->{platform},
         worker_command => $self->{worker_command},
         indicators     => \@indicators,
         service        => $$,
+        service_token  => $service_row ? $service_row->{start_token} : undef,
         verdict        => $watch->{verdict},
         worker         => $watch->{worker},
         watcher        => $watch->{watcher},
@@ -2425,7 +2450,7 @@ sub _start_watched {
         shutdown       => $watch->{shutdown},
         state          => $watch->{state},
     };
-    my $encoded = eval { JSON::XS->new->utf8->canonical->encode($snapshot) };
+    my $encoded = eval { json_encode_with_options( $snapshot, utf8 => 1 ) };
     if ( !defined $encoded ) {
         print STDERR "system menu could not start and the dashboard serves without it: $@";
         rmdir $dir;
@@ -2447,8 +2472,8 @@ sub _start_watched {
     if ( !_note_pid( $watch->{watcher}, $watch->{pid}, $watch->{pid_token} ) ) {
         print STDERR "system menu watcher identity note could not be written; "
           . "the dashboard serves without the menu\n";
-        $self->_stop_watcher($watch);
-        return ( undef, undef, 1 );
+        my $stopped = $self->_stop_watcher($watch);
+        return $stopped ? ( undef, undef, 1 ) : ( $watch, undef, 1 );
     }
     $watch->{monitor} = eval {
         my @inc = map { "-I$_" } grep { !ref && length } @INC;
@@ -2517,7 +2542,7 @@ sub monitor_main {
     my $monitor_stopping = 0;
     $SIG{TERM} = sub { $monitor_stopping = 1 };
     my $ending = sub {
-        return $monitor_stopping || !_service_alive( $state->{service} )
+        return $monitor_stopping || !_service_alive( $state->{service}, $state->{service_token} )
           || _stopping_requested($state);
     };
     my $backoff = 1;
@@ -2564,17 +2589,39 @@ sub monitor_main {
             elsif ( !_note_pid( $state->{watcher}, $new ) ) {
                 print STDERR "system menu replacement watcher identity note could not be written; "
                   . "restoration is deferred\n";
-                _watch_state_write( $state->{stopping_file}, "stopping\n" );
                 my $row = eval { Developer::Dashboard::GoRoutine::process_row($new) };
+                print STDERR "system menu replacement watcher identity lookup failed: $@"
+                  if $@;
                 my $member = { pid => $new, start_token => $row ? $row->{start_token} : undef };
-                $self->_signal_member( $member, 'TERM' )
-                  if $self->_member_identity($member) eq 'stands';
-                $self->_bounded_reap($new);
-                if ( $self->_member_identity($member) eq 'stands' ) {
+                my $identity = $self->_member_identity($member);
+                if ( $identity eq 'stands' ) {
+                    $self->_signal_member( $member, 'TERM' );
+                    $self->_bounded_reap($new);
+                }
+                $identity = $self->_member_identity($member);
+                if ( $identity eq 'stands' ) {
                     $self->_signal_member( $member, 'KILL' );
                     $self->_bounded_reap($new);
                 }
-                last;
+                $identity = $self->_member_identity($member);
+                while ( !$ending->() && ( $identity eq 'stands' || $identity eq 'unreadable' ) ) {
+                    if ( $identity eq 'stands' ) {
+                        $self->_signal_member( $member, 'KILL' );
+                        $self->_bounded_reap($new);
+                    }
+                    else {
+                        print STDERR
+                          "system menu replacement watcher identity remains unconfirmed; "
+                          . "no second watcher will start until cleanup is confirmed\n";
+                    }
+                    Time::HiRes::sleep(0.1);
+                    $identity = $self->_member_identity($member);
+                }
+                last if $ending->();
+                my $until = Time::HiRes::time() + $backoff;
+                Time::HiRes::sleep(0.05)
+                  while Time::HiRes::time() < $until && !$ending->();
+                next;
             }
             last if $ending->();
             $backoff = 1 if Time::HiRes::time() - $since >= 60;
@@ -2585,12 +2632,12 @@ sub monitor_main {
         Time::HiRes::sleep(0.1);
     }
     _cleanup_watch_dir_after_service_death($state)
-      if !_service_alive( $state->{service} )
+      if !_service_alive( $state->{service}, $state->{service_token} )
       && !_stopping_requested($state);
     exit 0;
 }
 
-# _process_zombie($pid) / _service_alive($pid)
+# _process_zombie($pid) / _service_alive($pid, $captured_token)
 # A zombie row is a dead process its parent never reaped,
 # whatever kill 0 says.
 sub _process_zombie {
@@ -2599,8 +2646,12 @@ sub _process_zombie {
     return $row && ( $row->{state} || '' ) =~ /\AZ/ ? 1 : 0;
 }
 sub _service_alive {
-    my ($pid) = @_;
-    return process_running($pid) && !_process_zombie($pid);
+    my ( $pid, $captured_token ) = @_;
+    return 0 if !process_running($pid) || _process_zombie($pid);
+    return 1 if !defined $captured_token || $captured_token eq '';
+    my $row = Developer::Dashboard::GoRoutine::process_row($pid);
+    return 1 if !$row || !defined $row->{start_token};
+    return $row->{start_token} eq $captured_token ? 1 : 0;
 }
 
 # _cleanup_watch_dir_after_service_death($state)
@@ -2677,7 +2728,7 @@ sub watcher_main {
     my $stopping = 0;
     $SIG{TERM} = sub { $stopping = 1 };
     $SIG{INT}  = sub { $stopping = 1 };
-    my $service_gone = sub { !_service_alive( $state->{service} ) };
+    my $service_gone = sub { !_service_alive( $state->{service}, $state->{service_token} ) };
     # One ending judgement for every loop and wait below:
     # signal, stopping file, or service gone.
     my $ending = sub { $stopping || _stopping_requested($state) || $service_gone->() };
@@ -2787,10 +2838,14 @@ sub watcher_main {
     my $had_worker = $self->{menu_pid} ? 1 : 0;
     my $stopped    = eval { $self->stop };
     my @final = map { $_->{pid} }
-      grep { $self->_member_identity($_) eq 'stands' } @{$known_family};
-    terminate_process( $_, 'KILL' ) for @final;
-    $self->_family_gone_within( \@final, 5 ) if @final;
-    my $code = $had_worker && !$stopped ? 2 : 0;
+      grep {
+          my $identity = $self->_member_identity($_);
+          $identity eq 'stands' || $identity eq 'unreadable';
+      } @{$known_family};
+    terminate_process( $_->{pid}, 'KILL' )
+      for grep { $self->_member_identity($_) eq 'stands' } @{$known_family};
+    my $family_gone = @final ? $self->_family_gone_within( \@final, 5 ) : 1;
+    my $code = ( $had_worker && !$stopped ) || !$family_gone ? 2 : 0;
     _watch_state_write( $state->{shutdown}, "$code\n" ) if $state->{shutdown};
     exit $code;
 }
@@ -2855,8 +2910,10 @@ sub _stop_watcher {
             return 1 if $self->_token_mode eq 'none';
             return defined $own_token && defined $record_token && $record_token eq $own_token;
         };
-        eval {
-            my $arbiter_fh = $self->_take_arbiter_bounded or return;
+        my $arbiter_fh;
+        my $clear_ok = eval {
+            $arbiter_fh = $self->_take_arbiter_bounded;
+            die "arbiter unavailable\n" if !$arbiter_fh;
             my ( $record, $record_token, $spawning ) =
               $self->_read_instance_record( $self->_instance_lock_path );
             if ( $record
@@ -2869,8 +2926,15 @@ sub _stop_watcher {
                     $record_clear_failed = 1;
                 }
             }
-            close $arbiter_fh;
+            close $arbiter_fh or die "close arbiter failed: $!\n";
+            1;
         };
+        if ( !$clear_ok ) {
+            my $error = $@ || "unknown record-clear failure\n";
+            $record_clear_failed = 1;
+            print STDERR "system menu instance record clear failed: $error";
+            close $arbiter_fh if $arbiter_fh;
+        }
     };
     if ( $monitor_proven->() ) {
         my $until = Time::HiRes::time() + 3;
@@ -2895,12 +2959,28 @@ sub _stop_watcher {
       && $self->_identity_state( $watch->{pid}, $watch->{pid_token} ) eq 'stands';
     return 0 if !$pid && _note_unreadable( $watch->{watcher} );
     my $orphan_refused = 0;
+    my $verdict;
+    my $shutdown_confirmed = sub {
+        my $final = _watch_state_read( $watch->{shutdown} );
+        return 0 if !defined $final || $final !~ /\A([0-9]+)\n?\z/;
+        return $1 == 0 ? 1 : 0;
+    };
     if ( !$pid ) {
         # A token mismatch names nobody: never the bare pid.
         my $note4 = _watch_state_read( $watch->{worker} );
-        $orphan_refused = !( $self->_end_own_orphan( $watch->{worker} ) // 1 );
-        if ( !$orphan_refused && defined $note4 && $note4 =~ /\A([0-9]+)/ ) {
-            $clear_record->($note4);
+        if ( !$shutdown_confirmed->() ) {
+            # A dead watcher cannot publish a verdict after death.
+            # End only the worker whose own note proves identity,
+            # but retain items and record for diagnosis or retry.
+            $orphan_refused = !( $self->_end_own_orphan( $watch->{worker}, 1 ) // 1 );
+            $verdict = 2;
+        }
+        else {
+            $orphan_refused = !( $self->_end_own_orphan( $watch->{worker} ) // 1 );
+            if ( !$orphan_refused && defined $note4 && $note4 =~ /\A([0-9]+)/ ) {
+                $clear_record->($note4);
+            }
+            $verdict = $orphan_refused ? 2 : 0;
         }
     }
     my $identity_still = sub {
@@ -2911,8 +2991,17 @@ sub _stop_watcher {
         my $again = _noted_pid( $watch->{watcher} );
         return $again && $again == $pid;
     };
-    my $verdict;
-    if ($pid && !$identity_still->()) { $verdict = 2 }
+    if ( $pid && !$identity_still->() ) {
+        $verdict = 2;
+        my $watcher_gone = !process_running($pid);
+        if ( !$watcher_gone ) {
+            my $exited = Developer::Dashboard::GoRoutine::process_exited($pid);
+            $watcher_gone = $exited || _process_zombie($pid);
+        }
+        if ($watcher_gone) {
+            $orphan_refused = !( $self->_end_own_orphan( $watch->{worker}, 1 ) // 1 );
+        }
+    }
     if ($pid && !defined $verdict) {
         kill 'TERM', $pid;
         my $until = Time::HiRes::time() + 40;
@@ -2931,6 +3020,7 @@ sub _stop_watcher {
                 # worker an orphan behind a success verdict.
                 my $final = _watch_state_read( $watch->{shutdown} );
                 if ( !defined $final || $final !~ /\A([0-9]+)\n?\z/ || $1 != 0 ) {
+                    $orphan_refused = !( $self->_end_own_orphan( $watch->{worker}, 1 ) // 1 );
                     $verdict = 2;
                     last;
                 }
@@ -2948,6 +3038,7 @@ sub _stop_watcher {
             kill 'KILL', $pid if $identity_still->();
             my $final = _watch_state_read( $watch->{shutdown} );
             if ( !defined $final || $final !~ /\A([0-9]+)\n?\z/ || $1 != 0 ) {
+                $orphan_refused = !( $self->_end_own_orphan( $watch->{worker}, 1 ) // 1 );
                 $verdict = 2;
             }
             else {
@@ -3020,7 +3111,7 @@ sub _stop_watcher {
     }
     # Refusal retains note and state for retry, never success.
     return 0 if $orphan_refused || $standing_refused || $record_clear_failed;
-    return 0 if $pid && ( !defined $verdict || $verdict != 0 );
+    return 0 if defined $verdict && $verdict != 0;
     my $final_note = _watch_state_read( $watch->{worker} );
     $clear_record->($final_note) if $own_worker;
     return 0 if $record_clear_failed;
