@@ -16,6 +16,7 @@ use Local::WebSocketProbe;
 
 use Developer::Dashboard::Collector;
 use Developer::Dashboard::IndicatorStore;
+use Developer::Dashboard::JSON qw(json_encode);
 use Developer::Dashboard::Platform qw(command_in_path);
 use Developer::Dashboard::Web::App;
 
@@ -1351,6 +1352,71 @@ my $sync_attempts = 0;
         'the new subscriber does not receive the stale last payload' );
     ok( $producer->{owed_snapshot},
         'a changed empty projection owes the next full broadcast to existing tabs' );
+}
+
+{
+    my $alpha = { prog => 'alpha', alias => 'A', status => 'ok', state => 'running' };
+    my $beta  = { prog => 'beta',  alias => 'B', status => 'ok', state => 'running' };
+    my $producer = {
+        kind          => 'collectors',
+        identity      => 'ws:collectors',
+        subscribers   => { 10 => {} },
+        last_rows     => {
+            alpha => json_encode($alpha),
+            beta  => json_encode($beta),
+        },
+        last_order    => [ 'alpha', 'beta' ],
+        last_payload  => {
+            array => [ $alpha, $beta ],
+            hash  => { alpha => $alpha, beta => $beta },
+        },
+        owed_snapshot => 0,
+        last_check    => 0,
+        run_id        => 'issue548-order-only',
+    };
+    my $state = { producers => { 'ws:collectors' => $producer } };
+    my $client = {
+        fd               => 4243,
+        peer_is_loopback => 1,
+        subs             => {},
+        ended_subs       => {},
+    };
+    my @sent;
+    my @broadcasts;
+    my $ordered_payload = {
+        array  => [ $beta, $alpha ],
+        hash   => { alpha => $alpha, beta => $beta },
+        status => {},
+    };
+    no warnings 'redefine';
+    local *Developer::Dashboard::WebSocket::_status_payload = sub {
+        return $ordered_payload;
+    };
+    local *Developer::Dashboard::WebSocket::_stamp_output = sub { return };
+    local *Developer::Dashboard::WebSocket::_queue_envelope = sub {
+        push @sent, [@_];
+        return;
+    };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    local *Developer::Dashboard::WebSocket::_broadcast = sub {
+        push @broadcasts, [@_];
+        return;
+    };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { wide_open => 0 }, $state, $client, 'ws:collectors', undef, undef, undef
+    );
+    is_deeply( [ map { $_->{prog} } @{ $sent[0][2]{array} } ], [ 'beta', 'alpha' ],
+        'the joining tab receives the changed collector order' );
+    ok( $producer->{owed_snapshot},
+        'an order-only joining snapshot owes a full broadcast to existing tabs' );
+    $real_tick_collectors->( {}, $state, $producer );
+    is( scalar @broadcasts, 1,
+        'the next collector tick broadcasts an order-only projection change' );
+    is( $broadcasts[0][3], 1,
+        'the order-only projection is sent as a full snapshot' );
+    is_deeply( [ map { $_->{prog} } @{ $producer->{last_payload}{array} } ],
+        [ 'beta', 'alpha' ],
+        'the shared collector baseline records the new order after broadcast' );
 }
 
 {

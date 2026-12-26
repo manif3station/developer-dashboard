@@ -798,12 +798,13 @@ failed result, a new subscription waits for the next truthful tick. An
 unavailable or failed snapshot does not erase the last valid collector rows.
 A successful empty projection clears those rows, including when all collectors
 are removed or platform visibility rules hide the last row. When the
-configured collector projection changes, the status response and prompt
-summary caches are invalidated even if indicator synchronisation reports no
-new data. The WebSocket command bridge preserves output and reports the
-process exit code or signal in its closing envelope; only a numeric exit code
-of zero is success. See [Developer::Dashboard::Guide::WebSocket](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AWebSocket) for the
-stream protocol and lifecycle.
+configured collector projection changes, including an order-only change, a
+full snapshot reconciles existing tabs. The status response and prompt summary
+caches are invalidated even if indicator synchronisation reports no new data.
+The WebSocket command bridge preserves output and reports the process exit code
+or signal in its closing envelope; only a numeric exit code of zero is success.
+See [Developer::Dashboard::Guide::WebSocket](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AWebSocket) for the stream protocol and
+lifecycle.
 
 Stop the local app and collector loops:
 

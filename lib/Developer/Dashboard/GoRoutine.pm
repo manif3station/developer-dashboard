@@ -3330,9 +3330,36 @@ released, and 0 when the id is invalid or not tracked. Throws:
 nothing.
 
 The exit status is not collected and cannot be recovered
-afterwards; a caller that needs it waits with C<wait_process>
-instead. On POSIX the registry stays empty, as described under
-L</reap_child>, and the call returns 0.
+afterwards; a caller that needs status can read it with
+C<child_exit_code> before release, or use C<wait_process> when a
+blocking collection is appropriate. On POSIX the registry stays
+empty, as described under L</reap_child>, and the call returns 0.
+
+=head2 child_exit_code
+
+Not exported: call it as
+C<Developer::Dashboard::GoRoutine::child_exit_code>. Reads the
+exit code of a tracked spawned child without waiting for it.
+
+Takes: a process id. Returns: the numeric exit code after the
+native exit check confirms that the child has finished. Returns
+C<undef> when the pid is invalid or untracked, when the child is
+still running, or when the kept process handle or native read is
+unavailable. It never invents an exit code and does not release the
+child handle.
+
+On Windows the process handle is kept by the spawn registry so the
+exit code remains readable after process termination. Read the code
+before calling C<release_child>, because release drops that handle.
+On POSIX the registry is empty; use C<wait_process> to collect the
+child and read its status.
+
+Example:
+
+  my $code = Developer::Dashboard::GoRoutine::child_exit_code($pid);
+  if (defined $code) {
+      print "child exited with $code\n";
+  }
 
 =head2 terminate_process
 

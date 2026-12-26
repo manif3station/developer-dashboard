@@ -7,6 +7,8 @@ for the next truthful tick, which sends the complete projection to all tabs.
 Unavailable results do not erase rows from connected pages. A successful empty
 projection is truthful and clears its rows, including when all collectors are
 removed or platform visibility rules hide the last row.
+When collector ordering changes without changing any row content, the next tick
+sends a full snapshot so connected tabs adopt the new order.
 
 The HTTP status response and prompt summary also depend on the configured
 collector projection. A projection change invalidates both cached values even

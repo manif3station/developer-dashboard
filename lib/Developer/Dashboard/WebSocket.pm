@@ -2551,12 +2551,16 @@ sub _route_subscription {
             # while an unavailable payload above sends nothing and
             # leaves that debt for the next truthful tick.
             my $rows = _payload_rows($payload);
+            my $order = _payload_order($payload);
             if ( keys %{ $producer->{subscribers} } == 1 ) {
                 $producer->{last_payload}  = $payload;
                 $producer->{last_rows}     = $rows;
+                $producer->{last_order}    = $order;
                 $producer->{owed_snapshot} = 0;
             }
-            elsif ( _rows_differ( $rows, $producer->{last_rows} ) ) {
+            elsif ( _rows_differ( $rows, $producer->{last_rows} )
+                || _order_differs( $order, _producer_order($producer) ) )
+            {
                 # The fresh snapshot stands ahead of the baseline
                 # the open tabs hold. A row that moves back
                 # inside this tick second is byte-identical to
@@ -2593,7 +2597,8 @@ sub _route_subscription {
 # _new_collectors_producer($cfg, $parsed)
 # Builds the all-collectors status producer: one shared producer
 # for the ws:collectors identity, carrying the rows it last
-# published so its tick can push only the rows that move.
+# published and their order so its tick can push row changes or
+# reconcile a changed projection with a full snapshot.
 # Input: configuration and the parsed subscription.
 # Output: producer record.
 sub _new_collectors_producer {
@@ -2605,6 +2610,7 @@ sub _new_collectors_producer {
         subscribers   => {},
         last_empty_at => undef,
         last_rows     => {},
+        last_order    => [],
         last_payload  => undef,
         owed_snapshot => 0,
         last_check    => time(),
@@ -2911,6 +2917,49 @@ sub _payload_rows {
         $rows{$name} = json_encode( $payload->{hash}{$name} );
     }
     return \%rows;
+}
+
+# _payload_order($payload)
+# Returns collector names in the exact order of the status array,
+# falling back to sorted hash keys for a legacy or partial payload.
+# Input: status payload hash reference.
+# Output: array reference of collector names.
+sub _payload_order {
+    my ($payload) = @_;
+    my $array = ref($payload) eq 'HASH' ? $payload->{array} : undef;
+    if ( ref($array) eq 'ARRAY' ) {
+        return [ map { $_->{prog} } grep {
+            ref($_) eq 'HASH' && defined $_->{prog} && !ref $_->{prog}
+        } @{$array} ];
+    }
+    return [ sort keys %{ _payload_rows( ref($payload) eq 'HASH' ? $payload : {} ) } ];
+}
+
+# _producer_order($producer)
+# Reads the established order baseline, deriving it from the last
+# payload or row map when an older producer record has no order field.
+# Input: collectors producer record.
+# Output: array reference of collector names.
+sub _producer_order {
+    my ($producer) = @_;
+    return $producer->{last_order}
+      if ref( $producer->{last_order} ) eq 'ARRAY';
+    return _payload_order( $producer->{last_payload} )
+      if ref( $producer->{last_payload} ) eq 'HASH';
+    return [ sort keys %{ $producer->{last_rows} || {} } ];
+}
+
+# _order_differs($order, $baseline)
+# Determines whether two ordered collector name lists differ.
+# Input: two array references of collector names.
+# Output: true when their lengths or corresponding names differ.
+sub _order_differs {
+    my ( $order, $baseline ) = @_;
+    return 1 if @{$order} != @{$baseline};
+    for my $index ( 0 .. $#{$order} ) {
+        return 1 if $order->[$index] ne $baseline->[$index];
+    }
+    return 0;
 }
 
 # _rows_differ($rows, $baseline)
@@ -3586,6 +3635,14 @@ sub _tick_collectors {
     if ( $producer->{owed_snapshot} ) {
         $producer->{owed_snapshot} = 0;
         $producer->{last_rows}     = $rows;
+        $producer->{last_order}    = _payload_order($payload);
+        _broadcast( $state, $producer, $payload, 1 );
+        return;
+    }
+    my $order = _payload_order($payload);
+    if ( _order_differs( $order, _producer_order($producer) ) ) {
+        $producer->{last_rows}  = $rows;
+        $producer->{last_order} = $order;
         _broadcast( $state, $producer, $payload, 1 );
         return;
     }
@@ -3593,6 +3650,7 @@ sub _tick_collectors {
     my @names_last = sort keys %{ $producer->{last_rows} };
     if ( "@names_now" ne "@names_last" ) {
         $producer->{last_rows} = $rows;
+        $producer->{last_order} = $order;
         _broadcast( $state, $producer, $payload, 1 );
         return;
     }

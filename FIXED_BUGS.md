@@ -6,9 +6,10 @@
   leaving connected tabs with stale rows, and a new tab could receive an older
   snapshot. The stream now treats unavailable status data as non-destructive,
   applies successful empty projections, and owes existing tabs a full update
-  after a joining snapshot differs from the shared baseline. Command status
-  reads also retry across the output-confirmation window when an early
-  non-blocking read is unknown.
+  after a joining snapshot differs from the shared baseline. Order-only
+  projection changes now reconcile existing tabs with a full snapshot.
+  Command status reads also retry across the output-confirmation window when
+  an early non-blocking read is unknown.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card
@@ -201,14 +202,6 @@
   drop.
 
 ## 6.59
-
-- A WebSocket subscription could replace the shared collector baseline before
-  the next tick, leaving existing tabs stale; empty or failed snapshots could
-  also wipe their rows. Subscriptions now preserve the shared baseline and
-  invalid snapshots do not erase valid state. Collector configuration changes
-  invalidate cached status responses and prompt summaries, and command stream
-  closing envelopes preserve exit status so failed or unknown outcomes are not
-  reported as success.
 - A truncated or malformed UTF-8 collector label could make the compiled
   prompt engine read past the string terminator while deciding tmux status
   width. The length helper now validates each byte before advancing, counts
