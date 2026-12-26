@@ -238,15 +238,30 @@ file that was being read and then could not be.
 
 =head2 Attaching to a standing run
 
-  ws:attach:<name>:<dotted.command>
+  ws:attach:<name>:<dotted.command>[#<attempt-id>]
 
 The attach form names a colon-form command id - a name and a command, and
 no arguments. It claims nothing about the run it joins, so it can join the
 run standing under that name and command and can never replace it or start
 one. An attach carrying an arguments part is refused, as is one with no
 command, and an attach finding no standing run is refused by name with no
-run created for it. This is the spelling the page bridge resumes a named
-command with after a reconnect, and a raw client may send it directly.
+run created for it. A repeated bridge attach can carry a decimal attempt id
+after C<#>; when the command name contains a literal C<#>, it uses
+C<?attach_attempt_id=E<lt>decimal idE<gt>> instead. In either form, the id
+is correlation metadata, not command input. A refusal echoes the exact
+attach identity. The C<attach_attempt_id> field is optional; some refusal
+paths do not include it. Raw clients correlate through the echoed attach
+identity when the field is absent, so a delayed refusal cannot answer a
+later restoration attempt. Raw clients may omit the id for command names
+without C<#>. This is the spelling the page bridge resumes a named command
+with after a reconnect, and a raw client may send it directly.
+
+When the page bridge redeclares a named command, it tags that request with
+a private declaration correlation id. The server acknowledges the accepted
+producer run id with that same correlation id before streaming new output.
+Output queued by an earlier run cannot confirm the redeclaration while that
+acknowledgement is outstanding, and a late acknowledgement for an older
+declaration is ignored.
 
 =head2 Sending input to a command
 
@@ -414,7 +429,7 @@ It defines one global, C<D2WS>, and offers a page this:
 
 =item * C<D2WS.resubscribe(identity)> - subscribes again on the live connection, re-priming the stream as described above.
 
-=item * C<D2WS.send(identity, text)> - sends input to a command subscription the page holds, in the send frame described under Sending Input to a Command; a refusal arrives enveloped under the identity it answers, so it is delivered to that subscription alone, never as a bare connection-level frame. The boolean is the local socket's C<readyState> and nothing more: true where the socket stood open locally and the frame was handed to it, which is no proof the frame went on the wire, arrived, or was accepted, and true even where the server then refuses the send; false where the socket was not open and nothing was handed over. A failed send is never queued and never dropped silently; the caller decides what to do with the false.
+=item * C<D2WS.send(identity, text)> - sends input to a command subscription the page holds, in the send frame described under Sending Input to a Command; a refusal arrives enveloped under the identity it answers, so it is delivered to that subscription alone, never as a bare connection-level frame. The boolean reports whether the local socket accepted the frame: true where the socket stood open locally and the frame was handed over, which is no proof the frame went on the wire, arrived, or was accepted by the server, and true even where the server then refuses the send; false where the socket was not open or its declaration or shared attach has not yet been transmitted on the successor during stale recovery. A deduplicated entry becomes sendable after its shared attach is transmitted. A failed send is never queued and never dropped silently; the caller decides what to do with the false.
 
 =item * C<D2WS.onstate(callback)> - registers a state hook. The hooks fire as the connection's state changes, across a drop and a reconnect. A hook registered after the connection already has a state is told the current state immediately, so a consumer initialised late is never left waiting for a transition that already happened; a hook registered before the first state hears the states as they come. A user close clears the remembered state, so a hook registered after a close hears nothing until the next state fires.
 
@@ -482,6 +497,14 @@ names the subscription the frame belongs to or answers,
 C<payload> carries the line or the JSON value, and every
 frame answering a subscription also carries a C<kind> field
 saying what the frame is:
+
+Producer frames also carry C<run_id>, a server-generated identifier
+containing the server generation and producer sequence. The browser reads
+C<run_id> and C<identity> from the wire envelope, not from application payload.
+Within one server generation, it tracks the newest producer sequence for each
+named command group, so an earlier spelling's delayed frame cannot confirm a
+later declaration after a newer spelling's run has been observed, even if the
+earlier spelling's run was not previously seen.
 
 =over 4
 
@@ -596,25 +619,38 @@ accepted C<send>, are silent.
 
 The wire layer, for a hand-rolled client: a text message is decoded once,
 strictly, and routed to the subscription router; invalid UTF-8 is closed
-with code 1007 and never routed. A binary message is received and left at
+with code 1007 and never routed. Both that close and a client-initiated
+close use the bounded draining path, so backpressure cannot discard the
+close after one partial flush. A client close is echoed with its original
+status and reason payload. A binary message is received and left at
 that - bytes, never UTF-8 judged, no binary verb exists - and one
 connection can hold many subscriptions; fragmentation and continuation
 frames are assembled, a lone continuation is accepted, and a new data
 frame discards a partial message; a ping is answered with a pong, and a
 pong stamps the received clock, which is its whole job; a close is answered
-best-effort with an empty close frame, its status and reason not echoed -
-one flush attempt, then the socket drops, so a blocked or partial write can
-leave that answer unsent; a reserved opcode, any RSV bit, an unmasked
+with the received status and reason echoed, or an empty payload when the
+client sent none; a malformed one-byte close payload gets a bounded 1002
+protocol-error close instead of being echoed. The transport remains in the
+bounded draining phase until the close is written or its deadline passes.
+Reserved close statuses are rejected with a bounded 1002 close, and invalid
+UTF-8 close reasons with a bounded 1007 close; valid status and reason bytes
+are echoed unchanged. A reserved opcode,
+any RSV bit, an unmasked
 client frame and a non-zero 64-bit length high word are each a silent drop,
 no close frame sent and no error named on the wire, exactly as a frame
 beyond the 4,194,304 byte cap on both the declared frame payload and the
 reassembled message is. Control frames are at most 125 bytes and never
-fragmented. The close frames the server sends are that empty answer, the
-1007 close for invalid UTF-8 text (each one flush, then the drop), and the
-two loud bounded closes under L<Connection Liveness>: 4001 for liveness
-eviction and 4002 for output overflow, which drain behind whole buffered
-frames instead. Files, logs and command lines are decoded once at the
-boundary; invalid sequences become U+FFFD with valid text around them
+fragmented. Server close frames are drained behind whole buffered frames:
+the echoed client close, 1007 for invalid UTF-8 text, and the two loud
+bounded closes under L<Connection Liveness>, 4001 for liveness eviction
+and 4002 for output overflow. Files, logs and command lines are decoded once at the
+boundary; ordinary peer closes cannot displace pending 4001 or 4002 drains,
+and a pending output-overflow latch keeps its 4002 classification even when a
+peer close or invalid text frame arrives next. Invalid text without a prior
+output-loss latch still closes with 1007. At a mixed drain cap, the oldest
+ordinary drain is selected before a priority drain. Only server-detected liveness eviction and
+output overflow can claim drain priority; an echoed peer status of 4001 or
+4002 remains an ordinary close. Invalid sequences become U+FFFD with valid text around them
 intact, and a character split across a tail read is held as bytes until it
 decodes whole. A valid non-ASCII collector name roundtrips and routes, and
 an unknown name gets the standing refusal correctly encoded. Command input
@@ -663,27 +699,31 @@ supplied, and an C<AbortSignal> is honoured.
 =head1 Connection Liveness
 
 The server keeps every connection speaking, and reclaims one that has
-stopped. The bound is 45 seconds in production, with a beat at a third of
-it, 15 seconds. It is a constructor seam only, C<liveness_seconds> in
+stopped. The bound is 45 seconds in production. The protocol ping and
+application heartbeat use a beat of C<min(liveness_seconds / 3, 15 seconds)>.
+It is a constructor seam only, C<liveness_seconds> in
 L<Developer::Dashboard::WebSocket>: no configuration key sets it, the
 production server always runs 45, and 0 disables the drop, the protocol
 ping and the heartbeat together.
 
+Elapsed-time checks use the monotonic clock, so a wall-clock adjustment
+cannot make a healthy connection appear silent or postpone its eviction.
 Two clocks stand. The sent clock: on an open connection, a liveness frame
-is queued when 15 whole seconds have passed since the last queued text
-frame, enveloped like every other frame under the reserved identity
-C<ws:liveness>, its payload an object carrying a rising sequence number.
+is queued when monotonic elapsed time since the last queued text frame
+reaches the same capped beat, enveloped like every other frame under the
+reserved identity C<ws:liveness>, its payload an object carrying a rising
+sequence number.
 Only a queued text frame stamps that clock, so an inbound-only connection
 still receives beats and a connection busy with text receives none.
-Queued is not arrived: the clock is whole seconds, up to one second early,
-and the flush may not move the frame at once. The reserved identity is not
-subscribable; asking for it is refused. Browser JavaScript cannot see a
+Queued is not arrived: the flush may not move the frame at once. The reserved
+identity is not subscribable; asking for it is refused. Browser JavaScript cannot see a
 protocol ping, so this envelope alone holds off the page stale clock.
 
 The received clock is stamped at accept, at handshake open and on every
-frame, pong included. After a beat of received silence the server sends a
-protocol ping, at most once per beat; a browser pongs it itself. No frame
-for the bound evicts the client inside the bound plus one loop tick: its
+frame, pong included. After the same capped beat of received silence the
+server sends a protocol ping, at most once per beat; a browser pongs it
+itself. No frame for the bound evicts the client inside the bound plus one
+loop tick: its
 subscriptions leave their producers, empty producers take the idle stamp,
 and the slot returns at once, while the transport drains its whole-frame
 backlog and a close frame with application code 4001 and reason
@@ -697,8 +737,12 @@ delivering or leaving a silent hole. Handshake, open and draining phases
 are each bounded by the client cap; past the draining cap the oldest
 draining transport is dropped for the new one.
 
-The bridge tracks when the connection last carried a frame and reports it
-stale through the state hooks after 45 seconds of silence, then closes an
+Both the protocol ping and application heartbeat use a beat capped at 15
+seconds even when an embedding caller widens C<liveness_seconds>, keeping
+the browser's own stale clock below its 45-second threshold. The bridge
+tracks when the connection last carried a
+frame and reports it stale through the state hooks after 45 seconds of
+silence, then closes an
 open socket in the same tick rather than leaving it permanent; a later
 frame does not clear that close. A close event withheld by the transport
 is completed locally once per socket at five seconds. The standing close
@@ -709,9 +753,29 @@ a stale close, a 4001 eviction or a 4002 overflow ends there, its handlers
 kept, so no side-effect command repeats unasked; the exact read-only
 C<ws:cmd@d2.ws.status> alone replays, named attach and collector entries
 replay as before, and an ordinary drop retires nothing. Only a fresh page
-declaration sends a retired short form again. Under heavy congestion a
-live connection can read stale while the server counts it healthy; the
-three-beat threshold is what absorbs ordinary bursts.
+declaration sends a retired short form again. A declaration made
+synchronously by a stale-state listener is marked before that listener runs
+and is replayed on the successor socket; a declaration made by a
+reconnected-state listener is sent once, without a second replay send.
+An explicit resubscribe of a live long-form command from a stale-state
+listener also replays its requested spelling, not an attach to the old run.
+Reviving an unsubscribed sibling that had rejoined through a shared attach
+clears its old rejoin mark, so a later reconnect declares the revived spelling
+instead of attaching it to the old run. A stale resubscribe of a live named
+command also clears its prior close snapshot before explicit retirement, so
+the successor declares the requested spelling even when the old socket emits
+no terminal event.
+An explicit close advances the connection session, so a delayed terminal
+event from an older, detached socket cannot arm recovery for a later
+connection. The session is checked again after close-state callbacks run, so
+a callback that closes and reconnects while close is published cannot let the
+old completion arm a retry in the new session.
+After an open or reconnected-state callback returns, replay proceeds only if
+the same socket remains attached and open. If the callback closes and replaces
+it, the retired handler cannot send or mark subscription state for the
+successor.
+Under heavy congestion a live connection can read stale while the server
+counts it healthy; the three-beat threshold is what absorbs ordinary bursts.
 
 =head1 Sharing: One Producer Per Identity
 

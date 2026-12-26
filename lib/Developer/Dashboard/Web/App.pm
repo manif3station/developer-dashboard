@@ -5940,7 +5940,7 @@ sub _editor_guide_html {
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
       . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2, then CODE3 upward</li></ol>'
-      . '<p>Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.</p>'
+      . '<p>Every section named in the section list that is not on this page yet carries a purpose line there.</p>'
       . '<h3>How saving works</h3>'
       . '<p>' . $saving . '</p>'
       . '</aside>';
