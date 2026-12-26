@@ -1094,6 +1094,9 @@ SKIP: {
         { config => $config, prompt => { indicators => $indicators } } );
     like( $different_indicator_error // '', qr/malformed indicator status.*issue548-job-name/,
         'status validation checks the configured indicator name when it differs from the job name' );
+    ok( !Developer::Dashboard::WebSocket::_collectors_visible_configured(
+            { status_host => { config => $config, prompt => { indicators => $indicators } } } ),
+        'visibility guard finds a corrupt status at the configured indicator name' );
     unlink $different_indicator_status
       or die "cannot remove $different_indicator_status: $!";
     {

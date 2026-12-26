@@ -3708,10 +3708,14 @@ sub _collectors_visible_configured {
         if ( !@inventory ) {
             my $paths = $store->{paths};
             return 1 if !$paths || !$paths->can('indicators_roots');
+            my $record_name = ref($indicator) eq 'HASH'
+              && defined $indicator->{name} && $indicator->{name} ne ''
+              ? $indicator->{name}
+              : $job->{name};
             my $corrupt = 0;
             for my $root ( $paths->indicators_roots ) {
                 my $file = File::Spec->catfile(
-                    $root, $job->{name}, 'status.json' );
+                    $root, $record_name, 'status.json' );
                 next if !-e $file;
                 my $record = eval { $store->_read_indicator_file_uncached($file) };
                 return 1 if $@;

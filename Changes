@@ -184,7 +184,9 @@ Unreleased
     when a new subscriber receives a snapshot. Empty builder
     windows do not wipe existing tabs, valid hidden and deleted
     collector projections converge, malformed config or missing
-    managed inventory cannot authorise deletion, macOS menu
+    managed inventory cannot authorise deletion, configured
+    indicator names are used consistently by status validation and
+    visibility checks, macOS menu
     visibility follows the payload builder, malformed indicator
     records still report payload failures, and command closings
     report their real exit code or signal so the browser rejects

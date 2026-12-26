@@ -406,7 +406,9 @@ signal; status-bearing closings resolve only with exit code zero, while the
 legacy fieldless ordinary-finished closing still resolves. Malformed
 collector configuration cannot authorise removal of managed indicator rows;
 unavailable managed inventory is treated the same way, and rows remain until
-a valid configuration and inventory are available. On macOS there
+a valid configuration and inventory are available. Configured indicator
+names are used consistently by status validation and visibility checks, and
+layered status validation stops after the first valid record. On macOS there
 is no perlbrew fallback, but no Perl need
 stand first either: the Homebrew packages, C<perl> among them, are
 installed first and that Perl is preferred, so the minimum stops the run
