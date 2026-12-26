@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Issue 766: WebSocket hook execution blocked the serving loop, and hook
+  results with repeated basenames could overwrite earlier layers. Hooks now
+  run asynchronously, WebSocket output follows layer order, and duplicate
+  result keys remain unique across all layers.
+
 - Issue 595: Windows owner-only ACL requests encoded unflagged native path and
   account bytes as Latin-1, changing characters outside ASCII before
   PowerShell read them, and redirected icacls and whoami output was parsed as

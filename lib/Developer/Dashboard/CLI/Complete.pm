@@ -53,7 +53,7 @@ sub complete {
         @candidates = qw(enable disable);
     }
     else {
-        @candidates = _subcommand_candidates( $words[1] || '' );
+        @candidates = _subcommand_candidates( defined $words[1] ? $words[1] : '' );
     }
 
     if ( $current =~ /^-/ && $index >= 2 ) {

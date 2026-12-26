@@ -1,0 +1,672 @@
+#!/usr/bin/env perl
+
+use strict;
+use warnings;
+
+use Capture::Tiny qw(capture);
+use Cwd qw(abs_path);
+use JSON::XS qw(decode_json);
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use Time::HiRes qw(sleep);
+use lib "$Bin/../lib";
+
+use Developer::Dashboard::CLI::Complete;
+use Developer::Dashboard::CLI::Skills;
+use Developer::Dashboard::CLI::Suggest;
+use Developer::Dashboard::CLI::Which;
+use Developer::Dashboard::InternalCLI;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SkillDispatcher;
+use Developer::Dashboard::SkillManager;
+use Developer::Dashboard::WebSocket;
+use Test::More;
+
+my $repo_root = abs_path( File::Spec->catdir( $Bin, '..' ) );
+my $bin       = File::Spec->catfile( $repo_root, 'bin', 'd2' );
+my $home      = tempdir( CLEANUP => 1 );
+my $state     = tempdir( CLEANUP => 1 );
+local $ENV{HOME}                           = $home;
+local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state;
+delete $ENV{DEVELOPER_DASHBOARD_MAIN_GATE};
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
+my $manager  = Developer::Dashboard::SkillManager->new( paths => $paths );
+my $dispatch = Developer::Dashboard::SkillDispatcher->new( paths => $paths );
+my $skill    = $paths->skill_root('zero-skill');
+my $nested   = $paths->skill_root('foo');
+my $cli_root = ( $paths->cli_roots )[-1];
+
+# write_runnable($path, $body)
+# Creates one executable Perl fixture at the requested path, making its parent
+# directories first and checking every file operation.
+# Input: absolute fixture path and Perl body text.
+# Output: the created fixture path.
+sub write_runnable {
+    my ( $path, $body ) = @_;
+    my ( undef, $directory ) = File::Spec->splitpath($path);
+    make_path($directory) if !-d $directory;
+    open my $fh, '>', $path or die "Unable to write $path: $!";
+    print {$fh} "#!$^X\nuse strict;\nuse warnings;\n", $body;
+    close $fh or die "Unable to close $path: $!";
+    chmod 0755, $path or die "Unable to chmod $path: $!";
+    return $path;
+}
+
+my $skill_command = write_runnable(
+    File::Spec->catfile( $skill, 'cli', '0' ),
+    q{print "skill-zero:@ARGV\n";},
+);
+my $skill_hook = write_runnable(
+    File::Spec->catfile( $skill, 'cli', '0.d', '00-marker.pl' ),
+    q{print "skill-hook-zero\n";},
+);
+my $nested_command = write_runnable(
+    File::Spec->catfile( $nested, 'skills', 'bar', 'cli', '0' ),
+    q{print "nested-zero:@ARGV\n";},
+);
+my $top_command = write_runnable(
+    File::Spec->catfile( $cli_root, '0' ),
+    q{print "top-zero:@ARGV\n";},
+);
+my $top_hook = write_runnable(
+    File::Spec->catfile( $cli_root, '0.d', '00-marker.pl' ),
+    q{print "top-hook-zero\n";},
+);
+my $outside_command = write_runnable(
+    File::Spec->catfile( $home, '.developer-dashboard', 'outside-command' ),
+    q{print "outside-command-marker\n";},
+);
+write_runnable(
+    File::Spec->catfile( $home, '.developer-dashboard', 'outside-command.d', '00-marker.pl' ),
+    q{print "outside-hook-marker\n";},
+);
+my $ordinary_top = write_runnable(
+    File::Spec->catfile( $cli_root, 'ordinary-top' ),
+    q{print "ordinary-top:@ARGV\n";},
+);
+my $ordinary_command = write_runnable(
+    File::Spec->catfile( $skill, 'cli', 'ordinary' ),
+    q{print "ordinary-command:@ARGV\n";},
+);
+my $ordinary_hook = write_runnable(
+    File::Spec->catfile( $skill, 'cli', 'ordinary.d', '00-marker.pl' ),
+    q{print "ordinary-skill-hook\n";},
+);
+my $skill_init = write_runnable(
+    File::Spec->catfile( $skill, 'cli', '__init__' ),
+    q{print "skill-init-control\n";},
+);
+
+# Whole command-identity census (fixed/unreachable/out, per issue 766):
+# Fixed: SkillDispatcher dispatch, exec_command, execute_hooks,
+# _execute_hooks_streaming, command_path, command_spec, command_hook_paths and
+# _command_spec; Skills::_skills_action_exec; Which's run_which target shift,
+# _locate_target, _custom_target, _custom_command_path and
+# _command_hook_files; Suggest top-level and skill enumeration; Complete's
+# command-0 namespace; WebSocket's command producer and hook road. Public d2
+# checks both the command and per-command hook roots before a path join. Tests
+# directly cover the hook executors and Which hook-file lookup; their parent
+# public roads exercise the other internal seats.
+# Out: Which::_locate_skill_target handles only dotted skill targets, so the
+# top-level token 0 falls through to _custom_target. Which::_builtin_target
+# has no 0 mapping, proven by InternalCLI::canonical_helper_name('0') below.
+# Other built-in help and helper maps resolve named built-ins, not custom
+# command identities. GREEN controls: bin/d2 argv extraction is defined-aware;
+# dotted command splitting uses exact empty checks; public d2 0 and
+# d2 zero-skill.0 are exercised below.
+# WebSocket syntax parsing rejects only empty and accepts the dotted 0 token.
+# SkillManager::_cli_command_details retains 0, proven through public usage JSON.
+# AC2's command `list` seat is the `cli` inventory in `d2 skills usage ... -o
+# json`; `d2 skills list` enumerates installed skills, not their commands.
+# Nested foo.bar.0 is proven separately. Private CLI hooks are the `cli/0.d`
+# marker and both hook executors are directly pinned. The private built-in
+# helper directory is `cli/dd`, not the public `dd` command; the bare-skill
+# `cli/__init__` fallback is a separate route; `.d` is a suffix on a named
+# command's hook-directory (`cli/0.d`), not evidence about standalone `.d`.
+# Tests below pin those exact shapes without treating them as command 0.
+# WebSocket hook parity is explicit in AC1. The command-0 hook and an ordinary
+# command hook are both pinned, so an implementation cannot special-case 0.
+# Issue 661 reserved-name protection is for file/page identifiers: its
+# t/1211-issue661-filename-nfc-reserved.t covers CON, COM/LPT forms,
+# trailing-dot/space and other saved page identifiers, not CLI command tokens.
+# The generic command path segment validator admits 0. Ordinary command,
+# private-dd, __init__, the proven `cli/0.d` hook suffix and exact
+# empty/undefined controls remain green. Standalone `.d` is not pinned.
+# Public top-level traversal is pinned because AC3 and Requirement 5 explicitly
+# preserve traversal controls. A command beside the public cli root and its
+# matching hook directory must not be reached through `d2 ../outside-command`
+# or `d2 which`.
+
+my $spec = $dispatch->command_spec( 'zero-skill', '0' );
+ok( $spec && $spec->{cmd_path} eq $skill_command, 'command_spec resolves the real cli/0 file' );
+is( $dispatch->command_path( 'zero-skill', '0' ), $skill_command, 'command_path returns the real cli/0 file' );
+is_deeply( [ $dispatch->command_hook_paths( 'zero-skill', '0' ) ], [ $skill_hook ], 'hook path lookup finds cli/0.d' );
+
+my $skill_result = $dispatch->dispatch( 'zero-skill', '0', 'arg' );
+ok( !$skill_result->{error}, 'dispatch accepts command name 0' ) or diag $skill_result->{error};
+like( $skill_result->{stdout} // '', qr/^skill-hook-zero$/m, 'dispatch runs the command-0 hook marker' );
+like( $skill_result->{stdout} // '', qr/^skill-zero:arg$/m, 'dispatch runs command 0 with its argument marker' );
+ok( exists $skill_result->{hooks}{'00-marker.pl'}, 'dispatch reports the command-0 hook result' );
+my $direct_hooks = $dispatch->execute_hooks( 'zero-skill', '0' );
+ok( exists $direct_hooks->{hooks}{'00-marker.pl'}, 'direct execute_hooks accepts command name 0' );
+like( $direct_hooks->{hooks}{'00-marker.pl'}{stdout} // '', qr/^skill-hook-zero$/m,
+    'direct execute_hooks runs the anchored command-0 hook marker' );
+my $stream_hooks = $dispatch->_execute_hooks_streaming( 'zero-skill', '0', [$skill] );
+ok( exists $stream_hooks->{hooks}{'00-marker.pl'}, 'direct streaming-hook road accepts command name 0' );
+like( $stream_hooks->{hooks}{'00-marker.pl'}{stdout} // '', qr/^skill-hook-zero$/m,
+    'direct streaming-hook road runs the anchored command-0 marker' );
+
+my $ordinary_result = $dispatch->dispatch( 'zero-skill', 'ordinary', 'control-arg' );
+ok( !$ordinary_result->{error}, 'ordinary command control still dispatches' ) or diag $ordinary_result->{error};
+like( $ordinary_result->{stdout} // '', qr/^ordinary-command:control-arg$/m, 'ordinary command control retains its arguments' );
+
+is( scalar(Developer::Dashboard::PathRegistry::validated_path_segments('0')), 1,
+    'the general path-segment validator accepts literal command name 0' );
+my $private_skills_helper = Developer::Dashboard::InternalCLI::helper_path( paths => $paths, name => 'skills' );
+like( $private_skills_helper, qr{[\\/]cli[\\/]dd[\\/]skills\z}, 'built-in skills helper stays under the private cli/dd namespace' );
+is( Developer::Dashboard::InternalCLI::canonical_helper_name('dd'), '', 'dd namespace is not a public built-in command name' );
+is( Developer::Dashboard::InternalCLI::canonical_helper_name('0'), '', 'command 0 is not a built-in helper mapping' );
+
+my ( $bare_skill_stdout, $bare_skill_stderr, $bare_skill_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'zero-skill' );
+};
+is( $bare_skill_exit >> 8, 0, 'bare skill command still reaches its __init__ self-script control' );
+like( $bare_skill_stdout, qr/^skill-init-control$/m, 'bare skill command runs the anchored __init__ marker' );
+
+my $nested_spec = $dispatch->command_spec( 'foo', 'bar.0' );
+ok( $nested_spec && $nested_spec->{cmd_path} eq $nested_command, 'nested foo.bar.0 command resolves by its command tail' );
+my $nested_result = $dispatch->dispatch( 'foo', 'bar.0', 'nested-arg' );
+ok( !$nested_result->{error}, 'nested command tail 0 dispatches' ) or diag $nested_result->{error};
+like( $nested_result->{stdout} // '', qr/^nested-zero:nested-arg$/m, 'nested command 0 receives its anchored argument marker' );
+
+my $suggest = Developer::Dashboard::CLI::Suggest->new( paths => $paths, manager => $manager );
+ok( scalar( grep { $_ eq '0' } $suggest->top_level_candidates ), 'top-level candidate enumeration includes 0' );
+ok( scalar( grep { $_ eq 'zero-skill.0' } $suggest->skill_commands('zero-skill') ), 'skill command enumeration includes zero-skill.0' );
+ok( scalar( grep { $_ eq 'foo.bar.0' } $suggest->skill_commands('foo') ), 'nested command enumeration includes foo.bar.0' );
+like( $suggest->unknown_command_message('00'), qr/^  d2 0$/m, 'top-level suggestion names command 0' );
+like( $suggest->unknown_skill_command_message( 'zero-skill', '00' ), qr/^  d2 zero-skill\.0$/m, 'skill suggestion names command 0' );
+
+my @completion = Developer::Dashboard::CLI::Complete::complete(
+    words => [ 'd2', '0' ],
+    index => 1,
+);
+ok( scalar( grep { $_ eq '0' } @completion ), 'top-level completion includes command 0' );
+
+my @completion_namespace;
+{
+    local *Developer::Dashboard::CLI::Help::actions_for = sub {
+        push @completion_namespace, $_[0];
+        return $_[0];
+    };
+    Developer::Dashboard::CLI::Complete::complete(
+        words => [ 'd2', '0', '' ],
+        index => 2,
+    );
+}
+is_deeply( \@completion_namespace, ['0'], 'second-word completion keeps literal 0 as its command namespace' );
+
+my ( $parsed_zero, $parse_error ) = Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd@zero-skill.0?arg');
+is( $parse_error, undef, 'WebSocket parses command-0 subscription syntax' );
+my ( $producer, $producer_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+    { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+    $parsed_zero,
+    $dispatch,
+);
+ok( $producer, 'WebSocket command road starts command 0' ) or diag $producer_error;
+if ($producer) {
+    my $websocket_output = '';
+    for ( 1 .. 40 ) {
+        if ( open my $fh, '<', $producer->{file} ) {
+            local $/;
+            $websocket_output = <$fh> // '';
+            close $fh;
+        }
+        last if $websocket_output =~ /skill-zero:arg/;
+        sleep 0.05;
+    }
+like( $websocket_output, qr/^skill-hook-zero$/m, 'WebSocket command 0 runs its anchored hook marker' );
+like( $websocket_output, qr/^skill-zero:arg$/m, 'WebSocket command 0 emits its anchored command marker' );
+    Developer::Dashboard::WebSocket::_terminate_command($producer);
+    unlink $producer->{file} if $producer->{file} && -e $producer->{file};
+}
+else {
+    fail('WebSocket command 0 emits its command marker');
+}
+
+my ( $ordinary_ws_parsed, $ordinary_ws_parse_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd@zero-skill.ordinary?control-arg');
+is( $ordinary_ws_parse_error, undef, 'WebSocket parses ordinary command control syntax' );
+my ( $ordinary_ws_producer, $ordinary_ws_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+    { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+    $ordinary_ws_parsed,
+    $dispatch,
+);
+ok( $ordinary_ws_producer, 'WebSocket starts ordinary command control' ) or diag $ordinary_ws_error;
+if ($ordinary_ws_producer) {
+    my $ordinary_ws_output = '';
+    for ( 1 .. 40 ) {
+        if ( open my $fh, '<', $ordinary_ws_producer->{file} ) {
+            local $/;
+            $ordinary_ws_output = <$fh> // '';
+            close $fh;
+        }
+        last if $ordinary_ws_output =~ /ordinary-command:control-arg/;
+        sleep 0.05;
+    }
+    like( $ordinary_ws_output, qr/^ordinary-skill-hook$/m,
+        'WebSocket ordinary command control runs its hook marker' );
+    like( $ordinary_ws_output, qr/^ordinary-command:control-arg$/m,
+        'WebSocket ordinary command control emits its command marker' );
+    Developer::Dashboard::WebSocket::_terminate_command($ordinary_ws_producer);
+    unlink $ordinary_ws_producer->{file} if $ordinary_ws_producer->{file} && -e $ordinary_ws_producer->{file};
+}
+else {
+    fail('WebSocket ordinary command control runs its hook marker');
+    fail('WebSocket ordinary command control emits its command marker');
+}
+
+my ( $which_stdout, $which_stderr, $which_exit );
+my $which_error = '';
+{
+    local $@;
+    my $ok = eval {
+        ( $which_stdout, $which_stderr, $which_exit ) = capture {
+            Developer::Dashboard::CLI::Which::run_which_command(
+                command => 'which',
+                args    => ['0'],
+            );
+        };
+        1;
+    };
+    $which_error = "$@" if !$ok;
+}
+is( $which_error, '', 'which accepts top-level command 0' );
+like( $which_stdout // '', qr/^COMMAND \Q$top_command\E$/m, 'which prints the command-0 path' );
+like( $which_stdout // '', qr/^HOOK \Q$top_hook\E$/m, 'which prints the command-0 hook path' );
+is_deeply( [ Developer::Dashboard::CLI::Which::_command_hook_files( paths => $paths, command => '0' ) ],
+    [$top_hook], 'Which direct hook-file lookup finds the command-0 .d marker' );
+
+my ( $traversal_which_stdout, $traversal_which_stderr, $traversal_which_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'which', '../outside-command' );
+};
+isnt( $traversal_which_exit >> 8, 0, 'which refuses a top-level command path that traverses outside cli' );
+unlike( $traversal_which_stdout . $traversal_which_stderr, qr/\Q$outside_command\E|outside-command-marker|outside-hook-marker/,
+    'which does not expose or resolve the outside command' );
+
+my $skill_which_error = '';
+my $skill_which_stdout = '';
+{
+    local $@;
+    my $ok = eval {
+        ( $skill_which_stdout ) = capture {
+            Developer::Dashboard::CLI::Which::run_which_command(
+                command => 'which',
+                args    => ['zero-skill.0'],
+            );
+        };
+        1;
+    };
+    $skill_which_error = "$@" if !$ok;
+}
+is( $skill_which_error, '', 'which accepts dotted skill command zero' );
+like( $skill_which_stdout, qr/^COMMAND \Q$skill_command\E$/m, 'dotted which prints the exact command-0 path' );
+like( $skill_which_stdout, qr/^HOOK \Q$skill_hook\E$/m, 'dotted which prints the exact command-0 hook path' );
+
+my ( $top_stdout, $top_stderr, $top_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, '0', 'arg' );
+};
+is( $top_exit >> 8, 0, 'd2 0 exits successfully for a top-level custom command' );
+like( $top_stdout, qr/^top-hook-zero$/m, 'top-level command 0 runs its anchored hook marker' );
+like( $top_stdout, qr/^top-zero:arg$/m, 'top-level command 0 runs its anchored command marker' );
+my ( $ordinary_top_stdout, $ordinary_top_stderr, $ordinary_top_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'ordinary-top', 'control-arg' );
+};
+is( $ordinary_top_exit >> 8, 0, 'ordinary top-level custom command remains runnable' );
+like( $ordinary_top_stdout, qr/^ordinary-top:control-arg$/m, 'ordinary top-level command preserves its argument marker' );
+
+my ( $traversal_stdout, $traversal_stderr, $traversal_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, '../outside-command' );
+};
+isnt( $traversal_exit >> 8, 0, 'd2 refuses a top-level command path that traverses outside cli' );
+unlike( $traversal_stdout . $traversal_stderr, qr/\Q$outside_command\E|outside-command-marker|outside-hook-marker/,
+    'd2 does not execute or expose the outside command' );
+
+my ( $dotted_stdout, $dotted_stderr, $dotted_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'zero-skill.0', 'arg' );
+};
+is( $dotted_exit >> 8, 0, 'd2 skill.0 exits successfully for a skill command named 0' );
+like( $dotted_stdout, qr/^skill-hook-zero$/m, 'dotted command road runs the anchored command-0 hook marker' );
+like( $dotted_stdout, qr/^skill-zero:arg$/m, 'dotted command road runs the anchored command-0 command marker' );
+
+my ( $skills_stdout, $skills_stderr, $skills_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'skills', '_exec', 'zero-skill', '0', 'arg' );
+};
+is( $skills_exit >> 8, 0, 'skills helper exec road accepts command 0' );
+like( $skills_stdout, qr/^skill-hook-zero$/m, 'skills helper exec road runs anchored command-0 hook marker' );
+like( $skills_stdout, qr/^skill-zero:arg$/m, 'skills helper exec road runs anchored command-0 command marker' );
+
+my ( $usage_stdout, $usage_stderr, $usage_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'skills', 'usage', 'zero-skill', '-o', 'json' );
+};
+is( $usage_exit >> 8, 0, 'public skill usage command succeeds for the fixture skill' );
+my $usage_payload = decode_json($usage_stdout);
+ok( scalar( grep { defined $_->{name} && $_->{name} eq '0' } @{ $usage_payload->{cli} || [] } ),
+    'public skill usage JSON lists command name 0' );
+
+my ( $which_cli_stdout, $which_cli_stderr, $which_cli_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'which', 'zero-skill.0' );
+};
+is( $which_cli_exit >> 8, 0, 'public d2 which succeeds for dotted command 0' );
+like( $which_cli_stdout, qr/^COMMAND \Q$skill_command\E$/m, 'public d2 which prints dotted command 0 path' );
+
+my ( $which_zero_stdout, $which_zero_stderr, $which_zero_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'which', '0' );
+};
+is( $which_zero_exit >> 8, 0, 'public d2 which 0 succeeds for the top-level custom command' );
+like( $which_zero_stdout, qr/^COMMAND \Q$top_command\E$/m, 'public d2 which 0 prints its exact command path' );
+
+my @dotted_completion = Developer::Dashboard::CLI::Complete::complete(
+    words => [ 'd2', 'zero-skill.', '0' ],
+    index => 1,
+);
+ok( scalar( grep { $_ eq 'zero-skill.0' } @dotted_completion ), 'dotted completion includes zero-skill.0' );
+
+my ( $no_args_stdout, $no_args_stderr, $no_args_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin );
+};
+my $expected_d2_usage = <<'EXPECTED_D2_USAGE';
+Name:
+    d2 - thin command switchboard for Developer Dashboard
+
+Usage:
+      d2 help [command [action...]]
+      d2 --help | d2 -h
+      d2 <command> --help | d2 <command> -h | d2 <command> help
+      d2 init
+      d2 cpan <module> [module ...]
+      d2 complete <index> <word0> <word1> ...
+      d2 ask [--claude|--codex|--copilot|--gemini|--nova] [--model M] [--file PATH]... [--new|--reset] [--no-memory] [--docs] [question ...]
+      d2 doctor [--fix]
+      d2 ps1 [--jobs N] [--cwd PATH] [--mode compact|extended|tmux-status|tmux-status-top|tmux-status-bottom] [--color|--no-color] [--max-age N] [--width N] [--no-indicators]
+      d2 paths [-o json|table]
+      d2 files
+      d2 files [-o json|table]
+      d2 path list [-o json|table]
+      d2 path resolve <name>
+      d2 path add <name> <path> [-c|--create[=MODE]] [-o json|table]
+      d2 path add .
+      d2 path del <name> [-o json|table]
+      d2 path rm <name> [-o json|table]
+      d2 path locate <term...> [-o json|table]
+      d2 path cdr [name] [term...]
+      d2 path complete-cdr <index> <word...>
+      d2 path project-root
+      d2 file list [-o json|table]
+      d2 file resolve <name>
+      d2 file add <name> <path> [-c|--create[=MODE]] [-o json|table]
+      d2 file del <name> [-o json|table]
+      d2 file locate [root-or-alias] <term...> [-o json|table]
+      d2 of [--print] [--line N] [--editor CMD] [--online] <file|scope> [pattern...]
+      d2 of [--print] grep <grep-args...>
+      d2 of [--print] rg <rg-args...>
+      d2 open-file [--print] [--line N] [--editor CMD] [--online] <file|scope> [pattern...]
+      d2 open-file [--print] grep <grep-args...>
+      d2 open-file [--print] rg <rg-args...>
+      d2 workspace <workspace-ref> [-c]
+      d2 workspace <path-alias> (-c|-C) (-d|--docker)
+      d2 jq [path] [file]
+      d2 yq [path] [file]
+      d2 tomq [path] [file]
+      d2 propq [path] [file]
+      d2 iniq [path] [file]
+      d2 csvq [path] [file]
+      d2 xmlq [path] [file]
+      d2 encode < input.txt
+      d2 decode < token.txt
+      d2 indicator set <name> <label> <icon> <status>
+      d2 indicator list
+      d2 indicator refresh-core [cwd]
+      d2 collector write-result <name> <exit_code>
+      d2 collector status <name>
+      d2 collector list [-o json|table|csv]
+      d2 collector job <name>
+      d2 collector output <name>
+      d2 collector inspect <name>
+      d2 collector log [name] [-t] [-f] [--tail <lines>|--tail=<lines>] [-n <lines>]
+      d2 collector run <name>
+      d2 collector start <name>
+      d2 collector stop [name] [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]
+      d2 collector restart [name] [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]
+      d2 housekeeper [--dry-run]
+      d2 skills install [--notest] [-b|--branch branch] [-o json|table] <git-url-or-local-dir> ...
+      d2 skills install
+      d2 skills install --ddfile [--notest] [-o json|table]
+      d2 skills enable <repo-name> [-o json|table]
+      d2 skills disable <repo-name> [-o json|table]
+      d2 skills uninstall <repo-name> [-o json|table]
+      d2 skills list [-o json|table]
+      d2 skills usage <repo-name> [-o json|table]
+      d2 which [--edit] <cmd>|<skill>.<cmd>|<skill1>.<skill2>...<cmd>
+      d2 config init
+      d2 config show
+      d2 api [ls] [--key <name>] [-o json|table]
+      d2 api add --key <name> [--secret <raw>|--maybe-secret <raw>] [--route /ajax/...]... [-o json|table]
+      d2 api rm --key <name> [--route /ajax/...] [-o json|table]
+      d2 auth add-user <username> <password>
+      d2 auth list-users
+      d2 auth remove-user <username>
+      d2 page new [id] [title]
+      d2 page save <id>
+      d2 page list
+      d2 page show <id>
+      d2 page encode [id]
+      d2 page decode [token]
+      d2 page urls <id>
+      d2 page render [id|file]
+      d2 page source <id|token>
+      d2 action run <page_id> <action_id>
+      d2 docker compose [--addon NAME] [--mode NAME] [--service NAME] [--project DIR] [--dry-run] <compose-args...>
+      d2 docker compose [options] --dry-run
+      d2 docker list [--enabled|--disabled]
+      d2 docker enable <service> [service...]
+      d2 docker disable <service> [service...]
+      d2 docker development {enable|disable} <service> [service...]
+      d2 serve [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl] [--foreground] [--no-editor|--no-endit] [--no-indicators|--no-indicator]
+      d2 serve logs [-t] [-f] [--tail N|--tail=N] [-n N]
+      d2 serve workers <N> [--host HOST] [--port PORT]
+      d2 log [-t] [-f] [web|all] [--tail N|--tail=N] [-n N]
+      d2 stop [web] [-o json|table] [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl]
+      d2 restart [web] [-o json|table] [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl]
+      d2 shell [bash|zsh|sh|ps|powershell|pwsh]
+      d2 upgrade [--dry-run]
+      d2 version
+      d2 <custom-subcommand> [args...]
+      d2 <skill>.<command> [args...]
+      d2 <skill> [args...]
+
+    The query commands take a file and a query in either order, read
+    standard input with no file, and accept a dotted path or a Perl
+    expression over $d as the query. The first argument naming an existing
+    file is taken as the input file, so a plain query that also names a file
+    is read as that file instead of querying standard input; write it quoted
+    for the shell as '$d.foo' to keep it a query, provided no file of that
+    literal name exists either. Every other word joins the query, so a
+    second filename is query text, not a second input. A plain path needs no
+    quoting trick for punctuation: "my-key", "a.b" where "a.b" is itself a
+    key, and a key with a space all resolve, because traversal tries the
+    whole remaining dotted string as a key first. Only the "$d." form is
+    restricted to letters, digits and underscores in each segment, an
+    expression must mention $d or it is read as a path, "$d." alone dies as
+    Perl syntax, and a null result prints a blank line. Workspace "-C" needs
+    "-d" or "--docker", and Docker needs "-c" or "-C" with a registered path
+    alias. A Compose "--dry-run" needs no Compose arguments and prints the
+    resolved configuration. "pjq", "pyq", "ptomq", "pjp", "skill" and "logs"
+    remain compatibility aliases for "jq", "yq", "tomq", "propq", "skills"
+    and "log". "d2 <skill>" runs an installed skill that carries its own
+    cli/__init__ self-script, when no built-in or custom command of that
+    name matches first. The help catalogue carries the same surface in full:
+    "d2 help <command> [action...]" prints its usage, options and arguments,
+    and that catalogue is the one list this synopsis is checked against by
+    hand.
+
+EXPECTED_D2_USAGE
+is( $no_args_exit >> 8, 1, 'public d2 with no command returns its exact missing-command usage status' );
+is( $no_args_stdout, $expected_d2_usage, 'public d2 with no command prints the complete exact usage bytes' );
+is( $no_args_stderr, '', 'public d2 with no command keeps stderr exactly empty' );
+my ( $empty_stdout, $empty_stderr, $empty_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, '' );
+};
+is( $empty_exit >> 8, 1, 'public d2 with an empty command returns its exact missing-command usage status' );
+like( $empty_stdout, qr/^Usage:/m, 'public d2 with an empty command prints usage' );
+is( $empty_stderr, '', 'public d2 with an empty command keeps stderr exactly empty' );
+is( $empty_stdout, $no_args_stdout, 'empty and absent d2 command inputs produce byte-identical usage output' );
+
+my ( $exec_missing_stdout, $exec_missing_stderr, $exec_missing_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'skills', '_exec', 'zero-skill' );
+};
+is( $exec_missing_exit >> 8, 255, 'public skills _exec with no command returns the exact usage failure status' );
+is( $exec_missing_stderr, "Usage: d2 <skill-name>.<command> [args...]\n",
+    'public skills _exec with no command prints exact usage bytes' );
+is( $exec_missing_stdout, '', 'public skills _exec with no command keeps stdout exactly empty' );
+my ( $exec_empty_stdout, $exec_empty_stderr, $exec_empty_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'skills', '_exec', 'zero-skill', '' );
+};
+is( $exec_empty_exit >> 8, 255, 'public skills _exec with an empty command returns the exact usage failure status' );
+is( $exec_empty_stderr, "Usage: d2 <skill-name>.<command> [args...]\n",
+    'public skills _exec with an empty command prints exact usage bytes' );
+is( $exec_empty_stdout, '', 'public skills _exec with an empty command keeps stdout exactly empty' );
+is( $exec_empty_stderr, $exec_missing_stderr,
+    'empty and absent skills _exec command inputs produce byte-identical usage output' );
+
+my $absent_skill = $paths->skill_root('absent-zero-skill');
+write_runnable( File::Spec->catfile( $absent_skill, 'cli', 'ordinary' ), q{print "absent-control\n";} );
+my $absent_zero = $dispatch->dispatch( 'absent-zero-skill', '0' );
+like( $absent_zero->{error} // '', qr/^Command '0' not found in skill 'absent-zero-skill'\./,
+    'absent command 0 stays a loud unknown-command refusal' );
+my ( $absent_exec_stdout, $absent_exec_stderr, $absent_exec_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'skills', '_exec', 'absent-zero-skill', '0' );
+};
+is( $absent_exec_exit >> 8, 1, 'public skills _exec refuses an absent command 0' );
+is( $absent_exec_stdout, '', 'public skills _exec keeps absent-command stdout exactly empty' );
+like( $absent_exec_stderr, qr/^Command '0' not found in skill 'absent-zero-skill'\./,
+    'public skills _exec prints the absent command-0 refusal' );
+
+my ( $exec_stdout, $exec_stderr, $exec_exit ) = capture {
+    system(
+        $^X, '-I', File::Spec->catdir( $repo_root, 'blib', 'arch' ),
+        '-I', File::Spec->catdir( $repo_root, 'lib' ), '-MDeveloper::Dashboard::PathRegistry',
+        '-MDeveloper::Dashboard::SkillDispatcher', '-e',
+        'my $p=Developer::Dashboard::PathRegistry->new(home=>$ENV{HOME}); my $d=Developer::Dashboard::SkillDispatcher->new(paths=>$p); $d->exec_command("zero-skill", "0", "exec-arg");',
+    );
+};
+is( $exec_exit >> 8, 0, 'direct exec_command child exits successfully for command 0' );
+like( $exec_stdout, qr/^skill-hook-zero$/m, 'direct exec_command child runs anchored hook marker' );
+like( $exec_stdout, qr/^skill-zero:exec-arg$/m, 'direct exec_command child runs anchored command marker' );
+
+is( $dispatch->dispatch( 'zero-skill', '' )->{error}, 'Missing command name', 'empty command remains an exact loud refusal' );
+is( $dispatch->dispatch( 'zero-skill', undef )->{error}, 'Missing command name', 'undefined command remains an exact loud refusal' );
+is( $dispatch->exec_command( 'zero-skill', '' )->{error}, 'Missing command name', 'empty direct-exec command remains an exact loud refusal' );
+is( $dispatch->exec_command( 'zero-skill', undef )->{error}, 'Missing command name', 'undefined direct-exec command remains an exact loud refusal' );
+is_deeply( $dispatch->execute_hooks( 'zero-skill', '' ), { hooks => {}, result_state => {} }, 'empty hook command remains an exact empty result' );
+is_deeply( $dispatch->execute_hooks( 'zero-skill', undef ), { hooks => {}, result_state => {} }, 'undefined hook command remains an exact empty result' );
+is_deeply( $dispatch->_execute_hooks_streaming( 'zero-skill', '', [$skill] ), { hooks => {}, result_state => {} },
+    'empty streaming-hook command remains an exact empty result' );
+is_deeply( $dispatch->_execute_hooks_streaming( 'zero-skill', undef, [$skill] ), { hooks => {}, result_state => {} },
+    'undefined streaming-hook command remains an exact empty result' );
+is( Developer::Dashboard::CLI::Which::_custom_command_path( paths => $paths, command => '' ), '', 'empty which command remains unresolved' );
+is( Developer::Dashboard::CLI::Which::_custom_command_path( paths => $paths, command => undef ), '', 'undefined which command remains unresolved' );
+is_deeply( Developer::Dashboard::CLI::Which::_locate_target( paths => $paths, target => '' ), { command => '', hooks => [] }, 'empty which target remains unresolved' );
+is_deeply( Developer::Dashboard::CLI::Which::_locate_target( paths => $paths, target => undef ), { command => '', hooks => [] }, 'undefined which target remains unresolved' );
+is( $dispatch->command_path( 'zero-skill', '' ), undef, 'empty dispatcher path command remains unresolved' );
+is( $dispatch->command_path( 'zero-skill', undef ), undef, 'undefined dispatcher path command remains unresolved' );
+is_deeply( [ $dispatch->command_hook_paths( 'zero-skill', '' ) ], [], 'empty dispatcher hook lookup remains empty' );
+is_deeply( [ $dispatch->command_hook_paths( 'zero-skill', undef ) ], [], 'undefined dispatcher hook lookup remains empty' );
+my $traversal_spec = $dispatch->command_spec( 'zero-skill', '../0' );
+my $resolved_skill = abs_path($skill);
+ok(
+    !$traversal_spec || index( abs_path( $traversal_spec->{cmd_path} ) // '', $resolved_skill . File::Spec->catfile( '', '' ) ) == 0,
+    'traversal-shaped command cannot resolve outside its skill root',
+);
+ok( !$dispatch->command_spec( 'zero-skill', '' ), 'empty command does not resolve' );
+ok( !$dispatch->command_spec( 'zero-skill', undef ), 'undefined command does not resolve' );
+
+done_testing();
+
+__END__
+
+=pod
+
+=head1 NAME
+
+t/1279-issue766-command-zero.t - pin command name 0 across dashboard command roads
+
+=head1 DESCRIPTION
+
+This test pins issue 766's command-identity contract. It builds isolated
+installed-skill and top-level command fixtures in a temporary dashboard home,
+then checks that the exact name C<0> survives dispatch, hook lookup, path
+resolution, suggestion, completion, which, nested command lookup, and the
+public C<d2> switchboard. Marker output proves that each command and hook road
+actually ran. It also keeps ordinary, nested, private-helper, bare-skill
+initializer, empty, undefined, and missing-command controls separate.
+
+The public traversal case C<d2 ../outside-command> is pinned at both command
+and per-command hook resolution. The command and its sibling hook directory
+must stay outside the public CLI root. The skill-root traversal case is tested
+separately. WebSocket coverage checks the command and its matching hook marker
+for both command C<0> and an ordinary control.
+
+Run this ticket-specific test from the repository root with:
+
+  prove -Iblib/arch -lv t/1279-issue766-command-zero.t
+
+=head1 PURPOSE
+
+Perl treats the string C<0> as false in boolean context. A command name is a
+defined string identity, so the test distinguishes C<0> from an absent or
+empty name and exercises each supported route without changing other command
+semantics.
+
+=head1 WHEN TO RUN
+
+Run this focused test when changing public command identity checks, skill
+dispatch, command hooks, command suggestions, shell completion, C<d2 which>,
+or the WebSocket skill-command producer. It is a ticket-specific regression
+test and does not replace the broader project test suite.
+
+=head1 USES
+
+The test uses temporary dashboard home and state roots, writes small executable
+Perl command and hook fixtures, invokes the public C<d2> switchboard in child
+processes, and calls the dispatcher and WebSocket producer directly where the
+public surface would not identify an individual internal seat. It uses
+C<Capture::Tiny>, C<Test::More>, and the project's own path, skill, and runtime
+modules. No external service or persistent user configuration is required.
+
+=head1 FIXTURE LAYOUT
+
+The test writes C<~/.developer-dashboard/skills/zero-skill/cli/0> and its
+C<0.d> hook, a nested C<foo/skills/bar/cli/0> command, and the top-level
+C<~/.developer-dashboard/cli/0> command with its C<0.d> hook. It adds an
+ordinary command and a C<cli/__init__> self-script to pin adjacent behavior.
+The private built-in helper path is checked under C<cli/dd>. All fixture files
+live under temporary directories which are removed at test teardown.
+
+=head1 EXAMPLES
+
+  prove -Iblib/arch -lv t/1279-issue766-command-zero.t
+  perl -Ilib t/1279-issue766-command-zero.t
+
+=head1 MAINTENANCE
+
+When command identity validation changes, keep the marker checks separate for
+dispatch, hook discovery, nested lookup, and the public switchboard. Do not
+replace them with substring checks that could pass when a different command
+or hook printed the marker. Preserve the public traversal refusal and WebSocket
+hook marker checks alongside the ordinary command controls.
+
+=cut
