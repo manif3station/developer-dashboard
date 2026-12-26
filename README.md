@@ -125,6 +125,14 @@ and [Skills System](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide
 structured data, managing pages, and running repeatable tasks.
 - **Collectors and prompt status** for scheduled checks whose latest results can
 appear in the browser and shell prompt.
+
+    WebSocket command completion preserves the child's exit code and signal in
+    the closing envelope. On Windows, the native spawn layer retains the process
+    handle before the child resumes, so even a fast command keeps a readable exit
+    code until the bridge captures it. If a native status read raises an
+    exception, the server logs a warning and reports an unknown status rather
+    than treating the command as successful.
+
 - **WebSocket close handling** preserves a received close status and reason.
 Invalid UTF-8 text is never routed and closes with code 1007. These close
 frames drain behind buffered output within the existing bounded deadline, so
@@ -292,7 +300,19 @@ Fedora, a host Perl below that minimum makes it install
 `perlbrew --notest install` of that Perl, with no threads flag, so whether
 the WebSocket streams start under it depends on how that Perl was built -
 streams need interpreter threads, and a Perl without them serves pages
-with no streams. On macOS there is no perlbrew fallback, but no Perl need
+with no streams. When the all-collectors stream is available, each tab gets
+its own status snapshot and later collector changes reach every open tab on
+the next tick. A temporary empty builder result does not wipe tabs; a valid
+empty projection from deleted collectors or collectors hidden with
+`prompt_visible = 0` does. Command closing frames carry the exit code or
+signal; status-bearing closings resolve only with exit code zero, while the
+legacy fieldless ordinary-finished closing still resolves. Malformed
+collector configuration cannot authorise removal of managed indicator rows;
+unavailable managed inventory is treated the same way, and rows remain until
+a valid configuration and inventory are available. Configured indicator
+names are used consistently by status validation and visibility checks, and
+layered status validation stops after the first valid record. On macOS there
+is no perlbrew fallback, but no Perl need
 stand first either: the Homebrew packages, `perl` among them, are
 installed first and that Perl is preferred, so the minimum stops the run
 only where the Homebrew Perl is still below `5.40.5` or a custom manifest

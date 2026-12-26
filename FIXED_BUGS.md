@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The malformed-collector fallback concatenated retained managed indicators
+  before current unmanaged indicators, changing display order when priority
+  put an unmanaged row first. It now uses the indicator store's canonical
+  ordering. On Windows, a child could exit before the Perl wrapper opened its
+  process handle, losing a still-readable command exit code. Native spawn now
+  retains the process handle before resume and releases it with the child. A
+  native exit-status read exception now produces an explicit warning and an
+  unknown status instead of escaping command-status capture.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card
@@ -218,6 +226,19 @@
 - CPAN audit guards treated POD prose, comments, and JavaScript as Perl
   activation. The gate now filters those regions before scanning and retains
   real Dancer2, XSendfile, and File::Temp activation forms.
+- WebSocket collector snapshots could strand open tabs, empty
+  builder results could wipe their rows, and failed commands
+  could resolve as successful. Tabs now converge on the next
+  truthful tick, valid empty and hidden projections propagate,
+  malformed config or missing managed inventory cannot authorise
+  deletion, configured indicator names are used consistently by
+  status validation and visibility checks, malformed indicator
+  records remain visible payload
+  failures, macOS menu visibility follows the payload builder, and
+  closing frames carry the actual exit code or signal.
+- Restoring a collector after deleting all collectors could
+  reuse the cached empty status response and prompt summary.
+  Both caches now track collector projection changes.
 
 - The editor-script VM harness always accepted
   confirmation and left blur() empty, while its

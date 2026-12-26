@@ -211,9 +211,45 @@ close_job(pid)
     UV pid
   CODE:
 #ifdef _WIN32
+    RETVAL = dd_job_close_job(pid);
+#else
+    RETVAL = 0;
+#endif
+  OUTPUT:
+    RETVAL
+
+int
+_release_child_handles(pid)
+    UV pid
+  CODE:
+#ifdef _WIN32
     RETVAL = dd_job_close(pid) ? 1 : 0;
 #else
     RETVAL = 0;
+#endif
+  OUTPUT:
+    RETVAL
+
+SV *
+process_exit_code(pid)
+    UV pid
+  PREINIT:
+#ifdef _WIN32
+    DWORD exit_code = 0;
+    DWORD error = ERROR_SUCCESS;
+    int result;
+#endif
+  CODE:
+#ifdef _WIN32
+    if (pid == 0 || pid > (UV)0xFFFFFFFFUL)
+        croak("invalid GoRoutine child process identifier");
+    result = dd_job_exit_code(pid, &exit_code, &error);
+    if (result < 0)
+        croak("unable to read GoRoutine child exit code (Windows error %lu)",
+              (unsigned long)error);
+    RETVAL = result ? newSVuv((UV)exit_code) : &PL_sv_undef;
+#else
+    RETVAL = &PL_sv_undef;
 #endif
   OUTPUT:
     RETVAL

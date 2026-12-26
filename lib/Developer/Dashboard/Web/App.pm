@@ -8563,8 +8563,9 @@ sub _prompt_summary {
 
 # _page_status_payload($unchanged_ref, $skip_when_unchanged)
 # Builds the `/system/status` payload from the indicator store.
-# Invalidates cached prompt text whenever synchronization changes configured or
-# persisted indicator data, including when the status route synchronizes first.
+# Invalidates cached status and prompt responses whenever the collector
+# projection changes or synchronization changes persisted indicator data,
+# including when the status route synchronizes first.
 # Input: optional scalar reference receiving the sync freshness result, and an
 #        optional boolean that allows a caller with a validated cached response
 #        to skip building an identical payload. A validated config snapshot
@@ -8600,6 +8601,15 @@ sub _page_status_payload {
         # label and its unflagged Latin-1 twin identically, so a
         # swap between standing twins read unchanged and the
         # indicator never updated.
+        my $collector_config_valid = 1;
+        if ( $self->{config}->can('indicator_collector_config_valid') ) {
+            $collector_config_valid = $snapshot
+              ? $self->{config}->indicator_collector_config_valid(
+                merged_config        => $snapshot->{merged_config},
+                skill_config_entries => $snapshot->{skill_config_entries},
+              )
+              : $self->{config}->indicator_collector_config_valid;
+        }
         my $collector_jobs_signature;
         if ( ref($snapshot) eq 'HASH' ) {
             $collector_jobs_signature = $snapshot->{indicator_collectors_signature};
@@ -8611,19 +8621,62 @@ sub _page_status_payload {
         else {
             $collector_jobs_signature = json_encode_stored($collectors);
         }
-        my $sync = $indicators->sync_collectors(
-            $collectors,
-            return_indicators            => 1,
-            return_unchanged             => 1,
-            skip_indicators_if_unchanged => $skip_when_unchanged ? 1 : 0,
-            collector_jobs_signature    => $collector_jobs_signature,
-        );
-        if ( ref($sync) eq 'HASH' ) {
-            my $sync_unchanged = $sync->{unchanged} ? 1 : 0;
-            $$unchanged_ref = $sync_unchanged if ref($unchanged_ref) eq 'SCALAR';
-            delete $self->{_prompt_summary_cache} if !$sync_unchanged;
+        my $previous_collector_jobs_signature = $self->{_collector_jobs_signature};
+        my $collector_projection_changed = 0;
+        if ( !defined $previous_collector_jobs_signature
+            || $previous_collector_jobs_signature ne $collector_jobs_signature )
+        {
+            $collector_projection_changed = 1;
+            delete $self->{_status_body_json_cache};
+            delete $self->{_prompt_summary_cache};
+            $self->{_collector_jobs_signature} = $collector_jobs_signature;
+            $$unchanged_ref = 0 if ref($unchanged_ref) eq 'SCALAR';
         }
-        $inventory = $sync->{indicators} if ref($sync) eq 'HASH' && ref($sync->{indicators}) eq 'ARRAY';
+        if ( !$collector_config_valid ) {
+            # A malformed declaration is not an explicit deletion. Keep only
+            # managed rows from the last valid projection, including a truly
+            # empty projection, while reading unmanaged indicators afresh so
+            # their independent updates keep flowing through both status
+            # surfaces. If no valid projection has been observed yet, current
+            # managed rows are the conservative baseline.
+            my @current_inventory = $indicators->list_indicators;
+            my $last_valid = $self->{_last_valid_collector_inventory};
+            my $managed_source = ref($last_valid) eq 'ARRAY'
+              ? $last_valid
+              : \@current_inventory;
+            my @managed = grep { ref($_) eq 'HASH' && $_->{managed_by_collector} }
+              @{$managed_source};
+            my @unmanaged = grep { ref($_) eq 'HASH' && !$_->{managed_by_collector} }
+              @current_inventory;
+            $inventory = [ $indicators->_sort_indicators( @managed, @unmanaged ) ];
+        }
+        else {
+            my $sync = $indicators->sync_collectors(
+                $collectors,
+                return_indicators            => 1,
+                return_unchanged             => 1,
+                skip_indicators_if_unchanged => $skip_when_unchanged && !$collector_projection_changed ? 1 : 0,
+                collector_jobs_signature    => $collector_jobs_signature,
+            );
+            if ( ref($sync) eq 'HASH' ) {
+                my $sync_unchanged = $sync->{unchanged} && !$collector_projection_changed ? 1 : 0;
+                $$unchanged_ref = $sync_unchanged if ref($unchanged_ref) eq 'SCALAR';
+                delete $self->{_prompt_summary_cache} if !$sync_unchanged;
+            }
+            $inventory = $sync->{indicators} if ref($sync) eq 'HASH' && ref($sync->{indicators}) eq 'ARRAY';
+        }
+        # Issue 548: no indicator collector configured is a
+        # truly empty collector set, not the standing records
+        # an empty sync returns. Managed collector indicators
+        # left on disk by a deletion of every collector must
+        # not draw again; indicators nobody's collector
+        # manages stand untouched.
+        if ( $collector_config_valid && ref($collectors) eq 'ARRAY' && !@{$collectors} && defined $inventory ) {
+            $inventory = [ grep { ref($_) ne 'HASH' || !$_->{managed_by_collector} } @{$inventory} ];
+        }
+        if ( $collector_config_valid && ref($inventory) eq 'ARRAY' ) {
+            $self->{_last_valid_collector_inventory} = [ @{$inventory} ];
+        }
         return undef
           if $skip_when_unchanged
           && ref($unchanged_ref) eq 'SCALAR'

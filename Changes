@@ -1,5 +1,14 @@
 Unreleased
 
+  - The malformed-collector fallback now keeps managed and unmanaged status
+    rows in the same priority and collector order as the valid inventory.
+    Its regression covers a lower-priority unmanaged row alongside managed
+    rows. WebSocket command status reads now retain the native Windows process
+    handle before the child resumes, so a fast exit keeps its real code until
+    status capture or child release; the Perl wrapper no longer races to open
+    a handle after spawn. A native exit-status read exception is logged and
+    returned as unknown instead of escaping command-status capture.
+
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product
     card shadow. User-authored header, navigation, and other content are not
@@ -180,6 +189,20 @@ Unreleased
   - Make the CPAN audit disposition guards scan executable source rather than
     POD, post-data text, comments, or JavaScript; retain the required activation
     forms and fail explicitly if source scanning cannot run.
+  - WebSocket collector tabs no longer lose a row or set change
+    when a new subscriber receives a snapshot. Empty builder
+    windows do not wipe existing tabs, valid hidden and deleted
+    collector projections converge, malformed config or missing
+    managed inventory cannot authorise deletion, configured
+    indicator names are used consistently by status validation and
+    visibility checks, macOS menu
+    visibility follows the payload builder, malformed indicator
+    records still report payload failures, and command closings
+    report their real exit code or signal so the browser rejects
+    failures.
+  - Status response and prompt-summary caches now follow the
+    configured collector projection, so restoring a collector
+    after an all-deleted state does not reuse an empty response.
 
   - The editor-script VM harness now models
     scenario-scoped confirmation answers and
