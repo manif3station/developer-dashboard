@@ -47,7 +47,7 @@ jobs:
           distribution: ${{ runner.os == 'Windows' && 'strawberry' || 'default' }}
 
       - name: Install declared dependencies
-        run: cpanm --installdeps .
+        run: cpanm --installdeps --notest .
 
       - name: Report native Perl platform
         run: perl -V
