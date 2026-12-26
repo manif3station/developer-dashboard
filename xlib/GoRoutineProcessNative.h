@@ -666,21 +666,27 @@ static int dd_pipe_name_random(unsigned char *buffer, unsigned long length) {
    own handle without a PID-reuse window. The callback is installed only by
    GoRoutine's Windows wrapper; other callers of the native entry point have
    no callback to run. */
-static void dd_after_create_callback(pTHX_ HV *options, UV pid) {
+static SV *dd_after_create_callback(pTHX_ HV *options, UV pid) {
     SV **slot = hv_fetch(options, "_dd_after_create", 16, 0);
     if (slot == NULL || !SvROK(*slot) || SvTYPE(SvRV(*slot)) != SVt_PVCV)
-        return;
+        return NULL;
+    SV *callback_error = NULL;
     dSP;
     ENTER;
     SAVETMPS;
     PUSHMARK(SP);
     XPUSHs(sv_2mortal(newSVuv(pid)));
     PUTBACK;
-    (void)call_sv(SvRV(*slot), G_VOID);
+    sv_setsv(ERRSV, &PL_sv_undef);
+    (void)call_sv(SvRV(*slot), G_VOID | G_DISCARD | G_EVAL);
     SPAGAIN;
+    if (SvTRUE(ERRSV) || (SvPOK(ERRSV) && SvCUR(ERRSV) > 0))
+        callback_error = newSVsv(ERRSV);
+    sv_setsv(ERRSV, &PL_sv_undef);
     PUTBACK;
     FREETMPS;
     LEAVE;
+    return callback_error;
 }
 
 static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
@@ -984,7 +990,24 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         }
         ResumeThread(process.hThread);
     }
-    dd_after_create_callback(aTHX_ options, (UV)process.dwProcessId);
+    SV *callback_error = dd_after_create_callback(aTHX_ options,
+        (UV)process.dwProcessId);
+    if (callback_error != NULL) {
+        /* The callback is bookkeeping only, but a failure must not
+           longjmp past native handle cleanup or leave an orphan child.
+           Terminate through both the process and its registered job
+           (when present), close every spawn-owned handle, and then
+           rethrow the captured Perl error after the cleanup is complete. */
+        TerminateProcess(process.hProcess, 127);
+        if (job_object) dd_job_close((UV)process.dwProcessId);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        dd_close_spawn_redirects(child_in, child_out, child_err,
+            stdin_path, stdout_path, stderr_path);
+        if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
+        free(line); free(argv);
+        croak_sv(sv_2mortal(callback_error));
+    }
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     if (stdin_path || stdin_pipe) CloseHandle(child_in);

@@ -76,7 +76,8 @@ my $_XS_CLOSE_JOB       = \&close_job;
 # _keep_spawn_handle($pid)
 # Records one spawned child and, on Windows, opens a process handle for it
 # so its process object (and exit code) survives until wait_process collects
-# it. Input: child process id integer. Output: nothing.
+# it. Input: child process id integer. Output: true when a process handle was
+# retained, false when only the unknown-status fallback is available.
 sub _keep_spawn_handle {
     my ($pid) = @_;
     return if !defined $pid || $pid < 1;
@@ -107,7 +108,7 @@ sub _keep_spawn_handle {
     };
     $handle = $opened if $opened && !$@;
     $_SPAWN_CHILDREN{$pid} = $handle;
-    return;
+    return ref($handle) ? 1 : 0;
 }
 
 # _spawn_wrapper($argv, $options)
@@ -120,14 +121,14 @@ sub _keep_spawn_handle {
 sub _spawn_wrapper ($$) {
     my ( $argv, $options ) = @_;
     my $pid;
-    my $handle_captured = 0;
+    my $after_create_callback_ran = 0;
     my $spawn_options = $options;
     if ( $^O eq 'MSWin32' ) {
         my %copy = ref($options) eq 'HASH' ? %{$options} : ();
         $copy{_dd_after_create} = sub {
+            $after_create_callback_ran = 1;
             _keep_spawn_handle( $_[0] );
-            $handle_captured = 1;
-            return;
+            return ref( $_SPAWN_CHILDREN{ $_[0] } ) ? 1 : 0;
         };
         $spawn_options = \%copy;
     }
@@ -164,7 +165,12 @@ sub _spawn_wrapper ($$) {
     # POSIX-backed tests that localize $^O exercise this wrapper without the
     # Windows XS callback. Real Windows spawn captures the handle in the
     # callback before the native handle is closed.
-    _keep_spawn_handle($pid) if $^O eq 'MSWin32' && !$handle_captured;
+    if ( $^O eq 'MSWin32' && !$after_create_callback_ran ) {
+        # POSIX-backed tests that localize $^O exercise this wrapper without
+        # the Windows XS callback. Never retry a failed real Windows capture
+        # after the native process handle has been closed.
+        _keep_spawn_handle($pid);
+    }
     return $pid;
 }
 
