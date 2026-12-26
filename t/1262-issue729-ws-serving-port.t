@@ -266,7 +266,7 @@ diag("helper-bootstrap Socket child stderr: $auth_child_err") if $auth_child_exi
 SKIP: {
     skip 'native signal termination is unavailable on Windows', 1 if $^O eq 'MSWin32';
     my ( undef, undef, $signal_exit ) = _run_child_command( $^X, '-e', 'kill 9, $$' );
-    isnt( $signal_exit, 0, 'a child terminated by signal has a nonzero captured wait status' );
+    is( $signal_exit & 0x7f, 9, 'a child terminated by SIGKILL reports the SIGKILL wait-status bits' );
 }
 
 my ( $diagnostic_fh, $diagnostic_path ) = tempfile();
