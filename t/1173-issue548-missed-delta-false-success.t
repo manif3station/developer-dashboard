@@ -196,6 +196,7 @@ my $all_calls = File::Spec->catfile( $home, 'issue548-all-builder-calls' );
 my $collector_subscriptions = File::Spec->catfile( $home, 'issue548-collector-subscriptions' );
 my $collector_tick_starts = File::Spec->catfile( $home, 'issue548-collector-tick-starts' );
 my $collector_tick_completions = File::Spec->catfile( $home, 'issue548-collector-tick-completions' );
+my $collector_tick_failures = File::Spec->catfile( $home, 'issue548-collector-tick-failures' );
 my $real_builder = \&Developer::Dashboard::Web::App::_page_status_payload;
 my $real_route_subscription = \&Developer::Dashboard::WebSocket::_route_subscription;
 my $real_tick_collectors = \&Developer::Dashboard::WebSocket::_tick_collectors;
@@ -210,7 +211,7 @@ my $collector_tick_sequence = 0;
         }
         if ( -e $empty_flag ) {
             if ( open my $cfh, '>>', $empty_calls ) { print $cfh "x\n"; close $cfh; }
-            return { array => [], hash => {}, status => {} };
+            return undef;
         }
         return $real_builder->(@_);
     };
@@ -241,7 +242,21 @@ my $collector_tick_sequence = 0;
             printf {$fh} "%d %.6f\n", $tick_id, Time::HiRes::time();
             close $fh or die "cannot close issue548 tick start marker: $!";
         }
-        my $result = $real_tick_collectors->(@_);
+        my ( $result, $tick_error );
+        {
+            local $@;
+            eval {
+                $result = $real_tick_collectors->(@_);
+                1;
+            } or $tick_error = $@ || 'unknown collector tick failure';
+        }
+        if ( $will_tick && defined $tick_error ) {
+            open my $fh, '>>', $collector_tick_failures
+              or die "cannot mark issue548 collectors tick failure: $!";
+            printf {$fh} "%d %.6f\n", $tick_id, Time::HiRes::time();
+            close $fh or die "cannot close issue548 tick failure marker: $!";
+            die $tick_error;
+        }
         if ($will_tick) {
             open my $fh, '>>', $collector_tick_completions
               or die "cannot mark issue548 collectors tick completion: $!";
@@ -435,6 +450,9 @@ sub collector_tick_starts {
 sub collector_tick_completions {
     return event_records($collector_tick_completions);
 }
+sub collector_tick_failures {
+    return event_records($collector_tick_failures);
+}
 sub post_revert_tick_completed {
     my ($reverted_at) = @_;
     my %starts = map { $_->[0] => $_->[1] } collector_tick_starts();
@@ -443,6 +461,33 @@ sub post_revert_tick_completed {
           && $starts{ $_->[0] } > $reverted_at
           && $_->[1] > $reverted_at
     } collector_tick_completions();
+}
+{
+    my @starts = collector_tick_starts();
+    my @completions = collector_tick_completions();
+    my @failures = collector_tick_failures();
+    my $starts_before = scalar @starts;
+    my $completions_before = scalar @completions;
+    my $failures_before = scalar @failures;
+    my $saved_tick = $real_tick_collectors;
+    $real_tick_collectors = sub { die "issue548 deliberate tick failure\n" };
+    my $failure = eval {
+        Developer::Dashboard::WebSocket::_tick_collectors(
+            {}, {}, { last_check => undef }
+        );
+        1;
+    };
+    my $failure_text = $@;
+    $real_tick_collectors = $saved_tick;
+    ok( !$failure && $failure_text =~ /issue548 deliberate tick failure/,
+        'a failed real collector tick remains visible to the test harness' );
+    is( scalar( collector_tick_starts() ), $starts_before + 1,
+        'a failed collector tick records its start' );
+    my @completions_after = collector_tick_completions();
+    is( scalar @completions_after, $completions_before,
+        'a failed collector tick is not marked complete' );
+    is( scalar( collector_tick_failures() ), $failures_before + 1,
+        'a failed collector tick records its failure for the transient barrier' );
 }
 sub all_call_count {
     return 0 if !-e $all_calls;
@@ -577,14 +622,14 @@ SKIP: {
           . join( ' | ', $staged ? recv_frames( $staged, 0.5 ) : () ) );
     close $staged if $staged;
 
-    # B. The empty payload arm. Tabs hold real rows; the builder
-    # returns empty across several ticks; nothing may wipe them,
+    # B. The unavailable-payload arm. Tabs hold real rows; the
+    # builder is unavailable across several ticks; nothing may wipe them,
     # and recovery must converge on the next real move.
     recv_frames( $a, 0.3 );
     write_file( $empty_flag, "empty\n" );
     my $flagged = Developer::Dashboard::Web::App::_page_status_payload( {}, \my $u, 0 );
-    ok( $flagged && ref $flagged->{hash} eq 'HASH' && !keys %{ $flagged->{hash} },
-        'premise: the flagged builder returns the empty payload shape' );
+    ok( !defined $flagged,
+        'premise: the flagged builder reports its payload unavailable' );
     my $calls_before = -e $empty_calls ? scalar( () = do {
         open my $fh, '<', $empty_calls; local $/; my $t = <$fh>; $t // '' } =~ /x/g ) : 0;
     my @empty_window = recv_frames( $a, 2.6 );
@@ -711,9 +756,13 @@ SKIP: {
         flip_alpha($recovery);
         my $reverted_at = Time::HiRes::time();
         my $post_revert_deadline = Time::HiRes::time() + 1.4;
-        while ( !post_revert_tick_completed($reverted_at)
-            && Time::HiRes::time() < $post_revert_deadline )
-        {
+        while ( !post_revert_tick_completed($reverted_at) ) {
+            my @failed_ticks = grep { $_->[1] > $flip_at }
+              collector_tick_failures();
+            die sprintf "issue548 collector tick %d failed during transient check\n",
+              $failed_ticks[0]->[0]
+              if @failed_ticks;
+            last if Time::HiRes::time() >= $post_revert_deadline;
             Time::HiRes::sleep(0.01);
         }
         my $ticks_started_during_transient = scalar grep {
@@ -1206,23 +1255,136 @@ my $sync_attempts = 0;
     cmp_ok( $reads, '>=', 2, 'the native exit read really ran on the retry' );
 }
 
+{
+    my $producer = {
+        kind          => 'collectors',
+        identity      => 'ws:collectors',
+        subscribers   => {},
+        last_rows     => { alpha => '{"status":"ok"}' },
+        last_payload  => { hash => { alpha => { status => 'ok' } } },
+        owed_snapshot => 0,
+        run_id        => 'issue548-empty-fallback',
+        subscribers   => { 1 => {} },
+    };
+    my $state = { producers => { 'ws:collectors' => $producer } };
+    my $client = {
+        fd               => 4242,
+        peer_is_loopback => 1,
+        subs             => {},
+        ended_subs       => {},
+    };
+    my @sent;
+    no warnings 'redefine';
+    local *Developer::Dashboard::WebSocket::_status_payload = sub {
+        return { hash => {} };
+    };
+    local *Developer::Dashboard::WebSocket::_stamp_output = sub { return };
+    local *Developer::Dashboard::WebSocket::_queue_envelope = sub {
+        push @sent, [@_];
+        return;
+    };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { wide_open => 0 }, $state, $client, 'ws:collectors', undef, undef, undef
+    );
+    is( scalar @sent, 1,
+        'a new subscriber receives a successful empty visibility projection' );
+    ok( ref( $sent[0][2] ) eq 'HASH' && !keys %{ $sent[0][2]{hash} },
+        'the new subscriber does not receive the stale last payload' );
+    ok( $producer->{owed_snapshot},
+        'a changed empty projection owes the next full broadcast to existing tabs' );
+}
+
+{
+    my @broadcasts;
+    my $producer = {
+        last_check      => 0,
+        last_rows       => { alpha => '{"status":"ok"}' },
+        last_payload    => { hash => { alpha => { status => 'ok' } } },
+        owed_snapshot   => 0,
+        subscribers     => { 10 => {} },
+    };
+    my $state = {};
+    no warnings 'redefine';
+    local *Developer::Dashboard::WebSocket::_status_payload = sub {
+        return { array => [], hash => {}, status => {} };
+    };
+    local *Developer::Dashboard::WebSocket::_broadcast = sub {
+        push @broadcasts, [@_];
+        return;
+    };
+    $real_tick_collectors->( {}, $state, $producer );
+    is( scalar @broadcasts, 1,
+        'a successful empty visibility projection reaches existing subscribers' );
+    is( scalar keys %{ $producer->{last_rows} }, 0,
+        'the shared baseline advances to the successful empty projection' );
+}
+
+{
+    my @answers = ( undef, 7 );
+    my $reads = 0;
+    my @closing;
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::WebSocket::is_windows = sub { 1 };
+    local *Developer::Dashboard::GoRoutine::child_exit_code = sub {
+        $reads++;
+        return shift @answers;
+    };
+    local *Developer::Dashboard::WebSocket::process_exited = sub { 1 };
+    local *Developer::Dashboard::WebSocket::_poll_tail = sub { return () };
+    local *Developer::Dashboard::WebSocket::_broadcast = sub {
+        push @closing, [@_] if defined $_[4] && $_[4] eq 'closing';
+        return;
+    };
+    local *Developer::Dashboard::WebSocket::_collect_ended_producer = sub { return };
+    local *Developer::Dashboard::WebSocket::_detach_all = sub { return };
+    local *Developer::Dashboard::WebSocket::_close_producer_files = sub { return };
+    local *Developer::Dashboard::WebSocket::_forget_producer = sub { return };
+    my $producer = {
+        pid         => 424243,
+        identity    => 'ws:cmd@test.exit',
+        command     => 'test.exit',
+        offset      => 0,
+        partial     => '',
+        subscribers => {},
+    };
+    my $state = {};
+    Developer::Dashboard::WebSocket::_tick_command(
+        { idle_seconds => 1 }, $state, $producer
+    );
+    ok( defined $producer->{exit_seen_at},
+        'the first exit observation begins the output confirmation window' );
+    is( $reads, 1,
+        'the status read starts as soon as process exit is observed' );
+    $producer->{exit_seen_at} = Time::HiRes::time() - 3;
+    $producer->{output_moved_at} = $producer->{exit_seen_at} - 1;
+    Developer::Dashboard::WebSocket::_tick_command(
+        { idle_seconds => 1 }, $state, $producer
+    );
+    cmp_ok( $reads, '>=', 2,
+        'an unknown status is retried during the exit confirmation window' );
+    is( $closing[-1][5]{exit_code}, 7,
+        'the closing envelope uses the status captured by a later retry' );
+}
+
 done_testing();
 
 __END__
 
 =head1 NAME
 
-t/1173-issue548-missed-delta-false-success.t - open tabs converge, empty payloads do not wipe, failing commands report failure
+t/1173-issue548-missed-delta-false-success.t - collector tabs converge across empty windows and command failures remain visible
 
 =head1 PURPOSE
 
 Pins issue 548 under Ryan's rulings of 17 Dec 2026. A collector
 row that moves inside a tick second must reach tabs already open
-even when a new tab subscribes before the tick diffs. A status
-builder returning an empty payload must not broadcast a wipe
-over tabs holding real rows, and the next real move after the
-window must converge. A tab subscribing inside the empty window
-must converge to the full real set on its standing subscription
+even when a new tab subscribes before the tick diffs. An unavailable
+or failed builder result must not wipe tabs holding real rows. A
+successful empty projection clears them, including when visibility
+rules hide the last row. The next real move after an unavailable
+window must converge. A tab subscribing inside that window must
+converge to the full real set on its standing subscription
 even when the builder recovers with the rows unchanged. A command closing envelope always carries
 numeric-or-null exit_code and signal fields, the closing text
 names a non-zero code or a signal, exit 0 stands word for word,

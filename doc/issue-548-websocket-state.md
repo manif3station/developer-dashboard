@@ -3,9 +3,10 @@
 The WebSocket collector feed must preserve the broadcast baseline shared by
 already-connected browser tabs. A new tab receives a snapshot, while later
 collector ticks compare against the last valid shared state and send changes to
-all subscribed tabs. Empty or failed status-builder results must not be treated
-as a real empty collector set, because that would erase rows from connected
-pages.
+all subscribed tabs. A failed or unavailable status-builder result must not
+erase rows from connected pages. A successful empty projection is truthful and
+clears its rows, including when all collectors are removed or platform
+visibility rules hide the last row.
 
 The HTTP status response and prompt summary also depend on the configured
 collector projection. A projection change invalidates both cached values even

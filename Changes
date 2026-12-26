@@ -1,5 +1,11 @@
 Unreleased
 
+  - WebSocket collector streams now distinguish unavailable status results from
+    successful empty projections. Empty visibility changes clear stale rows,
+    and joining tabs receive the authoritative empty snapshot while existing
+    tabs are reconciled on a later full tick. Command exit status is sampled
+    during the confirmation window so transient unknown reads can be retried.
+
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product
     card shadow. User-authored header, navigation, and other content are not

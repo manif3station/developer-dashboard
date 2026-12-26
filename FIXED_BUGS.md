@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- WebSocket collector streams could suppress a valid empty visibility change,
+  leaving connected tabs with stale rows, and a new tab could receive an older
+  snapshot. The stream now treats unavailable status data as non-destructive,
+  applies successful empty projections, and owes existing tabs a full update
+  after a joining snapshot differs from the shared baseline. Command status
+  reads also retry across the output-confirmation window when an early
+  non-blocking read is unknown.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card

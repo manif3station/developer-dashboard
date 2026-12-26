@@ -12,7 +12,7 @@ use File::Spec;
 use IO::Select;
 use IO::Socket::INET;
 use MIME::Base64 qw(encode_base64);
-use Scalar::Util qw(refaddr);
+use Scalar::Util qw(blessed refaddr);
 use Time::HiRes ();
 
 use Developer::Dashboard::Config;
@@ -2545,28 +2545,13 @@ sub _route_subscription {
             # is made at subscription time. A lone subscriber
             # has no other tab to strand, so its snapshot is
             # the baseline, as before.
-            # A tab subscribing inside an empty window is
-            # the same wipe in subscription shape: sent the
-            # empty snapshot while collectors stand
-            # configured and the baseline holds real rows, it
-            # would stand empty for ever when the builder
-            # recovers with those rows unchanged, because
-            # the tick diffs identical rows and broadcasts
-            # nothing. It is sent the last truthful snapshot
-            # instead, to itself alone; the baseline is
-            # unmoved, so any row or set that moved inside
-            # the window still diffs and broadcasts on the
-            # recovering tick. An empty payload with no
-            # baseline rows needs no cache: recovery is a
-            # set change and broadcasts whole.
+            # A successful empty projection is authoritative and
+            # goes to the new client. Its difference from the shared
+            # baseline owes a full broadcast on the next tick,
+            # while an unavailable payload above sends nothing and
+            # leaves that debt for the next truthful tick.
             my $rows = _payload_rows($payload);
-            if ( !keys %{$rows}
-                && keys %{ $producer->{last_rows} }
-                && _collectors_configured($state) )
-            {
-                $payload = $producer->{last_payload};
-            }
-            elsif ( keys %{ $producer->{subscribers} } == 1 ) {
+            if ( keys %{ $producer->{subscribers} } == 1 ) {
                 $producer->{last_payload}  = $payload;
                 $producer->{last_rows}     = $rows;
                 $producer->{owed_snapshot} = 0;
@@ -2891,12 +2876,17 @@ sub _read_small_file {
 # Prompt) the builder reads - so the stream and the endpoint can
 # never drift apart.
 # Input: serving state.
-# Output: the payload hash reference, or undef when it cannot be
-#         built this pass. A builder failure is never silent: it
-#         warns, naming the error, and the caller sends nothing.
+# Output: the payload hash reference, including a successful empty
+#         projection, or undef when the indicator store is unavailable
+#         or the payload cannot be built. A builder failure is never
+#         silent: it warns, naming the error, and the caller sends nothing.
 sub _status_payload {
     my ($state) = @_;
     my $host = $state->{status_host} or return undef;
+    my $prompt = $host->{prompt};
+    my $indicators = blessed($prompt) ? $prompt->{indicators} : undef;
+    return undef
+      if !blessed($indicators) || !$indicators->can('page_header_payload');
     my $unchanged = 0;
     my $payload = eval { $host->_page_status_payload( \$unchanged, 0 ) };
     if ($@) {
@@ -3563,26 +3553,6 @@ sub _tick_producers {
     return;
 }
 
-# _collectors_configured($state)
-# Whether indicator collectors stand configured, read on the
-# status host's own config exactly as the builder on this path
-# reads it (issue 548): the worker host carries no request
-# snapshot, so the builder calls indicator_collectors with no
-# arguments, and that call merges skill collectors in itself.
-# A config that cannot be read answers true: an unreadable
-# list must never license a wipe.
-# Input: serving state.
-# Output: true when collectors stand configured or unknown.
-sub _collectors_configured {
-    my ($state) = @_;
-    my $host   = $state->{status_host} || {};
-    my $config = $host->{config};
-    my $jobs   = $config && $config->can('indicator_collectors')
-      ? eval { $config->indicator_collectors }
-      : undef;
-    return ref($jobs) ne 'ARRAY' || @{$jobs} ? 1 : 0;
-}
-
 # _tick_collectors($cfg, $state, $producer)
 # One all-collectors producer pass, once a second: the payload is
 # rebuilt through the endpoint's builder and diffed against the
@@ -3601,21 +3571,10 @@ sub _tick_collectors {
     $producer->{last_check} = $now;
     my $payload = _status_payload($state) or return;
     my $rows = _payload_rows($payload);
-    # Issue 548: an empty payload while tabs hold real rows is
-    # a wipe only when collectors still stand configured. The
-    # builder returning empty then (its no-store shape) must
-    # send nothing and leave the baseline standing, so the
-    # next real move still diffs and converges. When no
-    # indicator collector is configured the empty state is
-    # the truth - all deleted - and it goes out below like
-    # any set change.
-    return
-      if !keys %{$rows}
-      && keys %{ $producer->{last_rows} }
-      && _collectors_configured($state);
-    # Past the guard the payload is truthful, empty only
-    # when all are deleted: it is the snapshot a tab
-    # subscribing inside a later empty window is sent.
+    # A successful empty hash is a real projection, including when
+    # platform visibility rules hide the last configured collector.
+    # An unavailable builder result is undef and returned above
+    # without changing this baseline.
     $producer->{last_payload} = $payload;
     # Issue 548: a snapshot that differed from the baseline
     # (or never arrived) is owed the whole truth once, here,
@@ -3822,10 +3781,16 @@ sub _tick_command {
     $producer->{output_moved_at} = Time::HiRes::time()
       if $producer->{offset} != $offset_before;
     _drain_input($producer) if length $producer->{in_queue};
-    return if !$producer->{pid} && !$producer->{escape_warned};
+    return if !$producer->{pid} && !$producer->{escape_warned}
+      && !defined $producer->{exit_seen_at};
     return if $producer->{terminating_at} && !$producer->{escape_warned};
     return if $producer->{pid} && !process_exited( $producer->{pid} );
     my $now = Time::HiRes::time();
+    # A process-exit observation and its status read are separate
+    # non-blocking operations. Read at the first confirmed exit and on
+    # each confirmation pass, so a transient unknown result can be
+    # retried before the final closing envelope is built.
+    my $status = _capture_command_status($producer);
     if ( !defined $producer->{exit_seen_at} ) {
         # First sight of the exit: drain what is already written
         # and stand in the confirming state. The growth baseline
@@ -3867,7 +3832,7 @@ sub _tick_command {
     # status that could not be read at all closes as an
     # error in its own words, both fields null - unknown
     # is never reported as success.
-    my $status = _capture_command_status($producer);
+    $status = _capture_command_status($producer);
     my $closing_text =
         $producer->{read_failed}
       ? "Command '$producer->{command}' finished - output could not be read, stream ended"

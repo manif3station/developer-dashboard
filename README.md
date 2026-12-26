@@ -793,7 +793,9 @@ If you start it with `d2 serve --no-indicators` or `d2 serve --no-indicator`, th
 Live collector streams keep each open browser tab in step with the next
 collector tick. A new subscription receives the current snapshot without
 replacing the shared baseline used to broadcast changes to existing tabs. An
-empty or failed snapshot does not erase the last valid collector rows. When the
+unavailable or failed snapshot does not erase the last valid collector rows.
+A successful empty projection clears those rows, including when all collectors
+are removed or platform visibility rules hide the last row. When the
 configured collector projection changes, the status response and prompt
 summary caches are invalidated even if indicator synchronisation reports no
 new data. The WebSocket command bridge preserves output and reports the
