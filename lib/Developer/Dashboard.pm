@@ -219,6 +219,94 @@ appear in the browser and shell prompt.
 
 =item *
 
+B<WebSocket close handling> preserves a received close status and reason.
+Invalid UTF-8 text is never routed and closes with code 1007. These close
+frames drain behind buffered output within the existing bounded deadline, so
+one partial write does not discard the close; a malformed one-byte close
+gets a bounded 1002 protocol-error close. Reserved close statuses are rejected
+with 1002, and invalid UTF-8 close reasons with 1007. Explicit reconnects
+replay retained subscriptions on the successor socket; stale-listener
+declarations are deferred to that socket to prevent duplicate command runs.
+Producer envelopes carry a run identifier so delayed output from an earlier
+command run cannot confirm a later replacement declaration.
+At the drain cap, ordinary peer closes cannot displace pending server eviction
+or overflow closes, and an output-loss close keeps its 4002 classification.
+Invalid UTF-8 after an overflow latch also keeps 4002; invalid text without a
+prior output loss still closes with 1007.
+At a mixed drain cap, the oldest ordinary drain is selected first; only
+server-owned eviction and overflow closes can claim priority, never a peer
+close that echoes those status codes. Input for a command remains locally
+refused after reconnect until the successor socket transmits its declaration
+or its shared attach. A deduplicated command entry becomes sendable once that
+attach is transmitted. A live named command explicitly
+resubscribed by a stale-state listener replays its requested spelling rather
+than an attach. If a close-state listener closes and reconnects while the old
+close is being published, that old completion cannot arm a retry in the new
+session. Reviving an unsubscribed sibling after a shared attach clears its old
+rejoin mark, and a stale named resubscribe clears the earlier close snapshot
+before retirement so the successor sends the requested declaration.
+If an open-state callback closes and immediately reconnects, the retired
+handler stops before replay so only the successor sends declarations.
+Named declarations revived during stale recovery replay in the page's latest
+declaration order, so the final replacement remains the run selected by the
+page. Declarations made by reconnected-state callbacks join that ordered replay,
+preserving page order when older declarations are pending. A named command
+explicitly resubscribed by a reconnected-state callback is staged as a fresh
+declaration with its requested spelling, rather than replaying an attach for
+the previous run. Unsubscribe and resubscribe send a leading leave only when
+the current socket has transmitted or rejoined that entry; this avoids a
+server refusal for a declaration the successor has not sent yet, while stale
+recovery retains the old socket's captured hold state. A displaced entry is
+the exception: its resubscribe sends a leave on an open successor to retire
+the server-side hold, tracking any refusal separately. A replacement's
+historical acceptance remains separate from current-socket transmission: withdrawing a
+deduplicated sibling after an attach clears the shared hold, allowing the
+remaining spelling to declare a fresh run. An output frame confirms that the
+server stood the new run; a refusal rejects it. If the socket closes without
+either response, an offline withdrawal reattaches the previous live spelling
+on the successor, declaring it only if the attach is refused because no run
+stands. Withdrawing an unconfirmed replacement on an open socket also attaches
+first and declares the previous spelling only after refusal. If a newer spelling
+has been sent before that refusal arrives, the older spelling is not declared
+over it. A send alone cannot retire a run the server may not have replaced.
+Withdrawing a confirmed replacement still retires the older spelling it
+displaced. Repeated attach attempts carry a decimal C<#attempt-id> suffix and
+the no-standing-run refusal echoes that id. Other refusal paths may omit it,
+so raw clients use the echoed attach identity when the field is absent; a
+delayed refusal cannot answer a later restoration. For a command name
+containing a literal C<#>, the
+bridge carries the attempt id as C<?attach_attempt_id=E<lt>decimal-idE<gt>> so
+the command name stays intact. Only the latest refusal record per attach
+identity is retained; earlier replies cannot answer a later attempt. Refusal
+correlation preserves command names that contain line breaks. A source
+frame delivered through shared attach fan-out still reaches each page
+subscription, while one pending C<runCommand> call collects that frame only
+once. A redeclared command waits for an acknowledgement carrying the exact
+producer C<run_id> before output can confirm it, so queued frames from an
+earlier run cannot confirm a fresh declaration. Producer C<run_id> values
+include the server generation
+and producer sequence; the bridge reads them from the envelope, not from the
+application payload, when judging delayed output. Within one server generation,
+the bridge also tracks the newest producer sequence for each named command
+group, so an earlier spelling's delayed frame cannot confirm a later declaration
+after a newer spelling's run has been observed. A fresh restoration attach
+keeps its restored spelling live as the withdrawn shared hold is retired.
+Entering the bounded close
+drain also releases any incomplete fragmented input payload.
+Elapsed-time checks use a monotonic clock. The protocol ping and application
+heartbeat use min(liveness_seconds / 3, 15 seconds), keeping the browser-visible
+heartbeat within its 45-second stale window even when an embedding caller widens
+the server bound.
+The real-server browser proof checks both protocol pings and application
+heartbeat envelopes with the production default bound, so protocol traffic
+alone cannot hide a missing browser-visible heartbeat.
+Stale listeners can declare a fresh short-form command for replay, while
+subscriptions declared during reconnect are sent only once. Delayed close
+events from a socket retired by an explicit close cannot arm recovery in a
+later connection session.
+
+=item *
+
 B<Project configuration> for path aliases, command extensions, API settings,
 and Docker Compose overlays, with project settings layered over shared settings.
 
@@ -360,6 +448,14 @@ tmux prompt behaviour, where a C<tmux> binary stands to run it in. In a C<d2 wor
 C<DEVELOPER_DASHBOARD_TMUX_STATUS=1>, indicators appear on the first row of the
 two-line bottom status block. The second row keeps tmux's session and window
 list.
+
+The compiled prompt engine counts valid UTF-8 code points when it decides
+whether collector text fits the tmux status width. Each malformed or
+truncated byte counts once, and the engine does not read beyond the NUL
+terminator; valid UTF-8 output is unchanged.
+The engine and ticket pin share the portable bounds helpers in
+C<xlib/Utf8Bounds.h>; native Windows runs compile those helpers directly, while
+the full tmux renderer pin runs on Unix.
 
 The inline
 prompt suppresses indicator fragments with C<d2 ps1 --no-indicators>.
@@ -793,6 +889,8 @@ Open the root path with no bookmark path to get the free-form bookmark editor di
 
 An existing bookmark that the editor cannot read is shown as uneditable. Save, Play, and autosave are refused without changing it, including when the bookmark shares a direct route with a skill page. Invalid write targets, including non-directory ancestors in the active layer, retain PageStore's 400 response. The recovery link opens a blank editor even when the saved index page is the ordinary root destination.
 
+On Windows, wide page-reparse checks and directory-watch registration interpret the exact filesystem path bytes through the active Windows ANSI code page (ACP). ACP 65001 uses Encode's C<UTF-8> name directly. This keeps nested page saves and watches aligned with the name that the byte filesystem road placed on disk, including non-ASCII ancestor bytes. This path does not add support for names outside the active ACP; Linux and macOS paths are unchanged.
+
 If you start the web service with C<d2 serve --no-editor> or C<d2 serve --no-endit>, the browser stays read-only instead and direct editor/source routes are blocked.
 
 If you start it with C<d2 serve --no-indicators> or C<d2 serve --no-indicator>, the right-top browser chrome is cleared while normal page rendering still works.
@@ -804,6 +902,119 @@ Stop the local app and collector loops:
 Interactive terminal runs now print a task board on C<stderr> first, then
 mark each stop step as it finishes so the command does not appear hung while
 the runtime waits for managed shutdown.
+
+Stop returns success only after its owned web process family is confirmed
+gone. It waits up to 10 seconds after TERM, sends KILL only to members whose
+identity still matches, then confirms for up to 5 further elapsed seconds.
+An already-gone family returns without waiting. If a member or collector
+survivor cannot be confirmed, C<d2 stop> names it and exits non-zero; it does
+not signal another runtime's process.
+
+When the workers starter can read its start token, managed web starts publish
+a complete process identity before a helper can replace the starter record.
+If the starter token is unreadable, it warns and continues to helper launch
+without a record or pidfile, as ruled on 19 Dec 2026. The identity includes the
+process start token and runtime scope. A stop signals only a generation that
+passes the matching identity checks. The pre-TERM recheck compares packed
+snapshots by start ticks first, so an epoch refinement does not withhold TERM
+from the same generation; an actual start-tick mismatch still refuses the
+signal. A refused family member is named and
+retained as unproven;
+the captured token, when available, is saved for a later stop to compare with
+the live generation. A tokenless claim is naming-only and never authorises a
+signal. A fresh census token replaces an older saved token for that same pid.
+If the live holder cannot be proven, the stop remains pending and reports it;
+the retained claim never authorises a signal, including after pid reuse.
+If a writer cannot establish whether a pid is live, record publication fails
+instead of leaving that pid tokenless. If the stop-time record census or ajax
+record directory, file or liveness check fails, the naming pass reports the
+error rather than claiming that the scan completed cleanly.
+If a start-time identity census cannot read its records, startup reports the
+census error before launching a web service; it does not treat an incomplete
+scan as an empty one. Existing malformed or empty web and supervisor state
+files, and collector loop state that decodes to a non-object, also make that
+strict census fail visibly.
+
+When a complete web state record has been published but its pidfile write
+fails, the command reports the pidfile error and keeps the complete state
+record available for discovery. It does not terminate the recorded listener.
+If the state record itself fails to publish, teardown is limited to the
+spawned process family identified by its captured identity anchor. A source
+file that cannot be unlinked after a complete state overwrite produces a
+visible cleanup warning; it does not turn the committed target into a failed
+publication.
+Serve-worker startup aborts before writing `web_pid` if the starting-state
+record is refused. Collector loop-state writes use `CORE::close` to detect a
+failed final flush and attempt to remove the incomplete staging file while
+preserving the previous committed state. If staging-file removal fails, the
+writer warns and leaves the file for later cleanup. Stale collector recovery warns and retains files if
+the loop record cannot be read; stop refuses to act when its cleanup snapshot
+cannot be read, and shutdown exits with a visible warning while retaining the
+files. Windows web teardown keeps a failed kill-confirmation result even when
+later cleanup succeeds.
+
+An active C<starting> record is not reported as an already-running service to
+a concurrent start. Unresolved family claims remain in web state through
+discovery and cleanup until their generation is positively known to be gone.
+When a stop retains a family claim, it reads the latest published web state
+under the exclusive state-publication lock before saving the claim and
+preserves that generation's identity and endpoint. Claims from the current
+state and the stop verdict are merged without granting signal authority to
+any claim.
+Claim pruning also reads and updates the latest state under that lock, so a
+concurrent stop cannot erase a newly merged claim. Cleanup checks the captured
+generation against the latest state before removing files and refuses stale
+or tokenless snapshots. A cleanup without a snapshot preserves a live recorded
+process. The late-generation watch compares normalized process tokens while
+still excluding zombies, so raw procfs formatting differences do not drop a
+same-generation process.
+Web discovery warns if it cannot refresh state under the publication lock and
+continues read-only discovery from the last state it read, so a lock failure
+does not hide a proven listener from stop. It checks the refreshed state again
+before returning a running service, so a concurrently published live
+C<starting> record is not adopted. If refresh fails on a stale C<starting>
+snapshot, discovery excludes that same pid but may return a separate proven
+listener. It does not retry the lock through cleanup. Signal shutdown reuses a
+state lock already held by the interrupted operation instead of waiting on the
+same lock again. A tokened family claim replaces a tokenless claim for the same
+pid, and empty cleanup succeeds without a stale-generation warning when no
+current state exists. Proven descendants captured by the early family census
+remain in the final stop verdict even if teardown reparents them before the
+later census.
+An incomplete process-family census remains incomplete even if the final
+census succeeds. Collector-loop discovery also checks a regular committed
+C<loop.json> when pidfile publication failed or a stale pidfile names a reaped
+predecessor. Stop prefers a distinct live PID from committed state when the
+stale predecessor's number has been reused by an unrelated process, so the
+reused PID is neither signalled nor used to delete the successor's records.
+Discovery returns that loop only when the live process matches the record's
+identity and runtime scope, and checks the state before removing it.
+If no committed state remains, a stale pidfile is then cleaned up. Collector
+startup also retries process and state discovery after rejecting a stale
+pidfile PID, adopts a proven successor, and repairs the pidfile before return.
+If the adopted successor's start token is unreadable, it warns and returns the
+PID without publishing or repairing a record.
+Every detached collector loop waits on its per-collector publication lock and
+confirms its committed identity record before its first tick can launch a
+worker. A starter that deliberately proceeds without a readable process token
+passes a unique one-start authorisation marker so that this documented
+tokenless path can continue; a missing identity record alone never grants that
+permission. If other starter publication fails, the loop exits without
+starting work.
+Stale loop cleanup uses the same lock, compares the observed generation with
+current state including both ticks and epoch tokens, and retains records while
+active worker PIDs remain. A web stop also returns an unconfirmed result if
+state-file cleanup fails, emits a failed progress status, and keeps restart
+from claiming that a process survived when teardown completed but cleanup did
+not.
+The focused pre-TERM generation regression also asserts that it read the
+refined identity snapshot before accepting TERM after an epoch refinement.
+The all-scope stop performs its legacy-record census before collector teardown.
+If that census fails, it still attempts collector and web teardown and then
+reports the census failure. If the collector supervisor state cannot be read,
+collector loops are still stopped before that error is reported; an all-scope
+stop also attempts web teardown and then reports the supervisor error. A
+collector-only stop does not depend on the web and ajax census.
 
 Restart the local app and configured collector loops:
 
@@ -859,11 +1070,19 @@ C<revoke-sessions>. Helper page views show the helper username in the top-right
 chrome instead of the local system account.
 Exact-loopback admin requests do not show a Logout link.
 
+=head1 RENDERED PAGE PRINTING
+
+Printing a rendered page uses a print-only style: the product background becomes white, C<.dd-top-chrome> is hidden, and the product wrapper shadow is removed through C<body E<gt> main>. The rule does not target user-authored C<header>, C<nav>, nested C<main>, or C<*> elements, so their content and styling remain available in print. The editor does not receive this print rule, and screen styling is unchanged.
+
 =head1 SECURITY
 
 Security-sensitive changes require an OWASP ASVS review and a cross-check against the OWASP Top 10, alongside repository security checks. The repository checklist still lists the fourteen ASVS 4.0 chapters; OWASP ASVS 5.0.0 has seventeen, and the remap of the checklist and its evidence to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
 
 The CPAN audit gate checks Perl source in C<app.psgi>, C<bin>, C<lib> and C<share>. Its disposition guards ignore POD, text after C<__END__> or C<__DATA__>, comments and JavaScript, while retaining the executable Dancer2, XSendfile and File::Temp activation forms. Source symlinks and scan errors stop the gate explicitly rather than being followed or ignored.
+
+=head1 TESTING BOUNDARIES
+
+The C<t/1191-issue612-play-after-typing.t> test extracts the real editor script from the app response and runs it in Node's VM with DOM stubs and a virtual clock. The focused C<t/1224-issue634-harness-limits.t> test instead extracts the driver from C<t/1191>, supplies an empty page script, and probes the harness itself; it does not test the editor script. The driver can stage scenario-specific confirmation answers and models target-local focus and blur events, including their order, related target, and active element checkpoints. It does not model layout, painting, general event bubbling or capture, browser default actions, real navigation, back-forward cache timing, or live fetch and beacon delivery. Its 64 KiB item describes the cumulative keepalive request-body budget shared by keepalive fetches still in flight and queued beacons; it does not describe browser storage or eviction. Form submissions are replayed by the test rather than bridged to a running application. A passing VM test proves only the behavior its probes drive; it is not evidence for browser behavior the model does not implement. The C<t/1224> child runner checks timeout and signal status before JSON decoding, so empty output from a failed child is reported as a child failure; it also enforces a 60-second timeout. The C<t/1191> runner captures raw wait status and has no timeout. The two signal-status checks skip on Win32 because its wait statuses do not use POSIX signal encodings. Run C<prove -j 10 -b -lv t/1224-issue634-harness-limits.t> from a source checkout; this test and its driver are excluded from release archives.
 
 =head1 SEE ALSO
 

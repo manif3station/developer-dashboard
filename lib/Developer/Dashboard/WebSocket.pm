@@ -47,6 +47,16 @@ use constant SELECT_SET_BOUND => 60;
 use constant MAX_OUT_BUFFER    => 1_048_576;
 
 my $NEXT_SERVER_ID = 0;
+my $NEXT_PRODUCER_RUN_ID = 0;
+my $WEBSOCKET_PROCESS_NONCE = join '-', $$, sprintf( '%.9f', Time::HiRes::time() );
+
+# _monotonic_now()
+# Reads the monotonic clock used for WebSocket elapsed-time bounds.
+# Input: none.
+# Output: seconds from an unspecified monotonic epoch.
+sub _monotonic_now {
+    return Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() );
+}
 
 # new(%args)
 # Builds a WebSocket server object. The server does not listen until
@@ -65,7 +75,8 @@ my $NEXT_SERVER_ID = 0;
 #        liveness_seconds (issue 549: how long an open connection
 #        may receive nothing before it is dropped and its slot
 #        and producers reclaimed; 45 when omitted, the production
-#        bound, with the ping and heartbeat beat at a third).
+#        bound, with both ping and heartbeat at
+#        min(liveness_seconds / 3, 15 seconds)).
 # Output: server object.
 sub new {
     my ( $class, %args ) = @_;
@@ -171,6 +182,8 @@ sub start {
             idle_seconds => $self->{idle_seconds},
             handshake_seconds => $self->{handshake_seconds},
             liveness_seconds => $self->{liveness_seconds},
+            server_id => $self->{id},
+            server_generation => $self->{generation},
             listener_fd  => fileno($listener),
             chan_registry => $self->{chan_registry},
             chan_setup    => $chan_setup,
@@ -665,9 +678,21 @@ sub _parse_subscription {
         my ( $name, $rest ) = split /:/, $1, 2;
         return ( undef, 'Subscription refused: malformed subscription (an attach needs a name and a command)' )
           if !defined $rest;
-        my ( $command, $args ) = split /\?/, $rest, 2;
-        return ( undef, 'Subscription refused: an attach takes no arguments - it names the id and claims none' )
-          if defined $args;
+        my ( $command, $metadata ) = split /\?/, $rest, 2;
+        my $attempt_id;
+        if ( defined $metadata ) {
+            return ( undef, 'Subscription refused: an attach takes no arguments - it names the id and claims none' )
+              if $metadata !~ /\Aattach_attempt_id=([0-9]{1,20})\z/;
+            $attempt_id = $1;
+        }
+        else {
+            # Keep the original suffix form for raw clients. A bridge
+            # attaching a command whose name contains a hash uses the
+            # metadata form above so a terminal #digits stays literal.
+            $attempt_id = $1 if $command =~ s/#([0-9]{1,20})\z//;
+            return ( undef, 'Subscription refused: malformed subscription (invalid attach attempt id)' )
+              if index( $command, '#' ) >= 0;
+        }
         return ( undef, 'Subscription refused: malformed subscription (an attach needs a command)' )
           if $command eq '';
         return (
@@ -677,6 +702,7 @@ sub _parse_subscription {
                 name     => $name,
                 command  => $command,
                 args     => undef,
+                ( defined $attempt_id ? ( attempt_id => $attempt_id ) : () ),
                 identity => _cmd_identity( $name, $command, undef ),
             },
             undef
@@ -1329,7 +1355,7 @@ sub _accept_clients {
             sock        => $sock,
             fd          => $fd,
             phase       => 'handshake',
-            accepted_at => time(),
+            accepted_at => _monotonic_now(),
             in          => '',
             out         => '',
             cookie      => undef,
@@ -1346,10 +1372,10 @@ sub _accept_clients {
             frag_data   => '',
             subs        => {},
             ended_subs  => {},
-            last_sent_at => time(),
+            last_sent_at => _monotonic_now(),
             # Issue 549: the last-received clock, stamped at
             # accept and on every frame, pong included.
-            last_received_at => Time::HiRes::time(),
+            last_received_at => _monotonic_now(),
             last_ping_at     => undef,
             liveness_seq     => 0,
         };
@@ -1459,7 +1485,7 @@ sub _answer_handshake {
       . "Connection: Upgrade\r\n"
       . "Sec-WebSocket-Accept: $accept\r\n\r\n";
     $client->{phase} = 'open';
-    $client->{last_received_at} = Time::HiRes::time();
+    $client->{last_received_at} = _monotonic_now();
     _flush_client( $state, $client );
     my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
     _drop_client( $cfg, $state, $client ) if $open > MAX_CLIENTS;
@@ -1613,11 +1639,59 @@ sub _consume_frames {
             return;
         }
         substr( $client->{in}, 0, $consumed ) = '';
-        $client->{last_received_at} = Time::HiRes::time();
+        $client->{last_received_at} = _monotonic_now();
         if ( $opcode == 8 ) {     # close
-            _queue_frame( $client, 8, '' );
+            if ( $client->{overflow} ) {
+                _begin_draining_close(
+                    $state, $client, 4002, 'd2-overflow',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now(), 1 );
+                _flush_client( $state, $client );
+                return;
+            }
+            if ( length($payload) == 1 ) {
+                _begin_draining_close(
+                    $state, $client, 1002, '',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now() );
+                _flush_client( $state, $client );
+                return;
+            }
+            my $code = length($payload) >= 2
+              ? unpack( 'n', substr( $payload, 0, 2 ) )
+              : undef;
+            my $reason = defined $code ? substr( $payload, 2 ) : $payload;
+            if ( defined $code
+                && !( ( $code >= 1000 && $code <= 1014
+                        && $code != 1004 && $code != 1005 && $code != 1006 )
+                    || ( $code >= 3000 && $code <= 4999 ) ) ) {
+                _begin_draining_close(
+                    $state, $client, 1002, '',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now() );
+                _flush_client( $state, $client );
+                return;
+            }
+            if ( length $reason ) {
+                my $checked_reason = $reason;
+                my $valid_reason = eval {
+                    Encode::decode( 'UTF-8', $checked_reason, Encode::FB_CROAK() );
+                    1;
+                };
+                if ( !$valid_reason ) {
+                    _begin_draining_close(
+                        $state, $client, 1007, '',
+                        ( $state->{cfg} || {} )->{liveness_seconds},
+                        _monotonic_now() );
+                    _flush_client( $state, $client );
+                    return;
+                }
+            }
+            _begin_draining_close(
+                $state, $client, $code, $reason,
+                ( $state->{cfg} || {} )->{liveness_seconds},
+                _monotonic_now() );
             _flush_client( $state, $client );
-            _drop_client( $cfg, $state, $client );
             return;
         }
         if ( $opcode == 9 ) {     # ping
@@ -1649,9 +1723,19 @@ sub _consume_frames {
             next if defined $kind && $kind == 2;
             my $text = eval { Encode::decode( 'UTF-8', $message, Encode::FB_CROAK() ) };
             if ( !defined $text ) {
-                _queue_frame( $client, 8, pack( 'n', 1007 ) );
+                # Once output overflow is latched, queued output
+                # has already been refused and its loss is the
+                # terminal condition. Do not let a later invalid
+                # text frame in this read downgrade that signal to
+                # 1007; retain 1007 when no output was lost.
+                my $overflow = $client->{overflow} ? 1 : 0;
+                _begin_draining_close(
+                    $state, $client,
+                    $overflow ? 4002 : 1007,
+                    $overflow ? 'd2-overflow' : '',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now(), $overflow );
                 _flush_client( $state, $client );
-                _drop_client( $cfg, $state, $client );
                 return;
             }
             _route_subscription( $cfg, $state, $client, $text, $collectors, $sessions, $dispatcher );
@@ -1785,7 +1869,7 @@ sub _queue_frame {
 # Output: nothing.
 sub _queue_text {
     my ( $client, $text ) = @_;
-    $client->{last_sent_at} = time();
+    $client->{last_sent_at} = _monotonic_now();
     # The envelope arrives as JSON bytes already; a bare
     # character string (a protocol error naming a non-ASCII
     # token) is encoded once, here at the wire.
@@ -1806,14 +1890,31 @@ sub _queue_text {
 # for a refusal, and
 # "closing" for the frame that ends a run - so a client tells
 # protocol signals from output by the field, never by the
-# payload text. Extra fields arrive as key/value pairs and are
-# merged into the envelope.
+# payload text. Producer frames carry a server run_id so a
+# delayed frame from an earlier run cannot confirm a later
+# declaration of the same spelling. Extra fields arrive as
+# key/value pairs and are merged into the envelope.
 # Input: subscription string form, the payload value, and any
 #        extra envelope fields.
 # Output: the envelope as JSON text.
 sub _envelope {
     my ( $identity, $payload, %extra ) = @_;
     return json_encode( { identity => $identity, payload => $payload, %extra } );
+}
+
+# _producer_run_id($cfg)
+# Builds a producer run id that stays unique across server starts.
+# Input: serving configuration with optional server_id and
+#        server_generation fields.
+# Output: a text id containing the process nonce, server identity,
+#         generation, worker process id, and local producer sequence.
+sub _producer_run_id {
+    my ($cfg) = @_;
+    my $server_id = defined $cfg->{server_id} ? $cfg->{server_id} : 'server';
+    my $generation = defined $cfg->{server_generation}
+      ? $cfg->{server_generation} : 0;
+    return join '-', $WEBSOCKET_PROCESS_NONCE, $server_id,
+      $generation, $$, ++$NEXT_PRODUCER_RUN_ID;
 }
 
 # _queue_envelope($client, $identity, $payload, %extra)
@@ -1835,9 +1936,9 @@ sub _queue_envelope {
 # Input: client record, subscription string form, refusal text.
 # Output: nothing.
 sub _queue_subscription_refusal {
-    my ( $client, $identity, $message ) = @_;
+    my ( $client, $identity, $message, %extra ) = @_;
     _queue_bounded_refusal( $client, $identity, $message,
-        kind => 'refusal', refusal_kind => 'subscription' );
+        kind => 'refusal', refusal_kind => 'subscription', %extra );
     return;
 }
 
@@ -1873,12 +1974,14 @@ sub _queue_bounded_refusal {
     return;
 }
 
-# _begin_draining_close($state, $client, $code, $reason, $bound, $now, $omit_close_frame)
-# The one loud bounded close (issue 549), shared by the liveness
-# eviction (4001) and the output overflow (4002) so the two can
-# never drift apart. A plain socket close reads to the page as an
-# ordinary network drop, and its replay would restart short-form
-# commands that finished meanwhile, so the application code is
+# _begin_draining_close($state, $client, $code, $reason, $bound, $now, $server_priority)
+# The one bounded close transition (issue 549), used for peer
+# closes and for server liveness eviction (4001) and output
+# overflow (4002), so all three drain through the same frame path.
+# Only the server-owned cases may request priority; a peer's echoed
+# 4001 or 4002 status never grants it. A plain socket close reads to
+# the page as an ordinary network drop, and its replay would restart
+# short-form commands that finished meanwhile, so the server code is
 # what ends those entries. The frame drains, it is not discarded:
 # the client can stand here with a backlog pending, the kernel
 # may end mid-frame, and one flush then a drop would lose the
@@ -1893,36 +1996,52 @@ sub _queue_bounded_refusal {
 # is not positive (liveness disabled) takes the production 45
 # seconds: disabling liveness must not silence the overflow
 # close, and the drain stays bounded either way.
-# Input: serving state, client record, close code and reason,
-#        drain bound in seconds, current HiRes time, and optional flag
-#        to drain queued bytes without appending a protocol close frame.
+# Input: serving state, client record, a close code and reason (or
+#        undef code and the raw close payload), drain bound in seconds,
+#        current HiRes time, and a boolean that only server-owned
+#        eviction or overflow closes may set to claim priority.
 # Output: nothing.
 sub _begin_draining_close {
-    my ( $state, $client, $code, $reason, $bound, $now, $omit_close_frame ) = @_;
+    my ( $state, $client, $code, $reason, $bound, $now, $server_priority ) = @_;
+    $server_priority = $server_priority ? 1 : 0;
     $bound = 45 if !defined $bound || $bound <= 0;
     # The draining phase is bounded by MAX_CLIENTS (issue 549
     # security scan), here at the one transition both loud
     # closes share, so neither the eviction nor the overflow
     # road can accumulate transports and retained backlogs past
-    # it by repeated cycles. Past the cap the oldest draining
-    # transport - the earliest deadline, the one that has had
-    # longest to deliver its close - is dropped for the new
-    # one, rather than a total cap that would block legitimate
-    # new clients behind peers that never read.
+    # it by repeated cycles. Server eviction and overflow closes
+    # take priority over ordinary peer closes: a normal close cannot
+    # evict a pending 4001 or 4002. At a mixed cap, any arrival evicts
+    # the oldest ordinary drain first. A server-priority close at an
+    # all-priority cap evicts the oldest priority drain; an ordinary
+    # close at that cap is dropped immediately.
     my @draining = grep { ( $_->{phase} // '' ) eq 'draining' }
       values %{ $state->{clients} };
     while ( @draining >= MAX_CLIENTS ) {
+        my @ordinary = grep { !$_->{drain_loud} } @draining;
+        if ( !$server_priority && !@ordinary ) {
+            _drop_client( $state->{cfg} || {}, $state, $client );
+            return;
+        }
         my ($oldest) = sort {
             ( $a->{drain_deadline} // 0 ) <=> ( $b->{drain_deadline} // 0 )
-        } @draining;
+        } ( @ordinary ? @ordinary : @draining );
         _drop_client( $state->{cfg} || {}, $state, $oldest );
         @draining = grep { $_ != $oldest } @draining;
     }
-    $client->{out} .= _frame_bytes( 8, pack( 'n', $code ) . $reason ) if !$omit_close_frame;
+    my $payload = defined $code ? pack( 'n', $code ) . ( $reason // '' ) : ( $reason // '' );
+    $client->{out} .= _frame_bytes( 8, $payload );
     $client->{overflow}       = 0;
     $client->{phase}          = 'draining';
+    $client->{drain_loud}     = $server_priority;
     $client->{drain_deadline} = $now + $bound;
     $client->{in}             = '';
+    # A draining connection only needs its pending output. An
+    # unfinished fragmented message can hold up to the whole
+    # 4 MiB inbound cap, so release its payload and opcode at
+    # the transition while the close reply drains.
+    $client->{frag_opcode}    = undef;
+    $client->{frag_data}      = '';
     _leave_subscriptions( $state, $client );
     return;
 }
@@ -1945,6 +2064,7 @@ sub _begin_draining_close {
 # Output: nothing.
 sub _flush_client {
     my ( $state, $client ) = @_;
+    return if !$state->{clients}{ $client->{fd} };
     if ( $client->{overflow} ) {
         # Only a client still standing can drain; one already
         # dropped has no transport left to be loud on.
@@ -1952,7 +2072,7 @@ sub _flush_client {
         _begin_draining_close(
             $state, $client, 4002, 'd2-overflow',
             ( $state->{cfg} || {} )->{liveness_seconds},
-            Time::HiRes::time() );
+            _monotonic_now(), 1 );
         # Fall through: this slice already tries the drain.
     }
     if ( !length $client->{out} ) {
@@ -2027,7 +2147,7 @@ sub _tick_liveness {
     my $bound = $cfg->{liveness_seconds};
     $bound = 45 if !defined $bound;
     my $beat = $bound / 3;
-    my $now  = Time::HiRes::time();
+    my $now  = _monotonic_now();
     my @clients = values %{ $state->{clients} };
     for my $client (@clients) {
         next if !$state->{clients}{ $client->{fd} };
@@ -2043,6 +2163,7 @@ sub _tick_liveness {
         }
         next if $client->{phase} ne 'open';
         my $received = $client->{last_received_at};
+        my $application_beat = $beat > 15 ? 15 : $beat;
         if ( $bound > 0 && defined $received && $now - $received >= $bound ) {
             # The eviction is distinguishable on the wire
             # (issue 549): application code 4001 with reason
@@ -2051,21 +2172,23 @@ sub _tick_liveness {
             # pending, and the close must drain behind it, not
             # be lost with it.
             _begin_draining_close( $state, $client, 4001,
-                'd2-liveness', $bound, $now );
+                'd2-liveness', $bound, $now, 1 );
             _flush_client( $state, $client );
             next;
         }
-        if ( $beat > 0
+        if ( $application_beat > 0
             && defined $received
-            && $now - $received >= $beat
-            && ( !defined $client->{last_ping_at} || $now - $client->{last_ping_at} >= $beat ) )
+            && $now - $received >= $application_beat
+            && ( !defined $client->{last_ping_at} || $now - $client->{last_ping_at} >= $application_beat ) )
         {
             $client->{last_ping_at} = $now;
             _queue_frame( $client, 9, '' );
             _flush_client( $state, $client );
             next if !$state->{clients}{ $client->{fd} };
+            next if ( $client->{phase} // '' ) eq 'draining';
         }
-        next if $beat <= 0 || time() - ( $client->{last_sent_at} // time() ) < $beat;
+        next if $application_beat <= 0
+          || $now - ( $client->{last_sent_at} // $now ) < $application_beat;
         _queue_envelope( $client, 'ws:liveness',
             { seq => ++$client->{liveness_seq} } );
         _flush_client( $state, $client );
@@ -2113,7 +2236,7 @@ sub _drop_revoked_client {
             kind => 'refusal', refusal_kind => 'session_revoked' );
     }
     _begin_draining_close( $state, $client, undef, '',
-        ( $state->{cfg} || {} )->{liveness_seconds}, Time::HiRes::time(), 1 );
+        ( $state->{cfg} || {} )->{liveness_seconds}, Time::HiRes::time() );
     _flush_client( $state, $client );
     return;
 }
@@ -2224,6 +2347,13 @@ sub _leave_subscriptions {
 # Output: nothing.
 sub _route_subscription {
     my ( $cfg, $state, $client, $raw, $collectors, $sessions, $dispatcher ) = @_;
+    my $declaration_id;
+    # The bridge marks only a redeclaration whose producer identity
+    # must be correlated with its acceptance. Strip this control prefix
+    # before parsing the unchanged subscription identity and arguments.
+    if ( defined $raw && $raw =~ s/\Ad2-declare ([0-9]{1,20}) // ) {
+        $declaration_id = $1;
+    }
     # The send verb (item 85): a text frame "send " plus the
     # identity, a space and the payload delivers the payload to
     # that subscription's running command. It is recognised here,
@@ -2397,8 +2527,11 @@ sub _route_subscription {
           ? undef
           : _id_run_for( $state, $parsed );
         if ( !$standing ) {
+            my %attempt_extra = defined $parsed->{attempt_id}
+              ? ( attach_attempt_id => $parsed->{attempt_id} ) : ();
             _queue_subscription_refusal( $client, $raw,
-                "Subscription refused: the attach for '$parsed->{name}' found no standing run" );
+                "Subscription refused: the attach for '$parsed->{name}' found no standing run",
+                %attempt_extra );
             _flush_client( $state, $client );
             return;
         }
@@ -2463,6 +2596,7 @@ sub _route_subscription {
             }
             $producer = $created;
         }
+        $producer->{run_id} = _producer_run_id($cfg);
         $producer->{started_at} = time();
         $producer->{owner}      = _owner_label($client);
         $state->{producers}{$identity} = $producer;
@@ -2484,9 +2618,15 @@ sub _route_subscription {
     $producer->{last_empty_at} = undef;
     $client->{subs}{$identity} = 1;
     delete $client->{ended_subs}{$identity};
+    if ( defined $declaration_id && $parsed->{kind} eq 'cmd' ) {
+        _queue_envelope( $client, $parsed->{identity}, '',
+            kind => 'declaration', declaration_id => $declaration_id,
+            run_id => $producer->{run_id} );
+    }
     if ( $producer->{kind} eq 'collector' && $producer->{fresh} ) {
         $producer->{fresh} = 0;
-        _queue_envelope( $client, _envelope_form($producer), $_, kind => 'output' )
+        _queue_envelope( $client, _envelope_form($producer), $_,
+            kind => 'output', run_id => $producer->{run_id} )
           for @{ $producer->{recent} };
         _flush_client( $state, $client );
     }
@@ -2495,7 +2635,8 @@ sub _route_subscription {
         if ($payload) {
             $producer->{last_rows} = _payload_rows($payload);
             _stamp_output( $producer, json_encode($payload) );
-            _queue_envelope( $client, _envelope_form($producer), $payload, kind => 'output' );
+            _queue_envelope( $client, _envelope_form($producer), $payload,
+                kind => 'output', run_id => $producer->{run_id} );
             _flush_client( $state, $client );
         }
     }
@@ -2503,7 +2644,8 @@ sub _route_subscription {
         my $values = _status_snapshot_values( $cfg, $state );
         _stamp_output( $producer,
             join( "\n", map { json_encode_with_options($_) } @$values ) );
-        _queue_envelope( $client, _envelope_form($producer), $_, kind => 'output' )
+        _queue_envelope( $client, _envelope_form($producer), $_,
+            kind => 'output', run_id => $producer->{run_id} )
           for @$values;
         _flush_client( $state, $client );
     }
@@ -3397,7 +3539,7 @@ sub _broadcast {
     _stamp_output( $producer, ref $payload ? json_encode($payload) : $payload )
       if $own_output;
     my $wire = _envelope( _envelope_form($producer), $payload,
-        kind => ( $kind // 'output' ) );
+        kind => ( $kind // 'output' ), run_id => $producer->{run_id} );
     for my $client ( values %{ $producer->{subscribers} } ) {
         _queue_text( $client, $wire );
         _flush_client( $state, $client );
@@ -3709,7 +3851,7 @@ sub _reap_handshakes {
     my ( $cfg, $state ) = @_;
     my $bound = $cfg->{handshake_seconds};
     return if !defined $bound;
-    my $now = time();
+    my $now = _monotonic_now();
     # Collect first, drop after: _drop_client deletes from the
     # clients hash, and deleting while iterating its values can
     # silently skip entries, which would let a stalled connection
@@ -4568,8 +4710,8 @@ liveness_seconds to 45; each must be a non-negative number or the
 constructor dies naming it. Liveness_seconds is how long an open
 connection may receive nothing before it is evicted with close code 4001
 and its slot and producers reclaimed, with the protocol ping and the
-C<ws:liveness> heartbeat at a third of it; 0 disables drop, ping and
-heartbeat together, though an overflow close 4002 still drains inside 45
+C<ws:liveness> heartbeat at min(liveness_seconds / 3, 15 seconds); 0 disables
+drop, ping and heartbeat together, though an overflow close 4002 still drains inside 45
 seconds. It is a constructor seam only: the production server is built
 with the paths registry alone, so production always runs 45, and no
 configuration key sets it.
