@@ -153,12 +153,13 @@ sub new {
 # validity window now (an expired certificate is a named
 # death here, never a bridge browsers refuse in silence), and
 # the pair must load together as one server context, so a
-# mismatched or unusable key fails the same way. Every failure
-# names the certificate, and because this runs before the
-# bind, nothing ever serves plain behind it.
+# mismatched or unusable key fails the same way. Certificate
+# validity failures name the certificate; other generation
+# failures keep their original error. Because this runs before
+# the bind, nothing ever serves plain behind it.
 # Input: bind host and an optional list of configured host names.
-# Output: (certificate file, key file); dies naming the
-#         certificate on any unusable pair.
+# Output: (certificate file, key file); dies with a certificate
+#         sentinel for invalid pairs or the original generation error.
 sub _ssl_pair_or_die {
     my ( $self, $host, $hosts ) = @_;
     require IO::Socket::SSL;
@@ -182,9 +183,21 @@ sub _ssl_pair_or_die {
             );
             1;
         };
-        die CERTIFICATE_DEATH . 'websocket certificate pair is unusable: '
-          . ( $@ || 'the dashboard pair could not be prepared' ) . "\n"
-          if !$prepared;
+        my $prepare_error = $@;
+        if ( !$prepared ) {
+            if (
+                $prepare_error =~ /\ADashboard SSL certificate [^\n]+ (?:has expired|is not yet valid); refusing to regenerate an existing pair in silence\b/
+              )
+            {
+                die CERTIFICATE_DEATH . 'websocket certificate pair is unusable: '
+                  . $prepare_error;
+            }
+            die(
+                length $prepare_error
+                  ? $prepare_error
+                  : 'The dashboard certificate pair could not be prepared'
+            );
+        }
 
         # A missing dashboard pair is a certificate death like
         # any other (CodeRabbit, PR 557): the lookup throws
