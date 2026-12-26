@@ -1650,9 +1650,12 @@ C</apps> redirects to C</app/index>
 
 =item *
 
-transient browser execution from C</?token=...>, C</action?atoken=...>,
-and older C</ajax?token=...> is disabled by default and only re-enabled
-when C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS> is truthy
+transient page URLs from C</?token=...> and encoded action links from
+C</action?atoken=...> are disabled by default and enabled when
+C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS> is truthy. Caller-supplied page
+tokens containing C<CODE> or executable Template Toolkit directives are
+always refused. Legacy C</ajax?token=...> caller-code payloads are never
+executed, regardless of this setting
 
 =item *
 

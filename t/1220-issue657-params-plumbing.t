@@ -897,7 +897,7 @@ my $seed_bookmark = sub {
 {
     # The skill raw-url road merges instead of appending:
     # incoming over saved, body over query, sorted, fragment
-    # whole - and strips only the dd_ markers today.
+    # whole - transient token values are stripped by the redirect.
     open my $fh, '>', File::Spec->catfile( $skill_dir, 'ext657' )
       or die "seed skill bookmark: $!";
     print {$fh} 'https://example.com/k657?b=book&shared=bookmark&token=target657'

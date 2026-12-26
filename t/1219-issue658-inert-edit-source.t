@@ -363,7 +363,7 @@ use FindBin qw($Bin);
 use JSON::XS ();
 # An exact plan, never done_testing: a dropped loop or a
 # shrunk matrix reds as a count, it does not shrink silently.
-use Test::More tests => 937;
+use Test::More tests => 948;
 use URI::Escape qw(uri_escape);
 
 use lib "$Bin/../lib";
@@ -572,7 +572,14 @@ sub _whole {
         }
         return 1;
     }
-    return 1 if $tag !~ /\A(?:saved|root|token|skill|nobook)\z/;
+    if ( $tag eq 'token' ) {
+        return index( $r->[2], 'TITLE: Pin658 token version658-safe' ) >= 0
+          && index( $r->[2], 'HTML:' ) >= 0
+          && index( $r->[2], 'body658-token' ) >= 0
+          && index( $r->[2], 'CODE1:' ) < 0
+          && index( $r->[2], '[% PERL %]' ) < 0;
+    }
+    return 1 if $tag !~ /\A(?:saved|root|skill|nobook)\z/;
     for my $needle (
         "TITLE: Pin658 $tag version658-", 'HTML:',      '[% PERL',
         'eval(',                          'CODE1:',     'CODE2:',
@@ -613,6 +620,21 @@ my %shape = (
           && index( $r->[2], "ran658-42-$tag" ) >= 0
           && index( $r->[2], "tt658-56-$tag" ) >= 0
           && index( $r->[2], "ev658-72-$tag" ) >= 0;
+    },
+    safe_render => sub {
+        my ( $r, $tag, $marker ) = @_;
+        return $r->[1] =~ m{text/html}
+          && index( $r->[2], $marker ) >= 0
+          && index( $r->[2], "ran658-42-$tag" ) < 0
+          && index( $r->[2], "tt658-56-$tag" ) < 0
+          && index( $r->[2], "ev658-72-$tag" ) < 0;
+    },
+    safe_source => sub {
+        my ( $r, $tag, $marker ) = @_;
+        return $r->[1] =~ m{text/plain}
+          && index( $r->[2], $marker ) >= 0
+          && index( $r->[2], 'CODE1:' ) < 0
+          && _whole( $r, $tag );
     },
     refusal => sub {
         my ($r) = @_;
@@ -959,18 +981,18 @@ sub _read_file {
 my $token;
 {
     my $page = Developer::Dashboard::PageDocument->from_instruction(
-        _instruction( $main, tag => 'token' ) );
+        "TITLE: Pin658 token version658-safe\n$sep\nHTML: <p>body658-token</p>\n" );
     ($token) = $main->{store}->editable_url($page) =~ /token=(.+)\z/;
     ok( defined $token && length $token,
-        '658 premise token: the store mints a transient token for the fixture' );
+        '658 premise token: the store mints a safe transient token for the mode matrix' );
 
-    _cell( $main, tag => 'token', want => 1, status => 200, shape => 'render',
-        label => '658 premise token: mode=render',
+    _cell( $main, tag => 'token', want => 0, status => 200, shape => 'safe_render', version => 'safe',
+        label => '658 premise safe token: mode=render',
         request => { path => '/', method => 'GET', query => "mode=render&token=$token" } );
     _cell( $main, tag => 'token', want => 0, status => 200, shape => 'editor',
         label => '658 AC1 token: mode=edit with an ordinary parameter',
         request => { path => '/', method => 'GET', query => "mode=edit&probe658=1&token=$token" } );
-    _cell( $main, tag => 'token', want => 0, status => 200, shape => 'source',
+    _cell( $main, tag => 'token', want => 0, status => 200, shape => 'safe_source',
         label => '658 AC1 token: mode=source',
         request => { path => '/', method => 'GET', query => "mode=source&probe658=1&token=$token" } );
     _cell( $main, tag => 'token', want => 0, status => 200, shape => 'editor',
@@ -979,6 +1001,37 @@ my $token;
     _cell( $main, tag => 'token', want => 0, status => '4xx', shape => 'refusal',
         label => '658 AC1 token: an unknown mode',
         request => { path => '/', method => 'GET', query => "mode=bogus658&token=$token" } );
+}
+
+my $caller_code_token;
+{
+    my $page = Developer::Dashboard::PageDocument->from_instruction(
+        _instruction( $main, tag => 'token-code' ) );
+    ($caller_code_token) = $main->{store}->editable_url($page) =~ /token=(.+)\z/;
+    ok( defined $caller_code_token && length $caller_code_token,
+        '546 premise token: the store mints a CODE-bearing caller token' );
+    for my $readonly ( 0, 1 ) {
+        $main->{config}->save_global_web_settings( no_editor => $readonly );
+        for my $case (
+            [ 'render', 'mode=render&token=' . $caller_code_token ],
+            [ 'edit', 'mode=edit&token=' . $caller_code_token ],
+            [ 'source', 'mode=source&token=' . $caller_code_token ],
+            [ 'default', 'token=' . $caller_code_token ],
+            [ 'unknown', 'mode=bogus658&token=' . $caller_code_token ],
+          )
+        {
+            my $before = _counts( $main, 'token-code' );
+            my ( $response, $error ) = _request( $main,
+                path => '/', method => 'GET', query => $case->[1] );
+            my $delta = _delta( $before, _counts( $main, 'token-code' ) );
+            ok( $response && $response->[0] == 403 && _no_leak($response)
+                  && $delta->{A} == 0 && $delta->{B} == 0
+                  && $delta->{T} == 0 && $delta->{E} == 0 && $delta->{H} == 0,
+                "546 caller CODE token is refused before execution, mode=$readonly $case->[0]" )
+              or diag $error;
+        }
+    }
+    $main->{config}->save_global_web_settings( no_editor => 0 );
 }
 
 # ----------------------------------------------------------------
@@ -1204,10 +1257,10 @@ my $skill_text;
     _stray_cell( $main, tag => 'token', shapes => ['editor'],
         label => '658 stray token: an empty mode',
         request => { path => '/', method => 'GET', query => "mode=&token=$token" } );
-    _stray_cell( $main, tag => 'token', shapes => ['source'],
+    _stray_cell( $main, tag => 'token', shapes => ['safe_source'],
         label => '658 stray token: POST query source over body render',
         request => { path => '/', method => 'POST', query => "mode=source&token=$token", body => 'mode=render' } );
-    _stray_cell( $main, tag => 'token', shapes => [ 'editor', 'source' ],
+    _stray_cell( $main, tag => 'token', shapes => [ 'editor', 'safe_source' ],
         label => '658 stray token: POST query render over body source',
         request => { path => '/', method => 'POST', query => "mode=render&token=$token", body => 'mode=source' } );
 
@@ -1640,10 +1693,10 @@ my $skill_text;
             label => "658 duplicate token: $case->[0] refused 400, last-wins reds",
             request => { path => '/', method => 'GET', query => $case->[1] } );
     }
-    _cell( $main, tag => 'token', want => 1, status => 200, shape => 'render',
+    _cell( $main, tag => 'token', want => 0, status => 200, shape => 'safe_render',
         label => '658 duplicate token: mode=render twice is render, exactly once',
         request => { path => '/', method => 'GET', query => "mode=render&mode=render&token=$token" } );
-    _cell( $main, tag => 'token', want => 0, status => 200, shape => 'source',
+    _cell( $main, tag => 'token', want => 0, status => 200, shape => 'safe_source',
         label => '658 duplicate token: mode=source twice is source inert',
         request => { path => '/', method => 'GET', query => "mode=source&mode=source&token=$token" } );
 
@@ -2403,11 +2456,10 @@ PERL
         label => '658 ajax saved: a single recognised mode=edit',
         request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=edit&x=one&x=two' } );
 
-    # The transient token code block, the other unjudged Ajax
-    # boundary: it runs in process, so params() is the face a
-    # handler reads, and the array stands there today exactly as
-    # in the child. Transient URLs stand allowed in this file's
-    # clean room, as the token loader above already proves.
+    # Issue 546: caller-supplied Ajax code tokens are refused
+    # before params are handed to a handler, even when transient
+    # URLs are enabled. Saved and skill handlers above retain
+    # the duplicate-parameter checks for configured Ajax routes.
     my $code = <<'PERL';
 my $value = params()->{mode};
 my $present = exists params()->{mode};
@@ -2427,15 +2479,11 @@ PERL
         my ( $r, $err ) = _request( $main, path => '/ajax', method => 'GET',
             query => "token=$ajax_token&$query" );
         $r ||= [ 0, '', '', {} ];
-        is( $r->[0], 200, "658 ajax transient: $name, status 200" ) or diag $err;
-        ok( index( $r->[2], 'echo658-token-ran' ) >= 0,
-            "658 ajax transient: $name, the code block really ran" )
-          or diag "body starts: " . substr( $r->[2], 0, 300 );
-        ok( index( $r->[2], 'PM=[absent]' ) >= 0
-              && index( $r->[2], 'PO=[absent]' ) >= 0
-              && index( $r->[2], 'PX=[scalar:two]' ) >= 0 && $r->[2] !~ /ARRAY/,
-            "658 ajax transient: $name, params() holds no mode or dd_ordering (657 supersedes), ordinary x last-wins two" )
-          or diag "body was: " . substr( $r->[2], 0, 300 );
+        is( $r->[0], 403, "546 ajax transient: $name, caller code token is refused" ) or diag $err;
+        like( $r->[2], qr/caller-supplied token code never executes/,
+            "546 ajax transient: $name, refusal names the caller-code policy" );
+        unlike( $r->[2], qr/echo658-token-ran|PM=|PX=|PO=/,
+            "546 ajax transient: $name, handler code and params output stay absent" );
     }
 }
 
