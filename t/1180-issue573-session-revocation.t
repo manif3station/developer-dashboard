@@ -10626,44 +10626,49 @@ SEAM
 {
     # The Issue 573 branch added a job to the existing Issue 725 workflow.
     # Its condition must preserve all original push/manual triggers and both
-    # existing branch spellings for pull requests.
+    # existing branch spellings for pull requests. Workflow files are not
+    # shipped in the release archive, so these five checkout-only pins skip
+    # there while the session tests remain part of the distribution.
     my $workflow_path = File::Spec->catfile( $REPO, '.github', 'workflows', 'issue-725-platform-proof.yml' );
-    open my $workflow_fh, '<:raw', $workflow_path or die "Unable to read $workflow_path: $!";
-    my $workflow = do { local $/; scalar <$workflow_fh> };
-    close $workflow_fh or die "Unable to close $workflow_path: $!";
-    my ($job) = $workflow =~ /^  issue-725:\n(.*?)(?=^  issue-573-nonloopback:)/ms;
-    ok( defined $job
-          && $job =~ /github\.event_name\s*==\s*'workflow_dispatch'/
-          && $job =~ /github\.event_name\s*==\s*'push'/
-          && $job =~ /github\.ref_name/
-          && $job =~ /test\/issue725-corrupt-bookmark/
-          && $job =~ /codex\/issue-725/
-          && $job =~ /github\.event_name\s*==\s*'pull_request'/
-          && $job =~ /github\.head_ref/
-          && $job =~ /issue-725/,
-        '(98) the Issue 725 matrix retains manual, configured push, and both pull-request branch triggers' )
-      or diag( 'Issue 725 job condition does not preserve its configured branch and event triggers' );
-    my ($proof_job) = $workflow =~ /^  issue-573-nonloopback:\n(.*)\z/ms;
-    ok( defined $proof_job
-          && $proof_job =~ /perl Makefile\.PL/
-          && $proof_job =~ /make -j 10/,
-        '(99) the non-loopback workflow builds the native XS bundle before starting the ticket proof' )
-      or diag( 'Issue 573 workflow does not build its native XS bundle before the proof' );
-    ok( defined $proof_job
-          && $proof_job =~ /prove -b -j 10 -lv t\/1180-issue573-session-revocation\.t/,
-        '(99) the ticket workflow runs t/1180 through the built blib tree' )
-      or diag( 'Issue 573 workflow does not run t/1180 from the built blib tree' );
-    ok( defined $proof_job
-          && $proof_job =~ /test -f "\$OPENSSL_PREFIX\/lib64\/libssl\.so\.3"/
-          && $proof_job =~ /test -f "\$OPENSSL_PREFIX\/lib64\/libcrypto\.so\.3"/
-          && $proof_job =~ /LD_LIBRARY_PATH=\$OPENSSL_PREFIX\/lib64/,
-        '(100) the ticket proof pairs hosted Perl with its bundled OpenSSL libraries' )
-      or diag( 'Issue 573 workflow does not select and verify the OpenSSL libraries bundled with hosted Perl' );
-    my $ssl_probe = index( $proof_job // '', 'perl -MNet::SSLeay -MIO::Socket::SSL' );
-    my $proof_run = index( $proof_job // '', 'prove -b -j 10 -lv t/1180-issue573-session-revocation.t' );
-    ok( defined $proof_job && $ssl_probe >= 0 && $proof_run > $ssl_probe,
-        '(101) the ticket workflow loads both Perl SSL modules before the non-loopback proof' )
-      or diag( 'Issue 573 workflow does not smoke-load the SSL modules before running t/1180' );
+    SKIP: {
+        skip 'workflow files are excluded from release archives', 5 if !-f $workflow_path;
+        open my $workflow_fh, '<:raw', $workflow_path or die "Unable to read $workflow_path: $!";
+        my $workflow = do { local $/; scalar <$workflow_fh> };
+        close $workflow_fh or die "Unable to close $workflow_path: $!";
+        my ($job) = $workflow =~ /^  issue-725:\n(.*?)(?=^  issue-573-nonloopback:)/ms;
+        ok( defined $job
+              && $job =~ /github\.event_name\s*==\s*'workflow_dispatch'/
+              && $job =~ /github\.event_name\s*==\s*'push'/
+              && $job =~ /github\.ref_name/
+              && $job =~ /test\/issue725-corrupt-bookmark/
+              && $job =~ /codex\/issue-725/
+              && $job =~ /github\.event_name\s*==\s*'pull_request'/
+              && $job =~ /github\.head_ref/
+              && $job =~ /issue-725/,
+            '(98) the Issue 725 matrix retains manual, configured push, and both pull-request branch triggers' )
+          or diag( 'Issue 725 job condition does not preserve its configured branch and event triggers' );
+        my ($proof_job) = $workflow =~ /^  issue-573-nonloopback:\n(.*)\z/ms;
+        ok( defined $proof_job
+              && $proof_job =~ /perl Makefile\.PL/
+              && $proof_job =~ /make -j 10/,
+            '(99) the non-loopback workflow builds the native XS bundle before starting the ticket proof' )
+          or diag( 'Issue 573 workflow does not build its native XS bundle before the proof' );
+        ok( defined $proof_job
+              && $proof_job =~ /prove -b -j 10 -lv t\/1180-issue573-session-revocation\.t/,
+            '(99) the ticket workflow runs t/1180 through the built blib tree' )
+          or diag( 'Issue 573 workflow does not run t/1180 from the built blib tree' );
+        ok( defined $proof_job
+              && $proof_job =~ /test -f "\$OPENSSL_PREFIX\/lib64\/libssl\.so\.3"/
+              && $proof_job =~ /test -f "\$OPENSSL_PREFIX\/lib64\/libcrypto\.so\.3"/
+              && $proof_job =~ /LD_LIBRARY_PATH=\$OPENSSL_PREFIX\/lib64/,
+            '(100) the ticket proof pairs hosted Perl with its bundled OpenSSL libraries' )
+          or diag( 'Issue 573 workflow does not select and verify the OpenSSL libraries bundled with hosted Perl' );
+        my $ssl_probe = index( $proof_job // '', 'perl -MNet::SSLeay -MIO::Socket::SSL' );
+        my $proof_run = index( $proof_job // '', 'prove -b -j 10 -lv t/1180-issue573-session-revocation.t' );
+        ok( defined $proof_job && $ssl_probe >= 0 && $proof_run > $ssl_probe,
+            '(101) the ticket workflow loads both Perl SSL modules before the non-loopback proof' )
+          or diag( 'Issue 573 workflow does not smoke-load the SSL modules before running t/1180' );
+    }
     chdir_to($REPO);
 }
 
@@ -10705,7 +10710,10 @@ password hash in any output, list-sessions carries the first 8
 characters of a session id and never the whole bearer token, and
 revoke-sessions cuts one user or, with --all, everyone, with an honest
 error for an unknown user. A legacy session record without the epoch
-fails closed on both routes. Every cut is also proven over several
+fails closed on both routes. Final account-file symlinks remain distinct
+from their target entries, so removal deletes the project link and the
+home account instead of leaving the original account and its sessions
+active. Every cut is also proven over several
 sessions at once - three browsers for rotation, removal and logout,
 several users holding several sessions each for the command - because
 a cut that ends only the session it was shown ends nothing that
@@ -10886,12 +10894,13 @@ an inherited root can never aim the account removals at a real
 dashboard, and the socket cells present a non-loopback peer through
 the machine's own non-loopback interface, skipping by name with an
 exact count only where no peer can be presented - once an upgrade
-request is answered, a missing or wrong refusal fails. The live-connection bound is 10
-seconds from the revoking operation returning; the sweep cadence is
-the implementation's choice inside that bound. The workflow pins also
-check that the Linux non-loopback job selects the OpenSSL libraries
-paired with hosted Perl and loads C<Net::SSLeay> and C<IO::Socket::SSL>
-before starting the proof. Storage refusal is
+request is answered, a missing or wrong refusal fails. The live-connection
+bound is 10 seconds from the revoking operation returning: the monotonic
+drain lasts at most nine seconds after the roughly one-second sweep. The
+workflow pins check that the Linux non-loopback job selects the OpenSSL
+libraries paired with hosted Perl and loads C<Net::SSLeay> and
+C<IO::Socket::SSL> before starting the proof. Those five workflow pins
+skip in release archives, which do not ship C<.github/>. Storage refusal is
 staged through the house CORE::GLOBAL seam, one exact unlink or rename
 refused with EACCES, because permission bits do not refuse root and
 the state directory re-hardens its own mode on every lookup; for the

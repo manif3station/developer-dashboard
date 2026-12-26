@@ -79,12 +79,18 @@ subscription that bound it, its payload reading C<Session
 revoked: the helper login is no longer valid - this connection
 is closed>, and then the connection is closed, with no command
 output queued after the envelope. Expiry takes that same road;
-there is no separate expiry frame. The envelope is best effort
-and the close is not: it gets one non-blocking flush behind any
-backlog already queued, so on an overflowing connection it may
-never queue or never write, and the client may see only the
-close. The close itself lands well
-inside 10 seconds of the operation that cut the login. The
+there is no separate expiry frame. The subscription and producer
+membership are removed immediately. Pending output, including
+the refusal when it fits, drains through non-blocking writes;
+partial writes and C<EAGAIN> keep the remaining bytes for later
+ticks. A connection that does not read is dropped when the
+monotonic drain deadline expires. A refusal that overflows the
+output buffer keeps the priority C<4002 d2-overflow> close so
+the peer can distinguish lost output. Repeated session sweeps
+do not append another close or reset the first deadline. The
+drain lasts at most nine seconds after detection, leaving room
+for the roughly one-second sweep interval; the connection closes
+within 10 seconds of the operation that cut the login. The
 bridge has no C<session_revoked> branch of its own: it tests
 C<refusal_kind> only for C<send>, so an envelope that does
 arrive takes the ordinary subscription-refusal road, marking
