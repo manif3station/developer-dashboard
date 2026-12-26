@@ -194,10 +194,12 @@ my $throw_flag = File::Spec->catfile( $home, 'issue548-throw-payload' );
 my $throw_calls = File::Spec->catfile( $home, 'issue548-throw-calls' );
 my $all_calls = File::Spec->catfile( $home, 'issue548-all-builder-calls' );
 my $collector_subscriptions = File::Spec->catfile( $home, 'issue548-collector-subscriptions' );
-my $collector_ticks = File::Spec->catfile( $home, 'issue548-collector-ticks' );
+my $collector_tick_starts = File::Spec->catfile( $home, 'issue548-collector-tick-starts' );
+my $collector_tick_completions = File::Spec->catfile( $home, 'issue548-collector-tick-completions' );
 my $real_builder = \&Developer::Dashboard::Web::App::_page_status_payload;
 my $real_route_subscription = \&Developer::Dashboard::WebSocket::_route_subscription;
 my $real_tick_collectors = \&Developer::Dashboard::WebSocket::_tick_collectors;
+my $collector_tick_sequence = 0;
 {
     no warnings 'redefine';
     *Developer::Dashboard::Web::App::_page_status_payload = sub {
@@ -231,13 +233,22 @@ my $real_tick_collectors = \&Developer::Dashboard::WebSocket::_tick_collectors;
         my $now = time();
         my $will_tick = !defined $producer->{last_check}
           || $producer->{last_check} != $now;
+        my $tick_id;
         if ($will_tick) {
-            open my $fh, '>>', $collector_ticks
-              or die "cannot mark issue548 collectors tick: $!";
-            print {$fh} "x\n";
-            close $fh or die "cannot close issue548 tick marker: $!";
+            $tick_id = ++$collector_tick_sequence;
+            open my $fh, '>>', $collector_tick_starts
+              or die "cannot mark issue548 collectors tick start: $!";
+            printf {$fh} "%d %.6f\n", $tick_id, Time::HiRes::time();
+            close $fh or die "cannot close issue548 tick start marker: $!";
         }
-        return $real_tick_collectors->(@_);
+        my $result = $real_tick_collectors->(@_);
+        if ($will_tick) {
+            open my $fh, '>>', $collector_tick_completions
+              or die "cannot mark issue548 collectors tick completion: $!";
+            printf {$fh} "%d %.6f\n", $tick_id, Time::HiRes::time();
+            close $fh or die "cannot close issue548 tick completion marker: $!";
+        }
+        return $result;
     };
 }
 
@@ -405,8 +416,33 @@ sub marker_count {
 sub collector_subscription_count {
     return marker_count($collector_subscriptions);
 }
-sub collector_tick_count {
-    return marker_count($collector_ticks);
+sub event_records {
+    my ($file) = @_;
+    return () if !-e $file;
+    open my $fh, '<', $file or die "cannot read issue548 tick events $file: $!";
+    my @times = <$fh>;
+    close $fh or die "cannot close issue548 tick events $file: $!";
+    chomp @times;
+    return map {
+        defined $_ && /^(\d+) (\d+(?:\.\d+)?)$/
+          ? [ 0 + $1, 0 + $2 ]
+          : ()
+    } @times;
+}
+sub collector_tick_starts {
+    return event_records($collector_tick_starts);
+}
+sub collector_tick_completions {
+    return event_records($collector_tick_completions);
+}
+sub post_revert_tick_completed {
+    my ($reverted_at) = @_;
+    my %starts = map { $_->[0] => $_->[1] } collector_tick_starts();
+    return scalar grep {
+        exists $starts{ $_->[0] }
+          && $starts{ $_->[0] } > $reverted_at
+          && $_->[1] > $reverted_at
+    } collector_tick_completions();
 }
 sub all_call_count {
     return 0 if !-e $all_calls;
@@ -655,7 +691,6 @@ SKIP: {
         $revert_not_target = $a_standing eq $ICON{$recovery}
           && $a_standing ne $ICON{$flip_target};
         my $flip_at = Time::HiRes::time();
-        my $ticks_before_flip = collector_tick_count();
         flip_alpha($flip_target);
         my @pre = recv_frames( $a, 0.02 );
         $revert_a_clean = !carries_alpha( $ICON{$flip_target}, @pre );
@@ -675,18 +710,34 @@ SKIP: {
         my $snapshot_at = Time::HiRes::time();
         flip_alpha($recovery);
         my $reverted_at = Time::HiRes::time();
-        my $ticks_during_transient = collector_tick_count() - $ticks_before_flip;
+        my $post_revert_deadline = Time::HiRes::time() + 1.4;
+        while ( !post_revert_tick_completed($reverted_at)
+            && Time::HiRes::time() < $post_revert_deadline )
+        {
+            Time::HiRes::sleep(0.01);
+        }
+        my $ticks_started_during_transient = scalar grep {
+            $_->[1] > $flip_at && $_->[1] <= $reverted_at
+        } collector_tick_starts();
+        my $ticks_completed_during_transient = scalar grep {
+            $_->[1] > $flip_at && $_->[1] <= $reverted_at
+        } collector_tick_completions();
+        my $post_revert_tick = post_revert_tick_completed($reverted_at);
         $revert_timing = scalar(@snapshot)
           && int($flip_at) == int($subscribed_at)
           && int($flip_at) == int($snapshot_at)
           && int($flip_at) == int($reverted_at)
           && $snapshot_at <= $reverted_at
-          && $ticks_during_transient == 0;
+          && $ticks_started_during_transient == 0
+          && $ticks_completed_during_transient == 0
+          && $post_revert_tick;
         push @revert_attempt_log,
-          sprintf 'attempt %d flip %.3f sub %.3f snap %.3f (%d frames) revert %.3f ticks %d',
+          sprintf 'attempt %d flip %.3f sub %.3f snap %.3f (%d frames) revert %.3f tick-starts %d tick-completions %d post-revert %d',
           $attempt, $flip_at - int($flip_at),
           $subscribed_at - int($flip_at), $snapshot_at - int($flip_at),
-          scalar(@snapshot), $reverted_at - int($flip_at), $ticks_during_transient;
+          scalar(@snapshot), $reverted_at - int($flip_at),
+          $ticks_started_during_transient, $ticks_completed_during_transient,
+          $post_revert_tick;
         if ( !$revert_timing ) {
             close $r;
             $a_standing = alpha_status_in( recv_frames( $a, 1.2 ) ) // $a_standing;
@@ -698,7 +749,7 @@ SKIP: {
         last;
     }
     ok( $revert_tab && $revert_timing,
-        'premise: flip, subscription, snapshot and flip-back inside one tick second with no intervening collector tick' )
+        'premise: flip, subscription, snapshot and revert finish without a tick start or completion, then a post-revert tick completes' )
       or diag join( ' | ', @revert_attempt_log );
     ok( $revert_not_target,
         'premise: alpha was not already at the flipped row in tab A' );
