@@ -1409,6 +1409,11 @@ sub run_d2_cmd {
         '(7) revoking an unknown user is an honest error naming the user, never silent success' )
       or diag("exit $ghost_exit, output: $ghost_out");
 
+    my ( $zero_out, $zero_exit ) = $run_d2->( 'auth', 'revoke-sessions', '0' );
+    ok( $zero_exit != 0 && $zero_out =~ /Unknown user 0:/ && $zero_out !~ /Usage:/,
+        '(7) username 0 passes CLI argument validation and reaches named unknown-user handling' )
+      or diag("exit $zero_exit, output: $zero_out");
+
     my ( undef, $help_add_exit ) = $run_d2->( 'auth', 'add-user', 'help', 'help-user-pass-123' );
     my ( $help_login_code, $help_cookie ) = login( $rt, 'help', 'help-user-pass-123' );
     ok( $help_add_exit == 0 && $help_login_code == 302 && ordinary( $rt, $help_cookie ) == 200,

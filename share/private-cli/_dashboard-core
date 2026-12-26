@@ -1020,8 +1020,9 @@ elsif ( $cmd eq 'auth' ) {
     }
     elsif ( $action eq 'revoke-sessions' || $action eq 'revoke' ) {
         my $literal_target = @ARGV && $ARGV[0] eq '--' ? ( shift @ARGV, 1 ) : 0;
-        my $target = shift @ARGV
-          || die "Usage: d2 auth revoke-sessions [--] <username>|--all\n";
+        my $target = shift @ARGV;
+        die "Usage: d2 auth revoke-sessions [--] <username>|--all\n"
+          if !defined $target || $target eq '';
         die "Usage: d2 auth revoke-sessions [--] <username>|--all (exactly one target, no extra arguments)\n"
           if @ARGV;
         if ( $target eq '--all' && !$literal_target ) {
