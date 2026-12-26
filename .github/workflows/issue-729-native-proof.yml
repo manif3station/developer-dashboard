@@ -14,8 +14,6 @@ on:
       - 't/1214-issue630-port-aware-alias.t'
       - 't/1262-issue729-ws-serving-port.t'
       - 't/1263-issue729-native-proof-workflow.t'
-  push:
-    branches: [test/issue729-ws-serving-port]
   workflow_dispatch:
 
 permissions:
@@ -27,7 +25,7 @@ concurrency:
 
 jobs:
   native-proof:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.ref == 'test/issue729-ws-serving-port'
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.ref == 'codex/issue-729'
     name: Issue 729 - ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60

@@ -23,8 +23,10 @@ for my $architecture ( qw(X64 ARM64) ) {
 
 like( $source, qr/RUNNER_ARCH.*EXPECTED_ARCH|EXPECTED_ARCH.*RUNNER_ARCH/s,
     'each matrix job verifies the native runner architecture' );
-like( $source, qr/github\.event\.pull_request\.head\.ref\s*==\s*'test\/issue729-ws-serving-port'/,
+like( $source, qr/github\.event\.pull_request\.head\.ref\s*==\s*'codex\/issue-729'/,
     'the pull request source branch is admitted explicitly' );
+unlike( $source, qr/^\s*push:\s*$/m,
+    'pull-request updates run one proof matrix without a competing push workflow' );
 like( $source, qr/enable-modules-cache:\s*false/,
     'the Perl setup action does not enable a cache without a configured path' );
 like( $source,
@@ -51,7 +53,7 @@ __END__
 
 This repository-only test reads the Issue 729 GitHub Actions workflow and
 checks that each proof runs on the expected native operating system and
-architecture. It also protects the pull request source-branch guard, the
+architecture. It also protects the codename pull request source-branch guard, the
 focused test command, and the prohibition on emulated runners.
 
 =head1 PURPOSE
@@ -85,7 +87,8 @@ the repository checkout.
 
 The workflow runner labels are C<ubuntu-24.04>, C<ubuntu-24.04-arm>,
 C<macos-15> and C<windows-2025>. The selected native test command is
-C<prove -j 10 -b -lv t/1262-issue729-ws-serving-port.t>.
+C<prove -j 10 -b -lv t/1262-issue729-ws-serving-port.t>; the workflow
+admits the C<codex/issue-729> pull request and push branch.
 
 =head1 INPUTS
 
