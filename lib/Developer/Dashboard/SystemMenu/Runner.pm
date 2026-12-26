@@ -2387,7 +2387,9 @@ sub _spawn_watcher {
 # by the watcher and the service serves without the menu, the
 # watcher retrying; a yield keeps its watcher for the
 # takeover. A monitor sibling restores a killed watcher.
-# Output: (watch state, worker pid, attempted).
+# Output: (watch state, worker pid, attempted); a service
+#         identity lookup error is reported and returned as an
+#         attempted menu failure so the service can continue.
 sub _start_watched {
     my ($self) = @_;
     return if $^O eq 'MSWin32';
@@ -2427,7 +2429,19 @@ sub _start_watched {
         return ( undef, undef, 1 );
     }
     if ( $items && !@{$items} ) { rmdir $dir; return ( undef, undef, 1 ) }
-    my $service_row = Developer::Dashboard::GoRoutine::process_row($$);
+    my $service_row;
+    my $service_row_read = eval {
+        $service_row = Developer::Dashboard::GoRoutine::process_row($$);
+        1;
+    };
+    if ( !$service_row_read ) {
+        my $error = $@ || "process row was unavailable\n";
+        print STDERR
+          "system menu could not start: service identity lookup failed; "
+          . "the dashboard serves without it: $error";
+        rmdir $dir;
+        return ( undef, undef, 1 );
+    }
     if ( $self->_token_mode ne 'none'
         && ( !$service_row || !defined $service_row->{start_token}
           || $service_row->{start_token} eq '' ) )
@@ -2640,6 +2654,10 @@ sub monitor_main {
 # _process_zombie($pid) / _service_alive($pid, $captured_token)
 # A zombie row is a dead process its parent never reaped,
 # whatever kill 0 says.
+# Input: process id and the optional start token captured by
+#        the watcher or monitor.
+# Output: true while identity is alive or unconfirmed, false
+#         when the process ended or its token changed.
 sub _process_zombie {
     my ($pid) = @_;
     my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
@@ -2649,7 +2667,16 @@ sub _service_alive {
     my ( $pid, $captured_token ) = @_;
     return 0 if !process_running($pid) || _process_zombie($pid);
     return 1 if !defined $captured_token || $captured_token eq '';
-    my $row = Developer::Dashboard::GoRoutine::process_row($pid);
+    my $row;
+    my $row_read = eval {
+        $row = Developer::Dashboard::GoRoutine::process_row($pid);
+        1;
+    };
+    if ( !$row_read ) {
+        my $error = $@ || "process row was unavailable\n";
+        warn "system menu service identity lookup failed; treating it as alive: $error";
+        return 1;
+    }
     return 1 if !$row || !defined $row->{start_token};
     return $row->{start_token} eq $captured_token ? 1 : 0;
 }

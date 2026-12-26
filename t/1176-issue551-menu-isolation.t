@@ -3254,8 +3254,61 @@ SKIP: {
         'service identity: the captured pid and token are live together' );
     ok( !Developer::Dashboard::SystemMenu::Runner::_service_alive( $pid, "$token-moved" ),
         'service identity: a recycled live pid is not the captured service' );
+    my ( $alive, $lookup_error, $warning );
+    {
+        no warnings 'redefine';
+        local $SIG{__WARN__} = sub { $warning .= join '', @_ };
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            die "process table temporarily unavailable\n";
+        };
+        $alive = eval {
+            Developer::Dashboard::SystemMenu::Runner::_service_alive( $pid, $token );
+        };
+        $lookup_error = $@;
+    }
+    ok( !$lookup_error && $alive,
+        'service identity lookup failure: a live service remains conservatively alive' )
+      or diag "alive=", defined $alive ? $alive : 'undef', " error=[$lookup_error]";
+    like( $warning || '', qr/service identity lookup failed/i,
+        'service identity lookup failure: the uncertainty is reported visibly' );
     kill 'KILL', $pid if $pid;
     eval { Developer::Dashboard::GoRoutine::wait_process($pid) } if $pid;
+}
+
+SKIP: {
+    skip 'watched startup identity failure needs POSIX processes', 4
+      if $^O eq 'MSWin32';
+    my $tmp = tempdir( CLEANUP => 1 );
+    local $ENV{TMPDIR} = $tmp;
+    my $runner = _runner( [ $^X, '-e', 'sleep 300' ] );
+    my ( $result, $run_error, $served );
+    my ( $stdout, $stderr, $exit );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            die "service process identity lookup failed\n" if $_[0] == $$;
+            return;
+        };
+        ( $stdout, $stderr, $exit ) = capture {
+            $result = eval {
+                $runner->run_with( sub { $served = 1; return 'served' } );
+            };
+            $run_error = $@;
+        };
+    }
+    my @left = _watch_dirs($tmp);
+    rmdir $_ for @left;
+    is( $result, 'served',
+        'watched startup identity lookup failure: the service still returns its result' )
+      or diag "run error=[$run_error] stderr=[$stderr]";
+    ok( $served && !$run_error,
+        'watched startup identity lookup failure: the serving callback runs without a watcher' )
+      or diag "served=", $served || 0, " error=[$run_error]";
+    like( $stderr, qr/service identity lookup failed/i,
+        'watched startup identity lookup failure: the optional menu failure is named' );
+    ok( !@left,
+        'watched startup identity lookup failure: no private watch directory is leaked' )
+      or diag 'watch dirs: ' . join ' ', @left;
 }
 
 # CodeRabbit 9 minors at d753ee586, judged at d0710f7c, plus
