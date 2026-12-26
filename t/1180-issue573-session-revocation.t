@@ -10240,12 +10240,12 @@ SEAM
         username => '--all', password => 'all-literal-pass-123', role => 'helper' );
     $rt->{auth}->add_user(
         username => 'all_guard', password => 'all-guard-pass-123', role => 'helper' );
-    my ( undef, $all_cookie ) = login( $rt, '--all', 'all-literal-pass-123' );
+    my ( undef, $all_cookie, $all_session_id ) = login( $rt, '--all', 'all-literal-pass-123' );
     my ( undef, $guard_cookie ) = login( $rt, 'all_guard', 'all-guard-pass-123' );
     my ( $literal_out, $literal_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--', '--all' );
     ok( $literal_exit == 0 && $literal_out =~ /"revoked_sessions"\s*:\s*"--all"/
           && ordinary( $rt, $all_cookie ) == 401 && ordinary( $rt, $guard_cookie ) == 200
-          && index( $literal_out, $session_id ) < 0,
+          && index( $literal_out, $all_session_id ) < 0,
         '(89) the literal --all account can be revoked alone with -- and no bearer id is printed' )
       or diag("exit $literal_exit, output: $literal_out");
     chdir_to($REPO);
@@ -10410,6 +10410,8 @@ SEAM
             '(95) a refused project unlink preserves the aliased effective account and cannot restore its older session' )
           or diag( 'remove completed: ' . ( $remove_ok ? 1 : 0 ) . ', error: ' . $remove_error
               . ', project file stands: ' . ( -f $project_file ? 1 : 0 ) );
+        CORE::unlink($alias) or die "Unable to remove test alias $alias: $!";
+        ok( !-l $alias, '(96) the config-overlay alias symlink is removed after the alias-path check' );
         chdir_to($REPO);
     }
     chdir_to($REPO);
