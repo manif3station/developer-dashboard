@@ -95,8 +95,13 @@ references are most useful when embedding or extending the system.
 =head1 Transient Web Token Policy
 
 Transient page tokens still exist for CLI workflows such as C<d2 page encode>
-and C<d2 page decode>, but browser routes that execute a transient payload
-from C<token=> or C<atoken=> are disabled by default.
+and C<d2 page decode>. The C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS> flag
+controls simple transient page renders and encoded transient C</action>
+requests, but it cannot enable caller-supplied page CODE or Template Toolkit
+directives, or legacy Ajax CODE tokens. A saved C</ajax/E<lt>fileE<gt>> or
+C</ajax?file=E<lt>fileE<gt>> handler uses its selected file and keeps a request
+parameter named C<token> as handler data; it never treats that parameter as
+transient CODE.
 
 That means links such as:
 
@@ -110,7 +115,11 @@ That means links such as:
 
 =back
 
-return a C<403> unless C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS> is enabled.
+return a C<403> unless C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS> is enabled
+for the root render and action cases. Caller-supplied page CODE or Template
+Toolkit directives and the legacy C</ajax> token case always return C<403>,
+even when transient root and action URLs are enabled. Invalid modes are
+rejected before token decoding, with the normal exact invalid-mode response.
 Saved bookmark-file routes such as C</app/index> and
 C</app/index/action/...> continue to work without that flag.
 
@@ -432,8 +441,9 @@ policy above still decides whether a token may execute in a browser.
 from C<code>, with optional C<path> (C</ajax> by default), C<type>,
 C<target>, C<label>, C<app>, C<base_url> and C<singleton>: a hash carrying
 the token, the tokenised and app URLs, a forward pair, and a ready-made
-escaped link. Prefer a saved C<Ajax> handler for new pages, since token
-execution in a browser is off by default.
+escaped link. Prefer a saved C<Ajax> handler for new pages. A saved or skill
+page must supply C<file =E<gt> 'name'>; the helper refuses to emit a token URL
+that the legacy C</ajax> route would reject.
 
 =back
 
