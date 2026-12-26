@@ -1312,6 +1312,10 @@ SKIP: {
                     my $backoff = _watch_file( $tmp, 'verdict' );
                     if ( $backoff && _slurp($backoff) =~ /\Abackoff-active\n\z/ ) {
                         $backoff_entered = 1;
+                        # Hold the callback briefly after the marker so
+                        # shutdown cannot pass by arriving at the end of
+                        # the one-second backoff by chance.
+                        select undef, undef, undef, 0.2;
                         last;
                     }
                     select undef, undef, undef, 0.02;
@@ -1324,9 +1328,9 @@ SKIP: {
             'stop in backoff premise: the watcher completed a sleep quantum inside its backoff' );
         my $stop_seconds = Time::HiRes::time() - $killed_at;
         my $rows_at_return = scalar( _entries($entries) );
-        cmp_ok( $stop_seconds, '<', 10,
-            'stop in backoff: the service ends bounded, never '
-              . 'waiting the backoff out' )
+        cmp_ok( $stop_seconds, '<', 0.7,
+            'stop in backoff: shutdown interrupts the one-second wait '
+              . 'instead of waiting for it to expire' )
           or diag "stop seconds: $stop_seconds";
         sleep 6;
         is( scalar( _entries($entries) ), $rows_at_return,
@@ -3580,7 +3584,7 @@ SKIP: {
 # change (every lookup derives the same name, consumer
 # respawns; standing membership derives identically).
 SKIP: {
-    skip 'watcher cells need POSIX', 6 if $^O eq 'MSWin32';
+    skip 'watcher cells need POSIX', 7 if $^O eq 'MSWin32';
     my $sleeper = sub {
         my ($code) = @_;
         open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" >/dev/null 2>&1 & echo $!',
@@ -3652,14 +3656,20 @@ SKIP: {
         my $w = $watch_of->($dir);
         $put->( $w->{watcher}, "$pid $row->{start_token}\n" );
         $put->( $w->{shutdown}, "2\n" );
+        my $items = File::Spec->catfile( $dir, 'native-items' );
+        $put->( $items, "worker-owned items\n" );
+        my $runner = _runner( [ $^X, '-e', '1' ] );
+        $runner->{items_file} = $items;
         my $calls = 0;
         no warnings qw(redefine once);
         local *Developer::Dashboard::SystemMenu::Runner::process_running =
           sub { return ++$calls <= 1 ? 1 : 0 };
-        my $stopped = eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($w) };
+        my $stopped = eval { $runner->_stop_watcher($w) };
         ok( $row && $row->{start_token}, 'discarded failure premise: verdict 2 standing' );
         is( $stopped, 0,
             'shutdown failure: a 2 is never replaced with success on exit' );
+        ok( -e $w->{shutdown} && -e $items,
+            'shutdown failure: verdict and items remain for diagnosis or retry' );
         kill 'KILL', $pid;
     }
 }
@@ -5568,6 +5578,31 @@ SKIP: {
         kill 'KILL', $helper if kill 0, $helper;
         eval { Developer::Dashboard::GoRoutine::wait_process($worker) };
         eval { Developer::Dashboard::GoRoutine::wait_process($helper) };
+    }
+    {    # A live worker after the final bounded wait is not a successful cleanup.
+        my $worker = $sleeper->('sleep 300');
+        my $worker_token = $token_of->($worker);
+        my $dir = tempdir( CLEANUP => 1 );
+        my $file = File::Spec->catfile( $dir, 'worker' );
+        my $items_note = $file . '.items';
+        my $items = File::Spec->catfile( $dir, 'native-items' );
+        $put->( $file, "$worker $worker_token\n" );
+        $put->( $items_note, "$items\n" );
+        $put->( $items, "native menu artifact\n" );
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::Runner::_close_worker_family
+          = sub { return ( [], 'closed' ) };
+        local *Developer::Dashboard::SystemMenu::Runner::_signal_worker
+          = sub { return 1 };
+        my $result = eval { $r->_end_own_orphan($file) };
+        ok( $worker_token && Developer::Dashboard::GoRoutine::process_running($worker),
+            'orphan final-wait premise: the identity-proven worker remains live' );
+        ok( !$result && -e $items,
+            'orphan final-wait refusal: live worker retains its items for retry' )
+          or diag 'result=' . ( $result // 'undef' ) . ' items=' . ( -e $items ? 'present' : 'missing' );
+        kill 'KILL', $worker if kill 0, $worker;
+        _not_running_inside( 10, $worker );
     }
     {    # The monitor must invalidate a predecessor's successful
          # shutdown verdict before a replacement can be published.

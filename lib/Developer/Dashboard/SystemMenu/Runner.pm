@@ -2347,6 +2347,7 @@ sub _end_own_orphan {
     my $gone = Time::HiRes::time() + 3;
     Time::HiRes::sleep(0.05)
       while process_running($pid) && Time::HiRes::time() < $gone;
+    return 0 if !$self->_member_gone($pid);
     unlink $items if $items;
     return 1;
 }
@@ -3007,6 +3008,7 @@ sub _stop_watcher {
     }
     # Refusal retains note and state for retry, never success.
     return 0 if $orphan_refused || $standing_refused || $record_clear_failed;
+    return 0 if $pid && ( !defined $verdict || $verdict != 0 );
     my $final_note = _watch_state_read( $watch->{worker} );
     $clear_record->($final_note) if $own_worker;
     return 0 if $record_clear_failed;
@@ -3015,7 +3017,6 @@ sub _stop_watcher {
       $watch->{worker} . '.family', $watch->{worker} . '.items';
     unlink $self->{items_file} if $self->{items_file};
     rmdir $watch->{dir};
-    return 0 if $pid && ( !defined $verdict || $verdict != 0 );
     $self->{menu_pid}   = undef;
     $self->{items_file} = undef;
     return 1;
