@@ -2,6 +2,13 @@
 
 ## 6.59
 
+- A WebSocket subscription could replace the shared collector baseline before
+  the next tick, leaving existing tabs stale; empty or failed snapshots could
+  also wipe their rows. Subscriptions now preserve the shared baseline and
+  invalid snapshots do not erase valid state. Collector configuration changes
+  invalidate cached status responses and prompt summaries, and command stream
+  closing envelopes preserve exit status so failed or unknown outcomes are not
+  reported as success.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

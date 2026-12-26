@@ -1,5 +1,11 @@
 6.59  2026-12-14
 
+  - WebSocket collector snapshots no longer replace the shared broadcast
+    baseline, and empty or failed snapshots cannot wipe existing tabs.
+    Collector projection changes invalidate cached status and prompt summaries.
+    Command closing envelopes preserve exit codes and signals so the browser
+    bridge does not report failed or unknown outcomes as success.
+
   - The built Editor Workspace now matches the
     chosen Proposal 1 design region by region:
     the remaining conformance differences in
