@@ -493,6 +493,9 @@ eval { $server->stop }; $server = undef;
 }
 
 eval { $server->stop } if $server;
+my $test_process_wait_status = $?;
+is( $test_process_wait_status, 0,
+    'test cleanup leaves no stale child wait status for the test runner' );
 done_testing();
 
 __END__
