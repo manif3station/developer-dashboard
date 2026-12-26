@@ -211,6 +211,18 @@ close_job(pid)
     UV pid
   CODE:
 #ifdef _WIN32
+    RETVAL = dd_job_close_job(pid);
+#else
+    RETVAL = 0;
+#endif
+  OUTPUT:
+    RETVAL
+
+int
+_release_child_handles(pid)
+    UV pid
+  CODE:
+#ifdef _WIN32
     RETVAL = dd_job_close(pid) ? 1 : 0;
 #else
     RETVAL = 0;

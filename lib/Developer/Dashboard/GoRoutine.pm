@@ -67,7 +67,7 @@ my $_XS_SPAWN           = \&spawn;
 my $_XS_PROCESS_RUNNING = \&process_running;
 my $_XS_PROCESS_EXITED  = \&process_exited;
 my $_XS_WAIT_PROCESS    = \&wait_process;
-my $_XS_CLOSE_JOB       = \&close_job;
+my $_XS_RELEASE_CHILD_HANDLES = \&_release_child_handles;
 
 # _keep_spawn_handle($pid)
 # Records one spawned child whose native Windows process handle stays open
@@ -179,7 +179,7 @@ sub _wait_process_wrapper ($) {
     # handle closes and any member still standing is ended by
     # the job's KILL_ON_JOB_CLOSE. Off Windows the native call
     # is a no-op.
-    $_XS_CLOSE_JOB->($pid) if defined $pid;
+    $_XS_RELEASE_CHILD_HANDLES->($pid) if defined $pid;
     return $code;
 }
 
@@ -195,7 +195,7 @@ sub reap_child {
     return 0 if !$_XS_PROCESS_EXITED->($pid);
     $_XS_WAIT_PROCESS->($pid);
     delete $_SPAWN_CHILDREN{$pid};
-    $_XS_CLOSE_JOB->($pid);
+    $_XS_RELEASE_CHILD_HANDLES->($pid);
     return 1;
 }
 
@@ -227,9 +227,10 @@ sub release_child {
     return 0 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
     return 0 if !exists $_SPAWN_CHILDREN{$pid};
     delete $_SPAWN_CHILDREN{$pid};
-    # The child's Job Object registration (issue 313 D2) is
-    # dropped with the registry entry, as in the wait path.
-    $_XS_CLOSE_JOB->($pid);
+    # Drop the full native process entry, including its process and optional
+    # Job Object handles. Public close_job deliberately preserves the process
+    # entry so callers can still read the child's exit status.
+    $_XS_RELEASE_CHILD_HANDLES->($pid);
     return 1;
 }
 
@@ -3594,12 +3595,23 @@ channel.
 =head2 close_job
 
 C<close_job($pid)> is a public XS function, not exported by default. On
-Windows it removes the job object registered for that spawned process id and
-closes its handle, returning 1 when a job was standing and 0 when none was;
-because the job is kill-on-close, any member still standing is ended by the
-close. Off Windows it always returns 0 and does nothing. GoRoutine's own
-wait and reap paths call it for you, so calling it directly is for callers
-managing a spawned process themselves.
+Windows it closes only the Job Object registered for that spawned process id,
+returning 1 when a job was standing and 0 when none was. It preserves the
+registered process handle and exit status. Because the job is kill-on-close,
+any member still standing is ended by the close. Off Windows it always returns
+0 and does nothing. GoRoutine's own wait and reap paths collect and release
+their native handles; callers managing a spawned process themselves may use
+C<close_job> to close its Job Object without discarding its process status.
+
+=head2 process_exit_code
+
+C<process_exit_code($pid)> is a public XS function, not exported by default.
+On Windows it reads the exit code of a registered child without waiting,
+returning the numeric code when the process has exited and C<undef> when it is
+still running or is not registered. It throws when the Windows status read
+fails. On other platforms it always returns C<undef>. Use
+C<Developer::Dashboard::GoRoutine::child_exit_code> when the caller needs the
+module's tracked-child check and warning on a native read exception.
 
 =head2 subreaper_syscall
 

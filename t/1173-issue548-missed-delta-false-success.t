@@ -1500,6 +1500,26 @@ SKIP: {
         'the fast Windows child releases its retained native handle' );
 }
 
+SKIP: {
+    skip 'public close_job with no Job Object is a Windows behaviour', 3
+      if $^O ne 'MSWin32';
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'exit 23' ], { job_object => 0 } );
+    my $closed = Developer::Dashboard::GoRoutine::close_job($pid);
+    is( $closed, 0,
+        'close_job returns zero when the spawned child has no Job Object' );
+    my $fast_exit_code;
+    for ( 1 .. 200 ) {
+        $fast_exit_code = Developer::Dashboard::GoRoutine::child_exit_code($pid);
+        last if defined $fast_exit_code;
+        Time::HiRes::sleep(0.01);
+    }
+    is( $fast_exit_code, 23,
+        'close_job without a Job Object preserves the retained process exit code' );
+    is( Developer::Dashboard::GoRoutine::wait_process($pid), 23,
+        'the ordinary wait path collects the child after close_job returned zero' );
+}
+
 # A native Windows exit-status API failure must become an explicit unknown
 # status for the WebSocket protocol, without escaping as an exception.
 {

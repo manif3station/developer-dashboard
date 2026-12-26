@@ -234,6 +234,25 @@ static int dd_job_close(UV pid) {
     return found;
 }
 
+/* dd_job_close_job(pid)
+   Closes only the Job Object for a registered child. Input: process id.
+   Output: 1 when a Job Object was closed, or 0 when no job was registered.
+   The process entry and handle remain registered for status reads/collection. */
+static int dd_job_close_job(UV pid) {
+    HANDLE job = NULL;
+    AcquireSRWLockExclusive(&dd_job_lock);
+    for (dd_job_entry *entry = dd_job_entries; entry != NULL; entry = entry->next) {
+        if (entry->pid == pid) {
+            job = entry->job;
+            entry->job = NULL;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&dd_job_lock);
+    if (job != NULL) CloseHandle(job);
+    return job != NULL ? 1 : 0;
+}
+
 /* Reads a completed registered child's exit code without waiting.
    Returns 1 for a known code, 0 for an unregistered or still-running
    child, and -1 when a Windows API call fails. */
