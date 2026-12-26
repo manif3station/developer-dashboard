@@ -5961,6 +5961,31 @@ SKIP: {
 }
 
 SKIP: {
+    skip 'active-runner reuse pin needs POSIX', 4 if $^O eq 'MSWin32';
+    my $dir = tempdir( CLEANUP => 1 );
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK}
+      = File::Spec->catfile( $dir, 'menu.lock' );
+    my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+    my $runner = _runner($command);
+    my $first = eval { $runner->start };
+    ok( $first && _wait_entries( $entries, 1, 10 ),
+        'active-runner reuse premise: direct worker stands' )
+      or diag "first=", $first // 'undef', " error=$@";
+    my $callback_ran = 0;
+    my $run_error = '';
+    eval { $runner->run_with( sub { $callback_ran = 1; return 'served' } ) };
+    $run_error = $@;
+    like( $run_error, qr/already active/,
+        'active-runner reuse: run_with rejects a runner already holding a worker' );
+    ok( !$callback_ran,
+        'active-runner reuse: the callback does not run under an unowned worker' );
+    my $stopped = eval { $runner->stop };
+    ok( !$@ && $stopped,
+        'active-runner reuse: the original worker remains cleanly stoppable' )
+      or diag "stop=", $stopped // 'undef', " error=$@";
+}
+
+SKIP: {
     skip 'monitor replacement race pin needs POSIX', 3 if $^O eq 'MSWin32';
     my $dir = tempdir( CLEANUP => 1 );
     my %state = (

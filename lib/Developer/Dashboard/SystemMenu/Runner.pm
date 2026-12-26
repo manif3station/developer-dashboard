@@ -3037,6 +3037,7 @@ sub _stop_watcher {
 sub run_with {
     my ( $self, $callback ) = @_;
     die "foreground callback must be a code reference\n" if ref($callback) ne 'CODE';
+    die "system menu runner is already active\n" if $self->{menu_pid};
 
     my ( $watcher, $started, $attempted ) = $self->_start_watched;
     if ( !$attempted ) {
