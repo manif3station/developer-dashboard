@@ -119,14 +119,16 @@ use warnings;
 #     those background roads stand unrun there.
 
 use Config ();
+use Cwd qw(abs_path);
 use Digest::SHA qw(sha1);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use IO::Select;
 use IO::Socket::INET;
-use JSON::PP ();
+use JSON::XS ();
 use MIME::Base64 qw(encode_base64);
+use Scalar::Util qw(refaddr weaken);
 use Test::More;
 use Time::HiRes ();
 
@@ -137,11 +139,32 @@ use lib File::Spec->catdir( $Bin, 'lib' );
 # Stacked use lib lines each unshift, so they would reverse
 # this order; the XS still resolves from blib/arch later.
 use lib "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch";
+use Developer::Dashboard::PerlEnv ();
 use Local::WebSocketProbe;
 
 use Developer::Dashboard::Platform qw(command_in_path_direct);
 
-my $JSON = JSON::PP->new->allow_nonref;
+my $JSON = JSON::XS->new->allow_nonref;
+
+# _fixture_child_perl5lib()
+# Builds the ordered Perl library path passed to dashboard child processes.
+# Input: none; reads this test's @INC and checkout location.
+# Output: PERL5LIB string with Perl core ahead of checkout-local libraries.
+sub _fixture_child_perl5lib {
+    my $repo_root = abs_path( File::Spec->catdir( $Bin, '..' ) );
+    my $dashboard_lib = File::Spec->catdir( $repo_root, 'lib' );
+    my @existing = map { File::Spec->rel2abs($_) }
+      grep { defined && !ref && length } @INC;
+    my $switchboard_local = File::Spec->catdir(
+        $repo_root, 'bin', '..', 'local', 'lib', 'perl5'
+    );
+    push @existing, $switchboard_local,
+      File::Spec->catdir( $switchboard_local, $Config::Config{archname} || '' );
+    return Developer::Dashboard::PerlEnv->perl5lib_env(
+        dashboard_lib => $dashboard_lib,
+        existing      => \@existing,
+    );
+}
 
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
@@ -169,6 +192,9 @@ ok( 1, 'prerequisite: IO::Socket::SSL, a product dependency, loads' );
 require Developer::Dashboard::WebSocket;
 require Developer::Dashboard::Web::Server;
 
+# d2 init is a child process too. Keep its startup environment on the same
+# normalised search path used by the SSL fixture children below.
+local $ENV{PERL5LIB} = _fixture_child_perl5lib();
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
@@ -396,10 +422,28 @@ sub _run_node {
     return $slurp->($out_file) . ( length $err ? "\n$err" : '' );
 }
 
-my %frame_buffer;
+# _tls_recv_frame stores any trailing bytes against the live socket object,
+# not just its stringified display value, which Perl may recycle.
+my ( %frame_buffer, %frame_socket );
 sub _tls_recv_frame {
     my ( $sock, $seconds ) = @_;
-    my $buffer   = $frame_buffer{"$sock"} // '';
+    my $key      = "$sock";
+    my $identity = refaddr($sock);
+    for my $old_key ( keys %frame_buffer ) {
+        next if defined $frame_socket{$old_key};
+        delete $frame_buffer{$old_key};
+        delete $frame_socket{$old_key};
+    }
+    if ( exists $frame_buffer{$key}
+        && ( !defined $frame_socket{$key}
+            || refaddr( $frame_socket{$key} ) != $identity ) )
+    {
+        delete $frame_buffer{$key};
+        delete $frame_socket{$key};
+    }
+    $frame_socket{$key} = $sock;
+    weaken( $frame_socket{$key} );
+    my $buffer   = $frame_buffer{$key} // '';
     my $deadline = Time::HiRes::time() + ( $seconds // 8 );
     my $need = sub {
         my ($n) = @_;
@@ -426,8 +470,45 @@ sub _tls_recv_frame {
         $at  = 10;
     }
     return () if !$need->( $at + $len );
-    $frame_buffer{"$sock"} = substr( $buffer, $at + $len );
+    my $remaining = substr( $buffer, $at + $len );
+    if ( length $remaining ) {
+        $frame_buffer{$key} = $remaining;
+    }
+    else {
+        delete $frame_buffer{$key};
+        delete $frame_socket{$key};
+    }
     return ( $b1 & 0x0F, substr( $buffer, $at, $len ) );
+}
+
+{
+    package Local::Issue547::FrameSocket;
+    use overload '""' => sub { 'issue547-socket-buffer-slot' }, fallback => 1;
+}
+
+package main;
+{
+    my $wire_frame = sub {
+        my ($payload) = @_;
+        return pack( 'CC', 0x81, length $payload ) . $payload;
+    };
+    my $retired = bless {
+        bytes => $wire_frame->('retired-first') . $wire_frame->('retired-stale'),
+    }, 'Local::Issue547::FrameSocket';
+    my $replacement = bless {
+        bytes => $wire_frame->('replacement-fresh'),
+    }, 'Local::Issue547::FrameSocket';
+    local *main::_read_some = sub {
+        my ($sock) = @_;
+        return delete $sock->{bytes};
+    };
+
+    my ( undef, $first ) = _tls_recv_frame($retired);
+    is( $first, 'retired-first',
+        'premise: the TLS probe reads one frame and retains same-connection bytes' );
+    my ( undef, $fresh ) = _tls_recv_frame($replacement);
+    is( $fresh, 'replacement-fresh',
+        'issue 547: a replacement socket with a reused display key never reads retired frame bytes' );
 }
 
 sub _cert_fingerprint {
@@ -2102,12 +2183,10 @@ sub _ac3_failure_names_certificate {
         # judging. An installed product and a prove -b run
         # carry it in the environment; a direct perl run of
         # this file may not, and the SSL backend spawn passes
-        # no -I of its own, so @INC rides in PERL5LIB for the
-        # start alone. Nothing about the certificate, the
-        # budgets or the roads is staged by it.
-        local $ENV{PERL5LIB} = join $Config::Config{path_sep},
-          map { File::Spec->rel2abs($_) }
-          grep { defined && !ref && length } @INC;
+        # no -I of its own. Put repository core paths ahead of
+        # checkout-local libraries so stale local XS copies do
+        # not mask the active Perl's core modules.
+        local $ENV{PERL5LIB} = _fixture_child_perl5lib();
         my ( $cert_file, $key_file ) =
           Developer::Dashboard::Web::Server::get_ssl_cert_paths();
         my %valid = map { $_ => $slurp->($_) } ( $cert_file, $key_file );

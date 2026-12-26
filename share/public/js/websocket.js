@@ -152,7 +152,8 @@
 // watchdog: if the close event has not arrived by then, the
 // library runs the close event's own path itself, once -
 // pending calls settle as a connection failure carrying what
-// they collected, the standing one second reconnect is armed,
+// they collected, the disconnected state is surfaced and the
+// reconnect delay follows the bounded exponential backoff,
 // and the subscriptions replay. A close event inside the
 // bound is untouched, a late one publishes and arms nothing,
 // and an explicit D2WS.close() is never completed this way:
@@ -476,9 +477,10 @@
       fireState('stale');
       // Issue 549: a stale socket is closed, never left
       // permanent. The close runs the standing close path,
-      // so the library reconnects on its usual timer, the
-      // subscriptions replay, and the states run stale,
-      // close, reconnecting, reconnected. A handler that
+      // so the library surfaces disconnected and reconnects
+      // with bounded exponential backoff, the subscriptions
+      // replay, and the states run stale, disconnected,
+      // reconnecting, reconnected. A handler that
       // answered the stale state by closing the library
       // leaves no socket standing here.
       if (socket && socket.readyState === 1) {
