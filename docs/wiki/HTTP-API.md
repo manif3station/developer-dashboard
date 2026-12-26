@@ -58,8 +58,8 @@ shims, `/(js|css|others)/<tail>`, `/app/<id>/source`, `/app/<id>/edit` and
 `/app/<id>` (an action-shaped tail included, as a page), and gets the
 framework 404 for `/`, `/login`, every `/ajax` shape, `/skill/...`,
 `/action` and custom paths. Current defect, not a contract: `HEAD /logout`
-deletes the session and helper account exactly as GET does, and a HEAD page
-render runs its CODE; do not use HEAD as a safe probe here.
+ends the presented session exactly as GET does, and a HEAD page render runs
+its CODE; do not use HEAD as a safe probe here.
 
 PUT, DELETE, PATCH, OPTIONS and QUERY have no built-in routes and get the
 framework 404, unless a skill `lib/Dashboard.pm` registers that method; a

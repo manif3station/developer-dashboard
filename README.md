@@ -736,15 +736,25 @@ List the standing helper sessions, or revoke them with the password unchanged:
     d2 auth revoke-sessions <username>
     d2 auth revoke-sessions --all
 
+Use `--` to revoke an account literally named `--all`:
+
+    d2 auth revoke-sessions -- --all
+
 Helper sessions show a Logout link in the page chrome. Logging out ends only
-the session presented and keeps the account; rotation, removal, username
-reuse and an explicit revoke cut issued sessions on their next request, a
-live WebSocket connection included. Account output carries username and role
-only, no salt, hash or session epoch ever printed, and a session id only
-ever as its first 8 characters. An unknown user, an extra argument and a
-listing that would be incomplete are all loud non-zero errors, and
-`d2 auth revoke` is accepted as a spelling of `revoke-sessions`. Helper page views also show the
-helper username in the top-right chrome instead of the local system account.
+the session presented and keeps the account. Rotation, removal, username
+reuse and an explicit revoke invalidate sessions against the effective account
+copy; layered copies receive independent epochs so revocation in one layer
+cannot authorise a session in another. Session-gated WebSocket connections are
+checked about once a second and before each send, then detached and closed
+through a bounded drain after revocation. The refusal message is best effort
+when the peer stops reading, but no later command output is sent. A bare
+`--all` revokes every reachable session; the `--` form treats the following
+name literally. Account output carries username and role only, no salt, hash
+or session epoch, and a session id only as its first 8 characters. Unknown
+users, invalid targets, extra arguments and incomplete session listings fail
+with a non-zero status. `d2 auth revoke` is also accepted as a spelling of
+`revoke-sessions`. Helper page views show the helper username in the top-right
+chrome instead of the local system account.
 Exact-loopback admin requests do not show a Logout link.
 
 # SECURITY

@@ -228,6 +228,12 @@ the account kept, for a stolen session; C<--all> is best effort
 then loud, and exactly this: discovery tries strict first, and where
 strict dies over a layer storage cannot judge, the reachable roots
 from the tolerant scan are used beside that failure in words. A
+username literally named C<--all> is selected with
+C<d2 auth revoke-sessions -- --all>; bare C<--all> remains the bulk
+operation. A malformed username is rejected before account paths are
+resolved, so it cannot alias a different helper. A C<list-sessions>
+inventory that cannot judge a governing account fails loudly instead of
+returning an incomplete list. A
 faulty config overlay - a symbolic link, uninspectable, or another
 user's - is judged on its own beside the base roots, excluded
 where its validator refuses, never followed, and named in the loud
