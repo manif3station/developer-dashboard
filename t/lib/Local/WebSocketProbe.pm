@@ -9,6 +9,7 @@ use IO::Select;
 use IO::Socket::INET;
 use MIME::Base64 qw(encode_base64);
 use FindBin qw($Bin);
+use Time::HiRes ();
 
 use Developer::Dashboard::Config;
 use Developer::Dashboard::PathRegistry;
@@ -303,28 +304,28 @@ sub ws_send_close {
 sub ws_recv_frame {
     my ( $sock, $timeout ) = @_;
     my $sel = IO::Select->new($sock);
-    my $end = time() + $timeout;
+    my $end = Time::HiRes::time() + $timeout;
     while (1) {
-        my $remain = $end - time();
+        my $remain = $end - Time::HiRes::time();
         return if $remain <= 0;
         return if !$sel->can_read($remain);
-        my $head = _read_exact( $sock, 2, $remain );
+        my $head = _read_exact_until( $sock, 2, $end );
         return if !defined $head;
         my ( $b1, $b2 ) = unpack( 'CC', $head );
         my $opcode = $b1 & 0x0F;
         my $len    = $b2 & 0x7F;
         if ( $len == 126 ) {
-            my $ext = _read_exact( $sock, 2, $remain );
+            my $ext = _read_exact_until( $sock, 2, $end );
             return if !defined $ext;
             $len = unpack( 'n', $ext );
         }
         elsif ( $len == 127 ) {
-            my $ext = _read_exact( $sock, 8, $remain );
+            my $ext = _read_exact_until( $sock, 8, $end );
             return if !defined $ext;
             my ( $hi, $lo ) = unpack( 'NN', $ext );
             $len = $lo;
         }
-        my $payload = $len ? _read_exact( $sock, $len, $remain ) : '';
+        my $payload = $len ? _read_exact_until( $sock, $len, $end ) : '';
         return if !defined $payload;
         if ( $opcode == 9 ) {    # ping: reply pong, keep waiting
             # Issue 549: a client frame must be masked, and a pong
@@ -332,7 +333,7 @@ sub ws_recv_frame {
             # here was a protocol error the strict server drops
             # the client for, so any collect long enough to meet
             # a liveness ping died on the fixture, not the product.
-            my $left = $end - time();
+            my $left = $end - Time::HiRes::time();
             return if $left <= 0;
             ws_send_frame( $sock, opcode => 10, payload => $payload, timeout => $left );
             next;
@@ -345,11 +346,19 @@ sub ws_recv_frame {
 # Reads exactly count bytes or returns undef.
 sub _read_exact {
     my ( $sock, $count, $timeout ) = @_;
+    return _read_exact_until( $sock, $count, Time::HiRes::time() + $timeout );
+}
+
+# _read_exact_until($sock, $count, $deadline)
+# Reads exactly count bytes before the shared absolute deadline.
+# Input: socket, byte count, and a Time::HiRes deadline.
+# Output: the bytes read, or undef when closed or late.
+sub _read_exact_until {
+    my ( $sock, $count, $end ) = @_;
     my $buffer = '';
     my $sel    = IO::Select->new($sock);
-    my $end    = time() + $timeout;
     while ( length($buffer) < $count ) {
-        my $remain = $end - time();
+        my $remain = $end - Time::HiRes::time();
         return undef if $remain <= 0;
         return undef if !$sel->can_read($remain);
         my $chunk = '';
