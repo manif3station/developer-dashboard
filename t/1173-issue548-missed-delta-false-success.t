@@ -471,6 +471,19 @@ sub collector_tick_completions {
 sub collector_tick_failures {
     return event_records($collector_tick_failures);
 }
+# Return actual collector tick IDs whose start/completion interval intersects
+# the transient window, including failed ticks. Inputs are start/end epochs and
+# parsed event records; output is a numerically sorted list of tick IDs.
+sub collector_tick_ids_overlapping {
+    my ( $window_start, $window_end, $starts, $completions, $failures ) = @_;
+    my %started_at = map { $_->[0] => $_->[1] } @{$starts};
+    my %finished_at = map { $_->[0] => $_->[1] } ( @{$completions}, @{$failures} );
+    return sort { $a <=> $b } grep {
+        exists $finished_at{$_}
+          && $started_at{$_} <= $window_end
+          && $finished_at{$_} >= $window_start
+    } keys %started_at;
+}
 sub post_revert_tick_completed {
     my ($reverted_at) = @_;
     my %starts = map { $_->[0] => $_->[1] } collector_tick_starts();
@@ -480,6 +493,16 @@ sub post_revert_tick_completed {
           && $_->[1] > $reverted_at
     } collector_tick_completions();
 }
+is_deeply(
+    [ collector_tick_ids_overlapping(
+        10, 20,
+        [ [ 1, 9 ], [ 2, 12 ], [ 3, 8 ], [ 4, 21 ], [ 5, 9 ] ],
+        [ [ 1, 11 ], [ 2, 22 ], [ 3, 9 ], [ 4, 22 ] ],
+        [ [ 5, 11 ] ],
+    ) ],
+    [ 1, 2, 5 ],
+    'the transient barrier detects ticks spanning either boundary and failed ticks',
+);
 {
     my @starts = collector_tick_starts();
     my @completions = collector_tick_completions();
@@ -820,27 +843,26 @@ SKIP: {
             last if Time::HiRes::time() >= $post_revert_deadline;
             Time::HiRes::sleep(0.01);
         }
-        my $ticks_started_during_transient = scalar grep {
-            $_->[1] > $flip_at && $_->[1] <= $reverted_at
-        } collector_tick_starts();
-        my $ticks_completed_during_transient = scalar grep {
-            $_->[1] > $flip_at && $_->[1] <= $reverted_at
-        } collector_tick_completions();
+        my @ticks_overlapping_transient = collector_tick_ids_overlapping(
+            $flip_at, $reverted_at,
+            [ collector_tick_starts() ],
+            [ collector_tick_completions() ],
+            [ collector_tick_failures() ],
+        );
         my $post_revert_tick = post_revert_tick_completed($reverted_at);
         $revert_timing = scalar(@snapshot)
           && int($flip_at) == int($subscribed_at)
           && int($flip_at) == int($snapshot_at)
           && int($flip_at) == int($reverted_at)
           && $snapshot_at <= $reverted_at
-          && $ticks_started_during_transient == 0
-          && $ticks_completed_during_transient == 0
+          && !@ticks_overlapping_transient
           && $post_revert_tick;
         push @revert_attempt_log,
-          sprintf 'attempt %d flip %.3f sub %.3f snap %.3f (%d frames) revert %.3f tick-starts %d tick-completions %d post-revert %d',
+          sprintf 'attempt %d flip %.3f sub %.3f snap %.3f (%d frames) revert %.3f overlapping-ticks [%s] post-revert %d',
           $attempt, $flip_at - int($flip_at),
           $subscribed_at - int($flip_at), $snapshot_at - int($flip_at),
           scalar(@snapshot), $reverted_at - int($flip_at),
-          $ticks_started_during_transient, $ticks_completed_during_transient,
+          join( ',', @ticks_overlapping_transient ),
           $post_revert_tick;
         if ( !$revert_timing ) {
             close $r;
@@ -853,7 +875,7 @@ SKIP: {
         last;
     }
     ok( $revert_tab && $revert_timing,
-        'premise: flip, subscription, snapshot and revert finish without a tick start or completion, then a post-revert tick completes' )
+        'premise: flip, subscription, snapshot and revert finish without an overlapping tick, then a post-revert tick completes' )
       or diag join( ' | ', @revert_attempt_log );
     ok( $revert_not_target,
         'premise: alpha was not already at the flipped row in tab A' );
