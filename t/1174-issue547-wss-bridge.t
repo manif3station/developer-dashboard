@@ -313,16 +313,18 @@ my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 
     # A fatal SSL companion must withdraw the foreground
     # running record before the error leaves start_web.
-    my $cleared_failed_foreground = 0;
     my $foreground_companion_error = '';
     {
         no warnings qw(redefine prototype once);
         local $runtime->{app_builder} = sub { return bless {}, 'Local::Issue547::ForegroundProbe' };
         local *Developer::Dashboard::RuntimeManager::_refuse_start_over_standing_record = sub { 1 };
-        local *Developer::Dashboard::RuntimeManager::_write_web_starting_record = sub { 1 };
-        local *Developer::Dashboard::RuntimeManager::_clear_own_web_starting_record = sub {
-            $cleared_failed_foreground++;
-            return 1;
+        my $real_web_state = \&Developer::Dashboard::RuntimeManager::web_state;
+        my $web_state_reads = 0;
+        local *Developer::Dashboard::RuntimeManager::web_state = sub {
+            my ($self) = @_;
+            $web_state_reads++;
+            return undef if $web_state_reads == 2;
+            return $real_web_state->($self);
         };
         local *Developer::Dashboard::RuntimeManager::_start_websocket_companion = sub {
             die "required wss companion failed\n";
@@ -336,8 +338,10 @@ my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
     }
     like( $foreground_companion_error, qr/required wss companion failed/,
         'issue 547: a fatal foreground companion failure remains visible' );
-    is( $cleared_failed_foreground, 1,
-        'issue 547: a fatal foreground companion failure clears its running record' );
+    ok( !defined $runtime->web_state,
+        'issue 547: a fatal foreground companion failure clears its web state record' );
+    ok( !defined $runtime->{files}->read('web_pid'),
+        'issue 547: a fatal foreground companion failure clears the web pid file' );
 
     my $existing_companion = bless { start_calls => 0 },
       'Local::Issue547::CompanionProbe';

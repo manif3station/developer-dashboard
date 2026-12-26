@@ -195,6 +195,12 @@ sub start_web {
         if ( !$companion_started ) {
             my $companion_error = $@ || 'the websocket companion did not start';
             $self->_clear_own_web_starting_record;
+            eval {
+                my $state = $self->web_state;
+                $self->_cleanup_web_files($state)
+                  if $state && ( $state->{pid} // 0 ) == $$;
+                1;
+            };
             die $companion_error;
         }
         my $result    = eval { $server->run };
