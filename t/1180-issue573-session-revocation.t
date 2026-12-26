@@ -10536,6 +10536,17 @@ SEAM
           && $proof_job =~ /prove -b -j 10 -lv t\/1180-issue573-session-revocation\.t/,
         '(99) the ticket workflow runs t/1180 through the built blib tree' )
       or diag( 'Issue 573 workflow does not run t/1180 from the built blib tree' );
+    ok( defined $proof_job
+          && $proof_job =~ /test -f "\$OPENSSL_PREFIX\/lib64\/libssl\.so\.3"/
+          && $proof_job =~ /test -f "\$OPENSSL_PREFIX\/lib64\/libcrypto\.so\.3"/
+          && $proof_job =~ /LD_LIBRARY_PATH=\$OPENSSL_PREFIX\/lib64/,
+        '(100) the ticket proof pairs hosted Perl with its bundled OpenSSL libraries' )
+      or diag( 'Issue 573 workflow does not select and verify the OpenSSL libraries bundled with hosted Perl' );
+    my $ssl_probe = index( $proof_job // '', 'perl -MNet::SSLeay -MIO::Socket::SSL' );
+    my $proof_run = index( $proof_job // '', 'prove -b -j 10 -lv t/1180-issue573-session-revocation.t' );
+    ok( defined $proof_job && $ssl_probe >= 0 && $proof_run > $ssl_probe,
+        '(100) the ticket workflow loads both Perl SSL modules before the non-loopback proof' )
+      or diag( 'Issue 573 workflow does not smoke-load the SSL modules before running t/1180' );
     chdir_to($REPO);
 }
 
@@ -10760,7 +10771,10 @@ the machine's own non-loopback interface, skipping by name with an
 exact count only where no peer can be presented - once an upgrade
 request is answered, a missing or wrong refusal fails. The live-connection bound is 10
 seconds from the revoking operation returning; the sweep cadence is
-the implementation's choice inside that bound. Storage refusal is
+the implementation's choice inside that bound. The workflow pins also
+check that the Linux non-loopback job selects the OpenSSL libraries
+paired with hosted Perl and loads C<Net::SSLeay> and C<IO::Socket::SSL>
+before starting the proof. Storage refusal is
 staged through the house CORE::GLOBAL seam, one exact unlink or rename
 refused with EACCES, because permission bits do not refuse root and
 the state directory re-hardens its own mode on every lookup; for the

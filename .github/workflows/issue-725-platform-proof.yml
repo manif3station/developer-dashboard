@@ -109,6 +109,16 @@ jobs:
         with:
           perl-version: '5.40'
 
+      - name: Use the OpenSSL libraries bundled with hosted Perl
+        run: |
+          test -n "$OPENSSL_PREFIX"
+          test -f "$OPENSSL_PREFIX/lib64/libssl.so.3"
+          test -f "$OPENSSL_PREFIX/lib64/libcrypto.so.3"
+          echo "LD_LIBRARY_PATH=$OPENSSL_PREFIX/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+
+      - name: Verify Perl SSL modules load
+        run: perl -MNet::SSLeay -MIO::Socket::SSL -e 'print "Perl SSL modules loaded\n"'
+
       - name: Install project prerequisites
         run: cpanm --installdeps --notest .
 
