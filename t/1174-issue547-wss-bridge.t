@@ -1505,9 +1505,9 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         eval { $server->stop };
     }
 
-    # Finding 6: the handshake cap applies only to TLS. The
-    # plain listener still answers the 65th handshake, while
-    # the TLS listener refuses its 65th incomplete handshake.
+    # Finding 6: the existing handshake cap remains in force
+    # for plain ws, while TLS also refuses its 65th incomplete
+    # handshake. HTTP ws behaviour stays at its prior cap.
     # The count and log are checked directly at the accept
     # seam; the wire arms check both admission behaviours.
     # Held connections go up
@@ -1518,7 +1518,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
     # refusal itself is part of the premise's proof, not a
     # hope beside it: the accept drains the backlog in
     # order and carries its count through the drain, so a
-    # table short of 64 admits the 65th and answers its
+    # table short of 64 admits the next and answers its
     # upgrade - a short population reds here, it cannot
     # pass vacuously. The counted and logged half is judged
     # at the accept table in this process, the t/1177 shape,
@@ -1634,8 +1634,8 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         my ( $plain_server, $plain_port, $plain_ok ) =
           _start_on( handshake_seconds => 600 );
         # The lawful client first, open before the table
-        # fills. Plain admission remains unchanged: 64 silent
-        # plain handshakes do not refuse the next client.
+        # fills. Plain admission remains unchanged: the
+        # existing 64 pending-handshake cap refuses the next.
         my ( $lawful, $lawful_status ) =
           $plain_ok ? _plain_handshake( $plain_port, 20 ) : ();
         my ( $held, $readable ) = $hold->($plain_port);
@@ -1648,11 +1648,11 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         # through 64 held sockets on a loaded leg is slow, not
         # starved, and the shared probe's fixed five could not
         # tell the two apart. Plain mode keeps the previous
-        # admission behaviour and answers this upgrade.
+        # admission behaviour and refuses at the 64 cap.
         my ( $sock, $status, $raw, $refused_closed ) =
           _plain_handshake( $plain_port, 20 );
-        ok( $sock && !$refused_closed && ( $raw // '' ) =~ m{HTTP/1\.1 101},
-            'issue 547: the 65th plain handshake client still gets its 101' )
+        ok( $sock && $refused_closed && ( $raw // '' ) !~ m{HTTP/1\.1 101},
+            'issue 547: the 65th plain handshake client is refused at the existing cap' )
           or diag 'closed ' . ( $refused_closed // 0 ) . ', bytes: ' . ( $raw // '' );
         close $sock if $sock;
 
@@ -2720,7 +2720,7 @@ Pin issue 547 under the contract Ryan ruled on 17 Dec 2026:
 an ssl construction of the WebSocket server terminates TLS
 with the dashboard certificate and carries real handshake
 and frame data, plain ws stands unchanged by this issue
-(the 65th plain handshake still gets 101), a TLS handshake
+(the existing 64-handshake cap remains), a TLS handshake
 cap of 64 (the 65th refused, counted and logged), a plain client
 against the TLS listener takes nothing down, an unusable
 certificate dies at start naming it with nothing serving

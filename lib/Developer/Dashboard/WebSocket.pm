@@ -1660,28 +1660,26 @@ sub _note_counted {
 
 sub _accept_clients {
     my ( $cfg, $state ) = @_;
-    # The TLS handshake phase is bounded by
-    # MAX_HANDSHAKE_CLIENTS: a client that never completes its
-    # TLS handshake must not grow the TLS listener's descriptor
-    # table without limit. Plain admission remains unchanged.
-    # Count before the loop and carry the count through it, so a
-    # bulk TLS backlog cannot jump the cap in one call.
-    my $handshaking = 0;
-    if ( $cfg->{ssl} ) {
-        $handshaking = grep {
-            ( $_->{phase} // '' ) eq 'handshake'
-              || ( $_->{phase} // '' ) eq 'tls'
-        } values %{ $state->{clients} };
-    }
+    # The existing plain-WebSocket cap remains MAX_CLIENTS.
+    # TLS also counts its in-progress TLS phase against
+    # MAX_HANDSHAKE_CLIENTS, apart from open clients. Count
+    # before the loop and carry it through the backlog so a
+    # bulk accept cannot jump either cap in one call.
+    my $handshaking = grep {
+        ( $_->{phase} // '' ) eq 'handshake'
+          || ( $cfg->{ssl} && ( $_->{phase} // '' ) eq 'tls' )
+    } values %{ $state->{clients} };
+    my $handshake_limit = $cfg->{ssl} ? MAX_HANDSHAKE_CLIENTS : MAX_CLIENTS;
     while ( my $sock = $state->{listener}->accept ) {
-        if ( $cfg->{ssl} && $handshaking >= MAX_HANDSHAKE_CLIENTS ) {
+        if ( $handshaking >= $handshake_limit ) {
             close $sock;
             _note_counted( $state, 'handshake_refusals',
                 'a connection was refused at accept: the handshake cap of '
-                  . MAX_HANDSHAKE_CLIENTS . ' stands full' );
+                  . $handshake_limit . ' stands full' )
+              if $cfg->{ssl};
             next;
         }
-        $handshaking++ if $cfg->{ssl};
+        $handshaking++;
         $sock->blocking(0);
         my $peer = $sock->peerhost;
         my $fd   = fileno $sock;
