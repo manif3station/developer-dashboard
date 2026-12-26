@@ -2943,7 +2943,8 @@ sub _payload_order {
 sub _producer_order {
     my ($producer) = @_;
     return $producer->{last_order}
-      if ref( $producer->{last_order} ) eq 'ARRAY';
+      if ref( $producer->{last_order} ) eq 'ARRAY'
+      && @{ $producer->{last_order} };
     return _payload_order( $producer->{last_payload} )
       if ref( $producer->{last_payload} ) eq 'HASH';
     return [ sort keys %{ $producer->{last_rows} || {} } ];

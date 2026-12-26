@@ -1357,6 +1357,17 @@ my $sync_attempts = 0;
 {
     my $alpha = { prog => 'alpha', alias => 'A', status => 'ok', state => 'running' };
     my $beta  = { prog => 'beta',  alias => 'B', status => 'ok', state => 'running' };
+    is_deeply(
+        Developer::Dashboard::WebSocket::_producer_order(
+            {
+                last_order   => [],
+                last_payload => { array => [ $beta, $alpha ] },
+                last_rows    => { alpha => json_encode($alpha), beta => json_encode($beta) },
+            }
+        ),
+        [ 'beta', 'alpha' ],
+        'an empty order field derives the established order from the last payload'
+    );
     my $producer = {
         kind          => 'collectors',
         identity      => 'ws:collectors',
