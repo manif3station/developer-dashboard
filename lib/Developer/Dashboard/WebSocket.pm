@@ -1998,7 +1998,7 @@ sub _queue_bounded_refusal {
 # close, and the drain stays bounded either way.
 # Input: serving state, client record, a close code and reason (or
 #        undef code and the raw close payload), drain bound in seconds,
-#        current HiRes time, and a boolean that only server-owned
+#        current monotonic time, and a boolean that only server-owned
 #        eviction or overflow closes may set to claim priority.
 # Output: nothing.
 sub _begin_draining_close {
@@ -2225,6 +2225,7 @@ sub _client_session_stands {
 # Output: nothing.
 sub _drop_revoked_client {
     my ( $cfg, $state, $client ) = @_;
+    return if ( $client->{phase} // '' ) eq 'draining';
     my ($held) = sort keys %{ $client->{subs} };
     my $identity = $held // $client->{session_bound_identity};
     if ( defined $held && $state->{producers}{$held} ) {
@@ -2235,8 +2236,20 @@ sub _drop_revoked_client {
             'Session revoked: the helper login is no longer valid - this connection is closed',
             kind => 'refusal', refusal_kind => 'session_revoked' );
     }
-    _begin_draining_close( $state, $client, undef, '',
-        ( $state->{cfg} || {} )->{liveness_seconds}, Time::HiRes::time() );
+    # The session sweep runs about once a second, so its transport drain
+    # must finish within the remaining part of the ten-second revocation
+    # bound. A shorter configured liveness interval still wins; a disabled
+    # or longer liveness interval never expands this security deadline.
+    my $drain_bound = 9;
+    my $liveness_bound = ( $state->{cfg} || {} )->{liveness_seconds};
+    $drain_bound = $liveness_bound
+      if defined $liveness_bound && $liveness_bound > 0 && $liveness_bound < $drain_bound;
+    my ( $close_code, $close_reason, $server_priority ) = ( undef, '', 0 );
+    if ( $client->{overflow} ) {
+        ( $close_code, $close_reason, $server_priority ) = ( 4002, 'd2-overflow', 1 );
+    }
+    _begin_draining_close( $state, $client, $close_code, $close_reason,
+        $drain_bound, _monotonic_now(), $server_priority );
     _flush_client( $state, $client );
     return;
 }
@@ -2264,6 +2277,7 @@ sub _sweep_session_bound {
     my @clients = values %{ $state->{clients} };
     for my $client (@clients) {
         next if !$client->{session_bound};
+        next if ( $client->{phase} // '' ) eq 'draining';
         next if _client_session_stands( $state, $client );
         _drop_revoked_client( $cfg, $state, $client );
     }

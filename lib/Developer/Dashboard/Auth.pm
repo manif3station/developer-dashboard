@@ -486,14 +486,16 @@ sub _account_write_locks {
 }
 
 # _account_path_identity($path)
-# Resolves an account path through its deepest existing ancestor so lexical
-# aliases through symlinked parents identify the same account entry and lock.
+# Resolves the parent directory through its deepest existing ancestor, then
+# appends the literal account filename so symlinked parents collapse while a
+# final symlink remains its own entry for account removal and locking.
 # Input: absolute or relative filesystem path.
 # Output: canonical identity string with missing path components appended.
 sub _account_path_identity {
     my ($path) = @_;
     my @tail;
-    my $ancestor = $path;
+    my $entry = basename($path);
+    my $ancestor = dirname($path);
     while ( !-e $ancestor && !-l $ancestor ) {
         my $part = basename($ancestor);
         unshift @tail, $part;
@@ -502,7 +504,7 @@ sub _account_path_identity {
         $ancestor = $parent;
     }
     my $identity = _path_identity( $ancestor, empty_fallback => 1 );
-    return @tail ? File::Spec->canonpath( File::Spec->catfile( $identity, @tail ) ) : $identity;
+    return File::Spec->canonpath( File::Spec->catfile( $identity, @tail, $entry ) );
 }
 
 # _record_named_by_file($record, $file)

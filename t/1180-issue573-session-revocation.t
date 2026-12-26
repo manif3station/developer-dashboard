@@ -7457,7 +7457,7 @@ WITNESS
 # =====================================================================
 
 my $GATE_REFUSAL = 'Subscription refused: the helper login is required before this subscription is accepted';
-my $WS_CELLS     = 43;
+my $WS_CELLS     = 46;
 my $REVOKED_TEXT = 'Session revoked: the helper login is no longer valid - this connection is closed';
 
 # payloads_of($identity, @frames)
@@ -7652,6 +7652,77 @@ sub lan_ip {
         # after one EAGAIN or partial write.
         require Errno;
         require Socket;
+        {
+            no warnings qw(redefine once);
+            my $revocation_client = {
+                fd => 7001, phase => 'open', out => '', overflow => 0,
+                subs => { 'ws:cmd@wsfixture.echo?clock-revoked573' => 1 },
+                session_bound => 1,
+                session_bound_identity => 'ws:cmd@wsfixture.echo?clock-revoked573',
+            };
+            my $revocation_state = {
+                cfg => { liveness_seconds => 45 },
+                clients => { 7001 => $revocation_client },
+                producers => {},
+            };
+            local *Time::HiRes::time = sub { 86_400 };
+            local *Developer::Dashboard::WebSocket::_monotonic_now = sub { 100 };
+            local *Developer::Dashboard::WebSocket::_queue_envelope = sub { return };
+            local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+            Developer::Dashboard::WebSocket::_drop_revoked_client(
+                {}, $revocation_state, $revocation_client );
+            is( $revocation_client->{drain_deadline}, 109,
+                '(102) revoked WebSocket drain uses monotonic time and stays within the ten-second contract' )
+              or diag( 'drain deadline: ' . ( $revocation_client->{drain_deadline} // 'undef' ) );
+        }
+        {
+            no warnings qw(redefine once);
+            my $now = 0;
+            my $drops = 0;
+            my $draining_client = {
+                fd => 7002, phase => 'draining', drain_deadline => 109,
+                session_bound => 1, subs => {}, out => '', overflow => 0,
+            };
+            my $draining_state = {
+                session_sweep_at => 0,
+                clients => { 7002 => $draining_client },
+            };
+            local *Time::HiRes::time = sub { $now += 2; return $now };
+            local *Developer::Dashboard::WebSocket::_client_session_stands = sub { return 0 };
+            local *Developer::Dashboard::WebSocket::_drop_revoked_client = sub { ++$drops; return };
+            Developer::Dashboard::WebSocket::_sweep_session_bound( {}, $draining_state );
+            Developer::Dashboard::WebSocket::_sweep_session_bound( {}, $draining_state );
+            ok( !$drops && $draining_client->{drain_deadline} == 109,
+                '(103) session sweeps leave an existing revoked-client drain and deadline untouched' )
+              or diag( 'restarted drains: ' . $drops . ', deadline: ' . $draining_client->{drain_deadline} );
+        }
+        {
+            no warnings qw(redefine once);
+            my $overflow_client = {
+                fd => 7003, phase => 'open', out => '', overflow => 0,
+                subs => { 'ws:cmd@wsfixture.echo?overflow-revoked573' => 1 },
+                session_bound => 1,
+                session_bound_identity => 'ws:cmd@wsfixture.echo?overflow-revoked573',
+            };
+            my $overflow_state = {
+                cfg => { liveness_seconds => 6 },
+                clients => { 7003 => $overflow_client },
+                producers => {},
+            };
+            local *Developer::Dashboard::WebSocket::_queue_envelope = sub {
+                $_[0]{overflow} = 1;
+                return;
+            };
+            local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+            Developer::Dashboard::WebSocket::_drop_revoked_client(
+                {}, $overflow_state, $overflow_client );
+            my $overflow_close = Developer::Dashboard::WebSocket::_frame_bytes(
+                8, pack( 'n', 4002 ) . 'd2-overflow' );
+            ok( $overflow_client->{phase} eq 'draining'
+                  && $overflow_client->{out} eq $overflow_close,
+                '(104) a refused revoke envelope that overflows keeps the priority 4002 output-loss close' )
+              or diag( 'close frame bytes: ' . unpack( 'H*', $overflow_client->{out} ) );
+        }
         my $blocked_pair = sub {
             my $listen = IO::Socket::INET->new(
                 LocalAddr => '127.0.0.1', LocalPort => 0,
@@ -10248,6 +10319,50 @@ SEAM
           && index( $literal_out, $all_session_id ) < 0,
         '(89) the literal --all account can be revoked alone with -- and no bearer id is printed' )
       or diag("exit $literal_exit, output: $literal_out");
+    chdir_to($REPO);
+}
+
+{
+    # A final account-file symlink is an account directory entry in its own
+    # right. Deduplicate symlinked parent directories, but never collapse the
+    # project entry into its home target: removal must unlink both names so
+    # the original account and its issued session cannot survive unnoticed.
+    my $home = tempdir( CLEANUP => 1 );
+    my $home_rt = build_runtime($home);
+    $home_rt->{auth}->add_user(
+        username => 'final_link573', password => 'final-link-pass-123', role => 'helper' );
+    my $project = File::Spec->catdir( $home, 'proj573-final-link' );
+    make_path( File::Spec->catdir( $project, '.developer-dashboard' ),
+        File::Spec->catdir( $project, '.git' ) );
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home, cwd => $project );
+    my $rt = build_runtime( $home, $paths );
+    chdir_to($project);
+    my @roots = $paths->users_roots;
+    my ($project_root) = grep { index( $_, 'proj573-final-link' ) >= 0 } @roots;
+    my ($home_root) = grep { index( $_, 'proj573-final-link' ) < 0 } @roots;
+    my $home_file = defined $home_root
+      ? File::Spec->catfile( $home_root, 'final_link573.json' ) : '';
+    my $project_file = defined $project_root
+      ? File::Spec->catfile( $project_root, 'final_link573.json' ) : '';
+    SKIP: {
+        die "The final account-file test did not discover both account layers\n"
+          if !defined $project_root || !defined $home_root || !-f $home_file;
+        make_path($project_root);
+        my $linked = eval { symlink $home_file, $project_file } && -l $project_file;
+        skip 'final account-file symlink could not be staged', 2 if !$linked;
+        my @candidates = $rt->{auth}->_user_file_candidates('final_link573');
+        is( scalar @candidates, 2,
+            '(105) a final account symlink remains a distinct entry from its home target' )
+          or diag( 'account candidates: ' . join q{, }, @candidates );
+        my ( undef, $cookie ) = login( $rt, 'final_link573', 'final-link-pass-123' );
+        my $removed = eval { $rt->{auth}->remove_user('final_link573'); 1 };
+        ok( $removed && !-e $project_file && !-l $project_file && !-e $home_file
+              && ordinary( $rt, $cookie ) == 401,
+            '(105) removal unlinks both account entries and the linked name cannot leave its session alive' )
+          or diag( 'remove completed: ' . ( $removed ? 1 : 0 ) . ', error: ' . ( $@ || '' )
+              . ', project entry: ' . ( -l $project_file ? 'symlink' : -e $project_file ? 'file' : 'absent' )
+              . ', home entry: ' . ( -e $home_file ? 'present' : 'absent' ) );
+    }
     chdir_to($REPO);
 }
 
