@@ -200,10 +200,52 @@ local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 
 {
+    Local::WebSocketProbe::set_web_config( $config,
+        { ssl_validity_days => 37, ssl_subject_alt_names => ['alias.example'] } );
     my $server = Developer::Dashboard::WebSocket->new(
         paths => $paths, ssl => 1,
     );
     my $sentinel = Developer::Dashboard::WebSocket::CERTIFICATE_DEATH();
+    my @start_args;
+    {
+        no warnings qw(redefine prototype once);
+        local *Developer::Dashboard::WebSocket::_ssl_pair_or_die = sub {
+            @start_args = @_;
+            die "issue547 start argument capture\n";
+        };
+        my $started = eval { $server->start; 1 };
+        ok( !$started, 'issue 547: the SSL start reaches certificate preparation before binding' );
+    }
+    is( $start_args[1], '127.0.0.1',
+        'issue 547: certificate preparation keeps the configured web host' );
+    is_deeply( $start_args[2], ['alias.example'],
+        'issue 547: certificate preparation keeps configured SAN aliases' );
+    is( $start_args[3], 37,
+        'issue 547: certificate preparation receives configured certificate lifetime' );
+
+    my %prepared_args;
+    {
+        no warnings qw(redefine prototype once);
+        local *Developer::Dashboard::Web::Server::generate_self_signed_cert = sub {
+            %prepared_args = @_;
+            return '/tmp/issue547-prepared.crt';
+        };
+        local *Developer::Dashboard::Web::Server::get_ssl_cert_paths = sub {
+            return ( '/tmp/issue547-prepared.crt', '/tmp/issue547-prepared.key' );
+        };
+        local *Developer::Dashboard::WebSocket::_prove_ssl_pair = sub {
+            return ( undef, 'issue547-digest' );
+        };
+        $server->_ssl_pair_or_die( '203.0.113.9', [ 'alias.example' ], 37 );
+    }
+    is_deeply( \%prepared_args,
+        {
+            host          => '203.0.113.9',
+            hosts         => ['alias.example'],
+            validity_days => 37,
+        },
+        'issue 547: direct WebSocket certificate preparation forwards host, SANs and lifetime' );
+
     my $generation_failure = sub {
         my ($message) = @_;
         no warnings qw(redefine prototype once);
@@ -650,6 +692,10 @@ sub _make_pair {
           && $liveness =~ /(?:\bcap\w*[^.]{0,60}\b(?:30|thirty)\b|\b(?:30|thirty)\b[^.]{0,60}\bcap)/i,
         'issue 547 paper: Connection Liveness itself carries the true account - 45 seconds, disconnected, the doubling backoff and its 30 second cap' )
       or diag 'section bytes ' . length $liveness;
+    like( $pod, qr/every failed TLS upgrade or handshake are counted/i,
+        'issue 547 paper: every failed TLS upgrade and handshake is counted' );
+    like( $pod, qr/logs the first event and each 64th event/i,
+        'issue 547 paper: logs sample the first and every 64th failure' );
 }
 
 # A real collector, ticking, whose run carries one large
@@ -2238,7 +2284,7 @@ sub _ac3_failure_names_certificate {
         my $ws_port  = Local::WebSocketProbe::free_port();
         $ws_port = Local::WebSocketProbe::free_port() while $ws_port == $web_port;
         Local::WebSocketProbe::set_web_config( $config,
-            { websocket_port => $ws_port } );
+            { websocket_port => $ws_port, ssl_validity_days => 37 } );
         my $manager = Developer::Dashboard::RuntimeManager->new(
             config => $config,
             files  => $files,
@@ -2479,9 +2525,14 @@ sub _ac3_failure_names_certificate {
             Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert_file, $key_file );
             1;
         };
+        my $regenerated_until = $not_after->($cert_file);
         ok( $slurp->($cert_file) ne $legacy_bytes && $regenerated_proved,
             "issue 547: $label, and the pair standing is a regenerated one that proves whole" )
           or diag 'proof death [' . ( $@ // '' ) . ']';
+        ok( defined $regenerated_until
+              && abs( $regenerated_until - ( time() + 37 * 86400 ) ) < 180,
+            "issue 547: $label, background regeneration honours the configured 37-day certificate lifetime" )
+          or diag 'not_after ' . ( $regenerated_until // 'unread' ) . ', expected near ' . ( time() + 37 * 86400 );
         ok( $legacy_pid && $listening->($web_port) && $listening->($ws_port),
             "issue 547: $label, with both ports listening behind it" );
         my $legacy_stopped = $legacy_pid ? eval { $manager->stop_web; 1 } : 0;
