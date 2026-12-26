@@ -41,6 +41,14 @@ unlike( $source, qr/\b(?:qemu|docker|sbx|simulation)\b/i,
 like( $source, qr/branches:\s*\[\s*revolution\s*\]/,
     'pull requests targeting revolution trigger the proof workflow' );
 
+open my $self_fh, '<', __FILE__ or die "Unable to read test documentation: $!";
+my $self_source = do { local $/; <$self_fh> };
+close $self_fh or die "Unable to close test documentation: $!";
+my ($documentation) = $self_source =~ /^__END__\R(.*)\z/ms;
+die "Unable to locate test POD\n" if !defined $documentation;
+unlike( $documentation, qr/pull request and push branch/,
+    'the test POD does not claim that pushes trigger this workflow' );
+
 done_testing();
 
 __END__
@@ -88,7 +96,8 @@ the repository checkout.
 The workflow runner labels are C<ubuntu-24.04>, C<ubuntu-24.04-arm>,
 C<macos-15> and C<windows-2025>. The selected native test command is
 C<prove -j 10 -b -lv t/1262-issue729-ws-serving-port.t>; the workflow
-admits the C<codex/issue-729> pull request and push branch.
+admits pull requests from C<codex/issue-729> that target C<revolution>.
+Pushes do not trigger this workflow.
 
 =head1 INPUTS
 
