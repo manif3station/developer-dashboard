@@ -290,6 +290,40 @@ ok( $caller_token_action_status == 403 && _count('caller-page.runs') == 0,
       or diag "status=$readonly_api->[0] calls=$api_calls";
 }
 
+{
+    $config->save_global_web_settings( no_editor => 0 );
+    my $failing_ajax_path = File::Spec->catfile(
+        $paths->runtime_root, 'dashboards', 'ajax', 'issue546-failure.pl' );
+    _write_file( $failing_ajax_path, "die 'configured ajax failure';\n", 0700 );
+    my $response;
+    my $committed_status;
+    my $streamed_error = '';
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Web::App::_run_ajax_stream = sub {
+            my ( $self, %args ) = @_;
+            $args{begin}->(500);
+            $args{writer}->("configured ajax failure\n");
+        };
+        $response = $app->_legacy_ajax_response(
+            params => { file => 'issue546-failure.pl', type => 'text' },
+            saved_ajax_path => $failing_ajax_path,
+        );
+        $response->[2]{stream}->(
+            sub { $streamed_error .= $_[0] if defined $_[0] },
+            sub { $committed_status = $_[0]; return 1 },
+        );
+    }
+    ok( $response->[0] == 200
+          && $response->[2]{deferred_status}
+          && $committed_status == 500
+          && $streamed_error =~ /configured ajax failure/,
+        'configured Ajax failure publishes its deferred 500 through the stream status callback' )
+      or diag 'initial=' . $response->[0]
+          . ' committed=' . ( defined $committed_status ? $committed_status : 'none' )
+          . ' output=' . $streamed_error;
+}
+
 # Skill routes keep safe page reads, but refuse a code-bearing route before its code runs.
 {
     my $skill_root = File::Spec->catdir( $paths->skills_root, 'issue546-skill' );
@@ -533,16 +567,28 @@ my $raw_body_token_response = $nav_dispatcher->_skill_page_response(
 );
 ok( $raw_token_response->[0] == 403 && $raw_body_token_response->[0] == 403,
     'raw-URL skill redirects refuse caller CODE tokens from query and body' );
-my $harmless_raw_token_response = $nav_dispatcher->_skill_page_response(
+my $safe_raw_token_response = $nav_dispatcher->_skill_page_response(
     skill_name => 'issue546-nav', route_id => 'raw-link', app => $nav_app,
-    query_params => { token => 'tok657', keep => 'query-value' }, body_params => {},
+    query_params => { token => $safe_page_payload, keep => 'query-value' }, body_params => {},
 );
-ok( $harmless_raw_token_response->[0] == 302
-      && $harmless_raw_token_response->[3]{Location} =~ /keep=query-value/
-      && $harmless_raw_token_response->[3]{Location} !~ /token=/,
-    'raw-URL skill redirects preserve non-code token values and strip token' )
-  or diag 'status=' . $harmless_raw_token_response->[0]
-      . ' location=' . ( $harmless_raw_token_response->[3]{Location} || '' );
+ok( $safe_raw_token_response->[0] == 302
+      && $safe_raw_token_response->[3]{Location} =~ /keep=query-value/
+      && $safe_raw_token_response->[3]{Location} !~ /token=/,
+    'raw-URL skill redirects preserve safe page tokens and strip the transient token' )
+  or diag 'status=' . $safe_raw_token_response->[0]
+      . ' location=' . ( $safe_raw_token_response->[3]{Location} || '' );
+for my $opaque_token ( 'tok657', 'H4sIbroken' ) {
+    my $opaque_response = $nav_dispatcher->_skill_page_response(
+        skill_name => 'issue546-nav', route_id => 'raw-link', app => $nav_app,
+        query_params => { token => $opaque_token, keep => 'query-value' }, body_params => {},
+    );
+    ok( $opaque_response->[0] == 403
+          && $opaque_response->[2] =~ /caller-supplied token code never executes/
+          && !defined $opaque_response->[3],
+        "raw-URL skill redirects refuse opaque or malformed token '$opaque_token'" )
+      or diag 'status=' . $opaque_response->[0]
+          . ' location=' . ( $opaque_response->[3]{Location} || '' );
+}
 $nav_store->save_page( Developer::Dashboard::PageDocument->new(
     id => 'navhost546', title => 'Host', layout => { body => '<div>host546</div>' },
 ) );
@@ -581,6 +627,27 @@ ok( $direct_dynamic_nav_response->[0] == 403
     'read-only direct skill navigation refuses dynamic template execution' )
   or diag 'status=' . $direct_dynamic_nav_response->[0]
       . ' runs=' . ( -s File::Spec->catfile( $nav_home, 'dynamic-nav.runs' ) || 0 );
+my $dynamic_runs_before_unblessed = -s File::Spec->catfile( $nav_home, 'dynamic-nav.runs' );
+my $unblessed_dynamic_response;
+my $unblessed_dynamic_error;
+{
+    local $@;
+    $unblessed_dynamic_response = eval {
+        $nav_dispatcher->_skill_page_response(
+            skill_name => 'issue546-nav', route_id => 'nav/dynamic.tt', app => {},
+            path => '/skill/issue546-nav/nav/dynamic.tt', query_params => {}, body_params => {},
+        );
+    };
+    $unblessed_dynamic_error = $@;
+}
+ok( !$unblessed_dynamic_error
+      && $unblessed_dynamic_response
+      && $unblessed_dynamic_response->[0] == 200
+      && $unblessed_dynamic_response->[2] =~ /\[% PERL %\]/
+      && -s File::Spec->catfile( $nav_home, 'dynamic-nav.runs' ) == $dynamic_runs_before_unblessed,
+    'an unblessed skill app returns raw navigation source without method calls or evaluation' )
+  or diag 'error=' . ( $unblessed_dynamic_error || 'none' )
+      . ' status=' . ( $unblessed_dynamic_response ? $unblessed_dynamic_response->[0] : 'none' );
 
 $config->save_global_web_settings( no_editor => 1 );
 my ( $login_status ) = _request( 'GET', '/login', '', '' );

@@ -1579,17 +1579,17 @@ sub _skill_page_response {
     return [ 404, 'text/plain; charset=utf-8', "Skill bookmark '$args{route_id}' not found\n" ] if !$page;
     if ( $args{app} && ($page->{meta}{source_format} || '') eq 'raw-url' ) {
         # Issue 546: a raw-URL skill route removes transient parameters while
-        # redirecting. Inspect a decodable caller payload before stripping it,
-        # while preserving ordinary non-token values named token.
+        # redirecting. Decode every non-empty caller token before stripping it;
+        # only a safe page token may pass, and malformed opaque values refuse.
         for my $params ( $args{query_params} || {}, $args{body_params} || {} ) {
             my $caller_token = $params->{token};
             next if !defined $caller_token;
             my @tokens = ref($caller_token) eq 'ARRAY' ? @{$caller_token} : ($caller_token);
             for my $value (@tokens) {
                 next if !defined $value || ref($value) || $value eq '';
-                next if $value !~ /\AH4sI/;
-                my $decoded = decode_payload($value);
-                next if !defined $decoded;
+                my $decoded = eval { decode_payload($value) };
+                return Developer::Dashboard::Web::App::_transient_code_token_response()
+                  if !defined $decoded;
                 my $token_page = eval { Developer::Dashboard::PageDocument->from_instruction($decoded) };
                 return Developer::Dashboard::Web::App::_transient_code_token_response()
                   if !$token_page
@@ -1607,14 +1607,15 @@ sub _skill_page_response {
     }
     return [ 200, 'text/plain; charset=utf-8', $page->{meta}{raw_url} ]
       if ($page->{meta}{source_format} || '') eq 'raw-url';
-    if ( !$args{app} ) {
+    if ( !blessed( $args{app} ) ) {
         my $instruction = $page->{meta}{raw_instruction};
         $instruction = $page->canonical_instruction if !$instruction;
         return [ 200, 'text/plain; charset=utf-8', $instruction ];
     }
 
     return $args{app}->_no_editor_shell_or_standing
-      if $args{app}->can('_editor_disabled')
+      if blessed( $args{app} )
+      && $args{app}->can('_editor_disabled')
       && $args{app}->_editor_disabled
       && ($page->{meta}{source_format} || '') eq 'raw-nav-tt'
       && !$args{app}->_is_literal_raw_nav(

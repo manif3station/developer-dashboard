@@ -2326,9 +2326,16 @@ close $failing_ajax_fh;
 chmod 0700, $failing_ajax_file or die $!;
 my ($configured_failure_code, $configured_failure_type, $configured_failure_body) =
   @{ $app->handle(path => '/ajax/configured-failure.pl', query => 'type=text', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' }) };
-is($configured_failure_code, 500, 'configured ajax handler failures retain their explicit error status');
+my $configured_failure_status;
+my $configured_failure_output = '';
+$configured_failure_body->{stream}->(
+    sub { $configured_failure_output .= $_[0] if defined $_[0] },
+    sub { $configured_failure_status = $_[0]; return 1 },
+);
+is($configured_failure_code, 200, 'configured ajax response defers its status until the handler runs');
+is($configured_failure_status, 500, 'configured ajax handler failures commit their explicit error status');
 like($configured_failure_type, qr/text\/plain/, 'configured ajax handler failures retain the text response type');
-like(drain_stream_body($configured_failure_body), qr/configured ajax died/, 'configured ajax handler failures retain the streamed error details');
+like($configured_failure_output, qr/configured ajax died/, 'configured ajax handler failures retain the streamed error details');
 
 my ($jquery_code, $jquery_type, $jquery_body) = @{ $app->handle(path => '/js/jquery.js', query => '', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' }) };
 is($jquery_code, 200, 'built-in jquery bookmark helper route is available');
