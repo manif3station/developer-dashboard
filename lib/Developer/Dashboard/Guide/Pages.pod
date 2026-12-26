@@ -307,21 +307,23 @@ client state - reads: "Save failed: this page has no BOOKMARK
 yet. Add a BOOKMARK first - it names the page and where it is
 saved - then save again. The edit is still here." Only the
 autosave post is structured that way, nothing stored: 403 by
-default, with transient token URLs disabled, and the same exact
+default, with transient root URLs disabled, and the same exact
 structured refusal at 409 where
-C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS> enables them;
+C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS> enables simple transient root
+rendering;
 adding a valid BOOKMARK then saving succeeds without retyping. Any
 other explicit refusal, an invalid-id BOOKMARK included, keeps
 the generic "Save failed: the edit could not be saved." rather
 than blaming the BOOKMARK, and an unconfirmed save says the
 disk is unknown in its own words. Carriers that cannot alert -
 the closing beacon or keepalive, and Play's form submit - carry
-no alert. By default, with transient token URLs disabled, a
+no alert. By default, with transient root URLs disabled, a
 form Play or Save with no BOOKMARK is refused into the editor
-standing at its 403, typed whole. Where transient token URLs are
-enabled it is not refused that way: the page answers as a
-transient page, rendered or in the editor at 200, and nothing is
-stored. Navigation waits
+standing at its 403, typed whole. Where simple transient root URLs are
+enabled, a non-executable page may answer as a transient page, rendered or
+in the editor at 200, and nothing is stored. Caller-supplied CODE and
+Template Toolkit directives remain refused in either configuration.
+Navigation waits
 for the acknowledgement it depends on, latest intent wins between
 a waiting Save and Play, and a navigation that has not landed in
 60 seconds unlocks with a visible notice rather than standing
@@ -384,10 +386,11 @@ typed whole and editable at the 400 it earned, the refusal in
 words above it, nothing stored, no CODE run on its way back,
 and no transient token minted for the refused text in either
 configuration. The unnamed page is scoped as above: by
-default, with transient token URLs disabled, the form refusal
-stands in the editor at its 403; where transient token URLs
-are enabled it is not refused that way, but answers as a
-transient page at 200 with nothing stored. A direct Play
+default, with transient root URLs disabled, the form refusal
+stands in the editor at its 403; where simple transient root URLs
+are enabled, a non-executable transient page may answer at 200 with nothing
+stored. Caller-supplied CODE and Template Toolkit directives remain refused.
+A direct Play
 rename of a saved page lands where the page was written - a
 303 to the stored id under C</app/>, percent-encoded segment
 by segment, so CODE runs once, on the GET that lands - and a

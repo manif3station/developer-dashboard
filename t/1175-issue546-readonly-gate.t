@@ -12,6 +12,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
+use Capture::Tiny qw(capture);
 use Test::More;
 use URI::Escape qw(uri_escape);
 
@@ -32,6 +33,7 @@ use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::Prompt;
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
+use Developer::Dashboard::Zipper ();
 
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
@@ -83,6 +85,21 @@ sub _req {
         $body = $out;
     }
     return ( $r->[0], defined $body ? $body : '' );
+}
+
+# _consume_response($response)
+# Drains one direct backend handler response without passing through dispatch_request.
+# Input: backend response array reference.
+# Output: HTTP status and scalar response body.
+sub _consume_response {
+    my ($response) = @_;
+    my $body = $response->[2];
+    if ( ref $body eq 'HASH' && ref $body->{stream} eq 'CODE' ) {
+        my $out = '';
+        $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+        $body = $out;
+    }
+    return ( $response->[0], defined $body ? $body : '' );
 }
 
 # _count($name)
@@ -146,6 +163,8 @@ $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
 ) );
 _wfile( File::Spec->catfile( $paths->dashboards_root, 'ajax', 'probe.txt' ),
     _counter_code( 'ajax.runs', 'AJAX_RAN' ), 0700 );
+_wfile( File::Spec->catfile( $paths->dashboards_root, 'ajax', 'token-data.txt' ),
+    _counter_code( 'ajax-token-data.runs', 'AJAX_TOKEN_DATA_RAN' ), 0700 );
 
 {
     my $skill = File::Spec->catdir( $paths->skills_root, 'route-skill' );
@@ -169,12 +188,35 @@ my $page_token_encoded = uri_escape($page_token);
 my $page_token_reencoded = uri_escape($page_token_encoded);
 my $token_encoded = uri_escape($token);
 my $token_reencoded = uri_escape($token_encoded);
+my $sectionless_token = encode_payload('not an instruction with sections');
+my $eval_template_token = $store->encode_page(
+    Developer::Dashboard::PageDocument->new(
+        id => 'template-token', title => 'Template token',
+        layout => { body => 'prefix-[% eval("print qq{TEMPLATE_TOKEN_RAN};") %]-suffix' },
+    ) );
 my $atoken = $actions->encode_action_payload(
     page => Developer::Dashboard::PageDocument->new(
         id => 'transient', title => 'T', layout => { body => 't' } ),
     action => { id => 'where', kind => 'builtin', builtin => 'paths.list' },
     source => 'transient',
 );
+
+{
+    local $Developer::Dashboard::Zipper::AJAX_CONTEXT = {
+        source => 'saved', page_id => 'configured', allow_transient_urls => 1,
+    };
+    my $error = '';
+    my ( $stdout, $stderr, $exit ) = capture {
+        eval {
+            Developer::Dashboard::Zipper::Ajax(
+                jvar => 'window.tokenized546', code => 'print qq{unusable};' );
+            1;
+        } or $error = $@ || 'helper died without an error';
+    };
+    ok( $error =~ /file is required/i && $stdout eq '',
+        'saved Ajax helper refuses to emit an endpoint the server will refuse' )
+      or diag "error=$error exit=$exit stdout=$stdout stderr=$stderr";
+}
 
 # Each surface as one callable, so the normal control and
 # the read-only attempt are the identical request.
@@ -188,6 +230,41 @@ my @surfaces = (
     [ 'custom skill ajax route', 'skill.runs', sub {
         _req( $_[0], path => '/v1/route-skill/bar' ) } ],
 );
+
+{
+    my $before = _count('ajax-token-data.runs');
+    my ( $status, $body ) = _req( $app, path => '/ajax/token-data.txt',
+        query => 'type=text&token=ordinary-handler-data' );
+    ok( $status == 200 && $body =~ /AJAX_TOKEN_DATA_RAN/
+          && _count('ajax-token-data.runs') == $before + 1,
+        'saved Ajax handler accepts an ordinary token data parameter' )
+      or diag "status=$status body=$body count=" . _count('ajax-token-data.runs')
+      . " before=$before";
+    $before = _count('ajax-token-data.runs');
+    ( $status, $body ) = _req( $app, path => '/ajax',
+        query => 'file=token-data.txt&type=text&token=ordinary-handler-data' );
+    ok( $status == 200 && $body =~ /AJAX_TOKEN_DATA_RAN/
+          && _count('ajax-token-data.runs') == $before + 1,
+        'bare /ajax saved-file selection treats token as ordinary handler data' )
+      or diag "status=$status body=$body count=" . _count('ajax-token-data.runs')
+      . " before=$before";
+    my $before_code = _count('token.runs');
+    $before = _count('ajax-token-data.runs');
+    ( $status, $body ) = _req( $app, path => '/ajax',
+        query => 'file=token-data.txt&type=text&token=' . uri_escape($token) );
+    ok( $status == 200 && $body =~ /AJAX_TOKEN_DATA_RAN/
+          && _count('ajax-token-data.runs') == $before + 1
+          && _count('token.runs') == $before_code,
+        'bare /ajax saved-file selection treats a token-shaped parameter as handler data, never transient CODE' )
+      or diag "status=$status body=$body ajax_count=" . _count('ajax-token-data.runs')
+      . " before=$before token_count=" . _count('token.runs') . " token_before=$before_code";
+    $before = _count('skill.runs');
+    ( $status, $body ) = _req( $app, path => '/ajax/route-skill/bar',
+        query => 'token=ordinary-handler-data' );
+    ok( $status == 200 && $body =~ /SKILL_RAN/ && _count('skill.runs') == $before + 1,
+        'saved skill Ajax route accepts an ordinary token data parameter' )
+      or diag "status=$status body=$body count=" . _count('skill.runs') . " before=$before";
+}
 
 for my $surface (@surfaces) {
     my ( $name, $counter, $call ) = @{$surface};
@@ -233,6 +310,42 @@ for my $surface (@surfaces) {
         'transient page token in POST body: normal mode refuses before execution' )
       or diag "code=$post_code body=" . substr( $post_body, 0, 180 )
       . " count=" . _count('page-token.runs');
+
+    my ( $bad_mode_status, $bad_mode_body, $bad_mode_error );
+    eval {
+        ( $bad_mode_status, $bad_mode_body ) = _req(
+            $app, path => '/', query => 'mode=invalid546&token=' . uri_escape($sectionless_token) );
+        1;
+    } or $bad_mode_error = $@ || 'request died without an error';
+    ok( !$bad_mode_error
+          && $bad_mode_status == 400 && $bad_mode_body eq "Invalid mode\n",
+        'transient root validates mode before decoding a malformed token' )
+      or diag "error=" . ( $bad_mode_error || '' )
+      . " status=" . ( $bad_mode_status // 'undef' )
+      . " body=" . ( $bad_mode_body // '' );
+    my ( $empty_status, $empty_body, $empty_error );
+    eval {
+        ( $empty_status, $empty_body ) = _req(
+            $app, path => '/', query => 'mode=render&token=' . uri_escape($sectionless_token) );
+        1;
+    } or $empty_error = $@ || 'request died without an error';
+    ok( !$empty_error && $empty_status == 400
+          && $empty_body eq "Invalid instruction: no sections, nothing was saved\n",
+        'sectionless transient token returns a client refusal without parser diagnostics' )
+      or diag "error=" . ( $empty_error || '' ) . " status=" . ( $empty_status // 'undef' )
+      . " body=" . ( $empty_body // '' );
+
+    my ( $template_status, $template_body ) = _req(
+        $app, path => '/', query => 'mode=render&token=' . uri_escape($eval_template_token) );
+    ok( $template_status == 403 && $template_body !~ /TEMPLATE_TOKEN_RAN/,
+        'normal mode refuses caller-supplied transient template Perl without CODE blocks' )
+      or diag "status=$template_status body=$template_body";
+    my ( $template_post_status, $template_post_body ) = _req(
+        $app, path => '/', method => 'POST',
+        body => 'mode=render&token=' . uri_escape($eval_template_token) );
+    ok( $template_post_status == 403 && $template_post_body !~ /TEMPLATE_TOKEN_RAN/,
+        'normal mode refuses transient template Perl supplied in a form body' )
+      or diag "status=$template_post_status body=$template_post_body";
 }
 
 # The route parser accepts one or two URL-encoding layers. Refusal must happen
@@ -312,6 +425,44 @@ is( ( _req( $app, path => '/ajax/singleton/stop', query => 'singleton=PROBE' ) )
 # Read-only: the identical requests, refused loudly with
 # the standing no-editor response and no new side effect.
 $config->save_global_web_settings( no_editor => 1 );
+{
+    my $before_ajax = _count('ajax.runs');
+    my ( $ajax_status, $ajax_body ) = _consume_response(
+        $ro->legacy_ajax_response( query => 'file=probe.txt&type=text', headers => {} ) );
+    ok( $ajax_status == 403 && $ajax_body =~ /read-only no-editor/i
+          && _count('ajax.runs') == $before_ajax,
+        'production /ajax handler checks read-only policy before saved-handler execution' )
+      or diag "status=$ajax_status body=$ajax_body count=" . _count('ajax.runs')
+      . " before=$before_ajax";
+
+    my $before_file = _count('ajax.runs');
+    my ( $file_status, $file_body ) = _consume_response(
+        $ro->legacy_ajax_file_response( ajax_file => 'probe.txt', query => 'type=text', headers => {} ) );
+    ok( $file_status == 403 && $file_body =~ /read-only no-editor/i
+          && _count('ajax.runs') == $before_file,
+        'production /ajax/<file> handler checks read-only policy before execution' )
+      or diag "status=$file_status body=$file_body count=" . _count('ajax.runs')
+      . " before=$before_file";
+
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    my ( $action_status, $action_body ) = _consume_response(
+        $ro->transient_action_response( path => '/action', method => 'POST',
+            query => 'atoken=' . uri_escape($atoken), body => '', headers => {} ) );
+    ok( $action_status == 403 && $action_body =~ /read-only no-editor/i,
+        'production POST /action checks read-only policy before transient action decoding' )
+      or diag "status=$action_status body=$action_body";
+
+    my $stop_calls = 0;
+    local *Developer::Dashboard::PageRuntime::_kill_saved_ajax_singleton = sub {
+        $stop_calls++;
+        return 1;
+    };
+    my ( $stop_status, $stop_body ) = _consume_response(
+        $ro->ajax_singleton_stop_response( query => 'singleton=PROBE', headers => {} ) );
+    ok( $stop_status == 403 && $stop_body =~ /read-only no-editor/i && $stop_calls == 0,
+        'production singleton stop refuses before worker cleanup in read-only mode' )
+      or diag "status=$stop_status body=$stop_body stop_calls=$stop_calls";
+}
 for my $surface (@surfaces) {
     my ( $name, $counter, $call ) = @{$surface};
     my $before = _count($counter);
@@ -355,6 +506,19 @@ for my $surface (@surfaces) {
         'transient page token in POST body: read-only refuses before execution' )
       or diag "code=$post_code body=" . substr( $post_body, 0, 180 )
       . " count=" . _count('page-token.runs');
+    my ( $template_status, $template_body ) = _req(
+        $ro, path => '/', query => 'mode=render&token=' . uri_escape($eval_template_token) );
+    ok( $template_status == 403 && $template_body =~ /read-only no-editor/i
+          && $template_body !~ /TEMPLATE_TOKEN_RAN/,
+        'read-only refuses caller-supplied transient template Perl without CODE blocks' )
+      or diag "status=$template_status body=$template_body";
+    my ( $template_post_status, $template_post_body ) = _req(
+        $ro, path => '/', method => 'POST',
+        body => 'mode=render&token=' . uri_escape($eval_template_token) );
+    ok( $template_post_status == 403 && $template_post_body =~ /read-only no-editor/i
+          && $template_post_body !~ /TEMPLATE_TOKEN_RAN/,
+        'read-only refuses transient template Perl supplied in a form body' )
+      or diag "status=$template_post_status body=$template_post_body";
 }
 {
     my ( $code, $body ) =
@@ -620,15 +784,16 @@ t/1175-issue546-readonly-gate.t - issue 546 read-only gate pins
 
 Pins the read-only no_editor gate over every user-triggered
 executing or mutating surface: saved page actions, the
-transient action route, legacy token ajax, saved ajax
+transient action route, refused caller CODE and template
+tokens, legacy token ajax, saved ajax
 files, the singleton stop, skill ajax and custom skill
 ajax routes, registered skill routes, WebSocket command
 subscriptions, attach, and send input. Each
 surface first proves it executes in normal mode, with a
 counter file or a unique answer as the side effect, and
 then proves the identical request under no_editor is
-refused by name with no new side effect. Status, rendering
-and static reads stay available.
+refused by name with no new side effect. Status, configured-page rendering,
+ordinary saved Ajax handler data, and static reads stay available.
 
 =head1 WHY IT EXISTS
 

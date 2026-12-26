@@ -684,8 +684,8 @@ Check the name exists in the layer you are standing in, that the target is the k
   - file contains invalid characters
   - file contains invalid parent traversal
   - file is required
-  - file is required for saved bookmark Ajax when transient URL tokens are
-    disabled
+  - file is required for saved bookmark Ajax because saved handlers do not use
+    caller-supplied transient CODE tokens
   - file must be relative
   - Folder entries must be an array reference
   - Folder entries must contain hash references

@@ -81,8 +81,9 @@
 # face was re-probed live on the new base before a cell was
 # written: each inert face below answered its shape with
 # A1 B1 T1, each render A1 B1 T1 with both computed markers,
-# autosave and the skill 409s A0 B0 T0, and the no-editor
-# token unknown mode executed A1 B1 T1 before its 403.
+# autosave and the skill 409s A0 B0 T0. Before Issue 546,
+# the no-editor token unknown-mode path executed A1 B1 T1
+# before its refusal; current pins require mode-first refusal.
 #
 # The red record (Maya's seventh ground), run whole on the
 # unfixed base 19 Dec 2026, perl 5.40.5, prove -b: an exact
@@ -188,10 +189,9 @@
 # never collapsed, so a handler reached with mode=one&mode=two
 # read QUERY_STRING mode=ARRAY(0x...), a params JSON array
 # and an array in params() where the last-wins string stood
-# before this issue. Pinned as today, like the saved render:
-# a real saved handler, a real skill handler with its own
-# marker, and the transient token code block execute and hand
-# the handler the last value a string in QUERY_STRING, the
+# before this issue. Pinned as today before Issue 546:
+# a real saved handler and a real skill handler with their own
+# markers execute and hand the handler the last value a string in QUERY_STRING, the
 # params JSON and params(), differing and identical
 # duplicates, POST query and POST body, the /ajax/<file> route
 # included, the values one and two so a fix that judges Ajax
@@ -340,8 +340,8 @@
 # - Blank and missing page editors (no page, no counter, a
 #   cell would be vacuous), the command line source and show
 #   faces (parse-only today on the mapping, no cell here),
-#   no-editor token mode=edit (forced to render today, the
-#   standing read-only behaviour, not named by an AC), and
+#   no-editor token mode=edit (now refused as caller-supplied
+#   CODE by Issue 546), and
 #   the requirement that no environment privilege changes
 #   (no AC names a cell for it; that is Hugo's AC5 ground).
 # - The wire. Cells drive the real app handle() with loopback
@@ -954,7 +954,8 @@ sub _read_file {
 }
 
 # ----------------------------------------------------------------
-# Transient token: no BOOKMARK, the page carried in the URL.
+# Transient CODE tokens now refuse before load under Issue 546. The saved,
+# root-instruction, and skill Issue 658 mode coverage remains unchanged.
 # ----------------------------------------------------------------
 my $token;
 {
@@ -964,20 +965,20 @@ my $token;
     ok( defined $token && length $token,
         '658 premise token: the store mints a transient token for the fixture' );
 
-    _cell( $main, tag => 'token', want => 1, status => 200, shape => 'render',
-        label => '658 premise token: mode=render',
+    _cell( $main, tag => 'token', want => 0, status => 403, shape => 'refusal',
+        label => '546 token: mode=render refuses caller-supplied CODE before load',
         request => { path => '/', method => 'GET', query => "mode=render&token=$token" } );
-    _cell( $main, tag => 'token', want => 0, status => 200, shape => 'editor',
-        label => '658 AC1 token: mode=edit with an ordinary parameter',
+    _cell( $main, tag => 'token', want => 0, status => 403, shape => 'refusal',
+        label => '546 token: mode=edit refuses caller-supplied CODE before load',
         request => { path => '/', method => 'GET', query => "mode=edit&probe658=1&token=$token" } );
-    _cell( $main, tag => 'token', want => 0, status => 200, shape => 'source',
-        label => '658 AC1 token: mode=source',
+    _cell( $main, tag => 'token', want => 0, status => 403, shape => 'refusal',
+        label => '546 token: mode=source refuses caller-supplied CODE before load',
         request => { path => '/', method => 'GET', query => "mode=source&probe658=1&token=$token" } );
-    _cell( $main, tag => 'token', want => 0, status => 200, shape => 'editor',
-        label => '658 AC1 token: no mode at all, the editor default',
+    _cell( $main, tag => 'token', want => 0, status => 403, shape => 'refusal',
+        label => '546 token: no mode refuses caller-supplied CODE before load',
         request => { path => '/', method => 'GET', query => "token=$token" } );
-    _cell( $main, tag => 'token', want => 0, status => '4xx', shape => 'refusal',
-        label => '658 AC1 token: an unknown mode',
+    _cell( $main, tag => 'token', want => 0, status => 400, shape => 'invalid_mode',
+        label => '546 token: unknown mode is judged before token decoding',
         request => { path => '/', method => 'GET', query => "mode=bogus658&token=$token" } );
 }
 
@@ -1185,12 +1186,9 @@ my $skill_text;
                 body => _form( mode => $mode, probe658 => 1, instruction => $text ) } );
     }
 
-    # The token face, where the mode is the selector itself: a
-    # case or whitespace variant of render is an unknown mode
-    # and refuses under the standing ruling, leaking nothing;
-    # an empty mode is the editor default or a refusal; and a
-    # body mode contradicting the query executes nothing in
-    # either order.
+    # Caller-supplied CODE tokens refuse before page loading. Invalid
+    # mode syntax is still judged first; contradictory query/body modes
+    # remain invalid regardless of the token.
     _cell( $main, tag => 'token', want => 0, status => '4xx', shape => 'refusal',
         label => '658 stray token: mode=RENDER is an unknown mode',
         request => { path => '/', method => 'GET', query => "mode=RENDER&token=$token" } );
@@ -1201,14 +1199,14 @@ my $skill_text;
         label => '658 stray root: instruction POST mode=RENDER is an unknown mode',
         request => { path => '/', method => 'POST',
             body => _form( mode => 'RENDER', instruction => $root_text ) } );
-    _stray_cell( $main, tag => 'token', shapes => ['editor'],
-        label => '658 stray token: an empty mode',
+    _cell( $main, tag => 'token', want => 0, status => 403, shape => 'refusal',
+        label => '546 stray token: an empty mode refuses caller-supplied CODE',
         request => { path => '/', method => 'GET', query => "mode=&token=$token" } );
-    _stray_cell( $main, tag => 'token', shapes => ['source'],
-        label => '658 stray token: POST query source over body render',
+    _cell( $main, tag => 'token', want => 0, status => 400, shape => 'invalid_mode',
+        label => '546 stray token: POST query source over body render is invalid',
         request => { path => '/', method => 'POST', query => "mode=source&token=$token", body => 'mode=render' } );
-    _stray_cell( $main, tag => 'token', shapes => [ 'editor', 'source' ],
-        label => '658 stray token: POST query render over body source',
+    _cell( $main, tag => 'token', want => 0, status => 400, shape => 'invalid_mode',
+        label => '546 stray token: POST query render over body source is invalid',
         request => { path => '/', method => 'POST', query => "mode=render&token=$token", body => 'mode=source' } );
 
     # Nothing the stray cells touched moved on disk.
@@ -1640,11 +1638,11 @@ my $skill_text;
             label => "658 duplicate token: $case->[0] refused 400, last-wins reds",
             request => { path => '/', method => 'GET', query => $case->[1] } );
     }
-    _cell( $main, tag => 'token', want => 1, status => 200, shape => 'render',
-        label => '658 duplicate token: mode=render twice is render, exactly once',
+    _cell( $main, tag => 'token', want => 0, status => 403, shape => 'refusal',
+        label => '546 duplicate token: mode=render twice still refuses caller-supplied CODE',
         request => { path => '/', method => 'GET', query => "mode=render&mode=render&token=$token" } );
-    _cell( $main, tag => 'token', want => 0, status => 200, shape => 'source',
-        label => '658 duplicate token: mode=source twice is source inert',
+    _cell( $main, tag => 'token', want => 0, status => 403, shape => 'refusal',
+        label => '546 duplicate token: mode=source twice still refuses caller-supplied CODE',
         request => { path => '/', method => 'GET', query => "mode=source&mode=source&token=$token" } );
 
     _cell( $main, tag => 'skill', want => 0, status => 400, shape => 'invalid_mode',
@@ -1886,9 +1884,8 @@ CHILD
 
 # ----------------------------------------------------------------
 # No-editor, last, because it is a configuration change. The
-# standing refusals stay refusals and inert; the token unknown
-# mode must refuse WITHOUT executing first, which today it
-# does not; and skill mode=source answers 403 exactly as the
+# standing refusals stay refusals and inert; caller-supplied
+# token CODE stays refused before execution; and skill mode=source answers 403 exactly as the
 # source route does, on each named entry point, so AC3 opens no
 # disclosure face. Render still executes once throughout.
 # ----------------------------------------------------------------
@@ -2244,12 +2241,11 @@ CHILD
 # refuses nothing for a mode it never reads (the values here
 # are one and two, no mode at all), and every parameter it
 # hands the handler is the last-wins string. The handler is a
-# real saved .pl in the dashboards ajax tree, a real skill one
-# under the skill already standing, and the transient token
-# code block beside them; each prints its own marker, its
-# QUERY_STRING, its params JSON and params() itself, so the
-# marker proves the handler really ran and no cell can green
-# on a refusal, a 404 or a blank stream. Saved and skill
+# real saved .pl in the dashboards ajax tree and a real skill
+# one under the skill already standing; each prints its own
+# marker, QUERY_STRING, params JSON and params() itself. Issue
+# 546 separately proves transient CODE tokens refuse before
+# execution. Saved and skill
 # markers differ, so the skill cells cannot pass on the saved
 # fallback. Controls in the same run: a single mode, duplicate
 # x last-wins, and a query and body mode that disagree, the
@@ -2403,11 +2399,9 @@ PERL
         label => '658 ajax saved: a single recognised mode=edit',
         request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=edit&x=one&x=two' } );
 
-    # The transient token code block, the other unjudged Ajax
-    # boundary: it runs in process, so params() is the face a
-    # handler reads, and the array stands there today exactly as
-    # in the child. Transient URLs stand allowed in this file's
-    # clean room, as the token loader above already proves.
+    # Issue 546 closes the transient CODE-token Ajax boundary.
+    # Keep the duplicate-mode inputs, but prove refusal happens
+    # before the token's process-local code can write its marker.
     my $code = <<'PERL';
 my $value = params()->{mode};
 my $present = exists params()->{mode};
@@ -2427,15 +2421,12 @@ PERL
         my ( $r, $err ) = _request( $main, path => '/ajax', method => 'GET',
             query => "token=$ajax_token&$query" );
         $r ||= [ 0, '', '', {} ];
-        is( $r->[0], 200, "658 ajax transient: $name, status 200" ) or diag $err;
-        ok( index( $r->[2], 'echo658-token-ran' ) >= 0,
-            "658 ajax transient: $name, the code block really ran" )
-          or diag "body starts: " . substr( $r->[2], 0, 300 );
-        ok( index( $r->[2], 'PM=[absent]' ) >= 0
-              && index( $r->[2], 'PO=[absent]' ) >= 0
-              && index( $r->[2], 'PX=[scalar:two]' ) >= 0 && $r->[2] !~ /ARRAY/,
-            "658 ajax transient: $name, params() holds no mode or dd_ordering (657 supersedes), ordinary x last-wins two" )
-          or diag "body was: " . substr( $r->[2], 0, 300 );
+        is( $r->[0], 403, "546 ajax transient: $name, caller CODE token is refused" )
+          or diag $err;
+        unlike( $r->[2], qr/echo658-token-ran/,
+            "546 ajax transient: $name, caller CODE did not execute" );
+        unlike( $r->[2], qr/PM=|PO=|PX=|ARRAY/,
+            "546 ajax transient: $name, no token handler output is exposed" );
     }
 }
 
@@ -2699,11 +2690,9 @@ marked and forwarded, the whole no-editor ordering (accepted
 only and 403 under no-editor), the real
 skill dd_play marked POST, and differing duplicate modes
 refused 400 with identical duplicates accepted. The hostile
-round pins Ajax as today outside the mode judgement: a real
-saved handler, a real skill handler and the transient token
-code block execute with duplicate mode keys, differing and
-identical, and read the last value a string in QUERY_STRING,
-the params JSON and params(), never an array; and three false
+round pins saved and skill Ajax handler modes outside the page
+mode judgement. Issue 546 separately pins caller-supplied transient token
+CODE refusal with duplicate mode keys, differing and identical; and three false
 universal sentences in the HTTP API wiki paper must not stand
 verbatim, no replacement wording pinned. The 672 seam round
 crosses the mode judgement with the root no-BOOKMARK seat on

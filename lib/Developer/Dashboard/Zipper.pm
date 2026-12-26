@@ -105,8 +105,8 @@ sub Ajax {
     my $context = ref($AJAX_CONTEXT) eq 'HASH' ? $AJAX_CONTEXT : {};
     if ( ( ( $context->{source} || '' ) eq 'saved' || ( $context->{source} || '' ) eq 'skill' ) && defined $context->{page_id} && length $context->{page_id} ) {    # page id 0 is an id, not no id: length, never truth
         my $file = $args{file} // '';
-        if ( $file eq '' && !( $context->{allow_transient_urls} || 0 ) ) {
-            die "file is required for saved bookmark Ajax when transient URL tokens are disabled";
+        if ( $file eq '' ) {
+            die "file is required for saved bookmark Ajax because transient CODE token URLs are refused";
         }
         if ( $file ne '' ) {
             my $saved = defined $args{code}
@@ -414,13 +414,13 @@ older bookmark code without carrying forward any project-specific logic.
 
 =head2 zip, unzip, acmdx, Ajax, __cmdx, _cmdx, _cmdp
 
-Encode and decode token payloads and generate older-style ajax links. Saved
+Encode and decode token payloads and generate older-style Ajax links. Saved
 bookmark Ajax file handlers are stored under the dashboards ajax tree as
-executable files so the web runtime can run them as real processes.
-When callers supply C<data>, C<Ajax> renders its C<code> string with Template
-Toolkit before either storing a saved handler or encoding a transient token.
-This ordering ensures the encoded payload contains executable Perl rather than
-unrendered C<[% ... %]> directives.
+executable files so the web runtime can run them as real processes. A saved or
+skill bookmark must pass C<file =E<gt> 'name'> to C<Ajax>; without it, the
+helper dies rather than emitting a transient CODE-token URL which the web
+server refuses. When callers supply C<data>, C<Ajax> renders its C<code> string
+with Template Toolkit before storing a saved handler.
 
 The three underscore names are exported by default, as compatibility helpers
 for older bookmark code, and none of them executes anything:
