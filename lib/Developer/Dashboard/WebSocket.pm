@@ -2915,8 +2915,8 @@ sub _new_collector_producer {
 # layers add or change, which is exactly the overlay spawn's env
 # option applies to the child. No environment value is placed in
 # the subscription identity or the status stream.
-# Input: configuration, the dispatcher, the skill name, and the
-# dispatcher's command spec for the command.
+# Input: configuration, the dispatcher, skill name, command spec, and optional
+# hook-result state to expose through RESULT channels.
 # Output: overlay hash reference, or undef when the environment
 # could not be loaded (the caller then does not spawn at all; the
 # underlying error is deliberately not propagated, because it can
@@ -3024,6 +3024,9 @@ sub _new_command_producer {
     my $path = $spec ? $spec->{cmd_path} : undef;
     return ( undef, "Subscription refused: unknown command '$parsed->{command}'" )
       if !$path;
+    my $preflight_env_overlay = _command_env_overlay( $cfg, $dispatcher, $skill, $spec );
+    return ( undef, "Subscription refused: the skill environment could not be loaded for command '$parsed->{command}'" )
+      if !$preflight_env_overlay;
     # Issue 549: the frame was decoded once, and decoding
     # must not re-tokenise it. Only the ASCII separators the
     # byte road always split on may split, so a nonbreaking
@@ -3043,17 +3046,9 @@ sub _new_command_producer {
     my $tmp  = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
     my $file = $tmp->filename;
     close $tmp;
-    if ( ref($hook_result) eq 'HASH' && ref($hook_result->{hooks}) eq 'HASH' ) {
-        open my $hook_log, '>>:raw', $file
-          or return ( undef, "Subscription refused: command '$parsed->{command}' hook output could not be recorded" );
-        for my $entry ( sort keys %{ $hook_result->{hooks} } ) {
-            my $result = $hook_result->{hooks}{$entry};
-            next if ref($result) ne 'HASH';
-            print {$hook_log} $result->{stdout} if defined $result->{stdout} && $result->{stdout} ne '';
-            print {$hook_log} $result->{stderr} if defined $result->{stderr} && $result->{stderr} ne '';
-        }
-        close $hook_log
-          or return ( undef, "Subscription refused: command '$parsed->{command}' hook output could not be recorded" );
+    if ( !_write_command_hook_output( $file, $hook_result ) ) {
+        unlink $file;
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook output could not be recorded" );
     }
     # The spawned pid must BE the command's pid - the pid the stream
     # names and the idle rule terminates - so the command runs inside
@@ -3164,6 +3159,33 @@ sub _new_command_producer {
         },
         undef
     );
+}
+
+# _write_command_hook_output($file, $hook_result)
+# Appends the captured skill-hook stdout and stderr to the WebSocket producer
+# log before the command starts.
+# Input: producer log file path and the dispatcher's hook-result hash.
+# Output: true when all hook output was written and the file closed cleanly,
+# false when the caller must refuse the subscription and remove the log.
+sub _write_command_hook_output {
+    my ( $file, $hook_result ) = @_;
+    return 1 if ref($hook_result) ne 'HASH' || ref($hook_result->{hooks}) ne 'HASH';
+    open my $hook_log, '>>:raw', $file or return 0;
+    my $write_ok = 1;
+    for my $entry ( sort keys %{ $hook_result->{hooks} } ) {
+        my $result = $hook_result->{hooks}{$entry};
+        next if ref($result) ne 'HASH';
+        if ( defined $result->{stdout} && $result->{stdout} ne '' ) {
+            $write_ok = 0 if !print {$hook_log} $result->{stdout};
+            last if !$write_ok;
+        }
+        if ( defined $result->{stderr} && $result->{stderr} ne '' ) {
+            $write_ok = 0 if !print {$hook_log} $result->{stderr};
+            last if !$write_ok;
+        }
+    }
+    my $close_ok = close $hook_log;
+    return $write_ok && $close_ok ? 1 : 0;
 }
 
 # _is_perl_script($path)

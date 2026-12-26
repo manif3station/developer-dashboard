@@ -3,8 +3,10 @@ Unreleased
   - Treat command names as defined strings, allowing the valid name `0` across
     skill dispatch, hooks, command lookup, suggestions, completion, `which`,
     top-level custom commands, and WebSocket command subscriptions. WebSocket
-    subscriptions now run and report the same command hooks as the CLI. Public
-    top-level command and hook lookup rejects traversal outside the CLI root.
+    subscriptions now run and report matching command hooks after environment
+    preflight, and remove the temporary log when hook output cannot be saved.
+    Help-target completion keeps the literal `0` namespace. Public top-level
+    command and hook lookup rejects traversal outside the CLI root.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product

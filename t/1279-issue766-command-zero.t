@@ -107,7 +107,8 @@ my $skill_init = write_runnable(
 # _command_spec; Skills::_skills_action_exec; Which's run_which target shift,
 # _locate_target, _custom_target, _custom_command_path and
 # _command_hook_files; Suggest top-level and skill enumeration; Complete's
-# command-0 namespace; WebSocket's command producer and hook road. Public d2
+# command-0 and help-target completion namespaces; WebSocket's command
+# producer, preflight and hook road. Public d2
 # checks both the command and per-command hook roots before a path join. Tests
 # directly cover the hook executors and Which hook-file lookup; their parent
 # public roads exercise the other internal seats.
@@ -209,6 +210,21 @@ my @completion_namespace;
 }
 is_deeply( \@completion_namespace, ['0'], 'second-word completion keeps literal 0 as its command namespace' );
 
+my @help_completion_namespace;
+my @help_zero_completion;
+{
+    local *Developer::Dashboard::CLI::Help::actions_for = sub {
+        push @help_completion_namespace, $_[0];
+        return $_[0] eq '0' ? ('0') : ();
+    };
+    @help_zero_completion = Developer::Dashboard::CLI::Complete::complete(
+        words => [ 'd2', 'help', '0', '' ],
+        index => 3,
+    );
+}
+is_deeply( \@help_completion_namespace, ['0'], 'help-target completion keeps literal 0 as its command namespace' );
+is_deeply( \@help_zero_completion, ['0'], 'help-target completion returns the command-0 namespace action' );
+
 my ( $parsed_zero, $parse_error ) = Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd@zero-skill.0?arg');
 is( $parse_error, undef, 'WebSocket parses command-0 subscription syntax' );
 my ( $producer, $producer_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
@@ -268,6 +284,44 @@ else {
     fail('WebSocket ordinary command control runs its hook marker');
     fail('WebSocket ordinary command control emits its command marker');
 }
+
+my $preflight_hook_calls = 0;
+{
+    local *Developer::Dashboard::WebSocket::_command_env_overlay = sub { return undef };
+    local *Developer::Dashboard::SkillDispatcher::execute_hooks = sub {
+        $preflight_hook_calls++;
+        return { hooks => {}, result_state => {} };
+    };
+    my ( $preflight_producer, $preflight_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+        $ordinary_ws_parsed,
+        $dispatch,
+    );
+    ok( !$preflight_producer, 'WebSocket refuses an invalid preflight skill environment' );
+    like( $preflight_error // '', qr/skill environment could not be loaded/i,
+        'WebSocket reports the preflight environment refusal' );
+}
+is( $preflight_hook_calls, 0, 'WebSocket does not execute hooks when environment preflight fails' );
+
+my $failed_hook_log;
+{
+    local *Developer::Dashboard::WebSocket::_write_command_hook_output = sub {
+        $failed_hook_log = $_[0];
+        return 0;
+    };
+    local *Developer::Dashboard::SkillDispatcher::execute_hooks = sub {
+        return { hooks => { '00-marker.pl' => { stdout => "hook-output\n" } }, result_state => {} };
+    };
+    my ( $failed_log_producer, $failed_log_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+        $ordinary_ws_parsed,
+        $dispatch,
+    );
+    ok( !$failed_log_producer, 'WebSocket refuses a producer when hook output cannot be recorded' );
+    like( $failed_log_error // '', qr/hook output could not be recorded/i,
+        'WebSocket reports the hook output recording refusal' );
+}
+ok( defined $failed_hook_log && !-e $failed_hook_log, 'WebSocket removes the temporary log after hook output recording fails' );
 
 my ( $which_stdout, $which_stderr, $which_exit );
 my $which_error = '';

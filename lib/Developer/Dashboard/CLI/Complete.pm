@@ -79,7 +79,7 @@ sub _help_target_candidates {
             sort keys %{ Developer::Dashboard::CLI::Help::aliases() },
         );
     }
-    my $namespace = $words->[2] || '';
+    my $namespace = defined $words->[2] ? $words->[2] : '';
     my $action;
     for my $position ( 3 .. $index - 1 ) {
         my $token = $words->[$position];
